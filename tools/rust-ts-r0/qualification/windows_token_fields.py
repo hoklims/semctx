@@ -18,8 +18,8 @@ import subprocess
 import sys
 import adapt_windows_raw as custody
 
-SOURCE = '3309e011184893b41b97491622fd31880982cab6'
-PROTOCOL = 'c4e8cc4c2431c0250cefd4ee61e846c4c0eebcd188198e6bab7d11d5beb18303'
+SOURCE = '55142c1cfcc29b96a6b8e228a7e7c12192eefe43'
+PROTOCOL = '6a52768f552ab6f65f7a05465c9b027dbb39b33841398d9906d65f011bbaef8a'
 SDK = 'f57257876a383d13839a94adefb42b3d40bad2e93489a0f1a5ab29f045f139e5'
 PACKAGE = 'tools/rust-ts-r0/qualification/property_assessor/'
 COORDINATES = [(232, 1), (234, 1), (238, 1)]

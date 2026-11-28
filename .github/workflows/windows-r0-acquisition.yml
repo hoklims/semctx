@@ -96,7 +96,7 @@ jobs:
           path: tooling
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: 3309e011184893b41b97491622fd31880982cab6
+          ref: 55142c1cfcc29b96a6b8e228a7e7c12192eefe43
           persist-credentials: false
           path: producer
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
