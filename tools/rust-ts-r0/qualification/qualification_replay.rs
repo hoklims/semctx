@@ -4042,7 +4042,8 @@ fn comparator_post_capture_setup_changes_physical_bytes_and_preserves_request() 
         .as_nanos();
     let root = std::env::temp_dir().join(format!("semctx-adapter-owned-dev-{stamp}"));
     fs::create_dir_all(&root).unwrap();
-    let root = root.canonicalize().unwrap();
+    // Keep the materializer's ordinary absolute spelling. On Windows only
+    // canonicalize adds the verbatim prefix; on macOS /var may resolve to /private/var.
     let source = "export const adapterCapture = 177;";
     let request = materialize(
         &json!({"files":{"adapterCapture.ts":source},"roots":["adapterCapture.ts"]}),
@@ -4067,6 +4068,180 @@ fn comparator_post_capture_setup_changes_physical_bytes_and_preserves_request() 
         )
         .is_err()
     );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn comparator_post_capture_setup_rejects_foreign_captured_root_before_writing() {
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!("semctx-adapter-foreign-cwd-dev-{stamp}"));
+    let foreign = std::env::temp_dir().join(format!("semctx-adapter-foreign-target-dev-{stamp}"));
+    fs::create_dir_all(&root).unwrap();
+    fs::create_dir_all(&foreign).unwrap();
+    let root = root.canonicalize().unwrap();
+    let source = "export const retainedSource = 181;";
+    let mut request = materialize(
+        &json!({"files":{"source.ts":source},"roots":["source.ts"]}),
+        &root,
+        true,
+    )
+    .unwrap();
+    request["cwd"] = json!(foreign.to_string_lossy().replace('\\', "/"));
+    let request_path = root.join("request.json");
+    save(&request_path, &request).unwrap();
+    let original = fs::read(&request_path).unwrap();
+    assert!(
+        apply_physical_post_capture(
+            &request,
+            &json!({"source.ts":"changed foreign-root capture"}),
+            &root,
+            &request_path
+        )
+        .is_err()
+    );
+    assert_eq!(fs::read(root.join("source.ts")).unwrap(), source.as_bytes());
+    assert_eq!(fs::read(&request_path).unwrap(), original);
+    fs::remove_dir_all(root).unwrap();
+    fs::remove_dir_all(foreign).unwrap();
+}
+
+#[test]
+fn comparator_post_capture_setup_keeps_capture_and_confinement_guards() {
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!("semctx-adapter-guard-dev-{stamp}"));
+    fs::create_dir_all(&root).unwrap();
+    let source = "export const retainedSource = 191;";
+    let request = materialize(
+        &json!({"files":{"source.ts":source},"roots":["source.ts"]}),
+        &root,
+        true,
+    )
+    .unwrap();
+    let request_path = root.join("request.json");
+    save(&request_path, &request).unwrap();
+    let original = fs::read(&request_path).unwrap();
+    fs::write(root.join("uncaptured.ts"), "uncaptured physical source").unwrap();
+    for mutations in [
+        json!({"../foreign.ts":"outside"}),
+        json!({"uncaptured.ts":"changed"}),
+        json!({"source.ts":source}),
+    ] {
+        assert!(apply_physical_post_capture(&request, &mutations, &root, &request_path).is_err());
+        assert_eq!(fs::read(root.join("source.ts")).unwrap(), source.as_bytes());
+        assert_eq!(
+            fs::read(root.join("uncaptured.ts")).unwrap(),
+            b"uncaptured physical source"
+        );
+        assert_eq!(fs::read(&request_path).unwrap(), original);
+    }
+    fs::write(
+        root.join("source.ts"),
+        "unexpected pre-capture physical bytes",
+    )
+    .unwrap();
+    let error = apply_physical_post_capture(
+        &request,
+        &json!({"source.ts":"changed"}),
+        &root,
+        &request_path,
+    )
+    .unwrap_err();
+    assert_eq!(
+        error,
+        "physical source differs before declared post-capture mutation"
+    );
+    assert_eq!(
+        fs::read(root.join("source.ts")).unwrap(),
+        b"unexpected pre-capture physical bytes"
+    );
+    assert_eq!(fs::read(&request_path).unwrap(), original);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn comparator_post_capture_setup_rejects_symlink_escape_without_writing() {
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let envelope = std::env::temp_dir().join(format!("semctx-adapter-symlink-dev-{stamp}"));
+    let root = envelope.join("root");
+    fs::create_dir_all(&root).unwrap();
+    let source = "export const retainedSource = 193;";
+    let request = materialize(
+        &json!({"files":{"source.ts":source},"roots":["source.ts"]}),
+        &root,
+        true,
+    )
+    .unwrap();
+    let outside = envelope.join("outside.ts");
+    fs::write(&outside, source).unwrap();
+    fs::remove_file(root.join("source.ts")).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&outside, root.join("source.ts")).unwrap();
+    #[cfg(windows)]
+    std::os::windows::fs::symlink_file(&outside, root.join("source.ts")).unwrap();
+    let request_path = root.join("request.json");
+    save(&request_path, &request).unwrap();
+    let original = fs::read(&request_path).unwrap();
+    let error = apply_physical_post_capture(
+        &request,
+        &json!({"source.ts":"changed"}),
+        &root,
+        &request_path,
+    )
+    .unwrap_err();
+    assert_eq!(
+        error,
+        "physical mutation target is outside captured source root"
+    );
+    assert_eq!(fs::read(&outside).unwrap(), source.as_bytes());
+    assert_eq!(fs::read(&request_path).unwrap(), original);
+    fs::remove_dir_all(envelope).unwrap();
+}
+
+#[test]
+fn comparator_post_capture_setup_rejects_request_symlink_alias_before_capture_lookup() {
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!("semctx-adapter-request-alias-dev-{stamp}"));
+    fs::create_dir_all(&root).unwrap();
+    let source = "export const retainedSource = 197;";
+    let request = materialize(
+        &json!({"files":{"source.ts":source},"roots":["source.ts"]}),
+        &root,
+        true,
+    )
+    .unwrap();
+    let request_path = root.join("request.json");
+    save(&request_path, &request).unwrap();
+    let original = fs::read(&request_path).unwrap();
+    let alias = root.join("request-alias.json");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&request_path, &alias).unwrap();
+    #[cfg(windows)]
+    std::os::windows::fs::symlink_file(&request_path, &alias).unwrap();
+    let error = apply_physical_post_capture(
+        &request,
+        &json!({"request-alias.json":"must not write"}),
+        &root,
+        &request_path,
+    )
+    .unwrap_err();
+    assert_eq!(
+        error,
+        "physical mutation target is outside captured source root"
+    );
+    assert_eq!(fs::read(&request_path).unwrap(), original);
+    assert_eq!(fs::read(root.join("source.ts")).unwrap(), source.as_bytes());
     fs::remove_dir_all(root).unwrap();
 }
 
@@ -4294,6 +4469,15 @@ fn apply_physical_post_capture(
 ) -> Result<Value, String> {
     let before_request = fs::read(request_path).map_err(|e| e.to_string())?;
     let root_canonical = root.canonicalize().map_err(|e| e.to_string())?;
+    let captured_cwd = value_text(request, "cwd")?;
+    if Path::new(captured_cwd)
+        .canonicalize()
+        .map_err(|e| e.to_string())?
+        != root_canonical
+    {
+        return Err("physical mutation captured cwd differs from retained root".into());
+    }
+    let request_canonical = request_path.canonicalize().map_err(|e| e.to_string())?;
     let mut proof = vec![];
     for (path, text) in mutations
         .as_object()
@@ -4304,10 +4488,18 @@ fn apply_physical_post_capture(
         }
         let target = root.join(path);
         let canonical = target.canonicalize().map_err(|e| e.to_string())?;
-        if !canonical.starts_with(&root_canonical) || canonical == request_path {
+        if !canonical.starts_with(&root_canonical) || canonical == request_canonical {
             return Err("physical mutation target is outside captured source root".into());
         }
-        let key = canonical.to_string_lossy().replace('\\', "/");
+        // The capture uses the materializer's logical cwd, while canonicalize
+        // may add a Windows verbatim prefix or resolve a host directory alias.
+        // Keep that exact captured prefix and use only the confined physical suffix.
+        let relative = canonical
+            .strip_prefix(&root_canonical)
+            .map_err(|e| e.to_string())?
+            .to_string_lossy()
+            .replace('\\', "/");
+        let key = format!("{captured_cwd}/{relative}");
         let retained = request["files"]
             .get(&key)
             .and_then(Value::as_str)

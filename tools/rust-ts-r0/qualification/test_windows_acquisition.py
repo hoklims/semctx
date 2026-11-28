@@ -481,6 +481,114 @@ class WindowsAcquisitionTest(unittest.TestCase):
         with zipfile.ZipFile(result['path']) as archive:
             self.assertEqual(archive.read('raw/result.cmd'), raw)
 
+    def test_archive_stable_git_tree_keeps_empty_and_nonempty_directories(self):
+        control, output = self.root/'git-control', self.root/'git-raw'
+        control.mkdir(); output.mkdir()
+        subprocess.run(['git', 'init', '-q', str(output)], check=True, capture_output=True)
+        (output/'owned.txt').write_bytes(b'owned fixture bytes')
+        for name in ['.git/refs/tags', '.git/refs/heads', '.git/objects/pack', '.git/objects/info']:
+            (output/name).mkdir(parents=True, exist_ok=True)
+        for index in range(3):
+            result = m.archive_raw(control, output, self.root/f'git-tree-{index}.zip')
+            self.assertTrue(result['complete'], result)
+            with zipfile.ZipFile(result['path']) as archive:
+                self.assertEqual(archive.read('raw/owned.txt'), b'owned fixture bytes')
+                self.assertIn('raw/.git/HEAD', archive.namelist())
+
+    def test_archive_directory_substitution_reports_identity_change_before_enumeration(self):
+        output = self.root/'directory-substitution'
+        victim = output/'victim'
+        victim.mkdir(parents=True)
+        (victim/'owned.txt').write_bytes(b'original directory bytes')
+        original = m.no_links
+        replaced = []
+        def replace_before_check(path):
+            if path == victim and not replaced:
+                replaced.append(True)
+                victim.rename(output/'removed')
+                victim.mkdir()
+                (victim/'foreign.txt').write_bytes(b'must not be archived')
+            return original(path)
+        with mock.patch.object(m, 'no_links', side_effect=replace_before_check):
+            files, _, errors = m.archive_tree(output, 'raw')
+        self.assertTrue(replaced)
+        self.assertFalse(any('foreign.txt' in row[1] for row in files))
+        self.assertEqual(len(errors), 1, errors)
+        error = errors[0]
+        self.assertIn('phase', error, 'directory refusal omitted its comparison phase')
+        self.assertEqual(error['phase'], 'before_enumeration')
+        self.assertIn('inode', error['changed_fields'])
+        self.assertNotEqual(error['expected']['inode'], error['observed']['inode'])
+
+    def test_archive_directory_mutation_reports_exact_stat_change_after_enumeration(self):
+        output = self.root/'directory-mutation'
+        output.mkdir()
+        original = Path.iterdir
+        changed = []
+        def mutate_after_enumeration(path):
+            children = list(original(path))
+            if path == output:
+                changed.append(True)
+                # A deterministic same-surface timestamp change, without timing assumptions.
+                info = output.lstat()
+                os.utime(output, ns=(info.st_atime_ns, info.st_mtime_ns - 2_000_000_000))
+            return iter(children)
+        with mock.patch.object(Path, 'iterdir', mutate_after_enumeration):
+            files, _, errors = m.archive_tree(output, 'raw')
+        self.assertTrue(changed)
+        self.assertEqual(files, [])
+        self.assertEqual(len(errors), 1, errors)
+        error = errors[0]
+        self.assertIn('phase', error, 'directory refusal omitted its comparison phase')
+        self.assertEqual(error['phase'], 'after_enumeration')
+        self.assertIn('mtime_ns', error['changed_fields'])
+        self.assertNotEqual(error['expected']['mtime_ns'], error['observed']['mtime_ns'])
+
+    def test_archive_directory_after_stat_error_does_not_report_before_stat_as_after(self):
+        output = self.root/'directory-stat-error'
+        output.mkdir()
+        original_iterdir, original_lstat = Path.iterdir, Path.lstat
+        enumerated = []
+        def enumerate_then_fail(path):
+            children = list(original_iterdir(path))
+            if path == output:
+                enumerated.append(True)
+            return iter(children)
+        def fail_after_enumeration(path, *args, **kwargs):
+            if path == output and enumerated:
+                raise OSError('controlled after-enumeration stat failure')
+            return original_lstat(path, *args, **kwargs)
+        with mock.patch.object(Path, 'iterdir', enumerate_then_fail), mock.patch.object(Path, 'lstat', fail_after_enumeration):
+            files, _, errors = m.archive_tree(output, 'raw')
+        self.assertEqual(files, [])
+        self.assertEqual(len(errors), 1, errors)
+        self.assertEqual(errors[0]['phase'], 'after_enumeration')
+        self.assertIn('controlled after-enumeration stat failure', errors[0]['error'])
+        self.assertNotIn('observed', errors[0], 'before stat mislabeled as failed after stat')
+        self.assertNotIn('changed_fields', errors[0], 'unknown after stat cannot establish equal fields')
+
+    @unittest.skipUnless(os.name == 'nt', 'Native Windows directory replacement fixture')
+    def test_windows_archive_directory_replaced_by_junction_is_not_traversed(self):
+        output, outside = self.root/'directory-junction', self.root/'outside-junction'
+        victim = output/'victim'
+        victim.mkdir(parents=True); outside.mkdir()
+        (outside/'secret.txt').write_bytes(b'outside target must not be read')
+        original = m.no_links
+        replaced = []
+        def replace_before_check(path):
+            if path == victim and not replaced:
+                replaced.append(True)
+                victim.rename(output/'removed')
+                made = subprocess.run(['cmd', '/c', 'mklink', '/J', str(victim), str(outside)], capture_output=True)
+                self.assertEqual(made.returncode, 0, made.stderr)
+            return original(path)
+        with mock.patch.object(m, 'no_links', side_effect=replace_before_check):
+            files, _, errors = m.archive_tree(output, 'raw')
+        self.assertTrue(replaced)
+        self.assertFalse(any('secret.txt' in row[1] for row in files))
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn('link/reparse', errors[0]['error'])
+
     def test_archive_stat_surface_normalization_still_rejects_identity_and_stability_faults(self):
         path = self.root/'fault.cmd'
         path.write_bytes(b'complete public fixture')
@@ -724,6 +832,29 @@ class WindowsAcquisitionTest(unittest.TestCase):
 
 
 class GitSnapshotTest(unittest.TestCase):
+    def test_isolated_collector_reads_utf8_default_text_and_keeps_isolation_flags(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            qualification = root/m.QUALIFICATION
+            qualification.mkdir(parents=True)
+            payload = qualification/'sdk.json'
+            payload.write_bytes('{"text":"λ漢🚀"}'.encode('utf-8'))
+            script = qualification/'run_windows_milestone.py'
+            script.write_text('import json,pathlib,sys\n'
+                              'value=json.loads(pathlib.Path(__file__).with_name("sdk.json").read_text())\n'
+                              'print(json.dumps({"value":value,"utf8_mode":sys.flags.utf8_mode,'
+                              '"isolated":sys.flags.isolated,"no_site":sys.flags.no_site,'
+                              '"dont_write_bytecode":sys.dont_write_bytecode}))\n', encoding='utf-8')
+            subprocess.run(['git', 'init', '-q', str(root)], check=True, capture_output=True)
+            subprocess.run(['git', '-C', str(root), 'add', '.'], check=True, capture_output=True)
+            argv = m.isolated(root, script.name, [])
+            # Exercise the real interpreter default read, including a Windows
+            # legacy ACP, while checking that the launcher requests UTF-8 mode.
+            run = subprocess.run(argv, cwd=root, capture_output=True, timeout=20)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            self.assertEqual(json.loads(run.stdout), {'value': {'text': 'λ漢🚀'}, 'utf8_mode': 1,
+                             'isolated': 1, 'no_site': 1, 'dont_write_bytecode': True})
+
     def test_tracked_bytes_must_match_actual_git_blob(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()

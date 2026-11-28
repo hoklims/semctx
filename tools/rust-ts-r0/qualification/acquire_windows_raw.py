@@ -350,7 +350,8 @@ def isolated(producer, filename, arguments, script=None):
         if path.suffix.lower() in {'.py', '.pyc', '.pyd', '.so', '.zip'}:
             require(path.relative_to(producer).as_posix() in tracked, 'untracked Python import surface refused')
     script = regular(script or directory / filename).resolve(strict=True)
-    return [sys.executable, '-I', '-S', '-B', '-c', BOOTSTRAP, str(directory), str(script), *arguments]
+    # Frozen witness readers load UTF-8 SDK text through Python's default codec.
+    return [sys.executable, '-X', 'utf8', '-I', '-S', '-B', '-c', BOOTSTRAP, str(directory), str(script), *arguments]
 
 
 def protocol_check(plan, protocol_path, control, env, label):
@@ -431,13 +432,24 @@ def archive_tree(root, prefix):
     files, links, errors, pending = [], [], [], [(root, root.lstat())]
     while pending:
         directory, expected = pending.pop()
+        expected_stat = archive_stat(expected)
+        observed = None
+        phase = 'before_enumeration'
         try:
             no_links(directory)
-            require(archive_stat(directory.lstat()) == archive_stat(expected), 'archive directory changed')
+            observed = archive_stat(directory.lstat())
+            require(observed == expected_stat, 'archive directory changed')
             children = sorted(directory.iterdir())
-            require(archive_stat(directory.lstat()) == archive_stat(expected), 'archive directory changed')
+            phase = 'after_enumeration'
+            observed = None
+            observed = archive_stat(directory.lstat())
+            require(observed == expected_stat, 'archive directory changed')
         except (OSError, ValueError) as error:
-            errors.append({'path': str(directory), 'error': str(error)})
+            detail = {'path': str(directory), 'error': str(error), 'phase': phase}
+            if observed is not None:
+                detail.update(expected=expected_stat, observed=observed,
+                              changed_fields=[key for key in expected_stat if expected_stat[key] != observed[key]])
+            errors.append(detail)
             continue
         for path in children:
             try:
