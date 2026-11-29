@@ -1,0 +1,35 @@
+{
+  "readback_head": "29aac37689bc3c57e5e31e415a99bb19975289e4",
+  "adapter_sha256": "22df9e92029a23153322e241248991510f9f045b796b4b5a72cb08c4c368989c",
+  "verifier_sha256": "c45fae9dae9a2cce5ced81fafa1aebf2e2d88fef6f3a792e7b9fe32218e5816c",
+  "caller_head": "29aac37689bc3c57e5e31e415a99bb19975289e4",
+  "source_head": "55142c1cfcc29b96a6b8e228a7e7c12192eefe43",
+  "protocol_sha256": "6a52768f552ab6f65f7a05465c9b027dbb39b33841398d9906d65f011bbaef8a",
+  "sdk_sha256": "f57257876a383d13839a94adefb42b3d40bad2e93489a0f1a5ab29f045f139e5",
+  "coordinates": [
+    [
+      232,
+      1
+    ],
+    [
+      234,
+      1
+    ],
+    [
+      238,
+      1
+    ]
+  ],
+  "expected_request_relative": "supplement-evidence/token-guards/request.json",
+  "output_relative": "windows-raw/c5-win551-20261129",
+  "public_bindings": {
+    "public_reader_sha256": "daed5c0d5e02e747a627a6b2e4f49e9818d4ce2eeb09f294ebdc952ca65c8a91",
+    "public_coordinates": "[[0,1],[1,1],[229,0],[233,1],[233,2],[236,0],[236,1],[236,2],[237,1],[237,2]]",
+    "public_support_ids": "[\"IDENTITY::I-relocation\",\"IDENTITY::I-request-separation\",\"IDENTITY::complete-baseline-specimen\"]",
+    "source_admission_sha256": "db7a9f8687ae1b9b199fecb3a2a5ccfa4b2d111ce5a14345cfd6542dfcf4e18a",
+    "token_prequery_freeze_sha256": "c996dbadb5b8a1f0bdab0da86544908659a32b40719eb876a16d006d96f34965",
+    "public_prequery_freeze_sha256": "d2650c45e291d84dfbf23325b23ef6aeaf73466f7801c3d36f0681b19d721f11",
+    "registered_utc": "2026-11-29T00:34:01.960119+00:00",
+    "qualification_boundary": "qualified=false;qualification_credit=0;R0_decision=null"
+  }
+}

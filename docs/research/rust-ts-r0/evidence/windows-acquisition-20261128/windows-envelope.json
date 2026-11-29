@@ -1,0 +1,24 @@
+{
+  "campaign_id": "c5-win551-20261129",
+  "counts": {
+    "original": 1,
+    "supplement": 1,
+    "as_expression": 2
+  },
+  "execution_authorized": true,
+  "kind": "WINDOWS_R0_EXECUTION_ENVELOPE",
+  "new_spend_authorized": false,
+  "output_relative": "windows-raw/c5-win551-20261129",
+  "platform": "windows",
+  "prior_native_review_sha256": "7b8cdddc9753e441cefe28a7ab6fb4eec878800aa09a9791e40c73ee951bddf3",
+  "protocol_sha256": "6a52768f552ab6f65f7a05465c9b027dbb39b33841398d9906d65f011bbaef8a",
+  "reserved_cases_authorized": false,
+  "retries": 0,
+  "root_authority": "owner-reviewed-macos-linux-authorizes-windows-observation",
+  "run_attempt": 1,
+  "schema_version": 1,
+  "sdk_sha256": "f57257876a383d13839a94adefb42b3d40bad2e93489a0f1a5ab29f045f139e5",
+  "source_head": "55142c1cfcc29b96a6b8e228a7e7c12192eefe43",
+  "timeout_seconds": 3600,
+  "tooling_head": "29aac37689bc3c57e5e31e415a99bb19975289e4"
+}

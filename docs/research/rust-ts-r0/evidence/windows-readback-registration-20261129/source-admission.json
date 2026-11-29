@@ -1,0 +1,128 @@
+{
+  "scope": "EXACT_NINE_FILE_C5_TOOLING_SOURCE_NOT_FULL_CI_MERGE_OR_R0",
+  "completed_utc": "2026-11-29T00:33:26.415840+00:00",
+  "subject_digest": "sha256:e496b300594ab167f29606173f63ab1ec18d1fcf96b9c9323e6c6796a4aa351d",
+  "policy_digest": "sha256:5a4272e6f92ea0d5b21629a753a41f4ef96a43f36e94e95879ef4816ae10bbc3",
+  "epoch_sha256": "47d4df2892defd9039e3b98ea8e11cd8b391c414a2dee936264976a434376fea",
+  "receipt_sha256": "34cff83ac13a0c53449aa40ae7a3a456293814990d7bf95132fb36d8b35fb2fa",
+  "review_thread_id": "01a224b7-d417-7913-9ce7-350b5a41569d",
+  "review_sha256": "1432619b8ba632bf95eb9f91ae1a804eec6165468798c1e61ad8a024bf3fa3f2",
+  "gate_launcher_sha256": "18b9aada76e3122d4b361fd7d6e2244cdadac4de46601ad029eedfa5b825f512",
+  "checks": [
+    {
+      "label": "wrong-subject",
+      "started_utc": "2026-11-29T00:33:24.851653+00:00",
+      "argv": [
+        "/Users/hokli/.local/bin/python3",
+        "-I",
+        "-B",
+        "/Users/hokli/.local/bin/semctx-proof-admission",
+        "gate",
+        "--epoch",
+        "/Users/hokli/work/semctx-c5-public-bindings-budget-v2-evidence-20261129/source-proof-v2/epoch.json",
+        "--receipt",
+        "/Users/hokli/work/semctx-c5-public-bindings-budget-v2-evidence-20261129/c5-tools29-v2-wrong-subject-receipt.json"
+      ],
+      "returncode": 2,
+      "response": {
+        "schema_version": 3,
+        "decision": "BLOCK",
+        "reason": "receipt subject does not match the current candidate epoch"
+      },
+      "receipt_sha256": "3772a1e197e383703c6c687d4b9bd262275e87be278d2a503b8073a54331a15b",
+      "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "stderr_sha256": "286b9ce05648bf69e19faa174e92f0ea0d2d9e0ba2b709d9973c6fafa8483f54"
+    },
+    {
+      "label": "altered-evidence",
+      "started_utc": "2026-11-29T00:33:25.239298+00:00",
+      "argv": [
+        "/Users/hokli/.local/bin/python3",
+        "-I",
+        "-B",
+        "/Users/hokli/.local/bin/semctx-proof-admission",
+        "gate",
+        "--epoch",
+        "/Users/hokli/work/semctx-c5-public-bindings-budget-v2-evidence-20261129/source-proof-v2/epoch.json",
+        "--receipt",
+        "/Users/hokli/work/semctx-c5-public-bindings-budget-v2-evidence-20261129/c5-tools29-v2-altered-evidence-receipt.json"
+      ],
+      "returncode": 2,
+      "response": {
+        "schema_version": 3,
+        "decision": "BLOCK",
+        "reason": "evidence digest does not match its structured content"
+      },
+      "receipt_sha256": "c170b5d9b1117fad421274117453f2ff6272c34b4752ca6a1e93f3f46d45c786",
+      "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "stderr_sha256": "5a6c93b30faf4ac69ab1a4f9cce5753fc88f82e71ce00b835059662e1b5c65b5"
+    },
+    {
+      "label": "observed-write",
+      "started_utc": "2026-11-29T00:33:25.597119+00:00",
+      "argv": [
+        "/Users/hokli/.local/bin/python3",
+        "-I",
+        "-B",
+        "/Users/hokli/.local/bin/semctx-proof-admission",
+        "gate",
+        "--epoch",
+        "/Users/hokli/work/semctx-c5-public-bindings-budget-v2-evidence-20261129/source-proof-v2/epoch.json",
+        "--receipt",
+        "/Users/hokli/work/semctx-c5-public-bindings-budget-v2-evidence-20261129/c5-tools29-v2-observed-write-receipt.json"
+      ],
+      "returncode": 2,
+      "response": {
+        "schema_version": 3,
+        "decision": "BLOCK",
+        "reason": "auditor independence requirement failed: write_tools_enabled"
+      },
+      "receipt_sha256": "fcb7f79c844a3b9f083c88c9b35990be27f61d92cc00faf64474ac1ca26a8308",
+      "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "stderr_sha256": "f7429628128cdc7a728a414cc9de8e40f0f7132e619a3c7b2174412de65fb0c7"
+    },
+    {
+      "label": "exact",
+      "started_utc": "2026-11-29T00:33:25.953747+00:00",
+      "argv": [
+        "/Users/hokli/.local/bin/python3",
+        "-I",
+        "-B",
+        "/Users/hokli/.local/bin/semctx-proof-admission",
+        "gate",
+        "--epoch",
+        "/Users/hokli/work/semctx-c5-public-bindings-budget-v2-evidence-20261129/source-proof-v2/epoch.json",
+        "--receipt",
+        "/Users/hokli/work/semctx-c5-public-bindings-budget-v2-evidence-20261129/c5-tools29-v2-exact-receipt.json"
+      ],
+      "returncode": 0,
+      "response": {
+        "schema_version": 3,
+        "decision": "ALLOW",
+        "reason": "PROOF_ADEQUATE_WITH_LIMITS",
+        "subject_digest": "sha256:e496b300594ab167f29606173f63ab1ec18d1fcf96b9c9323e6c6796a4aa351d",
+        "policy_digest": "sha256:5a4272e6f92ea0d5b21629a753a41f4ef96a43f36e94e95879ef4816ae10bbc3",
+        "limits": [
+          "AUDITOR_ENVIRONMENT_UNATTESTED:persistent_memory"
+        ]
+      },
+      "receipt_sha256": "34cff83ac13a0c53449aa40ae7a3a456293814990d7bf95132fb36d8b35fb2fa",
+      "stdout_sha256": "743471dbb6a98dd8b9c1e8243e93f8888767348b26df8c3c3b61a20cb10e8886",
+      "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  ],
+  "gate_exits": [
+    2,
+    2,
+    2,
+    0
+  ],
+  "decision": "ALLOW",
+  "reason": "PROOF_ADEQUATE_WITH_LIMITS",
+  "limits": [
+    "AUDITOR_ENVIRONMENT_UNATTESTED:persistent_memory"
+  ],
+  "native_queries": 0,
+  "qualification_credit": 0,
+  "T01": "CLOSED"
+}

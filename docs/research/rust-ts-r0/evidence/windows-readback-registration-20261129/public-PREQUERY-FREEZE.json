@@ -1,0 +1,394 @@
+{
+  "kind": "SUPPLEMENTARY_WINDOWS_PUBLIC_FIELDS",
+  "freeze": {
+    "source_head": "55142c1cfcc29b96a6b8e228a7e7c12192eefe43",
+    "protocol_sha256": "6a52768f552ab6f65f7a05465c9b027dbb39b33841398d9906d65f011bbaef8a",
+    "sdk_sha256": "f57257876a383d13839a94adefb42b3d40bad2e93489a0f1a5ab29f045f139e5",
+    "source_joins": {
+      "rust-toolchain.toml": "24ef3b9d3edbd850aa386cb0a98e10450b0030991a4537cb359f54d49dbbb33a",
+      "tools/gates/Cargo.lock": "d7c34e58e5bb2e5a0da55fad216b90a0eba6c6b612224be80a6e469ffe455277",
+      "tools/gates/Cargo.toml": "3011dca3a2ff977b1adda3931f1a1ce3a859e1f38bac747625c9a5304749ff26",
+      "tools/gates/src/lib.rs": "277eefd94272d0b3d9cc709b7dcff1936b89b0de8330aeb30948e2a5d2383709",
+      "tools/gates/src/main.rs": "dbeb66f67bf8973e7ef7116a9d00e1fb0857121e44e14752447c5aa261a72a6e",
+      "tools/gates/src/os_boundaries.rs": "711ba37fcb800cdbcdfd824fddaeea94e4facae9a0774984e4b82539ebffe098",
+      "tools/gates/src/plan.rs": "c031a5544c155a9f4bf16436e3210128dcd41d2ff192ceebc6050094ff8abeff",
+      "tools/gates/src/process.rs": "39fd2eb2db85eb6ac979701d8137b87183cfa67dd7a0f2d1fb90262d9b125a10",
+      "tools/gates/src/receipt.rs": "ff4460d8d77c1e4eba10a4792499b4f03019e79493b7ddf4635cb936a3d3be8a",
+      "tools/gates/src/rust_workspace.rs": "89e9cda7b907e0d2ce64e943b8aaaaba296545e1e0fc9985c879338e3a03b281",
+      "tools/gates/tests/owned_process.rs": "b9fd8b49d503acc1b886a58e1a088c5b8bffdedd5c5d483051885ceff62683fa",
+      "tools/gates/tests/planning.rs": "61877a3ab6835730acf0363c7758048df7216992801d92919188812633c1d1c3",
+      "tools/gates/tests/process.rs": "906a57196db59a2f821cf77262926b85876f5d0121417ba0c02803ae4c163a8a",
+      "tools/gates/tests/rust_product.rs": "d222acc3099d3bab4882dd050ca21782301fef8f119fdd758f764024d0393d14",
+      "tools/gates/tests/support/fixture.rs": "89f41ea7a6e89e634c7dc5058cec0940cc20339eebf9e51ad65487c45c60454b",
+      "tools/rust-ts-r0/Cargo.lock": "e546a8b8b66614920c3d7ebd52e4ed5bbd1ee134e9053e3e198e02dfcf10dc0e",
+      "tools/rust-ts-r0/Cargo.toml": "0bba2899af73f61b69b5daf92ba8e4afb55234dd5f538abdb8036742352617c1",
+      "tools/rust-ts-r0/qualification/ambiguous_exports_replay.rs": "2801338b5805cc07656d8d642460e73eaf3e5e3486b26e6c3420b2ca339ecbd3",
+      "tools/rust-ts-r0/qualification/consumer_retained_aliases.rs": "a8cad94672ca6887a6fd102a963bab0735649e2e47220b623e902b279e0a6189",
+      "tools/rust-ts-r0/qualification/existing_semantic_reason_comparator_tests.rs": "6549493e78ca7dee4d4369f595a83aca4b8ce8b88246206aaf52aea4c4cd7e30",
+      "tools/rust-ts-r0/qualification/identity_support_replay.rs": "64c14196c17359181d645cf993e8d3c946b4ba3518b267c2a85f9263281730ee",
+      "tools/rust-ts-r0/qualification/legacy_identity_replay.rs": "3c33b61832e6a5630974be6ffc753b4a65bf088321fae2327c859aa5b6c12225",
+      "tools/rust-ts-r0/qualification/native_build_identity.py": "f6e08e557676476a5c82ae35068dfa66c79da2dc4d2692435bb6ec30a0f319f9",
+      "tools/rust-ts-r0/qualification/obligation_closure.rs": "8195a72d5aaafe4044df5d1a15c7fbba6e59586d4d390a62da9c02d0244c4ba0",
+      "tools/rust-ts-r0/qualification/observation_comparator_scope.rs": "d9897c5f4b4847be13aaf7ec2202033b82f6ddaf802b81a7206c08ab5e19a4ab",
+      "tools/rust-ts-r0/qualification/ordinary_physical_capture.rs": "506258fdcbc438a4c608f594ab41f5edc281d7f7803638b271f76906df94f703",
+      "tools/rust-ts-r0/qualification/parallel_replay.rs": "bdda4fedb5ba36b491a1c1a8557fb0ae7574fe3c44377ba26df9e61a1215ef95",
+      "tools/rust-ts-r0/qualification/physical_uncaptured_replay.rs": "d66e459472d475cc9cc6570ae54fab2bb7ac6d74e9e032c5b2f522065d090d8a",
+      "tools/rust-ts-r0/qualification/public_batch_binding.rs": "81a188fe4027179118244056e5eac175eb3bd8b3ca6100b206eb2d74a6d73b22",
+      "tools/rust-ts-r0/qualification/public_runtime_consumers.rs": "c8a7d089c21ed1058e6591b6962c09fb807ba1bddea96a4831433e7f1f2123cd",
+      "tools/rust-ts-r0/qualification/public_scope_ast.rs": "9deec14bc9b49c2d155dfe3a75d8af9752caac9e65f2cacf560c95c0214a1d21",
+      "tools/rust-ts-r0/qualification/public_working_tree_replay.rs": "cfeb98af8135387cc684c17be5d4ee52fbba1e59d9a72a95b62c61589ef8d0d4",
+      "tools/rust-ts-r0/qualification/qualification_replay.rs": "90cc039b49267b6e968db92f6f3a1610354d91400dc0696c18ccb29c2d523945",
+      "tools/rust-ts-r0/qualification/qualified_flow_replay.rs": "7b6446f1a5eef5d7227fdc4fe0c031a9d171d83bce541b940e9cb8a7e263b7ed",
+      "tools/rust-ts-r0/qualification/qualified_public_replay.rs": "6b0ad16cc6531602c94882bd2cb5f2eb439b3226e9c02b37258a13c58ba3de48",
+      "tools/rust-ts-r0/qualification/reader_error_replay.rs": "b7095cd6fe89c6418314a2c593c84b7346cd828d58b84c0f719ac14ab5bfdf38",
+      "tools/rust-ts-r0/qualification/repository_replay.rs": "3dbd0450f14c44b9270f6f0dbf77d9b038eba3ab2e9e517ee191503463a46f11",
+      "tools/rust-ts-r0/qualification/retained_runtime_replay.rs": "819f574ada3d063ba77c6634bee52c3ad2eed4432a8dd3589c6d716e981d611d",
+      "tools/rust-ts-r0/qualification/sdk_origin_assertions.rs": "9022cea278b984a79d3d786a2e699580e00bcd018fd5ad405cb7f4cffdf516ab",
+      "tools/rust-ts-r0/qualification/sdk_origin_assertions_tests.rs": "70cb2e8bcc3711dfc549fbd5d5b778287e03407226640ad9a494029954d1e4ef",
+      "tools/rust-ts-r0/qualification/source_confinement_replay.rs": "ae8b242c23165e9ba7bc2ce34edcb6e9702e07e60ec70d77f0127b11e19f9bb8",
+      "tools/rust-ts-r0/qualification/source_scope_replay.rs": "254a6f91b7031765ec501ef2616edd77136f88a66d0024052756b130572cd57c",
+      "tools/rust-ts-r0/qualification/supplement/directory_closure.py": "d0bd207ad6f123547559cf6049c5a2c85918b8ff583f58eb4d5cd77bde403c61",
+      "tools/rust-ts-r0/qualification/supplement/full_admission_adapter.py": "ed51a3af5df739d25014bfb3e51f21ad882cc5e9c74883fe3893729b064f61ef",
+      "tools/rust-ts-r0/qualification/supplement/lifecycle_adapter_29_frozen.py": "3d7766a464cfec5792e22d159f1f21432c5fe04fc7699979cc2803344900356f",
+      "tools/rust-ts-r0/qualification/supplement/ownership_adapter.py": "96b968c6b1029141f2a8421e646006bcbbfce42ba7f6127b50a7cfcd1460be57",
+      "tools/rust-ts-r0/qualification/supplement/public_adapter.py": "7d784fdca3268b60edd7e1db0d115f013449a4b2f4073b1a8ce1ea02fed0d45f",
+      "tools/rust-ts-r0/qualification/supplement/public_graph_projection.cjs": "d9792d5f5926d280044c28db79f0e19145b08b17b336958550483895c5c04b7c",
+      "tools/rust-ts-r0/qualification/supplement/public_runtime.py": "881e27fc2615246289b8132cb56b1fbdef49d361e2e8724162a8f91e0d52e456",
+      "tools/rust-ts-r0/qualification/supplement_public_bridge.rs": "e46ba9da87e1fe92cddf7137a5c3a712d0a069f6b23dade3dde2c2af856206c4",
+      "tools/rust-ts-r0/qualification/supplement_replay.rs": "eb93a64016c60842929d23e366cade7ba515b7a505048bb524e76966ccc747e8",
+      "tools/rust-ts-r0/qualification/t00_admission_consumer.rs": "dbf311c8692ddb1797786f3991bf291261136572d4be50f271699778e52c4a34",
+      "tools/rust-ts-r0/qualification/t00_token_consumer.rs": "25acc06780a1ab49cbc8483da10cb80dd206ec2d44147cc0bc2467119351ec2d",
+      "tools/rust-ts-r0/qualification/token_family_replay.rs": "d4073b87a0d83db26e88e1b3cde161abdcc5dfc158771fd67c020fe501d21a92",
+      "tools/rust-ts-r0/qualification/workspace_system_replay.rs": "ca36c7ee3a7336d482e8ac6aeb3e58573e4fdff26abcd554b2b3b899f848c2b7",
+      "tools/rust-ts-r0/src/assembly.rs": "f8011d67c16290a0d8d06bd6e35ddfd9de163cdc4d16f86877cdb04fcfe14641",
+      "tools/rust-ts-r0/src/assembly_observations.rs": "b2c84ebb8d957806713262d9059b282002ad30482c8ee0c4d34a5c33e0259640",
+      "tools/rust-ts-r0/src/baseline_identity.rs": "54d0a2c6059253878f84715487ca1bf5619c6bb630514f5c5021ae914fed8784",
+      "tools/rust-ts-r0/src/batch.rs": "1c51e7fb5b5a0760b7a81a80c42ad256891c883d4f78dd5dbc49f8d6da08fc71",
+      "tools/rust-ts-r0/src/captured.rs": "12c88307a5b456ca9a523780a251a21b6408fa6ec75cd5f7fbb8e18b783be859",
+      "tools/rust-ts-r0/src/captured_confinement.rs": "dff796f6e2d4d6c86481ed19f1566d5864b77a2e8852a3c35f4966ef9c96d6b0",
+      "tools/rust-ts-r0/src/captured_system_observations.rs": "baae941aad4ba967c41781936e8993b9c81227a344d46006926eac594acfb2fe",
+      "tools/rust-ts-r0/src/component_observations.rs": "7fcc9445d8f9450eb48f00995c9c8405778647250e39f4a2f9b9a3ac1cd008aa",
+      "tools/rust-ts-r0/src/configuration.rs": "fb17f1bc41e1732868f979130edc53c155c0617503bb4936ce41b580dd125af6",
+      "tools/rust-ts-r0/src/configured_resolution_observations.rs": "666e1042ee5f3ad2741059efb983fc452a32723b85b4288027966dae5e644047",
+      "tools/rust-ts-r0/src/configured_resolver.rs": "472a84da8e7db016b16356933300b8f10faafeb6c30c1bcaa3dedf50b0dfb49e",
+      "tools/rust-ts-r0/src/development.rs": "2594ec1d483d40c0201d2174df357feab53a6cebb0bcb11a34832db5355690ef",
+      "tools/rust-ts-r0/src/discovery_globs.rs": "f96373a98ca0f3578eff5df836558961f857cb87feb8dadce2e7290142e20684",
+      "tools/rust-ts-r0/src/discovery_resolution.rs": "0ff5ec3d06835f52f6315c0d334e905eed63014de2dd6b6c9a83d19a47ecc174",
+      "tools/rust-ts-r0/src/es5_helpers.rs": "ab932667c4dc89bd7c30fbdcdba4390b4cef5f4ce9b0b33436b9e625b831ae54",
+      "tools/rust-ts-r0/src/identity.rs": "cc9778a0024759cf4f93ea81944409e2235beefbfb253adcd1c66c14cafea882",
+      "tools/rust-ts-r0/src/input_identity.rs": "d1ce51bce46a56dd6977358a4dfaf7bced8bcc8a8956570915ccc31331119c95",
+      "tools/rust-ts-r0/src/javascript.rs": "e725c0071d962f7523129cc58cde8ca1fb3793652796c42a0e0a9f81256ee648",
+      "tools/rust-ts-r0/src/legacy_resolution.rs": "712c481101aed589b14e09e9aaf225aefd8823c5db867f122d9f654a33406f80",
+      "tools/rust-ts-r0/src/lib.rs": "0bf0b70f2e7af7f03c9fc4b9f1cb08b45b21ea05152ac5460a38df1d85098bdc",
+      "tools/rust-ts-r0/src/main.rs": "25a1291615c8acb08e31f7ba9354686ca5aceee1d8b82a12719c1c37bc39527a",
+      "tools/rust-ts-r0/src/native_program.rs": "e10e7209004e2f908efca08370f53166c7e41ebce06524dbff805b3af1915605",
+      "tools/rust-ts-r0/src/ordinary.rs": "4bc489e764906f4494d05c6f271e3a790366b0be5cb422f16fa64d2082cb055f",
+      "tools/rust-ts-r0/src/outline.rs": "131004bf44b9aa795869019fdd8a8fc77f9e6cc1628d88d20c7b75662880538e",
+      "tools/rust-ts-r0/src/parallel_observations.rs": "014e2b432971791d656e472f4eeb9774e89290b4f953943b48d056f599399b94",
+      "tools/rust-ts-r0/src/partition_observations.rs": "2005e4aa731bee3628b62fdd81e81d0137c1422a103a715f62ad28ef95adb98f",
+      "tools/rust-ts-r0/src/primitive_observations.rs": "2cc786f33a27916d19b86f611e1ec54880b99be80f5815733fd1bda1450ce543",
+      "tools/rust-ts-r0/src/qualified.rs": "d84b59f7e0b83aa3b2416618d6e9e567df1700e3ac0a0a6e1c433f4b4fc7a441",
+      "tools/rust-ts-r0/src/qualified_path_eligibility.rs": "7e7f8af71f9f73819bd5b0b7c9c95c12ef7021f9521dfc1c92aa1c559c4a4e4f",
+      "tools/rust-ts-r0/src/qualified_verification.rs": "446dc2dbcbcc7112fdfbd72e7e898ec83c16d6d507df77007261c4c3ecda68c8",
+      "tools/rust-ts-r0/src/receiver.rs": "806ef548b26f774b4169705a35175e8b37c49dc5cde8ba189047e77431614cd8",
+      "tools/rust-ts-r0/src/repository_discovery.rs": "717739c3d082ba24bdc103630ba8bf50a267b3d559a921e560f9efa190721bb0",
+      "tools/rust-ts-r0/src/retained_aliases.rs": "6bd510abf6f576a641470442c88c0a74b27adf2bbbf6c794502e3b80f4a84e5f",
+      "tools/rust-ts-r0/src/retained_discovery_observations.rs": "52044ae2e8f5c50754ace5643a98897267636baff8cf46a82392b384874badba",
+      "tools/rust-ts-r0/src/retained_manifest.rs": "8e05c71e88512a91aaccb295e996facc0cf521ecbaac4998078a57e8c2b0bd32",
+      "tools/rust-ts-r0/src/retained_scope.rs": "32f03f9c74d702b0b3d36636d7abe7b595f6c661c1e8fe453b99c15f135d119c",
+      "tools/rust-ts-r0/src/runtime_configuration.rs": "771790de1b01f7901ae51176a8a86bc438e6450fd6ee9126f0772d1440d8a62f",
+      "tools/rust-ts-r0/src/source_text.rs": "751df5eae15be107bca647666dd3cdada1fa47e81882f11969f91bc20a061a49",
+      "tools/rust-ts-r0/src/test_dynamic_imports.rs": "ea946beb80827f6b10dcc06d474e85416ee29466b1e68809d48fc59966cf3bf7",
+      "tools/rust-ts-r0/src/vendor/bun_1_4_3_glob.rs": "a4844a6ae8a856e80217ea1b4d3f52a388feea3ff5a8cca4893a48dc8660fb4f",
+      "tools/rust-ts-r0/src/wire.rs": "f66af715915d3d7c28bfdc60d1b7bd0c676b069c236197d840699c9922a89a2a",
+      "tools/rust-ts-r0/src/worker_observations.rs": "24c485fe4571419d1051544c92ac5d1214bd82b444488c74279ea9608053eaee",
+      "tools/rust-ts-r0/src/worker_response.rs": "fe6c2e86f9df9102dd7ce87e25c1b0441c598f587eb9fb469d6c09f17c770b48",
+      "tools/rust-ts-r0/tests/native_common_portability.rs": "90d946fc3d8b28b5fd67114df8044989ad994bd7dafb6fa7d0fac5eea94fb845",
+      "tools/rust-ts-r0/tests/native_development_flow.rs": "fa6588e0abe17359f47613288e53b1aba6f16569aad08f309d2da233b027e39a",
+      "tools/rust-ts-r0/tests/native_discovery_flow.rs": "b4f1a837a696fcdbfaaec9ff54600043cbe505624d7fbde840e59e17b566b9a9",
+      "tools/rust-ts-r0/tests/native_parallel_flow.rs": "6fcad597a64d670e12f961a8ad7a76949699654e177196186f2d98ad2c19dcff",
+      "tools/rust-ts-r0/tests/native_qualified_flow.rs": "2221cae6c131fb28935daeef2d4d9ac5205134f0f3bbb199f954605da5254077",
+      "tools/rust-ts-r0/tests/native_transport_flow.rs": "21429e0a65a4f53e7652a7a5f52ddec369311a011b253ea7bd79c9b1db4918ee",
+      "tools/rust-ts-r0/tests/support/legacy_identity_flow.rs": "8cfeec87ab325470d595f6acff6dd80a752f4dbe24b4aa11fdbc704a43e65226",
+      "tools/rust-ts-r0/tests/support/receiver_context.rs": "de8df94f730ef3dd65d592333cf81c31d21ffbb0ab66d5a4997608b142661d22",
+      "tools/rust-ts-r0/tests/support/retained_scope_flow.rs": "a200d368a945ac80adfa95afc427407158e2e30f110c8ad647efa060eb6f09da",
+      "tools/rust-ts-r0/tests/support/transport_process.rs": "a7e4d33e6472dd0502719a488a56a6eb50221ff48d990c716bf307facc838911",
+      "tools/rust-ts-r0/tests/unit/assembly.rs": "89e007ae29a10ed9f68608a04b409f003180a118b21e9c13aca08ea3ada96886",
+      "tools/rust-ts-r0/tests/unit/assembly_observations.rs": "db3b1ff144096208abb3613122a7dc89fabe80a04e6cb442af11764ffe30651d",
+      "tools/rust-ts-r0/tests/unit/captured.rs": "ea976b8a6f02108657cca27ad76f8f366b3d30f40c718faa57aa5a8b52f30e85",
+      "tools/rust-ts-r0/tests/unit/captured_system_observations.rs": "2e806f78bc90dc9020ab63ab3baa9f43bec136bacd6e04dd6266d00c4dd99219",
+      "tools/rust-ts-r0/tests/unit/configuration.rs": "e6d77361187b7f8f60f9081a771e6a506ae7742c91021a022ca98bb657698884",
+      "tools/rust-ts-r0/tests/unit/configured_resolution_observations.rs": "ffd2ba4de0b0a84d365ac8a1b7171949c6bb6968f1e6e64fb7cc2c2eaeee3f58",
+      "tools/rust-ts-r0/tests/unit/configured_resolver.rs": "b7abfc03c57531e485dee09303fc7461d0ff0cb67782bdf4ac9923f97879bd1b",
+      "tools/rust-ts-r0/tests/unit/declaration_root.rs": "9fc491663cb36b12ee4e6463b0a258aa59713f389a674d2870586689cffd07f0",
+      "tools/rust-ts-r0/tests/unit/discovery_globs.rs": "c500505bea9f91fe8b3afd1f107bf2394214f40113c21265a067b0be7a2ed3dd",
+      "tools/rust-ts-r0/tests/unit/discovery_resolution.rs": "13af4185a0948cb441b2d346bde208ff045bd4cb6a1fd43bbd4000b0834f44be",
+      "tools/rust-ts-r0/tests/unit/identity.rs": "1bfc89274ec591215bb46bf92393b87b6654785f927a04edf0d8eb1a06e0f340",
+      "tools/rust-ts-r0/tests/unit/input_identity.rs": "188022eb0522eaafba33800e91577968943bf7cd4642feab05a196f44cd78cf5",
+      "tools/rust-ts-r0/tests/unit/javascript.rs": "0d48790ca6a54ef5216bb3624ebba626a494fa60b1a6fcca656fa033d9a2b8d0",
+      "tools/rust-ts-r0/tests/unit/legacy_resolution.rs": "e69d247896f9f97a89fbb152e269f98a3d75dc1a5d7cbe651e4619743669f8b4",
+      "tools/rust-ts-r0/tests/unit/main_pass2_javascript.rs": "41cb482bd997e5af79512853fd3f962d5919ed4e84f59da0d6bfa22c78ac9298",
+      "tools/rust-ts-r0/tests/unit/main_tests.rs": "f584fefca8eba12f7eee3f54c85ae169e0e36d872e1806ef717384e12b6ed11d",
+      "tools/rust-ts-r0/tests/unit/native_program.rs": "76cb10c7753a5b6620b0489dd2577108aa4c8207158480a2f4d6a8be72429e1e",
+      "tools/rust-ts-r0/tests/unit/ordinary.rs": "25a132200192528a0ee8f9906cde8241c810e71b64e9230eff984d26b30226ba",
+      "tools/rust-ts-r0/tests/unit/outline.rs": "ce7b0b6466bff01ed977eb00ee1755199f0118ac30cf2f9248203053278c6d64",
+      "tools/rust-ts-r0/tests/unit/primitive_observations.rs": "671084898d40f18fd9035703d368005600cf2cfd8b0bd9d61ca5d3799bd20040",
+      "tools/rust-ts-r0/tests/unit/qualified.rs": "2266273d6a81d059ce206c4ca528ba0c8b6a419b7d1ccfa187e5cedbc35ce532",
+      "tools/rust-ts-r0/tests/unit/qualified_path_eligibility.rs": "d7b1b8d97243e8ac859b02ac86296fcb7bbb8ddcd789ad68ea98e0500da1d3a0",
+      "tools/rust-ts-r0/tests/unit/receiver.rs": "3d30041dd5111dbaed15d26e0a138786ce5a93358a034a162678d3e5522cbeb4",
+      "tools/rust-ts-r0/tests/unit/repository_discovery.rs": "45a3c7dd865590c6b1388b12f557432ac84ee89990032379c9a23e3f26e15165",
+      "tools/rust-ts-r0/tests/unit/retained_aliases.rs": "a6f6fcdb37945141916b488fa1182f82f6b0a6468387eba0f6e6c621378c637d",
+      "tools/rust-ts-r0/tests/unit/retained_discovery_observations.rs": "bf6ab9a3e977179ffc58efb0bab4fc16fe9e043977b8ddaa050dc076f1be73d5",
+      "tools/rust-ts-r0/tests/unit/runtime_configuration.rs": "057b674da44a79bcf44366ac68583051baa0e3b7a9672e937b1e7ff2fcbc4c8c",
+      "tools/rust-ts-r0/tests/unit/source_component.rs": "506fd9edce80663c4a2ae205c09c2f8a6eeb45282c83b11f81c09c5c892b6c9d",
+      "tools/rust-ts-r0/tests/unit/source_text.rs": "98be86299947fb17276f7107832ee10a257a274151152e52a11ed446f808adfd",
+      "tools/rust-ts-r0/tests/unit/worker_observations.rs": "7fd38aa18ae653d9b20b929fb4c7b894051530011aa0389cc88817d059f1d0a8",
+      "tools/rust-ts-r0/tests/unit/worker_response.rs": "8b9c91df7ddaf7d49b2e84ccaa8cb44fa4753efa609e940fbdeefa4ae87b464c"
+    },
+    "helper_dependencies": {
+      "additional_digest_dispositions.py": {
+        "sha256": "9138a21378ea488d66e1ab1b129b9ab0f14b5ef1b3d92e43460184b6c1005cce",
+        "bytes": 9394
+      },
+      "assess_final.py": {
+        "sha256": "d0d7e39ebbe11ebfb46d86ea74935f85b39923058a27dca0f5a008f76962a3fa",
+        "bytes": 38275
+      },
+      "check_protocol.py": {
+        "sha256": "adaa7927379f27f363550d6efb0d5e19fd39b0415d8da459c59559a22130c7c2",
+        "bytes": 1681
+      },
+      "configuration_6046_disposition.py": {
+        "sha256": "1eb4cabe6a5a7de5d027744b5f43c482f38e036d3129758b0ef9e1419bd62374",
+        "bytes": 13012
+      },
+      "final_join.py": {
+        "sha256": "e0b6bc005eb72facb4b3175b6fe589516ebd73ee99721ce81e2b66923232e26b",
+        "bytes": 5580
+      },
+      "nonqualified_carriers.py": {
+        "sha256": "8572cd6abd4457cd36876e00fed528b0e8b19fc29b4ba918472ec7ef178a098d",
+        "bytes": 30190
+      },
+      "physical_system_carrier.py": {
+        "sha256": "34d4bddf8a4fe5467779f8d3d3353d434816e8762f0d7867c48d5db04167cf4d",
+        "bytes": 5251
+      },
+      "poison_controls.py": {
+        "sha256": "746b6120d7b23b2dd272d07612a9d56596de23aa4bcbfb0c706ada91177c11a5",
+        "bytes": 6129
+      },
+      "qualified_carriers.py": {
+        "sha256": "2a26d2859f4ad0c3a5fcae982962d35c5edd8b55f385c82c6bd5d67bdd38d31b",
+        "bytes": 28615
+      },
+      "raw_compare.py": {
+        "sha256": "52b62e26ec0e53cb74e07697b444c665dbd9cc15dacf5a0d1f67b57c891d0993",
+        "bytes": 7559
+      },
+      "remaining_carriers.py": {
+        "sha256": "e1b98db92f75411057812209c6b7b58573f1953180ca0d3a89062a5fb3b4db09",
+        "bytes": 32610
+      },
+      "token_inputs.py": {
+        "sha256": "a5eccbd3094532ef4951efead383de39bc0bdd3a647084f740021f0658beec67",
+        "bytes": 6052
+      }
+    },
+    "kind": "WINDOWS_PUBLIC_FIELDS_PREQUERY_FREEZE",
+    "public_reader_sha256": "daed5c0d5e02e747a627a6b2e4f49e9818d4ce2eeb09f294ebdc952ca65c8a91",
+    "adapter_sha256": "22df9e92029a23153322e241248991510f9f045b796b4b5a72cb08c4c368989c",
+    "shared_token_helper_reader_sha256": "c45fae9dae9a2cce5ced81fafa1aebf2e2d88fef6f3a792e7b9fe32218e5816c",
+    "variants": [
+      {
+        "function": "load_public_lifecycle",
+        "original_sha256": "10d41a9e524f62b8b597aa5fb0c2d6c6c4e1cd61e9bc893a219be6aa004de312",
+        "variant_sha256": "8082b51bb95f89604fb775485ae0c6ea944db53dc98250903d5da63e8c4302b4",
+        "source_ast_exactly_restorable": true,
+        "byte_identical_forwarder": false,
+        "full_diff": "--- Git33/load_public_lifecycle\n+++ supplement/load_public_lifecycle\n@@ -10,7 +10,7 @@\n     receipts=binding['actual_process_receipts'];require(receipts and len({x['path'] for x in receipts})==len(receipts),'actual process receipt inventory absent/duplicate')\n     frames={}\n     for receipt in receipts:\n-        path=folder/receipt['path'].rsplit('/',1)[-1];frame=read(path);require(receipt['frame_id']==digest(frame) and receipt['process_outcome_id']==digest(frame['outcome']),'actual process frame receipt differs');process(frame['outcome']);frames[path.name]=json.loads(frame['outcome']['stdout']) if receipt['native_c1'] else frame['outcome'];refs.append(pin(path))\n+        path=owned_frame(host,folder,receipt['path'],receipts);frame=read(path);require(receipt['frame_id']==digest(frame) and receipt['process_outcome_id']==digest(frame['outcome']),'actual process frame receipt differs');process(frame['outcome']);frames[path.name]=json.loads(frame['outcome']['stdout']) if receipt['native_c1'] else frame['outcome'];refs.append(pin(path))\n     require(observed.get('global_admission_inferred') is False,'global admission claim')\n     if kind=='index-store':\n         request=read(folder/'analysis-request.json');template(request,prepared);batch=frames['index-process.json'];bound=batch_bound(batch,request,host)\n",
+        "module": "qualified_carriers",
+        "git_source_sha256": "2a26d2859f4ad0c3a5fcae982962d35c5edd8b55f385c82c6bd5d67bdd38d31b",
+        "git_source": "55142c1cfcc29b96a6b8e228a7e7c12192eefe43:tools/rust-ts-r0/qualification/property_assessor/qualified_carriers.py"
+      },
+      {
+        "function": "public_verify",
+        "original_sha256": "38629145912a82e3104d92abdca585f3c77025096ceb4fc36eb083db54d520dc",
+        "variant_sha256": "2e2c07fff4181dc692c61d3d610e45c79349075b5e8a910c41a126d0ad6b21c9",
+        "source_ast_exactly_restorable": true,
+        "byte_identical_forwarder": false,
+        "full_diff": "--- Git33/public_verify\n+++ supplement/public_verify\n@@ -5,12 +5,12 @@\n     collector=read(out/'consumer-result.json');bridge=read(out/'bridge-evidence.json');observed=collector['observed'];binding=bridge['binding']\n     require(bridge['lifecycle_observed']==observed and binding['source_recipe_id']==digest(prepared) and binding['producer_artifact_id']=='sha256:'+host['fixture']['artifact_sha256'] and binding['sdk_input_id']==digest(host['sdk']) and binding['capture_stream_sha256']==prepared['source_capture_stream_sha256'],'full public collector binding differs')\n     require(observed['consumer_kind']=='t00-public-working-tree-admission-v1' and observed['source_baseline']=='3e94997fcbefa72ad4d49b2cad180ee79b7c0a9b' and observed['consumer_artifact_sha256']==host['fixture']['public_consumer_artifact_sha256'],'full public consumer identity differs')\n-    require(binding['consumer_artifact_sha256']==observed['consumer_artifact_sha256'] and observed['repository_root']==prepared['repository_root'],'full public actual repository/consumer differs')\n+    require(binding['consumer_artifact_sha256']==observed['consumer_artifact_sha256'] and owned_equal(observed['repository_root'],prepared['repository_root']),'full public actual repository/consumer differs')\n     evidence=read(folder/'working-tree-actual-evidence.json');projection=read(folder/'working-tree-rust-projection.json');require(projection==observed['portable_projection'],'full public Rust projection substituted')\n     require(evidence['sdk_descriptor']==host['sdk'] and evidence['probe_artifact_sha256']==host['fixture']['artifact_sha256'] and evidence['collector_provenance']['consumer_artifact_sha256']==host['fixture']['public_consumer_artifact_sha256'],'full public source/artifact context differs')\n     receipts=binding['actual_process_receipts'];require(receipts and len({r['path'] for r in receipts})==len(receipts),'full public receipts absent/duplicate');frames={};refs=[pin(out/n) for n in ('consumer-result.json','bridge-evidence.json')]\n     for receipt in receipts:\n-        p=folder/receipt['path'].rsplit('/',1)[-1];frame=read(p);q.process(frame['outcome']);require(receipt['frame_id']==digest(frame) and receipt['process_outcome_id']==digest(frame['outcome']),'full public process receipt substituted')\n+        p=owned_frame(host,folder,receipt['path'],receipts);frame=read(p);q.process(frame['outcome']);require(receipt['frame_id']==digest(frame) and receipt['process_outcome_id']==digest(frame['outcome']),'full public process receipt substituted')\n         require(frame['cwd']==observed['repository_root'] and type(receipt['native_c1']) is bool and receipt['native_c1']==(frame['argv'][0]==host['fixture']['artifact_path']),'full public process context/artifact differs');frames[p.name]=frame;refs.append(pin(p))\n     for name,field,template in [('ordinary-index','ordinary_index','index_snapshot_template'),('qualified-selected','qualified_selected','qualified_selected_template'),('qualified-broad','qualified_broad','qualified_broad_template')]:\n         request=read(folder/(name+'-request.json'));wanted=dict(prepared[template],id='public-verify:'+name);API.verify_request_template(request,wanted);require(request['id']==wanted['id'],'full public profile request ID differs')\n",
+        "module": "remaining_carriers",
+        "git_source_sha256": "e1b98db92f75411057812209c6b7b58573f1953180ca0d3a89062a5fb3b4db09",
+        "git_source": "55142c1cfcc29b96a6b8e228a7e7c12192eefe43:tools/rust-ts-r0/qualification/property_assessor/remaining_carriers.py"
+      },
+      {
+        "function": "native_process_binding",
+        "original_sha256": "8d509002bbbbf93daedbb2ec86d0cae61983cc186a2cde2e6d32d27424b0417d",
+        "variant_sha256": "5a64db2e8c65f9ce245acb15ddb80cc378ad27ec20bed30edd47ff7a03fd1b08",
+        "source_ast_exactly_restorable": true,
+        "byte_identical_forwarder": false,
+        "full_diff": "--- Git33/native_process_binding\n+++ supplement/native_process_binding\n@@ -4,5 +4,5 @@\n     require(len(matches)==1 and matches[0]['native_c1'] is True,'mandatory native profile was not run by actual C1: '+name)\n     receipt=matches[0];require(receipt['frame_id']==digest(frame) and receipt['process_outcome_id']==digest(frame['outcome']),'mandatory native process receipt differs: '+name);q.process(frame['outcome'])\n     expected=[host['fixture']['artifact_path']]+([mode] if mode else [])+[prepared['case_root']+'/'+name+'-request.json']+([host['fixture']['sdk_path']] if sdk else [])\n-    require(frame['argv']==expected and frame['cwd']==prepared['repository_root'],'mandatory native artifact/request/SDK argv differs: '+name)\n+    require(owned_argv(frame['argv'],expected,1+int(mode is not None)) and owned_equal(frame['cwd'],prepared['repository_root']),'mandatory native artifact/request/SDK argv differs: '+name)\n     return json.loads(frame['outcome']['stdout'])",
+        "module": "remaining_carriers",
+        "git_source_sha256": "e1b98db92f75411057812209c6b7b58573f1953180ca0d3a89062a5fb3b4db09",
+        "git_source": "55142c1cfcc29b96a6b8e228a7e7c12192eefe43:tools/rust-ts-r0/qualification/property_assessor/remaining_carriers.py"
+      },
+      {
+        "function": "identity_support",
+        "original_sha256": "d6bfe8f97d05062ab01491a0f0af931fcd7cd3dda17df0e01d1ccb32464a67e8",
+        "variant_sha256": "fbb05f65adf615ed02053456c5dae6aefd837952e4f8baaf15151f965b5c51f7",
+        "source_ast_exactly_restorable": true,
+        "byte_identical_forwarder": false,
+        "full_diff": "--- Git33/identity_support\n+++ supplement/identity_support\n@@ -3,7 +3,7 @@\n     contexts=[];refs=[]\n     for name in ('before','subject','after'):\n         folder=base/name;frame=read(folder/'invocation.json');q.process(frame['outcome']);request=read(folder/'request.json');sdk=read(folder/'sdk.json')\n-        require(len(frame['argv'])==4 and frame['argv'][1]=='--batch' and frame['argv'][2].endswith('/'+name+'/request.json') and frame['argv'][3].endswith('/'+name+'/sdk.json'),'identity batch invocation context differs')\n+        require(len(frame['argv'])==4 and frame['argv'][1]=='--batch' and owned_equal(frame['argv'][2],owned_native(folder/'request.json')) and owned_equal(frame['argv'][3],owned_native(folder/'sdk.json')),'identity batch invocation context differs')\n         require(frame['argv'][0]==host['fixture']['artifact_path'],'identity batch executable differs')\n         batch=json.loads(frame['outcome']['stdout']);context=dict(host,sdk=sdk);bound=q.batch_bound(batch,request,context);require(not bound['refused'],'identity batch refused')\n         wanted=copy.deepcopy(template)\n",
+        "module": "remaining_carriers",
+        "git_source_sha256": "e1b98db92f75411057812209c6b7b58573f1953180ca0d3a89062a5fb3b4db09",
+        "git_source": "55142c1cfcc29b96a6b8e228a7e7c12192eefe43:tools/rust-ts-r0/qualification/property_assessor/remaining_carriers.py"
+      },
+      {
+        "function": "legacy_one",
+        "original_sha256": "a69f40e1418856b3a5cb50fb46f7e1a0ebb03db44db776dd3094a22bc51899f3",
+        "variant_sha256": "281b613c7244ecf17dd53a26f0371700ac16d1827bedacc256eeed1c3794f5da",
+        "source_ast_exactly_restorable": true,
+        "byte_identical_forwarder": false,
+        "full_diff": "--- Git33/legacy_one\n+++ supplement/legacy_one\n@@ -1,7 +1,7 @@\n def legacy_one(host,recipe,base,ordinal):\n     raw,request,refs=API.read_process(base/f'observation-{ordinal}-process.json',host,request_file=base/f'observation-{ordinal}-request.json')\n     assert request['operation']=='baseline_analyzer_identity' and raw['identity_scope']=='baseline_3e94997f_implementation_and_compiler_bytes' and raw['compiler_executed'] is False\n-    assert request['repository_root'].endswith(f'/implementation-{ordinal}') and request['compiler_package_root'].endswith(f'/compiler-{ordinal}')\n+    assert owned_separators(request['repository_root']).endswith(f'/implementation-{ordinal}') and owned_separators(request['compiler_package_root']).endswith(f'/compiler-{ordinal}')\n     binding=API.read(str(base/'input-binding.json'));assert binding['sha256']==host['fixture']['legacy_identity_inputs_sha256'] and binding['baseline_revision']==recipe['baseline_revision']\n     assert raw['executed'] is True and raw['global_admission_inferred'] is False\n     complete=host.get('legacy_inputs');assert complete is not None,'full pinned legacy identity inputs unavailable'\n",
+        "module": "nonqualified_carriers",
+        "git_source_sha256": "8572cd6abd4457cd36876e00fed528b0e8b19fc29b4ba918472ec7ef178a098d",
+        "git_source": "55142c1cfcc29b96a6b8e228a7e7c12192eefe43:tools/rust-ts-r0/qualification/property_assessor/nonqualified_carriers.py"
+      },
+      {
+        "function": "public_base_binding",
+        "original_sha256": "25affce0aa1acd9115c5e1b84734ad1e3f5b1e89a1ccdfb79d9936d1152fec53",
+        "variant_sha256": "25affce0aa1acd9115c5e1b84734ad1e3f5b1e89a1ccdfb79d9936d1152fec53",
+        "source_ast_exactly_restorable": true,
+        "byte_identical_forwarder": true,
+        "full_diff": "",
+        "module": "remaining_carriers",
+        "git_source_sha256": "e1b98db92f75411057812209c6b7b58573f1953180ca0d3a89062a5fb3b4db09",
+        "git_source": "55142c1cfcc29b96a6b8e228a7e7c12192eefe43:tools/rust-ts-r0/qualification/property_assessor/remaining_carriers.py"
+      },
+      {
+        "function": "legacy",
+        "original_sha256": "3405574f848653de07bc3ef781fb7811b5ea463e2b9cb9d2e95653291737b165",
+        "variant_sha256": "3405574f848653de07bc3ef781fb7811b5ea463e2b9cb9d2e95653291737b165",
+        "source_ast_exactly_restorable": true,
+        "byte_identical_forwarder": true,
+        "full_diff": "",
+        "module": "nonqualified_carriers",
+        "git_source_sha256": "8572cd6abd4457cd36876e00fed528b0e8b19fc29b4ba918472ec7ef178a098d",
+        "git_source": "55142c1cfcc29b96a6b8e228a7e7c12192eefe43:tools/rust-ts-r0/qualification/property_assessor/nonqualified_carriers.py"
+      }
+    ],
+    "public_coordinates": [
+      [
+        0,
+        1
+      ],
+      [
+        1,
+        1
+      ],
+      [
+        229,
+        0
+      ],
+      [
+        233,
+        1
+      ],
+      [
+        233,
+        2
+      ],
+      [
+        236,
+        0
+      ],
+      [
+        236,
+        1
+      ],
+      [
+        236,
+        2
+      ],
+      [
+        237,
+        1
+      ],
+      [
+        237,
+        2
+      ]
+    ],
+    "public_support_ids": [
+      "IDENTITY::I-relocation",
+      "IDENTITY::I-request-separation",
+      "IDENTITY::complete-baseline-specimen"
+    ],
+    "normalization_scope": "Only preregistered path predicates in five segments; two byte-identical dependency forwarders",
+    "public_registration_template": {
+      "public_reader_sha256": "daed5c0d5e02e747a627a6b2e4f49e9818d4ce2eeb09f294ebdc952ca65c8a91",
+      "public_coordinates": "[[0,1],[1,1],[229,0],[233,1],[233,2],[236,0],[236,1],[236,2],[237,1],[237,2]]",
+      "public_support_ids": "[\"IDENTITY::I-relocation\",\"IDENTITY::I-request-separation\",\"IDENTITY::complete-baseline-specimen\"]"
+    },
+    "frozen_scan_scope": "Seven named carrier segments only; not an independent audit of139 source files",
+    "dependency_bindings": {
+      "remaining_carriers.public_base_binding": "variant native_process_binding",
+      "nonqualified_carriers.legacy": "variant legacy_one",
+      "API": "Entry dispatcher binds exact current original configure(api) into every copied namespace"
+    },
+    "readback_head": "29aac37689bc3c57e5e31e415a99bb19975289e4",
+    "readback_status": ""
+  },
+  "coordinates": [
+    [
+      0,
+      1
+    ],
+    [
+      1,
+      1
+    ],
+    [
+      229,
+      0
+    ],
+    [
+      233,
+      1
+    ],
+    [
+      233,
+      2
+    ],
+    [
+      236,
+      0
+    ],
+    [
+      236,
+      1
+    ],
+    [
+      236,
+      2
+    ],
+    [
+      237,
+      1
+    ],
+    [
+      237,
+      2
+    ]
+  ],
+  "support_ids": [
+    "IDENTITY::I-relocation",
+    "IDENTITY::I-request-separation",
+    "IDENTITY::complete-baseline-specimen"
+  ],
+  "native_queries": 0,
+  "qualified": false,
+  "qualification_credit": 0,
+  "R0_decision": null
+}

@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "kind": "WINDOWS_R0_PUBLIC_INPUT_BUNDLE",
+  "source_head": "55142c1cfcc29b96a6b8e228a7e7c12192eefe43",
+  "tooling_head": "29aac37689bc3c57e5e31e415a99bb19975289e4",
+  "campaign_id": "c5-win551-20261129",
+  "files": {
+    "native-review.json": "7b8cdddc9753e441cefe28a7ab6fb4eec878800aa09a9791e40c73ee951bddf3",
+    "protocol.json.gz": "a349cc1e414b1f6940cf0cb9b2461380ad7c2c6e89721921dd3ecb48d936f12f",
+    "windows-envelope.json": "37a9accc86b8d5c1a8bb356f2373dcf322cba016bfe1dc2beefbe2dfb0ac9503"
+  }
+}
