@@ -22,6 +22,82 @@ REPO = HERE.parents[2]
 PUBLIC_READER = 'tools/rust-ts-r0/qualification/windows_public_fields.py'
 
 
+def synthetic_directory_observations(names, native_raw_root):
+    """Declared Windows API records for synthetic transport tests, never native proof."""
+    from pathlib import PurePosixPath
+    directories = {'raw'} | {str(parent) for name in names if name not in {a.DIRECTORY_OBSERVATIONS, 'ARCHIVE-LINKS.json'}
+                             for parent in PurePosixPath(name).parents if str(parent) != '.'}
+    records = []
+    for index, name in enumerate(sorted(directories)):
+        root = name.split('/')[0]
+        native = (native_raw_root.replace('\\', '/') if root == 'raw' else 'C:/synthetic-only/windows-control/campaign') + name[len(root):]
+        fields = {'mode': 0o40777, 'device': 1, 'inode': index + 1, 'size': 0, 'mtime_ns': 100,
+                  'ctime_ns': 90, 'file_attributes': 0x10, 'reparse_tag': 0}
+        for phase_index, phase in enumerate(('discovery', 'before_enumeration', 'after_enumeration')):
+            started = index * 100 + phase_index * 10
+            records.append({'archive_path': name, 'native_path': native, 'phase': phase,
+                            'path_observation': {'api': 'Path.lstat', 'started_ns': started,
+                                                 'finished_ns': started + 1, 'stat': dict(fields)},
+                            'authoritative_observation': {'api': 'CreateFileW/GetFileInformationByHandleEx',
+                                'capture_boundary': 'successful_handle_open', 'ctime_meaning': 'CreationTime',
+                                'started_ns': started + 2, 'finished_ns': started + 3, 'stat': dict(fields)}})
+    return {**a.DIRECTORY_OBSERVATION_CONTRACT, 'directories': sorted(directories), 'observations': records}
+
+
+class DirectoryObservationContract(unittest.TestCase):
+    def setUp(self):
+        self.names = ['raw/child/file.json', 'control/acquisition-state.json', a.DIRECTORY_OBSERVATIONS]
+        self.native = 'C:/synthetic-only/windows-raw/campaign'
+        self.valid = synthetic_directory_observations(self.names, self.native)
+
+    def check(self, value):
+        return a.validate_directory_observations(value, self.names, self.native)
+
+    def test_full_eight_field_sensitivity_before_and_after_with_high_attribute_bit(self):
+        self.check(self.valid)
+        for field in sorted(a.DIRECTORY_STAT_FIELDS):
+            for phase in ('before_enumeration', 'after_enumeration'):
+                value = copy.deepcopy(self.valid)
+                row = next(row for row in value['observations'] if row['archive_path'] == 'raw' and row['phase'] == phase)
+                row['authoritative_observation']['stat'][field] += 0x10000000 if field in {'file_attributes', 'reparse_tag'} else 1
+                with self.subTest(field=field, phase=phase), self.assertRaisesRegex(ValueError, 'directory observation'):
+                    self.check(value)
+
+    def test_raw_attribute_changes_are_diagnostics_preserved_verbatim(self):
+        value = copy.deepcopy(self.valid)
+        value['observations'][0]['path_observation']['stat']['file_attributes'] = 0x10000010
+        before = copy.deepcopy(value)
+        self.assertIs(self.check(value), value)
+        self.assertEqual(value, before)
+
+    def test_missing_malformed_duplicate_and_foreign_observation_contracts_are_refused(self):
+        variants = []
+        for key, replacement in [('schema_version', 2), ('schema_version', True), ('kind', 'foreign'),
+                                 ('comparison', 'masked'), ('directories', []), ('observations', [])]:
+            value = copy.deepcopy(self.valid); value[key] = replacement; variants.append(value)
+        for key, replacement in [('api', 'Path.lstat'), ('capture_boundary', 'path_lstat'),
+                                 ('ctime_meaning', 'ChangeTime'), ('started_ns', True), ('finished_ns', -1), ('stat', {})]:
+            value = copy.deepcopy(self.valid); value['observations'][0]['authoritative_observation'][key] = replacement; variants.append(value)
+        value = copy.deepcopy(self.valid); value['observations'][0]['authoritative_observation']['error'] = 'query failed'; variants.append(value)
+        value = copy.deepcopy(self.valid); value['observations'].pop(); variants.append(value)
+        value = copy.deepcopy(self.valid); value['observations'].append(copy.deepcopy(value['observations'][0])); variants.append(value)
+        value = copy.deepcopy(self.valid); value['directories'].append(value['directories'][0]); variants.append(value)
+        value = copy.deepcopy(self.valid); value['observations'][0]['phase'] = 'foreign'; variants.append(value)
+        value = copy.deepcopy(self.valid); value['observations'][0]['native_path'] += '/foreign'; variants.append(value)
+        value = copy.deepcopy(self.valid); value['observations'][0]['path_observation']['stat']['inode'] = True; variants.append(value)
+        for index, value in enumerate(variants):
+            with self.subTest(index=index), self.assertRaisesRegex(ValueError, 'directory observation'):
+                self.check(value)
+
+    def test_virtual_metadata_control_does_not_require_a_physical_snapshot(self):
+        names = ['raw/file.json', a.DIRECTORY_OBSERVATIONS, 'ARCHIVE-LINKS.json']
+        value = synthetic_directory_observations(names, self.native)
+        self.assertEqual(value['directories'], ['raw'])
+        a.validate_directory_observations(value, names, self.native)
+        with self.assertRaisesRegex(ValueError, 'directory observation.*coverage'):
+            a.validate_directory_observations(value, names + ['control/physical.json'], self.native)
+
+
 def synthetic_code_checkout(destination):
     """Exact shipped bytes in a distinct temporary Git checkout, never admission."""
     destination.mkdir()
@@ -190,7 +266,7 @@ class LocalWriteBoundary(unittest.TestCase):
 class SyntheticTransport(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.source_tmp = tempfile.TemporaryDirectory(prefix='genuine-source3309-test-')
+        cls.source_tmp = tempfile.TemporaryDirectory(prefix='genuine-source2d1d9f9e-test-')
         cls.addClassCleanup(cls.source_tmp.cleanup)
         cls.source_tree = Path(cls.source_tmp.name).resolve()
         archive = subprocess.check_output(['git', '-C', str(REPO), 'archive', a.SOURCE])
@@ -217,7 +293,16 @@ class SyntheticTransport(unittest.TestCase):
         self.output = self.root / 'transport'
         self.inventory = self.root / 'inventory.json'
         self.build_fixture()
+        self.observation_path = self.export / a.DIRECTORY_OBSERVATIONS
+        self.reenroll_synthetic_directory_observations()
         self.repin()
+
+    def reenroll_synthetic_directory_observations(self):
+        names = list(a.tree(self.export))
+        links = self.export/'ARCHIVE-LINKS.json'
+        if links.exists():
+            names.extend(row['archive_path'] for row in json.loads(links.read_bytes())['links'])
+        self.observation_path.write_text(json.dumps(synthetic_directory_observations(names, self.native)))
 
     def save(self, name, value):
         path = self.raw / name
@@ -324,6 +409,21 @@ class SyntheticTransport(unittest.TestCase):
         spec[field] = value
         self.inventory.write_text(json.dumps(spec))
         self.inventory_sha = a.digest(self.inventory.read_bytes())
+
+    def test_directory_observation_contract_missing_is_refused_before_transport(self):
+        self.observation_path.unlink()
+        self.repin()
+        with self.assertRaisesRegex(ValueError, 'directory observation'):
+            self.run_adapter()
+        self.assertFalse(self.output.exists())
+
+    def test_corrupt_directory_observation_is_refused_even_with_reenrolled_inventory(self):
+        value = json.loads(self.observation_path.read_bytes())
+        value['observations'][0]['authoritative_observation']['stat']['file_attributes'] ^= 0x10000000
+        self.observation_path.write_text(json.dumps(value)); self.repin()
+        with self.assertRaisesRegex(ValueError, 'directory observation'):
+            self.run_adapter()
+        self.assertFalse(self.output.exists())
 
     def test_byte_identical_transport_and_rename_only_sidecars(self):
         before = a.tree(self.export)
@@ -534,6 +634,7 @@ class SyntheticTransport(unittest.TestCase):
             'native_path': self.captured('supplement-evidence/public/invocations/example/input'),
             'target': 'C:\\captured\\fixture', 'link_type': 'junction', 'capture_stable': True,
             'stat': {key: 0 for key in ('mode', 'device', 'inode', 'size', 'mtime_ns', 'ctime_ns', 'file_attributes', 'reparse_tag')}}]}))
+        self.reenroll_synthetic_directory_observations()
         self.repin()
         self.run_adapter()
         self.assertEqual(path.read_bytes(), (self.output / 'ARCHIVE-LINKS.json').read_bytes())
@@ -700,7 +801,7 @@ class SyntheticTransport(unittest.TestCase):
         import gzip
         import run_windows_milestone as milestone
         compressed = (HERE / 'windows-token-fields-test-protocol.json.gz').read_bytes()
-        self.assertEqual(a.digest(compressed), '7673e9356d9fdc366b13419c03b04635e97c8dd1900da2166a3bf1fa72a4199e')
+        self.assertEqual(a.digest(compressed), '94eb2d6f0f736b4f69c8987a6af0f45bc312725fcc90bcd0db5970631dbe57d2')
         protocol_raw = gzip.decompress(compressed)
         self.assertEqual(a.digest(protocol_raw), a.PROTOCOL)
         protocol = self.root / 'protocol.json'
@@ -899,6 +1000,7 @@ class SyntheticTransport(unittest.TestCase):
                 'stat': {key: 0 for key in ('mode', 'device', 'inode', 'size', 'mtime_ns', 'ctime_ns', 'file_attributes', 'reparse_tag')}}
         (self.export / 'ARCHIVE-LINKS.json').write_text(json.dumps({'schema_version': 1,
             'representation': 'lexical_links', 'targets_read': False, 'native_links_in_zip': False, 'links': [link]}))
+        self.reenroll_synthetic_directory_observations()
         self.repin()
         with self.assertRaisesRegex(ValueError, 'namespace'):
             self.run_adapter()

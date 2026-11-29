@@ -5,6 +5,7 @@ review is an owner's attestation, not independent proof of prior correctness.
 The producer stays unchanged. The separately enrolled tooling supplies the collector.
 """
 import argparse
+import ctypes
 import gzip
 import hashlib
 import io
@@ -22,9 +23,10 @@ import time
 import urllib.error
 import urllib.request
 import zipfile
+from typing import NamedTuple
 
-SOURCE = '2906c05f2bf23dd21321a2b49c57d25e676ebba2'
-PROTOCOL = '338057907c8c2ffd3e83795eb3deada7b11cc000039b7ec97fb3b41103f08ccd'
+SOURCE = '2d1d9f9efd09eb71a7c45a1d0a69123499a221e9'
+PROTOCOL = '5544eb66e8ae14342c1179dc574cbcf7249f489c691e2fe34c0dced123d39bdb'
 SDK = 'f57257876a383d13839a94adefb42b3d40bad2e93489a0f1a5ab29f045f139e5'
 AUTHORITY = 'owner-reviewed-macos-linux-authorizes-windows-observation'
 REPOSITORY = 'hoklims/semctx'
@@ -41,6 +43,9 @@ QUALIFICATION = 'tools/rust-ts-r0/qualification'
 MAX_JSON = 2 * 1024 * 1024
 MAX_PROTOCOL = 16 * 1024 * 1024
 MAX_ARCHIVE = 256 * 1024 * 1024
+DIRECTORY_OBSERVATIONS = 'control/archive-directory-observations.json'
+DIRECTORY_OBSERVATION_CONTRACT = {'schema_version': 1, 'kind': 'ARCHIVE_DIRECTORY_OBSERVATIONS',
+                                  'comparison': 'all_eight_fields_within_authoritative_api'}
 BOOTSTRAP = '''import pathlib,runpy,sys
 directory=pathlib.Path(sys.argv[1]);script=pathlib.Path(sys.argv[2])
 assert script.is_file()
@@ -417,6 +422,86 @@ def archive_stat(value):
             'reparse_tag': getattr(value, 'st_reparse_tag', 0)}
 
 
+class DirectorySnapshot(NamedTuple):
+    st_mode: int
+    st_dev: int
+    st_ino: int
+    st_size: int
+    st_mtime_ns: int
+    st_ctime_ns: int
+    st_file_attributes: int
+    st_reparse_tag: int
+
+
+# Fixed-width Windows ABI types: c_long is not a Windows LONG on every host.
+class FileBasicInfo(ctypes.Structure):
+    _fields_ = [(name, ctypes.c_int64) for name in
+                ('CreationTime', 'LastAccessTime', 'LastWriteTime', 'ChangeTime')] + [('FileAttributes', ctypes.c_uint32)]
+
+
+class FileStandardInfo(ctypes.Structure):
+    _fields_ = [('AllocationSize', ctypes.c_int64), ('EndOfFile', ctypes.c_int64),
+                ('NumberOfLinks', ctypes.c_uint32), ('DeletePending', ctypes.c_ubyte), ('Directory', ctypes.c_ubyte)]
+
+
+class FileAttributeTagInfo(ctypes.Structure):
+    _fields_ = [('FileAttributes', ctypes.c_uint32), ('ReparseTag', ctypes.c_uint32)]
+
+
+class FileIdInfo(ctypes.Structure):
+    _fields_ = [('VolumeSerialNumber', ctypes.c_uint64), ('FileId', ctypes.c_ubyte * 16)]
+
+
+def windows_directory_api():
+    api = ctypes.WinDLL('kernel32', use_last_error=True)
+    api.CreateFileW.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p,
+                               ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p]
+    api.CreateFileW.restype = ctypes.c_void_p
+    api.GetFileInformationByHandleEx.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32]
+    api.GetFileInformationByHandleEx.restype = ctypes.c_int
+    api.CloseHandle.argtypes = [ctypes.c_void_p]
+    api.CloseHandle.restype = ctypes.c_int
+    return api
+
+
+def directory_snapshot(path):
+    """Fresh no-follow pathname open; all eight fields come from this handle.
+
+    The authoritative capture boundary is the successful CreateFileW open.
+    ctime means CreationTime (the prior lstat contract), not ChangeTime.
+    No path-lstat field is merged into or normalized against this surface.
+    """
+    if os.name != 'nt':
+        return path.lstat()
+    # OPEN_REPARSE_POINT protects only the leaf; reject lexical ancestors too.
+    no_links(path.parent)
+    api = windows_directory_api()
+    handle = api.CreateFileW(str(path), 0x80, 0x1 | 0x2 | 0x4, None, 3, 0x00200000 | 0x02000000, None)
+    if handle == ctypes.c_void_p(-1).value:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        values = []
+        for kind, shape in [(0, FileBasicInfo), (1, FileStandardInfo), (9, FileAttributeTagInfo), (18, FileIdInfo)]:
+            value = shape()
+            if not api.GetFileInformationByHandleEx(handle, kind, ctypes.byref(value), ctypes.sizeof(value)):
+                raise ctypes.WinError(ctypes.get_last_error())
+            values.append(value)
+        basic, standard, tag, identity = values
+        require(basic.FileAttributes == tag.FileAttributes, 'directory handle attribute queries disagree')
+        require(standard.Directory and basic.FileAttributes & 0x10, 'directory handle required')
+        require(not basic.FileAttributes & 0x400 and tag.ReparseTag == 0, 'link/reparse directory handle refused')
+        mode = stat.S_IFDIR | 0o444 | 0o111
+        if not basic.FileAttributes & 0x1:
+            mode |= 0o222
+        epoch = 116444736000000000
+        return DirectorySnapshot(mode, identity.VolumeSerialNumber, int.from_bytes(bytes(identity.FileId), 'little'),
+                                 standard.EndOfFile, (basic.LastWriteTime - epoch) * 100,
+                                 (basic.CreationTime - epoch) * 100, basic.FileAttributes, tag.ReparseTag)
+    finally:
+        if not api.CloseHandle(handle):
+            raise ctypes.WinError(ctypes.get_last_error())
+
+
 def archive_handle_identity(value):
     result = archive_stat(value)
     if sys.platform == 'win32':
@@ -428,8 +513,40 @@ def archive_handle_identity(value):
     return result
 
 
-def archive_tree(root, prefix):
-    files, links, errors, pending = [], [], [], [(root, root.lstat())]
+def archive_tree(root, prefix, observations=None):
+    files, links, errors, pending = [], [], [], []
+
+    def capture(path, phase, raw_observation=None):
+        if raw_observation is None:
+            started = time.time_ns()
+            raw = path.lstat()
+            raw_time = time.time_ns()
+        else:
+            raw, started, raw_time = raw_observation
+        relative = path.relative_to(root).as_posix()
+        record = {'archive_path': prefix if relative == '.' else prefix + '/' + relative,
+                  'native_path': str(path), 'phase': phase,
+                  'path_observation': {'api': 'Path.lstat', 'started_ns': started,
+                                       'finished_ns': raw_time, 'stat': archive_stat(raw)},
+                  'authoritative_observation': {
+                      'api': 'CreateFileW/GetFileInformationByHandleEx' if os.name == 'nt' else 'Path.lstat',
+                      'capture_boundary': 'successful_handle_open' if os.name == 'nt' else 'lstat',
+                      'ctime_meaning': 'CreationTime' if os.name == 'nt' else 'host_lstat_ctime',
+                      'started_ns': raw_time}}
+        if observations is not None:
+            observations.append(record)
+        try:
+            captured = directory_snapshot(path)
+        except (OSError, ValueError) as error:
+            record['authoritative_observation'].update(finished_ns=time.time_ns(), error=str(error))
+            raise
+        record['authoritative_observation'].update(finished_ns=time.time_ns(), stat=archive_stat(captured))
+        return captured
+
+    try:
+        pending.append((root, capture(root, 'discovery')))
+    except (OSError, ValueError) as error:
+        errors.append({'path': str(root), 'error': str(error), 'phase': 'discovery'})
     while pending:
         directory, expected = pending.pop()
         expected_stat = archive_stat(expected)
@@ -437,12 +554,12 @@ def archive_tree(root, prefix):
         phase = 'before_enumeration'
         try:
             no_links(directory)
-            observed = archive_stat(directory.lstat())
+            observed = archive_stat(capture(directory, phase))
             require(observed == expected_stat, 'archive directory changed')
             children = sorted(directory.iterdir())
             phase = 'after_enumeration'
             observed = None
-            observed = archive_stat(directory.lstat())
+            observed = archive_stat(capture(directory, phase))
             require(observed == expected_stat, 'archive directory changed')
         except (OSError, ValueError) as error:
             detail = {'path': str(directory), 'error': str(error), 'phase': phase}
@@ -453,7 +570,9 @@ def archive_tree(root, prefix):
             continue
         for path in children:
             try:
+                raw_started = time.time_ns()
                 before = path.lstat()
+                raw_finished = time.time_ns()
                 attributes = getattr(before, 'st_file_attributes', 0)
                 tag = getattr(before, 'st_reparse_tag', 0)
                 reparse = bool(attributes & 0x400)
@@ -468,7 +587,7 @@ def archive_tree(root, prefix):
                                   'link_type': 'junction' if reparse and tag == 0xA0000003 else 'symlink',
                                   'capture_stable': True, 'stat': archive_stat(before)})
                 elif stat.S_ISDIR(before.st_mode):
-                    pending.append((path, before))
+                    pending.append((path, capture(path, 'discovery', (before, raw_started, raw_finished))))
                 else:
                     require(stat.S_ISREG(before.st_mode) and before.st_nlink == 1, 'archive hardlink/special file refused')
                     files.append((path, name, before))
@@ -507,23 +626,34 @@ def archive_raw(control, output, archive, limit=MAX_ARCHIVE):
     no_links(archive.parent)
     archive.parent.mkdir(parents=True, exist_ok=True)
     require(not archive.exists(), 'archive retry refused')
-    files, lexical_links, input_errors = [], [], []
+    files, lexical_links, input_errors, observations = [], [], [], []
+    observation_name = DIRECTORY_OBSERVATIONS
+    require(not os.path.lexists(control / 'archive-directory-observations.json'),
+            'reserved directory observation archive path')
     for root, prefix in [(control, 'control'), (output, 'raw')]:
         if not root.exists():
             continue
-        discovered, links, errors = archive_tree(root, prefix)
+        discovered, links, errors = archive_tree(root, prefix, observations)
         lexical_links.extend(links)
         input_errors.extend(errors)
         for path, name, captured in discovered:
+            require(name != observation_name, 'reserved directory observation archive path')
             if path != control / 'result.json':
                 files.append((path, name, captured))
     link_raw = json.dumps({'schema_version': 1, 'representation': 'lexical_links', 'targets_read': False,
                           'native_links_in_zip': False, 'links': lexical_links}, sort_keys=True, indent=2).encode()
+    observation_raw = json.dumps({**DIRECTORY_OBSERVATION_CONTRACT,
+                                  'directories': sorted({row['archive_path'] for row in observations}),
+                                  'observations': observations}, sort_keys=True, indent=2).encode()
     def write_links(bundle):
         info = zipfile.ZipInfo('ARCHIVE-LINKS.json')
         info.external_attr = (stat.S_IFREG | 0o600) << 16
         info.compress_type = bundle.compression
         bundle.writestr(info, link_raw)
+        metadata = zipfile.ZipInfo(observation_name)
+        metadata.external_attr = (stat.S_IFREG | 0o600) << 16
+        metadata.compress_type = zipfile.ZIP_DEFLATED
+        bundle.writestr(metadata, observation_raw)
     try:
         with CappedFile(archive, limit) as bounded, zipfile.ZipFile(bounded, 'w', zipfile.ZIP_DEFLATED, compresslevel=6) as bundle:
             write_links(bundle)
@@ -532,7 +662,7 @@ def archive_raw(control, output, archive, limit=MAX_ARCHIVE):
             if input_errors:
                 bundle.writestr('ARCHIVE-INPUT-ERRORS.json', json.dumps({'complete': False, 'errors': input_errors}))
         return {'complete': not input_errors, 'input_errors': input_errors, 'path': str(archive), 'sha256': sha(archive),
-                'bytes': archive.stat().st_size, 'files': len(files), 'lexical_links': len(lexical_links),
+                'bytes': archive.stat().st_size, 'files': len(files) + 1, 'lexical_links': len(lexical_links),
                 'link_representation': 'metadata_only_no_target_read', 'link_metadata_sha256': digest(link_raw)}
     except (OSError, ValueError, zipfile.BadZipFile) as error:
         read_error = str(error)
@@ -550,7 +680,7 @@ def archive_raw(control, output, archive, limit=MAX_ARCHIVE):
                         input_errors.append({'path': str(path), 'error': str(error)})
             bundle.writestr('ARCHIVE-INCOMPLETE.json', json.dumps({'complete': False, 'omitted_files': len(files) - included, 'rejected_paths': len(input_errors), 'reason': 'Compressed cap or file read failed; full raw remains on runner; no complete acquisition claim'}))
         return {'complete': False, 'path': str(archive), 'sha256': sha(archive), 'bytes': archive.stat().st_size,
-                'included_files': included, 'omitted_files': len(files) - included, 'lexical_links': len(lexical_links),
+                'included_files': included + 1, 'omitted_files': len(files) - included, 'lexical_links': len(lexical_links),
                 'link_representation': 'metadata_only_no_target_read', 'link_metadata_sha256': digest(link_raw),
                 'read_error': read_error, 'input_errors': input_errors}
 

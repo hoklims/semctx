@@ -2,6 +2,7 @@
 import copy
 import builtins
 import contextlib
+import ctypes
 import csv
 import gzip
 import importlib.util
@@ -494,6 +495,224 @@ class WindowsAcquisitionTest(unittest.TestCase):
             with zipfile.ZipFile(result['path']) as archive:
                 self.assertEqual(archive.read('raw/owned.txt'), b'owned fixture bytes')
                 self.assertIn('raw/.git/HEAD', archive.namelist())
+
+    def test_directory_snapshot_refuses_ancestor_reparse_before_native_open(self):
+        with mock.patch.object(m.os, 'name', 'nt'):
+            with mock.patch.object(m, 'no_links', side_effect=ValueError('link/reparse ancestor sentinel')) as guard:
+                with mock.patch.object(m, 'windows_directory_api') as api:
+                    with self.assertRaisesRegex(ValueError, 'ancestor sentinel'):
+                        m.directory_snapshot(self.root/'victim')
+        guard.assert_called_once_with(self.root)
+        api.assert_not_called()
+
+    def test_directory_handle_abi_and_full_native_fields_with_fail_closed_cleanup(self):
+        self.assertEqual([ctypes.sizeof(shape) for shape in
+                          (m.FileBasicInfo, m.FileStandardInfo, m.FileAttributeTagInfo, m.FileIdInfo)],
+                         [40, 24, 8, 24])
+        self.assertEqual(m.FileBasicInfo.FileAttributes.offset, 32)
+        self.assertEqual(m.FileStandardInfo.Directory.offset, 21)
+        self.assertEqual(m.FileIdInfo.FileId.offset, 8)
+        epoch = 116444736000000000
+        for fault in (None, 0, 1, 9, 18, 'attributes', 'reparse', 'not_directory', 'tag'):
+            with self.subTest(fault=fault):
+                def query(handle, kind, pointer, size, fault=fault):
+                    self.assertEqual(handle, 42)
+                    shape = {0: m.FileBasicInfo, 1: m.FileStandardInfo,
+                             9: m.FileAttributeTagInfo, 18: m.FileIdInfo}[kind]
+                    self.assertEqual(size, ctypes.sizeof(shape))
+                    if kind == fault:
+                        return 0
+                    value = ctypes.cast(pointer, ctypes.POINTER(shape)).contents
+                    if kind == 0:
+                        value.CreationTime, value.LastWriteTime, value.ChangeTime = epoch + 123, epoch + 456, epoch + 999
+                        value.FileAttributes = 0x10000010 | (0x400 if fault == 'reparse' else 0)
+                    elif kind == 1:
+                        value.EndOfFile, value.Directory = 987, fault != 'not_directory'
+                    elif kind == 9:
+                        value.FileAttributes = 0x10000010 | (1 if fault == 'attributes' else 0) | (0x400 if fault == 'reparse' else 0)
+                        value.ReparseTag = 0xA0000003 if fault in ('tag', 'reparse') else 0
+                    else:
+                        value.VolumeSerialNumber = (1 << 63) + 17
+                        value.FileId[:] = bytes(range(16))
+                    return 1
+                api = SimpleNamespace(CreateFileW=mock.Mock(return_value=42),
+                                      GetFileInformationByHandleEx=mock.Mock(side_effect=query),
+                                      CloseHandle=mock.Mock(return_value=1))
+                with mock.patch.object(m, 'windows_directory_api', return_value=api), mock.patch.object(m.os, 'name', 'nt'), \
+                     mock.patch.object(m, 'no_links', return_value=self.root.parent), \
+                     mock.patch.object(m.ctypes, 'get_last_error', return_value=5, create=True), \
+                     mock.patch.object(m.ctypes, 'WinError', side_effect=lambda code: OSError(code, 'controlled native failure'), create=True):
+                    if fault is None:
+                        observed = m.archive_stat(m.directory_snapshot(self.root))
+                        self.assertEqual(observed, {'mode': stat.S_IFDIR | 0o777, 'device': (1 << 63) + 17,
+                            'inode': int.from_bytes(bytes(range(16)), 'little'), 'size': 987,
+                            'mtime_ns': 45600, 'ctime_ns': 12300, 'file_attributes': 0x10000010, 'reparse_tag': 0})
+                    else:
+                        with self.assertRaises((ValueError, OSError)):
+                            m.directory_snapshot(self.root)
+                api.CreateFileW.assert_called_once_with(str(self.root), 0x80, 7, None, 3, 0x02200000, None)
+                api.CloseHandle.assert_called_once_with(42)
+
+    def test_directory_path_observations_keep_unmasked_attribute_changes_and_native_failure(self):
+        output = self.root/'path-observations'
+        output.mkdir()
+        original_lstat, original_iterdir = Path.lstat, Path.iterdir
+        baseline = original_lstat(output)
+        stable = SimpleNamespace(**{name: getattr(baseline, name) for name in
+                                   ('st_mode', 'st_dev', 'st_ino', 'st_size', 'st_mtime_ns', 'st_ctime_ns')},
+                                 st_file_attributes=0x10, st_reparse_tag=0)
+        enumerated = []
+        def raw_stat(path, *args, **kwargs):
+            value = original_lstat(path, *args, **kwargs)
+            if path != output:
+                return value
+            return SimpleNamespace(**{name: getattr(value, name) for name in
+                                     ('st_mode', 'st_dev', 'st_ino', 'st_size', 'st_mtime_ns', 'st_ctime_ns')},
+                                   st_file_attributes=0x10 if enumerated else 0x10000010, st_reparse_tag=0)
+        def enumerate_path(path):
+            children = list(original_iterdir(path))
+            if path == output:
+                enumerated.append(True)
+            return iter(children)
+        observations = []
+        with mock.patch.object(Path, 'lstat', raw_stat), mock.patch.object(Path, 'iterdir', enumerate_path):
+            with mock.patch.object(m, 'directory_snapshot', return_value=stable):
+                _, _, errors = m.archive_tree(output, 'raw', observations)
+        self.assertEqual(errors, [])
+        self.assertEqual([row['path_observation']['stat']['file_attributes'] for row in observations],
+                         [0x10000010, 0x10000010, 0x10])
+        self.assertEqual([row['authoritative_observation']['stat']['file_attributes'] for row in observations],
+                         [0x10, 0x10, 0x10])
+        observations = []
+        with mock.patch.object(m, 'directory_snapshot', side_effect=OSError('native observation failed')):
+            _, _, errors = m.archive_tree(output, 'raw', observations)
+        self.assertEqual(errors[0]['phase'], 'discovery')
+        self.assertEqual(len(observations[0]['path_observation']['stat']), 8)
+        self.assertNotIn('stat', observations[0]['authoritative_observation'])
+        self.assertIn('native observation failed', observations[0]['authoritative_observation']['error'])
+
+    def test_directory_observations_are_archived_without_mutating_control(self):
+        control, raw = self.root/'observation-control', self.root/'observation-raw'
+        control.mkdir(); raw.mkdir()
+        before = m.archive_stat(control.lstat())
+        result = m.archive_raw(control, raw, self.root/'observation.zip')
+        self.assertTrue(result['complete'], result)
+        self.assertEqual(m.archive_stat(control.lstat()), before)
+        with zipfile.ZipFile(result['path']) as archive:
+            self.assertEqual(len(archive.namelist()), result['files'] + 1)
+            records = json.loads(archive.read('control/archive-directory-observations.json'))['observations']
+            declared = json.loads(archive.read(m.DIRECTORY_OBSERVATIONS))['directories']
+            self.assertEqual(declared, ['control', 'raw'])
+            self.assertEqual({row['archive_path'] for row in records}, set(declared))
+            self.assertEqual([row['phase'] for row in records], ['discovery', 'before_enumeration', 'after_enumeration'] * 2)
+            for row in records:
+                self.assertEqual(len(row['path_observation']['stat']), 8)
+                self.assertEqual(len(row['authoritative_observation']['stat']), 8)
+                self.assertLessEqual(row['path_observation']['finished_ns'], row['authoritative_observation']['started_ns'])
+        (control/'archive-directory-observations.json').write_text('collision')
+        with self.assertRaisesRegex(ValueError, 'reserved directory observation archive path'):
+            m.archive_raw(control, raw, self.root/'collision.zip')
+
+    def test_c7_source_protocol_and_observation_contract_bindings_are_coherent(self):
+        capture_spec = importlib.util.spec_from_file_location('capture_bindings', HERE/'acquire_windows_raw.py')
+        capture = importlib.util.module_from_spec(capture_spec); capture_spec.loader.exec_module(capture)
+        adapter_spec = importlib.util.spec_from_file_location('binding_adapter', HERE/'adapt_windows_raw.py')
+        adapter = importlib.util.module_from_spec(adapter_spec); adapter_spec.loader.exec_module(adapter)
+        # Read declarations without importing the supplementary reader's dependencies.
+        import ast
+        declarations = ast.parse((HERE/'windows_token_fields.py').read_text())
+        values = {node.targets[0].id: ast.literal_eval(node.value) for node in declarations.body
+                  if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name)
+                  and node.targets[0].id in {'SOURCE', 'PROTOCOL', 'SDK'}}
+        self.assertEqual((capture.SOURCE, capture.PROTOCOL, capture.SDK), (adapter.SOURCE, adapter.PROTOCOL, adapter.SDK))
+        self.assertEqual((capture.SOURCE, capture.PROTOCOL, capture.SDK), tuple(values[key] for key in ('SOURCE', 'PROTOCOL', 'SDK')))
+        self.assertEqual(capture.SOURCE, '2d1d9f9efd09eb71a7c45a1d0a69123499a221e9')
+        self.assertEqual(capture.PROTOCOL, '5544eb66e8ae14342c1179dc574cbcf7249f489c691e2fe34c0dced123d39bdb')
+        self.assertEqual(m.DIRECTORY_OBSERVATIONS, adapter.DIRECTORY_OBSERVATIONS)
+        self.assertEqual(m.DIRECTORY_OBSERVATION_CONTRACT, adapter.DIRECTORY_OBSERVATION_CONTRACT)
+        compressed = (HERE/'windows-token-fields-test-protocol.json.gz').read_bytes()
+        self.assertEqual(m.digest(compressed), '94eb2d6f0f736b4f69c8987a6af0f45bc312725fcc90bcd0db5970631dbe57d2')
+        self.assertEqual(m.digest(gzip.decompress(compressed)), capture.PROTOCOL)
+        workflow = (HERE.parents[2]/'.github/workflows/windows-r0-acquisition.yml').read_text()
+        self.assertIn('ref: ' + capture.SOURCE, workflow)
+
+    @unittest.skipUnless(os.name == 'nt', 'Native Windows handle snapshot on actual workspace volume')
+    def test_windows_directory_snapshot_native_workspace_volume_and_fresh_path_exchange(self):
+        workspace = os.environ.get('GITHUB_WORKSPACE')
+        if not workspace:
+            self.skipTest('GITHUB_WORKSPACE required for actual workspace-volume proof')
+        with tempfile.TemporaryDirectory(prefix='directory-snapshot-', dir=workspace) as temporary:
+            root = Path(temporary)
+            victim = root/'victim'
+            victim.mkdir()
+            api = m.windows_directory_api()
+            with mock.patch.object(api, 'CloseHandle', wraps=api.CloseHandle) as close:
+                with mock.patch.object(m, 'windows_directory_api', return_value=api):
+                    before = m.archive_stat(m.directory_snapshot(victim))
+                    self.assertEqual(m.archive_stat(m.directory_snapshot(victim)), before)
+                    self.assertEqual(len(before), 8)
+                    self.assertEqual(before['reparse_tag'], 0)
+                    self.assertEqual(before['mode'], stat.S_IFDIR | 0o777)
+                    victim.rename(root/'old')
+                    victim.mkdir()
+                    after = m.archive_stat(m.directory_snapshot(victim))
+                    self.assertNotEqual(before['inode'], after['inode'])
+                    victim.rmdir()
+                    made = subprocess.run(['cmd', '/c', 'mklink', '/J', str(victim), str(root/'old')], capture_output=True)
+                    self.assertEqual(made.returncode, 0, made.stderr)
+                    try:
+                        with self.assertRaisesRegex(ValueError, 'link/reparse'):
+                            m.directory_snapshot(victim)
+                    finally:
+                        victim.rmdir()
+                    (root/'old'/'nested').mkdir()
+                    alias = root/'ancestor-alias'
+                    made = subprocess.run(['cmd', '/c', 'mklink', '/J', str(alias), str(root/'old')], capture_output=True)
+                    self.assertEqual(made.returncode, 0, made.stderr)
+                    try:
+                        with mock.patch.object(api, 'CreateFileW', wraps=api.CreateFileW) as opened:
+                            with self.assertRaisesRegex(ValueError, 'link/reparse'):
+                                m.directory_snapshot(alias/'nested')
+                        opened.assert_not_called()
+                    finally:
+                        alias.rmdir()
+            self.assertEqual(close.call_count, 4)
+
+    def test_archive_directory_snapshot_baseline_is_discovery_and_all_eight_fields_are_strict(self):
+        output = self.root/'snapshot-contract'
+        output.mkdir()
+        (output/'child').mkdir()
+        calls = []
+        def snapshot(path):
+            calls.append(path)
+            return path.lstat()
+        with mock.patch.object(m, 'directory_snapshot', side_effect=snapshot, create=True):
+            _, _, errors = m.archive_tree(output, 'raw')
+        self.assertEqual(errors, [])
+        self.assertEqual(calls, [output, output, output, output/'child', output/'child', output/'child'],
+                         'fresh directory API must run at discovery and both enumeration boundaries')
+
+        fields = {'st_mode': 1, 'st_dev': 1, 'st_ino': 1, 'st_size': 1,
+                  'st_mtime_ns': 1, 'st_ctime_ns': 1, 'st_file_attributes': 0x10000000,
+                  'st_reparse_tag': 0x10000000}
+        for field, delta in fields.items():
+            for change_at, phase in [(2, 'before_enumeration'), (3, 'after_enumeration')]:
+                observed = []
+                def changed(path, field=field, delta=delta, change_at=change_at, observed=observed):
+                    value = path.lstat()
+                    row = SimpleNamespace(**{name: getattr(value, name, 0) for name in fields})
+                    observed.append(path)
+                    if len(observed) == change_at:
+                        setattr(row, field, getattr(row, field) + delta)
+                    return row
+                with self.subTest(field=field, phase=phase):
+                    with mock.patch.object(m, 'directory_snapshot', side_effect=changed, create=True):
+                        files, _, errors = m.archive_tree(output, 'raw')
+                    self.assertEqual(files, [])
+                    self.assertEqual(len(errors), 1, errors)
+                    self.assertEqual(errors[0]['phase'], phase)
+                    self.assertEqual(errors[0]['changed_fields'],
+                                     [dict(zip(fields, m.archive_stat(output.lstat()), strict=True))[field]])
 
     def test_archive_directory_substitution_reports_identity_change_before_enumeration(self):
         output = self.root/'directory-substitution'
