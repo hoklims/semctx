@@ -19,8 +19,8 @@ import stat
 import subprocess
 import unicodedata
 
-SOURCE = '55142c1cfcc29b96a6b8e228a7e7c12192eefe43'
-PROTOCOL = '6a52768f552ab6f65f7a05465c9b027dbb39b33841398d9906d65f011bbaef8a'
+SOURCE = '2906c05f2bf23dd21321a2b49c57d25e676ebba2'
+PROTOCOL = '338057907c8c2ffd3e83795eb3deada7b11cc000039b7ec97fb3b41103f08ccd'
 SDK = 'f57257876a383d13839a94adefb42b3d40bad2e93489a0f1a5ab29f045f139e5'
 COUNTS = {'original': 1, 'supplement': 1, 'as_expression': 2}
 CALLER = 'tools/rust-ts-r0/qualification/run_windows_milestone.py'

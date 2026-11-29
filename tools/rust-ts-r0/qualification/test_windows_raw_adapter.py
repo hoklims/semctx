@@ -700,7 +700,7 @@ class SyntheticTransport(unittest.TestCase):
         import gzip
         import run_windows_milestone as milestone
         compressed = (HERE / 'windows-token-fields-test-protocol.json.gz').read_bytes()
-        self.assertEqual(a.digest(compressed), 'a349cc1e414b1f6940cf0cb9b2461380ad7c2c6e89721921dd3ecb48d936f12f')
+        self.assertEqual(a.digest(compressed), '7673e9356d9fdc366b13419c03b04635e97c8dd1900da2166a3bf1fa72a4199e')
         protocol_raw = gzip.decompress(compressed)
         self.assertEqual(a.digest(protocol_raw), a.PROTOCOL)
         protocol = self.root / 'protocol.json'
