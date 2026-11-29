@@ -589,6 +589,82 @@ class WindowsAcquisitionTest(unittest.TestCase):
         self.assertEqual(len(errors), 1, errors)
         self.assertIn('link/reparse', errors[0]['error'])
 
+    @unittest.skipUnless(os.name == 'nt', 'Native Windows GITHUB_WORKSPACE volume fixture')
+    def test_windows_archive_materialized_public_cases_on_actual_workspace_volume(self):
+        workspace_value = os.environ.get('GITHUB_WORKSPACE')
+        if not workspace_value:
+            self.skipTest('GITHUB_WORKSPACE is required to observe the actual runner volume')
+        workspace = Path(workspace_value).resolve(strict=True)
+        tooling = HERE.parents[2].resolve()
+        inside_tooling = workspace == tooling or workspace.is_relative_to(tooling)
+        owner_parent = tooling.parent if inside_tooling else workspace
+        placement = 'tooling_parent_same_volume' if inside_tooling else 'workspace_outside_tooling'
+        default_temp = Path(tempfile.gettempdir()).resolve(strict=True)
+        dev_drive = getattr(os.path, 'isdevdrive', lambda _path: None)
+        cases = [('native-inert-01', 1), ('workspace-boundaries-02', 2),
+                 ('directory-alias-03', 8), ('pilot-builtin-01', 1)]
+        with tempfile.TemporaryDirectory(prefix='semctx-public-volume-', dir=owner_parent) as temporary:
+            owner = Path(temporary).resolve()
+            self.assertFalse(owner.is_relative_to(tooling))
+            self.assertEqual(owner.stat().st_dev, workspace.stat().st_dev,
+                             'owned archive fixture must stay on the actual workspace volume')
+            control, raw = owner/'control', owner/'raw'
+            control.mkdir(); raw.mkdir()
+            sdk = owner/'SDK_SENTINEL_MUST_NOT_OPEN'
+            sdk_key = os.path.normcase(os.path.abspath(sdk))
+            active, sdk_open_attempts = [True], []
+            def forbid_sdk_open(event, args):
+                if active[0] and event == 'open' and args and isinstance(args[0], (str, bytes, os.PathLike)):
+                    if os.path.normcase(os.path.abspath(os.fsdecode(args[0]))) == sdk_key:
+                        sdk_open_attempts.append(True)
+                        raise AssertionError('SDK_SENTINEL_OPEN_FORBIDDEN')
+            sys.addaudithook(forbid_sdk_open)
+            module_dir = HERE/'supplement'
+            prepared_cases = []
+            try:
+                with mock.patch.dict(sys.modules), mock.patch.object(sys, 'path', [str(module_dir), *sys.path]), \
+                        mock.patch.object(subprocess, 'Popen', side_effect=AssertionError('PUBLIC_PREPARATION_PROCESS_FORBIDDEN')) as process:
+                    for name in ('public_runtime', 'public_adapter', 'directory_closure', 'public_bridge', 'source_adapter'):
+                        sys.modules.pop(name, None)
+                    import public_runtime
+                    import public_bridge
+                    self.assertEqual(Path(public_runtime.__file__).resolve(), (module_dir/'public_runtime.py').resolve())
+                    self.assertEqual(Path(public_bridge.__file__).resolve(), (module_dir/'public_bridge.py').resolve())
+                    frozen = tooling/'docs/research/rust-ts-r0/cases/supplement-v2'
+                    for row, sequence in cases:
+                        case_root = raw/row
+                        prepared = public_runtime.prepare_operation(frozen, row, sequence,
+                            case_root.as_posix(), sdk.as_posix(), False)
+                        key = row+'-'+str(sequence)
+                        plan = control/(key+'.json')
+                        m.save(plan, {'frozen_root': str(frozen),
+                                      'invocations': [{'key': key, 'prepared': prepared}]})
+                        materialized = public_bridge.materialize(plan, key, module_dir)
+                        self.assertEqual(materialized['status'], 'MATERIALIZED_FROZEN_PUBLIC_INPUT_ONLY')
+                        self.assertEqual(materialized['candidate_queries'], 0)
+                        prepared_cases.append({'row': row, 'sequence': sequence,
+                            'physical_files': len(prepared['physical_setup']),
+                            'empty_directories': prepared.get('physical_empty_directories', []),
+                            'prelink_empty_directories': prepared.get('physical_prelink_empty_directories', [])})
+                    result = m.archive_raw(control, raw, owner/'workspace-public.zip')
+                    metadata = {'workspace': str(workspace), 'workspace_st_dev': workspace.stat().st_dev,
+                        'owner_parent': str(owner_parent), 'owner_placement': placement,
+                        'workspace_isdevdrive': dev_drive(workspace), 'default_temp': str(default_temp),
+                        'default_temp_st_dev': default_temp.stat().st_dev,
+                        'default_temp_isdevdrive': dev_drive(default_temp), 'owner_st_dev': owner.stat().st_dev,
+                        'case_preparations': prepared_cases, 'archive': result,
+                        'archive_stat_fields': list(m.archive_stat(owner.stat())),
+                        'process_attempts': process.call_count, 'sdk_open_attempts': len(sdk_open_attempts),
+                        'native_queries': 0, 'qualification_credit': 0}
+                    print(json.dumps({'windows_public_workspace_archive': metadata}, ensure_ascii=False), flush=True)
+                    self.assertTrue(result['complete'], json.dumps(result, ensure_ascii=False))
+                    self.assertEqual(len(metadata['archive_stat_fields']), 8)
+                    self.assertEqual(len(prepared_cases), 4)
+                    process.assert_not_called()
+                    self.assertEqual(sdk_open_attempts, [])
+            finally:
+                active[0] = False
+
     def test_archive_stat_surface_normalization_still_rejects_identity_and_stability_faults(self):
         path = self.root/'fault.cmd'
         path.write_bytes(b'complete public fixture')
