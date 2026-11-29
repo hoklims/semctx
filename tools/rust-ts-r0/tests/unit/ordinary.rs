@@ -2,6 +2,69 @@ use super::*;
 use std::collections::BTreeMap;
 use ts_goport::program;
 
+#[test]
+fn runtime_companion_matches_captured_absolute_drive_aliases() {
+    for (declaration, runtime) in [(".d.ts", ".js"), (".d.mts", ".mjs"), (".d.cts", ".cjs")] {
+        for case_sensitive in [true, false] {
+            for source in ["d:/repo/dep", "D:\\Repo\\dep"] {
+                let fs = crate::CaptureFs::new(
+                    BTreeMap::from([(format!("{source}{runtime}"), String::new())]),
+                    case_sensitive,
+                );
+                let context = ExtractionContext {
+                    repository_root: "d:/repo",
+                    static_module_links: true,
+                    retained: true,
+                    javascript_enabled: true,
+                    captured_files: Some(&fs.files),
+                    case_sensitive,
+                };
+                assert_eq!(
+                    runtime_companion(&format!("{source}{declaration}"), &context),
+                    Some(format!("{source}{runtime}")),
+                    "declaration={declaration}, source={source}, sensitive={case_sensitive}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn runtime_companion_preserves_path_boundaries_and_case_policy() {
+    for (source, captured, sensitive, matches) in [
+        ("d:/repo/dep", "/e:/repo/dep", false, false),
+        ("d:repo/dep", "/d:/repo/dep", false, false),
+        ("repo/dep", "/repo/dep", false, false),
+        ("/repo/dep", "repo/dep", false, false),
+        ("d:/repo/dep", "//d:/repo/dep", false, false),
+        ("//server/share/dep", "/server/share/dep", false, false),
+        ("//server/share/dep", "//server/share/dep", true, true),
+        ("/repo/dep", "/repo/dep", true, true),
+        ("/d:/repo/dep", "d:/repo/dep", true, false),
+        ("d:/repo/dep", "/d:/repo/other", false, false),
+        ("/repo/Dep", "/repo/dep", true, false),
+        ("d:/repo/Dep", "/d:/repo/dep", true, false),
+        ("D:/repo/Dep", "/d:/repo/dep", false, true),
+    ] {
+        let files = BTreeMap::from([(format!("{captured}.js"), String::new())]);
+        let mut context = ExtractionContext {
+            repository_root: "/repo",
+            static_module_links: true,
+            retained: true,
+            javascript_enabled: true,
+            captured_files: Some(&files),
+            case_sensitive: sensitive,
+        };
+        assert_eq!(
+            runtime_companion(&format!("{source}.d.ts"), &context),
+            matches.then(|| format!("{source}.js")),
+            "source={source}, captured={captured}, sensitive={sensitive}"
+        );
+        context.javascript_enabled = false;
+        assert_eq!(runtime_companion(&format!("{source}.d.ts"), &context), None);
+    }
+}
+
 fn development_extract(files: BTreeMap<String, String>, relative: &str) -> Extraction {
     eprintln!(
         "ordinary_dev_input={}",
