@@ -1804,8 +1804,7 @@ fn run_worker_recipe(
         .try_exists()
         .map_err(|e| e.to_string())?;
     fs::remove_file(&sentinel).map_err(|e| e.to_string())?;
-    let cwd = root
-        .canonicalize()
+    let cwd = std::path::absolute(&root)
         .map_err(|e| e.to_string())?
         .to_string_lossy()
         .replace('\\', "/");
@@ -1943,6 +1942,85 @@ fn run_worker_recipe(
     let result = json!({"state":if pass{"PASS_FROZEN_NATIVE_WORKER_PROJECTED_UNIT"}else{"NONPASS_NATIVE_WORKER_PROJECTED_UNIT"},"checks":checks,"direct_relation":direct_relation,"provenance":match provenance{Ok(v)=>v,Err(error)=>json!({"state":"WORKER_READ_PROVENANCE_REJECTED","error":error})},"pass":pass,"global_admission_inferred":false});
     save(&dir.join("result.json"), &result)?;
     Ok(result)
+}
+
+#[test]
+fn comparator_worker_request_keeps_logical_root_before_process_start() {
+    struct TemporaryRoot(PathBuf);
+    impl Drop for TemporaryRoot {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let temporary = TemporaryRoot(std::env::temp_dir().join(format!(
+        "worker-logical-root-dev-{}-{}",
+        std::process::id(),
+        SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+    )));
+    let physical = temporary.0.join("physical");
+    fs::create_dir_all(&physical).unwrap();
+    #[cfg(unix)]
+    let logical = {
+        let alias = temporary.0.join("logical-alias");
+        std::os::unix::fs::symlink(&physical, &alias).unwrap();
+        alias
+    };
+    #[cfg(not(unix))]
+    let logical = physical.clone();
+    let dir = logical.join("observation");
+    let workspace = dir.join("workspace");
+    let recipe = json!({
+        "physical_files":{"nested/main.ts":"export const value = 17;"},
+        "worker_request":{"repoRoot":"NATIVE_ROOT","rootAbsPaths":["ROOT/nested/main.ts"],"emitAbsPaths":["ROOT/nested/main.ts"]}
+    });
+    let missing = temporary.0.join("missing-artifact");
+    let result = run_worker_recipe(
+        &recipe,
+        &dir,
+        &missing,
+        &missing,
+        (&missing, &json!({})),
+        "missing",
+        "missing",
+    );
+    assert!(
+        result.is_err(),
+        "missing artifact must stop before a process starts"
+    );
+    assert!(!dir.join("process-outcome.json").exists());
+    let request = read_json(&dir.join("worker-request.json")).unwrap();
+    let expected = std::path::absolute(&workspace)
+        .unwrap()
+        .to_string_lossy()
+        .replace('\\', "/");
+    let canonical = workspace
+        .canonicalize()
+        .unwrap()
+        .to_string_lossy()
+        .replace('\\', "/");
+    assert_ne!(
+        expected, canonical,
+        "test must exercise distinct logical and physical spellings"
+    );
+    assert_eq!(
+        request["repoRoot"], expected,
+        "worker request must retain its logical native root"
+    );
+    for field in ["rootAbsPaths", "emitAbsPaths"] {
+        assert_eq!(
+            request[field],
+            json!([format!("{expected}/nested/main.ts")])
+        );
+    }
+    let physical_source = workspace.join("nested/main.ts").canonicalize().unwrap();
+    assert!(physical_source.starts_with(workspace.canonicalize().unwrap()));
+    assert_eq!(
+        fs::read_to_string(physical_source).unwrap(),
+        "export const value = 17;"
+    );
+    for forbidden in ["//server/share/main.ts", "//?/UNC/server/share/main.ts"] {
+        assert!(verifier_absolute_key(forbidden, false).is_err());
+    }
 }
 fn project_process_fault(
     expected_kind: &str,
