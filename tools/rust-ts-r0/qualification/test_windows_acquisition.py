@@ -1,5 +1,7 @@
-"""Source-proof fixtures only; no native C1/SDK acquisition executes."""
+"""Source-proof fixtures and directory metadata diagnostics; no C1/SDK acquisition."""
 import copy
+import ctypes
+from ctypes import wintypes
 import builtins
 import contextlib
 import csv
@@ -8,6 +10,7 @@ import importlib.util
 import io
 import json
 import os
+import platform
 import stat
 from pathlib import Path
 import subprocess
@@ -994,6 +997,187 @@ class GitSnapshotTest(unittest.TestCase):
             (qualification / 'ignored.py').write_text('raise RuntimeError("not trusted source")\n')
             with self.assertRaisesRegex(ValueError, 'untracked Python import surface'):
                 m.isolated(root, 'run_windows_milestone.py', [])
+
+
+FIELDS = ('mode', 'device', 'inode', 'size', 'mtime_ns', 'ctime_ns',
+          'file_attributes', 'reparse_tag')
+OPERATIONS = ('repeat_lstat', 'scandir', 'no_links', 'get_file_attributes',
+              'open_close', 'open_query_close')
+
+
+def observe(path, operation, action, snapshot=lambda path: m.archive_stat(path.lstat())):
+    before = snapshot(path)
+    result = action(path)
+    after = snapshot(path)
+    return {'operation': operation, 'before': before, 'after': after,
+            'changed_fields': [field for field in FIELDS if before[field] != after[field]],
+            'result': result,
+            'qualified': False, 'qualification_credit': 0}
+
+
+class Win32Metadata:
+    """Read-only calls; opening a directory may itself affect observed metadata."""
+
+    def __init__(self):
+        class Information(ctypes.Structure):
+            _fields_ = [('attributes', wintypes.DWORD),
+                        ('creation', wintypes.FILETIME), ('access', wintypes.FILETIME),
+                        ('write', wintypes.FILETIME), ('volume_serial', wintypes.DWORD),
+                        ('size_high', wintypes.DWORD), ('size_low', wintypes.DWORD),
+                        ('links', wintypes.DWORD), ('index_high', wintypes.DWORD),
+                        ('index_low', wintypes.DWORD)]
+
+        self.information_type = Information
+        self.api = ctypes.WinDLL('kernel32', use_last_error=True)
+        self.api.GetFileAttributesW.argtypes = [wintypes.LPCWSTR]
+        self.api.GetFileAttributesW.restype = wintypes.DWORD
+        self.api.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
+                                        ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD,
+                                        wintypes.HANDLE]
+        self.api.CreateFileW.restype = wintypes.HANDLE
+        self.api.GetFileInformationByHandle.argtypes = [wintypes.HANDLE,
+                                                       ctypes.POINTER(Information)]
+        self.api.GetFileInformationByHandle.restype = wintypes.BOOL
+        self.api.CloseHandle.argtypes = [wintypes.HANDLE]
+        self.api.CloseHandle.restype = wintypes.BOOL
+        self.api.GetVolumeInformationW.argtypes = [wintypes.LPCWSTR, wintypes.LPWSTR,
+            wintypes.DWORD, ctypes.POINTER(wintypes.DWORD), ctypes.POINTER(wintypes.DWORD),
+            ctypes.POINTER(wintypes.DWORD), wintypes.LPWSTR, wintypes.DWORD]
+        self.api.GetVolumeInformationW.restype = wintypes.BOOL
+
+    def volume(self, parent):
+        serial, component, flags = wintypes.DWORD(), wintypes.DWORD(), wintypes.DWORD()
+        filesystem = ctypes.create_unicode_buffer(261)
+        if not self.api.GetVolumeInformationW(parent.anchor, None, 0, ctypes.byref(serial),
+                ctypes.byref(component), ctypes.byref(flags), filesystem, len(filesystem)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        return {'root': parent.anchor, 'serial': serial.value, 'filesystem': filesystem.value,
+                'flags': flags.value, 'maximum_component_length': component.value}
+
+    def operation(self, path, name):
+        result = {}
+        try:
+            if name == 'repeat_lstat':
+                result['stat'] = m.archive_stat(path.lstat())
+            elif name == 'scandir':
+                with os.scandir(path) as children:
+                    result['entries'] = sorted(child.name for child in children)
+            elif name == 'no_links':
+                result['path'] = str(m.no_links(path))
+            elif name == 'get_file_attributes':
+                attributes = self.api.GetFileAttributesW(str(path))
+                result['attributes'] = attributes
+                if attributes == 0xFFFFFFFF:
+                    raise ctypes.WinError(ctypes.get_last_error())
+            elif name in {'open_close', 'open_query_close'}:
+                # READ_ATTRIBUTES; SHARE_READ|WRITE|DELETE; OPEN_EXISTING;
+                # BACKUP_SEMANTICS|OPEN_REPARSE_POINT. No data write or traversal.
+                handle = self.api.CreateFileW(str(path), 0x80, 0x7, None, 3, 0x02200000, None)
+                result['handle_opened'] = handle not in (None, ctypes.c_void_p(-1).value)
+                if not result['handle_opened']:
+                    raise ctypes.WinError(ctypes.get_last_error())
+                try:
+                    if name == 'open_query_close':
+                        information = self.information_type()
+                        if not self.api.GetFileInformationByHandle(handle, ctypes.byref(information)):
+                            raise ctypes.WinError(ctypes.get_last_error())
+                        result['information'] = {
+                            'attributes': information.attributes,
+                            'volume_serial': information.volume_serial,
+                            'index_high': information.index_high,
+                            'index_low': information.index_low,
+                            'links': information.links}
+                finally:
+                    result['handle_closed'] = bool(self.api.CloseHandle(handle))
+                    if not result['handle_closed']:
+                        raise ctypes.WinError(ctypes.get_last_error())
+            else:
+                raise ValueError('unknown metadata operation: ' + name)
+        except (OSError, ValueError) as error:
+            result['error'] = {'type': type(error).__name__, 'message': str(error),
+                               'winerror': getattr(error, 'winerror', None)}
+        return result
+
+
+class MetadataObservationContract(unittest.TestCase):
+    def test_high_attribute_bit_is_recorded_without_masking_or_refusal(self):
+        values = dict(st_mode=0o40777, st_dev=17, st_ino=31, st_size=0,
+                      st_mtime_ns=91, st_ctime_ns=83, st_file_attributes=0x10000010,
+                      st_reparse_tag=0)
+        before = m.archive_stat(SimpleNamespace(**values))
+        after = m.archive_stat(SimpleNamespace(**{**values, 'st_file_attributes': 0x10}))
+        snapshots = iter([before, after])
+        calls = []
+        result = observe(Path('synthetic-directory'), 'synthetic-change',
+                         lambda path: calls.append(str(path)) or {'completed': True},
+                         lambda path: next(snapshots))
+        self.assertEqual(result['changed_fields'], ['file_attributes'])
+        self.assertEqual(tuple(result['before']), FIELDS)
+        self.assertEqual(tuple(result['after']), FIELDS)
+        self.assertEqual(result['before']['file_attributes'], 0x10000010)
+        self.assertEqual(result['after']['file_attributes'], 0x10)
+        self.assertEqual(calls, ['synthetic-directory'])
+        self.assertEqual(result['result'], {'completed': True})
+        self.assertFalse(result['qualified'])
+        self.assertEqual(result['qualification_credit'], 0)
+        self.assertEqual(json.loads(json.dumps(result)), result)
+
+    def test_all_eight_fields_can_report_changes(self):
+        before = {field: index for index, field in enumerate(FIELDS)}
+        after = {field: value + 1 for field, value in before.items()}
+        snapshots = iter([before, after])
+        result = observe(Path('synthetic-directory'), 'synthetic-all-fields',
+                         lambda path: {}, lambda path: next(snapshots))
+        self.assertEqual(result['changed_fields'], list(FIELDS))
+        self.assertEqual(result['before'], before)
+        self.assertEqual(result['after'], after)
+
+
+@unittest.skipUnless(sys.platform == 'win32', 'native Win32 metadata probe unavailable on this host')
+class NativeWindowsDirectoryMetadata(unittest.TestCase):
+    def test_fresh_directory_operation_cohorts(self):
+        api = Win32Metadata()
+        self.assertEqual(ctypes.sizeof(api.information_type), 52)
+        repository = Path(__file__).absolute().parents[3]
+        workspace = Path(os.environ.get('GITHUB_WORKSPACE', str(repository))).absolute()
+        locations = [('temp', Path(tempfile.gettempdir()).absolute()),
+                     ('workspace_volume', workspace.parent)]
+        environment = {'kind': 'WINDOWS_DIRECTORY_METADATA_ENVIRONMENT',
+                       'platform': platform.platform(), 'python': sys.version,
+                       'pointer_bits': ctypes.sizeof(ctypes.c_void_p) * 8,
+                       'qualified': False, 'qualification_credit': 0}
+        print(json.dumps(environment, sort_keys=True), flush=True)
+        records = []
+        for location, parent in locations:
+            volume = api.volume(parent)
+            # Both roots are external to the checkout; no SDK or case is read.
+            with tempfile.TemporaryDirectory(prefix='semctx-directory-metadata-', dir=parent) as temporary:
+                self.assertFalse(Path(temporary).is_relative_to(repository))
+                self.assertFalse(Path(temporary).is_relative_to(workspace))
+                for topology in ('empty', 'populated'):
+                    for name in OPERATIONS:
+                        path = Path(temporary) / (topology + '-' + name)
+                        path.mkdir()
+                        if topology == 'populated':
+                            (path / 'file.txt').write_bytes(b'public metadata probe\n')
+                            (path / 'child').mkdir()
+                        # No target inspection precedes this first lstat baseline.
+                        record = observe(path, name, lambda path, name=name: api.operation(path, name))
+                        record.update(kind='WINDOWS_DIRECTORY_METADATA_OBSERVATION',
+                                      location=location, topology=topology, path=str(path), volume=volume)
+                        records.append(record)
+                        print(json.dumps(record, sort_keys=True), flush=True)
+        self.assertEqual(len(records), 24)
+        for record in records:
+            with self.subTest(location=record['location'], topology=record['topology'],
+                              operation=record['operation']):
+                self.assertNotIn('error', record['result'])
+                for surface in ('before', 'after'):
+                    self.assertEqual(tuple(record[surface]), FIELDS)
+                    self.assertTrue(all(type(value) is int for value in record[surface].values()))
+                if record['operation'] in {'open_close', 'open_query_close'}:
+                    self.assertTrue(record['result']['handle_opened'])
+                    self.assertTrue(record['result']['handle_closed'])
 
 
 if __name__ == '__main__':
