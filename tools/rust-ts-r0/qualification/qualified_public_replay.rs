@@ -12,6 +12,51 @@ mod scope_ast;
 #[path = "t00_admission_consumer.rs"]
 mod t00_admission_consumer;
 
+fn logical_root_spelling(canonical: &str) -> String {
+    let normalized = canonical.replace('\\', "/");
+    // Physical canonicalization may add this local-drive prefix on Windows.
+    // The compiler's path walker expects a DOS volume, not a UNC authority.
+    // Keep network/device namespaces unchanged so existing validators refuse them.
+    if let Some(drive) = normalized.strip_prefix("//?/")
+        && drive
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_alphabetic)
+        && drive.as_bytes().get(1) == Some(&b':')
+        && drive.as_bytes().get(2) == Some(&b'/')
+        && !drive[3..]
+            .chars()
+            .any(|c| c.is_control() || matches!(c, ':' | '?' | '*'))
+    {
+        return drive.to_string();
+    }
+    normalized
+}
+
+fn logical_canonical_root(root: &Path) -> Result<String, String> {
+    Ok(logical_root_spelling(
+        &root
+            .canonicalize()
+            .map_err(|error| error.to_string())?
+            .to_string_lossy(),
+    ))
+}
+
+fn logical_capture_files(
+    files: &BTreeMap<String, String>,
+) -> Result<BTreeMap<String, String>, String> {
+    let mut logical = BTreeMap::new();
+    for (path, text) in files {
+        if logical
+            .insert(logical_root_spelling(path), text.clone())
+            .is_some()
+        {
+            return Err("duplicate logical physical capture path".into());
+        }
+    }
+    Ok(logical)
+}
+
 fn complete(outcome: &process::Outcome) -> Result<(), String> {
     for (value, count, hash) in [
         (&outcome.stdout, outcome.stdout_bytes, &outcome.stdout_hash),
@@ -142,11 +187,7 @@ pub(super) fn run(recipe: &Value, dir: &Path, fixture: &Value) -> Result<Value, 
     fs::write(&sentinel, b"case").map_err(|e| e.to_string())?;
     let case_sensitive = !root.join("publiclifecyclecaseprobe").exists();
     fs::remove_file(&sentinel).map_err(|e| e.to_string())?;
-    let cwd = root
-        .canonicalize()
-        .map_err(|e| e.to_string())?
-        .to_string_lossy()
-        .replace('\\', "/");
+    let cwd = logical_canonical_root(&root)?;
     let head = invoke(
         &[
             "git".into(),
@@ -236,13 +277,13 @@ pub(super) fn run(recipe: &Value, dir: &Path, fixture: &Value) -> Result<Value, 
         let physical = ordinary_physical_capture::capture(&root, &physical_names)?;
         let physical_pins = |pins: &[ordinary_physical_capture::PhysicalPin]| {
             pins.iter().map(|p|
-            json!({"path":p.absolute,"relative":p.relative,"present":p.bytes.is_some(),
+            json!({"path":logical_root_spelling(&p.absolute),"relative":p.relative,"present":p.bytes.is_some(),
                 "bytes":p.bytes.as_ref().map(|b|b.len()),"content_sha256":p.bytes.as_ref().map(|b|identity::digest_bytes(b))})
         ).collect::<Vec<_>>()
         };
         let physical_before = physical_pins(&physical.pins);
         let system = json!({"root":cwd,"profile":"workspace","case_sensitive":case_sensitive,
-            "files":physical.files,"utf16_files":{},"raw_files":{},"sdk_directory":null,"queries":queries});
+            "files":logical_capture_files(&physical.files)?,"utf16_files":{},"raw_files":{},"sdk_directory":null,"queries":queries});
         save(
             &dir.join("system-physical-capture-before.json"),
             &json!({"kind":"ordinary-physical-system-input-v1", "context":"ordinary_workspace_only",
@@ -425,4 +466,63 @@ pub(super) fn run(recipe: &Value, dir: &Path, fixture: &Value) -> Result<Value, 
         json!({"state":"OBSERVED_PUBLIC_LIFECYCLE_REQUIRES_FROZEN_PURE_PROJECTOR","observed":observations,
         "pass":false,"global_admission_inferred":false,"invocation_group_id":recipe["invocation_group_id"]}),
     )
+}
+
+#[test]
+fn comparator_public_fixture_verbatim_drive_stops_at_logical_volume_root() {
+    for physical in [r"\\?\D:\fixture\workspace", "//?/D:/fixture/workspace"] {
+        let logical = logical_root_spelling(physical);
+        assert_eq!(logical, "D:/fixture/workspace");
+        let mut directory = logical;
+        let mut seen = vec![];
+        loop {
+            seen.push(format!("{}/tsconfig.json", directory.trim_end_matches('/')));
+            let parent = ts_goport::frontend::tspath::get_directory_path(&directory);
+            if parent == directory {
+                break;
+            }
+            directory = parent;
+        }
+        assert_eq!(directory, "D:/");
+        assert_eq!(seen.last().unwrap(), "D:/tsconfig.json");
+        assert!(seen.iter().all(|path| !path.starts_with("//?/")));
+    }
+}
+
+#[test]
+fn comparator_public_fixture_root_keeps_unc_and_device_refusals() {
+    for physical in [
+        "//server/share/workspace",
+        "//?/UNC/server/share",
+        "//./D:/workspace",
+        "//?/Volume{dev}/workspace",
+        "//?/D:relative",
+        "//?/D:/bad:stream",
+        "//?/D:/bad?name",
+    ] {
+        assert_eq!(logical_root_spelling(physical), physical);
+        assert!(verifier_absolute_key(physical, false).is_err());
+    }
+    assert_eq!(
+        logical_root_spelling("/private/tmp/workspace"),
+        "/private/tmp/workspace"
+    );
+    assert_eq!(logical_root_spelling("D:/workspace"), "D:/workspace");
+}
+
+#[test]
+fn comparator_public_fixture_physical_files_bind_logical_query_paths() {
+    let canonical = "//?/D:/fixture/workspace";
+    let files = BTreeMap::from([(format!("{canonical}/main.ts"), "actual disk bytes".into())]);
+    let logical = logical_capture_files(&files).unwrap();
+    assert_eq!(logical["D:/fixture/workspace/main.ts"], "actual disk bytes");
+    assert_eq!(
+        files.keys().next().unwrap(),
+        "//?/D:/fixture/workspace/main.ts"
+    );
+    let aliases = BTreeMap::from([
+        ("//?/D:/fixture/main.ts".into(), "one".into()),
+        ("D:/fixture/main.ts".into(), "two".into()),
+    ]);
+    assert!(logical_capture_files(&aliases).is_err());
 }

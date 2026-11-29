@@ -1,11 +1,53 @@
-"""Pure positive/negative lifecycle comparators; all native observations are synthetic."""
+"""Lifecycle comparators and owned Git fixture controls; no native candidate queries."""
 import unittest
 import copy
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+from _supplement_test_paths import FROZEN
 import lifecycle_adapter_29_frozen as l
 import lifecycle_adapter_29_strict as strict
 
 
 class LifecycleTests(unittest.TestCase):
+    def test_fixture_git_commands_preserve_lf_despite_local_autocrlf(self):
+        for row, sequence in [('scope-admission-01', 1), ('scope-admission-01', 29),
+                              ('scope-admission-02', 63), ('scope-admission-02', 92)]:
+            with self.subTest(row=row, sequence=sequence), tempfile.TemporaryDirectory() as temporary:
+                prepared = strict.prepare_lifecycle(FROZEN, row, sequence, temporary, '/sdk/lib', False)
+                root = Path(temporary) / 'workspace'
+                root.mkdir()
+                env = {key: value for key, value in os.environ.items()
+                       if key.upper() != 'GIT' and not key.upper().startswith(('GIT_', 'GCM_'))}
+
+                def git(argv, root=root, env=env):
+                    result = subprocess.run(argv, cwd=root, env=env, capture_output=True, check=False)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    return result
+
+                git(['git', 'init', '-q'])
+                git(['git', 'config', '--local', 'core.autocrlf', 'true'])
+                for name, text in prepared['physical_files'].items():
+                    path = root / name
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_bytes(text.encode())
+                for argv in prepared['git_setup']:
+                    self.assertEqual(git(argv).stderr, b'', argv)
+                self.assertEqual(git(['git', 'show', 'HEAD:src/main.ts']).stdout,
+                                 prepared['physical_files']['src/main.ts'].encode())
+                self.assertEqual((root / 'src/main.ts').read_bytes(),
+                                 prepared['physical_files']['src/main.ts'].encode())
+                for name, text in prepared['physical_current_files'].items():
+                    path = root / name
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_bytes(text.encode())
+                for argv in prepared['git_after_current']:
+                    self.assertEqual(git(argv).stderr, b'', argv)
+                if prepared['git_after_current']:
+                    self.assertEqual(git(['git', 'show', 'HEAD:package.json']).stdout,
+                                     prepared['physical_current_files']['package.json'].encode())
+
     def base(self):
         return {'repository_root': '/case/workspace', 'relocations': [], 'path_normalization': {'roots': []}}
 

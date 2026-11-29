@@ -8,7 +8,15 @@ def prepare_lifecycle(*args, **kwargs):
     prepared = previous.prepare_lifecycle(*args, **kwargs)
     if prepared['public_flow_kind'] == 'public-verify':
         from full_admission_adapter import prepare_full_admission
-        return prepare_full_admission(*args, **kwargs)
+        prepared = prepare_full_admission(*args, **kwargs)
+    # The supervisor intentionally removes ambient GIT_* overrides. Bind the
+    # authored LF fixture bytes in each command, including temporal commits.
+    for field in ('git_setup', 'git_after_current'):
+        prepared[field] = [
+            ['git', '-c', 'core.autocrlf=false', '-c', 'core.eol=lf', *command[1:]]
+            if command[0] == 'git' else command
+            for command in prepared[field]
+        ]
     if prepared['public_flow_kind'] == 'index-store':
         # Structural native index receipt. Qualified component captures remain
         # separate and are never relabelled as this ordinary receipt.
