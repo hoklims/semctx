@@ -273,10 +273,19 @@ fn runtime_companion(path: &str, context: &ExtractionContext<'_>) -> Option<Stri
         }
     };
     let key = normalize(&runtime);
+    // CaptureFs adds a slash to absolute drive keys; do not extend this
+    // alias to relative, rooted, or UNC paths, or change the emitted spelling.
+    let captured_drive_key = (key.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+        && key.as_bytes().get(1) == Some(&b':')
+        && key.as_bytes().get(2) == Some(&b'/'))
+    .then(|| format!("/{key}"));
     context
         .captured_files?
         .keys()
-        .any(|candidate| normalize(candidate) == key)
+        .any(|candidate| {
+            let candidate = normalize(candidate);
+            candidate == key || captured_drive_key.as_ref() == Some(&candidate)
+        })
         .then_some(runtime)
 }
 
