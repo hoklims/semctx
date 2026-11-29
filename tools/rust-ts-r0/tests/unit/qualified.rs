@@ -168,6 +168,75 @@ fn scan_code(source: &str) -> QualifiedScan {
     scan_code_with_proof_state(source, false, false)
 }
 
+#[test]
+fn windows_captured_drive_keys_preserve_local_method_ownership() {
+    let text = "function helper() { return 1; } const own = { map(callback) { return callback(); } }; export function run() { return (own.map as typeof Array.prototype.map)(helper); }";
+    for (path, sensitive, retained, expected_internal) in [
+        ("D:/Repo/main.ts", false, "/d:/repo/main.ts", true),
+        ("D:/Repo/main.ts", true, "/D:/Repo/main.ts", true),
+        ("D:/Repo/main.ts", true, "/d:/repo/main.ts", false),
+        ("D:/Repo/main.ts", false, "/d:/outside/main.ts", false),
+        ("/repo/main.ts", true, "/repo/main.ts", true),
+        (
+            "//server/share/main.ts",
+            false,
+            "/server/share/main.ts",
+            false,
+        ),
+    ] {
+        let files = BTreeMap::from([(path.to_string(), text.to_string())]);
+        crate::development::with_sdk_project(files, vec![path.into()], move || {
+            let source = program::get_source_file(path);
+            assert!(source.is_some(), "source missing: {path}");
+            assert_eq!(ast::source_file_file_name(source), path);
+            if expected_internal {
+                assert_eq!(
+                    crate::CaptureFs::new(BTreeMap::new(), sensitive).key(path),
+                    retained
+                );
+            }
+            program::with_type_checker_for_file(source, move |checker| {
+                let inputs = QualifiedInputs {
+                    retained_paths: BTreeSet::from([retained.into()]),
+                    case_sensitive: sensitive,
+                    ..Default::default()
+                };
+                let (internal, span_path) = {
+                    let scan = Scan {
+                        checker,
+                        inputs: &inputs,
+                        source,
+                        result: QualifiedScan::default(),
+                        callback_cache: BTreeMap::new(),
+                    };
+                    (scan.internal(source), scan.span(source).path)
+                };
+                assert_eq!(
+                    internal, expected_internal,
+                    "local ownership for {path} against {retained}"
+                );
+                assert_eq!(
+                    span_path,
+                    if sensitive {
+                        path.to_string()
+                    } else {
+                        path.to_lowercase()
+                    },
+                    "raw span spelling changed"
+                );
+                let result = inspect_semantic_dependencies(source, checker, &inputs);
+                assert_eq!(
+                    result
+                        .reasons
+                        .contains("SOURCE_OPAQUE_CALLBACK_UNSUPPORTED"),
+                    !expected_internal,
+                    "local SDK-shaped method ownership: {path} against {retained}: {result:?}"
+                );
+            });
+        });
+    }
+}
+
 #[expect(
     clippy::excessive_nesting,
     reason = "The captured SDK test context requires nested program and checker callbacks."

@@ -341,11 +341,19 @@ impl Scan<'_> {
             ))
     }
     fn internal(&self, node: Node) -> bool {
-        node.is_some()
-            && !self.sdk(node)
-            && self.inputs.retained_paths.contains(&self.canonical_path(
-                ast::source_file_file_name(ast::get_source_file_of_node(node)),
-            ))
+        node.is_some() && !self.sdk(node) && {
+            let path = self.canonical_path(ast::source_file_file_name(
+                ast::get_source_file_of_node(node),
+            ));
+            // CaptureFs keys add a leading slash to an absolute drive path;
+            // the compiler keeps its native drive spelling. This extra key
+            // is for ownership only, never span output or UNC namespaces.
+            self.inputs.retained_paths.contains(&path)
+                || (path.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+                    && path.as_bytes().get(1) == Some(&b':')
+                    && path.as_bytes().get(2) == Some(&b'/')
+                    && self.inputs.retained_paths.contains(&format!("/{path}")))
+        }
     }
     fn symbol(&mut self, node: Node) -> SymbolId {
         let symbol = self.checker.get_symbol_at_location_exported(unwrap(node));
