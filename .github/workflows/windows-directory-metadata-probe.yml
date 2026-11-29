@@ -1,0 +1,28 @@
+name: Windows directory metadata diagnostic
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/windows-directory-metadata-probe.yml
+      - tools/rust-ts-r0/qualification/test_windows_acquisition.py
+
+permissions:
+  contents: read
+
+jobs:
+  metadata:
+    name: Windows directory metadata cohorts
+    runs-on: windows-2025
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.13.16'
+      - name: Observe metadata without archive or R0 qualification
+        shell: pwsh
+        run: |
+          python -I -S -B -m unittest discover -s tools/rust-ts-r0/qualification -p test_windows_acquisition.py -k Metadata -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

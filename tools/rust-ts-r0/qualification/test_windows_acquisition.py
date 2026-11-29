@@ -1005,13 +1005,20 @@ OPERATIONS = ('repeat_lstat', 'scandir', 'no_links', 'get_file_attributes',
               'open_close', 'open_query_close')
 
 
-def observe(path, operation, action, snapshot=lambda path: m.archive_stat(path.lstat())):
+def observe(path, operation, action, snapshot=lambda path: m.archive_stat(path.lstat()), *,
+            preparation='none', enumerate_parent=lambda path: sorted(child.name for child in path.parent.iterdir())):
+    parent_entries = None
+    if preparation == 'parent_enumeration':
+        parent_entries = enumerate_parent(path)
+    elif preparation != 'none':
+        raise ValueError('unknown directory preparation: ' + preparation)
     before = snapshot(path)
     result = action(path)
     after = snapshot(path)
     return {'operation': operation, 'before': before, 'after': after,
             'changed_fields': [field for field in FIELDS if before[field] != after[field]],
-            'result': result,
+            'result': result, 'preparation': preparation, 'parent_path': str(path.parent),
+            'parent_enumeration_entries': parent_entries,
             'qualified': False, 'qualification_credit': 0}
 
 
@@ -1100,6 +1107,32 @@ class Win32Metadata:
 
 
 class MetadataObservationContract(unittest.TestCase):
+    def test_parent_preparation_precedes_first_snapshot(self):
+        for preparation in ('none', 'parent_enumeration'):
+            calls = []
+
+            def enumerate_parent(path):
+                calls.append('parent_enumeration')
+                return [path.name]
+
+            def snapshot(path):
+                calls.append('snapshot')
+                return dict.fromkeys(FIELDS, 0)
+
+            result = observe(Path('parent/target'), 'order-control',
+                             lambda path: calls.append('operation') or {}, snapshot,
+                             preparation=preparation, enumerate_parent=enumerate_parent)
+            expected = ['snapshot', 'operation', 'snapshot']
+            if preparation == 'parent_enumeration':
+                expected.insert(0, 'parent_enumeration')
+            self.assertEqual(calls, expected, 'parent preparation must precede the first snapshot')
+            self.assertEqual(result['preparation'], preparation)
+            self.assertEqual(result['parent_path'], 'parent')
+            self.assertEqual(result['parent_enumeration_entries'],
+                             ['target'] if preparation == 'parent_enumeration' else None)
+            self.assertEqual(tuple(result['before']), FIELDS)
+            self.assertEqual(tuple(result['after']), FIELDS)
+
     def test_high_attribute_bit_is_recorded_without_masking_or_refusal(self):
         values = dict(st_mode=0o40777, st_dev=17, st_ino=31, st_size=0,
                       st_mtime_ns=91, st_ctime_ns=83, st_file_attributes=0x10000010,
@@ -1154,24 +1187,33 @@ class NativeWindowsDirectoryMetadata(unittest.TestCase):
             with tempfile.TemporaryDirectory(prefix='semctx-directory-metadata-', dir=parent) as temporary:
                 self.assertFalse(Path(temporary).is_relative_to(repository))
                 self.assertFalse(Path(temporary).is_relative_to(workspace))
-                for topology in ('empty', 'populated'):
-                    for name in OPERATIONS:
-                        path = Path(temporary) / (topology + '-' + name)
-                        path.mkdir()
-                        if topology == 'populated':
-                            (path / 'file.txt').write_bytes(b'public metadata probe\n')
-                            (path / 'child').mkdir()
-                        # No target inspection precedes this first lstat baseline.
-                        record = observe(path, name, lambda path, name=name: api.operation(path, name))
-                        record.update(kind='WINDOWS_DIRECTORY_METADATA_OBSERVATION',
-                                      location=location, topology=topology, path=str(path), volume=volume)
-                        records.append(record)
-                        print(json.dumps(record, sort_keys=True), flush=True)
-        self.assertEqual(len(records), 24)
+                for preparation in ('none', 'parent_enumeration'):
+                    for topology in ('empty', 'populated'):
+                        for name in OPERATIONS:
+                            # Fresh parent and target isolate the preparation exposure.
+                            cohort = Path(temporary) / (preparation + '-' + topology + '-' + name)
+                            cohort.mkdir()
+                            path = cohort / 'target'
+                            path.mkdir()
+                            if topology == 'populated':
+                                (path / 'file.txt').write_bytes(b'public metadata probe\n')
+                                (path / 'child').mkdir()
+                            # Parent enumeration is an explicit hypothesis, not a known cause.
+                            # Only the treatment lists its parent before the first target lstat.
+                            record = observe(path, name, lambda path, name=name: api.operation(path, name),
+                                             preparation=preparation)
+                            record.update(kind='WINDOWS_DIRECTORY_METADATA_OBSERVATION',
+                                          location=location, topology=topology, path=str(path), volume=volume)
+                            records.append(record)
+                            print(json.dumps(record, sort_keys=True), flush=True)
+        self.assertEqual(len(records), 48)
         for record in records:
             with self.subTest(location=record['location'], topology=record['topology'],
+                              preparation=record['preparation'],
                               operation=record['operation']):
                 self.assertNotIn('error', record['result'])
+                self.assertEqual(record['parent_enumeration_entries'],
+                                 ['target'] if record['preparation'] == 'parent_enumeration' else None)
                 for surface in ('before', 'after'):
                     self.assertEqual(tuple(record[surface]), FIELDS)
                     self.assertTrue(all(type(value) is int for value in record[surface].values()))
