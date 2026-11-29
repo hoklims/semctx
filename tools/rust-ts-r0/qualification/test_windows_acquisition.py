@@ -16,6 +16,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 from types import SimpleNamespace
 import unittest
 from unittest import mock
@@ -1003,6 +1004,47 @@ FIELDS = ('mode', 'device', 'inode', 'size', 'mtime_ns', 'ctime_ns',
           'file_attributes', 'reparse_tag')
 OPERATIONS = ('repeat_lstat', 'scandir', 'no_links', 'get_file_attributes',
               'open_close', 'open_query_close')
+GIT_METADATA_TARGETS = (('.git/refs/tags', ['heads', 'tags']),
+                        ('.git/objects/pack', ['info', 'pack']),
+                        ('.git/objects/info', ['info', 'pack']))
+
+
+def metadata_git_command(argv, timeout):
+    environment = {key: value for key, value in os.environ.items()
+                   if not key.upper().startswith('GIT_')}
+    environment.update(GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull,
+                       GIT_CONFIG_SYSTEM=os.devnull, GIT_TERMINAL_PROMPT='0', GIT_CONFIG_COUNT='0')
+    result = {'argv': argv, 'timeout_seconds': timeout}
+    try:
+        process = subprocess.run(argv, env=environment, capture_output=True, text=True, timeout=timeout)
+        result.update(returncode=process.returncode, timed_out=False,
+                      status='PASS' if process.returncode == 0 else 'FAIL')
+        for field in ('stdout', 'stderr'):
+            text = getattr(process, field)
+            result[field] = text[:4096]
+            result[field + '_characters'] = len(text)
+            result[field + '_truncated'] = len(text) > 4096
+    except (OSError, subprocess.TimeoutExpired) as error:
+        result.update(returncode=None, timed_out=isinstance(error, subprocess.TimeoutExpired),
+                      status='UNKNOWN', error={'type': type(error).__name__, 'message': str(error)[:4096]})
+        for field in ('stdout', 'stderr'):
+            text = getattr(error, field, None) or ''
+            if isinstance(text, bytes):
+                text = text.decode('utf-8', errors='replace')
+            result[field] = text[:4096]
+            result[field + '_characters'] = len(text)
+            result[field + '_truncated'] = len(text) > 4096
+    return result
+
+
+def create_metadata_git_cohort(cohort, timeout):
+    template = cohort / 'empty-template'
+    template.mkdir()
+    repository = cohort / 'repository'
+    # Git alone creates the target directories. No fallback mkdir or target stat.
+    return metadata_git_command(['git', 'init', '--template=' + str(template),
+                                 '--initial-branch=probe', '--object-format=sha1',
+                                 '--ref-format=files', str(repository)], timeout)
 
 
 def observe(path, operation, action, snapshot=lambda path: m.archive_stat(path.lstat()), *,
@@ -1107,6 +1149,24 @@ class Win32Metadata:
 
 
 class MetadataObservationContract(unittest.TestCase):
+    def test_failed_git_creation_never_fabricates_or_inspects_target(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            cohort = Path(temporary)
+            failed = SimpleNamespace(returncode=1, stdout='', stderr='synthetic unsupported Git option')
+            with mock.patch.dict(os.environ, {'GIT_DIR': 'foreign-repository', 'GIT_CONFIG_COUNT': '7'}), \
+                    mock.patch.object(subprocess, 'run', return_value=failed) as run, \
+                    mock.patch.object(Path, 'stat', side_effect=AssertionError('target must not be inspected')), \
+                    mock.patch.object(Path, 'lstat', side_effect=AssertionError('target must not be inspected')):
+                result = create_metadata_git_cohort(cohort, 15)
+            self.assertEqual(result['status'], 'FAIL')
+            self.assertEqual(result['returncode'], 1)
+            self.assertEqual(result['stderr'], 'synthetic unsupported Git option')
+            self.assertFalse((cohort / 'repository').exists(), 'failed Git init must not fabricate its repository')
+            self.assertNotIn('GIT_DIR', run.call_args.kwargs['env'])
+            self.assertEqual(run.call_args.kwargs['env']['GIT_CONFIG_COUNT'], '0')
+            self.assertEqual(run.call_args.kwargs['env']['GIT_CONFIG_GLOBAL'], os.devnull)
+            self.assertNotIn('shell', run.call_args.kwargs)
+
     def test_parent_preparation_precedes_first_snapshot(self):
         for preparation in ('none', 'parent_enumeration'):
             calls = []
@@ -1179,7 +1239,11 @@ class NativeWindowsDirectoryMetadata(unittest.TestCase):
                        'platform': platform.platform(), 'python': sys.version,
                        'pointer_bits': ctypes.sizeof(ctypes.c_void_p) * 8,
                        'qualified': False, 'qualification_credit': 0}
+        # The whole Git comparison has 90 seconds; each init has at most 15.
+        git_deadline = time.monotonic() + 90
+        environment['git_version'] = metadata_git_command(['git', '--version'], 15)
         print(json.dumps(environment, sort_keys=True), flush=True)
+        self.assertEqual(environment['git_version']['status'], 'PASS', 'Git prerequisite unavailable')
         records = []
         for location, parent in locations:
             volume = api.volume(parent)
@@ -1203,17 +1267,41 @@ class NativeWindowsDirectoryMetadata(unittest.TestCase):
                             record = observe(path, name, lambda path, name=name: api.operation(path, name),
                                              preparation=preparation)
                             record.update(kind='WINDOWS_DIRECTORY_METADATA_OBSERVATION',
-                                          location=location, topology=topology, path=str(path), volume=volume)
+                                          location=location, topology=topology, path=str(path), volume=volume,
+                                          creation_method='python_mkdir', target_kind='target',
+                                          expected_parent_entries=['target'])
                             records.append(record)
                             print(json.dumps(record, sort_keys=True), flush=True)
-        self.assertEqual(len(records), 48)
+                for preparation in ('none', 'parent_enumeration'):
+                    for target_kind, parent_entries in GIT_METADATA_TARGETS:
+                        for name in OPERATIONS:
+                            cohort = Path(temporary) / ('git-' + preparation + '-' + target_kind.replace('/', '-') + '-' + name)
+                            cohort.mkdir()
+                            remaining = git_deadline - time.monotonic()
+                            self.assertGreater(remaining, 0, 'aggregate Git diagnostic budget exhausted')
+                            creation = create_metadata_git_cohort(cohort, min(15, remaining))
+                            print(json.dumps({'kind': 'WINDOWS_DIRECTORY_METADATA_CREATION',
+                                              'creation_method': 'git_init', 'target_kind': target_kind,
+                                              'location': location, 'preparation': preparation,
+                                              'operation': name, 'creation': creation}, sort_keys=True), flush=True)
+                            self.assertEqual(creation['status'], 'PASS', 'Git creation prerequisite failed; no substitute target')
+                            path = cohort / 'repository' / target_kind
+                            record = observe(path, name, lambda path, name=name: api.operation(path, name),
+                                             preparation=preparation)
+                            record.update(kind='WINDOWS_DIRECTORY_METADATA_OBSERVATION',
+                                          location=location, topology='git_initialized', path=str(path), volume=volume,
+                                          creation_method='git_init', target_kind=target_kind, creation=creation,
+                                          expected_parent_entries=parent_entries)
+                            records.append(record)
+                            print(json.dumps(record, sort_keys=True), flush=True)
+        self.assertEqual(len(records), 120)
         for record in records:
             with self.subTest(location=record['location'], topology=record['topology'],
                               preparation=record['preparation'],
                               operation=record['operation']):
                 self.assertNotIn('error', record['result'])
                 self.assertEqual(record['parent_enumeration_entries'],
-                                 ['target'] if record['preparation'] == 'parent_enumeration' else None)
+                                 record['expected_parent_entries'] if record['preparation'] == 'parent_enumeration' else None)
                 for surface in ('before', 'after'):
                     self.assertEqual(tuple(record[surface]), FIELDS)
                     self.assertTrue(all(type(value) is int for value in record[surface].values()))
