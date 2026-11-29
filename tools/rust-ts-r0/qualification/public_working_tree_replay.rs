@@ -173,11 +173,7 @@ fn request_from_capture(
     sensitive: bool,
     id: &str,
 ) -> Result<Value, String> {
-    let cwd = root
-        .canonicalize()
-        .map_err(|e| e.to_string())?
-        .to_string_lossy()
-        .replace('\\', "/");
+    let cwd = super::logical_canonical_root(root)?;
     let mut request = template.clone();
     let mut files = serde_json::Map::new();
     for path in template["files"]
@@ -350,12 +346,7 @@ impl Collector<'_> {
         capture: &Value,
         sensitive: bool,
     ) -> Result<Value, String> {
-        let cwd = self
-            .root
-            .canonicalize()
-            .map_err(|e| e.to_string())?
-            .to_string_lossy()
-            .replace('\\', "/");
+        let cwd = super::logical_canonical_root(self.root)?;
         let query = json!({"repositoryRoot":cwd,"config":config});
         let ordinary = self.query(
             &format!("{name}-discovery"),
@@ -412,7 +403,7 @@ impl Collector<'_> {
         };
         let physical_pins = |pins: &[ordinary_physical_capture::PhysicalPin]| {
             pins.iter().map(|p|
-                json!({"path":p.absolute,"relative":p.relative,"present":p.bytes.is_some(),
+                json!({"path":super::logical_root_spelling(&p.absolute),"relative":p.relative,"present":p.bytes.is_some(),
                     "bytes":p.bytes.as_ref().map(|b|b.len()),"content_sha256":p.bytes.as_ref().map(|b|identity::digest_bytes(b))})
             ).collect::<Vec<_>>()
         };
@@ -422,7 +413,8 @@ impl Collector<'_> {
             .unwrap_or_default();
         let physical_files = physical
             .as_ref()
-            .map(|p| p.files.clone())
+            .map(|p| super::logical_capture_files(&p.files))
+            .transpose()?
             .unwrap_or_default();
         let system_query = json!({"profile":"workspace","root":cwd,"case_sensitive":sensitive,
             "files":physical_files,"utf16_files":{},"raw_files":{},"sdk_directory":null,"queries":queries});
@@ -721,11 +713,7 @@ pub(super) fn run(
     let cached = nul_paths(&collector.git("cached-paths", &["ls-files", "--cached", "-z"])?)?;
     let current_rows=current_selected["candidates"].as_array().ok_or("current discovery candidates absent")?.iter()
         .map(|c|json!({"path":c["relPath"],"selectionDecision":c["selectionDecision"],"reason":c["reason"]})).collect::<Vec<_>>();
-    let cwd = root
-        .canonicalize()
-        .map_err(|e| e.to_string())?
-        .to_string_lossy()
-        .replace('\\', "/");
+    let cwd = super::logical_canonical_root(root)?;
     // These comparison identities intentionally retain C1's independently bound
     // capture/graph schema. They are not advertised as TypeScript digest values.
     // For the registered equal-byte epochs, equality is the frozen consumer fact.
@@ -877,6 +865,13 @@ mod collector_tests {
         let template = json!({"files":{"main.ts":"export const x=1;"},"roots":["main.ts"],"retained":true,"qualified":true});
         let request =
             request_from_capture(&template, &capture, &root, true, "capture-control").unwrap();
+        let logical = super::super::logical_canonical_root(&root).unwrap();
+        assert_eq!(request["cwd"], logical);
+        assert_eq!(request["roots"], json!([format!("{logical}/main.ts")]));
+        assert_eq!(
+            request["files"],
+            json!({format!("{logical}/main.ts"): "export const x=1;"})
+        );
         assert_eq!(request["files"].as_object().unwrap().len(), 1);
         assert_eq!(evidence_capture_paths(&request).unwrap(), vec!["main.ts"]);
         let missing = json!({"build/generated.ts":"export const y=2;"});
@@ -947,11 +942,7 @@ mod collector_tests {
             "physical input must not relabel the retained map"
         );
         let request = read_json(&dir.join("selected-system-request.json")).unwrap();
-        let cwd = root
-            .canonicalize()
-            .unwrap()
-            .to_string_lossy()
-            .replace('\\', "/");
+        let cwd = super::super::logical_canonical_root(&root).unwrap();
         assert_eq!(request["files"][format!("{cwd}/src/main.ts")], content);
         assert_eq!(request["sdk_directory"], Value::Null);
         let before = read_json(&dir.join("selected-system-physical-capture-before.json")).unwrap();
