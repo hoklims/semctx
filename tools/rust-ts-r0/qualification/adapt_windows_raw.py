@@ -19,10 +19,14 @@ import stat
 import subprocess
 import unicodedata
 
-SOURCE = '2906c05f2bf23dd21321a2b49c57d25e676ebba2'
-PROTOCOL = '338057907c8c2ffd3e83795eb3deada7b11cc000039b7ec97fb3b41103f08ccd'
+SOURCE = '2d1d9f9efd09eb71a7c45a1d0a69123499a221e9'
+PROTOCOL = '5544eb66e8ae14342c1179dc574cbcf7249f489c691e2fe34c0dced123d39bdb'
 SDK = 'f57257876a383d13839a94adefb42b3d40bad2e93489a0f1a5ab29f045f139e5'
 COUNTS = {'original': 1, 'supplement': 1, 'as_expression': 2}
+DIRECTORY_OBSERVATIONS = 'control/archive-directory-observations.json'
+DIRECTORY_OBSERVATION_CONTRACT = {'schema_version': 1, 'kind': 'ARCHIVE_DIRECTORY_OBSERVATIONS',
+                                  'comparison': 'all_eight_fields_within_authoritative_api'}
+DIRECTORY_STAT_FIELDS = {'mode', 'device', 'inode', 'size', 'mtime_ns', 'ctime_ns', 'file_attributes', 'reparse_tag'}
 CALLER = 'tools/rust-ts-r0/qualification/run_windows_milestone.py'
 REPORTS = {'original-evidence/report.json', 'original-evidence/obligation-closure.json',
            'supplement-evidence/source-results.json', 'supplement-evidence/addenda-results.json',
@@ -272,6 +276,91 @@ def trusted_source_tree(repo):
     return {name: hashes[blob] for name, blob in names.items()}
 
 
+def validate_directory_observations(value, names, native_raw_root):
+    """Require future Windows observation v1; raw lstat is diagnostic only.
+
+    Discovery starts at the first successful no-follow handle open. Full eight-field
+    comparisons stay within that API; ctime is CreationTime, never ChangeTime.
+    This contract does not reinterpret historical captures or their failures.
+    """
+    label = 'directory observation '
+    require(isinstance(value, dict) and set(value) == {*DIRECTORY_OBSERVATION_CONTRACT, 'directories', 'observations'}, label + 'fields differ')
+    require(type(value['schema_version']) is int and all(value[key] == expected for key, expected in DIRECTORY_OBSERVATION_CONTRACT.items()),
+            label + 'contract/version differs')
+    rows = value['observations']
+    require(isinstance(rows, list) and rows, label + 'records missing')
+    directories = value['directories']
+    require(isinstance(directories, list) and all(isinstance(name, str) for name in directories)
+            and len(set(directories)) == len(directories), label + 'declared directories missing/duplicate')
+    groups = {}
+
+    def stat_fields(fields):
+        require(isinstance(fields, dict) and set(fields) == DIRECTORY_STAT_FIELDS
+                and all(type(item) is int for item in fields.values()), label + 'eight integer fields required')
+        for key, bits in [('mode', 32), ('device', 64), ('inode', 128), ('size', 63),
+                          ('file_attributes', 32), ('reparse_tag', 32)]:
+            require(0 <= fields[key] < 1 << bits, label + 'integer range differs')
+
+    def timing(fields):
+        require(type(fields['started_ns']) is int and type(fields['finished_ns']) is int
+                and 0 <= fields['started_ns'] <= fields['finished_ns'], label + 'timing differs')
+
+    for row in rows:
+        require(isinstance(row, dict) and set(row) == {'archive_path', 'native_path', 'phase', 'path_observation', 'authoritative_observation'},
+                label + 'record fields differ')
+        name = str(member(row['archive_path']))
+        require(name.split('/')[0] in {'control', 'raw'}, label + 'foreign archive directory')
+        native = captured_spelling(row['native_path'])
+        require(PureWindowsPath(native).is_absolute(), label + 'absolute native directory required')
+        raw, authoritative = row['path_observation'], row['authoritative_observation']
+        require(isinstance(raw, dict) and set(raw) == {'api', 'started_ns', 'finished_ns', 'stat'}
+                and raw['api'] == 'Path.lstat', label + 'raw path API/fields differ')
+        require(isinstance(authoritative, dict)
+                and set(authoritative) == {'api', 'capture_boundary', 'ctime_meaning', 'started_ns', 'finished_ns', 'stat'}
+                and authoritative['api'] == 'CreateFileW/GetFileInformationByHandleEx'
+                and authoritative['capture_boundary'] == 'successful_handle_open'
+                and authoritative['ctime_meaning'] == 'CreationTime', label + 'authoritative API/boundary/ctime differs')
+        timing(raw); timing(authoritative)
+        require(raw['finished_ns'] <= authoritative['started_ns'], label + 'observation order differs')
+        stat_fields(raw['stat']); stat_fields(authoritative['stat'])
+        captured = authoritative['stat']
+        require(stat.S_ISDIR(captured['mode']) and captured['file_attributes'] & 0x10
+                and not captured['file_attributes'] & 0x400 and captured['reparse_tag'] == 0,
+                label + 'non-directory/reparse handle refused')
+        groups.setdefault(name, []).append((row['phase'], native, authoritative))
+    require(set(groups) == set(directories), label + 'declared directory universe differs')
+    require('raw' in groups and all(name.split('/')[0] in groups for name in groups), label + 'root directories missing')
+    root_native = {name: groups[name][0][1] for name in ('control', 'raw') if name in groups}
+    require(root_native['raw'] == captured_spelling(native_raw_root), label + 'captured path spelling/raw root binding differs')
+    if 'control' in root_native:
+        control_key, raw_key = root_native['control'].casefold(), root_native['raw'].casefold()
+        require(control_key != raw_key and not control_key.startswith(raw_key + '/')
+                and not raw_key.startswith(control_key + '/'), label + 'overlapping native roots')
+    folded = set()
+    for name, phases in groups.items():
+        require(name.casefold() not in folded, label + 'directory namespace collision')
+        folded.add(name.casefold())
+        require([phase for phase, _, _ in phases] == ['discovery', 'before_enumeration', 'after_enumeration'],
+                label + 'phases missing/duplicate/out of order')
+        root = name.split('/')[0]
+        expected_native = root_native[root] + name[len(root):]
+        baseline = phases[0][2]['stat']
+        previous_end = None
+        for _, native, observation in phases:
+            require(native == expected_native, label + 'native directory mapping differs')
+            require(observation['stat'] == baseline, label + 'authoritative eight fields changed')
+            require(previous_end is None or previous_end <= observation['started_ns'], label + 'phase timing differs')
+            previous_end = observation['finished_ns']
+    physical_names = [name for name in names if name not in {DIRECTORY_OBSERVATIONS, 'ARCHIVE-LINKS.json'}]
+    required = {str(parent) for name in physical_names + list(groups) if name.startswith(('raw/', 'control/'))
+                for parent in PurePosixPath(name).parents if str(parent) != '.'}
+    require(required <= set(groups), label + 'inventory directory coverage missing')
+    # A regular archive member cannot also be an observed directory.
+    require(not {name.casefold() for name in names}.intersection(name.casefold() for name in groups),
+            label + 'file/directory collision')
+    return value
+
+
 def adapt(*, export_root, inventory, inventory_sha256, source_repo, caller_repo, caller_head, output, _expected=False):
     """Validate first; write only a fresh independent transport output."""
     export_root, inventory = safe_path(export_root), regular(inventory)
@@ -332,6 +421,9 @@ def adapt(*, export_root, inventory, inventory_sha256, source_repo, caller_repo,
     native_root_spelling = captured_spelling(spec['native_raw_root'])
     native_root = PureWindowsPath(native_root_spelling)
     require(native_root.is_absolute() and '..' not in native_root.parts, 'absolute captured Windows raw root required')
+    require(DIRECTORY_OBSERVATIONS in before, 'directory observation v1 metadata missing')
+    validate_directory_observations(document(regular(export_root / DIRECTORY_OBSERVATIONS).read_bytes()),
+                                    list(before) + lexical_names, spec['native_raw_root'])
     raw = export_root / 'raw'
 
     def read(name):
