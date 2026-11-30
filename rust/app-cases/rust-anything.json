@@ -35,6 +35,10 @@
     "dsl-scan-layout",
     "dsl-scan-refinement-diagnostic",
     "semantic-check-native-crlf-warning",
-    "semantic-check-native-mixed-diagnostics"
+    "semantic-check-native-mixed-diagnostics",
+    "semantic-check-native-several-documents",
+    "semantic-check-native-duplicates-across-documents",
+    "semantic-check-native-duplicates-in-one-document",
+    "semantic-check-native-combined-diagnostics"
   ]
 }

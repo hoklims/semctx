@@ -72,12 +72,28 @@
       "digest": "60c899fd2992509af2e4d006db72f4bbfa466d5e69edb744f853bb98aa8be0f2",
       "wild": []
     },
+    "semantic-check-native-combined-diagnostics": {
+      "digest": "e2bf2b2ed4967078cc614c5bb2ce4a97e2a3c84c6fbbd3e71bb338a65a00a4e3",
+      "wild": []
+    },
     "semantic-check-native-crlf-warning": {
       "digest": "1981806a6630280ba3780ffe2903f03a22e37eb8144289b8414e7d55a9462c4c",
       "wild": []
     },
+    "semantic-check-native-duplicates-across-documents": {
+      "digest": "da82e323b6620fa88dc7cf8219990b02dbc569e4e44be2f61cc642999a96a82a",
+      "wild": []
+    },
+    "semantic-check-native-duplicates-in-one-document": {
+      "digest": "6603db40700f404b9cfb2d0d5373a411d61f1f94ba20dd9b3006c42a81b65979",
+      "wild": []
+    },
     "semantic-check-native-mixed-diagnostics": {
       "digest": "fef3c2d3fb51a1b1279809b7a47c1d8268fdfc4a3b14dbaa0f9959fe198dbdd3",
+      "wild": []
+    },
+    "semantic-check-native-several-documents": {
+      "digest": "ea48e08e538c26ab48af6f298c6a34199e9d826041686b65da53330d5bcafa5a",
       "wild": []
     },
     "status-configured-but-unindexed": {

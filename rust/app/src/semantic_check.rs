@@ -1,13 +1,13 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs::{self, File, Metadata};
 use std::io::{ErrorKind, Read};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use semantic_dsl_native::scan_semantic_blocks;
-use serde_json::json;
+use serde_json::{Value, json};
 
-const MAX_DOCUMENT_BYTES: u64 = 1024 * 1024;
+const MAX_SOURCE_BYTES: u64 = 1024 * 1024;
 
 pub(crate) fn simple_check(args: &[OsString]) -> Option<(String, i32)> {
     let root = match args {
@@ -50,84 +50,127 @@ pub(crate) fn simple_check(args: &[OsString]) -> Option<(String, i32)> {
         return None;
     }
 
-    let mut entries = fs::read_dir(semantic).ok()?;
-    let source = entries.next()?.ok()?;
-    if entries.next().is_some() || !source.file_type().ok()?.is_file() {
-        return None;
-    }
-    let name = source.file_name();
-    let name = name.to_str()?;
-    if !name.ends_with(".sem") || !name.bytes().all(ordinary_name_byte) {
-        return None;
-    }
-    let mut text = String::new();
-    File::open(source.path())
-        .ok()?
-        .take(MAX_DOCUMENT_BYTES + 1)
-        .read_to_string(&mut text)
-        .ok()?;
-    if text.len() as u64 > MAX_DOCUMENT_BYTES {
-        return None;
-    }
-    let lines: Vec<_> = text.lines().map(String::from).collect();
-    if lines.iter().any(|line| line.starts_with("relation ")) {
-        return None;
-    }
-
-    let scanned = scan_semantic_blocks(&lines, &format!(".semctx/semantic/{name}"), &[]);
-    let blocks = scanned["blocks"].as_array()?;
-    let diagnostics = scanned["diagnostics"].as_array()?;
-    let mut identifiers = HashSet::new();
-    for block in blocks {
-        if block["kind"].as_str()? != "goal" {
-            return None;
-        }
-        let id = block["id"].as_str()?;
-        if !valid_goal_id(id) || !identifiers.insert(id) {
-            return None;
-        }
-        let mut has_statement = false;
-        for field in block["fields"].as_array()? {
-            match field["key"].as_str()? {
-                "statement" | "rule" => has_statement = true,
-                "status" if field["value"].as_str()? == "declared" => (),
-                _ => return None,
+    let files = authored_files(&semantic)?;
+    let mut bytes_remaining = MAX_SOURCE_BYTES;
+    let mut identifiers = BTreeSet::new();
+    let mut duplicates = BTreeSet::new();
+    let mut diagnostics = Vec::new();
+    for (name, path) in files {
+        let report = read_goals(&path, &name, &mut bytes_remaining)?;
+        diagnostics.extend(report.diagnostics);
+        for id in report.identifiers {
+            if identifiers.contains(&id) {
+                duplicates.insert(id);
+            } else {
+                identifiers.insert(id);
             }
         }
-        if !has_statement {
-            return None;
-        }
     }
-    let errors = diagnostics
+    let diagnostic_errors = diagnostics
         .iter()
         .filter(|diagnostic| diagnostic["severity"] == "error")
         .count();
-    let warnings = diagnostics.len() - errors;
+    let warnings = diagnostics.len() - diagnostic_errors;
+    let errors = diagnostic_errors + duplicates.len();
     let ok = errors == 0;
-    let reasons = if ok {
-        Vec::new()
-    } else {
-        vec!["SEMANTIC_DSL_INVALID"]
-    };
+    let mut reasons = Vec::new();
+    if diagnostic_errors > 0 {
+        reasons.push("SEMANTIC_DSL_INVALID");
+    }
+    if !duplicates.is_empty() {
+        reasons.push("DUPLICATE_SEMANTIC_ID");
+    }
     let report = json!({
         "schemaVersion": 1,
         "kind": "semantic_check",
         "ok": ok,
         "reasonCodes": reasons,
         "diagnostics": diagnostics,
-        "duplicateIds": [],
+        "duplicateIds": duplicates,
         "invalidIds": [],
         "danglingReferences": [],
         "staleLinks": [],
         "lifecycleFindings": [],
         "anchorFindings": [],
         "graphIndexed": false,
-        "counts": { "nodes": blocks.len(), "changes": 0, "errors": errors, "warnings": warnings }
+        "counts": { "nodes": identifiers.len(), "changes": 0, "errors": errors, "warnings": warnings }
     });
     let exit_code = i32::from(!ok);
     serde_json::to_string_pretty(&report)
         .ok()
         .map(|report| (report, exit_code))
+}
+
+fn authored_files(directory: &Path) -> Option<BTreeMap<String, PathBuf>> {
+    let mut files = BTreeMap::new();
+    for entry in fs::read_dir(directory).ok()? {
+        let source = entry.ok()?;
+        let name = source.file_name().into_string().ok()?;
+        if !name.ends_with(".sem")
+            || !name.bytes().all(ordinary_name_byte)
+            || !source.file_type().ok()?.is_file()
+        {
+            return None;
+        }
+        files.insert(name, source.path());
+    }
+    (!files.is_empty()).then_some(files)
+}
+
+struct GoalDocument {
+    identifiers: Vec<String>,
+    diagnostics: Vec<Value>,
+}
+
+fn read_goals(path: &Path, name: &str, bytes_remaining: &mut u64) -> Option<GoalDocument> {
+    let mut text = String::new();
+    File::open(path)
+        .ok()?
+        .take(*bytes_remaining + 1)
+        .read_to_string(&mut text)
+        .ok()?;
+    *bytes_remaining = bytes_remaining.checked_sub(text.len() as u64)?;
+    let lines: Vec<_> = text.lines().map(String::from).collect();
+    if lines.iter().any(|line| line.starts_with("relation ")) {
+        return None;
+    }
+
+    let Value::Object(mut scanned) =
+        scan_semantic_blocks(&lines, &format!(".semctx/semantic/{name}"), &[])
+    else {
+        return None;
+    };
+    let Value::Array(diagnostics) = scanned.remove("diagnostics")? else {
+        return None;
+    };
+    let identifiers = scanned["blocks"]
+        .as_array()?
+        .iter()
+        .map(goal_identifier)
+        .collect::<Option<Vec<_>>>()?;
+    Some(GoalDocument {
+        identifiers,
+        diagnostics,
+    })
+}
+
+fn goal_identifier(block: &Value) -> Option<String> {
+    if block["kind"].as_str()? != "goal" {
+        return None;
+    }
+    let id = block["id"].as_str()?;
+    if !valid_goal_id(id) {
+        return None;
+    }
+    let mut has_statement = false;
+    for field in block["fields"].as_array()? {
+        match field["key"].as_str()? {
+            "statement" | "rule" => has_statement = true,
+            "status" if field["value"].as_str()? == "declared" => (),
+            _ => return None,
+        }
+    }
+    has_statement.then(|| id.to_owned())
 }
 
 fn absent(path: &Path) -> bool {

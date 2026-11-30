@@ -84,3 +84,37 @@ fn leaves_indexed_and_model_dependent_checks_to_bun() -> io::Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn merges_goals_and_rejects_duplicate_ids_without_bun() -> io::Result<()> {
+    let corpus = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../app-cases");
+    for (case, exit) in [
+        ("semantic-check-native-several-documents", 0),
+        ("semantic-check-native-duplicates-across-documents", 1),
+        ("semantic-check-native-duplicates-in-one-document", 1),
+        ("semantic-check-native-combined-diagnostics", 1),
+    ] {
+        let root = tempfile::tempdir()?;
+        let destination = root.path().join(".semctx/semantic");
+        fs::create_dir_all(&destination)?;
+        let source = corpus.join(format!("{case}.in/fixture-repo/.semctx/semantic"));
+        let mut files: Vec<_> = fs::read_dir(source)?.collect::<io::Result<_>>()?;
+        files.sort_by_key(|file| std::cmp::Reverse(file.file_name()));
+        for file in files {
+            fs::copy(file.path(), destination.join(file.file_name()))?;
+        }
+
+        let output = Command::new(env!("CARGO_BIN_EXE_semctx"))
+            .args(["semantic", "check", "--json"])
+            .current_dir(root.path())
+            .env("PATH", root.path())
+            .output()?;
+        assert_eq!(output.status.code(), Some(exit), "{case}: {output:?}");
+        assert_eq!(
+            output.stdout,
+            fs::read(corpus.join(format!("{case}.stdout")))?
+        );
+        assert!(output.stderr.is_empty());
+    }
+    Ok(())
+}

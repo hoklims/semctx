@@ -1,0 +1,4 @@
+goal goal.z
+  statement: Second occurrence
+goal goal.a
+  statement: Second occurrence

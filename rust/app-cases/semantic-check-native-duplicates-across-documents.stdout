@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 1,
+  "kind": "semantic_check",
+  "ok": false,
+  "reasonCodes": [
+    "DUPLICATE_SEMANTIC_ID"
+  ],
+  "diagnostics": [],
+  "duplicateIds": [
+    "goal.a",
+    "goal.z"
+  ],
+  "invalidIds": [],
+  "danglingReferences": [],
+  "staleLinks": [],
+  "lifecycleFindings": [],
+  "anchorFindings": [],
+  "graphIndexed": false,
+  "counts": {
+    "nodes": 2,
+    "changes": 0,
+    "errors": 2,
+    "warnings": 0
+  }
+}
