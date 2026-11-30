@@ -1,5 +1,9 @@
 #![forbid(unsafe_code)]
 
+mod index;
+
+pub use index::{ObservedIndexError, observed_index_from_patch};
+
 use sha2::{Digest, Sha256};
 use unicode_normalization::UnicodeNormalization;
 

@@ -6,9 +6,11 @@ rust-version = "1.95"
 publish = false
 
 [dependencies]
+base64 = "=0.22.1"
+semctx-canonical = { path = "../canonical-json" }
+serde_json = "1"
 sha2 = "=0.10.9"
 unicode-normalization = "0.1"
 
 [dev-dependencies]
-serde_json = "1"
 tempfile = "=3.27.0"
