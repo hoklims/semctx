@@ -1,0 +1,27 @@
+use std::path::Path;
+use std::process::{self, Command};
+
+fn main() {
+    let entrypoint = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/cli/src/index.ts");
+    let mut bun = Command::new("bun");
+    bun.arg(entrypoint).args(std::env::args_os().skip(1));
+
+    let error = launch(bun);
+    eprintln!("semctx: cannot run Bun: {error}");
+    process::exit(127);
+}
+
+#[cfg(unix)]
+fn launch(mut bun: Command) -> std::io::Error {
+    use std::os::unix::process::CommandExt;
+
+    bun.exec()
+}
+
+#[cfg(not(unix))]
+fn launch(mut bun: Command) -> std::io::Error {
+    match bun.status() {
+        Ok(status) => process::exit(status.code().unwrap_or(1)),
+        Err(error) => error,
+    }
+}

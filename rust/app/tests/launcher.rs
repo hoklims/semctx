@@ -1,0 +1,52 @@
+use std::fs;
+use std::io::{self, Write};
+use std::process::{Command, Stdio};
+
+#[test]
+fn launcher_preserves_arguments_directory_environment_streams_and_exit_status() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let caller = root.path().join("caller");
+    let commands = root.path().join("commands");
+    fs::create_dir(&caller)?;
+    fs::create_dir(&commands)?;
+    fs::write(caller.join("caller-directory"), [])?;
+    fs::copy(
+        env!("CARGO_BIN_EXE_launcher-bun-fixture"),
+        commands.join(format!("bun{}", std::env::consts::EXE_SUFFIX)),
+    )?;
+
+    let mut process = Command::new(env!("CARGO_BIN_EXE_semctx"))
+        .args(["status", "--root=two words", "snow ☃", ""])
+        .current_dir(&caller)
+        .env("PATH", &commands)
+        .env("SEMCTX_LAUNCHER_TEST", "forwarded-stderr")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+
+    if let Some(mut stdin) = process.stdin.take() {
+        stdin.write_all(b"forwarded-stdin\n")?;
+    }
+    let output = process.wait_with_output()?;
+    assert_eq!(output.status.code(), Some(37), "{output:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "status\n--root=two words\nsnow ☃\n\nforwarded-stdin\n"
+    );
+    assert_eq!(output.stderr, b"forwarded-stderr\n");
+    Ok(())
+}
+
+#[test]
+fn launcher_reports_unavailable_bun_on_stderr() -> io::Result<()> {
+    let empty = tempfile::tempdir()?;
+    let output = Command::new(env!("CARGO_BIN_EXE_semctx"))
+        .current_dir(empty.path())
+        .env("PATH", empty.path())
+        .output()?;
+    assert_eq!(output.status.code(), Some(127), "{output:?}");
+    assert!(output.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&output.stderr).starts_with("semctx: cannot run Bun: "));
+    Ok(())
+}

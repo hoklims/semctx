@@ -1,0 +1,17 @@
+[package]
+name = "semctx"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+publish = false
+default-run = "semctx"
+
+[[bin]]
+name = "launcher-bun-fixture"
+path = "tests/fixtures/bun.rs"
+test = false
+
+[dev-dependencies]
+tempfile = "=3.27.0"
+
+[workspace]
