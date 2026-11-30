@@ -26,8 +26,8 @@
     },
     {
       "path": "lifecycle_adapter_29_strict.py",
-      "sha256": "590a6156ff1f939d53863ec426c4644b1b1423e2671866f82272c7daaa801473",
-      "bytes": 2686
+      "sha256": "3ec314183140c9a77f075b1ea4f0b264f838ed7bf3b558615e09c27004654904",
+      "bytes": 3110
     },
     {
       "path": "ownership_adapter.py",
@@ -106,8 +106,8 @@
     },
     {
       "path": "test_lifecycle_adapter.py",
-      "sha256": "d9942f40fc6c0d332c930c134ffdaf446937d073b6d40931d2aa88f88290a94b",
-      "bytes": 8712
+      "sha256": "5a17cf3c408e82036be375172006868ff848716db082e9f60417a2535dbc7828",
+      "bytes": 12145
     },
     {
       "path": "test_ownership_adapter.py",

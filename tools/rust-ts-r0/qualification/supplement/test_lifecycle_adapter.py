@@ -1,16 +1,32 @@
 """Lifecycle comparators and owned Git fixture controls; no native candidate queries."""
 import unittest
 import copy
+import hashlib
+import json
 import os
 from pathlib import Path
 import subprocess
 import tempfile
-from _supplement_test_paths import FROZEN
+from _supplement_test_paths import FROZEN, RUNTIME
 import lifecycle_adapter_29_frozen as l
 import lifecycle_adapter_29_strict as strict
 
 
 class LifecycleTests(unittest.TestCase):
+    def test_runtime_manifest_matches_all_runtime_files_and_frozen_manifest(self):
+        manifest = json.loads((RUNTIME / 'runtime-manifest.json').read_bytes())
+        self.assertEqual(manifest['frozen_manifest_sha256'],
+                         hashlib.sha256((FROZEN / 'manifest-sha256.json').read_bytes()).hexdigest())
+        names = [row['path'] for row in manifest['files']]
+        self.assertEqual(len(names), len(set(names)))
+        self.assertEqual(set(names), {path.name for path in RUNTIME.iterdir()
+                                     if path.is_file() and path.name not in {'runtime-manifest.json', 'README.md', '.gitattributes'}})
+        for row in manifest['files']:
+            with self.subTest(path=row['path']):
+                raw = (RUNTIME / row['path']).read_bytes()
+                self.assertEqual(row['sha256'], hashlib.sha256(raw).hexdigest())
+                self.assertEqual(row['bytes'], len(raw))
+
     def test_fixture_git_commands_preserve_lf_despite_local_autocrlf(self):
         for row, sequence in [('scope-admission-01', 1), ('scope-admission-01', 29),
                               ('scope-admission-02', 63), ('scope-admission-02', 92)]:

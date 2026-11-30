@@ -626,7 +626,7 @@ class WindowsAcquisitionTest(unittest.TestCase):
                   and node.targets[0].id in {'SOURCE', 'PROTOCOL', 'SDK'}}
         self.assertEqual((capture.SOURCE, capture.PROTOCOL, capture.SDK), (adapter.SOURCE, adapter.PROTOCOL, adapter.SDK))
         self.assertEqual((capture.SOURCE, capture.PROTOCOL, capture.SDK), tuple(values[key] for key in ('SOURCE', 'PROTOCOL', 'SDK')))
-        self.assertEqual(capture.SOURCE, '2d1d9f9efd09eb71a7c45a1d0a69123499a221e9')
+        self.assertEqual(capture.SOURCE, 'e737cbe789c9b225b198baa0860b304532b3b96b')
         self.assertEqual(capture.PROTOCOL, '5544eb66e8ae14342c1179dc574cbcf7249f489c691e2fe34c0dced123d39bdb')
         self.assertEqual(m.DIRECTORY_OBSERVATIONS, adapter.DIRECTORY_OBSERVATIONS)
         self.assertEqual(m.DIRECTORY_OBSERVATION_CONTRACT, adapter.DIRECTORY_OBSERVATION_CONTRACT)
