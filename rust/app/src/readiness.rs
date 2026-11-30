@@ -4,10 +4,9 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::{Component, Path, Prefix};
 
-const MISSING_CONFIGURATION: &str = "REPOSITORY_NOT_INITIALIZED";
 const UNSEALED: &str = "UNSEALED";
 
-pub fn uninitialized_report(args: &[OsString]) -> Option<String> {
+pub fn unavailable_report(args: &[OsString]) -> Option<String> {
     let (command, root) = match args {
         [command, format] if format == "--json" => (command, Path::new(".")),
         [command, format, root_flag, root] if format == "--json" && root_flag == "--root" => {
@@ -27,9 +26,55 @@ pub fn uninitialized_report(args: &[OsString]) -> Option<String> {
     if !ordinary_path(root) || !fs::metadata(root).ok()?.is_dir() {
         return None;
     }
-    match fs::symlink_metadata(root.join(".semctx")) {
-        Err(error) if error.kind() == ErrorKind::NotFound => kind.render(),
-        _ => None,
+    let workspace = root.join(".semctx");
+    let state = match fs::symlink_metadata(&workspace) {
+        Err(error) if error.kind() == ErrorKind::NotFound => WorkspaceState::Uninitialized,
+        Ok(metadata) if metadata.is_dir() && configured_without_index(&workspace) => {
+            WorkspaceState::Unindexed
+        }
+        _ => return None,
+    };
+    kind.render(state)
+}
+
+fn configured_without_index(workspace: &Path) -> bool {
+    optional_entry(workspace.join("context-packs"), |entry| entry.is_dir())
+        && fs::symlink_metadata(workspace.join("config.json")).is_ok_and(|entry| entry.is_file())
+        && matches!(
+            fs::symlink_metadata(workspace.join("semctx.db")),
+            Err(error) if error.kind() == ErrorKind::NotFound
+        )
+        && optional_entry(workspace.join("verification-state.json"), |entry| {
+            entry.is_file()
+        })
+}
+
+fn optional_entry(path: impl AsRef<Path>, valid_type: impl FnOnce(fs::Metadata) -> bool) -> bool {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) => valid_type(metadata),
+        Err(error) => error.kind() == ErrorKind::NotFound,
+    }
+}
+
+enum WorkspaceState {
+    Uninitialized,
+    Unindexed,
+}
+
+impl WorkspaceState {
+    fn explanation(self) -> (&'static str, &'static str, &'static str) {
+        match self {
+            Self::Uninitialized => (
+                "REPOSITORY_NOT_INITIALIZED",
+                "no .semctx/config.json: the repository was never set up",
+                "semctx setup",
+            ),
+            Self::Unindexed => (
+                "REPOSITORY_NOT_INDEXED",
+                "the repository has a configuration but no index",
+                "semctx index --record",
+            ),
+        }
     }
 }
 
@@ -49,20 +94,21 @@ enum ReportKind {
 }
 
 impl ReportKind {
-    fn render(self) -> Option<String> {
+    fn render(self, state: WorkspaceState) -> Option<String> {
+        let (reason, detail, remedy) = state.explanation();
         match self {
             Self::Status => serde_json::to_string(&json!({
                 "basis": "control_index_snapshot_v1",
                 "canRunHighRiskControl": false,
                 "explanation": [{
-                    "code": MISSING_CONFIGURATION,
-                    "detail": "no .semctx/config.json: the repository was never set up",
-                    "reason": MISSING_CONFIGURATION,
-                    "remedy": "semctx setup"
+                    "code": reason,
+                    "detail": detail,
+                    "reason": reason,
+                    "remedy": remedy
                 }],
                 "freshnessSeal": null,
                 "kind": "control_freshness_status",
-                "reasons": [MISSING_CONFIGURATION],
+                "reasons": [reason],
                 "schemaVersion": 1,
                 "verdict": UNSEALED
             }))
@@ -75,7 +121,7 @@ impl ReportKind {
                 "freshness": {
                     "verdict": UNSEALED,
                     "canRunHighRiskControl": false,
-                    "reasons": [MISSING_CONFIGURATION]
+                    "reasons": [reason]
                 },
                 "coverage": {
                     "status": "insufficient",

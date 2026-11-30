@@ -2,6 +2,10 @@
 
 use context_scoring::{clamp01, reachability_score, role_match_score};
 use serde::{Deserialize, Serialize};
+mod selection;
+
+pub use selection::{PackPrioritySelection, select_pack_priority};
+
 use std::collections::{HashMap, HashSet};
 
 #[derive(Deserialize)]
@@ -438,6 +442,26 @@ pub fn evaluate_priority_batch(batch: &PriorityBatch) -> Result<Vec<PriorityExpl
         .iter()
         .map(|claim| evaluate(claim, batch, &nodes, &reachable))
         .collect()
+}
+
+pub fn evaluate_pack_priority(
+    batch: &PriorityBatch,
+) -> Result<(Vec<PriorityExplanation>, PackPrioritySelection), String> {
+    let explanations = evaluate_priority_batch(batch)?;
+    let selection = select_pack_priority(
+        batch
+            .claims
+            .iter()
+            .map(|claim| (claim.id.as_str(), claim.kind == ClaimKind::Invariant)),
+        explanations.iter().map(|explanation| {
+            (
+                explanation.target_id.as_str(),
+                explanation.eligible,
+                explanation.score,
+            )
+        }),
+    );
+    Ok((explanations, selection))
 }
 
 #[cfg(test)]

@@ -27,7 +27,7 @@ fn main() {
         process::exit(code);
     }
 
-    if let Some(report) = readiness::uninitialized_report(&args) {
+    if let Some(report) = readiness::unavailable_report(&args) {
         println!("{report}");
         process::exit(3);
     }

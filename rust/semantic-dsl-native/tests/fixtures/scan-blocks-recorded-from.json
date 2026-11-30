@@ -1,0 +1,14 @@
+{
+  "unit": "packages/semantic-dsl/src/scan-blocks.ts",
+  "files": 2,
+  "fingerprint": "39e3f497a89d52bc",
+  "loosened": {
+    "float_tolerance": null,
+    "ignore_key_order": false
+  },
+  "cases": 390,
+  "cases_hash": "5332d6e76b302ef6",
+  "generated": 390,
+  "dropped": 0,
+  "inapplicable": 0
+}
