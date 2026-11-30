@@ -1,0 +1,24 @@
+{
+  "schema": "rust-anything-cases/1",
+  "original": {
+    "runtime": "bun 1.4.5"
+  },
+  "cases": {
+    "help": {
+      "digest": "19b0539f44bcc57da1f25d7e77af3d5b6d145d1391d51fefe6d61701eea83e4b",
+      "wild": []
+    },
+    "no-command": {
+      "digest": "d6a53ec04ce12a7e3bc3c73816826b594ef04ae81fc04093e9b61921c1d54de3",
+      "wild": []
+    },
+    "unknown-command": {
+      "digest": "853d651b31fe0db05f4279945ab3da930a10b67acad27083d3a325ee4e41940d",
+      "wild": []
+    },
+    "version": {
+      "digest": "596c072f3d2e06ac4c4c02435fe662e44119a03cefbe9c0d506d2bd06e7d1538",
+      "wild": []
+    }
+  }
+}

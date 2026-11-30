@@ -1,0 +1,4 @@
+{"name":"help","args":["--help"]}
+{"name":"version","args":["--version"]}
+{"name":"no-command","args":[]}
+{"name":"unknown-command","args":["definitely-not-a-command"]}

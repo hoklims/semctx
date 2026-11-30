@@ -1,0 +1,15 @@
+{
+  "schema": "rust-anything/app-cases@1",
+  "name": "semctx",
+  "run": [
+    "bun",
+    "apps/cli/src/index.ts"
+  ],
+  "timeout_secs": 30,
+  "recorded": [
+    "help",
+    "version",
+    "no-command",
+    "unknown-command"
+  ]
+}
