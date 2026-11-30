@@ -2,9 +2,17 @@ use std::path::Path;
 use std::process::{self, Command};
 
 fn main() {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if let [argument] = args.as_slice()
+        && (argument == "version" || argument == "--version")
+    {
+        println!("{}", env!("SEMCTX_CLI_VERSION"));
+        return;
+    }
+
     let entrypoint = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/cli/src/index.ts");
     let mut bun = Command::new("bun");
-    bun.arg(entrypoint).args(std::env::args_os().skip(1));
+    bun.arg(entrypoint).args(args);
 
     let error = launch(bun);
     eprintln!("semctx: cannot run Bun: {error}");

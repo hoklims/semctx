@@ -10,6 +10,12 @@
     "help",
     "version",
     "no-command",
-    "unknown-command"
+    "unknown-command",
+    "semantic-check-authored-goal",
+    "semantic-check-invalid-declaration",
+    "status-uninitialized",
+    "index-health-uninitialized",
+    "version-command",
+    "version-flag-on-status"
   ]
 }

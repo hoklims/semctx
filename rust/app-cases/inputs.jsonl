@@ -2,3 +2,9 @@
 {"name":"version","args":["--version"]}
 {"name":"no-command","args":[]}
 {"name":"unknown-command","args":["definitely-not-a-command"]}
+{"name":"semantic-check-authored-goal","args":["semantic","check","--json","--root","fixture-repo"],"files":{"fixture-repo/.semctx/semantic/goals.sem":"goal goal.fixture.reliable-writes\n  statement: Every write is applied at most once.\n  status: declared\n"}}
+{"name":"semantic-check-invalid-declaration","args":["semantic","check","--json","--root","fixture-repo"],"files":{"fixture-repo/.semctx/semantic/broken.sem":"not a valid semantic declaration\n"}}
+{"name":"status-uninitialized","args":["status","--json","--root","fixture-repo"],"files":{"fixture-repo/marker.txt":"isolated repository fixture\n"}}
+{"name":"index-health-uninitialized","args":["index-health","--json","--root","fixture-repo"],"files":{"fixture-repo/marker.txt":"isolated repository fixture\n"}}
+{"name":"version-command","args":["version"]}
+{"name":"version-flag-on-status","args":["status","--json","--version","--root","fixture-repo"],"files":{"fixture-repo/marker.txt":"isolated repository fixture\n"}}

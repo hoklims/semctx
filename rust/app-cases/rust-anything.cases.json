@@ -8,8 +8,24 @@
       "digest": "19b0539f44bcc57da1f25d7e77af3d5b6d145d1391d51fefe6d61701eea83e4b",
       "wild": []
     },
+    "index-health-uninitialized": {
+      "digest": "0592de58fb08752d4b8e047eaee8fa7cf79ab0b775c204f3108bb8aa6a97a741",
+      "wild": []
+    },
     "no-command": {
       "digest": "d6a53ec04ce12a7e3bc3c73816826b594ef04ae81fc04093e9b61921c1d54de3",
+      "wild": []
+    },
+    "semantic-check-authored-goal": {
+      "digest": "5f76b8c2368fb7cafadc77a1d4c8d6be4cff094454cd3862abffe829a0ecb0da",
+      "wild": []
+    },
+    "semantic-check-invalid-declaration": {
+      "digest": "60c899fd2992509af2e4d006db72f4bbfa466d5e69edb744f853bb98aa8be0f2",
+      "wild": []
+    },
+    "status-uninitialized": {
+      "digest": "b9cb2808a5b9936a72e5be5a9fa0fa20170e690cba4eab41132610b480d00b4e",
       "wild": []
     },
     "unknown-command": {
@@ -18,6 +34,14 @@
     },
     "version": {
       "digest": "596c072f3d2e06ac4c4c02435fe662e44119a03cefbe9c0d506d2bd06e7d1538",
+      "wild": []
+    },
+    "version-command": {
+      "digest": "0ffc42ee8852cc7906eafd5e97aeb47fb1022c33f2a705ddb977f7b781be485d",
+      "wild": []
+    },
+    "version-flag-on-status": {
+      "digest": "bae08c79fc68509d85ff1ee2fd2935d128e6cf558ea78cbe0260ff306e6d53ed",
       "wild": []
     }
   }

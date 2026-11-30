@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 1,
+  "kind": "semantic_check",
+  "ok": false,
+  "reasonCodes": [
+    "SEMANTIC_DSL_INVALID"
+  ],
+  "diagnostics": [
+    {
+      "file": ".semctx/semantic/broken.sem",
+      "line": 1,
+      "column": 1,
+      "severity": "error",
+      "message": "unknown block kind \"not\" (expected one of goal, invariant, decision, assumption, unknown, change, evidence)"
+    }
+  ],
+  "duplicateIds": [],
+  "invalidIds": [],
+  "danglingReferences": [],
+  "staleLinks": [],
+  "lifecycleFindings": [],
+  "anchorFindings": [],
+  "graphIndexed": false,
+  "counts": {
+    "nodes": 0,
+    "changes": 0,
+    "errors": 1,
+    "warnings": 0
+  }
+}
