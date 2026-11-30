@@ -16,6 +16,11 @@
     "status-uninitialized",
     "index-health-uninitialized",
     "version-command",
-    "version-flag-on-status"
+    "version-flag-on-status",
+    "help-command",
+    "help-explicit-true",
+    "help-consumes-command",
+    "status-help",
+    "verify-authorization-help-refusal"
   ]
 }

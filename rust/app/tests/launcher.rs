@@ -42,6 +42,7 @@ fn launcher_preserves_arguments_directory_environment_streams_and_exit_status() 
 fn launcher_reports_unavailable_bun_on_stderr() -> io::Result<()> {
     let empty = tempfile::tempdir()?;
     let output = Command::new(env!("CARGO_BIN_EXE_semctx"))
+        .arg("status")
         .current_dir(empty.path())
         .env("PATH", empty.path())
         .output()?;

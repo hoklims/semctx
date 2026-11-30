@@ -8,6 +8,18 @@
       "digest": "19b0539f44bcc57da1f25d7e77af3d5b6d145d1391d51fefe6d61701eea83e4b",
       "wild": []
     },
+    "help-command": {
+      "digest": "eeaeea8eac5070b3d8555d5fc7ebabb57a1eebd367d4968645b9db19f1973ad4",
+      "wild": []
+    },
+    "help-consumes-command": {
+      "digest": "16132caf2e30978d829b90325f982263db02ca7c44b6dde0e22cb99681efdbbb",
+      "wild": []
+    },
+    "help-explicit-true": {
+      "digest": "963652da1108732a0abbf3d0364eb7df30ba931cae8aaadd9de2be8521d128cc",
+      "wild": []
+    },
     "index-health-uninitialized": {
       "digest": "0592de58fb08752d4b8e047eaee8fa7cf79ab0b775c204f3108bb8aa6a97a741",
       "wild": []
@@ -24,12 +36,20 @@
       "digest": "60c899fd2992509af2e4d006db72f4bbfa466d5e69edb744f853bb98aa8be0f2",
       "wild": []
     },
+    "status-help": {
+      "digest": "266e463e5c9f09ec17282572d9700257e2b2c2fe96a50afa640f64f088db2615",
+      "wild": []
+    },
     "status-uninitialized": {
       "digest": "b9cb2808a5b9936a72e5be5a9fa0fa20170e690cba4eab41132610b480d00b4e",
       "wild": []
     },
     "unknown-command": {
       "digest": "853d651b31fe0db05f4279945ab3da930a10b67acad27083d3a325ee4e41940d",
+      "wild": []
+    },
+    "verify-authorization-help-refusal": {
+      "digest": "641d3100bb6d5721f8d77f05ec12143e1ff94e4fd1078ab7a2d0dff0b01ba1bb",
       "wild": []
     },
     "version": {

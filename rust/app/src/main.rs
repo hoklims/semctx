@@ -10,6 +10,21 @@ fn main() {
         return;
     }
 
+    let help_exit = match args.as_slice() {
+        [] => Some(1),
+        [argument] if argument == "help" || argument == "--help" || argument == "--help=true" => {
+            Some(0)
+        }
+        _ => None,
+    };
+    if let Some(code) = help_exit {
+        println!(
+            "{}",
+            include_str!(concat!(env!("OUT_DIR"), "/cli-help.txt"))
+        );
+        process::exit(code);
+    }
+
     let entrypoint = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/cli/src/index.ts");
     let mut bun = Command::new("bun");
     bun.arg(entrypoint).args(args);

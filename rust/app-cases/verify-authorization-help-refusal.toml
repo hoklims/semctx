@@ -1,0 +1,4 @@
+bin.name = "semctx"
+args = ["control", "verify-authorization", "--help"]
+status.code = 1
+fs.sandbox = true
