@@ -1,0 +1,225 @@
+{"fn":"coChangesFromNameStatusLog","args":["straße",[]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["trailing.",["ΣΊΣΥΦΟΣ"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["a.b.c",["hello world"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["trailing.",[".leading"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["ns:key.path",[]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["ünïcödé",["日本語のテキスト","  padded  "]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["{name} has {count} items",[]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["hello world",["key_name-1ünïcödé"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["line1\nline2",["tab\tseparated"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["😀",["./x/**/*.json😀","helloab"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["ünïcödé",["İstanbulemoji 👍🏽 mix","hello"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["ünïcödé",[]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["src/a/b.ts",["./x/**/*.json",".leading"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["a..b",[]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["ΣΊΣΥΦΟΣ",["Hello World","é"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["  padded  ",[]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":[":",["a..b","ns:key.path","hello"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["a😀b😀c",["./x/**/*.json","😀"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["a.b.c",["a:b:c"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":[":",["a😀b😀c","  padded  ünïcödé"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["ünïcödé",["😀"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["ΣΊΣΥΦΟΣ",[]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["./x/**/*.json",["a.b.c",":"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["😀",["trailing."]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["",["hello world😀"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["a😀b😀c",["abctab\tseparated"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["tab\tseparated😀",["./x/**/*.json:"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["src/a/b.ts",[]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["{name} has {count} items",["﻿bom"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["abc",["hello"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["a.b.c",["İstanbul﻿bom"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["src/a/b.tshello world",[]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["key_name-1Hello World",["😀ünïcödé","éİstanbul","hello.leading"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["straße",["é","a","ab"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["key_name-1ΣΊΣΥΦΟΣ",[]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["ab",[".leading","a..b"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["a.b.c",[]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["😀",["emoji 👍🏽 mix./x/**/*.json"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["",["ab","hello world"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["éHELLO",["tab\tseparated"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["Hello Worlda",[]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["Hello World.leading",[":","é","./x/**/*.json"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["ab",["straße","ns:key.pathtab\tseparated","a"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["hello world",["","Hello World"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["😀",["hello","日本語のテキストemoji 👍🏽 mix"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["é",[]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["tab\tseparated",["a..b"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["line1\nline2",["straße"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["é",["a:b:ca😀b😀c","HELLOline1\nline2"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["😀",["a😀b😀c","İstanbul"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["a..bİstanbul",["日本語のテキスト","abc","./x/**/*.jsona.b.c"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["{name} has {count} items",[".leading","emoji 👍🏽 mix","{name} has {count} items"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["",["a","tab\tseparated",".leading"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["a.b.c",["tab\tseparated","ns:key.path","a😀b😀cns:key.path"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":[".leadinga",[]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["  padded  hello",["😀","line1\nline2","./x/**/*.json"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["é",["key_name-1","","src/a/b.ts"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["İstanbul",["src/a/b.ts"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["ünïcödé",["﻿bomline1\nline2","ΣΊΣΥΦΟΣ"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["İstanbul",["é","﻿bom"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["😀",["😀","hello"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["HELLO",[]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["a:b:c",[]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["é:",["aba:b:c","İstanbulHello World"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["  padded  HELLO",["ab  padded  "]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["  padded  emoji 👍🏽 mix",["  padded  "]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["a.b.c﻿bom",["Hello World","hello world","ns:key.path"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["line1\nline2",["{name} has {count} itemsa","./x/**/*.json","é"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["  padded  ",["hello"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["",["./x/**/*.json","{name} has {count} itemskey_name-1"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["straßetab\tseparated",[]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["straße",[":","tab\tseparated"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["ns:key.path",["./x/**/*.json","  padded  "]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["hello",[]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":[":",["😀","trailing.","日本語のテキスト"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["ns:key.path",["emoji 👍🏽 mix","HELLO"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["{name} has {count} items",["key_name-1"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["Hello World",["emoji 👍🏽 mixé"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["😀😀",["Hello Worldns:key.path","emoji 👍🏽 mix","hello"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["ΣΊΣΥΦΟΣHELLO",[]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["hello worldsrc/a/b.ts",["a..b","a..babc"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["ΣΊΣΥΦΟΣa..b",["é","line1\nline2İstanbul"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["trailing.",[]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":[".leading",["日本語のテキスト","line1\nline2"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":[":abc",["a😀b😀c","src/a/b.ts"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["key_name-1HELLO",["Hello Worldünïcödé"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["😀",[":"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["ab",["ns:key.path","İstanbul"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":[".leading",[]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["hello world",["ab","abca:b:c"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["😀",["{name} has {count} itemsemoji 👍🏽 mix","abc"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["trailing.a.b.c",["ab"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["trailing.",["ns:key.path:"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["ünïcödé",["tab\tseparated"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["{name} has {count} items",["ab.leading","src/a/b.ts"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["emoji 👍🏽 mix",["tab\tseparated","tab\tseparated"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["emoji 👍🏽 mix",["日本語のテキスト"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["key_name-1",["HELLO","ΣΊΣΥΦΟΣline1\nline2"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["a.b.c",["trailing.","a😀b😀c","  padded  "]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["straße",["HELLO","﻿bom"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["",["a..b"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["é",["{name} has {count} items","trailing.","é"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["hello",["日本語のテキスト"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["key_name-1",["straßeünïcödé"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["Hello World",["😀","  padded  "]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["trailing.",["ns:key.path","tab\tseparated"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["HELLO",["ünïcödé","a😀b😀c"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["İstanbul",[]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["./x/**/*.json",[]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["emoji 👍🏽 mix  padded  ",["a:b:c","hello","HELLO"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["a",["trailing."]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["ab",[]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["a",["a😀b😀c"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["ns:key.path",["﻿bom"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["key_name-1",["hello  padded  "]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["src/a/b.ts",["straße﻿bom","trailing."]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["hello",["日本語のテキスト",".leadinga.b.c","tab\tseparated"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["a",["a..b","Hello World{name} has {count} items","a😀b😀c"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["ünïcödé",["hello world","a😀b😀c","a"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["key_name-1ab",[]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["line1\nline2",["line1\nline2"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["  padded  ",["line1\nline2"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["hello",["  padded  ","tab\tseparatedsrc/a/b.ts","ünïcödé"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["ns:key.path",["ns:key.path","ns:key.path"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["./x/**/*.jsonabc",[]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["😀",["a..b","a.b.c","é"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["hello worldab",[]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["ΣΊΣΥΦΟΣ日本語のテキスト",["  padded  HELLO"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["HELLO",["tab\tseparated"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["ünïcödé",["emoji 👍🏽 mix","HELLO","  padded  HELLO"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["ünïcödéHello World",[]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["{name} has {count} items",["a:b:c"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["é",["😀","ab","line1\nline2"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["emoji 👍🏽 mix",["a😀b😀c"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["😀",[]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":[".leading",["日本語のテキスト"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["tab\tseparated",["tab\tseparated","a.b.c"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["﻿bom",["abhello","﻿bom",":"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["straße",["abc"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["a..bünïcödé",[]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["abc",["hello world","ns:key.path","😀"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["emoji 👍🏽 mix",["İstanbul"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["ab",["Hello World"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["trailing.",["a😀b😀cabc","  padded  ","hello"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["src/a/b.ts",["src/a/b.ts",":"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["a😀b😀cHello World",["{name} has {count} items:"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["  padded  key_name-1",["hello","emoji 👍🏽 mix"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["a😀b😀c",["日本語のテキスト"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["İstanbul",["abc"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["日本語のテキスト",[]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["HELLO",["::"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["HELLO",["é","﻿bom"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["ΣΊΣΥΦΟΣ",["日本語のテキストa:b:c"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["emoji 👍🏽 mix",[".leading","hello","abc"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["  padded  straße",["ab","a😀b😀c","Hello World"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["a..b",[":ünïcödé","a..b"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["ns:key.patha",[]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["é",["hello"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["a..b",["src/a/b.ts","abc"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["ab",["key_name-1"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["日本語のテキスト",[".leadingtrailing."]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["key_name-1",["  padded  "]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["Hello World",["ünïcödé","ab"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["trailing.",["tab\tseparateda😀b😀c"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["éstraße",[]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["İstanbula..b",["  padded  ","a:b:c","İstanbul"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":[":",["hello world","Hello World","a:b:c"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["hellostraße",["tab\tseparated","HELLO"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["src/a/b.ts",["emoji 👍🏽 mix"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["./x/**/*.json",["emoji 👍🏽 mix","Hello World"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["HELLO",["key_name-1"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["Hello World",["abİstanbul","./x/**/*.json"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["Hello Worldabc",["{name} has {count} items","ünïcödé","straße"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["é",["{name} has {count} items"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["  padded  ",["tab\tseparated"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":[".leading",["hello world"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["",["hello worldtrailing.","src/a/b.ts"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["{name} has {count} items",["日本語のテキストemoji 👍🏽 mix","a"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["a😀b😀c",["ünïcödéHello World"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["HELLO",["{name} has {count} items","😀"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["./x/**/*.json",["  padded  ","HELLO"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":[":",["日本語のテキスト","line1\nline2","Hello World"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["emoji 👍🏽 mix./x/**/*.json",[]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["日本語のテキスト",["é","é"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["line1\nline2",["a.b.c",""]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["a..b﻿bom",[]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["key_name-1",["abc","a..b"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["hello worldemoji 👍🏽 mix",["İstanbul"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["tab\tseparated",["src/a/b.ts"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["./x/**/*.json",["hello"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["ab",["é","line1\nline2src/a/b.ts","HELLO"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["line1\nline2",[":","hello","key_name-1"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":[":",["  padded  "]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["emoji 👍🏽 mix",["hello",""]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["emoji 👍🏽 mix",["😀","abctab\tseparated",""]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":[":",[]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["tab\tseparated",[":"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["a😀b😀c",["abc","HELLO",""]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["ünïcödéİstanbul",["key_name-1","trailing.","ab"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["a.b.c",["hello world{name} has {count} items","İstanbul","line1\nline2"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["héllo wörld",[]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["👍🏽 thumbs",[]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["日本語",[]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["",[]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["ılık ırmak",[]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["👨‍👩‍👧 family",[]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["a b",[]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["a😀b",[]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["﻿bom",[]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["a²b x½ y①",[]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["aⅠb Ⅻ",[]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["a𐐀b 𝐀bc",[]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["कि ٣٤",[]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["straße",["b","a","B","é","10","9","a"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["",[]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["M\ta\nM\tb\n",["a"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["M\ta\nM\tb\n\u001eM\ta\nM\tb\n",["a"]],"ok":[{"file":"a","coChanged":[{"file":"b","commits":2}]}],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["\u001eM\ta\nM\tb\n\u001eM\ta\nM\tb\n",["a","b"]],"ok":[],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["\u001eR096\told\\x\tnew/x\r\nC010\t./p\t./q\nM\tcompanion\n\u001eM\told/x\nM\tcompanion\n\u001eM\tp\nM\tcompanion",[".\\old\\x","p","new/x"]],"ok":[{"file":"old/x","coChanged":[{"file":"companion","commits":2}]},{"file":"p","coChanged":[{"file":"companion","commits":2}]}],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["\u001eM\ta\nM\t././b\nM\tb\n\u001eM\t./a\nM\tb\ninvalid",["a"]],"ok":[{"file":"a","coChanged":[{"file":"b","commits":2}]}],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["\u001eM\ta\nM\tb\nM\tc﻿\n\u001eM\ta\nM\tb\nM\tc",["a"]],"ok":[{"file":"a","coChanged":[{"file":"b","commits":2},{"file":"c","commits":2}]}],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["\u001eM\t😀\nM\t\nM\tz\nM\ty\n\u001eM\t😀\nM\t\nM\tz\nM\ty\n",["😀",""]],"ok":[{"file":"😀","coChanged":[{"file":"y","commits":2},{"file":"z","commits":2}]},{"file":"","coChanged":[{"file":"y","commits":2},{"file":"z","commits":2}]}],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["\u001eM\ta\nM\t😀\nM\t\nM\tx0\nM\tx1\nM\tx2\nM\tx3\nM\tx4\nM\tx5\nM\tx6\nM\tx7\nM\tx8\nM\tx9\nM\tx10\nM\tx11\n\u001eM\ta\nM\t😀\nM\t\nM\tx0\nM\tx1\nM\tx2\nM\tx3\nM\tx4\nM\tx5\nM\tx6\nM\tx7\nM\tx8\nM\tx9\nM\tx10\nM\tx11\n",["a"]],"ok":[{"file":"a","coChanged":[{"file":"x0","commits":2},{"file":"x1","commits":2},{"file":"x10","commits":2},{"file":"x11","commits":2},{"file":"x2","commits":2},{"file":"x3","commits":2},{"file":"x4","commits":2},{"file":"x5","commits":2}]}],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["\u001eM\ta\nM\t😀\nM\t\n\u001eM\ta\nM\t😀\nM\t\n",["a"]],"ok":[{"file":"a","coChanged":[{"file":"😀","commits":2},{"file":"","commits":2}]}],"post":true}
+{"fn":"coChangesFromNameStatusLog","args":["\u001eM\ta\nM\tx\n\u001eM\ta\nM\tx\n\u001eM\ta\nM\ty\n\u001eM\ta\nM\ty\n\u001eM\ta\nM\ty\n",["a"]],"ok":[{"file":"a","coChanged":[{"file":"y","commits":3},{"file":"x","commits":2}]}],"post":true}
