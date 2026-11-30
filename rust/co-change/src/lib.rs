@@ -1,5 +1,9 @@
 #![forbid(unsafe_code)]
 
+mod history;
+
+pub use history::{GitCapture, HistoryError, HistoryFailure, historical_co_changes};
+
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
