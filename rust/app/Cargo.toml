@@ -12,6 +12,7 @@ path = "tests/fixtures/bun.rs"
 test = false
 
 [dependencies]
+semantic-dsl-native = { path = "../semantic-dsl-native" }
 serde_json = { version = "=1.0.151", features = ["preserve_order"] }
 
 [build-dependencies]

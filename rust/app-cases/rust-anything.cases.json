@@ -4,6 +4,30 @@
     "runtime": "bun 1.4.5"
   },
   "cases": {
+    "dsl-scan-duplicate-target": {
+      "digest": "fecc54d82287aa65310fb0a941d592af8b2c6350934d53d567045bc9f610ea06",
+      "wild": []
+    },
+    "dsl-scan-invalid-revision": {
+      "digest": "953952f379a491b484f2562c094671a5a002b29d5377499037cc7dcfd1b2c0d4",
+      "wild": []
+    },
+    "dsl-scan-layout": {
+      "digest": "bae0c3c6d315944946716957646a60419354014be259cc836ff5dc143a5a79fb",
+      "wild": []
+    },
+    "dsl-scan-list-values": {
+      "digest": "0b9366b9a90419907843747bbd8a0fff75f9e7584ab71a4b669810454c965561",
+      "wild": []
+    },
+    "dsl-scan-refinement-diagnostic": {
+      "digest": "c30d248fb393befad638573d84965c1e7d22f147f1091d85068853a31c7017db",
+      "wild": []
+    },
+    "dsl-scan-valid-target": {
+      "digest": "35558fc1ee450b1b7e0582f6310d31b67ff76fc340cee9fbde8b0763acd95d31",
+      "wild": []
+    },
     "help": {
       "digest": "19b0539f44bcc57da1f25d7e77af3d5b6d145d1391d51fefe6d61701eea83e4b",
       "wild": []
@@ -46,6 +70,14 @@
     },
     "semantic-check-invalid-declaration": {
       "digest": "60c899fd2992509af2e4d006db72f4bbfa466d5e69edb744f853bb98aa8be0f2",
+      "wild": []
+    },
+    "semantic-check-native-crlf-warning": {
+      "digest": "1981806a6630280ba3780ffe2903f03a22e37eb8144289b8414e7d55a9462c4c",
+      "wild": []
+    },
+    "semantic-check-native-mixed-diagnostics": {
+      "digest": "fef3c2d3fb51a1b1279809b7a47c1d8268fdfc4a3b14dbaa0f9959fe198dbdd3",
       "wild": []
     },
     "status-configured-but-unindexed": {

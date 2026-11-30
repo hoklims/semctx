@@ -1,0 +1,31 @@
+{
+  "schemaVersion": 1,
+  "kind": "semantic_check",
+  "ok": false,
+  "reasonCodes": [
+    "SEMANTIC_DSL_INVALID"
+  ],
+  "diagnostics": [
+    {
+      "file": ".semctx/semantic/fixture.sem",
+      "line": 4,
+      "column": 1,
+      "severity": "error",
+      "code": "RELATION_MALFORMED_HEADER",
+      "message": "expected relation <id> <kind> source <endpoint>"
+    }
+  ],
+  "duplicateIds": [],
+  "invalidIds": [],
+  "danglingReferences": [],
+  "staleLinks": [],
+  "lifecycleFindings": [],
+  "anchorFindings": [],
+  "graphIndexed": false,
+  "counts": {
+    "nodes": 1,
+    "changes": 0,
+    "errors": 1,
+    "warnings": 0
+  }
+}

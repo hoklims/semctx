@@ -1,4 +1,5 @@
 mod readiness;
+mod semantic_check;
 
 use std::path::Path;
 use std::process::{self, Command};
@@ -30,6 +31,11 @@ fn main() {
     if let Some(report) = readiness::unavailable_report(&args) {
         println!("{report}");
         process::exit(3);
+    }
+
+    if let Some((report, exit_code)) = semantic_check::simple_check(&args) {
+        println!("{report}");
+        process::exit(exit_code);
     }
 
     let entrypoint = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/cli/src/index.ts");

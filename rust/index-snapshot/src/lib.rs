@@ -1,0 +1,146 @@
+use std::fs;
+use std::io;
+use std::path::Path;
+
+use rusqlite::types::ValueRef;
+use rusqlite::{Connection, OpenFlags, OptionalExtension};
+use serde_json::{Map, Value};
+use url::Url;
+
+#[derive(Debug)]
+pub enum ReadinessError {
+    ConfigInvalid,
+    ConfigNotFound,
+    RepoNotIndexed,
+    ActiveSidecars,
+    Inspect(io::Error),
+    InvalidDatabaseUri,
+    Sqlite(rusqlite::Error),
+}
+
+pub struct IndexHealthSnapshot {
+    pub plane_a_index_snapshot: Option<String>,
+    pub control_index_snapshot: Option<String>,
+    pub unresolved_reference_index: Option<String>,
+    pub nodes: Vec<Map<String, Value>>,
+    pub edges: Vec<Map<String, Value>>,
+    pub evidence: Vec<Map<String, Value>>,
+    pub claims: Vec<Map<String, Value>>,
+}
+
+pub fn read_checkpointed_index_health_snapshot(
+    root: &Path,
+) -> Result<IndexHealthSnapshot, ReadinessError> {
+    let connection = open_checkpointed_index(root)?;
+    Ok(IndexHealthSnapshot {
+        plane_a_index_snapshot: read_meta(&connection, "plane_a_index_snapshot_v1")?,
+        control_index_snapshot: read_meta(&connection, "control_index_snapshot_v1")?,
+        unresolved_reference_index: read_meta(
+            &connection,
+            "plane_a_unresolved_reference_index_v1",
+        )?,
+        nodes: read_rows(&connection, "SELECT * FROM nodes ORDER BY id")?,
+        edges: read_rows(&connection, "SELECT * FROM edges ORDER BY id")?,
+        evidence: read_rows(&connection, "SELECT * FROM evidence ORDER BY id")?,
+        claims: read_rows(&connection, "SELECT * FROM claims ORDER BY id")?,
+    })
+}
+
+fn open_checkpointed_index(root: &Path) -> Result<Connection, ReadinessError> {
+    let workspace = root.join(".semctx");
+    check_entry(&workspace, true).map_err(|_| ReadinessError::ConfigInvalid)?;
+    check_entry(&workspace.join("context-packs"), true)
+        .map_err(|_| ReadinessError::ConfigInvalid)?;
+    let config = workspace.join("config.json");
+    let database = workspace.join("semctx.db");
+    let config_present = check_entry(&config, false).map_err(|_| ReadinessError::ConfigInvalid)?;
+    let database_present =
+        check_entry(&database, false).map_err(|_| ReadinessError::ConfigInvalid)?;
+    check_entry(&workspace.join("verification-state.json"), false)
+        .map_err(|_| ReadinessError::ConfigInvalid)?;
+    if !config_present {
+        return Err(ReadinessError::ConfigNotFound);
+    }
+    if !database_present {
+        return Err(ReadinessError::RepoNotIndexed);
+    }
+    let wal = check_entry(&workspace.join("semctx.db-wal"), false)?;
+    let shm = check_entry(&workspace.join("semctx.db-shm"), false)?;
+    check_entry(&workspace.join("semctx.db-journal"), false)?;
+    if wal || shm {
+        return Err(ReadinessError::ActiveSidecars);
+    }
+    let absolute = std::path::absolute(database).map_err(ReadinessError::Inspect)?;
+    let mut uri = Url::from_file_path(absolute).map_err(|()| ReadinessError::InvalidDatabaseUri)?;
+    uri.set_query(Some("immutable=1"));
+    let connection = Connection::open_with_flags(
+        uri.as_str(),
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI,
+    )
+    .map_err(ReadinessError::Sqlite)?;
+    let has_nodes: bool = connection
+        .query_row("SELECT EXISTS(SELECT 1 FROM nodes)", [], |row| row.get(0))
+        .map_err(ReadinessError::Sqlite)?;
+    if !has_nodes {
+        return Err(ReadinessError::RepoNotIndexed);
+    }
+    Ok(connection)
+}
+
+fn read_meta(connection: &Connection, key: &str) -> Result<Option<String>, ReadinessError> {
+    connection
+        .query_row("SELECT value FROM meta WHERE key = ?1", [key], |row| {
+            row.get(0)
+        })
+        .optional()
+        .map_err(ReadinessError::Sqlite)
+}
+
+fn read_rows(
+    connection: &Connection,
+    query: &str,
+) -> Result<Vec<Map<String, Value>>, ReadinessError> {
+    let select = || -> rusqlite::Result<_> {
+        let mut statement = connection.prepare(query)?;
+        let column_names: Vec<_> = statement
+            .column_names()
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        let rows = statement.query_map([], |row| {
+            column_names
+                .iter()
+                .enumerate()
+                .map(|(index, name)| {
+                    let value = match row.get_ref(index)? {
+                        ValueRef::Null => Value::Null,
+                        ValueRef::Integer(value) => Value::from(value),
+                        ValueRef::Real(value) if value.is_finite() => Value::from(value),
+                        ValueRef::Text(_) => Value::from(row.get::<_, String>(index)?),
+                        value => {
+                            return Err(rusqlite::Error::InvalidColumnType(
+                                index,
+                                name.clone(),
+                                value.data_type(),
+                            ));
+                        }
+                    };
+                    Ok((name.clone(), value))
+                })
+                .collect()
+        })?;
+        rows.collect()
+    };
+    select().map_err(ReadinessError::Sqlite)
+}
+
+fn check_entry(path: &Path, directory: bool) -> Result<bool, ReadinessError> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if directory && metadata.is_dir() || !directory && metadata.is_file() => {
+            Ok(true)
+        }
+        Ok(_) => Err(ReadinessError::ConfigInvalid),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(ReadinessError::Inspect(error)),
+    }
+}

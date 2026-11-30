@@ -27,6 +27,14 @@
     "index-health-configured-but-unindexed",
     "index-health-malformed-workspace-entry",
     "status-default-uninitialized",
-    "index-health-default-uninitialized"
+    "index-health-default-uninitialized",
+    "dsl-scan-valid-target",
+    "dsl-scan-list-values",
+    "dsl-scan-duplicate-target",
+    "dsl-scan-invalid-revision",
+    "dsl-scan-layout",
+    "dsl-scan-refinement-diagnostic",
+    "semantic-check-native-crlf-warning",
+    "semantic-check-native-mixed-diagnostics"
   ]
 }
