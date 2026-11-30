@@ -20,6 +20,18 @@
       "digest": "963652da1108732a0abbf3d0364eb7df30ba931cae8aaadd9de2be8521d128cc",
       "wild": []
     },
+    "index-health-configured-but-unindexed": {
+      "digest": "af8eec3980864e212d57a4e3595b6b12b2b978d12d6938d7c902ef6841267c70",
+      "wild": []
+    },
+    "index-health-default-uninitialized": {
+      "digest": "f236dc835e72541bbe14e4309b441c286a654292e70efe49f7e60d53e46537fe",
+      "wild": []
+    },
+    "index-health-malformed-workspace-entry": {
+      "digest": "a5ed8f2b7126d8a919ae41143c60f6481bc2a7a64488621b2742e3afba67134e",
+      "wild": []
+    },
     "index-health-uninitialized": {
       "digest": "0592de58fb08752d4b8e047eaee8fa7cf79ab0b775c204f3108bb8aa6a97a741",
       "wild": []
@@ -36,8 +48,20 @@
       "digest": "60c899fd2992509af2e4d006db72f4bbfa466d5e69edb744f853bb98aa8be0f2",
       "wild": []
     },
+    "status-configured-but-unindexed": {
+      "digest": "18281b03a6f17a814932c08e6904a32795cdf51fbd7fdd37d31009b2b5f6e29e",
+      "wild": []
+    },
+    "status-default-uninitialized": {
+      "digest": "b6869f9954a5a0dd03b19afdbf147b9fc420a51297338d732d4e07f6cec44dbd",
+      "wild": []
+    },
     "status-help": {
       "digest": "266e463e5c9f09ec17282572d9700257e2b2c2fe96a50afa640f64f088db2615",
+      "wild": []
+    },
+    "status-malformed-workspace-entry": {
+      "digest": "63d66edd0fb4a1a64d060791648c2b3624fc197e9f6392fd03440075ef0ea73e",
       "wild": []
     },
     "status-uninitialized": {

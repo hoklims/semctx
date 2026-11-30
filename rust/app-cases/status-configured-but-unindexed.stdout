@@ -1,0 +1,1 @@
+{"basis":"control_index_snapshot_v1","canRunHighRiskControl":false,"explanation":[{"code":"REPOSITORY_NOT_INDEXED","detail":"the repository has a configuration but no index","reason":"REPOSITORY_NOT_INDEXED","remedy":"semctx index --record"}],"freshnessSeal":null,"kind":"control_freshness_status","reasons":["REPOSITORY_NOT_INDEXED"],"schemaVersion":1,"verdict":"UNSEALED"}

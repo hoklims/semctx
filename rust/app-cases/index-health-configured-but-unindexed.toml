@@ -1,0 +1,5 @@
+bin.name = "semctx"
+args = ["index-health", "--json", "--root", "fixture-repo"]
+status.code = 3
+fs.sandbox = true
+fs.base = "index-health-configured-but-unindexed.in"

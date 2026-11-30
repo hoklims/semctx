@@ -21,6 +21,12 @@
     "help-explicit-true",
     "help-consumes-command",
     "status-help",
-    "verify-authorization-help-refusal"
+    "verify-authorization-help-refusal",
+    "status-configured-but-unindexed",
+    "status-malformed-workspace-entry",
+    "index-health-configured-but-unindexed",
+    "index-health-malformed-workspace-entry",
+    "status-default-uninitialized",
+    "index-health-default-uninitialized"
   ]
 }

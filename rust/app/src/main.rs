@@ -1,3 +1,5 @@
+mod readiness;
+
 use std::path::Path;
 use std::process::{self, Command};
 
@@ -23,6 +25,11 @@ fn main() {
             include_str!(concat!(env!("OUT_DIR"), "/cli-help.txt"))
         );
         process::exit(code);
+    }
+
+    if let Some(report) = readiness::uninitialized_report(&args) {
+        println!("{report}");
+        process::exit(3);
     }
 
     let entrypoint = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/cli/src/index.ts");
