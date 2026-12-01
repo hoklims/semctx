@@ -12,6 +12,7 @@ path = "tests/fixtures/bun.rs"
 test = false
 
 [dependencies]
+semctx-index-health-projection = { path = "../index-health-projection" }
 semctx-cli-args = { path = "../cli-args" }
 semantic-dsl-native = { path = "../semantic-dsl-native" }
 serde_json = { version = "=1.0.151", features = ["preserve_order"] }

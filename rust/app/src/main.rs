@@ -1,3 +1,4 @@
+mod mcp_read_only;
 mod readiness;
 mod semantic_check;
 mod verify_preflight;
@@ -7,6 +8,15 @@ use std::process::{self, Command};
 
 fn main() {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if let [flag, operation, root, request] = args.as_slice()
+        && flag == "--semctx-mcp-read-only"
+    {
+        println!(
+            "{}",
+            mcp_read_only::dispatch(operation, Path::new(root), request)
+        );
+        return;
+    }
     if let [argument] = args.as_slice()
         && (argument == "version" || argument == "--version")
     {

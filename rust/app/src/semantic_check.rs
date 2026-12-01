@@ -35,6 +35,10 @@ pub(crate) fn simple_check(args: &[OsString]) -> Option<(String, i32)> {
         _ => return None,
     };
 
+    check_at(root)
+}
+
+pub(crate) fn check_at(root: &Path) -> Option<(String, i32)> {
     let workspace = root.join(".semctx");
     if !fs::symlink_metadata(&workspace).ok()?.is_dir()
         || !absent(&workspace.join("semctx.db"))
