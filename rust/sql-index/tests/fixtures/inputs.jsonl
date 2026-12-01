@@ -1,0 +1,7 @@
+{"name":"tracked-migration","args":["fixture"]}
+{"name":"multi-file-and-duplicates","args":["fixture"],"files":{"fixture/migrations/002.sql":"CREATE TABLE IF NOT EXISTS `ledger` (id integer);\r\n-- @constraint account-unique: Same identity, distinct statement.\r\n-- @constraint next\n","fixture/migrations/010.sql":"CREATE TABLE ledger (id integer);\nCREATE TABLE ledger (id integer);\n-- @constraint next: existing fact gets another line\n"}}
+{"name":"ignored-and-empty","args":["fixture"],"files":{"fixture/dist/ignored.sql":"CREATE TABLE excluded;","fixture/migrations/002.sql":"","fixture/scratch.txt":"CREATE TABLE text_is_not_a_migration;","fixture/migrations/003.SQL":"CREATE TABLE upper_extension;"}}
+{"name":"legacy-regex-edge-cases","args":["fixture"],"files":{"fixture/migrations/001.sql":"-- CREATE TABLE comment_shape;\ncreate\u00a0table\u00a0\"new_row\";\n-- @CoNsTrAiNt adjacent:\uFEFF trim 🐙 \uFEFF -- @constraint second\n-- @constraint empty:   \n-- @constraint _invalid: ignored\nSELECT '-- @constraint in_literal: retained';\n"}}
+{"name":"unicode-path-order","args":["fixture"],"files":{"fixture/migrations/𐀀.sql":"CREATE TABLE astral;","fixture/migrations/.sql":"CREATE TABLE bmp;","fixture/migrations/z.sql":"CREATE TABLE latin;"}}
+{"name":"no-migration","args":["fixture"],"remove":["fixture/migrations/001.sql"]}
+{"name":"invariant-identity-conflict","args":["fixture"],"files":{"fixture/migrations/002.sql":"-- @constraint ACCOUNT-UNIQUE: alias collides with existing name\n"}}

@@ -1,0 +1,180 @@
+use crate::identity::slugify;
+use regex::Regex;
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::fs;
+use std::io;
+use std::path::Path;
+
+const LEGACY_IGNORED: &[&str] = &[
+    "node_modules",
+    ".git",
+    ".semctx",
+    "dist",
+    "build",
+    "coverage",
+    ".turbo",
+    ".next",
+];
+const LEGACY_EXCLUDED_SUBSTRINGS: &[&str] =
+    &["node_modules", "dist", ".semctx", ".git", "coverage"];
+const JS_WHITESPACE: &str =
+    r"[\u0009-\u000D\u0020\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000\uFEFF]";
+
+pub(crate) enum Refusal {
+    Unsupported,
+    File(io::Error),
+    Conflict(String),
+}
+
+impl From<io::Error> for Refusal {
+    fn from(error: io::Error) -> Self {
+        Self::File(error)
+    }
+}
+
+fn discover(root: &Path, directory: &Path, paths: &mut Vec<String>) -> Result<(), Refusal> {
+    for entry in fs::read_dir(directory)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let name = name.to_str().ok_or(Refusal::Unsupported)?;
+        if LEGACY_IGNORED.contains(&name) {
+            continue;
+        }
+        let path = entry.path();
+        let relative = path.strip_prefix(root).map_err(|_| Refusal::Unsupported)?;
+        let relative: Vec<&str> = relative
+            .components()
+            .map(|component| match component {
+                std::path::Component::Normal(part) => {
+                    part.to_str().filter(|part| !part.contains('\\'))
+                }
+                _ => None,
+            })
+            .collect::<Option<_>>()
+            .ok_or(Refusal::Unsupported)?;
+        let relative = relative.join("/");
+        if LEGACY_EXCLUDED_SUBSTRINGS
+            .iter()
+            .any(|needle| relative.contains(needle))
+        {
+            continue;
+        }
+        let kind = entry.file_type()?;
+        if kind.is_symlink() {
+            return Err(Refusal::Unsupported);
+        }
+        if kind.is_dir() {
+            match fs::symlink_metadata(path.join(".git")) {
+                Ok(marker) if marker.is_file() || marker.is_symlink() => continue,
+                Ok(_) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error.into()),
+            }
+            discover(root, &path, paths)?;
+        } else if kind.is_file() {
+            if name.ends_with(".sql") {
+                paths.push(relative);
+            } else if [".ts", ".tsx", ".mts", ".cts", ".md", ".mdx"]
+                .iter()
+                .any(|suffix| name.ends_with(suffix))
+            {
+                return Err(Refusal::Unsupported);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn sql_regex(pattern: &str) -> Regex {
+    Regex::new(&pattern.replace("<ws>", JS_WHITESPACE)).expect("constant legacy SQL expression")
+}
+
+fn evidence(path: &str, line: usize) -> Value {
+    json!([{ "filePath": path, "sourceKind": "code", "startLine": line }])
+}
+
+fn add_edge(facts: &mut Vec<Value>, kind: &str, from: &str, to: &str, evidence: &Value) {
+    facts.push(json!({
+        "evidence": evidence, "factType": "edge", "from": from, "kind": kind, "metadata": {},
+        "ordinal": facts.len() + 1, "to": to
+    }));
+}
+
+pub(crate) fn discover_sql_facts(root: &Path) -> Result<Value, Refusal> {
+    if !fs::symlink_metadata(root)?.is_dir() {
+        return Err(Refusal::Unsupported);
+    }
+    let leaf = root
+        .file_name()
+        .and_then(|leaf| leaf.to_str())
+        .ok_or(Refusal::Unsupported)?;
+    let repository_id = format!("repo:{}", slugify(leaf));
+    let mut paths = Vec::new();
+    discover(root, root, &mut paths)?;
+    paths.sort_by(|left, right| left.encode_utf16().cmp(right.encode_utf16()));
+    let tables = sql_regex(
+        r#"(?i-u:create)<ws>+(?i-u:table)<ws>+(?:(?i-u:if)<ws>+(?i-u:not)<ws>+(?i-u:exists)<ws>+)?["'\x60]?([A-Za-z0-9_]+)["'\x60]?"#,
+    );
+    let constraint = sql_regex(
+        r"--<ws>*(?i-u:@constraint)[ \t]+([A-Za-z0-9][A-Za-z0-9_-]*)[ \t]*(?::[ \t]*([^\r\n]*))?",
+    );
+    let trim = sql_regex(r"^<ws>+|<ws>+$");
+    let mut facts = Vec::new();
+    let mut invariant_names = BTreeMap::<String, String>::new();
+    for path in &paths {
+        let contents = fs::read(root.join(path))?;
+        let content = String::from_utf8_lossy(&contents);
+        let id = format!("mig:{path}");
+        let tables = tables
+            .captures_iter(&content)
+            .map(|capture| capture.get(1).expect("mandatory table").as_str())
+            .collect::<Vec<_>>()
+            .join(",");
+        let file_evidence = evidence(path, 1);
+        facts.push(json!({
+            "evidence": file_evidence, "factType": "node", "filePath": path, "id": id, "kind": "migration",
+            "metadata": { "tables": tables }, "name": path.rsplit('/').next(), "ordinal": facts.len() + 1, "tags": []
+        }));
+        add_edge(
+            &mut facts,
+            "belongs_to",
+            &id,
+            &repository_id,
+            &file_evidence,
+        );
+        for (line, text) in content.split('\n').enumerate() {
+            let Some(capture) = constraint.captures(text.strip_suffix('\r').unwrap_or(text)) else {
+                continue;
+            };
+            let name = &capture[1];
+            let invariant = format!("inv:{}", slugify(name));
+            let existing = invariant_names
+                .entry(invariant.clone())
+                .or_insert_with(|| name.to_owned());
+            if existing != name {
+                return Err(Refusal::Conflict(invariant));
+            }
+            let statement = capture
+                .get(2)
+                .map(|statement| trim.replace_all(statement.as_str(), ""));
+            let metadata = match statement {
+                Some(statement) if !statement.is_empty() => json!({ "statement": statement }),
+                _ => json!({}),
+            };
+            let constraint_evidence = evidence(path, line + 1);
+            facts.push(json!({
+                "evidence": constraint_evidence, "factType": "node", "id": invariant, "kind": "invariant",
+                "metadata": metadata, "name": name, "ordinal": facts.len() + 1, "tags": ["from-migration"]
+            }));
+            add_edge(
+                &mut facts,
+                "related_to",
+                &id,
+                &invariant,
+                &constraint_evidence,
+            );
+        }
+    }
+    Ok(json!({ "facts": facts, "paths": paths }))
+}

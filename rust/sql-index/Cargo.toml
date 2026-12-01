@@ -1,0 +1,18 @@
+[package]
+name = "semctx-sql-index"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+publish = false
+
+[dependencies]
+context-scoring = { path = "../context-scoring" }
+regex = "1"
+semctx-canonical = { path = "../canonical-json" }
+semctx-index-write = { path = "../index-write" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+unicode-normalization = "0.1"
+
+[dev-dependencies]
+tempfile = "3"

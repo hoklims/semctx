@@ -1,0 +1,109 @@
+import assert from "node:assert/strict";
+import { Database } from "bun:sqlite";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+
+const checkout = process.argv[2]!;
+const native = process.argv[3]!;
+const storeModule = pathToFileURL(join(checkout, "packages/repository-store/src/index.ts")).href;
+const { SqliteRepositoryReader } = await import(storeModule);
+
+const scenarios = [
+  ["tracked-migration", {
+    "migrations/001.sql": "CREATE TABLE account (id integer);\n-- @constraint account-unique: Each account is unique.\n",
+  }],
+  ["merge-evidence-first-statement", {
+    "migrations/001.sql": "CREATE TABLE account (id integer);\n-- @constraint account-unique: Café and unicode 🐙.\n-- @constraint account-unique: local repeated marker\n",
+    "migrations/002.sql": "CREATE TABLE IF NOT EXISTS \x60ledger\x60 (id integer);\r\n-- @constraint account-unique: across files\r\n-- @constraint ledger-integrity\n",
+  }],
+  ["empty-migration", { "migrations/001.sql": "" }],
+] as const;
+
+for (const [scenario, files] of scenarios) {
+  const temp = realpathSync(mkdtempSync(join(tmpdir(), "sql-index-compose-")));
+  const root = join(temp, "fixture");
+  try {
+    mkdirSync(join(root, "migrations"), { recursive: true });
+    for (const [path, content] of Object.entries(files)) writeFileSync(join(root, path), content);
+    writeFileSync(join(root, ".gitignore"), ".semctx/\n");
+    const gitConfig = join(temp, "empty-git-config");
+    writeFileSync(gitConfig, "");
+    function run(args: string[], stdin?: string) {
+      const env = { ...process.env, GIT_CONFIG_GLOBAL: gitConfig, GIT_CONFIG_NOSYSTEM: "1" };
+      const result = Bun.spawnSync(args, { cwd: root, env, stdin: stdin === undefined ? "ignore" : Buffer.from(stdin), stdout: "pipe", stderr: "pipe" });
+      return { code: result.exitCode, stdout: result.stdout.toString(), stderr: result.stderr.toString() };
+    }
+    function successful(args: string[], stdin?: string) {
+      const result = run(args, stdin);
+      assert.equal(result.code, 0, result.stderr);
+      return result.stdout;
+    }
+    function cli(command: string, ...args: string[]) {
+      return run([process.execPath, join(checkout, "apps/cli/src/index.ts"), command, "--root", root, "--json", ...args]);
+    }
+    function loadRows(database: string) {
+      const reader = SqliteRepositoryReader.openExisting(database);
+      try {
+        return { graph: reader.loadGraph(), evidence: reader.loadEvidence(), claims: reader.loadClaims() };
+      } finally {
+        reader.close();
+      }
+    }
+    successful(["git", "init", "-q"]);
+    successful(["git", "add", "."]);
+    successful(["git", "-c", "user.email=fixture@example.test", "-c", "user.name=Fixture", "commit", "-qm", "fixture"]);
+    assert.equal(cli("init").code, 0);
+    successful(["git", "add", ".gitignore"]);
+    successful(["git", "-c", "user.email=fixture@example.test", "-c", "user.name=Fixture", "commit", "--allow-empty", "-qm", "initialize"]);
+    const indexed = cli("index", "--record");
+    assert.equal(indexed.code, 0, indexed.stderr);
+    const publication = JSON.parse(indexed.stdout);
+    assert.ok(publication.indexed);
+    const authorityRoot = publication.freshnessSeal.repositoryRoot;
+
+    const database = join(root, ".semctx/semctx.db");
+    const rows = loadRows(database);
+    const sql = new Database(database, { readonly: true });
+    const metadata = Object.fromEntries(sql.query("SELECT key,value FROM meta").all().map(row => [row.key,row.value]));
+    sql.close();
+
+    const facts = successful([native, "facts", root]);
+    const nativeRows = JSON.parse(successful([native, "snapshot", authorityRoot], facts));
+    assert.deepEqual(nativeRows, rows);
+    const expected = ["status", "index-health"].map(command => cli(command));
+    assert.ok(expected.every(result => JSON.parse(result.stdout).kind));
+
+    assert.ok(["-shm", "-wal"].every(suffix => !existsSync(database + suffix)));
+    const inputMetadata = join(temp, "reference-metadata.json");
+    writeFileSync(inputMetadata, JSON.stringify(metadata));
+    const malformed = JSON.parse(facts);
+    malformed.facts[0].ordinal = 0;
+    const refusedDatabase = join(temp, "refused.sqlite");
+    const refused = run([native, "snapshot", authorityRoot, refusedDatabase, inputMetadata], JSON.stringify(malformed));
+    assert.notEqual(refused.code, 0);
+    assert.equal(refused.stdout, "");
+    assert.equal(existsSync(refusedDatabase), false);
+
+    renameSync(database, database + ".bun-reference");
+    const persistedNativeRows = JSON.parse(successful([native, "snapshot", authorityRoot, database, inputMetadata], facts));
+    assert.deepEqual(persistedNativeRows, nativeRows);
+    assert.deepEqual(loadRows(database), rows);
+    assert.deepEqual(["status", "index-health"].map(command => cli(command)), expected);
+    if (scenario === "tracked-migration") {
+      renameSync(database, database + ".native-parity");
+      const changed = JSON.parse(facts);
+      changed.facts[0].metadata.tables = "different_table";
+      successful([native, "snapshot", authorityRoot, database, inputMetadata], JSON.stringify(changed));
+      const rejected = cli("status");
+      const report = JSON.parse(rejected.stdout);
+      assert.notEqual(rejected.code, 0);
+      assert.equal(report.canRunHighRiskControl, false);
+      assert.ok(report.reasons.includes("REPOSITORY_GRAPH_MISMATCH"), JSON.stringify(report));
+    }
+    console.log(JSON.stringify({ scenario, nodes: nativeRows.graph.nodes.length, edges: nativeRows.graph.edges.length, evidence: nativeRows.evidence.length, claims: nativeRows.claims.length, cliExit: expected.map(result => result.code) }));
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
+}

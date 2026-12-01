@@ -1,0 +1,66 @@
+mod facts;
+mod identity;
+mod snapshot;
+
+use facts::{Refusal, discover_sql_facts};
+use semctx_canonical::canonical_json;
+use serde_json::json;
+use std::collections::BTreeMap;
+use std::io;
+use std::path::Path;
+use std::process::ExitCode;
+
+fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
+    let mut args = std::env::args_os().skip(1);
+    let command = args.next().ok_or("command is required")?;
+    let root = args.next().ok_or("repository root is required")?;
+    match command.to_str() {
+        Some("facts") if args.next().is_none() => match discover_sql_facts(Path::new(&root)) {
+            Ok(facts) => println!("{}", canonical_json(&facts)?),
+            Err(Refusal::Conflict(id)) => {
+                eprintln!(
+                    "{}",
+                    canonical_json(&json!({
+                        "code": "FACT_ID_CONFLICT",
+                        "details": { "id": id, "existingKind": "invariant", "incomingKind": "invariant" }
+                    }))?
+                );
+                return Ok(ExitCode::FAILURE);
+            }
+            Err(Refusal::Unsupported) => {
+                return Err("repository outside native SQL fixture scope".into());
+            }
+            Err(Refusal::File(error)) => return Err(error.into()),
+        },
+        Some("snapshot") => {
+            let root = root.to_str().ok_or("repository root must be UTF-8")?;
+            let analysis = serde_json::from_reader(io::stdin().lock())?;
+            let rows = snapshot::assemble(root, analysis)?;
+            match (args.next(), args.next(), args.next()) {
+                (None, None, None) => {}
+                (Some(destination), Some(metadata_path), None) => {
+                    let metadata: BTreeMap<String, String> =
+                        serde_json::from_reader(std::fs::File::open(metadata_path)?)?;
+                    let mut snapshot = rows.clone();
+                    snapshot["metadata"] = serde_json::to_value(metadata)?;
+                    let snapshot = serde_json::from_value(snapshot)?;
+                    semctx_index_write::write_fresh_index(Path::new(&destination), &snapshot)?;
+                }
+                _ => return Err("expected new destination and reference metadata path".into()),
+            }
+            println!("{}", canonical_json(&rows)?);
+        }
+        _ => return Err("unsupported SQL index prototype command".into()),
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn main() -> ExitCode {
+    match run() {
+        Ok(code) => code,
+        Err(error) => {
+            eprintln!("{error}");
+            ExitCode::FAILURE
+        }
+    }
+}
