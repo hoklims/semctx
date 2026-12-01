@@ -1,0 +1,1 @@
+ERROR [INVALID_TASK_INPUT] --record cannot be combined with --output because writing the report would change the verified working state

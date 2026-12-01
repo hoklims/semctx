@@ -31,3 +31,18 @@
 {"name": "semantic-check-native-duplicates-across-documents", "args": ["semantic", "check", "--json", "--root", "fixture-repo"], "files": {"fixture-repo/.semctx/semantic/z.sem": "goal goal.a\n  statement: Triple occurrence\n", "fixture-repo/.semctx/semantic/b.sem": "goal goal.z\n  statement: Second occurrence\ngoal goal.a\n  statement: Second occurrence\n", "fixture-repo/.semctx/semantic/a.sem": "goal goal.z\n  statement: First occurrence\ngoal goal.a\n  statement: First occurrence\n"}}
 {"name": "semantic-check-native-duplicates-in-one-document", "args": ["semantic", "check", "--json", "--root", "fixture-repo"], "files": {"fixture-repo/.semctx/semantic/goals.sem": "goal goal.repeat\n  statement: First\ngoal goal.repeat\n  statement: Second\n"}}
 {"name": "semantic-check-native-combined-diagnostics", "args": ["semantic", "check", "--json", "--root", "fixture-repo"], "files": {"fixture-repo/.semctx/semantic/z.sem": "unknown-z now\n", "fixture-repo/.semctx/semantic/a.sem": "goal goal.a\n  statement: First occurrence\nunknown-a now\n", "fixture-repo/.semctx/semantic/b.sem": "goal goal.a\n\tstatement: Second occurrence\n"}}
+{"name":"verify-preflight-working","args":["verify","diff","--dry-run"]}
+{"name":"verify-preflight-staged","args":["verify","diff","--dry-run","--staged","--json"]}
+{"name":"verify-preflight-file","args":["verify","diff","--dry-run","--from-file","absent.diff","--staged","--strict"]}
+{"name":"verify-preflight-github","args":["verify","diff","--dry-run","--format","github","--fail-on","none","--json"]}
+{"name":"verify-preflight-invalid-format","args":["verify","diff","--dry-run","--format","markdown"]}
+{"name":"verify-preflight-invalid-fail-on","args":["verify","diff","--fail-on","always"]}
+{"name":"verify-preflight-strict-alias","args":["verify","diff","--dry-run","--strict","--fail-on","always"]}
+{"name":"verify-preflight-record-range","args":["verify","diff","--record","--base","main","--from-file","absent.diff","--staged"]}
+{"name":"verify-preflight-record-file","args":["verify","diff","--record","--from-file","absent.diff","--staged"]}
+{"name":"verify-preflight-record-staged","args":["verify","diff","--record","--staged"]}
+{"name":"verify-preflight-record-output","args":["verify","diff","--record","--output","report.json"]}
+{"name":"verify-preflight-invalid-base","args":["verify","diff","--dry-run","--base=-main"]}
+{"name":"verify-preflight-invalid-range-head","args":["verify","diff","--dry-run","--base=-main","--head=-topic"]}
+{"name":"verify-preflight-invalid-file-head","args":["verify","diff","--dry-run","--from-file","absent.diff","--head=-topic"]}
+{"name":"verify-preflight-invalid-working-head","args":["verify","diff","--dry-run","--head=-topic"]}

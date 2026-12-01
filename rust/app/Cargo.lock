@@ -143,9 +143,14 @@ name = "semctx"
 version = "0.1.0"
 dependencies = [
  "semantic-dsl-native",
+ "semctx-cli-args",
  "serde_json",
  "tempfile",
 ]
+
+[[package]]
+name = "semctx-cli-args"
+version = "0.1.0"
 
 [[package]]
 name = "serde"

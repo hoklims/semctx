@@ -1,0 +1,4 @@
+bin.name = "semctx"
+args = ["verify", "diff", "--record", "--output", "report.json"]
+status.code = 1
+fs.sandbox = true

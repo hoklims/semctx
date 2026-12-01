@@ -1,0 +1,4 @@
+bin.name = "semctx"
+args = ["verify", "diff", "--dry-run", "--from-file", "absent.diff", "--staged", "--strict"]
+status.code = 0
+fs.sandbox = true

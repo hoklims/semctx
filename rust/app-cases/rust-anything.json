@@ -39,6 +39,21 @@
     "semantic-check-native-several-documents",
     "semantic-check-native-duplicates-across-documents",
     "semantic-check-native-duplicates-in-one-document",
-    "semantic-check-native-combined-diagnostics"
+    "semantic-check-native-combined-diagnostics",
+    "verify-preflight-working",
+    "verify-preflight-staged",
+    "verify-preflight-file",
+    "verify-preflight-github",
+    "verify-preflight-invalid-format",
+    "verify-preflight-invalid-fail-on",
+    "verify-preflight-strict-alias",
+    "verify-preflight-record-range",
+    "verify-preflight-record-file",
+    "verify-preflight-record-staged",
+    "verify-preflight-record-output",
+    "verify-preflight-invalid-base",
+    "verify-preflight-invalid-range-head",
+    "verify-preflight-invalid-file-head",
+    "verify-preflight-invalid-working-head"
   ]
 }

@@ -124,6 +124,66 @@
       "digest": "641d3100bb6d5721f8d77f05ec12143e1ff94e4fd1078ab7a2d0dff0b01ba1bb",
       "wild": []
     },
+    "verify-preflight-file": {
+      "digest": "b43d976f2a8fa50e7cec85380f0e96e00cd8c87b166916ad21dcd09b6f754f82",
+      "wild": []
+    },
+    "verify-preflight-github": {
+      "digest": "88f6133fedf7b0c6f65422d7098b8fc45adcc5c9f677f3260be73f94e1d03db5",
+      "wild": []
+    },
+    "verify-preflight-invalid-base": {
+      "digest": "5e44412b358b2a6beb160daf37e60b33f5c445a51baf6deb4148698e4d3b16d4",
+      "wild": []
+    },
+    "verify-preflight-invalid-fail-on": {
+      "digest": "f5ecd4bdf6cfbb5559365c9b6e0d2069d88f59dea4ff65cc72933070731c723f",
+      "wild": []
+    },
+    "verify-preflight-invalid-file-head": {
+      "digest": "d8c1d4c23f9d3495ff7ce74580cdd40c53b8763fe47d2ccbd476f07fb63eb0a1",
+      "wild": []
+    },
+    "verify-preflight-invalid-format": {
+      "digest": "542377634768993772489ab920f0c68f65e54dc8617b155c1a3a8d0c68e8c778",
+      "wild": []
+    },
+    "verify-preflight-invalid-range-head": {
+      "digest": "4520468f499bfd4a937a440df4157dfe1b3fb6da543560f5d4b0a79f99dfe367",
+      "wild": []
+    },
+    "verify-preflight-invalid-working-head": {
+      "digest": "68014235d5bca3d20e94fa6f0cfc69a8b88dd758d3ec73b7849418a037ff478e",
+      "wild": []
+    },
+    "verify-preflight-record-file": {
+      "digest": "68cc0a28e649bb66c6736cf9be0d15ea7a12e2801b444aed3d067f965d06e822",
+      "wild": []
+    },
+    "verify-preflight-record-output": {
+      "digest": "03672ffe30b8f116a9beecc921c8060ed73e3eaff899131e8c7194ccf2a3659d",
+      "wild": []
+    },
+    "verify-preflight-record-range": {
+      "digest": "0a791fff1485a2cddf950876f3a5f18b062a858abe88ca735620ae255a90bcf9",
+      "wild": []
+    },
+    "verify-preflight-record-staged": {
+      "digest": "658e88b19fde3abc6f25df9ae161a48afc37d219787756c13456fcfd4714d2a3",
+      "wild": []
+    },
+    "verify-preflight-staged": {
+      "digest": "3f9ce712f40c5bef76690964ba4ec326c3663be953b9a71c61d5954607bc2bf1",
+      "wild": []
+    },
+    "verify-preflight-strict-alias": {
+      "digest": "3e88d52cec9536b3c34b5b9ac636d94b1e4c2048221ae6f1d16458646d3c52d4",
+      "wild": []
+    },
+    "verify-preflight-working": {
+      "digest": "92b5b9471cea1bc30a39c72b439f260126cd8818a38e1a0f37b155ef7d63f1ac",
+      "wild": []
+    },
     "version": {
       "digest": "596c072f3d2e06ac4c4c02435fe662e44119a03cefbe9c0d506d2bd06e7d1538",
       "wild": []
