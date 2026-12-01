@@ -1,0 +1,1 @@
+[{"relPath": "é.py", "source": "import pkg.util\r\n\r\nclass Café:\r\n    def méthode(self): return \"🧪\"\r\n"}]

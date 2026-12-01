@@ -1,0 +1,1 @@
+[{"relPath": "pkg/__init__.py", "source": ""}, {"relPath": "pkg/core.py", "source": "from .util import helper as run\nimport pkg.util as util\n\nclass Account:\n    async def close(self):\n        return run()\n\ndef outside():\n    return util.helper()\n"}, {"relPath": "pkg/util.py", "source": "def helper():\n    return \"🧪\"\n"}]

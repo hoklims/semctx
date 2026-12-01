@@ -1,0 +1,15 @@
+[package]
+name = "semctx-python-extract"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+publish = false
+
+[dependencies]
+tree-sitter = "=0.25.10"
+tree-sitter-python = "=0.25.0"
+serde = { version = "1", features = ["derive"] }
+regex = "=1.13.2"
+
+[dev-dependencies]
+serde_json = "1"
