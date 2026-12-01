@@ -1,9 +1,11 @@
 mod facts;
 mod identity;
+mod publication_metadata;
+mod sidecar;
 mod snapshot;
 
 use facts::{Refusal, discover_sql_facts};
-use semctx_canonical::canonical_json;
+use semctx_canonical::{canonical_json, digest_canonical};
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::io;
@@ -13,6 +15,25 @@ use std::process::ExitCode;
 fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
     let mut args = std::env::args_os().skip(1);
     let command = args.next().ok_or("command is required")?;
+    match command.to_str() {
+        Some("sidecar") if args.next().is_none() => {
+            let capture = serde_json::from_reader(io::stdin().lock())?;
+            let sidecar = sidecar::build(capture)?;
+            let digest = digest_canonical(&sidecar)?;
+            println!(
+                "{}",
+                canonical_json(&json!({"sidecar": sidecar,"sidecarDigest": digest}))?
+            );
+            return Ok(ExitCode::SUCCESS);
+        }
+        Some("metadata") if args.next().is_none() => {
+            let capture = serde_json::from_reader(io::stdin().lock())?;
+            let metadata = publication_metadata::build(capture)?;
+            println!("{}", canonical_json(&metadata)?);
+            return Ok(ExitCode::SUCCESS);
+        }
+        _ => {}
+    }
     let root = args.next().ok_or("repository root is required")?;
     match command.to_str() {
         Some("facts") if args.next().is_none() => match discover_sql_facts(Path::new(&root)) {

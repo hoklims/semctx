@@ -1,0 +1,73 @@
+use std::fs;
+
+use semctx_index_publication::{SealError, observe_empty_model};
+
+#[test]
+fn accepts_absent_semantic_and_working_entries_only() {
+    let root = tempfile::tempdir().unwrap();
+    let workspace = root.path().join(".semctx");
+    assert_eq!(
+        observe_empty_model(root.path()),
+        Err(SealError::UnsupportedEvidence)
+    );
+    fs::create_dir(&workspace).unwrap();
+    assert!(observe_empty_model(root.path()).is_ok());
+    fs::create_dir(workspace.join("semantic")).unwrap();
+    assert_eq!(
+        observe_empty_model(root.path()),
+        Err(SealError::UnsupportedEvidence)
+    );
+    fs::remove_dir(workspace.join("semantic")).unwrap();
+    fs::write(workspace.join("working"), "").unwrap();
+    assert_eq!(
+        observe_empty_model(root.path()),
+        Err(SealError::UnsupportedEvidence)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn refuses_a_dangling_semantic_link() {
+    let root = tempfile::tempdir().unwrap();
+    let workspace = root.path().join(".semctx");
+    fs::create_dir(&workspace).unwrap();
+    std::os::unix::fs::symlink(root.path().join("missing"), workspace.join("semantic")).unwrap();
+    assert_eq!(
+        observe_empty_model(root.path()),
+        Err(SealError::UnsupportedEvidence)
+    );
+}
+
+#[test]
+fn accepts_only_empty_committed_git_status() {
+    use semctx_index_publication::observe_clean_status;
+    let head = "b".repeat(40);
+    let status = format!("# branch.oid {head}\0# branch.head main\0");
+    assert_eq!(observe_clean_status(status.as_bytes()).unwrap(), head);
+    let partial = format!("# branch.oid {head}\0");
+    assert_eq!(
+        observe_clean_status(partial.as_bytes()),
+        Err(SealError::UnsupportedEvidence)
+    );
+    let remote = format!("{status}# branch.upstream origin/main\0# branch.ab +0 -0\0");
+    assert_eq!(observe_clean_status(remote.as_bytes()).unwrap(), head);
+    let dirty = format!("{status}? extra.sql\0");
+    assert_eq!(
+        observe_clean_status(dirty.as_bytes()),
+        Err(SealError::UnsupportedEvidence)
+    );
+    let detached = format!("# branch.oid {head}\0# branch.head (detached)\0");
+    assert_eq!(observe_clean_status(detached.as_bytes()).unwrap(), head);
+    assert_eq!(
+        observe_clean_status(b"# branch.oid (initial)\0# branch.head main\0"),
+        Err(SealError::UnsupportedEvidence)
+    );
+    assert_eq!(
+        observe_clean_status(b"# branch.head main\0"),
+        Err(SealError::UnsupportedEvidence)
+    );
+    assert_eq!(
+        observe_clean_status(&status.as_bytes()[..status.len() - 1]),
+        Err(SealError::UnsupportedEvidence)
+    );
+}
