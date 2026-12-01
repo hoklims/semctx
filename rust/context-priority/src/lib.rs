@@ -4,6 +4,7 @@ use context_scoring::{clamp01, reachability_score, role_match_score};
 use serde::{Deserialize, Serialize};
 pub mod guidance;
 mod selection;
+pub mod traversal;
 
 pub use selection::{PackPrioritySelection, select_pack_priority};
 

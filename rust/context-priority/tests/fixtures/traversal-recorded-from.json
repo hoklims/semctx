@@ -1,0 +1,32 @@
+{
+  "unit": "packages/context-engine/src/pack-traversal-record.ts",
+  "files": 2,
+  "fingerprint": "8d8fa09aa178f69d",
+  "loosened": {
+    "float_tolerance": null,
+    "ignore_key_order": false
+  },
+  "cases": 11,
+  "cases_hash": "966dcd58ecb270c0",
+  "coverage": {
+    "lines": 191,
+    "reached": 167,
+    "files": [
+      {
+        "file": "packages/context-engine/src/graph-index.ts",
+        "lines": 137,
+        "reached": 114,
+        "missed": "30-33, 45-51, 53-55, 57-59, 61-63, 65-67"
+      },
+      {
+        "file": "packages/context-engine/src/pack-traversal-record.ts",
+        "lines": 54,
+        "reached": 53,
+        "missed": "24"
+      }
+    ]
+  },
+  "generated": 11,
+  "dropped": 0,
+  "inapplicable": 0
+}
