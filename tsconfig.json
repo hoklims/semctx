@@ -29,7 +29,8 @@
     "packages/*/src/**/*.ts",
     "packages/*/test/**/*.ts",
     "apps/*/src/**/*.ts",
-    "apps/*/test/**/*.ts"
+    "apps/*/test/**/*.ts",
+    "rust/*/tests/**/*.ts"
   ],
   "exclude": [
     "node_modules",

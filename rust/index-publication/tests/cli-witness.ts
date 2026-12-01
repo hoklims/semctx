@@ -1,3 +1,4 @@
+import { discoverRepository } from "../../../packages/ts-analyzer/src/discovery";
 import assert from "node:assert/strict";
 import { Database } from "bun:sqlite";
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
@@ -11,7 +12,6 @@ const sql = resolve(process.argv[3] ?? join(checkout, "rust/sql-index/target/deb
 const publish = resolve(process.argv[4] ?? join(checkout, "rust/index-publication/target/debug/semctx-index-publication" + suffix));
 const source = (path: string) => pathToFileURL(join(checkout, path)).href;
 const { loadConfig } = await import(source("packages/repository-store/src/index.ts"));
-const { discoverRepository } = await import(source("packages/ts-analyzer/src/discovery.ts"));
 const { legacyTypeScriptAnalysisCompiler } = await import(source("packages/ts-analyzer/src/analysis-compiler.ts"));
 const { CONTROL_FRESHNESS_TOOL_VERSION, captureTrackedWorkingDiff, controlRepositoryIdentity } = await import(source("packages/app-services/src/freshness.ts"));
 const { digestCanonical } = await import(source("packages/plane-a-internal/src/index.ts"));
@@ -57,7 +57,7 @@ for (const [name, files] of Object.entries(scenarios)) {
     success(["git", "add", "."]);
     success(["git", "-c", "user.email=fixture@example.test", "-c", "user.name=Fixture", "commit", "-qm", "fixture"]);
     success([process.execPath, cli, "init", "--root", root, "--json"]);
-    success(["git", "add", ".gitignore"]);
+    success(["git", "add", "-f", ".gitignore", ".semctx/config.json"]);
     success(["git", "-c", "user.email=fixture@example.test", "-c", "user.name=Fixture", "commit", "--allow-empty", "-qm", "initialize"]);
     const database = join(root, ".semctx/semctx.db");
     const initialMetadata = existsSync(database) ? readMeta(database) : {};
@@ -69,7 +69,9 @@ for (const [name, files] of Object.entries(scenarios)) {
     const verificationStatePath = join(root, ".semctx/verification-state.json");
     const bunVerificationState = readFileSync(verificationStatePath);
     const indexedMetadata = readMeta(database);
-    const expectedPlaneA = JSON.parse(indexedMetadata.plane_a_index_snapshot_v1);
+    const planeAJson = indexedMetadata.plane_a_index_snapshot_v1;
+    assert.ok(planeAJson);
+    const expectedPlaneA = JSON.parse(planeAJson);
     const config = loadConfig(root);
     const discovery = discoverRepository(config);
     const producer = legacyTypeScriptAnalysisCompiler.producerIdentity("typescript");

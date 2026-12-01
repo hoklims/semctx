@@ -1,3 +1,4 @@
+import { discoverRepository } from "../../../packages/ts-analyzer/src/discovery";
 import assert from "node:assert/strict";
 import { Database } from "bun:sqlite";
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
@@ -9,7 +10,6 @@ const checkout = process.argv[2]!;
 const native = process.argv[3]!;
 const storeModule = pathToFileURL(join(checkout, "packages/repository-store/src/index.ts")).href;
 const { loadConfig, SqliteRepositoryReader } = await import(storeModule);
-const { discoverRepository } = await import(pathToFileURL(join(checkout, "packages/ts-analyzer/src/discovery.ts")).href);
 const { legacyTypeScriptAnalysisCompiler } = await import(pathToFileURL(join(checkout, "packages/ts-analyzer/src/analysis-compiler.ts")).href);
 const { canonicalJson } = await import(pathToFileURL(join(checkout, "packages/plane-a-internal/src/index.ts")).href);
 
@@ -65,7 +65,7 @@ for (const [scenario, files] of scenarios) {
     successful(["git", "add", "."]);
     successful(["git", "-c", "user.email=fixture@example.test", "-c", "user.name=Fixture", "commit", "-qm", "fixture"]);
     assert.equal(cli("init").code, 0);
-    successful(["git", "add", ".gitignore"]);
+    successful(["git", "add", "-f", ".gitignore", ".semctx/config.json"]);
     successful(["git", "-c", "user.email=fixture@example.test", "-c", "user.name=Fixture", "commit", "--allow-empty", "-qm", "initialize"]);
     const indexed = cli("index", "--record");
     assert.equal(indexed.code, 0, indexed.stderr);
@@ -78,14 +78,16 @@ for (const [scenario, files] of scenarios) {
     const database = join(root, ".semctx/semctx.db");
     const rows = loadRows(database);
     const sql = new Database(database, { readonly: true });
-    const metadata = Object.fromEntries(sql.query("SELECT key,value FROM meta").all().map(row => [row.key,row.value]));
+    const metadata = Object.fromEntries(sql.query<{ key: string; value: string }, []>("SELECT key,value FROM meta").all().map(row => [row.key,row.value]));
     sql.close();
 
     const facts = successful([native, "facts", root]);
     const nativeRows = JSON.parse(successful([native, "snapshot", config.repositoryRoot], facts));
     assert.deepEqual(nativeRows, rows);
-    const planeA = JSON.parse(metadata.plane_a_index_snapshot_v1);
-    const control = JSON.parse(metadata.control_index_snapshot_v1);
+    const { plane_a_index_snapshot_v1: planeAJson, control_index_snapshot_v1: controlJson } = metadata;
+    assert.ok(planeAJson && controlJson);
+    const planeA = JSON.parse(planeAJson);
+    const control = JSON.parse(controlJson);
     const capture = {
       ...JSON.parse(facts),
       config,
