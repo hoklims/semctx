@@ -204,6 +204,27 @@ try {
   const read = runNative("verify", "diff", "--json");
   assert.deepEqual(read, reference("verify", "diff", "--json"));
   const recorded = bytes();
+  function recordedDiff(result: ReturnType<typeof run>) {
+    const [currentDatabase, currentState] = bytes();
+    assert.deepEqual(currentDatabase, recorded[0]);
+    const old = object(JSON.parse(recorded[1].toString()));
+    const next = object(JSON.parse(currentState.toString()));
+    const timestamp = next["recordedAt"];
+    assert(typeof timestamp === "string" && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/u.test(timestamp));
+    assert.notEqual(timestamp, old["recordedAt"]);
+    assert.equal(next["verdict"], "WARN");
+    return { result, state: currentState.toString().replace(timestamp, "<clock>") };
+  }
+  for (const [flags, exit] of [
+    [[], 0], [["--strict", "--json"], 3], [["--format", "github"], 0],
+  ] as const) {
+    const referenceResult = recordedDiff(reference("verify", "diff", "--record", ...flags));
+    assert.equal(referenceResult.result.exit, exit);
+    restore(recorded);
+    const nativeResult = recordedDiff(runNative("verify", "diff", "--record", ...flags));
+    assert.deepEqual(nativeResult, referenceResult);
+    restore(recorded);
+  }
   const status = reference("status", "--json");
   assert.match(status.stdout, /"verdict":\s*"DIRTY_KNOWN"/u);
   const health = reference("index-health", "--json");
@@ -224,7 +245,13 @@ try {
     assert.match(refused.stderr, /outside native preview scope/u);
     assert.deepEqual(bytes(), recorded);
   }
+  assert.notEqual(runNative("verify", "diff", "--record", "--json").exit, 0);
+  assert.deepEqual(bytes(), recorded);
   writeFileSync(source, replacement);
+  rmSync(state);
+  assert.notEqual(runNative("verify", "diff", "--record", "--json").exit, 0);
+  assert.deepEqual(readFileSync(database), recorded[0]);
+  assert.equal(existsSync(state), false);
   restore(incumbent);
   const expected = normalize(reference("index", "--record", "--json"));
   assert.equal(canonicalJson(actual), canonicalJson(expected));

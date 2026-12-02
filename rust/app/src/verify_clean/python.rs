@@ -295,14 +295,19 @@ fn prepare_record(
     incumbent: Option<&semctx_verification_state_native::PriorBaseline>,
 ) -> Result<PreparedRecord, Box<dyn std::error::Error>> {
     let root = anchor.root_path();
-    if !before.1.is_empty() {
+    let observe_index = if before.1.is_empty() {
+        index_read::observe_python_index
+    } else if incumbent.is_some() && recovered_seal.is_none() {
+        index_read::observe_python_replacement
+    } else {
         return Err("first Python evidence requires a clean working tree".into());
-    }
+    };
     let version = index_read::tool_version().ok_or("missing application version")?;
-    let indexed = index_read::observe_python_index(root, &version)?;
+    let indexed = observe_index(root, &version)?;
     if indexed.baseline.as_deref()
         != incumbent.map(semctx_verification_state_native::PriorBaseline::bytes)
         || indexed.inputs.git != before.0
+        || indexed.inputs.replacement_patch().unwrap_or(&[]) != before.1
         || recovered_seal.is_some_and(|seal| indexed.status["freshnessSeal"] != *seal)
     {
         return Err(
@@ -311,11 +316,11 @@ fn prepare_record(
     }
 
     let computation = compute(root, &indexed, &before.1)?;
-    if indexed != index_read::observe_python_index(root, &version)? {
-        return Err("the verified Python rows, registry or semantic inputs changed".into());
-    }
     finish_record(root, before, recovered_seal, computation, || {
-        indexed.inputs.revalidate_local(root)
+        if indexed != observe_index(root, &version)? {
+            return Err("the verified Python rows, registry or semantic inputs changed".into());
+        }
+        Ok(())
     })
 }
 
@@ -362,7 +367,7 @@ pub(super) fn record_direct(
     fail_on: &str,
 ) -> Option<Outcome> {
     let root = anchor.root_path();
-    let before = semctx_verification_state_native::capture_recordable_git_observation(root).ok()?;
+    let before = crate::index_python::capture_recovery_git(root).ok()?;
     let incumbent = match semctx_verification_state_native::capture_baseline(root) {
         Ok(prior) => Some(prior),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
