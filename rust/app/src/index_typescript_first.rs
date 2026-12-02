@@ -1,3 +1,4 @@
+#[cfg(unix)]
 use rustix::fs::{Mode, OFlags, openat};
 use semctx_cli_args::parse_args;
 use semctx_index_publication::{
@@ -10,9 +11,14 @@ use semctx_verification_state_native::capture_recordable_git_observation;
 use serde_json::{Value, json};
 use std::error::Error;
 use std::ffi::OsString;
-use std::fs::{self, File};
-use std::io::Read;
-use std::path::{Component, Path, PathBuf};
+use std::fs;
+use std::path::Path;
+#[cfg(unix)]
+use std::{
+    fs::File,
+    io::Read,
+    path::{Component, PathBuf},
+};
 
 use super::index_read::tool_version;
 
@@ -49,6 +55,17 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     } else {
         None
     };
+    #[cfg(windows)]
+    let configuration = match semctx_legacy_ts_observe::WindowsStatusRoot::open(
+        requested_root.unwrap_or_else(|| Path::new(".")),
+    ) {
+        Ok(root) if !root.has_database() => root,
+        _ => {
+            return Some(refuse(
+                "requires an ordinary initialized workspace with absent database",
+            ));
+        }
+    };
     let anchor = requested_root.map_or_else(
         FirstIndexWorkspace::from_current_dir,
         FirstIndexWorkspace::from_root,
@@ -56,11 +73,16 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     let Ok(anchor) = anchor else {
         return Some(refuse("requires an ordinary initialized workspace"));
     };
-    match publish(&anchor, requested_root) {
+    #[cfg(unix)]
+    let result = publish(&anchor, anchor.root_path(), requested_root);
+    #[cfg(windows)]
+    let result = publish(&anchor, configuration.path());
+    match result {
         Ok(PublicationOutcome::Indexed(report)) => {
             println!("{report}");
             Some(0)
         }
+        #[cfg(unix)]
         Ok(PublicationOutcome::TruncatedConfig(details)) => {
             eprintln!("ERROR [CONFIG_INVALID] config.json is not valid JSON");
             println!("{details}");
@@ -77,6 +99,7 @@ fn refuse(message: &str) -> i32 {
 
 enum PublicationOutcome {
     Indexed(String),
+    #[cfg(unix)]
     TruncatedConfig(String),
 }
 
@@ -88,7 +111,7 @@ fn layout(root: &Path, staging: Option<&Path>) -> Result<(), Box<dyn Error>> {
     let mut config = false;
     for entry in fs::read_dir(workspace)? {
         let entry = entry?;
-        if staging.is_some_and(|path| path == entry.path()) {
+        if staging.is_some_and(|path| path.file_name() == Some(&entry.file_name())) {
             continue;
         }
         if entry.file_name() != "config.json" || !entry.file_type()?.is_file() {
@@ -102,6 +125,7 @@ fn layout(root: &Path, staging: Option<&Path>) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+#[cfg(unix)]
 fn is_single_opening_brace(anchor: &FirstIndexWorkspace) -> Result<bool, Box<dyn Error>> {
     let file = openat(
         anchor.current_workspace()?,
@@ -118,12 +142,15 @@ fn is_single_opening_brace(anchor: &FirstIndexWorkspace) -> Result<bool, Box<dyn
     Ok(bytes == b"{")
 }
 
-fn observe_rows(root: &Path, at: &str) -> Result<Value, Box<dyn Error>> {
-    Ok(serde_json::from_str(
-        &observe(root, Request::PublicationAt(at))?.json,
-    )?)
+fn observe_rows(root: &Path, at: &str) -> Result<(Value, [u8; 32]), Box<dyn Error>> {
+    let observation = observe(root, Request::PublicationAt(at))?;
+    Ok((
+        serde_json::from_str(&observation.json)?,
+        observation.source_digest,
+    ))
 }
 
+#[cfg(unix)]
 fn diagnostic_config_path(root: &Path) -> PathBuf {
     let mut path = PathBuf::new();
     for component in root.join(".semctx/config.json").components() {
@@ -141,10 +168,11 @@ fn diagnostic_config_path(root: &Path) -> PathBuf {
 
 fn publish(
     anchor: &FirstIndexWorkspace,
-    requested_root: Option<&Path>,
+    root: &Path,
+    #[cfg(unix)] requested_root: Option<&Path>,
 ) -> Result<PublicationOutcome, Box<dyn Error>> {
-    let root = anchor.root_path();
     layout(root, None)?;
+    #[cfg(unix)]
     if is_single_opening_brace(anchor)? {
         let config_path = diagnostic_config_path(requested_root.unwrap_or(root));
         let details = json!({
@@ -160,7 +188,7 @@ fn publish(
     let at = time::OffsetDateTime::now_utc().format(TIMESTAMP)?;
     let observed = observe_rows(root, &at)?;
     let version = tool_version().ok_or("missing tool version")?;
-    let prepared = prepare(root, &observed, &at, &version, head, &before.1)?;
+    let prepared = prepare(root, &observed.0, &at, &version, head, &before.1)?;
     let report = super::index_record::index_payload(&prepared, json!(1))?;
     let output = serde_json::to_string_pretty(&report)?;
     let mut rows = prepared.rows;

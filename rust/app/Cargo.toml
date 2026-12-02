@@ -66,6 +66,7 @@ semctx-legacy-ts-observe = { path = "../legacy-typescript-preview", optional = t
 [features]
 rust-index-preview = ["dep:semctx-rust-markdown-observe"]
 legacy-typescript-index-preview = ["dep:semctx-legacy-ts-observe"]
+legacy-typescript-windows-first-preview = ["dep:semctx-legacy-ts-observe"]
 legacy-typescript-windows-status-preview = ["dep:semctx-legacy-ts-observe"]
 packaged-fallback = []
 native-only = ["semctx-index-write/anchored-first", "dep:windows-sys"]

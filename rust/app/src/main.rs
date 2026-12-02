@@ -34,8 +34,13 @@ mod index_record;
 mod index_rust_first;
 #[cfg(all(
     feature = "native-only",
-    feature = "legacy-typescript-index-preview",
-    any(target_os = "macos", target_os = "linux")
+    any(
+        all(feature = "legacy-typescript-windows-first-preview", windows),
+        all(
+            feature = "legacy-typescript-index-preview",
+            any(target_os = "macos", target_os = "linux")
+        )
+    )
 ))]
 mod index_typescript_first;
 #[cfg(any(
@@ -185,8 +190,13 @@ fn main() {
 
     #[cfg(all(
         feature = "native-only",
-        feature = "legacy-typescript-index-preview",
-        any(target_os = "macos", target_os = "linux")
+        any(
+            all(feature = "legacy-typescript-windows-first-preview", windows),
+            all(
+                feature = "legacy-typescript-index-preview",
+                any(target_os = "macos", target_os = "linux")
+            )
+        )
     ))]
     if let Some(code) = index_typescript_first::run(&args) {
         process::exit(code);
