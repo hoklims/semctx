@@ -1,6 +1,6 @@
 use crate::{
-    ExtractionPolicy, PythonSource, ReferenceRequired, SymbolKind, extract_with_policy,
-    resolve_python_imports,
+    ExtractedPython, ExtractionPolicy, PythonSource, ReferenceRequired, SymbolKind,
+    extract_with_policy, resolve_python_imports,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -34,19 +34,28 @@ pub enum PythonGraphRole {
 }
 
 pub fn python_graph_facts(input: &PythonGraphInput<'_>) -> Result<Value, ReferenceRequired> {
-    graph_facts(input, ExtractionPolicy::Strict)
+    graph_facts(input, ExtractionPolicy::Strict, extract_with_policy)
 }
 
 #[cfg(any(unix, windows))]
-pub(crate) fn python_sidecar_preview_facts(
+pub(crate) fn python_sidecar_facts(
     input: &PythonGraphInput<'_>,
+    policy: ExtractionPolicy,
 ) -> Result<Value, ReferenceRequired> {
-    graph_facts(input, ExtractionPolicy::ReadOnlyPreview)
+    #[cfg(feature = "pinned-lezer")]
+    let extract = |sources: &[PythonSource<'_>], _| crate::extract_pinned(sources);
+    #[cfg(not(feature = "pinned-lezer"))]
+    let extract = extract_with_policy;
+    graph_facts(input, policy, extract)
 }
 
 fn graph_facts(
     input: &PythonGraphInput<'_>,
     policy: ExtractionPolicy,
+    extract: impl FnOnce(
+        &[PythonSource<'_>],
+        ExtractionPolicy,
+    ) -> Result<ExtractedPython, ReferenceRequired>,
 ) -> Result<Value, ReferenceRequired> {
     let mut files_by_path = HashMap::new();
     let mut sources = Vec::new();
@@ -67,7 +76,7 @@ fn graph_facts(
         });
     }
 
-    let extracted = extract_with_policy(&sources, policy)?;
+    let extracted = extract(&sources, policy)?;
     let extraction = extracted.facts;
     let mut marker_statements = HashMap::new();
     for symbol in &extraction.symbols {
@@ -238,6 +247,20 @@ fn graph_facts(
         );
     }
 
+    for limitation in &extraction.limitations {
+        let reasons = imports
+            .reasons_by_path
+            .entry(&limitation.rel_path)
+            .or_default();
+        reasons.push(format!(
+            "{}:{}:{}",
+            limitation.kind.as_str(),
+            limitation.range.start_line,
+            limitation.detail
+        ));
+        reasons.sort_by(|left, right| compare_text(left, right));
+        reasons.dedup();
+    }
     for (path, line) in &extracted.eof_parse_errors {
         let reasons = imports.reasons_by_path.entry(path).or_default();
         reasons.push(format!(

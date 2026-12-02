@@ -1,3 +1,6 @@
+#[cfg(feature = "pinned-lezer")]
+mod pinned;
+
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
@@ -5,7 +8,7 @@ use std::fmt;
 use std::sync::LazyLock;
 use tree_sitter::{Node, Parser};
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PythonSource<'a> {
     #[serde(borrow)]
@@ -47,22 +50,53 @@ impl fmt::Display for ReferenceRequired {
 
 impl std::error::Error for ReferenceRequired {}
 
-#[derive(Debug, Default, PartialEq, Serialize)]
+#[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct PythonExtraction {
     pub modules: Vec<Module>,
     pub symbols: Vec<Symbol>,
     pub imports: Vec<Import>,
-    pub limitations: [(); 0],
+    pub limitations: Vec<PythonLimitation>,
 }
 
-#[derive(Debug, PartialEq, Serialize)]
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PythonLimitation {
+    pub kind: LimitationKind,
+    pub rel_path: String,
+    pub detail: String,
+    pub range: SourceRange,
+}
+
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum LimitationKind {
+    ParseError,
+    StarImport,
+    DynamicImport,
+    SysPathMutation,
+    UnresolvedConstruct,
+}
+
+impl LimitationKind {
+    fn as_str(&self) -> &'static str {
+        match self {
+            Self::ParseError => "parse-error",
+            Self::StarImport => "star-import",
+            Self::DynamicImport => "dynamic-import",
+            Self::SysPathMutation => "sys-path-mutation",
+            Self::UnresolvedConstruct => "unresolved-construct",
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Module {
     pub rel_path: String,
     pub range: SourceRange,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SourceRange {
     pub start_offset: usize,
@@ -73,7 +107,7 @@ pub struct SourceRange {
     pub end_column: usize,
 }
 
-#[derive(Debug, PartialEq, Serialize)]
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Symbol {
     pub name: String,
@@ -84,14 +118,14 @@ pub struct Symbol {
     pub markers: Vec<Marker>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum SymbolKind {
     Function,
     Class,
 }
 
-#[derive(Debug, PartialEq, Serialize)]
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
 pub struct Marker {
     pub tag: String,
     pub slug: String,
@@ -99,7 +133,7 @@ pub struct Marker {
     pub statement: Option<String>,
 }
 
-#[derive(Debug, PartialEq, Serialize)]
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Import {
     pub kind: ImportKind,
@@ -111,14 +145,14 @@ pub struct Import {
     pub range: SourceRange,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ImportKind {
     Import,
     From,
 }
 
-#[derive(Debug, PartialEq, Serialize)]
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
 pub struct ImportName {
     pub name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -553,3 +587,19 @@ mod sidecar;
 
 #[cfg(any(unix, windows))]
 pub use sidecar::{python_setup_polyglot_fragment, python_sidecar};
+
+#[cfg(feature = "pinned-lezer")]
+fn extract_pinned(sources: &[PythonSource<'_>]) -> Result<ExtractedPython, ReferenceRequired> {
+    #[derive(Deserialize)]
+    struct Response {
+        result: PythonExtraction,
+    }
+    let input = serde_json::to_string(sources).map_err(|_| ReferenceRequired::Parser)?;
+    let output = pinned::call(input).map_err(|_| ReferenceRequired::Parser)?;
+    let response: Response =
+        serde_json::from_str(&output).map_err(|_| ReferenceRequired::Syntax)?;
+    Ok(ExtractedPython {
+        facts: response.result,
+        eof_parse_errors: Vec::new(),
+    })
+}

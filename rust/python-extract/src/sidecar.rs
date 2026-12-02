@@ -1,7 +1,7 @@
 mod acquire;
 
-use crate::graph::{edge_endpoints_hash, python_sidecar_preview_facts};
-use crate::{PythonGraphFile, PythonGraphInput, PythonGraphRole, python_graph_facts};
+use crate::graph::{edge_endpoints_hash, python_sidecar_facts};
+use crate::{PythonGraphFile, PythonGraphInput, PythonGraphRole};
 use acquire::{Selection, Sources, acquire};
 use semctx_canonical::{canonical_json, digest_canonical};
 use serde::Serialize;
@@ -245,8 +245,12 @@ fn sidecar_rows(
         files: sources.files,
     };
     let facts = match selection {
-        Selection::PythonOnly => python_sidecar_preview_facts(&graph_input)?,
-        Selection::SetupPolyglot => python_graph_facts(&graph_input)?,
+        Selection::PythonOnly => {
+            python_sidecar_facts(&graph_input, crate::ExtractionPolicy::ReadOnlyPreview)?
+        }
+        Selection::SetupPolyglot => {
+            python_sidecar_facts(&graph_input, crate::ExtractionPolicy::Strict)?
+        }
     };
     let mut rows = SidecarRows::default();
     let empty_source_digest = digest_canonical(&json!([]))?;
