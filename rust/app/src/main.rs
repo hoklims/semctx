@@ -20,6 +20,8 @@ mod impact_clean;
 mod index_python;
 mod index_read;
 mod index_record;
+#[cfg(all(unix, feature = "native-only", feature = "rust-index-preview"))]
+mod index_rust_first;
 #[cfg(all(
     feature = "native-only",
     feature = "legacy-typescript-index-preview",
@@ -300,6 +302,10 @@ fn main() {
 
     #[cfg(all(any(unix, windows), feature = "python-index-preview"))]
     if let Some(code) = index_python::run(&args) {
+        process::exit(code);
+    }
+    #[cfg(all(unix, feature = "native-only", feature = "rust-index-preview"))]
+    if let Some(code) = index_rust_first::run(&args) {
         process::exit(code);
     }
     if let Some(outcome) = index_record::run(&args) {

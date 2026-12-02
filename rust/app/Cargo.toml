@@ -39,6 +39,7 @@ time = { version = "=0.3.47", features = ["formatting", "macros"] }
 semctx-python-extract = { path = "../python-extract", optional = true, features = ["pinned-lezer"] }
 
 [target.'cfg(unix)'.dependencies]
+semctx-rust-markdown-observe = { path = "../rust-extract/sealed-reader", optional = true, features = ["sealed-first-index"] }
 getrandom = "=0.4.3"
 rustix = { version = "=1.1.6", features = ["fs"] }
 tempfile = "=3.27.0"
@@ -58,6 +59,7 @@ tempfile = "=3.27.0"
 semctx-legacy-ts-observe = { path = "../legacy-typescript-preview", optional = true, features = ["embedded-legacy-typescript"] }
 
 [features]
+rust-index-preview = ["dep:semctx-rust-markdown-observe"]
 legacy-typescript-index-preview = ["dep:semctx-legacy-ts-observe"]
 packaged-fallback = []
 native-only = ["semctx-index-write/anchored-first"]

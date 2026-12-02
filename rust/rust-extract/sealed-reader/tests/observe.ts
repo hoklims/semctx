@@ -14,7 +14,7 @@ const project = process.env.SEMCTX_ORIGINAL_CHECKOUT;
 const fixtureRoot = process.env.SEMCTX_WITNESS_FIXTURE_ROOT;
 const [variant, candidate, mode, ...extra] = process.argv.slice(2);
 assert.ok(project && fixtureRoot && (variant === "direct" || variant === "module" || variant === "rust-only" || variant === "module-folder" || variant === "test-target"));
-assert.ok(extra.length === 0 && (mode === undefined || mode === "first"));
+assert.ok(extra.length === 0 && (mode === undefined || mode === "first" || mode === "app-first"));
 const moduleFolder = variant === "module-folder";
 const testTarget = variant === "test-target";
 const rustOnly = variant === "rust-only" || moduleFolder || testTarget;
@@ -103,7 +103,7 @@ const firstIndexSummary = z.object({
  parallelism: z.record(z.unknown()),
 });
 
-if (mode === "first") {
+if (mode === "first" || mode === "app-first") {
  const db = join(root, ".semctx/semctx.db");
  if (!candidate) {
   const expected: unknown = JSON.parse(run(process.execPath, ["--preload",join(import.meta.dir,"clock.mjs"),cli,"index","--json"],
@@ -118,15 +118,17 @@ if (mode === "first") {
  const baseline = join(root, ".semctx/verification-state.json");
  const unsupported = rustOnly ? trackedSource : "docs/policy.md";
  const authored = join(root, unsupported);
- const nativeArgs = ["--index-first", root];
+ const nativeArgs = mode === "app-first"
+  ? ["index", "--json", "--rust-index-preview", ...(variant === "rust-only" ? [] : ["--root", root])]
+  : ["--index-first", root];
  function execute(args: string[]) {
   return Bun.spawnSync([binary, ...args], {cwd:root, env:{...process.env,PATH:gitOnly},
    stdout:"pipe", stderr:"pipe"});
  }
- function refuses(args=nativeArgs, diagnostic?: RegExp) {
+ function refuses(args=nativeArgs, diagnostic?: RegExp, exitCode=1) {
   const before = inventory(root);
   const observed = execute(args);
-  assert.equal(observed.exitCode, 1, observed.stderr.toString());
+  assert.equal(observed.exitCode, exitCode, observed.stderr.toString());
   assert.equal(observed.stdout.toString(), "");
   if (diagnostic) assert.match(observed.stderr.toString(), diagnostic);
   assert.deepEqual(inventory(root), before);
@@ -173,7 +175,14 @@ if (mode === "first") {
  assert.deepEqual(inventory(root), inventoryBeforeRace);
  rmSync(gitCommand);
  symlinkSync(git, gitCommand);
- refuses([...nativeArgs, "--record"]);
+ if (mode === "app-first") {
+  refuses([...nativeArgs, "--record"], /expected index/, 2);
+  refuses([...nativeArgs, "--workers", "1"], /expected index/, 2);
+  refuses([...nativeArgs, "--json"], /expected index/, 2);
+  refuses(nativeArgs.filter(arg => arg !== "--json"), /expected index/, 2);
+ } else {
+  refuses([...nativeArgs, "--record"]);
+ }
  const before = inventory(root);
  const result = execute(nativeArgs);
  assert.equal(result.exitCode, 0, result.stderr.toString());
@@ -183,20 +192,24 @@ if (mode === "first") {
  assert.deepEqual(inventory(root).filter(([path]) => path !== db), before);
  assert.equal(existsSync(baseline), false);
  assert.equal(existsSync(db), true);
- const published = inventory(root);
- const reread = execute([root]);
- assert.equal(reread.exitCode, 0, reread.stderr.toString());
- assert.deepEqual(JSON.parse(reread.stdout.toString()), freshnessStatus.shape.freshnessSeal.parse(
-  z.object({freshnessSeal:z.unknown()}).parse(observed).freshnessSeal,
- ));
- assert.deepEqual(inventory(root), published);
+ if (mode === "first") {
+  const published = inventory(root);
+  const reread = execute([root]);
+  assert.equal(reread.exitCode, 0, reread.stderr.toString());
+  assert.deepEqual(JSON.parse(reread.stdout.toString()), freshnessStatus.shape.freshnessSeal.parse(
+   z.object({freshnessSeal:z.unknown()}).parse(observed).freshnessSeal,
+  ));
+  assert.deepEqual(inventory(root), published);
+ }
  const rows = databaseRows(db);
  assert.equal(rows[0]?.length, 10);
  refuses();
  rmSync(db);
- const expected: unknown = JSON.parse(run(process.execPath, ["--preload",join(import.meta.dir,"clock.mjs"),cli,"index","--json"],
-  {...process.env,SEMCTX_FIXTURE_CAPTURED_AT:timestamp}));
+ const expectedOutput = run(process.execPath, ["--preload",join(import.meta.dir,"clock.mjs"),cli,"index","--json"],
+  {...process.env,SEMCTX_FIXTURE_CAPTURED_AT:timestamp});
+ const expected: unknown = JSON.parse(expectedOutput);
  assert.deepEqual(observed, expected);
+ if (mode === "app-first") assert.equal(result.stdout.toString(), expectedOutput);
  assert.deepEqual(rows, databaseRows(db));
  assert.equal(existsSync(baseline), false);
  rmSync(db);

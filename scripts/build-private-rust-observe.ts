@@ -10,10 +10,12 @@ const cargoMetadata = z.object({
 });
 
 const [checkout, destination, mode, ...extra] = process.argv.slice(2);
-if (!checkout || !destination || extra.length || (mode !== undefined && mode !== "--first-index")) {
-  throw new Error("expected <locked checkout> <new output directory> [--first-index]");
+if (!checkout || !destination || extra.length ||
+    (mode !== undefined && mode !== "--first-index" && mode !== "--app-first-index")) {
+  throw new Error("expected <locked checkout> <new output directory> [--first-index | --app-first-index]");
 }
-const feature = mode === "--first-index" ? "sealed-first-index" : "sealed-reader";
+const app = mode === "--app-first-index";
+const features = app ? "native-only,rust-index-preview" : mode === "--first-index" ? "sealed-first-index" : "sealed-reader";
 const target = new Map([
   ["darwin-arm64", "aarch64-apple-darwin"],
   ["linux-arm64", "aarch64-unknown-linux-gnu"],
@@ -27,8 +29,8 @@ const root = resolve(import.meta.dir, "..");
 const reference = realpathSync(checkout);
 const output = resolve(destination);
 const crate = join(root, "rust/rust-extract/sealed-reader");
-const manifest = join(crate, "Cargo.toml");
-const binary = "semctx-rust-markdown-observe";
+const manifest = app ? join(root, "rust/app/Cargo.toml") : join(crate, "Cargo.toml");
+const binary = app ? "semctx" : "semctx-rust-markdown-observe";
 const vendor = join(reference, "packages/rust-analyzer/vendor");
 
 function checked(path: string, digest: string): Buffer {
@@ -68,7 +70,7 @@ try {
   writeFileSync(join(staging, name), checked(join(vendor, name), digest), { flag: "wx" });
 
   const metadata = cargoMetadata.parse(JSON.parse(cargo(["metadata", "--offline", "--locked", "--format-version=1",
-    "--manifest-path", manifest, "--features", feature, "--filter-platform", target])));
+    "--manifest-path", manifest, "--features", features, "--filter-platform", target])));
   const notices = [readFileSync(join(root, "NOTICE"), "utf8")];
   for (const [digest, relation] of pins(join(crate, "notice-inputs"))) {
     if (relation === "rust-grammar/LICENSE") {
@@ -83,7 +85,7 @@ try {
   }
 
   const artifacts = cargo(["build", "--release", "--offline", "--locked", "--manifest-path", manifest,
-    "--features", feature, "--target", target, "--target-dir", join(staging, "target"), "--bin", binary, "--message-format=json"]);
+    "--features", features, "--target", target, "--target-dir", join(staging, "target"), "--bin", binary, "--message-format=json"]);
   const executable = join(staging, "target", target, "release", binary);
   const emitted = cargoExecutable(artifacts, metadata.resolve.root, binary, "bin");
   if (realpathSync(emitted) !== realpathSync(executable)) {
@@ -96,7 +98,8 @@ try {
     copyFileSync(join(root, "LICENSE"), join(output, "LICENSE"));
     writeFileSync(join(output, "NOTICE"), notices.join("\n"), { flag: "wx" });
     writeFileSync(join(output, "package.json"), JSON.stringify({
-      name: "semctx-private-rust-markdown-observer", version: "0.0.0", private: true, license: "Apache-2.0",
+      name: app ? "semctx-private-rust-index-app" : "semctx-private-rust-markdown-observer",
+      version: "0.0.0", private: true, license: "Apache-2.0",
       os: [process.platform], cpu: [process.arch], ...(process.platform === "linux" ? { libc: ["glibc"] } : {}),
       files: [binary, "LICENSE", "NOTICE"], bin: { [binary]: binary },
     }, null, 2) + "\n", { flag: "wx" });
