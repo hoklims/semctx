@@ -184,3 +184,49 @@ fn refuses_parent_traversal_through_a_link_before_writing() {
     assert!(refused.stdout.is_empty());
     assert_eq!(std::fs::read(&db).unwrap(), before);
 }
+
+#[test]
+#[cfg(feature = "native-only")]
+fn creates_from_checkpointed_code_graph_and_refuses_unknown_marker_graph() {
+    use semctx_index_write::{capture_index_generation, replace_index_generation};
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let workspace = root.join(".semctx");
+    std::fs::create_dir(&workspace).unwrap();
+    std::fs::write(workspace.join("config.json"), "{}").unwrap();
+    let db = workspace.join("semctx.db");
+    let mut raw = json!({
+        "graph": { "nodes": [
+            {"id":"inv:account-unique","kind":"invariant","name":"account-unique","tags":[],"evidence":[],"metadata":{}},
+            {"id":"mod:src/service.py","kind":"module","name":"service","filePath":"src/service.py","tags":[],"evidence":[{
+                "filePath":"src/service.py","sourceKind":"code","startLine":1,
+            }],"metadata":{}},
+            {"id":"sym:interface:src/service.ts:Account","kind":"interface","name":"Account","filePath":"src/service.ts",
+                "exported":true, "tags":[],"evidence":[],"metadata":{}},
+        ], "edges":[{"id":"edge:constrained_by:fixture","kind":"constrained_by",
+            "from":"sym:interface:src/service.ts:Account","to":"inv:account-unique","evidence":[],"metadata":{}}] },
+        "evidence":[{"id":"ev:code:src/service.py:1:0","filePath":"src/service.py","sourceKind":"code","startLine":1}],
+        "claims":[{"id":"claim:contract:account","kind":"contract","statement":"Account interface",
+            "subjectNodeIds":["sym:interface:src/service.ts:Account"],"evidenceIds":[],"authority":0.95,
+            "freshness":0.9,"confidence":0.8,"verificationStatus":"statically_verified","tags":[]}],
+        "metadata": {}
+    });
+    write_initial_index(&db, &serde_json::from_value(raw.clone()).unwrap()).unwrap();
+
+    let accepted = run(root, &["--json", "--text", "Fix account consistency"]);
+    assert_eq!(accepted.status.code(), Some(0), "{accepted:?}");
+    let frame: Value = serde_json::from_slice(&accepted.stdout).unwrap();
+    assert_eq!(frame["mode"], "bugfix");
+    assert_eq!(frame["hardInvariants"], json!(["account-unique"]));
+    assert_eq!(frame["capabilities"], json!([]));
+
+    raw["graph"]["nodes"][0]["kind"] = json!("capability");
+    let generation = capture_index_generation(&db).unwrap();
+    replace_index_generation(&db, &generation, &serde_json::from_value(raw).unwrap()).unwrap();
+    let prior = std::fs::read(&db).unwrap();
+    let refused = run(root, &["--json", "--text", "Fix account capability"]);
+    assert_eq!(refused.status.code(), Some(2), "{refused:?}");
+    assert!(refused.stdout.is_empty());
+    assert_eq!(std::fs::read(&db).unwrap(), prior);
+}

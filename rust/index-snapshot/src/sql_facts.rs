@@ -31,13 +31,21 @@ pub fn decode_sql_fact_rows(
 }
 
 pub fn decode_index_facts(snapshot: IndexHealthSnapshot) -> Result<Value, InvalidRow> {
-    decode_facts(
+    decode_index_fact_rows(
         snapshot.nodes,
         snapshot.edges,
         snapshot.evidence,
         snapshot.claims,
-        FactScope::Index,
     )
+}
+
+pub fn decode_index_fact_rows(
+    nodes: Vec<Row>,
+    edges: Vec<Row>,
+    evidence: Vec<Row>,
+    claims: Vec<Row>,
+) -> Result<Value, InvalidRow> {
+    decode_facts(nodes, edges, evidence, claims, FactScope::Index)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

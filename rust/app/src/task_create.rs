@@ -1,4 +1,4 @@
-use semctx_index_snapshot::{checkpointed_database_path, decode_sql_fact_rows};
+use semctx_index_snapshot::{checkpointed_database_path, decode_index_fact_rows};
 use semctx_index_write::{capture_index_generation, save_index_task_frame};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -127,7 +127,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     let database = checkpointed_database_path(root).ok()?;
     let index = capture_index_generation(&database).ok()?;
     let rows = index.raw_repository_rows().ok()?;
-    let facts = decode_sql_fact_rows(rows.nodes, rows.edges, rows.evidence, rows.claims).ok()?;
+    let facts = decode_index_fact_rows(rows.nodes, rows.edges, rows.evidence, rows.claims).ok()?;
     let invariants: Vec<_> = facts["graph"]["nodes"]
         .as_array()?
         .iter()
