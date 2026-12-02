@@ -9,6 +9,8 @@ use crate::semantic_check::{compare_semantic_text, relation_kind, valid_status};
 
 #[cfg(all(any(unix, windows), feature = "native-only"))]
 pub(crate) mod change_inspect;
+#[cfg(all(unix, feature = "native-only"))]
+pub(crate) mod change_verify_cli;
 #[cfg(all(any(unix, windows), feature = "native-only"))]
 pub(crate) mod render_cli;
 #[cfg(all(unix, feature = "native-only"))]

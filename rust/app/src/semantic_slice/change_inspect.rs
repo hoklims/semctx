@@ -70,7 +70,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     Some(0)
 }
 
-fn change_id(raw: &str) -> Option<Option<String>> {
+pub(super) fn change_id(raw: &str) -> Option<Option<String>> {
     let id = if [
         "change.",
         "goal.",

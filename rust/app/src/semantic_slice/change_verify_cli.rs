@@ -1,0 +1,136 @@
+use super::{
+    change_inspect::{change_id, invalid_active},
+    string, values, verify,
+};
+use crate::{
+    control_explain_cli::refuse,
+    index_read::{color_enabled, paint},
+    readiness,
+};
+use semctx_cli_args::parse_args;
+use serde_json::Value;
+use std::ffi::OsString;
+use std::path::PathBuf;
+
+pub(crate) fn run(args: &[OsString]) -> Option<i32> {
+    let utf8 = args
+        .iter()
+        .map(|arg| arg.to_str())
+        .collect::<Option<Vec<_>>>()?;
+    let args = parse_args(&utf8);
+    let ["change", "verify", rest @ ..] = args.positionals() else {
+        return None;
+    };
+    if !args.duplicate_flags().is_empty()
+        || args
+            .flags()
+            .iter()
+            .any(|(name, _)| !matches!(*name, "root" | "json" | "format" | "fail-on"))
+    {
+        return None;
+    }
+    let Some(raw) = rest.first() else {
+        return Some(refuse("usage: semctx change verify <id>", None));
+    };
+    let Some(id) = change_id(raw)? else {
+        return Some(refuse(&format!("invalid change id: {raw}"), None));
+    };
+    let root = match args.flag_string("root") {
+        Some(root) if !root.is_empty() && !root.starts_with('-') => PathBuf::from(root),
+        None => std::env::current_dir().ok()?,
+        _ => return None,
+    };
+    if !readiness::ordinary_path(&root) {
+        return None;
+    }
+    let observed_root = semctx_index_publication::canonical_repository_path(&root).ok()?;
+    let report = verify::report(&observed_root, &id)?;
+    let color = color_enabled();
+    match report["readinessError"].as_str() {
+        Some("INVALID_TASK_INPUT") => {
+            eprintln!(
+                "{} no change contract \"{id}\" (open it first)",
+                paint("ERROR", 31, color)
+            );
+            return Some(1);
+        }
+        Some("CONFIG_INVALID") => return invalid_active(&root, &observed_root),
+        Some(_) => return None,
+        None => {}
+    }
+    let verdict = report["verdict"].as_str()?;
+    if args.flag_string("format") == Some("json") || args.flag_bool("json") {
+        println!("{report:#}");
+    } else {
+        render(&report, color)?;
+    }
+    let fail_on = args.flag_string("fail-on");
+    Some(
+        if fail_on != Some("none")
+            && (matches!(verdict, "BLOCKED" | "STALE")
+                || (verdict == "PARTIAL" && fail_on == Some("partial")))
+        {
+            3
+        } else {
+            0
+        },
+    )
+}
+
+fn render(report: &Value, color: bool) -> Option<()> {
+    let verdict = report["verdict"].as_str()?;
+    if !matches!(verdict, "VERIFIED" | "PARTIAL")
+        || ["preserved", "openUnknowns", "stale"]
+            .iter()
+            .any(|field| values(report, field).next().is_some())
+    {
+        return None;
+    }
+    let heading = |text: &str| println!("\n{}", paint(text, 1, color));
+    heading(&format!(
+        "Δ {}  [{}]",
+        string(report, "changeId"),
+        string(report, "lifecycle")
+    ));
+    println!(
+        "  underlying verify diff: {}",
+        string(&report["underlying"], "verdict")
+    );
+    heading("preserved");
+    println!("{}", paint("  (none)", 2, color));
+    heading("proved");
+    if values(report, "provedEvidence").next().is_none() {
+        println!("{}", paint("  (none)", 2, color));
+    }
+    let evidence_line = |mark: &str, evidence: &Value| {
+        let status = paint(&format!("[{}]", string(evidence, "status")), 2, color);
+        println!("  {mark} {} {status}", string(evidence, "id"));
+    };
+    for evidence in values(report, "provedEvidence") {
+        evidence_line("⊢", evidence);
+    }
+    if values(report, "pendingEvidence").next().is_some() {
+        heading("pending proof");
+        let glyph = paint("⊢", 33, color);
+        for evidence in values(report, "pendingEvidence") {
+            evidence_line(&glyph, evidence);
+        }
+    }
+    println!(
+        "\nverdict: {}",
+        paint(verdict, if verdict == "VERIFIED" { 32 } else { 33 }, color)
+    );
+    if verdict == "PARTIAL" {
+        let remaining = values(report, "pendingEvidence")
+            .map(|evidence| string(evidence, "id"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let remaining = if remaining.is_empty() {
+            "(policy)"
+        } else {
+            &remaining
+        };
+        eprintln!("{} unproven / open: {remaining}", paint("WARN", 33, color));
+    }
+    Some(())
+}
