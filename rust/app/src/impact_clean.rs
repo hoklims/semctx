@@ -27,18 +27,81 @@ pub(crate) fn run(args: &[OsString]) -> Option<String> {
         return None;
     }
     let has = |name| args.flags().iter().any(|(key, _)| *key == name);
-    if (has("format") && args.flag_string("format") != Some("json"))
-        || (!has("format") && !args.flag_bool("json"))
-    {
-        return None;
-    }
+    let as_json = match args.flag_string("format") {
+        Some("json") => true,
+        Some("text") => false,
+        Some(_) => return None,
+        None => args.flag_bool("json"),
+    };
     let root = Path::new(if has("root") {
         args.flag_string("root")
             .filter(|root| !root.is_empty() && !root.starts_with('-'))?
     } else {
         "."
     });
-    serde_json::to_string_pretty(&observe_empty_impact(root)?).ok()
+    let report = observe_empty_impact(root)?;
+    if as_json {
+        serde_json::to_string_pretty(&report).ok()
+    } else {
+        render_empty_text(&report, index_read::color_enabled())
+    }
+}
+
+fn render_empty_text(report: &Value, color: bool) -> Option<String> {
+    use std::fmt::Write as _;
+
+    let heading = |text: &str| index_read::paint(text, 1, color);
+    let dim = |text: &str| index_read::paint(text, 2, color);
+    let subject = &report["subject"];
+    let analysis = &report["analysis"];
+    let confidence = &analysis["confidence"];
+    let binding = &analysis["binding"];
+    let coverage = &analysis["fileCoverage"];
+    let reasons = confidence["reasons"]
+        .as_array()?
+        .iter()
+        .map(Value::as_str)
+        .collect::<Option<Vec<_>>>()?
+        .join(", ");
+    let mut output = format!(
+        "\n{}\n  binding    : {} ({} side)\n  confidence : {} ({})\n  blast      : {}\n  semantic   : {}\n  coverage   : {}/{} files analyzed\n",
+        heading(&format!("Change impact ({})", subject["source"].as_str()?)),
+        binding["status"].as_str()?,
+        binding["rangeSide"].as_str()?,
+        confidence["level"].as_str()?,
+        reasons,
+        report["blastRadius"]["scope"].as_str()?,
+        analysis["semanticLayer"].as_str()?,
+        coverage["analyzed"].as_u64()?,
+        coverage["files"].as_u64()?,
+    );
+    writeln!(
+        output,
+        "\n{}",
+        heading(&format!(
+            "Changed ({} files)",
+            report["changes"]["files"].as_array()?.len()
+        )),
+    )
+    .ok()?;
+    for (title, key) in [
+        ("Directly affected", "directlyAffected"),
+        ("Transitively affected", "transitivelyAffected"),
+        (
+            "Possibly affected (structural link only)",
+            "possiblyAffected",
+        ),
+    ] {
+        writeln!(
+            output,
+            "\n{}\n{}",
+            heading(&format!("{title} ({})", report[key].as_array()?.len())),
+            dim("  none found (not a statement of absence)"),
+        )
+        .ok()?;
+    }
+    output.push_str(&dim("\nNothing absent from these tiers is shown to be unaffected. semctx decides no proof, test or gate."));
+    Some(output)
 }
 
 #[derive(PartialEq, Eq)]

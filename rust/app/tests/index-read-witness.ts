@@ -140,6 +140,8 @@ try {
   compareNativeRead("verify", 0);
   compareNativeRecordedVerify(false);
   compareNativeRead("impact", 0);
+  compareNativeText("impact", 0);
+  compareNativeText("impact", 0, "--format", "text", "--json");
   const baseline = join(workspace, "verification-state.json");
   const savedBaseline = readFileSync(baseline);
   rmSync(baseline);
