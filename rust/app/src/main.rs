@@ -1,6 +1,8 @@
 #[cfg(all(not(any(unix, windows)), feature = "python-index-preview"))]
 compile_error!("PYTHON_INDEX_PREVIEW_UNSUPPORTED_PLATFORM: requires anchored SQLite publication");
 
+#[cfg(all(unix, feature = "native-only"))]
+mod change_open;
 mod cli_prelude;
 mod cli_readiness_refusal;
 #[cfg(any(unix, windows))]
@@ -156,6 +158,11 @@ fn main() {
             eprintln!("{stderr}");
         }
         process::exit(outcome.exit_code);
+    }
+
+    #[cfg(all(unix, feature = "native-only"))]
+    if let Some(code) = change_open::run(&args) {
+        process::exit(code);
     }
 
     if let Some(report) = semantic_slice::run(&args) {

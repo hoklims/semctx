@@ -57,6 +57,9 @@ pub(crate) fn publish(
     )
 }
 
+#[cfg(all(unix, feature = "native-only"))]
+pub(crate) use platform::publish_absent;
+
 #[cfg(unix)]
 mod platform {
     use super::PublicationError;
@@ -64,6 +67,8 @@ mod platform {
     use rustix::fs::{
         AtFlags, FileType, Mode, OFlags, mkdirat, open, openat, renameat, statat, unlinkat,
     };
+    #[cfg(feature = "native-only")]
+    use rustix::fs::{fstat, linkat};
     use rustix::io::Errno;
     use std::{fs::File, io, io::Write, path::Path};
 
@@ -140,6 +145,58 @@ mod platform {
             let _ = unlinkat(directory, temporary.as_str(), AtFlags::empty());
         }
         result
+    }
+    #[cfg(feature = "native-only")]
+    pub(crate) fn publish_absent(
+        directory: &OwnedFd,
+        filename: &str,
+        bytes: &[u8],
+    ) -> Result<(), PublicationError> {
+        let nonce = getrandom::u64().map_err(io::Error::other)?;
+        let temporary = format!(".semctx-change-{nonce:016x}.tmp");
+        let descriptor = openat(
+            directory,
+            temporary.as_str(),
+            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::from_bits_truncate(0o644),
+        )?;
+        let file_id = fstat(&descriptor)?;
+        let owns_temporary = || {
+            statat(directory, temporary.as_str(), AtFlags::SYMLINK_NOFOLLOW)
+                .is_ok_and(|entry| entry.st_dev == file_id.st_dev && entry.st_ino == file_id.st_ino)
+        };
+        let result = (|| {
+            let mut file = File::from(descriptor);
+            file.write_all(bytes)?;
+            if !owns_temporary() {
+                return Err(io::Error::other("authored change staging entry changed").into());
+            }
+            linkat(
+                directory,
+                temporary.as_str(),
+                directory,
+                filename,
+                AtFlags::empty(),
+            )?;
+            Ok(())
+        })();
+        if owns_temporary() {
+            let _ = unlinkat(directory, temporary.as_str(), AtFlags::empty());
+        }
+        result
+    }
+
+    #[cfg(all(test, feature = "native-only"))]
+    #[test]
+    fn first_authored_publication_preserves_existing_destination() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let directory = open(temp.path(), DIRECTORY, Mode::empty())?;
+        let file = temp.path().join("change.account.sem");
+        std::fs::write(&file, "concurrent declaration")?;
+        assert!(publish_absent(&directory, "change.account.sem", b"new declaration").is_err());
+        assert_eq!(std::fs::read(&file)?, b"concurrent declaration");
+        assert_eq!(std::fs::read_dir(temp.path())?.count(), 1);
+        Ok(())
     }
 }
 
