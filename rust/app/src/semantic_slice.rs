@@ -12,12 +12,12 @@ pub(crate) mod change_inspect;
 #[cfg(all(unix, feature = "native-only"))]
 pub(crate) mod change_verify_cli;
 #[cfg(all(any(unix, windows), feature = "native-only"))]
-pub(crate) mod render_cli;
+pub(crate) mod format_cli;
 #[cfg(all(unix, feature = "native-only"))]
 pub(crate) mod init_cli;
-#[cfg(all(any(unix, windows), feature = "native-only"))]
-pub(crate) mod format_cli;
 pub(crate) mod refinement;
+#[cfg(all(any(unix, windows), feature = "native-only"))]
+pub(crate) mod render_cli;
 pub(crate) mod source_tree;
 pub(crate) mod trace;
 pub(crate) mod verify;
