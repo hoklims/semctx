@@ -159,6 +159,52 @@ try {
   assert.match(outsideMarker.stderr.toString(), /^Error: GraphMarker\s*$/u);
   rmSync(join(root, "unsupported_marker.py"));
 
+  write("terminal_open.py", "from external import *\r\ndef retained(): return 1\r\ndef truncated(\r\n");
+  write("pep695.py", "type Alias[T] = list[T]\ndef selected[T](value: T) -> T:\n    return value\n");
+  write("pep701.py", 'def selected():\n    return f"{1 # comment\n}"\n');
+  git(["add", "-f", "terminal_open.py", "pep695.py", "pep701.py"]);
+  git(["-c", "user.email=fixture@example.test", "-c", "user.name=Fixture", "commit", "-qm", "truncated and Python 3.12 declarations"]);
+  const malformed = checkParity();
+  const truncatedPath = "terminal_open.py";
+  const truncatedLedger = malformed.discoveryLedger.find((entry) => entry.candidateIdentity === `python:${truncatedPath}`);
+  assert.deepEqual(truncatedLedger?.analysisReasons, [
+    "parse-error:4:Lezer reported an error node; extraction for this construct is incomplete",
+    "star-import:1:Star imports do not expose deterministic imported names",
+    "unresolved-import:1:external:*",
+  ]);
+  const truncated = malformed.factBatches.find((batch) => batch.scope.selectedPaths[0] === truncatedPath);
+  assert.ok(truncated);
+  const functions = truncated.facts.flatMap((fact) =>
+    fact.factType === "node" && fact.kind === "function" ? [[fact.name, fact.evidence]] : []);
+  assert.deepEqual(functions, [
+    ["retained", [{ filePath: truncatedPath, startLine: 2, endLine: 2, sourceKind: "code" }]],
+    ["truncated", [{ filePath: truncatedPath, startLine: 3, endLine: 3, sourceKind: "code" }]],
+  ]);
+  const truncatedProfiles = malformed.capabilityProfiles.filter((profile) => profile.scope.selectedPaths[0] === truncatedPath);
+  assert.ok(truncatedProfiles.length > 0);
+  assert.ok(truncatedProfiles.every((profile) =>
+    profile.completenessClaim === "partial" && profile.label === "partial" && !profile.negativeEvidenceEligible));
+  for (const path of ["pep695.py", "pep701.py"]) {
+    assert.deepEqual(malformed.discoveryLedger.find((row) => row.candidateIdentity === `python:${path}`)?.analysisReasons, []);
+  }
+
+  for (const [path, content, referenceReasonCount] of [
+    ["empty_body.py", "def empty():\n", 1],
+    ["two_body_errors.py", "def retained():\n    broken = \n    other = \n    return 1\n", 2],
+    ["pep696.py", "def outside[T = int](value: T) -> T:\n    return value\n", 1],
+    ["not_terminal.py", "def broken(\ndef retained(): return 1\n", 1],
+  ] as const) {
+    write(path, content);
+    const parsedMalformed = loadConfig(root);
+    const referenceMalformed = analyzePlaneARuntime(parsedMalformed, discoverRepository(parsedMalformed));
+    const reasons = referenceMalformed.sidecar.discoveryLedger.find((row) => row.candidateIdentity === `python:${path}`)?.analysisReasons;
+    assert.equal(reasons?.filter((reason) => reason.startsWith("parse-error:")).length, referenceReasonCount);
+    const refused = runNative();
+    assert.equal(refused.exitCode, 1);
+    assert.match(refused.stderr.toString(), /^Error: Syntax\s*$/u);
+    rmSync(join(root, path));
+  }
+
   write(".semctx/config.json", JSON.stringify({ ...config, exclude: ["tests/**"] }));
   assert.notEqual(runNative().exitCode, 0);
   write(".semctx/config.json", JSON.stringify(config));

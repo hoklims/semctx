@@ -1,5 +1,5 @@
 use crate::{
-    ImportPolicy, PythonSource, ReferenceRequired, SymbolKind, extract_with_import_policy,
+    ExtractionPolicy, PythonSource, ReferenceRequired, SymbolKind, extract_with_policy,
     resolve_python_imports,
 };
 use serde::Deserialize;
@@ -33,26 +33,20 @@ pub enum PythonGraphRole {
     Test,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum GraphPolicy {
-    Strict,
-    ReadOnlyPreview,
-}
-
 pub fn python_graph_facts(input: &PythonGraphInput<'_>) -> Result<Value, ReferenceRequired> {
-    graph_facts(input, GraphPolicy::Strict)
+    graph_facts(input, ExtractionPolicy::Strict)
 }
 
 #[cfg(any(unix, windows))]
 pub(crate) fn python_sidecar_preview_facts(
     input: &PythonGraphInput<'_>,
 ) -> Result<Value, ReferenceRequired> {
-    graph_facts(input, GraphPolicy::ReadOnlyPreview)
+    graph_facts(input, ExtractionPolicy::ReadOnlyPreview)
 }
 
 fn graph_facts(
     input: &PythonGraphInput<'_>,
-    policy: GraphPolicy,
+    policy: ExtractionPolicy,
 ) -> Result<Value, ReferenceRequired> {
     let mut files_by_path = HashMap::new();
     let mut sources = Vec::new();
@@ -73,11 +67,8 @@ fn graph_facts(
         });
     }
 
-    let import_policy = match policy {
-        GraphPolicy::Strict => ImportPolicy::ExplicitNames,
-        GraphPolicy::ReadOnlyPreview => ImportPolicy::TopLevelStarPreview,
-    };
-    let extraction = extract_with_import_policy(&sources, import_policy)?;
+    let extracted = extract_with_policy(&sources, policy)?;
+    let extraction = extracted.facts;
     let mut invariant_statements = HashMap::new();
     for marker in extraction.symbols.iter().flat_map(|symbol| &symbol.markers) {
         if marker.tag == "tag" {
@@ -87,7 +78,7 @@ fn graph_facts(
             .statement
             .as_deref()
             .filter(|_| {
-                policy == GraphPolicy::ReadOnlyPreview
+                policy == ExtractionPolicy::ReadOnlyPreview
                     && marker.tag == "invariant"
                     && canonical_slug(&marker.slug)
             })
@@ -188,7 +179,7 @@ fn graph_facts(
         }
     }
 
-    let imports = resolve_python_imports(&extraction);
+    let mut imports = resolve_python_imports(&extraction);
     let mut import_edges = HashMap::new();
     for import in imports.resolved {
         let path = import.from_rel_path;
@@ -232,6 +223,13 @@ fn graph_facts(
         );
     }
 
+    for (path, line) in &extracted.eof_parse_errors {
+        let reasons = imports.reasons_by_path.entry(path).or_default();
+        reasons.push(format!(
+            "parse-error:{line}:Lezer reported an error node; extraction for this construct is incomplete"
+        ));
+        reasons.sort_by(|left, right| compare_text(left, right));
+    }
     Ok(json!({"factsByPath": draft.facts_by_path, "reasonsByPath": imports.reasons_by_path}))
 }
 

@@ -126,19 +126,25 @@ pub struct ImportName {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum ImportPolicy {
-    ExplicitNames,
-    TopLevelStarPreview,
+enum ExtractionPolicy {
+    Strict,
+    ReadOnlyPreview,
+}
+
+#[derive(Default)]
+struct ExtractedPython {
+    facts: PythonExtraction,
+    eof_parse_errors: Vec<(String, usize)>,
 }
 
 pub fn extract_python(inputs: &[PythonSource<'_>]) -> Result<PythonExtraction, ReferenceRequired> {
-    extract_with_import_policy(inputs, ImportPolicy::ExplicitNames)
+    Ok(extract_with_policy(inputs, ExtractionPolicy::Strict)?.facts)
 }
 
-fn extract_with_import_policy(
+fn extract_with_policy(
     inputs: &[PythonSource<'_>],
-    import_policy: ImportPolicy,
-) -> Result<PythonExtraction, ReferenceRequired> {
+    policy: ExtractionPolicy,
+) -> Result<ExtractedPython, ReferenceRequired> {
     let mut sources = inputs
         .iter()
         .map(|file| {
@@ -169,30 +175,78 @@ fn extract_with_import_policy(
     parser
         .set_language(&tree_sitter_python::LANGUAGE.into())
         .map_err(|_| ReferenceRequired::Parser)?;
-    let mut facts = PythonExtraction::default();
+    let mut extracted = ExtractedPython::default();
     for (path, source) in sources {
         let tree = parser
             .parse(source, None)
             .ok_or(ReferenceRequired::Parser)?;
-        if tree.root_node().has_error() {
-            return Err(ReferenceRequired::Syntax);
-        }
+        let root = tree.root_node();
         let positions = Positions::new(source);
-        facts.modules.push(Module {
+        let unfinished = match (root.has_error(), policy) {
+            (false, _) => None,
+            (true, ExtractionPolicy::Strict) => return Err(ReferenceRequired::Syntax),
+            (true, ExtractionPolicy::ReadOnlyPreview) => Some(
+                terminal_open_function(root, &positions, &path).ok_or(ReferenceRequired::Syntax)?,
+            ),
+        };
+        extracted.facts.modules.push(Module {
             rel_path: path.clone(),
             range: positions.range(0, source.len()),
         });
         visit(
-            tree.root_node(),
+            root,
             &path,
             &positions,
             &mut Vec::new(),
-            &mut facts,
+            &mut extracted.facts,
             0,
-            import_policy,
+            policy,
         )?;
+        if let Some(symbol) = unfinished {
+            extracted.facts.symbols.push(symbol);
+            let line = positions.range(source.len(), source.len()).start_line;
+            extracted.eof_parse_errors.push((path, line));
+        }
     }
-    Ok(facts)
+    Ok(extracted)
+}
+
+fn terminal_open_function(root: Node<'_>, positions: &Positions<'_>, path: &str) -> Option<Symbol> {
+    let count = root.named_child_count().checked_sub(1)?;
+    let error = root.named_child(count)?;
+    if !error.is_error()
+        || error.start_position().column != 0
+        || error.named_child_count() != 1
+        || (0..count).any(|index| {
+            root.named_child(index)
+                .is_none_or(|child| child.has_error())
+        })
+    {
+        return None;
+    }
+    let identifier = error.named_child(0)?;
+    let name = &positions.source[identifier.byte_range()];
+    let declaration = &positions.source[error.byte_range()];
+    let suffix = &positions.source[error.end_byte()..];
+    if identifier.kind() != "identifier"
+        || !name.is_ascii()
+        || declaration.strip_prefix("def ")?.strip_suffix('(')? != name
+        || !suffix
+            .replace("\r\n", "\n")
+            .bytes()
+            .all(|byte| matches!(byte, b' ' | b'\t' | b'\n'))
+        || !markers(&positions.lines, error.start_position().row).is_empty()
+    {
+        return None;
+    }
+    Some(Symbol {
+        name: name.to_owned(),
+        kind: SymbolKind::Function,
+        rel_path: path.to_owned(),
+        scope: Vec::new(),
+        range: positions.range(error.start_byte(), error.end_byte()),
+        markers: Vec::new(),
+    })
 }
 
 struct Positions<'a> {
@@ -249,7 +303,7 @@ fn visit<'a>(
     scope: &mut Vec<&'a str>,
     facts: &mut PythonExtraction,
     depth: usize,
-    import_policy: ImportPolicy,
+    policy: ExtractionPolicy,
 ) -> Result<(), ReferenceRequired> {
     if depth >= 256 {
         return Err(ReferenceRequired::Nesting);
@@ -259,7 +313,7 @@ fn visit<'a>(
         "function_definition" => Some(SymbolKind::Function),
         "class_definition" => Some(SymbolKind::Class),
         "future_import_statement" | "import_statement" | "import_from_statement" => {
-            add_imports(node, path, positions, &mut facts.imports, import_policy)?;
+            add_imports(node, path, positions, &mut facts.imports, policy)?;
             None
         }
         "call" => {
@@ -278,6 +332,9 @@ fn visit<'a>(
         _ => None,
     };
     if let Some(kind) = kind {
+        if policy == ExtractionPolicy::ReadOnlyPreview && !has_nonempty_body(node) {
+            return Err(ReferenceRequired::Syntax);
+        }
         let name_node = node
             .child_by_field_name("name")
             .ok_or(ReferenceRequired::Syntax)?;
@@ -301,15 +358,7 @@ fn visit<'a>(
     }
     let mut cursor = node.walk();
     for child in node.named_children(&mut cursor) {
-        visit(
-            child,
-            path,
-            positions,
-            scope,
-            facts,
-            depth + 1,
-            import_policy,
-        )?;
+        visit(child, path, positions, scope, facts, depth + 1, policy)?;
     }
     if kind.is_some() {
         scope.pop();
@@ -376,7 +425,7 @@ fn add_imports(
     path: &str,
     positions: &Positions<'_>,
     output: &mut Vec<Import>,
-    import_policy: ImportPolicy,
+    policy: ExtractionPolicy,
 ) -> Result<(), ReferenceRequired> {
     let source = positions.source;
     let range = positions.range(node.start_byte(), node.end_byte());
@@ -410,7 +459,7 @@ fn add_imports(
         })
         .collect::<Result<Vec<_>, _>>()?;
     if wildcard {
-        if import_policy != ImportPolicy::TopLevelStarPreview
+        if policy != ExtractionPolicy::ReadOnlyPreview
             || !plain_top_level_star(node, positions)
             || !names.is_empty()
         {
@@ -464,6 +513,14 @@ fn add_imports(
         range,
     });
     Ok(())
+}
+
+fn has_nonempty_body(node: Node<'_>) -> bool {
+    node.child_by_field_name("body").is_some_and(|body| {
+        let mut cursor = body.walk();
+        body.named_children(&mut cursor)
+            .any(|child| child.kind() != "comment")
+    })
 }
 
 fn plain_top_level_star(node: Node<'_>, positions: &Positions<'_>) -> bool {
