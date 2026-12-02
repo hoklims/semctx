@@ -1,6 +1,6 @@
 mod acquire;
 
-use crate::graph::edge_endpoints_hash;
+use crate::graph::{edge_endpoints_hash, python_sidecar_preview_facts};
 use crate::{PythonGraphFile, PythonGraphInput, PythonGraphRole, python_graph_facts};
 use acquire::{Selection, Sources, acquire};
 use semctx_canonical::{canonical_json, digest_canonical};
@@ -36,14 +36,8 @@ fn analyze_repository(root: &Path, selection: Selection) -> Result<Value, Failur
         Selection::SetupPolyglot => Some(bound_companions(&sources)?),
     };
     let workspace = workspace_fragment(&identity, package_name.as_deref(), &sources.files);
-    let (sidecar, analysis_input_hash) = sidecar_rows(
-        &identity,
-        root_name,
-        root_path,
-        &config,
-        sources,
-        package_name.is_some(),
-    )?;
+    let (sidecar, analysis_input_hash) =
+        sidecar_rows(&identity, root_name, root_path, &config, sources, selection)?;
     Ok(match selection {
         Selection::PythonOnly => json!({"sidecar": sidecar, "workspaceProjection": workspace}),
         Selection::SetupPolyglot => {
@@ -223,7 +217,7 @@ fn sidecar_rows(
     root: &str,
     config: &Value,
     sources: Sources,
-    has_root_package: bool,
+    selection: Selection,
 ) -> Result<(Value, String), Failure> {
     let configuration_digest = digest_canonical(config)?;
     let legacy_schema =
@@ -250,7 +244,10 @@ fn sidecar_rows(
         repository_identity: Cow::Borrowed(repository),
         files: sources.files,
     };
-    let facts = python_graph_facts(&graph_input)?;
+    let facts = match selection {
+        Selection::PythonOnly => python_sidecar_preview_facts(&graph_input)?,
+        Selection::SetupPolyglot => python_graph_facts(&graph_input)?,
+    };
     let mut rows = SidecarRows::default();
     let empty_source_digest = digest_canonical(&json!([]))?;
     rows.append(
@@ -271,7 +268,7 @@ fn sidecar_rows(
             "content": file.content.replace("\r\n", "\n")
         });
         let mut file_scope = scope(repository, "python", &[path], &digest_canonical(&source)?)?;
-        if has_root_package {
+        if selection == Selection::SetupPolyglot {
             file_scope["workspaceUnitId"] = json!("workspace:.");
         }
         source_inputs.push(source);

@@ -30,6 +30,15 @@ pub fn resolve_python_imports(extraction: &PythonExtraction) -> PythonImportReso
     let mut reasons_by_path: BTreeMap<&str, Vec<String>> = BTreeMap::new();
     for import in &extraction.imports {
         let from_rel_path = import.from_rel_path.as_str();
+        if import.names.iter().any(|name| name.name == "*") {
+            reasons_by_path
+                .entry(from_rel_path)
+                .or_default()
+                .push(format!(
+                    "star-import:{}:Star imports do not expose deterministic imported names",
+                    import.range.start_line
+                ));
+        }
         let specifier = format!(
             "{}{}:{}",
             ".".repeat(import.relative_level),

@@ -123,7 +123,20 @@ pub struct ImportName {
     pub alias: Option<String>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ImportPolicy {
+    ExplicitNames,
+    TopLevelStarPreview,
+}
+
 pub fn extract_python(inputs: &[PythonSource<'_>]) -> Result<PythonExtraction, ReferenceRequired> {
+    extract_with_import_policy(inputs, ImportPolicy::ExplicitNames)
+}
+
+fn extract_with_import_policy(
+    inputs: &[PythonSource<'_>],
+    import_policy: ImportPolicy,
+) -> Result<PythonExtraction, ReferenceRequired> {
     let mut sources = inputs
         .iter()
         .map(|file| {
@@ -174,6 +187,7 @@ pub fn extract_python(inputs: &[PythonSource<'_>]) -> Result<PythonExtraction, R
             &mut Vec::new(),
             &mut facts,
             0,
+            import_policy,
         )?;
     }
     Ok(facts)
@@ -233,6 +247,7 @@ fn visit<'a>(
     scope: &mut Vec<&'a str>,
     facts: &mut PythonExtraction,
     depth: usize,
+    import_policy: ImportPolicy,
 ) -> Result<(), ReferenceRequired> {
     if depth >= 256 {
         return Err(ReferenceRequired::Nesting);
@@ -242,7 +257,7 @@ fn visit<'a>(
         "function_definition" => Some(SymbolKind::Function),
         "class_definition" => Some(SymbolKind::Class),
         "future_import_statement" | "import_statement" | "import_from_statement" => {
-            add_imports(node, path, positions, &mut facts.imports)?;
+            add_imports(node, path, positions, &mut facts.imports, import_policy)?;
             None
         }
         "call" => {
@@ -284,7 +299,15 @@ fn visit<'a>(
     }
     let mut cursor = node.walk();
     for child in node.named_children(&mut cursor) {
-        visit(child, path, positions, scope, facts, depth + 1)?;
+        visit(
+            child,
+            path,
+            positions,
+            scope,
+            facts,
+            depth + 1,
+            import_policy,
+        )?;
     }
     if kind.is_some() {
         scope.pop();
@@ -351,11 +374,15 @@ fn add_imports(
     path: &str,
     positions: &Positions<'_>,
     output: &mut Vec<Import>,
+    import_policy: ImportPolicy,
 ) -> Result<(), ReferenceRequired> {
     let source = positions.source;
     let range = positions.range(node.start_byte(), node.end_byte());
     let mut cursor = node.walk();
-    let names = node
+    let wildcard = node
+        .named_children(&mut cursor)
+        .any(|child| child.kind() == "wildcard_import");
+    let mut names = node
         .children_by_field_name("name", &mut cursor)
         .map(|name| {
             let (node, alias) = if name.kind() == "aliased_import" {
@@ -380,7 +407,18 @@ fn add_imports(
             })
         })
         .collect::<Result<Vec<_>, _>>()?;
-    if names.is_empty() || names.iter().any(|name| name.name == "*") {
+    if wildcard {
+        if import_policy != ImportPolicy::TopLevelStarPreview
+            || !plain_top_level_star(node, positions)
+            || !names.is_empty()
+        {
+            return Err(ReferenceRequired::Import);
+        }
+        names.push(ImportName {
+            name: "*".into(),
+            alias: None,
+        });
+    } else if names.is_empty() || names.iter().any(|name| name.name == "*") {
         return Err(ReferenceRequired::Import);
     }
     if node.kind() == "import_statement" {
@@ -424,6 +462,19 @@ fn add_imports(
         range,
     });
     Ok(())
+}
+
+fn plain_top_level_star(node: Node<'_>, positions: &Positions<'_>) -> bool {
+    let start = node.start_position();
+    let statement = &positions.source[node.byte_range()];
+    node.kind() == "import_from_statement"
+        && node
+            .parent()
+            .is_some_and(|parent| parent.kind() == "module")
+        && start.column == 0
+        && start.row == node.end_position().row
+        && statement.is_ascii()
+        && positions.lines[start.row].trim_end_matches([' ', '\t']) == statement
 }
 
 fn runtime_module(name: &str) -> bool {

@@ -52,6 +52,7 @@ try {
     const run = runNative();
     assert.equal(run.exitCode, 0, run.stderr.toString());
     assert.equal(run.stdout.toString(), canonicalJson({ sidecar, workspaceProjection }) + "\n");
+    return sidecar;
   }
 
   mkdirSync(join(root, ".semctx"), { recursive: true });
@@ -75,6 +76,42 @@ try {
   git(["add", "-f", "entry.py", "pkg", "tests", "test_named.py", "distribution/ignored.txt"]);
   git(["-c", "user.email=fixture@example.test", "-c", "user.name=Fixture", "commit", "-qm", "sources"]);
   checkParity();
+
+  write("external_star.py", "from external import *\ndef retained_external(): return 1\n");
+  write("local_star.py", "from pkg.module import *\ndef retained_local(): return 1\n");
+  git(["add", "-f", "external_star.py", "local_star.py"]);
+  git(["-c", "user.email=fixture@example.test", "-c", "user.name=Fixture", "commit", "-qm", "external and local star imports"]);
+  const star = checkParity();
+  const limitation = "star-import:1:Star imports do not expose deterministic imported names";
+  for (const [path, name, reasons, destination] of [
+    ["external_star.py", "retained_external", [limitation, "unresolved-import:1:external:*"], undefined],
+    ["local_star.py", "retained_local", [limitation], "mod:pkg/module.py"],
+  ] as const) {
+    const ledger = star.discoveryLedger.filter((entry) => entry.candidateIdentity === `python:${path}`);
+    assert.equal(ledger.length, 1);
+    assert.deepEqual(ledger[0]?.analysisReasons, reasons);
+    const profiles = star.capabilityProfiles.filter((profile) => profile.scope.selectedPaths[0] === path);
+    assert.ok(profiles.length > 0);
+    for (const profile of profiles) {
+      assert.equal(profile.completenessClaim, "partial");
+      assert.equal(profile.label, "partial");
+      assert.equal(profile.negativeEvidenceEligible, false);
+    }
+    const facts = star.factBatches.filter((batch) => batch.scope.selectedPaths[0] === path).flatMap((batch) => batch.facts);
+    assert.ok(facts.some((fact) => fact.factType === "node" && fact.name === name));
+    const imports = facts.flatMap((fact) => fact.factType === "edge" && fact.kind === "imports" ? [fact.to] : []);
+    assert.deepEqual(imports, destination === undefined ? [] : [destination]);
+  }
+  write("nested_star.py", "if True:\n    from pkg.module import *\n");
+  const nested = runNative();
+  assert.equal(nested.exitCode, 1);
+  assert.match(nested.stderr.toString(), /^Error: Import\s*$/u);
+  rmSync(join(root, "nested_star.py"));
+  write("runtime_star.py", "from importlib import *\n");
+  const runtime = runNative();
+  assert.equal(runtime.exitCode, 1);
+  assert.match(runtime.stderr.toString(), /^Error: RuntimeImport\s*$/u);
+  rmSync(join(root, "runtime_star.py"));
 
   write(".semctx/config.json", JSON.stringify({ ...config, exclude: ["tests/**"] }));
   assert.notEqual(runNative().exitCode, 0);

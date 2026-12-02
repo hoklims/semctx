@@ -1,4 +1,7 @@
-use crate::{PythonSource, ReferenceRequired, SymbolKind, extract_python, resolve_python_imports};
+use crate::{
+    ImportPolicy, PythonSource, ReferenceRequired, SymbolKind, extract_with_import_policy,
+    resolve_python_imports,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::borrow::Cow;
@@ -31,6 +34,20 @@ pub enum PythonGraphRole {
 }
 
 pub fn python_graph_facts(input: &PythonGraphInput<'_>) -> Result<Value, ReferenceRequired> {
+    python_graph_facts_with_import_policy(input, ImportPolicy::ExplicitNames)
+}
+
+#[cfg(any(unix, windows))]
+pub(crate) fn python_sidecar_preview_facts(
+    input: &PythonGraphInput<'_>,
+) -> Result<Value, ReferenceRequired> {
+    python_graph_facts_with_import_policy(input, ImportPolicy::TopLevelStarPreview)
+}
+
+fn python_graph_facts_with_import_policy(
+    input: &PythonGraphInput<'_>,
+    import_policy: ImportPolicy,
+) -> Result<Value, ReferenceRequired> {
     let mut files_by_path = HashMap::new();
     let mut sources = Vec::new();
     for file in &input.files {
@@ -50,7 +67,7 @@ pub fn python_graph_facts(input: &PythonGraphInput<'_>) -> Result<Value, Referen
         });
     }
 
-    let extraction = extract_python(&sources)?;
+    let extraction = extract_with_import_policy(&sources, import_policy)?;
     if extraction
         .symbols
         .iter()
