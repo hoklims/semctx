@@ -15,7 +15,7 @@ use std::fs;
 use std::io::{self, IsTerminal};
 use std::path::Path;
 
-const CLEAN_WORKING_DIFF: &str =
+pub(crate) const CLEAN_WORKING_DIFF: &str =
     "sha256:21dba70935f8f14f59199087ee440e16bec5dc567d8449b2cedf0c59c592abb1";
 const REMEDY: &str = "semctx index --record";
 

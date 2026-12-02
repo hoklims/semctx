@@ -3,7 +3,7 @@
 mod patch;
 
 use semctx_co_change::CoChange;
-use semctx_observed_diff::DiffHunk;
+pub use semctx_observed_diff::DiffHunk;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -536,8 +536,14 @@ fn unknowns<'a>(
 }
 
 pub fn legacy_changed_files(patch: &[u8]) -> Result<Vec<String>, VerifyDiffError> {
-    Ok(patch::modified_files(patch)?
+    Ok(legacy_modified_hunks(patch)?
         .keys()
         .map(|path| (*path).to_owned())
         .collect())
+}
+
+pub fn legacy_modified_hunks(
+    patch: &[u8],
+) -> Result<BTreeMap<&str, Vec<DiffHunk>>, VerifyDiffError> {
+    patch::modified_files(patch)
 }

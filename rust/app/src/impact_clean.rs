@@ -1,11 +1,15 @@
-use crate::{index_read, report_output};
+use crate::{index_read, index_record, report_output};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use semctx_canonical::digest_canonical;
 use semctx_cli_args::parse_args;
 use semctx_index_snapshot::{decode_sql_facts, read_checkpointed_index_health_snapshot};
-use semctx_verification_state_native::capture_clean_git_state;
+use semctx_verification_state_native::{
+    capture_clean_git_state, capture_recordable_git_observation,
+};
+use semctx_verify_diff::{DiffHunk, legacy_modified_hunks};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsString;
 use std::fs;
 use std::io::{self, ErrorKind};
@@ -117,7 +121,12 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
         head: head.unwrap_or("HEAD"),
         staged,
     };
-    let report = observe_empty_impact(root, source)?;
+    let report = observe_empty_impact(root, &source).or_else(|| {
+        if output.is_some() || source.base.is_some() || source.staged {
+            return None;
+        }
+        observe_dirty_sql_impact(root, &source)
+    })?;
     let json = if as_json || output.is_some() {
         Some(serde_json::to_string_pretty(&report).ok()?)
     } else {
@@ -126,7 +135,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
     let stdout = if as_json {
         json.as_ref()?.clone()
     } else {
-        render_empty_text(&report, index_read::color_enabled())?
+        render_text(&report, index_read::color_enabled())?
     };
     if let Some(output) = output {
         let destination = report_output::absolute(Path::new(output)).ok()?;
@@ -148,7 +157,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
     Some(Outcome::Report(stdout))
 }
 
-fn render_empty_text(report: &Value, color: bool) -> Option<String> {
+fn render_text(report: &Value, color: bool) -> Option<String> {
     use std::fmt::Write as _;
 
     let heading = |text: &str| index_read::paint(text, 1, color);
@@ -193,6 +202,27 @@ fn render_empty_text(report: &Value, color: bool) -> Option<String> {
         )),
     )
     .ok()?;
+    for file in report["changes"]["files"].as_array()? {
+        let path = file["path"].as_str()?;
+        let status = file["status"].as_str()?;
+        let language = file["coverage"]["language"].as_str()?;
+        writeln!(
+            output,
+            "  {path} {}",
+            dim(&format!("[{status}, {language} analyzed]"))
+        )
+        .ok()?;
+    }
+    for unit in report["changes"]["units"].as_array()? {
+        let marker = index_read::paint("*", 33, color);
+        writeln!(
+            output,
+            "  {marker} {} {}",
+            unit["kind"].as_str()?,
+            unit["file"].as_str()?
+        )
+        .ok()?;
+    }
     for (title, key) in [
         ("Directly affected", "directlyAffected"),
         ("Transitively affected", "transitivelyAffected"),
@@ -209,6 +239,16 @@ fn render_empty_text(report: &Value, color: bool) -> Option<String> {
         )
         .ok()?;
     }
+    let claims = report["exposedClaims"].as_array()?;
+    if !claims.is_empty() {
+        writeln!(output, "\n{}", heading("Exposed claims")).ok()?;
+        for claim in claims {
+            let id = claim["id"].as_str()?;
+            let source = claim["source"].as_str()?;
+            let exposure = claim["exposure"].as_str()?;
+            writeln!(output, "  {id} {}", dim(&format!("[{source}, {exposure}]"))).ok()?;
+        }
+    }
     output.push_str(&dim("\nNothing absent from these tiers is shown to be unaffected. semctx decides no proof, test or gate."));
     Some(output)
 }
@@ -218,11 +258,13 @@ struct IndexInputs {
     snapshot: String,
     facts: String,
     control: Value,
+    plane: Option<String>,
 }
 
 fn index_inputs(root: &Path) -> Option<IndexInputs> {
     let snapshot = read_checkpointed_index_health_snapshot(root).ok()?;
     let control = snapshot.control_index_snapshot.clone()?;
+    let plane = snapshot.plane_a_index_snapshot.clone();
     let parsed = serde_json::from_str(&control).ok()?;
     let snapshot_hash = digest_canonical(&Value::String(control)).ok()?;
     let facts_hash =
@@ -231,6 +273,7 @@ fn index_inputs(root: &Path) -> Option<IndexInputs> {
         snapshot: snapshot_hash,
         facts: facts_hash,
         control: parsed,
+        plane,
     })
 }
 
@@ -248,10 +291,11 @@ fn baseline(root: &Path) -> Option<Option<Vec<u8>>> {
 fn semantic_input_hash(
     semantic_model_hash: &str,
     observed_baseline: Option<&[u8]>,
+    baseline_status: &str,
 ) -> Option<String> {
     let baseline_hash = digest_canonical(&json!({
         "kind": "verification_baseline_observation_v1",
-        "status": if observed_baseline.is_some() { "valid" } else { "missing" },
+        "status": baseline_status,
         "bytes": observed_baseline.map(|bytes| STANDARD.encode(bytes)),
     }))
     .ok()?;
@@ -265,7 +309,7 @@ fn semantic_input_hash(
     .ok()
 }
 
-fn observe_empty_impact(root: &Path, source: Source<'_>) -> Option<Value> {
+fn observe_empty_impact(root: &Path, source: &Source<'_>) -> Option<Value> {
     let before = capture_clean_git_state(root).ok()?;
     let head = before["headCommit"].as_str()?;
     if !source.is_same_commit(head) {
@@ -291,7 +335,16 @@ fn observe_empty_impact(root: &Path, source: Source<'_>) -> Option<Value> {
     }
     let config_hash = digest_canonical(&capture_before["config"]).ok()?;
     let semantic_model_hash = seal["semanticModelHash"].as_str()?;
-    let semantic_input = semantic_input_hash(semantic_model_hash, recorded_baseline.as_deref())?;
+    let baseline_status = if recorded_baseline.is_some() {
+        "valid"
+    } else {
+        "missing"
+    };
+    let semantic_input = semantic_input_hash(
+        semantic_model_hash,
+        recorded_baseline.as_deref(),
+        baseline_status,
+    )?;
     let control = &index.control;
     if control["headCommit"] != seal["indexedHeadCommit"]
         || control["capturedAt"] != seal["indexedAt"]
@@ -321,8 +374,186 @@ fn observe_empty_impact(root: &Path, source: Source<'_>) -> Option<Value> {
     ))
 }
 
+fn observe_dirty_sql_impact(root: &Path, source: &Source<'_>) -> Option<Value> {
+    let git = capture_recordable_git_observation(root).ok()?;
+    let head = git.0["headCommit"].as_str()?;
+    if git.1.is_empty() || !source.is_same_commit(head) {
+        return None;
+    }
+    let capture = semctx_sql_index::capture(root).ok()?;
+    let paths = index_record::validate_change_scope(&git.1, &capture).ok()?;
+    let diff = legacy_modified_hunks(&git.1).ok()?;
+    let index = index_inputs(root)?;
+    if index.control["headCommit"] != head
+        || index.control["workingDiffHash"] != index_read::CLEAN_WORKING_DIFF
+        || index.control["repositoryGraphHash"] != index.facts
+    {
+        return None;
+    }
+    let plane: Value = serde_json::from_str(index.plane.as_deref()?).ok()?;
+    if plane["workspace"]["nodes"] != json!([]) || plane["workspace"]["edges"] != json!([]) {
+        return None;
+    }
+    let recorded_baseline = baseline(root)??;
+    let state: Value = serde_json::from_slice(&recorded_baseline).ok()?;
+    if state["headTreeHash"] != state["repositoryStateHash"]
+        || state["headTreeHash"] != state["indexStateHash"]
+    {
+        return None;
+    }
+    let version = index_read::tool_version()?;
+    let stale = index_read::read_stale_sql_index(root, &git.0, &capture, &version).ok()?;
+    if index.facts != semctx_sql_index::repository_facts_hash(&stale.rows).ok()? {
+        return None;
+    }
+    let semantic_model_hash = index.control["semanticModelHash"].as_str()?;
+    let config_hash = digest_canonical(&capture["config"]).ok()?;
+    let semantic_input =
+        semantic_input_hash(semantic_model_hash, Some(&recorded_baseline), "stale")?;
+    let (changes, claims) = dirty_sql_changes(&diff, &stale.rows)?;
+    if capture_recordable_git_observation(root).ok()? != git
+        || semctx_sql_index::capture(root).ok()? != capture
+        || baseline(root)?? != recorded_baseline
+        || semctx_index_publication::observe_empty_model(root).ok()? != semantic_model_hash
+        || index_read::read_stale_sql_index(root, &git.0, &capture, &version).ok()? != stale
+        || index_inputs(root)? != index
+    {
+        return None;
+    }
+    let mut report = empty_impact_report(
+        source,
+        head,
+        &format!("sha256:{:x}", Sha256::digest(&git.1)),
+        index,
+        &config_hash,
+        &semantic_input,
+    );
+    report["analysis"]["binding"]["freshness"] = json!({
+        "verdict": "UNSEALED", "reasons": ["SEMANTIC_LIFECYCLE_INVALID"]
+    });
+    report["analysis"]["fileCoverage"]["files"] = json!(paths.len());
+    report["analysis"]["fileCoverage"]["analyzed"] = json!(paths.len());
+    report["changes"] = changes;
+    report["exposedClaims"] = json!(claims);
+    report["blastRadius"]["known"]["files"] = json!(paths);
+    report["blastRadius"]["rationale"] = json!(["WITHIN_CHANGED_FILES"]);
+    Some(report)
+}
+
+fn dirty_sql_changes(
+    diff: &BTreeMap<&str, Vec<DiffHunk>>,
+    rows: &Value,
+) -> Option<(Value, Vec<Value>)> {
+    let mut nodes = HashMap::new();
+    let mut repository = None;
+    for node in rows["graph"]["nodes"].as_array()? {
+        let id = node["id"].as_str()?;
+        match node["kind"].as_str()? {
+            "repository" if repository.is_none() && node.get("filePath").is_none() => {
+                repository = Some(id)
+            }
+            "migration"
+                if node["filePath"]
+                    .as_str()
+                    .is_some_and(|path| path.ends_with(".sql") && id == format!("mig:{path}")) => {}
+            "invariant" if node.get("filePath").is_none() => (),
+            _ => return None,
+        }
+        if nodes.insert(id, node).is_some() {
+            return None;
+        }
+    }
+    let repository = repository?;
+    let mut relations = HashMap::<_, Vec<_>>::new();
+    for edge in rows["graph"]["edges"].as_array()? {
+        let from = edge["from"].as_str()?;
+        let to = edge["to"].as_str()?;
+        if nodes.get(from)?["kind"] != "migration" {
+            return None;
+        }
+        match edge["kind"].as_str()? {
+            "belongs_to" if to == repository => (),
+            "related_to" if nodes.get(to)?["kind"] == "invariant" => {
+                relations.entry(from).or_default().push(to)
+            }
+            _ => return None,
+        }
+    }
+
+    let mut files = Vec::new();
+    let mut units = Vec::new();
+    let mut anchors = BTreeMap::<_, Vec<_>>::new();
+    for (&path, hunks) in diff {
+        let id = format!("mig:{path}");
+        if nodes.get(id.as_str())?["filePath"] != path {
+            return None;
+        }
+        let mut lines: Vec<(u32, u32)> = Vec::new();
+        for hunk in hunks {
+            let start = hunk.old.start;
+            let end = start.checked_add(hunk.old.lines.saturating_sub(1))?;
+            if let Some(last) = lines.last_mut()
+                && start <= last.1.saturating_add(1)
+            {
+                last.1 = last.1.max(end);
+            } else {
+                lines.push((start, end));
+            }
+        }
+        let lines: Vec<_> = lines
+            .into_iter()
+            .map(|(start, end)| json!({"start": start, "end":end}))
+            .collect();
+        files.push(
+            json!({"path": path, "status": "modified", "hunks": hunks.len(),
+            "coverage": {"status": "analyzed", "language": "sql"}}),
+        );
+        units.push(
+            json!({"id": id, "kind": "file", "file": path, "side": "old", "lines": lines,
+            "names": [], "declarationKind": "migration", "behavioral": true}),
+        );
+        if let Some(targets) = relations.get(id.as_str()) {
+            for target in targets {
+                let sources = anchors.entry(*target).or_default();
+                if sources.last() != Some(&id) {
+                    sources.push(id.clone());
+                }
+            }
+        }
+    }
+    let exposed = anchors
+        .into_iter()
+        .map(|(id, sources)| {
+            let node = nodes[id];
+            let mut tags = node["tags"]
+                .as_array()?
+                .iter()
+                .map(Value::as_str)
+                .collect::<Option<Vec<_>>>()?;
+            tags.sort_by(|left, right| left.encode_utf16().cmp(right.encode_utf16()));
+            let mut claim = json!({"id":id, "source":"marker", "kind":"invariant"});
+            if let Some(statement) = node["metadata"]["statement"].as_str() {
+                claim["statement"] = json!(statement);
+            }
+            claim["tags"] = json!(tags);
+            claim["exposure"] = json!("possible");
+            claim["anchors"] = json!(
+                sources
+                    .into_iter()
+                    .map(
+                        |node| json!({"nodeId":node,"exposure":"possible","relation":"related_to"})
+                    )
+                    .collect::<Vec<_>>()
+            );
+            Some(claim)
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let changes = json!({"files":files, "units":units});
+    Some((changes, exposed))
+}
+
 fn empty_impact_report(
-    source: Source<'_>,
+    source: &Source<'_>,
     head: &str,
     diff_digest: &str,
     index: IndexInputs,
