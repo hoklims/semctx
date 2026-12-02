@@ -6,8 +6,8 @@ use semctx_index_health_projection::project_index_health_data;
 #[cfg(not(windows))]
 use semctx_index_publication::canonical_repository_path;
 use semctx_index_publication::{
-    IndexedInputs, PublicationInput, SealInput, assemble_seal,
-    observe_clean_status, observe_empty_model, prepare_publication, repository_facts_hash,
+    IndexedInputs, PublicationInput, SealInput, assemble_seal, observe_clean_status,
+    observe_empty_model, prepare_publication, repository_facts_hash,
 };
 use semctx_index_snapshot::{
     IndexHealthSnapshot, ReadinessError, decode_index_facts,
@@ -23,8 +23,7 @@ use std::path::Path;
 #[cfg(not(windows))]
 use super::index_read::legacy_typescript_index_health;
 use super::index_read::{
-    canonical_recorded_time, render_status_text, status_report,
-    status_warning, tool_version,
+    canonical_recorded_time, render_status_text, status_report, status_warning, tool_version,
 };
 
 type Failure = Box<dyn std::error::Error>;

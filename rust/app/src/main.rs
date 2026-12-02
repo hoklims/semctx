@@ -35,8 +35,15 @@ mod index_rust_first;
 ))]
 mod index_typescript_first;
 #[cfg(any(
-    all(feature = "native-only", feature = "legacy-typescript-windows-status-preview", windows),
-    all(feature = "legacy-typescript-index-preview", any(target_os = "macos", target_os = "linux"))
+    all(
+        feature = "native-only",
+        feature = "legacy-typescript-windows-status-preview",
+        windows
+    ),
+    all(
+        feature = "legacy-typescript-index-preview",
+        any(target_os = "macos", target_os = "linux")
+    )
 ))]
 mod index_typescript_status;
 #[cfg(any(unix, windows))]
@@ -150,8 +157,15 @@ fn main() {
     }
 
     #[cfg(any(
-        all(feature = "native-only", feature = "legacy-typescript-windows-status-preview", windows),
-        all(feature = "legacy-typescript-index-preview", any(target_os = "macos", target_os = "linux"))
+        all(
+            feature = "native-only",
+            feature = "legacy-typescript-windows-status-preview",
+            windows
+        ),
+        all(
+            feature = "legacy-typescript-index-preview",
+            any(target_os = "macos", target_os = "linux")
+        )
     ))]
     if let Some((report, warning, exit_code)) = index_typescript_status::run(&args) {
         println!("{report}");
