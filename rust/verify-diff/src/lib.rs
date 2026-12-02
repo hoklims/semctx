@@ -221,12 +221,16 @@ fn sorted_nodes<'a>(nodes: impl Iterator<Item = &'a Node<'a>>) -> Vec<&'a Node<'
     nodes
 }
 
-fn touches(hunk: &DiffHunk, (start, end): (u32, u32)) -> bool {
-    let old = hunk.old;
-    if old.lines == 0 {
-        return old.start >= start && old.start < end;
+fn touches(hunk: &DiffHunk, (start, end): (u32, u32), source: Source) -> bool {
+    let coordinate = match source {
+        Source::WorkingTree => hunk.old,
+        Source::AdditiveRange => hunk.new,
+    };
+    if coordinate.lines == 0 {
+        return coordinate.start >= start && coordinate.start < end;
     }
-    old.start <= end && u64::from(old.start) + u64::from(old.lines) > u64::from(start)
+    coordinate.start <= end
+        && u64::from(coordinate.start) + u64::from(coordinate.lines) > u64::from(start)
 }
 
 const SYMBOL_KINDS: &[&str] = &["function", "class", "interface", "type", "enum"];
@@ -299,6 +303,31 @@ pub fn compute_legacy_diff(
     config: &Value,
     co_changes: &[CoChange],
 ) -> Result<LegacyVerification, VerifyDiffError> {
+    compute_legacy(patch, rows, config, co_changes, Source::WorkingTree)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Source {
+    WorkingTree,
+    AdditiveRange,
+}
+
+pub fn compute_legacy_additive_range(
+    patch: &[u8],
+    rows: &Value,
+    config: &Value,
+    co_changes: &[CoChange],
+) -> Result<LegacyVerification, VerifyDiffError> {
+    compute_legacy(patch, rows, config, co_changes, Source::AdditiveRange)
+}
+
+fn compute_legacy(
+    patch: &[u8],
+    rows: &Value,
+    config: &Value,
+    co_changes: &[CoChange],
+    source: Source,
+) -> Result<LegacyVerification, VerifyDiffError> {
     let config = Config::deserialize(config).map_err(|_| VerifyDiffError::UnsupportedConfig)?;
     if config.version != 1
         || config.blocking_rules.iter().any(|rule| {
@@ -314,6 +343,9 @@ pub fn compute_legacy_diff(
         return Err(VerifyDiffError::UnsupportedConfig);
     }
     let files = patch::modified_files(patch)?;
+    if source == Source::AdditiveRange && files.values().flatten().any(|hunk| hunk.old.lines != 0) {
+        return Err(VerifyDiffError::UnsupportedPatch);
+    }
     let facts = Facts::deserialize(rows).map_err(VerifyDiffError::InvalidFacts)?;
     let index = Index::new(&facts.graph);
     let candidates: Vec<_> = facts
@@ -326,7 +358,7 @@ pub fn compute_legacy_diff(
         node.range().is_none_or(|range| {
             node.file_path
                 .and_then(|path| files.get(path))
-                .is_some_and(|hunks| hunks.iter().any(|hunk| touches(hunk, range)))
+                .is_some_and(|hunks| hunks.iter().any(|hunk| touches(hunk, range, source)))
         })
     }));
     let impacted_ids: HashSet<_> = impacted_nodes.iter().map(|node| node.id).collect();

@@ -1,3 +1,6 @@
+#[path = "verify_clean/range.rs"]
+mod range;
+
 use crate::{index_read, index_record};
 use semctx_cli_args::parse_args;
 use semctx_verification_state_native::capture_recordable_git_observation;
@@ -63,7 +66,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
         || args.flags().iter().any(|(name, _)| {
             !matches!(
                 *name,
-                "json" | "format" | "root" | "fail-on" | "strict" | "record"
+                "json" | "format" | "root" | "fail-on" | "strict" | "record" | "base" | "head"
             )
         })
     {
@@ -91,6 +94,23 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
         _ => return None,
     };
     let root = root.as_path();
+    if let Some(base) = args.flag_string("base") {
+        return range::verify(
+            root,
+            base,
+            args.flag_string("head").unwrap_or("HEAD"),
+            format,
+            fail_on,
+            args.flag_bool("record"),
+        );
+    }
+    if args
+        .flags()
+        .iter()
+        .any(|(name, _)| matches!(*name, "base" | "head"))
+    {
+        return None;
+    }
     let baseline = if args.flag_bool("record") {
         Some(index_record::Baseline::capture(root)?)
     } else {
@@ -336,10 +356,11 @@ fn render_github(report: &Value) -> Option<String> {
         }
     }
     lines.push(format!(
-        "::notice::semctx verdict {} — {} block, {} warn (range working tree)",
+        "::notice::semctx verdict {} — {} block, {} warn (range {})",
         report["verdict"].as_str()?,
         report["summary"]["blockCount"].as_u64()?,
         report["summary"]["warnCount"].as_u64()?,
+        report["range"].as_str().unwrap_or("working tree"),
     ));
     Some(lines.join("\n"))
 }
@@ -373,7 +394,10 @@ fn render_text(
         color,
     );
     lines.extend([
-        "  range         : working tree".to_owned(),
+        format!(
+            "  range         : {}",
+            report["range"].as_str().unwrap_or("working tree")
+        ),
         format!("  changed files : {changed}"),
         format!("  impacted nodes: {impacted_nodes}"),
     ]);

@@ -1,0 +1,310 @@
+use super::{Binding, Format, Outcome, VerificationInputs, render_github, render_text};
+use crate::index_read;
+use semctx_co_change::{GitCapture, historical_co_changes};
+use semctx_git_observation::{git_object_output, require_no_replacement_refs};
+use semctx_verify_diff::{compute_legacy_additive_range, legacy_changed_files};
+use serde_json::{Value, json};
+use std::io;
+use std::path::Path;
+use std::process::Output;
+
+const MAX_GIT_OUTPUT: usize = 256 * 1024 * 1024;
+
+#[derive(PartialEq, Eq)]
+struct RangeInputs {
+    base: String,
+    head: String,
+    merge_base: String,
+    diff: Vec<u8>,
+}
+
+struct Refusal {
+    code: &'static str,
+    message: String,
+    details: Value,
+}
+
+impl Refusal {
+    fn outcome(self) -> Outcome {
+        let color = index_read::color_enabled();
+        let label = index_read::paint("ERROR", 31, color);
+        Outcome::Report {
+            stdout: index_read::paint(&format!("{:#}", self.details), 2, color),
+            stderr: Some(format!("{label} [{}] {}", self.code, self.message)),
+            recorded_line: None,
+            exit: 1,
+        }
+    }
+}
+
+pub(super) fn verify(
+    root: &Path,
+    base: &str,
+    head: &str,
+    format: Format,
+    fail_on: &str,
+    record: bool,
+) -> Option<Outcome> {
+    if record {
+        return Some(Refusal {
+            code: "INVALID_TASK_INPUT",
+            message: "--record is only valid for the current working tree; range, staged, and file inputs cannot authorize it".to_owned(),
+            details: json!({"sourceKind":"range"}),
+        }.outcome());
+    }
+    require_local_history(root)?;
+    let before = VerificationInputs::observe(root)?;
+    let Binding::Current(seal) = &before.binding else {
+        return None;
+    };
+    if !before.git.1.is_empty() || !before.capture["trackedPatch"].as_array()?.is_empty() {
+        return None;
+    }
+
+    let range = match observe(root, base, head)? {
+        Ok(range) => range,
+        Err(refusal) => return Some(refusal.outcome()),
+    };
+    if before.git.0["headCommit"] != range.head
+        || seal["indexedHeadCommit"] != range.head
+        || seal["headAtCapture"] != range.head
+    {
+        return None;
+    }
+    let files = legacy_changed_files(&range.diff).ok()?;
+    if files.iter().any(|path| {
+        !path.ends_with(".sql")
+            || !before.capture["files"]
+                .as_array()
+                .is_some_and(|files| files.iter().any(|file| file["relPath"] == *path))
+    }) {
+        return None;
+    }
+
+    let co_changes = historical_co_changes(&files, &range.head, || -> io::Result<GitCapture> {
+        let output = git(
+            root,
+            &[
+                "log",
+                "--no-merges",
+                "--name-status",
+                "--find-renames",
+                "--format=%x1e",
+                "-n",
+                "400",
+                &range.head,
+                "--",
+            ],
+        )?;
+        Ok(GitCapture {
+            success: output.status.success() && output.stderr.is_empty(),
+            stdout: output.stdout,
+            stderr: output.stderr,
+        })
+    })
+    .ok()?;
+    let computation = compute_legacy_additive_range(
+        &range.diff,
+        &before.rows,
+        &before.capture["config"],
+        &co_changes,
+    )
+    .ok()?;
+    require_local_history(root)?;
+    if before != VerificationInputs::observe(root)? || observe(root, base, head)?.ok()? != range {
+        return None;
+    }
+
+    let mut report = computation.report;
+    report["base"] = json!(base);
+    report["head"] = json!(head);
+    report["mergeBase"] = json!(range.merge_base);
+    report["range"] = json!(format!(
+        "{}..{}",
+        &range.merge_base[..12],
+        &range.head[..12]
+    ));
+    let verdict = report["verdict"].as_str()?;
+    let failed =
+        (verdict == "BLOCK" && fail_on != "none") || (verdict == "WARN" && fail_on == "warn");
+    let (stdout, stderr) = match format {
+        Format::Json => (serde_json::to_string_pretty(&report).ok()?, None),
+        Format::Github => (render_github(&report)?, None),
+        Format::Text => render_text(
+            &report,
+            computation.impacted_nodes,
+            index_read::color_enabled(),
+        )?,
+    };
+    Some(Outcome::Report {
+        stdout,
+        stderr,
+        recorded_line: None,
+        exit: if failed { 3 } else { 0 },
+    })
+}
+
+fn require_local_history(root: &Path) -> Option<()> {
+    require_no_replacement_refs(root).ok()?;
+    let shallow = git(root, &["rev-parse", "--is-shallow-repository"]).ok()?;
+    if !shallow.status.success()
+        || !shallow.stderr.is_empty()
+        || !matches!(shallow.stdout.as_slice(), b"false\n" | b"false\r\n")
+    {
+        return None;
+    }
+    let graft_path = git(
+        root,
+        &[
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-path",
+            "info/grafts",
+        ],
+    )
+    .ok()?;
+    if !graft_path.status.success() || !graft_path.stderr.is_empty() {
+        return None;
+    }
+    let path_bytes = graft_path.stdout.strip_suffix(b"\n")?;
+    #[cfg(unix)]
+    let path = {
+        use std::os::unix::ffi::OsStrExt;
+        Path::new(std::ffi::OsStr::from_bytes(path_bytes))
+    };
+    #[cfg(not(unix))]
+    let path = Path::new(std::str::from_utf8(path_bytes).ok()?.trim_end_matches('\r'));
+    if !path.is_absolute()
+        || !matches!(std::fs::symlink_metadata(path), Err(error) if error.kind() == io::ErrorKind::NotFound)
+    {
+        return None;
+    }
+    let config = git(
+        root,
+        &[
+            "config",
+            "--name-only",
+            "--get-regexp",
+            r"^(extensions[.]partialclone|remote[.].*[.]promisor)$",
+        ],
+    )
+    .ok()?;
+    (config.status.code() == Some(1) && config.stdout.is_empty() && config.stderr.is_empty())
+        .then_some(())
+}
+
+fn git(root: &Path, args: &[&str]) -> io::Result<Output> {
+    let args: Vec<_> = ["--no-lazy-fetch", "-c", "core.fsmonitor=false"]
+        .into_iter()
+        .chain(args.iter().copied())
+        .collect();
+    git_object_output(root, &args, MAX_GIT_OUTPUT)
+}
+
+fn observe(root: &Path, base: &str, head: &str) -> Option<Result<RangeInputs, Refusal>> {
+    for (role, reference) in [("head", head), ("base", base)] {
+        if reference.starts_with('-') {
+            return Some(Err(Refusal {
+                code: "GIT_ERROR",
+                message: format!(
+                    "invalid {role} ref \"{reference}\": refs must not start with \"-\""
+                ),
+                details: json!({role: reference}),
+            }));
+        }
+    }
+
+    let base_oid = match resolve(root, base, "base")? {
+        Ok(oid) => oid,
+        Err(refusal) => return Some(Err(refusal)),
+    };
+    let head_oid = match resolve(root, head, "head")? {
+        Ok(oid) => oid,
+        Err(refusal) => return Some(Err(refusal)),
+    };
+    let merged = git(root, &["merge-base", "--", &base_oid, &head_oid]).ok()?;
+    if !merged.status.success() || merged.stdout.is_empty() {
+        return Some(Err(Refusal {
+            code: "GIT_ERROR",
+            message: format!("could not compute a merge-base between \"{base}\" and \"{head}\""),
+            details: json!({"stderr":std::str::from_utf8(&merged.stderr).ok()?.trim()}),
+        }));
+    }
+    let merge_base = read_oid(merged)?;
+    let patch = git(
+        root,
+        &[
+            "diff",
+            "--relative",
+            "--unified=0",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            &merge_base,
+            &head_oid,
+            "--",
+        ],
+    )
+    .ok()?;
+    if !patch.status.success() || !patch.stderr.is_empty() {
+        return None;
+    }
+    Some(Ok(RangeInputs {
+        base: base_oid,
+        head: head_oid,
+        merge_base,
+        diff: patch.stdout,
+    }))
+}
+
+fn resolve(root: &Path, reference: &str, role: &str) -> Option<Result<String, Refusal>> {
+    let resolved = git(
+        root,
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            "--end-of-options",
+            &format!("{reference}^{{commit}}"),
+        ],
+    )
+    .ok()?;
+    if resolved.status.success() {
+        return Some(Ok(read_oid(resolved)?));
+    }
+    if !resolved.stderr.is_empty() {
+        return None;
+    }
+    let (code, message) = if role == "base" {
+        (
+            "GIT_BASE_UNAVAILABLE",
+            format!(
+                "base ref \"{reference}\" is not available locally. In CI, check out with full history (fetch-depth: 0); semctx never fetches implicitly."
+            ),
+        )
+    } else {
+        (
+            "GIT_ERROR",
+            format!("head ref \"{reference}\" does not exist locally."),
+        )
+    };
+    Some(Err(Refusal {
+        code,
+        message,
+        details: json!({role: reference}),
+    }))
+}
+
+fn read_oid(output: Output) -> Option<String> {
+    let text = std::str::from_utf8(&output.stdout).ok()?.trim();
+    if output.status.success()
+        && output.stderr.is_empty()
+        && matches!(text.len(), 40 | 64)
+        && text
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        return Some(text.to_owned());
+    }
+    None
+}

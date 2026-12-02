@@ -1,4 +1,4 @@
-use semctx_verify_diff::{VerifyDiffError, verify_legacy_diff};
+use semctx_verify_diff::{VerifyDiffError, compute_legacy_additive_range, verify_legacy_diff};
 use serde_json::{Value, json};
 
 const SQL_PATCH: &[u8] = b"diff --git a/schema.sql b/schema.sql\nindex 1111111..2222222 100644\n--- a/schema.sql\n+++ b/schema.sql\n@@ -1 +1 @@\n-SELECT 1;\n+SELECT 2;\n";
@@ -85,4 +85,17 @@ fn insertion_before_a_node_does_not_touch_its_old_range() {
     assert_eq!(report["verdict"], "PASS");
     assert_eq!(report["changedFiles"], json!(["schema.sql"]));
     assert_eq!(report["findings"], json!([]));
+}
+
+#[test]
+fn explicit_range_uses_head_coordinates_and_refuses_old_lines() {
+    let patch = b"diff --git a/schema.sql b/schema.sql\nindex 1111111..2222222 100644\n--- a/schema.sql\n+++ b/schema.sql\n@@ -0,0 +1 @@\n+SELECT 1;\n";
+    let config = json!({"version":1,"blockingRules":[]});
+    let graph = sql_graph();
+    let computation = compute_legacy_additive_range(patch, &graph, &config, &[]).unwrap();
+    assert_eq!(computation.impacted_nodes, 1);
+    assert!(matches!(
+        compute_legacy_additive_range(SQL_PATCH, &graph, &config, &[]),
+        Err(VerifyDiffError::UnsupportedPatch)
+    ));
 }
