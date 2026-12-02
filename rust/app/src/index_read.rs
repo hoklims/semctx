@@ -806,7 +806,7 @@ pub(crate) fn doctor_staged_sql_health(root: &Path, mut config: Value) -> Option
     index_health(&stale_baseline_status(), &plane).ok()
 }
 
-fn stale_baseline_status() -> Value {
+pub(crate) fn stale_baseline_status() -> Value {
     json!({
         "schemaVersion": 1, "kind": "control_freshness_status", "basis": "control_index_snapshot_v1",
         "verdict": "UNSEALED", "canRunHighRiskControl": false,
@@ -1277,12 +1277,15 @@ fn index_health_projection(
 ) -> Result<Value, Failure> {
     let legacy_typescript = producer != HealthProducer::Standard;
     let control_runnable = status["canRunHighRiskControl"] == true;
-    if legacy_typescript
-        && (status["verdict"] != "FRESH"
-            || !control_runnable
-            || plane["workspace"]["diagnostics"] != json!([]))
-    {
-        return Err("unsupported legacy TypeScript index-health status".into());
+    if legacy_typescript {
+        let fresh = status["verdict"] == "FRESH" && control_runnable;
+        let closed = status["verdict"] == "UNSEALED"
+            && !control_runnable
+            && status["freshnessSeal"].is_null()
+            && status["reasons"] == json!(["SEMANTIC_LIFECYCLE_INVALID"]);
+        if (!fresh && !closed) || plane["workspace"]["diagnostics"] != json!([]) {
+            return Err("unsupported legacy TypeScript index-health status".into());
+        }
     }
     let closed = if control_runnable {
         None

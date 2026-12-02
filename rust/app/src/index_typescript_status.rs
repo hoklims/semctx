@@ -19,12 +19,12 @@ use std::path::Path;
 
 use super::index_read::{
     canonical_recorded_time, legacy_typescript_index_health, render_status_text, status_report,
-    tool_version,
+    status_warning, tool_version,
 };
 
 type Failure = Box<dyn std::error::Error>;
 
-pub(crate) fn run(args: &[OsString]) -> Option<(String, i32)> {
+pub(crate) fn run(args: &[OsString]) -> Option<(String, Option<String>, i32)> {
     let utf8 = args
         .iter()
         .map(|arg| arg.to_str())
@@ -55,16 +55,29 @@ pub(crate) fn run(args: &[OsString]) -> Option<(String, i32)> {
         "."
     };
     let root = canonical_repository_path(Path::new(root)).ok()?;
-    let (report, verified) = assess(&root).ok()?;
+    #[cfg(feature = "native-only")]
+    let assessment = if missing_baseline(&root) {
+        assess(&root)
+    } else {
+        assess_prior(&root).map(|(report, verified)| (report, Some(verified)))
+    };
+    #[cfg(not(feature = "native-only"))]
+    let assessment = assess(&root);
+    let (report, verified) = assessment.ok()?;
     if health_requested {
         let health = legacy_typescript_index_health(&report, &verified?.disk.plane).ok()?;
+        let exit = if health["freshness"]["canRunHighRiskControl"] == true {
+            2
+        } else {
+            3
+        };
         let output = if parsed.flag_bool("summary") {
             let projected = project_index_health_data(health, json!({})).ok()?;
             canonical_json(projected.get("report")?).ok()?
         } else {
             serde_json::to_string_pretty(&health).ok()?
         };
-        return Some((output, 2));
+        return Some((output, None, exit));
     }
     let exit = if report["canRunHighRiskControl"] == true {
         0
@@ -76,7 +89,8 @@ pub(crate) fn run(args: &[OsString]) -> Option<(String, i32)> {
     } else {
         render_status_text(&report)?
     };
-    Some((output, exit))
+    let warning = status_warning(&report);
+    Some((output, warning, exit))
 }
 
 fn expect(condition: bool, message: &str) -> Result<(), Failure> {
@@ -91,6 +105,38 @@ fn missing_baseline(root: &Path) -> bool {
     root.join(".semctx/verification-state.json")
         .symlink_metadata()
         .is_err_and(|error| error.kind() == ErrorKind::NotFound)
+}
+
+fn baseline_matches(root: &Path, baseline: Option<&[u8]>) -> bool {
+    match baseline {
+        None => missing_baseline(root),
+        #[cfg(feature = "native-only")]
+        Some(b"{") => reads_truncated_baseline(root).unwrap_or(false),
+        Some(expected) => semctx_verification_state_native::capture_baseline(root)
+            .is_ok_and(|prior| prior.bytes() == expected),
+    }
+}
+
+#[cfg(feature = "native-only")]
+fn reads_truncated_baseline(root: &Path) -> Result<bool, Failure> {
+    use rustix::fs::{Mode, OFlags, openat};
+    use semctx_index_write::FirstIndexWorkspace;
+    use std::fs::File;
+    use std::io::Read;
+
+    let anchor = FirstIndexWorkspace::from_root(root)?;
+    let file = File::from(openat(
+        anchor.current_workspace()?,
+        "verification-state.json",
+        OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+        Mode::empty(),
+    )?);
+    if !file.metadata()?.is_file() {
+        return Ok(false);
+    }
+    let mut bytes = Vec::new();
+    file.take(2).read_to_end(&mut bytes)?;
+    Ok(bytes == b"{")
 }
 
 fn unsealed(reason: &'static str, detail: &'static str, remedy: &'static str) -> Value {
@@ -176,6 +222,8 @@ fn clean_git(root: &Path) -> Result<(Value, Vec<u8>, Vec<u8>), Failure> {
         ".",
     ])?;
     let diff = observe(&[
+        "-c",
+        "diff.autoRefreshIndex=false",
         "diff",
         "--binary",
         "--full-index",
@@ -229,6 +277,7 @@ struct ReadObservation {
     source_digest: [u8; 32],
     git: (Value, Vec<u8>, Vec<u8>),
     semantic_hash: String,
+    baseline: Option<Vec<u8>>,
 }
 
 impl ReadObservation {
@@ -240,7 +289,7 @@ impl ReadObservation {
                     read_checkpointed_index_health_snapshot(root)
                         .map_err(|error| format!("{error:?}"))?,
                 )? == *disk
-                && missing_baseline(root)
+                && baseline_matches(root, self.baseline.as_deref())
                 && observe_empty_model(root).map_err(|error| format!("{error:?}"))?
                     == self.semantic_hash,
             "preview state changed during read",
@@ -280,8 +329,15 @@ impl VerifiedIndex {
 }
 
 pub(crate) fn assess(root: &Path) -> Result<(Value, Option<VerifiedIndex>), Failure> {
+    assess_with_baseline(root, None)
+}
+
+fn assess_with_baseline(
+    root: &Path,
+    baseline: Option<&[u8]>,
+) -> Result<(Value, Option<VerifiedIndex>), Failure> {
     expect(
-        missing_baseline(root),
+        baseline_matches(root, baseline),
         "verification baseline outside preview scope",
     )?;
     let snapshot = match read_checkpointed_index_health_snapshot(root) {
@@ -409,6 +465,7 @@ pub(crate) fn assess(root: &Path) -> Result<(Value, Option<VerifiedIndex>), Fail
         captured_at: time,
         source_digest: observed.source_digest,
         git,
+        baseline: baseline.map(<[u8]>::to_vec),
         semantic_hash: status["freshnessSeal"]["semanticModelHash"]
             .as_str()
             .ok_or("semantic model hash absent")?
@@ -421,4 +478,75 @@ pub(crate) fn assess(root: &Path) -> Result<(Value, Option<VerifiedIndex>), Fail
         observation,
     });
     Ok((status, verified))
+}
+
+#[cfg(feature = "native-only")]
+fn assess_prior(root: &Path) -> Result<(Value, VerifiedIndex), Failure> {
+    use semctx_verification_state_native::{
+        capture_baseline, fingerprint_verification_source, verification_state_bytes,
+    };
+    let bytes = match capture_baseline(root) {
+        Ok(prior) => prior.bytes().to_vec(),
+        Err(_) if reads_truncated_baseline(root)? => b"{".to_vec(),
+        Err(error) => return Err(error.into()),
+    };
+    let (fresh, verified) = assess_with_baseline(root, Some(&bytes))?;
+    let verified =
+        verified.ok_or("requires a fresh independently verified legacy TypeScript index")?;
+    let (git, _, patch) = &verified.observation.git;
+    let status = if bytes == b"{" {
+        invalid_baseline_status()
+    } else {
+        let baseline: Value = serde_json::from_slice(&bytes)?;
+        if baseline["contentStateHash"] != git["contentStateHash"]
+            || baseline["repositoryStateHash"] != git["repositoryStateHash"]
+        {
+            super::index_read::stale_baseline_status()
+        } else {
+            let recorded_at = baseline["recordedAt"]
+                .as_str()
+                .ok_or("missing prior timestamp")?;
+            expect(
+                fresh["freshnessSeal"]["indexedAt"] == recorded_at,
+                "prior timestamp does not bind the indexed first generation",
+            )?;
+            let config = verified_config(root)?;
+            let report =
+                semctx_verify_diff::compute_legacy_diff(&[], verified.rows(), &config, &[])?.report;
+            let head = git["headCommit"]
+                .as_str()
+                .ok_or("missing independently observed HEAD")?;
+            let input = json!({
+                "before": git, "after": git,
+                "analyzedSourceHash": fingerprint_verification_source(head, patch),
+                "verdict": report["verdict"], "recordedAt": recorded_at,
+            });
+            expect(
+                verification_state_bytes(&input.to_string())? == bytes,
+                "prior bytes differ from independent first-generation verification",
+            )?;
+            fresh
+        }
+    };
+    verified.revalidate(root)?;
+    expect(
+        baseline_matches(root, Some(&bytes)),
+        "prior evidence changed before reporting",
+    )?;
+    Ok((status, verified))
+}
+
+#[cfg(feature = "native-only")]
+fn invalid_baseline_status() -> Value {
+    json!({
+        "schemaVersion": 1, "kind": "control_freshness_status", "basis": "control_index_snapshot_v1",
+        "verdict": "UNSEALED", "canRunHighRiskControl": false, "freshnessSeal": null,
+        "reasons": ["SEMANTIC_LIFECYCLE_INVALID"],
+        "explanation": [{
+            "code": "EVIDENCE_BASELINE_INVALID",
+            "reason": "SEMANTIC_LIFECYCLE_INVALID",
+            "detail": "The recorded verification baseline is malformed or cannot be compared to the repository.",
+            "remedy": null,
+        }],
+    })
 }

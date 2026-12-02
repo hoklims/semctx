@@ -138,8 +138,11 @@ fn main() {
         feature = "legacy-typescript-index-preview",
         any(target_os = "macos", target_os = "linux")
     ))]
-    if let Some((report, exit_code)) = index_typescript_status::run(&args) {
+    if let Some((report, warning, exit_code)) = index_typescript_status::run(&args) {
         println!("{report}");
+        if let Some(warning) = warning {
+            eprintln!("{warning}");
+        }
         process::exit(exit_code);
     }
 
