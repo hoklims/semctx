@@ -7,6 +7,8 @@ mod anchored_local_read;
 mod change_open;
 mod cli_prelude;
 mod cli_readiness_refusal;
+#[cfg(all(unix, feature = "native-only"))]
+mod config_migration_cli;
 #[cfg(any(unix, windows))]
 mod context_artifacts;
 #[cfg(any(unix, windows))]
@@ -207,6 +209,10 @@ fn main() {
         return;
     }
 
+    #[cfg(all(unix, feature = "native-only"))]
+    if let Some(code) = config_migration_cli::run(&args) {
+        process::exit(code);
+    }
     #[cfg(all(unix, feature = "native-only"))]
     if let Some(result) = feedback_read::run(&args) {
         if let Some(stdout) = result.stdout {
