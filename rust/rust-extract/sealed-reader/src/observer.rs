@@ -1,0 +1,399 @@
+use crate::{Failure, persisted};
+
+#[path = "retained.rs"]
+mod retained;
+
+use semctx_rust_extract::{RustSource, extract_rust};
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
+use std::error::Error;
+use std::fs;
+use std::path::Path;
+
+fn frame(value: &Value, key: &str) -> Result<String, Failure> {
+    Ok(value[key]
+        .as_str()
+        .ok_or("missing producer text")?
+        .to_owned())
+}
+
+fn selected(path: &str) -> Option<&'static str> {
+    if path.starts_with("src/") && path.ends_with(".rs") {
+        Some("rust")
+    } else if path.starts_with("docs/") && (path.ends_with(".md") || path.ends_with(".mdx")) {
+        Some("markdown")
+    } else {
+        None
+    }
+}
+
+fn collect(root: &Path) -> Result<BTreeMap<String, String>, Failure> {
+    let mut files = BTreeMap::new();
+    for prefix in ["", "src", "docs"] {
+        for entry in fs::read_dir(root.join(prefix))? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let name = name.to_str().ok_or("non-UTF-8 path")?;
+            if !name
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+            {
+                return Err("unsupported path".into());
+            }
+            let kind = entry.file_type()?;
+            if prefix.is_empty()
+                && kind.is_dir()
+                && matches!(name, ".git" | ".semctx" | "src" | "docs" | "target")
+            {
+                continue;
+            }
+            if !kind.is_file() || entry.metadata()?.len() > 1024 * 1024 {
+                return Err("unsupported file layout".into());
+            }
+            let path = if prefix.is_empty() {
+                name.to_owned()
+            } else {
+                format!("{prefix}/{name}")
+            };
+            if selected(&path).is_none() && !matches!(path.as_str(), ".gitignore" | "Cargo.toml") {
+                return Err("unsupported discovery candidate".into());
+            }
+            files.insert(path, fs::read_to_string(entry.path())?);
+        }
+    }
+    Ok(files)
+}
+
+fn config(root: &Path) -> Result<Value, Failure> {
+    let path = root.join(".semctx/config.json");
+    if !path.symlink_metadata()?.is_file() {
+        return Err("unsupported configuration entry".into());
+    }
+    let bytes = fs::read(path)?;
+    let config: Value = serde_json::from_slice(&bytes)?;
+    if config.get("rust").is_some() {
+        return Err("RUST_NAVIGATION_UNSUPPORTED".into());
+    }
+    if config["version"] != 2
+        || config["selectionMode"] != "globs-v1"
+        || config["include"] != json!(["src/**/*.rs", "docs/**/*.md", "docs/**/*.mdx"])
+        || config["exclude"] != json!(["**/target/**"])
+        || config["languages"] != json!({"rust":"on","markdown":"on"})
+        || config.get("analysisProfile").is_some()
+    {
+        return Err("unsupported structural selection".into());
+    }
+    let semctx_config_projection::ConfigProjection::Parsed(projected) =
+        semctx_config_projection::project_config(std::str::from_utf8(&bytes)?)
+    else {
+        return Err("unsupported projection config".into());
+    };
+    let mut value = projected.into_json();
+    value["repositoryRoot"] = json!(root.to_str().ok_or("unsupported root path")?);
+    Ok(value)
+}
+
+fn package_identity(manifest: &str) -> Result<(String, String), Failure> {
+    let table = toml::from_str::<toml::Table>(manifest)?;
+    let package = table
+        .get("package")
+        .and_then(toml::Value::as_table)
+        .ok_or("missing Cargo package")?;
+    if table.len() != 1 || package.len() != 3 {
+        return Err("unsupported Cargo target configuration".into());
+    }
+    let name = package
+        .get("name")
+        .and_then(toml::Value::as_str)
+        .ok_or("missing Cargo package name")?;
+    if !name
+        .as_bytes()
+        .first()
+        .is_some_and(|byte| byte.is_ascii_alphabetic() || *byte == b'_')
+        || !name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+    {
+        return Err("unsupported Cargo package name".into());
+    }
+    semver::Version::parse(
+        package
+            .get("version")
+            .and_then(toml::Value::as_str)
+            .ok_or("missing Cargo package version")?,
+    )?;
+    let edition = package
+        .get("edition")
+        .and_then(toml::Value::as_str)
+        .filter(|value| matches!(*value, "2018" | "2021" | "2024"))
+        .ok_or("unsupported Cargo edition")?;
+    Ok((name.to_owned(), edition.to_owned()))
+}
+
+fn coordinate(source: &str, target: &Value) -> Result<usize, Failure> {
+    let offset = target.as_u64().ok_or("missing UTF-16 coordinate")? as usize;
+    let mut code_units = 0;
+    for (byte, character) in source.char_indices() {
+        if code_units == offset {
+            return Ok(byte);
+        }
+        code_units += character.len_utf16();
+    }
+    if code_units == offset {
+        Ok(source.len())
+    } else {
+        Err("invalid UTF-16 coordinate".into())
+    }
+}
+
+fn edge(kind: &str, from: &str, to: &str, evidence: &Value, metadata: Value) -> Value {
+    json!({"factType":"edge","kind":kind,"from":from,"to":to,"evidence":[evidence],"metadata":metadata})
+}
+
+fn fact_key(fact: &Value) -> Result<String, Failure> {
+    if fact["factType"] == "node" {
+        frame(fact, "id")
+    } else {
+        Ok(format!(
+            "{}:{}:{}",
+            frame(fact, "kind")?,
+            frame(fact, "from")?,
+            frame(fact, "to")?
+        ))
+    }
+}
+
+fn canonical(facts: Vec<Value>) -> Result<Vec<Value>, Failure> {
+    let mut records = Vec::new();
+    for mut fact in facts {
+        fact["ordinal"] = json!(0);
+        records.push((
+            fact_key(&fact)?,
+            semctx_canonical::digest_canonical(&fact)?,
+            fact,
+        ));
+    }
+    records.sort_by(|left, right| {
+        left.0
+            .encode_utf16()
+            .cmp(right.0.encode_utf16())
+            .then(left.1.cmp(&right.1))
+    });
+    Ok(records
+        .into_iter()
+        .enumerate()
+        .map(|(ordinal, (_, _, mut fact))| {
+            fact["ordinal"] = json!(ordinal);
+            fact
+        })
+        .collect())
+}
+
+fn module_link(src: &str, path: &str, symbol: &Value) -> Result<(String, Value), Failure> {
+    let name = frame(symbol, "name")?;
+    let range = &symbol["range"];
+    let start = coordinate(src, &range["startOffset"])?;
+    let end = coordinate(src, &range["endOffset"])?;
+    let excerpt = src.get(start..end).ok_or("invalid module excerpt")?;
+    if path != "src/lib.rs" || excerpt != format!("mod {name};") || name == "lib" {
+        return Err("unsupported Rust module declaration".into());
+    }
+    let evidence = json!({"filePath":path,"startLine":range["startLine"],
+        "endLine":range["endLine"],"sourceKind":"code","excerpt":excerpt});
+    Ok((format!("src/{name}.rs"), evidence))
+}
+
+fn rust_facts(
+    path: &str,
+    source: &str,
+    repository: &str,
+    symbols: &[Value],
+    links: &BTreeMap<String, Value>,
+) -> Result<Vec<Value>, Failure> {
+    let module = format!("mod:{path}");
+    let evidence = json!({"filePath":path,"sourceKind":"code"});
+    let mut out = vec![
+        json!({"factType":"node","id":module,"kind":"module","name":path.rsplit('/').next(),
+            "filePath":path,"evidence":[evidence],"metadata":{"language":"rust","grammar":"tree-sitter-rust@0.24.2",
+                "runtime":"web-tree-sitter@0.27.1"},"tags":[]}),
+        edge("belongs_to", &module, repository, &evidence, json!({})),
+    ];
+    let mut identities = BTreeSet::new();
+    if path == "src/lib.rs" {
+        for (target, evidence) in links {
+            out.push(edge(
+                "imports",
+                &module,
+                &format!("mod:{target}"),
+                evidence,
+                json!({"specifier":evidence["excerpt"]}),
+            ));
+        }
+    }
+    for symbol in symbols.iter().filter(|symbol| symbol["relPath"] == path) {
+        let kind = frame(symbol, "kind")?;
+        let name = frame(symbol, "name")?;
+        let id = format!("sym:{kind}:{path}:{name}");
+        if !identities.insert(id.clone()) {
+            return Err("unsupported duplicate Rust declaration identity".into());
+        }
+        let range = &symbol["range"];
+        let start = coordinate(source, &range["startOffset"])?;
+        let end = coordinate(source, &range["endOffset"])?;
+        let excerpt = source
+            .get(start..end)
+            .ok_or("invalid Rust evidence excerpt")?;
+        let evidence = json!({"filePath":path,"startLine":range["startLine"],"endLine":range["endLine"],"sourceKind":"code","excerpt":excerpt});
+        out.push(json!({"factType":"node","id":id,"kind":kind,"name":name,"filePath":path,
+            "exported":symbol["visibility"]=="pub","evidence":[evidence],"tags":[],
+            "metadata":{"language":"rust","rustKind":symbol["rustKind"],"visibility":symbol["visibility"],
+                "testContext":false,"scope":"","startOffset":range["startOffset"],"endOffset":range["endOffset"],
+                "startByte":start,"endByte":end,"parser":"tree-sitter-rust@0.24.2/web-tree-sitter@0.27.1"}
+        }));
+        out.push(edge("declares", &module, &id, &evidence, json!({})));
+    }
+    Ok(out)
+}
+
+fn project(root: &Path, files: &BTreeMap<String, String>, edition: &str) -> Result<Value, Failure> {
+    let root_name = root
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| {
+            !name.is_empty()
+                && name
+                    .bytes()
+                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
+        })
+        .ok_or("unsupported repository name")?;
+    let repository = format!("repo:{root_name}");
+    let source = files
+        .get("src/lib.rs")
+        .ok_or("missing conventional Cargo library")?;
+    if files.contains_key("src/main.rs") {
+        return Err("unsupported additional Cargo binary target".into());
+    }
+    let rust_files: Vec<_> = files
+        .iter()
+        .filter(|(path, _)| selected(path) == Some("rust"))
+        .map(|(path, source)| RustSource {
+            rel_path: path.clone(),
+            source: source.clone(),
+        })
+        .collect();
+    let result = extract_rust(&rust_files)?;
+    if result["limitations"] != json!([]) {
+        return Err("unsupported Rust source limitations".into());
+    }
+    let symbols = result["symbols"].as_array().ok_or("missing symbols")?;
+    let mut links = BTreeMap::new();
+    for symbol in symbols {
+        if symbol["scope"] != json!([])
+            || symbol["attributes"] != json!([])
+                && !symbol["attributes"].as_array().is_some_and(|items| {
+                    items
+                        .iter()
+                        .all(|a| a.as_str().is_some_and(|a| a.starts_with("//")))
+                })
+            || symbol["markers"] != json!([])
+        {
+            return Err("unsupported Rust declaration context".into());
+        }
+        match symbol["rustKind"].as_str() {
+            Some("function_item" | "struct_item") => (),
+            Some("mod_item") => {
+                let (target, evidence) = module_link(source, &frame(symbol, "relPath")?, symbol)?;
+                if !files.contains_key(&target) || links.insert(target, evidence).is_some() {
+                    return Err("unsupported Cargo module ownership".into());
+                }
+            }
+            _ => return Err("unsupported Rust declaration kind".into()),
+        }
+    }
+    let mut items = Vec::new();
+    let mut batches = Vec::new();
+    for (path, source) in files {
+        let item = match selected(path) {
+            None => {
+                json!({"path":path,"language":"unknown","selected":"excluded","outcome":"not_applicable",
+                "selectionReasons":["INCLUDE_MISS"],"analysisReasons":["INCLUDE_MISS"]})
+            }
+            Some("markdown") => {
+                let facts = semctx_markdown_index::document_facts(path, source, &repository, 0);
+                if facts.iter().any(|fact| {
+                    !matches!(
+                        (fact["factType"].as_str(), fact["kind"].as_str()),
+                        (Some("node"), Some("document")) | (Some("edge"), Some("belongs_to"))
+                    )
+                }) {
+                    return Err("unsupported authored Markdown evidence".into());
+                }
+                batches.push(json!({"path":path,"facts":canonical(facts)?}));
+                json!({"path":path,"language":"markdown","selected":"selected","outcome":"analyzed","selectionReasons":[],"analysisReasons":[]})
+            }
+            Some("rust") => {
+                if path == "src/lib.rs" || links.contains_key(path) {
+                    let facts = rust_facts(path, source, &repository, symbols, &links)?;
+                    batches.push(json!({"path":path,"facts":canonical(facts)?}));
+                    json!({"path":path,"language":"rust","selected":"selected","outcome":"analyzed","selectionReasons":[],
+                        "analysisReasons":["RUST_NAVIGATION_DISABLED"],"edition":edition})
+                } else {
+                    json!({"path":path,"language":"rust","selected":"selected","outcome":"unsupported","selectionReasons":[],
+                        "analysisReasons":["RUST_CRATE_MEMBERSHIP_UNPROVEN","RUST_EDITION_UNSUPPORTED","RUST_NAVIGATION_DISABLED"]})
+                }
+            }
+            Some(_) => return Err("unsupported source kind".into()),
+        };
+        items.push(item);
+    }
+    Ok(json!({"items":items,"batches":batches}))
+}
+
+pub fn observe_sealed_index(
+    root: &Path,
+    version: &str,
+    validate_capture_time: impl FnOnce(&str) -> bool,
+) -> Result<Value, Box<dyn Error>> {
+    let root = semctx_index_publication::canonical_repository_path(root)?;
+    let snapshot = persisted::open(&root)?;
+    let indexed: semctx_index_publication::IndexedInputs = serde_json::from_str(
+        snapshot
+            .control_index_snapshot
+            .as_deref()
+            .ok_or("missing control record")?,
+    )?;
+    if !validate_capture_time(&indexed.captured_at) {
+        return Err("unsupported capture timestamp".into());
+    }
+    let files = collect(&root)?;
+    let before = retained::observe(&root, &files)?;
+    let loaded_config = config(&root)?;
+    let (name, edition) =
+        package_identity(files.get("Cargo.toml").ok_or("missing Cargo manifest")?)?;
+    let subset = project(&root, &files, &edition)?;
+    let projected = retained::prepare(
+        &root,
+        &files,
+        &loaded_config,
+        &name,
+        &subset,
+        retained::Capture {
+            time: &indexed.captured_at,
+            git: &before,
+            version,
+        },
+    )?;
+    persisted::matches(snapshot, &projected)?;
+    if retained::observe(&root, &files)? != before
+        || collect(&root)? != files
+        || config(&root)? != loaded_config
+        || !retained::baseline_missing(&root)
+        || semctx_index_publication::observe_empty_model(&root)
+            .map_err(|_| "unsupported semantic inputs")?
+            != projected["seal"]["semanticModelHash"]
+    {
+        return Err("retained projection inputs changed during observation".into());
+    }
+    persisted::matches(persisted::open(&root)?, &projected)?;
+    Ok(projected["seal"].clone())
+}

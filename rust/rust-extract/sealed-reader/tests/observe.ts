@@ -1,0 +1,184 @@
+import assert from "node:assert/strict";
+import { Database } from "bun:sqlite";
+import { createHash } from "node:crypto";
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { z } from "../../../../packages/core/node_modules/zod";
+
+const freshnessStatus = z.object({
+ verdict: z.string(),
+ freshnessSeal: z.record(z.unknown()),
+});
+
+const project = process.env.SEMCTX_ORIGINAL_CHECKOUT;
+const fixtureRoot = process.env.SEMCTX_WITNESS_FIXTURE_ROOT;
+const [variant, candidate] = process.argv.slice(2);
+assert.ok(project && fixtureRoot && (variant === "direct" || variant === "module"));
+const sandbox = join(fixtureRoot, variant);
+const root=join(sandbox,"fixture");
+const gitOnly=join(sandbox,"git-only");
+const git=Bun.which("git");
+assert.ok(git);
+const cli=resolve(project,"apps/cli/src/index.ts");
+const {createGlobSelectionConfig}=await import(join(project,"packages/core/src/index.ts")) as typeof import("@semantic-context/core");
+const {initWorkspace}=await import(join(project,"packages/repository-store/src/index.ts")) as typeof import("@semantic-context/repository-store");
+assert.equal(Bun.version,"1.4.3");
+rmSync(sandbox,{recursive:true,force:true});
+mkdirSync(root,{recursive:true});
+mkdirSync(gitOnly);
+symlinkSync(git,join(gitOnly,"git"));
+const write=(relative:string,text:string)=>{
+ const target=join(root,relative);
+ mkdirSync(dirname(target),{recursive:true});
+ writeFileSync(target,text);
+};
+function run(command:string, args:string[], env=process.env) {
+ const result=Bun.spawnSync([command,...args],{cwd:root,env:{
+  ...env,NO_COLOR:"1",GIT_AUTHOR_DATE:"2026-01-03T04:05:06Z",GIT_COMMITTER_DATE:"2026-01-03T04:05:06Z",
+ },stdout:"pipe",stderr:"pipe"});
+ assert.equal(result.exitCode,0,result.stderr.toString());
+ return result.stdout.toString();
+}
+write(".gitignore",".semctx/\ntarget/\n");
+write("Cargo.toml",'[package]\nname = "ledger"\nversion = "0.1.0"\nedition = "2024"\n');
+write("src/lib.rs", variant==="direct"
+ ? "// café 🐙\r\npub struct Ledger(pub u64);\r\npub fn amount() -> u64 { 1 }\r\n"
+ : "mod tools;\n// café 🐙\npub fn amount() -> u64 { tools::add() }\n");
+if (variant!=="direct") write("src/tools.rs","pub fn add() -> u64 { 1 }\n");
+write("src/unowned.rs","pub fn not_a_member() {}\n");
+write("docs/use.mdx","# Use\n\n## Balance\n<Badge />\n");
+write("docs/policy.md","# Policy\n");
+run(git,["init","-q"]);
+run(git,["config","core.autocrlf","false"]);
+run(git,["add","-f",".gitignore","Cargo.toml","docs","src"]);
+run(git,["-c","user.name=Fixture","-c","user.email=fixture@example.test","-c","commit.gpgsign=false","commit","-qm","single crate"]);
+initWorkspace(root, {
+ ...createGlobSelectionConfig(root),include:["src/**/*.rs","docs/**/*.md","docs/**/*.mdx"],
+ exclude:["**/target/**"],languages:{rust:"on",markdown:"on"},
+});
+const at="2026-01-03T04:05:06.789Z";
+const indexed=run(process.execPath,["--preload",join(import.meta.dir,"clock.mjs"),cli,"index","--json"],{...process.env,SEMCTX_FIXTURE_CAPTURED_AT:at});
+if (process.env.SEMCTX_SAVE_RECORDED === "1") {
+ writeFileSync(join(import.meta.dir,variant+"-report.json"),indexed);
+ const proof=run(git,["status","--porcelain=v2","--branch","-z","--untracked-files=all","--ignore-submodules=none","--","."]);
+ writeFileSync(join(import.meta.dir,variant+"-git-status.txt"),proof);
+}
+const args=["status","--json","--root",root];
+const expected=run(process.execPath,[cli,...args]);
+const status=freshnessStatus.parse(JSON.parse(expected));
+const seal=status.freshnessSeal;
+assert.equal(status.verdict,"FRESH");
+if (candidate) {
+ const binary = candidate;
+ function inventory(directory: string): Array<[string, number, string]> {
+  return readdirSync(directory).sort().flatMap(name => {
+   const path = join(directory, name);
+   const meta = lstatSync(path);
+   if (meta.isDirectory()) return [[path, meta.mode, "directory"], ...inventory(path)];
+   const content = meta.isSymbolicLink() ? readlinkSync(path)
+     : createHash("sha256").update(readFileSync(path)).digest("hex");
+   return [[path, meta.mode, content]];
+  });
+ }
+ function native() {
+  const before = inventory(root);
+  const output = Bun.spawnSync([binary,root],{cwd:root,env:{...process.env,PATH:gitOnly},
+    stdout:"pipe",stderr:"pipe"});
+  const after = inventory(root);
+  const old = new Map(before.map(row => [row[0], JSON.stringify(row.slice(1))]));
+  const current = new Map(after.map(row => [row[0], JSON.stringify(row.slice(1))]));
+  const changed = [...new Set([...old.keys(), ...current.keys()])]
+   .filter(path => old.get(path) !== current.get(path));
+  assert.deepEqual(changed, [], "candidate changed repository inventory or contents; " + output.stderr.toString());
+  return output;
+ }
+ function unchanged(before:Buffer) {
+  assert.deepEqual(readFileSync(join(root,".semctx/semctx.db")),before);
+  for (const suffix of ["-wal","-shm","-journal"]) {
+   assert.equal(existsSync(join(root,".semctx/semctx.db"+suffix)),false);
+  }
+ }
+ const databasePath=join(root,".semctx/semctx.db");
+ let before=readFileSync(databasePath);
+ const observed=native();
+ assert.equal(observed.exitCode,0,observed.stderr.toString());
+ assert.deepEqual(JSON.parse(observed.stdout.toString()),seal);
+ assert.equal(observed.stderr.toString(),"");
+ unchanged(before);
+ const configPath=join(root,".semctx/config.json");
+ const configBefore=readFileSync(configPath);
+ const config=z.record(z.unknown()).parse(JSON.parse(configBefore.toString()));
+ config.rust={
+   mode:"navigation", trusted:false, rustAnalyzerPath:"/nonexistent-rust-analyzer",
+   rustAnalyzerSha256:"0".repeat(64),toolchainRoot:"/nonexistent-toolchain",
+   target:"aarch64-apple-darwin",features:[],budgetMs:1000,
+ };
+ function refuses(diagnostic?: RegExp) {
+  const outcome=native();
+  assert.equal(outcome.exitCode,1,outcome.stderr.toString());
+  assert.equal(outcome.stdout.toString(),"");
+  if (diagnostic) assert.match(outcome.stderr.toString(), diagnostic);
+  unchanged(before);
+ }
+ writeFileSync(configPath,JSON.stringify(config));
+ refuses();
+ writeFileSync(configPath,configBefore);
+ const docPath=join(root,"docs/use.mdx");
+ const doc=readFileSync(docPath);
+ writeFileSync(docPath,doc.toString()+"\nchanged\n");
+ refuses();
+ writeFileSync(docPath,doc);
+ for (const flag of ["assume-unchanged", "skip-worktree"]) {
+  run(git, ["update-index", "--" + flag, "docs/use.mdx"]);
+  writeFileSync(docPath, doc.toString() + "\nlocally hidden bytes\n");
+  assert.equal(run(git, ["status", "--porcelain"]), "");
+  refuses(/unsupported local Git index flags/);
+  writeFileSync(docPath, doc);
+  run(git, ["update-index", "--no-" + flag, "docs/use.mdx"]);
+ }
+ const marker = join(root, ".semctx/filter-ran");
+ const attributes = join(root, ".git/info/attributes");
+ writeFileSync(attributes, "docs/use.mdx filter=semctx-proof\n");
+ run(git, ["config", "filter.semctx-proof.clean", "printf called > .semctx/filter-ran; /bin/cat"]);
+ run(git, ["config", "filter.semctx-proof.required", "true"]);
+ refuses(/unsupported Git attributes/);
+ assert.equal(existsSync(marker), false);
+ run(git, ["hash-object", "--path=docs/use.mdx", "docs/use.mdx"]);
+ assert.equal(readFileSync(marker, "utf8"), "called");
+ rmSync(marker);
+ rmSync(attributes);
+ run(git, ["config", "--remove-section", "filter.semctx-proof"]);
+ const baseline=join(root,".semctx/verification-state.json");
+ assert.equal(existsSync(baseline),false);
+ writeFileSync(baseline,"{}");
+ refuses();
+ assert.equal(readFileSync(baseline,"utf8"),"{}");
+ rmSync(baseline);
+ const db=new Database(databasePath);
+ try {
+  db.run("UPDATE nodes SET name = 'changed' WHERE kind = 'type'");
+  db.run("PRAGMA journal_mode=DELETE");
+ } finally {db.close();}
+ before=readFileSync(databasePath);
+ if (variant==="direct") refuses();
+ else {
+  const db2=new Database(databasePath);
+  try {
+   db2.run("UPDATE edges SET metadata = 'null' WHERE kind = 'imports'");
+   db2.run("PRAGMA journal_mode=DELETE");
+  } finally {db2.close();}
+  before=readFileSync(databasePath);
+  refuses();
+ }
+ write("docs/policy.md", "---\ncontradicts: [docs/use.mdx#balance]\n---\n# Policy\n");
+ run(git, ["add", "docs/policy.md"]);
+ run(git, ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
+   "-c", "commit.gpgsign=false", "commit", "-qm", "authored Markdown"]);
+ run(process.execPath, ["--preload", join(import.meta.dir, "clock.mjs"), cli, "index", "--json"],
+   { ...process.env, SEMCTX_FIXTURE_CAPTURED_AT: at });
+ assert.equal(freshnessStatus.parse(JSON.parse(run(process.execPath, [cli, ...args]))).verdict, "FRESH");
+ before = readFileSync(databasePath);
+ refuses();
+ assert.equal(existsSync(baseline),false);
+}
+process.stdout.write(JSON.stringify(seal)+"\n");

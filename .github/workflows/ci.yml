@@ -411,6 +411,23 @@ jobs:
           cargo test --manifest-path rust/rust-extract/Cargo.toml --locked --offline --features pinned-wasm
           cargo fmt --manifest-path rust/rust-extract/Cargo.toml --check
           cargo clippy --manifest-path rust/rust-extract/Cargo.toml --locked --offline --all-targets --features pinned-wasm -- -D warnings
+      - name: Smoke the installed private Rust and Markdown observer
+        if: runner.os == 'Linux' && github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'native-preview-smoke')
+        run: |
+          preview="$RUNNER_TEMP/semctx-rust-markdown-observer"
+          installed="$RUNNER_TEMP/semctx-rust-markdown-observer-install"
+          bun scripts/build-private-rust-observe.ts "$GITHUB_WORKSPACE" "$preview"
+          mkdir "$installed"
+          npm pack --offline --ignore-scripts --json --pack-destination "$installed" "$preview" > "$installed/npm-pack.json"
+          bun scripts/prepare-preview-consumer.ts rust-markdown "$preview" "$installed"
+          (cd "$installed" && npm ci --offline --ignore-scripts --no-audit --no-fund)
+          binary="$installed/node_modules/.bin/semctx-rust-markdown-observe"
+          test -x "$binary"
+          export SEMCTX_ORIGINAL_CHECKOUT="$GITHUB_WORKSPACE"
+          export SEMCTX_WITNESS_FIXTURE_ROOT="$RUNNER_TEMP/semctx-rust-markdown-observer-fixtures"
+          for fixture in direct module; do
+            bun rust/rust-extract/sealed-reader/tests/observe.ts "$fixture" "$binary"
+          done
 
   semctx-required:
     name: semctx-required

@@ -30,7 +30,8 @@
     "packages/*/test/**/*.ts",
     "apps/*/src/**/*.ts",
     "apps/*/test/**/*.ts",
-    "rust/*/tests/**/*.ts"
+    "rust/*/tests/**/*.ts",
+    "rust/rust-extract/sealed-reader/tests/**/*.ts"
   ],
   "exclude": [
     "node_modules",
