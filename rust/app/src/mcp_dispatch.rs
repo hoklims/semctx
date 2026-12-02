@@ -46,6 +46,7 @@ fn serve_stdio() -> io::Result<()> {
                 "semctx_cli_compatibility" => Tool::CliCompatibility,
                 "semctx_index_health" => Tool::IndexHealth,
                 "semctx_inspect" => Tool::Inspect,
+                "semctx_prepare_task" => Tool::PrepareTask,
                 "semctx_verify_change" => Tool::VerifyChange,
                 "semctx_semantic_check" => Tool::SemanticCheck,
                 _ => return None,
@@ -61,6 +62,7 @@ enum Tool {
     ControlStatus,
     IndexHealth,
     Inspect,
+    PrepareTask,
     SemanticCheck,
     VerifyChange,
 }
@@ -84,6 +86,7 @@ fn call(
     if !input_within_public_budget(arguments)
         || (tool == Tool::IndexHealth && !valid_health_arguments(arguments))
         || (tool == Tool::Inspect && !valid_inspect_arguments(arguments))
+        || (tool == Tool::PrepareTask && !valid_prepare_task_arguments(arguments))
         || (tool == Tool::VerifyChange
             && arguments
                 .get("gitDiff")
@@ -103,6 +106,9 @@ fn call(
         Ok(root) => root,
         Err(error) => return root_error(error),
     };
+    if tool == Tool::PrepareTask {
+        return prepare_task_result(root, arguments);
+    }
     if tool == Tool::Inspect {
         return inspect_result(root, arguments);
     }
@@ -354,6 +360,37 @@ fn valid_inspect_arguments(arguments: &Value) -> bool {
                 )
             )
         })
+}
+
+fn valid_prepare_task_arguments(arguments: &Value) -> bool {
+    arguments["task"]
+        .as_str()
+        .is_some_and(|task| !task.is_empty())
+        && arguments
+            .get("mode")
+            .is_none_or(|mode| mode.as_str().is_some_and(crate::task_create::valid_mode))
+}
+
+fn prepare_task_result(root: &Path, arguments: &Value) -> Value {
+    use crate::mcp_prepare_task::PrepareError;
+
+    let Some(task) = arguments["task"].as_str() else {
+        return invalid_arguments();
+    };
+    match crate::mcp_prepare_task::prepare(root, task, arguments["mode"].as_str()) {
+        Ok(result) => ordinary_result(result),
+        Err(PrepareError::ConfigNotFound) => {
+            error_result("CONFIG_NOT_FOUND", "Semctx configuration was not found")
+        }
+        Err(PrepareError::ConfigInvalid) => {
+            error_result("CONFIG_INVALID", "Semctx configuration is invalid")
+        }
+        Err(PrepareError::RepoNotIndexed) => {
+            error_result("REPO_NOT_INDEXED", "Repository is not indexed")
+        }
+        Err(PrepareError::Unsupported) => error_result("UNSUPPORTED", "Operation is unsupported"),
+        Err(PrepareError::Internal) => internal_error(),
+    }
 }
 
 fn inspect_result(root: &Path, arguments: &Value) -> Value {

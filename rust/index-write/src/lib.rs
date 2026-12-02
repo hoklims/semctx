@@ -245,15 +245,35 @@ struct GenerationContents {
 }
 
 pub fn capture_index_generation(destination: &Path) -> Result<IndexGeneration, Box<dyn Error>> {
+    capture_index_generation_snapshot(destination, false)?
+        .ok_or_else(|| io::Error::other("index generation was unavailable").into())
+}
+
+pub fn capture_nonempty_index_generation(
+    destination: &Path,
+) -> Result<Option<IndexGeneration>, Box<dyn Error>> {
+    capture_index_generation_snapshot(destination, true)
+}
+
+fn capture_index_generation_snapshot(
+    destination: &Path,
+    require_nodes: bool,
+) -> Result<Option<IndexGeneration>, Box<dyn Error>> {
     let path = existing_index_path(destination)?;
     let mut db = Connection::open_with_flags(
         &path,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
     )?;
     let tx = db.transaction()?;
+    if require_nodes
+        && !tx
+            .query_row::<bool, _, _>("SELECT EXISTS(SELECT 1 FROM nodes)", [], |row| row.get(0))?
+    {
+        return Ok(None);
+    }
     require_checkpointed_schema(&tx)?;
     let contents = generation_contents(&tx)?;
-    Ok(IndexGeneration { path, contents })
+    Ok(Some(IndexGeneration { path, contents }))
 }
 
 pub fn replace_index_generation(

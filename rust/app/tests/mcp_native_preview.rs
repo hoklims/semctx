@@ -140,13 +140,24 @@ fn native_preview_keeps_root_pinning_and_public_error_envelopes_without_bun() {
     .collect();
     preview.finish();
     assert_eq!(results.len(), 11);
-    assert_eq!(results[1]["tools"].as_array().unwrap().len(), 6);
-    assert_eq!(results[1]["tools"][0]["name"], "semctx_verify_change");
-    assert_eq!(results[1]["tools"][1]["name"], "semctx_inspect");
-    assert_eq!(results[1]["tools"][2]["name"], "semctx_semantic_check");
-    assert_eq!(results[1]["tools"][3]["name"], "semctx_index_health");
-    assert_eq!(results[1]["tools"][4]["name"], "semctx_cli_compatibility");
-    assert_eq!(results[1]["tools"][5]["name"], "semctx_control_status");
+    let tool_names: Vec<_> = results[1]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        tool_names,
+        [
+            "semctx_verify_change",
+            "semctx_inspect",
+            "semctx_prepare_task",
+            "semctx_semantic_check",
+            "semctx_index_health",
+            "semctx_cli_compatibility",
+            "semctx_control_status",
+        ]
+    );
     let error = |index: usize, code: &'static str| {
         let response = &results[index];
         assert_eq!(response["isError"], true);

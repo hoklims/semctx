@@ -11,6 +11,7 @@ mod index_record;
 mod init;
 mod inspect_sql;
 mod mcp_dispatch;
+mod mcp_prepare_task;
 mod mcp_read_only;
 #[cfg(all(feature = "native-only", any(unix, windows)))]
 mod pre_commit;

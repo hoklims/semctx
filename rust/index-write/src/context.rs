@@ -20,6 +20,10 @@ impl ContextPackInputs {
         &self.task_frame
     }
 
+    pub fn matches_generation(&self, expected: &IndexGeneration) -> bool {
+        self.index.path == expected.path && self.index.contents == expected.contents
+    }
+
     pub fn raw_repository_rows(&self) -> io::Result<IndexRows> {
         self.index.raw_repository_rows()
     }

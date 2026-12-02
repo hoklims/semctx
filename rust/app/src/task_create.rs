@@ -566,6 +566,27 @@ fn hypotheses(
     result
 }
 
+pub(crate) fn valid_mode(mode: &str) -> bool {
+    TASK_MODES.contains(&mode)
+}
+
+pub(crate) fn extract_raw_task(
+    raw_task: &str,
+    mode: Option<&str>,
+    invariants: &[&str],
+    now: &str,
+) -> Value {
+    extract(
+        &TaskInput {
+            raw_task: raw_task.to_owned(),
+            ..TaskInput::default()
+        },
+        mode,
+        invariants,
+        now,
+    )
+}
+
 fn extract(input: &TaskInput, mode: Option<&str>, invariants: &[&str], now: &str) -> Value {
     let text = &input.raw_task;
     let lower = text.to_lowercase();

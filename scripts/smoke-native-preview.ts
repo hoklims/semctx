@@ -117,7 +117,7 @@ function observePublishedIndex(workspace: string) {
   };
 }
 
-function verifySqlTaskContext(cli: string, temporary: string, sql: string): void {
+async function verifySqlTaskContext(cli: string, mcp: string, temporary: string, sql: string, emptyPath: string): Promise<void> {
   const repository = join(temporary, "sql-task-repository");
   const workspace = join(repository, ".semctx");
   const database = join(workspace, "semctx.db");
@@ -153,6 +153,48 @@ function verifySqlTaskContext(cli: string, temporary: string, sql: string): void
   } finally {
     connection.close();
   }
+  const entries = readdirSync(workspace).sort();
+  const artifactBytes = [readFileSync(`${artifacts}.json`), readFileSync(`${artifacts}.md`)];
+  const rawTask = "Audit reservation capacity";
+  const request = [
+    { jsonrpc: "2.0", id: 1, method: "initialize", params: {
+      protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "native-preview-smoke", version: "1" },
+    } },
+    { jsonrpc: "2.0", method: "notifications/initialized" },
+    { jsonrpc: "2.0", id: 2, method: "tools/call", params: {
+      name: "semctx_prepare_task", arguments: { repositoryRoot: repository, task: rawTask, mode: "audit" },
+    } },
+  ] as const;
+  const replies = (await exchangeMcp(mcp, repository, emptyPath, request)).trimEnd().split("\n");
+  assert.equal(replies.length, 2);
+  const result = field(JSON.parse(replies[1]!), "result");
+  const structured = field(result, "structuredContent");
+  const preparedFrame = field(structured, "taskFrame");
+  const preparedPack = field(structured, "contextPack");
+  const preparedId = field(preparedFrame, "id");
+  const capturedAt = field(preparedFrame, "createdAt");
+  assert.equal(typeof preparedId, "string");
+  assert.equal(typeof capturedAt, "string");
+  assert.equal(field(preparedFrame, "rawTask"), rawTask);
+  assert.equal(field(preparedFrame, "mode"), "audit");
+  assert.deepEqual(field(preparedPack, "taskFrame"), preparedFrame);
+  assert.equal(field(preparedPack, "generatedAt"), capturedAt);
+  const prepared = new Database(database, { readonly: true });
+  try {
+    assert.deepEqual(prepared.query("SELECT raw_task, payload, created_at FROM task_frames WHERE id = ?").get(String(preparedId)), {
+      raw_task: rawTask, payload: JSON.stringify(preparedFrame), created_at: capturedAt,
+    });
+    assert.deepEqual(prepared.query("SELECT task_id, payload, generated_at FROM context_packs WHERE id = ?").get(String(preparedId)), {
+      task_id: preparedId, payload: JSON.stringify(preparedPack), generated_at: capturedAt,
+    });
+  } finally {
+    prepared.close();
+  }
+  assert.deepEqual(readdirSync(workspace).sort(), entries);
+  assert.deepEqual(readdirSync(join(workspace, "context-packs")).sort(), [
+    `${String(taskId).replaceAll(":", "_")}.json`, `${String(taskId).replaceAll(":", "_")}.md`,
+  ]);
+  assert.deepEqual([readFileSync(`${artifacts}.json`), readFileSync(`${artifacts}.md`)], artifactBytes);
   assert.deepEqual(readFileSync(state), baseline);
 }
 
@@ -221,7 +263,7 @@ try {
   initializeGit(repository, [".gitignore", sql, markdown]);
 
   const cli = join(installed, cliName);
-  verifySqlTaskContext(cli, temporary, sql);
+  await verifySqlTaskContext(cli, join(installed, mcpName), temporary, sql, emptyPath);
   const index: unknown = JSON.parse(run([cli, "index", "--record", "--json"], repository, gitPath));
   assert.equal(field(index, "indexed"), true);
   assert.equal(field(index, "nodeKinds", "migration"), 1);
@@ -293,7 +335,7 @@ try {
   assert.equal(field(replies[1], "id"), 2);
   assert.equal(field(replies[1], "result", "structuredContent", "verdict"), "UNSEALED");
   assert.deepEqual(field(replies[1], "result", "structuredContent", "reasons"), ["REPOSITORY_NOT_INITIALIZED"]);
-  console.log(`Native preview smoke passed on ${process.platform}/${process.arch}: first SQL and Markdown record, fresh status, dirty SQL record and verification, SQL task context, MCP control status`);
+  console.log(`Native preview smoke passed on ${process.platform}/${process.arch}: first SQL and Markdown record, fresh status, dirty SQL record and verification, SQL task context, MCP task preparation and control status`);
 } finally {
   rmSync(temporary, { recursive: true, force: true });
 }
