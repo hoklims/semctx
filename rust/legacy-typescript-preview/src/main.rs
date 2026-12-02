@@ -5,9 +5,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (root, request) = match args.as_slice() {
         [flag, root] if flag == "--captured-evaluation" => (root, Request::CapturedEvaluation),
         [root, timestamp] => (root, Request::SnapshotAt(timestamp.to_str().ok_or("invalid capture time")?)),
+        [flag,root,timestamp] if flag == "--publication-rows" => (root, Request::PublicationAt(timestamp.to_str().ok_or("invalid capture time")?)),
         [flag,root,timestamp] if flag == "--system-witness" => (root, Request::CompilerSystemAt(timestamp.to_str().ok_or("invalid capture time")?)),
         _ => return Err(
-            "usage: semctx-legacy-ts-observe [--system-witness] <root> <captured-at> | --captured-evaluation <root>".into(),
+            "usage: semctx-legacy-ts-observe [--system-witness|--publication-rows] <root> <captured-at> | --captured-evaluation <root>".into(),
         ),
     };
     let observation = observe(std::path::Path::new(root), request)?;

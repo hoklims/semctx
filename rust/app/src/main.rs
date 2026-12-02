@@ -21,6 +21,12 @@ mod index_python;
 mod index_read;
 mod index_record;
 #[cfg(all(
+    feature = "native-only",
+    feature = "legacy-typescript-index-preview",
+    any(target_os = "macos", target_os = "linux")
+))]
+mod index_typescript_first;
+#[cfg(all(
     feature = "legacy-typescript-index-preview",
     any(target_os = "macos", target_os = "linux")
 ))]
@@ -122,6 +128,15 @@ fn main() {
     if let Some((report, exit_code)) = index_typescript_status::run(&args) {
         println!("{report}");
         process::exit(exit_code);
+    }
+
+    #[cfg(all(
+        feature = "native-only",
+        feature = "legacy-typescript-index-preview",
+        any(target_os = "macos", target_os = "linux")
+    ))]
+    if let Some(code) = index_typescript_first::run(&args) {
+        process::exit(code);
     }
 
     if let Some(report) = readiness::unavailable_report(&args) {

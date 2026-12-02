@@ -1,0 +1,167 @@
+import assert from "node:assert/strict";
+import { spawnSync, which } from "bun";
+import { Database } from "bun:sqlite";
+import { createHash } from "node:crypto";
+import { copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+
+const [binary] = process.argv.slice(2);
+assert(binary, "expected installed semctx binary path");
+const native = resolve(binary);
+const checkout = resolve(import.meta.dir, "../../..");
+const root = realpathSync(mkdtempSync(join(tmpdir(), "semctx-typescript-status-")));
+const fixture = join(root, "fixture");
+const git = which("git");
+const gitPath = join(root, "Git only");
+const bunReference = [process.execPath, join(checkout, "apps/cli/src/index.ts")];
+
+function run(command, cwd, env = process.env) {
+  const result = spawnSync(command, {cwd, env});
+  return {code:result.exitCode, out:result.stdout.toString(), err:result.stderr.toString()};
+}
+
+function succeeds(command, cwd) {
+  const result = run(command,cwd);
+  assert.equal(result.code,0,result.err);
+}
+
+function inventory() {
+  return readdirSync(fixture,{recursive:true}).sort().map(name=>{
+    const path=join(fixture,name);
+    const stat=lstatSync(path,{bigint:true});
+    return [name,stat.mtimeNs.toString(),stat.isFile()?createHash("sha256").update(readFileSync(path)).digest("hex"):null];
+  });
+}
+
+function replaceClock(text, from, to) {
+  for (const key of ["indexedAt","planeAIndexSnapshotHash","sealHash"]) {
+    assert.equal(typeof from[key],"string");
+    assert.equal(typeof to[key],"string");
+    text=text.replaceAll(from[key],to[key]);
+  }
+  return text;
+}
+
+function readDatabase(path) {
+  const database = new Database(path,{readonly:true});
+  try {
+    const rows = Object.fromEntries(["nodes","edges","evidence","claims"].map(table=>[
+      table,database.query(`SELECT * FROM ${table} ORDER BY id`).all(),
+    ]));
+    const metadata = Object.fromEntries(database.query("SELECT key,value FROM meta").all().map(row=>[row.key,row.value]));
+    return {rows,metadata};
+  } finally { database.close(); }
+}
+
+function fileEffects() {
+  return inventory().filter(entry=>entry[2]!==null);
+}
+
+function preview(...flags) {
+  return run([native,"index","--legacy-typescript-index-preview","--json","--root",fixture,...flags],root,{PATH:gitPath});
+}
+
+try {
+  assert(git);
+  mkdirSync(join(fixture,".semctx"),{recursive:true});
+  mkdirSync(join(fixture,"src"));
+  mkdirSync(gitPath);
+  symlinkSync(git,join(gitPath,"git"));
+  assert.equal(which("bun",{PATH:gitPath}),null);
+  assert.equal(which("node",{PATH:gitPath}),null);
+  copyFileSync(join(checkout,"rust/app-cases/status-configured-but-unindexed.in/fixture-repo/.semctx/config.json"),join(fixture,".semctx/config.json"));
+  const files={
+    ".gitignore":".semctx/\n",
+    "package.json":'{"name":"@witness/cart","version":"1.0.0","type":"module"}\n',
+    "tsconfig.json":'{"compilerOptions":{"moduleResolution":"bundler","baseUrl":".","paths":{"@domain/*":["src/*"]}}}\n',
+    "src/types.d.ts":"export interface Total { cents: number }\n",
+    "src/math.ts":'import type { Total } from "@domain/types";\nexport function makeTotal(cents: number): Total { return { cents }; }\n',
+    "src/cart.ts":'import type { Total } from "@domain/types";\nimport { makeTotal } from "@domain/math";\nexport function cartTotal(): Total { return makeTotal(42); }\n',
+    "src/cart.test.ts":"export function cartCheck(): boolean { return true; }\n",
+  };
+  for (const [file,text] of Object.entries(files)) writeFileSync(join(fixture,file),text);
+  succeeds([git,"init","-q"],fixture);
+  succeeds([git,"add","-f","--",...Object.keys(files)],fixture);
+  const commit=[git,"-c","user.name=Fixture","-c","user.email=fixture@example.test","commit","-qm"];
+  succeeds([...commit,"fixture"],fixture);
+  const config=join(fixture,".semctx/config.json");
+  const intactConfig=readFileSync(config);
+  writeFileSync(config,"{");
+  const malformed=inventory();
+  const expectedMalformed=run([...bunReference,"index","--json"],fixture,{PATH:"/usr/bin:/bin"});
+  assert.equal(expectedMalformed.code,1);
+  assert.deepEqual(preview(),expectedMalformed);
+  const relativeMalformed=run([...bunReference,"index","--json","--root","./fixture/."],root,{PATH:"/usr/bin:/bin"});
+  const relativePreview=run([native,"index","--legacy-typescript-index-preview","--json","--root","./fixture/."],root,{PATH:gitPath});
+  assert.deepEqual(relativePreview,relativeMalformed);
+  assert.deepEqual(inventory(),malformed);
+  writeFileSync(config,intactConfig);
+
+  const prior=fileEffects();
+  const timingStart=Date.now();
+  const expected=run([...bunReference,"index","--json"],fixture,{PATH:"/usr/bin:/bin"});
+  assert.equal(expected.code,0,expected.err);
+  const oldSeal=JSON.parse(expected.out).freshnessSeal;
+  assert(Date.parse(oldSeal.indexedAt)>=timingStart);
+  const dbPath=join(fixture,".semctx/semctx.db");
+  const saved=join(root,"reference-index.db");
+  renameSync(dbPath,saved);
+  assert.deepEqual(fileEffects(),prior);
+  const expectedRows=readDatabase(saved);
+
+  const actual=preview();
+  assert.equal(actual.code,expected.code,actual.err);
+  assert.equal(actual.err,expected.err);
+  const report=JSON.parse(actual.out);
+  const actualSeal=report.freshnessSeal;
+  assert(Date.parse(actualSeal.indexedAt)>=Date.parse(oldSeal.indexedAt));
+  assert.equal(replaceClock(actual.out,actualSeal,oldSeal),expected.out);
+  assert.deepEqual(report.unresolvedReferences,[]);
+  assert.equal(report.claims,0);
+  assert.deepEqual(fileEffects().filter(entry=>entry[0]!==".semctx/semctx.db"),prior);
+
+  const actualRows=readDatabase(dbPath);
+  assert.deepEqual(actualRows.rows,expectedRows.rows);
+  assert.equal(Object.keys(actualRows.metadata).length,10);
+  assert.deepEqual(Object.keys(actualRows.metadata).sort(),Object.keys(expectedRows.metadata).sort());
+  for(const [key,value] of Object.entries(actualRows.metadata)) {
+    const normalized=replaceClock(value,actualSeal,oldSeal);
+    if(key.endsWith("_v1")) assert.deepEqual(JSON.parse(normalized),JSON.parse(expectedRows.metadata[key]),key);
+    else assert.equal(normalized,expectedRows.metadata[key],key);
+  }
+  assert.deepEqual(readdirSync(join(fixture,".semctx")).sort(),["config.json","semctx.db"]);
+  const beforeStatus=inventory();
+  const freshRef=run([...bunReference,"status","--json"],fixture,{PATH:"/usr/bin:/bin"});
+  const freshNative=run([native,"status","--legacy-typescript-index-preview","--json","--root",fixture],root,{PATH:gitPath});
+  assert.equal(freshRef.code,0,freshRef.err);
+  assert.deepEqual(freshNative,freshRef);
+  assert.deepEqual(JSON.parse(freshRef.out).freshnessSeal,actualSeal);
+  assert.deepEqual(inventory(),beforeStatus);
+
+  const before=inventory();
+  for(const attempt of [preview(),preview("--record"),preview("--workers","2")]) {
+    assert.equal(attempt.code,1);
+    assert.equal(attempt.out,"");
+    assert.match(attempt.err,/LEGACY_TYPESCRIPT_INDEX_PREVIEW_REFUSED/);
+  }
+  assert.deepEqual(inventory(),before);
+  renameSync(dbPath,join(root,"native-index.db"));
+  writeFileSync(join(fixture,"src/cart.ts"),files["src/cart.ts"].replace(
+    "export function cartTotal", "/** @invariant preserve-receipt: retain the receipt amount */\nexport function cartTotal",
+  ));
+  succeeds([git,"add","--","src/cart.ts"],fixture);
+  succeeds([...commit,"add authored invariant"],fixture);
+  const claimsBefore=inventory();
+  const claimsAttempt=preview();
+  assert.equal(claimsAttempt.code,1);
+  assert.equal(claimsAttempt.out,"");
+  assert.match(claimsAttempt.err,/unsupported legacy TypeScript first-index facts/);
+  assert.deepEqual(inventory(),claimsBefore);
+  const claimsReference=run([...bunReference,"index","--json"],fixture,{PATH:"/usr/bin:/bin"});
+  assert.equal(claimsReference.code,0,claimsReference.err);
+  assert(JSON.parse(claimsReference.out).claims>0);
+  console.log("plain first index: exact Bun JSON (clock fields normalized), 8 nodes, 11 edges, 14 evidence, 10 metadata values; exact FRESH status; malformed config, re-index, recording, workers and authored-claim checks");
+} finally {
+  rmSync(root,{recursive:true,force:true});
+}

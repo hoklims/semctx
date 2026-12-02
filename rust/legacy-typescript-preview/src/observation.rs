@@ -8,6 +8,7 @@ use std::path::Path;
 
 pub enum Request<'a> {
     SnapshotAt(&'a str),
+    PublicationAt(&'a str),
     CompilerSystemAt(&'a str),
     CapturedEvaluation,
 }
@@ -21,10 +22,11 @@ pub fn observe(
     root: &Path,
     request: Request<'_>,
 ) -> Result<Observation, Box<dyn std::error::Error>> {
-    let (timestamp, system_witness, captured_evaluation) = match request {
-        Request::SnapshotAt(time) => (time, false, false),
-        Request::CompilerSystemAt(time) => (time, true, false),
-        Request::CapturedEvaluation => ("", false, true),
+    let (timestamp, system_witness, captured_evaluation, publication_rows) = match request {
+        Request::SnapshotAt(time) => (time, false, false, false),
+        Request::PublicationAt(time) => (time, false, false, true),
+        Request::CompilerSystemAt(time) => (time, true, false, false),
+        Request::CapturedEvaluation => ("", false, true, false),
     };
     let capture = capture::observe(
         root,
@@ -61,6 +63,7 @@ pub fn observe(
     let observation = context.with(|ctx| -> rquickjs::Result<Observation> {
         ctx.globals().set("fixtureText",capture)?;
         ctx.globals().set("capturedEvaluation",captured_evaluation)?;
+        ctx.globals().set("publicationRows",publication_rows)?;
         ctx.globals().set("hostPlatform",platform)?;
         ctx.globals().set("hostBuiltinModules",include_str!("../assets/builtin-modules.json"))?;
         ctx.globals().set("hostSha", Function::new(ctx.clone(), |text: String| format!("{:x}", Sha256::digest(text.as_bytes())))?)?;

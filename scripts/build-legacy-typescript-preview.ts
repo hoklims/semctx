@@ -69,7 +69,9 @@ const snapshot = createPlaneAIndexSnapshot({
   capturedAt: input.capturedAt, repositoryGraphHash, unresolvedReferenceIndexHash: references.indexHash,
   sidecar: indexed.sidecar, workspace: indexed.workspaceProjection,
 });
-globalThis.analysis = JSON.stringify({snapshot, references, analysisInputHash: fingerprintAnalysisInputs(config, discovery.files), toolVersion: CONTROL_FRESHNESS_TOOL_VERSION, repositoryGraphHash, discovery});
+globalThis.analysis = JSON.stringify({snapshot, references, analysisInputHash: fingerprintAnalysisInputs(config, discovery.files), toolVersion: CONTROL_FRESHNESS_TOOL_VERSION, repositoryGraphHash, discovery,
+  ...(globalThis.publicationRows ? {rows: {graph: indexed.analysis.graph, evidence: indexed.analysis.evidence, claims}} : {}),
+});
 }
 `;
 

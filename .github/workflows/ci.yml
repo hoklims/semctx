@@ -388,6 +388,7 @@ jobs:
           bun scripts/prepare-preview-consumer.ts legacy-typescript "$preview" "$installed"
           (cd "$installed" && npm ci --offline --ignore-scripts --no-audit --no-fund)
           bun rust/app/tests/typescript-status-preview-witness.mjs "$installed/node_modules/semctx-private-legacy-typescript-status/semctx"
+          bun rust/app/tests/typescript-first-index-witness.mjs "$installed/node_modules/semctx-private-legacy-typescript-status/semctx"
       - name: Replay the pinned Rust syntax producer
         if: runner.os == 'Linux' && github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'native-preview-smoke')
         env:
