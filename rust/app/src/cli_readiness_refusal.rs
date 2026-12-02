@@ -17,9 +17,12 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
         .map(|arg| arg.to_str())
         .collect::<Option<Vec<_>>>()?;
     let parsed = parse_args(&tokens);
+    let inspect =
+        cfg!(feature = "native-only") && matches!(parsed.positionals(), ["inspect", "symbol", _]);
     let verify = match parsed.positionals() {
         ["verify", "diff"] => true,
         ["index"] => false,
+        _ if inspect => false,
         _ => return None,
     };
     if !parsed.duplicate_flags().is_empty()
@@ -52,7 +55,8 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     let workspace = normalized_root.join(".semctx");
     let observed = match observe_workspace(&workspace)? {
         Ok(observed) => observed,
-        Err(refusal) => return Some(refusal.write()),
+        Err(refusal) if !inspect => return Some(refusal.write()),
+        Err(_) => return None,
     };
     match parsed.positionals() {
         ["verify", "diff"] if !observed.has_database => Some(
@@ -65,6 +69,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
             }
             .write(),
         ),
+        ["inspect", "symbol", _] => inspect_refusal(&normalized_root, &observed),
         ["index"] => {
             let config = workspace.join("config.json");
             let cause = supported_json_error(&read_config(&workspace).ok()?)?;
@@ -78,6 +83,42 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
         }
         _ => None,
     }
+}
+
+fn inspect_refusal(root: &Path, observed: &Workspace) -> Option<i32> {
+    let lexical_root: PathBuf = root
+        .components()
+        .filter(|component| *component != Component::CurDir)
+        .collect();
+    let database = lexical_root.join(".semctx").join("semctx.db");
+    if !observed.has_database {
+        return Some(
+            Refusal {
+                message: format!(
+                    "[STORE_ERROR] repository store does not exist at {}",
+                    database.display()
+                ),
+                details: json!({"dbPath": database}),
+            }
+            .write(),
+        );
+    }
+    use semctx_index_snapshot::{ReadinessError, check_checkpointed_index_ready};
+    if matches!(
+        check_checkpointed_index_ready(root),
+        Err(ReadinessError::RepoNotIndexed)
+    ) && matches!(observe_entry(&database), Some(Some(Entry::File)))
+    {
+        return Some(
+            Refusal {
+                message: "[REPO_NOT_INDEXED] repository is not indexed; run 'semctx index' first"
+                    .to_owned(),
+                details: Value::Null,
+            }
+            .write(),
+        );
+    }
+    None
 }
 
 fn ordinary_path(root: &Path) -> bool {
@@ -236,13 +277,19 @@ struct Refusal {
 
 impl Refusal {
     fn write(self) -> i32 {
-        let details = format!("{:#}", self.details);
-        if io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none() {
-            eprintln!("\x1b[31mERROR\x1b[0m {}", self.message);
-            println!("\x1b[2m{details}\x1b[0m");
+        let color = io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none();
+        let label = if color {
+            "\x1b[31mERROR\x1b[0m"
         } else {
-            eprintln!("ERROR {}", self.message);
-            println!("{details}");
+            "ERROR"
+        };
+        eprintln!("{label} {}", self.message);
+        if !self.details.is_null() {
+            if color {
+                println!("\x1b[2m{:#}\x1b[0m", self.details);
+            } else {
+                println!("{:#}", self.details);
+            }
         }
         1
     }

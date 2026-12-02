@@ -453,6 +453,7 @@ jobs:
             cargo build --locked --manifest-path rust/app/Cargo.toml --bin semctx --features native-only,windows-semantic-handoff-preview
             bun rust/app/tests/semantic-handoff-first-windows-witness.ts "$GITHUB_WORKSPACE/rust/app/target/debug/semctx.exe" "$native_cli"
           fi
+          bun rust/app/tests/typescript-read-witness.ts "$native_cli"
       - name: Compare the installed private legacy TypeScript preview
         if: runner.os == 'Linux'
         run: |
