@@ -12,6 +12,8 @@ mod init;
 mod inspect_sql;
 mod mcp_dispatch;
 mod mcp_read_only;
+#[cfg(all(feature = "native-only", any(unix, windows)))]
+mod pre_commit;
 #[cfg(any(unix, windows))]
 mod pre_push;
 mod readiness;
@@ -71,6 +73,11 @@ fn main() {
     }
 
     if let Some(code) = status_budget::run(&args, started) {
+        process::exit(code);
+    }
+
+    #[cfg(all(feature = "native-only", any(unix, windows)))]
+    if let Some(code) = pre_commit::run(&args) {
         process::exit(code);
     }
 

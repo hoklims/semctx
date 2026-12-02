@@ -223,6 +223,7 @@ enum ExpectedWorktree {
     Clean,
     Unstaged,
     Either,
+    Staged,
 }
 
 #[derive(PartialEq, Eq)]
@@ -301,6 +302,9 @@ fn exact_worktree_root(root: &Path) -> io::Result<std::path::PathBuf> {
 
 fn capture_git_state(root: &Path, expectation: ExpectedWorktree) -> io::Result<(Value, Vec<u8>)> {
     let root = exact_worktree_root(root)?;
+    if expectation == ExpectedWorktree::Staged {
+        require_no_replacement_refs(&root)?;
+    }
     let head_raw = git(&root, &["rev-parse", "--verify", "HEAD"])?;
     let head = head_raw.trim_end_matches(['\r', '\n']);
     if !matches!(head.len(), 40 | 64) || !oid(head, head.len()) {
@@ -321,7 +325,8 @@ fn capture_git_state(root: &Path, expectation: ExpectedWorktree) -> io::Result<(
     let index_raw = git(&root, &index_args)?;
     let index = entries(&index_raw, false, head.len())?;
     let tree_raw = git(&root, &["ls-tree", "-r", "-z", "--full-tree", head])?;
-    if index != entries(&tree_raw, true, head.len())? {
+    let head_tree = entries(&tree_raw, true, head.len())?;
+    if expectation != ExpectedWorktree::Staged && index != head_tree {
         return Err(refuse(
             "staged changes are outside native verification scope",
         ));
@@ -339,8 +344,16 @@ fn capture_git_state(root: &Path, expectation: ExpectedWorktree) -> io::Result<(
             diffs.analyzed.is_empty(),
             diffs.unstaged_paths.is_empty(),
         ) {
-            (false, false, false) => (),
-            (true, true, true) if expectation == ExpectedWorktree::Either => (),
+            (false, false, false) if expectation != ExpectedWorktree::Staged => (),
+            (false, false, true) if expectation == ExpectedWorktree::Staged => (),
+            (true, true, true)
+                if matches!(
+                    expectation,
+                    ExpectedWorktree::Either | ExpectedWorktree::Staged
+                ) =>
+            {
+                ()
+            }
             _ => {
                 return Err(refuse(
                     "expected a complete observation of unstaged tracked changes",
@@ -414,6 +427,13 @@ fn capture_git_state(root: &Path, expectation: ExpectedWorktree) -> io::Result<(
     frame(&mut source, "diff", &diffs.analyzed);
     let mut working = framed("semctx:verification-working-state:v1");
     frame(&mut working, "tracked-diff", diffs.tracked);
+    if expectation == ExpectedWorktree::Staged {
+        require_no_replacement_refs(&root)?;
+    }
+    let mut head_tree_hash = framed("semctx:verification-repository-state:v1");
+    for entry in head_tree {
+        frame_entry(&mut head_tree_hash, &entry, entry.object);
+    }
     let indexed = finish(indexed);
     let state = json!({
         "headCommit": head,
@@ -422,7 +442,7 @@ fn capture_git_state(root: &Path, expectation: ExpectedWorktree) -> io::Result<(
         "contentStateHash": finish(content),
         "repositoryStateHash": finish(repository),
         "indexStateHash": indexed,
-        "headTreeHash": indexed,
+        "headTreeHash": finish(head_tree_hash),
     });
     Ok((state, diffs.analyzed.into_bytes()))
 }
@@ -441,6 +461,10 @@ pub fn capture_dirty_git_observation(root: &Path) -> io::Result<(Value, Vec<u8>)
 
 pub fn capture_recordable_git_observation(root: &Path) -> io::Result<(Value, Vec<u8>)> {
     capture_git_state(root, ExpectedWorktree::Either)
+}
+
+pub fn capture_staged_git_state(root: &Path) -> io::Result<Value> {
+    capture_git_state(root, ExpectedWorktree::Staged).map(|(state, _)| state)
 }
 
 fn require_no_replacement_refs(root: &Path) -> io::Result<()> {
