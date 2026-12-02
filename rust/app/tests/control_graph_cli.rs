@@ -5,7 +5,7 @@ use std::path::Path;
 use std::process::Command;
 
 #[test]
-fn control_graph_matches_indexed_and_refused_bun_envelopes_without_writes() {
+fn control_reads_match_indexed_and_refused_bun_envelopes_without_writes() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().join("repository");
     fs::create_dir(&root).unwrap();
@@ -44,40 +44,85 @@ fn control_graph_matches_indexed_and_refused_bun_envelopes_without_writes() {
                 .collect::<BTreeMap<_, _>>()
         })
     };
-    let compare = |terminal_status: &str, reason: Option<&str>| {
+    let compare = |args: &[&str], code: i32| {
         let before = bytes();
-        for flags in [&[][..], &["--json"][..]] {
-            let args = ["control", "graph"]
-                .into_iter()
-                .chain(flags.iter().copied())
-                .collect::<Vec<_>>();
-            let expected = reference(&args);
-            let actual = Command::new(env!("CARGO_BIN_EXE_semctx"))
-                .current_dir(&root)
-                .env("NO_COLOR", "1")
-                .env("PATH", &native_path)
-                .env("SEMCTX_LAUNCHER_TEST", "control graph must not call Bun")
-                .args(&args)
-                .output()
-                .unwrap();
-            assert!(expected.status.success(), "{args:?} {expected:?}");
-            assert!(actual.status.success(), "{args:?} {actual:?}");
-            assert_eq!(actual.stdout, expected.stdout);
-            assert_eq!(actual.stderr, expected.stderr);
-            if !flags.is_empty() {
-                let report: Value = serde_json::from_slice(&actual.stdout).unwrap();
-                assert_eq!(report["terminalStatus"], terminal_status);
-                if let Some(reason) = reason {
-                    assert_eq!(report["freshness"]["reasons"][0], reason);
-                    assert!(report["payload"].is_null());
-                } else {
-                    assert!(!report["payload"]["nodes"].as_array().unwrap().is_empty());
-                }
+        let expected = reference(args);
+        let actual = Command::new(env!("CARGO_BIN_EXE_semctx"))
+            .current_dir(&root)
+            .env("NO_COLOR", "1")
+            .env("PATH", &native_path)
+            .env("SEMCTX_LAUNCHER_TEST", "control reads must not call Bun")
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(expected.status.code(), Some(code), "{args:?} {expected:?}");
+        assert_eq!(actual.status.code(), Some(code), "{args:?} {actual:?}");
+        assert_eq!(actual.stdout, expected.stdout);
+        assert_eq!(actual.stderr, expected.stderr);
+        assert!(before == bytes(), "control read wrote to the workspace");
+        actual.stdout
+    };
+    let coordinate = "repo:mig:001.sql";
+    let compare_reports = |graph_status: &str, explanation_status: &str, reason: Option<&str>| {
+        compare(&["control", "graph"], 0);
+        let graph: Value =
+            serde_json::from_slice(&compare(&["control", "graph", "--json"], 0)).unwrap();
+        assert_eq!(graph["terminalStatus"], graph_status);
+        compare(&["control", "explain-why", coordinate], 0);
+        let explanation: Value = serde_json::from_slice(&compare(
+            &["control", "explain-why", coordinate, "--json"],
+            0,
+        ))
+        .unwrap();
+        assert_eq!(explanation["terminalStatus"], explanation_status);
+        if let Some(reason) = reason {
+            for report in [&graph, &explanation] {
+                assert_eq!(report["freshness"]["reasons"][0], reason);
+                assert!(report["payload"].is_null());
             }
-            assert!(before == bytes(), "control graph wrote to the workspace");
+        } else {
+            assert!(!graph["payload"]["nodes"].as_array().unwrap().is_empty());
+            assert_eq!(
+                explanation["payload"]["unknownReason"],
+                "rationale_not_authored"
+            );
+            assert_eq!(explanation["payload"]["maxDepth"], 8);
+            assert_eq!(explanation["payload"]["maxResults"], 100);
         }
     };
-    compare("refused", Some("REPOSITORY_NOT_INITIALIZED"));
+    compare_reports("refused", "refused", Some("REPOSITORY_NOT_INITIALIZED"));
+    compare(&["control", "explain-why", "--max-depth=101", "--json"], 1);
+    compare(
+        &[
+            "control",
+            "explain-why",
+            "migration",
+            "--max-depth=101",
+            "--json",
+        ],
+        1,
+    );
+    compare(
+        &[
+            "control",
+            "explain-why",
+            coordinate,
+            "--max-depth=101",
+            "--max-results=0",
+            "--json",
+        ],
+        1,
+    );
+    compare(
+        &[
+            "control",
+            "explain-why",
+            coordinate,
+            "--max-results=1.5",
+            "--json",
+        ],
+        1,
+    );
     fs::create_dir(&workspace).unwrap();
     fs::write(
         workspace.join("config.json"),
@@ -86,7 +131,7 @@ fn control_graph_matches_indexed_and_refused_bun_envelopes_without_writes() {
         ),
     )
     .unwrap();
-    compare("refused", Some("REPOSITORY_NOT_INDEXED"));
+    compare_reports("refused", "refused", Some("REPOSITORY_NOT_INDEXED"));
 
     let git = |args: &[&str]| {
         let output = Command::new("git")
@@ -112,8 +157,25 @@ fn control_graph_matches_indexed_and_refused_bun_envelopes_without_writes() {
     git(&["commit", "-qm", "fixture"]);
     let indexed = reference(&["index", "--record", "--json"]);
     assert!(indexed.status.success(), "{indexed:?}");
-    compare("success", None);
+    compare_reports("success", "empty", None);
+    compare(
+        &[
+            "control",
+            "explain-why",
+            coordinate,
+            "--max-depth=0x9",
+            "--max-results=1e2",
+            "--json",
+        ],
+        0,
+    );
+    let unknown: Value = serde_json::from_slice(&compare(
+        &["control", "explain-why", "semantic:missing", "--json"],
+        0,
+    ))
+    .unwrap();
+    assert_eq!(unknown["reasonCodes"][0], "COORDINATE_UNKNOWN");
 
     fs::write(schema, format!("{migration}-- changed after recording\n")).unwrap();
-    compare("refused", Some("SEMANTIC_LIFECYCLE_INVALID"));
+    compare_reports("refused", "refused", Some("SEMANTIC_LIFECYCLE_INVALID"));
 }

@@ -9,6 +9,7 @@ mod cli_readiness_refusal;
 mod context_artifacts;
 #[cfg(any(unix, windows))]
 mod context_prepare;
+mod control_explain_cli;
 mod control_graph_cli;
 #[cfg(all(feature = "native-only", any(unix, windows)))]
 mod doctor;
@@ -132,6 +133,10 @@ fn main() {
         }
         println!("{report}");
         process::exit(exit_code);
+    }
+
+    if let Some(code) = control_explain_cli::run(&args) {
+        process::exit(code);
     }
 
     if let Some(report) = control_graph_cli::run(&args) {

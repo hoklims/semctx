@@ -1,0 +1,112 @@
+use crate::{index_read, mcp_dispatch::control_explain, readiness};
+use semctx_canonical::canonical_json;
+use semctx_cli_args::parse_args;
+use serde_json::{Value, json};
+use std::ffi::OsString;
+use std::path::Path;
+
+pub(crate) fn run(args: &[OsString]) -> Option<i32> {
+    let utf8 = args
+        .iter()
+        .map(|arg| arg.to_str())
+        .collect::<Option<Vec<_>>>()?;
+    let args = parse_args(&utf8);
+    let ["control", "explain-why", rest @ ..] = args.positionals() else {
+        return None;
+    };
+    if !args.duplicate_flags().is_empty()
+        || args
+            .flags()
+            .iter()
+            .any(|(name, _)| !matches!(*name, "root" | "json" | "max-depth" | "max-results"))
+    {
+        return None;
+    }
+    let Some(source) = rest.first().filter(|source| !source.is_empty()) else {
+        return Some(refuse(
+            "usage: semctx control explain-why <qualified-id>",
+            None,
+        ));
+    };
+    let mut request = json!({"sourceId": source});
+    if !control_explain::valid_arguments(&request) {
+        return Some(refuse(
+            "explain-why id must be qualified",
+            Some(&json!({"sourceId": source})),
+        ));
+    }
+    for (flag, field, minimum, maximum) in [
+        ("max-depth", "maxDepth", 0, 100),
+        ("max-results", "maxResults", 1, 10_000),
+    ] {
+        if let Some(raw) = args.flag_string(flag) {
+            let Some(number) = integer(raw).filter(|number| (minimum..=maximum).contains(number))
+            else {
+                return Some(refuse(
+                    &format!("--{flag} must be an integer between {minimum} and {maximum}"),
+                    Some(&json!({"value": raw})),
+                ));
+            };
+            request[field] = json!(number);
+        }
+    }
+
+    let root = match args.flag_string("root") {
+        Some(root) if !root.is_empty() && !root.starts_with('-') => Path::new(root),
+        None => Path::new("."),
+        _ => return None,
+    };
+    if !readiness::ordinary_path(root) {
+        return None;
+    }
+    let report = control_explain::report(root, &request)?;
+    let output = if args.flag_bool("json") {
+        canonical_json(&report).ok()?
+    } else {
+        let terminal = report["terminalStatus"].as_str()?;
+        let count = if report["payload"].is_null() {
+            0
+        } else {
+            report["payload"]["rationaleIds"].as_array()?.len()
+        };
+        format!("{terminal}: {count} authored rationale(s)")
+    };
+    println!("{output}");
+    Some(0)
+}
+
+fn refuse(message: &str, details: Option<&Value>) -> i32 {
+    let color = index_read::color_enabled();
+    let label = index_read::paint("ERROR", 31, color);
+    eprintln!("{label} [INVALID_TASK_INPUT] {message}");
+    if let Some(details) = details {
+        println!("{}", index_read::paint(&format!("{details:#}"), 2, color));
+    }
+    1
+}
+
+fn integer(raw: &str) -> Option<u64> {
+    let raw = raw.trim_matches(|c| {
+        matches!(c, '\t'..='\r' | ' ' | '\u{00a0}' | '\u{1680}' | '\u{2000}'..='\u{200a}'
+            | '\u{2028}' | '\u{2029}' | '\u{202f}' | '\u{205f}' | '\u{3000}' | '\u{feff}')
+    });
+    let bases = match raw.as_bytes() {
+        [b'0', b'x' | b'X', ..] => Some(16),
+        [b'0', b'o' | b'O', ..] => Some(8),
+        [b'0', b'b' | b'B', ..] => Some(2),
+        _ => None,
+    };
+    if let Some(radix) = bases {
+        let digits = &raw[2..];
+        if !digits.chars().all(|digit| digit.is_digit(radix)) {
+            return None;
+        }
+        return u64::from_str_radix(digits, radix).ok();
+    }
+    let number: f64 = if raw.is_empty() {
+        0.0
+    } else {
+        raw.parse().ok()?
+    };
+    (number.fract() == 0.0 && (0.0..=10_000.0).contains(&number)).then_some(number as u64)
+}
