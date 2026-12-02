@@ -1,0 +1,217 @@
+use std::io::ErrorKind;
+use std::path::Path;
+
+use semctx_config_projection::{ConfigProjection, project_config};
+use serde_json::{Value, json};
+
+use super::{ObservedModel, parse_document, string, values};
+use crate::{index_read, index_record};
+
+pub(crate) fn report(root: &Path, raw_id: &str) -> Option<Value> {
+    let id = bounded_change_id(raw_id)?;
+    let observed = match ObservedModel::read(root) {
+        Ok(model) => model,
+        Err(error) => return error.report(),
+    };
+    if !observed.model.changes.contains_key(&id) {
+        return observed
+            .still_matches(root)
+            .then(|| json!({"readinessError":"INVALID_TASK_INPUT"}));
+    }
+    let (versioned, evidence) = admitted_semantics(&observed, &id)?;
+    let baseline_missing = || {
+        root.join(".semctx/verification-state.json")
+            .symlink_metadata()
+            .is_err_and(|error| error.kind() == ErrorKind::NotFound)
+    };
+    if !baseline_missing() {
+        return None;
+    }
+    let git = semctx_verification_state_native::capture_recordable_git_observation(root).ok()?;
+    if !git.1.is_empty() {
+        return None;
+    }
+    let head = git.0["headCommit"].as_str()?;
+    for document in [&versioned["changes"][0], &versioned["nodes"][0]] {
+        let name = document["sourceRefs"][0]["file"].as_str()?;
+        let (_, source) = observed
+            .inputs
+            .versioned
+            .iter()
+            .find(|(path, _)| path == name)?;
+        require_committed_source(root, head, name, source)?;
+    }
+
+    let capture = semctx_sql_index::capture(root).ok()?;
+    let ConfigProjection::Parsed(default) = project_config(include_str!(
+        "../../../../packages/core/src/config-defaults-v1.json"
+    )) else {
+        return None;
+    };
+    let mut config = capture["config"].clone();
+    config.as_object_mut()?.shift_remove("repositoryRoot");
+    if config != default.into_json()
+        || !capture["files"]
+            .as_array()?
+            .iter()
+            .all(|file| string(file, "relPath").ends_with(".sql"))
+    {
+        return None;
+    }
+    let snapshot = semctx_index_snapshot::read_checkpointed_index_health_snapshot(root).ok()?;
+    let control: Value = serde_json::from_str(snapshot.control_index_snapshot.as_deref()?).ok()?;
+    let captured_at = control["capturedAt"]
+        .as_str()
+        .filter(|value| index_read::canonical_recorded_time(value))?;
+    let version = index_read::tool_version()?;
+    let reconstructed = semctx_sql_index::reconstruct_authored_clean_index(
+        root,
+        &capture,
+        captured_at,
+        &version,
+        &versioned,
+    )
+    .ok()?;
+    if git.0["headCommit"] != reconstructed.seal["indexedHeadCommit"] {
+        return None;
+    }
+    let rows = index_record::check_rebuilt_index(root, &reconstructed).ok()?;
+    let underlying = index_record::verify_worktree(root, &git, &capture, &rows)
+        .ok()?
+        .report;
+    if underlying["verdict"] != "PASS" {
+        return None;
+    }
+    let proved = evidence["status"] == "tested";
+    let finding = (!proved).then(|| json!({
+        "kind":"required_evidence_pending", "severity":"warn",
+        "message": format!("required evidence \"{}\" is not yet proven (status: proposed)", evidence["id"].as_str().unwrap_or_default()),
+        "refs":[evidence["id"]]
+    }));
+    let state = json!({
+        "id":evidence["id"], "statement":evidence["statement"],
+        "proved":proved, "status":evidence["status"],
+    });
+    let report = json!({
+        "schemaVersion": 1, "changeId": id, "lifecycle": "active",
+        "verdict": if proved { "VERIFIED" } else { "PARTIAL" },
+        "underlying": underlying, "preserved": [],
+        "provedEvidence": if proved { vec![state.clone()] } else { vec![] },
+        "pendingEvidence": if proved { vec![] } else { vec![state] },
+        "openUnknowns": [], "stale": [], "findings": finding.into_iter().collect::<Vec<_>>(),
+    });
+    (semctx_verification_state_native::capture_recordable_git_observation(root).ok()? == git
+        && semctx_sql_index::capture(root).ok()? == capture
+        && index_record::check_rebuilt_index(root, &reconstructed).ok()? == rows
+        && observed.still_matches(root)
+        && baseline_missing())
+    .then_some(report)
+}
+
+fn require_committed_source(root: &Path, head: &str, path: &str, source: &str) -> Option<()> {
+    let output = semctx_git_observation::git_object_output(
+        root,
+        &[
+            "--no-lazy-fetch",
+            "--literal-pathspecs",
+            "ls-tree",
+            "-r",
+            "-z",
+            "--full-tree",
+            head,
+            "--",
+            path,
+        ],
+        512,
+    )
+    .ok()?;
+    if !output.status.success() || !output.stderr.is_empty() {
+        return None;
+    }
+    let record = std::str::from_utf8(&output.stdout)
+        .ok()?
+        .strip_suffix('\0')?;
+    let (header, listed_path) = record.split_once('\t')?;
+    let fields = header.split(' ').collect::<Vec<_>>();
+    let [mode, "blob", object] = fields.as_slice() else {
+        return None;
+    };
+    if listed_path != path
+        || !matches!(*mode, "100644" | "100755")
+        || object.len() != head.len()
+        || !object
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        return None;
+    }
+    let bytes = semctx_git_observation::read_local_git_blob(root, object, source.len() + 1).ok()?;
+    (bytes == source.as_bytes()).then_some(())
+}
+
+fn bounded_change_id(raw: &str) -> Option<String> {
+    let edge = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit();
+    let valid = |part: &str| {
+        part.bytes().next().is_some_and(edge)
+            && part.bytes().last().is_some_and(edge)
+            && part.bytes().all(|byte| edge(byte) || byte == b'-')
+    };
+    if let Some(body) = raw.strip_prefix("change.") {
+        return body.split('.').all(valid).then(|| raw.to_owned());
+    }
+    let kind = raw.split_once('.').map(|(prefix, _)| prefix);
+    if matches!(
+        kind,
+        Some("goal" | "invariant" | "decision" | "assumption" | "evidence" | "proof" | "unknown")
+    ) {
+        return None;
+    }
+    raw.split('.').all(valid).then(|| format!("change.{raw}"))
+}
+
+fn admitted_semantics(observed: &ObservedModel, id: &str) -> Option<(Value, Value)> {
+    observed.inputs.active.as_ref()?;
+    let mut declarations = Vec::new();
+    for (name, source) in &observed.inputs.versioned {
+        declarations.extend(parse_document(name, source)?);
+    }
+    let mut evidence = None;
+    let mut change = None;
+    for (is_change, item) in declarations {
+        match (is_change, item["kind"].as_str()) {
+            (true, _) if change.is_none() => change = Some(item),
+            (false, Some("evidence")) if evidence.is_none() => evidence = Some(item),
+            _ => return None,
+        }
+    }
+    let evidence = evidence?;
+    let change = change?;
+    let mut selected = observed.model.changes.get(id)?.clone();
+    let mut comparable = change.clone();
+    selected.as_object_mut()?.shift_remove("sourceRefs");
+    comparable.as_object_mut()?.shift_remove("sourceRefs");
+    if selected != comparable
+        || change["lifecycle"] != "active"
+        || change["requiresEvidence"] != json!([evidence["id"]])
+        || !matches!(evidence["status"].as_str(), Some("tested" | "proposed"))
+        || !string(&evidence, "id").starts_with("evidence.")
+        || [
+            "serves",
+            "preserves",
+            "openUnknowns",
+            "repositoryLinks",
+            "tags",
+        ]
+        .iter()
+        .any(|key| values(&change, key).next().is_some())
+        || ["relations", "repositoryLinks", "tags"]
+            .iter()
+            .any(|key| values(&evidence, key).next().is_some())
+    {
+        return None;
+    }
+    Some((
+        json!({"nodes":[evidence],"changes":[change],"refinementRelations":[]}),
+        evidence,
+    ))
+}

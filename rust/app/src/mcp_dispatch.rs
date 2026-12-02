@@ -57,6 +57,7 @@ fn serve_stdio() -> io::Result<()> {
                 "semctx_prepare_task" => Tool::PrepareTask,
                 "semctx_verify_change" => Tool::VerifyChange,
                 "semctx_semantic_check" => Tool::SemanticCheck,
+                "semctx_change_verify" => Tool::ChangeVerify,
                 "semctx_semantic_slice" => Tool::SemanticSlice,
                 "semctx_semantic_inspect" => Tool::SemanticInspect,
                 "semctx_setup" => Tool::Setup,
@@ -77,6 +78,7 @@ enum Tool {
     Inspect,
     PrepareTask,
     SemanticCheck,
+    ChangeVerify,
     SemanticSlice,
     SemanticInspect,
     Setup,
@@ -102,8 +104,12 @@ fn call(
     if !input_within_public_budget(arguments)
         || (tool == Tool::IndexHealth && !valid_health_arguments(arguments))
         || (tool == Tool::Inspect && !valid_inspect_arguments(arguments))
-        || (tool == Tool::SemanticInspect
-            && arguments["id"].as_str().is_none_or(str::is_empty))
+        || (tool == Tool::SemanticInspect && arguments["id"].as_str().is_none_or(str::is_empty))
+        || (tool == Tool::ChangeVerify
+            && (arguments["changeId"].as_str().is_none_or(str::is_empty)
+                || arguments
+                    .get("gitDiff")
+                    .is_some_and(|diff| !diff.is_string())))
         || (tool == Tool::SemanticSlice && !valid_slice_arguments(arguments))
         || (tool == Tool::PrepareTask && !valid_prepare_task_arguments(arguments))
         || (tool == Tool::Setup
@@ -176,6 +182,33 @@ fn call(
     }
     if tool == Tool::Inspect {
         return inspect_result(root, arguments);
+    }
+    if tool == Tool::ChangeVerify {
+        if arguments.get("gitDiff").is_some() {
+            return error_result("UNSUPPORTED", "Operation is unsupported");
+        }
+        let request = json!({"changeId": arguments["changeId"]});
+        return match bounded_report(
+            "preview_change_verify",
+            root,
+            &request,
+            budget,
+            MCP_RESULT_MAX_BYTES,
+            cancellation,
+        ) {
+            Ok(report) if report.is_null() => {
+                error_result("UNSUPPORTED", "Operation is unsupported")
+            }
+            Ok(report) if report["readinessError"] == "INVALID_TASK_INPUT" => {
+                error_result("INVALID_TASK_INPUT", "Tool input is invalid")
+            }
+            Ok(report) if report["readinessError"] == "CONFIG_INVALID" => {
+                error_result("CONFIG_INVALID", "Semctx configuration is invalid")
+            }
+            Ok(report) => ordinary_result(report),
+            Err(error) if error.kind() == io::ErrorKind::FileTooLarge => response_too_large(),
+            Err(_) => internal_error(),
+        };
     }
     if tool == Tool::SemanticInspect {
         let request = json!({"id":arguments["id"]});

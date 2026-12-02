@@ -8842,5 +8842,1075 @@
         ]
       }
     }
+  },
+  {
+    "name": "semctx_change_verify",
+    "title": "Verify a change contract (composed)",
+    "description": "Compose semctx_verify_change with the change contract: run the deterministic impact analysis, then check preserved invariants, required evidence, open unknowns and stale links. Returns VERIFIED / PARTIAL / BLOCKED / STALE — never more optimistic than the data, and never turns PARTIAL into VERIFIED on its own (running tests and updating evidence status is your job). Use after editing and after semctx_verify_change.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "repositoryRoot": {
+          "description": "absolute repository root; required on every call so plugin-cache launch directories cannot become implicit targets",
+          "type": "string",
+          "minLength": 1
+        },
+        "changeId": {
+          "description": "the change contract to verify",
+          "type": "string",
+          "minLength": 1
+        },
+        "gitDiff": {
+          "description": "a unified diff; if omitted, the current 'git diff HEAD' is used",
+          "type": "string"
+        }
+      },
+      "required": [
+        "repositoryRoot",
+        "changeId"
+      ],
+      "$schema": "https://json-schema.org/draft/2020-12/schema"
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "schemaVersion": {
+          "description": "Change-verification schema version.",
+          "type": "number",
+          "const": 1
+        },
+        "changeId": {
+          "description": "Verified change identifier.",
+          "type": "string"
+        },
+        "lifecycle": {
+          "description": "Current change lifecycle.",
+          "type": "string"
+        },
+        "verdict": {
+          "description": "Composed semantic verdict.",
+          "type": "string",
+          "enum": [
+            "VERIFIED",
+            "PARTIAL",
+            "BLOCKED",
+            "STALE"
+          ]
+        },
+        "underlying": {
+          "description": "Underlying Plane-A verify report.",
+          "type": "object",
+          "properties": {
+            "analysisAdmission": {
+              "description": "Opt-in qualified static analysis admission; independent freshness, coverage and runtime proof obligations.",
+              "type": "object",
+              "properties": {
+                "schemaVersion": {
+                  "type": "number",
+                  "const": 1
+                },
+                "profile": {
+                  "type": "string",
+                  "const": "public-monorepo-static-v1"
+                },
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "admitted",
+                    "rejected"
+                  ]
+                },
+                "identity": {
+                  "type": "object",
+                  "properties": {
+                    "source": {
+                      "type": "string",
+                      "pattern": "^sha256:[a-f0-9]{64}$"
+                    },
+                    "sourceCommits": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "pattern": "^(?:[a-f0-9]{40}|[a-f0-9]{64})$"
+                      }
+                    },
+                    "baseCommit": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "pattern": "^(?:[a-f0-9]{40}|[a-f0-9]{64})$"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "diff": {
+                      "type": "string",
+                      "pattern": "^sha256:[a-f0-9]{64}$"
+                    },
+                    "config": {
+                      "type": "string",
+                      "pattern": "^sha256:[a-f0-9]{64}$"
+                    },
+                    "analyzer": {
+                      "type": "string",
+                      "pattern": "^sha256:[a-f0-9]{64}$"
+                    },
+                    "indexSnapshot": {
+                      "type": "string",
+                      "pattern": "^sha256:[a-f0-9]{64}$"
+                    }
+                  },
+                  "required": [
+                    "source",
+                    "sourceCommits",
+                    "baseCommit",
+                    "diff",
+                    "config",
+                    "analyzer",
+                    "indexSnapshot"
+                  ],
+                  "additionalProperties": false
+                },
+                "binding": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "valid",
+                        "invalid",
+                        "absent"
+                      ]
+                    },
+                    "reasons": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  },
+                  "required": [
+                    "status",
+                    "reasons"
+                  ],
+                  "additionalProperties": false
+                },
+                "indexFreshness": {
+                  "type": "object",
+                  "properties": {
+                    "verdict": {
+                      "type": "string",
+                      "enum": [
+                        "FRESH",
+                        "DIRTY_KNOWN",
+                        "STALE",
+                        "UNSEALED"
+                      ]
+                    },
+                    "reasons": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  },
+                  "required": [
+                    "verdict",
+                    "reasons"
+                  ],
+                  "additionalProperties": false
+                },
+                "checkFreshness": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "current",
+                        "changed"
+                      ]
+                    },
+                    "reasons": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  },
+                  "required": [
+                    "status",
+                    "reasons"
+                  ],
+                  "additionalProperties": false
+                },
+                "controlFreshness": {
+                  "type": "object",
+                  "properties": {
+                    "verdict": {
+                      "type": "string",
+                      "enum": [
+                        "FRESH",
+                        "DIRTY_KNOWN",
+                        "STALE",
+                        "UNSEALED"
+                      ]
+                    },
+                    "reasons": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  },
+                  "required": [
+                    "verdict",
+                    "reasons"
+                  ],
+                  "additionalProperties": false
+                },
+                "repositoryCoverage": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "complete",
+                        "partial",
+                        "insufficient"
+                      ]
+                    },
+                    "files": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "path": {
+                            "type": "string"
+                          },
+                          "status": {
+                            "type": "string",
+                            "enum": [
+                              "analyzed",
+                              "excluded",
+                              "unsupported",
+                              "failed",
+                              "missing"
+                            ]
+                          },
+                          "reasons": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          }
+                        },
+                        "required": [
+                          "path",
+                          "status",
+                          "reasons"
+                        ],
+                        "additionalProperties": false
+                      }
+                    }
+                  },
+                  "required": [
+                    "status",
+                    "files"
+                  ],
+                  "additionalProperties": false
+                },
+                "changeCoverage": {
+                  "type": "object",
+                  "properties": {
+                    "expected": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "analyzed": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "files": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "path": {
+                            "type": "string"
+                          },
+                          "status": {
+                            "type": "string",
+                            "enum": [
+                              "analyzed",
+                              "excluded",
+                              "unsupported",
+                              "failed",
+                              "missing"
+                            ]
+                          },
+                          "reasons": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          }
+                        },
+                        "required": [
+                          "path",
+                          "status",
+                          "reasons"
+                        ],
+                        "additionalProperties": false
+                      }
+                    }
+                  },
+                  "required": [
+                    "expected",
+                    "analyzed",
+                    "files"
+                  ],
+                  "additionalProperties": false
+                },
+                "reasons": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "limitations": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "proofObligations": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string"
+                      },
+                      "status": {
+                        "type": "string",
+                        "const": "not_observed"
+                      },
+                      "observation": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "status",
+                      "observation"
+                    ],
+                    "additionalProperties": false
+                  }
+                }
+              },
+              "required": [
+                "schemaVersion",
+                "profile",
+                "status",
+                "identity",
+                "binding",
+                "indexFreshness",
+                "checkFreshness",
+                "controlFreshness",
+                "repositoryCoverage",
+                "changeCoverage",
+                "reasons",
+                "limitations",
+                "proofObligations"
+              ],
+              "additionalProperties": false
+            },
+            "schemaVersion": {
+              "description": "Verify-report schema version.",
+              "type": "number",
+              "const": 1
+            },
+            "verdict": {
+              "description": "Overall deterministic verdict.",
+              "type": "string",
+              "enum": [
+                "PASS",
+                "WARN",
+                "BLOCK"
+              ]
+            },
+            "base": {
+              "description": "Requested base ref, if any.",
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "head": {
+              "description": "Analyzed head commit.",
+              "type": "string"
+            },
+            "mergeBase": {
+              "description": "Resolved merge-base commit.",
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "range": {
+              "description": "Human-readable analyzed Git range.",
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "changedFiles": {
+              "description": "Changed repository files.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "changedSymbols": {
+              "description": "Changed symbols.",
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "description": "Stable symbol identifier.",
+                    "type": "string"
+                  },
+                  "name": {
+                    "description": "Symbol name.",
+                    "type": "string"
+                  },
+                  "kind": {
+                    "description": "Symbol kind.",
+                    "type": "string"
+                  },
+                  "file": {
+                    "description": "Optional repository-relative file.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "id",
+                  "name",
+                  "kind"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "impactedContracts": {
+              "description": "Impacted contract claims.",
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "statement": {
+                    "description": "Claim statement.",
+                    "type": "string"
+                  },
+                  "kind": {
+                    "description": "Claim kind.",
+                    "type": "string"
+                  },
+                  "verificationStatus": {
+                    "description": "Claim verification status.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "statement",
+                  "kind",
+                  "verificationStatus"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "impactedInvariants": {
+              "description": "Impacted invariant claims.",
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "statement": {
+                    "description": "Claim statement.",
+                    "type": "string"
+                  },
+                  "kind": {
+                    "description": "Claim kind.",
+                    "type": "string"
+                  },
+                  "verificationStatus": {
+                    "description": "Claim verification status.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "statement",
+                  "kind",
+                  "verificationStatus"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "recommendedTests": {
+              "description": "Recommended tests.",
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "description": "Test name.",
+                    "type": "string"
+                  },
+                  "file": {
+                    "description": "Optional test file.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "contradictions": {
+              "description": "Contradicted or deprecated claims.",
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "statement": {
+                    "description": "Claim statement.",
+                    "type": "string"
+                  },
+                  "kind": {
+                    "description": "Claim kind.",
+                    "type": "string"
+                  },
+                  "verificationStatus": {
+                    "description": "Claim verification status.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "statement",
+                  "kind",
+                  "verificationStatus"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "unknowns": {
+              "description": "Remaining analysis unknowns.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "findings": {
+              "description": "Verification findings.",
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "rule": {
+                    "description": "Triggered blocking-rule identifier.",
+                    "type": "string"
+                  },
+                  "tier": {
+                    "description": "Rule enforcement tier.",
+                    "type": "string",
+                    "enum": [
+                      "strict",
+                      "advisory"
+                    ]
+                  },
+                  "severity": {
+                    "description": "Finding severity.",
+                    "type": "string",
+                    "enum": [
+                      "warn",
+                      "block"
+                    ]
+                  },
+                  "message": {
+                    "description": "Finding explanation.",
+                    "type": "string"
+                  },
+                  "nodeIds": {
+                    "description": "Repository nodes supporting the finding.",
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "locations": {
+                    "description": "Concrete source locations.",
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "file": {
+                          "description": "Repository-relative file.",
+                          "type": "string"
+                        },
+                        "line": {
+                          "description": "Optional source line.",
+                          "type": "integer",
+                          "exclusiveMinimum": 0,
+                          "maximum": 9007199254740991
+                        }
+                      },
+                      "required": [
+                        "file"
+                      ],
+                      "additionalProperties": false
+                    }
+                  }
+                },
+                "required": [
+                  "rule",
+                  "tier",
+                  "severity",
+                  "message",
+                  "nodeIds",
+                  "locations"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "impactedConsumers": {
+              "description": "Optional consumer impact details.",
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "symbol": {
+                    "description": "Impacted exported symbol.",
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "description": "Stable symbol identifier.",
+                        "type": "string"
+                      },
+                      "name": {
+                        "description": "Symbol name.",
+                        "type": "string"
+                      },
+                      "kind": {
+                        "description": "Symbol kind.",
+                        "type": "string"
+                      },
+                      "file": {
+                        "description": "Optional repository-relative file.",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "name",
+                      "kind"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "consumers": {
+                    "description": "In-repository consumers.",
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "description": "Stable symbol identifier.",
+                          "type": "string"
+                        },
+                        "name": {
+                          "description": "Symbol name.",
+                          "type": "string"
+                        },
+                        "kind": {
+                          "description": "Symbol kind.",
+                          "type": "string"
+                        },
+                        "file": {
+                          "description": "Optional repository-relative file.",
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "name",
+                        "kind"
+                      ],
+                      "additionalProperties": false
+                    }
+                  }
+                },
+                "required": [
+                  "symbol",
+                  "consumers"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "coChangedFiles": {
+              "description": "Optional historical co-change signal.",
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "file": {
+                    "description": "Changed file.",
+                    "type": "string"
+                  },
+                  "coChanged": {
+                    "description": "Historical co-change evidence.",
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "file": {
+                          "description": "Historically co-changing file.",
+                          "type": "string"
+                        },
+                        "commits": {
+                          "description": "Supporting commit count.",
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        }
+                      },
+                      "required": [
+                        "file",
+                        "commits"
+                      ],
+                      "additionalProperties": false
+                    }
+                  }
+                },
+                "required": [
+                  "file",
+                  "coChanged"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "summary": {
+              "description": "Finding counts.",
+              "type": "object",
+              "properties": {
+                "blockCount": {
+                  "description": "Blocking finding count.",
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "warnCount": {
+                  "description": "Warning finding count.",
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                }
+              },
+              "required": [
+                "blockCount",
+                "warnCount"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "schemaVersion",
+            "verdict",
+            "base",
+            "head",
+            "mergeBase",
+            "range",
+            "changedFiles",
+            "changedSymbols",
+            "impactedContracts",
+            "impactedInvariants",
+            "recommendedTests",
+            "contradictions",
+            "unknowns",
+            "findings",
+            "summary"
+          ],
+          "additionalProperties": false
+        },
+        "preserved": {
+          "description": "Preserved invariant evaluations.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "description": "Invariant identifier.",
+                "type": "string"
+              },
+              "statement": {
+                "description": "Invariant statement.",
+                "type": "string"
+              },
+              "critical": {
+                "description": "Whether the invariant is critical.",
+                "type": "boolean"
+              },
+              "state": {
+                "description": "Preservation state.",
+                "type": "string",
+                "enum": [
+                  "proved",
+                  "unproven",
+                  "untouched",
+                  "contradicted",
+                  "missing"
+                ]
+              },
+              "footprint": {
+                "description": "Repository-coordinate footprint.",
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": [
+              "id",
+              "statement",
+              "critical",
+              "state",
+              "footprint"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "provedEvidence": {
+          "description": "Proven evidence.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "description": "Evidence identifier.",
+                "type": "string"
+              },
+              "statement": {
+                "description": "Evidence statement.",
+                "type": "string"
+              },
+              "proved": {
+                "description": "Whether evidence is proven.",
+                "type": "boolean"
+              },
+              "status": {
+                "description": "Evidence status.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "statement",
+              "proved",
+              "status"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "pendingEvidence": {
+          "description": "Pending evidence.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "description": "Evidence identifier.",
+                "type": "string"
+              },
+              "statement": {
+                "description": "Evidence statement.",
+                "type": "string"
+              },
+              "proved": {
+                "description": "Whether evidence is proven.",
+                "type": "boolean"
+              },
+              "status": {
+                "description": "Evidence status or missing.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "statement",
+              "proved",
+              "status"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "openUnknowns": {
+          "description": "Open unknowns.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "description": "Unknown identifier.",
+                "type": "string"
+              },
+              "statement": {
+                "description": "Unknown statement.",
+                "type": "string"
+              },
+              "critical": {
+                "description": "Whether the unknown is critical.",
+                "type": "boolean"
+              },
+              "present": {
+                "description": "Whether it exists in the model.",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "id",
+              "statement",
+              "critical",
+              "present"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "stale": {
+          "description": "Staleness findings.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "description": "Finding kind.",
+                "type": "string"
+              },
+              "severity": {
+                "description": "Finding severity.",
+                "type": "string",
+                "enum": [
+                  "warn",
+                  "block",
+                  "stale"
+                ]
+              },
+              "message": {
+                "description": "Finding message.",
+                "type": "string"
+              },
+              "refs": {
+                "description": "Related identifiers.",
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": [
+              "kind",
+              "severity",
+              "message",
+              "refs"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "findings": {
+          "description": "All semantic findings.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "description": "Finding kind.",
+                "type": "string"
+              },
+              "severity": {
+                "description": "Finding severity.",
+                "type": "string",
+                "enum": [
+                  "warn",
+                  "block",
+                  "stale"
+                ]
+              },
+              "message": {
+                "description": "Finding message.",
+                "type": "string"
+              },
+              "refs": {
+                "description": "Related identifiers.",
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": [
+              "kind",
+              "severity",
+              "message",
+              "refs"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "changeId",
+        "lifecycle",
+        "verdict",
+        "underlying",
+        "preserved",
+        "provedEvidence",
+        "pendingEvidence",
+        "openUnknowns",
+        "stale",
+        "findings"
+      ],
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "_meta": {
+      "ui": {
+        "visibility": [
+          "model"
+        ]
+      }
+    }
   }
 ]

@@ -528,7 +528,7 @@ fn check_baseline(baseline: Option<&[u8]>, current: &Value) -> Result<(), Failur
     Ok(())
 }
 
-fn canonical_recorded_time(stamp: &str) -> bool {
+pub(crate) fn canonical_recorded_time(stamp: &str) -> bool {
     let bytes = stamp.as_bytes();
     if bytes.len() != 24
         || !bytes.iter().enumerate().all(|(index, byte)| match index {

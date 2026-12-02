@@ -31,9 +31,10 @@ pub fn analysis_input_hash(capture: &Value) -> Result<String, Box<dyn std::error
 }
 
 #[derive(Clone, Copy)]
-enum PublicationMode {
+enum PublicationMode<'a> {
     Ordinary,
     Setup,
+    AuthoredClean(&'a Value),
 }
 
 pub fn capture_for_setup(
@@ -100,6 +101,22 @@ pub fn prepare_setup_index(
     )
 }
 
+pub fn reconstruct_authored_clean_index(
+    root: &Path,
+    capture: &Value,
+    captured_at: &str,
+    tool_version: &str,
+    normalized_model: &Value,
+) -> Result<PreparedIndex, Box<dyn std::error::Error>> {
+    prepare(
+        root,
+        capture,
+        captured_at,
+        tool_version,
+        PublicationMode::AuthoredClean(normalized_model),
+    )
+}
+
 struct Analysis {
     inputs: Value,
     rows: Value,
@@ -108,7 +125,7 @@ struct Analysis {
 fn analyze(
     root: &Path,
     capture: &Value,
-    mode: PublicationMode,
+    mode: PublicationMode<'_>,
 ) -> Result<Analysis, Box<dyn std::error::Error>> {
     acquire::require_empty_workspace_projection(root, root)?;
     let repository_root = capture["config"]["repositoryRoot"]
@@ -167,14 +184,14 @@ fn prepare(
     capture: &Value,
     captured_at: &str,
     tool_version: &str,
-    mode: PublicationMode,
+    mode: PublicationMode<'_>,
 ) -> Result<PreparedIndex, Box<dyn std::error::Error>> {
     require_no_replacement_refs(root)?;
     let Analysis { mut inputs, rows } = analyze(root, capture, mode)?;
     let git_status: Vec<u8> = serde_json::from_value(capture["gitStatus"].clone())?;
     let tracked_patch: Vec<u8> = serde_json::from_value(capture["trackedPatch"].clone())?;
     let observation = match mode {
-        PublicationMode::Ordinary => {
+        PublicationMode::Ordinary | PublicationMode::AuthoredClean(_) => {
             observe_markdown_publication_git(root, &git_status, &tracked_patch, |path, object| {
                 acquire::read_ordinary_markdown_base(root, path, object)
             })
@@ -206,6 +223,13 @@ fn prepare(
             acquire::read_ordinary_markdown_base(root, path, object)
         }),
         PublicationMode::Setup => prepare_setup_publication(root, input),
+        PublicationMode::AuthoredClean(normalized_model) => {
+            semctx_index_publication::reconstruct_authored_clean_binding(
+                root,
+                input,
+                normalized_model,
+            )
+        }
     }
     .map_err(|_| "unsupported index publication inputs")?;
     let mut metadata: BTreeMap<String, String> =

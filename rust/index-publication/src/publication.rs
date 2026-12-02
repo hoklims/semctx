@@ -135,7 +135,7 @@ pub(crate) fn hash_bytes(domain: &str, bytes: &[u8]) -> String {
 }
 
 pub fn prepare_publication(root: &Path, input: PublicationInput) -> Result<Publication, SealError> {
-    prepare(root, input, observe_publication_git)
+    prepare(root, input, observe_publication_git, observe_empty_model)
 }
 
 pub fn prepare_markdown_publication(
@@ -143,22 +143,46 @@ pub fn prepare_markdown_publication(
     input: PublicationInput,
     read_ordinary_markdown_base: impl FnMut(&str, &str) -> Option<Vec<u8>>,
 ) -> Result<Publication, SealError> {
-    prepare(root, input, |root, status, diff| {
-        observe_markdown_publication_git(root, status, diff, read_ordinary_markdown_base)
-    })
+    prepare(
+        root,
+        input,
+        |root, status, diff| {
+            observe_markdown_publication_git(root, status, diff, read_ordinary_markdown_base)
+        },
+        observe_empty_model,
+    )
 }
 
 pub fn prepare_setup_publication(
     root: &Path,
     input: PublicationInput,
 ) -> Result<Publication, SealError> {
-    prepare(root, input, observe_setup_publication_git)
+    prepare(
+        root,
+        input,
+        observe_setup_publication_git,
+        observe_empty_model,
+    )
+}
+
+pub fn reconstruct_authored_clean_binding(
+    root: &Path,
+    input: PublicationInput,
+    normalized_model: &Value,
+) -> Result<Publication, SealError> {
+    if !input.tracked_patch.is_empty() || observe_clean_status(&input.git_status).is_err() {
+        return Err(SealError::UnsupportedEvidence);
+    }
+    prepare(root, input, observe_publication_git, |_| {
+        domain_hash("semantic-model", normalized_model)
+    })
 }
 
 fn prepare(
     root: &Path,
     input: PublicationInput,
     observe: impl FnOnce(&Path, &[u8], &[u8]) -> Result<PublicationGit, SealError>,
+    model_hash: impl FnOnce(&Path) -> Result<String, SealError>,
 ) -> Result<Publication, SealError> {
     let PublicationInput {
         captured_at,
@@ -187,7 +211,7 @@ fn prepare(
         head_commit,
         working_diff_hash,
     } = observe(&canonical_root, &git_status, &tracked_patch)?;
-    let semantic_model_hash = observe_empty_model(&canonical_root)?;
+    let semantic_model_hash = model_hash(&canonical_root)?;
     let repository_root = canonical_root
         .to_str()
         .ok_or(SealError::UnsupportedEvidence)?
