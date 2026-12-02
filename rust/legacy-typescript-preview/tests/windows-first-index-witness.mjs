@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync, version, which } from "bun";
 import { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
@@ -121,7 +121,10 @@ try {
   }
   writeFileSync(join(root, "src", "math.ts"), "export function total(): number { return 73; }\n");
   refuse(firstFlags);
-  writeFileSync(join(root, "src", "math.ts"), fixtures.get("src/math.ts"));
+  const cleanSource = join(root, "src", "math.ts");
+  writeFileSync(cleanSource, fixtures.get("src/math.ts"));
+  const previousDay = new Date(Date.now() - 86400000);
+  utimesSync(cleanSource, previousDay, previousDay);
   const clean = files(snapshot(root));
 
   const attempt = flags => {

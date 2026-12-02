@@ -7,7 +7,7 @@ use semctx_index_publication::{
 use semctx_index_write::{FirstIndexWorkspace, IndexSnapshot, SCHEMA_VERSION};
 use semctx_legacy_ts_observe::observation::{Request, observe};
 use semctx_sql_index::PreparedIndex;
-use semctx_verification_state_native::capture_recordable_git_observation;
+use semctx_verification_state_native::capture_clean_git_state;
 use serde_json::{Value, json};
 use std::error::Error;
 use std::ffi::OsString;
@@ -204,7 +204,7 @@ fn publish(
 }
 
 fn capture_clean_git(root: &Path) -> Result<(Value, Vec<u8>), Box<dyn Error>> {
-    let (state, patch) = capture_recordable_git_observation(root)?;
+    let state = capture_clean_git_state(root)?;
     let status = semctx_git_observation::git_object_output(
         root,
         &[
@@ -221,8 +221,7 @@ fn capture_clean_git(root: &Path) -> Result<(Value, Vec<u8>), Box<dyn Error>> {
         ],
         1024 * 1024,
     )?;
-    if !patch.is_empty()
-        || !status.status.success()
+    if !status.status.success()
         || !status.stderr.is_empty()
         || state["headCommit"]
             != observe_clean_status(&status.stdout).map_err(|error| format!("{error:?}"))?
