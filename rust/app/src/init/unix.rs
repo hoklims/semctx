@@ -42,13 +42,7 @@ pub(crate) fn publish_setup_scaffold(
     write_file(&workspace, "config.json", false, |file| {
         file.write_all(scaffold.policy.as_bytes())
     })?;
-    let semantic = openat(&workspace, "semantic", DIRECTORY, Mode::empty())?;
-    mkdirat(&semantic, "changes", folder_mode)?;
-    for (name, contents) in scaffold.templates {
-        write_file(&semantic, name, false, |file| {
-            file.write_all(contents.as_bytes())
-        })?;
-    }
+    publish_semantic_templates(&workspace, scaffold.templates)?;
     if !same_gitignore(&directory, scaffold.gitignore_before)? {
         return Err(io::Error::other(".gitignore changed during setup"));
     }
@@ -61,6 +55,81 @@ pub(crate) fn publish_setup_scaffold(
         )?;
     }
     Ok(())
+}
+
+#[cfg(feature = "native-only")]
+fn publish_semantic_templates(
+    workspace: &OwnedFd,
+    templates: &[(String, String)],
+) -> io::Result<()> {
+    let semantic = openat(workspace, "semantic", DIRECTORY, Mode::empty())?;
+    mkdirat(&semantic, "changes", Mode::from_bits_truncate(0o777))?;
+    for (name, contents) in templates {
+        write_file(&semantic, name, false, |file| {
+            file.write_all(contents.as_bytes())
+        })?;
+    }
+    Ok(())
+}
+
+#[cfg(feature = "native-only")]
+pub(crate) enum SemanticScaffoldOutcome {
+    LinkedWorkspace,
+    Completed(&'static str),
+    Failed(io::Error),
+}
+
+#[cfg(feature = "native-only")]
+pub(crate) fn semantic_scaffold(
+    root: &Path,
+    templates: &[(String, String)],
+    dry_run: bool,
+) -> Option<SemanticScaffoldOutcome> {
+    use SemanticScaffoldOutcome::{Completed, Failed, LinkedWorkspace};
+    let directory = open(root, DIRECTORY, Mode::empty()).ok()?;
+    match entry_type(&directory, ".semctx").ok()? {
+        Some(FileType::Symlink) => return Some(LinkedWorkspace),
+        Some(_) => return None,
+        None => {}
+    }
+    let existing = match observe_gitignore(&directory).ok()? {
+        Gitignore::Missing => None,
+        Gitignore::Existing(contents) => Some(contents),
+        Gitignore::Refused(_) => return None,
+    };
+    let (contents, changed) = gitignore::compute_gitignore(existing.as_deref().unwrap_or_default());
+    let action = match (existing.is_some(), changed) {
+        (false, _) => "create",
+        (true, true) => "update",
+        (true, false) => "present",
+    };
+    if dry_run {
+        return Some(Completed(action));
+    }
+    if action == "update" {
+        return None;
+    }
+    let result = (|| {
+        let mode = Mode::from_bits_truncate(0o777);
+        mkdirat(&directory, ".semctx", mode)?;
+        let workspace = openat(&directory, ".semctx", DIRECTORY, Mode::empty())?;
+        mkdirat(&workspace, "semantic", mode)?;
+        mkdirat(&workspace, "working", mode)?;
+        publish_semantic_templates(&workspace, templates)?;
+        if !same_gitignore(&directory, existing.as_deref())? {
+            return Err(io::Error::other(".gitignore changed during semantic init"));
+        }
+        if action == "create" {
+            write_file(&directory, ".gitignore", false, |file| {
+                file.write_all(contents.as_bytes())
+            })?;
+        }
+        Ok(())
+    })();
+    Some(match result {
+        Ok(()) => Completed(action),
+        Err(error) => Failed(error),
+    })
 }
 
 #[cfg(feature = "native-only")]

@@ -35,7 +35,7 @@ const MAX_SELECTED_BYTES: u64 = 16 * 1024 * 1024;
 const SCAFFOLD_FILES: &str =
     include_str!("../../../packages/semantic-engine/src/scaffold-files.json");
 
-fn templates() -> Option<Vec<(String, String)>> {
+pub(crate) fn templates() -> Option<Vec<(String, String)>> {
     let files: serde_json::Map<String, Value> = serde_json::from_str(SCAFFOLD_FILES).ok()?;
     files
         .into_iter()

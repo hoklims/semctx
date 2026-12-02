@@ -11,6 +11,8 @@ use crate::semantic_check::{compare_semantic_text, relation_kind, valid_status};
 pub(crate) mod change_inspect;
 #[cfg(all(any(unix, windows), feature = "native-only"))]
 pub(crate) mod render_cli;
+#[cfg(all(unix, feature = "native-only"))]
+pub(crate) mod init_cli;
 pub(crate) mod refinement;
 pub(crate) mod source_tree;
 pub(crate) mod trace;

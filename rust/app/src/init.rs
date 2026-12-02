@@ -26,6 +26,9 @@ pub(crate) struct SetupScaffold<'a> {
 #[cfg(feature = "native-only")]
 pub(crate) use platform::publish_setup_scaffold;
 
+#[cfg(all(unix, feature = "native-only"))]
+pub(crate) use platform::{SemanticScaffoldOutcome, semantic_scaffold};
+
 #[cfg(feature = "native-only")]
 pub(crate) fn setup_policy() -> Option<String> {
     let policy: Value = serde_json::from_str(DEFAULT_POLICY).ok()?;
