@@ -52,7 +52,7 @@ const sources = [
   ["discoverRepository", "packages/ts-analyzer/src/index.ts"],
   ["analyzePlaneARuntime", "packages/app-services/src/plane-a-runtime.ts"],
   ["CONTROL_FRESHNESS_TOOL_VERSION, fingerprintAnalysisInputs, fingerprintRepositoryFacts", "packages/app-services/src/freshness.ts"],
-  ["createPlaneAIndexSnapshot", "packages/app-services/src/index-health.ts"],
+  ["createPlaneAIndexSnapshot, evaluateCapturedPlaneA", "packages/app-services/src/index-health.ts"],
   ["createUnresolvedReferenceIndex", "packages/app-services/src/unresolved-references.ts"],
   ["buildClaims, GraphIndex", "packages/context-engine/src/index.ts"],
 ] as const;
@@ -60,6 +60,11 @@ const entry = `const input = globalThis.fixtureInput;
 const config = loadConfig(input.root);
 const discovery = discoverRepository(config);
 const indexed = analyzePlaneARuntime(config, discovery);
+if (globalThis.capturedEvaluation) {
+  globalThis.analysis = JSON.stringify(evaluateCapturedPlaneA(
+    indexed.sidecar, indexed.workspaceProjection, config.version, indexed.sidecar.producerConfigurationDigest,
+  ));
+} else {
 const claims = buildClaims(new GraphIndex(indexed.analysis.graph));
 const repositoryGraphHash = fingerprintRepositoryFacts({...indexed.analysis, claims});
 const references = createUnresolvedReferenceIndex(indexed.analysis.unresolvedReferences);
@@ -68,6 +73,7 @@ const snapshot = createPlaneAIndexSnapshot({
   sidecar: indexed.sidecar, workspace: indexed.workspaceProjection,
 });
 globalThis.analysis = JSON.stringify({snapshot, references, analysisInputHash: fingerprintAnalysisInputs(config, discovery.files), toolVersion: CONTROL_FRESHNESS_TOOL_VERSION, repositoryGraphHash, discovery});
+}
 `;
 
 const [requestedReference, requestedOutput, ...extra] = process.argv.slice(2);

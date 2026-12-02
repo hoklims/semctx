@@ -10,16 +10,14 @@ use sha2::{Digest, Sha256};
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let (root, timestamp, system_witness) =
-        match args.as_slice() {
-            [root, timestamp] => (root, timestamp, false),
-            [flag, root, timestamp] if flag == "--system-witness" => (root, timestamp, true),
-            _ => return Err(
-                "usage: semctx-legacy-ts-observe [--system-witness] <fixture-root> <captured-at>"
-                    .into(),
-            ),
-        };
-    let timestamp = timestamp.to_str().ok_or("invalid capture time")?;
+    let (root, timestamp, system_witness, captured_evaluation) = match args.as_slice() {
+        [flag, root] if flag == "--captured-evaluation" => (root, "", false, true),
+        [root, timestamp] => (root, timestamp.to_str().ok_or("invalid capture time")?, false, false),
+        [flag, root, timestamp] if flag == "--system-witness" => (root, timestamp.to_str().ok_or("invalid capture time")?, true, false),
+        _ => return Err(
+            "usage: semctx-legacy-ts-observe [--system-witness] <root> <captured-at> | --captured-evaluation <root>".into(),
+        ),
+    };
     let capture = capture::observe(
         std::path::Path::new(root),
         timestamp,
@@ -54,6 +52,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let context = Context::full(&runtime)?;
     context.with(|ctx| -> rquickjs::Result<()> {
         ctx.globals().set("fixtureText",capture)?;
+        ctx.globals().set("capturedEvaluation",captured_evaluation)?;
         ctx.globals().set("hostPlatform",platform)?;
         ctx.globals().set("hostBuiltinModules",include_str!("../assets/builtin-modules.json"))?;
         ctx.globals().set("hostSha", Function::new(ctx.clone(), |text: String| format!("{:x}", Sha256::digest(text.as_bytes())))?)?;

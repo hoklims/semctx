@@ -49,6 +49,17 @@ function compareInstalled(native) {
   writeFileSync(systemReference, systemSource.replace('from "typescript";', "from " + JSON.stringify(compiler) + ";\nglobalThis.fixtureInput={config:{repositoryRoot:process.cwd()}};")
     + "\nconsole.log(globalThis.analysis);\n");
 
+  const captureReference = join(root, "bun-captured-evaluation.mjs");
+  writeFileSync(captureReference, `
+import { loadConfig } from ${JSON.stringify(join(reference, "packages/repository-store/src/workspace.ts"))};
+import { discoverRepository } from ${JSON.stringify(join(reference, "packages/ts-analyzer/src/index.ts"))};
+import { analyzePlaneARuntime } from ${JSON.stringify(join(reference, "packages/app-services/src/plane-a-runtime.ts"))};
+import { evaluateCapturedPlaneA } from ${JSON.stringify(join(reference, "packages/app-services/src/index-health.ts"))};
+const config = loadConfig(process.cwd());
+const { sidecar, workspaceProjection } = analyzePlaneARuntime(config, discoverRepository(config));
+console.log(JSON.stringify(evaluateCapturedPlaneA(sidecar, workspaceProjection, config.version, sidecar.producerConfigurationDigest)));
+`);
+
   function fixture(name, nested) {
     const folder = join(root,name);
     mkdirSync(join(folder,".semctx"),{recursive:true});
@@ -97,6 +108,18 @@ function compareInstalled(native) {
   }
   function compare(name,nested) {
     const folder=fixture(name,nested);
+    const onDiskBeforeCapture = inventory(folder);
+    assert.deepEqual(readdirSync(join(folder, ".semctx")), ["config.json"]);
+    const expectedEvaluation = run([process.execPath, captureReference], folder, {PATH: "/usr/bin:/bin"});
+    const observedEvaluation = run([native, "--captured-evaluation", folder], root, {PATH: gitPath});
+    assert.equal(observedEvaluation.out, expectedEvaluation.out);
+    const evaluation = JSON.parse(observedEvaluation.out);
+    assert(evaluation.decisions.length > 0);
+    assert(evaluation.decisions.every(decision => decision.gates.currentFreshness === "failed"));
+    assert.deepEqual(inventory(folder), onDiskBeforeCapture);
+    assert.deepEqual(readdirSync(join(folder, ".semctx")), ["config.json"]);
+    console.log(name + ": " + evaluation.decisions.length + " exact unsealed capture decisions with no index or baseline");
+
     run([process.execPath,join(reference,"apps/cli/src/index.ts"),"index","--json"],folder,{PATH:"/usr/bin:/bin"});
     const db=new Database(join(folder,".semctx","semctx.db"),{readonly:true});
     let rows;
