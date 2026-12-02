@@ -13,6 +13,7 @@ mod altitude_authority;
 #[path = "mcp_cli_compatibility.rs"]
 pub(crate) mod cli_compatibility;
 pub(crate) mod control_explain;
+pub(crate) mod control_graph;
 pub(crate) mod control_trace;
 
 use semctx_mcp_root::{RepositoryRootResolver, RootError, optional_process_root};
@@ -55,6 +56,7 @@ fn serve_stdio() -> io::Result<()> {
                 "semctx_control_authority" => Tool::AltitudeAuthority,
                 "semctx_control_explain_why" => Tool::ControlExplain,
                 "semctx_control_trace" => Tool::ControlTrace,
+                "semctx_control_graph" => Tool::ControlGraph,
                 "semctx_cli_compatibility" => Tool::CliCompatibility,
                 "semctx_index_health" => Tool::IndexHealth,
                 "semctx_inspect" => Tool::Inspect,
@@ -81,6 +83,7 @@ enum Tool {
     ControlStatus,
     ControlExplain,
     ControlTrace,
+    ControlGraph,
     IndexHealth,
     Inspect,
     PrepareTask,
@@ -220,7 +223,10 @@ fn call(
             Err(_) => internal_error(),
         };
     }
-    if matches!(tool, Tool::ControlExplain | Tool::ControlTrace) {
+    if matches!(
+        tool,
+        Tool::ControlExplain | Tool::ControlTrace | Tool::ControlGraph
+    ) {
         let request = [
             "sourceId",
             "maxDepth",
@@ -235,10 +241,10 @@ fn call(
                 .map(|value| (key.to_owned(), value.clone()))
         })
         .collect::<serde_json::Map<String, Value>>();
-        let operation = if tool == Tool::ControlTrace {
-            "preview_control_trace"
-        } else {
-            "preview_control_explain"
+        let operation = match tool {
+            Tool::ControlTrace => "preview_control_trace",
+            Tool::ControlGraph => "preview_control_graph",
+            _ => "preview_control_explain",
         };
         return match bounded_report(
             operation,

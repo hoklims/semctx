@@ -123,8 +123,8 @@ impl AuthoredSqlBinding {
         })
     }
 
-    pub(super) fn seal(&self) -> &Value {
-        &self.reconstructed.seal
+    pub(super) fn into_facts(self) -> (Value, Value) {
+        (self.rows, self.reconstructed.seal)
     }
 
     pub(super) fn still_matches(&self, root: &Path) -> bool {
