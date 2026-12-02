@@ -1,0 +1,298 @@
+import argparse
+import hashlib
+import json
+import os
+import platform
+import queue
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import tarfile
+import threading
+import time
+from pathlib import Path
+
+
+TIMEOUT = 45
+MAX_LINE = 4 * 1024 * 1024
+PATH = "/usr/bin:/bin"
+PLUGIN = "semctx-control@semctx-stable"
+PLUGIN_ROOT = Path("plugins/semctx-control")
+MARKETPLACE = Path(".agents/plugins/marketplace.json")
+POLICY = Path("packages/core/src/config-defaults-v1.json")
+COMPATIBILITY = Path("compatibility.json")
+
+
+def write_json(path, value):
+    path.write_text(json.dumps(value, indent=2) + "\n", encoding="utf-8")
+
+
+def digest(path):
+    result = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            result.update(chunk)
+    return result.hexdigest()
+
+
+def rpc(command, cwd, env, messages):
+    with tempfile.TemporaryFile(dir=env["TMPDIR"]) as diagnostics, subprocess.Popen(
+        command, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        stderr=diagnostics, start_new_session=True,
+    ) as process:
+        responses = queue.Queue(128)
+
+        def read():
+            try:
+                while line := process.stdout.readline(MAX_LINE + 1):
+                    if len(line) > MAX_LINE:
+                        raise ValueError("RPC response exceeds fixture limit")
+                    responses.put(json.loads(line), timeout=1)
+                responses.put(EOFError("RPC process closed stdout"), timeout=1)
+            except Exception as error:
+                try:
+                    responses.put(error, timeout=1)
+                except queue.Full:
+                    pass
+
+        threading.Thread(target=read, daemon=True).start()
+        results = {}
+        deadline = time.monotonic() + TIMEOUT
+        try:
+            for message in messages:
+                if callable(message):
+                    message = message(results)
+                process.stdin.write(json.dumps(message).encode() + b"\n")
+                process.stdin.flush()
+                if "id" not in message:
+                    continue
+                while True:
+                    item = responses.get(timeout=max(0.01, deadline - time.monotonic()))
+                    if isinstance(item, Exception):
+                        raise item
+                    if item.get("id") != message["id"]:
+                        if time.monotonic() >= deadline:
+                            raise TimeoutError("RPC fixture deadline reached")
+                        continue
+                    assert "result" in item, item
+                    results[message["id"]] = item["result"]
+                    break
+            return results
+        except Exception:
+            diagnostics.seek(0)
+            print(diagnostics.read(MAX_LINE).decode(errors="replace"), file=sys.stderr)
+            raise
+        finally:
+            process.stdin.close()
+            try:
+                process.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                os.killpg(process.pid, signal.SIGKILL)
+                process.wait(timeout=3)
+
+
+def main():
+    if not __debug__:
+        raise RuntimeError("run the installed Codex witness with Python assertions enabled")
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--codex", required=True, type=Path)
+    parser.add_argument("--node", required=True, type=Path)
+    parser.add_argument("--installed-native-package", required=True, type=Path)
+    parser.add_argument("--repository", required=True, type=Path)
+    parser.add_argument("--source-commit", required=True)
+    parser.add_argument("--out", required=True, type=Path)
+    options = parser.parse_args()
+    assert platform.system() == "Darwin" and platform.machine() == "arm64"
+    assert shutil.which("bun", path=PATH) is None
+    assert len(options.source_commit) == 40 and all(c in "0123456789abcdef" for c in options.source_commit)
+    out = options.out.resolve()
+    assert out.is_relative_to(Path("/private/tmp")) and out != Path("/private/tmp")
+    out.mkdir()
+    host = Path(shutil.copy2(options.codex.resolve(strict=True), out / "codex"))
+    node = Path(shutil.copy2(options.node.resolve(strict=True), out / "node"))
+    installed = out / "native-package"
+    package = options.installed_native_package.resolve(strict=True)
+    package_entries = list(package.rglob("*"))
+    assert all(not path.is_symlink() and (path.is_file() or path.is_dir()) for path in package_entries)
+    package_manifest = json.loads((package / "package.json").read_text(encoding="utf-8"))
+    assert sorted(str(path.relative_to(package)) for path in package_entries if path.is_file()) == sorted(
+        ["package.json", *package_manifest["files"]]
+    )
+    shutil.copytree(package, installed)
+    native = installed / "semctx-mcp"
+    assert digest(native) == digest(package / "semctx-mcp")
+    offline = (
+        '(version 1)\n(allow default)\n(deny network*)\n(deny file-write*)\n'
+        f'(allow file-write* (subpath {json.dumps(str(out))}))\n'
+        '(allow file-write-data (literal "/dev/null"))\n'
+    )
+    policy = out / "offline.sb"
+    policy.write_text(offline + '(deny file-read* (subpath "/Users"))\n', encoding="utf-8")
+    sandbox = ["/usr/bin/sandbox-exec", "-f", str(policy)]
+    temporary = out / "temp"
+    temporary.mkdir()
+
+    def environment(home):
+        return {"PATH": PATH, "HOME": str(home), "CODEX_HOME": str(home), "TMPDIR": str(temporary)}
+
+    def run(program, home, *args):
+        return subprocess.run(sandbox + [str(program), *args], cwd=out, env=environment(home),
+                              capture_output=True, check=True, timeout=TIMEOUT).stdout
+
+    legacy_home = out / "legacy-home"
+    native_home = out / "native-home"
+    legacy_home.mkdir()
+    native_home.mkdir()
+    legacy_market = out / "legacy-marketplace"
+    legacy_market.mkdir()
+    archive = out / "marketplace.tar"
+    git_env = {"PATH": PATH, "HOME": str(legacy_home), "GIT_ALLOW_PROTOCOL": "", "GIT_NO_LAZY_FETCH": "1"}
+    archive_policy = out / "archive-offline.sb"
+    archive_policy.write_text(offline, encoding="utf-8")
+    subprocess.run(["/usr/bin/sandbox-exec", "-f", str(archive_policy), "/usr/bin/git",
+                    "--no-optional-locks", "-C", str(options.repository.resolve(strict=True)),
+                    "archive", "--format=tar", f"--output={archive}", options.source_commit,
+                    str(MARKETPLACE), str(PLUGIN_ROOT), str(POLICY), str(COMPATIBILITY)],
+                   env=git_env, check=True, timeout=TIMEOUT)
+    with tarfile.open(archive, "r") as contents:
+        assert all(
+            (member.isfile() or member.isdir())
+            and not Path(member.name).is_absolute()
+            and ".." not in Path(member.name).parts
+            for member in contents.getmembers()
+        )
+        contents.extractall(legacy_market)
+    compatibility = json.loads((legacy_market / COMPATIBILITY).read_text(encoding="utf-8"))
+    host_version = f"codex-cli {compatibility['hosts']['codex']['version']}"
+    assert run(host, native_home, "--version").decode().strip() == host_version
+    native_market = out / "native-marketplace"
+    shutil.copytree(legacy_market, native_market)
+    fragment = json.loads(run(node, native_home, str(installed / "semctx-mcp-config.mjs"), "codex"))
+    assert fragment["mcpServers"]["semctx"]["command"] == str(native)
+    write_json(native_market / PLUGIN_ROOT / ".mcp.json", fragment)
+
+    def install(home, marketplace):
+        added = json.loads(run(host, home, "plugin", "marketplace", "add", str(marketplace), "--json"))
+        assert added == {"marketplaceName": "semctx-stable", "installedRoot": str(marketplace), "alreadyAdded": False}
+        plugin = json.loads(run(host, home, "plugin", "add", PLUGIN, "--json"))
+        assert plugin["pluginId"] == PLUGIN
+        cache = Path(plugin.pop("installedPath"))
+        assert cache.is_relative_to(home)
+        assert cache.name == plugin["version"]
+        inventory = json.loads(run(host, home, "plugin", "list", "--json"))
+        assert len(inventory["installed"]) == 1 and not inventory["available"]
+        entry = inventory["installed"][0]
+        assert entry["installed"] and entry["enabled"]
+        assert entry.pop("source") == {"source": "local", "path": str(marketplace / PLUGIN_ROOT)}
+        assert entry.pop("marketplaceSource") == {"sourceType": "local", "source": str(marketplace)}
+        servers = json.loads(run(host, home, "mcp", "list", "--json"))
+        assert len(servers) == 1
+        server = servers[0]
+        assert server["name"] == "semctx" and server["enabled"]
+        transport = server.pop("transport")
+        assert transport["type"] == "stdio"
+        return plugin, entry, server, transport, cache
+
+    legacy = install(legacy_home, legacy_market)
+    candidate = install(native_home, native_market)
+    assert legacy[:3] == candidate[:3]
+    assert legacy[3]["command"] == "bun" and legacy[3]["args"] == ["./dist/semctx-mcp.js"]
+    assert Path(legacy[3]["cwd"]).resolve() == legacy[4]
+    assert candidate[3]["command"] == str(native) and not candidate[3]["args"]
+    assert candidate[3]["cwd"] == str(installed)
+
+    fixture = out / "configured-sql"
+    fixture.mkdir()
+    run("/usr/bin/git", native_home, "-C", str(fixture), "init", "-q")
+    workspace = fixture / ".semctx"
+    workspace.mkdir()
+    shutil.copyfile(legacy_market / POLICY, workspace / "config.json")
+    (fixture / ".gitignore").write_text(".semctx/\n", encoding="utf-8")
+    (fixture / "schema.sql").write_text(
+        "CREATE TABLE account (id integer);\n-- @constraint account-unique: Each account is unique.\n",
+        encoding="utf-8",
+    )
+    run("/usr/bin/git", native_home, "-C", str(fixture), "config", "core.autocrlf", "false")
+    run("/usr/bin/git", native_home, "-C", str(fixture), "add", "-f", ".gitignore", "schema.sql")
+    run("/usr/bin/git", native_home, "-C", str(fixture),
+        "-c", "user.name=Semctx fixture", "-c", "user.email=fixture@example.test",
+        "commit", "-qm", "Ordinary SQL fixture")
+
+    def snapshot():
+        return {
+            str(path.relative_to(fixture)): digest(path) if path.is_file() else None
+            for path in fixture.rglob("*")
+        }
+
+    def compare_status(verdict, reasons):
+        before = snapshot()
+        client = {"name": "semctx-installed-native-witness", "version": "1"}
+        direct = rpc(sandbox + [str(native)], installed, environment(native_home), [
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize",
+             "params": {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": client}},
+            {"jsonrpc": "2.0", "method": "notifications/initialized"},
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
+            {"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+             "params": {"name": "semctx_control_status", "arguments": {"repositoryRoot": str(fixture)}}},
+        ])
+        assert snapshot() == before
+        through_host = rpc(sandbox + [str(host), "app-server", "--stdio"], out, environment(native_home), [
+            {"id": 1, "method": "initialize", "params": {"clientInfo": client}},
+            {"method": "initialized"},
+            {"id": 2, "method": "mcpServerStatus/list", "params": {}},
+            {"id": 3, "method": "thread/start", "params": {"cwd": str(fixture), "ephemeral": True}},
+            lambda results: {"id": 4, "method": "mcpServer/tool/call",
+                             "params": {"threadId": results[3]["thread"]["id"], "server": "semctx",
+                                        "tool": "semctx_control_status", "arguments": {"repositoryRoot": str(fixture)}}},
+        ])
+        assert snapshot() == before
+        assert through_host[2]["nextCursor"] is None
+        servers = through_host[2]["data"]
+        assert len(servers) == 1 and servers[0]["name"] == "semctx"
+        tool_names = sorted(tool["name"] for tool in direct[2]["tools"])
+        assert "semctx_control_status" in tool_names
+        assert sorted(servers[0]["tools"]) == tool_names
+        assert not direct[3].get("isError") and not through_host[4].get("isError")
+        assert through_host[4]["content"] == direct[3]["content"]
+        status = through_host[4]["structuredContent"]
+        assert status == direct[3]["structuredContent"]
+        assert status["verdict"] == verdict
+        assert status["reasons"] == reasons
+        assert status["canRunHighRiskControl"] is (verdict == "FRESH")
+        return status, tool_names
+
+    unsealed, tool_names = compare_status("UNSEALED", ["REPOSITORY_NOT_INDEXED"])
+    recorded = json.loads(run(installed / "semctx", native_home, "index", "--record", "--json",
+                              "--root", str(fixture)))
+    assert recorded["verification"]["recorded"] is True
+    assert recorded["verification"]["report"]["verdict"] == "PASS"
+    baseline = json.loads((workspace / "verification-state.json").read_text(encoding="utf-8"))
+    assert baseline["version"] == 3 and baseline["verdict"] == "PASS"
+    indexed, indexed_tool_names = compare_status("FRESH", [])
+    assert indexed_tool_names == tool_names
+    recorded_files = snapshot()
+    indexes = {path: recorded_files[path] for path in (
+        ".git/index", ".semctx/semctx.db", ".semctx/verification-state.json"
+    )}
+    write_json(out / "receipt.json", {
+        "host": host_version,
+        "codexSha256": digest(host),
+        "platform": "darwin-arm64",
+        "marketplaceSourceCommit": options.source_commit,
+        "marketplaceMode": "local-installed-preview-config-override",
+        "plugin": candidate[0],
+        "installedInventory": candidate[1],
+        "legacyTransport": {"command": legacy[3]["command"], "args": legacy[3]["args"]},
+        "nativeTransport": {"command": native.name, "args": candidate[3]["args"]},
+        "nativeMcpSha256": digest(native),
+        "tools": tool_names,
+        "recorded": {"verdict": recorded["verification"]["report"]["verdict"], "artifactSha256": indexes},
+        "controlStatus": {"unindexed": unsealed, "indexed": indexed},
+    })
+    print(out / "receipt.json")
+
+
+if __name__ == "__main__":
+    main()

@@ -455,6 +455,18 @@ jobs:
             bun rust/app/tests/semantic-handoff-first-windows-witness.ts "$GITHUB_WORKSPACE/rust/app/target/debug/semctx.exe" "$native_cli"
           fi
           bun rust/app/tests/typescript-read-witness.ts "$native_cli"
+      - name: Exercise the installed native Codex plugin offline
+        if: runner.os == 'macOS' && runner.arch == 'ARM64'
+        run: |
+          codex_version=$(node -p 'require("./compatibility.json").hosts.codex.version')
+          probe=$(mktemp -d /tmp/semctx-codex-preview.XXXXXX)
+          npm pack --ignore-scripts --pack-destination "$probe" "@openai/codex@${codex_version}-darwin-arm64"
+          codex_member=package/vendor/aarch64-apple-darwin/bin/codex
+          tar -xzf "$probe/openai-codex-${codex_version}-darwin-arm64.tgz" -C "$probe" "$codex_member"
+          python3 packages/mcp-server/test/codex-installed-native-witness.py \
+            --codex "$probe/$codex_member" --node "$(command -v node)" \
+            --installed-native-package "$RUNNER_TEMP/semctx-native-preview-install/node_modules/semctx-native-preview-darwin-arm64" \
+            --repository "$GITHUB_WORKSPACE" --source-commit "$(git rev-parse HEAD)" --out "$probe/proof"
       - name: Compare native MCP handoff and reconciliation without Bun on their PATH
         if: runner.os == 'Linux'
         run: |
