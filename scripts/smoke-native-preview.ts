@@ -179,6 +179,15 @@ async function verifySqlTaskContext(cli: string, mcp: string, temporary: string,
   initializeGit(repository, [".gitignore", sql]);
   run([cli, "index", "--record", "--json"], repository, gitPath);
   const baseline = readFileSync(state);
+  const databaseBeforeDoctor = readFileSync(database);
+  const doctor: unknown = JSON.parse(run([cli, "doctor", "--json"], repository, gitPath, 1));
+  assert.equal(field(doctor, "healthy"), false);
+  const checks = field(doctor, "checks");
+  assert(Array.isArray(checks));
+  assert.equal(field(checks.find((check: unknown) => field(check, "name") === "index"), "status"), "degraded");
+  assert.match(String(field(checks.find((check: unknown) => field(check, "name") === "runtime"), "detail")), /^rust native /);
+  assert.deepEqual(readFileSync(database), databaseBeforeDoctor);
+  assert.deepEqual(readFileSync(state), baseline);
   const reportPath = join(workspace, "impact-report.json");
   const impact = run([cli, "impact", "diff", "--json"], repository, gitPath);
   assert.equal(existsSync(reportPath), false);
@@ -366,7 +375,7 @@ try {
   const workspace = join(repository, ".semctx");
   cpSync(resolve(previewPath), installed, { recursive: true });
   const packageMembers = ["LICENSE", "NOTICE", cliName, mcpName];
-  if (npmInstalled || typescript) packageMembers.push("package.json");
+  if (npmInstalled || typescript || existsSync(join(installed, "package.json"))) packageMembers.push("package.json");
   if (typescript) packageMembers.push(typescriptName, `semctx-r0-probe${suffix}`, "typescript-sdk", "ts-rust-notices");
   assert.deepEqual(readdirSync(installed).sort(), packageMembers.sort());
   mkdirSync(workspace, { recursive: true });
