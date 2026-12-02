@@ -636,6 +636,16 @@ jobs:
           binary="$installed/node_modules/semctx-private-rust-markdown-observer/semctx-rust-markdown-observe.exe"
           test -f "$binary"
           bun rust/rust-extract/sealed-reader/tests/windows-private-reader-witness.ts "$binary" --first-index
+      - name: Compare opt-in Rust and Markdown JSON status with Bun
+        if: ${{ !cancelled() && matrix.preview == 'rust-markdown' }}
+        run: |
+          set -euo pipefail
+          test "$RUNNER_OS/$RUNNER_ARCH" = Windows/X64
+          cargo fetch --locked --target x86_64-pc-windows-msvc --manifest-path rust/app/Cargo.toml
+          export SEMCTX_PINNED_RUST_BUILD_INPUT="$(cygpath -aw "$GITHUB_WORKSPACE/packages/rust-analyzer/vendor")"
+          target="$RUNNER_TEMP/semctx-rust-status-app"
+          cargo build --release --locked --offline --manifest-path rust/app/Cargo.toml --features native-only,rust-index-preview --target x86_64-pc-windows-msvc --target-dir "$target" --bin semctx
+          bun rust/rust-extract/sealed-reader/tests/windows-private-reader-witness.ts "$target/x86_64-pc-windows-msvc/release/semctx.exe" --status-app
       - name: Compare retained TypeScript v1 SQLite metadata
         if: matrix.preview == 'legacy-typescript'
         run: |
