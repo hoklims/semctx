@@ -1,19 +1,34 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, join, resolve } from "node:path";
+import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { z } from "../packages/core/node_modules/zod";
 import { buildNativePreviewSelector, selectorName } from "./build-native-preview-selector";
 
-const [input, ...extra] = process.argv.slice(2);
-assert(input && extra.length === 0, "usage: bun scripts/check-installed-native-preview-selector.ts <native-preview>");
-const npm = Bun.which("npm");
-const node = Bun.which("node");
+const [input, npmCli, ...extra] = process.argv.slice(2);
+const windows = process.platform === "win32";
+assert(input && extra.length === 0 && (windows ? npmCli && isAbsolute(npmCli) : npmCli === undefined),
+  "usage: bun scripts/check-installed-native-preview-selector.ts <native-preview> [absolute-npm-cli.js on Windows]");
+const nodeLocation = Bun.which("node");
 const git = Bun.which("git");
+const npm = Bun.which("npm");
 const ps = Bun.which("ps");
 const mkfifo = Bun.which("mkfifo");
-assert(npm && node && git && ps && mkfifo, "Selector witness needs Git, Node, npm, ps and mkfifo");
+const systemRoot = process.env["SystemRoot"];
+const cmd = windows && systemRoot ? join(systemRoot, "System32", "cmd.exe") : undefined;
+assert(nodeLocation && git, "Selector witness needs Git and Node");
+const node = realpathSync(nodeLocation);
+const npmCommand = windows ? [node, realpathSync(npmCli!)] : [npm!];
+if (windows) {
+  assert(cmd && isAbsolute(cmd) && lstatSync(cmd).isFile(), "Windows selector witness needs the system cmd.exe");
+  assert(lstatSync(npmCli!).isFile(), "Windows selector witness needs the npm JavaScript entry directly");
+} else {
+  assert(npm && ps && mkfifo, "POSIX selector witness needs npm, ps and mkfifo");
+}
+const options = windows ? { windowsX64Preview: true as const } : {};
+const executableName = (tool: string) => tool + (windows ? ".exe" : "");
+
 const scratch = realpathSync(mkdtempSync(join(tmpdir(), "semctx-private-selector-")));
 const receipts = z.array(z.object({
   name: z.string(), version: z.string(), filename: z.string(), integrity: z.string(),
@@ -37,20 +52,20 @@ try {
   const failed = join(scratch, "failed");
   mkdirSync(incomplete);
   copyFileSync(join(input, "package.json"), join(incomplete, "package.json"));
-  assert.throws(() => buildNativePreviewSelector(incomplete, failed), /ENOENT/u);
+  assert.throws(() => buildNativePreviewSelector(incomplete, failed, options), /ENOENT/u);
   assert(!existsSync(failed));
 
   const occupied = join(scratch, "occupied");
   mkdirSync(occupied);
   const marker = join(occupied, "marker");
   writeFileSync(marker, "keep");
-  assert.throws(() => buildNativePreviewSelector(resolve(input), occupied), /EEXIST/u);
+  assert.throws(() => buildNativePreviewSelector(resolve(input), occupied, options), /EEXIST/u);
   assert.equal(readFileSync(marker, "utf8"), "keep");
 
-  const { selector, platform, selectorManifest, platformManifest } = buildNativePreviewSelector(resolve(input), join(scratch, "package"));
+  const { selector, platform, selectorManifest, platformManifest } = buildNativePreviewSelector(resolve(input), join(scratch, "package"), options);
   const packs = join(scratch, "packs");
   mkdirSync(packs);
-  const packed = receipts.parse(JSON.parse(pass([npm, "pack", "--offline", "--ignore-scripts", "--json", "--pack-destination", packs, selector, platform], scratch)));
+  const packed = receipts.parse(JSON.parse(pass([...npmCommand, "pack", "--offline", "--ignore-scripts", "--json", "--pack-destination", packs, selector, platform], scratch)));
   assert.equal(packed.length, 2);
   const packageEntries = Object.fromEntries([selectorManifest, platformManifest].map((manifest) => {
     const receipt = packed.find((pack) => pack.name === manifest.name);
@@ -79,19 +94,24 @@ try {
     };
     writeFileSync(join(consumer, "package.json"), JSON.stringify(root) + "\n");
     writeFileSync(join(consumer, "package-lock.json"), JSON.stringify(lock) + "\n");
-    pass([npm!, "ci", "--offline", "--ignore-scripts", "--no-audit", "--no-fund", ...(omitOptional ? ["--omit=optional"] : [])], consumer);
+    pass([...npmCommand, "ci", "--offline", "--ignore-scripts", "--no-audit", "--no-fund", ...(omitOptional ? ["--omit=optional"] : [])], consumer);
     return join(consumer, "node_modules");
   }
 
   const installed = install(join(scratch, "installed"));
   const omitted = install(join(scratch, "omitted"), true);
   const payload = join(installed, platformManifest.name);
-  const path = join(scratch, "bin");
-  mkdirSync(path);
-  symlinkSync(node, join(path, "node"));
-  symlinkSync(git, join(path, "git"));
+  const path = windows ? dirname(git) : join(scratch, "bin");
+  if (!windows) {
+    mkdirSync(path);
+    symlinkSync(node, join(path, "node"));
+    symlinkSync(git, join(path, "git"));
+  }
   assert.equal(Bun.which("bun", { PATH: path }), null);
-  const env = { ...environment, PATH: path };
+  const env = {
+    ...Object.fromEntries(Object.entries(environment).filter(([key]) => key.toUpperCase() !== "PATH")),
+    PATH: path,
+  };
   const root = join(scratch, "repository");
   const workspace = join(root, ".semctx");
   mkdirSync(workspace, { recursive: true });
@@ -103,13 +123,21 @@ try {
   pass([git, "config", "core.autocrlf", "false"], root, env);
   pass([git, "add", "-f", ".gitignore", "migrations/001.sql"], root, env);
   pass([git, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "fixture"], root, env);
-  pass([join(payload, "semctx"), "index", "--record", "--json"], root, env);
+  pass([join(payload, executableName("semctx")), "index", "--record", "--json"], root, env);
   const bytes = () => [".semctx/semctx.db", ".semctx/verification-state.json", ".git/index"].map((file) => readFileSync(join(root, file)));
   const before = bytes();
-  for (const [tool, launcher] of Object.entries(selectorManifest.bin)) {
-    assert.equal(realpathSync(join(installed, ".bin", tool)), join(installed, selectorName, launcher));
-    assert.deepEqual(readFileSync(join(payload, tool)), readFileSync(join(input, tool)));
-    const absent = observe([join(omitted, ".bin", tool), "--version"], root, {
+  const launcher = (modules: string, tool: keyof typeof selectorManifest.bin) =>
+    windows ? [node, join(modules, selectorName, selectorManifest.bin[tool])] : [join(modules, ".bin", tool)];
+  for (const [tool, entry] of Object.entries(selectorManifest.bin)) {
+    if (windows) {
+      assert(lstatSync(join(installed, ".bin", tool + ".cmd")).isFile());
+      assert(lstatSync(join(omitted, ".bin", tool + ".cmd")).isFile());
+    } else {
+      assert.equal(realpathSync(join(installed, ".bin", tool)), join(installed, selectorName, entry));
+    }
+    const filename = executableName(tool);
+    assert.deepEqual(readFileSync(join(payload, filename)), readFileSync(join(input, filename)));
+    const absent = observe([...launcher(omitted, tool as keyof typeof selectorManifest.bin), "--version"], root, {
       ...env, PATH: [path, payload].join(delimiter), NODE_PATH: installed,
     });
     assert.equal(absent.code, 1);
@@ -117,22 +145,39 @@ try {
     assert.match(absent.stderr, /required platform package .* is absent/u);
   }
   for (const args of [["--version"], ["status", "--json"], ["unsupported-selector-test"]]) {
-    const actual = observe([join(installed, ".bin", "semctx"), ...args], root, env);
-    assert.deepEqual(actual, observe([join(payload, "semctx"), ...args], root, env));
+    const actual = observe([...launcher(installed, "semctx"), ...args], root, env);
+    assert.deepEqual(actual, observe([join(payload, executableName("semctx")), ...args], root, env));
     if (args[0] === "status") z.object({ verdict: z.literal("FRESH") }).parse(JSON.parse(actual.stdout));
     if (args[0] === "unsupported-selector-test") assert.equal(actual.code, 2);
   }
   const inputLine = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {
     protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "selector-witness", version: "1" },
   } }) + "\n";
-  const mcp = observe([join(installed, ".bin", "semctx-mcp")], root, env, inputLine);
-  assert.deepEqual(mcp, observe([join(payload, "semctx-mcp")], root, env, inputLine));
+  const mcp = observe(launcher(installed, "semctx-mcp"), root, env, inputLine);
+  assert.deepEqual(mcp, observe([join(payload, executableName("semctx-mcp"))], root, env, inputLine));
   z.object({ result: z.object({ protocolVersion: z.literal("2025-11-25") }) }).parse(JSON.parse(mcp.stdout));
-  pass([
-    node, join(import.meta.dir, "check-native-selector-cancellation.mjs"),
-    process.execPath, join(import.meta.dir, "../packages/mcp-server/src/index.ts"),
-    join(payload, "semctx-mcp"), join(installed, ".bin", "semctx-mcp"), root, ps, mkfifo,
-  ], root, env);
+  if (windows) {
+    const aliasPath = [dirname(node), path].join(delimiter);
+    assert.equal(Bun.which("bun", { PATH: aliasPath }), null);
+    assert.equal(realpathSync(Bun.which("node", { PATH: aliasPath })!), realpathSync(node));
+    const aliasEnv = { ...env, PATH: aliasPath };
+    const throughAlias = (modules: string, tool: string, arg?: string, stdin?: string) =>
+      observe([node, join(import.meta.dir, "check-native-selector-windows-alias.mjs"),
+        cmd!, join(modules, ".bin", tool + ".cmd"), ...(arg ? [arg] : [])], root, aliasEnv, stdin);
+    assert.deepEqual(throughAlias(installed, "semctx", "--version"),
+      observe([...launcher(installed, "semctx"), "--version"], root, env));
+    assert.deepEqual(throughAlias(installed, "semctx-mcp", undefined, inputLine), mcp);
+    const refusal = throughAlias(omitted, "semctx", "--version");
+    assert.equal(refusal.code, 1);
+    assert.equal(refusal.stdout, "");
+    assert.match(refusal.stderr, /required platform package .* is absent/u);
+  } else {
+    pass([
+      node, join(import.meta.dir, "check-native-selector-cancellation.mjs"),
+      process.execPath, join(import.meta.dir, "../packages/mcp-server/src/index.ts"),
+      join(payload, "semctx-mcp"), join(installed, ".bin", "semctx-mcp"), root, ps!, mkfifo!,
+    ], root, env);
+  }
   assert.deepEqual(bytes(), before);
 } finally {
   rmSync(scratch, { recursive: true, force: true });

@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 
 const root = realpathSync(dirname(fileURLToPath(import.meta.url)));
 const selector = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
-const supported = new Set(["linux-arm64", "linux-x64", "darwin-arm64"]);
+const supported = new Set(["linux-arm64", "linux-x64", "darwin-arm64", "win32-x64"]);
 const host = `${process.platform}-${process.arch}`;
 
 function resolveExecutable(tool) {
@@ -24,7 +24,7 @@ function resolveExecutable(tool) {
   const manifestPath = join(installed, "package.json");
   if (!lstatSync(manifestPath, { throwIfNoEntry: false })?.isFile()) throw new Error(`invalid platform package manifest ${name}`);
   const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
-  const file = tool;
+  const file = tool + (process.platform === "win32" ? ".exe" : "");
   if (
     manifest.name !== name || manifest.version !== selector.version || manifest.private !== true
     || manifest.os?.length !== 1 || manifest.os[0] !== process.platform
@@ -49,8 +49,10 @@ export function launch(tool) {
   };
   try {
     const executable = resolveExecutable(tool);
-    process.on("SIGTERM", forwardTerminate);
-    process.on("SIGINT", forwardInterrupt);
+    if (process.platform !== "win32") {
+      process.on("SIGTERM", forwardTerminate);
+      process.on("SIGINT", forwardInterrupt);
+    }
     child = spawn(executable, process.argv.slice(2), { stdio: "inherit", shell: false });
     child.once("error", (error) => {
       stopForwarding();
@@ -58,7 +60,7 @@ export function launch(tool) {
     });
     child.once("exit", (code, signal) => {
       stopForwarding();
-      if (signal) process.kill(process.pid, signal);
+      if (signal && process.platform !== "win32") process.kill(process.pid, signal);
       else process.exitCode = code ?? 1;
     });
   } catch (error) {

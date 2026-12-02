@@ -377,8 +377,14 @@ jobs:
           packages=("$installed"/node_modules/semctx-native-preview-*)
           [[ ${#packages[@]} == 1 && -f "${packages[0]}/package.json" ]]
           bun scripts/smoke-native-preview.ts "${packages[0]}" --typescript --npm-installed
-          if [[ "$RUNNER_OS" == Linux && ( "$RUNNER_ARCH" == X64 || "$RUNNER_ARCH" == ARM64 ) ]] ||
-             [[ "$RUNNER_OS" == macOS && "$RUNNER_ARCH" == ARM64 ]]; then
+          if [[ "$RUNNER_OS" == Windows && "$RUNNER_ARCH" == X64 ]]; then
+            npm_probe="$RUNNER_TEMP/semctx-selector-npm"
+            mkdir "$npm_probe"
+            printf '%s\n' '{"private":true,"scripts":{"npm-cli-path":"node -p process.env.npm_execpath"}}' > "$npm_probe/package.json"
+            npm_cli=$(npm --prefix "$npm_probe" run --silent npm-cli-path)
+            bun scripts/check-installed-native-preview-selector.ts "$preview" "$npm_cli"
+          elif [[ "$RUNNER_OS" == Linux && ( "$RUNNER_ARCH" == X64 || "$RUNNER_ARCH" == ARM64 ) ]] ||
+               [[ "$RUNNER_OS" == macOS && "$RUNNER_ARCH" == ARM64 ]]; then
             bun scripts/check-installed-native-preview-selector.ts "$preview"
           fi
           native_cli="${packages[0]}/semctx"
