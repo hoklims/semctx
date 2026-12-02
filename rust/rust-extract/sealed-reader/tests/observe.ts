@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { z } from "../../../../packages/core/node_modules/zod";
 
@@ -13,9 +13,10 @@ const freshnessStatus = z.object({
 const project = process.env.SEMCTX_ORIGINAL_CHECKOUT;
 const fixtureRoot = process.env.SEMCTX_WITNESS_FIXTURE_ROOT;
 const [variant, candidate, mode, ...extra] = process.argv.slice(2);
-assert.ok(project && fixtureRoot && (variant === "direct" || variant === "module" || variant === "rust-only"));
+assert.ok(project && fixtureRoot && (variant === "direct" || variant === "module" || variant === "rust-only" || variant === "module-folder"));
 assert.ok(extra.length === 0 && (mode === undefined || mode === "first"));
-const rustOnly = variant === "rust-only";
+const moduleFolder = variant === "module-folder";
+const rustOnly = variant === "rust-only" || moduleFolder;
 const trackedSource = rustOnly ? "src/lib.rs" : "docs/use.mdx";
 const sandbox = join(fixtureRoot, variant);
 const root=join(sandbox,"fixture");
@@ -44,10 +45,13 @@ function run(command:string, args:string[], env=process.env) {
 }
 write(".gitignore",".semctx/\ntarget/\n");
 write("Cargo.toml",'[package]\nname = "ledger"\nversion = "0.1.0"\nedition = "2024"\n');
-write("src/lib.rs", variant==="direct" || rustOnly
+write("src/lib.rs", variant==="direct" || variant === "rust-only"
  ? "// café 🐙\r\npub struct Ledger(pub u64);\r\npub fn amount() -> u64 { 1 }\r\n"
- : "mod tools;\n// café 🐙\npub fn amount() -> u64 { tools::add() }\n");
+ : moduleFolder
+  ? "mod ledger;\n// café 🐙\npub fn amount() -> u64 { ledger::value() }\n"
+  : "mod tools;\n// café 🐙\npub fn amount() -> u64 { tools::add() }\n");
 if (variant === "module") write("src/tools.rs","pub fn add() -> u64 { 1 }\n");
+if (moduleFolder) write("src/ledger/mod.rs", "pub struct Ledger(pub u64);\npub fn value() -> u64 { 1 }\n");
 if (!rustOnly) {
  write("src/unowned.rs","pub fn not_a_member() {}\n");
  write("docs/use.mdx","# Use\n\n## Balance\n<Badge />\n");
@@ -117,11 +121,12 @@ if (mode === "first") {
   return Bun.spawnSync([binary, ...args], {cwd:root, env:{...process.env,PATH:gitOnly},
    stdout:"pipe", stderr:"pipe"});
  }
- function refuses(args=nativeArgs) {
+ function refuses(args=nativeArgs, diagnostic?: RegExp) {
   const before = inventory(root);
   const observed = execute(args);
   assert.equal(observed.exitCode, 1, observed.stderr.toString());
   assert.equal(observed.stdout.toString(), "");
+  if (diagnostic) assert.match(observed.stderr.toString(), diagnostic);
   assert.deepEqual(inventory(root), before);
  }
  assert.equal(existsSync(db), false);
@@ -193,6 +198,33 @@ if (mode === "first") {
  assert.deepEqual(rows, databaseRows(db));
  assert.equal(existsSync(baseline), false);
  rmSync(db);
+ if (moduleFolder) {
+  const commit = (message: string) => {
+   run(git, ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
+    "-c", "commit.gpgsign=false", "commit", "-qm", message]);
+   assert.equal(run(git, ["status", "--porcelain"]), "");
+  };
+  for (const [path, diagnostic] of [
+   ["src/ledger.rs", /unsupported Cargo module ownership/],
+   ["src/orphan/mod.rs", /Rust module directory has no declared owner/],
+   ["src/bin/mod.rs", /unsupported Rust module directory/],
+  ] as const) {
+   write(path, "pub fn value() -> u64 { 2 }\n");
+   run(git, ["add", path]);
+   commit("unsupported module path");
+   refuses(nativeArgs, diagnostic);
+   run(git, ["rm", path]);
+   commit("restore unambiguous ownership");
+  }
+  const module = join(root, "src/ledger/mod.rs");
+  const outside = join(sandbox, "transient-mod.rs");
+  renameSync(module, outside);
+  symlinkSync(outside, module);
+  refuses(nativeArgs, /unsupported file layout/);
+  rmSync(module);
+  renameSync(outside, module);
+ }
+
  writeFileSync(authored, rustOnly ? "pub enum Unsupported { Value }\n" :
   "---\ncontradicts: [docs/use.mdx#balance]\n---\n# Authored\n");
  run(git, ["add", unsupported]);

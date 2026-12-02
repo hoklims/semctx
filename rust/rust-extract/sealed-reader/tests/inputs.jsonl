@@ -1,3 +1,4 @@
 {"name":"direct","args":["direct"]}
 {"name":"module","args":["module"]}
 {"name":"rust-only","args":["rust-only"]}
+{"name":"module-folder","args":["module-folder"]}

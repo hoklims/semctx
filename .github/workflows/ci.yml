@@ -499,7 +499,7 @@ jobs:
           test -x "$binary"
           export SEMCTX_ORIGINAL_CHECKOUT="$GITHUB_WORKSPACE"
           export SEMCTX_WITNESS_FIXTURE_ROOT="$RUNNER_TEMP/semctx-rust-markdown-observer-fixtures"
-          for fixture in direct module rust-only; do
+          for fixture in direct module rust-only module-folder; do
             bun rust/rust-extract/sealed-reader/tests/observe.ts "$fixture" "$binary"
             bun rust/rust-extract/sealed-reader/tests/observe.ts "$fixture" "$binary" first
           done

@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 fn frame(value: &Value, key: &str) -> Result<String, Failure> {
     Ok(value[key]
@@ -62,6 +62,34 @@ impl SourceLayout {
     }
 }
 
+fn ordinary_module_name(name: &str) -> bool {
+    name.as_bytes()
+        .first()
+        .is_some_and(|byte| byte.is_ascii_alphabetic() || *byte == b'_')
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+}
+
+fn ordinary_source_path(entry: &fs::DirEntry) -> Result<PathBuf, Failure> {
+    if !entry.file_type()?.is_file() || entry.metadata()?.len() > 1024 * 1024 {
+        return Err("unsupported file layout".into());
+    }
+    Ok(entry.path())
+}
+
+fn collect_module_folder(entry: &fs::DirEntry, name: &str) -> Result<String, Failure> {
+    if name == "bin" || !ordinary_module_name(name) {
+        return Err("unsupported Rust module directory".into());
+    }
+    let mut entries = fs::read_dir(entry.path())?;
+    let module = entries.next().transpose()?.ok_or("missing mod.rs")?;
+    if module.file_name() != "mod.rs" || entries.next().transpose()?.is_some() {
+        return Err("unsupported Rust module directory".into());
+    }
+    Ok(fs::read_to_string(ordinary_source_path(&module)?)?)
+}
+
 fn collect(root: &Path, layout: SourceLayout) -> Result<BTreeMap<String, String>, Failure> {
     let mut files = BTreeMap::new();
     for &prefix in layout.directories() {
@@ -83,9 +111,14 @@ fn collect(root: &Path, layout: SourceLayout) -> Result<BTreeMap<String, String>
             {
                 continue;
             }
-            if !kind.is_file() || entry.metadata()?.len() > 1024 * 1024 {
-                return Err("unsupported file layout".into());
+            if prefix == "src" && kind.is_dir() {
+                files.insert(
+                    format!("src/{name}/mod.rs"),
+                    collect_module_folder(&entry, name)?,
+                );
+                continue;
             }
+            let source = ordinary_source_path(&entry)?;
             let path = if prefix.is_empty() {
                 name.to_owned()
             } else {
@@ -94,7 +127,7 @@ fn collect(root: &Path, layout: SourceLayout) -> Result<BTreeMap<String, String>
             if selected(&path).is_none() && !matches!(path.as_str(), ".gitignore" | "Cargo.toml") {
                 return Err("unsupported discovery candidate".into());
             }
-            files.insert(path, fs::read_to_string(entry.path())?);
+            files.insert(path, fs::read_to_string(source)?);
         }
     }
     Ok(files)
@@ -224,18 +257,34 @@ fn canonical(facts: Vec<Value>) -> Result<Vec<Value>, Failure> {
         .collect())
 }
 
-fn module_link(src: &str, path: &str, symbol: &Value) -> Result<(String, Value), Failure> {
+fn module_link(
+    src: &str,
+    path: &str,
+    symbol: &Value,
+    files: &BTreeMap<String, String>,
+) -> Result<(String, Value), Failure> {
     let name = frame(symbol, "name")?;
     let range = &symbol["range"];
     let start = coordinate(src, &range["startOffset"])?;
     let end = coordinate(src, &range["endOffset"])?;
     let excerpt = src.get(start..end).ok_or("invalid module excerpt")?;
-    if path != "src/lib.rs" || excerpt != format!("mod {name};") || name == "lib" {
+    if path != "src/lib.rs"
+        || excerpt != format!("mod {name};")
+        || name == "lib"
+        || !ordinary_module_name(&name)
+    {
         return Err("unsupported Rust module declaration".into());
     }
     let evidence = json!({"filePath":path,"startLine":range["startLine"],
         "endLine":range["endLine"],"sourceKind":"code","excerpt":excerpt});
-    Ok((format!("src/{name}.rs"), evidence))
+    let flat = format!("src/{name}.rs");
+    let nested = format!("src/{name}/mod.rs");
+    let target = match (files.contains_key(&flat), files.contains_key(&nested)) {
+        (true, false) => flat,
+        (false, true) => nested,
+        _ => return Err("unsupported Cargo module ownership".into()),
+    };
+    Ok((target, evidence))
 }
 
 fn rust_facts(
@@ -337,13 +386,19 @@ fn project(root: &Path, files: &BTreeMap<String, String>, edition: &str) -> Resu
         match symbol["rustKind"].as_str() {
             Some("function_item" | "struct_item") => (),
             Some("mod_item") => {
-                let (target, evidence) = module_link(source, &frame(symbol, "relPath")?, symbol)?;
-                if !files.contains_key(&target) || links.insert(target, evidence).is_some() {
+                let (target, evidence) =
+                    module_link(source, &frame(symbol, "relPath")?, symbol, files)?;
+                if links.insert(target, evidence).is_some() {
                     return Err("unsupported Cargo module ownership".into());
                 }
             }
             _ => return Err("unsupported Rust declaration kind".into()),
         }
+    }
+    if files.keys().any(|path| {
+        path.ends_with("/mod.rs") && path.matches('/').count() == 2 && !links.contains_key(path)
+    }) {
+        return Err("Rust module directory has no declared owner".into());
     }
     let mut items = Vec::new();
     let mut batches = Vec::new();
