@@ -39,6 +39,26 @@ pub(super) struct ModelInputs {
     pub(super) active: Option<String>,
 }
 
+pub(crate) fn read_handoff(root: &Path) -> Option<String> {
+    let root = Directory::root(root).ok()?;
+    let workspace = root.child(".semctx").ok()?;
+    if let Some(semantic) = optional_directory(&workspace, "semantic").ok()? {
+        for name in ["changes", "targets"] {
+            optional_directory(&semantic, name).ok()?;
+        }
+    }
+    let working = workspace.child("working").ok()?;
+    for name in ["active-change.sem", "handoff.md"] {
+        if entry(&working, name)
+            .ok()?
+            .is_some_and(|kind| kind != Entry::File)
+        {
+            return None;
+        }
+    }
+    read_source(&working, "handoff.json", &mut { MAX_SOURCE_BYTES })
+}
+
 pub(super) fn capture(root: &Path) -> Result<ModelInputs, CaptureError> {
     let mut versioned = Vec::new();
     let active = visit_with_limit(root, MAX_ENTRIES, ActiveInput::Capture, |name, source| {

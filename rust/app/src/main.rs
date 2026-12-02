@@ -1,11 +1,11 @@
 mod cli_prelude;
 mod cli_readiness_refusal;
-#[cfg(all(feature = "native-only", any(unix, windows)))]
-mod doctor;
 #[cfg(any(unix, windows))]
 mod context_artifacts;
 #[cfg(any(unix, windows))]
 mod context_prepare;
+#[cfg(all(feature = "native-only", any(unix, windows)))]
+mod doctor;
 mod impact_clean;
 mod index_read;
 mod index_record;
@@ -23,6 +23,8 @@ mod readiness;
 mod report_output;
 mod semantic_check;
 mod semantic_inspect;
+#[cfg(any(unix, windows))]
+mod semantic_resume;
 mod semantic_slice;
 mod setup_native;
 mod status_budget;
@@ -111,6 +113,12 @@ fn main() {
     }
 
     if let Some(report) = inspect_sql::run(&args) {
+        println!("{report}");
+        return;
+    }
+
+    #[cfg(any(unix, windows))]
+    if let Some(report) = semantic_resume::run(&args) {
         println!("{report}");
         return;
     }

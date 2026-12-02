@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use crate::semantic_check::{compare_semantic_text, relation_kind, valid_status};
 
-mod source_tree;
+pub(crate) mod source_tree;
 
 #[derive(Default)]
 pub(crate) struct Scope<'a> {
