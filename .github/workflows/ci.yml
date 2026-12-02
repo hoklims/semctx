@@ -327,7 +327,15 @@ jobs:
           bun rust/python-extract/tests/pinned-package-witness.ts "$installed_python"
           bun rust/python-extract/tests/polyglot-witness.ts "$installed_python"
           preview="$RUNNER_TEMP/semctx-native-preview"
-          bun scripts/build-native-preview-package.ts "$preview" --typescript-sdk tools/rust-ts-r0/sdk/sdk-input.json
+          python_preview_flags=()
+          if [ "$RUNNER_OS" = Windows ]; then
+            refused="$RUNNER_TEMP/semctx-unsupported-python-index-preview"
+            if refusal=$(bun scripts/build-native-preview-package.ts "$refused" --python-index-preview 2>&1); then exit 1; fi
+            [[ "$refusal" == *PYTHON_INDEX_PREVIEW_UNSUPPORTED_PLATFORM* && ! -e "$refused" ]]
+          else
+            python_preview_flags+=(--python-index-preview)
+          fi
+          bun scripts/build-native-preview-package.ts "$preview" --typescript-sdk tools/rust-ts-r0/sdk/sdk-input.json "${python_preview_flags[@]}"
           installed="$RUNNER_TEMP/semctx-native-preview-install"
           mkdir "$installed"
           npm pack --offline --ignore-scripts --json --pack-destination "$installed" "$preview" > "$installed/npm-pack.json"
@@ -338,6 +346,9 @@ jobs:
           bun scripts/smoke-native-preview.ts "${packages[0]}" --typescript --npm-installed
           native_cli="${packages[0]}/semctx"
           if [ "$RUNNER_OS" = Windows ]; then native_cli="$native_cli.exe"; fi
+          if [ "$RUNNER_OS" != Windows ]; then
+            bun rust/app/tests/python-index-preview-witness.ts "$native_cli"
+          fi
           bun packages/mcp-server/test/mcp-setup-confirm-witness.ts "$native_cli"
           if [ "$RUNNER_OS" != Windows ]; then
             bun packages/mcp-server/test/mcp-setup-publication-witness.ts "$native_cli"
