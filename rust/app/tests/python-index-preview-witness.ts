@@ -101,6 +101,48 @@ function compareIndex(nativeIndex: Record<string, unknown>, referenceIndex: Reco
   compare(nativeMetadata, referenceMetadata, "SQLite metadata");
   compare(nativeIndex, referenceIndex, "index report");
 }
+function verifyCases() {
+  const cases = [
+    [["--json"], 0, "PASS"],
+    [["--base", "HEAD", "--json"], 0, "PASS"],
+    [["--base", "verify-base", "--json"], 0, "WARN"],
+    [["--base", "verify-base", "--strict", "--json"], 3, "WARN"],
+    [["--base", "verify-base", "--fail-on", "none", "--json"], 0, "WARN"],
+    [["--base", "verify-base", "--format", "github"], 0, null],
+    [["--base", "verify-base"], 0, null],
+    [["--base", "unavailable", "--json"], 1, null],
+  ] as const;
+  const bytes = readFileSync(databasePath);
+  for (const [args, code, verdict] of cases) {
+    const command = ["verify", "diff", ...args];
+    const expected = Bun.spawnSync([...cli, ...command], { cwd: root, env: gitEnv });
+    const observed = runNative(command, code);
+    assert.equal(expected.exitCode, code);
+    assert.equal(observed.stderr, expected.stderr.toString());
+    if (verdict === null) {
+      assert.equal(observed.stdout, expected.stdout.toString());
+    } else {
+      const report = jsonRecord(observed.stdout);
+      assert.equal(report["verdict"], verdict);
+      compare(report, jsonRecord(expected.stdout.toString()), "read-only Python verify diff");
+    }
+  }
+  assert.match(runNative(["verify", "diff", "--record", "--json"], 2).stderr, /outside native preview scope/u);
+  assert.match(runNative(["verify", "diff", "--staged", "--json"], 2).stderr, /outside native preview scope/u);
+
+  const changedSource = join(root, "consumer.py");
+  writeFileSync(changedSource, sources["consumer.py"] + "def changed(): return 9\n");
+  try {
+    const expected = jsonRecord(reference([...cli, "verify", "diff", "--json"], 3));
+    assert.equal(expected["verdict"], "BLOCK");
+    assert.match(runNative(["verify", "diff", "--json"], 2).stderr, /outside native preview scope/u);
+  } finally {
+    writeFileSync(changedSource, sources["consumer.py"]);
+  }
+  assert.deepEqual(readFileSync(databasePath), bytes);
+  assert.equal(existsSync(statePath), false);
+}
+
 try {
   mkdirSync(workspace, { recursive: true });
   mkdirSync(join(root, "src"));
@@ -117,11 +159,17 @@ try {
   reference([...git, "add", "-f", ".gitignore", ...Object.keys(sources)]);
   reference([...git, "-c", "user.email=fixture@example.test", "-c", "user.name=Fixture", "commit", "-qm", "fixture"]);
 
+  reference([...git, "branch", "verify-base"]);
+  writeFileSync(join(root, "src/service.py"), sources["src/service.py"] + "def added(): return service()\n");
+  reference([...git, "add", "src/service.py"]);
+  reference([...git, "-c", "user.email=fixture@example.test", "-c", "user.name=Fixture", "commit", "-qm", "add service helper"]);
+
   assert.match(runNative(["index", "--record", "--json"], 1).stderr, /PYTHON_INDEX_PREVIEW_REFUSED.*verification recording/u);
   assert.match(runNative(["index", "--record=false", "--json"], 1).stderr, /PYTHON_INDEX_PREVIEW_REFUSED.*verification recording/u);
   assert.deepEqual(readdirSync(workspace), ["config.json"]);
   const nativeIndex = jsonRecord(runNative(["index", "--json"]).stdout);
   const initial = stored();
+  verifyCases();
   compare(jsonRecord(runNative(["status", "--json"]).stdout), jsonRecord(reference([...cli, "status", "--json"])), "native status");
   compare(jsonRecord(runNative(["index-health", "--json"], 2).stdout),
     jsonRecord(reference([...cli, "index-health", "--json"], 2)), "native index-health");
@@ -146,6 +194,7 @@ try {
   removeDatabase();
   const referenceIndex = jsonRecord(reference([...cli, "index", "--json"]));
   const expected = stored();
+  verifyCases();
   compareIndex(nativeIndex, referenceIndex, initial.metadata, expected.metadata);
   compare(initial.schema, expected.schema, "SQLite schema");
   compare(initial.rows, expected.rows, "SQLite rows");
