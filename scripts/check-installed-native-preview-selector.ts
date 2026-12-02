@@ -6,10 +6,14 @@ import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { z } from "../packages/core/node_modules/zod";
 import { buildNativePreviewSelector, selectorName } from "./build-native-preview-selector";
 
-const [input, npmCli, ...extra] = process.argv.slice(2);
+const [input, option, ...extra] = process.argv.slice(2);
 const windows = process.platform === "win32";
-assert(input && extra.length === 0 && (windows ? npmCli && isAbsolute(npmCli) : npmCli === undefined),
-  "usage: bun scripts/check-installed-native-preview-selector.ts <native-preview> [absolute-npm-cli.js on Windows]");
+const darwinIntel = process.platform === "darwin" && process.arch === "x64";
+const expectedOption = windows ? option && isAbsolute(option)
+  : darwinIntel ? option === "--darwin-x64-preview" : option === undefined;
+assert(input && extra.length === 0 && expectedOption,
+  "usage: bun scripts/check-installed-native-preview-selector.ts <native-preview> [absolute-npm-cli.js on Windows | --darwin-x64-preview]");
+const npmCli = windows ? option : undefined;
 const nodeLocation = Bun.which("node");
 const git = Bun.which("git");
 const npm = Bun.which("npm");
@@ -26,7 +30,8 @@ if (windows) {
 } else {
   assert(npm && ps && mkfifo, "POSIX selector witness needs npm, ps and mkfifo");
 }
-const options = windows ? { windowsX64Preview: true as const } : {};
+const options = windows ? { previewHost: "win32-x64" as const }
+  : darwinIntel ? { previewHost: "darwin-x64" as const } : {};
 const executableName = (tool: string) => tool + (windows ? ".exe" : "");
 
 const scratch = realpathSync(mkdtempSync(join(tmpdir(), "semctx-private-selector-")));
@@ -48,6 +53,12 @@ function pass(args: string[], cwd: string, env = environment) {
 }
 
 try {
+  if (darwinIntel) {
+    const unselected = join(scratch, "unselected-intel");
+    assert.throws(() => buildNativePreviewSelector(resolve(input), unselected), /explicit macOS Intel/u);
+    assert(!existsSync(unselected));
+  }
+
   const incomplete = join(scratch, "incomplete");
   const failed = join(scratch, "failed");
   mkdirSync(incomplete);

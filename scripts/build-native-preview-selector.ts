@@ -18,10 +18,10 @@ const previewManifest = z.object({
   bin: z.record(z.string()),
 });
 
-export function buildNativePreviewSelector(input: string, output: string, options: { windowsX64Preview?: true } = {}) {
+export function buildNativePreviewSelector(input: string, output: string, options: { previewHost?: "darwin-x64" | "win32-x64" } = {}) {
   const posix = ["darwin-arm64", "linux-arm64", "linux-x64"].includes(nativePreviewHost);
-  const supported = options.windowsX64Preview === true ? nativePreviewHost === "win32-x64" : posix;
-  assert(supported, "selector preview supports macOS arm64, Linux arm64 or x64 glibc, and explicit Windows x64 preview");
+  const supported = options.previewHost === undefined ? posix : nativePreviewHost === options.previewHost;
+  assert(supported, "selector preview supports macOS arm64, Linux arm64 or x64 glibc, and explicit macOS Intel or Windows x64 preview");
   const source = realpathSync(input);
   const original = previewManifest.parse(JSON.parse(readFileSync(join(source, "package.json"), "utf8")));
   assert.equal(original.name, nativePreviewPackageName);
@@ -30,7 +30,7 @@ export function buildNativePreviewSelector(input: string, output: string, option
   if (process.platform === "linux") assert.equal(original.libc, "glibc");
   const { bin, ...platformManifest } = original;
   for (const tool of Object.keys(launchers)) {
-    const executable = tool + (options.windowsX64Preview ? ".exe" : "");
+    const executable = tool + (options.previewHost === "win32-x64" ? ".exe" : "");
     assert.equal(bin[tool], executable);
     assert(original.files.includes(executable));
   }
@@ -73,7 +73,9 @@ export function buildNativePreviewSelector(input: string, output: string, option
 
 if (import.meta.main) {
   const [input, output, option, ...extra] = process.argv.slice(2);
-  assert(input && output && extra.length === 0 && (option === undefined || option === "--windows-x64-preview"),
-    "usage: bun scripts/build-native-preview-selector.ts <native-preview> <new-directory> [--windows-x64-preview]");
-  buildNativePreviewSelector(resolve(input), resolve(output), option ? { windowsX64Preview: true } : {});
+  assert(input && output && extra.length === 0
+    && (option === undefined || option === "--windows-x64-preview" || option === "--darwin-x64-preview"),
+  "usage: bun scripts/build-native-preview-selector.ts <native-preview> <new-directory> [--windows-x64-preview | --darwin-x64-preview]");
+  const previewHost = option === "--windows-x64-preview" ? "win32-x64" : option === "--darwin-x64-preview" ? "darwin-x64" : undefined;
+  buildNativePreviewSelector(resolve(input), resolve(output), previewHost ? { previewHost } : {});
 }

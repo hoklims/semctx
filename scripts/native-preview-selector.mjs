@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 
 const root = realpathSync(dirname(fileURLToPath(import.meta.url)));
 const selector = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
-const supported = new Set(["linux-arm64", "linux-x64", "darwin-arm64", "win32-x64"]);
+const supported = new Set(["linux-arm64", "linux-x64", "darwin-arm64", "darwin-x64", "win32-x64"]);
 const host = `${process.platform}-${process.arch}`;
 
 function resolveExecutable(tool) {

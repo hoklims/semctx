@@ -316,6 +316,9 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-15]
+        include:
+          - os: macos-15-intel
+            intelSelectorOnly: true
     defaults:
       run:
         shell: bash
@@ -330,7 +333,27 @@ jobs:
           bun-version: 1.4.3
       - name: Provision the pinned Rust toolchain
         run: rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: matrix.intelSelectorOnly
+        with:
+          node-version: "22.12.0"
+          architecture: x64
+          package-manager-cache: false
       - run: bun install --frozen-lockfile
+      - name: Smoke the installed Intel macOS selector preview
+        if: matrix.intelSelectorOnly
+        run: |
+          test "$RUNNER_OS/$RUNNER_ARCH" = macOS/X64
+          test "$(uname -m)" = x86_64
+          test "$(bun --version)" = 1.4.3
+          test "$(bun -p 'process.platform + "-" + process.arch')" = darwin-x64
+          test "$(node --version)" = v22.12.0
+          test "$(node -p 'process.platform + "-" + process.arch')" = darwin-x64
+          test "$(npm --version)" = 10.9.0
+          rustc -Vv | grep -Fx 'host: x86_64-apple-darwin'
+          preview="$RUNNER_TEMP/semctx-native-preview-intel"
+          bun scripts/build-native-preview-package.ts "$preview"
+          bun scripts/check-installed-native-preview-selector.ts "$preview" --darwin-x64-preview
       - name: Prove the Windows Python index preview
         if: runner.os == 'Windows'
         run: |
@@ -340,11 +363,13 @@ jobs:
         if: runner.os == 'Windows'
         run: bun scripts/prove-windows-python-first-record.ts
       - name: Fetch locked inputs for the offline TypeScript SDK build
+        if: ${{ !matrix.intelSelectorOnly }}
         run: |
           target="$(rustc -Vv | sed -n 's/^host: //p')"
           cargo fetch --locked --target "$target" --manifest-path tools/rust-ts-r0/Cargo.toml
           cargo fetch --locked --target "$target" --manifest-path rust/typescript-index/Cargo.toml
       - name: Smoke the opt-in native CLI and MCP preview
+        if: ${{ !matrix.intelSelectorOnly }}
         run: |
           cargo test --locked --manifest-path rust/app/Cargo.toml --features native-only --test change_inspect --test change_verify_cli --test plugin_status_cli --test pre_commit --test python_inspect --test semantic_format_cli --test semantic_init_cli --test semantic_inspect_cli --test semantic_render_cli --test verify_mixed_markdown
           python_preview="$RUNNER_TEMP/semctx-python-preview"
