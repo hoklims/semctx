@@ -69,12 +69,14 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
     {
         return None;
     }
-    let id = match parsed.positionals() {
-        ["feedback", "list"] => None,
-        ["feedback", "show", id] => Some(*id),
-        ["feedback", "show"] => {
+    let json_output = parsed.flags().iter().any(|(flag, _)| *flag == "json");
+    let (id, remove) = match parsed.positionals() {
+        ["feedback", "list"] => (None, false),
+        ["feedback", "show", id] => (Some(*id), false),
+        ["feedback", "remove", id] if json_output => (Some(*id), true),
+        ["feedback", command @ ("show" | "remove")] if *command == "show" || json_output => {
             return Some(Outcome::failure(
-                "[INVALID_TASK_INPUT] usage: semctx feedback show <record-id>",
+                format!("[INVALID_TASK_INPUT] usage: semctx feedback {command} <record-id>"),
                 None,
             ));
         }
@@ -127,7 +129,6 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
         }
         Err(StoreError::Unsupported) => return None,
     };
-    let json_output = parsed.flags().iter().any(|(flag, _)| *flag == "json");
     let stdout = if let Some(id) = id {
         let Some(record) = records.iter().find(|record| record["recordId"] == id) else {
             return Some(Outcome::failure(
@@ -135,6 +136,9 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
                 None,
             ));
         };
+        if remove {
+            return None;
+        }
         if json_output {
             format!("{:#}", json!({"record":record}))
         } else {

@@ -96,3 +96,46 @@ fn feedback_reader_refuses_a_link_to_another_store_without_exposing_its_contents
     assert_eq!(fs::read(path)?, source);
     Ok(())
 }
+
+#[test]
+fn feedback_remove_refuses_unmatched_and_corrupt_before_the_lock() -> io::Result<()> {
+    let temporary = tempfile::tempdir()?;
+    let root = temporary.path().canonicalize()?;
+    let directory = root.join(".semctx/feedback");
+    fs::create_dir_all(&directory)?;
+    let records_path = directory.join("records.json");
+    let lock_path = directory.join("records.json.lock");
+    let store = json!({"schemaVersion":1,"records":[record(1)]});
+    let valid = serde_json::to_vec(&store)?;
+    fs::write(&records_path, &valid)?;
+    symlink(directory.join("nonexistent"), &lock_path)?;
+
+    let result = feedback(&root, &["remove", "absent", "--json"])?;
+    assert_eq!(result.status.code(), Some(1));
+    assert_eq!(
+        result.stderr,
+        b"ERROR [INVALID_TASK_INPUT] feedback record was not found\n"
+    );
+    assert!(result.stdout.is_empty());
+    assert_eq!(fs::read(&records_path)?, valid);
+
+    let id = store["records"][0]["recordId"].as_str().unwrap();
+    let result = feedback(&root, &["remove", id, "--json"])?;
+    assert_eq!(result.status.code(), Some(2));
+    assert!(result.stdout.is_empty());
+    assert_eq!(fs::read(&records_path)?, valid);
+    assert_eq!(fs::read_link(&lock_path)?, directory.join("nonexistent"));
+
+    let invalid = b"{FAKE_PRIVATE_CORRUPT";
+    fs::write(&records_path, invalid)?;
+    let result = feedback(&root, &["remove", "absent", "--json"])?;
+    assert_eq!(result.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&result.stderr)
+            .starts_with("ERROR [STORE_ERROR] feedback store is malformed")
+    );
+    assert!(!String::from_utf8_lossy(&result.stderr).contains("FAKE_PRIVATE_CORRUPT"));
+    assert_eq!(fs::read(&records_path)?, invalid);
+    assert_eq!(fs::read_link(lock_path)?, directory.join("nonexistent"));
+    Ok(())
+}
