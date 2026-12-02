@@ -542,6 +542,81 @@ class GatewayProtocolTests(unittest.TestCase):
             self.assertEqual(result["sources"], [{"path": "docs/invariants.md", "line": 12}])
 
 
+    def test_native_intent_uses_only_the_current_host_receipt_and_matching_seal(self) -> None:
+        controller = sys.modules["index_control"]
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp).resolve()
+            repo = home / "repo"
+            (repo / ".git").mkdir(parents=True)
+            artifact = home / "semctx-preview"
+            artifact.write_bytes(b"ordinary fixture executable")
+            executable = str(artifact)
+            seal_hash = "sha256:" + "a" * 64
+            observed_seal = seal_hash
+
+            def status_runner(argv, cwd, env, timeout):
+                self.assertEqual(list(argv), [executable, "status", "--json"])
+                self.assertEqual(cwd, repo)
+                return controller.CommandResult(0, json.dumps({
+                    "schemaVersion": 1, "kind": "control_freshness_status", "verdict": "FRESH",
+                    "freshnessSeal": {"sealHash": observed_seal},
+                }), "", 0)
+
+            def probe(host, root, **kwargs):
+                return controller.probe_semctx_consumer(host, root, runner=status_runner, **kwargs)
+
+            def inspect(argv, *, cwd, timeout):
+                self.assertEqual(cwd, repo)
+                self.assertEqual(argv[:4], [executable, "--root", str(repo), "inspect"])
+                self.assertEqual(argv[5:], ["service", "--json"])
+                matches = [{"name": "service"}] if argv[4] == "symbol" else []
+                return subprocess.CompletedProcess(argv, 0, json.dumps({"matchedNodes": matches}), "")
+
+            env = {
+                "INDEX_CONTROL_SEMCTX": executable,
+                "INDEX_CONTROL_NATIVE_INTENT_EXECUTABLE": executable,
+                "INDEX_CONTROL_GATEWAY_CONTROLLER": str(gateway_module.DEFAULT_CONTROLLER),
+                "INDEX_CONTROL_ROUTE_OBSERVATION_TTL_SECONDS": "0",
+            }
+            with mock.patch.object(Path, "home", return_value=home), mock.patch.dict(os.environ, env):
+                receipt = probe("codex", repo)
+                self.assertIn("native_intent", receipt)
+                receipt.update({"build_attempted_at": "build", "source_state_id": "source"})
+                for case in ("match", "missing identity", "new seal", "oversize"):
+                    with self.subTest(case=case):
+                        consumer = dict(receipt)
+                        if case == "missing identity":
+                            del consumer["native_intent"]
+                        observed_seal = "sha256:" + "b" * 64 if case == "new seal" else seal_hash
+                        if case == "oversize":
+                            with artifact.open("r+b") as stream:
+                                stream.truncate(controller.NATIVE_INTENT_MAX_EXECUTABLE_BYTES + 1)
+                            self.assertNotIn("native_intent", probe("codex", repo))
+                        state = {
+                            "source": {"state_id": "source", "provider_corpus_state_ids": {"semctx": "corpus"}},
+                            "generation": 8, "source_observed_at": controller.utc_now(),
+                            "available_providers": {"semctx": True},
+                            "providers": {"semctx": {
+                                "status": "READY", "attempted_at": "build", "indexed_generation": 8,
+                                "indexed_source_state_id": "source", "indexed_corpus_state_id": "corpus",
+                                "consumers": {"codex": consumer},
+                            }},
+                        }
+                        controller.atomic_write_json(controller._shared_state_paths_fast(repo).worker_state, state)
+                        server = gateway_module.Gateway("codex")
+                        with mock.patch.object(gateway_module, "probe_semctx_consumer", side_effect=probe), mock.patch.object(
+                            gateway_module, "_run", side_effect=inspect,
+                        ) as run, mock.patch.object(server, "exact_search", return_value=([{"path": "service.py"}], [])):
+                            result = server.intent({"root": str(repo), "query": "service"})
+                        self.assertTrue(server.status({"root": str(repo)})["providers"]["semctx"]["usable"])
+                        if case == "match":
+                            self.assertEqual(result["intent_layer"], "extracted_symbol")
+                            self.assertEqual(run.call_count, 2)
+                        else:
+                            self.assertEqual(result["provider"], "source")
+                            run.assert_not_called()
+
+
     def test_status_exposes_the_observation_axis(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
