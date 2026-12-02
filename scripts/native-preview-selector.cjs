@@ -1,0 +1,59 @@
+const { spawn } = require("node:child_process");
+const { lstatSync, readFileSync, realpathSync } = require("node:fs");
+const { basename, dirname, join } = require("node:path");
+
+const selector = require("./package.json");
+const supported = new Set(["linux-arm64", "darwin-arm64"]);
+const host = `${process.platform}-${process.arch}`;
+
+function resolveExecutable(tool) {
+  if (!supported.has(host) || (process.platform === "linux" && !process.report.getReport().header.glibcVersionRuntime)) {
+    throw new Error(`native preview has no package target for ${host}`);
+  }
+  const name = `semctx-native-preview-${host}`;
+  if (selector.optionalDependencies[name] !== selector.version) throw new Error(`missing exact platform dependency ${name}`);
+  const root = realpathSync(__dirname);
+  const npmModules = dirname(root);
+  if (basename(npmModules) !== "node_modules") throw new Error("expected an npm-installed selector package");
+  const nested = join(root, "node_modules", name);
+  const installed = lstatSync(nested, { throwIfNoEntry: false }) ? nested : join(npmModules, name);
+  if (!lstatSync(installed, { throwIfNoEntry: false })?.isDirectory() || realpathSync(installed) !== installed) {
+    throw new Error(`required platform package ${name}@${selector.version} is absent or not an ordinary directory`);
+  }
+  const manifestPath = join(installed, "package.json");
+  if (!lstatSync(manifestPath, { throwIfNoEntry: false })?.isFile()) throw new Error(`invalid platform package manifest ${name}`);
+  const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+  const file = tool;
+  if (
+    manifest.name !== name || manifest.version !== selector.version || manifest.private !== true
+    || manifest.os?.length !== 1 || manifest.os[0] !== process.platform
+    || manifest.cpu?.length !== 1 || manifest.cpu[0] !== process.arch
+    || (process.platform === "linux" && manifest.libc !== "glibc")
+    || !Array.isArray(manifest.files) || !manifest.files.includes(file)
+  ) {
+    throw new Error(`platform package does not match ${name}@${selector.version}`);
+  }
+  const executable = join(installed, file);
+  if (!lstatSync(executable, { throwIfNoEntry: false })?.isFile()) throw new Error(`missing ordinary platform executable ${file}`);
+  return executable;
+}
+
+function launch(tool) {
+  try {
+    const child = spawn(resolveExecutable(tool), process.argv.slice(2), { stdio: "inherit", shell: false });
+    child.on("error", failure);
+    child.on("exit", (code, signal) => {
+      if (signal) process.kill(process.pid, signal);
+      else process.exitCode = code ?? 1;
+    });
+  } catch (error) {
+    failure(error);
+  }
+}
+
+function failure(error) {
+  process.stderr.write(`semctx: ${error.message}\n`);
+  process.exitCode = 1;
+}
+
+module.exports = launch;
