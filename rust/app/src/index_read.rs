@@ -1018,7 +1018,10 @@ fn observe_python_baseline(root: &Path) -> Result<Option<Vec<u8>>, Failure> {
     Ok(None)
 }
 
-fn assess_markdown_relations(root: &Path, tool_version: &str) -> Result<(Value, Value), Failure> {
+pub(crate) fn assess_markdown_relations(
+    root: &Path,
+    tool_version: &str,
+) -> Result<(Value, Value), Failure> {
     let root = semctx_index_publication::canonical_repository_path(root)?;
     let verified = semctx_verification_state_native::capture_clean_git_state(&root)?;
     if optional_baseline(&root)?.is_some() {

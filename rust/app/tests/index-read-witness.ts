@@ -218,6 +218,33 @@ function compareMarkdownVerification() {
     const indexed = run([process.execPath, cli, "index", "--root", repository, "--json"]);
     assert.equal(indexed.code, 0, indexed.stderr);
   };
+  bunIndex();
+  const impactArgs = ["impact", "diff", "--root", repository];
+  const cleanBytes = bytes();
+  for (const flags of [["--json"], [], ["--staged", "--json"], ["--base", "HEAD", "--json"]]) {
+    const expected = run([process.execPath, cli, ...impactArgs, ...flags]);
+    assert.equal(expected.code, 0, expected.stderr);
+    assert.deepEqual(run([native, ...impactArgs, ...flags], nativeEnvironment()), expected);
+    assert.deepEqual(bytes(), cleanBytes);
+  }
+  if (flavor === "native-only") {
+    const output = join(temp, "markdown-impact.json");
+    const expected = run([process.execPath, cli, ...impactArgs, "--json", "--output", output]);
+    assert.equal(expected.code, 0, expected.stderr);
+    const artifact = readFileSync(output);
+    rmSync(output);
+    assert.deepEqual(run([native, ...impactArgs, "--json", "--output", output], nativeEnvironment()), expected);
+    assert.deepEqual(readFileSync(output), artifact);
+    assert.deepEqual(bytes(), cleanBytes);
+    writeFileSync(source, original.replace("---\n", "---  \n"));
+    const refused = run([native, ...impactArgs, "--json", "--output", output], nativeEnvironment());
+    assert.equal(refused.code, 2, refused.stderr);
+    assert.equal(refused.stdout, "");
+    assert.deepEqual(readFileSync(output), artifact);
+    assert.deepEqual(bytes(), cleanBytes);
+    writeFileSync(source, original);
+  }
+
   const args = ["verify", "diff", "--root", repository, "--json"];
   const verify = (...flags: string[]) => run([native, ...args, ...flags], nativeEnvironment());
   const assertRefused = (result: ReturnType<typeof run>, flags: string[] = []) => {

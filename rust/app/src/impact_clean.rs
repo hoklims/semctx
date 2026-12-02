@@ -3,7 +3,8 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use semctx_canonical::digest_canonical;
 use semctx_cli_args::parse_args;
 use semctx_index_snapshot::{
-    IndexHealthSnapshot, decode_sql_facts, read_checkpointed_index_health_snapshot,
+    IndexHealthSnapshot, decode_markdown_relation_facts, decode_sql_facts,
+    read_checkpointed_index_health_snapshot,
 };
 use semctx_verification_state_native::{
     capture_clean_git_state, capture_recordable_git_observation,
@@ -123,19 +124,28 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
         head: head.unwrap_or("HEAD"),
         staged,
     };
-    let report = observe_empty_impact(root, &source).or_else(|| {
-        if output.is_some() {
-            return None;
-        }
-        #[cfg(all(unix, feature = "python-index-first-record-preview"))]
-        if let Some(report) = observe_empty_python_impact(root, &source) {
-            return Some(report);
-        }
-        if source.base.is_some() || source.staged {
-            return None;
-        }
-        observe_dirty_sql_impact(root, &source)
-    })?;
+    let report = observe_empty_impact(root, &source, decode_sql_facts, index_read::mcp_status)
+        .or_else(|| {
+            observe_empty_impact(root, &source, decode_markdown_relation_facts, |root| {
+                let (status, _) =
+                    index_read::assess_markdown_relations(root, &index_read::tool_version()?)
+                        .ok()?;
+                Some(status)
+            })
+        })
+        .or_else(|| {
+            if output.is_some() {
+                return None;
+            }
+            #[cfg(all(unix, feature = "python-index-first-record-preview"))]
+            if let Some(report) = observe_empty_python_impact(root, &source) {
+                return Some(report);
+            }
+            if source.base.is_some() || source.staged {
+                return None;
+            }
+            observe_dirty_sql_impact(root, &source)
+        })?;
     let json = if as_json || output.is_some() {
         Some(serde_json::to_string_pretty(&report).ok()?)
     } else {
@@ -320,7 +330,13 @@ fn semantic_input_hash(
     .ok()
 }
 
-fn observe_empty_impact(root: &Path, source: &Source<'_>) -> Option<Value> {
+fn observe_empty_impact(
+    root: &Path,
+    source: &Source<'_>,
+    decode: impl Fn(IndexHealthSnapshot) -> Result<Value, Box<dyn std::error::Error>>,
+    read_status: impl FnOnce(&Path) -> Option<Value>,
+) -> Option<Value> {
+    let index = index_inputs(root, &decode)?;
     let before = capture_clean_git_state(root).ok()?;
     let head = before["headCommit"].as_str()?;
     if !source.is_same_commit(head) {
@@ -332,9 +348,8 @@ fn observe_empty_impact(root: &Path, source: &Source<'_>) -> Option<Value> {
     if !tree_patch.is_empty() {
         return None;
     }
-    let index = index_inputs(root, decode_sql_facts)?;
     let recorded_baseline = baseline(root)?;
-    let status = index_read::mcp_status(root)?;
+    let status = read_status(root)?;
     let seal = &status["freshnessSeal"];
     if status["verdict"] != "FRESH"
         || seal["headAtCapture"] != before["headCommit"]
@@ -363,7 +378,7 @@ fn observe_empty_impact(root: &Path, source: &Source<'_>) -> Option<Value> {
         || semctx_sql_index::capture(root).ok()? != capture_before
         || baseline(root)? != recorded_baseline
         || semctx_index_publication::observe_empty_model(root).ok()? != semantic_model_hash
-        || index_inputs(root, decode_sql_facts)? != index
+        || index_inputs(root, &decode)? != index
     {
         return None;
     }
