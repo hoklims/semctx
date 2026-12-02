@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { Database } from "bun:sqlite";
 import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -116,6 +117,35 @@ function observePublishedIndex(workspace: string) {
   };
 }
 
+function verifySqlTaskCreation(cli: string, temporary: string, sql: string): void {
+  const repository = join(temporary, "sql-task-repository");
+  const workspace = join(repository, ".semctx");
+  const database = join(workspace, "semctx.db");
+  const state = join(workspace, "verification-state.json");
+  mkdirSync(workspace, { recursive: true });
+  mkdirSync(join(repository, dirname(sql)), { recursive: true });
+  copyFileSync(v1Config, join(workspace, "config.json"));
+  copyFileSync(join(source, "examples/sample-typescript-repo", sql), join(repository, sql));
+  writeFileSync(join(repository, ".gitignore"), ".semctx/\n");
+  initializeGit(repository, [".gitignore", sql]);
+  run([cli, "index", "--record", "--json"], repository, gitPath);
+  const baseline = readFileSync(state);
+
+  const task = "Fix reservation capacity";
+  const frame: unknown = JSON.parse(run([cli, "task", "create", "--text", task, "--json"], repository, gitPath));
+  assert.equal(field(frame, "rawTask"), task);
+  assert.equal(field(frame, "mode"), "bugfix");
+  const connection = new Database(database, { readonly: true });
+  try {
+    assert.deepEqual(connection.query("SELECT id, raw_task, payload FROM task_frames").all(), [
+      { id: field(frame, "id"), raw_task: task, payload: JSON.stringify(frame) },
+    ]);
+  } finally {
+    connection.close();
+  }
+  assert.deepEqual(readFileSync(state), baseline);
+}
+
 function verifyTypescriptAuthority(installed: string, temporary: string): void {
   const repository = join(temporary, "typescript-repository");
   const workspace = join(repository, ".semctx");
@@ -181,6 +211,7 @@ try {
   initializeGit(repository, [".gitignore", sql, markdown]);
 
   const cli = join(installed, cliName);
+  verifySqlTaskCreation(cli, temporary, sql);
   const index: unknown = JSON.parse(run([cli, "index", "--record", "--json"], repository, gitPath));
   assert.equal(field(index, "indexed"), true);
   assert.equal(field(index, "nodeKinds", "migration"), 1);
@@ -252,7 +283,7 @@ try {
   assert.equal(field(replies[1], "id"), 2);
   assert.equal(field(replies[1], "result", "structuredContent", "verdict"), "UNSEALED");
   assert.deepEqual(field(replies[1], "result", "structuredContent", "reasons"), ["REPOSITORY_NOT_INITIALIZED"]);
-  console.log(`Native preview smoke passed on ${process.platform}/${process.arch}: first SQL and Markdown record, fresh status, dirty SQL record and verification, MCP control status`);
+  console.log(`Native preview smoke passed on ${process.platform}/${process.arch}: first SQL and Markdown record, fresh status, dirty SQL record and verification, SQL task creation, MCP control status`);
 } finally {
   rmSync(temporary, { recursive: true, force: true });
 }
