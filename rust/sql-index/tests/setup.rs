@@ -181,5 +181,11 @@ fn ordinary_index_prepares_docs_without_migrations() {
     assert!(!root.join(".semctx/verification-state.json").exists());
 
     fs::write(root.join("README.md"), "# Edited without commit\n").unwrap();
-    assert!(capture(root).is_err());
+    let edited = capture(root).unwrap();
+    let prepared = prepare_index(root, &edited, CAPTURED_AT, "fixture").unwrap();
+    assert_eq!(
+        prepared.rows["graph"]["nodes"][0]["name"],
+        "Edited without commit"
+    );
+    assert!(!root.join(".semctx/verification-state.json").exists());
 }

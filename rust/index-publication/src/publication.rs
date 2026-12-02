@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 
 use crate::{
     IndexedInputs, ObservedInputs, SealError, SealInput, assemble_seal, hexadecimal,
-    observe_publication_git, observe_setup_publication_git,
+    observe_markdown_publication_git, observe_publication_git, observe_setup_publication_git,
 };
 
 #[derive(Deserialize)]
@@ -136,6 +136,16 @@ pub(crate) fn hash_bytes(domain: &str, bytes: &[u8]) -> String {
 
 pub fn prepare_publication(root: &Path, input: PublicationInput) -> Result<Publication, SealError> {
     prepare(root, input, observe_publication_git)
+}
+
+pub fn prepare_markdown_publication(
+    root: &Path,
+    input: PublicationInput,
+    read_ordinary_markdown_base: impl FnMut(&str, &str) -> Option<Vec<u8>>,
+) -> Result<Publication, SealError> {
+    prepare(root, input, |root, status, diff| {
+        observe_markdown_publication_git(root, status, diff, read_ordinary_markdown_base)
+    })
 }
 
 pub fn prepare_setup_publication(

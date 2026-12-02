@@ -20,7 +20,22 @@ pub fn observe_publication_git(
     git_status: &[u8],
     tracked_patch: &[u8],
 ) -> Result<PublicationGit, SealError> {
-    observe_worktree(root, git_status, tracked_patch, None)
+    observe_worktree(root, git_status, tracked_patch, None, |_, _| None)
+}
+
+pub fn observe_markdown_publication_git(
+    root: &Path,
+    git_status: &[u8],
+    tracked_patch: &[u8],
+    read_ordinary_markdown_base: impl FnMut(&str, &str) -> Option<Vec<u8>>,
+) -> Result<PublicationGit, SealError> {
+    observe_worktree(
+        root,
+        git_status,
+        tracked_patch,
+        None,
+        read_ordinary_markdown_base,
+    )
 }
 
 pub fn observe_setup_publication_git(
@@ -29,7 +44,7 @@ pub fn observe_setup_publication_git(
     tracked_patch: &[u8],
 ) -> Result<PublicationGit, SealError> {
     let setup = generated_setup_files(root)?;
-    observe_worktree(root, git_status, tracked_patch, Some(setup))
+    observe_worktree(root, git_status, tracked_patch, Some(setup), |_, _| None)
 }
 
 fn observe_worktree(
@@ -37,6 +52,7 @@ fn observe_worktree(
     git_status: &[u8],
     tracked_patch: &[u8],
     mut setup_files: Option<BTreeMap<String, Vec<u8>>>,
+    mut read_ordinary_markdown_base: impl FnMut(&str, &str) -> Option<Vec<u8>>,
 ) -> Result<PublicationGit, SealError> {
     let (head_commit, records) = status_entries(git_status)?;
     let mut patches = patch_files(tracked_patch)?;
@@ -54,12 +70,19 @@ fn observe_worktree(
             continue;
         }
         let (path, head_blob) = modified_source(record, head_commit.len())?;
-        if !allowed_tracked_path(path, setup_files.is_some()) {
-            return Err(SealError::UnsupportedEvidence);
-        }
         let (old_blob, new_blob) = patches.remove(path).ok_or(SealError::UnsupportedEvidence)?;
         if old_blob != head_blob || new_blob == old_blob {
             return Err(SealError::UnsupportedEvidence);
+        }
+        if !allowed_tracked_path(path, setup_files.is_some()) {
+            if setup_files.is_some() || !path.ends_with(".md") && !path.ends_with(".mdx") {
+                return Err(SealError::UnsupportedEvidence);
+            }
+            let old_bytes = read_ordinary_markdown_base(path, old_blob)
+                .ok_or(SealError::UnsupportedEvidence)?;
+            if git_blob(&old_bytes, head_commit.len()) != old_blob {
+                return Err(SealError::UnsupportedEvidence);
+            }
         }
         let bytes = working_source(root, path)?;
         if new_blob != git_blob(&bytes, head_commit.len()) {

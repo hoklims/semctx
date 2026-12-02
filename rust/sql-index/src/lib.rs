@@ -6,9 +6,10 @@ mod publication_metadata;
 mod sidecar;
 mod snapshot;
 
+use semctx_git_observation::require_no_replacement_refs;
 use semctx_index_publication::{
-    PublicationInput, observe_publication_git, observe_setup_publication_git, prepare_publication,
-    prepare_setup_publication,
+    PublicationInput, observe_markdown_publication_git, observe_setup_publication_git,
+    prepare_markdown_publication, prepare_setup_publication,
 };
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -146,11 +147,16 @@ fn prepare(
     tool_version: &str,
     mode: PublicationMode,
 ) -> Result<PreparedIndex, Box<dyn std::error::Error>> {
+    require_no_replacement_refs(root)?;
     let Analysis { mut inputs, rows } = analyze(root, capture, mode)?;
     let git_status: Vec<u8> = serde_json::from_value(capture["gitStatus"].clone())?;
     let tracked_patch: Vec<u8> = serde_json::from_value(capture["trackedPatch"].clone())?;
     let observation = match mode {
-        PublicationMode::Ordinary => observe_publication_git(root, &git_status, &tracked_patch),
+        PublicationMode::Ordinary => {
+            observe_markdown_publication_git(root, &git_status, &tracked_patch, |path, object| {
+                acquire::read_ordinary_markdown_base(root, path, object)
+            })
+        }
         PublicationMode::Setup => observe_setup_publication_git(root, &git_status, &tracked_patch),
     }
     .map_err(|_| "unsupported Git status")?;
@@ -174,7 +180,9 @@ fn prepare(
         attestation_absent: true,
     };
     let publication = match mode {
-        PublicationMode::Ordinary => prepare_publication(root, input),
+        PublicationMode::Ordinary => prepare_markdown_publication(root, input, |path, object| {
+            acquire::read_ordinary_markdown_base(root, path, object)
+        }),
         PublicationMode::Setup => prepare_setup_publication(root, input),
     }
     .map_err(|_| "unsupported index publication inputs")?;

@@ -117,6 +117,38 @@ function observePublishedIndex(workspace: string) {
   };
 }
 
+function verifyMarkdownRecording(cli: string, temporary: string): void {
+  const repository = join(temporary, "markdown-repository");
+  const workspace = join(repository, ".semctx");
+  const guide = "docs/guide.mdx";
+  mkdirSync(workspace, { recursive: true });
+  mkdirSync(join(repository, dirname(guide)), { recursive: true });
+  copyFileSync(v1Config, join(workspace, "config.json"));
+  writeFileSync(join(repository, ".gitignore"), ".semctx/\n");
+  writeFileSync(join(repository, "README.md"), "# Reservations\n");
+  const originalGuide = "---\ntype: guide\nstatus: active\n---\n# Make a reservation\n<Badge />\n";
+  writeFileSync(join(repository, guide), originalGuide);
+  initializeGit(repository, [".gitignore", "README.md", guide]);
+
+  const index = (): unknown => JSON.parse(run([cli, "index", "--record", "--json"], repository, gitPath));
+  const clean = index();
+  assert.equal(field(clean, "nodeKinds", "document"), 2);
+  assert.equal(field(clean, "verification", "recorded"), true);
+  assert.deepEqual(field(clean, "verification", "report", "changedFiles"), []);
+  const statePath = join(workspace, "verification-state.json");
+  const cleanState = readFileSync(statePath);
+
+  writeFileSync(join(repository, guide), `${originalGuide}\nPick an open slot first.\n`);
+  const edited = index();
+  assert.equal(field(edited, "nodeKinds", "document"), 2);
+  assert.equal(field(edited, "verification", "recorded"), true);
+  const report = field(edited, "verification", "report");
+  assert.equal(field(report, "verdict"), "PASS");
+  assert.deepEqual(field(report, "changedFiles"), [guide]);
+  assert.notDeepEqual(readFileSync(statePath), cleanState);
+  assert.equal(run([cli, "verify", "diff", "--json"], repository, gitPath), JSON.stringify(report, null, 2) + "\n");
+}
+
 async function verifySqlTaskContext(cli: string, mcp: string, temporary: string, sql: string, emptyPath: string): Promise<void> {
   const repository = join(temporary, "sql-task-repository");
   const workspace = join(repository, ".semctx");
@@ -264,6 +296,7 @@ try {
 
   const cli = join(installed, cliName);
   await verifySqlTaskContext(cli, join(installed, mcpName), temporary, sql, emptyPath);
+  verifyMarkdownRecording(cli, temporary);
   const index: unknown = JSON.parse(run([cli, "index", "--record", "--json"], repository, gitPath));
   assert.equal(field(index, "indexed"), true);
   assert.equal(field(index, "nodeKinds", "migration"), 1);

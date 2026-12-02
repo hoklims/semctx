@@ -57,11 +57,107 @@ pub fn git_output(root: &Path, args: &[&str], max_stream_bytes: usize) -> io::Re
     command_output(&mut command, GIT_TIMEOUT, max_stream_bytes)
 }
 
+pub fn git_object_output(
+    root: &Path,
+    args: &[&str],
+    max_stream_bytes: usize,
+) -> io::Result<Output> {
+    let args: Vec<_> = ["--no-replace-objects"]
+        .into_iter()
+        .chain(args.iter().copied())
+        .collect();
+    git_output(root, &args, max_stream_bytes)
+}
+
+pub fn read_local_git_blob(
+    root: &Path,
+    object: &str,
+    max_stream_bytes: usize,
+) -> io::Result<Vec<u8>> {
+    let output = git_object_output(
+        root,
+        &["--no-lazy-fetch", "cat-file", "blob", object],
+        max_stream_bytes,
+    )?;
+    if !output.status.success() || !output.stderr.is_empty() {
+        return Err(io::Error::other("cannot read local Git blob"));
+    }
+    Ok(output.stdout)
+}
+
+pub fn require_no_replacement_refs(root: &Path) -> io::Result<()> {
+    let output = git_object_output(
+        root,
+        &[
+            "for-each-ref",
+            "--count=1",
+            "--format=%(refname)",
+            "refs/replace/",
+        ],
+        4096,
+    )?;
+    if !output.status.success() || !output.stderr.is_empty() {
+        return Err(io::Error::other("cannot inspect Git replacement refs"));
+    }
+    if !output.stdout.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Git replacement refs are outside native verification scope",
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::io::{Read, Write};
     use std::time::Instant;
+
+    #[cfg(unix)]
+    #[test]
+    fn missing_promisor_object_is_refused_without_transport() {
+        use std::{fs, os::unix::fs::PermissionsExt};
+
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let git = |args: &[&str]| {
+            let output = git_output(root, args, 4096).unwrap();
+            assert!(output.status.success(), "{:?}", output.stderr);
+            String::from_utf8(output.stdout).unwrap().trim().to_owned()
+        };
+        git(&["init", "--object-format=sha1"]);
+        fs::write(root.join("README.md"), "# Committed\n").unwrap();
+        let blob = git(&["hash-object", "-w", "README.md"]);
+        fs::remove_file(root.join(".git/objects").join(&blob[..2]).join(&blob[2..])).unwrap();
+
+        let transport = root.join("transport");
+        let attempted = root.join("attempted");
+        fs::write(
+            &transport,
+            "#!/bin/sh\ntouch \"$(dirname \"$0\")/attempted\"\nexit 1\n",
+        )
+        .unwrap();
+        fs::set_permissions(&transport, fs::Permissions::from_mode(0o755)).unwrap();
+        git(&["config", "core.repositoryformatversion", "1"]);
+        git(&["config", "extensions.partialclone", "origin"]);
+        git(&["config", "remote.origin.promisor", "true"]);
+        git(&[
+            "config",
+            "remote.origin.url",
+            &format!("ext::{}", transport.display()),
+        ]);
+        git(&["config", "protocol.ext.allow", "always"]);
+
+        let args = ["cat-file", "blob", &blob];
+        let offline = read_local_git_blob(root, &blob, 4096);
+        assert!(offline.is_err());
+        assert!(!attempted.exists());
+
+        let control = git_output(root, &args, 4096).unwrap();
+        assert!(!control.status.success());
+        assert!(attempted.is_file());
+    }
 
     #[test]
     fn child_fixture() {

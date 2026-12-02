@@ -184,6 +184,22 @@ pub(crate) fn discover_facts(root: &Path) -> Result<Value, Refusal> {
     extract(leaf, files)
 }
 
+pub(crate) fn ordinary_document_facts(
+    path: &str,
+    content: &str,
+    repository_id: &str,
+    first_ordinal: usize,
+) -> Result<Vec<Value>, Refusal> {
+    let facts = semctx_markdown_index::document_facts(path, content, repository_id, first_ordinal);
+    if !matches!(
+        facts.as_slice(),
+        [node, _] if node["metadata"]["deprecated"] == false
+    ) {
+        return Err(Refusal::Unsupported);
+    }
+    Ok(facts)
+}
+
 pub(crate) fn extract<'a>(
     leaf: &str,
     files: impl IntoIterator<Item = Result<(&'a str, String), Refusal>>,
@@ -210,14 +226,7 @@ pub(crate) fn extract<'a>(
         .iter()
         .filter(|(path, _)| IndexedLanguage::for_path(path) == Some(IndexedLanguage::Markdown))
     {
-        let documents =
-            semctx_markdown_index::document_facts(path, content, &repository_id, facts.len() + 1);
-        if !matches!(
-            documents.as_slice(),
-            [node, _] if node["metadata"]["deprecated"] == false
-        ) {
-            return Err(Refusal::Unsupported);
-        }
+        let documents = ordinary_document_facts(path, content, &repository_id, facts.len() + 1)?;
         facts.extend(documents);
     }
     for (path, content) in files

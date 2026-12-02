@@ -1,3 +1,4 @@
+use semctx_git_observation::require_no_replacement_refs;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::fs::{self, File, Metadata};
@@ -22,7 +23,7 @@ fn git_bytes(root: &Path, args: &[&str], max_stream_bytes: usize) -> io::Result<
         .into_iter()
         .chain(args.iter().copied())
         .collect();
-    let output = semctx_git_observation::git_output(root, &git_args, max_stream_bytes)?;
+    let output = semctx_git_observation::git_object_output(root, &git_args, max_stream_bytes)?;
     if !output.status.success() || !output.stderr.is_empty() {
         return Err(io::Error::other(format!(
             "Git verification command failed: {}",
@@ -302,9 +303,7 @@ fn exact_worktree_root(root: &Path) -> io::Result<std::path::PathBuf> {
 
 fn capture_git_state(root: &Path, expectation: ExpectedWorktree) -> io::Result<(Value, Vec<u8>)> {
     let root = exact_worktree_root(root)?;
-    if expectation == ExpectedWorktree::Staged {
-        require_no_replacement_refs(&root)?;
-    }
+    require_no_replacement_refs(&root)?;
     let head_raw = git(&root, &["rev-parse", "--verify", "HEAD"])?;
     let head = head_raw.trim_end_matches(['\r', '\n']);
     if !matches!(head.len(), 40 | 64) || !oid(head, head.len()) {
@@ -427,9 +426,7 @@ fn capture_git_state(root: &Path, expectation: ExpectedWorktree) -> io::Result<(
     frame(&mut source, "diff", &diffs.analyzed);
     let mut working = framed("semctx:verification-working-state:v1");
     frame(&mut working, "tracked-diff", diffs.tracked);
-    if expectation == ExpectedWorktree::Staged {
-        require_no_replacement_refs(&root)?;
-    }
+    require_no_replacement_refs(&root)?;
     let mut head_tree_hash = framed("semctx:verification-repository-state:v1");
     for entry in head_tree {
         frame_entry(&mut head_tree_hash, &entry, entry.object);
@@ -467,19 +464,6 @@ pub fn capture_staged_git_state(root: &Path) -> io::Result<Value> {
     capture_git_state(root, ExpectedWorktree::Staged).map(|(state, _)| state)
 }
 
-fn require_no_replacement_refs(root: &Path) -> io::Result<()> {
-    let replacements = git(
-        root,
-        &["for-each-ref", "--format=%(refname)", "refs/replace/"],
-    )?;
-    if !replacements.is_empty() {
-        return Err(refuse(
-            "Git replacement refs are outside native commit verification scope",
-        ));
-    }
-    Ok(())
-}
-
 pub fn capture_commit_tree_hash(root: &Path, object: &str) -> io::Result<String> {
     if !matches!(object.len(), 40 | 64) || !oid(object, object.len()) {
         return Err(refuse("invalid Git commit object id"));
@@ -495,23 +479,13 @@ pub fn capture_commit_tree_hash(root: &Path, object: &str) -> io::Result<String>
     if object.len() != width {
         return Err(refuse("commit id width differs from the Git object format"));
     }
-    let kind = git(
-        &root,
-        &[
-            "--no-replace-objects",
-            "--no-lazy-fetch",
-            "cat-file",
-            "-t",
-            object,
-        ],
-    )?;
+    let kind = git(&root, &["--no-lazy-fetch", "cat-file", "-t", object])?;
     if kind.trim_end_matches(['\r', '\n']) != "commit" {
         return Err(refuse("Git object is not a commit"));
     }
     let tree = git(
         &root,
         &[
-            "--no-replace-objects",
             "--no-lazy-fetch",
             "ls-tree",
             "-r",

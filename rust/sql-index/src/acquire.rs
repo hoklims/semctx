@@ -1,5 +1,6 @@
 use crate::facts::{IndexedLanguage, Refusal, discover};
 use semctx_config_projection::{ConfigProjection, ConfigVersion, project_config};
+use semctx_git_observation::require_no_replacement_refs;
 use serde_json::{Value, json};
 use std::io::{self, Read};
 use std::path::Path;
@@ -34,12 +35,30 @@ fn git(root: &Path, args: &[&str]) -> Result<Vec<u8>, io::Error> {
         .into_iter()
         .chain(args.iter().copied())
         .collect();
-    let output = semctx_git_observation::git_output(root, &args, LIMIT as usize + 1)?;
+    let output = semctx_git_observation::git_object_output(root, &args, LIMIT as usize + 1)?;
     if output.status.success() && output.stderr.is_empty() {
         Ok(output.stdout)
     } else {
         Err(io::Error::other("Git observation refused"))
     }
+}
+
+pub(crate) fn read_ordinary_markdown_base(
+    root: &Path,
+    path: &str,
+    object: &str,
+) -> Option<Vec<u8>> {
+    let bytes =
+        semctx_git_observation::read_local_git_blob(root, object, LIMIT as usize + 1).ok()?;
+    if bytes.len() as u64 > LIMIT {
+        return None;
+    }
+    let source = std::str::from_utf8(&bytes).ok()?;
+    let canonical_root = root.canonicalize().ok()?;
+    let name = canonical_root.file_name()?.to_str()?;
+    let repository_id = format!("repo:{}", crate::identity::slugify(name));
+    crate::facts::ordinary_document_facts(path, source, &repository_id, 1).ok()?;
+    Some(bytes)
 }
 
 fn read(root: &Path, path: &str) -> Result<String, io::Error> {
@@ -119,6 +138,7 @@ fn capture_with(root: &Path, mode: CaptureMode<'_>) -> Result<Value, Box<dyn std
             _ => return Err("unsupported context packs workspace entry".into()),
         }
     }
+    require_no_replacement_refs(root)?;
     let git_root = git(root, &["rev-parse", "--show-toplevel"])?;
     let common = git(
         root,
@@ -156,8 +176,13 @@ fn capture_with(root: &Path, mode: CaptureMode<'_>) -> Result<Value, Box<dyn std
     let tracked_patch = git(root, DIFF)?;
     match mode {
         CaptureMode::Ordinary => {
-            semctx_index_publication::observe_publication_git(root, &git_status, &tracked_patch)
-                .map_err(|_| "unsupported Git observation")?;
+            semctx_index_publication::observe_markdown_publication_git(
+                root,
+                &git_status,
+                &tracked_patch,
+                |path, object| read_ordinary_markdown_base(root, path, object),
+            )
+            .map_err(|_| "unsupported Git observation")?;
         }
         CaptureMode::SetupBefore(_) => {
             if !tracked_patch.is_empty()
@@ -194,6 +219,10 @@ fn capture_with(root: &Path, mode: CaptureMode<'_>) -> Result<Value, Box<dyn std
                 "selectionDecision":"excluded","analysisOutcome":"not_applicable","reason":"LEGACY_UNSUPPORTED_EXTENSION"}));
         }
     }
+    require_no_replacement_refs(root)?;
+    if git(root, STATUS)? != git_status || git(root, DIFF)? != tracked_patch {
+        return Err("observation changed during capture".into());
+    }
     let config_changed = match mode {
         CaptureMode::SetupBefore(_) => !root
             .join(".semctx")
@@ -201,7 +230,7 @@ fn capture_with(root: &Path, mode: CaptureMode<'_>) -> Result<Value, Box<dyn std
             .is_err_and(|error| error.kind() == io::ErrorKind::NotFound),
         _ => read(root, ".semctx/config.json")? != captured,
     };
-    if git(root, STATUS)? != git_status || git(root, DIFF)? != tracked_patch || config_changed {
+    if config_changed {
         return Err("observation changed during capture".into());
     }
     let analyzer: Value =

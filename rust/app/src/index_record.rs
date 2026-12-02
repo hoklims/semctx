@@ -323,7 +323,7 @@ fn print_recovery(payload: &Value, destination: &Path) {
 }
 
 fn default_branch_base(root: &Path) -> Option<String> {
-    let capture = semctx_git_observation::git_output(
+    let capture = semctx_git_observation::git_object_output(
         root,
         &["for-each-ref", "--format=%(symref)", "refs/remotes/**/HEAD"],
         1024 * 1024,
@@ -355,7 +355,7 @@ fn default_branch_base(root: &Path) -> Option<String> {
         return fallback();
     }
     let commit = format!("{branch}^{{commit}}");
-    if !semctx_git_observation::git_output(
+    if !semctx_git_observation::git_object_output(
         root,
         &[
             "rev-parse",
@@ -445,7 +445,7 @@ pub(crate) fn verify_worktree(
         .as_str()
         .ok_or("missing verified HEAD")?;
     let changes = historical_co_changes(&changed, head, || -> std::io::Result<GitCapture> {
-        let output = semctx_git_observation::git_output(
+        let output = semctx_git_observation::git_object_output(
             root,
             &[
                 "log",

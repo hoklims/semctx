@@ -6,12 +6,17 @@ use std::path::Path;
 use std::process::Command;
 
 fn git(root: &Path, args: &[&str]) {
+    git_text(root, args);
+}
+
+fn git_text(root: &Path, args: &[&str]) -> String {
     let result = Command::new("git")
         .current_dir(root)
         .args(args)
         .output()
         .expect("Git is available");
     assert!(result.status.success(), "{result:?}");
+    String::from_utf8(result.stdout).unwrap()
 }
 
 fn cli(root: &Path, args: &[&str]) -> std::process::Output {
@@ -105,7 +110,7 @@ fn records_first_sql_baseline_and_refuses_hidden_worktree_changes() {
 }
 
 #[test]
-fn indexes_and_records_clean_docs_only_and_preserves_artifacts_on_refusal() {
+fn indexes_and_records_ordinary_docs_and_refuses_authored_transitions() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().canonicalize().unwrap();
     let workspace = root.join(".semctx");
@@ -142,6 +147,7 @@ fn indexes_and_records_clean_docs_only_and_preserves_artifacts_on_refusal() {
         )
     };
     commit("ordinary documents");
+    let ordinary_tree = git_text(&root, &["rev-parse", "HEAD^{tree}"]);
 
     let database = workspace.join("semctx.db");
     let state = workspace.join("verification-state.json");
@@ -162,6 +168,68 @@ fn indexes_and_records_clean_docs_only_and_preserves_artifacts_on_refusal() {
     );
     let before = fs::read(&database).unwrap();
     let before_state = fs::read(&state).unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        let config_file = workspace.join("config.json");
+        let original_config = fs::read(&config_file).unwrap();
+        let mut config: Value = serde_json::from_slice(&original_config).unwrap();
+        config["docsDirs"] = serde_json::json!(["changed-during-final-check"]);
+        let changed_config = serde_json::to_vec(&config).unwrap();
+        let shim = workspace.join("git-shim");
+        fs::create_dir(&shim).unwrap();
+        fs::write(shim.join("config.json"), &changed_config).unwrap();
+        let binary = shim.join("git");
+        fs::write(
+            &binary,
+            r#"#!/bin/sh
+set -eu
+for arg in "$@"; do
+    if [ "$arg" = refs/replace/ ]; then
+        marker=.semctx/git-shim/probes
+        count=0
+        if [ -f "$marker" ]; then read -r count < "$marker"; fi
+        count=$((count + 1))
+        printf '%s\n' "$count" > "$marker"
+        if [ "$count" = 24 ]; then
+            cp .semctx/git-shim/config.json .semctx/config.json
+        fi
+    fi
+done
+exec "$SEMCTX_FIXTURE_GIT" "$@"
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(binary, fs::Permissions::from_mode(0o755)).unwrap();
+        let git_path = std::env::var_os("PATH").unwrap();
+        let real_git = std::env::split_paths(&git_path)
+            .map(|dir| dir.join("git"))
+            .find(|candidate| candidate.is_file())
+            .unwrap();
+        let shim_path = std::env::join_paths([shim, "/usr/bin".into(), "/bin".into()]).unwrap();
+
+        fs::write(root.join("README.md"), "# Edited without commit\n").unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_semctx"))
+            .current_dir(&root)
+            .env("SEMCTX_FIXTURE_GIT", real_git)
+            .env("PATH", shim_path)
+            .args(["index", "--record", "--json"])
+            .output()
+            .unwrap();
+        let observed_config = fs::read(&config_file).unwrap();
+        if observed_config == changed_config {
+            assert!(!output.status.success(), "{output:?}");
+            assert_eq!(fs::read(&state).unwrap(), before_state);
+        } else {
+            assert!(output.status.success(), "{output:?}");
+            assert_eq!(observed_config, original_config);
+        }
+
+        fs::write(&database, &before).unwrap();
+        fs::write(&state, &before_state).unwrap();
+        fs::write(&config_file, &original_config).unwrap();
+        fs::write(root.join("README.md"), readme).unwrap();
+    }
     let assert_refused = || {
         for args in [
             &["index", "--json"][..],
@@ -179,7 +247,23 @@ fn indexes_and_records_clean_docs_only_and_preserves_artifacts_on_refusal() {
     };
     for (path, original) in [("README.md", readme), ("docs/guide.mdx", guide)] {
         fs::write(root.join(path), "# Edited without commit\n").unwrap();
+        git(&root, &["add", "--", path]);
         assert_refused();
+        git(&root, &["restore", "--staged", "--", path]);
+        let plain = cli(&root, &["index", "--json"]);
+        assert!(plain.status.success(), "{plain:?}");
+        assert_eq!(fs::read(&state).unwrap(), before_state);
+        let recorded = run(&root);
+        assert!(recorded.status.success(), "{recorded:?}");
+        let payload: Value = serde_json::from_slice(&recorded.stdout).unwrap();
+        assert_eq!(payload["verification"]["report"]["verdict"], "PASS");
+        assert_eq!(
+            payload["verification"]["report"]["changedFiles"],
+            serde_json::json!([path])
+        );
+        assert_ne!(fs::read(&state).unwrap(), before_state);
+        fs::write(&database, &before).unwrap();
+        fs::write(&state, &before_state).unwrap();
         fs::write(root.join(path), original).unwrap();
     }
     fs::write(
@@ -187,7 +271,41 @@ fn indexes_and_records_clean_docs_only_and_preserves_artifacts_on_refusal() {
         "---\ncontradicts: [docs/guide.mdx#proof]\n---\n# Anchor intent\n",
     )
     .unwrap();
+    assert_refused();
     git(&root, &["add", "-f", "README.md"]);
     commit("authored anchor");
+    assert_refused();
+    fs::write(root.join("README.md"), readme).unwrap();
+    assert_refused();
+
+    let authored_head = git_text(&root, &["rev-parse", "HEAD"]);
+    let replacement = git_text(
+        &root,
+        &[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.test",
+            "commit-tree",
+            ordinary_tree.trim(),
+            "-m",
+            "ordinary replacement",
+        ],
+    );
+    git(
+        &root,
+        &["replace", authored_head.trim(), replacement.trim()],
+    );
+    git(&root, &["read-tree", "HEAD"]);
+    assert_eq!(git_text(&root, &["show", "HEAD:README.md"]), readme);
+    assert!(
+        git_text(&root, &["--no-replace-objects", "show", "HEAD:README.md"])
+            .contains("contradicts: [docs/guide.mdx#proof]")
+    );
+    fs::write(
+        root.join("README.md"),
+        "# Edited ordinary-looking document\n",
+    )
+    .unwrap();
     assert_refused();
 }

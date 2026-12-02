@@ -127,6 +127,9 @@ mod semantic_inputs;
 mod working_diff;
 pub use publication::{
     Publication, PublicationGit, PublicationInput, canonical_repository_path, observe_clean_status,
-    observe_empty_model, prepare_publication, prepare_setup_publication,
+    observe_empty_model, prepare_markdown_publication, prepare_publication,
+    prepare_setup_publication,
 };
-pub use working_diff::{observe_publication_git, observe_setup_publication_git};
+pub use working_diff::{
+    observe_markdown_publication_git, observe_publication_git, observe_setup_publication_git,
+};

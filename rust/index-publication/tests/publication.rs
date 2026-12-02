@@ -114,3 +114,49 @@ fn accepts_only_empty_committed_git_status() {
         Err(SealError::UnsupportedEvidence)
     );
 }
+
+#[test]
+fn markdown_observation_rebinds_prior_bytes_to_the_git_blob() {
+    use semctx_index_publication::{observe_markdown_publication_git, observe_publication_git};
+
+    let root = tempfile::tempdir().unwrap();
+    let path = "README.md";
+    fs::write(root.path().join(path), "# Current docs\n").unwrap();
+    let old = "1b48e07ff911b5099bbe8e991b7e18e39ae40f20";
+    let new = "656331f7a3fcdd9aba02aa67fcd0438febc062aa";
+    let status = format!(
+        "# branch.oid {}\0# branch.head main\01 .M N... 100644 100644 100644 {old} {old} {path}\0",
+        "b".repeat(40),
+    );
+    let patch = format!(
+        "diff --git a/{path} b/{path}\nindex {old}..{new} 100644\n--- a/{path}\n+++ b/{path}\n@@ -1 +1 @@\n-# Prior docs\n+# Current docs\n"
+    );
+    let input = |read| {
+        observe_markdown_publication_git(root.path(), status.as_bytes(), patch.as_bytes(), read)
+    };
+    assert!(matches!(
+        observe_publication_git(root.path(), status.as_bytes(), patch.as_bytes()),
+        Err(SealError::UnsupportedEvidence)
+    ));
+    assert!(matches!(
+        input((|_, _| None) as fn(&str, &str) -> Option<Vec<u8>>),
+        Err(SealError::UnsupportedEvidence)
+    ));
+    assert!(matches!(
+        input(
+            (|_, _| Some(b"# Different prior docs\n".to_vec()))
+                as fn(&str, &str) -> Option<Vec<u8>>
+        ),
+        Err(SealError::UnsupportedEvidence)
+    ));
+    assert!(
+        input(
+            (|path, object| {
+                assert_eq!(path, "README.md");
+                assert_eq!(object, "1b48e07ff911b5099bbe8e991b7e18e39ae40f20");
+                Some(b"# Prior docs\n".to_vec())
+            }) as fn(&str, &str) -> Option<Vec<u8>>
+        )
+        .is_ok()
+    );
+}
