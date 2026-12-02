@@ -17,6 +17,10 @@ fn replays_lezer_extractor_outputs() -> Result<(), Box<dyn Error>> {
             include_str!("fixtures/python-marked-decorated-declarations.stdout"),
         ),
         (
+            include_str!("fixtures/python-nested-comment-evidence.stdin"),
+            include_str!("fixtures/python-nested-comment-evidence.stdout"),
+        ),
+        (
             include_str!("fixtures/python-pluggy-corpus.stdin"),
             include_str!("fixtures/python-pluggy-corpus.stdout"),
         ),

@@ -374,7 +374,8 @@ fn visit<'a>(
             .ok_or(ReferenceRequired::Syntax)?;
         let name = &source[name_node.byte_range()];
         let start = node.start_byte();
-        let end = start + source[node.byte_range()].trim_end_matches(js_space).len();
+        let body_end = end_before_standalone_comments(node, source);
+        let end = start + source[start..body_end].trim_end_matches(js_space).len();
         let anchor = node
             .parent()
             .filter(|parent| parent.kind() == "decorated_definition")
@@ -398,6 +399,30 @@ fn visit<'a>(
         scope.pop();
     }
     Ok(())
+}
+
+fn end_before_standalone_comments(node: Node<'_>, source: &str) -> usize {
+    let mut cursor = node.walk();
+    let mut end = node.end_byte();
+    loop {
+        while cursor.goto_last_child() {}
+        let tail = cursor.node();
+        let start = tail.start_byte();
+        let line_start = start - tail.start_position().column;
+        if tail.kind() != "comment"
+            || !source[line_start..start]
+                .bytes()
+                .all(|byte| matches!(byte, b' ' | b'\t'))
+        {
+            return end;
+        }
+        end = start;
+        while !cursor.goto_previous_sibling() {
+            if !cursor.goto_parent() {
+                return end;
+            }
+        }
+    }
 }
 
 fn js_space(ch: char) -> bool {
