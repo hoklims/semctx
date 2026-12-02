@@ -10,8 +10,8 @@ use std::path::{Component, Path, PathBuf, Prefix};
 use windows_sys::Win32::Foundation::GENERIC_WRITE;
 use windows_sys::Win32::Storage::FileSystem::{
     DELETE, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-    FILE_RENAME_INFO, FILE_SHARE_READ, FILE_SHARE_WRITE, FileRenameInfoEx,
-    SetFileInformationByHandle,
+    FILE_ID_INFO, FILE_RENAME_INFO, FILE_SHARE_READ, FILE_SHARE_WRITE, FileIdInfo,
+    FileRenameInfoEx, GetFileInformationByHandleEx, SetFileInformationByHandle,
 };
 
 use super::{
@@ -21,18 +21,20 @@ use super::{
 pub struct FirstIndexWorkspace {
     root: PathBuf,
     workspace: PathBuf,
+    _initial_root: File,
     _directories: Vec<File>,
 }
 
 impl FirstIndexWorkspace {
     pub fn from_current_dir() -> io::Result<Self> {
-        Self::from_root(&std::env::current_dir()?)
+        Self::from_root(Path::new("."))
     }
 
     pub fn from_root(root: &Path) -> io::Result<Self> {
         if !ordinary_components(root) || root.has_root() && !root.is_absolute() {
             return Err(ordinary_path_error());
         }
+        let initial_root = open_directory(root)?;
         let root = std::path::absolute(root)?;
         if !ordinary_components(&root) {
             return Err(ordinary_path_error());
@@ -43,10 +45,19 @@ impl FirstIndexWorkspace {
             .into_iter()
             .rev()
             .map(open_directory)
-            .collect::<io::Result<_>>()?;
+            .collect::<io::Result<Vec<_>>>()?;
+        let named_root = directories
+            .iter()
+            .rev()
+            .nth(1)
+            .ok_or_else(ordinary_path_error)?;
+        if directory_id(&initial_root)? != directory_id(named_root)? {
+            return Err(ordinary_path_error());
+        }
         Ok(Self {
             root,
             workspace,
+            _initial_root: initial_root,
             _directories: directories,
         })
     }
@@ -132,6 +143,25 @@ fn ordinary_path_error() -> io::Error {
         io::ErrorKind::InvalidInput,
         "index requires an ordinary local path",
     )
+}
+
+fn directory_id(file: &File) -> io::Result<(u64, [u8; 16])> {
+    let mut information = FILE_ID_INFO::default();
+    let result = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileIdInfo,
+            std::ptr::from_mut(&mut information).cast(),
+            size_of::<FILE_ID_INFO>() as u32,
+        )
+    };
+    if result == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok((
+        information.VolumeSerialNumber,
+        information.FileId.Identifier,
+    ))
 }
 
 fn ordinary_components(path: &Path) -> bool {
