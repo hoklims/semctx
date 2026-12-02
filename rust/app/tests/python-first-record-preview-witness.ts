@@ -116,6 +116,30 @@ function readback() {
   assert.deepEqual(readFileSync(statePath), baseline);
 }
 
+function readImpact() {
+  const database = readFileSync(databasePath);
+  const baseline = readFileSync(statePath);
+  const files = readdirSync(workspace).sort();
+  const json = ["impact", "diff", "--json"];
+  const actual = runNative(json);
+  assert.deepEqual(actual, reference(json));
+  for (const flags of [[], ["--staged", "--json"], ["--base", "HEAD"]]) {
+    const args = ["impact", "diff", ...flags];
+    assert.deepEqual(runNative(args), reference(args));
+  }
+  const impactJson = jsonObject(actual.stdout);
+  const binding = object(object(impactJson["analysis"])["binding"]);
+  assert.deepEqual(binding, {
+    status: "bound", rangeSide: "old", breaks: [], freshness: { verdict: "FRESH", reasons: [] },
+  });
+  const destination = join(temporary, "python impact.json");
+  assert.match(runNative(["impact", "diff", "--output", destination], 2).stderr, /outside native preview scope/u);
+  assert(!readdirSync(temporary).includes("python impact.json"));
+  assert.deepEqual(readdirSync(workspace).sort(), files);
+  assert.deepEqual(readFileSync(databasePath), database);
+  assert.deepEqual(readFileSync(statePath), baseline);
+}
+
 try {
   mkdirSync(workspace, { recursive: true });
   mkdirSync(gitOnlyPath);
@@ -150,6 +174,7 @@ try {
   assert.deepEqual(readFileSync(databasePath), existingDatabase);
   assert.equal(readFileSync(statePath, "utf8"), nativeEvidence.bytes);
   readback();
+  readImpact();
 
   rmSync(databasePath);
   rmSync(statePath);
@@ -162,6 +187,7 @@ try {
   compare(nativeIndex, bunIndex);
   compare(nativeDatabase, bunDatabase);
   readback();
+  readImpact();
 
   rmSync(statePath);
   const directDatabase = readFileSync(databasePath);

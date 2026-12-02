@@ -2,7 +2,9 @@ use crate::{index_read, index_record, report_output};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use semctx_canonical::digest_canonical;
 use semctx_cli_args::parse_args;
-use semctx_index_snapshot::{decode_sql_facts, read_checkpointed_index_health_snapshot};
+use semctx_index_snapshot::{
+    IndexHealthSnapshot, decode_sql_facts, read_checkpointed_index_health_snapshot,
+};
 use semctx_verification_state_native::{
     capture_clean_git_state, capture_recordable_git_observation,
 };
@@ -122,7 +124,14 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
         staged,
     };
     let report = observe_empty_impact(root, &source).or_else(|| {
-        if output.is_some() || source.base.is_some() || source.staged {
+        if output.is_some() {
+            return None;
+        }
+        #[cfg(all(unix, feature = "python-index-first-record-preview"))]
+        if let Some(report) = observe_empty_python_impact(root, &source) {
+            return Some(report);
+        }
+        if source.base.is_some() || source.staged {
             return None;
         }
         observe_dirty_sql_impact(root, &source)
@@ -261,14 +270,16 @@ struct IndexInputs {
     plane: Option<String>,
 }
 
-fn index_inputs(root: &Path) -> Option<IndexInputs> {
+fn index_inputs(
+    root: &Path,
+    decode: impl FnOnce(IndexHealthSnapshot) -> Result<Value, Box<dyn std::error::Error>>,
+) -> Option<IndexInputs> {
     let snapshot = read_checkpointed_index_health_snapshot(root).ok()?;
     let control = snapshot.control_index_snapshot.clone()?;
     let plane = snapshot.plane_a_index_snapshot.clone();
     let parsed = serde_json::from_str(&control).ok()?;
     let snapshot_hash = digest_canonical(&Value::String(control)).ok()?;
-    let facts_hash =
-        semctx_sql_index::repository_facts_hash(&decode_sql_facts(snapshot).ok()?).ok()?;
+    let facts_hash = semctx_sql_index::repository_facts_hash(&decode(snapshot).ok()?).ok()?;
     Some(IndexInputs {
         snapshot: snapshot_hash,
         facts: facts_hash,
@@ -321,7 +332,7 @@ fn observe_empty_impact(root: &Path, source: &Source<'_>) -> Option<Value> {
     if !tree_patch.is_empty() {
         return None;
     }
-    let index = index_inputs(root)?;
+    let index = index_inputs(root, decode_sql_facts)?;
     let recorded_baseline = baseline(root)?;
     let status = index_read::mcp_status(root)?;
     let seal = &status["freshnessSeal"];
@@ -345,22 +356,14 @@ fn observe_empty_impact(root: &Path, source: &Source<'_>) -> Option<Value> {
         recorded_baseline.as_deref(),
         baseline_status,
     )?;
-    let control = &index.control;
-    if control["headCommit"] != seal["indexedHeadCommit"]
-        || control["capturedAt"] != seal["indexedAt"]
-        || control["repositoryGraphHash"] != seal["indexedRepositoryGraphHash"]
-        || control["analysisInputHash"] != seal["indexedAnalysisInputHash"]
-        || control["semanticModelHash"] != seal["indexedSemanticModelHash"]
-        || control["workingDiffHash"] != seal["indexedWorkingDiffHash"]
-        || control["planeAIndexSnapshotHash"] != seal["indexedPlaneAIndexSnapshotHash"]
-    {
+    if !matches_index(&index, seal) {
         return None;
     }
     if capture_clean_git_state(root).ok()? != before
         || semctx_sql_index::capture(root).ok()? != capture_before
         || baseline(root)? != recorded_baseline
         || semctx_index_publication::observe_empty_model(root).ok()? != semantic_model_hash
-        || index_inputs(root)? != index
+        || index_inputs(root, decode_sql_facts)? != index
     {
         return None;
     }
@@ -374,6 +377,50 @@ fn observe_empty_impact(root: &Path, source: &Source<'_>) -> Option<Value> {
     ))
 }
 
+fn matches_index(index: &IndexInputs, seal: &Value) -> bool {
+    let control = &index.control;
+    control["headCommit"] == seal["indexedHeadCommit"]
+        && control["capturedAt"] == seal["indexedAt"]
+        && control["repositoryGraphHash"] == seal["indexedRepositoryGraphHash"]
+        && control["analysisInputHash"] == seal["indexedAnalysisInputHash"]
+        && control["semanticModelHash"] == seal["indexedSemanticModelHash"]
+        && control["workingDiffHash"] == seal["indexedWorkingDiffHash"]
+        && control["planeAIndexSnapshotHash"] == seal["indexedPlaneAIndexSnapshotHash"]
+}
+
+#[cfg(all(unix, feature = "python-index-first-record-preview"))]
+fn observe_empty_python_impact(root: &Path, source: &Source<'_>) -> Option<Value> {
+    use semctx_index_snapshot::decode_index_facts;
+
+    let version = index_read::tool_version()?;
+    let index = index_inputs(root, decode_index_facts)?;
+    let observed = index_read::observe_python_index(root, &version).ok()?;
+    let seal = &observed.status["freshnessSeal"];
+    let head = seal["headAtCapture"].as_str()?;
+    if !observed.baseline_present
+        || observed.status["verdict"] != "FRESH"
+        || observed.status["canRunHighRiskControl"] != true
+        || seal["workingDiffHash"] != index_read::CLEAN_WORKING_DIFF
+        || observed.inputs.git["headCommit"] != head
+        || !source.is_same_commit(head)
+        || seal["repositoryGraphHash"] != index.facts
+        || !matches_index(&index, seal)
+        || observed != index_read::observe_python_index(root, &version).ok()?
+        || index_inputs(root, decode_index_facts)? != index
+    {
+        return None;
+    }
+    let config_hash = observed.plane["sidecar"]["producerConfigurationDigest"].as_str()?;
+    Some(empty_impact_report(
+        source,
+        head,
+        &format!("sha256:{:x}", Sha256::digest([])),
+        index,
+        config_hash,
+        &observed.semantic_input_hash,
+    ))
+}
+
 fn observe_dirty_sql_impact(root: &Path, source: &Source<'_>) -> Option<Value> {
     let git = capture_recordable_git_observation(root).ok()?;
     let head = git.0["headCommit"].as_str()?;
@@ -383,7 +430,7 @@ fn observe_dirty_sql_impact(root: &Path, source: &Source<'_>) -> Option<Value> {
     let capture = semctx_sql_index::capture(root).ok()?;
     let paths = index_record::validate_change_scope(&git.1, &capture).ok()?;
     let diff = legacy_modified_hunks(&git.1).ok()?;
-    let index = index_inputs(root)?;
+    let index = index_inputs(root, decode_sql_facts)?;
     if index.control["headCommit"] != head
         || index.control["workingDiffHash"] != index_read::CLEAN_WORKING_DIFF
         || index.control["repositoryGraphHash"] != index.facts
@@ -416,7 +463,7 @@ fn observe_dirty_sql_impact(root: &Path, source: &Source<'_>) -> Option<Value> {
         || baseline(root)?? != recorded_baseline
         || semctx_index_publication::observe_empty_model(root).ok()? != semantic_model_hash
         || index_read::read_stale_sql_index(root, &git.0, &capture, &version).ok()? != stale
-        || index_inputs(root)? != index
+        || index_inputs(root, decode_sql_facts)? != index
     {
         return None;
     }
