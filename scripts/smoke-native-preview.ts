@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { Database } from "bun:sqlite";
 import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { delimiter, dirname, join, resolve } from "node:path";
 import claudeMcp from "../plugins/claude-code/.mcp.json";
 import codexMcp from "../plugins/semctx-control/.mcp.json";
 
@@ -178,6 +178,7 @@ async function verifySqlTaskContext(cli: string, mcp: string, temporary: string,
   writeFileSync(join(repository, ".gitignore"), ".semctx/\n");
   initializeGit(repository, [".gitignore", sql]);
   run([cli, "index", "--record", "--json"], repository, gitPath);
+  if (npmInstalled) verifyInstalledGuard(realpathSync(previewPath!), repository);
   const baseline = readFileSync(state);
   const databaseBeforeDoctor = readFileSync(database);
   const doctor: unknown = JSON.parse(run([cli, "doctor", "--json"], repository, gitPath, 1));
@@ -297,6 +298,48 @@ function verifyTypescriptAuthority(installed: string, temporary: string): void {
     }
   }
   console.log("TypeScript preview smoke passed: standalone snapshot and publication refusals with and without a baseline");
+}
+
+function verifyInstalledGuard(packageDirectory: string, repository: string): void {
+  const node = Bun.which("node");
+  assert(node, "the installed Claude guard needs Node");
+  const path = [packageDirectory, gitPath].join(delimiter);
+  assert.equal(Bun.which("bun", { PATH: path, cwd: repository }), null);
+  const plugin = realpathSync(join(source, "plugins", "claude-code"));
+  const verifier = join(packageDirectory, cliName);
+  const workspace = join(repository, ".semctx");
+  const statePath = join(workspace, "verification-state.json");
+  writeFileSync(join(workspace, "guard.json"), '{"enabled":true,"hooks":"project-managed"}\n');
+  rmSync(statePath);
+  const missing = observePublishedIndex(workspace);
+  const decide = (command: string, status: number): string => {
+    const before = observePublishedIndex(workspace);
+    const result = Bun.spawnSync([node, join(plugin, "hooks", "semctx-guard.mjs")], {
+      cwd: repository,
+      env: { ...environment, PATH: path, SEMCTX_GUARD: "on", CLAUDE_PLUGIN_ROOT: plugin },
+      stdin: Buffer.from(JSON.stringify({ cwd: repository, tool_name: "Bash", tool_input: { command } })),
+      stdout: "pipe", stderr: "pipe", timeout: 30_000,
+    });
+    const diagnostic = result.stderr.toString();
+    assert.equal(result.exitCode, status, diagnostic);
+    assert.equal(result.stdout.toString(), "");
+    assert.deepEqual(observePublishedIndex(workspace), before);
+    return diagnostic;
+  };
+  const proposal = "git commit -m 'proposal only'";
+  const blocked = decide(proposal, 2);
+  assert.match(blocked, /no verification on record/);
+  const quote = (value: string): string => "'" + value.replaceAll("'", "'\\''") + "'";
+  const recovery = `cd ${quote(plugin)} && ${quote(verifier)} verify diff --record --root ${quote(repository)}`;
+  assert(blocked.split("\n").includes(`  ${recovery}`));
+  run([verifier, "verify", "diff", "--record", "--root", repository], plugin, path);
+  const recovered = observePublishedIndex(workspace);
+  assert(recovered.verification);
+  assert.equal(field(JSON.parse(recovered.verification.toString()), "verdict"), "PASS");
+  assert.deepEqual({ ...recovered, entries: recovered.entries.filter((entry) => entry !== "verification-state.json"), verification: null }, missing);
+  assert.match(decide("git commit --no-verify -m 'proposal only'", 2), /hook bypass is not authorized/);
+  assert.equal(decide(proposal, 0), "");
+  console.log("Installed Claude guard recovery passed with the native CLI and no Bun on PATH");
 }
 
 async function verifyInstalledMcp(packageDirectory: string, repository: string, other: string): Promise<void> {
