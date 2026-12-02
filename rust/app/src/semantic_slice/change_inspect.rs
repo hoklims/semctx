@@ -7,7 +7,7 @@ use semctx_cli_args::parse_args;
 use serde_json::{Value, json};
 use std::ffi::OsString;
 use std::fmt::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 const ACTIVE: &str = ".semctx/working/active-change.sem";
 
@@ -127,7 +127,11 @@ fn invalid_active(root: &Path, observed_root: &Path) -> Option<i32> {
     {
         return None;
     }
-    let path: PathBuf = root.join(ACTIVE).components().collect();
+    let path: PathBuf = root
+        .join(ACTIVE)
+        .components()
+        .filter(|component| *component != Component::CurDir)
+        .collect();
     Some(control_error(
         "CONFIG_INVALID",
         "active-change pointer is malformed",

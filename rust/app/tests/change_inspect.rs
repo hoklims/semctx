@@ -69,4 +69,6 @@ fn change_inspect_matches_bun_without_changing_the_working_or_versioned_contract
     compare(&["change.account"], 0);
     fs::write(&working, "# no active contract\n").unwrap();
     compare(&["account", "--json"], 1);
+    compare(&["account", "--root", "."], 1);
+    compare(&["account", "--root", root.to_str().unwrap()], 1);
 }
