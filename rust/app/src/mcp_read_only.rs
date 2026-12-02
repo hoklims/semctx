@@ -24,6 +24,9 @@ pub(crate) fn preview_worker(operation: &OsStr, root: &Path, request: &OsStr) ->
             return None;
         }
         match operation.to_str()? {
+            "preview_control_explain" => {
+                crate::mcp_dispatch::control_explain::report(root, &request)
+            }
             "preview_control_status" => {
                 unavailable_control_status(root).or_else(|| crate::index_read::mcp_status(root))
             }
@@ -116,7 +119,7 @@ fn verify_change_report(root: &Path) -> Option<Value> {
     Some(json!({ "readinessError": code }))
 }
 
-fn unavailable_control_status(root: &Path) -> Option<Value> {
+pub(crate) fn unavailable_control_status(root: &Path) -> Option<Value> {
     let status = unavailable_report("status", root)?;
     let explanation = status["explanation"].get(0)?;
     Some(json!({

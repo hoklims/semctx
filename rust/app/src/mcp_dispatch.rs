@@ -12,6 +12,7 @@ mod altitude_authority;
 
 #[path = "mcp_cli_compatibility.rs"]
 pub(crate) mod cli_compatibility;
+pub(crate) mod control_explain;
 
 use semctx_mcp_root::{RepositoryRootResolver, RootError, optional_process_root};
 use semctx_mcp_stdio::Cancellation;
@@ -51,6 +52,7 @@ fn serve_stdio() -> io::Result<()> {
                 "semctx_control_status" => Tool::ControlStatus,
                 "semctx_control_agent_lifecycle" => Tool::AgentLifecycle,
                 "semctx_control_authority" => Tool::AltitudeAuthority,
+                "semctx_control_explain_why" => Tool::ControlExplain,
                 "semctx_cli_compatibility" => Tool::CliCompatibility,
                 "semctx_index_health" => Tool::IndexHealth,
                 "semctx_inspect" => Tool::Inspect,
@@ -75,6 +77,7 @@ enum Tool {
     AltitudeAuthority,
     CliCompatibility,
     ControlStatus,
+    ControlExplain,
     IndexHealth,
     Inspect,
     PrepareTask,
@@ -104,6 +107,7 @@ fn call(
         return invalid_arguments();
     };
     if !input_within_public_budget(arguments)
+        || (tool == Tool::ControlExplain && !control_explain::valid_arguments(arguments))
         || (tool == Tool::IndexHealth && !valid_health_arguments(arguments))
         || (tool == Tool::Inspect && !valid_inspect_arguments(arguments))
         || (tool == Tool::SemanticInspect && arguments["id"].as_str().is_none_or(str::is_empty))
@@ -206,6 +210,31 @@ fn call(
             }
             Ok(report) if report["readinessError"] == "CONFIG_INVALID" => {
                 error_result("CONFIG_INVALID", "Semctx configuration is invalid")
+            }
+            Ok(report) => ordinary_result(report),
+            Err(error) if error.kind() == io::ErrorKind::FileTooLarge => response_too_large(),
+            Err(_) => internal_error(),
+        };
+    }
+    if tool == Tool::ControlExplain {
+        let request = ["sourceId", "maxDepth", "maxResults"]
+            .into_iter()
+            .filter_map(|key| {
+                arguments
+                    .get(key)
+                    .map(|value| (key.to_owned(), value.clone()))
+            })
+            .collect::<serde_json::Map<String, Value>>();
+        return match bounded_report(
+            "preview_control_explain",
+            root,
+            &Value::Object(request),
+            budget,
+            MCP_RESULT_MAX_BYTES,
+            cancellation,
+        ) {
+            Ok(report) if report.is_null() => {
+                error_result("UNSUPPORTED", "Operation is unsupported")
             }
             Ok(report) => ordinary_result(report),
             Err(error) if error.kind() == io::ErrorKind::FileTooLarge => response_too_large(),
