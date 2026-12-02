@@ -15,6 +15,7 @@ pub(crate) mod cli_compatibility;
 pub(crate) mod control_architecture;
 pub(crate) mod control_coverage;
 pub(crate) mod control_explain;
+pub(crate) mod control_explorer;
 pub(crate) mod control_graph;
 pub(crate) mod control_impact;
 pub(crate) mod control_trace;
@@ -61,6 +62,7 @@ fn serve_stdio() -> io::Result<()> {
                 "semctx_control_explain_why" => Tool::ControlExplain,
                 "semctx_control_trace" => Tool::ControlTrace,
                 "semctx_control_graph" => Tool::ControlGraph,
+                "semctx_control_explorer" => Tool::ControlExplorer,
                 "semctx_control_impact" => Tool::ControlImpact,
                 "semctx_control_compare_architecture" => Tool::ControlArchitecture,
                 "semctx_control_traversal" => Tool::ControlTraversal,
@@ -92,6 +94,7 @@ enum Tool {
     ControlExplain,
     ControlTrace,
     ControlGraph,
+    ControlExplorer,
     ControlImpact,
     ControlArchitecture,
     ControlTraversal,
@@ -127,6 +130,7 @@ fn call(
     if !input_within_public_budget(arguments)
         || (tool == Tool::ControlTrace && !control_trace::valid_arguments(arguments))
         || (tool == Tool::ControlArchitecture && !control_architecture::valid_target(arguments))
+        || (tool == Tool::ControlExplorer && !control_explorer::valid_arguments(arguments))
         || (tool == Tool::ControlImpact && !control_impact::valid_arguments(arguments))
         || (tool == Tool::ControlCoverage && !control_coverage::valid_request(arguments))
         || (tool == Tool::ControlTraversal && !control_traversal::valid_request(arguments))
@@ -244,6 +248,7 @@ fn call(
         Tool::ControlExplain
             | Tool::ControlTrace
             | Tool::ControlGraph
+            | Tool::ControlExplorer
             | Tool::ControlImpact
             | Tool::ControlArchitecture
             | Tool::ControlTraversal
@@ -252,6 +257,8 @@ fn call(
         let request = [
             "sourceId",
             "sourceIds",
+            "maxNodes",
+            "maxEdges",
             "maxDepth",
             "maxResults",
             "direction",
@@ -272,6 +279,7 @@ fn call(
             Tool::ControlTraversal => "preview_control_traversal",
             Tool::ControlCoverage => "preview_control_coverage",
             Tool::ControlGraph => "preview_control_graph",
+            Tool::ControlExplorer => "preview_control_explorer",
             Tool::ControlImpact => "preview_control_impact",
             Tool::ControlArchitecture => "preview_control_architecture",
             _ => "preview_control_explain",
