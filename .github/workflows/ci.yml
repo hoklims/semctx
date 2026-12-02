@@ -348,6 +348,9 @@ jobs:
           if [ "$RUNNER_OS" = Windows ]; then native_cli="$native_cli.exe"; fi
           if [ "$RUNNER_OS" != Windows ]; then
             bun rust/app/tests/python-index-preview-witness.ts "$native_cli"
+          else
+            cargo test --locked --manifest-path rust/index-write/Cargo.toml --features anchored-first --test windows_first_index
+            bun scripts/prove-native-python-index.ts
           fi
           bun packages/mcp-server/test/mcp-setup-confirm-witness.ts "$native_cli"
           if [ "$RUNNER_OS" != Windows ]; then
