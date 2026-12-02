@@ -398,6 +398,7 @@ dependencies = [
 name = "semctx-markdown-index"
 version = "0.1.0"
 dependencies = [
+ "context-scoring",
  "regex",
  "ryu-js",
  "serde",

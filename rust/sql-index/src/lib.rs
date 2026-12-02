@@ -18,6 +18,7 @@ use std::path::Path;
 pub use acquire::capture;
 pub use prototype::run_prototype;
 pub use semctx_index_publication::repository_facts_hash;
+pub use semctx_markdown_index::DocumentProjectionError;
 
 pub struct PreparedIndex {
     pub rows: Value,
@@ -33,6 +34,7 @@ pub fn analysis_input_hash(capture: &Value) -> Result<String, Box<dyn std::error
 #[derive(Clone, Copy)]
 enum PublicationMode<'a> {
     Ordinary,
+    MarkdownRelations,
     Setup,
     AuthoredClean(&'a Value),
 }
@@ -84,6 +86,42 @@ pub fn prepare_index(
         tool_version,
         PublicationMode::Ordinary,
     )
+}
+
+pub fn prepare_clean_markdown_relations(
+    root: &Path,
+    capture: &Value,
+    captured_at: &str,
+    tool_version: &str,
+) -> Result<PreparedIndex, Box<dyn std::error::Error>> {
+    let status: Vec<u8> = serde_json::from_value(capture["gitStatus"].clone())?;
+    semctx_index_publication::observe_clean_status(&status)
+        .map_err(|_| "Markdown relations require a clean Git worktree")?;
+    prepare(
+        root,
+        capture,
+        captured_at,
+        tool_version,
+        PublicationMode::MarkdownRelations,
+    )
+}
+
+pub fn revalidate_clean_markdown_relation_inputs(
+    root: &Path,
+    capture: &Value,
+    prepared: &PreparedIndex,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let canonical_root = semctx_index_publication::canonical_repository_path(root)?;
+    let root = canonical_root.as_path();
+    revalidate_setup_inputs(root, capture)?;
+    if acquire::read_workspace_config(root)? != capture["config"]
+        || semctx_index_publication::observe_empty_model(root)
+            .map_err(|_| "unsupported semantic inputs")?
+            != prepared.seal["indexedSemanticModelHash"]
+    {
+        return Err("Markdown relation inputs changed before index publication".into());
+    }
+    Ok(())
 }
 
 pub fn prepare_setup_index(
@@ -151,6 +189,46 @@ fn analyze(
     if files.is_empty() {
         return Err("expected at least one selected source".into());
     }
+    if matches!(mode, PublicationMode::MarkdownRelations) {
+        let documents = files
+            .iter()
+            .map(|file| {
+                let path = file["relPath"]
+                    .as_str()
+                    .ok_or("missing Markdown source path")?;
+                if facts::IndexedLanguage::for_path(path) != Some(facts::IndexedLanguage::Markdown)
+                {
+                    return Err("unsupported mixed Markdown relation scope");
+                }
+                Ok((
+                    path,
+                    file["content"]
+                        .as_str()
+                        .ok_or("missing Markdown source content")?,
+                ))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let rows = semctx_markdown_index::project_documents(repository_root, &documents)?;
+        let repository = format!("repo:{}", identity::slugify(leaf));
+        let paths: Vec<_> = documents.iter().map(|(path, _)| *path).collect();
+        let mut facts = Vec::new();
+        for (path, content) in documents {
+            facts.extend(semctx_markdown_index::document_facts(
+                path,
+                content,
+                &repository,
+                facts.len() + 1,
+            ));
+        }
+        let mut inputs = capture.clone();
+        inputs["paths"] = json!(paths);
+        inputs["facts"] = json!(facts);
+        inputs["markdownRelations"] = json!(true);
+        inputs["workspace"] = json!({
+            "schemaVersion":1,"repositoryId":repository,"nodes":[],"edges":[],"candidates":[],"diagnostics":[]
+        });
+        return Ok(Analysis { inputs, rows });
+    }
     let files = files.iter().map(|file| {
         Ok((
             file["relPath"]
@@ -191,7 +269,9 @@ fn prepare(
     let git_status: Vec<u8> = serde_json::from_value(capture["gitStatus"].clone())?;
     let tracked_patch: Vec<u8> = serde_json::from_value(capture["trackedPatch"].clone())?;
     let observation = match mode {
-        PublicationMode::Ordinary | PublicationMode::AuthoredClean(_) => {
+        PublicationMode::Ordinary
+        | PublicationMode::MarkdownRelations
+        | PublicationMode::AuthoredClean(_) => {
             observe_markdown_publication_git(root, &git_status, &tracked_patch, |path, object| {
                 acquire::read_ordinary_markdown_base(root, path, object)
             })
@@ -219,9 +299,11 @@ fn prepare(
         attestation_absent: true,
     };
     let publication = match mode {
-        PublicationMode::Ordinary => prepare_markdown_publication(root, input, |path, object| {
-            acquire::read_ordinary_markdown_base(root, path, object)
-        }),
+        PublicationMode::Ordinary | PublicationMode::MarkdownRelations => {
+            prepare_markdown_publication(root, input, |path, object| {
+                acquire::read_ordinary_markdown_base(root, path, object)
+            })
+        }
         PublicationMode::Setup => prepare_setup_publication(root, input),
         PublicationMode::AuthoredClean(normalized_model) => {
             semctx_index_publication::reconstruct_authored_clean_binding(

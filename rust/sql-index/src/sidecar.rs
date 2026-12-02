@@ -14,6 +14,8 @@ pub(crate) struct Capture {
     dialect_version: String,
     paths: Vec<String>,
     facts: Vec<Value>,
+    #[serde(default)]
+    markdown_relations: bool,
     pub(crate) files: Vec<SourceInput>,
     candidates: Vec<Value>,
 }
@@ -77,7 +79,43 @@ fn scope(
     }))
 }
 
-fn wire_fact(fact: Value) -> Result<Value, Failure> {
+fn wire_markdown_fact(fact: &Value, evidence: Vec<Value>) -> Result<Value, Failure> {
+    let kind = text(fact, "kind")?;
+    let mut wire = json!({"factType":fact["factType"],"ordinal":0});
+    let object = wire.as_object_mut().expect("fact wire object");
+    match text(fact, "factType")? {
+        "node" => {
+            for field in ["id", "kind", "name", "filePath", "boundedContext"] {
+                if let Some(value) = fact.get(field) {
+                    object.insert(field.to_owned(), value.clone());
+                }
+            }
+            object.insert("evidence".to_owned(), json!(evidence));
+            let fields = if kind == "decision" {
+                ["metadata", "tags"]
+            } else {
+                ["tags", "metadata"]
+            };
+            for field in fields {
+                object.insert(field.to_owned(), fact[field].clone());
+            }
+        }
+        "edge" => {
+            for field in ["kind", "from", "to"] {
+                object.insert(field.to_owned(), fact[field].clone());
+            }
+            object.insert("evidence".to_owned(), json!(evidence));
+            object.insert("metadata".to_owned(), fact["metadata"].clone());
+            if let Some(provenance) = fact.get("provenance") {
+                object.insert("provenance".to_owned(), provenance.clone());
+            }
+        }
+        _ => return Err("unsupported Markdown fact wire type".into()),
+    }
+    Ok(wire)
+}
+
+fn wire_fact(fact: Value, markdown_relations: bool) -> Result<Value, Failure> {
     let source = fact["evidence"].as_array().ok_or("missing evidence")?;
     let evidence: Vec<_> = source
         .iter()
@@ -88,6 +126,9 @@ fn wire_fact(fact: Value) -> Result<Value, Failure> {
             })
         })
         .collect();
+    if markdown_relations {
+        return wire_markdown_fact(&fact, evidence);
+    }
     match (text(&fact, "factType")?, text(&fact, "kind")?) {
         ("node", "migration") => Ok(json!({
             "factType": "node", "ordinal": 0, "id": fact["id"], "kind": "migration", "name": fact["name"],
@@ -115,10 +156,10 @@ fn wire_fact(fact: Value) -> Result<Value, Failure> {
     }
 }
 
-fn canonical_facts(facts: Vec<Value>) -> Result<Vec<Value>, Failure> {
+fn canonical_facts(facts: Vec<Value>, markdown_relations: bool) -> Result<Vec<Value>, Failure> {
     let mut keys = Vec::with_capacity(facts.len());
     for fact in facts {
-        let fact = wire_fact(fact)?;
+        let fact = wire_fact(fact, markdown_relations)?;
         let identity = match text(&fact, "factType")? {
             "node" => text(&fact, "id")?.to_owned(),
             "edge" => format!(
@@ -288,6 +329,15 @@ pub(crate) fn build(capture: Capture) -> Result<Value, Failure> {
                 | (IndexedLanguage::Markdown, "node", "document")
                 | (IndexedLanguage::Markdown, "edge", "belongs_to")
         );
+        let authored_document_fact = capture.markdown_relations
+            && language == IndexedLanguage::Markdown
+            && matches!(
+                (text(&fact, "factType")?, text(&fact, "kind")?),
+                (
+                    "node",
+                    "capability" | "invariant" | "decision" | "bounded_context"
+                ) | ("edge", "documents" | "decides" | "contradicts")
+            );
         let aligned_evidence = !evidence.is_empty()
             && evidence.iter().all(|source| {
                 source["filePath"] == path
@@ -299,7 +349,7 @@ pub(crate) fn build(capture: Capture) -> Result<Value, Failure> {
                             IndexedLanguage::Markdown => line == 1,
                         })
             });
-        if !valid_kind
+        if !(valid_kind || authored_document_fact)
             || !aligned_evidence
             || fact["ordinal"].as_u64() != Some((index + 1) as u64)
             || !sources.contains_key(path)
@@ -336,7 +386,7 @@ pub(crate) fn build(capture: Capture) -> Result<Value, Failure> {
                     &mut batches,
                     &ids,
                     candidate_scope.clone(),
-                    canonical_facts(facts)?,
+                    canonical_facts(facts, capture.markdown_relations)?,
                 )?;
                 batches.ledger.push(json!({
                     "candidateIdentity": candidate_identity, "scope": candidate_scope,

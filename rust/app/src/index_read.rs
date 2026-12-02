@@ -5,7 +5,8 @@ use semctx_index_publication::{
     IndexedInputs, ObservedInputs, SealInput, assemble_seal, observe_empty_model,
 };
 use semctx_index_snapshot::{
-    IndexHealthSnapshot, decode_index_facts, read_checkpointed_index_health_snapshot,
+    IndexHealthSnapshot, decode_index_facts, decode_markdown_relation_facts,
+    read_checkpointed_index_health_snapshot,
 };
 use serde_json::{Value, json};
 use std::ffi::OsString;
@@ -78,7 +79,9 @@ pub(crate) fn run(args: &[OsString]) -> Option<(String, Option<String>, i32)> {
     }
     let version = tool_version()?;
     if *command == "index-health" {
-        let (status, plane) = assess_index(root, &version).ok()?;
+        let (status, plane) = assess_index(root, &version)
+            .or_else(|_| assess_markdown_relations(root, &version))
+            .ok()?;
         let health = index_health(&status, &plane).ok()?;
         let exit = match health["coverage"]["status"].as_str()? {
             "complete" => 0,
@@ -95,7 +98,9 @@ pub(crate) fn run(args: &[OsString]) -> Option<(String, Option<String>, i32)> {
         };
         return Some((rendered, None, exit));
     }
-    let status = status_at(root, &version).ok()?;
+    let status = status_at(root, &version)
+        .or_else(|_| assess_markdown_relations(root, &version).map(|(status, _)| status))
+        .ok()?;
     let exit = if status["canRunHighRiskControl"] == true {
         0
     } else {
@@ -253,9 +258,17 @@ fn read_plane_binding(
     snapshot: &IndexHealthSnapshot,
     indexed: &IndexedInputs,
 ) -> Result<Value, Failure> {
+    read_plane_binding_for_references(snapshot, indexed, &json!([]))
+}
+
+fn read_plane_binding_for_references(
+    snapshot: &IndexHealthSnapshot,
+    indexed: &IndexedInputs,
+    references: &Value,
+) -> Result<Value, Failure> {
     let plane = parse_meta(snapshot.plane_a_index_snapshot.as_deref())?;
     let registry = parse_meta(snapshot.unresolved_reference_index.as_deref())?;
-    let empty_registry_hash = digest_canonical(&json!([]))?;
+    let registry_hash = digest_canonical(references)?;
     if indexed.schema_version != 2
         || indexed.attestation_set_hash.is_some()
         || snapshot.attestation_index.is_some()
@@ -263,11 +276,11 @@ fn read_plane_binding(
         || plane["sidecarDigest"] != digest_canonical(&plane["sidecar"])?
         || plane["workspaceDigest"] != digest_canonical(&plane["workspace"])?
         || digest_canonical(&plane)? != indexed.inputs.plane_a_index_snapshot_hash
-        || plane["unresolvedReferenceIndexHash"] != empty_registry_hash
+        || plane["unresolvedReferenceIndexHash"] != registry_hash
         || registry["schemaVersion"] != 1
         || registry["kind"] != "plane_a_unresolved_reference_index"
-        || registry["indexHash"] != empty_registry_hash
-        || registry["references"] != json!([])
+        || registry["indexHash"] != registry_hash
+        || registry["references"] != *references
     {
         return Err("unsupported or unbound persisted SQL index".into());
     }
@@ -279,7 +292,14 @@ fn verify_index_binding(
     indexed: &IndexedInputs,
     expected: &semctx_sql_index::PreparedIndex,
 ) -> Result<Value, Failure> {
-    let plane = read_plane_binding(snapshot, indexed)?;
+    let plane = read_plane_binding_for_references(
+        snapshot,
+        indexed,
+        expected
+            .rows
+            .get("unresolvedReferences")
+            .unwrap_or(&json!([])),
+    )?;
     let observed = parse_meta(snapshot.observed_hunk_index.as_deref())?;
     let expected_observed = parse_meta(
         expected
@@ -345,8 +365,12 @@ fn assess_checkpointed_index(
         .ok_or("missing schema version")?
         .parse()?;
     let plane_a_index_snapshot_hash = indexed.inputs.plane_a_index_snapshot_hash.clone();
-    let repository_graph_hash =
-        semctx_index_publication::repository_facts_hash(&decode_index_facts(snapshot)?)?;
+    let rows = if expected.rows.get("unresolvedReferences").is_some() {
+        decode_markdown_relation_facts(snapshot)?
+    } else {
+        decode_index_facts(snapshot)?
+    };
+    let repository_graph_hash = semctx_index_publication::repository_facts_hash(&rows)?;
     let seal = assemble_seal(&SealInput {
         current: ObservedInputs {
             repository_root: current("repositoryRoot")?,
@@ -875,6 +899,41 @@ fn assess_sql(root: &Path, tool_version: &str) -> Result<(Value, Value), Failure
         return Err("repository inputs changed during freshness capture".into());
     }
     Ok((status_report(seal)?, plane))
+}
+
+fn assess_markdown_relations(root: &Path, tool_version: &str) -> Result<(Value, Value), Failure> {
+    let root = semctx_index_publication::canonical_repository_path(root)?;
+    let verified = semctx_verification_state_native::capture_clean_git_state(&root)?;
+    if optional_baseline(&root)?.is_some() {
+        return Err("unsupported Markdown relation baseline".into());
+    }
+    let observed = semctx_sql_index::capture(&root)?;
+    let (snapshot, indexed) = read_index(&root)?;
+    let expected = semctx_sql_index::prepare_clean_markdown_relations(
+        &root,
+        &observed,
+        &indexed.captured_at,
+        tool_version,
+    )?;
+    let (seal, plane) = assess_checkpointed_index(snapshot, indexed, &expected, &verified)?;
+    let status = status_report(seal.clone())?;
+    if (seal != expected.seal && status["reasons"] != json!(["HEAD_MISMATCH"]))
+        || semctx_verification_state_native::capture_clean_git_state(&root)? != verified
+        || semctx_sql_index::capture(&root)? != observed
+    {
+        return Err("Markdown relation generation is not bound to the current source".into());
+    }
+    semctx_sql_index::revalidate_clean_markdown_relation_inputs(&root, &observed, &expected)?;
+    if optional_baseline(&root)?.is_some() {
+        return Err("Markdown relation baseline changed during capture".into());
+    }
+    let (snapshot, indexed) = read_index(&root)?;
+    let (final_seal, final_plane) =
+        assess_checkpointed_index(snapshot, indexed, &expected, &verified)?;
+    if final_seal != seal || final_plane != plane {
+        return Err("Markdown relation generation changed during capture".into());
+    }
+    Ok((status, plane))
 }
 
 fn index_health(status: &Value, plane: &Value) -> Result<Value, Failure> {

@@ -161,17 +161,7 @@ fn capture_with(root: &Path, mode: CaptureMode<'_>) -> Result<Value, Box<dyn std
         }
         _ => read(root, ".semctx/config.json")?,
     };
-    let ConfigProjection::Parsed(config) = project_config(&captured) else {
-        return Err("unsupported configuration".into());
-    };
-    if config.version() != ConfigVersion::V1 {
-        return Err("unsupported configuration version".into());
-    }
-    let mut config = config.into_json();
-    if config["exclude"] != json!(["node_modules", "dist", ".semctx", ".git", "coverage"]) {
-        return Err("unsupported exclusion policy".into());
-    }
-    config["repositoryRoot"] = json!(root.to_str().ok_or("repository root is not UTF-8")?);
+    let config = project_workspace_config(root, &captured)?;
     let git_status = git(root, STATUS)?;
     let tracked_patch = git(root, DIFF)?;
     match mode {
@@ -227,6 +217,28 @@ fn capture_with(root: &Path, mode: CaptureMode<'_>) -> Result<Value, Box<dyn std
         "dialectVersion":analyzer["dependencies"]["typescript"],
         "gitStatus":git_status,"trackedPatch":tracked_patch,"repositoryIdentity":format!("repo:{repository_name}")
     }))
+}
+
+fn project_workspace_config(
+    root: &Path,
+    captured: &str,
+) -> Result<Value, Box<dyn std::error::Error>> {
+    let ConfigProjection::Parsed(config) = project_config(captured) else {
+        return Err("unsupported configuration".into());
+    };
+    if config.version() != ConfigVersion::V1 {
+        return Err("unsupported configuration version".into());
+    }
+    let mut config = config.into_json();
+    if config["exclude"] != json!(["node_modules", "dist", ".semctx", ".git", "coverage"]) {
+        return Err("unsupported exclusion policy".into());
+    }
+    config["repositoryRoot"] = json!(root.to_str().ok_or("repository root is not UTF-8")?);
+    Ok(config)
+}
+
+pub(crate) fn read_workspace_config(root: &Path) -> Result<Value, Box<dyn std::error::Error>> {
+    project_workspace_config(root, &read(root, ".semctx/config.json")?)
 }
 
 pub(crate) fn require_empty_workspace_projection(root: &Path, directory: &Path) -> io::Result<()> {

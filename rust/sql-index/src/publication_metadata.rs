@@ -60,7 +60,7 @@ pub(crate) fn build(args: MetadataCapture) -> Result<Value, Failure> {
         &args.rows,
         &sidecar,
         &expected_workspace,
-        &json!([]),
+        args.rows.get("unresolvedReferences").unwrap_or(&json!([])),
         &args.captured_at,
         &args.head_commit,
     )?;

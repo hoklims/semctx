@@ -85,7 +85,7 @@ fn edge(kind: &str, from: &str, to: &str) -> Value {
     json!({ "factType": "edge", "kind": kind, "from": from, "to": to, "metadata": {} })
 }
 
-fn slugify(name: &str) -> String {
+pub(crate) fn slugify(name: &str) -> String {
     let ascii: String = name.to_lowercase().nfkd().filter(char::is_ascii).collect();
     let mut slug = String::new();
     for part in ascii

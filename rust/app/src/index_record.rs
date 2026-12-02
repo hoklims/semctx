@@ -3,7 +3,10 @@ use semctx_index_snapshot::{decode_index_facts, read_checkpointed_index_health_s
 use semctx_index_write::{
     SCHEMA_VERSION, capture_index_generation, replace_index_generation, write_initial_index,
 };
-use semctx_sql_index::{PreparedIndex, analysis_input_hash, capture, prepare_index};
+use semctx_sql_index::{
+    DocumentProjectionError, PreparedIndex, analysis_input_hash, capture,
+    prepare_clean_markdown_relations, prepare_index,
+};
 use semctx_verification_state_native::{capture_recordable_git_observation, publish_first};
 use semctx_verify_diff::{LegacyVerification, compute_legacy_diff, legacy_changed_files};
 use serde_json::{Map, Value, json};
@@ -32,6 +35,7 @@ pub(crate) enum Outcome {
         json: bool,
     },
     Rebuilt(String),
+    ConflictingFacts(DocumentProjectionError),
 }
 
 pub(crate) enum Baseline {
@@ -134,6 +138,10 @@ impl Outcome {
                     0
                 }
             }
+            Self::ConflictingFacts(error) => {
+                eprintln!("{} {error}", paint("ERROR", 31));
+                1
+            }
             Self::Rebuilt(message) => {
                 eprintln!(
                     "{} [STORE_ERROR] index rebuilt but evidence was not recorded: {message}",
@@ -195,7 +203,28 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
     let before = capture_recordable_git_observation(root).ok()?;
     let capture_before = capture(root).ok()?;
     validate_change_scope(&before.1, &capture_before).ok()?;
-    let prepared = prepare_index(root, &capture_before, &recorded_at, &version).ok()?;
+    let (prepared, markdown_relations) =
+        match prepare_index(root, &capture_before, &recorded_at, &version) {
+            Ok(prepared) => (prepared, false),
+            Err(_) if !record && before.1.is_empty() && matches!(baseline, Baseline::Absent) => {
+                match prepare_clean_markdown_relations(
+                    root,
+                    &capture_before,
+                    &recorded_at,
+                    &version,
+                ) {
+                    Ok(prepared) => (prepared, true),
+                    Err(error) => {
+                        let conflict = error.downcast::<DocumentProjectionError>().ok()?;
+                        if !matches!(*conflict, DocumentProjectionError::FactIdConflict { .. }) {
+                            return None;
+                        }
+                        return Some(Outcome::ConflictingFacts(*conflict));
+                    }
+                }
+            }
+            Err(_) => return None,
+        };
     let mut payload = index_payload(&prepared, workers).ok()?;
     let database = root.join(DATABASE_PATH);
     let prior = capture_index_generation(&database).ok();
@@ -214,6 +243,17 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
         || !baseline.still_matches(root)
     {
         return None;
+    }
+    if markdown_relations {
+        semctx_sql_index::revalidate_clean_markdown_relation_inputs(
+            root,
+            &capture_before,
+            &prepared,
+        )
+        .ok()?;
+        if !baseline.still_matches(root) {
+            return None;
+        }
     }
     if let Some(prior) = prior {
         replace_index_generation(&database, &prior, &snapshot).ok()?;
@@ -281,6 +321,31 @@ fn print_index_summary(payload: &Value) {
             for (kind, count) in sorted {
                 println!("  {kind:18} {count}");
             }
+        }
+    }
+    if let Some(references) = payload["unresolvedReferences"]
+        .as_array()
+        .filter(|references| !references.is_empty())
+    {
+        println!("\n{}", paint("Unresolved authored references", 1));
+        eprintln!(
+            "{}   {} declared reference(s) name a target this repository does not contain",
+            paint("WARN", 33),
+            references.len()
+        );
+        for reference in references {
+            println!(
+                "{}",
+                paint(
+                    &format!(
+                        "  {} —{}→ {}",
+                        reference["from"].as_str().unwrap_or_default(),
+                        reference["kind"].as_str().unwrap_or_default(),
+                        reference["missing"].as_str().unwrap_or_default()
+                    ),
+                    2
+                )
+            );
         }
     }
 }
@@ -559,7 +624,8 @@ pub(crate) fn index_payload(
     let evidence = rows["evidence"].as_array().ok_or("missing evidence")?;
     Ok(json!({
         "indexed": true, "nodes": nodes.len(), "edges": edges.len(), "evidence": evidence.len(), "claims": claims.len(),
-        "nodeKinds": count_by_kind(nodes)?, "claimKinds": count_by_kind(claims)?, "unresolvedReferences": [],
+        "nodeKinds": count_by_kind(nodes)?, "claimKinds": count_by_kind(claims)?,
+        "unresolvedReferences": rows.get("unresolvedReferences").cloned().unwrap_or_else(|| json!([])),
         "freshnessSeal": prepared.seal, "parallelism": {"requested": workers, "used": 1, "mode": "single"}
     }))
 }

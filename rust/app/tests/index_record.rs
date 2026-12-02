@@ -309,3 +309,134 @@ exec "$SEMCTX_FIXTURE_GIT" "$@"
     .unwrap();
     assert_refused();
 }
+
+#[cfg(feature = "native-only")]
+#[test]
+fn indexes_authored_document_relations_without_recording_or_overwriting_conflicts() {
+    let temporary = tempfile::tempdir().unwrap();
+    let parent = temporary.path().canonicalize().unwrap();
+    let root = parent.join("repo");
+    fs::create_dir(&root).unwrap();
+    let alias = parent.join("alias");
+    std::os::unix::fs::symlink(&parent, &alias).unwrap();
+    let alias_root = alias.join("repo");
+    assert_ne!(alias_root, root);
+    assert_eq!(alias_root.canonicalize().unwrap(), root);
+    fs::create_dir(root.join(".semctx")).unwrap();
+    fs::create_dir(root.join("docs")).unwrap();
+    fs::write(
+        root.join(".semctx/config.json"),
+        include_str!("../../../packages/core/src/config-defaults-v1.json"),
+    )
+    .unwrap();
+    fs::write(root.join(".gitignore"), ".semctx/\n").unwrap();
+    fs::write(
+        root.join("docs/source.mdx"),
+        "---\ncapabilities: [Payment Flow]\ncontradicts: [docs/target.md, docs/target.md#balance]\n---\n# Source\n",
+    )
+    .unwrap();
+    fs::write(root.join("docs/target.md"), "# Target\n\n## Balance\n").unwrap();
+    git(&root, &["init", "-q"]);
+    git(&root, &["config", "core.autocrlf", "false"]);
+    let commit = |message| {
+        git(&root, &["add", "-f", ".gitignore", "docs"]);
+        git(
+            &root,
+            &[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.test",
+                "commit",
+                "-qm",
+                message,
+            ],
+        );
+    };
+    commit("authored documents");
+
+    let outcome = cli(
+        &root,
+        &["index", "--root", alias_root.to_str().unwrap(), "--json"],
+    );
+    assert!(outcome.status.success(), "{outcome:?}");
+    let payload: Value = serde_json::from_slice(&outcome.stdout).unwrap();
+    assert_eq!(
+        payload["freshnessSeal"]["repositoryRoot"],
+        root.to_str().unwrap()
+    );
+    assert_eq!(
+        payload["claimKinds"],
+        serde_json::json!({"assumption":1,"capability":1})
+    );
+    assert_eq!(
+        payload["unresolvedReferences"][0]["missing"],
+        "doc:docs/target.md#balance"
+    );
+    let database = root.join(".semctx/semctx.db");
+    let prior = fs::read(&database).unwrap();
+    let verification = root.join(".semctx/verification-state.json");
+    assert!(!verification.exists());
+    let status = cli(&root, &["status", "--json"]);
+    assert_eq!(status.status.code(), Some(0), "{status:?}");
+    let status: Value = serde_json::from_slice(&status.stdout).unwrap();
+    assert_eq!(status["verdict"], "FRESH");
+    assert_eq!(status["freshnessSeal"], payload["freshnessSeal"]);
+    let health = cli(&root, &["index-health", "--json"]);
+    assert_eq!(health.status.code(), Some(2), "{health:?}");
+    let health: Value = serde_json::from_slice(&health.stdout).unwrap();
+    assert_eq!(health["binding"]["status"], "valid");
+    assert_eq!(health["coverage"]["status"], "partial");
+    assert_eq!(fs::read(&database).unwrap(), prior);
+    assert!(!verification.exists());
+    let refused = run(&root);
+    assert_eq!(refused.status.code(), Some(2), "{refused:?}");
+    assert_eq!(fs::read(&database).unwrap(), prior);
+    assert!(!verification.exists());
+
+    git(
+        &root,
+        &[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.test",
+            "commit",
+            "--allow-empty",
+            "-qm",
+            "new HEAD with identical source",
+        ],
+    );
+    let stale = cli(&root, &["status", "--json"]);
+    assert_eq!(stale.status.code(), Some(3), "{stale:?}");
+    let stale: Value = serde_json::from_slice(&stale.stdout).unwrap();
+    assert_eq!(stale["canRunHighRiskControl"], false);
+    assert_eq!(stale["reasons"], serde_json::json!(["HEAD_MISMATCH"]));
+    let stale = cli(&root, &["index-health", "--json"]);
+    assert_eq!(stale.status.code(), Some(3), "{stale:?}");
+    let stale: Value = serde_json::from_slice(&stale.stdout).unwrap();
+    assert_eq!(stale["coverage"]["status"], "insufficient");
+    assert_eq!(fs::read(&database).unwrap(), prior);
+    assert!(!verification.exists());
+
+    fs::write(
+        root.join("docs/duplicate.md"),
+        "---\ncapabilities: [Payment flow]\n---\n# Lowercase collision\n",
+    )
+    .unwrap();
+    commit("collision");
+    for command in ["status", "index-health"] {
+        let refused = cli(&root, &[command, "--json"]);
+        assert_eq!(refused.status.code(), Some(2), "{refused:?}");
+        assert!(refused.stdout.is_empty());
+    }
+    let conflict = cli(&root, &["index", "--json"]);
+    assert_eq!(conflict.status.code(), Some(1), "{conflict:?}");
+    assert!(conflict.stdout.is_empty());
+    assert_eq!(
+        String::from_utf8_lossy(&conflict.stderr),
+        "ERROR PlaneAAssemblyError: FACT_ID_CONFLICT: {\"id\":\"cap:payment-flow\",\"existingKind\":\"capability\",\"incomingKind\":\"capability\"}\n"
+    );
+    assert_eq!(fs::read(&database).unwrap(), prior);
+    assert!(!verification.exists());
+}

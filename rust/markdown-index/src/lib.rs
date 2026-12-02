@@ -1,5 +1,7 @@
 mod facts;
 pub use facts::document_facts;
+mod projection;
+pub use projection::{DocumentProjectionError, project_documents};
 
 use regex::Regex;
 use serde::Serialize;

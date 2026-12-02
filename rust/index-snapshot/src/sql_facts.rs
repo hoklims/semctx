@@ -48,10 +48,21 @@ pub fn decode_index_fact_rows(
     decode_facts(nodes, edges, evidence, claims, FactScope::Index)
 }
 
+pub fn decode_markdown_relation_facts(snapshot: IndexHealthSnapshot) -> Result<Value, InvalidRow> {
+    decode_facts(
+        snapshot.nodes,
+        snapshot.edges,
+        snapshot.evidence,
+        snapshot.claims,
+        FactScope::MarkdownRelations,
+    )
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum FactScope {
     Sql,
     Index,
+    MarkdownRelations,
 }
 
 impl FactScope {
@@ -59,15 +70,31 @@ impl FactScope {
         let scope = match self {
             Self::Sql => "SQL",
             Self::Index => "indexed",
+            Self::MarkdownRelations => "Markdown relation",
         };
         format!("unsupported {scope} {field}").into()
     }
 
     fn supports_source(self, kind: &str) -> bool {
-        kind == "code" || self == Self::Index && matches!(kind, "test" | "document")
+        match self {
+            Self::Sql => kind == "code",
+            Self::Index => matches!(kind, "code" | "test" | "document"),
+            Self::MarkdownRelations => kind == "document",
+        }
     }
 
     fn supports_node(self, kind: &str) -> bool {
+        if self == Self::MarkdownRelations {
+            return matches!(
+                kind,
+                "repository"
+                    | "document"
+                    | "capability"
+                    | "invariant"
+                    | "decision"
+                    | "bounded_context"
+            );
+        }
         matches!(kind, "repository" | "migration" | "invariant")
             || self == Self::Index
                 && matches!(
@@ -84,6 +111,9 @@ impl FactScope {
     }
 
     fn supports_edge(self, kind: &str) -> bool {
+        if self == Self::MarkdownRelations {
+            return matches!(kind, "belongs_to" | "documents" | "decides" | "contradicts");
+        }
         matches!(kind, "belongs_to" | "related_to")
             || self == Self::Index
                 && matches!(
@@ -103,6 +133,15 @@ impl FactScope {
     }
 
     fn supports_claim(self, kind: &str, status: &str) -> bool {
+        if self == Self::MarkdownRelations {
+            return matches!(
+                (kind, status),
+                ("invariant" | "decision", "documented")
+                    | ("capability", "inferred")
+                    | ("deprecation", "deprecated")
+                    | ("assumption", "contradicted")
+            );
+        }
         (kind, status) == ("invariant", "inferred")
             || self == Self::Index
                 && matches!(
