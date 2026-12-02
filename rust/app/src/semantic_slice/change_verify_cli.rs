@@ -8,7 +8,7 @@ use crate::{
     readiness,
 };
 use semctx_cli_args::parse_args;
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::ffi::OsString;
 use std::path::PathBuf;
 
@@ -18,19 +18,24 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
         .map(|arg| arg.to_str())
         .collect::<Option<Vec<_>>>()?;
     let args = parse_args(&utf8);
-    let ["change", "verify", rest @ ..] = args.positionals() else {
+    let ["change", verb @ ("verify" | "close"), rest @ ..] = args.positionals() else {
         return None;
     };
+    let closing = *verb == "close";
     if !args.duplicate_flags().is_empty()
-        || args
-            .flags()
-            .iter()
-            .any(|(name, _)| !matches!(*name, "root" | "json" | "format" | "fail-on"))
+        || args.flags().iter().any(|(name, _)| {
+            if closing {
+                !matches!(*name, "root" | "json")
+            } else {
+                !matches!(*name, "root" | "json" | "format" | "fail-on")
+            }
+        })
+        || (closing && (!args.flag_bool("json") || rest.len() > 1))
     {
         return None;
     }
     let Some(raw) = rest.first() else {
-        return Some(refuse("usage: semctx change verify <id>", None));
+        return Some(refuse(&format!("usage: semctx change {verb} <id>"), None));
     };
     let Some(id) = change_id(raw)? else {
         return Some(refuse(&format!("invalid change id: {raw}"), None));
@@ -48,17 +53,26 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     let color = color_enabled();
     match report["readinessError"].as_str() {
         Some("INVALID_TASK_INPUT") => {
+            let suffix = if closing { "" } else { " (open it first)" };
             eprintln!(
-                "{} no change contract \"{id}\" (open it first)",
+                r#"{} no change contract "{id}"{suffix}"#,
                 paint("ERROR", 31, color)
             );
             return Some(1);
         }
-        Some("CONFIG_INVALID") => return invalid_active(&root, &observed_root),
+        Some("CONFIG_INVALID") if !closing => return invalid_active(&root, &observed_root),
         Some(_) => return None,
         None => {}
     }
     let verdict = report["verdict"].as_str()?;
+    if closing {
+        return (verdict == "PARTIAL" && report["changeId"] == id).then(|| {
+            refuse(
+                &format!(r#"cannot close "{id}" as verified: composed verification is PARTIAL"#),
+                Some(&json!({"changeId":id,"verdict":"PARTIAL"})),
+            )
+        });
+    }
     if args.flag_string("format") == Some("json") || args.flag_bool("json") {
         println!("{report:#}");
     } else {
