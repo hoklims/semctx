@@ -6,6 +6,7 @@ publish = false
 
 [features]
 windows-capture-witness = ["dep:serde_json", "dep:semctx-git-observation", "dep:windows-sys"]
+windows-observation-witness = ["windows-capture-witness", "dep:rquickjs"]
 embedded-legacy-typescript = ["dep:serde_json", "dep:rustix", "dep:semctx-git-observation", "dep:rquickjs"]
 
 [[bin]]
@@ -27,6 +28,10 @@ windows-sys = { version = "=0.61.2", features = ["Win32_Storage_FileSystem"], op
 [[example]]
 name = "windows-capture-witness"
 required-features = ["windows-capture-witness"]
+
+[[example]]
+name = "windows-observation-witness"
+required-features = ["windows-observation-witness"]
 
 [build-dependencies]
 sha2 = "=0.10.9"

@@ -5,7 +5,9 @@ use std::path::PathBuf;
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("cargo:rerun-if-changed=producer-inputs");
     println!("cargo:rerun-if-env-changed=SEMCTX_LEGACY_TS_BUILD_INPUT");
-    if std::env::var_os("CARGO_FEATURE_EMBEDDED_LEGACY_TYPESCRIPT").is_none() {
+    let windows_witness = std::env::var_os("CARGO_CFG_WINDOWS").is_some()
+        && std::env::var_os("CARGO_FEATURE_WINDOWS_OBSERVATION_WITNESS").is_some();
+    if std::env::var_os("CARGO_FEATURE_EMBEDDED_LEGACY_TYPESCRIPT").is_none() && !windows_witness {
         return Ok(());
     }
     let input = PathBuf::from(

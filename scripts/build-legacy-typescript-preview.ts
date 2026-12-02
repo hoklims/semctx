@@ -76,16 +76,18 @@ globalThis.analysis = JSON.stringify({snapshot, references, analysisInputHash: f
 `;
 
 const [requestedReference, requestedOutput, mode, ...extra] = process.argv.slice(2);
-if (!requestedReference || !requestedOutput || extra.length || (mode !== undefined && mode !== "--status-app-preview")) {
-  throw new Error("expected <locked reference checkout> <new output directory> [--status-app-preview]");
-}
+const inputsOnly = mode === "--prepare-inputs";
 const statusApp = mode === "--status-app-preview";
+if (!requestedReference || !requestedOutput || extra.length || (mode !== undefined && !statusApp && !inputsOnly)) {
+  throw new Error("expected <locked reference checkout> <new output directory> [--status-app-preview | --prepare-inputs]");
+}
 const binary = statusApp ? "semctx" : "semctx-legacy-ts-observe";
 const feature = statusApp ? "native-only,legacy-typescript-index-preview" : "embedded-legacy-typescript";
 const manifest = join(statusApp ? join(root, "rust/app") : crate, "Cargo.toml");
 const packageName = statusApp ? "semctx-private-legacy-typescript-status" : "semctx-private-legacy-typescript-observer";
-if (Bun.version !== "1.4.3" || target === undefined) {
-  throw new Error("expected Bun 1.4.3 and native macOS ARM64 or Linux x64 build host");
+const windowsInputHost = inputsOnly && process.platform === "win32" && process.arch === "x64";
+if (Bun.version !== "1.4.3" || (target === undefined && !windowsInputHost)) {
+  throw new Error("expected Bun 1.4.3 on macOS ARM64, Linux x64, or Windows x64 for input preparation");
 }
 const reference = realpathSync(requestedReference);
 const output = resolve(requestedOutput);
@@ -111,6 +113,22 @@ try {
   writeFileSync(join(staging, "sdk.json"), JSON.stringify(sdk));
   for (const [name, digest] of compiledPins) pinned(join(staging, name), digest);
 
+  if (inputsOnly) {
+    mkdirSync(output);
+    try {
+      for (const name of compiledPins.keys()) copyFileSync(join(staging, name), join(output, name));
+    } catch (error) {
+      rmSync(output, { recursive: true, force: true });
+      throw error;
+    }
+  } else if (target !== undefined) {
+    buildPackage(staging, target);
+  }
+} finally {
+  rmSync(staging, { recursive: true, force: true });
+}
+
+function buildPackage(staging: string, target: string): void {
   const metadata = cargoMetadata.parse(JSON.parse(run(["cargo", "metadata", "--offline", "--locked", "--format-version=1", "--manifest-path", manifest,
     "--features", feature, "--filter-platform", target], root)));
   const notices = [readFileSync(join(root, "NOTICE"), "utf8")];
@@ -147,6 +165,4 @@ try {
     rmSync(output, { recursive: true, force: true });
     throw error;
   }
-} finally {
-  rmSync(staging, { recursive: true, force: true });
 }

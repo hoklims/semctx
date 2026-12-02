@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { spawnSync, version, which } from "bun";
+import { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve, win32 } from "node:path";
 import { pathToFileURL } from "node:url";
 
-const [binaryArg, compilerArg, configArg, ...extra] = process.argv.slice(2);
+const [binaryArg, compilerArg, configArg, observationArg, ...extra] = process.argv.slice(2);
 assert(binaryArg && compilerArg && configArg && extra.length === 0);
 assert.equal(process.platform, "win32");
 assert.equal(process.arch, "x64");
@@ -14,6 +15,7 @@ assert.equal(version, "1.4.3");
 const binary = realpathSync.native(binaryArg);
 const compiler = realpathSync.native(compilerArg);
 const config = resolve(configArg);
+const observation = observationArg && realpathSync.native(observationArg);
 const compilerPin = readFileSync(new URL("../producer-inputs", import.meta.url), "utf8")
   .split(/\r?\n/u).find(line => line.endsWith(" typescript.js"))?.split(" ")[0];
 assert(compilerPin && /^[0-9a-f]{64}$/u.test(compilerPin));
@@ -60,6 +62,9 @@ try {
     ["src/features/deep/leaf.ts", "export const leaf = 1;\n"],
     ["src/private/excluded.ts", "export const excluded = 1;\n"],
   ]);
+  if (observation) {
+    fixtures.set("src/cart.ts", 'import { total } from "@domain/math";\nexport function cartTotal(): number { return total(); }\n');
+  }
   for (const [name, contents] of fixtures) {
     const path = join(root, name);
     mkdirSync(dirname(path), { recursive: true });
@@ -131,6 +136,38 @@ try {
   assert.deepEqual(observe(frozenSystem), expected);
   assert.deepEqual(snapshot(root), before);
   console.log("Windows x64: exact retained Git inventory and TypeScript System observations");
+  if (observation) {
+    assert.equal(which("node", { PATH: gitPath }), null);
+    const cli = resolve(import.meta.dir, "../../../apps/cli/src/index.ts");
+    run(process.execPath, [cli, "index", "--json"], root);
+    const database = new Database(join(root, ".semctx", "semctx.db"), { readonly: true });
+    let meta;
+    try {
+      meta = Object.fromEntries(database.query("SELECT key, value FROM meta").all().map(row => [row.key, row.value]));
+    } finally {
+      database.close();
+    }
+    const timestamp = JSON.parse(meta.plane_a_index_snapshot_v1).capturedAt;
+    const beforeObservation = snapshot(root);
+    const actual = JSON.parse(run(observation, [root, timestamp], root));
+    assert.equal(JSON.stringify(actual.snapshot), meta.plane_a_index_snapshot_v1);
+    assert.equal(JSON.stringify(actual.references), meta.plane_a_unresolved_reference_index_v1);
+    const control = JSON.parse(meta.control_index_snapshot_v1);
+    for (const key of ["analysisInputHash", "toolVersion", "repositoryGraphHash"]) {
+      assert.equal(actual[key], control[key]);
+    }
+    assert(actual.snapshot.sidecar.factBatches.flatMap(batch => batch.facts).some(fact =>
+      fact.kind === "calls" && fact.from === "sym:function:src/cart.ts:cartTotal" && fact.to === "sym:function:src/math.ts:total"));
+    assert.deepEqual(snapshot(root), beforeObservation);
+    writeFileSync(join(root, "src", "math.ts"), "export function total(): number { return 73; }\n");
+    const beforeRefusal = snapshot(root);
+    const refused = spawnSync([observation, root, timestamp], { cwd: root, env, timeout: 30_000 });
+    assert.equal(refused.exitCode, 1);
+    assert.equal(refused.stdout.toString(), "");
+    assert.match(refused.stderr.toString(), /worktree bytes differ from Git blob: src\/math\.ts/u);
+    assert.deepEqual(snapshot(root), beforeRefusal);
+    console.log("Windows legacy TypeScript: exact snapshot, references, control coordinates and dirty-source refusal; no native writes");
+  }
 } finally {
   process.chdir(originalDirectory);
   rmSync(temp, { recursive: true, force: true });

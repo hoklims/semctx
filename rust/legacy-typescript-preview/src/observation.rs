@@ -6,6 +6,7 @@ use rquickjs::{
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub fn verified_config(root: &Path) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     capture::verified_config(root)
 }
@@ -56,11 +57,18 @@ pub fn observe(
     })));
     let platform = if cfg!(target_os = "macos") {
         "darwin"
+    } else if cfg!(windows) {
+        "win32"
     } else {
         "linux"
     };
+    let path_module: &[u8] = if cfg!(windows) {
+        include_bytes!("../assets/win32.js")
+    } else {
+        include_bytes!("../assets/posix.js")
+    };
     let modules: &[(&str, &[u8])] = &[
-        ("node:path", include_bytes!("../assets/posix.js")), ("node:fs",include_bytes!("../assets/fs.js")),
+        ("node:path", path_module), ("node:fs",include_bytes!("../assets/fs.js")),
         ("node:crypto",include_bytes!("../assets/crypto.js")), ("typescript",include_bytes!("../assets/compiler.js")),
         ("node:fs/promises", b"const denied = () => { return refuseHost('node:fs/promises'); }; export { denied as lstat, denied as readFile, denied as readdir };"),
         ("node:os", b"export function tmpdir() { return refuseHost('node:os.tmpdir'); }"),
@@ -71,6 +79,11 @@ pub fn observe(
     let (resolver, loader) = modules.iter().fold(
         (BuiltinResolver::default(), BuiltinLoader::default()),
         |(r, l), (name, code)| (r.with_module(*name), l.with_module(*name, *code)),
+    );
+    #[cfg(windows)]
+    let (resolver, loader) = (
+        resolver.with_module("posix.js"),
+        loader.with_module("posix.js", include_bytes!("../assets/posix.js").as_slice()),
     );
     runtime.set_loader(resolver, loader);
     let context = Context::full(&runtime)?;
