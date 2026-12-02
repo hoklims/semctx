@@ -768,6 +768,7 @@ jobs:
           RUST_TARGET: ${{ matrix.rust-target }}
         run: |
           set -euo pipefail
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
           test "$(bun --version)" = 1.4.3
           test "$(bun -p 'process.platform + "-" + process.arch')" = "$SELECTOR_PLATFORM"
           test "$(node --version)" = v22.12.0
