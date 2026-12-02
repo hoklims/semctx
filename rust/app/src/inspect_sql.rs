@@ -1,10 +1,16 @@
 use crate::index_read::{color_enabled, paint};
 use semctx_cli_args::parse_args;
+use semctx_index_snapshot::{
+    IndexHealthSnapshot, ReadinessError, read_checkpointed_index_health_snapshot,
+};
 #[cfg(feature = "native-only")]
-use semctx_index_snapshot::decode_index_facts as decode_facts;
+use semctx_index_snapshot::{
+    decode_index_facts as decode_facts, decode_index_inspection_facts as decode_inspection_facts,
+};
 #[cfg(not(feature = "native-only"))]
-use semctx_index_snapshot::decode_sql_facts as decode_facts;
-use semctx_index_snapshot::{ReadinessError, read_checkpointed_index_health_snapshot};
+use semctx_index_snapshot::{
+    decode_sql_facts as decode_facts, decode_sql_inspection_facts as decode_inspection_facts,
+};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
@@ -129,13 +135,26 @@ fn render_text(report: &Value, color: bool) -> Option<String> {
 }
 
 fn inspect(root: &Path, kind: &str, query: &str) -> Option<Value> {
-    inspect_with_readiness(root, kind, query).ok().flatten()
+    inspect_snapshot(root, kind, query, |snapshot| {
+        decode_inspection_facts(snapshot).ok()
+    })
+    .ok()
+    .flatten()
 }
 
 pub(crate) fn inspect_with_readiness(
     root: &Path,
     kind: &str,
     query: &str,
+) -> Result<Option<Value>, ReadinessError> {
+    inspect_snapshot(root, kind, query, |snapshot| decode_facts(snapshot).ok())
+}
+
+fn inspect_snapshot(
+    root: &Path,
+    kind: &str,
+    query: &str,
+    decode: impl FnOnce(IndexHealthSnapshot) -> Option<Value>,
 ) -> Result<Option<Value>, ReadinessError> {
     if !matches!(
         kind,
@@ -144,7 +163,7 @@ pub(crate) fn inspect_with_readiness(
         return Ok(None);
     }
     let snapshot = read_checkpointed_index_health_snapshot(root)?;
-    let Ok(rows) = decode_facts(snapshot) else {
+    let Some(rows) = decode(snapshot) else {
         return Ok(None);
     };
     Ok(inspect_rows(rows, kind, query))

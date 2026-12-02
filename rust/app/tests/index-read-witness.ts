@@ -248,6 +248,20 @@ function compareMarkdownVerification() {
   writeFileSync(source, original.replace("---\n", "---  \n"));
   bunIndex();
   assert.equal(compare(3).findings[0].rule, "contradiction_unresolved");
+  for (const flags of [["--json"], []]) {
+    const inspection = ["inspect", "document", "Rule", "--root", repository, ...flags];
+    const expected = run([process.execPath, cli, ...inspection]);
+    assert.equal(expected.code, 0, expected.stderr);
+    if (flags.length > 0) {
+      const report = JSON.parse(expected.stdout);
+      assert.deepEqual(report.contradictions.map((claim: { verificationStatus: string }) =>
+        claim.verificationStatus), ["contradicted", "deprecated"]);
+      assert.ok(report.relations.some((relation: { kind: string }) => relation.kind === "contradicts"));
+    }
+    const before = bytes();
+    assert.deepEqual(run([native, ...inspection], nativeEnvironment()), expected);
+    assert.deepEqual(bytes(), before);
+  }
   refuse("--record");
 
   writeFileSync(source, original.replace("[target.md]", "[target.md#balance, target.md#audit]"));

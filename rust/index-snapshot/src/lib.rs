@@ -1,8 +1,9 @@
 mod sql_facts;
 
 pub use sql_facts::{
-    decode_index_fact_rows, decode_index_facts, decode_markdown_relation_facts,
-    decode_sql_fact_rows, decode_sql_facts, read_sql_facts,
+    decode_index_fact_rows, decode_index_facts, decode_index_inspection_facts,
+    decode_markdown_relation_facts, decode_sql_fact_rows, decode_sql_facts,
+    decode_sql_inspection_facts, read_sql_facts,
 };
 
 use std::fs;

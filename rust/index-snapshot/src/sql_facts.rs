@@ -27,7 +27,7 @@ pub fn decode_sql_fact_rows(
     evidence: Vec<Row>,
     claims: Vec<Row>,
 ) -> Result<Value, InvalidRow> {
-    decode_facts(nodes, edges, evidence, claims, FactScope::Sql)
+    decode_facts(&nodes, &edges, &evidence, &claims, FactScope::Sql)
 }
 
 pub fn decode_index_facts(snapshot: IndexHealthSnapshot) -> Result<Value, InvalidRow> {
@@ -45,16 +45,36 @@ pub fn decode_index_fact_rows(
     evidence: Vec<Row>,
     claims: Vec<Row>,
 ) -> Result<Value, InvalidRow> {
-    decode_facts(nodes, edges, evidence, claims, FactScope::Index)
+    decode_facts(&nodes, &edges, &evidence, &claims, FactScope::Index)
 }
 
 pub fn decode_markdown_relation_facts(snapshot: IndexHealthSnapshot) -> Result<Value, InvalidRow> {
+    decode_snapshot(&snapshot, FactScope::MarkdownRelations)
+}
+
+pub fn decode_sql_inspection_facts(snapshot: IndexHealthSnapshot) -> Result<Value, InvalidRow> {
+    decode_inspection(&snapshot, FactScope::Sql)
+}
+
+pub fn decode_index_inspection_facts(snapshot: IndexHealthSnapshot) -> Result<Value, InvalidRow> {
+    decode_inspection(&snapshot, FactScope::Index)
+}
+
+fn decode_inspection(
+    snapshot: &IndexHealthSnapshot,
+    ordinary: FactScope,
+) -> Result<Value, InvalidRow> {
+    decode_snapshot(snapshot, ordinary)
+        .or_else(|_| decode_snapshot(snapshot, FactScope::MarkdownRelations))
+}
+
+fn decode_snapshot(snapshot: &IndexHealthSnapshot, scope: FactScope) -> Result<Value, InvalidRow> {
     decode_facts(
-        snapshot.nodes,
-        snapshot.edges,
-        snapshot.evidence,
-        snapshot.claims,
-        FactScope::MarkdownRelations,
+        &snapshot.nodes,
+        &snapshot.edges,
+        &snapshot.evidence,
+        &snapshot.claims,
+        scope,
     )
 }
 
@@ -152,34 +172,34 @@ impl FactScope {
 }
 
 fn decode_facts(
-    nodes: Vec<Row>,
-    edges: Vec<Row>,
-    evidence: Vec<Row>,
-    claims: Vec<Row>,
+    nodes: &[Row],
+    edges: &[Row],
+    evidence: &[Row],
+    claims: &[Row],
     scope: FactScope,
 ) -> Result<Value, InvalidRow> {
     Ok(json!({
         "graph":{
-            "nodes": nodes.into_iter().map(|row| node(row, scope)).collect::<Result<Vec<_>, _>>()?,
-            "edges": edges.into_iter().map(|row| edge(row, scope)).collect::<Result<Vec<_>, _>>()?,
+            "nodes": nodes.iter().map(|row| node(row, scope)).collect::<Result<Vec<_>, _>>()?,
+            "edges": edges.iter().map(|row| edge(row, scope)).collect::<Result<Vec<_>, _>>()?,
         },
-        "claims": claims.into_iter().map(|row| claim(row, scope)).collect::<Result<Vec<_>, _>>()?,
-        "evidence": evidence.into_iter().map(|row| evidence_record(row, scope)).collect::<Result<Vec<_>, _>>()?,
+        "claims": claims.iter().map(|row| claim(row, scope)).collect::<Result<Vec<_>, _>>()?,
+        "evidence": evidence.iter().map(|row| evidence_record(row, scope)).collect::<Result<Vec<_>, _>>()?,
     }))
 }
 
-fn node(row: Row, scope: FactScope) -> Result<Value, InvalidRow> {
-    let kind = text(&row, "kind")?;
+fn node(row: &Row, scope: FactScope) -> Result<Value, InvalidRow> {
+    let kind = text(row, "kind")?;
     if !scope.supports_node(kind) {
         return Err(scope.unsupported("node kind"));
     }
     let mut node = json!({
-        "id": nonempty(&row, "id")?, "kind": kind, "name": text(&row, "name")?,
+        "id": nonempty(row, "id")?, "kind": kind, "name": text(row, "name")?,
     });
-    if let Some(path) = optional_text(&row, "file_path")? {
+    if let Some(path) = optional_text(row, "file_path")? {
         node["filePath"] = json!(path);
     }
-    if let Some(context) = optional_text(&row, "bounded_context")? {
+    if let Some(context) = optional_text(row, "bounded_context")? {
         node["boundedContext"] = json!(context);
     }
     match row.get("exported") {
@@ -191,31 +211,31 @@ fn node(row: Row, scope: FactScope) -> Result<Value, InvalidRow> {
         },
         None => return Err("missing exported value".into()),
     }
-    node["evidence"] = evidence(&row, scope)?;
-    node["tags"] = json!(strings(&row, "tags")?);
-    node["metadata"] = metadata(&row)?;
+    node["evidence"] = evidence(row, scope)?;
+    node["tags"] = json!(strings(row, "tags")?);
+    node["metadata"] = metadata(row)?;
     Ok(node)
 }
 
-fn edge(row: Row, scope: FactScope) -> Result<Value, InvalidRow> {
-    let kind = text(&row, "kind")?;
+fn edge(row: &Row, scope: FactScope) -> Result<Value, InvalidRow> {
+    let kind = text(row, "kind")?;
     if !scope.supports_edge(kind) {
         return Err(scope.unsupported("edge kind"));
     }
     Ok(json!({
-        "id": nonempty(&row, "id")?, "kind": kind,
-        "from": nonempty(&row, "from_id")?, "to":nonempty(&row, "to_id")?,
-        "evidence": evidence(&row, scope)?, "metadata": metadata(&row)?,
+        "id": nonempty(row, "id")?, "kind": kind,
+        "from": nonempty(row, "from_id")?, "to":nonempty(row, "to_id")?,
+        "evidence": evidence(row, scope)?, "metadata": metadata(row)?,
     }))
 }
 
-fn evidence_record(row: Row, scope: FactScope) -> Result<Value, InvalidRow> {
-    let source = text(&row, "source_kind")?;
+fn evidence_record(row: &Row, scope: FactScope) -> Result<Value, InvalidRow> {
+    let source = text(row, "source_kind")?;
     if !scope.supports_source(source) {
         return Err(scope.unsupported("evidence source"));
     }
     let mut output = json!({
-        "id": nonempty(&row, "id")?, "filePath": text(&row, "file_path")?,
+        "id": nonempty(row, "id")?, "filePath": text(row, "file_path")?,
     });
     for (column, field) in [("start_line", "startLine"), ("end_line", "endLine")] {
         match row.get(column) {
@@ -225,21 +245,21 @@ fn evidence_record(row: Row, scope: FactScope) -> Result<Value, InvalidRow> {
         }
     }
     output["sourceKind"] = json!(source);
-    if let Some(excerpt) = optional_text(&row, "excerpt")? {
+    if let Some(excerpt) = optional_text(row, "excerpt")? {
         output["excerpt"] = json!(excerpt);
     }
     Ok(output)
 }
 
-fn claim(row: Row, scope: FactScope) -> Result<Value, InvalidRow> {
-    let kind = text(&row, "kind")?;
-    let status = text(&row, "verification_status")?;
+fn claim(row: &Row, scope: FactScope) -> Result<Value, InvalidRow> {
+    let kind = text(row, "kind")?;
+    let status = text(row, "verification_status")?;
     if !scope.supports_claim(kind, status) {
         return Err(scope.unsupported("claim"));
     }
     let mut claim = json!({
-        "id": nonempty(&row, "id")?, "kind": kind, "statement": text(&row, "statement")?,
-        "subjectNodeIds": strings(&row, "subject_node_ids")?, "evidenceIds": strings(&row, "evidence_ids")?,
+        "id": nonempty(row, "id")?, "kind": kind, "statement": text(row, "statement")?,
+        "subjectNodeIds": strings(row, "subject_node_ids")?, "evidenceIds": strings(row, "evidence_ids")?,
     });
     for field in ["authority", "freshness", "confidence"] {
         let value = row.get(field).ok_or("claim score absent")?;
@@ -253,11 +273,11 @@ fn claim(row: Row, scope: FactScope) -> Result<Value, InvalidRow> {
     }
     claim["verificationStatus"] = json!(status);
     for (column, field) in [("valid_from", "validFrom"), ("valid_until", "validUntil")] {
-        if let Some(date) = optional_text(&row, column)? {
+        if let Some(date) = optional_text(row, column)? {
             claim[field] = json!(date);
         }
     }
-    claim["tags"] = json!(strings(&row, "tags")?);
+    claim["tags"] = json!(strings(row, "tags")?);
     Ok(claim)
 }
 
