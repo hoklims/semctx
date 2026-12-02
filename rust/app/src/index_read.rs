@@ -940,6 +940,57 @@ pub(crate) fn observe_python_index(
     root: &Path,
     tool_version: &str,
 ) -> Result<PythonIndexObservation, Failure> {
+    observe_current_python_generation(root, tool_version, super::index_python::reconstruct)
+}
+
+#[cfg(all(unix, feature = "python-index-first-record-preview"))]
+pub(crate) fn observe_python_replacement(
+    root: &Path,
+    tool_version: &str,
+) -> Result<PythonIndexObservation, Failure> {
+    let observation = observe_current_python_generation(
+        root,
+        tool_version,
+        super::index_python::reconstruct_replacement,
+    )?;
+    let baseline: Value = serde_json::from_slice(
+        observation
+            .baseline
+            .as_deref()
+            .ok_or("missing dirty Python verification baseline")?,
+    )?;
+    let git = observation
+        .inputs
+        .git
+        .as_object()
+        .ok_or("invalid Python Git evidence")?;
+    if observation.status["verdict"] != "DIRTY_KNOWN"
+        || git.iter().any(|(key, value)| baseline[key] != *value)
+    {
+        return Err("unbound dirty Python verification state".into());
+    }
+    Ok(observation)
+}
+
+#[cfg(all(any(unix, windows), feature = "python-index-preview"))]
+type ReconstructPython = fn(
+    &Path,
+    &str,
+    &str,
+) -> Result<
+    (
+        semctx_sql_index::PreparedIndex,
+        super::index_python::InputObservation,
+    ),
+    Failure,
+>;
+
+#[cfg(all(any(unix, windows), feature = "python-index-preview"))]
+fn observe_current_python_generation(
+    root: &Path,
+    tool_version: &str,
+    reconstruct: ReconstructPython,
+) -> Result<PythonIndexObservation, Failure> {
     let root = semctx_index_publication::canonical_repository_path(root)?;
     let baseline = observe_python_baseline(&root)?;
     let BoundPythonGeneration {
@@ -947,7 +998,7 @@ pub(crate) fn observe_python_index(
         observed,
         seal,
         plane,
-    } = read_bound_python_generation(&root, tool_version, |git| {
+    } = read_bound_python_generation(&root, tool_version, reconstruct, |git| {
         if let Some(bytes) = &baseline {
             let state = valid_baseline(bytes)?;
             if state["contentStateHash"] != git["contentStateHash"]
@@ -1006,11 +1057,11 @@ struct BoundPythonGeneration {
 fn read_bound_python_generation(
     root: &Path,
     tool_version: &str,
+    reconstruct: ReconstructPython,
     validate_evidence: impl FnOnce(&Value) -> Result<(), Failure>,
 ) -> Result<BoundPythonGeneration, Failure> {
     let (snapshot, indexed) = read_index(root)?;
-    let (expected, observed) =
-        super::index_python::reconstruct(root, &indexed.captured_at, tool_version)?;
+    let (expected, observed) = reconstruct(root, &indexed.captured_at, tool_version)?;
     validate_evidence(&observed.git)?;
     let (seal, plane) = assess_checkpointed_index(snapshot, indexed, &expected, &observed.git)?;
     if seal != expected.seal {
@@ -1042,8 +1093,11 @@ fn assess_python_prior_head(root: &Path, tool_version: &str) -> Result<(Value, V
         return Err("unsupported prior Python verification verdict".into());
     }
     let old = state["headCommit"].as_str().ok_or("missing prior HEAD")?;
-    let BoundPythonGeneration { plane, .. } =
-        read_bound_python_generation(&root, tool_version, |git| {
+    let BoundPythonGeneration { plane, .. } = read_bound_python_generation(
+        &root,
+        tool_version,
+        super::index_python::reconstruct,
+        |git| {
             let head = git["headCommit"].as_str().ok_or("missing current HEAD")?;
             if head == old
                 || state["contentStateHash"] == git["contentStateHash"]
@@ -1061,7 +1115,8 @@ fn assess_python_prior_head(root: &Path, tool_version: &str) -> Result<(Value, V
                 return Err("Python baseline does not bind the clean parent".into());
             }
             Ok(())
-        })?;
+        },
+    )?;
     if capture_baseline(&root)?.bytes() != prior.bytes() {
         return Err("Python prior baseline changed during capture".into());
     }

@@ -178,6 +178,28 @@ pub fn reconstruct_authored_clean_binding(
     })
 }
 
+pub fn reconstruct_python_replacement_binding(
+    root: &Path,
+    input: PublicationInput,
+    path: &str,
+    source_digest: &str,
+) -> Result<Publication, SealError> {
+    prepare(
+        root,
+        input,
+        |root, status, diff| {
+            super::working_diff::observe_python_replacement_git(
+                root,
+                status,
+                diff,
+                path,
+                source_digest,
+            )
+        },
+        observe_empty_model,
+    )
+}
+
 fn prepare(
     root: &Path,
     input: PublicationInput,

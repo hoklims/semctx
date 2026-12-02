@@ -7,14 +7,14 @@ use std::path::Path;
 
 use semctx_index_publication::{
     PublicationInput, observe_clean_status, observe_empty_model, prepare_plane_a,
-    prepare_publication,
+    prepare_publication, reconstruct_python_replacement_binding,
 };
 use semctx_index_write::{
     FirstIndexWorkspace, IndexGeneration, IndexSnapshot, SCHEMA_VERSION, capture_index_generation,
 };
 use semctx_python_extract::{python_index_config, python_index_inputs};
 use semctx_sql_index::PreparedIndex;
-use semctx_verification_state_native::capture_clean_git_state;
+use semctx_verification_state_native::{capture_clean_git_state, capture_dirty_git_observation};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -378,7 +378,30 @@ fn git_status(root: &Path) -> Result<Vec<u8>, Box<dyn Error>> {
     )
 }
 
-fn bound_claimless_inputs(root: &Path, head: &str, input: &Value) -> Result<(), Box<dyn Error>> {
+fn tracked_patch(root: &Path) -> Result<Vec<u8>, Box<dyn Error>> {
+    git_bytes(
+        root,
+        &[
+            "--no-optional-locks",
+            "diff",
+            "--binary",
+            "--full-index",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-renames",
+            "HEAD",
+            "--",
+            ".",
+        ],
+    )
+}
+
+fn bound_claimless_inputs(
+    root: &Path,
+    head: &str,
+    input: &Value,
+    changed_path: Option<&str>,
+) -> Result<(), Box<dyn Error>> {
     let tree = git_bytes(root, &["ls-tree", "-r", "-z", "--full-tree", head])?;
     let listing = std::str::from_utf8(&tree)?
         .strip_suffix('\0')
@@ -448,7 +471,10 @@ fn bound_claimless_inputs(root: &Path, head: &str, input: &Value) -> Result<(), 
     if captured.len() + 1 != paths.len() {
         return Err("captured Python sources differ from the committed tree".into());
     }
-    for (path, oid) in paths.into_iter().filter(|(path, _)| *path != ".gitignore") {
+    for (path, oid) in paths
+        .into_iter()
+        .filter(|(path, _)| *path != ".gitignore" && Some(*path) != changed_path)
+    {
         let blob = semctx_git_observation::read_local_git_blob(root, oid, 1024 * 1024 + 1)?;
         let digest = format!("{:x}", Sha256::digest(blob));
         if captured.get(path).and_then(Value::as_str) != Some(&digest) {
@@ -510,9 +536,24 @@ pub(crate) struct InputObservation {
     status: Vec<u8>,
     semantic: String,
     analyzed: Value,
+    replacement: Option<PythonReplacement>,
+}
+
+#[derive(PartialEq)]
+struct PythonReplacement {
+    path: String,
+    patch: Vec<u8>,
+    full_patch: Vec<u8>,
 }
 
 impl InputObservation {
+    #[cfg(all(unix, feature = "python-index-first-record-preview"))]
+    pub(crate) fn replacement_patch(&self) -> Option<&[u8]> {
+        self.replacement
+            .as_ref()
+            .map(|replacement| replacement.patch.as_slice())
+    }
+
     pub(crate) fn configuration(&self) -> Result<Value, Box<dyn Error>> {
         let raw = self.analyzed["rawConfig"]
             .as_str()
@@ -521,13 +562,26 @@ impl InputObservation {
     }
 
     pub(crate) fn revalidate(&self, root: &Path) -> Result<(), Box<dyn Error>> {
-        if git_status(root)? != self.status || capture_clean_git_state(root)? != self.git {
+        let current_git = if let Some(replacement) = &self.replacement {
+            let (git, patch) = capture_dirty_git_observation(root)?;
+            if patch != replacement.patch || tracked_patch(root)? != replacement.full_patch {
+                return Err("patch changed during Python index observation".into());
+            }
+            git
+        } else {
+            capture_clean_git_state(root)?
+        };
+        if git_status(root)? != self.status || current_git != self.git {
             return Err("Git changed during Python index observation".into());
         }
         let head = self.git["headCommit"]
             .as_str()
             .ok_or("missing committed head")?;
-        bound_claimless_inputs(root, head, &self.analyzed)?;
+        let changed_path = self
+            .replacement
+            .as_ref()
+            .map(|replacement| replacement.path.as_str());
+        bound_claimless_inputs(root, head, &self.analyzed, changed_path)?;
         self.revalidate_local(root)
     }
 
@@ -553,9 +607,60 @@ pub(crate) fn reconstruct(
     if git["headCommit"] != head {
         return Err("Git head changed".into());
     }
+    reconstruct_sources(root, captured_at, tool_version, git, status, None)
+}
+
+#[cfg(all(unix, feature = "python-index-first-record-preview"))]
+pub(crate) fn reconstruct_replacement(
+    root: &Path,
+    captured_at: &str,
+    tool_version: &str,
+) -> Result<(PreparedIndex, InputObservation), Box<dyn Error>> {
+    let (git, patch) = capture_dirty_git_observation(root)?;
+    let hunks = semctx_verify_diff::legacy_modified_hunks(&patch)?;
+    let Some((&path, replacement)) = hunks.first_key_value() else {
+        return Err("expected one Python replacement".into());
+    };
+    if hunks.len() != 1
+        || !path.ends_with(".py")
+        || !matches!(replacement.as_slice(), [hunk] if hunk.old.lines > 0 && hunk.new.lines > 0)
+    {
+        return Err("expected one Python replacement".into());
+    }
+    let full_patch = tracked_patch(root)?;
+    if semctx_verify_diff::legacy_changed_files(&full_patch)? != [path] {
+        return Err("different Python patch scopes".into());
+    }
+    let replacement = PythonReplacement {
+        path: path.to_owned(),
+        patch,
+        full_patch,
+    };
+    reconstruct_sources(
+        root,
+        captured_at,
+        tool_version,
+        git,
+        git_status(root)?,
+        Some(replacement),
+    )
+}
+
+fn reconstruct_sources(
+    root: &Path,
+    captured_at: &str,
+    tool_version: &str,
+    git: Value,
+    status: Vec<u8>,
+    replacement: Option<PythonReplacement>,
+) -> Result<(PreparedIndex, InputObservation), Box<dyn Error>> {
+    let head = git["headCommit"].as_str().ok_or("missing committed head")?;
     let semantic = observe_empty_model(root).map_err(|_| "expected empty semantic inputs")?;
     let analyzed = python_index_inputs(root)?;
-    bound_claimless_inputs(root, head, &analyzed)?;
+    let changed_path = replacement
+        .as_ref()
+        .map(|replacement| replacement.path.as_str());
+    bound_claimless_inputs(root, head, &analyzed, changed_path)?;
     let config_file = analyzed["rawConfig"]
         .as_str()
         .ok_or("missing captured Python configuration")?;
@@ -570,28 +675,38 @@ pub(crate) fn reconstruct(
         captured_at,
         head,
     )?;
-    let publication = prepare_publication(
-        root,
-        PublicationInput {
-            captured_at: captured_at.to_owned(),
-            repository_identity: analyzed["workspace"]["repositoryId"]
-                .as_str()
-                .ok_or("missing identity")?
-                .to_owned(),
-            git_status: status.clone(),
-            repository_graph_hash: plane.graph_hash,
-            analysis_input_hash: analyzed["analysisInputHash"]
-                .as_str()
-                .ok_or("missing input hash")?
-                .to_owned(),
-            tracked_patch: Vec::new(),
-            plane_a_index_snapshot_hash: plane.snapshot_hash,
-            store_schema_version: SCHEMA_VERSION.parse()?,
-            tool_version: tool_version.to_owned(),
-            attestation_absent: true,
-        },
-    )
+    let input = PublicationInput {
+        captured_at: captured_at.to_owned(),
+        repository_identity: analyzed["workspace"]["repositoryId"]
+            .as_str()
+            .ok_or("missing identity")?
+            .to_owned(),
+        git_status: status.clone(),
+        repository_graph_hash: plane.graph_hash,
+        analysis_input_hash: analyzed["analysisInputHash"]
+            .as_str()
+            .ok_or("missing input hash")?
+            .to_owned(),
+        tracked_patch: replacement
+            .as_ref()
+            .map_or_else(Vec::new, |replacement| replacement.full_patch.clone()),
+        plane_a_index_snapshot_hash: plane.snapshot_hash,
+        store_schema_version: SCHEMA_VERSION.parse()?,
+        tool_version: tool_version.to_owned(),
+        attestation_absent: true,
+    };
+    let publication = if let Some(path) = changed_path {
+        let source_digest = analyzed["sourceDigests"][path]
+            .as_str()
+            .ok_or("missing Python postimage digest")?;
+        reconstruct_python_replacement_binding(root, input, path, source_digest)
+    } else {
+        prepare_publication(root, input)
+    }
     .map_err(|error| format!("unsupported control publication: {error:?}"))?;
+    if publication.seal["headAtCapture"] != head {
+        return Err("Python Git observations disagree".into());
+    }
     let mut metadata = plane.metadata;
     metadata.extend(publication.metadata);
     let prepared = PreparedIndex {
@@ -604,6 +719,7 @@ pub(crate) fn reconstruct(
         status,
         semantic,
         analyzed,
+        replacement,
     };
     Ok((prepared, observed))
 }

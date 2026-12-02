@@ -359,6 +359,7 @@ jobs:
             bun rust/app/tests/python-first-record-preview-witness.ts "$native_cli"
             bun rust/app/tests/python-prior-recovery-witness.ts "$native_cli"
             bun rust/app/tests/python-prior-recovery-witness.ts "$native_cli" --native-seed
+            bun rust/app/tests/python-dirty-read-witness.ts "$native_cli"
           fi
           bun packages/mcp-server/test/mcp-setup-confirm-witness.ts "$native_cli"
           if [ "$RUNNER_OS" != Windows ]; then

@@ -20,7 +20,7 @@ pub fn observe_publication_git(
     git_status: &[u8],
     tracked_patch: &[u8],
 ) -> Result<PublicationGit, SealError> {
-    observe_worktree(root, git_status, tracked_patch, None, |_, _| None)
+    observe_worktree(root, git_status, tracked_patch, None, None, |_, _| None)
 }
 
 pub fn observe_markdown_publication_git(
@@ -34,6 +34,7 @@ pub fn observe_markdown_publication_git(
         git_status,
         tracked_patch,
         None,
+        None,
         read_ordinary_markdown_base,
     )
 }
@@ -44,7 +45,47 @@ pub fn observe_setup_publication_git(
     tracked_patch: &[u8],
 ) -> Result<PublicationGit, SealError> {
     let setup = generated_setup_files(root)?;
-    observe_worktree(root, git_status, tracked_patch, Some(setup), |_, _| None)
+    observe_worktree(
+        root,
+        git_status,
+        tracked_patch,
+        Some(setup),
+        None,
+        |_, _| None,
+    )
+}
+
+struct PythonReplacement<'a> {
+    path: &'a str,
+    source_digest: &'a str,
+}
+
+pub(crate) fn observe_python_replacement_git(
+    root: &Path,
+    status: &[u8],
+    patch: &[u8],
+    path: &str,
+    source_digest: &str,
+) -> Result<PublicationGit, SealError> {
+    let (head, mut records) = status_entries(status)?;
+    let record = records.next().ok_or(SealError::UnsupportedEvidence)?;
+    if records.next().is_some()
+        || !path.ends_with(".py")
+        || modified_source(record, head.len())?.0 != path
+    {
+        return Err(SealError::UnsupportedEvidence);
+    }
+    observe_worktree(
+        root,
+        status,
+        patch,
+        None,
+        Some(PythonReplacement {
+            path,
+            source_digest,
+        }),
+        |_, _| None,
+    )
 }
 
 fn observe_worktree(
@@ -52,6 +93,7 @@ fn observe_worktree(
     git_status: &[u8],
     tracked_patch: &[u8],
     mut setup_files: Option<BTreeMap<String, Vec<u8>>>,
+    python_replacement: Option<PythonReplacement<'_>>,
     mut read_ordinary_markdown_base: impl FnMut(&str, &str) -> Option<Vec<u8>>,
 ) -> Result<PublicationGit, SealError> {
     let (head_commit, records) = status_entries(git_status)?;
@@ -74,7 +116,11 @@ fn observe_worktree(
         if old_blob != head_blob || new_blob == old_blob {
             return Err(SealError::UnsupportedEvidence);
         }
-        if !allowed_tracked_path(path, setup_files.is_some()) {
+        if !python_replacement
+            .as_ref()
+            .is_some_and(|replacement| replacement.path == path)
+            && !allowed_tracked_path(path, setup_files.is_some())
+        {
             if setup_files.is_some() || !path.ends_with(".md") && !path.ends_with(".mdx") {
                 return Err(SealError::UnsupportedEvidence);
             }
@@ -85,7 +131,11 @@ fn observe_worktree(
             }
         }
         let bytes = working_source(root, path)?;
-        if new_blob != git_blob(&bytes, head_commit.len()) {
+        if new_blob != git_blob(&bytes, head_commit.len())
+            || python_replacement.as_ref().is_some_and(|replacement| {
+                replacement.source_digest != format!("{:x}", Sha256::digest(&bytes))
+            })
+        {
             return Err(SealError::UnsupportedEvidence);
         }
         if setup_files.is_some()

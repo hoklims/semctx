@@ -13,6 +13,7 @@ use std::fmt;
 pub enum VerifyDiffError {
     UnsupportedPatch,
     UnsupportedConfig,
+    UnsupportedFacts,
     InvalidFacts(serde_json::Error),
 }
 
@@ -24,6 +25,9 @@ impl fmt::Display for VerifyDiffError {
             }
             Self::UnsupportedConfig => {
                 formatter.write_str("configured rules outside legacy verification scope")
+            }
+            Self::UnsupportedFacts => {
+                formatter.write_str("repository facts outside verified Python replacement scope")
             }
             Self::InvalidFacts(error) => write!(formatter, "invalid repository facts: {error}"),
         }
@@ -223,7 +227,7 @@ fn sorted_nodes<'a>(nodes: impl Iterator<Item = &'a Node<'a>>) -> Vec<&'a Node<'
 
 fn touches(hunk: &DiffHunk, (start, end): (u32, u32), source: Source) -> bool {
     let coordinate = match source {
-        Source::WorkingTree => hunk.old,
+        Source::WorkingTree | Source::PythonReplacement => hunk.old,
         Source::AdditiveRange => hunk.new,
     };
     if coordinate.lines == 0 {
@@ -316,6 +320,7 @@ pub fn compute_legacy_diff(
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Source {
     WorkingTree,
+    PythonReplacement,
     AdditiveRange,
 }
 
@@ -357,6 +362,108 @@ pub fn compute_verified_python_diff(
     )
 }
 
+pub fn compute_verified_python_replacement(
+    patch: &[u8],
+    rows: &Value,
+    config: &Value,
+    co_changes: &[CoChange],
+) -> Result<LegacyVerification, VerifyDiffError> {
+    if config["selectionMode"] != "globs-v1"
+        || config["languages"] != json!({"python": "on"})
+        || config["include"] != json!(["**/*.py"])
+        || config["exclude"] != json!([])
+        || config["semanticProvider"] != "none"
+        || config.get("analysisProfile").is_some()
+    {
+        return Err(VerifyDiffError::UnsupportedConfig);
+    }
+    compute_legacy(
+        patch,
+        rows,
+        config,
+        co_changes,
+        Source::PythonReplacement,
+        ConfigScope::VerifiedPython,
+    )
+}
+
+fn validate_python_replacement(
+    files: &BTreeMap<&str, Vec<DiffHunk>>,
+    facts: &Facts<'_>,
+    index: &Index<'_>,
+) -> Result<(), VerifyDiffError> {
+    let Some((&path, hunks)) = files.first_key_value() else {
+        return Err(VerifyDiffError::UnsupportedPatch);
+    };
+    if files.len() != 1
+        || !path.ends_with(".py")
+        || !matches!(hunks.as_slice(), [hunk] if hunk.old.lines > 0 && hunk.new.lines > 0)
+    {
+        return Err(VerifyDiffError::UnsupportedPatch);
+    }
+    if !facts.claims.is_empty()
+        || index.nodes.len() < 3
+        || index.nodes.len() != facts.graph.nodes.len()
+    {
+        return Err(VerifyDiffError::UnsupportedFacts);
+    }
+    let module = format!("mod:{path}");
+    let Some(filesystem_module) = index.nodes.get(module.as_str()) else {
+        return Err(VerifyDiffError::UnsupportedFacts);
+    };
+    if filesystem_module.kind != "module"
+        || filesystem_module.name != path.rsplit('/').next().unwrap_or(path)
+    {
+        return Err(VerifyDiffError::UnsupportedFacts);
+    }
+    let mut repository = None;
+    for node in &facts.graph.nodes {
+        if node.exported.is_some() || !node.tags.is_empty() {
+            return Err(VerifyDiffError::UnsupportedFacts);
+        }
+        match node.kind {
+            "repository"
+                if repository.is_none()
+                    && node.id.starts_with("repo:")
+                    && node.file_path.is_none()
+                    && node.evidence.is_empty() =>
+            {
+                repository = Some(node.id)
+            }
+            "module"
+                if node.id == module && node.file_path == Some(path) && node.range().is_none() => {}
+            "function"
+                if node.file_path == Some(path)
+                    && !node.name.is_empty()
+                    && node.id == format!("sym:function:{path}:{}", node.name)
+                    && node
+                        .range()
+                        .is_some_and(|(start, end)| start > 0 && end >= start) => {}
+            _ => return Err(VerifyDiffError::UnsupportedFacts),
+        }
+    }
+    let repository = repository.ok_or(VerifyDiffError::UnsupportedFacts)?;
+    let mut linked = HashSet::new();
+    for edge in &facts.graph.edges {
+        if edge.from != module || !linked.insert(edge.to) {
+            return Err(VerifyDiffError::UnsupportedFacts);
+        }
+        match edge.kind {
+            "belongs_to" if edge.to == repository => (),
+            "declares"
+                if index
+                    .nodes
+                    .get(edge.to)
+                    .is_some_and(|node| node.kind == "function") => {}
+            _ => return Err(VerifyDiffError::UnsupportedFacts),
+        }
+    }
+    if linked.len() + 1 != index.nodes.len() {
+        return Err(VerifyDiffError::UnsupportedFacts);
+    }
+    Ok(())
+}
+
 fn compute_legacy(
     patch: &[u8],
     rows: &Value,
@@ -389,6 +496,9 @@ fn compute_legacy(
     }
     let facts = Facts::deserialize(rows).map_err(VerifyDiffError::InvalidFacts)?;
     let index = Index::new(&facts.graph);
+    if source == Source::PythonReplacement {
+        validate_python_replacement(&files, &facts, &index)?;
+    }
     let candidates: Vec<_> = facts
         .graph
         .nodes

@@ -13,7 +13,16 @@ pub(super) fn verify(
     fail_on: &str,
 ) -> Option<Outcome> {
     let version = index_read::tool_version()?;
-    let before = index_read::observe_python_index(root, &version).ok()?;
+    let before = match index_read::observe_python_index(root, &version) {
+        Ok(before) => before,
+        Err(_) => {
+            #[cfg(feature = "python-index-first-record-preview")]
+            if source.is_none() {
+                return verify_replacement(root, &version, format, fail_on);
+            }
+            return None;
+        }
+    };
     let status = &before.status;
     if status["verdict"] != "FRESH" || status["canRunHighRiskControl"] != true {
         return None;
@@ -52,13 +61,42 @@ pub(super) fn verify(
     render(report, computed.impacted_nodes, format, fail_on, None)
 }
 
+#[cfg(feature = "python-index-first-record-preview")]
+fn verify_replacement(
+    root: &Path,
+    version: &str,
+    format: Format,
+    fail_on: &str,
+) -> Option<Outcome> {
+    let before = index_read::observe_python_replacement(root, version).ok()?;
+    let computed = compute(root, &before, before.inputs.replacement_patch()?).ok()?;
+    if before != index_read::observe_python_replacement(root, version).ok()? {
+        return None;
+    }
+    render(
+        computed.report,
+        computed.impacted_nodes,
+        format,
+        fail_on,
+        None,
+    )
+}
+
 fn compute(
     root: &Path,
     before: &index_read::PythonIndexObservation,
     patch: &[u8],
 ) -> Result<semctx_verify_diff::LegacyVerification, Box<dyn std::error::Error>> {
     let status = &before.status;
-    if status["verdict"] != "FRESH" || status["canRunHighRiskControl"] != true {
+    let calculate = match status["verdict"].as_str() {
+        Some("FRESH") => compute_verified_python_diff,
+        #[cfg(feature = "python-index-first-record-preview")]
+        Some("DIRTY_KNOWN") if before.inputs.replacement_patch() == Some(patch) => {
+            semctx_verify_diff::compute_verified_python_replacement
+        }
+        _ => return Err("Python index cannot authorize verification".into()),
+    };
+    if status["canRunHighRiskControl"] != true {
         return Err("Python index cannot authorize verification".into());
     }
     let head = status["freshnessSeal"]["headAtCapture"]
@@ -69,12 +107,7 @@ fn compute(
     verify_partial_scope(&health, &paths).ok_or("unsupported Python verification coverage")?;
     let co_changes =
         range::co_changes(root, &paths, head).ok_or("cannot observe change history")?;
-    Ok(compute_verified_python_diff(
-        patch,
-        &before.rows,
-        &before.config,
-        &co_changes,
-    )?)
+    Ok(calculate(patch, &before.rows, &before.config, &co_changes)?)
 }
 
 fn render(
