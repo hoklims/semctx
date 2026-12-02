@@ -8,10 +8,14 @@ use rustix::io::Errno;
 use semctx_cli_args::parse_args;
 use semctx_git_observation::{git_object_output, git_output};
 use serde_json::{Value, json};
+#[cfg(target_os = "linux")]
+use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs::{File, Metadata};
 use std::io::ErrorKind;
+#[cfg(target_os = "linux")]
+use std::io::Read;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 
@@ -73,6 +77,14 @@ const RELEASE_UNRESOLVED: &str = "PUBLIC_RELEASE_UNRESOLVED";
 enum InventoryObservation {
     AbsentMarketplace,
     MissingGitBoundary,
+    #[cfg(target_os = "linux")]
+    EmptyCodexGitRoot {
+        home: (u64, u64),
+        etc: (u64, u64),
+        git: (u64, u64),
+        head_file: (u64, u64),
+        head: [u8; 32],
+    },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -100,6 +112,11 @@ impl HostObservation {
                 inventory: InventoryObservation::MissingGitBoundary,
                 ..
             } => Some(HOST_QUERY_FAILED),
+            #[cfg(target_os = "linux")]
+            Self::Detected {
+                inventory: InventoryObservation::EmptyCodexGitRoot { .. },
+                ..
+            } => Some(MARKETPLACE_ABSENT),
         }
     }
 }
@@ -271,7 +288,13 @@ fn observe_host(
                     };
                 let profile = std::env::var_os(profile_var)?;
                 let profile = absent_directory_entries(Path::new(&profile), profile_entries, None)?;
-                let project = absent_directory_entries(root, project_entries, ancestors)?;
+                let (project, inventory) =
+                    match absent_directory_entries(root, project_entries, ancestors) {
+                        Some(project) => (project, inventory),
+                        #[cfg(target_os = "linux")]
+                        None if host == "codex" => observe_empty_codex_git_root(root)?,
+                        None => return None,
+                    };
                 return Some(HostObservation::Detected {
                     executable: identity(&executable),
                     profile,
@@ -290,6 +313,26 @@ fn absent_directory_entries(
     names: &[&str],
     ancestor_entry: Option<&str>,
 ) -> Option<(u64, u64)> {
+    let directory = open_ordinary_directory(path, ancestor_entry)?;
+    if !names.iter().all(|name| absent_entry(&directory, name)) {
+        return None;
+    }
+    Some(identity(&File::from(directory).metadata().ok()?))
+}
+
+fn absent_entry(directory: &rustix::fd::OwnedFd, name: &str) -> bool {
+    statat(directory, name, AtFlags::SYMLINK_NOFOLLOW).is_err_and(|error| error == Errno::NOENT)
+}
+
+const DIRECTORY_FLAGS: OFlags = OFlags::RDONLY
+    .union(OFlags::DIRECTORY)
+    .union(OFlags::NOFOLLOW)
+    .union(OFlags::CLOEXEC);
+
+fn open_ordinary_directory(
+    path: &Path,
+    ancestor_entry: Option<&str>,
+) -> Option<rustix::fd::OwnedFd> {
     let source = path.to_str()?;
     let normalized: PathBuf = path.components().collect();
     if !path.is_absolute()
@@ -300,26 +343,70 @@ fn absent_directory_entries(
     {
         return None;
     }
-    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-    let mut directory = open("/", flags, Mode::empty()).ok()?;
-    let absent = |directory: &rustix::fd::OwnedFd, name: &str| {
-        statat(directory, name, AtFlags::SYMLINK_NOFOLLOW).is_err_and(|error| error == Errno::NOENT)
-    };
+    let mut directory = open("/", DIRECTORY_FLAGS, Mode::empty()).ok()?;
     for (depth, component) in path.components().skip(1).enumerate() {
-        if ancestor_entry.is_some_and(|name| depth >= 127 || !absent(&directory, name)) {
+        if ancestor_entry.is_some_and(|name| depth >= 127 || !absent_entry(&directory, name)) {
             return None;
         }
         let Component::Normal(name) = component else {
             return None;
         };
-        directory = openat(&directory, name, flags, Mode::empty()).ok()?;
+        directory = openat(&directory, name, DIRECTORY_FLAGS, Mode::empty()).ok()?;
     }
-    if ancestor_entry.is_some_and(|name| !absent(&directory, name))
-        || !names.iter().all(|name| absent(&directory, name))
+    if ancestor_entry.is_some_and(|name| !absent_entry(&directory, name)) {
+        return None;
+    }
+    Some(directory)
+}
+
+#[cfg(target_os = "linux")]
+fn observe_empty_codex_git_root(root: &Path) -> Option<((u64, u64), InventoryObservation)> {
+    let home = std::env::var_os("HOME")?;
+    let home = absent_directory_entries(
+        Path::new(&home),
+        &[".agents", ".claude-plugin", ".cursor-plugin"],
+        None,
+    )?;
+    let etc = absent_directory_entries(Path::new("/etc"), &["codex"], None)?;
+    let project = open_ordinary_directory(root, None)?;
+    let git = openat(&project, ".git", DIRECTORY_FLAGS, Mode::empty()).ok()?;
+    let file = File::from(
+        openat(
+            &git,
+            "HEAD",
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .ok()?,
+    );
+    let head_file = file.metadata().ok()?;
+    if !head_file.is_file() {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    file.take(257).read_to_end(&mut bytes).ok()?;
+    let head = std::str::from_utf8(&bytes).ok()?;
+    let branch = head.strip_suffix('\n')?.strip_prefix("ref: refs/heads/")?;
+    if bytes.len() > 256
+        || branch.is_empty()
+        || (branch.contains("..") || branch.contains("//"))
+        || branch.ends_with('/')
+        || !branch
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'/'))
     {
         return None;
     }
-    Some(identity(&File::from(directory).metadata().ok()?))
+    Some((
+        identity(&File::from(project).metadata().ok()?),
+        InventoryObservation::EmptyCodexGitRoot {
+            home,
+            etc,
+            git: identity(&File::from(git).metadata().ok()?),
+            head_file: identity(&head_file),
+            head: Sha256::digest(&bytes).into(),
+        },
+    ))
 }
 
 fn identity(metadata: &Metadata) -> (u64, u64) {
@@ -555,14 +642,7 @@ fn canonical_origin(value: &str) -> Option<bool> {
 
 fn host_report(observation: HostObservation) -> Value {
     let detected = matches!(observation, HostObservation::Detected { .. });
-    let configured = matches!(
-        observation,
-        HostObservation::Detected {
-            inventory: InventoryObservation::AbsentMarketplace,
-            ..
-        }
-    )
-    .then_some(false);
+    let configured = (observation.reason() == Some(MARKETPLACE_ABSENT)).then_some(false);
     let mut reasons: Vec<_> = observation.reason().into_iter().collect();
     if detected {
         reasons.push(RELEASE_UNRESOLVED);

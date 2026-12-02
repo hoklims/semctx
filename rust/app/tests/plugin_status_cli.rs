@@ -209,7 +209,7 @@ fn plugin_status_matches_bun_for_a_detected_claude_with_an_empty_explicit_profil
 }
 
 #[test]
-fn plugin_status_matches_bun_for_a_detected_codex_without_a_git_boundary() {
+fn plugin_status_matches_bun_for_a_detected_codex_at_the_observed_git_boundary() {
     let temporary = tempfile::tempdir().unwrap();
     let fixture = temporary.path().canonicalize().unwrap();
     let profile = fixture.join("profile");
@@ -284,6 +284,53 @@ fn plugin_status_matches_bun_for_a_detected_codex_without_a_git_boundary() {
     assert_eq!(ancestor.status.code(), Some(2));
     assert!(ancestor.stdout.is_empty());
     assert!(!sentinel.exists());
+    #[cfg(target_os = "linux")]
+    {
+        let initialized = Command::new("/usr/bin/git")
+            .current_dir(&root)
+            .args(["init", "-q"])
+            .output()
+            .unwrap();
+        assert!(initialized.status.success(), "{initialized:?}");
+        let before = fs::read(root.join(".git/HEAD")).unwrap();
+        let args = ["--host=codex", "--json"];
+        let actual = run(&mut Command::new(env!("CARGO_BIN_EXE_semctx")), &args);
+        let has_system_profile = !fs::symlink_metadata("/etc/codex")
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
+        if has_system_profile {
+            assert_eq!(actual.status.code(), Some(2), "{actual:?}");
+            assert!(actual.stdout.is_empty());
+            assert!(!sentinel.exists());
+            assert_eq!(fs::read(root.join(".git/HEAD")).unwrap(), before);
+            assert!(fs::read_dir(&profile).unwrap().next().is_none());
+            assert!(fs::read_dir(&home).unwrap().next().is_none());
+            return;
+        }
+        let expected = run(Command::new(bun.trim()).arg(&entry), &args);
+        assert_eq!(expected.status.code(), Some(3), "{expected:?}");
+        assert_eq!(actual.status.code(), Some(3), "{actual:?}");
+        assert_eq!(actual.stdout, expected.stdout);
+        assert_eq!(actual.stderr, expected.stderr);
+        let report: serde_json::Value = serde_json::from_slice(&actual.stdout).unwrap();
+        assert_eq!(report["hosts"]["codex"]["marketplace"]["configured"], false);
+        assert!(report["hosts"]["codex"]["installed"]["installed"].is_null());
+        assert_eq!(report["hosts"]["codex"]["session"]["status"], "unknown");
+        assert!(!sentinel.exists());
+        assert_eq!(fs::read(root.join(".git/HEAD")).unwrap(), before);
+        assert!(fs::read_dir(&profile).unwrap().next().is_none());
+        assert!(fs::read_dir(&home).unwrap().next().is_none());
+
+        for name in [".agents", ".claude-plugin", ".cursor-plugin"] {
+            let authority = home.join(name);
+            fs::create_dir(&authority).unwrap();
+            let declined = run(&mut Command::new(env!("CARGO_BIN_EXE_semctx")), &args);
+            assert_eq!(declined.status.code(), Some(2));
+            assert!(declined.stdout.is_empty());
+            assert!(!sentinel.exists());
+            assert_eq!(fs::read(root.join(".git/HEAD")).unwrap(), before);
+            fs::remove_dir(authority).unwrap();
+        }
+    }
 }
 
 #[test]
