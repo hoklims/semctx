@@ -1,6 +1,91 @@
 use serde_json::{Value, json};
-use std::io::Write;
-use std::process::{Command, Stdio};
+use std::io::{BufRead, BufReader, Write};
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{self, Receiver};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
+struct Preview {
+    child: Child,
+    replies: Receiver<Value>,
+    reader: JoinHandle<()>,
+}
+
+impl Preview {
+    fn start(command: &mut Command) -> Self {
+        let mut child = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let stdout = child.stdout.take().unwrap();
+        let (sender, replies) = mpsc::channel();
+        let reader = thread::spawn(move || {
+            for line in BufReader::new(stdout).lines() {
+                let message = serde_json::from_str::<Value>(&line.unwrap()).unwrap();
+                if sender.send(message).is_err() {
+                    break;
+                }
+            }
+        });
+        Self {
+            child,
+            replies,
+            reader,
+        }
+    }
+
+    fn send(&mut self, message: Value) {
+        let stdin = self.child.stdin.as_mut().unwrap();
+        writeln!(stdin, "{message}").unwrap();
+    }
+
+    fn recv(&self) -> Value {
+        self.replies.recv_timeout(Duration::from_secs(10)).unwrap()
+    }
+
+    fn request(&mut self, message: Value) -> Value {
+        self.send(message);
+        self.recv()
+    }
+
+    fn finish(self) {
+        let output = self.child.wait_with_output().unwrap();
+        self.reader.join().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(
+            self.replies.try_iter().count(),
+            0,
+            "unexpected trailing reply"
+        );
+    }
+}
+
+fn launch_preview(directory: &Path) -> Command {
+    let executable = env!("CARGO_BIN_EXE_semctx");
+    if cfg!(feature = "native-only") {
+        let package = directory.join("relocated package");
+        std::fs::create_dir(&package).unwrap();
+        let alias = package.join(format!("semctx-mcp{}", std::env::consts::EXE_SUFFIX));
+        std::fs::copy(executable, &alias).unwrap();
+        Command::new(alias)
+    } else {
+        let mut command = Command::new(executable);
+        command.arg("--semctx-mcp-native-preview");
+        command
+    }
+}
+
+fn initialize() -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "id": 0,
+        "method": "initialize",
+        "params": {"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"parity","version":"1"}}
+    })
+}
 
 #[test]
 fn native_preview_keeps_root_pinning_and_public_error_envelopes_without_bun() {
@@ -9,12 +94,6 @@ fn native_preview_keeps_root_pinning_and_public_error_envelopes_without_bun() {
     let second = directory.path().join("second");
     std::fs::create_dir(&first).unwrap();
     std::fs::create_dir(&second).unwrap();
-    let initialize = json!({
-        "jsonrpc": "2.0",
-        "id": 0,
-        "method": "initialize",
-        "params": {"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"parity","version":"1"}}
-    });
     let tools = json!({"jsonrpc":"2.0","id":1,"method":"tools/list"});
     let call = |id, root: &str| {
         json!({
@@ -29,55 +108,44 @@ fn native_preview_keeps_root_pinning_and_public_error_envelopes_without_bun() {
             "params": {"name": "semctx_index_health", "arguments": arguments}
         })
     };
-    let executable = env!("CARGO_BIN_EXE_semctx");
-    let mut command = if cfg!(feature = "native-only") {
-        let package = directory.path().join("relocated package");
-        std::fs::create_dir(&package).unwrap();
-        let alias = package.join(format!("semctx-mcp{}", std::env::consts::EXE_SUFFIX));
-        std::fs::copy(executable, &alias).unwrap();
-        Command::new(alias)
-    } else {
-        let mut command = Command::new(executable);
-        command.arg("--semctx-mcp-native-preview");
-        command
-    };
-    let mut child = command
-        .current_dir(directory.path())
-        .env_remove("SEMCTX_ROOT")
-        .env("PATH", directory.path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    {
-        let mut stdin = child.stdin.take().unwrap();
-        for message in [
-            initialize,
-            tools,
-            call(2, "."),
-            call(3, directory.path().join("missing").to_str().unwrap()),
-            call(4, first.to_str().unwrap()),
-            call(5, second.to_str().unwrap()),
-            health(6, json!({"section":"candidates","limit":1})),
-            health(7, json!({"section":"candidates","cursor":"invalid"})),
-            health(8, json!({"limit":1})),
-        ] {
-            writeln!(stdin, "{message}").unwrap();
-        }
-    }
-    let output = child.wait_with_output().unwrap();
-    assert!(output.status.success(), "{output:?}");
-    let stdout = String::from_utf8(output.stdout).unwrap();
-    let results: Vec<_> = stdout
-        .lines()
-        .map(|line| serde_json::from_str::<Value>(line).unwrap()["result"].clone())
-        .collect();
-    assert_eq!(results.len(), 9);
-    assert_eq!(results[1]["tools"].as_array().unwrap().len(), 3);
-    assert_eq!(results[1]["tools"][0]["name"], "semctx_semantic_check");
-    assert_eq!(results[1]["tools"][1]["name"], "semctx_index_health");
-    assert_eq!(results[1]["tools"][2]["name"], "semctx_control_status");
+    let inspect_missing_config = json!({
+        "jsonrpc": "2.0", "id": 9, "method": "tools/call",
+        "params": {"name": "semctx_inspect", "arguments": {"repositoryRoot": first, "query": "oldSymbol", "kind": "symbol"}}
+    });
+    let verify_missing_config = json!({
+        "jsonrpc": "2.0", "id": 10, "method": "tools/call",
+        "params": {"name": "semctx_verify_change", "arguments": {"repositoryRoot": first}}
+    });
+    let mut preview = Preview::start(
+        launch_preview(directory.path())
+            .current_dir(directory.path())
+            .env_remove("SEMCTX_ROOT")
+            .env("PATH", directory.path()),
+    );
+    let results: Vec<_> = [
+        initialize(),
+        tools,
+        call(2, "."),
+        call(3, directory.path().join("missing").to_str().unwrap()),
+        call(4, first.to_str().unwrap()),
+        call(5, second.to_str().unwrap()),
+        health(6, json!({"section":"candidates","limit":1})),
+        health(7, json!({"section":"candidates","cursor":"invalid"})),
+        health(8, json!({"limit":1})),
+        inspect_missing_config,
+        verify_missing_config,
+    ]
+    .into_iter()
+    .map(|message| preview.request(message)["result"].clone())
+    .collect();
+    preview.finish();
+    assert_eq!(results.len(), 11);
+    assert_eq!(results[1]["tools"].as_array().unwrap().len(), 5);
+    assert_eq!(results[1]["tools"][0]["name"], "semctx_verify_change");
+    assert_eq!(results[1]["tools"][1]["name"], "semctx_inspect");
+    assert_eq!(results[1]["tools"][2]["name"], "semctx_semantic_check");
+    assert_eq!(results[1]["tools"][3]["name"], "semctx_index_health");
+    assert_eq!(results[1]["tools"][4]["name"], "semctx_control_status");
     let error = |index: usize, code: &'static str| {
         let response = &results[index];
         assert_eq!(response["isError"], true);
@@ -92,6 +160,8 @@ fn native_preview_keeps_root_pinning_and_public_error_envelopes_without_bun() {
     error(5, "REPOSITORY_ROOT_MISMATCH");
     error(7, "INDEX_HEALTH_CURSOR_INVALID");
     error(8, "INVALID_TASK_INPUT");
+    error(9, "CONFIG_NOT_FOUND");
+    error(10, "CONFIG_NOT_FOUND");
     let report = &results[4]["structuredContent"];
     assert_eq!(report["verdict"], "UNSEALED");
     assert_eq!(report["canRunHighRiskControl"], false);
@@ -128,57 +198,26 @@ fn stops_index_health_preflight_at_budget_without_a_freshness_observation() {
     .unwrap();
     fs::set_permissions(&git, fs::Permissions::from_mode(0o700)).unwrap();
 
-    let mut child = Command::new(env!("CARGO_BIN_EXE_semctx"))
-        .arg("--semctx-mcp-native-preview")
-        .env("SEMCTX_ROOT", &root)
-        .env("SEMCTX_TIMEOUT_PROBE", &started)
-        .env("PATH", &bin)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    {
-        let mut stdin = child.stdin.take().unwrap();
-        writeln!(
-            stdin,
-            "{}",
-            json!({
-                "jsonrpc": "2.0", "id": 0, "method": "initialize",
-                "params": {"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"parity","version":"1"}}
-            }),
-        )
-        .unwrap();
-        writeln!(
-            stdin,
-            "{}",
-            json!({
-                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
-                "params": {"name": "semctx_index_health","arguments": {"repositoryRoot": root, "budgetMs": 1000}}
-            }),
-        )
-        .unwrap();
-        writeln!(
-            stdin,
-            "{}",
-            json!({
-                "jsonrpc": "2.0", "id": 2, "method": "tools/call",
-                "params": {"name": "semctx_control_status","arguments": {"repositoryRoot": root, "budgetMs": 1000}}
-            }),
-        )
-        .unwrap();
-        writeln!(
-            stdin,
-            "{}",
-            json!({
-                "jsonrpc": "2.0", "id": 3, "method": "tools/call",
-                "params": {"name": "semctx_index_health","arguments": {"repositoryRoot": root, "budgetMs": 1000, "limit": 1}}
-            }),
-        )
-        .unwrap();
-    }
-    let output = child.wait_with_output().unwrap();
-    assert!(output.status.success(), "{output:?}");
+    let mut preview = Preview::start(
+        launch_preview(directory.path())
+            .env("SEMCTX_ROOT", &root)
+            .env("SEMCTX_TIMEOUT_PROBE", &started)
+            .env("PATH", &bin),
+    );
+    assert_eq!(preview.request(initialize())["id"], 0);
+    let response_health = preview.request(json!({
+        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": {"name": "semctx_index_health","arguments": {"repositoryRoot": root, "budgetMs": 1000}}
+    }));
+    let response_status = preview.request(json!({
+        "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+        "params": {"name": "semctx_control_status","arguments": {"repositoryRoot": root, "budgetMs": 1000}}
+    }));
+    let response_invalid = preview.request(json!({
+        "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+        "params": {"name": "semctx_index_health","arguments": {"repositoryRoot": root, "budgetMs": 1000, "limit": 1}}
+    }));
+    preview.finish();
     let processes = fs::read_to_string(started).unwrap();
     let mut process_ids = processes.lines();
     for _ in 0..2 {
@@ -195,9 +234,7 @@ fn stops_index_health_preflight_at_budget_without_a_freshness_observation() {
         );
     }
     assert!(process_ids.next().is_none());
-    let stdout = std::str::from_utf8(&output.stdout).unwrap();
-    let response: Value = serde_json::from_str(stdout.lines().nth(1).unwrap()).unwrap();
-    let result = &response["result"];
+    let result = &response_health["result"];
     assert!(result.get("isError").is_none());
     let report = &result["structuredContent"];
     assert_eq!(report["status"], "timeout");
@@ -208,8 +245,7 @@ fn stops_index_health_preflight_at_budget_without_a_freshness_observation() {
     assert!(report.get("freshness").is_none());
     assert!(report.get("coverage").is_none());
 
-    let response: Value = serde_json::from_str(stdout.lines().nth(2).unwrap()).unwrap();
-    let report = &response["result"]["structuredContent"];
+    let report = &response_status["result"]["structuredContent"];
     assert_eq!(report["verdict"], "TIMEOUT");
     assert_eq!(report["reasons"], json!(["STATUS_BUDGET_EXCEEDED"]));
     assert_eq!(report["canRunHighRiskControl"], false);
@@ -217,9 +253,130 @@ fn stops_index_health_preflight_at_budget_without_a_freshness_observation() {
     assert!(report["budget"]["elapsedMs"].as_u64().unwrap() >= 1000);
     assert!(report["freshnessSeal"].is_null());
 
-    let response: Value = serde_json::from_str(stdout.lines().nth(3).unwrap()).unwrap();
-    assert_eq!(response["result"]["isError"], true);
-    let response_text = response["result"]["content"][0]["text"].as_str().unwrap();
+    assert_eq!(response_invalid["result"]["isError"], true);
+    let response_text = response_invalid["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap();
     let error: Value = serde_json::from_str(response_text).unwrap();
     assert_eq!(error["code"], "INVALID_TASK_INPUT");
+}
+
+#[test]
+fn native_preview_worker_refuses_to_observe_without_its_start_acknowledgement() {
+    let directory = tempfile::tempdir().unwrap();
+    let run = |input: &[u8]| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_semctx"))
+            .args(["--semctx-mcp-native-worker", "preview_control_status"])
+            .arg(directory.path())
+            .arg("{}")
+            .env("PATH", directory.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(input).unwrap();
+        child.wait_with_output().unwrap()
+    };
+    for input in [b"".as_slice(), b"x"] {
+        let output = run(input);
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(output.stdout.is_empty());
+    }
+    let old_bridge = Command::new(env!("CARGO_BIN_EXE_semctx"))
+        .args(["--semctx-mcp-read-only", "preview_control_status"])
+        .arg(directory.path())
+        .arg("{}")
+        .output()
+        .unwrap();
+    assert!(old_bridge.status.success());
+    assert_eq!(
+        std::str::from_utf8(&old_bridge.stdout).unwrap().trim(),
+        "null"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn cancelled_verification_kills_its_git_process_and_does_not_change_persisted_evidence() {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::Instant;
+
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("repository");
+    let workspace = root.join(".semctx");
+    let bin = directory.path().join("bin");
+    let started = directory.path().join("git-started");
+    fs::create_dir_all(root.join(".git")).unwrap();
+    fs::create_dir_all(&workspace).unwrap();
+    fs::create_dir(&bin).unwrap();
+    let database = workspace.join("semctx.db");
+    let state = workspace.join("verification-state.json");
+    fs::write(&database, b"saved index bytes").unwrap();
+    fs::write(&state, b"saved verification evidence").unwrap();
+    let git = bin.join("git");
+    fs::write(
+        &git,
+        "#!/bin/sh\nprintf '%s\\n' \"$$\" > \"$SEMCTX_CANCEL_PROBE\"\nexec /bin/sleep 9\n",
+    )
+    .unwrap();
+    fs::set_permissions(&git, fs::Permissions::from_mode(0o700)).unwrap();
+
+    let mut preview = Preview::start(
+        launch_preview(directory.path())
+            .env("SEMCTX_ROOT", &root)
+            .env("SEMCTX_CANCEL_PROBE", &started)
+            .env("PATH", &bin),
+    );
+    assert_eq!(preview.request(initialize())["id"], 0);
+    preview.send(json!({
+        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": {"name": "semctx_verify_change", "arguments": {"repositoryRoot": root}}
+    }));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let git_pid = loop {
+        if let Ok(value) = fs::read_to_string(&started)
+            && value.trim().parse::<u32>().is_ok()
+        {
+            break value.trim().to_owned();
+        }
+        assert!(Instant::now() < deadline, "verify worker never entered Git");
+        thread::sleep(Duration::from_millis(5));
+    };
+    let process_field = |pid: &str, field: &str| {
+        let process = Command::new("/bin/ps")
+            .args(["-o", field, "-p", pid])
+            .output()
+            .unwrap();
+        String::from_utf8(process.stdout).unwrap().trim().to_owned()
+    };
+    let worker_pid = process_field(&git_pid, "ppid=");
+    assert!(worker_pid.parse::<u32>().is_ok());
+    preview.send(json!({
+        "jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId":1}
+    }));
+    let after_cancellation = preview.request(json!({
+        "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+        "params": {"name": "semctx_verify_change", "arguments": {"repositoryRoot": root, "gitDiff":false}}
+    }));
+    assert_eq!(
+        after_cancellation["id"], 2,
+        "cancelled request returned a reply"
+    );
+    assert_eq!(after_cancellation["result"]["isError"], true);
+    assert!(
+        process_field(&worker_pid, "stat=").is_empty(),
+        "cancelled verify worker was not reaped"
+    );
+    let state_of_git = process_field(&git_pid, "stat=");
+    assert!(
+        state_of_git.is_empty() || state_of_git.starts_with('Z'),
+        "cancelled verify left running Git process {git_pid} in state {state_of_git}"
+    );
+    preview.finish();
+    assert_eq!(fs::read(database).unwrap(), b"saved index bytes");
+    assert_eq!(fs::read(state).unwrap(), b"saved verification evidence");
+    assert!(!workspace.join("semctx.db-wal").exists());
+    assert!(!workspace.join("semctx.db-shm").exists());
 }

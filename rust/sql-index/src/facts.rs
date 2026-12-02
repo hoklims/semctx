@@ -1,6 +1,6 @@
 use crate::identity::slugify;
 use regex::Regex;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::fs;
 use std::io;
@@ -20,6 +20,64 @@ const LEGACY_EXCLUDED_SUBSTRINGS: &[&str] =
     &["node_modules", "dist", ".semctx", ".git", "coverage"];
 const JS_WHITESPACE: &str =
     r"[\u0009-\u000D\u0020\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000\uFEFF]";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum IndexedLanguage {
+    Markdown,
+    Sql,
+}
+
+impl IndexedLanguage {
+    pub(crate) fn for_path(path: &str) -> Option<Self> {
+        match path.rsplit_once('.')?.1 {
+            "md" | "mdx" => Some(Self::Markdown),
+            "sql" => Some(Self::Sql),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Markdown => "markdown",
+            Self::Sql => "sql",
+        }
+    }
+
+    pub(crate) fn file_role(self) -> &'static str {
+        match self {
+            Self::Markdown => "document",
+            Self::Sql => "migration",
+        }
+    }
+
+    pub(crate) fn evidence_kind(self) -> &'static str {
+        match self {
+            Self::Markdown => "document",
+            Self::Sql => "code",
+        }
+    }
+}
+
+pub(crate) fn document_metadata(metadata: &Map<String, Value>) -> Option<Map<String, Value>> {
+    let kind = metadata
+        .get("type")?
+        .as_str()
+        .filter(|kind| *kind != "adr")?;
+    if metadata.get("deprecated") != Some(&Value::Bool(false))
+        || metadata.len() != 2 + usize::from(metadata.contains_key("status"))
+    {
+        return None;
+    }
+    let mut output = Map::from_iter([
+        ("type".to_owned(), json!(kind)),
+        ("deprecated".to_owned(), Value::Bool(false)),
+    ]);
+    if let Some(status) = metadata.get("status") {
+        let status = status.as_str().filter(|status| *status != "deprecated")?;
+        output.insert("status".to_owned(), json!(status));
+    }
+    Some(output)
+}
 
 pub(crate) enum Refusal {
     Unsupported,
@@ -77,7 +135,7 @@ pub(crate) fn discover(
             }
             discover(root, &path, paths)?;
         } else if kind.is_file() {
-            if [".ts", ".tsx", ".mts", ".cts", ".md", ".mdx"]
+            if [".ts", ".tsx", ".mts", ".cts"]
                 .iter()
                 .any(|suffix| name.ends_with(suffix))
             {
@@ -104,7 +162,7 @@ fn add_edge(facts: &mut Vec<Value>, kind: &str, from: &str, to: &str, evidence: 
     }));
 }
 
-pub(crate) fn discover_sql_facts(root: &Path) -> Result<Value, Refusal> {
+pub(crate) fn discover_facts(root: &Path) -> Result<Value, Refusal> {
     if !fs::symlink_metadata(root)?.is_dir() {
         return Err(Refusal::Unsupported);
     }
@@ -114,7 +172,7 @@ pub(crate) fn discover_sql_facts(root: &Path) -> Result<Value, Refusal> {
         .ok_or(Refusal::Unsupported)?;
     let mut paths = Vec::new();
     discover(root, root, &mut paths)?;
-    paths.retain(|path| path.ends_with(".sql"));
+    paths.retain(|path| IndexedLanguage::for_path(path).is_some());
     paths.sort_by(|left, right| left.encode_utf16().cmp(right.encode_utf16()));
     let files = paths.iter().map(|path| {
         let contents = fs::read(root.join(path))?;
@@ -138,15 +196,37 @@ pub(crate) fn extract<'a>(
         r"--<ws>*(?i-u:@constraint)[ \t]+([A-Za-z0-9][A-Za-z0-9_-]*)[ \t]*(?::[ \t]*([^\r\n]*))?",
     );
     let trim = sql_regex(r"^<ws>+|<ws>+$");
+    let files = files.into_iter().collect::<Result<Vec<_>, _>>()?;
     let mut facts = Vec::new();
     let mut invariant_names = BTreeMap::<String, String>::new();
-    let mut paths = Vec::new();
-    for file in files {
-        let (path, content) = file?;
-        paths.push(path);
+    if files
+        .iter()
+        .any(|(path, _)| IndexedLanguage::for_path(path).is_none())
+    {
+        return Err(Refusal::Unsupported);
+    }
+    let paths = files.iter().map(|(path, _)| *path).collect::<Vec<_>>();
+    for (path, content) in files
+        .iter()
+        .filter(|(path, _)| IndexedLanguage::for_path(path) == Some(IndexedLanguage::Markdown))
+    {
+        let documents =
+            semctx_markdown_index::document_facts(path, content, &repository_id, facts.len() + 1);
+        if !matches!(
+            documents.as_slice(),
+            [node, _] if node["metadata"]["deprecated"] == false
+        ) {
+            return Err(Refusal::Unsupported);
+        }
+        facts.extend(documents);
+    }
+    for (path, content) in files
+        .iter()
+        .filter(|(path, _)| IndexedLanguage::for_path(path) == Some(IndexedLanguage::Sql))
+    {
         let id = format!("mig:{path}");
         let tables = tables
-            .captures_iter(&content)
+            .captures_iter(content)
             .map(|capture| capture.get(1).expect("mandatory table").as_str())
             .collect::<Vec<_>>()
             .join(",");

@@ -1,0 +1,478 @@
+mod acquire;
+
+use crate::graph::edge_endpoints_hash;
+use crate::{PythonGraphFile, PythonGraphInput, PythonGraphRole, python_graph_facts};
+use acquire::{Selection, Sources, acquire};
+use semctx_canonical::{canonical_json, digest_canonical};
+use serde::Serialize;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::borrow::Cow;
+use std::collections::{BTreeMap, HashSet};
+use std::path::Path;
+
+type Failure = Box<dyn std::error::Error>;
+
+pub fn python_setup_polyglot_fragment(root: &Path) -> Result<Value, Failure> {
+    analyze_repository(root, Selection::SetupPolyglot)
+}
+
+pub fn python_sidecar(root: &Path) -> Result<Value, Failure> {
+    analyze_repository(root, Selection::PythonOnly)
+}
+
+fn analyze_repository(root: &Path, selection: Selection) -> Result<Value, Failure> {
+    let (canonical_root, config, sources) = acquire(root, selection)?;
+    let root_name = canonical_root
+        .file_name()
+        .and_then(|part| part.to_str())
+        .ok_or("unrepresentable repository name")?;
+    let root_path = canonical_root
+        .to_str()
+        .ok_or("repository root is not UTF-8")?;
+    let identity = format!("repo:{root_name}");
+    let package_name = match selection {
+        Selection::PythonOnly => None,
+        Selection::SetupPolyglot => Some(bound_companions(&sources)?),
+    };
+    let workspace = workspace_fragment(&identity, package_name.as_deref(), &sources.files);
+    let (sidecar, analysis_input_hash) = sidecar_rows(
+        &identity,
+        root_name,
+        root_path,
+        &config,
+        sources,
+        package_name.is_some(),
+    )?;
+    Ok(match selection {
+        Selection::PythonOnly => json!({"sidecar": sidecar, "workspaceProjection": workspace}),
+        Selection::SetupPolyglot => {
+            let graph_rows = python_graph_rows(&sidecar)?;
+            json!({"sidecarFragment": sidecar, "workspaceFragment": workspace,
+                "analysisInputHash": analysis_input_hash, "pythonGraphRows": graph_rows})
+        }
+    })
+}
+
+fn compare(left: &str, right: &str) -> std::cmp::Ordering {
+    left.encode_utf16().cmp(right.encode_utf16())
+}
+
+#[derive(Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SidecarRows {
+    capability_profiles: Vec<Value>,
+    fact_batches: Vec<Value>,
+    producer_results: Vec<Value>,
+    discovery_ledger: Vec<Value>,
+}
+
+struct Producer<'a> {
+    identity: Value,
+    configuration_digest: &'a str,
+    schema_digest: &'a str,
+    repository: bool,
+}
+
+impl SidecarRows {
+    fn append(
+        &mut self,
+        producer: &Producer<'_>,
+        scope: &Value,
+        facts: &[Value],
+        reasons: &Value,
+    ) -> Result<(), Failure> {
+        let mut fact_kinds = facts
+            .iter()
+            .map(|fact| text(fact, "kind"))
+            .collect::<Result<Vec<_>, _>>()?;
+        fact_kinds.sort_by(|left, right| compare(left, right));
+        fact_kinds.dedup();
+        let partial = reasons
+            .as_array()
+            .is_some_and(|reasons| !reasons.is_empty());
+        let mut profile_ids = Vec::new();
+        for kind in &fact_kinds {
+            let profile_id = if producer.repository {
+                format!(
+                    "repository:repository:{}:{}",
+                    text(scope, "selectedPathSetDigest")?,
+                    producer.schema_digest
+                )
+            } else {
+                digest_canonical(&json!({
+                    "factKind": kind, "scope": scope, "producer": producer.identity,
+                    "producerConfigurationDigest": producer.configuration_digest,
+                    "factSchemaDigest": producer.schema_digest
+                }))?
+            };
+            let semantics = if producer.repository {
+                "structural-source-v1"
+            } else {
+                "python-static-local-imports-v1"
+            };
+            self.capability_profiles.push(json!({
+                "profileId": profile_id, "factKind": kind, "scope": scope, "producer": producer.identity,
+                "producerConfigurationDigest": producer.configuration_digest, "factSchemaDigest": producer.schema_digest,
+                "evidenceContract": "source-lines-v1", "resolutionSemantics": semantics,
+                "soundnessClaim": "best-effort-static", "negativeEvidenceEligible": false,
+                "completenessClaim": if partial { "partial" } else { "producer-declared" },
+                "label": if partial { "partial" } else { "structural" }
+            }));
+            profile_ids.push(profile_id);
+        }
+        let source_digest = text(scope, "sourceStateDigest")?;
+        let batch_id = digest_canonical(&json!({
+            "scope": scope, "producer": producer.identity,
+            "producerConfigurationDigest": producer.configuration_digest, "factSchemaDigest": producer.schema_digest,
+            "facts": facts
+        }))?;
+        self.fact_batches.push(json!({
+            "schemaVersion": 1, "batchId": batch_id, "scope": scope, "producer": producer.identity,
+            "producerConfigurationDigest": producer.configuration_digest, "factSchemaDigest": producer.schema_digest,
+            "evidenceContract": "source-lines-v1", "sourceDigest": source_digest,
+            "factKinds": fact_kinds, "capabilityProfileIds": profile_ids, "facts": facts
+        }));
+        let result_id = digest_canonical(&json!({
+            "batchId": batch_id, "sourceDigest": source_digest,
+            "producerConfigurationDigest": producer.configuration_digest, "factSchemaDigest": producer.schema_digest
+        }))?;
+        self.producer_results.push(json!({
+            "resultId": result_id, "status": "completed", "producer": producer.identity,
+            "scope": scope, "factBatchId": batch_id
+        }));
+        Ok(())
+    }
+
+    fn sort(&mut self) {
+        for (values, field) in [
+            (&mut self.capability_profiles, "profileId"),
+            (&mut self.discovery_ledger, "candidateIdentity"),
+            (&mut self.fact_batches, "batchId"),
+            (&mut self.producer_results, "resultId"),
+        ] {
+            values.sort_by(|left, right| {
+                compare(
+                    left[field].as_str().unwrap_or_default(),
+                    right[field].as_str().unwrap_or_default(),
+                )
+            });
+        }
+    }
+}
+
+fn text<'a>(value: &'a Value, key: &str) -> Result<&'a str, Failure> {
+    value[key]
+        .as_str()
+        .ok_or_else(|| format!("missing expected {key}").into())
+}
+
+fn scope(
+    repository: &str,
+    language: &str,
+    paths: &[&str],
+    source_digest: &str,
+) -> Result<Value, Failure> {
+    let mut scope = json!({
+        "repositoryIdentity": repository, "language": language,
+        "sourceStateDigest": source_digest, "selectedPaths": paths,
+        "selectedPathSetDigest": digest_canonical(&json!(paths))?
+    });
+    if language == "python" {
+        scope["dialectVersion"] = json!("<=3.12");
+    }
+    Ok(scope)
+}
+
+fn python_facts(facts: &[Value]) -> Result<Vec<Value>, Failure> {
+    let mut keyed = Vec::with_capacity(facts.len());
+    for fact in facts {
+        let identity = if fact["factType"] == "node" {
+            text(fact, "id")?.to_owned()
+        } else {
+            format!(
+                "{}:{}:{}",
+                text(fact, "kind")?,
+                text(fact, "from")?,
+                text(fact, "to")?
+            )
+        };
+        let mut fact = fact.clone();
+        fact["ordinal"] = json!(0);
+        keyed.push((identity, digest_canonical(&fact)?, fact));
+    }
+    keyed.sort_by(|left, right| compare(&left.0, &right.0).then(left.1.cmp(&right.1)));
+    Ok(keyed
+        .into_iter()
+        .enumerate()
+        .map(|(ordinal, (_, _, mut fact))| {
+            fact["ordinal"] = json!(ordinal);
+            fact
+        })
+        .collect())
+}
+
+fn producer_identity(manifest: &str) -> Result<Value, Failure> {
+    let manifest: Value = serde_json::from_str(manifest)?;
+    Ok(json!({"identity": text(&manifest, "name")?, "version": text(&manifest, "version")?}))
+}
+
+fn sidecar_rows(
+    repository: &str,
+    name: &str,
+    root: &str,
+    config: &Value,
+    sources: Sources,
+    has_root_package: bool,
+) -> Result<(Value, String), Failure> {
+    let configuration_digest = digest_canonical(config)?;
+    let legacy_schema =
+        json!({"schemaVersion": 1, "facts": ["node", "edge"], "evidence": "source-lines-v1"});
+    let legacy_schema_digest = digest_canonical(&legacy_schema)?;
+    let mut runtime_schema = legacy_schema;
+    runtime_schema["languages"] = json!(["typescript", "python", "rust", "markdown", "sql"]);
+    let schema_digest = digest_canonical(&runtime_schema)?;
+    let legacy = Producer {
+        identity: producer_identity(include_str!("../../../packages/ts-analyzer/package.json"))?,
+        configuration_digest: &configuration_digest,
+        schema_digest: &legacy_schema_digest,
+        repository: true,
+    };
+    let python = Producer {
+        identity: producer_identity(include_str!(
+            "../../../packages/python-analyzer/package.json"
+        ))?,
+        configuration_digest: &configuration_digest,
+        schema_digest: &schema_digest,
+        repository: false,
+    };
+    let graph_input = PythonGraphInput {
+        repository_identity: Cow::Borrowed(repository),
+        files: sources.files,
+    };
+    let facts = python_graph_facts(&graph_input)?;
+    let mut rows = SidecarRows::default();
+    let empty_source_digest = digest_canonical(&json!([]))?;
+    rows.append(
+        &legacy,
+        &scope(repository, "repository", &[], &empty_source_digest)?,
+        &[
+            json!({"factType": "node", "ordinal": 0, "id": repository, "kind": "repository",
+            "name": name, "metadata": {"root": root}, "evidence": [], "tags": []}),
+        ],
+        &json!([]),
+    )?;
+
+    let mut source_inputs = sources.typescript_sources;
+    for file in &graph_input.files {
+        let path = file.rel_path.as_ref();
+        let source = json!({
+            "relPath": path, "role": file.role, "language": "python",
+            "content": file.content.replace("\r\n", "\n")
+        });
+        let mut file_scope = scope(repository, "python", &[path], &digest_canonical(&source)?)?;
+        if has_root_package {
+            file_scope["workspaceUnitId"] = json!("workspace:.");
+        }
+        source_inputs.push(source);
+        let data = facts["factsByPath"][path]
+            .as_array()
+            .ok_or("missing scope facts")?;
+        let reasons = facts["reasonsByPath"]
+            .get(path)
+            .cloned()
+            .unwrap_or_else(|| json!([]));
+        rows.append(&python, &file_scope, &python_facts(data)?, &reasons)?;
+        rows.discovery_ledger.push(json!({
+            "candidateIdentity": format!("python:{path}"), "scope": file_scope,
+            "selectionDecision": "selected", "analysisOutcome": "analyzed", "selectionReasons": [],
+            "analysisReasons": reasons, "selectedProducer": python.identity
+        }));
+    }
+    for (path, language) in &sources.excluded_paths {
+        let candidate = json!({
+            "relPath": path, "language": language, "selectionDecision": "excluded",
+            "analysisOutcome": "not_applicable", "reason": "INCLUDE_MISS"
+        });
+        let file_scope = scope(
+            repository,
+            "unknown",
+            &[path],
+            &digest_canonical(&candidate)?,
+        )?;
+        rows.discovery_ledger.push(json!({
+            "candidateIdentity": format!("{language}:{path}"), "scope": file_scope,
+            "selectionDecision": "excluded", "analysisOutcome": "not_applicable",
+            "selectionReasons": ["INCLUDE_MISS"], "analysisReasons": ["INCLUDE_MISS"]
+        }));
+    }
+    rows.sort();
+    source_inputs.sort_by(|left, right| {
+        compare(
+            left["relPath"].as_str().unwrap_or_default(),
+            right["relPath"].as_str().unwrap_or_default(),
+        )
+    });
+    let selected_paths = source_inputs
+        .iter()
+        .map(|source| text(source, "relPath"))
+        .collect::<Result<Vec<_>, _>>()?;
+    let source_digest = digest_canonical(&json!(source_inputs))?;
+    let analysis_input_hash =
+        analysis_input_hash(config, &source_inputs, sources.root_tsconfig.as_deref())?;
+    let mut sidecar = serde_json::to_value(rows)?;
+    sidecar["schemaVersion"] = json!(1);
+    sidecar["scope"] = scope(repository, "repository", &selected_paths, &source_digest)?;
+    sidecar["producerConfigurationDigest"] = json!(configuration_digest);
+    sidecar["factSchemaDigest"] = json!(schema_digest);
+    sidecar["sourceDigest"] = json!(source_digest);
+    Ok((sidecar, analysis_input_hash))
+}
+
+fn bound_companions(sources: &Sources) -> Result<String, Failure> {
+    let package: Value = serde_json::from_str(
+        sources
+            .root_package
+            .as_deref()
+            .ok_or("missing root package")?,
+    )?;
+    let name = text(&package, "name")?;
+    if name.is_empty()
+        || name.trim() != name
+        || package != json!({"name": name, "private": true, "type": "module"})
+    {
+        return Err("unsupported root package".into());
+    }
+    let compiler: Value = serde_json::from_str(
+        sources
+            .root_tsconfig
+            .as_deref()
+            .ok_or("missing root TypeScript configuration")?,
+    )?;
+    if sources.typescript_sources.is_empty()
+        || compiler
+            != json!({
+                "compilerOptions": {"target": "ES2022", "module": "ESNext", "moduleResolution": "bundler", "strict": true, "noEmit": true, "skipLibCheck": true, "types": []},
+                "include": ["src/**/*.ts"]
+            })
+    {
+        return Err("unsupported root TypeScript configuration".into());
+    }
+    Ok(name.to_owned())
+}
+
+fn workspace_fragment(
+    repository: &str,
+    package: Option<&str>,
+    files: &[PythonGraphFile<'_>],
+) -> Value {
+    let mut workspace = json!({"schemaVersion": 1, "repositoryId": repository, "nodes": [], "edges": [], "candidates": [], "diagnostics": []});
+    let Some(package) = package else {
+        return workspace;
+    };
+    let evidence = json!([{"manifestPath": "package.json", "field": "name", "value": package}]);
+    workspace["nodes"] = json!([{"id": "workspace:.", "kind": "package", "root": ".", "identity": package, "evidence": evidence}]);
+    let mut edges = files.iter().map(|file| {
+        let prefix = match file.role { PythonGraphRole::Source => "mod", PythonGraphRole::Test => "test" };
+        let id = format!("{prefix}:{}", file.rel_path);
+        json!({"id": format!("contained_in_workspace:{id}->workspace:."), "kind": "contained_in_workspace",
+            "from": id, "to": "workspace:.", "evidence": evidence})
+    }).collect::<Vec<_>>();
+    edges.sort_by(|left, right| {
+        compare(
+            left["id"].as_str().unwrap_or_default(),
+            right["id"].as_str().unwrap_or_default(),
+        )
+    });
+    edges.push(json!({"id": format!("workspace_member_of:workspace:.->{repository}"), "kind": "workspace_member_of", "from": "workspace:.", "to": repository, "evidence": evidence}));
+    workspace["edges"] = json!(edges);
+    workspace
+}
+
+fn hash(domain: &str, value: &str) -> String {
+    let mut digest = Sha256::new();
+    digest.update(format!("semctx:{domain}:v1\0"));
+    digest.update(value.as_bytes());
+    format!("sha256:{:x}", digest.finalize())
+}
+
+fn analysis_input_hash(
+    config: &Value,
+    sources: &[Value],
+    tsconfig: Option<&str>,
+) -> Result<String, Failure> {
+    let files = sources
+        .iter()
+        .map(|source| {
+            Ok(json!({
+                "path": text(source, "relPath")?, "role": source["role"],
+                "contentHash": hash("analysis-input-content", text(source, "content")?)
+            }))
+        })
+        .collect::<Result<Vec<_>, Failure>>()?;
+    let mut manifest = json!({"config": config, "files": files});
+    if let Some(tsconfig) = tsconfig {
+        manifest["configurationInputs"] = json!([{"path": "tsconfig.json",
+            "contentHash": hash("analysis-input-content", &tsconfig.replace("\r\n", "\n"))}]);
+    }
+    Ok(hash("analysis-input-manifest", &canonical_json(&manifest)?))
+}
+
+fn ordered_ids(values: &mut [Value]) {
+    values.sort_by(|left, right| {
+        compare(
+            left["id"].as_str().unwrap_or_default(),
+            right["id"].as_str().unwrap_or_default(),
+        )
+    });
+}
+
+fn python_graph_rows(sidecar: &Value) -> Result<Value, Failure> {
+    let mut nodes = Vec::new();
+    let mut edges = Vec::new();
+    let mut identities = HashSet::new();
+    let mut evidence = BTreeMap::new();
+    let batches = sidecar["factBatches"]
+        .as_array()
+        .ok_or("missing producer batches")?;
+    for batch in batches
+        .iter()
+        .filter(|batch| batch["scope"]["language"] == "python")
+    {
+        for fact in batch["facts"].as_array().ok_or("missing producer facts")? {
+            for reference in fact["evidence"].as_array().ok_or("missing fact evidence")? {
+                let source = text(reference, "sourceKind")?;
+                let path = text(reference, "filePath")?;
+                let start = reference["startLine"].as_u64().unwrap_or_default();
+                let end = reference["endLine"].as_u64().unwrap_or_default();
+                let id = format!("ev:{source}:{path}:{start}:{end}");
+                evidence.entry(id.clone()).or_insert_with(|| {
+                    let mut row = reference.clone();
+                    row["id"] = json!(id);
+                    row
+                });
+            }
+            let mut row = fact.as_object().cloned().ok_or("expected graph fact")?;
+            row.remove("factType");
+            row.remove("ordinal");
+            if fact["factType"] == "node" {
+                nodes.push(Value::Object(row));
+            } else {
+                let from = text(fact, "from")?;
+                let to = text(fact, "to")?;
+                let kind = text(fact, "kind")?;
+                let id = format!("edge:{kind}:{:08x}", edge_endpoints_hash(from, to));
+                if !identities.insert(id.clone()) {
+                    return Err("unsupported Python graph edge identity collision".into());
+                }
+                row.insert("id".into(), json!(id));
+                edges.push(Value::Object(row));
+            }
+        }
+    }
+    let mut evidence = evidence.into_values().collect::<Vec<_>>();
+    ordered_ids(&mut nodes);
+    ordered_ids(&mut edges);
+    ordered_ids(&mut evidence);
+    Ok(json!({"graph": {"nodes": nodes, "edges": edges}, "evidence": evidence}))
+}

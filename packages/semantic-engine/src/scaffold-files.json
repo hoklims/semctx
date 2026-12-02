@@ -1,0 +1,8 @@
+{
+  "goals.sem": "# Goals — what the system must achieve. Versioned in Git; edit freely.\n#\n# Add an authored goal only when it is true for this repository:\n#   goal goal.<project>.<slug>\n#     statement: <observable outcome>\n#     status: declared\n",
+  "invariants.sem": "# Invariants — business rules a change must preserve. Link to code once indexed:\n#   link: inv:<invariant-slug>                    (a repo invariant id from @invariant markers)\n#   link: sym:function:src/path/to/file.ts:name:12\n# Run 'semctx semantic check' to validate links against the indexed graph.\n#\n# Add an authored invariant only after replacing every placeholder:\n#   invariant invariant.<project>.<slug>\n#     statement: <rule that must remain true>\n#     status: declared\n#     serves: goal.<project>.<slug>\n",
+  "decisions.sem": "# Decisions — recorded choices (why the system is shaped as it is).\n#\n# Example syntax (commented out; never part of the active model):\n#   decision decision.<project>.<slug>\n#     statement: <choice and rationale>\n#     status: declared\n",
+  "assumptions.sem": "# Assumptions — believed-but-unproven premises. Kept distinct from established facts.\n",
+  "unknowns.sem": "# Unknowns — open questions that must survive while the system is changed.\n#\n# Example syntax (commented out; never part of the active model):\n#   unknown unknown.<project>.<slug>\n#     statement: <question that remains unresolved>\n#     status: declared\n",
+  "evidence.sem": "# Evidence — proofs (tests, static checks, runtime observations) that back a claim.\n"
+}

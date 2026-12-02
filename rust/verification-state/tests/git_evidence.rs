@@ -1,4 +1,6 @@
-use semctx_verification_state_native::capture_clean_git_state;
+use semctx_verification_state_native::{
+    capture_clean_git_state, capture_recordable_git_observation,
+};
 use std::fs;
 use std::path::Path;
 use std::process::Command;
@@ -125,8 +127,88 @@ fn refuses_an_active_filter_without_launching_it() {
     assert!(!root.join("filter-ran").exists());
 }
 
+fn crlf_checkout_fixture() -> tempfile::TempDir {
+    let directory = fixture(&[]);
+    let root = directory.path();
+    git(root, &["config", "core.autocrlf", "true"]);
+    fs::remove_file(root.join("001.sql")).unwrap();
+    git(
+        root,
+        &["checkout-index", "--index", "--force", "--", "001.sql"],
+    );
+    assert_eq!(
+        fs::read(root.join("001.sql")).unwrap(),
+        b"create table initial(id int);\r\n",
+    );
+    directory
+}
+
 #[test]
-fn refuses_cr_bytes_even_when_committed() {
+fn captures_the_bun_reference_for_a_crlf_checkout_of_an_lf_blob() {
+    let directory = crlf_checkout_fixture();
+    let expected: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/git-evidence-checkout-crlf.stdout")).unwrap();
+    let unchanged: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/one.stdin")).unwrap();
+    let observed = capture_clean_git_state(directory.path()).unwrap();
+    assert_eq!(observed, expected);
+    assert_eq!(
+        observed["repositoryStateHash"],
+        unchanged["before"]["repositoryStateHash"]
+    );
+    assert_ne!(
+        observed["contentStateHash"],
+        unchanged["before"]["contentStateHash"]
+    );
+    assert_eq!(
+        capture_recordable_git_observation(directory.path()).unwrap(),
+        (observed, Vec::new())
+    );
+}
+
+#[test]
+fn captures_the_bun_reference_for_a_committed_crlf_blob() {
     let directory = fixture(&[("crlf.sql", "select 1;\r\n")]);
-    assert!(capture_clean_git_state(directory.path()).is_err());
+    let expected: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/git-evidence-committed-crlf.stdout")).unwrap();
+    assert_eq!(capture_clean_git_state(directory.path()).unwrap(), expected);
+}
+
+#[test]
+fn refuses_hidden_crlf_bytes_that_git_would_not_check_out() {
+    let directory = fixture(&[]);
+    let root = directory.path();
+    git(root, &["update-index", "--assume-unchanged", "001.sql"]);
+    fs::write(root.join("001.sql"), "create table initial(id int);\r\n").unwrap();
+    assert!(capture_clean_git_state(root).is_err());
+}
+
+#[test]
+fn refuses_dirty_crlf_even_when_conversion_would_accept_the_content() {
+    let directory = crlf_checkout_fixture();
+    let root = directory.path();
+    fs::write(
+        root.join("001.sql"),
+        "create table initial(id int, extra text);\r\n",
+    )
+    .unwrap();
+    assert!(capture_recordable_git_observation(root).is_err());
+}
+
+#[test]
+fn refuses_an_active_checkout_filter_without_launching_it() {
+    let directory = crlf_checkout_fixture();
+    let root = directory.path();
+    git(
+        root,
+        &[
+            "config",
+            "filter.lfs.smudge",
+            "printf reached > filter-ran; cat",
+        ],
+    );
+    fs::write(root.join(".git/info/attributes"), "*.sql filter=lfs\n").unwrap();
+    let error = capture_clean_git_state(root).unwrap_err();
+    assert!(error.to_string().contains("unsupported Git attributes"));
+    assert!(!root.join("filter-ran").exists());
 }

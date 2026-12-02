@@ -28,21 +28,36 @@ pub struct CapturedSources {
     cwd: String,
     sdk_directory: &'static str,
     case_sensitive: bool,
-    roots: Vec<String>,
-    files: BTreeMap<String, String>,
+    pub(crate) roots: Vec<String>,
+    pub(crate) files: BTreeMap<String, String>,
     options: Value,
-    roles: BTreeMap<String, &'static str>,
+    pub(crate) roles: BTreeMap<String, &'static str>,
     retained: bool,
     qualified: bool,
+    #[serde(skip)]
+    pub(crate) config: Value,
+    #[serde(skip)]
+    pub(crate) excluded: BTreeMap<String, &'static str>,
+    #[serde(skip)]
+    pub(crate) package: Option<String>,
 }
 
 impl CapturedSources {
     pub fn root(&self) -> &Path {
         Path::new(&self.cwd)
     }
+
+    pub fn configuration(&self) -> &Value {
+        &self.config
+    }
+
+    pub fn compiler_input_paths(&self) -> impl Iterator<Item = &Path> {
+        self.files.keys().map(Path::new)
+    }
 }
 
 struct Selection {
+    config: Value,
     excludes: Vec<String>,
     migrations: Vec<String>,
 }
@@ -51,6 +66,9 @@ struct Selection {
 struct CapturedTree {
     files: BTreeMap<String, String>,
     roles: BTreeMap<String, &'static str>,
+    excluded: BTreeMap<String, &'static str>,
+    compiler_inputs: BTreeMap<String, String>,
+    package: Option<String>,
     entries: usize,
     bytes: usize,
 }
@@ -133,14 +151,15 @@ fn same_file(expected: &std::fs::Metadata, opened: &std::fs::Metadata) -> bool {
     expected.len() == opened.len() && expected.created().ok() == opened.created().ok()
 }
 
-fn selection(source: &str) -> Result<Selection, String> {
+fn selection(source: &str, root: &str) -> Result<Selection, String> {
     let ConfigProjection::Parsed(config) = project_config(source) else {
         return Err("valid legacy configuration v1 required".into());
     };
     if config.version() != ConfigVersion::V1 {
         return Err("legacy configuration v1 required".into());
     }
-    let config = config.into_json();
+    let mut config = config.into_json();
+    config["repositoryRoot"] = json!(root);
     let raw_strings = |name| -> Result<Vec<String>, String> {
         serde_json::from_value(config[name].clone())
             .map_err(|error| format!("invalid {name}: {error}"))
@@ -160,6 +179,7 @@ fn selection(source: &str) -> Result<Selection, String> {
                     .to_owned()
             })
             .collect(),
+        config,
     })
 }
 
@@ -168,6 +188,80 @@ fn compiler_configuration(name: &str) -> bool {
     name == "package.json"
         || name == "node_modules"
         || name.ends_with(".json") && (name.starts_with("tsconfig") || name.starts_with("jsconfig"))
+}
+
+fn capture_compiler_input(
+    root: &Path,
+    relative: &str,
+    capture: &mut CapturedTree,
+) -> Result<(), String> {
+    let path = root.join(relative);
+    let source = regular_file(root, &path)?;
+    let refused = || format!("unsupported compiler configuration: {relative}");
+    let parsed: Value = serde_json::from_str(&source).map_err(|_| refused())?;
+    let value = parsed.as_object().ok_or_else(refused)?;
+    if relative == "package.json" {
+        if value.keys().any(|key| {
+            !matches!(
+                key.as_str(),
+                "name" | "private" | "type" | "version" | "description"
+            )
+        }) || parsed["private"] != true
+            || parsed["type"] != "module"
+            || ["version", "description"]
+                .iter()
+                .any(|key| value.get(*key).is_some_and(|entry| !entry.is_string()))
+        {
+            return Err(refused());
+        }
+        let name = parsed["name"]
+            .as_str()
+            .filter(|name| !name.is_empty() && *name == name.trim())
+            .ok_or_else(refused)?;
+        capture.package = Some(name.into());
+    } else {
+        let options = parsed["compilerOptions"].as_object().ok_or_else(refused)?;
+        if value
+            .keys()
+            .any(|key| !matches!(key.as_str(), "compilerOptions" | "include"))
+            || parsed["include"] != json!(["src/**/*.ts"])
+            || options.keys().any(|key| {
+                !matches!(
+                    key.as_str(),
+                    "target"
+                        | "module"
+                        | "moduleResolution"
+                        | "strict"
+                        | "noEmit"
+                        | "skipLibCheck"
+                        | "types"
+                )
+            })
+            || [
+                ("target", "es2022"),
+                ("module", "esnext"),
+                ("moduleResolution", "bundler"),
+            ]
+            .iter()
+            .any(|(key, expected)| {
+                !options
+                    .get(*key)
+                    .and_then(Value::as_str)
+                    .is_some_and(|value| value.eq_ignore_ascii_case(expected))
+            })
+            || parsed["compilerOptions"]["noEmit"] != true
+            || parsed["compilerOptions"]["skipLibCheck"] != true
+            || !parsed["compilerOptions"]["strict"].is_boolean()
+            || parsed["compilerOptions"]["types"] != json!([])
+        {
+            return Err(refused());
+        }
+    }
+    capture.excluded.insert(relative.into(), "unknown");
+    capture
+        .compiler_inputs
+        .insert(path_text(&path)?.into(), source);
+    Ok(())
 }
 
 fn ecmascript_whitespace(character: char) -> bool {
@@ -234,7 +328,8 @@ fn discover(
         if name == ".git" && depth != 0 {
             return Err(format!("nested Git worktree at {relative}"));
         }
-        if compiler_configuration(&name) {
+        let special = compiler_configuration(&name);
+        if special && (depth != 0 || !matches!(name.as_str(), "package.json" | "tsconfig.json")) {
             return Err(format!("unsupported compiler configuration: {relative}"));
         }
         if EXCLUDED.contains(&name.as_str())
@@ -248,6 +343,17 @@ fn discover(
         let kind = entry.file_type().map_err(|error| error.to_string())?;
         if kind.is_symlink() {
             return Err(format!("linked source or directory: {relative}"));
+        }
+        if special {
+            capture_compiler_input(root, &relative, capture)?;
+            continue;
+        }
+        if name == "pyproject.toml"
+            || kind.is_dir()
+                && relative.split('/').count() == 2
+                && (relative.starts_with("packages/") || relative.starts_with("apps/"))
+        {
+            return Err(format!("unsupported workspace layout: {relative}"));
         }
         if kind.is_dir() {
             discover(root, &relative, selection, depth + 1, capture)?;
@@ -270,6 +376,13 @@ fn capture_file(
         return Err(format!("mixed producer input: {relative}"));
     }
     let Some(suffix @ ("ts" | "tsx" | "mts" | "cts")) = suffix else {
+        let language = match suffix {
+            Some("js" | "jsx" | "mjs" | "cjs") => "javascript",
+            Some("py") => "python",
+            Some("rs") => "rust",
+            _ => "unknown",
+        };
+        capture.excluded.insert(relative.into(), language);
         return Ok(());
     };
     if [".d.ts", ".d.mts", ".d.cts"]
@@ -324,7 +437,7 @@ pub fn capture_typescript_sources(
     exact_git_root(&root)?;
     let config_path = root.join(".semctx/config.json");
     let raw_config = regular_file(&root, &config_path)?;
-    let selection = selection(&raw_config)?;
+    let selection = selection(&raw_config, path_text(&root)?)?;
     let mut first = CapturedTree::default();
     discover(&root, "", &selection, 0, &mut first)?;
     if first.files.is_empty() {
@@ -337,6 +450,7 @@ pub fn capture_typescript_sources(
     }
     let mut roots = first.files.keys().cloned().collect::<Vec<_>>();
     roots.sort_by(|left, right| left.encode_utf16().cmp(right.encode_utf16()));
+    first.files.append(&mut first.compiler_inputs);
     Ok(CapturedSources {
         id: "legacy-typescript-source-observation",
         cwd: path_text(&root)?.into(),
@@ -348,5 +462,8 @@ pub fn capture_typescript_sources(
         roles: first.roles,
         retained: false,
         qualified: false,
+        config: selection.config,
+        excluded: first.excluded,
+        package: first.package,
     })
 }

@@ -3,7 +3,7 @@ use std::fs::{File, Metadata, symlink_metadata};
 use std::io::Read;
 use std::path::Path;
 
-use serde_json::json;
+use serde_json::{Value, json};
 use sha1::Sha1;
 use sha2::{Digest, Sha256};
 
@@ -11,37 +11,67 @@ use crate::publication::{domain_hash, hash_bytes, status_entries};
 use crate::{PublicationGit, SealError, hexadecimal};
 
 const MAX_FILE_BYTES: u64 = 1024 * 1024;
+const GITIGNORE_BEFORE_SETUP: &[u8] = b".semctx/\n";
+const GITIGNORE_AFTER_SETUP: &[u8] =
+    b".semctx/*\n!.semctx/semantic/\n!.semctx/semantic/**\n!.semctx/config.json\n";
 
 pub fn observe_publication_git(
     root: &Path,
     git_status: &[u8],
     tracked_patch: &[u8],
 ) -> Result<PublicationGit, SealError> {
+    observe_worktree(root, git_status, tracked_patch, None)
+}
+
+pub fn observe_setup_publication_git(
+    root: &Path,
+    git_status: &[u8],
+    tracked_patch: &[u8],
+) -> Result<PublicationGit, SealError> {
+    let setup = generated_setup_files(root)?;
+    observe_worktree(root, git_status, tracked_patch, Some(setup))
+}
+
+fn observe_worktree(
+    root: &Path,
+    git_status: &[u8],
+    tracked_patch: &[u8],
+    mut setup_files: Option<BTreeMap<String, Vec<u8>>>,
+) -> Result<PublicationGit, SealError> {
     let (head_commit, records) = status_entries(git_status)?;
     let mut patches = patch_files(tracked_patch)?;
+    if setup_files.is_some() && !patches.contains_key(".gitignore") {
+        return Err(SealError::UnsupportedEvidence);
+    }
     let mut entries = Vec::new();
     for record in records {
-        let (path, head_blob) = modified_sql(record, head_commit.len())?;
+        if let Some(path) = record.strip_prefix("? ") {
+            let bytes = setup_files
+                .as_mut()
+                .and_then(|files| files.remove(path))
+                .ok_or(SealError::UnsupportedEvidence)?;
+            entries.push((record, working_entry(record, path, &bytes)));
+            continue;
+        }
+        let (path, head_blob) = modified_source(record, head_commit.len())?;
+        if !allowed_tracked_path(path, setup_files.is_some()) {
+            return Err(SealError::UnsupportedEvidence);
+        }
         let (old_blob, new_blob) = patches.remove(path).ok_or(SealError::UnsupportedEvidence)?;
         if old_blob != head_blob || new_blob == old_blob {
             return Err(SealError::UnsupportedEvidence);
         }
-        let bytes = working_sql(root, path)?;
+        let bytes = working_source(root, path)?;
         if new_blob != git_blob(&bytes, head_commit.len()) {
             return Err(SealError::UnsupportedEvidence);
         }
-        entries.push((
-            record,
-            json!({
-                "record": record,
-                "workingFile": {
-                    "path": path,
-                    "kind": "file",
-                    "mode": "100644",
-                    "contentHash": hash_bytes("working-file-content", &bytes),
-                }
-            }),
-        ));
+        if setup_files.is_some()
+            && (old_blob != git_blob(GITIGNORE_BEFORE_SETUP, head_commit.len())
+                || bytes != GITIGNORE_AFTER_SETUP)
+        {
+            return Err(SealError::UnsupportedEvidence);
+        }
+        entries.push((record, working_entry(record, path, &bytes)));
     }
     if !patches.is_empty() {
         return Err(SealError::UnsupportedEvidence);
@@ -54,7 +84,47 @@ pub fn observe_publication_git(
     })
 }
 
-fn modified_sql(record: &str, object_id_length: usize) -> Result<(&str, &str), SealError> {
+fn working_entry(record: &str, path: &str, bytes: &[u8]) -> Value {
+    json!({
+        "record": record,
+        "workingFile": {
+            "path": path,
+            "kind": "file",
+            "mode": "100644",
+            "contentHash": hash_bytes("working-file-content", bytes),
+        }
+    })
+}
+
+fn generated_setup_files(root: &Path) -> Result<BTreeMap<String, Vec<u8>>, SealError> {
+    let config_path = ".semctx/config.json";
+    let config_bytes = working_source(root, config_path)?;
+    let config: Value =
+        serde_json::from_slice(&config_bytes).map_err(|_| SealError::UnsupportedEvidence)?;
+    let default_config: Value = serde_json::from_str(include_str!(
+        "../../../packages/core/src/config-defaults-v1.json"
+    ))
+    .map_err(|_| SealError::UnsupportedEvidence)?;
+    if config != default_config {
+        return Err(SealError::UnsupportedEvidence);
+    }
+    let scaffold: BTreeMap<String, String> = serde_json::from_str(include_str!(
+        "../../../packages/semantic-engine/src/scaffold-files.json"
+    ))
+    .map_err(|_| SealError::UnsupportedEvidence)?;
+    let mut generated = BTreeMap::from([(config_path.to_owned(), config_bytes)]);
+    for (name, expected) in scaffold {
+        let path = format!(".semctx/semantic/{name}");
+        let bytes = working_source(root, &path)?;
+        if bytes != expected.as_bytes() {
+            return Err(SealError::UnsupportedEvidence);
+        }
+        generated.insert(path, bytes);
+    }
+    Ok(generated)
+}
+
+fn modified_source(record: &str, object_id_length: usize) -> Result<(&str, &str), SealError> {
     let (head_blob, tail) = record
         .strip_prefix("1 .M N... 100644 100644 100644 ")
         .and_then(|tail| tail.split_once(' '))
@@ -63,23 +133,31 @@ fn modified_sql(record: &str, object_id_length: usize) -> Result<(&str, &str), S
     if head_blob != index_blob
         || head_blob.len() != object_id_length
         || !hexadecimal(head_blob)
-        || !safe_sql_path(path)
+        || !safe_path(path)
     {
         return Err(SealError::UnsupportedEvidence);
     }
     Ok((path, head_blob))
 }
 
-fn safe_sql_path(path: &str) -> bool {
-    path.ends_with(".sql")
-        && path.split('/').all(|segment| {
-            !segment.is_empty()
-                && !segment.ends_with('.')
-                && !matches!(segment, ".git" | ".semctx")
-                && segment
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
-        })
+fn allowed_tracked_path(path: &str, setup: bool) -> bool {
+    if setup {
+        path == ".gitignore"
+    } else {
+        path.rsplit_once('.')
+            .is_some_and(|(_, extension)| matches!(extension, "sql" | "ts" | "tsx" | "mts" | "cts"))
+    }
+}
+
+fn safe_path(path: &str) -> bool {
+    path.split('/').all(|segment| {
+        !segment.is_empty()
+            && !segment.ends_with('.')
+            && !matches!(segment, ".git" | ".semctx")
+            && segment
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+    })
 }
 
 fn patch_files(patch: &[u8]) -> Result<BTreeMap<&str, (&str, &str)>, SealError> {
@@ -106,7 +184,7 @@ fn patch_files(patch: &[u8]) -> Result<BTreeMap<&str, (&str, &str)>, SealError> 
             .and_then(|ids| ids.strip_suffix(" 100644"))
             .and_then(|ids| ids.split_once(".."))
             .ok_or(SealError::UnsupportedEvidence)?;
-        if !safe_sql_path(path)
+        if !safe_path(path)
             || right.strip_prefix("b/") != Some(path)
             || lines.next().and_then(|line| line.strip_prefix("--- ")) != Some(left)
             || lines.next().and_then(|line| line.strip_prefix("+++ ")) != Some(right)
@@ -119,7 +197,7 @@ fn patch_files(patch: &[u8]) -> Result<BTreeMap<&str, (&str, &str)>, SealError> 
     Ok(files)
 }
 
-fn working_sql(root: &Path, path: &str) -> Result<Vec<u8>, SealError> {
+fn working_source(root: &Path, path: &str) -> Result<Vec<u8>, SealError> {
     let mut absolute = root.to_path_buf();
     let mut components = path.split('/').peekable();
     while let Some(component) = components.next() {

@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 
 use crate::{
     IndexedInputs, ObservedInputs, SealError, SealInput, assemble_seal, hexadecimal,
-    observe_publication_git,
+    observe_publication_git, observe_setup_publication_git,
 };
 
 #[derive(Deserialize)]
@@ -78,15 +78,7 @@ fn ordinary_windows_path(path: PathBuf) -> io::Result<PathBuf> {
 }
 
 pub fn observe_empty_model(root: &Path) -> Result<String, SealError> {
-    let workspace = root.join(".semctx");
-    if !fs::symlink_metadata(&workspace).is_ok_and(|entry| entry.is_dir())
-        || !["semantic", "working"].iter().all(|name| {
-            fs::symlink_metadata(workspace.join(name))
-                .is_err_and(|error| error.kind() == ErrorKind::NotFound)
-        })
-    {
-        return Err(SealError::UnsupportedEvidence);
-    }
+    crate::semantic_inputs::require_empty_semantic_inputs(&root.join(".semctx"))?;
     domain_hash(
         "semantic-model",
         &json!({ "nodes": [], "changes": [], "refinementRelations": [] }),
@@ -143,6 +135,21 @@ pub(crate) fn hash_bytes(domain: &str, bytes: &[u8]) -> String {
 }
 
 pub fn prepare_publication(root: &Path, input: PublicationInput) -> Result<Publication, SealError> {
+    prepare(root, input, observe_publication_git)
+}
+
+pub fn prepare_setup_publication(
+    root: &Path,
+    input: PublicationInput,
+) -> Result<Publication, SealError> {
+    prepare(root, input, observe_setup_publication_git)
+}
+
+fn prepare(
+    root: &Path,
+    input: PublicationInput,
+    observe: impl FnOnce(&Path, &[u8], &[u8]) -> Result<PublicationGit, SealError>,
+) -> Result<Publication, SealError> {
     let PublicationInput {
         captured_at,
         repository_identity,
@@ -169,7 +176,7 @@ pub fn prepare_publication(root: &Path, input: PublicationInput) -> Result<Publi
     let PublicationGit {
         head_commit,
         working_diff_hash,
-    } = observe_publication_git(&canonical_root, &git_status, &tracked_patch)?;
+    } = observe(&canonical_root, &git_status, &tracked_patch)?;
     let semantic_model_hash = observe_empty_model(&canonical_root)?;
     let repository_root = canonical_root
         .to_str()

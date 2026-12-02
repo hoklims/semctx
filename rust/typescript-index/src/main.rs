@@ -1,7 +1,7 @@
 use semctx_canonical::canonical_json;
 use semctx_typescript_index::{
-    analyze_typescript_preview, analyze_typescript_root, capture_typescript_sources,
-    project_ordinary_facts,
+    analyze_typescript_preview, analyze_typescript_preview_snapshot, analyze_typescript_root,
+    capture_typescript_sources, project_ordinary_facts,
 };
 use std::ffi::OsStr;
 use std::io;
@@ -29,12 +29,19 @@ fn main() -> Result<(), String> {
             Path::new(compiler),
             Path::new(sdk),
         )?,
-        [command, case_mode, root] if command == "analyze-preview" => {
-            let executable = std::env::current_exe().map_err(|error| error.to_string())?;
+        [command, case_mode, root] if command == "analyze-preview" || command == "analyze-preview-snapshot" => {
+            let executable = std::env::current_exe()
+                .and_then(|path| path.canonicalize())
+                .map_err(|error| error.to_string())?;
             let bundle = executable.parent().ok_or("preview directory unavailable")?;
-            analyze_typescript_preview(Path::new(root), case_sensitive(case_mode)?, bundle)?
+            let analyze = if command == "analyze-preview" {
+                analyze_typescript_preview
+            } else {
+                analyze_typescript_preview_snapshot
+            };
+            analyze(Path::new(root), case_sensitive(case_mode)?, bundle)?
         }
-        _ => return Err("expected stdin fact batch, capture CASE_MODE ROOT, analyze CASE_MODE ROOT COMPILER SDK, or analyze-preview CASE_MODE ROOT".into()),
+        _ => return Err("expected stdin fact batch, capture CASE_MODE ROOT, analyze CASE_MODE ROOT COMPILER SDK, analyze-preview CASE_MODE ROOT, or analyze-preview-snapshot CASE_MODE ROOT".into()),
     };
     println!("{}", canonical_json(&facts)?);
     Ok(())

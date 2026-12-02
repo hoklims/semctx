@@ -1,14 +1,16 @@
 mod cli_prelude;
+mod cli_readiness_refusal;
 mod impact_clean;
 mod index_read;
 mod index_record;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 mod init;
 mod inspect_sql;
 mod mcp_dispatch;
 mod mcp_read_only;
 mod readiness;
 mod semantic_check;
+mod setup_native;
 mod verify_clean;
 mod verify_preflight;
 
@@ -35,6 +37,15 @@ fn main() {
         process::exit(mcp_dispatch::serve());
     }
     if let [flag, operation, root, request] = args.as_slice()
+        && flag == "--semctx-mcp-native-worker"
+    {
+        process::exit(mcp_read_only::preview_worker(
+            operation,
+            Path::new(root),
+            request,
+        ));
+    }
+    if let [flag, operation, root, request] = args.as_slice()
         && flag == "--semctx-mcp-read-only"
     {
         println!(
@@ -52,7 +63,10 @@ fn main() {
         process::exit(3);
     }
 
-    if let Some((report, exit_code)) = index_read::run(&args) {
+    if let Some((report, warning, exit_code)) = index_read::run(&args) {
+        if let Some(warning) = warning {
+            eprintln!("{warning}");
+        }
         println!("{report}");
         process::exit(exit_code);
     }
@@ -67,13 +81,21 @@ fn main() {
         process::exit(exit_code);
     }
 
+    if let Some((report, exit_code)) = setup_native::run(&args) {
+        println!("{report:#}");
+        process::exit(exit_code);
+    }
+
     if let Some(outcome) = verify_preflight::evaluate(&args) {
         process::exit(outcome.write());
     }
 
-    if let Some(report) = verify_clean::run(&args) {
-        println!("{report}");
-        return;
+    if let Some(code) = cli_readiness_refusal::run(&args) {
+        process::exit(code);
+    }
+
+    if let Some(outcome) = verify_clean::run(&args) {
+        process::exit(outcome.write());
     }
 
     if let Some(report) = impact_clean::run(&args) {
@@ -85,7 +107,7 @@ fn main() {
         process::exit(outcome.write());
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     if let Some(outcome) = init::run(&args) {
         process::exit(outcome.write());
     }

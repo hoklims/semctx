@@ -1,0 +1,219 @@
+use super::{Outcome, completed, git_top_level, gitignore, init_report, workspace_refusal};
+use rustix::fd::OwnedFd;
+use rustix::fs::{
+    AtFlags, FileType, Mode, OFlags, fstat, linkat, mkdirat, open, openat, renameat, statat,
+    unlinkat,
+};
+use rustix::io::Errno;
+use std::error::Error;
+use std::fs::File;
+use std::io::{self, Read, Write};
+use std::path::Path;
+
+const DIRECTORY: OFlags = OFlags::RDONLY
+    .union(OFlags::DIRECTORY)
+    .union(OFlags::CLOEXEC)
+    .union(OFlags::NOFOLLOW);
+const GITIGNORE_LIMIT: u64 = 1024 * 1024;
+
+#[cfg(feature = "native-only")]
+pub(crate) fn publish_setup_scaffold(
+    root: &Path,
+    scaffold: super::SetupScaffold<'_>,
+) -> io::Result<()> {
+    let directory = open(root, DIRECTORY, Mode::empty())?;
+    let repository_root = root.canonicalize()?;
+    if !ordinary_git_root(&repository_root, &directory)
+        || entry_type(&directory, ".semctx")?.is_some()
+        || !same_gitignore(&directory, scaffold.gitignore_before)?
+    {
+        return Err(io::Error::other(
+            "setup inputs changed before scaffold publication",
+        ));
+    }
+    let folder_mode = Mode::from_bits_truncate(0o777);
+    mkdirat(&directory, ".semctx", folder_mode)?;
+    let workspace = openat(&directory, ".semctx", DIRECTORY, Mode::empty())?;
+    for folder in ["context-packs", "semantic", "working"] {
+        mkdirat(&workspace, folder, folder_mode)?;
+    }
+    write_file(&workspace, "config.json", false, |file| {
+        file.write_all(scaffold.policy.as_bytes())
+    })?;
+    let semantic = openat(&workspace, "semantic", DIRECTORY, Mode::empty())?;
+    mkdirat(&semantic, "changes", folder_mode)?;
+    for (name, contents) in scaffold.templates {
+        write_file(&semantic, name, false, |file| {
+            file.write_all(contents.as_bytes())
+        })?;
+    }
+    if !same_gitignore(&directory, scaffold.gitignore_before)? {
+        return Err(io::Error::other(".gitignore changed during setup"));
+    }
+    if let Some(contents) = scaffold.gitignore_after {
+        write_file(
+            &directory,
+            ".gitignore",
+            scaffold.gitignore_before.is_some(),
+            |file| file.write_all(contents.as_bytes()),
+        )?;
+    }
+    Ok(())
+}
+
+#[cfg(feature = "native-only")]
+fn same_gitignore(directory: &OwnedFd, expected: Option<&str>) -> io::Result<bool> {
+    Ok(match (observe_gitignore(directory)?, expected) {
+        (Gitignore::Missing, None) => true,
+        (Gitignore::Existing(current), Some(expected)) => current == expected,
+        _ => false,
+    })
+}
+
+pub(super) fn run(root: &Path, json: bool) -> Option<Outcome> {
+    let directory = open(root, DIRECTORY, Mode::empty()).ok()?;
+    let repository_root = root.canonicalize().ok()?;
+    if !ordinary_git_root(&repository_root, &directory) {
+        return None;
+    }
+    match entry_type(&directory, ".semctx").ok()? {
+        Some(FileType::Symlink) => return Some(workspace_refusal(root, true)),
+        Some(FileType::Directory) => return None,
+        Some(_) => return Some(workspace_refusal(root, false)),
+        None => {}
+    }
+    let _ = observe_gitignore(&directory).ok()?;
+    let (disk_policy, payload) = init_report(root, &repository_root, |name| {
+        statat(&directory, name, AtFlags::empty()).is_ok()
+    })?;
+    let result = initialize(&directory, &disk_policy);
+    Some(completed(root, json, payload, result))
+}
+
+fn ordinary_git_root(root: &Path, directory: &OwnedFd) -> bool {
+    matches!(entry_type(directory, ".git"), Ok(Some(FileType::Directory)))
+        && git_top_level(root).as_deref() == Some(root)
+        && open(root, DIRECTORY, Mode::empty())
+            .ok()
+            .and_then(|opened| fstat(&opened).ok())
+            .zip(fstat(directory).ok())
+            .is_some_and(|(current, original)| {
+                (current.st_dev, current.st_ino) == (original.st_dev, original.st_ino)
+            })
+}
+
+fn entry_type(directory: &OwnedFd, name: &str) -> io::Result<Option<FileType>> {
+    match statat(directory, name, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(stat) => Ok(Some(FileType::from_raw_mode(stat.st_mode))),
+        Err(Errno::NOENT) => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
+enum Gitignore {
+    Missing,
+    Existing(String),
+    Refused(&'static str),
+}
+
+fn observe_gitignore(directory: &OwnedFd) -> io::Result<Gitignore> {
+    match entry_type(directory, ".gitignore")? {
+        None => return Ok(Gitignore::Missing),
+        Some(FileType::Symlink) => {
+            return Ok(Gitignore::Refused("a linked .gitignore is unsupported"));
+        }
+        Some(FileType::RegularFile) => {}
+        Some(_) => return Ok(Gitignore::Refused(".gitignore must be a regular file")),
+    }
+    let fd = openat(
+        directory,
+        ".gitignore",
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
+        Mode::empty(),
+    )?;
+    if FileType::from_raw_mode(fstat(&fd)?.st_mode) != FileType::RegularFile {
+        return Ok(Gitignore::Refused(".gitignore must be a regular file"));
+    }
+    let mut bytes = Vec::new();
+    File::from(fd)
+        .take(GITIGNORE_LIMIT + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > GITIGNORE_LIMIT {
+        return Err(io::Error::other(".gitignore exceeds native init scope"));
+    }
+    String::from_utf8(bytes)
+        .map(Gitignore::Existing)
+        .map_err(io::Error::other)
+}
+
+fn initialize(
+    directory: &OwnedFd,
+    disk_policy: &str,
+) -> Result<Option<&'static str>, Box<dyn Error>> {
+    let scratch = tempfile::tempdir()?;
+    let destination = scratch.path().join("semctx.db");
+    semctx_index_write::initialize_pristine_index(&destination)?;
+    let mut database = File::open(destination)?;
+
+    let folder_mode = Mode::from_bits_truncate(0o777);
+    mkdirat(directory, ".semctx", folder_mode)?;
+    let workspace = openat(directory, ".semctx", DIRECTORY, Mode::empty())?;
+    mkdirat(&workspace, "context-packs", folder_mode)?;
+    write_file(&workspace, "config.json", false, |file| {
+        file.write_all(disk_policy.as_bytes())
+    })?;
+    write_file(&workspace, "semctx.db", false, |file| {
+        io::copy(&mut database, file).map(|_| ())
+    })?;
+
+    let (existing, content) = match observe_gitignore(directory)? {
+        Gitignore::Missing => (false, String::new()),
+        Gitignore::Existing(content) => (true, content),
+        Gitignore::Refused(message) => return Ok(Some(message)),
+    };
+    let (contents, changed) = gitignore::compute_gitignore(&content);
+    if !existing || changed {
+        write_file(directory, ".gitignore", existing, |file| {
+            file.write_all(contents.as_bytes())
+        })?;
+    }
+    Ok(None)
+}
+
+fn write_file(
+    directory: &OwnedFd,
+    name: &str,
+    replace: bool,
+    write: impl FnOnce(&mut File) -> io::Result<()>,
+) -> io::Result<()> {
+    let suffix = getrandom::u64().map_err(io::Error::other)?;
+    let temporary = format!(".semctx-init-{suffix:016x}.tmp");
+    let descriptor = openat(
+        directory,
+        temporary.as_str(),
+        OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::from_bits_truncate(0o644),
+    )?;
+    let result: io::Result<()> = (|| {
+        let mut file = File::from(descriptor);
+        write(&mut file)?;
+        drop(file);
+        if replace {
+            renameat(directory, temporary.as_str(), directory, name)?;
+        } else {
+            linkat(
+                directory,
+                temporary.as_str(),
+                directory,
+                name,
+                AtFlags::empty(),
+            )?;
+        }
+        Ok(())
+    })();
+    if replace && result.is_ok() {
+        return result;
+    }
+    let cleanup = unlinkat(directory, temporary.as_str(), AtFlags::empty());
+    result.and_then(|()| cleanup.map_err(io::Error::from))
+}

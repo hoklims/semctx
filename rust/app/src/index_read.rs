@@ -2,15 +2,15 @@ use semctx_canonical::{canonical_json, digest_canonical};
 use semctx_cli_args::parse_args;
 use semctx_index_health_projection::project_index_health_data;
 use semctx_index_publication::{
-    IndexedInputs, ObservedInputs, SealInput, assemble_seal, observe_clean_status,
-    observe_empty_model,
+    IndexedInputs, ObservedInputs, SealInput, assemble_seal, observe_empty_model,
 };
 use semctx_index_snapshot::{
-    IndexHealthSnapshot, decode_sql_facts, read_checkpointed_index_health_snapshot,
+    IndexHealthSnapshot, decode_index_facts, read_checkpointed_index_health_snapshot,
 };
 use serde_json::{Value, json};
 use std::ffi::OsString;
 use std::fs;
+use std::io::{self, IsTerminal};
 use std::path::Path;
 
 const CLEAN_WORKING_DIFF: &str =
@@ -19,7 +19,7 @@ const REMEDY: &str = "semctx index --record";
 
 type Failure = Box<dyn std::error::Error>;
 
-pub(crate) fn run(args: &[OsString]) -> Option<(String, i32)> {
+pub(crate) fn run(args: &[OsString]) -> Option<(String, Option<String>, i32)> {
     let utf8 = args
         .iter()
         .map(|arg| arg.to_str())
@@ -71,8 +71,9 @@ pub(crate) fn run(args: &[OsString]) -> Option<(String, i32)> {
     if !has("section") && (has("cursor") || has("limit")) {
         return None;
     }
-    let (status, plane) = assess(root, &tool_version()?).ok()?;
+    let version = tool_version()?;
     if *command == "index-health" {
+        let (status, plane) = assess_index(root, &version).ok()?;
         let health = index_health(&status, &plane).ok()?;
         let exit = match health["coverage"]["status"].as_str()? {
             "complete" => 0,
@@ -85,17 +86,26 @@ pub(crate) fn run(args: &[OsString]) -> Option<(String, i32)> {
         } else {
             serde_json::to_string_pretty(&health).ok()?
         };
-        return Some((rendered, exit));
+        return Some((rendered, None, exit));
     }
+    let status = status_at(root, &version).ok()?;
     let exit = if status["canRunHighRiskControl"] == true {
         0
     } else {
         3
     };
-    Some((canonical_json(&status).ok()?, exit))
+    let warning = (status["reasons"] == json!(["SEMANTIC_LIFECYCLE_INVALID"])).then(|| {
+        let prefix = if io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none() {
+            "\x1b[33mWARN\x1b[0m"
+        } else {
+            "WARN"
+        };
+        format!("{prefix} Run semctx semantic check; for EVIDENCE_BASELINE_STALE, recover with semctx index --record.")
+    });
+    Some((canonical_json(&status).ok()?, warning, exit))
 }
 
-fn tool_version() -> Option<String> {
+pub(crate) fn tool_version() -> Option<String> {
     let package: Value =
         serde_json::from_str(include_str!("../../../packages/app-services/package.json")).ok()?;
     Some(format!(
@@ -106,22 +116,26 @@ fn tool_version() -> Option<String> {
 }
 
 pub(crate) fn mcp_status(root: &Path) -> Option<Value> {
-    Some(assess(root, &tool_version()?).ok()?.0)
+    status_at(root, &tool_version()?).ok()
 }
 
 pub(crate) fn mcp_index_health(root: &Path) -> Option<Value> {
-    let (status, plane) = assess(root, &tool_version()?).ok()?;
+    let (status, plane) = assess_index(root, &tool_version()?).ok()?;
     index_health(&status, &plane).ok()
 }
 
-pub(crate) fn fresh_index_head(root: &Path) -> Option<String> {
-    let status = mcp_status(root)?;
-    if status["verdict"] != "FRESH" {
-        return None;
+#[cfg(feature = "native-only")]
+pub(crate) fn setup_sql_health(
+    root: &Path,
+    prepared: &semctx_sql_index::PreparedIndex,
+    git_evidence: &Value,
+) -> Result<Value, Failure> {
+    let (snapshot, indexed) = read_index(root)?;
+    let (seal, plane) = assess_checkpointed_index(snapshot, indexed, prepared, git_evidence)?;
+    if seal != prepared.seal {
+        return Err("published setup index differs from the verified generation".into());
     }
-    status["freshnessSeal"]["headAtCapture"]
-        .as_str()
-        .map(str::to_owned)
+    index_health(&status_report(seal)?, &plane)
 }
 
 fn parse_meta(raw: Option<&str>) -> Result<Value, Failure> {
@@ -130,7 +144,7 @@ fn parse_meta(raw: Option<&str>) -> Result<Value, Failure> {
     )?)
 }
 
-fn verify_index_binding(
+fn read_plane_binding(
     snapshot: &IndexHealthSnapshot,
     indexed: &IndexedInputs,
 ) -> Result<Value, Failure> {
@@ -140,7 +154,6 @@ fn verify_index_binding(
     if indexed.schema_version != 2
         || indexed.attestation_set_hash.is_some()
         || snapshot.attestation_index.is_some()
-        || indexed.inputs.working_diff_hash.as_deref() != Some(CLEAN_WORKING_DIFF)
         || plane["schemaVersion"] != 1
         || plane["sidecarDigest"] != digest_canonical(&plane["sidecar"])?
         || plane["workspaceDigest"] != digest_canonical(&plane["workspace"])?
@@ -153,36 +166,32 @@ fn verify_index_binding(
     {
         return Err("unsupported or unbound persisted SQL index".into());
     }
+    Ok(plane)
+}
+
+fn verify_index_binding(
+    snapshot: &IndexHealthSnapshot,
+    indexed: &IndexedInputs,
+    expected: &semctx_sql_index::PreparedIndex,
+) -> Result<Value, Failure> {
+    let plane = read_plane_binding(snapshot, indexed)?;
     let observed = parse_meta(snapshot.observed_hunk_index.as_deref())?;
-    let repository = observed["repositoryIdentity"]
-        .as_str()
-        .filter(|value| !value.is_empty())
-        .ok_or("missing observed-hunk repository identity")?;
-    let observed_payload = json!({
-        "schemaVersion": 1,
-        "repositoryIdentity": repository,
-        "workingDiffHash": CLEAN_WORKING_DIFF,
-        "hunks": []
-    });
-    if observed["schemaVersion"] != 1
-        || observed["workingDiffHash"] != CLEAN_WORKING_DIFF
-        || observed["hunks"] != json!([])
+    let expected_observed = parse_meta(
+        expected
+            .metadata
+            .get("control_observed_hunks_v1")
+            .map(String::as_str),
+    )?;
+    if observed != expected_observed
         || observed["indexHash"] != indexed.observed_hunk_index_hash
-        || digest_canonical(&observed_payload)? != indexed.observed_hunk_index_hash
+        || observed["workingDiffHash"].as_str() != indexed.inputs.working_diff_hash.as_deref()
     {
         return Err("invalid persisted observed-hunk index".into());
     }
     Ok(plane)
 }
 
-fn assess_checkpointed_index(
-    root: &Path,
-    repository_root: &str,
-    head_commit: &str,
-    analysis_input_hash: &str,
-    tool_version: &str,
-) -> Result<(Value, Value), Failure> {
-    let semantic_model_hash = observe_empty_model(root).map_err(|error| format!("{error:?}"))?;
+fn read_index(root: &Path) -> Result<(IndexHealthSnapshot, IndexedInputs), Failure> {
     let snapshot =
         read_checkpointed_index_health_snapshot(root).map_err(|error| format!("{error:?}"))?;
     let indexed: IndexedInputs = serde_json::from_str(
@@ -194,7 +203,37 @@ fn assess_checkpointed_index(
     if !canonical_recorded_time(&indexed.captured_at) {
         return Err("unsupported control capture time".into());
     }
-    let plane = verify_index_binding(&snapshot, &indexed)?;
+    Ok((snapshot, indexed))
+}
+
+fn assess_checkpointed_index(
+    snapshot: IndexHealthSnapshot,
+    indexed: IndexedInputs,
+    expected: &semctx_sql_index::PreparedIndex,
+    git_evidence: &Value,
+) -> Result<(Value, Value), Failure> {
+    let current = |key| -> Result<String, Failure> {
+        expected.seal[key]
+            .as_str()
+            .map(str::to_owned)
+            .ok_or_else(|| format!("missing observed seal field: {key}").into())
+    };
+    let head_commit = expected.seal["headAtCapture"]
+        .as_str()
+        .ok_or("missing observed head")?;
+    if git_evidence["headCommit"] != head_commit {
+        return Err("independent Git observations disagree".into());
+    }
+    let plane = verify_index_binding(&snapshot, &indexed, expected)?;
+    let expected_plane = parse_meta(
+        expected
+            .metadata
+            .get("plane_a_index_snapshot_v1")
+            .map(String::as_str),
+    )?;
+    if plane != expected_plane {
+        return Err("unsupported Plane A capture".into());
+    }
     let store_schema_version = snapshot
         .schema_version
         .as_deref()
@@ -202,18 +241,18 @@ fn assess_checkpointed_index(
         .parse()?;
     let plane_a_index_snapshot_hash = indexed.inputs.plane_a_index_snapshot_hash.clone();
     let repository_graph_hash =
-        semctx_sql_index::repository_facts_hash(&decode_sql_facts(snapshot)?)?;
+        semctx_index_publication::repository_facts_hash(&decode_index_facts(snapshot)?)?;
     let seal = assemble_seal(&SealInput {
         current: ObservedInputs {
-            repository_root: repository_root.to_owned(),
+            repository_root: current("repositoryRoot")?,
             head_commit: head_commit.to_owned(),
             repository_graph_hash,
-            semantic_model_hash,
-            analysis_input_hash: analysis_input_hash.to_owned(),
-            working_diff_hash: Some(CLEAN_WORKING_DIFF.to_owned()),
+            semantic_model_hash: current("semanticModelHash")?,
+            analysis_input_hash: current("analysisInputHash")?,
+            working_diff_hash: Some(current("workingDiffHash")?),
             plane_a_index_snapshot_hash,
             store_schema_version,
-            tool_version: tool_version.to_owned(),
+            tool_version: current("toolVersion")?,
         },
         indexed,
     })
@@ -310,9 +349,19 @@ fn status_report(seal: Value) -> Result<Value, Failure> {
         }
     }
     let fresh = reasons.is_empty();
+    let dirty = fresh && seal["workingDiffHash"] != CLEAN_WORKING_DIFF;
+    if dirty {
+        let reason = "WORKING_TREE_DIRTY";
+        reasons.push(reason);
+        explanation.push(json!({
+            "reason": reason, "code": reason,
+            "detail": "the seal covers uncommitted changes; it is valid for this exact working tree only",
+            "remedy": format!("commit or stash, then {REMEDY}"),
+        }));
+    }
     Ok(json!({
         "schemaVersion": 1, "kind": "control_freshness_status",
-        "basis": "control_index_snapshot_v1", "verdict": if fresh { "FRESH" } else { "STALE" },
+        "basis": "control_index_snapshot_v1", "verdict": if dirty { "DIRTY_KNOWN" } else if fresh { "FRESH" } else { "STALE" },
         "canRunHighRiskControl": fresh, "reasons": reasons, "freshnessSeal": seal,
         "explanation": explanation
     }))
@@ -327,38 +376,49 @@ fn optional_baseline(root: &Path) -> Result<Option<Vec<u8>>, Failure> {
     }
 }
 
-fn check_baseline(baseline: Option<&[u8]>, current: &Value) -> Result<(), Failure> {
-    let Some(baseline) = baseline else {
-        return Ok(());
-    };
-    let state: Value = serde_json::from_slice(baseline)?;
-    let recognized_time = state["recordedAt"]
-        .as_str()
-        .is_some_and(canonical_recorded_time);
+fn valid_baseline(bytes: &[u8]) -> Result<Value, Failure> {
+    let state: Value = serde_json::from_slice(bytes)?;
     if state["version"] != 3
         || !matches!(state["verdict"].as_str(), Some("PASS" | "WARN" | "BLOCK"))
-        || !recognized_time
-        || ["contentStateHash", "repositoryStateHash"]
-            .into_iter()
-            .any(|key| current[key].is_null() || state[key] != current[key])
+        || !state["recordedAt"]
+            .as_str()
+            .is_some_and(canonical_recorded_time)
         || !state["headCommit"]
             .as_str()
             .is_some_and(|value| (40..=64).contains(&value.len()) && lowercase_hex(value))
         || [
             "analyzedSourceHash",
             "workingStateHash",
+            "contentStateHash",
+            "repositoryStateHash",
             "indexStateHash",
             "headTreeHash",
         ]
         .into_iter()
-        .any(|field| {
-            !state[field]
-                .as_str()
-                .and_then(|value| value.strip_prefix("sha256:"))
-                .is_some_and(|value| value.len() == 64 && lowercase_hex(value))
-        })
+        .any(|key| !valid_digest(&state[key]))
     {
-        return Err("unsupported or stale verification baseline".into());
+        return Err("unsupported verification baseline".into());
+    }
+    Ok(state)
+}
+
+fn valid_digest(value: &Value) -> bool {
+    value
+        .as_str()
+        .and_then(|value| value.strip_prefix("sha256:"))
+        .is_some_and(|value| value.len() == 64 && lowercase_hex(value))
+}
+
+fn check_baseline(baseline: Option<&[u8]>, current: &Value) -> Result<(), Failure> {
+    let Some(baseline) = baseline else {
+        return Ok(());
+    };
+    let state = valid_baseline(baseline)?;
+    if ["contentStateHash", "repositoryStateHash"]
+        .into_iter()
+        .any(|key| state[key] != current[key])
+    {
+        return Err("stale verification baseline".into());
     }
     Ok(())
 }
@@ -394,43 +454,229 @@ fn lowercase_hex(value: &str) -> bool {
         .all(|byte| matches!(byte,b'0'..=b'9' | b'a'..=b'f'))
 }
 
-fn assess(root: &Path, tool_version: &str) -> Result<(Value, Value), Failure> {
-    let verified = semctx_verification_state_native::capture_clean_git_state(root)?;
+fn status_at(root: &Path, tool_version: &str) -> Result<Value, Failure> {
+    assess_index(root, tool_version)
+        .map(|result| result.0)
+        .or_else(|_| observe_stale_status(root, tool_version))
+}
+
+pub(crate) const STALE_BASELINE_UNKNOWN: &str = "Could not confirm index binding (UNSEALED: SEMANTIC_LIFECYCLE_INVALID); impact is reported without a freshness proof. Run semctx semantic check; for EVIDENCE_BASELINE_STALE, recover with semctx index --record.";
+
+#[derive(PartialEq)]
+pub(crate) struct StaleSqlIndex {
+    pub rows: Value,
+    pub binding: String,
+}
+
+pub(crate) fn read_stale_sql_index(
+    root: &Path,
+    git: &Value,
+    capture: &Value,
+    version: &str,
+) -> Result<StaleSqlIndex, Failure> {
+    let (snapshot, indexed) = read_index(root)?;
+    let baseline = optional_baseline(root)?.ok_or("missing stale verification baseline")?;
+    let state = valid_baseline(&baseline)?;
+    if state["contentStateHash"] == git["contentStateHash"]
+        || state["repositoryStateHash"] == git["repositoryStateHash"]
+        || ["headCommit", "headTreeHash", "indexStateHash"]
+            .into_iter()
+            .any(|key| state[key] != git[key])
+    {
+        return Err("outside stale tracked-edit scope".into());
+    }
+    let expected = semctx_sql_index::prepare_index(root, capture, &indexed.captured_at, version)?;
+    let plane = read_plane_binding(&snapshot, &indexed)?;
+    let working_diff = indexed
+        .inputs
+        .working_diff_hash
+        .as_deref()
+        .ok_or("missing stored working diff digest")?;
+    let observed = parse_meta(snapshot.observed_hunk_index.as_deref())?;
+    let sidecar = &plane["sidecar"];
+    if snapshot.schema_version.as_deref() != Some(semctx_index_write::SCHEMA_VERSION)
+        || indexed.inputs.store_schema_version.to_string() != semctx_index_write::SCHEMA_VERSION
+        || indexed.inputs.head_commit != git["headCommit"]
+        || indexed.inputs.repository_root != expected.seal["repositoryRoot"]
+        || indexed.inputs.tool_version != version
+        || indexed.inputs.semantic_model_hash != expected.seal["semanticModelHash"]
+        || sidecar["producerConfigurationDigest"] != digest_canonical(&capture["config"])?
+        || plane["repositoryGraphHash"] != indexed.inputs.repository_graph_hash
+        || !read_stale_hunks(
+            &observed,
+            &indexed,
+            working_diff,
+            capture["repositoryIdentity"]
+                .as_str()
+                .ok_or("missing repository identity")?,
+        )?
+    {
+        return Err("unsupported stale verification index binding".into());
+    }
+    let binding = digest_canonical(
+        &json!({"control": snapshot.control_index_snapshot, "baseline": baseline}),
+    )?;
+    let rows = decode_index_facts(snapshot)?;
+    if semctx_index_publication::repository_facts_hash(&rows)?
+        != indexed.inputs.repository_graph_hash
+    {
+        return Err("stale verification store facts differ from their binding".into());
+    }
+    Ok(StaleSqlIndex { rows, binding })
+}
+
+fn read_stale_hunks(
+    observed: &Value,
+    indexed: &IndexedInputs,
+    working_diff: &str,
+    identity: &str,
+) -> Result<bool, Failure> {
+    let payload = json!({
+        "schemaVersion": 1,
+        "repositoryIdentity": identity,
+        "workingDiffHash": working_diff,
+        "hunks": observed["hunks"],
+    });
+    let mut expected = payload.clone();
+    expected["indexHash"] = json!(digest_canonical(&payload)?);
+    let hunks = observed["hunks"]
+        .as_array()
+        .ok_or("invalid stored observed hunks")?;
+    Ok(observed == &expected
+        && valid_digest(&observed["workingDiffHash"])
+        && observed["indexHash"] == indexed.observed_hunk_index_hash
+        && !hunks.iter().any(|hunk| {
+            hunk["schemaVersion"] != 1
+                || hunk["repositoryIdentity"] != identity
+                || !valid_digest(&hunk["identity"])
+                || hunk["rawHunkBytes"]["encoding"] != "base64"
+                || !hunk["rawHunkBytes"]["value"].is_string()
+        }))
+}
+
+fn observe_stale_status(root: &Path, version: &str) -> Result<Value, Failure> {
+    let git = semctx_verification_state_native::capture_recordable_git_observation(root)?;
+    let capture = semctx_sql_index::capture(root)?;
+    let stale = read_stale_sql_index(root, &git.0, &capture, version)?;
+    if semctx_verification_state_native::capture_recordable_git_observation(root)? != git
+        || semctx_sql_index::capture(root)? != capture
+        || read_stale_sql_index(root, &git.0, &capture, version)? != stale
+    {
+        return Err("stale verification inputs changed during freshness capture".into());
+    }
+    Ok(json!({
+        "schemaVersion": 1, "kind": "control_freshness_status", "basis": "control_index_snapshot_v1",
+        "verdict": "UNSEALED", "canRunHighRiskControl": false,
+        "reasons": ["SEMANTIC_LIFECYCLE_INVALID"], "freshnessSeal": null,
+        "explanation": [{
+            "reason": "SEMANTIC_LIFECYCLE_INVALID", "code": "EVIDENCE_BASELINE_STALE",
+            "detail": "The recorded verification baseline does not match the current analyzed content state. Run semctx index --record to rebuild, verify and record current evidence.",
+            "remedy": REMEDY,
+        }],
+    }))
+}
+
+fn assess_index(root: &Path, version: &str) -> Result<(Value, Value), Failure> {
+    let assessment = assess_sql(root, version);
+    #[cfg(feature = "native-only")]
+    let assessment = assessment.or_else(|_| assess_setup_sql(root, version));
+    assessment
+}
+
+#[cfg(feature = "native-only")]
+fn assess_setup_sql(root: &Path, version: &str) -> Result<(Value, Value), Failure> {
+    if optional_baseline(root)?.is_some() {
+        return Err("setup read requires no verification baseline".into());
+    }
+    let (snapshot, indexed) = read_index(root)?;
+    let evidence = observe_setup_read_head(root)?;
+    let capture = semctx_sql_index::capture_for_setup(root, None)?;
+    let prepared =
+        semctx_sql_index::prepare_setup_index(root, &capture, &indexed.captured_at, version)?;
+    let (seal, plane) = assess_checkpointed_index(snapshot, indexed, &prepared, &evidence)?;
+    if seal != prepared.seal
+        || observe_setup_read_head(root)? != evidence
+        || semctx_sql_index::capture_for_setup(root, None)? != capture
+        || optional_baseline(root)?.is_some()
+    {
+        return Err("setup index or source observations differ from publication".into());
+    }
+    let (snapshot, indexed) = read_index(root)?;
+    let (observed_seal, observed_plane) =
+        assess_checkpointed_index(snapshot, indexed, &prepared, &evidence)?;
+    if observed_seal != seal || observed_plane != plane {
+        return Err("setup index changed during capture".into());
+    }
+    Ok((status_report(seal)?, plane))
+}
+
+#[cfg(feature = "native-only")]
+fn observe_setup_read_head(root: &Path) -> Result<Value, Failure> {
+    let git = |args: &[&str]| -> Result<String, Failure> {
+        let command = ["-c", "core.fsmonitor=false"]
+            .into_iter()
+            .chain(args.iter().copied())
+            .collect::<Vec<_>>();
+        let output = semctx_git_observation::git_output(root, &command, 1024 * 1024)?;
+        if !output.status.success() || !output.stderr.is_empty() {
+            return Err("setup Git observation refused".into());
+        }
+        Ok(String::from_utf8(output.stdout)?)
+    };
+    let tracked = git(&["ls-files", "--cached", "-v", "-z"])?;
+    let paths = tracked
+        .strip_suffix('\0')
+        .ok_or("incomplete setup tracked inventory")?
+        .split('\0')
+        .map(|record| {
+            record
+                .strip_prefix("H ")
+                .filter(|path| !path.is_empty())
+                .ok_or("unsupported setup tracked path")
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    for paths in paths.chunks(32) {
+        let mut args = vec!["check-attr", "--all", "-z", "--"];
+        args.extend_from_slice(paths);
+        let attributes = git(&args)?;
+        if attributes.is_empty() {
+            continue;
+        }
+        let fields = attributes
+            .strip_suffix('\0')
+            .ok_or("incomplete setup attribute evidence")?
+            .split('\0')
+            .collect::<Vec<_>>();
+        let mut chunks = fields.chunks_exact(3);
+        if !chunks.remainder().is_empty()
+            || chunks.any(|entry| {
+                !paths.contains(&entry[0])
+                    || entry[1].is_empty()
+                    || entry[2].is_empty()
+                    || matches!(entry[1], "filter" | "ident" | "working-tree-encoding")
+            })
+        {
+            return Err("unsupported setup Git attributes".into());
+        }
+    }
+    let head = git(&["rev-parse", "--verify", "HEAD"])?;
+    let head = head.trim_end_matches(['\r', '\n']);
+    if !matches!(head.len(), 40 | 64) || !lowercase_hex(head) {
+        return Err("invalid setup Git HEAD".into());
+    }
+    Ok(json!({"headCommit": head}))
+}
+
+fn assess_sql(root: &Path, tool_version: &str) -> Result<(Value, Value), Failure> {
+    let verified = semctx_verification_state_native::capture_recordable_git_observation(root)?;
     let observed = semctx_sql_index::capture(root)?;
     let baseline = optional_baseline(root)?;
-    check_baseline(baseline.as_deref(), &verified)?;
-    let root_identity = observed["config"]["repositoryRoot"]
-        .as_str()
-        .ok_or("missing observed repository root")?
-        .replace('\\', "/");
-    let git_status: Vec<u8> = serde_json::from_value(observed["gitStatus"].clone())?;
-    let head_commit = observe_clean_status(&git_status).map_err(|error| format!("{error:?}"))?;
-    if verified["headCommit"] != head_commit {
-        return Err("independent Git observations disagree".into());
-    }
-    let analysis_input_hash = semctx_sql_index::analysis_input_hash(&observed)?;
-    let (seal, plane) = assess_checkpointed_index(
-        root,
-        &root_identity,
-        head_commit,
-        &analysis_input_hash,
-        tool_version,
-    )?;
-    let captured_at = plane["capturedAt"]
-        .as_str()
-        .filter(|value| canonical_recorded_time(value))
-        .ok_or("unsupported index capture time")?;
-    let expected = semctx_sql_index::prepare_index(root, &observed, captured_at, tool_version)?;
-    let expected_plane = parse_meta(
-        expected
-            .metadata
-            .get("plane_a_index_snapshot_v1")
-            .map(String::as_str),
-    )?;
-    if plane != expected_plane {
-        return Err("unsupported Plane A capture".into());
-    }
-    if semctx_verification_state_native::capture_clean_git_state(root)? != verified
+    check_baseline(baseline.as_deref(), &verified.0)?;
+    let (snapshot, indexed) = read_index(root)?;
+    let expected =
+        semctx_sql_index::prepare_index(root, &observed, &indexed.captured_at, tool_version)?;
+    let (seal, plane) = assess_checkpointed_index(snapshot, indexed, &expected, &verified.0)?;
+    if semctx_verification_state_native::capture_recordable_git_observation(root)? != verified
         || semctx_sql_index::capture(root)? != observed
         || optional_baseline(root)? != baseline
         || observe_empty_model(root).is_err()
@@ -441,14 +687,23 @@ fn assess(root: &Path, tool_version: &str) -> Result<(Value, Value), Failure> {
 }
 
 fn index_health(status: &Value, plane: &Value) -> Result<Value, Failure> {
-    let fresh = status["verdict"] == "FRESH";
-    if !fresh && status["reasons"] != json!(["HEAD_MISMATCH"]) {
+    let control_runnable = status["canRunHighRiskControl"] == true;
+    if !control_runnable && status["reasons"] != json!(["HEAD_MISMATCH"]) {
         return Err("unsupported SQL freshness state".into());
     }
     let sidecar = &plane["sidecar"];
     let ledger = sidecar["discoveryLedger"]
         .as_array()
         .ok_or("missing discovery ledger")?;
+    if ledger.iter().any(|entry| {
+        entry["selectionDecision"] == "selected"
+            && !matches!(
+                entry["scope"]["language"].as_str(),
+                Some("sql" | "markdown")
+            )
+    }) {
+        return Err("unsupported index-health producer scope".into());
+    }
     let batches = sidecar["factBatches"]
         .as_array()
         .ok_or("missing fact batches")?;
@@ -483,7 +738,7 @@ fn index_health(status: &Value, plane: &Value) -> Result<Value, Failure> {
             let mut reasons = vec![json!({"code": negative_incomplete, "details": [{
                 "coordinate": "negativeEvidenceEligible", "expected": true, "actual": false,
             }]})];
-            if !fresh {
+            if !control_runnable {
                 reasons.insert(
                     0,
                     json!({"code": "CURRENT_STATE_STALE", "details": [{
@@ -502,7 +757,7 @@ fn index_health(status: &Value, plane: &Value) -> Result<Value, Failure> {
                 "primaryReason": reasons[0]["code"],
                 "gates": {
                     "discoveryAndScope": "passed", "bindingAndIntegrity": "passed",
-                    "currentFreshness": if fresh { "passed" } else { "failed" }, "capabilityMatch": "passed",
+                    "currentFreshness": if control_runnable { "passed" } else { "failed" }, "capabilityMatch": "passed",
                     "negativeCompleteness": "failed", "taskRelativeAuthority": "passed",
                 },
             })));
@@ -514,7 +769,7 @@ fn index_health(status: &Value, plane: &Value) -> Result<Value, Failure> {
         .map(|(_, decision)| decision)
         .collect();
     let mut evaluations = json!({"schemaVersion": 1, "decisions": decisions, "reasonSummary": []});
-    let reasons = if fresh {
+    let reasons = if control_runnable {
         json!(["NEGATIVE_COMPLETENESS_MISSING"])
     } else {
         json!(["CURRENT_STATE_STALE", "NEGATIVE_COMPLETENESS_MISSING"])
@@ -532,7 +787,7 @@ fn index_health(status: &Value, plane: &Value) -> Result<Value, Failure> {
         "binding": {"status": "valid", "sidecarDigest": plane["sidecarDigest"], "workspaceDigest": plane["workspaceDigest"]},
         "freshness": {"verdict": status["verdict"], "canRunHighRiskControl": status["canRunHighRiskControl"], "reasons": status["reasons"]},
         "coverage": {
-            "status": if fresh { "partial" } else { "insufficient" },
+            "status": if control_runnable { "partial" } else { "insufficient" },
             "candidates": candidates.len(), "selected": selected_count, "excluded": candidates.len() - selected_count,
             "analyzed": selected_count, "disabled": 0, "unsupported": 0, "failed": 0,
         },

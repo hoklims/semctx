@@ -437,3 +437,9 @@ pub use import_resolution::{PythonImportResolution, ResolvedPythonImport, resolv
 mod graph;
 
 pub use graph::{PythonGraphFile, PythonGraphInput, PythonGraphRole, python_graph_facts};
+
+#[cfg(any(unix, windows))]
+mod sidecar;
+
+#[cfg(any(unix, windows))]
+pub use sidecar::{python_setup_polyglot_fragment, python_sidecar};

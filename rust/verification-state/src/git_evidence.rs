@@ -17,19 +17,23 @@ fn refuse(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
 
-fn git(root: &Path, args: &[&str]) -> io::Result<String> {
+fn git_bytes(root: &Path, args: &[&str], max_stream_bytes: usize) -> io::Result<Vec<u8>> {
     let git_args: Vec<_> = ["--no-optional-locks", "-c", "core.fsmonitor=false"]
         .into_iter()
         .chain(args.iter().copied())
         .collect();
-    let output = semctx_git_observation::git_output(root, &git_args, MAX_CAPTURE_BYTES as usize)?;
+    let output = semctx_git_observation::git_output(root, &git_args, max_stream_bytes)?;
     if !output.status.success() || !output.stderr.is_empty() {
         return Err(io::Error::other(format!(
             "Git verification command failed: {}",
             args[0]
         )));
     }
-    String::from_utf8(output.stdout).map_err(io::Error::other)
+    Ok(output.stdout)
+}
+
+fn git(root: &Path, args: &[&str]) -> io::Result<String> {
+    String::from_utf8(git_bytes(root, args, MAX_CAPTURE_BYTES as usize)?).map_err(io::Error::other)
 }
 
 fn records(raw: &str) -> io::Result<impl Iterator<Item = &str>> {
@@ -147,25 +151,146 @@ fn read_tracked_file(root: &Path, entry: &GitEntry<'_>, remaining: u64) -> io::R
     File::open(path)?
         .take(remaining + 1)
         .read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > remaining || bytes.contains(&b'\r') {
-        return Err(refuse(
-            "unsupported tracked bytes or capture limit exceeded",
-        ));
+    if bytes.len() as u64 > remaining {
+        return Err(refuse("tracked file exceeded its capture limit"));
     }
     Ok(bytes)
 }
 
-fn blob_hex<D: Digest>(bytes: &[u8]) -> String
+#[derive(Clone, Copy)]
+enum BlobContent {
+    Raw,
+    CrlfToLf,
+}
+
+fn blob_hex<D: Digest>(bytes: &[u8], content: BlobContent) -> String
 where
     sha2::digest::Output<D>: std::fmt::LowerHex,
 {
+    let crlf_pairs = match content {
+        BlobContent::Raw => 0,
+        BlobContent::CrlfToLf => bytes.windows(2).filter(|pair| *pair == b"\r\n").count(),
+    };
     let mut hash = D::new();
-    hash.update(format!("blob {}\0", bytes.len()));
-    hash.update(bytes);
+    hash.update(format!("blob {}\0", bytes.len() - crlf_pairs));
+    if crlf_pairs == 0 {
+        hash.update(bytes);
+    } else {
+        for line in bytes.split_inclusive(|byte| *byte == b'\n') {
+            if let Some(prefix) = line.strip_suffix(b"\r\n") {
+                hash.update(prefix);
+                hash.update(b"\n");
+            } else {
+                hash.update(line);
+            }
+        }
+    }
     format!("{:x}", hash.finalize())
 }
 
-pub fn capture_clean_git_state(root: &Path) -> io::Result<Value> {
+fn blob_id(bytes: &[u8], width: usize, content: BlobContent) -> String {
+    if width == 40 {
+        blob_hex::<sha1::Sha1>(bytes, content)
+    } else {
+        blob_hex::<Sha256>(bytes, content)
+    }
+}
+
+fn verify_crlf_checkout(root: &Path, entry: &GitEntry<'_>, bytes: &[u8]) -> io::Result<()> {
+    if blob_id(bytes, entry.object.len(), BlobContent::CrlfToLf) != entry.object {
+        return Err(refuse("CRLF bytes differ from the indexed Git blob"));
+    }
+    let path = format!("--path={}", entry.path);
+    let checkout = git_bytes(
+        root,
+        &[
+            "--no-lazy-fetch",
+            "cat-file",
+            "--filters",
+            &path,
+            entry.object,
+        ],
+        bytes.len() + 1,
+    )?;
+    if checkout != bytes {
+        return Err(refuse("CRLF bytes differ from the configured Git checkout"));
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ExpectedWorktree {
+    Clean,
+    Unstaged,
+    Either,
+}
+
+#[derive(PartialEq, Eq)]
+struct Diffs {
+    tracked: String,
+    analyzed: String,
+    unstaged_paths: String,
+}
+
+fn capture_diffs(root: &Path, head: &str, expectation: ExpectedWorktree) -> io::Result<Diffs> {
+    let tracked = git(
+        root,
+        &[
+            "diff",
+            "HEAD",
+            "--relative",
+            "--binary",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--",
+            ".",
+        ],
+    )?;
+    let analyzed = git(
+        root,
+        &[
+            "diff",
+            "--relative",
+            "--unified=0",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            head,
+            "--",
+        ],
+    )?;
+    let unstaged_paths = if expectation != ExpectedWorktree::Clean {
+        git(
+            root,
+            &[
+                "diff",
+                "--name-only",
+                "-z",
+                "--relative",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--",
+                ".",
+            ],
+        )?
+    } else {
+        String::new()
+    };
+    Ok(Diffs {
+        tracked,
+        analyzed,
+        unstaged_paths,
+    })
+}
+
+fn frame_entry(hash: &mut Sha256, entry: &GitEntry<'_>, object: &str) {
+    frame(hash, "path", entry.path);
+    frame(hash, "mode", entry.mode);
+    frame(hash, "object", object);
+}
+
+fn capture_git_state(root: &Path, expectation: ExpectedWorktree) -> io::Result<(Value, Vec<u8>)> {
     let root = root.canonicalize()?;
     let git_root = git(&root, &["rev-parse", "--show-toplevel"])?;
     if Path::new(git_root.trim_end_matches(['\r', '\n'])).canonicalize()? != root {
@@ -201,59 +326,77 @@ pub fn capture_clean_git_state(root: &Path) -> io::Result<Value> {
     let config_args = ["config", "--null", "--name-only", "--list"];
     let config = git(&root, &config_args)?;
     verify_attrs(&root, &index)?;
+    let initial_diffs = if expectation == ExpectedWorktree::Clean {
+        None
+    } else {
+        let diffs = capture_diffs(&root, head, expectation)?;
+        match (
+            diffs.tracked.is_empty(),
+            diffs.analyzed.is_empty(),
+            diffs.unstaged_paths.is_empty(),
+        ) {
+            (false, false, false) => (),
+            (true, true, true) if expectation == ExpectedWorktree::Either => (),
+            _ => {
+                return Err(refuse(
+                    "expected a complete observation of unstaged tracked changes",
+                ));
+            }
+        }
+        Some(diffs)
+    };
+    let mut observed_paths = std::collections::BTreeSet::new();
+    if let Some(diffs) = &initial_diffs {
+        for path in records(&diffs.unstaged_paths)? {
+            if path.is_empty() || !observed_paths.insert(path) {
+                return Err(refuse("invalid unstaged Git paths"));
+            }
+        }
+    }
+
+    let has_unstaged_changes = !observed_paths.is_empty();
     let mut amount = 0;
     let mut content = framed("semctx:verification-content-state:v1");
     let mut repository = framed("semctx:verification-repository-state:v1");
+    let mut indexed = repository.clone();
     for entry in &index {
         let bytes = read_tracked_file(&root, entry, MAX_CAPTURE_BYTES - amount)?;
         amount += bytes.len() as u64;
-        let object = if head.len() == 40 {
-            blob_hex::<sha1::Sha1>(&bytes)
-        } else {
-            blob_hex::<Sha256>(&bytes)
-        };
-        if object != entry.object {
-            return Err(refuse("tracked content differs from the index"));
+        let mut object = blob_id(&bytes, head.len(), BlobContent::Raw);
+        if bytes.contains(&b'\r') {
+            if has_unstaged_changes {
+                return Err(refuse(
+                    "dirty inputs with CR bytes are outside native verification scope",
+                ));
+            }
+            if object != entry.object {
+                verify_crlf_checkout(&root, entry, &bytes)?;
+                object = entry.object.to_owned();
+            }
+        }
+        if (object != entry.object) != observed_paths.remove(entry.path) {
+            return Err(refuse("tracked content differs from the observed Git diff"));
         }
         frame(&mut content, "path", entry.path);
         frame(&mut content, "mode", entry.mode);
         frame(&mut content, "kind", "file");
         frame(&mut content, "content", bytes);
-        frame(&mut repository, "path", entry.path);
-        frame(&mut repository, "mode", entry.mode);
-        frame(&mut repository, "object", entry.object);
+        frame_entry(&mut repository, entry, &object);
+        frame_entry(&mut indexed, entry, entry.object);
+    }
+    if !observed_paths.is_empty() {
+        return Err(refuse(
+            "Git diff includes paths outside the native input scope",
+        ));
     }
 
-    let tracked_diff = git(
-        &root,
-        &[
-            "diff",
-            "HEAD",
-            "--relative",
-            "--binary",
-            "--no-color",
-            "--no-ext-diff",
-            "--no-textconv",
-            "--",
-            ".",
-        ],
-    )?;
-    let analyzed_diff = git(
-        &root,
-        &[
-            "diff",
-            "--relative",
-            "--unified=0",
-            "--no-color",
-            "--no-ext-diff",
-            "--no-textconv",
-            head,
-            "--",
-        ],
-    )?;
+    let diffs = capture_diffs(&root, head, expectation)?;
     verify_attrs(&root, &index)?;
-    if !tracked_diff.is_empty()
-        || !analyzed_diff.is_empty()
+    let stable_diffs = match initial_diffs {
+        Some(initial) => initial == diffs,
+        None => diffs.tracked.is_empty() && diffs.analyzed.is_empty(),
+    };
+    if !stable_diffs
         || git(&root, &["rev-parse", "--verify", "HEAD"])? != head_raw
         || git(&root, &index_args)? != index_raw
         || git(&root, &config_args)? != config
@@ -264,17 +407,34 @@ pub fn capture_clean_git_state(root: &Path) -> io::Result<Value> {
 
     let mut source = framed("semctx:verification-analyzed-source:v1");
     frame(&mut source, "head", head);
-    frame(&mut source, "diff", analyzed_diff);
+    frame(&mut source, "diff", &diffs.analyzed);
     let mut working = framed("semctx:verification-working-state:v1");
-    frame(&mut working, "tracked-diff", tracked_diff);
-    let repository = finish(repository);
-    Ok(json!({
+    frame(&mut working, "tracked-diff", diffs.tracked);
+    let indexed = finish(indexed);
+    let state = json!({
         "headCommit": head,
         "analyzedSourceHash": finish(source),
         "workingStateHash": finish(working),
         "contentStateHash": finish(content),
-        "repositoryStateHash": repository,
-        "indexStateHash": repository,
-        "headTreeHash": repository,
-    }))
+        "repositoryStateHash": finish(repository),
+        "indexStateHash": indexed,
+        "headTreeHash": indexed,
+    });
+    Ok((state, diffs.analyzed.into_bytes()))
+}
+
+pub fn capture_clean_git_state(root: &Path) -> io::Result<Value> {
+    capture_git_state(root, ExpectedWorktree::Clean).map(|(state, _)| state)
+}
+
+pub fn capture_dirty_git_state(root: &Path) -> io::Result<Value> {
+    capture_dirty_git_observation(root).map(|(state, _)| state)
+}
+
+pub fn capture_dirty_git_observation(root: &Path) -> io::Result<(Value, Vec<u8>)> {
+    capture_git_state(root, ExpectedWorktree::Unstaged)
+}
+
+pub fn capture_recordable_git_observation(root: &Path) -> io::Result<(Value, Vec<u8>)> {
+    capture_git_state(root, ExpectedWorktree::Either)
 }

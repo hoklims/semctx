@@ -1,6 +1,5 @@
-use crate::{is_hex, verification_state_bytes};
+use crate::{validate_baseline, verification_state_bytes};
 use rustix::fs::{AtFlags, FlockOperation, Mode, OFlags, flock, open, openat, renameat, unlinkat};
-use serde_json::Value;
 use std::fs::{File, Metadata};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::MetadataExt;
@@ -8,9 +7,6 @@ use std::path::Path;
 
 const BASELINE: &str = "verification-state.json";
 const BASELINE_LIMIT: u64 = 64 * 1024;
-const ISO_MILLISECONDS: &[time::format_description::BorrowedFormatItem<'static>] = time::macros::format_description!(
-    "[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond digits:3]Z"
-);
 
 pub struct PriorBaseline {
     workspace: File,
@@ -116,43 +112,6 @@ fn check_unchanged(root: &Path, workspace: &File, prior: &PriorBaseline) -> io::
         || read_baseline(&mut observed)? != prior.bytes
     {
         return Err(changed());
-    }
-    Ok(())
-}
-
-fn validate_baseline(bytes: &[u8]) -> io::Result<()> {
-    let state: Value = serde_json::from_slice(bytes)?;
-    let head_valid = state["headCommit"]
-        .as_str()
-        .is_some_and(|head| (40..=64).contains(&head.len()) && is_hex(head));
-    let digests_valid = [
-        "analyzedSourceHash",
-        "workingStateHash",
-        "contentStateHash",
-        "repositoryStateHash",
-        "indexStateHash",
-        "headTreeHash",
-    ]
-    .into_iter()
-    .all(|key| {
-        state[key]
-            .as_str()
-            .and_then(|digest| digest.strip_prefix("sha256:"))
-            .is_some_and(|hex| hex.len() == 64 && is_hex(hex))
-    });
-    let clock_valid = state["recordedAt"].as_str().is_some_and(|timestamp| {
-        timestamp.len() == 24 && time::PrimitiveDateTime::parse(timestamp, ISO_MILLISECONDS).is_ok()
-    });
-    if state["version"].as_f64() != Some(3.0)
-        || !head_valid
-        || !digests_valid
-        || !matches!(state["verdict"].as_str(), Some("PASS" | "WARN" | "BLOCK"))
-        || !clock_valid
-    {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "expected a compatible v3 verification baseline",
-        ));
     }
     Ok(())
 }

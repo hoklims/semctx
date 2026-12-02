@@ -1,3 +1,4 @@
+use crate::facts::{IndexedLanguage, document_metadata};
 use crate::identity::slugify;
 use semctx_canonical::digest_canonical;
 use serde::Deserialize;
@@ -55,8 +56,8 @@ fn canonical_relative_path(path: &str) -> bool {
     !path.contains('\\') && path.split('/').all(|part| !matches!(part, "" | "." | ".."))
 }
 
-fn selected_path(path: &str) -> bool {
-    path.ends_with(".sql") && canonical_relative_path(path)
+fn selected_language(path: &str) -> Option<IndexedLanguage> {
+    IndexedLanguage::for_path(path).filter(|_| canonical_relative_path(path))
 }
 
 pub(crate) fn compare_text(left: &str, right: &str) -> std::cmp::Ordering {
@@ -92,6 +93,16 @@ fn wire_fact(fact: Value) -> Result<Value, Failure> {
             "factType": "node", "ordinal": 0, "id": fact["id"], "kind": "migration", "name": fact["name"],
             "filePath": fact["filePath"], "evidence": evidence, "metadata": fact["metadata"], "tags": fact["tags"]
         })),
+        ("node", "document") => {
+            let metadata = fact["metadata"]
+                .as_object()
+                .and_then(document_metadata)
+                .ok_or("unsupported document metadata")?;
+            Ok(json!({
+                "factType": "node", "ordinal": 0, "id": fact["id"], "kind": "document", "name": fact["name"],
+                "filePath": fact["filePath"], "evidence": evidence, "tags": fact["tags"], "metadata": metadata
+            }))
+        }
         ("node", "invariant") => Ok(json!({
             "factType": "node", "ordinal": 0, "id": fact["id"], "kind": "invariant", "name": fact["name"],
             "evidence": evidence, "tags": fact["tags"], "metadata": fact["metadata"]
@@ -223,7 +234,10 @@ pub(crate) fn build(capture: Capture) -> Result<Value, Failure> {
     };
     let mut sources = BTreeMap::new();
     for file in capture.files {
-        if !selected_path(&file.rel_path) || file.role != "migration" || file.language.is_some() {
+        if selected_language(&file.rel_path)
+            .is_none_or(|language| file.role != language.file_role())
+            || file.language.is_some()
+        {
             return Err("unsupported source input".into());
         }
         let source = json!({
@@ -257,11 +271,6 @@ pub(crate) fn build(capture: Capture) -> Result<Value, Failure> {
 
     let mut by_path: BTreeMap<String, Vec<Value>> = BTreeMap::new();
     for (index, fact) in capture.facts.into_iter().enumerate() {
-        let is_sql_kind = match text(&fact, "factType")? {
-            "node" => matches!(text(&fact, "kind")?, "migration" | "invariant"),
-            "edge" => matches!(text(&fact, "kind")?, "belongs_to" | "related_to"),
-            _ => false,
-        };
         let evidence = fact["evidence"].as_array().ok_or("missing fact evidence")?;
         let path = fact["filePath"]
             .as_str()
@@ -271,18 +280,31 @@ pub(crate) fn build(capture: Capture) -> Result<Value, Failure> {
                     .and_then(|source| source["filePath"].as_str())
             })
             .ok_or("missing fact source")?;
+        let language = selected_language(path).ok_or("unsupported fact source language")?;
+        let valid_kind = matches!(
+            (language, text(&fact, "factType")?, text(&fact, "kind")?),
+            (IndexedLanguage::Sql, "node", "migration" | "invariant")
+                | (IndexedLanguage::Sql, "edge", "belongs_to" | "related_to")
+                | (IndexedLanguage::Markdown, "node", "document")
+                | (IndexedLanguage::Markdown, "edge", "belongs_to")
+        );
         let aligned_evidence = !evidence.is_empty()
             && evidence.iter().all(|source| {
                 source["filePath"] == path
-                    && source["sourceKind"] == "code"
-                    && source["startLine"].as_u64().is_some_and(|line| line > 0)
+                    && source["sourceKind"] == language.evidence_kind()
+                    && source["startLine"]
+                        .as_u64()
+                        .is_some_and(|line| match language {
+                            IndexedLanguage::Sql => line > 0,
+                            IndexedLanguage::Markdown => line == 1,
+                        })
             });
-        if !is_sql_kind
+        if !valid_kind
             || !aligned_evidence
             || fact["ordinal"].as_u64() != Some((index + 1) as u64)
             || !sources.contains_key(path)
         {
-            return Err("fact does not belong to selected SQL capture".into());
+            return Err("fact does not belong to selected capture".into());
         }
         by_path.entry(path.to_owned()).or_default().push(fact);
     }
@@ -298,13 +320,17 @@ pub(crate) fn build(capture: Capture) -> Result<Value, Failure> {
         let decision = text(&candidate, "selectionDecision")?;
         let reason = text(&candidate, "reason")?;
         match (language, decision, reason) {
-            ("sql", "selected", "SELECTED") if candidate.get("analysisOutcome").is_none() => {
+            ("sql" | "markdown", "selected", "SELECTED")
+                if candidate.get("analysisOutcome").is_none()
+                    && selected_language(path)
+                        .is_some_and(|selected| language == selected.name()) =>
+            {
                 let source = sources
                     .get(path)
-                    .ok_or("selected SQL candidate has no source")?;
+                    .ok_or("selected candidate has no source")?;
                 let facts = by_path
                     .remove(path)
-                    .ok_or("selected SQL candidate has no facts")?;
+                    .ok_or("selected candidate has no facts")?;
                 let candidate_scope = scope(&ids, language, &[path], &digest_canonical(source)?)?;
                 add_batch(
                     &mut batches,

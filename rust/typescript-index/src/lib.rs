@@ -1,10 +1,14 @@
 mod acquire;
 mod analyze;
 mod preview;
+mod sidecar;
 
 pub use acquire::{CapturedSources, capture_typescript_sources};
 pub use analyze::analyze_typescript_root;
-pub use preview::analyze_typescript_preview;
+pub use preview::{
+    analyze_typescript_preview, analyze_typescript_preview_snapshot,
+    observe_typescript_preview_snapshot,
+};
 
 use context_scoring::compute_confidence;
 use serde::Deserialize;
@@ -151,6 +155,15 @@ fn ordered_rows<'a>(rows: impl IntoIterator<Item = (&'a str, Value)>) -> Vec<Val
 
 pub fn project_ordinary_facts(input: impl Read) -> Result<Value, String> {
     let batch: CapturedBatch = serde_json::from_reader(input).map_err(|error| error.to_string())?;
+    project_batch(batch)
+}
+
+pub(crate) fn project_ordinary_value(input: &Value) -> Result<Value, String> {
+    let batch = CapturedBatch::deserialize(input).map_err(|error| error.to_string())?;
+    project_batch(batch)
+}
+
+fn project_batch(batch: CapturedBatch) -> Result<Value, String> {
     if batch.schema_version != 1
         || batch.profile != "ordinary"
         || batch.terminal != "complete"

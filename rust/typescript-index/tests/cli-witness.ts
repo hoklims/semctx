@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { SqliteRepositoryReader } from "../../../packages/repository-store/src/store";
-import { canonicalJson } from "../../../packages/plane-a-internal/src/index";
+import { canonicalJson, type PlaneASidecarV1 } from "../../../packages/plane-a-internal/src/index";
+import { referenceSidecarForNativeCoordinates } from "./sidecar-oracle";
 
 const checkout = fileURLToPath(new URL("../../../", import.meta.url));
 const [mode, scenario] = process.argv.slice(2);
@@ -18,6 +20,20 @@ const source: Record<string, string> = {
 };
 switch (scenario) {
   case "aliased-reexport":
+    break;
+  case "qualification-fixture":
+    for (const name of Object.keys(source)) delete source[name];
+    source["cart.ts"] = "export interface CartTotal {\n  subtotalCents: number;\n  taxCents: number;\n}\nexport function computeCartTotal(subtotalCents: number, taxCents: number): CartTotal {\n  return { subtotalCents, taxCents };\n}\n";
+    source["symbol.ts"] = "export function oldSymbol(): number {\n  // original comment\n  return 1;\n}\n";
+    break;
+  case "repeated-calls":
+    source["main.ts"] = "import { publicName as renamed } from './facade';\nexport function entry() { renamed(); return renamed(); }\n";
+    break;
+  case "excluded-legacy":
+    source["aside.js"] = "export const ignored = 1;\n";
+    source["aside.py"] = "ignored = 1\n";
+    source["aside.rs"] = "const IGNORED: u32 = 1;\n";
+    source["aside.txt"] = "No producer selected this text.\n";
     break;
   case "exported-types":
     source["leaf.ts"] += "export interface Résumé { count: number }\nexport type Result = Résumé;\ntype Internal = string;\n";
@@ -46,6 +62,10 @@ try {
   mkdirSync(join(root, "src"), { recursive: true });
   const files = Object.fromEntries(Object.entries(source).map(([name, text]) => [join(root, "src", name), text]));
   for (const [file, text] of Object.entries(files)) writeFileSync(file, text);
+  if (scenario === "qualification-fixture") {
+    writeFileSync(join(root, "package.json"), '{"name":"semctx-qualification-fixture","private":true,"type":"module"}\n');
+    writeFileSync(join(root, "tsconfig.json"), '{"compilerOptions":{"target":"ES2022","module":"ESNext","moduleResolution":"bundler","strict":true,"noEmit":true,"skipLibCheck":true,"types":[]},"include":["src/**/*.ts"]}\n');
+  }
   writeFileSync(join(root, ".gitignore"), ".semctx/\n");
   writeFileSync(join(temporary, "CHECK-CASE"), "");
   const gitConfig = join(temporary, "gitconfig");
@@ -69,6 +89,8 @@ try {
   check([...cli, "index", "--record"]);
   const reader = SqliteRepositoryReader.openExisting(join(root, ".semctx", "semctx.db"));
   const reference = { graph: reader.loadGraph(), evidence: reader.loadEvidence(), claims: reader.loadClaims() };
+  const rawIndexSnapshot = reader.getMeta("plane_a_index_snapshot_v1");
+  const rawControlSnapshot = reader.getMeta("control_index_snapshot_v1");
   reader.close();
   const ordered = <Item extends { id: string }>(items: Item[]) => items.toSorted((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
   const expected = {
@@ -84,14 +106,16 @@ try {
     const compiler = process.env["SEMCTX_TYPESCRIPT_COMPILER"];
     const projection = process.env["SEMCTX_TYPESCRIPT_PROJECTION"];
     const preview = process.env["SEMCTX_TYPESCRIPT_PREVIEW"];
+    const sidecarParity = process.env["SEMCTX_TYPESCRIPT_SIDECAR"] === "1";
     const sdk = join(checkout, "tools/rust-ts-r0/sdk/sdk-input.json");
     const caseMode = existsSync(join(temporary, "check-case")) ? "case-insensitive" : "case-sensitive";
     let analyze: string[];
     if (preview === undefined) {
+      assert.equal(sidecarParity, false);
       assert.ok(compiler && projection);
       analyze = [projection, "analyze", caseMode, root, compiler, sdk];
     } else {
-      analyze = [preview, "analyze-preview", caseMode, root];
+      analyze = [preview, sidecarParity ? "analyze-preview-snapshot" : "analyze-preview", caseMode, root];
     }
     const captures = process.env["SEMCTX_TYPESCRIPT_CAPTURE_DIR"];
     if (captures !== undefined) {
@@ -111,7 +135,23 @@ try {
       assert.equal(refused.stdout.length, 0);
       assert.match(refused.stderr.toString(), /unsupported node kind invariant/);
     } else {
-      observed = JSON.parse(check(analyze, undefined, runtimePath).toString());
+      const actual = JSON.parse(check(analyze, undefined, runtimePath).toString());
+      if (sidecarParity) {
+        assert.ok(preview && rawIndexSnapshot && rawControlSnapshot);
+        const suffix = process.platform === "win32" ? ".exe" : "";
+        const bytes = readFileSync(join(dirname(preview), `semctx-r0-probe${suffix}`));
+        const digest = createHash("sha256").update(bytes).digest("hex");
+        const source = JSON.parse(readFileSync(join(checkout, "tools/rust-ts-r0/provenance.json"), "utf8")) as { composition: { compiler_version: string } };
+        const version = source.composition.compiler_version;
+        const producer = { identity: "@semantic-context/ts-analyzer/experimental-native-r0", version: `${version}/sha256:${digest}` };
+        const legacy = JSON.parse(rawIndexSnapshot) as { sidecar: PlaneASidecarV1; workspace: unknown };
+        assert.equal(actual.analysisInputHash, JSON.parse(rawControlSnapshot).analysisInputHash);
+        assert.deepEqual(actual.workspace, legacy.workspace);
+        assert.deepEqual(actual.sidecar, referenceSidecarForNativeCoordinates(legacy.sidecar, producer, version));
+        observed = actual.rows;
+      } else {
+        observed = actual;
+      }
       assert.deepEqual(observed, expected);
     }
   }

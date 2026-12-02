@@ -1,4 +1,4 @@
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
@@ -7,10 +7,87 @@ use std::time::{Duration, Instant};
 const POLL: Duration = Duration::from_millis(5);
 const REAP_GRACE: Duration = Duration::from_millis(100);
 
+const START_ACK: u8 = b'!';
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Startup {
+    ClosedStdin,
+    Acknowledged,
+}
+
 pub fn command_output(
     command: &mut Command,
     timeout: Duration,
     max_stream_bytes: usize,
+) -> io::Result<Output> {
+    capture_command(
+        command,
+        timeout,
+        max_stream_bytes,
+        Startup::ClosedStdin,
+        None,
+    )
+}
+
+pub fn command_output_with_start_ack(
+    command: &mut Command,
+    timeout: Duration,
+    max_stream_bytes: usize,
+) -> io::Result<Output> {
+    capture_command(
+        command,
+        timeout,
+        max_stream_bytes,
+        Startup::Acknowledged,
+        None,
+    )
+}
+
+pub fn command_output_with_start_ack_cancellable(
+    command: &mut Command,
+    timeout: Duration,
+    max_stream_bytes: usize,
+    should_cancel: impl Fn() -> bool,
+) -> io::Result<Output> {
+    capture_command(
+        command,
+        timeout,
+        max_stream_bytes,
+        Startup::Acknowledged,
+        Some(&should_cancel),
+    )
+}
+
+fn check_cancellation(should_cancel: Option<&dyn Fn() -> bool>) -> io::Result<()> {
+    if should_cancel.is_some_and(|check| check()) {
+        Err(io::Error::new(
+            io::ErrorKind::Interrupted,
+            "subprocess capture cancelled",
+        ))
+    } else {
+        Ok(())
+    }
+}
+
+pub fn await_start_ack() -> io::Result<()> {
+    let mut byte = [0];
+    io::stdin().lock().read_exact(&mut byte)?;
+    if byte == [START_ACK] {
+        Ok(())
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid subprocess start acknowledgement",
+        ))
+    }
+}
+
+fn capture_command(
+    command: &mut Command,
+    timeout: Duration,
+    max_stream_bytes: usize,
+    startup: Startup,
+    should_cancel: Option<&dyn Fn() -> bool>,
 ) -> io::Result<Output> {
     if timeout.is_zero() || max_stream_bytes == 0 {
         return Err(io::Error::new(
@@ -18,6 +95,7 @@ pub fn command_output(
             "invalid Git capture budget",
         ));
     }
+    check_cancellation(should_cancel)?;
     let started = Instant::now();
     #[cfg(unix)]
     {
@@ -29,13 +107,35 @@ pub fn command_output(
         };
         command.process_group(group);
     }
+    let stdin = match startup {
+        Startup::ClosedStdin => Stdio::null(),
+        Startup::Acknowledged => Stdio::piped(),
+    };
     let child = command
-        .stdin(Stdio::null())
+        .stdin(stdin)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
     let mut owned = OwnedChild::attach(child)?;
-    capture(&mut owned.child, started, timeout, max_stream_bytes)
+    if startup == Startup::Acknowledged {
+        check_cancellation(should_cancel)?;
+        if started.elapsed() >= timeout {
+            return Err(timed_out());
+        }
+        let mut stdin = owned
+            .child
+            .stdin
+            .take()
+            .ok_or_else(|| io::Error::other("missing subprocess start pipe"))?;
+        stdin.write_all(&[START_ACK])?;
+    }
+    capture(
+        &mut owned.child,
+        started,
+        timeout,
+        max_stream_bytes,
+        should_cancel,
+    )
 }
 
 #[derive(Clone, Copy)]
@@ -136,6 +236,7 @@ fn capture(
     started: Instant,
     timeout: Duration,
     max_stream_bytes: usize,
+    should_cancel: Option<&dyn Fn() -> bool>,
 ) -> io::Result<Output> {
     let (writer, reader) = mpsc::channel();
     drain(
@@ -168,6 +269,7 @@ fn capture(
     let mut stdout = None;
     let mut stderr = None;
     loop {
+        check_cancellation(should_cancel)?;
         let remaining = timeout.saturating_sub(started.elapsed());
         if remaining.is_zero() {
             return Err(timed_out());
@@ -175,6 +277,7 @@ fn capture(
         match (&mut stdout, &mut stderr) {
             (Some(stdout), Some(stderr)) => match child.try_wait()? {
                 Some(status) => {
+                    check_cancellation(should_cancel)?;
                     return Ok(Output {
                         status,
                         stdout: std::mem::take(stdout),
@@ -183,7 +286,11 @@ fn capture(
                 }
                 None => thread::sleep(POLL.min(remaining)),
             },
-            _ => match reader.recv_timeout(remaining) {
+            _ => match reader.recv_timeout(if should_cancel.is_some() {
+                POLL.min(remaining)
+            } else {
+                remaining
+            }) {
                 Ok(result) => match result? {
                     (Stream::Stdout, bytes) => stdout = Some(bytes),
                     (Stream::Stderr, bytes) => stderr = Some(bytes),

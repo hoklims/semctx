@@ -1,4 +1,4 @@
-use crate::facts::{Refusal, discover};
+use crate::facts::{IndexedLanguage, Refusal, discover};
 use semctx_config_projection::{ConfigProjection, ConfigVersion, project_config};
 use serde_json::{Value, json};
 use std::io::{self, Read};
@@ -67,21 +67,57 @@ fn language(path: &str) -> &str {
     }
 }
 
+enum CaptureMode<'a> {
+    Ordinary,
+    SetupBefore(&'a str),
+    SetupAfter,
+}
+
 pub fn capture(root: &Path) -> Result<Value, Box<dyn std::error::Error>> {
+    capture_with(root, CaptureMode::Ordinary)
+}
+
+pub(crate) fn capture_for_setup(
+    root: &Path,
+    expected_policy: Option<&str>,
+) -> Result<Value, Box<dyn std::error::Error>> {
+    capture_with(
+        root,
+        expected_policy.map_or(CaptureMode::SetupAfter, CaptureMode::SetupBefore),
+    )
+}
+
+fn capture_with(root: &Path, mode: CaptureMode<'_>) -> Result<Value, Box<dyn std::error::Error>> {
     if !root.symlink_metadata()?.is_dir() {
         return Err("unsupported repository root".into());
     }
     let root = semctx_index_publication::canonical_repository_path(root)?;
     let root = root.as_path();
-    if !root.join(".git").symlink_metadata()?.is_dir()
-        || !root.join(".semctx").symlink_metadata()?.is_dir()
-    {
-        return Err("expected ordinary initialized worktree".into());
+    if !root.join(".git").symlink_metadata()?.is_dir() {
+        return Err("expected ordinary worktree".into());
     }
-    match root.join(".semctx/context-packs").symlink_metadata() {
-        Ok(metadata) if metadata.is_dir() => (),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => (),
-        _ => return Err("unsupported context packs workspace entry".into()),
+    if matches!(mode, CaptureMode::SetupBefore(_)) {
+        for path in [".semctx", ".gitmodules"] {
+            if !root
+                .join(path)
+                .symlink_metadata()
+                .is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+            {
+                return Err("setup requires an ordinary uninitialized worktree".into());
+            }
+        }
+        if read(root, ".gitignore")? != ".semctx/\n" {
+            return Err("setup requires the original workspace ignore rule".into());
+        }
+    } else {
+        if !root.join(".semctx").symlink_metadata()?.is_dir() {
+            return Err("expected ordinary initialized worktree".into());
+        }
+        match root.join(".semctx/context-packs").symlink_metadata() {
+            Ok(metadata) if metadata.is_dir() => (),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+            _ => return Err("unsupported context packs workspace entry".into()),
+        }
     }
     let git_root = git(root, &["rev-parse", "--show-toplevel"])?;
     let common = git(
@@ -95,7 +131,16 @@ pub fn capture(root: &Path) -> Result<Value, Box<dyn std::error::Error>> {
     {
         return Err("expected Git worktree rooted at the requested directory".into());
     }
-    let captured = read(root, ".semctx/config.json")?;
+    let captured = match mode {
+        CaptureMode::SetupBefore(policy) => {
+            let default = include_str!("../../../packages/core/src/config-defaults-v1.json");
+            if serde_json::from_str::<Value>(policy)? != serde_json::from_str::<Value>(default)? {
+                return Err("setup requires the default configuration".into());
+            }
+            policy.to_owned()
+        }
+        _ => read(root, ".semctx/config.json")?,
+    };
     let ConfigProjection::Parsed(config) = project_config(&captured) else {
         return Err("unsupported configuration".into());
     };
@@ -109,22 +154,26 @@ pub fn capture(root: &Path) -> Result<Value, Box<dyn std::error::Error>> {
     config["repositoryRoot"] = json!(root.to_str().ok_or("repository root is not UTF-8")?);
     let git_status = git(root, STATUS)?;
     let tracked_patch = git(root, DIFF)?;
-    let status = std::str::from_utf8(&git_status)?
-        .strip_suffix('\0')
-        .ok_or("incomplete Git status")?;
-    let records = status.split('\0').collect::<Vec<_>>();
-    let [oid, branch] = records.as_slice() else {
-        return Err("expected clean Git worktree without upstream".into());
-    };
-    let head = oid
-        .strip_prefix("# branch.oid ")
-        .ok_or("missing Git HEAD")?;
-    if head.len() != 40
-        || !head.bytes().all(|byte| byte.is_ascii_hexdigit())
-        || !branch.starts_with("# branch.head ")
-        || !tracked_patch.is_empty()
-    {
-        return Err("unsupported Git observation".into());
+    match mode {
+        CaptureMode::Ordinary => {
+            semctx_index_publication::observe_publication_git(root, &git_status, &tracked_patch)
+                .map_err(|_| "unsupported Git observation")?;
+        }
+        CaptureMode::SetupBefore(_) => {
+            if !tracked_patch.is_empty()
+                || semctx_index_publication::observe_clean_status(&git_status).is_err()
+            {
+                return Err("setup requires a clean initial Git worktree".into());
+            }
+        }
+        CaptureMode::SetupAfter => {
+            semctx_index_publication::observe_setup_publication_git(
+                root,
+                &git_status,
+                &tracked_patch,
+            )
+            .map_err(|_| "unsupported generated setup changes")?;
+        }
     }
     let mut paths = Vec::new();
     discover(root, root, &mut paths).map_err(|refusal| match refusal {
@@ -137,18 +186,22 @@ pub fn capture(root: &Path) -> Result<Value, Box<dyn std::error::Error>> {
     let mut files = Vec::new();
     let mut candidates = Vec::new();
     for path in &paths {
-        if path.ends_with(".sql") {
-            files.push(json!({"relPath":path,"role":"migration","language":null,"content":read(root,path)?}));
-            candidates.push(json!({"relPath":path,"language":"sql","selectionDecision":"selected","reason":"SELECTED"}));
+        if let Some(selected) = IndexedLanguage::for_path(path) {
+            files.push(json!({"relPath": path, "role": selected.file_role(), "language": null, "content": read(root,path)?}));
+            candidates.push(json!({"relPath": path, "language": selected.name(), "selectionDecision": "selected", "reason": "SELECTED"}));
         } else {
             candidates.push(json!({"relPath":path,"language":language(path),
                 "selectionDecision":"excluded","analysisOutcome":"not_applicable","reason":"LEGACY_UNSUPPORTED_EXTENSION"}));
         }
     }
-    if git(root, STATUS)? != git_status
-        || git(root, DIFF)? != tracked_patch
-        || read(root, ".semctx/config.json")? != captured
-    {
+    let config_changed = match mode {
+        CaptureMode::SetupBefore(_) => !root
+            .join(".semctx")
+            .symlink_metadata()
+            .is_err_and(|error| error.kind() == io::ErrorKind::NotFound),
+        _ => read(root, ".semctx/config.json")? != captured,
+    };
+    if git(root, STATUS)? != git_status || git(root, DIFF)? != tracked_patch || config_changed {
         return Err("observation changed during capture".into());
     }
     let analyzer: Value =

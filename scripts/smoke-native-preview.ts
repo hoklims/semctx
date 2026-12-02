@@ -1,32 +1,92 @@
 import assert from "node:assert/strict";
-import { copyFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
 const source = resolve(import.meta.dir, "..");
-const [previewPath, ...extra] = process.argv.slice(2);
-assert(previewPath && extra.length === 0, "usage: bun scripts/smoke-native-preview.ts <preview-directory>");
-const git = Bun.which("git");
-assert(git, "the SQL preview needs Git");
+const [previewPath, ...options] = process.argv.slice(2);
+const typescript = options.length === 1 && options[0] === "--typescript";
+assert(previewPath && (options.length === 0 || typescript), "usage: bun scripts/smoke-native-preview.ts <preview-directory> [--typescript]");
+const gitExecutable = Bun.which("git");
+assert(gitExecutable, "the native preview needs Git");
+const git = gitExecutable;
 const gitPath = dirname(git);
 const suffix = process.platform === "win32" ? ".exe" : "";
 const cliName = `semctx${suffix}`;
 const mcpName = `semctx-mcp${suffix}`;
+const typescriptName = `semctx-typescript-index${suffix}`;
+const v1Config = join(source, "rust/app-cases/status-configured-but-unindexed.in/fixture-repo/.semctx/config.json");
 const environment = Object.fromEntries(
   Object.entries(process.env).filter(([key]) => !["PATH", "SEMCTX_ROOT"].includes(key.toUpperCase())),
 );
 
-function run(command: string[], cwd: string, path: string, exitCode = 0, input?: string): string {
+function run(command: string[], cwd: string, path: string, exitCode = 0, diagnostic?: string): string {
   const result = Bun.spawnSync(command, {
     cwd,
     env: { ...environment, PATH: path },
-    stdin: input === undefined ? "ignore" : Buffer.from(input),
+    stdin: "ignore",
     stdout: "pipe",
     stderr: "pipe",
     timeout: 30_000,
   });
-  assert.equal(result.exitCode, exitCode, `${command.join(" ")}: ${result.stderr.toString().slice(0, 1000)}`);
+  const stderr = result.stderr.toString();
+  assert.equal(result.exitCode, exitCode, `${command.join(" ")}: ${stderr.slice(0, 1000)}`);
+  if (diagnostic !== undefined) assert.equal(stderr.trimEnd(), diagnostic);
   return result.stdout.toString();
+}
+
+async function exchangeMcp(
+  executable: string, cwd: string, path: string, [initialize, ...followup]: readonly [unknown, ...unknown[]],
+): Promise<string> {
+  const child = Bun.spawn([executable], {
+    cwd, env: { ...environment, PATH: path }, stdin: "pipe", stdout: "pipe", stderr: "ignore",
+  });
+  const reader = child.stdout.getReader();
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  let expired = false;
+  const deadline = setTimeout(() => {
+    expired = true;
+    if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+    void reader.cancel().catch(() => undefined);
+  }, 30_000);
+  let output = "";
+  let bytes = 0;
+  let sentTool = false;
+  let inputClosed = false;
+  async function send(messages: readonly unknown[]): Promise<void> {
+    await child.stdin.write(messages.map((message) => JSON.stringify(message) + "\n").join(""));
+    await child.stdin.flush();
+  }
+  try {
+    await send([initialize]);
+    while (true) {
+      const next = await reader.read();
+      if (next.done) break;
+      bytes += next.value.byteLength;
+      assert(bytes <= 64 * 1024, "packaged MCP exceeded the smoke stdout limit");
+      output += decoder.decode(next.value, { stream: true });
+      const lines = output.split("\n");
+      if (!sentTool && lines.length > 1) {
+        assert.equal(field(JSON.parse(lines[0]!), "id"), 1);
+        await send(followup);
+        sentTool = true;
+      }
+      if (!inputClosed && lines.length > 2) {
+        assert.equal(field(JSON.parse(lines[1]!), "id"), 2);
+        await child.stdin.end();
+        inputClosed = true;
+      }
+    }
+    const exitCode = await child.exited;
+    assert(!expired, "packaged MCP exceeded the smoke deadline");
+    assert.equal(exitCode, 0, "packaged MCP did not exit successfully");
+    return output + decoder.decode();
+  } finally {
+    clearTimeout(deadline);
+    if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+    await reader.cancel().catch(() => undefined);
+    await child.exited;
+  }
 }
 
 function field(value: unknown, ...path: string[]): unknown {
@@ -37,6 +97,62 @@ function field(value: unknown, ...path: string[]): unknown {
   return value;
 }
 
+function initializeGit(repository: string, inputs: string[]): void {
+  run([git, "init", "-q"], repository, gitPath);
+  run([git, "config", "core.autocrlf", "false"], repository, gitPath);
+  run([git, "add", "-f", "--", ...inputs], repository, gitPath);
+  run([git, "-c", "user.name=Preview", "-c", "user.email=preview@example.invalid", "commit", "-qm", "fixture"], repository, gitPath);
+}
+
+function observePublishedIndex(workspace: string) {
+  const entries = readdirSync(workspace).sort();
+  const bytes = (file: string) => entries.includes(file) ? readFileSync(join(workspace, file)) : null;
+  return {
+    entries,
+    database: bytes("semctx.db"),
+    journals: ["-journal", "-wal", "-shm"].map((suffix) => bytes("semctx.db" + suffix)),
+    verification: bytes("verification-state.json"),
+  };
+}
+
+function verifyTypescriptAuthority(installed: string, temporary: string): void {
+  const repository = join(temporary, "typescript-repository");
+  const workspace = join(repository, ".semctx");
+  mkdirSync(workspace, { recursive: true });
+  mkdirSync(join(repository, "src"));
+  copyFileSync(v1Config, join(workspace, "config.json"));
+  writeFileSync(join(repository, ".gitignore"), ".semctx/\n");
+  writeFileSync(join(repository, "src/cart.ts"), "export interface CartTotal {\n  subtotalCents: number;\n  taxCents: number;\n}\nexport function computeCartTotal(subtotalCents: number, taxCents: number): CartTotal {\n  return { subtotalCents, taxCents };\n}\n");
+  writeFileSync(join(repository, "src/symbol.ts"), "export function oldSymbol(): number {\n  // original comment\n  return 1;\n}\n");
+  initializeGit(repository, [".gitignore", "src"]);
+  const caseMode = existsSync(join(repository, "SRC")) ? "case-insensitive" : "case-sensitive";
+  const compiler = join(installed, typescriptName);
+  const cli = join(installed, cliName);
+
+  for (const previousIndex of [false, true]) {
+    if (previousIndex) {
+      const reference: unknown = JSON.parse(run([
+        process.execPath, join(source, "apps/cli/src/index.ts"), "index", "--record", "--json",
+      ], repository, gitPath));
+      assert.equal(field(reference, "verification", "recorded"), true);
+      assert.equal(field(reference, "verification", "report", "verdict"), "PASS");
+    }
+    const before = observePublishedIndex(workspace);
+    assert.equal(before.database !== null, previousIndex);
+    assert.equal(before.verification !== null, previousIndex);
+    const snapshot: unknown = JSON.parse(run([compiler, "analyze-preview-snapshot", caseMode, repository], repository, gitPath));
+    const nodes = field(snapshot, "rows", "graph", "nodes");
+    assert(Array.isArray(nodes) && nodes.some((node: unknown) => field(node, "name") === "computeCartTotal"));
+    assert.deepEqual(observePublishedIndex(workspace), before);
+    for (const flags of [["--json"], ["--record", "--json"]]) {
+      assert.equal(run([cli, "index", ...flags], repository, gitPath, 2,
+        "semctx: command or repository outside native preview scope"), "");
+      assert.deepEqual(observePublishedIndex(workspace), before);
+    }
+  }
+  console.log("TypeScript preview smoke passed: standalone snapshot and publication refusals with and without a baseline");
+}
+
 const temporary = realpathSync(mkdtempSync(join(tmpdir(), "semctx-native-preview-")));
 try {
   const installed = join(temporary, "relocated package");
@@ -45,35 +161,76 @@ try {
   const emptyPath = join(temporary, "empty PATH");
   const workspace = join(repository, ".semctx");
   cpSync(resolve(previewPath), installed, { recursive: true });
-  assert.deepEqual(readdirSync(installed).sort(), ["LICENSE", "NOTICE", cliName, mcpName].sort());
+  const packageMembers = ["LICENSE", "NOTICE", cliName, mcpName];
+  if (typescript) packageMembers.push("package.json", typescriptName, `semctx-r0-probe${suffix}`, "typescript-sdk", "ts-rust-notices");
+  assert.deepEqual(readdirSync(installed).sort(), packageMembers.sort());
   mkdirSync(workspace, { recursive: true });
   mkdirSync(uninitialized);
   mkdirSync(emptyPath);
   assert.equal(Bun.which("bun", { PATH: gitPath, cwd: repository }), null);
+  if (typescript) verifyTypescriptAuthority(installed, temporary);
   const sql = "migrations/0001_create_reservations.sql";
+  const markdown = "docs/reservations.md";
   mkdirSync(join(repository, "migrations"));
+  mkdirSync(join(repository, "docs"));
   copyFileSync(join(source, "examples/sample-typescript-repo", sql), join(repository, sql));
-  copyFileSync(
-    join(source, "rust/app-cases/status-configured-but-unindexed.in/fixture-repo/.semctx/config.json"),
-    join(workspace, "config.json"),
-  );
+  writeFileSync(join(repository, markdown), "# Reservations\n\nCapacity is checked when a reservation is confirmed.\n");
+  copyFileSync(v1Config, join(workspace, "config.json"));
   writeFileSync(join(repository, ".gitignore"), ".semctx/\n");
-  run([git, "init", "-q"], repository, gitPath);
-  run([git, "config", "core.autocrlf", "false"], repository, gitPath);
-  run([git, "add", "-f", "--", ".gitignore", sql], repository, gitPath);
-  run([git, "-c", "user.name=Preview", "-c", "user.email=preview@example.invalid", "commit", "-qm", "schema"], repository, gitPath);
+  initializeGit(repository, [".gitignore", sql, markdown]);
 
   const cli = join(installed, cliName);
   const index: unknown = JSON.parse(run([cli, "index", "--record", "--json"], repository, gitPath));
   assert.equal(field(index, "indexed"), true);
   assert.equal(field(index, "nodeKinds", "migration"), 1);
+  assert.equal(field(index, "nodeKinds", "document"), 1);
   assert.equal(field(index, "verification", "recorded"), true);
   assert.equal(field(index, "verification", "report", "verdict"), "PASS");
-  const state: unknown = JSON.parse(readFileSync(join(workspace, "verification-state.json"), "utf8"));
+  const statePath = join(workspace, "verification-state.json");
+  const cleanStateBytes = readFileSync(statePath);
+  const state: unknown = JSON.parse(cleanStateBytes.toString("utf8"));
   assert.equal(field(state, "verdict"), "PASS");
   assert.equal(field(state, "headCommit"), run([git, "rev-parse", "HEAD"], repository, gitPath).trim());
   const status: unknown = JSON.parse(run([cli, "status", "--json"], repository, gitPath));
   assert.equal(field(status, "verdict"), "FRESH");
+
+  const cleanSchema = readFileSync(join(repository, sql), "utf8");
+  const dirtySchema = cleanSchema.replace("capacity INTEGER NOT NULL CHECK", "capacity INTEGER NOT NULL DEFAULT 0 CHECK");
+  assert.notEqual(dirtySchema, cleanSchema);
+  writeFileSync(join(repository, sql), dirtySchema);
+  const dirtyIndex: unknown = JSON.parse(run([cli, "index", "--record", "--json"], repository, gitPath));
+  assert.equal(field(dirtyIndex, "verification", "recorded"), true);
+  assert.equal(field(dirtyIndex, "nodeKinds", "migration"), 1);
+  assert.equal(field(dirtyIndex, "nodeKinds", "document"), 1);
+  const dirtyReport = field(dirtyIndex, "verification", "report");
+  assert.equal(field(dirtyReport, "verdict"), "PASS");
+  assert.deepEqual(field(dirtyReport, "changedFiles"), [sql]);
+  const dirtyStateBytes = readFileSync(statePath);
+  const dirtyState: unknown = JSON.parse(dirtyStateBytes.toString("utf8"));
+  const sha256 = /^sha256:[0-9a-f]{64}$/;
+  assert.notDeepEqual(dirtyStateBytes, cleanStateBytes);
+  assert.equal(field(dirtyState, "headCommit"), field(state, "headCommit"));
+  const indexStateHash = field(dirtyState, "indexStateHash");
+  assert.match(String(indexStateHash), sha256);
+  assert.equal(indexStateHash, field(state, "indexStateHash"));
+  for (const hash of ["analyzedSourceHash", "workingStateHash", "contentStateHash"]) {
+    assert.match(String(field(dirtyState, hash)), sha256);
+    assert.notEqual(field(dirtyState, hash), field(state, hash));
+  }
+  const recordedAt = field(dirtyState, "recordedAt");
+  assert.match(String(recordedAt), /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+  assert.equal(recordedAt, field(dirtyIndex, "freshnessSeal", "indexedAt"));
+  assert.equal(field(dirtyState, "verdict"), field(dirtyReport, "verdict"));
+  const dirtyStatus: unknown = JSON.parse(run([cli, "status", "--json"], repository, gitPath));
+  assert.equal(field(dirtyStatus, "verdict"), "DIRTY_KNOWN");
+  assert.deepEqual(field(dirtyStatus, "reasons"), ["WORKING_TREE_DIRTY"]);
+  const dirtyDiffHash = field(dirtyStatus, "freshnessSeal", "workingDiffHash");
+  assert.match(String(dirtyDiffHash), sha256);
+  assert.notEqual(dirtyDiffHash, field(status, "freshnessSeal", "workingDiffHash"));
+  assert.equal(dirtyDiffHash, field(dirtyIndex, "freshnessSeal", "workingDiffHash"));
+  const verification = run([cli, "verify", "diff", "--json"], repository, gitPath);
+  assert.equal(verification, JSON.stringify(dirtyReport, null, 2) + "\n");
+  assert.deepEqual(readFileSync(statePath), dirtyStateBytes);
 
   const request = [
     { jsonrpc: "2.0", id: 1, method: "initialize", params: {
@@ -83,8 +240,8 @@ try {
     { jsonrpc: "2.0", id: 2, method: "tools/call", params: {
       name: "semctx_control_status", arguments: { repositoryRoot: uninitialized },
     } },
-  ].map((message) => JSON.stringify(message)).join("\n") + "\n";
-  const mcpOutput = run([join(installed, mcpName)], uninitialized, emptyPath, 0, request).trimEnd();
+  ] as const;
+  const mcpOutput = (await exchangeMcp(join(installed, mcpName), uninitialized, emptyPath, request)).trimEnd();
   assert(mcpOutput, "packaged MCP emitted no stdio responses");
   const replies = mcpOutput.split("\n").map((line): unknown => JSON.parse(line));
   assert.equal(replies.length, 2);
@@ -94,7 +251,7 @@ try {
   assert.equal(field(replies[1], "id"), 2);
   assert.equal(field(replies[1], "result", "structuredContent", "verdict"), "UNSEALED");
   assert.deepEqual(field(replies[1], "result", "structuredContent", "reasons"), ["REPOSITORY_NOT_INITIALIZED"]);
-  console.log(`Native preview smoke passed on ${process.platform}/${process.arch}: first SQL record, fresh status, MCP control status`);
+  console.log(`Native preview smoke passed on ${process.platform}/${process.arch}: first SQL and Markdown record, fresh status, dirty SQL record and verification, MCP control status`);
 } finally {
   rmSync(temporary, { recursive: true, force: true });
 }

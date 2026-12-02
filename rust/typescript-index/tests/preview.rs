@@ -35,3 +35,38 @@ fn refuses_linked_preview_assets() {
     std::os::unix::fs::symlink(external.path(), root.join("typescript-sdk")).expect("SDK link");
     assert!(refusal(root).contains("expected real preview SDK directory"));
 }
+
+#[cfg(unix)]
+#[test]
+fn installed_symlink_resolves_assets_next_to_the_executable() {
+    let installation = tempfile::tempdir().expect("installation directory");
+    let package = installation.path().join("package");
+    let bin = installation.path().join(".bin");
+    fs::create_dir(&package).expect("package directory");
+    fs::create_dir(&bin).expect("bin directory");
+    let executable = package.join("semctx-typescript-index");
+    fs::copy(env!("CARGO_BIN_EXE_semctx-typescript-index"), &executable).expect("preview binary");
+    let alias = bin.join("semctx-typescript-index");
+    std::os::unix::fs::symlink(&executable, &alias).expect("installed executable link");
+    fs::write(package.join("semctx-r0-probe"), "inert fixture").expect("compiler fixture");
+    let sdk_directory = package.join("typescript-sdk");
+    fs::create_dir(&sdk_directory).expect("preview SDK directory");
+    fs::write(
+        sdk_directory.join("sdk-input.json"),
+        "foreign SDK descriptor",
+    )
+    .expect("SDK fixture");
+
+    let output = std::process::Command::new(alias)
+        .args(["analyze-preview-snapshot", "case-sensitive"])
+        .arg(installation.path())
+        .output()
+        .expect("installed preview starts");
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    let diagnostic = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        diagnostic.contains("preview SDK digest mismatch"),
+        "{diagnostic}"
+    );
+}

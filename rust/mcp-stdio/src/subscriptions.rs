@@ -47,7 +47,7 @@ impl Subscriptions {
         })
     }
 
-    pub(super) fn cancel(&mut self, id: &Value) {
-        self.active.remove(&id.to_string());
+    pub(super) fn cancel(&mut self, id: &Value) -> bool {
+        self.active.remove(&id.to_string())
     }
 }

@@ -1,4 +1,4 @@
-use crate::facts::{Refusal, discover_sql_facts};
+use crate::facts::{Refusal, discover_facts};
 use crate::{acquire, publication_metadata, sidecar, snapshot};
 use semctx_canonical::{canonical_json, digest_canonical};
 use serde_json::json;
@@ -34,7 +34,7 @@ fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
         Some("acquire") if args.next().is_none() => {
             println!("{}", canonical_json(&acquire::capture(Path::new(&root))?)?);
         }
-        Some("facts") if args.next().is_none() => match discover_sql_facts(Path::new(&root)) {
+        Some("facts") if args.next().is_none() => match discover_facts(Path::new(&root)) {
             Ok(facts) => println!("{}", canonical_json(&facts)?),
             Err(Refusal::Conflict(id)) => {
                 eprintln!(

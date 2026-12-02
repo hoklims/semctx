@@ -1,5 +1,1331 @@
 [
   {
+    "name": "semctx_verify_change",
+    "title": "Verify a change (impact + verdict)",
+    "description": "PRIMARY TOOL. Analyse a unified git diff (or the current one if omitted) for its semantic blast radius: impacted symbols, exported contracts and annotated invariants at risk, the tests that cover the changed code, touched contradictions, unknowns, and a PASS/WARN/BLOCK verdict with findings — each traced to file+line evidence. Deterministic: no LLM, no network. Use this before committing a change.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "repositoryRoot": {
+          "description": "absolute repository root; required on every call so plugin-cache launch directories cannot become implicit targets",
+          "type": "string",
+          "minLength": 1
+        },
+        "gitDiff": {
+          "description": "a unified diff; if omitted, the current 'git diff HEAD' is used",
+          "type": "string"
+        }
+      },
+      "required": [
+        "repositoryRoot"
+      ]
+    },
+    "outputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "analysisAdmission": {
+          "description": "Opt-in qualified static analysis admission; independent freshness, coverage and runtime proof obligations.",
+          "type": "object",
+          "properties": {
+            "schemaVersion": {
+              "type": "number",
+              "const": 1
+            },
+            "profile": {
+              "type": "string",
+              "const": "public-monorepo-static-v1"
+            },
+            "status": {
+              "type": "string",
+              "enum": [
+                "admitted",
+                "rejected"
+              ]
+            },
+            "identity": {
+              "type": "object",
+              "properties": {
+                "source": {
+                  "type": "string",
+                  "pattern": "^sha256:[a-f0-9]{64}$"
+                },
+                "sourceCommits": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "pattern": "^(?:[a-f0-9]{40}|[a-f0-9]{64})$"
+                  }
+                },
+                "baseCommit": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "pattern": "^(?:[a-f0-9]{40}|[a-f0-9]{64})$"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "diff": {
+                  "type": "string",
+                  "pattern": "^sha256:[a-f0-9]{64}$"
+                },
+                "config": {
+                  "type": "string",
+                  "pattern": "^sha256:[a-f0-9]{64}$"
+                },
+                "analyzer": {
+                  "type": "string",
+                  "pattern": "^sha256:[a-f0-9]{64}$"
+                },
+                "indexSnapshot": {
+                  "type": "string",
+                  "pattern": "^sha256:[a-f0-9]{64}$"
+                }
+              },
+              "required": [
+                "source",
+                "sourceCommits",
+                "baseCommit",
+                "diff",
+                "config",
+                "analyzer",
+                "indexSnapshot"
+              ],
+              "additionalProperties": false
+            },
+            "binding": {
+              "type": "object",
+              "properties": {
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "valid",
+                    "invalid",
+                    "absent"
+                  ]
+                },
+                "reasons": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              },
+              "required": [
+                "status",
+                "reasons"
+              ],
+              "additionalProperties": false
+            },
+            "indexFreshness": {
+              "type": "object",
+              "properties": {
+                "verdict": {
+                  "type": "string",
+                  "enum": [
+                    "FRESH",
+                    "DIRTY_KNOWN",
+                    "STALE",
+                    "UNSEALED"
+                  ]
+                },
+                "reasons": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              },
+              "required": [
+                "verdict",
+                "reasons"
+              ],
+              "additionalProperties": false
+            },
+            "checkFreshness": {
+              "type": "object",
+              "properties": {
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "current",
+                    "changed"
+                  ]
+                },
+                "reasons": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              },
+              "required": [
+                "status",
+                "reasons"
+              ],
+              "additionalProperties": false
+            },
+            "controlFreshness": {
+              "type": "object",
+              "properties": {
+                "verdict": {
+                  "type": "string",
+                  "enum": [
+                    "FRESH",
+                    "DIRTY_KNOWN",
+                    "STALE",
+                    "UNSEALED"
+                  ]
+                },
+                "reasons": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              },
+              "required": [
+                "verdict",
+                "reasons"
+              ],
+              "additionalProperties": false
+            },
+            "repositoryCoverage": {
+              "type": "object",
+              "properties": {
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "complete",
+                    "partial",
+                    "insufficient"
+                  ]
+                },
+                "files": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "path": {
+                        "type": "string"
+                      },
+                      "status": {
+                        "type": "string",
+                        "enum": [
+                          "analyzed",
+                          "excluded",
+                          "unsupported",
+                          "failed",
+                          "missing"
+                        ]
+                      },
+                      "reasons": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      }
+                    },
+                    "required": [
+                      "path",
+                      "status",
+                      "reasons"
+                    ],
+                    "additionalProperties": false
+                  }
+                }
+              },
+              "required": [
+                "status",
+                "files"
+              ],
+              "additionalProperties": false
+            },
+            "changeCoverage": {
+              "type": "object",
+              "properties": {
+                "expected": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "analyzed": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "files": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "path": {
+                        "type": "string"
+                      },
+                      "status": {
+                        "type": "string",
+                        "enum": [
+                          "analyzed",
+                          "excluded",
+                          "unsupported",
+                          "failed",
+                          "missing"
+                        ]
+                      },
+                      "reasons": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      }
+                    },
+                    "required": [
+                      "path",
+                      "status",
+                      "reasons"
+                    ],
+                    "additionalProperties": false
+                  }
+                }
+              },
+              "required": [
+                "expected",
+                "analyzed",
+                "files"
+              ],
+              "additionalProperties": false
+            },
+            "reasons": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "limitations": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "proofObligations": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "string",
+                    "const": "not_observed"
+                  },
+                  "observation": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "id",
+                  "status",
+                  "observation"
+                ],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": [
+            "schemaVersion",
+            "profile",
+            "status",
+            "identity",
+            "binding",
+            "indexFreshness",
+            "checkFreshness",
+            "controlFreshness",
+            "repositoryCoverage",
+            "changeCoverage",
+            "reasons",
+            "limitations",
+            "proofObligations"
+          ],
+          "additionalProperties": false
+        },
+        "schemaVersion": {
+          "description": "Verify-report schema version.",
+          "type": "number",
+          "const": 1
+        },
+        "verdict": {
+          "description": "Overall deterministic verdict.",
+          "type": "string",
+          "enum": [
+            "PASS",
+            "WARN",
+            "BLOCK"
+          ]
+        },
+        "base": {
+          "description": "Requested base ref, if any.",
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "head": {
+          "description": "Analyzed head commit.",
+          "type": "string"
+        },
+        "mergeBase": {
+          "description": "Resolved merge-base commit.",
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "range": {
+          "description": "Human-readable analyzed Git range.",
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "changedFiles": {
+          "description": "Changed repository files.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "changedSymbols": {
+          "description": "Changed symbols.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "description": "Stable symbol identifier.",
+                "type": "string"
+              },
+              "name": {
+                "description": "Symbol name.",
+                "type": "string"
+              },
+              "kind": {
+                "description": "Symbol kind.",
+                "type": "string"
+              },
+              "file": {
+                "description": "Optional repository-relative file.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "name",
+              "kind"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "impactedContracts": {
+          "description": "Impacted contract claims.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "statement": {
+                "description": "Claim statement.",
+                "type": "string"
+              },
+              "kind": {
+                "description": "Claim kind.",
+                "type": "string"
+              },
+              "verificationStatus": {
+                "description": "Claim verification status.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "statement",
+              "kind",
+              "verificationStatus"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "impactedInvariants": {
+          "description": "Impacted invariant claims.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "statement": {
+                "description": "Claim statement.",
+                "type": "string"
+              },
+              "kind": {
+                "description": "Claim kind.",
+                "type": "string"
+              },
+              "verificationStatus": {
+                "description": "Claim verification status.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "statement",
+              "kind",
+              "verificationStatus"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "recommendedTests": {
+          "description": "Recommended tests.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "description": "Test name.",
+                "type": "string"
+              },
+              "file": {
+                "description": "Optional test file.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "name"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "contradictions": {
+          "description": "Contradicted or deprecated claims.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "statement": {
+                "description": "Claim statement.",
+                "type": "string"
+              },
+              "kind": {
+                "description": "Claim kind.",
+                "type": "string"
+              },
+              "verificationStatus": {
+                "description": "Claim verification status.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "statement",
+              "kind",
+              "verificationStatus"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "unknowns": {
+          "description": "Remaining analysis unknowns.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "findings": {
+          "description": "Verification findings.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "rule": {
+                "description": "Triggered blocking-rule identifier.",
+                "type": "string"
+              },
+              "tier": {
+                "description": "Rule enforcement tier.",
+                "type": "string",
+                "enum": [
+                  "strict",
+                  "advisory"
+                ]
+              },
+              "severity": {
+                "description": "Finding severity.",
+                "type": "string",
+                "enum": [
+                  "warn",
+                  "block"
+                ]
+              },
+              "message": {
+                "description": "Finding explanation.",
+                "type": "string"
+              },
+              "nodeIds": {
+                "description": "Repository nodes supporting the finding.",
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "locations": {
+                "description": "Concrete source locations.",
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "file": {
+                      "description": "Repository-relative file.",
+                      "type": "string"
+                    },
+                    "line": {
+                      "description": "Optional source line.",
+                      "type": "integer",
+                      "exclusiveMinimum": 0,
+                      "maximum": 9007199254740991
+                    }
+                  },
+                  "required": [
+                    "file"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            },
+            "required": [
+              "rule",
+              "tier",
+              "severity",
+              "message",
+              "nodeIds",
+              "locations"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "impactedConsumers": {
+          "description": "Optional consumer impact details.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "symbol": {
+                "description": "Impacted exported symbol.",
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "description": "Stable symbol identifier.",
+                    "type": "string"
+                  },
+                  "name": {
+                    "description": "Symbol name.",
+                    "type": "string"
+                  },
+                  "kind": {
+                    "description": "Symbol kind.",
+                    "type": "string"
+                  },
+                  "file": {
+                    "description": "Optional repository-relative file.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "id",
+                  "name",
+                  "kind"
+                ],
+                "additionalProperties": false
+              },
+              "consumers": {
+                "description": "In-repository consumers.",
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "description": "Stable symbol identifier.",
+                      "type": "string"
+                    },
+                    "name": {
+                      "description": "Symbol name.",
+                      "type": "string"
+                    },
+                    "kind": {
+                      "description": "Symbol kind.",
+                      "type": "string"
+                    },
+                    "file": {
+                      "description": "Optional repository-relative file.",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "name",
+                    "kind"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            },
+            "required": [
+              "symbol",
+              "consumers"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "coChangedFiles": {
+          "description": "Optional historical co-change signal.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "file": {
+                "description": "Changed file.",
+                "type": "string"
+              },
+              "coChanged": {
+                "description": "Historical co-change evidence.",
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "file": {
+                      "description": "Historically co-changing file.",
+                      "type": "string"
+                    },
+                    "commits": {
+                      "description": "Supporting commit count.",
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    }
+                  },
+                  "required": [
+                    "file",
+                    "commits"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            },
+            "required": [
+              "file",
+              "coChanged"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "summary": {
+          "description": "Finding counts.",
+          "type": "object",
+          "properties": {
+            "blockCount": {
+              "description": "Blocking finding count.",
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "warnCount": {
+              "description": "Warning finding count.",
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": [
+            "blockCount",
+            "warnCount"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "verdict",
+        "base",
+        "head",
+        "mergeBase",
+        "range",
+        "changedFiles",
+        "changedSymbols",
+        "impactedContracts",
+        "impactedInvariants",
+        "recommendedTests",
+        "contradictions",
+        "unknowns",
+        "findings",
+        "summary"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "_meta": {
+      "ui": {
+        "visibility": [
+          "model"
+        ]
+      }
+    }
+  },
+  {
+    "name": "semctx_inspect",
+    "title": "Inspect the repository graph",
+    "description": "Inspect the deterministic repository graph around a query: matched nodes, related claims (by authority), relations, contradictory/deprecated sources (non-normative), and files to read.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "repositoryRoot": {
+          "description": "absolute repository root; required on every call so plugin-cache launch directories cannot become implicit targets",
+          "type": "string",
+          "minLength": 1
+        },
+        "query": {
+          "description": "symbol name, capability slug, or free text",
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "description": "restrict the search to a node kind",
+          "type": "string",
+          "enum": [
+            "symbol",
+            "capability",
+            "invariant",
+            "contract",
+            "test",
+            "document",
+            "any"
+          ]
+        }
+      },
+      "required": [
+        "repositoryRoot",
+        "query"
+      ]
+    },
+    "outputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "query": {
+          "description": "Original inspection query.",
+          "type": "string"
+        },
+        "kind": {
+          "description": "Applied inspection kind.",
+          "type": "string",
+          "enum": [
+            "symbol",
+            "capability",
+            "invariant",
+            "contract",
+            "test",
+            "document",
+            "any"
+          ]
+        },
+        "matchedNodes": {
+          "description": "Matching repository nodes.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "description": "Stable repository-node identifier.",
+                "type": "string"
+              },
+              "kind": {
+                "description": "Repository node kind.",
+                "type": "string",
+                "enum": [
+                  "repository",
+                  "package",
+                  "module",
+                  "symbol",
+                  "type",
+                  "function",
+                  "class",
+                  "interface",
+                  "enum",
+                  "test",
+                  "migration",
+                  "document",
+                  "contract",
+                  "invariant",
+                  "capability",
+                  "bounded_context",
+                  "decision",
+                  "risk",
+                  "external_integration"
+                ]
+              },
+              "name": {
+                "description": "Human-readable node name.",
+                "type": "string"
+              },
+              "filePath": {
+                "description": "Optional repository-relative file path.",
+                "type": "string"
+              },
+              "boundedContext": {
+                "description": "Optional bounded-context identifier.",
+                "type": "string"
+              },
+              "exported": {
+                "description": "Whether the node is exported.",
+                "type": "boolean"
+              },
+              "evidence": {
+                "description": "Evidence supporting the node.",
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "filePath": {
+                      "description": "Repository-relative evidence file path.",
+                      "type": "string"
+                    },
+                    "startLine": {
+                      "description": "Optional first evidence line.",
+                      "type": "integer",
+                      "exclusiveMinimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    "endLine": {
+                      "description": "Optional last evidence line.",
+                      "type": "integer",
+                      "exclusiveMinimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    "sourceKind": {
+                      "description": "Kind of source that carries the evidence.",
+                      "type": "string",
+                      "enum": [
+                        "code",
+                        "test",
+                        "document",
+                        "git",
+                        "runtime",
+                        "manual"
+                      ]
+                    },
+                    "excerpt": {
+                      "description": "Optional source excerpt.",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "filePath",
+                    "sourceKind"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "tags": {
+                "description": "Node tags.",
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "metadata": {
+                "description": "Open scalar metadata emitted by repository analyzers.",
+                "type": "object",
+                "propertyNames": {
+                  "type": "string"
+                },
+                "additionalProperties": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "boolean"
+                    }
+                  ]
+                }
+              }
+            },
+            "required": [
+              "id",
+              "kind",
+              "name",
+              "evidence",
+              "tags",
+              "metadata"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "relatedClaims": {
+          "description": "Claims related to matched nodes.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "description": "Stable claim identifier.",
+                "type": "string"
+              },
+              "kind": {
+                "description": "Claim kind.",
+                "type": "string",
+                "enum": [
+                  "contract",
+                  "invariant",
+                  "decision",
+                  "capability",
+                  "behavior",
+                  "risk",
+                  "ownership",
+                  "deprecation",
+                  "assumption"
+                ]
+              },
+              "statement": {
+                "description": "Claim statement.",
+                "type": "string"
+              },
+              "subjectNodeIds": {
+                "description": "Repository nodes governed by the claim.",
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "evidenceIds": {
+                "description": "Evidence identifiers supporting the claim.",
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "authority": {
+                "description": "Authority score.",
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1
+              },
+              "freshness": {
+                "description": "Freshness score.",
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1
+              },
+              "confidence": {
+                "description": "Confidence score.",
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1
+              },
+              "verificationStatus": {
+                "description": "Claim verification status.",
+                "type": "string",
+                "enum": [
+                  "unverified",
+                  "inferred",
+                  "documented",
+                  "tested",
+                  "statically_verified",
+                  "runtime_verified",
+                  "contradicted",
+                  "deprecated"
+                ]
+              },
+              "validFrom": {
+                "description": "Optional validity start.",
+                "type": "string"
+              },
+              "validUntil": {
+                "description": "Optional validity end.",
+                "type": "string"
+              },
+              "tags": {
+                "description": "Claim tags.",
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": [
+              "id",
+              "kind",
+              "statement",
+              "subjectNodeIds",
+              "evidenceIds",
+              "authority",
+              "freshness",
+              "confidence",
+              "verificationStatus",
+              "tags"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "relations": {
+          "description": "Relations touching matched nodes.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "from": {
+                "description": "Source node identifier.",
+                "type": "string"
+              },
+              "fromName": {
+                "description": "Source node name.",
+                "type": "string"
+              },
+              "kind": {
+                "description": "Repository edge kind.",
+                "type": "string"
+              },
+              "to": {
+                "description": "Target node identifier.",
+                "type": "string"
+              },
+              "toName": {
+                "description": "Target node name.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "from",
+              "fromName",
+              "kind",
+              "to",
+              "toName"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "contradictions": {
+          "description": "Contradicted or deprecated related claims.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "description": "Stable claim identifier.",
+                "type": "string"
+              },
+              "kind": {
+                "description": "Claim kind.",
+                "type": "string",
+                "enum": [
+                  "contract",
+                  "invariant",
+                  "decision",
+                  "capability",
+                  "behavior",
+                  "risk",
+                  "ownership",
+                  "deprecation",
+                  "assumption"
+                ]
+              },
+              "statement": {
+                "description": "Claim statement.",
+                "type": "string"
+              },
+              "subjectNodeIds": {
+                "description": "Repository nodes governed by the claim.",
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "evidenceIds": {
+                "description": "Evidence identifiers supporting the claim.",
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "authority": {
+                "description": "Authority score.",
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1
+              },
+              "freshness": {
+                "description": "Freshness score.",
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1
+              },
+              "confidence": {
+                "description": "Confidence score.",
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1
+              },
+              "verificationStatus": {
+                "description": "Claim verification status.",
+                "type": "string",
+                "enum": [
+                  "unverified",
+                  "inferred",
+                  "documented",
+                  "tested",
+                  "statically_verified",
+                  "runtime_verified",
+                  "contradicted",
+                  "deprecated"
+                ]
+              },
+              "validFrom": {
+                "description": "Optional validity start.",
+                "type": "string"
+              },
+              "validUntil": {
+                "description": "Optional validity end.",
+                "type": "string"
+              },
+              "tags": {
+                "description": "Claim tags.",
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": [
+              "id",
+              "kind",
+              "statement",
+              "subjectNodeIds",
+              "evidenceIds",
+              "authority",
+              "freshness",
+              "confidence",
+              "verificationStatus",
+              "tags"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "evidence": {
+          "description": "Resolved evidence records.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "filePath": {
+                "description": "Repository-relative evidence file path.",
+                "type": "string"
+              },
+              "startLine": {
+                "description": "Optional first evidence line.",
+                "type": "integer",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991
+              },
+              "endLine": {
+                "description": "Optional last evidence line.",
+                "type": "integer",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991
+              },
+              "sourceKind": {
+                "description": "Kind of source that carries the evidence.",
+                "type": "string",
+                "enum": [
+                  "code",
+                  "test",
+                  "document",
+                  "git",
+                  "runtime",
+                  "manual"
+                ]
+              },
+              "excerpt": {
+                "description": "Optional source excerpt.",
+                "type": "string"
+              },
+              "id": {
+                "description": "Stable evidence identifier.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "filePath",
+              "sourceKind",
+              "id"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "filesToRead": {
+          "description": "Repository files justified for reading.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "query",
+        "kind",
+        "matchedNodes",
+        "relatedClaims",
+        "relations",
+        "contradictions",
+        "evidence",
+        "filesToRead"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "_meta": {
+      "ui": {
+        "visibility": [
+          "model"
+        ]
+      }
+    }
+  },
+  {
     "name": "semctx_semantic_check",
     "title": "Check semantic integrity and lifecycle",
     "description": "Read-only versioned semantic check. Reports canonical reason codes for malformed or stale authored state, repository links, active-change pointers, obsolete contracts, and verification baselines. Returns the same report as `semctx semantic check --json`.",

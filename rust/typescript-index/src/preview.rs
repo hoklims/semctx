@@ -1,17 +1,27 @@
-use crate::analyze_typescript_root;
+use crate::{
+    CapturedSources, analyze::observe_typescript, analyze_typescript_root, project_ordinary_value,
+    sidecar::build_sidecar,
+};
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::fs::{File, symlink_metadata};
 use std::io::{Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 const SDK_LIMIT: u64 = 4 * 1024 * 1024;
+const COMPILER_LIMIT: u64 = 128 * 1024 * 1024;
 const SDK_PROVENANCE: &str = include_str!("../../../tools/rust-ts-r0/provenance.json");
 
 #[derive(Deserialize)]
 struct Provenance {
+    composition: Composition,
     sdk: SdkIdentity,
+}
+
+#[derive(Deserialize)]
+struct Composition {
+    compiler_version: String,
 }
 
 #[derive(Deserialize)]
@@ -19,11 +29,91 @@ struct SdkIdentity {
     descriptor_sha256: String,
 }
 
+struct PreviewAssets {
+    compiler: PathBuf,
+    sdk: tempfile::TempPath,
+    dialect: String,
+}
+
 pub fn analyze_typescript_preview(
     root: &Path,
     case_sensitive: bool,
     bundle: &Path,
 ) -> Result<Value, String> {
+    let assets = preview_assets(bundle)?;
+    analyze_typescript_root(root, case_sensitive, &assets.compiler, &assets.sdk)
+}
+
+pub fn analyze_typescript_preview_snapshot(
+    root: &Path,
+    case_sensitive: bool,
+    bundle: &Path,
+) -> Result<Value, String> {
+    observe_typescript_preview_snapshot(root, case_sensitive, bundle).map(|(_, snapshot)| snapshot)
+}
+
+pub fn observe_typescript_preview_snapshot(
+    root: &Path,
+    case_sensitive: bool,
+    bundle: &Path,
+) -> Result<(CapturedSources, Value), String> {
+    let assets = preview_assets(bundle)?;
+    let artifact = compiler_digest(&assets.compiler)?;
+    let (capture, batch) = observe_typescript(root, case_sensitive, &assets.compiler, &assets.sdk)?;
+    let rows = project_ordinary_value(&batch)?;
+    let (sidecar, analysis_input_hash) =
+        build_sidecar(&capture, &batch, &assets.dialect, &artifact)?;
+    let repository = sidecar["scope"]["repositoryIdentity"]
+        .as_str()
+        .ok_or("missing TypeScript repository identity")?;
+    let workspace = workspace_projection(repository, capture.package.as_deref(), &rows)?;
+    Ok((
+        capture,
+        json!({"rows": rows, "sidecar": sidecar, "workspace": workspace, "analysisInputHash": analysis_input_hash}),
+    ))
+}
+
+fn workspace_projection(
+    repository: &str,
+    package: Option<&str>,
+    rows: &Value,
+) -> Result<Value, String> {
+    let mut workspace = json!({"schemaVersion": 1, "repositoryId": repository, "nodes": [], "edges": [], "candidates": [], "diagnostics": []});
+    let Some(package) = package else {
+        return Ok(workspace);
+    };
+    let evidence = json!([{"manifestPath": "package.json", "field": "name", "value": package}]);
+    workspace["nodes"] = json!([{"id": "workspace:.", "kind": "package", "root": ".", "identity": package, "evidence": evidence}]);
+    let mut edges = Vec::new();
+    for node in rows["graph"]["nodes"]
+        .as_array()
+        .ok_or("missing TypeScript graph nodes")?
+    {
+        if matches!(node["kind"].as_str(), Some("module" | "test")) {
+            let id = node["id"]
+                .as_str()
+                .ok_or("missing TypeScript workspace member id")?;
+            edges.push(json!({"id": format!("contained_in_workspace:{id}->workspace:."), "kind": "contained_in_workspace", "from": id, "to": "workspace:.", "evidence": evidence}));
+        }
+    }
+    edges.push(json!({"id": format!("workspace_member_of:workspace:.->{repository}"), "kind": "workspace_member_of", "from": "workspace:.", "to": repository, "evidence": evidence}));
+    workspace["edges"] = json!(edges);
+    Ok(workspace)
+}
+
+fn compiler_digest(path: &Path) -> Result<String, String> {
+    let mut digest = Sha256::new();
+    let file = File::open(path).map_err(|error| error.to_string())?;
+    if std::io::copy(&mut file.take(COMPILER_LIMIT + 1), &mut digest)
+        .map_err(|error| error.to_string())?
+        > COMPILER_LIMIT
+    {
+        return Err("preview compiler exceeds identity limit".into());
+    }
+    Ok(format!("sha256:{:x}", digest.finalize()))
+}
+
+fn preview_assets(bundle: &Path) -> Result<PreviewAssets, String> {
     let compiler = bundle.join(format!("semctx-r0-probe{}", std::env::consts::EXE_SUFFIX));
     let metadata = symlink_metadata(&compiler)
         .map_err(|error| format!("preview compiler unavailable: {error}"))?;
@@ -59,6 +149,9 @@ pub fn analyze_typescript_preview(
     captured
         .write_all(&bytes)
         .map_err(|error| error.to_string())?;
-    let captured = captured.into_temp_path();
-    analyze_typescript_root(root, case_sensitive, &compiler, &captured)
+    Ok(PreviewAssets {
+        compiler,
+        sdk: captured.into_temp_path(),
+        dialect: pinned.composition.compiler_version,
+    })
 }

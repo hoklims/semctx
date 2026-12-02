@@ -5,7 +5,10 @@ use std::path::Path;
 use std::process::{Command, Output};
 use std::time::Duration;
 
-pub use capture::command_output;
+pub use capture::{
+    await_start_ack, command_output, command_output_with_start_ack,
+    command_output_with_start_ack_cancellable,
+};
 
 #[cfg(unix)]
 thread_local! {
@@ -41,7 +44,10 @@ const GIT_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub fn git_output(root: &Path, args: &[&str], max_stream_bytes: usize) -> io::Result<Output> {
     let mut command = Command::new("git");
-    command.current_dir(root).args(args);
+    command
+        .current_dir(root)
+        .arg("--no-optional-locks")
+        .args(args);
     for (name, _) in std::env::vars_os() {
         let uppercase = name.to_string_lossy().to_ascii_uppercase();
         if uppercase == "GIT" || uppercase.starts_with("GIT_") || uppercase.starts_with("GCM_") {
@@ -122,6 +128,27 @@ mod tests {
                 println!("pgid={leader} pid={pid}");
                 return;
             }
+            "ack" => {
+                if await_start_ack().is_err() {
+                    std::process::exit(8);
+                }
+                println!("ack-started");
+                return;
+            }
+            "cancel-parent" => {
+                await_start_ack().unwrap();
+                let _lock = cancellation_lock("parent.lock");
+                let mut descendant = fixture_command("cancel-descendant").spawn().unwrap();
+                descendant.wait().unwrap();
+                return;
+            }
+            "cancel-descendant" => {
+                let _lock = cancellation_lock("descendant.lock");
+                let root = std::env::var_os("SEMCTX_OBSERVATION_CANCEL_DIR").unwrap();
+                std::fs::write(Path::new(&root).join("running"), "").unwrap();
+                std::thread::sleep(Duration::from_secs(30));
+                return;
+            }
             "stdin" => {
                 let mut bytes = Vec::new();
                 io::stdin().read_to_end(&mut bytes).unwrap();
@@ -149,6 +176,19 @@ mod tests {
             _ => panic!("unknown child fixture"),
         }
         std::thread::sleep(Duration::from_secs(30));
+    }
+
+    fn cancellation_lock(name: &str) -> std::fs::File {
+        let root = std::env::var_os("SEMCTX_OBSERVATION_CANCEL_DIR").unwrap();
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(Path::new(&root).join(name))
+            .unwrap();
+        file.lock().unwrap();
+        file
     }
 
     fn fixture_command(name: &str) -> Command {
@@ -218,5 +258,125 @@ mod tests {
     fn nested_scope_inherits_only_the_verified_leaders_group() {
         let output = observe_fixture("scoped", Duration::from_secs(10), 4096).unwrap();
         assert!(output.status.success(), "{:?}", output);
+    }
+    #[test]
+    fn only_a_supervised_acknowledgement_releases_the_waiting_process() {
+        let no_ack = observe_fixture("ack", Duration::from_secs(5), 4096).unwrap();
+        assert_eq!(no_ack.status.code(), Some(8));
+        assert!(!String::from_utf8_lossy(&no_ack.stdout).contains("ack-started"));
+
+        let ack = command_output_with_start_ack(
+            &mut fixture_command("ack"),
+            Duration::from_secs(5),
+            4096,
+        )
+        .unwrap();
+        assert!(ack.status.success(), "{ack:?}");
+        assert!(String::from_utf8_lossy(&ack.stdout).contains("ack-started"));
+    }
+    #[test]
+    fn observing_status_keeps_the_git_index_bytes_unchanged() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let git = |args: &[&str]| {
+            let output = Command::new("git")
+                .current_dir(root)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", root.join(".git/nonexistent-config"))
+                .env("GIT_OPTIONAL_LOCKS", "1")
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{args:?} {output:?}");
+            output.stdout
+        };
+        git(&["init", "-q", "--object-format=sha1", "-b", "main"]);
+        for (key, value) in [
+            ("user.name", "Test"),
+            ("user.email", "test@example.com"),
+            ("commit.gpgsign", "false"),
+            ("core.autocrlf", "false"),
+            ("core.fsmonitor", "false"),
+            ("core.splitIndex", "false"),
+        ] {
+            git(&["config", key, value]);
+        }
+        let path = root.join("001.sql");
+        std::fs::write(&path, "create table alpha(id int);\n").unwrap();
+        git(&["add", "-f", "--", "001.sql"]);
+        git(&["commit", "-qm", "fixture"]);
+        let index = root.join(".git/index");
+        let before = std::fs::read(&index).unwrap();
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_times(
+                std::fs::FileTimes::new()
+                    .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(946_684_800)),
+            )
+            .unwrap();
+
+        let observation = git_output(root, &["status", "--porcelain"], 4096).unwrap();
+        assert!(observation.status.success(), "{observation:?}");
+        assert!(observation.stdout.is_empty(), "{observation:?}");
+        assert_eq!(std::fs::read(&index).unwrap(), before);
+        assert!(git(&["status", "--porcelain"]).is_empty());
+        assert_ne!(std::fs::read(&index).unwrap(), before);
+    }
+    #[test]
+    fn cancellation_stops_an_acknowledged_process_and_its_live_descendant() {
+        let work = tempfile::tempdir().unwrap();
+        let mut fixture = fixture_command("cancel-parent");
+        fixture.env("SEMCTX_OBSERVATION_CANCEL_DIR", work.path());
+        let running = work.path().join("running");
+        let started = Instant::now();
+        let error = command_output_with_start_ack_cancellable(
+            &mut fixture,
+            Duration::from_secs(20),
+            4096,
+            || running.is_file(),
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+        assert!(started.elapsed() < Duration::from_secs(15));
+
+        let parent = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(work.path().join("parent.lock"))
+            .unwrap();
+        let descendant = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(work.path().join("descendant.lock"))
+            .unwrap();
+        let terminated = Instant::now();
+        parent
+            .try_lock()
+            .expect("direct child released its lock before returning");
+        loop {
+            if descendant.try_lock().is_ok() {
+                break;
+            }
+            assert!(
+                terminated.elapsed() < Duration::from_secs(2),
+                "descendant retained its lock"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn already_cancelled_refuses_before_launching_the_program() {
+        let mut nonexistent = Command::new("semctx-cancellation-nonexistent-fixture-c234");
+        let error = command_output_with_start_ack_cancellable(
+            &mut nonexistent,
+            Duration::from_secs(5),
+            1024,
+            || true,
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::Interrupted);
     }
 }

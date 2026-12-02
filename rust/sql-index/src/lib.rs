@@ -6,14 +6,17 @@ mod publication_metadata;
 mod sidecar;
 mod snapshot;
 
-use semctx_index_publication::{PublicationInput, observe_clean_status, prepare_publication};
+use semctx_index_publication::{
+    PublicationInput, observe_publication_git, observe_setup_publication_git, prepare_publication,
+    prepare_setup_publication,
+};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::Path;
 
 pub use acquire::capture;
 pub use prototype::run_prototype;
-pub use publication_metadata::repository_facts_hash;
+pub use semctx_index_publication::repository_facts_hash;
 
 pub struct PreparedIndex {
     pub rows: Value,
@@ -26,12 +29,59 @@ pub fn analysis_input_hash(capture: &Value) -> Result<String, Box<dyn std::error
     publication_metadata::hash_analysis_capture(&capture["config"], &files)
 }
 
+enum PublicationMode {
+    Ordinary,
+    Setup,
+}
+
+pub fn capture_for_setup(
+    root: &Path,
+    expected_policy: Option<&str>,
+) -> Result<Value, Box<dyn std::error::Error>> {
+    let capture = acquire::capture_for_setup(root, expected_policy)?;
+    if expected_policy.is_some() {
+        let analyzed = analyze(root, &capture)?;
+        sidecar::build(serde_json::from_value(analyzed.inputs)?)?;
+    }
+    Ok(capture)
+}
+
 pub fn prepare_index(
     root: &Path,
     capture: &Value,
     captured_at: &str,
     tool_version: &str,
 ) -> Result<PreparedIndex, Box<dyn std::error::Error>> {
+    prepare(
+        root,
+        capture,
+        captured_at,
+        tool_version,
+        PublicationMode::Ordinary,
+    )
+}
+
+pub fn prepare_setup_index(
+    root: &Path,
+    capture: &Value,
+    captured_at: &str,
+    tool_version: &str,
+) -> Result<PreparedIndex, Box<dyn std::error::Error>> {
+    prepare(
+        root,
+        capture,
+        captured_at,
+        tool_version,
+        PublicationMode::Setup,
+    )
+}
+
+struct Analysis {
+    inputs: Value,
+    rows: Value,
+}
+
+fn analyze(root: &Path, capture: &Value) -> Result<Analysis, Box<dyn std::error::Error>> {
     acquire::require_empty_workspace_projection(root, root)?;
     let repository_root = capture["config"]["repositoryRoot"]
         .as_str()
@@ -40,8 +90,15 @@ pub fn prepare_index(
         .file_name()
         .and_then(|part| part.to_str())
         .ok_or("invalid repository root")?;
-    let files = capture["files"].as_array().ok_or("missing SQL files")?;
-    if files.is_empty() {
+    let files = capture["files"]
+        .as_array()
+        .ok_or("missing selected files")?;
+    if !files.iter().any(|file| {
+        file["relPath"]
+            .as_str()
+            .and_then(facts::IndexedLanguage::for_path)
+            == Some(facts::IndexedLanguage::Sql)
+    }) {
         return Err("expected at least one migration".into());
     }
     let files = files.iter().map(|file| {
@@ -57,46 +114,59 @@ pub fn prepare_index(
     });
     let facts = facts::extract(leaf, files).map_err(|error| match error {
         facts::Refusal::Conflict(id) => format!("conflicting SQL fact: {id}"),
-        facts::Refusal::Unsupported => "unsupported SQL files".to_owned(),
+        facts::Refusal::Unsupported => "unsupported SQL or Markdown files".to_owned(),
         facts::Refusal::File(error) => error.to_string(),
     })?;
     let rows = snapshot::assemble(repository_root, serde_json::from_value(facts.clone())?)?;
-    let git_status: Vec<u8> = serde_json::from_value(capture["gitStatus"].clone())?;
-    let head_commit = observe_clean_status(&git_status).map_err(|_| "unsupported Git status")?;
-    let repository_identity = capture["repositoryIdentity"]
-        .as_str()
-        .ok_or("missing repository identity")?;
     let workspace = json!({
         "schemaVersion": 1, "repositoryId": format!("repo:{}", identity::slugify(leaf)),
         "nodes": [], "edges": [], "candidates": [], "diagnostics": []
     });
-    let mut metadata_capture = capture.clone();
-    for (key, value) in [
-        ("paths", facts["paths"].clone()),
-        ("facts", facts["facts"].clone()),
-        ("rows", rows.clone()),
-        ("workspace", workspace),
-        ("capturedAt", json!(captured_at)),
-        ("headCommit", json!(head_commit)),
-    ] {
-        metadata_capture[key] = value;
+    let mut inputs = capture.clone();
+    inputs["paths"] = facts["paths"].clone();
+    inputs["facts"] = facts["facts"].clone();
+    inputs["workspace"] = workspace;
+    Ok(Analysis { inputs, rows })
+}
+
+fn prepare(
+    root: &Path,
+    capture: &Value,
+    captured_at: &str,
+    tool_version: &str,
+    mode: PublicationMode,
+) -> Result<PreparedIndex, Box<dyn std::error::Error>> {
+    let Analysis { mut inputs, rows } = analyze(root, capture)?;
+    let git_status: Vec<u8> = serde_json::from_value(capture["gitStatus"].clone())?;
+    let tracked_patch: Vec<u8> = serde_json::from_value(capture["trackedPatch"].clone())?;
+    let observation = match mode {
+        PublicationMode::Ordinary => observe_publication_git(root, &git_status, &tracked_patch),
+        PublicationMode::Setup => observe_setup_publication_git(root, &git_status, &tracked_patch),
     }
-    let generated = publication_metadata::build(serde_json::from_value(metadata_capture)?)?;
-    let publication = prepare_publication(
-        root,
-        PublicationInput {
-            captured_at: captured_at.to_owned(),
-            repository_identity: repository_identity.to_owned(),
-            git_status,
-            repository_graph_hash: string_field(&generated, "repositoryGraphHash")?,
-            analysis_input_hash: string_field(&generated, "analysisInputHash")?,
-            tracked_patch: serde_json::from_value(capture["trackedPatch"].clone())?,
-            plane_a_index_snapshot_hash: string_field(&generated, "planeAIndexSnapshotHash")?,
-            store_schema_version: semctx_index_write::SCHEMA_VERSION.parse()?,
-            tool_version: tool_version.to_owned(),
-            attestation_absent: true,
-        },
-    )
+    .map_err(|_| "unsupported Git status")?;
+    let repository_identity = capture["repositoryIdentity"]
+        .as_str()
+        .ok_or("missing repository identity")?;
+    inputs["rows"] = rows.clone();
+    inputs["capturedAt"] = json!(captured_at);
+    inputs["headCommit"] = json!(observation.head_commit);
+    let generated = publication_metadata::build(serde_json::from_value(inputs)?)?;
+    let input = PublicationInput {
+        captured_at: captured_at.to_owned(),
+        repository_identity: repository_identity.to_owned(),
+        git_status,
+        repository_graph_hash: string_field(&generated, "repositoryGraphHash")?,
+        analysis_input_hash: string_field(&generated, "analysisInputHash")?,
+        tracked_patch,
+        plane_a_index_snapshot_hash: string_field(&generated, "planeAIndexSnapshotHash")?,
+        store_schema_version: semctx_index_write::SCHEMA_VERSION.parse()?,
+        tool_version: tool_version.to_owned(),
+        attestation_absent: true,
+    };
+    let publication = match mode {
+        PublicationMode::Ordinary => prepare_publication(root, input),
+        PublicationMode::Setup => prepare_setup_publication(root, input),
+    }
     .map_err(|_| "unsupported index publication inputs")?;
     let mut metadata: BTreeMap<String, String> =
         serde_json::from_value(generated["metadata"].clone())?;

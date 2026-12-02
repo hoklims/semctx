@@ -1,0 +1,102 @@
+import { analyzePlaneARuntime } from "../../../packages/app-services/src/plane-a-runtime";
+import { loadConfig } from "../../../packages/repository-store/src/index";
+import { discoverRepository } from "../../../packages/ts-analyzer/src/discovery";
+import { canonicalJson } from "../../../packages/plane-a-internal/src/index";
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { isAbsolute, join } from "node:path";
+
+const native = process.argv[2];
+assert(native !== undefined && isAbsolute(native), "expected an absolute path to the native witness");
+const temporary = mkdtempSync(join(tmpdir(), "semctx-python-"));
+const root = join(temporary, "python-fixture");
+const gitEnv = Object.fromEntries(
+  Object.entries(process.env).filter(([name]) => !/^(?:GIT$|GIT_|GCM_)/iu.test(name)),
+);
+gitEnv.GIT_CONFIG_GLOBAL = join(temporary, "gitconfig");
+gitEnv.GIT_CONFIG_NOSYSTEM = "1";
+const nativeEnv = process.platform === "win32"
+  ? { SystemRoot: process.env.SystemRoot, PATH: join(process.env.SystemRoot ?? "C:\\Windows", "System32") }
+  : { PATH: "/usr/bin:/bin" };
+
+const config = {
+  version: 2,
+  selectionMode: "globs-v1",
+  languages: { python: "on" },
+  include: ["**/*.py"],
+  exclude: [],
+  docsDirs: [],
+  migrationsDirs: [],
+  testGlobs: [],
+  semanticProvider: "none",
+  blockingRules: [],
+};
+try {
+  function write(path: string, value: string): void {
+    writeFileSync(join(root, path), value);
+  }
+  function git(args: string[]): void {
+    const { exitCode, stderr } = Bun.spawnSync([
+      "git", "-c", `core.hooksPath=${temporary}`, "-C", root, ...args,
+    ], { env: gitEnv });
+    assert.equal(exitCode, 0, stderr.toString());
+  }
+  function runNative() {
+    return Bun.spawnSync([native!, root], { env: nativeEnv });
+  }
+  function checkParity() {
+    const parsed = loadConfig(root);
+    const discovery = discoverRepository(parsed);
+    const { sidecar, workspaceProjection } = analyzePlaneARuntime(parsed, discovery);
+    const run = runNative();
+    assert.equal(run.exitCode, 0, run.stderr.toString());
+    assert.equal(run.stdout.toString(), canonicalJson({ sidecar, workspaceProjection }) + "\n");
+  }
+
+  mkdirSync(join(root, ".semctx"), { recursive: true });
+  git(["init", "-q"]);
+  write(".semctx/config.json", JSON.stringify(config));
+  write(".gitignore", ".semctx/\n");
+  git(["add", "-f", ".gitignore"]);
+  git(["-c", "user.email=fixture@example.test", "-c", "user.name=Fixture", "commit", "-qm", "empty"]);
+  checkParity();
+
+  mkdirSync(join(root, "distribution"));
+  mkdirSync(join(root, "packages"));
+  mkdirSync(join(root, "tests"));
+  mkdirSync(join(root, "pkg"));
+  write("entry.py", "import external\n");
+  write("pkg/__init__.py", "");
+  write("pkg/module.py", "# @tag budget\r\nclass Domain:\r\n    def run(self): pass\r\n    def run(self): pass\r\n");
+  write("tests/test_domain.py", "from pkg import module\nimport pkg.module\n");
+  write("test_named.py", "from pkg import module\n");
+  write("distribution/ignored.txt", "only Python is selected");
+  git(["add", "-f", "entry.py", "pkg", "tests", "test_named.py", "distribution/ignored.txt"]);
+  git(["-c", "user.email=fixture@example.test", "-c", "user.name=Fixture", "commit", "-qm", "sources"]);
+  checkParity();
+
+  write(".semctx/config.json", JSON.stringify({ ...config, exclude: ["tests/**"] }));
+  assert.notEqual(runNative().exitCode, 0);
+  write(".semctx/config.json", JSON.stringify(config));
+  write("pyproject.toml", "[project]\nname = 'fixture'\n");
+  assert.notEqual(runNative().exitCode, 0);
+  rmSync(join(root, "pyproject.toml"));
+
+  if (process.platform === "win32") {
+    const target = join(temporary, "outside");
+    mkdirSync(target);
+    writeFileSync(join(target, "outside.py"), "assert False\n");
+    const junction = join(root, "outside");
+    const created = Bun.spawnSync(["cmd", "/d", "/c", "mklink", "/J", junction, target]);
+    assert.equal(created.exitCode, 0, created.stderr.toString());
+    assert.notEqual(runNative().exitCode, 0);
+    rmSync(junction);
+  } else {
+    writeFileSync(join(temporary, "outside.py"), "assert False\n");
+    symlinkSync(join(temporary, "outside.py"), join(root, "outside.py"));
+    assert.notEqual(runNative().exitCode, 0);
+  }
+} finally {
+  rmSync(temporary, { recursive: true, force: true });
+}

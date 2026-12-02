@@ -1,4 +1,4 @@
-use crate::{capture_typescript_sources, project_ordinary_facts};
+use crate::{CapturedSources, capture_typescript_sources, project_ordinary_value};
 use serde_json::Value;
 use std::fs::File;
 use std::io::{Read, Seek};
@@ -43,6 +43,16 @@ pub fn analyze_typescript_root(
     compiler: &Path,
     sdk: &Path,
 ) -> Result<Value, String> {
+    let (_, batch) = observe_typescript(root, case_sensitive, compiler, sdk)?;
+    project_ordinary_value(&batch)
+}
+
+pub(crate) fn observe_typescript(
+    root: &Path,
+    case_sensitive: bool,
+    compiler: &Path,
+    sdk: &Path,
+) -> Result<(CapturedSources, Value), String> {
     let captured = capture_typescript_sources(root, case_sensitive)?;
     let compiler = compiler
         .canonicalize()
@@ -96,5 +106,7 @@ pub fn analyze_typescript_root(
         return Err("repository changed during native analysis".into());
     }
     output.rewind().map_err(|error| error.to_string())?;
-    project_ordinary_facts(output.take(OUTPUT_LIMIT))
+    let batch =
+        serde_json::from_reader(output.take(OUTPUT_LIMIT)).map_err(|error| error.to_string())?;
+    Ok((captured, batch))
 }

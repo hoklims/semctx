@@ -22,7 +22,12 @@ try {
       writeFileSync(join(semantic, "goal.sem"), "goal malformed\n  statement: Report invalid identifiers.\n  status: declared\n");
     }
   }
-  if (scenario === "unindexed") {
+  if (scenario === "verify-initialized-empty") {
+    const originalCli = join(import.meta.dir, "../../../apps/cli/src/index.ts");
+    const init = Bun.spawnSync([process.execPath, originalCli, "init", "--json"], { cwd: first });
+    if (init.exitCode !== 0) throw new Error(init.stderr.toString());
+  }
+  if (scenario === "unindexed" || scenario === "inspect-unindexed" || scenario === "verify-unindexed") {
     mkdirSync(join(first, ".semctx"));
     writeFileSync(join(first, ".semctx", "config.json"), "{}");
   }
@@ -42,12 +47,16 @@ try {
   const statusTool = "semctx_control_status";
   const semanticTool = "semctx_semantic_check";
   const healthTool = "semctx_index_health";
+  const inspectTool = "semctx_inspect";
+  const verifyTool = "semctx_verify_change";
   const name = scenario?.startsWith("semantic-") ? semanticTool
-    : scenario?.startsWith("health-") ? healthTool : statusTool;
+    : scenario?.startsWith("health-") ? healthTool
+      : scenario?.startsWith("inspect-") ? inspectTool
+        : scenario?.startsWith("verify-") ? verifyTool : statusTool;
   try {
     await client.connect(transport);
     if (scenario === "catalogue") {
-      const tools = (await client.listTools()).tools.filter((tool) => [statusTool, semanticTool, healthTool].includes(tool.name));
+      const tools = (await client.listTools()).tools.filter((tool) => [statusTool, semanticTool, healthTool, inspectTool, verifyTool].includes(tool.name));
       console.log(JSON.stringify(tools));
     } else {
       const extra = rawExtra === undefined ? {} : JSON.parse(rawExtra) as Record<string, unknown>;

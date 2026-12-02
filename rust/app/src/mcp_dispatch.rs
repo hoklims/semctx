@@ -5,6 +5,7 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use semctx_mcp_root::{RepositoryRootResolver, RootError, optional_process_root};
+use semctx_mcp_stdio::Cancellation;
 use serde_json::{Value, json};
 
 pub(crate) fn serve() -> i32 {
@@ -30,20 +31,22 @@ fn serve_stdio() -> io::Result<()> {
         )?,
     }
 
-    semctx_mcp_stdio::serve(
+    semctx_mcp_stdio::serve_cancellable(
         io::stdin().lock(),
-        io::stdout().lock(),
+        io::stdout(),
         diagnostics,
         env!("SEMCTX_CLI_VERSION"),
         &catalogue,
-        |name, arguments| {
+        |name, arguments, cancellation| {
             let operation = match name {
                 "semctx_control_status" => Tool::ControlStatus,
                 "semctx_index_health" => Tool::IndexHealth,
+                "semctx_inspect" => Tool::Inspect,
+                "semctx_verify_change" => Tool::VerifyChange,
                 "semctx_semantic_check" => Tool::SemanticCheck,
                 _ => return None,
             };
-            Some(call(&mut resolver, operation, &arguments))
+            Some(call(&mut resolver, operation, &arguments, cancellation))
         },
     )
 }
@@ -52,14 +55,21 @@ fn serve_stdio() -> io::Result<()> {
 enum Tool {
     ControlStatus,
     IndexHealth,
+    Inspect,
     SemanticCheck,
+    VerifyChange,
 }
 
 const PREFLIGHT_DEFAULT_MS: u64 = 15_000;
 const INDEX_HEALTH_RESULT_MAX_BYTES: usize = 255 * 1024;
 const MCP_RESULT_MAX_BYTES: usize = 8 * 1024 * 1024;
 
-fn call(resolver: &mut RepositoryRootResolver, tool: Tool, arguments: &Value) -> Value {
+fn call(
+    resolver: &mut RepositoryRootResolver,
+    tool: Tool,
+    arguments: &Value,
+    cancellation: &Cancellation,
+) -> Value {
     let Some(requested_root) = arguments["repositoryRoot"]
         .as_str()
         .filter(|root| Path::new(root).has_root())
@@ -68,10 +78,15 @@ fn call(resolver: &mut RepositoryRootResolver, tool: Tool, arguments: &Value) ->
     };
     if !input_within_public_budget(arguments)
         || (tool == Tool::IndexHealth && !valid_health_arguments(arguments))
+        || (tool == Tool::Inspect && !valid_inspect_arguments(arguments))
+        || (tool == Tool::VerifyChange
+            && arguments
+                .get("gitDiff")
+                .is_some_and(|diff| !diff.is_string()))
     {
         return invalid_arguments();
     }
-    let budget = if tool == Tool::SemanticCheck {
+    let budget = if !matches!(tool, Tool::ControlStatus | Tool::IndexHealth) {
         PREFLIGHT_DEFAULT_MS
     } else {
         let Some(budget) = preflight_budget(arguments.get("budgetMs")) else {
@@ -83,6 +98,9 @@ fn call(resolver: &mut RepositoryRootResolver, tool: Tool, arguments: &Value) ->
         Ok(root) => root,
         Err(error) => return root_error(error),
     };
+    if tool == Tool::Inspect {
+        return inspect_result(root, arguments);
+    }
     if tool == Tool::SemanticCheck {
         return ordinary_result(crate::mcp_read_only::dispatch(
             OsStr::new("semantic_check"),
@@ -96,6 +114,15 @@ fn call(resolver: &mut RepositoryRootResolver, tool: Tool, arguments: &Value) ->
     {
         return health_error(Some("INVALID_TASK_INPUT"));
     }
+    if tool == Tool::VerifyChange
+        && arguments["gitDiff"].as_str().is_some_and(|diff| {
+            !diff
+                .trim_matches(crate::mcp_read_only::ecmascript_trim_character)
+                .is_empty()
+        })
+    {
+        return error_result("UNSUPPORTED", "Operation is unsupported");
+    }
     let (operation, request) = if tool == Tool::IndexHealth {
         let request: serde_json::Map<String, Value> = ["section", "cursor", "limit"]
             .into_iter()
@@ -106,11 +133,18 @@ fn call(resolver: &mut RepositoryRootResolver, tool: Tool, arguments: &Value) ->
             })
             .collect();
         ("preview_index_health", Value::Object(request))
+    } else if tool == Tool::VerifyChange {
+        ("preview_verify_change", json!({}))
     } else {
         ("preview_control_status", json!({}))
     };
+    let cap = if tool == Tool::VerifyChange {
+        MCP_RESULT_MAX_BYTES
+    } else {
+        1024 * 1024
+    };
     let started = Instant::now();
-    match bounded_report(operation, root, &request, budget) {
+    match bounded_report(operation, root, &request, budget, cap, cancellation) {
         Ok(report) if tool == Tool::IndexHealth => {
             if let Some(report) = report.get("report") {
                 health_result(report.clone())
@@ -118,8 +152,20 @@ fn call(resolver: &mut RepositoryRootResolver, tool: Tool, arguments: &Value) ->
                 health_error(report["error"]["code"].as_str())
             }
         }
+        Ok(report) if tool == Tool::VerifyChange => match report["readinessError"].as_str() {
+            Some("CONFIG_NOT_FOUND") => {
+                error_result("CONFIG_NOT_FOUND", "Semctx configuration was not found")
+            }
+            Some("REPO_NOT_INDEXED") => {
+                error_result("REPO_NOT_INDEXED", "Repository is not indexed")
+            }
+            Some("CONFIG_INVALID") => {
+                error_result("CONFIG_INVALID", "Semctx configuration is invalid")
+            }
+            _ => ordinary_result(report),
+        },
         Ok(report) => ordinary_result(report),
-        Err(error) if error.kind() == io::ErrorKind::TimedOut => {
+        Err(error) if tool != Tool::VerifyChange && error.kind() == io::ErrorKind::TimedOut => {
             let elapsed = started.elapsed().as_millis();
             if tool == Tool::IndexHealth {
                 health_result(health_timeout(budget, elapsed))
@@ -127,21 +173,32 @@ fn call(resolver: &mut RepositoryRootResolver, tool: Tool, arguments: &Value) ->
                 ordinary_result(status_timeout(budget, elapsed))
             }
         }
+        Err(error) if tool == Tool::VerifyChange && error.kind() == io::ErrorKind::FileTooLarge => {
+            response_too_large()
+        }
         Err(_) => internal_error(),
     }
 }
 
-fn bounded_report(operation: &str, root: &Path, request: &Value, budget: u64) -> io::Result<Value> {
+fn bounded_report(
+    operation: &str,
+    root: &Path,
+    request: &Value,
+    budget: u64,
+    cap: usize,
+    cancellation: &Cancellation,
+) -> io::Result<Value> {
     let executable = std::env::current_exe()?;
     let mut command = Command::new(executable);
     command
-        .args(["--semctx-mcp-read-only", operation])
+        .args(["--semctx-mcp-native-worker", operation])
         .arg(root)
         .arg(request.to_string());
-    let output = semctx_git_observation::command_output(
+    let output = semctx_git_observation::command_output_with_start_ack_cancellable(
         &mut command,
         Duration::from_millis(budget),
-        1024 * 1024,
+        cap,
+        || cancellation.is_cancelled(),
     )?;
     if !output.status.success() || !output.stderr.is_empty() {
         return Err(io::Error::other("native preflight failed"));
@@ -161,10 +218,7 @@ fn ordinary_result(report: Value) -> Value {
     };
     let result = successful_result(report, text);
     if result.to_string().len() > MCP_RESULT_MAX_BYTES {
-        return error_result(
-            "RESPONSE_TOO_LARGE",
-            "Tool result exceeds the MCP response byte limit; narrow the request or use the equivalent CLI command",
-        );
+        return response_too_large();
     }
     result
 }
@@ -272,6 +326,48 @@ fn valid_health_arguments(arguments: &Value) -> bool {
     })
 }
 
+fn valid_inspect_arguments(arguments: &Value) -> bool {
+    arguments["query"]
+        .as_str()
+        .is_some_and(|query| !query.is_empty())
+        && arguments.get("kind").is_none_or(|kind| {
+            matches!(
+                kind.as_str(),
+                Some(
+                    "symbol"
+                        | "capability"
+                        | "invariant"
+                        | "contract"
+                        | "test"
+                        | "document"
+                        | "any"
+                )
+            )
+        })
+}
+
+fn inspect_result(root: &Path, arguments: &Value) -> Value {
+    use semctx_index_snapshot::ReadinessError;
+
+    let Some(query) = arguments["query"].as_str() else {
+        return invalid_arguments();
+    };
+    let kind = arguments["kind"].as_str().unwrap_or("any");
+    match crate::inspect_sql::inspect_with_readiness(root, kind, query) {
+        Ok(Some(inspection)) => ordinary_result(inspection),
+        Err(ReadinessError::ConfigNotFound) => {
+            error_result("CONFIG_NOT_FOUND", "Semctx configuration was not found")
+        }
+        Err(ReadinessError::RepoNotIndexed) => {
+            error_result("REPO_NOT_INDEXED", "Repository is not indexed")
+        }
+        Err(ReadinessError::ConfigInvalid) => {
+            error_result("CONFIG_INVALID", "Semctx configuration is invalid")
+        }
+        _ => internal_error(),
+    }
+}
+
 fn health_error(code: Option<&str>) -> Value {
     match code {
         Some("INVALID_TASK_INPUT") => error_result("INVALID_TASK_INPUT", "Tool input is invalid"),
@@ -289,6 +385,13 @@ fn health_error(code: Option<&str>) -> Value {
         ),
         _ => internal_error(),
     }
+}
+
+fn response_too_large() -> Value {
+    error_result(
+        "RESPONSE_TOO_LARGE",
+        "Tool result exceeds the MCP response byte limit; narrow the request or use the equivalent CLI command",
+    )
 }
 
 fn internal_error() -> Value {

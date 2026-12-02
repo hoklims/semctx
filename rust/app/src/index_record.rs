@@ -1,7 +1,11 @@
-use semctx_index_snapshot::{decode_sql_facts, read_checkpointed_index_health_snapshot};
-use semctx_index_write::{SCHEMA_VERSION, write_initial_index};
+use semctx_co_change::{GitCapture, historical_co_changes};
+use semctx_index_snapshot::{decode_index_facts, read_checkpointed_index_health_snapshot};
+use semctx_index_write::{
+    SCHEMA_VERSION, capture_index_generation, replace_index_generation, write_initial_index,
+};
 use semctx_sql_index::{PreparedIndex, analysis_input_hash, capture, prepare_index};
-use semctx_verification_state_native::{capture_clean_git_state, publish_first};
+use semctx_verification_state_native::{capture_recordable_git_observation, publish_first};
+use semctx_verify_diff::{legacy_changed_files, verify_legacy_diff};
 use serde_json::{Map, Value, json};
 use std::error::Error;
 use std::ffi::OsString;
@@ -16,6 +20,12 @@ const ISO_MILLISECONDS: &[time::format_description::BorrowedFormatItem<'static>]
 );
 
 pub(crate) enum Outcome {
+    Indexed {
+        payload: Value,
+        json: bool,
+        stale_baseline: bool,
+        default_base: String,
+    },
     Recorded {
         payload: Value,
         destination: PathBuf,
@@ -24,9 +34,90 @@ pub(crate) enum Outcome {
     Rebuilt(String),
 }
 
+pub(crate) enum Baseline {
+    Absent,
+    #[cfg(any(unix, windows))]
+    Existing(semctx_verification_state_native::PriorBaseline),
+}
+
+impl Baseline {
+    pub(crate) fn capture(root: &Path) -> Option<Self> {
+        if missing(&root.join(STATE_PATH)) {
+            return Some(Self::Absent);
+        }
+        #[cfg(any(unix, windows))]
+        return semctx_verification_state_native::capture_baseline(root)
+            .ok()
+            .map(Self::Existing);
+        #[cfg(not(any(unix, windows)))]
+        None
+    }
+
+    pub(crate) fn still_matches(&self, root: &Path) -> bool {
+        match (self, Self::capture(root)) {
+            (Self::Absent, Some(Self::Absent)) => true,
+            #[cfg(any(unix, windows))]
+            (Self::Existing(prior), Some(Self::Existing(current))) => {
+                prior.bytes() == current.bytes()
+            }
+            _ => false,
+        }
+    }
+
+    pub(crate) fn write(&self, root: &Path, input: &str) -> std::io::Result<()> {
+        match self {
+            Self::Absent => publish_first(root, input),
+            #[cfg(any(unix, windows))]
+            Self::Existing(prior) => {
+                semctx_verification_state_native::replace_baseline(root, prior, input)
+            }
+        }
+    }
+
+    pub(crate) fn is_stale(&self, observed: &Value) -> bool {
+        match self {
+            Self::Absent => false,
+            #[cfg(any(unix, windows))]
+            Self::Existing(prior) => {
+                serde_json::from_slice::<Value>(prior.bytes()).is_ok_and(|recorded| {
+                    ["contentStateHash", "repositoryStateHash"]
+                        .iter()
+                        .any(|field| recorded[*field] != observed[*field])
+                })
+            }
+        }
+    }
+}
+
 impl Outcome {
     pub(crate) fn write(self) -> i32 {
         match self {
+            Self::Indexed {
+                payload,
+                json,
+                stale_baseline,
+                default_base,
+            } => {
+                if stale_baseline {
+                    eprintln!(
+                        "{} The stale verification baseline was preserved. Run semctx index --record to rebuild, verify and record current evidence.",
+                        paint("WARN", 33)
+                    );
+                }
+                if json {
+                    println!("{payload:#}");
+                } else {
+                    print_index_summary(&payload);
+                    println!(
+                        "\n{}",
+                        paint(
+                            &format!("Next: semctx verify diff --base {default_base}"),
+                            2
+                        )
+                    );
+                }
+                0
+            }
             Self::Recorded {
                 payload,
                 destination,
@@ -35,9 +126,13 @@ impl Outcome {
                 if json {
                     println!("{payload:#}");
                 } else {
-                    print_text(&payload, &destination);
+                    print_recovery(&payload, &destination);
                 }
-                0
+                if payload["verification"]["report"]["verdict"] == "BLOCK" {
+                    3
+                } else {
+                    0
+                }
             }
             Self::Rebuilt(message) => {
                 eprintln!(
@@ -58,7 +153,6 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
     let args: Vec<_> = args.iter().map(|arg| arg.to_str()).collect::<Option<_>>()?;
     let parsed = semctx_cli_args::parse_args(&args);
     if parsed.positionals() != ["index"]
-        || !parsed.flag_bool("record")
         || !parsed.duplicate_flags().is_empty()
         || parsed
             .flags()
@@ -84,36 +178,73 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
         None if parsed.flags().iter().any(|(name, _)| *name == "workers") => return None,
         None => json!(1),
     };
-    if !missing(&root.join(STATE_PATH)) {
-        return None;
-    }
     let destination = root.join(STATE_PATH);
+    let record = parsed.flag_bool("record");
+    let json = parsed.flag_bool("json");
+    let baseline = Baseline::capture(root)?;
+    let default_base = if record || json {
+        String::new()
+    } else {
+        default_branch_base(root)?
+    };
     let app: Value = serde_json::from_str(APP_SERVICES).ok()?;
     let version = format!("{}@{}", app["name"].as_str()?, app["version"].as_str()?);
     let recorded_at = time::OffsetDateTime::now_utc()
         .format(ISO_MILLISECONDS)
         .ok()?;
-    let before = capture_clean_git_state(root).ok()?;
+    let before = capture_recordable_git_observation(root).ok()?;
     let capture_before = capture(root).ok()?;
+    validate_change_scope(&before.1, &capture_before).ok()?;
     let prepared = prepare_index(root, &capture_before, &recorded_at, &version).ok()?;
+    let mut payload = index_payload(&prepared, workers).ok()?;
+    let database = root.join(DATABASE_PATH);
+    let prior = capture_index_generation(&database).ok();
+    if prior.as_ref().is_some_and(|generation| {
+        generation
+            .metadata()
+            .contains_key("control_attestation_index_v1")
+    }) {
+        return None;
+    }
     let mut snapshot = prepared.rows.clone();
     snapshot["metadata"] = json!(prepared.metadata);
     let snapshot = serde_json::from_value(snapshot).ok()?;
-    if capture(root).ok()? != capture_before
-        || capture_clean_git_state(root).ok()? != before
-        || !missing(&root.join(STATE_PATH))
+    if capture_recordable_git_observation(root).ok()? != before
+        || capture(root).ok()? != capture_before
+        || !baseline.still_matches(root)
     {
         return None;
     }
-    write_initial_index(&root.join(DATABASE_PATH), &snapshot).ok()?;
-    let result = verify_rebuilt_index(root, &prepared, &before, &capture_before, &recorded_at)
-        .and_then(|report| index_payload(prepared, workers, report));
-    Some(match result {
-        Ok(payload) => Outcome::Recorded {
+    if let Some(prior) = prior {
+        replace_index_generation(&database, &prior, &snapshot).ok()?;
+    } else {
+        write_initial_index(&database, &snapshot).ok()?;
+    }
+    if !record {
+        return Some(Outcome::Indexed {
             payload,
-            destination,
-            json: parsed.flag_bool("json"),
-        },
+            json,
+            stale_baseline: baseline.is_stale(&before.0),
+            default_base,
+        });
+    }
+    let result = verify_rebuilt_index(
+        root,
+        &prepared,
+        &before,
+        &capture_before,
+        &recorded_at,
+        &baseline,
+    );
+    Some(match result {
+        Ok(report) => {
+            payload["verification"] = json!({"recorded": true, "report": report});
+            Outcome::Recorded {
+                payload,
+                destination,
+                json,
+            }
+        }
         Err(error) => Outcome::Rebuilt(error.to_string()),
     })
 }
@@ -126,7 +257,7 @@ fn paint(text: &str, code: u8) -> String {
     }
 }
 
-fn print_text(payload: &Value, destination: &Path) {
+fn print_index_summary(payload: &Value) {
     let number = |name| paint(&payload[name].to_string(), 1);
     println!(
         "{} indexed {} nodes, {} edges, {} claims",
@@ -152,16 +283,30 @@ fn print_text(payload: &Value, destination: &Path) {
             }
         }
     }
+}
+
+fn print_recovery(payload: &Value, destination: &Path) {
+    print_index_summary(payload);
+    let report = &payload["verification"]["report"];
+    let (label, color, prefix, summary) = match report["verdict"].as_str() {
+        Some("BLOCK") => ("BLOCK", 31, "ERROR", "blocking violations present"),
+        Some("WARN") => ("WARN", 33, "WARN", "non-blocking warnings present"),
+        _ => ("PASS", 32, "OK", "no blocking violations"),
+    };
     println!(
         "\n{}\n  verdict: {}",
         paint("Recovery verification", 1),
-        paint("PASS", 32)
+        paint(label, color)
     );
-    println!(
-        "\n{}\n  {} No changes detected in the diff.",
-        paint("Unknowns", 1),
-        paint("?", 2)
-    );
+    if let Some(unknowns) = report["unknowns"]
+        .as_array()
+        .filter(|entries| !entries.is_empty())
+    {
+        println!("\n{}", paint("Unknowns", 1));
+        for unknown in unknowns.iter().filter_map(Value::as_str) {
+            println!("  {} {unknown}", paint("?", 2));
+        }
+    }
     println!(
         "\n{}",
         paint(
@@ -169,17 +314,73 @@ fn print_text(payload: &Value, destination: &Path) {
             2
         )
     );
-    println!(
-        "{} evidence recorded — no blocking violations",
-        paint("OK", 32)
+    let message = format!("{} evidence recorded — {summary}", paint(prefix, color));
+    if label == "PASS" {
+        println!("{message}");
+    } else {
+        eprintln!("{message}");
+    }
+}
+
+fn default_branch_base(root: &Path) -> Option<String> {
+    let capture = semctx_git_observation::git_output(
+        root,
+        &["for-each-ref", "--format=%(symref)", "refs/remotes/**/HEAD"],
+        1024 * 1024,
     );
+    let fallback = || Some("<ref>".to_owned());
+    let Ok(output) = capture else {
+        return fallback();
+    };
+    if !output.status.success() {
+        return fallback();
+    }
+    let text = std::str::from_utf8(&output.stdout).ok()?;
+    let branches: std::collections::BTreeSet<_> =
+        text.lines().filter(|branch| !branch.is_empty()).collect();
+    let mut branches = branches.into_iter();
+    let Some(branch) = branches.next() else {
+        return fallback();
+    };
+    if branches.next().is_some() || !branch.starts_with("refs/remotes/") {
+        return fallback();
+    }
+    if !branch.is_ascii() {
+        return None;
+    }
+    if !branch
+        .bytes()
+        .all(|byte| byte.is_ascii_alphanumeric() || b"._/+#-".contains(&byte))
+    {
+        return fallback();
+    }
+    let commit = format!("{branch}^{{commit}}");
+    if !semctx_git_observation::git_output(
+        root,
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            "--end-of-options",
+            &commit,
+        ],
+        1024 * 1024,
+    )
+    .is_ok_and(|output| output.status.success())
+    {
+        return fallback();
+    }
+    Some(branch.to_owned())
 }
 
 fn missing(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_err_and(|error| error.kind() == ErrorKind::NotFound)
 }
 
-fn check_rebuilt_index(root: &Path, prepared: &PreparedIndex) -> Result<(), Box<dyn Error>> {
+pub(crate) fn check_rebuilt_index(
+    root: &Path,
+    prepared: &PreparedIndex,
+) -> Result<Value, Box<dyn Error>> {
     let snapshot = read_checkpointed_index_health_snapshot(root)
         .map_err(|error| format!("cannot read rebuilt index: {error:?}"))?;
     let bindings = [
@@ -202,29 +403,94 @@ fn check_rebuilt_index(root: &Path, prepared: &PreparedIndex) -> Result<(), Box<
         || bindings
             .iter()
             .any(|(key, value)| value.as_ref() != prepared.metadata.get(*key))
-        || semctx_sql_index::repository_facts_hash(&decode_sql_facts(snapshot)?)?
-            != prepared.seal["repositoryGraphHash"]
     {
         return Err("the analyzed index changed while recovery verification was running".into());
     }
-    Ok(())
+    let rows = decode_index_facts(snapshot)?;
+    if semctx_index_publication::repository_facts_hash(&rows)?
+        != prepared.seal["repositoryGraphHash"]
+    {
+        return Err("the analyzed index changed while recovery verification was running".into());
+    }
+    Ok(rows)
+}
+
+pub(crate) fn validate_change_scope(
+    diff: &[u8],
+    capture: &Value,
+) -> Result<Vec<String>, Box<dyn Error>> {
+    let changed = legacy_changed_files(diff)?;
+    let tracked_patch: Vec<u8> = serde_json::from_value(capture["trackedPatch"].clone())?;
+    let files = capture["files"]
+        .as_array()
+        .ok_or("missing selected SQL source files")?;
+    if changed != legacy_changed_files(&tracked_patch)?
+        || changed
+            .iter()
+            .any(|path| !files.iter().any(|file| file["relPath"] == *path))
+    {
+        return Err("Git verification and indexed SQL change scopes disagree".into());
+    }
+    Ok(changed)
+}
+
+pub(crate) fn verify_worktree(
+    root: &Path,
+    observation: &(Value, Vec<u8>),
+    captured: &Value,
+    rows: &Value,
+) -> Result<Value, Box<dyn Error>> {
+    let changed = validate_change_scope(&observation.1, captured)?;
+    let head = observation.0["headCommit"]
+        .as_str()
+        .ok_or("missing verified HEAD")?;
+    let changes = historical_co_changes(&changed, head, || -> std::io::Result<GitCapture> {
+        let output = semctx_git_observation::git_output(
+            root,
+            &[
+                "log",
+                "--no-merges",
+                "--name-status",
+                "--find-renames",
+                "--format=%x1e",
+                "-n",
+                "400",
+                head,
+                "--",
+            ],
+            256 * 1024 * 1024,
+        )?;
+        Ok(GitCapture {
+            success: output.status.success(),
+            stdout: output.stdout,
+            stderr: output.stderr,
+        })
+    })
+    .map_err(|error| format!("cannot observe co-change history: {error:?}"))?;
+    Ok(verify_legacy_diff(
+        &observation.1,
+        rows,
+        &captured["config"],
+        &changes,
+    )?)
 }
 
 fn verify_rebuilt_index(
     root: &Path,
     prepared: &PreparedIndex,
-    before: &Value,
+    before: &(Value, Vec<u8>),
     capture_before: &Value,
     recorded_at: &str,
+    baseline: &Baseline,
 ) -> Result<Value, Box<dyn Error>> {
-    check_rebuilt_index(root, prepared)?;
-    let analyzed = capture_clean_git_state(root)?;
+    let rows = check_rebuilt_index(root, prepared)?;
+    let analyzed = capture_recordable_git_observation(root)?;
     let current_capture = capture(root)?;
     if &analyzed != before
-        || analyzed["headCommit"] != prepared.seal["indexedHeadCommit"]
+        || analyzed.0["headCommit"] != prepared.seal["indexedHeadCommit"]
         || analysis_input_hash(&current_capture)? != prepared.seal["indexedAnalysisInputHash"]
         || &current_capture != capture_before
-        || !missing(&root.join(STATE_PATH))
+        || !baseline.still_matches(root)
     {
         return Err("the rebuilt index inputs changed during recovery".into());
     }
@@ -239,8 +505,8 @@ fn verify_rebuilt_index(
     if current.seal != prepared.seal || current.metadata != prepared.metadata {
         return Err("semantic or evidence inputs changed during recovery verification".into());
     }
-    let report = empty_diff_report();
-    let after = capture_clean_git_state(root)?;
+    let report = verify_worktree(root, &analyzed, &current_capture, &rows)?;
+    let after = capture_recordable_git_observation(root)?;
     let capture_after = capture(root)?;
     let final_index = prepare_index(
         root,
@@ -253,30 +519,21 @@ fn verify_rebuilt_index(
     if &capture_after != capture_before
         || final_index.seal != prepared.seal
         || final_index.metadata != prepared.metadata
-        || !missing(&root.join(STATE_PATH))
+        || after != analyzed
+        || !baseline.still_matches(root)
     {
         return Err("semantic or evidence inputs changed during recovery verification".into());
     }
     check_rebuilt_index(root, prepared)?;
-    publish_first(
+    baseline.write(
         root,
         &json!({
-            "before": before, "after": after, "analyzedSourceHash": analyzed["analyzedSourceHash"],
+            "before": before.0, "after": after.0, "analyzedSourceHash": analyzed.0["analyzedSourceHash"],
             "verdict": report["verdict"], "recordedAt": recorded_at,
         })
         .to_string(),
     )?;
     Ok(report)
-}
-
-pub(crate) fn empty_diff_report() -> Value {
-    json!({
-        "schemaVersion": 1, "verdict": "PASS",
-        "base": null, "head": "HEAD", "mergeBase": null, "range": null,
-        "changedFiles": [], "changedSymbols": [], "impactedContracts": [], "impactedInvariants": [],
-        "recommendedTests": [], "contradictions": [], "unknowns": ["No changes detected in the diff."],
-        "findings": [], "summary": {"blockCount": 0, "warnCount": 0}
-    })
 }
 
 fn count_by_kind(entries: &[Value]) -> Result<Map<String, Value>, Box<dyn Error>> {
@@ -291,12 +548,11 @@ fn count_by_kind(entries: &[Value]) -> Result<Map<String, Value>, Box<dyn Error>
     Ok(counts)
 }
 
-fn index_payload(
-    prepared: PreparedIndex,
+pub(crate) fn index_payload(
+    prepared: &PreparedIndex,
     workers: Value,
-    report: Value,
 ) -> Result<Value, Box<dyn Error>> {
-    let rows = prepared.rows;
+    let rows = &prepared.rows;
     let nodes = rows["graph"]["nodes"].as_array().ok_or("missing nodes")?;
     let claims = rows["claims"].as_array().ok_or("missing claims")?;
     let edges = rows["graph"]["edges"].as_array().ok_or("missing edges")?;
@@ -304,8 +560,7 @@ fn index_payload(
     Ok(json!({
         "indexed": true, "nodes": nodes.len(), "edges": edges.len(), "evidence": evidence.len(), "claims": claims.len(),
         "nodeKinds": count_by_kind(nodes)?, "claimKinds": count_by_kind(claims)?, "unresolvedReferences": [],
-        "freshnessSeal": prepared.seal, "parallelism": {"requested": workers, "used": 1, "mode": "single"},
-        "verification": {"recorded": true, "report": report}
+        "freshnessSeal": prepared.seal, "parallelism": {"requested": workers, "used": 1, "mode": "single"}
     }))
 }
 
@@ -350,7 +605,7 @@ mod tests {
                 .unwrap();
             assert!(result.status.success(), "{result:?}");
         }
-        let evidence = capture_clean_git_state(&root).unwrap();
+        let evidence = capture_recordable_git_observation(&root).unwrap();
         let inputs = capture(&root).unwrap();
         let time = "2026-01-01T00:00:00.000Z";
         let prepared = prepare_index(&root, &inputs, time, "semctx-test").unwrap();
@@ -361,7 +616,15 @@ mod tests {
         let mut tampered = rows.clone();
         tampered["claims"][0]["statement"] = json!("changed claim");
         write_initial_index(&database, &serde_json::from_value(tampered).unwrap()).unwrap();
-        let error = verify_rebuilt_index(&root, &prepared, &evidence, &inputs, time).unwrap_err();
+        let error = verify_rebuilt_index(
+            &root,
+            &prepared,
+            &evidence,
+            &inputs,
+            time,
+            &Baseline::Absent,
+        )
+        .unwrap_err();
         assert!(
             error.to_string().contains("analyzed index changed"),
             "{error}"
@@ -376,7 +639,17 @@ mod tests {
             "invalid semantic file\n",
         )
         .unwrap();
-        assert!(verify_rebuilt_index(&root, &prepared, &evidence, &inputs, time).is_err());
+        assert!(
+            verify_rebuilt_index(
+                &root,
+                &prepared,
+                &evidence,
+                &inputs,
+                time,
+                &Baseline::Absent
+            )
+            .is_err()
+        );
         assert!(missing(&root.join(STATE_PATH)));
     }
 }

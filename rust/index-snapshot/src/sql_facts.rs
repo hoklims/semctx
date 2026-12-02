@@ -13,20 +13,92 @@ pub fn read_sql_facts(root: &Path) -> Result<Value, InvalidRow> {
 }
 
 pub fn decode_sql_facts(snapshot: IndexHealthSnapshot) -> Result<Value, InvalidRow> {
+    decode_facts(snapshot, FactScope::Sql)
+}
+
+pub fn decode_index_facts(snapshot: IndexHealthSnapshot) -> Result<Value, InvalidRow> {
+    decode_facts(snapshot, FactScope::Index)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FactScope {
+    Sql,
+    Index,
+}
+
+impl FactScope {
+    fn unsupported(self, field: &str) -> InvalidRow {
+        let scope = match self {
+            Self::Sql => "SQL",
+            Self::Index => "indexed",
+        };
+        format!("unsupported {scope} {field}").into()
+    }
+
+    fn supports_source(self, kind: &str) -> bool {
+        kind == "code" || self == Self::Index && matches!(kind, "test" | "document")
+    }
+
+    fn supports_node(self, kind: &str) -> bool {
+        matches!(kind, "repository" | "migration" | "invariant")
+            || self == Self::Index
+                && matches!(
+                    kind,
+                    "module"
+                        | "function"
+                        | "class"
+                        | "interface"
+                        | "type"
+                        | "enum"
+                        | "test"
+                        | "document"
+                )
+    }
+
+    fn supports_edge(self, kind: &str) -> bool {
+        matches!(kind, "belongs_to" | "related_to")
+            || self == Self::Index
+                && matches!(
+                    kind,
+                    "imports"
+                        | "exports"
+                        | "calls"
+                        | "references"
+                        | "extends"
+                        | "implements"
+                        | "declares"
+                        | "tested_by"
+                        | "covers"
+                        | "depends_on"
+                        | "constrained_by"
+                )
+    }
+
+    fn supports_claim(self, kind: &str, status: &str) -> bool {
+        (kind, status) == ("invariant", "inferred")
+            || self == Self::Index
+                && matches!(
+                    (kind, status),
+                    ("behavior", "tested") | ("contract", "statically_verified")
+                )
+    }
+}
+
+fn decode_facts(snapshot: IndexHealthSnapshot, scope: FactScope) -> Result<Value, InvalidRow> {
     Ok(json!({
         "graph":{
-            "nodes": snapshot.nodes.into_iter().map(node).collect::<Result<Vec<_>, _>>()?,
-            "edges": snapshot.edges.into_iter().map(edge).collect::<Result<Vec<_>, _>>()?,
+            "nodes": snapshot.nodes.into_iter().map(|row| node(row, scope)).collect::<Result<Vec<_>, _>>()?,
+            "edges": snapshot.edges.into_iter().map(|row| edge(row, scope)).collect::<Result<Vec<_>, _>>()?,
         },
-        "claims": snapshot.claims.into_iter().map(claim).collect::<Result<Vec<_>, _>>()?,
-        "evidence": snapshot.evidence.into_iter().map(evidence_record).collect::<Result<Vec<_>, _>>()?,
+        "claims": snapshot.claims.into_iter().map(|row| claim(row, scope)).collect::<Result<Vec<_>, _>>()?,
+        "evidence": snapshot.evidence.into_iter().map(|row| evidence_record(row, scope)).collect::<Result<Vec<_>, _>>()?,
     }))
 }
 
-fn node(row: Row) -> Result<Value, InvalidRow> {
+fn node(row: Row, scope: FactScope) -> Result<Value, InvalidRow> {
     let kind = text(&row, "kind")?;
-    if !matches!(kind, "repository" | "migration" | "invariant") {
-        return Err("unsupported SQL node kind".into());
+    if !scope.supports_node(kind) {
+        return Err(scope.unsupported("node kind"));
     }
     let mut node = json!({
         "id": nonempty(&row, "id")?, "kind": kind, "name": text(&row, "name")?,
@@ -46,27 +118,28 @@ fn node(row: Row) -> Result<Value, InvalidRow> {
         },
         None => return Err("missing exported value".into()),
     }
-    node["evidence"] = evidence(&row)?;
+    node["evidence"] = evidence(&row, scope)?;
     node["tags"] = json!(strings(&row, "tags")?);
     node["metadata"] = metadata(&row)?;
     Ok(node)
 }
 
-fn edge(row: Row) -> Result<Value, InvalidRow> {
+fn edge(row: Row, scope: FactScope) -> Result<Value, InvalidRow> {
     let kind = text(&row, "kind")?;
-    if !matches!(kind, "belongs_to" | "related_to") {
-        return Err("unsupported SQL edge kind".into());
+    if !scope.supports_edge(kind) {
+        return Err(scope.unsupported("edge kind"));
     }
     Ok(json!({
         "id": nonempty(&row, "id")?, "kind": kind,
         "from": nonempty(&row, "from_id")?, "to":nonempty(&row, "to_id")?,
-        "evidence": evidence(&row)?, "metadata": metadata(&row)?,
+        "evidence": evidence(&row, scope)?, "metadata": metadata(&row)?,
     }))
 }
 
-fn evidence_record(row: Row) -> Result<Value, InvalidRow> {
-    if text(&row, "source_kind")? != "code" {
-        return Err("unsupported SQL evidence source".into());
+fn evidence_record(row: Row, scope: FactScope) -> Result<Value, InvalidRow> {
+    let source = text(&row, "source_kind")?;
+    if !scope.supports_source(source) {
+        return Err(scope.unsupported("evidence source"));
     }
     let mut output = json!({
         "id": nonempty(&row, "id")?, "filePath": text(&row, "file_path")?,
@@ -78,18 +151,18 @@ fn evidence_record(row: Row) -> Result<Value, InvalidRow> {
             _ => return Err("invalid evidence line".into()),
         }
     }
-    output["sourceKind"] = json!("code");
+    output["sourceKind"] = json!(source);
     if let Some(excerpt) = optional_text(&row, "excerpt")? {
         output["excerpt"] = json!(excerpt);
     }
     Ok(output)
 }
 
-fn claim(row: Row) -> Result<Value, InvalidRow> {
+fn claim(row: Row, scope: FactScope) -> Result<Value, InvalidRow> {
     let kind = text(&row, "kind")?;
     let status = text(&row, "verification_status")?;
-    if kind != "invariant" || status != "inferred" {
-        return Err("unsupported SQL claim".into());
+    if !scope.supports_claim(kind, status) {
+        return Err(scope.unsupported("claim"));
     }
     let mut claim = json!({
         "id": nonempty(&row, "id")?, "kind": kind, "statement": text(&row, "statement")?,
@@ -115,14 +188,14 @@ fn claim(row: Row) -> Result<Value, InvalidRow> {
     Ok(claim)
 }
 
-fn evidence(row: &Row) -> Result<Value, InvalidRow> {
+fn evidence(row: &Row, scope: FactScope) -> Result<Value, InvalidRow> {
     let refs: Value = serde_json::from_str(text(row, "evidence")?)?;
     let members = refs
         .as_array()
         .ok_or("evidence references must be an array")?;
     for reference in members {
         let fields = reference.as_object().ok_or("invalid evidence reference")?;
-        if text(fields, "sourceKind")? != "code"
+        if !scope.supports_source(text(fields, "sourceKind")?)
             || fields.get("filePath").and_then(Value::as_str).is_none()
             || fields
                 .get("excerpt")
@@ -131,7 +204,7 @@ fn evidence(row: &Row) -> Result<Value, InvalidRow> {
                 .into_iter()
                 .any(|key| fields.get(key).is_some_and(|value| !valid_line(value)))
         {
-            return Err("unsupported SQL evidence reference".into());
+            return Err(scope.unsupported("evidence reference"));
         }
     }
     Ok(refs)

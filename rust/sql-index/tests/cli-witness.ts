@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { Database } from "bun:sqlite";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 
 const checkout = process.argv[2]!;
@@ -23,6 +23,16 @@ const scenarios = [
     "migrations/002.sql": "CREATE TABLE IF NOT EXISTS \x60ledger\x60 (id integer);\r\n-- @constraint account-unique: across files\r\n-- @constraint ledger-integrity\n",
   }],
   ["empty-migration", { "migrations/001.sql": "" }],
+  ["sql-markdown-mdx", {
+    "migrations/001.sql": "CREATE TABLE account (id integer);\n-- @constraint account-unique: Each account is unique.\n",
+    "README.md": "# Accounts 🐙\n\nDocuments the account fixture.\n",
+    "docs/guide.mdx": "---\nstatus: draft\n---\n# Draft guide\n<Banner />\n",
+  }],
+  ["sql-empty-and-unclosed-docs", {
+    "migrations/001.sql": "",
+    "docs/empty.md": "",
+    "docs/unclosed.md": "---\ncapabilities: [intentionally not frontmatter]\n# Unclosed frontmatter\n",
+  }],
   ["no-migration", { "note.txt": "outside supported discovery" }],
   ["excluded-dialects", {
     "migrations/001.sql": "",
@@ -37,7 +47,11 @@ for (const [scenario, files] of scenarios) {
   const root = join(temp, "fixture");
   try {
     mkdirSync(join(root, "migrations"), { recursive: true });
-    for (const [path, content] of Object.entries(files)) writeFileSync(join(root, path), content);
+    for (const [path, content] of Object.entries(files)) {
+      const destination = join(root, path);
+      mkdirSync(dirname(destination), { recursive: true });
+      writeFileSync(destination, content);
+    }
     writeFileSync(join(root, ".gitignore"), ".semctx/\n");
     const gitConfig = join(temp, "empty-git-config");
     writeFileSync(gitConfig, "");
@@ -166,6 +180,44 @@ for (const [scenario, files] of scenarios) {
         assert.notEqual(refusedSidecar.code, 0);
         assert.equal(refusedSidecar.stdout, "");
       }
+    }
+
+    if (scenario === "sql-markdown-mdx") {
+      const guide = join(root, "docs/guide.mdx");
+      const originalGuide = readFileSync(guide);
+      const outsideScope = [
+        "---\nstatus: deprecated\n---\n# Deprecated\n",
+        "---\ncontradicts: [missing.md]\n---\n# Contradiction\n",
+        "---\ncapabilities: [accounting]\n---\n# Capability\n",
+      ];
+      for (const content of outsideScope) {
+        writeFileSync(guide, content);
+        const refusedFacts = run([native, "facts", root]);
+        assert.notEqual(refusedFacts.code, 0);
+        assert.equal(refusedFacts.stdout, "");
+      }
+      writeFileSync(guide, originalGuide);
+
+      const mismatchedScope = {
+        ...capture,
+        candidates: capture.candidates.map((candidate: { relPath: string }) =>
+          candidate.relPath === "docs/guide.mdx" ? {...candidate, language: "sql"} : candidate),
+      };
+      const refusedSidecar = run([native, "sidecar"], JSON.stringify(mismatchedScope));
+      assert.notEqual(refusedSidecar.code, 0);
+      assert.equal(refusedSidecar.stdout, "");
+
+      const forged = JSON.parse(facts);
+      const document = forged.facts.find((fact: { kind: string }) => fact.kind === "document");
+      document.evidence[0].sourceKind = "code";
+      const refusedDatabase = join(temp, "refused-document.sqlite");
+      const refusedSnapshot = run(
+        [native, "snapshot", config.repositoryRoot, refusedDatabase, inputMetadata],
+        JSON.stringify(forged),
+      );
+      assert.notEqual(refusedSnapshot.code, 0);
+      assert.equal(refusedSnapshot.stdout, "");
+      assert.equal(existsSync(refusedDatabase), false);
     }
 
     renameSync(database, database + ".bun-reference");

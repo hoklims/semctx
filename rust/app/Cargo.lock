@@ -532,6 +532,7 @@ dependencies = [
  "semantic-dsl-native",
  "semctx-canonical",
  "semctx-cli-args",
+ "semctx-co-change",
  "semctx-git-observation",
  "semctx-index-health-projection",
  "semctx-index-publication",
@@ -539,8 +540,10 @@ dependencies = [
  "semctx-index-write",
  "semctx-mcp-root",
  "semctx-mcp-stdio",
+ "semctx-setup-selection",
  "semctx-sql-index",
  "semctx-verification-state-native",
+ "semctx-verify-diff",
  "serde_json",
  "sha2",
  "tempfile",
@@ -558,6 +561,10 @@ dependencies = [
 
 [[package]]
 name = "semctx-cli-args"
+version = "0.1.0"
+
+[[package]]
+name = "semctx-co-change"
 version = "0.1.0"
 
 [[package]]
@@ -616,6 +623,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "semctx-markdown-index"
+version = "0.1.0"
+dependencies = [
+ "regex",
+ "ryu-js",
+ "serde",
+ "serde_json",
+ "unicode-normalization",
+]
+
+[[package]]
 name = "semctx-mcp-root"
 version = "0.1.0"
 
@@ -639,6 +657,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "semctx-setup-selection"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "semctx-sql-index"
 version = "0.1.0"
 dependencies = [
@@ -649,6 +675,7 @@ dependencies = [
  "semctx-git-observation",
  "semctx-index-publication",
  "semctx-index-write",
+ "semctx-markdown-index",
  "serde",
  "serde_json",
  "sha2",
@@ -668,6 +695,17 @@ dependencies = [
  "sha2",
  "tempfile",
  "time",
+ "windows-sys",
+]
+
+[[package]]
+name = "semctx-verify-diff"
+version = "0.1.0"
+dependencies = [
+ "semctx-co-change",
+ "semctx-observed-diff",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

@@ -105,6 +105,71 @@ fn checks_authored_ids_and_references_without_bun() -> io::Result<()> {
     ])
 }
 
+#[test]
+fn checks_legacy_change_bindings_lists_and_refinement_diagnostics_without_bun() -> io::Result<()> {
+    assert_native_cases(&[
+        ("dsl-scan-valid-target", 0),
+        ("dsl-scan-list-values", 0),
+        ("dsl-scan-duplicate-target", 1),
+        ("dsl-scan-invalid-revision", 1),
+        ("dsl-scan-refinement-diagnostic", 1),
+    ])
+}
+
+#[test]
+fn checks_nested_declarations_and_absent_active_pointer_without_bun() -> io::Result<()> {
+    for (reference, report, exit) in [
+        (
+            "goal.checkout",
+            include_bytes!("fixtures/semantic/nested-declarations.stdout").as_slice(),
+            0,
+        ),
+        (
+            "goal.unavailable",
+            include_bytes!("fixtures/semantic/nested-dangling-change.stdout").as_slice(),
+            1,
+        ),
+    ] {
+        let root = tempfile::tempdir()?;
+        let semctx = root.path().join(".semctx");
+        let fixtures = [
+            (
+                "semantic/goals.sem",
+                "goal goal.checkout\n  statement: Keep checkout consistent\n".to_owned(),
+            ),
+            (
+                "semantic/changes/change.checkout.sem",
+                format!(
+                    "change change.checkout\n  statement: Define wire shape\n  status: active\n  serves: {reference}\n"
+                ),
+            ),
+            (
+                "semantic/targets/checkout/r1.target.json",
+                "{}\n".to_owned(),
+            ),
+            ("working/handoff.md", "Operator context\n".to_owned()),
+        ];
+        for (name, contents) in &fixtures {
+            let path = semctx.join(name);
+            fs::create_dir_all(path.parent().expect("fixture has a directory"))?;
+            fs::write(path, contents)?;
+        }
+        let output = Command::new(env!("CARGO_BIN_EXE_semctx"))
+            .args(["semantic", "check", "--json"])
+            .current_dir(root.path())
+            .env("PATH", root.path())
+            .output()?;
+        assert_eq!(output.status.code(), Some(exit), "{output:?}");
+        assert_eq!(output.stdout, report);
+        assert!(output.stderr.is_empty());
+        for (name, contents) in &fixtures {
+            assert_eq!(fs::read_to_string(semctx.join(name))?, *contents);
+        }
+        assert_eq!(fs::read_dir(semctx.join("working"))?.count(), 1);
+    }
+    Ok(())
+}
+
 fn assert_native_cases(cases: &[(&str, i32)]) -> io::Result<()> {
     let corpus = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../app-cases");
     for &(case, exit) in cases {
@@ -112,9 +177,9 @@ fn assert_native_cases(cases: &[(&str, i32)]) -> io::Result<()> {
         let destination = root.path().join(".semctx/semantic");
         fs::create_dir_all(&destination)?;
         let source = corpus.join(format!("{case}.in/fixture-repo/.semctx/semantic"));
-        let mut files: Vec<_> = fs::read_dir(source)?.collect::<io::Result<_>>()?;
+        let mut files: Vec<_> = fs::read_dir(&source)?.collect::<io::Result<_>>()?;
         files.sort_by_key(|file| std::cmp::Reverse(file.file_name()));
-        for file in files {
+        for file in &files {
             fs::copy(file.path(), destination.join(file.file_name()))?;
         }
 
@@ -129,6 +194,17 @@ fn assert_native_cases(cases: &[(&str, i32)]) -> io::Result<()> {
             fs::read(corpus.join(format!("{case}.stdout")))?
         );
         assert!(output.stderr.is_empty());
+        for file in files {
+            assert_eq!(
+                fs::read(file.path())?,
+                fs::read(destination.join(file.file_name()))?
+            );
+        }
+        assert_eq!(
+            fs::read_dir(&destination)?.count(),
+            fs::read_dir(&source)?.count()
+        );
+        assert_eq!(fs::read_dir(root.path().join(".semctx"))?.count(), 1);
     }
     Ok(())
 }

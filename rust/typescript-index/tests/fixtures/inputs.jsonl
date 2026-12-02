@@ -4,3 +4,6 @@
 {"name":"star-chain","args":["star-chain"]}
 {"name":"namespace-import","args":["namespace-import"]}
 {"name":"unsupported-marker","args":["unsupported-marker"]}
+{"name":"repeated-calls","args":["repeated-calls"]}
+{"name":"excluded-legacy","args":["excluded-legacy"]}
+{"name":"qualification-fixture","args":["qualification-fixture"]}

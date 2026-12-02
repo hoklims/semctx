@@ -11,6 +11,38 @@ pub(crate) fn dispatch(operation: &OsStr, root: &Path, request: &OsStr) -> Value
     dispatch_read(operation, root, request).unwrap_or(Value::Null)
 }
 
+pub(crate) fn preview_worker(operation: &OsStr, root: &Path, request: &OsStr) -> i32 {
+    if semctx_git_observation::await_start_ack().is_err() {
+        return 1;
+    }
+    let report = semctx_git_observation::within_isolated_process_group(|| {
+        if !root.is_absolute() {
+            return None;
+        }
+        let request = serde_json::from_str::<Value>(request.to_str()?).ok()?;
+        if !request.is_object() {
+            return None;
+        }
+        match operation.to_str()? {
+            "preview_control_status" => {
+                unavailable_control_status(root).or_else(|| crate::index_read::mcp_status(root))
+            }
+            "preview_verify_change" => verify_change_report(root),
+            "preview_index_health" => {
+                let health = unavailable_report("index-health", root)
+                    .or_else(|| crate::index_read::mcp_index_health(root))?;
+                semctx_index_health_projection::project_index_health_data(health, request).ok()
+            }
+            _ => None,
+        }
+    });
+    let Ok(report) = report else {
+        return 1;
+    };
+    println!("{}", report.unwrap_or(Value::Null));
+    0
+}
+
 fn dispatch_read(operation: &OsStr, root: &Path, request: &OsStr) -> Option<Value> {
     const MAX_OBSERVATION_BYTES: u64 = 512 * 1024;
     let request = if operation == "cli_compatibility" && request == "--stdin" {
@@ -36,16 +68,6 @@ fn dispatch_read(operation: &OsStr, root: &Path, request: &OsStr) -> Option<Valu
             serde_json::from_str(&report).ok()
         }
         "control_status" => unavailable_control_status(root),
-        "preview_control_status" => semctx_git_observation::within_isolated_process_group(|| {
-            unavailable_control_status(root).or_else(|| crate::index_read::mcp_status(root))
-        })
-        .ok()?,
-        "preview_index_health" => semctx_git_observation::within_isolated_process_group(|| {
-            let health = unavailable_report("index-health", root)
-                .or_else(|| crate::index_read::mcp_index_health(root))?;
-            semctx_index_health_projection::project_index_health_data(health, request).ok()
-        })
-        .ok()?,
         "index_health" => {
             let health = unavailable_report("index-health", root)?;
             semctx_index_health_projection::project_index_health_data(health, request)
@@ -55,6 +77,34 @@ fn dispatch_read(operation: &OsStr, root: &Path, request: &OsStr) -> Option<Valu
         }
         _ => None,
     }
+}
+
+fn verify_change_report(root: &Path) -> Option<Value> {
+    if let Some(status) = unavailable_control_status(root) {
+        let code = match status["reasons"][0].as_str()? {
+            "REPOSITORY_NOT_INITIALIZED" => "CONFIG_NOT_FOUND",
+            "REPOSITORY_NOT_INDEXED" => "REPO_NOT_INDEXED",
+            _ => return None,
+        };
+        return Some(json!({ "readinessError": code }));
+    }
+    if let Some(crate::verify_clean::Outcome::Report { stdout, .. }) = crate::verify_clean::run(&[
+        "verify".into(),
+        "diff".into(),
+        "--json".into(),
+        "--root".into(),
+        root.as_os_str().into(),
+    ]) {
+        return serde_json::from_str(&stdout).ok();
+    }
+    use semctx_index_snapshot::ReadinessError;
+    let code = match semctx_index_snapshot::read_checkpointed_index_health_snapshot(root) {
+        Err(ReadinessError::ConfigNotFound) => "CONFIG_NOT_FOUND",
+        Err(ReadinessError::RepoNotIndexed) => "REPO_NOT_INDEXED",
+        Err(ReadinessError::ConfigInvalid) => "CONFIG_INVALID",
+        _ => return None,
+    };
+    Some(json!({ "readinessError": code }))
 }
 
 fn unavailable_control_status(root: &Path) -> Option<Value> {
@@ -131,7 +181,7 @@ fn project_cli_compatibility(request: &Value) -> Option<Value> {
     }))
 }
 
-fn ecmascript_trim_character(ch: char) -> bool {
+pub(crate) fn ecmascript_trim_character(ch: char) -> bool {
     matches!(
         ch,
         '\u{0009}'..='\u{000d}' | '\u{0020}' | '\u{00a0}' | '\u{1680}' |

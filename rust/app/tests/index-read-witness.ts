@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { Database } from "bun:sqlite";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 
@@ -53,9 +53,9 @@ function nativeOnly(command: string, ...args: string[]) {
   });
 }
 
-function workspaceBytes() {
+function workspaceBytes(excluded: readonly string[] = []) {
   return Object.fromEntries(readdirSync(workspace, { withFileTypes: true })
-    .filter((entry) => entry.isFile())
+    .filter((entry) => entry.isFile() && !excluded.includes(entry.name))
     .map((entry) => [entry.name, readFileSync(join(workspace, entry.name))]));
 }
 
@@ -67,8 +67,25 @@ function compareNativeRead(command: string, exit: number, ...args: string[]) {
   assert.deepEqual(workspaceBytes(), before);
 }
 
-function assertNativeRefusal(command: string) {
-  const output = nativeOnly(command);
+function compareNativeRecordedVerify(removePrior: boolean) {
+  const baseline = join(workspace, "verification-state.json");
+  const previous = JSON.parse(readFileSync(baseline, "utf8"));
+  if (removePrior) rmSync(baseline);
+  const expected = reference("verify");
+  assert.equal(expected.code, 0, expected.stderr);
+  const before = workspaceBytes();
+  assert.deepEqual(nativeOnly("verify", "--record"), expected);
+  const next = JSON.parse(readFileSync(baseline, "utf8"));
+  assert.match(next.recordedAt, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+  assert.deepEqual({ ...next, recordedAt: previous.recordedAt }, previous);
+  const after = workspaceBytes();
+  Reflect.deleteProperty(before, "verification-state.json");
+  Reflect.deleteProperty(after, "verification-state.json");
+  assert.deepEqual(after, before);
+}
+
+function assertNativeRefusal(command: string, ...args: string[]) {
+  const output = nativeOnly(command, ...args);
   if (flavor === "native-only") {
     assert.equal(output.code, 2, output.stderr);
     assert.equal(output.stdout, "");
@@ -105,6 +122,7 @@ try {
   compareNativeRead("index-health", 2, "--summary");
   compareNativeRead("index-health", 2, "--section", "candidates", "--limit", "1");
   compareNativeRead("verify", 0);
+  compareNativeRecordedVerify(false);
   compareNativeRead("impact", 0);
   const baseline = join(workspace, "verification-state.json");
   const savedBaseline = readFileSync(baseline);
@@ -118,19 +136,92 @@ try {
   compareNativeRead("status", 3);
   compareNativeRead("index-health", 3);
 
-  const writable = new Database(join(workspace, "semctx.db"));
+  const database = join(workspace, "semctx.db");
+  const sidecars = ["semctx.db-wal", "semctx.db-shm"];
+  const configureWal = new Database(database);
   try {
-    writable.exec("PRAGMA journal_mode = WAL; BEGIN IMMEDIATE; UPDATE meta SET value = 'temporary' WHERE key = 'indexed_at';");
-    const before = workspaceBytes();
-    assert.ok(Object.hasOwn(before, "semctx.db-wal"));
+    configureWal.exec("PRAGMA journal_mode = WAL;");
+  } finally {
+    configureWal.close();
+  }
+  const durableBefore = workspaceBytes(sidecars);
+  const writable = new Database(database);
+  try {
+    writable.exec("BEGIN IMMEDIATE; UPDATE meta SET value = 'temporary' WHERE key = 'indexed_at';");
+    const activeState = () => ({
+      transactionOpen: writable.inTransaction,
+      database: writable.serialize(),
+      sqliteEntries: ["semctx.db", ...sidecars].map((name) => {
+        const entry = lstatSync(join(workspace, name), { bigint: true });
+        assert.ok(entry.isFile());
+        return { name, dev: entry.dev, ino: entry.ino, mode: entry.mode, size: entry.size, mtimeMs: entry.mtimeMs };
+      }),
+      otherFiles: workspaceBytes(["semctx.db", ...sidecars]),
+    });
+    const before = activeState();
+    assert.ok(before.transactionOpen);
     for (const command of ["status", "index-health", "verify", "impact"]) {
       assertNativeRefusal(command);
     }
-    assert.deepEqual(workspaceBytes(), before);
+    assert.deepEqual(activeState(), before);
     writable.exec("ROLLBACK");
   } finally {
     writable.close();
   }
+  assert.deepEqual(workspaceBytes(sidecars), durableBefore);
+
+  const editedDatabase = join(workspace, "semctx.db");
+  const editedMigration = join(root, "001.sql");
+  writeFileSync(editedMigration, "CREATE TABLE account_new (id integer);\n");
+  const indexedDirty = reference("index", "--record");
+  assert.equal(indexedDirty.code, 0, indexedDirty.stderr);
+  assert.equal(JSON.parse(reference("status").stdout).verdict, "DIRTY_KNOWN");
+  compareNativeRead("verify", 0);
+  compareNativeRecordedVerify(true);
+  compareNativeRead("status", 0);
+  compareNativeRead("index-health", 2);
+  compareNativeRead("index-health", 2, "--summary");
+  const hunkKey = "control_observed_hunks_v1";
+  const dirtyDatabase = new Database(editedDatabase);
+  const hunks = dirtyDatabase.query<{ value: string }, [string]>("SELECT value FROM meta WHERE key = ?").get(hunkKey);
+  assert.ok(hunks);
+  const changedHunks = { ...JSON.parse(hunks.value), hunks: [] };
+  dirtyDatabase.run("UPDATE meta SET value = ? WHERE key = ?", [JSON.stringify(changedHunks), hunkKey]);
+  dirtyDatabase.close();
+  assertNativeRefusal("status");
+  assertNativeRefusal("index-health");
+  const restoreDatabase = new Database(editedDatabase);
+  restoreDatabase.run("UPDATE meta SET value = ? WHERE key = ?", [hunks.value, hunkKey]);
+  restoreDatabase.close();
+  writeFileSync(editedMigration, "CREATE TABLE account_changed (id integer);\n");
+  const staleBaseline = readFileSync(baseline);
+  compareNativeRead("status", 3);
+  compareNativeRead("verify", 0);
+  const registryKey = "plane_a_unresolved_reference_index_v1";
+  const invalidRegistry = new Database(editedDatabase);
+  const priorRegistry = invalidRegistry.query<{ value: string }, [string]>("SELECT value FROM meta WHERE key = ?").get(registryKey);
+  assert.ok(priorRegistry);
+  invalidRegistry.run("DELETE FROM meta WHERE key = ?", [registryKey]);
+  invalidRegistry.close();
+  assertNativeRefusal("verify", "--record");
+  assert.deepEqual(readFileSync(baseline), staleBaseline);
+  const repaired = new Database(editedDatabase);
+  repaired.run("INSERT INTO meta(key, value) VALUES (?, ?)", [registryKey, priorRegistry.value]);
+  repaired.close();
+  const referenceRecord = reference("verify", "--record");
+  assert.equal(referenceRecord.code, 0, referenceRecord.stderr);
+  assert.match(JSON.parse(referenceRecord.stdout).unknowns.join("\n"), /UNSEALED: SEMANTIC_LIFECYCLE_INVALID/);
+  const referenceState = JSON.parse(readFileSync(baseline, "utf8"));
+  writeFileSync(baseline, staleBaseline);
+  const beforeRecord = workspaceBytes();
+  assert.deepEqual(nativeOnly("verify", "--record"), referenceRecord);
+  const nativeState = JSON.parse(readFileSync(baseline, "utf8"));
+  assert.deepEqual({ ...nativeState, recordedAt: referenceState.recordedAt }, referenceState);
+  const afterRecord = workspaceBytes();
+  Reflect.deleteProperty(beforeRecord, "verification-state.json");
+  Reflect.deleteProperty(afterRecord, "verification-state.json");
+  assert.deepEqual(afterRecord, beforeRecord);
+  git("restore", "--", "001.sql");
 
   writeFileSync(join(root, ".gitattributes"), "001.sql filter=semctx-observation-test\n");
   git("add", ".gitattributes");

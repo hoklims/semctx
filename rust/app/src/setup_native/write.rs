@@ -1,0 +1,299 @@
+use super::{discover, entry_path, gitignore, plan_fresh, read_regular, selection, templates};
+use serde_json::{Value, json};
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+struct FreshSetup {
+    root: PathBuf,
+    report: Value,
+    policy: String,
+    templates: Vec<(String, String)>,
+    gitignore: String,
+}
+
+impl FreshSetup {
+    fn prepare(root: PathBuf) -> Option<Self> {
+        let (report, 0) = plan_fresh(&root)? else {
+            return None;
+        };
+        let gitignore = read_regular(&root.join(".gitignore"), 1024 * 1024).ok()?;
+        if gitignore != ".semctx/\n"
+            || report["selection"]["selectedByLanguage"]["sql"].as_u64()? == 0
+            || report["selection"]["sourceFiles"] != 0
+            || !fs::symlink_metadata(root.join("packages"))
+                .is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+        {
+            return None;
+        }
+        let policy = crate::init::setup_policy()?;
+        Some(Self {
+            root,
+            report,
+            policy,
+            templates: templates()?,
+            gitignore,
+        })
+    }
+
+    fn root(&self) -> &Path {
+        &self.root
+    }
+
+    fn policy(&self) -> &str {
+        &self.policy
+    }
+
+    fn publish_scaffold(&self) -> io::Result<()> {
+        let (next, changed) = gitignore::compute_gitignore(&self.gitignore);
+        crate::init::publish_setup_scaffold(
+            &self.root,
+            crate::init::SetupScaffold {
+                policy: &self.policy,
+                templates: &self.templates,
+                gitignore_before: Some(&self.gitignore),
+                gitignore_after: changed.then_some(&next),
+            },
+        )
+    }
+
+    fn complete(&self, index: Value, health: Value) -> Option<(Value, i32)> {
+        if !fs::symlink_metadata(self.root.join(".semctx/verification-state.json"))
+            .is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+        {
+            return None;
+        }
+        let semantic_hash = semctx_index_publication::observe_empty_model(&self.root).ok()?;
+        let freshness = index["freshnessSeal"].as_object()?;
+        if freshness.get("indexedSemanticModelHash")?.as_str()? != semantic_hash
+            || freshness.get("semanticModelHash")?.as_str()? != semantic_hash
+            || freshness.get("indexedAt")? != health.get("capturedAt")?
+        {
+            return None;
+        }
+        let selected = &self.report["selection"];
+        let current = selection(&discover(&self.root).ok()?);
+        if current["scope"] != self.report["scope"]
+            || [
+                "selectedFiles",
+                "selectedByLanguage",
+                "excluded",
+                "disabled",
+                "unsupported",
+                "failed",
+            ]
+            .iter()
+            .any(|field| current[field] != selected[field])
+        {
+            return None;
+        }
+        let binding = health["binding"]["status"].as_str()?;
+        let coverage = health["coverage"]["status"].as_str()?;
+        let analysis_ready = binding == "valid"
+            && health["freshness"]["canRunHighRiskControl"].as_bool()?
+            && matches!(coverage, "partial" | "complete");
+        let mut report = json!({
+            "schemaVersion":1, "kind":"setup", "scope":self.report["scope"],
+            "repositoryRoot":self.root, "configWritten":true,
+            "semctxDir":entry_path(&self.root, ".semctx"),
+            "alreadyInitialized":false, "polyglot":false,
+            "sourceFiles":selected["sourceFiles"], "selectedFiles":selected["selectedFiles"],
+            "selection":{
+                "configVersion":1, "mode":"legacy-v1", "selectedByLanguage":selected["selectedByLanguage"],
+                "excluded":selected["excluded"], "disabled":selected["disabled"],
+                "unsupported":selected["unsupported"], "failed":selected["failed"]
+            },
+            "nodes": index["nodes"].as_u64()?, "edges":index["edges"].as_u64()?,
+            "claims":index["claims"].as_u64()?, "freshnessSeal":freshness
+        });
+        if let Some(parallelism) = index.get("parallelism") {
+            report["parallelism"] = parallelism.clone();
+        }
+        report.as_object_mut()?.extend(json!({
+            "indexHealth":{
+                "binding":health["binding"], "freshness":health["freshness"],
+                "coverage":health["coverage"],
+                "workspaceDiagnostics":health["workspace"]["diagnostics"].as_array()?,
+                "reasonSummary":health["reasonSummary"].as_array()?
+            },
+            "semanticFilesCreated": self.templates.len(), "gitignore":self.report["semantic"]["gitignore"],
+            "check":{"ok":true,"nodes":0,"changes":0,"errors":0},
+            "setupReady": analysis_ready, "analysisReady":analysis_ready,
+            "verdict":if analysis_ready { "SETUP_READY" } else { "SETUP_NOT_READY" },
+            "preset":null
+        }).as_object()?.clone());
+        Some((report, i32::from(!analysis_ready)))
+    }
+}
+
+pub(super) fn run_setup(root: PathBuf, workers: Value) -> Option<(Value, i32)> {
+    let plan = FreshSetup::prepare(root)?;
+    let root = plan.root();
+    let before = semctx_verification_state_native::capture_clean_git_state(root).ok()?;
+    let ignore = semctx_git_observation::git_output(
+        root,
+        &[
+            "--no-optional-locks",
+            "ls-files",
+            "--stage",
+            "-z",
+            "--",
+            ".gitignore",
+        ],
+        1024,
+    )
+    .ok()?;
+    let Some((header, ".gitignore\0")) = std::str::from_utf8(&ignore.stdout).ok()?.split_once('\t')
+    else {
+        return None;
+    };
+    if !ignore.status.success()
+        || !ignore.stderr.is_empty()
+        || !header.starts_with("100644 ")
+        || !header.ends_with(" 0")
+    {
+        return None;
+    }
+    let inputs = semctx_sql_index::capture_for_setup(root, Some(plan.policy())).ok()?;
+    let configured = time::OffsetDateTime::now_utc()
+        .format(time::macros::format_description!(
+            "[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond digits:3]Z"
+        ))
+        .ok()?;
+    let package: Value = serde_json::from_str(include_str!(
+        "../../../../packages/app-services/package.json"
+    ))
+    .ok()?;
+    let version = format!(
+        "{}@{}",
+        package["name"].as_str()?,
+        package["version"].as_str()?
+    );
+    if semctx_verification_state_native::capture_clean_git_state(root).ok()? != before {
+        return None;
+    }
+    let mut phase = "scaffold";
+    let completed = (|| -> Result<(Value, i32), Box<dyn std::error::Error>> {
+        plan.publish_scaffold()?;
+        phase = "index";
+        let current = semctx_sql_index::capture_for_setup(root, None)?;
+        for field in [
+            "config",
+            "files",
+            "candidates",
+            "producer",
+            "dialectVersion",
+            "repositoryIdentity",
+        ] {
+            if inputs[field] != current[field] {
+                return Err("repository sources changed after setup scaffold publication".into());
+            }
+        }
+        let prepared =
+            semctx_sql_index::prepare_setup_index(root, &current, &configured, &version)?;
+        if prepared.seal["indexedHeadCommit"] != before["headCommit"]
+            || semctx_sql_index::capture_for_setup(root, None)? != current
+        {
+            return Err("Git or source inputs changed before setup index publication".into());
+        }
+        let payload = crate::index_record::index_payload(&prepared, workers)?;
+        let mut snapshot = prepared.rows.clone();
+        snapshot["metadata"] = serde_json::to_value(&prepared.metadata)?;
+        let database = root.join(".semctx/semctx.db");
+        semctx_index_write::write_initial_index(&database, &serde_json::from_value(snapshot)?)?;
+        phase = "check";
+        if semctx_sql_index::capture_for_setup(root, None)? != current {
+            return Err("repository sources changed after setup index publication".into());
+        }
+        let health = crate::index_read::setup_sql_health(root, &prepared, &before)?;
+        plan.complete(payload, health)
+            .ok_or_else(|| "setup could not validate the published index or semantic inputs".into())
+    })();
+    Some(match completed {
+        Ok(report) => report,
+        Err(error) => {
+            let present = |name| {
+                fs::symlink_metadata(root.join(name)).is_ok_and(|metadata| metadata.is_file())
+            };
+            let config_present = present(".semctx/config.json");
+            let index_present = present(".semctx/semctx.db");
+            eprintln!("ERROR [STORE_ERROR] native setup stopped during {phase}: {error}");
+            (
+                json!({"configPresent":config_present, "indexPresent":index_present, "phase":phase}),
+                1,
+            )
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fixture() -> io::Result<tempfile::TempDir> {
+        let temporary = tempfile::tempdir()?;
+        let root = temporary.path();
+        let output = std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(root)
+            .output()?;
+        assert!(output.status.success(), "{output:?}");
+        fs::write(root.join(".gitignore"), ".semctx/\n")?;
+        fs::write(
+            root.join("schema.sql"),
+            "create table totals (amount int);\n",
+        )?;
+        Ok(temporary)
+    }
+
+    #[test]
+    fn publish_fresh_scaffold_creates_no_index_or_baseline_and_does_not_replace_itself()
+    -> io::Result<()> {
+        let temporary = fixture()?;
+        let root = semctx_index_publication::canonical_repository_path(temporary.path())?;
+        let plan = FreshSetup::prepare(root.clone()).unwrap();
+        plan.publish_scaffold()?;
+        let workspace = root.join(".semctx");
+        assert_eq!(
+            fs::read_to_string(workspace.join("config.json"))?,
+            plan.policy()
+        );
+        assert_eq!(plan.root(), root);
+        for (name, body) in &plan.templates {
+            assert_eq!(
+                fs::read_to_string(workspace.join("semantic").join(name))?,
+                *body
+            );
+        }
+        for folder in ["context-packs", "semantic/changes", "working"] {
+            assert!(fs::read_dir(workspace.join(folder))?.next().is_none());
+        }
+        assert!(!workspace.join("semctx.db").exists());
+        assert!(!workspace.join("verification-state.json").exists());
+        assert_eq!(
+            fs::read_to_string(root.join(".gitignore"))?,
+            gitignore::compute_gitignore(".semctx/\n").0
+        );
+        assert!(plan.publish_scaffold().is_err());
+        assert_eq!(
+            fs::read_to_string(workspace.join("config.json"))?,
+            plan.policy()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn publish_scaffold_refuses_gitignore_drift_before_any_workspace_write() -> io::Result<()> {
+        let temporary = fixture()?;
+        let root = semctx_index_publication::canonical_repository_path(temporary.path())?;
+        let plan = FreshSetup::prepare(root.clone()).unwrap();
+        fs::write(root.join(".gitignore"), "concurrent edit\n")?;
+        assert!(plan.publish_scaffold().is_err());
+        assert!(!root.join(".semctx").exists());
+        assert_eq!(
+            fs::read_to_string(root.join(".gitignore"))?,
+            "concurrent edit\n"
+        );
+        Ok(())
+    }
+}

@@ -16,14 +16,17 @@ base64 = "=0.22.1"
 semctx-index-health-projection = { path = "../index-health-projection" }
 semctx-cli-args = { path = "../cli-args" }
 semctx-canonical = { path = "../canonical-json" }
+semctx-co-change = { path = "../co-change" }
 semctx-git-observation = { path = "../git-observation" }
 semctx-index-publication = { path = "../index-publication" }
 semctx-index-snapshot = { path = "../index-snapshot" }
 semctx-index-write = { path = "../index-write" }
 semctx-sql-index = { path = "../sql-index" }
+semctx-setup-selection = { path = "../setup-selection" }
 semctx-mcp-root = { path = "../mcp-root" }
 semctx-mcp-stdio = { path = "../mcp-stdio" }
 semctx-verification-state-native = { path = "../verification-state" }
+semctx-verify-diff = { path = "../verify-diff" }
 semantic-dsl-native = { path = "../semantic-dsl-native" }
 serde_json = { version = "=1.0.151", features = ["preserve_order"] }
 sha2 = "=0.10.9"
@@ -32,6 +35,9 @@ time = { version = "=0.3.47", features = ["formatting", "macros"] }
 [target.'cfg(unix)'.dependencies]
 getrandom = "=0.4.3"
 rustix = { version = "=1.1.6", features = ["fs"] }
+tempfile = "=3.27.0"
+
+[target.'cfg(windows)'.dependencies]
 tempfile = "=3.27.0"
 
 [build-dependencies]

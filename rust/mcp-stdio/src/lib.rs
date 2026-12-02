@@ -1,3 +1,4 @@
+mod cancellable;
 mod envelope;
 mod resources;
 mod subscriptions;
@@ -30,18 +31,57 @@ enum Era {
     Modern,
 }
 
+pub use cancellable::{Cancellation, serve_cancellable};
+
+enum Submission {
+    Complete(Option<Value>),
+    Deferred,
+    Busy,
+}
+
+trait ToolCalls {
+    fn submit(&mut self, id: &Value, modern: bool, name: &str, arguments: Value) -> Submission;
+    fn cancel(&mut self, _id: &Value) {}
+}
+
+struct SynchronousCall<F>(F);
+
+impl<F: FnMut(&str, Value) -> Option<Value>> ToolCalls for SynchronousCall<F> {
+    fn submit(&mut self, _: &Value, _: bool, name: &str, arguments: Value) -> Submission {
+        Submission::Complete(self.0(name, arguments))
+    }
+}
+
 pub fn serve(
-    mut input: impl BufRead,
+    input: impl BufRead,
     mut output: impl Write,
-    mut diagnostics: impl Write,
+    diagnostics: impl Write,
     version: &str,
     catalogue: &[Value],
-    mut call: impl FnMut(&str, Value) -> Option<Value>,
+    call: impl FnMut(&str, Value) -> Option<Value>,
+) -> io::Result<()> {
+    let identity = json!({"name":"semctx","version":version});
+    serve_messages(
+        input,
+        diagnostics,
+        &identity,
+        catalogue,
+        &mut SynchronousCall(call),
+        |reply| write_reply(&mut output, reply),
+    )
+}
+
+fn serve_messages(
+    mut input: impl BufRead,
+    mut diagnostics: impl Write,
+    identity: &Value,
+    catalogue: &[Value],
+    calls: &mut impl ToolCalls,
+    mut send: impl FnMut(&Value) -> io::Result<()>,
 ) -> io::Result<()> {
     let mut era = Era::Opening;
     let mut subscriptions = subscriptions::Subscriptions::default();
     let mut frame = Vec::new();
-    let identity = json!({"name":"semctx","version":version});
     loop {
         let bytes = input.fill_buf()?;
         if bytes.is_empty() {
@@ -63,17 +103,21 @@ pub fn serve(
                 &mut era,
                 &mut subscriptions,
                 &message,
-                &identity,
+                identity,
                 catalogue,
-                &mut call,
+                calls,
             )
         {
-            serde_json::to_writer(&mut output, &reply)?;
-            output.write_all(b"\n")?;
-            output.flush()?;
+            send(&reply)?;
         }
         frame.clear();
     }
+}
+
+fn write_reply(mut output: impl Write, reply: &Value) -> io::Result<()> {
+    serde_json::to_writer(&mut output, reply)?;
+    output.write_all(b"\n")?;
+    output.flush()
 }
 
 fn dispatch(
@@ -82,7 +126,7 @@ fn dispatch(
     message: &Value,
     identity: &Value,
     catalogue: &[Value],
-    call: &mut impl FnMut(&str, Value) -> Option<Value>,
+    calls: &mut impl ToolCalls,
 ) -> Option<Value> {
     let method = message["method"].as_str()?;
     let id = message.get("id").map(normalize_request_id);
@@ -138,9 +182,12 @@ fn dispatch(
         }
     }
     let modern = *era != Era::Legacy;
-    if modern && method == "notifications/cancelled" && id.is_none() {
-        if let Some(request_id) = normalize_request_id(&params["requestId"]) {
-            subscriptions.cancel(&request_id);
+    if method == "notifications/cancelled" && id.is_none() {
+        if let Some(request_id) = normalize_request_id(&params["requestId"])
+            && !(modern && subscriptions.cancel(&request_id))
+            && params.get("reason").is_none_or(Value::is_string)
+        {
+            calls.cancel(&request_id);
         }
         return None;
     }
@@ -205,7 +252,7 @@ fn dispatch(
         }
     }
     let capabilities = || json!({"tools":{"listChanged":true},"resources":{"listChanged":true}});
-    let mut result = match method {
+    let result = match method {
         "initialize" => {
             if let Some(errors) = initialization_issues(params) {
                 return Some(error(id, -32603, errors, None));
@@ -292,21 +339,47 @@ fn dispatch(
                 ));
             }
             let name = name.and_then(Value::as_str)?;
-            let result = catalogue
-                .iter()
-                .any(|tool| tool["name"] == name)
-                .then(|| call(name, args.cloned().unwrap_or_else(|| json!({}))))
-                .flatten();
-            let Some(result) = result else {
-                return Some(error(id, -32602, format!("Tool {name} not found"), None));
+            let submission = if catalogue.iter().any(|tool| tool["name"] == name) {
+                calls.submit(id, modern, name, args.cloned().unwrap_or_else(|| json!({})))
+            } else {
+                Submission::Complete(None)
             };
-            result
+            return match submission {
+                Submission::Complete(result) => {
+                    Some(tool_reply(id, modern, identity, name, result))
+                }
+                Submission::Deferred => None,
+                Submission::Busy => Some(error(id, -32603, "Tool execution queue is full", None)),
+            };
         }
         _ => return None,
     };
+    Some(result_reply(id, modern, method, identity, result))
+}
+
+fn tool_reply(
+    id: &Value,
+    modern: bool,
+    identity: &Value,
+    name: &str,
+    result: Option<Value>,
+) -> Value {
+    match result {
+        Some(result) => result_reply(id, modern, "tools/call", identity, result),
+        None => error(id, -32602, format!("Tool {name} not found"), None),
+    }
+}
+
+fn result_reply(
+    id: &Value,
+    modern: bool,
+    method: &str,
+    identity: &Value,
+    mut result: Value,
+) -> Value {
     if modern {
         let Some(result) = result.as_object_mut() else {
-            return Some(error(id, -32603, "Internal error", None));
+            return error(id, -32603, "Internal error", None);
         };
         result.insert("resultType".into(), json!("complete"));
         let ttl = match method {
@@ -321,7 +394,7 @@ fn dispatch(
         }
         result.insert("_meta".into(), json!({SERVER_INFO:identity}));
     }
-    Some(json!({"result":result,"jsonrpc":"2.0","id":id}))
+    json!({"result":result,"jsonrpc":"2.0","id":id})
 }
 
 fn initialization_issues(params: &Value) -> Option<String> {

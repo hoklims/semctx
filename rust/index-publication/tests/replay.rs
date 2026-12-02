@@ -5,7 +5,7 @@ use semctx_index_publication::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use std::fs;
+use std::{fs, path::Path};
 
 #[derive(Deserialize)]
 struct RecordedCase<'a> {
@@ -50,10 +50,12 @@ fn replays_working_diff_and_raw_hunk_bindings_observed_by_bun() {
             expected,
         } = serde_json::from_str(line).unwrap();
         let root = tempfile::tempdir().unwrap();
-        for directory in [".git", ".semctx", "migrations"] {
+        for directory in [".git", ".semctx"] {
             fs::create_dir(root.path().join(directory)).unwrap();
         }
         for (path, content) in &input.files {
+            let parent = Path::new(path).parent().unwrap();
+            fs::create_dir_all(root.path().join(parent)).unwrap();
             fs::write(root.path().join(path), content).unwrap();
         }
         let publication_input = || {
@@ -71,7 +73,8 @@ fn replays_working_diff_and_raw_hunk_bindings_observed_by_bun() {
                 attestation_absent: true,
             }
         };
-        let published = prepare_publication(root.path(), publication_input()).unwrap();
+        let published = prepare_publication(root.path(), publication_input())
+            .unwrap_or_else(|error| panic!("{name}: {error:?}"));
         let control: Value =
             serde_json::from_str(&published.metadata["control_index_snapshot_v1"]).unwrap();
         let hunks: Value =
@@ -83,6 +86,11 @@ fn replays_working_diff_and_raw_hunk_bindings_observed_by_bun() {
         });
         assert_eq!(actual, expected, "{name}");
         assert_eq!(
+            published.metadata["control_observed_hunks_v1"],
+            serde_json::to_string(&expected["hunkIndex"]).unwrap(),
+            "{name}"
+        );
+        assert_eq!(
             published.seal["workingDiffHash"], actual["workingDiffHash"],
             "{name}"
         );
@@ -91,9 +99,22 @@ fn replays_working_diff_and_raw_hunk_bindings_observed_by_bun() {
             "{name}"
         );
 
+        let mut staged = publication_input();
+        staged.git_status = input.status.replace("1 .M N...", "1 M. N...").into_bytes();
+        assert!(
+            matches!(
+                prepare_publication(root.path(), staged),
+                Err(SealError::UnsupportedEvidence)
+            ),
+            "{name}"
+        );
+
+        let changed_path = expected["hunkIndex"]["hunks"][0]["normalizedPath"]
+            .as_str()
+            .unwrap();
         fs::write(
-            root.path().join("migrations/001.sql"),
-            "-- changed after observation\n",
+            root.path().join(changed_path),
+            "changed after observation\n",
         )
         .unwrap();
         assert!(

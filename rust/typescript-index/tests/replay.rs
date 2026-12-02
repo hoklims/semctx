@@ -45,6 +45,21 @@ fn matches_index_rows_recorded_from_the_bun_reference() {
             include_str!("fixtures/namespace-import.stdin"),
             include_str!("fixtures/namespace-import.stdout"),
         ),
+        (
+            "repeated calls",
+            include_str!("fixtures/repeated-calls.stdin"),
+            include_str!("fixtures/repeated-calls.stdout"),
+        ),
+        (
+            "legacy excluded files",
+            include_str!("fixtures/excluded-legacy.stdin"),
+            include_str!("fixtures/excluded-legacy.stdout"),
+        ),
+        (
+            "qualification fixture",
+            include_str!("fixtures/qualification-fixture.stdin"),
+            include_str!("fixtures/qualification-fixture.stdout"),
+        ),
     ] {
         let output = project(input);
         assert!(output.status.success(), "{name}: {:?}", output.stderr);

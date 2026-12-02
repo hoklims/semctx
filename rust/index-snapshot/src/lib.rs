@@ -1,6 +1,6 @@
 mod sql_facts;
 
-pub use sql_facts::{decode_sql_facts, read_sql_facts};
+pub use sql_facts::{decode_index_facts, decode_sql_facts, read_sql_facts};
 
 use std::fs;
 use std::io;

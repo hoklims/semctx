@@ -14,8 +14,10 @@ const hybridCli = mode === "--hybrid-cli";
 const nativeMcp = mode === "--native";
 const native = nativeMcp || mode === "--native-cli";
 const [requestedOutput, ...extra] = hybridCli || native ? args.slice(1) : args;
-if (!requestedOutput || extra.length > 0) {
-  throw new Error("usage: bun scripts/build-native-mcp-preview.ts [--hybrid-cli | --native-cli | --native] <new-directory>");
+const target = nativeMcp && extra.length === 2 && extra[0] === "--target" ? extra[1] : undefined;
+const nativeTarget = /^(?:x86_64|aarch64)(?:-apple-darwin|-pc-windows-msvc|-unknown-linux-gnu)$/;
+if (!requestedOutput || (extra.length > 0 && !nativeTarget.test(target ?? ""))) {
+  throw new Error("usage: bun scripts/build-native-mcp-preview.ts [--hybrid-cli | --native-cli | --native] <new-directory> [--target rust-triple with --native]");
 }
 const output = resolve(requestedOutput);
 if (existsSync(output)) throw new Error("output already exists");
@@ -27,15 +29,16 @@ const cargoFeatures = native ? ["--features", "native-only"] : hybridCli ? ["--f
 try {
   const built = Bun.spawnSync(
     ["cargo", "build", "--release", "--locked", "--manifest-path", "rust/app/Cargo.toml",
-      "--bin", "semctx", "--target-dir", cargoTarget, ...cargoFeatures],
+      "--bin", "semctx", "--target-dir", cargoTarget, ...cargoFeatures, ...(target ? ["--target", target] : [])],
     { cwd: root, stdout: "inherit", stderr: "inherit" },
   );
   if (built.exitCode !== 0) throw new Error(native ? "native preview build failed" : "native MCP worker build failed");
 
   mkdirSync(dist);
-  const suffix = process.platform === "win32" ? ".exe" : "";
+  const windows = target ? target.endsWith("-pc-windows-msvc") : process.platform === "win32";
+  const suffix = windows ? ".exe" : "";
   const compiled = `semctx${suffix}`;
-  const executable = join(cargoTarget, "release", compiled);
+  const executable = join(target ? join(cargoTarget, target) : cargoTarget, "release", compiled);
   if (native || hybridCli) copyFileSync(executable, join(dist, compiled));
   if (native) {
     if (nativeMcp) copyFileSync(executable, join(dist, `semctx-mcp${suffix}`));

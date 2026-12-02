@@ -1,7 +1,7 @@
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
-use std::path::{Component, Path, Prefix};
+use std::path::{Component, Path, PathBuf, Prefix};
 
 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
 const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
@@ -11,6 +11,18 @@ const FILE_SHARE_WRITE: u32 = 0x0000_0002;
 
 pub fn publish_first(root: &Path, input: &str) -> io::Result<()> {
     let bytes = super::verification_state_bytes(input)?;
+    let (workspace, _directories) = open_workspace(root)?;
+    let mut temporary = tempfile::Builder::new()
+        .prefix(".verification-state-")
+        .tempfile_in(&workspace)?;
+    temporary.write_all(&bytes)?;
+    temporary
+        .persist_noclobber(workspace.join("verification-state.json"))
+        .map(|_| ())
+        .map_err(|error| error.error)
+}
+
+pub(crate) fn open_workspace(root: &Path) -> io::Result<(PathBuf, Vec<File>)> {
     if !ordinary_components(root) || root.has_root() && !root.is_absolute() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -27,19 +39,12 @@ pub fn publish_first(root: &Path, input: &str) -> io::Result<()> {
 
     let workspace = root.join(".semctx");
     let ancestors: Vec<_> = workspace.ancestors().collect();
-    let _directories = ancestors
+    let directories = ancestors
         .into_iter()
         .rev()
         .map(open_directory)
         .collect::<io::Result<Vec<_>>>()?;
-    let mut temporary = tempfile::Builder::new()
-        .prefix(".verification-state-")
-        .tempfile_in(&workspace)?;
-    temporary.write_all(&bytes)?;
-    temporary
-        .persist_noclobber(workspace.join("verification-state.json"))
-        .map(|_| ())
-        .map_err(|error| error.error)
+    Ok((workspace, directories))
 }
 
 fn ordinary_components(path: &Path) -> bool {

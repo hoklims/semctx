@@ -1,5 +1,9 @@
 use semctx_cli_args::parse_args;
-use semctx_index_snapshot::read_sql_facts;
+#[cfg(feature = "native-only")]
+use semctx_index_snapshot::decode_index_facts as decode_facts;
+#[cfg(not(feature = "native-only"))]
+use semctx_index_snapshot::decode_sql_facts as decode_facts;
+use semctx_index_snapshot::{ReadinessError, read_checkpointed_index_health_snapshot};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
@@ -32,14 +36,29 @@ pub(crate) fn run(args: &[OsString]) -> Option<String> {
     serde_json::to_string_pretty(&inspect(root, kind, query)?).ok()
 }
 
-pub(crate) fn inspect(root: &Path, kind: &str, query: &str) -> Option<Value> {
+fn inspect(root: &Path, kind: &str, query: &str) -> Option<Value> {
+    inspect_with_readiness(root, kind, query).ok().flatten()
+}
+
+pub(crate) fn inspect_with_readiness(
+    root: &Path,
+    kind: &str,
+    query: &str,
+) -> Result<Option<Value>, ReadinessError> {
     if !matches!(
         kind,
         "symbol" | "capability" | "invariant" | "contract" | "test" | "document" | "any"
     ) {
-        return None;
+        return Ok(None);
     }
-    let rows = read_sql_facts(root).ok()?;
+    let snapshot = read_checkpointed_index_health_snapshot(root)?;
+    let Ok(rows) = decode_facts(snapshot) else {
+        return Ok(None);
+    };
+    Ok(inspect_rows(rows, kind, query))
+}
+
+fn inspect_rows(rows: Value, kind: &str, query: &str) -> Option<Value> {
     let nodes = rows["graph"]["nodes"].as_array()?;
     let edges = rows["graph"]["edges"].as_array()?;
     let claims = rows["claims"].as_array()?;
@@ -48,7 +67,7 @@ pub(crate) fn inspect(root: &Path, kind: &str, query: &str) -> Option<Value> {
     let mut matched_nodes = nodes
         .iter()
         .filter(|node| {
-            (kind == "any" || node["kind"] == kind)
+            matches_kind(kind, node["kind"].as_str().unwrap_or_default())
                 && ["name", "id"].into_iter().any(|key| {
                     node[key]
                         .as_str()
@@ -99,6 +118,16 @@ pub(crate) fn inspect(root: &Path, kind: &str, query: &str) -> Option<Value> {
         }
     }
 
+    let contradictions: Vec<_> = related_claims
+        .iter()
+        .filter(|claim| {
+            matches!(
+                claim["verificationStatus"].as_str(),
+                Some("deprecated" | "contradicted")
+            )
+        })
+        .copied()
+        .collect();
     let mut referenced = BTreeSet::new();
     for claim in &related_claims {
         for id in claim["evidenceIds"].as_array()? {
@@ -127,8 +156,19 @@ pub(crate) fn inspect(root: &Path, kind: &str, query: &str) -> Option<Value> {
     files.dedup();
     Some(json!({
         "query": query, "kind": kind, "matchedNodes": matched_nodes, "relatedClaims": related_claims,
-        "relations": relations, "contradictions": [], "evidence": evidence, "filesToRead": files,
+        "relations": relations, "contradictions": contradictions, "evidence": evidence, "filesToRead": files,
     }))
+}
+
+fn matches_kind(kind: &str, node_kind: &str) -> bool {
+    match kind {
+        "any" => true,
+        "symbol" => matches!(
+            node_kind,
+            "symbol" | "function" | "class" | "interface" | "type" | "enum"
+        ),
+        _ => kind == node_kind,
+    }
 }
 
 fn evidence_id(reference: &Value) -> Option<String> {

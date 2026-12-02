@@ -23,7 +23,7 @@ pub struct PythonGraphFile<'a> {
     pub role: PythonGraphRole,
 }
 
-#[derive(Clone, Copy, Deserialize)]
+#[derive(Clone, Copy, Deserialize, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum PythonGraphRole {
     Source,
@@ -150,14 +150,21 @@ pub fn python_graph_facts(input: &PythonGraphInput<'_>) -> Result<Value, Referen
             specifiers: HashSet::new(),
         });
         let evidence = range_evidence(path, import.range, from.role);
-        group.evidence.insert(evidence.to_string(), evidence);
+        let evidence_key = json!([
+            import.range.end_line,
+            path,
+            from.role.source_kind(),
+            import.range.start_line
+        ])
+        .to_string();
+        group.evidence.insert(evidence_key, evidence);
         group.specifiers.insert(import.specifier);
     }
     let mut import_edges = import_edges.into_iter().collect::<Vec<_>>();
     import_edges.sort_by(|(left, _), (right, _)| compare_text(left, right));
     let mut import_ids = HashSet::new();
     for (_, group) in import_edges {
-        if !import_ids.insert(import_id(group.from, group.to)) {
+        if !import_ids.insert(edge_endpoints_hash(group.from, group.to)) {
             return Err(ReferenceRequired::GraphImportCollision);
         }
         let mut specifiers = group.specifiers.into_iter().collect::<Vec<_>>();
@@ -229,7 +236,7 @@ struct ImportEdge<'a> {
     specifiers: HashSet<String>,
 }
 
-fn import_id(from: &str, to: &str) -> u32 {
+pub(crate) fn edge_endpoints_hash(from: &str, to: &str) -> u32 {
     from.encode_utf16()
         .chain("->".encode_utf16())
         .chain(to.encode_utf16())

@@ -108,6 +108,60 @@ fn captures_sources_and_classifies_tests_without_using_bun() {
 }
 
 #[test]
+fn retains_bounded_root_package_and_tsconfig_as_compiler_inputs() {
+    let root = fixture();
+    let package =
+        "{\"name\":\"semctx-qualification-fixture\",\"private\":true,\"type\":\"module\"}\n";
+    let tsconfig = "{\"compilerOptions\":{\"target\":\"ES2022\",\"module\":\"ESNext\",\"moduleResolution\":\"bundler\",\"strict\":true,\"noEmit\":true,\"skipLibCheck\":true,\"types\":[]},\"include\":[\"src/**/*.ts\"]}\n";
+    write(root.path(), "package.json", package);
+    write(root.path(), "tsconfig.json", tsconfig);
+    let output = capture(root.path());
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let descriptor: Value = serde_json::from_slice(&output.stdout).expect("descriptor");
+    let captured_root = Path::new(descriptor["cwd"].as_str().expect("root"));
+    for (name, bytes) in [("package.json", package), ("tsconfig.json", tsconfig)] {
+        let absolute = captured_root.join(name).to_string_lossy().into_owned();
+        assert_eq!(descriptor["files"][&absolute], bytes);
+        assert!(
+            !descriptor["roots"]
+                .as_array()
+                .expect("source roots")
+                .contains(&json!(absolute))
+        );
+    }
+    assert_eq!(descriptor["options"]["strict"], false);
+}
+
+#[test]
+fn refuses_configuration_that_would_change_bundler_resolution() {
+    let root = fixture();
+    write(
+        root.path(),
+        "package.json",
+        r##"{"name":"fixture","private":true,"type":"module","imports":{"#source":"./src/main.ts"}}"##,
+    );
+    refusal(
+        root.path(),
+        "unsupported compiler configuration: package.json",
+    );
+    fs::remove_file(root.path().join("package.json")).expect("remove manifest");
+    let config = json!({
+        "compilerOptions": { "target": "ES2022", "module": "ESNext", "moduleResolution": "bundler", "strict": true,
+            "noEmit": true, "skipLibCheck": true, "types": [], "paths": { "@source": ["./src/main.ts"] } },
+        "include": ["src/**/*.ts"],
+    });
+    write(root.path(), "tsconfig.json", config.to_string());
+    refusal(
+        root.path(),
+        "unsupported compiler configuration: tsconfig.json",
+    );
+}
+
+#[test]
 fn refuses_unmodeled_legacy_selection_inputs() {
     for (path, reason) in [
         ("src/tsconfig.json", "compiler configuration"),

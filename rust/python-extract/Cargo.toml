@@ -11,3 +11,16 @@ tree-sitter-python = "=0.25.0"
 serde = { version = "1", features = ["derive"] }
 regex = "=1.13.2"
 serde_json = "1"
+
+semctx-canonical = { path = "../canonical-json" }
+semctx-config-projection = { path = "../config-projection" }
+sha2 = "0.10"
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["fs"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "=0.61.2", features = ["Win32_Storage_FileSystem"] }
+
+[target.'cfg(windows)'.dev-dependencies]
+tempfile = "3"

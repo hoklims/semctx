@@ -395,6 +395,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "semctx-markdown-index"
+version = "0.1.0"
+dependencies = [
+ "regex",
+ "ryu-js",
+ "serde",
+ "serde_json",
+ "unicode-normalization",
+]
+
+[[package]]
 name = "semctx-observed-diff"
 version = "0.1.0"
 dependencies = [
@@ -416,6 +427,7 @@ dependencies = [
  "semctx-git-observation",
  "semctx-index-publication",
  "semctx-index-write",
+ "semctx-markdown-index",
  "serde",
  "serde_json",
  "sha2",

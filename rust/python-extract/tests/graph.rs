@@ -19,8 +19,8 @@ fn replays_python_producer_facts() -> Result<(), Box<dyn Error>> {
     ] {
         let input: PythonGraphInput<'_> = serde_json::from_str(input)?;
         assert_eq!(
-            python_graph_facts(&input)?.to_string(),
-            expected.trim_end_matches('\n')
+            python_graph_facts(&input)?,
+            serde_json::from_str::<serde_json::Value>(expected)?
         );
     }
     Ok(())

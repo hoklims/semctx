@@ -8,12 +8,24 @@
       "digest": "a730fff2e3c8f58e646445991c108db9a2479ab48fc19687926067e0c9cb7114",
       "wild": []
     },
+    "excluded-legacy": {
+      "digest": "b62f058b5bbcb1d771d6da3057c3edb1c22ef79f53f95a2d4b768700b769a38d",
+      "wild": []
+    },
     "exported-types": {
       "digest": "18a2c4b12eeda42366aae314a079f03c11c64912cc36dc43da33190f6b2814f6",
       "wild": []
     },
     "namespace-import": {
       "digest": "bb5b2c7cc3166d8ece418c89c2f586fe30f9e3e3c888ea8c328cef661ffa5984",
+      "wild": []
+    },
+    "qualification-fixture": {
+      "digest": "37f7495315824c4f7a05217782ae583f20c6d4bb8011945f846f42f7a43ad0b9",
+      "wild": []
+    },
+    "repeated-calls": {
+      "digest": "87d979837daa77a02c381adfe8a7f5c1fdddb983bb47b2f9e7e86dfd5d2d8c95",
       "wild": []
     },
     "star-chain": {

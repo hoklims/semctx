@@ -63,12 +63,13 @@ for (const initialized of [false, true]) {
       const result = Bun.spawnSync([git, ...args], { cwd: root, stdout: "pipe", stderr: "pipe" });
       assert.equal(result.exitCode, 0, result.stderr.toString());
     }
-    function native(...flags: string[]) {
-      return Bun.spawnSync([binary, "index", "--record", "--root", root, ...flags], {
+    function nativeRun(...flags: string[]) {
+      return Bun.spawnSync([binary, "index", "--root", root, ...flags], {
         cwd: temporary, env: { ...process.env, PATH: executableDirectory },
         stdout: "pipe", stderr: "pipe", timeout: 30_000,
       });
     }
+    const native = (...flags: string[]) => nativeRun("--record", ...flags);
     function assertUntouched() {
       assert.equal(existsSync(state), false);
       assert.equal(existsSync(database), initialized);
@@ -88,9 +89,11 @@ for (const initialized of [false, true]) {
     if (initialized) copyFileSync(database, pristine);
     else rmSync(database);
 
-    writeFileSync(schema, migration + "-- dirty\n");
+    writeFileSync(schema, migration + "-- staged\n");
+    runGit("add", "--", "migrations/schema.sql");
     assert.notEqual(native("--json").exitCode, 0);
     assertUntouched();
+    runGit("restore", "--staged", "--", "migrations/schema.sql");
     writeFileSync(schema, migration);
 
     runGit("update-index", "--assume-unchanged", "migrations/schema.sql");
@@ -132,10 +135,6 @@ for (const initialized of [false, true]) {
     assert.equal(existsSync(database + "-shm"), false);
     assert.equal(existsSync(database + "-wal"), false);
 
-    assert.notEqual(native("--json").exitCode, 0);
-    assert.equal(readFileSync(state, "utf8"), nativeState);
-    assert.deepEqual(readIndex(database), nativeIndex);
-
     renameSync(state, join(temporary, "native-state.json"));
     renameSync(database, join(temporary, "native.db"));
     if (initialized) copyFileSync(pristine, database);
@@ -156,6 +155,26 @@ for (const initialized of [false, true]) {
     });
     assert.deepEqual(readIndex(database), nativeIndex);
     assert.equal(readFileSync(state, "utf8"), nativeState);
+    if (process.platform !== "win32") {
+      const previousIndex = join(temporary, "previous.db");
+      copyFileSync(database, previousIndex);
+      writeFileSync(schema, migration.replace("id integer", "id integer, balance integer"));
+      const dirtyResult = native("--json");
+      assert.equal(dirtyResult.exitCode, 0, dirtyResult.stderr.toString());
+      const dirtyPayload = JSON.parse(dirtyResult.stdout.toString());
+      assert.deepEqual(dirtyPayload.verification.report.changedFiles, ["migrations/schema.sql"]);
+      assert.notEqual(dirtyPayload.freshnessSeal.workingDiffHash, payload.freshnessSeal.workingDiffHash);
+      const dirtyState = readFileSync(state, "utf8");
+      const dirtyIndex = readIndex(database);
+      writeFileSync(state, nativeState);
+      copyFileSync(previousIndex, database);
+      const recovery = await recoverIndexEvidenceAsync(root, dirtyPayload.freshnessSeal.indexedAt, 1);
+      assert.deepEqual(dirtyPayload.verification.report, recovery.verification.report);
+      assert.deepEqual(dirtyPayload.freshnessSeal, recovery.index.freshnessSeal);
+      assert.equal(readFileSync(state, "utf8"), dirtyState);
+      assert.deepEqual(readIndex(database), dirtyIndex);
+      writeFileSync(schema, migration);
+    }
     if (initialized) {
       rmSync(state);
       copyFileSync(pristine, database);
@@ -165,6 +184,16 @@ for (const initialized of [false, true]) {
       assert.match(text.stdout.toString(), /Recovery verification\s+verdict: PASS/);
       assert.match(text.stdout.toString(), /evidence recorded — no blocking violations/);
       assert.equal(JSON.parse(readFileSync(state, "utf8")).verdict, "PASS");
+
+      const currentState = readFileSync(state);
+      writeFileSync(schema, migration + "-- changed tracked source\n");
+      const plain = nativeRun("--json");
+      assert.equal(plain.exitCode, 0, plain.stderr.toString());
+      assert.match(plain.stderr.toString(), /stale verification baseline was preserved/);
+      const plainPayload = JSON.parse(plain.stdout.toString());
+      assert.equal(plainPayload.indexed, true);
+      assert.equal(plainPayload.verification, undefined);
+      assert.deepEqual(readFileSync(state), currentState);
     }
     console.log(JSON.stringify({ initialized, verdict: verification.report.verdict, metadata: nativeIndex.metadata.length }));
   } finally {

@@ -1,7 +1,7 @@
 import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
@@ -68,6 +68,27 @@ try {
         assert.deepEqual(actual, expected, JSON.stringify(request.arguments));
         return actual;
       };
+      const inspection = await same("semctx_inspect", { query: "migrations", kind: "any" });
+      const matches = fields(inspection.structuredContent)["matchedNodes"];
+      assert.ok(Array.isArray(matches) && matches.length > 0);
+      await same("semctx_inspect", { query: "unknown", kind: "symbol" });
+      await same("semctx_inspect", { query: "migrations" });
+      const persisted = ["semctx.db", "verification-state.json"]
+        .map((file) => join(root, ".semctx", file));
+      const beforeVerify = persisted.map((file) => readFileSync(file));
+      const report = await same("semctx_verify_change");
+      assert.equal(fields(report.structuredContent)["verdict"], "PASS");
+      await same("semctx_verify_change", { gitDiff: "\u00a0\n\ufeff\u2002" });
+      const provided = await preview.callTool({
+        name: "semctx_verify_change",
+        arguments: { repositoryRoot: root, gitDiff: "diff --git a/migrations/a.sql b/migrations/a.sql" },
+      });
+      assert.equal(provided.isError, true);
+      assert.equal(provided.structuredContent, undefined);
+      assert.deepEqual(provided.content, [{
+        type: "text", text: JSON.stringify({ code: "UNSUPPORTED", error: "Operation is unsupported" }),
+      }]);
+      assert.deepEqual(persisted.map((file) => readFileSync(file)), beforeVerify);
       const status = await same("semctx_control_status");
       assert.equal(fields(status.structuredContent)["verdict"], "FRESH");
       const summary = await same("semctx_index_health");
@@ -88,7 +109,46 @@ try {
       assert.equal(stale.isError, true);
       assert.match(stale.content[0]?.type === "text" ? stale.content[0].text : "", /INDEX_HEALTH_CURSOR_STALE/);
       run(git, "reset", "--soft", "HEAD^");
+      const candidates = async (basename: string) => {
+        const response = await same("semctx_inspect", { query: `migrations/${basename}.sql` });
+        return fields(response.structuredContent)["matchedNodes"];
+      };
+      const previous = await candidates("a");
+      assert.ok(Array.isArray(previous) && previous.length > 0);
+      assert.deepEqual(await candidates("new"), []);
+      const moveMigration = (from: string, to: string) => {
+        run(git, "mv", `migrations/${from}.sql`, `migrations/${to}.sql`);
+        run(git, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
+          "commit", "-qm", `rename ${from} to ${to}`);
+        run(process.execPath, originalCli, "index", "--record", "--json");
+      };
+      moveMigration("a", "new");
+      assert.deepEqual(await candidates("a"), []);
+      const current = await candidates("new");
+      assert.ok(Array.isArray(current) && current.length > 0);
+      moveMigration("new", "a");
+
+      const migration = join(root, "migrations", "a.sql");
+      const source = readFileSync(migration, "utf8");
+      writeFileSync(migration, source + "-- Extend the indexed working tree.\n");
+      run(process.execPath, originalCli, "index", "--record", "--json");
+      const dirtyStatus = await same("semctx_control_status");
+      assert.equal(fields(dirtyStatus.structuredContent)["verdict"], "DIRTY_KNOWN");
+      const beforeDirtyVerify = persisted.map((file) => readFileSync(file));
+      const dirtyVerification = await same("semctx_verify_change");
+      assert.deepEqual(fields(dirtyVerification.structuredContent)["changedFiles"], ["migrations/a.sql"]);
+      assert.deepEqual(persisted.map((file) => readFileSync(file)), beforeDirtyVerify);
+      run(git, "add", "migrations/a.sql");
+      const staged = await preview.callTool({
+        name: "semctx_verify_change", arguments: { repositoryRoot: root },
+      });
+      assert.equal(staged.isError, true);
+      assert.equal(staged.structuredContent, undefined);
+      assert.deepEqual(persisted.map((file) => readFileSync(file)), beforeDirtyVerify);
+      run(git, "reset", "HEAD", "--", "migrations/a.sql");
+      writeFileSync(migration, source);
+      run(process.execPath, originalCli, "index", "--record", "--json");
     } finally { await Promise.all([original.close(), preview.close()]); }
   }
-  console.log("Matched indexed status, index health summary and pagination in both MCP protocol eras");
+  console.log("Matched indexed status, index health pagination, inspection, verification and live refresh in both MCP protocol eras");
 } finally { rmSync(directory, { recursive: true, force: true }); }

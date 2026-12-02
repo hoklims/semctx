@@ -1,6 +1,7 @@
+use crate::facts::{IndexedLanguage, document_metadata};
 use crate::identity::slugify;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
@@ -54,7 +55,7 @@ struct Node {
     #[serde(skip_serializing_if = "Option::is_none")]
     file_path: Option<String>,
     evidence: Vec<SourceLine>,
-    metadata: BTreeMap<String, Value>,
+    metadata: Map<String, Value>,
     tags: Vec<String>,
 }
 
@@ -75,11 +76,46 @@ fn fnv1a(text: &str) -> u32 {
 }
 
 fn validate_path(path: &str) -> bool {
-    path.ends_with(".sql")
+    IndexedLanguage::for_path(path).is_some()
         && !path.contains('\\')
+        && path
+            .split('/')
+            .all(|segment| !matches!(segment, "" | "." | ".."))
         && Path::new(path)
             .components()
             .all(|part| matches!(part, std::path::Component::Normal(_)))
+}
+
+fn valid_evidence(source: &SourceLine, paths: &BTreeSet<&str>) -> bool {
+    paths.contains(source.file_path.as_str())
+        && IndexedLanguage::for_path(&source.file_path).is_some_and(|language| {
+            source.source_kind == language.evidence_kind()
+                && match language {
+                    IndexedLanguage::Markdown => source.start_line == 1,
+                    IndexedLanguage::Sql => source.start_line > 0,
+                }
+        })
+}
+
+fn ordinary_document(node: &Node, path: &str) -> bool {
+    IndexedLanguage::for_path(path) == Some(IndexedLanguage::Markdown)
+        && node.id == format!("doc:{path}")
+        && node.evidence.iter().all(|source| source.file_path == path)
+        && node.tags.is_empty()
+}
+
+fn file_edge(kind: &str, from: &str, to: &str, source: &SourceLine, repository: &str) -> bool {
+    match IndexedLanguage::for_path(&source.file_path) {
+        Some(IndexedLanguage::Markdown) => {
+            from == format!("doc:{}", source.file_path) && kind == "belongs_to" && to == repository
+        }
+        Some(IndexedLanguage::Sql) => {
+            from == format!("mig:{}", source.file_path)
+                && (kind == "belongs_to" && to == repository
+                    || kind == "related_to" && to.starts_with("inv:"))
+        }
+        None => false,
+    }
 }
 
 fn merge_node(existing: &mut Node, incoming: Node) -> Result<(), &'static str> {
@@ -136,12 +172,12 @@ pub(crate) fn assemble(
     let repository_id = format!("repo:{}", slugify(name));
     let paths: BTreeSet<_> = analysis.paths.iter().map(String::as_str).collect();
     if paths.len() != analysis.paths.len() || paths.iter().any(|path| !validate_path(path)) {
-        return Err("invalid or duplicate SQL path".into());
+        return Err("invalid or duplicate selected path".into());
     }
     let mut nodes = BTreeMap::new();
     let mut edges = BTreeMap::<String, Edge>::new();
     let mut evidence = BTreeMap::new();
-    let mut migrations = BTreeSet::new();
+    let mut artifacts = BTreeSet::new();
     nodes.insert(
         repository_id.clone(),
         Node {
@@ -150,7 +186,7 @@ pub(crate) fn assemble(
             name: name.into(),
             file_path: None,
             evidence: Vec::new(),
-            metadata: BTreeMap::from([("root".into(), json!(root))]),
+            metadata: Map::from_iter([("root".into(), json!(root))]),
             tags: Vec::new(),
         },
     );
@@ -164,13 +200,9 @@ pub(crate) fn assemble(
         };
         if ordinal != index + 1
             || sources.is_empty()
-            || sources.iter().any(|source| {
-                source.source_kind != "code"
-                    || source.start_line == 0
-                    || !paths.contains(source.file_path.as_str())
-            })
+            || sources.iter().any(|source| !valid_evidence(source, &paths))
         {
-            return Err("invalid SQL fact evidence or ordinal".into());
+            return Err("invalid fact evidence or ordinal".into());
         }
         for source in sources {
             let id = source.id();
@@ -179,25 +211,35 @@ pub(crate) fn assemble(
             }));
         }
         match fact {
-            Fact::Node { node, .. } => {
+            Fact::Node { mut node, .. } => {
                 match (node.kind.as_str(), node.file_path.as_deref()) {
                     ("migration", Some(path))
-                        if node.id == format!("mig:{path}")
+                        if IndexedLanguage::for_path(path) == Some(IndexedLanguage::Sql)
+                            && node.id == format!("mig:{path}")
                             && node.evidence.iter().all(|source| source.file_path == path)
                             && node.tags.is_empty()
                             && node.metadata.len() == 1
                             && node.metadata.get("tables").is_some_and(Value::is_string) =>
                     {
-                        migrations.insert(path.to_owned());
+                        artifacts.insert(path.to_owned());
+                    }
+                    ("document", Some(path)) if ordinary_document(&node, path) => {
+                        node.metadata = document_metadata(&node.metadata)
+                            .ok_or("unsupported document metadata")?;
+                        artifacts.insert(path.to_owned());
                     }
                     ("invariant", None)
                         if node.id == format!("inv:{}", slugify(&node.name))
+                            && node
+                                .evidence
+                                .iter()
+                                .all(|source| source.source_kind == "code")
                             && node.tags == ["from-migration"]
                             && node
                                 .metadata
                                 .iter()
                                 .all(|(key, value)| key == "statement" && value.is_string()) => {}
-                    _ => return Err("unsupported SQL node".into()),
+                    _ => return Err("unsupported SQL or Markdown node".into()),
                 }
                 if let Some(existing) = nodes.get_mut(&node.id) {
                     merge_node(existing, node)?;
@@ -216,11 +258,9 @@ pub(crate) fn assemble(
                 if !metadata.is_empty()
                     || !evidence
                         .iter()
-                        .all(|source| from == format!("mig:{}", source.file_path))
-                    || !(kind == "belongs_to" && to == repository_id
-                        || kind == "related_to" && to.starts_with("inv:"))
+                        .all(|source| file_edge(&kind, &from, &to, source, &repository_id))
                 {
-                    return Err("unsupported SQL edge".into());
+                    return Err("unsupported SQL or Markdown edge".into());
                 }
                 let hash = fnv1a(&format!("{from}->{to}"));
                 let id = format!("edge:{kind}:{hash:08x}");
@@ -246,7 +286,7 @@ pub(crate) fn assemble(
         }
     }
 
-    if migrations
+    if artifacts
         .iter()
         .map(String::as_str)
         .collect::<BTreeSet<_>>()
