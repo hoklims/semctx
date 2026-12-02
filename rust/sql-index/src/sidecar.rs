@@ -386,7 +386,7 @@ pub(crate) fn build(capture: Capture) -> Result<Value, Failure> {
                     &mut batches,
                     &ids,
                     candidate_scope.clone(),
-                    canonical_facts(facts, capture.markdown_relations)?,
+                    canonical_facts(facts, capture.markdown_relations && language == "markdown")?,
                 )?;
                 batches.ledger.push(json!({
                     "candidateIdentity": candidate_identity, "scope": candidate_scope,

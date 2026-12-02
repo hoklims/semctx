@@ -309,3 +309,39 @@ pub(crate) fn assemble(
         "claims": claims.into_values().collect::<Vec<_>>()
     }))
 }
+
+pub(crate) fn merge_disjoint_markdown_rows(
+    markdown: &mut Value,
+    migrations: &Value,
+) -> Result<(), Box<dyn std::error::Error>> {
+    for pointer in ["/graph/nodes", "/graph/edges", "/evidence", "/claims"] {
+        let documents = markdown
+            .pointer_mut(pointer)
+            .and_then(Value::as_array_mut)
+            .ok_or("missing Markdown relation rows")?;
+        let migration_rows = migrations
+            .pointer(pointer)
+            .and_then(Value::as_array)
+            .ok_or("missing migration rows")?;
+        let mut combined = BTreeMap::<String, Value>::new();
+        for row in documents.drain(..).chain(migration_rows.iter().cloned()) {
+            let id = row["id"]
+                .as_str()
+                .ok_or("missing facts identity")?
+                .to_owned();
+            if let Some(previous) = combined.get(&id) {
+                if row["kind"] == "repository" && previous == &row {
+                    continue;
+                }
+                return Err(
+                    "SQL and Markdown facts share an identity outside the repository node".into(),
+                );
+            }
+            combined.insert(id, row);
+        }
+        let mut sorted: Vec<_> = combined.into_iter().collect();
+        sorted.sort_by(|left, right| crate::sidecar::compare_text(&left.0, &right.0));
+        *documents = sorted.into_iter().map(|(_, row)| row).collect();
+    }
+    Ok(())
+}

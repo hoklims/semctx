@@ -324,6 +324,7 @@ fn indexes_authored_document_relations_without_recording_or_overwriting_conflict
     assert_eq!(alias_root.canonicalize().unwrap(), root);
     fs::create_dir(root.join(".semctx")).unwrap();
     fs::create_dir(root.join("docs")).unwrap();
+    fs::create_dir(root.join("migrations")).unwrap();
     fs::write(
         root.join(".semctx/config.json"),
         include_str!("../../../packages/core/src/config-defaults-v1.json"),
@@ -336,10 +337,15 @@ fn indexes_authored_document_relations_without_recording_or_overwriting_conflict
     )
     .unwrap();
     fs::write(root.join("docs/target.md"), "# Target\n\n## Balance\n").unwrap();
+    fs::write(
+        root.join("migrations/001_ledger.sql"),
+        "create table ledger (amount integer);\n-- @constraint stored-amount: Keep amounts integral\n",
+    )
+    .unwrap();
     git(&root, &["init", "-q"]);
     git(&root, &["config", "core.autocrlf", "false"]);
     let commit = |message| {
-        git(&root, &["add", "-f", ".gitignore", "docs"]);
+        git(&root, &["add", "-f", ".gitignore", "docs", "migrations"]);
         git(
             &root,
             &[
@@ -367,7 +373,7 @@ fn indexes_authored_document_relations_without_recording_or_overwriting_conflict
     );
     assert_eq!(
         payload["claimKinds"],
-        serde_json::json!({"assumption":1,"capability":1})
+        serde_json::json!({"assumption":1,"capability":1,"invariant":1})
     );
     assert_eq!(
         payload["unresolvedReferences"][0]["missing"],
@@ -437,6 +443,19 @@ fn indexes_authored_document_relations_without_recording_or_overwriting_conflict
         String::from_utf8_lossy(&conflict.stderr),
         "ERROR PlaneAAssemblyError: FACT_ID_CONFLICT: {\"id\":\"cap:payment-flow\",\"existingKind\":\"capability\",\"incomingKind\":\"capability\"}\n"
     );
+    assert_eq!(fs::read(&database).unwrap(), prior);
+    assert!(!verification.exists());
+
+    fs::remove_file(root.join("docs/duplicate.md")).unwrap();
+    fs::write(
+        root.join("docs/source.mdx"),
+        "---\ninvariants: [stored-amount]\n---\n# Source\n",
+    )
+    .unwrap();
+    commit("SQL and Markdown share an invariant identity");
+    let overlap = cli(&root, &["index", "--json"]);
+    assert_eq!(overlap.status.code(), Some(2), "{overlap:?}");
+    assert!(overlap.stdout.is_empty());
     assert_eq!(fs::read(&database).unwrap(), prior);
     assert!(!verification.exists());
 }

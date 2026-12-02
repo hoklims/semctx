@@ -99,7 +99,7 @@ impl FactScope {
         match self {
             Self::Sql => kind == "code",
             Self::Index => matches!(kind, "code" | "test" | "document"),
-            Self::MarkdownRelations => kind == "document",
+            Self::MarkdownRelations => matches!(kind, "code" | "document"),
         }
     }
 
@@ -109,6 +109,7 @@ impl FactScope {
                 kind,
                 "repository"
                     | "document"
+                    | "migration"
                     | "capability"
                     | "invariant"
                     | "decision"
@@ -132,7 +133,10 @@ impl FactScope {
 
     fn supports_edge(self, kind: &str) -> bool {
         if self == Self::MarkdownRelations {
-            return matches!(kind, "belongs_to" | "documents" | "decides" | "contradicts");
+            return matches!(
+                kind,
+                "belongs_to" | "documents" | "decides" | "contradicts" | "related_to"
+            );
         }
         matches!(kind, "belongs_to" | "related_to")
             || self == Self::Index
@@ -157,7 +161,7 @@ impl FactScope {
             return matches!(
                 (kind, status),
                 ("invariant" | "decision", "documented")
-                    | ("capability", "inferred")
+                    | ("capability" | "invariant", "inferred")
                     | ("deprecation", "deprecated")
                     | ("assumption", "contradicted")
             );

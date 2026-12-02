@@ -209,27 +209,28 @@ fn analyze(
         mode,
         PublicationMode::MarkdownRelations | PublicationMode::MarkdownRelationsRead
     ) {
-        let documents = files
-            .iter()
-            .map(|file| {
-                let path = file["relPath"]
-                    .as_str()
-                    .ok_or("missing Markdown source path")?;
-                if facts::IndexedLanguage::for_path(path) != Some(facts::IndexedLanguage::Markdown)
+        let mut documents = Vec::new();
+        let mut migrations = Vec::new();
+        let mut paths = Vec::new();
+        for file in files {
+            let path = file["relPath"].as_str().ok_or("missing source path")?;
+            let content = file["content"].as_str().ok_or("missing source content")?;
+            paths.push(path);
+            match facts::IndexedLanguage::for_path(path) {
+                Some(facts::IndexedLanguage::Markdown) => documents.push((path, content)),
+                Some(facts::IndexedLanguage::Sql)
+                    if matches!(mode, PublicationMode::MarkdownRelations) =>
                 {
-                    return Err("unsupported mixed Markdown relation scope");
+                    migrations.push(Ok((path, content.to_owned())));
                 }
-                Ok((
-                    path,
-                    file["content"]
-                        .as_str()
-                        .ok_or("missing Markdown source content")?,
-                ))
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        let rows = semctx_markdown_index::project_documents(repository_root, &documents)?;
+                _ => return Err("unsupported mixed Markdown relation scope".into()),
+            }
+        }
+        if documents.is_empty() {
+            return Err("Markdown relation scope requires at least one document".into());
+        }
+        let mut rows = semctx_markdown_index::project_documents(repository_root, &documents)?;
         let repository = format!("repo:{}", identity::slugify(leaf));
-        let paths: Vec<_> = documents.iter().map(|(path, _)| *path).collect();
         let mut facts = Vec::new();
         for (path, content) in documents {
             facts.extend(semctx_markdown_index::document_facts(
@@ -238,6 +239,22 @@ fn analyze(
                 &repository,
                 facts.len() + 1,
             ));
+        }
+        if !migrations.is_empty() {
+            let migration_facts = facts::extract(leaf, migrations).map_err(map_fact_refusal)?;
+            let migration_rows = snapshot::assemble(
+                repository_root,
+                serde_json::from_value(migration_facts.clone())?,
+            )?;
+            snapshot::merge_disjoint_markdown_rows(&mut rows, &migration_rows)?;
+            for migration in migration_facts["facts"]
+                .as_array()
+                .ok_or("missing migration facts")?
+            {
+                let mut migration = migration.clone();
+                migration["ordinal"] = json!(facts.len() + 1);
+                facts.push(migration);
+            }
         }
         let mut inputs = capture.clone();
         inputs["paths"] = json!(paths);
@@ -259,11 +276,7 @@ fn analyze(
                 .to_owned(),
         ))
     });
-    let facts = facts::extract(leaf, files).map_err(|error| match error {
-        facts::Refusal::Conflict(id) => format!("conflicting SQL fact: {id}"),
-        facts::Refusal::Unsupported => "unsupported SQL or Markdown files".to_owned(),
-        facts::Refusal::File(error) => error.to_string(),
-    })?;
+    let facts = facts::extract(leaf, files).map_err(map_fact_refusal)?;
     let rows = snapshot::assemble(repository_root, serde_json::from_value(facts.clone())?)?;
     let workspace = json!({
         "schemaVersion": 1, "repositoryId": format!("repo:{}", identity::slugify(leaf)),
@@ -274,6 +287,14 @@ fn analyze(
     inputs["facts"] = facts["facts"].clone();
     inputs["workspace"] = workspace;
     Ok(Analysis { inputs, rows })
+}
+
+fn map_fact_refusal(error: facts::Refusal) -> String {
+    match error {
+        facts::Refusal::Conflict(id) => format!("conflicting SQL fact: {id}"),
+        facts::Refusal::Unsupported => "unsupported SQL or Markdown files".to_owned(),
+        facts::Refusal::File(error) => error.to_string(),
+    }
 }
 
 fn prepare(
