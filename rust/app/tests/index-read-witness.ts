@@ -224,6 +224,23 @@ try {
   compareNativeRead("impact", 0);
   compareNativeText("impact", 0);
   compareNativeText("impact", 0, "--format", "text", "--json");
+  const head = run(["git", "rev-parse", "--verify", "HEAD"]).stdout.trim();
+  assert.match(head, /^[a-f0-9]{40,64}$/);
+  for (const flags of [
+    ["--staged"],
+    ["--staged", "--head", "HEAD"],
+    ["--head", head],
+    ["--base", "HEAD"],
+    ["--base", head, "--head", "HEAD"],
+  ]) {
+    compareNativeRead("impact", 0, ...flags);
+    compareNativeText("impact", 0, ...flags);
+  }
+  assertNativeRefusal("impact", "--base", "HEAD~1");
+  assertNativeRefusal("impact", "--staged", "--base", "HEAD");
+  const stagedReport = join(temp, "staged impact report.json");
+  assertNativeRefusal("impact", "--staged", "--output", stagedReport);
+  assert.equal(existsSync(stagedReport), false);
   if (flavor === "native-only") {
     compareImpactOutput();
   } else {

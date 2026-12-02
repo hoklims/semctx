@@ -50,6 +50,29 @@ impl Outcome {
     }
 }
 
+struct Source<'a> {
+    base: Option<&'a str>,
+    head: &'a str,
+    staged: bool,
+}
+
+impl Source<'_> {
+    fn kind(&self) -> &'static str {
+        if self.base.is_some() {
+            "range"
+        } else if self.staged {
+            "staged"
+        } else {
+            "working-tree"
+        }
+    }
+
+    fn is_same_commit(&self, head_oid: &str) -> bool {
+        let matches_head = |revision: &str| revision == "HEAD" || revision == head_oid;
+        matches_head(self.head) && self.base.is_none_or(matches_head)
+    }
+}
+
 pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
     let utf8 = args
         .iter()
@@ -57,17 +80,26 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
         .collect::<Option<Vec<_>>>()?;
     let args = parse_args(&utf8);
     let output = args.flag_string("output");
+    let has = |name| args.flags().iter().any(|(key, _)| *key == name);
+    let base = args.flag_string("base");
+    let head = args.flag_string("head");
+    let staged = args.flag_bool("staged");
     if args.positionals() != ["impact", "diff"]
         || !args.duplicate_flags().is_empty()
-        || args
-            .flags()
-            .iter()
-            .any(|(name, _)| !matches!(*name, "json" | "format" | "root" | "output"))
-        || output.is_some() && !cfg!(feature = "native-only")
+        || args.flags().iter().any(|(name, _)| {
+            !matches!(
+                *name,
+                "json" | "format" | "root" | "output" | "base" | "head" | "staged"
+            )
+        })
+        || output.is_some()
+            && (!cfg!(feature = "native-only") || has("base") || has("head") || has("staged"))
+        || has("base") && base.is_none()
+        || has("head") && head.is_none()
+        || has("staged") && (!staged || base.is_some())
     {
         return None;
     }
-    let has = |name| args.flags().iter().any(|(key, _)| *key == name);
     let as_json = match args.flag_string("format") {
         Some("json") => true,
         Some("text") => false,
@@ -80,7 +112,12 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
     } else {
         "."
     });
-    let report = observe_empty_impact(root)?;
+    let source = Source {
+        base,
+        head: head.unwrap_or("HEAD"),
+        staged,
+    };
+    let report = observe_empty_impact(root, source)?;
     let json = if as_json || output.is_some() {
         Some(serde_json::to_string_pretty(&report).ok()?)
     } else {
@@ -117,6 +154,14 @@ fn render_empty_text(report: &Value, color: bool) -> Option<String> {
     let heading = |text: &str| index_read::paint(text, 1, color);
     let dim = |text: &str| index_read::paint(text, 2, color);
     let subject = &report["subject"];
+    let source = subject["source"].as_str()?;
+    let title = match subject["base"].as_str() {
+        Some(base) => format!(
+            "Change impact ({source} {base}..{})",
+            subject["head"].as_str()?
+        ),
+        None => format!("Change impact ({source})"),
+    };
     let analysis = &report["analysis"];
     let confidence = &analysis["confidence"];
     let binding = &analysis["binding"];
@@ -129,7 +174,7 @@ fn render_empty_text(report: &Value, color: bool) -> Option<String> {
         .join(", ");
     let mut output = format!(
         "\n{}\n  binding    : {} ({} side)\n  confidence : {} ({})\n  blast      : {}\n  semantic   : {}\n  coverage   : {}/{} files analyzed\n",
-        heading(&format!("Change impact ({})", subject["source"].as_str()?)),
+        heading(&title),
         binding["status"].as_str()?,
         binding["rangeSide"].as_str()?,
         confidence["level"].as_str()?,
@@ -220,8 +265,12 @@ fn semantic_input_hash(
     .ok()
 }
 
-fn observe_empty_impact(root: &Path) -> Option<Value> {
+fn observe_empty_impact(root: &Path, source: Source<'_>) -> Option<Value> {
     let before = capture_clean_git_state(root).ok()?;
+    let head = before["headCommit"].as_str()?;
+    if !source.is_same_commit(head) {
+        return None;
+    }
     let capture_before = semctx_sql_index::capture(root).ok()?;
     let tree_patch: Vec<u8> =
         serde_json::from_value(capture_before["trackedPatch"].clone()).ok()?;
@@ -263,7 +312,8 @@ fn observe_empty_impact(root: &Path) -> Option<Value> {
         return None;
     }
     Some(empty_impact_report(
-        before["headCommit"].as_str()?,
+        source,
+        head,
         &format!("sha256:{:x}", Sha256::digest(&tree_patch)),
         index,
         &config_hash,
@@ -272,6 +322,7 @@ fn observe_empty_impact(root: &Path) -> Option<Value> {
 }
 
 fn empty_impact_report(
+    source: Source<'_>,
     head: &str,
     diff_digest: &str,
     index: IndexInputs,
@@ -282,8 +333,8 @@ fn empty_impact_report(
         "schemaVersion": 1,
         "kind": "change_impact",
         "subject": {
-            "source": "working-tree", "base": null, "head": "HEAD", "headOid": head,
-            "mergeBaseOid": null, "diffDigest": diff_digest,
+            "source": source.kind(), "base": source.base, "head": source.head, "headOid": head,
+            "mergeBaseOid": source.base.map(|_| head), "diffDigest": diff_digest,
             "inputs": {
                 "indexSnapshotHash": index.snapshot, "repositoryFactsHash": index.facts,
                 "configHash": config_hash, "semanticInputHashes": [semantic_input], "semanticModelHash": null,
@@ -291,7 +342,7 @@ fn empty_impact_report(
             },
         },
         "analysis": {
-            "binding": {"status": "bound", "rangeSide": "old", "breaks": [], "freshness": {"verdict": "FRESH", "reasons": []}},
+            "binding": {"status": "bound", "rangeSide": if source.base.is_some() { "new" } else { "old" }, "breaks": [], "freshness": {"verdict": "FRESH", "reasons": []}},
             "confidence": {"level": "moderate", "reasons": ["STATIC_REACH_CEILING"]},
             "bounds": {"maxDistance": 4, "maxTargets": 250}, "semanticLayer": "absent",
             "limits": [
