@@ -37,6 +37,8 @@ mod inspect_sql;
 mod mcp_dispatch;
 mod mcp_prepare_task;
 mod mcp_read_only;
+#[cfg(all(unix, feature = "native-only"))]
+mod plugin_status;
 #[cfg(all(feature = "native-only", any(unix, windows)))]
 mod pre_commit;
 #[cfg(any(unix, windows))]
@@ -250,6 +252,11 @@ fn main() {
     if let Some((report, exit_code)) = semantic_check::simple_check(&args) {
         println!("{report}");
         process::exit(exit_code);
+    }
+
+    #[cfg(all(unix, feature = "native-only"))]
+    if let Some(code) = plugin_status::run(&args) {
+        process::exit(code);
     }
 
     if let Some((report, exit_code)) = setup_native::run(&args) {

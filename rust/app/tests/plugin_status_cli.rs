@@ -1,0 +1,123 @@
+#![cfg(all(unix, feature = "native-only"))]
+
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+use std::process::Command;
+
+#[test]
+fn plugin_status_matches_bun_when_hosts_are_absent_without_writing_delivery_state() {
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path().join("repo");
+    let bin = temporary.path().join("bin");
+    fs::create_dir(&root).unwrap();
+    fs::create_dir(&bin).unwrap();
+    let git_executable = ["/usr/bin/git", "/bin/git"]
+        .into_iter()
+        .find(|path| Path::new(path).is_file())
+        .unwrap();
+    std::os::unix::fs::symlink(git_executable, bin.join("git")).unwrap();
+    let git = |args: &[&str]| {
+        let output = Command::new(git_executable)
+            .current_dir(&root)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{args:?} {output:?}");
+    };
+    git(&["init", "-q"]);
+    git(&[
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.test",
+        "commit",
+        "--allow-empty",
+        "-qm",
+        "ordinary",
+    ]);
+    let reference = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../apps/cli/src/index.ts")
+        .canonicalize()
+        .unwrap();
+    let bun = Command::new("bun")
+        .args(["-p", "process.execPath"])
+        .output()
+        .unwrap();
+    assert!(bun.status.success());
+    let bun = String::from_utf8(bun.stdout).unwrap();
+    let state = || {
+        (
+            fs::read(root.join(".git/config")).unwrap(),
+            fs::read(root.join(".git/HEAD")).unwrap(),
+            fs::read_dir(&root).unwrap().count(),
+            fs::read_dir(temporary.path()).unwrap().count(),
+        )
+    };
+    let run = |cmd: &mut Command, args: &[&str]| {
+        cmd.current_dir(&root)
+            .env("NO_COLOR", "1")
+            .env("PATH", &bin)
+            .args(["plugin-status"])
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let compare = |args: &[&str], code| {
+        let before = state();
+        let wanted = run(Command::new(bun.trim()).arg(&reference), args);
+        let got = run(&mut Command::new(env!("CARGO_BIN_EXE_semctx")), args);
+        assert_eq!(wanted.status.code(), Some(code), "{args:?} {wanted:?}");
+        assert_eq!(got.status.code(), Some(code), "{args:?} {got:?}");
+        assert_eq!(got.stdout, wanted.stdout, "{args:?}");
+        assert_eq!(got.stderr, wanted.stderr, "{args:?}");
+        assert_eq!(state(), before);
+        got.stdout
+    };
+    let report: serde_json::Value = serde_json::from_slice(&compare(&["--json"], 3)).unwrap();
+    assert_eq!(report["hosts"]["claude"]["requested"], false);
+    assert_eq!(report["repository"]["conveysDelivery"], false);
+    compare(&["--host=all"], 3);
+    compare(&["--host=codex", "--json"], 3);
+    compare(&["--host=claude", "--json"], 3);
+    compare(&["--host"], 1);
+    compare(&["--host=other"], 1);
+
+    git(&[
+        "remote",
+        "add",
+        "origin",
+        "https://github.com/hoklims/semctx.git",
+    ]);
+    let report: serde_json::Value =
+        serde_json::from_slice(&compare(&["--host=all", "--json"], 3)).unwrap();
+    assert_eq!(
+        report["publicRelease"]["reasons"][0],
+        "PUBLIC_RELEASE_REF_ABSENT"
+    );
+
+    git(&["update-ref", "refs/remotes/origin/stable", "HEAD"]);
+    let before = state();
+    let mirror = run(
+        &mut Command::new(env!("CARGO_BIN_EXE_semctx")),
+        &["--host=all", "--json"],
+    );
+    assert_eq!(mirror.status.code(), Some(2));
+    assert!(mirror.stdout.is_empty());
+    assert_eq!(state(), before);
+    git(&["update-ref", "-d", "refs/remotes/origin/stable"]);
+
+    let sentinel = root.join("unexpected-host-call");
+    let host = bin.join("codex");
+    fs::write(&host, "#!/bin/sh\n: > unexpected-host-call\n").unwrap();
+    fs::set_permissions(&host, fs::Permissions::from_mode(0o755)).unwrap();
+    let before = state();
+    let result = run(
+        &mut Command::new(env!("CARGO_BIN_EXE_semctx")),
+        &["--host=codex", "--json"],
+    );
+    assert_eq!(result.status.code(), Some(2));
+    assert!(result.stdout.is_empty());
+    assert!(!sentinel.exists());
+    assert_eq!(state(), before);
+}
