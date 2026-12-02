@@ -20,6 +20,8 @@ const witnesses = [
   ["control-bind-scope", "BIND_SCOPE", "BIND_SCOPE",
     ["fresh", "unknown-coordinate", "catalogue", "padded-evidence-id", "authored-link-provenance",
       "malformed-discoveries-then-valid", "reserved-provenance-then-valid"], []],
+  ["control-bind-scope", "BIND_SCOPE", "BIND_SCOPE",
+    ["fresh", "unknown-coordinate", "catalogue", "empty-advisory", "invalid-advisory-then-valid"], ["frame"]],
 ] as const;
 const witnessDirectory = join(import.meta.dir, "../packages/mcp-server/test");
 const controls = new Set(["PATH", "SEMCTX_CONTROL_TRAVERSAL_NATIVE"]);

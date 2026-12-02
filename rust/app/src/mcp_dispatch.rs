@@ -17,6 +17,7 @@ pub(crate) mod control_architecture;
 pub(crate) mod control_coverage;
 pub(crate) mod control_explain;
 pub(crate) mod control_explorer;
+mod control_frame_task;
 pub(crate) mod control_graph;
 pub(crate) mod control_impact;
 pub(crate) mod control_plan;
@@ -65,6 +66,7 @@ fn serve_stdio() -> io::Result<()> {
                 "semctx_control_trace" => Tool::ControlTrace,
                 "semctx_control_graph" => Tool::ControlGraph,
                 "semctx_control_bind_scope" => Tool::ControlBindScope,
+                "semctx_control_frame_task" => Tool::ControlFrameTask,
                 "semctx_control_plan" => Tool::ControlPlan,
                 "semctx_control_explorer" => Tool::ControlExplorer,
                 "semctx_control_impact" => Tool::ControlImpact,
@@ -99,6 +101,7 @@ enum Tool {
     ControlTrace,
     ControlGraph,
     ControlBindScope,
+    ControlFrameTask,
     ControlPlan,
     ControlExplorer,
     ControlImpact,
@@ -164,6 +167,15 @@ fn call(
     {
         return invalid_arguments();
     }
+    let frame_command = if tool == Tool::ControlFrameTask {
+        let projected = control_frame_task::project_command(&arguments["command"]);
+        if matches!(projected, control_frame_task::FrameCommand::Invalid) {
+            return invalid_arguments();
+        }
+        Some(projected)
+    } else {
+        None
+    };
     if tool == Tool::AgentLifecycle {
         let Some(request) = agent_lifecycle::Request::parse(arguments) else {
             return invalid_arguments();
@@ -251,11 +263,19 @@ fn call(
             Err(_) => internal_error(),
         };
     }
-    if tool == Tool::ControlBindScope {
+    if matches!(tool, Tool::ControlBindScope | Tool::ControlFrameTask) {
+        let command = match &frame_command {
+            Some(control_frame_task::FrameCommand::Binding(command)) => command,
+            Some(control_frame_task::FrameCommand::Unsupported) => {
+                return error_result("UNSUPPORTED", "Operation is unsupported");
+            }
+            Some(control_frame_task::FrameCommand::Invalid) => return invalid_arguments(),
+            None => &arguments["command"],
+        };
         return match bounded_report(
             "preview_control_bind_scope",
             root,
-            &arguments["command"],
+            command,
             budget,
             MCP_RESULT_MAX_BYTES,
             cancellation,

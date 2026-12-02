@@ -9,7 +9,7 @@ import { initWorkspace, openStore } from "@semantic-context/repository-store";
 import { newChangeContract, writeChangeFile, writeKindFile } from "@semantic-context/semantic-engine";
 import { join } from "node:path";
 
-const [era, scenario] = process.argv.slice(2);
+const [era, scenario, surface] = process.argv.slice(2);
 const binary = process.env.SEMCTX_CONTROL_BIND_SCOPE_NATIVE;
 const fixed = process.env.SEMCTX_CONTROL_BIND_SCOPE_FIXTURE;
 if (fixed !== undefined) mkdirSync(fixed);
@@ -60,10 +60,11 @@ try {
     (entry): entry is [string, string] => entry[1] !== undefined,
   ));
   delete environment.SEMCTX_ROOT;
-  const pinScenario = scenario === "malformed-discoveries-then-valid" || scenario === "reserved-provenance-then-valid";
+  const pinScenario = ["malformed-discoveries-then-valid", "reserved-provenance-then-valid",
+    "invalid-advisory-then-valid"].includes(scenario ?? "");
   const client = new Client({ name: "scope-fixture", version: "0.1.0" },
     { versionNegotiation: { mode, probe: { timeoutMs: 10_000 } } });
-  const name = "semctx_control_bind_scope";
+  const name = surface === "frame" ? "semctx_control_frame_task" : "semctx_control_bind_scope";
   try {
     await client.connect(new StdioClientTransport({
       command: binary ?? process.execPath,
@@ -75,6 +76,8 @@ try {
     } else {
       const path = scenario === "unknown-coordinate" ? "src/missing.sql" : "src/value.sql";
       const command = {
+        ...(scenario === "empty-advisory" ? { taskFrameAdvisory: {} } : {}),
+        ...(scenario === "invalid-advisory" ? { taskFrameAdvisory: { altitudeCandidate: 7 } } : {}),
         schemaVersion: 1, taskFrameId: "task.rust-reconcile", changeId: "change.rust-reconcile",
         explicitDiscoveries: [{ coordinateId: `repo:mig:${path}`, repositoryPath: path,
           evidenceId: scenario === "padded-evidence-id" ? "  discovery:rust-value  " : "discovery:rust-value", evidenceProvenance: scenario === "authored-link-provenance" ? "plane_b_source" : "test", scope: { kind: "file", path } }],
@@ -82,10 +85,12 @@ try {
       if (pinScenario) {
         const first = join(scratch, "first");
         mkdirSync(first);
-        const explicitDiscoveries = scenario === "malformed-discoveries-then-valid"
-          ? {} : [{ ...command.explicitDiscoveries[0], evidenceProvenance: "plane_b_source" }];
+        const malformed = scenario === "invalid-advisory-then-valid"
+          ? { taskFrameAdvisory: { altitudeCandidate: 7 } }
+          : { explicitDiscoveries: scenario === "malformed-discoveries-then-valid"
+            ? {} : [{ ...command.explicitDiscoveries[0], evidenceProvenance: "plane_b_source" }] };
         const invalid = await client.callTool({ name,
-          arguments: { repositoryRoot: first, command: { ...command, explicitDiscoveries } },
+          arguments: { repositoryRoot: first, command: { ...command, ...malformed } },
         });
         assert.equal(invalid.isError, true);
         assert.equal(invalid.content[0]?.type, "text");
