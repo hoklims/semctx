@@ -4,10 +4,16 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 
+use crate::semantic_check::compare_semantic_text;
 use crate::semantic_slice::{
     ObservedModel,
     source_tree::{HandoffReadError, read_handoff},
+    string, strings, values,
 };
+
+const ISO_MILLISECONDS: &[time::format_description::BorrowedFormatItem<'static>] = time::macros::format_description!(
+    "[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond digits:3]Z"
+);
 
 const LISTS: [(&str, &str); 7] = [
     ("touchedInvariants", "Invariants to preserve"),
@@ -38,11 +44,81 @@ pub(crate) fn run(args: &[OsString]) -> Option<String> {
     if root.is_empty() || root.starts_with('-') {
         return None;
     }
-    let capsule = read(Path::new(root)).ok()??;
+    let root = Path::new(root);
+    let capsule = match read(root).ok()? {
+        Some(capsule) => capsule,
+        None => rebuild_active_capsule(root)?,
+    };
     if json {
         return serde_json::to_string_pretty(&capsule).ok();
     }
     render(&capsule)
+}
+
+fn rebuild_active_capsule(root: &Path) -> Option<Value> {
+    let observed = ObservedModel::read(root).ok()?;
+    let change = observed.active_change()?;
+    let nodes = &observed.model.nodes;
+    let (obtained, pending): (Vec<_>, Vec<_>) =
+        strings(change, "requiresEvidence").partition(|&id| {
+            nodes.get(id).is_some_and(|node| {
+                matches!(
+                    string(node, "status"),
+                    "tested" | "statically_verified" | "runtime_verified"
+                )
+            })
+        });
+    let invariants = sorted(strings(change, "preserves").collect());
+    let next = pending
+        .iter()
+        .map(|id| format!("obtain proof: {id}"))
+        .chain(
+            invariants
+                .iter()
+                .map(|id| format!("re-verify invariant holds: {id}")),
+        )
+        .collect();
+    let links = values(change, "repositoryLinks")
+        .map(|link| {
+            let reference = string(link, "ref");
+            if string(link, "kind") == "file" {
+                format!("file:{reference}")
+            } else {
+                reference.to_owned()
+            }
+        })
+        .collect();
+    let assumptions = nodes
+        .values()
+        .filter(|node| node["kind"] == "assumption")
+        .map(|node| string(node, "id"))
+        .collect();
+    if !observed.still_matches(root) || !matches!(read_handoff(root), Ok(None)) {
+        return None;
+    }
+    let now = time::OffsetDateTime::now_utc()
+        .format(ISO_MILLISECONDS)
+        .ok()?;
+    Some(json!({
+        "version": 1,
+        "createdAt": now,
+        "touchedInvariants": invariants,
+        "proofsObtained": sorted(obtained),
+        "pendingProofs": sorted(pending),
+        "activeAssumptions": sorted(assumptions),
+        "exploredLinks": sorted(links),
+        "openUnknowns": sorted(strings(change, "openUnknowns").collect()),
+        "nextValidations": sorted(next),
+        "activeChangeId": string(change, "id"),
+        "changeLifecycle": string(change, "lifecycle"),
+        "statement": string(change, "statement"),
+    }))
+}
+
+fn sorted<T: AsRef<str>>(mut values: Vec<T>) -> Vec<T> {
+    values.sort_by(|left, right| compare_semantic_text(left.as_ref(), right.as_ref()));
+    values.dedup_by(|left, right| left.as_ref() == right.as_ref());
+    values
 }
 
 pub(crate) fn mcp_report(root: &Path) -> Option<Value> {

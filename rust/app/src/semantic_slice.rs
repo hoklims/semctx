@@ -128,6 +128,7 @@ impl ModelError {
 pub(crate) struct ObservedModel {
     pub(crate) model: Model,
     inputs: source_tree::ModelInputs,
+    active_change_id: Option<String>,
 }
 
 impl ObservedModel {
@@ -148,7 +149,7 @@ impl ObservedModel {
         {
             return Err(ModelError::Unsupported);
         }
-        if let Some(source) = &inputs.active {
+        let active_change_id = if let Some(source) = &inputs.active {
             let declarations = parse_document("working/active-change.sem", source)
                 .ok_or(ModelError::Unsupported)?;
             let [(true, change)] = declarations.as_slice() else {
@@ -157,15 +158,25 @@ impl ObservedModel {
             if has_empty_link(change) {
                 return Err(ModelError::InvalidActive);
             }
-            model
-                .changes
-                .insert(string(change, "id").to_owned(), change.clone());
-        }
-        Ok(Self { model, inputs })
+            let id = string(change, "id").to_owned();
+            model.changes.insert(id.clone(), change.clone());
+            Some(id)
+        } else {
+            None
+        };
+        Ok(Self {
+            model,
+            inputs,
+            active_change_id,
+        })
     }
 
     pub(crate) fn has_active_change(&self) -> bool {
-        self.inputs.active.is_some()
+        self.active_change_id.is_some()
+    }
+
+    pub(crate) fn active_change(&self) -> Option<&Value> {
+        self.model.changes.get(self.active_change_id.as_ref()?)
     }
 
     pub(crate) fn still_matches(&self, root: &Path) -> bool {

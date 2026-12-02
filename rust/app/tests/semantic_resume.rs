@@ -60,3 +60,51 @@ fn persisted_handoff_resume_reads_json_and_markdown_without_writes() -> std::io:
     }
     Ok(())
 }
+
+#[test]
+fn active_pointer_reconstructs_handoff_without_publishing_it() -> std::io::Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let working = workspace.path().join(".semctx/working");
+    let semantic = workspace.path().join(".semctx/semantic");
+    fs::create_dir_all(&working)?;
+    fs::create_dir(&semantic)?;
+    let pointer = "change change.account\n  statement: Review SQL account table\n  status: active\n  requires: ev.account.missing\n  requires: ev.account.tested\n  preserves: inv.account\n  file: 001_initial.sql\n";
+    fs::write(working.join("active-change.sem"), pointer)?;
+    fs::write(
+        semantic.join("evidence.sem"),
+        "evidence ev.account.tested\n  statement: Test passed\n  status: tested\n",
+    )?;
+    let result = Command::new(env!("CARGO_BIN_EXE_semctx"))
+        .current_dir(workspace.path())
+        .args(["semantic", "resume", "--json"])
+        .env_clear()
+        .output()?;
+    assert!(result.status.success(), "{:?}", result.stderr);
+    assert!(result.stderr.is_empty());
+    let report: serde_json::Value = serde_json::from_slice(&result.stdout)?;
+    assert_eq!(report["activeChangeId"], "change.account");
+    assert_eq!(report["changeLifecycle"], "active");
+    assert_eq!(
+        report["proofsObtained"],
+        serde_json::json!(["ev.account.tested"])
+    );
+    assert_eq!(
+        report["pendingProofs"],
+        serde_json::json!(["ev.account.missing"])
+    );
+    assert_eq!(
+        report["touchedInvariants"],
+        serde_json::json!(["inv.account"])
+    );
+    assert_eq!(
+        report["exploredLinks"],
+        serde_json::json!(["file:001_initial.sql"])
+    );
+    assert!(!working.join("handoff.json").exists());
+    assert!(!working.join("handoff.md").exists());
+    assert_eq!(
+        fs::read_to_string(working.join("active-change.sem"))?,
+        pointer
+    );
+    Ok(())
+}
