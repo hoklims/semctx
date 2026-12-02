@@ -130,10 +130,14 @@ try {
   gitCall("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-qm", "schema");
   writeFileSync(join(root, ".git", "info", "exclude"), "migrations/ignored.sql\n");
   writeFileSync(join(bin, "git"), `#!/bin/sh
-if [ "$SEMCTX_SETUP_MODE" = before ] && [ "$*" = '--no-optional-locks --no-optional-locks rev-parse --show-toplevel' ]; then
-  printf '%s' "$SEMCTX_SETUP_CHANGED" > "$SEMCTX_SETUP_IGNORED"
-  : > "$SEMCTX_SETUP_MARKER"
-elif [ "$SEMCTX_SETUP_MODE" != before ] && [ -f "$SEMCTX_SETUP_WORKSPACE/config.json" ] && [ ! -f "$SEMCTX_SETUP_MARKER" ]; then
+if [ "$SEMCTX_SETUP_MODE" = before ]; then
+  case "$*" in
+    '--no-optional-locks --no-optional-locks rev-parse --show-toplevel'|'--no-optional-locks --no-lazy-fetch --no-optional-locks rev-parse --show-toplevel')
+      printf '%s' "$SEMCTX_SETUP_CHANGED" > "$SEMCTX_SETUP_IGNORED"
+      : > "$SEMCTX_SETUP_MARKER"
+      ;;
+  esac
+elif [ -f "$SEMCTX_SETUP_WORKSPACE/config.json" ] && [ ! -f "$SEMCTX_SETUP_MARKER" ]; then
   : > "$SEMCTX_SETUP_MARKER"
   if [ "$SEMCTX_SETUP_MODE" = after ]; then
     printf '%s' "$SEMCTX_SETUP_CHANGED" > "$SEMCTX_SETUP_IGNORED"
