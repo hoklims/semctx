@@ -567,6 +567,168 @@ jobs:
             bun rust/rust-extract/sealed-reader/tests/record-composition.ts "$fixture" "$binary" > "$RUNNER_TEMP/rust-index-record-$fixture.json"
           done
 
+  native-selector-archives:
+    if: github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'native-preview-smoke')
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix: &native-selector-platforms
+        include:
+          - { os: ubuntu-latest, platform: linux-x64, node-arch: x64 }
+          - { os: ubuntu-24.04-arm, platform: linux-arm64, node-arch: arm64 }
+          - { os: macos-15, platform: darwin-arm64, node-arch: arm64 }
+          - { os: macos-15-intel, platform: darwin-x64, node-arch: x64 }
+          - { os: windows-latest, platform: win32-x64, node-arch: x64 }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: 1.4.3
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: "22.12.0"
+          architecture: ${{ matrix.node-arch }}
+          package-manager-cache: false
+      - run: rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy
+      - run: bun install --frozen-lockfile
+      - name: Retain the plain archive after its installed selector succeeds
+        env:
+          SELECTOR_PLATFORM: ${{ matrix.platform }}
+        run: |
+          set -euo pipefail
+          test "$(bun -p 'process.platform + "-" + process.arch')" = "$SELECTOR_PLATFORM"
+          test "$(node --version)" = v22.12.0
+          test "$(npm --version)" = 10.9.0
+          set --
+          case "$SELECTOR_PLATFORM" in
+            win32-x64)
+              npm_probe="$RUNNER_TEMP/semctx-selector-npm"
+              mkdir "$npm_probe"
+              printf '%s\n' '{"private":true,"scripts":{"npm-cli-path":"node -p process.env.npm_execpath"}}' > "$npm_probe/package.json"
+              npm_cli=$(npm --prefix "$npm_probe" run --silent npm-cli-path)
+              set -- "$npm_cli"
+              ;;
+            darwin-x64) set -- --darwin-x64-preview ;;
+          esac
+          receipt="$RUNNER_TEMP/semctx-native-selector-archive"
+          bun scripts/check-installed-native-preview-selector.ts --retain-plain "$receipt" "$@"
+          bun scripts/check-installed-native-preview-selector.ts --verify-receipt "$receipt" "$(git rev-parse --verify HEAD)" "$SELECTOR_PLATFORM"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: native-selector-input-${{ github.run_attempt }}-${{ matrix.platform }}
+          path: ${{ runner.temp }}/semctx-native-selector-archive/
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+  native-selector-lock:
+    needs: native-selector-archives
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      sha256: ${{ steps.assemble.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: 1.4.3
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: "22.12.0"
+          package-manager-cache: false
+      - run: bun install --frozen-lockfile
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: native-selector-input-${{ github.run_attempt }}-*
+          path: ${{ runner.temp }}/semctx-native-selector-inputs/
+      - name: Assemble the single lock from this attempt's five archives
+        id: assemble
+        run: |
+          set -euo pipefail
+          inputs="$RUNNER_TEMP/semctx-native-selector-inputs"
+          for platform in darwin-arm64 darwin-x64 linux-arm64 linux-x64 win32-x64; do
+            mv "$inputs/native-selector-input-$GITHUB_RUN_ATTEMPT-$platform" "$inputs/$platform"
+          done
+          consumer="$RUNNER_TEMP/semctx-native-selector-lock"
+          bun scripts/prepare-native-preview-selector-matrix.ts "$(git rev-parse --verify HEAD)" "$inputs" "$consumer"
+          lock_sha=$(bun -e 'console.log(new Bun.CryptoHasher("sha256").update(await Bun.file(process.argv[1]).arrayBuffer()).digest("hex"))' "$consumer/package-lock.json")
+          [[ "$lock_sha" =~ ^[0-9a-f]{64}$ ]]
+          printf 'sha256=%s\n' "$lock_sha" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: native-selector-lock-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/semctx-native-selector-lock/
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+  native-selector-installed:
+    needs: native-selector-lock
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix: *native-selector-platforms
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: 1.4.3
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: "22.12.0"
+          architecture: ${{ matrix.node-arch }}
+          package-manager-cache: false
+      - run: bun install --frozen-lockfile
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: native-selector-lock-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/semctx-native-selector-lock/
+      - name: Install the identical lock and compare the selected CLI and MCP without Bun
+        env:
+          SELECTOR_PLATFORM: ${{ matrix.platform }}
+          SELECTOR_LOCK_SHA256: ${{ needs.native-selector-lock.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          test "$(bun -p 'process.platform + "-" + process.arch')" = "$SELECTOR_PLATFORM"
+          test "$(node -p 'process.platform + "-" + process.arch')" = "$SELECTOR_PLATFORM"
+          test "$(node --version)" = v22.12.0
+          test "$(npm --version)" = 10.9.0
+          set --
+          case "$SELECTOR_PLATFORM" in
+            win32-x64)
+              npm_probe="$RUNNER_TEMP/semctx-selector-npm"
+              mkdir "$npm_probe"
+              printf '%s\n' '{"private":true,"scripts":{"npm-cli-path":"node -p process.env.npm_execpath"}}' > "$npm_probe/package.json"
+              npm_cli=$(npm --prefix "$npm_probe" run --silent npm-cli-path)
+              set -- "$npm_cli"
+              ;;
+            darwin-x64) set -- --darwin-x64-preview ;;
+          esac
+          consumer="$RUNNER_TEMP/semctx-native-selector-lock"
+          lock_sha=$(bun -e 'console.log(new Bun.CryptoHasher("sha256").update(await Bun.file(process.argv[1]).arrayBuffer()).digest("hex"))' "$consumer/package-lock.json")
+          if [[ ! "$lock_sha" =~ ^[0-9a-f]{64}$ || "$lock_sha" != "$SELECTOR_LOCK_SHA256" ]]; then
+            printf '%s\n' 'The downloaded selector lock does not match the assembled lock' >&2
+            exit 1
+          fi
+          bun scripts/check-installed-native-preview-selector.ts --replay-matrix "$consumer" "$@"
+
   semctx-required:
     name: semctx-required
     if: always()

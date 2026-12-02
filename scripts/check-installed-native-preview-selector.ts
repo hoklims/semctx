@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { constants, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { constants, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { z } from "../packages/core/node_modules/zod";
 import { buildNativePreviewSelector, selectorName } from "./build-native-preview-selector";
-import { nativePreviewHost, nativePreviewTarget } from "./semctx-mcp-config.mjs";
+import { MCP_CONFIG_NAME, nativePreviewHost, nativePreviewPackageName, nativePreviewTarget } from "./semctx-mcp-config.mjs";
 
 const plainProfile = "cargo-release-locked-native-only";
 const installedReceipt = z.object({
@@ -44,15 +44,16 @@ if (mode === "--verify-receipt") {
   verifyReceipt(directory, head, platform);
   process.exit(0);
 }
-const output = mode === "--retain-plain" ? directory : undefined;
-assert(mode !== "--retain-plain" || output, "usage: --retain-plain <new-receipt-directory> [host-option]");
-const [input, option, ...extra] = output ? [output, ...args] : [mode, directory, ...args];
+const replay = mode === "--replay-matrix";
+const retained = mode === "--retain-plain";
+const output = retained ? directory : undefined;
+const [input, option, ...extra] = retained || replay ? [directory, ...args] : [mode, directory, ...args];
 const windows = process.platform === "win32";
 const darwinIntel = process.platform === "darwin" && process.arch === "x64";
 const expectedOption = windows ? option && isAbsolute(option)
   : darwinIntel ? option === "--darwin-x64-preview" : option === undefined;
 assert(input && extra.length === 0 && expectedOption,
-  "usage: bun scripts/check-installed-native-preview-selector.ts <native-preview> [absolute-npm-cli.js on Windows | --darwin-x64-preview]");
+  "usage: bun scripts/check-installed-native-preview-selector.ts <native-preview | --retain-plain <new-receipt-directory> | --replay-matrix <lock-directory>> [absolute-npm-cli.js on Windows | --darwin-x64-preview]");
 const npmCli = windows ? option : undefined;
 const nodeLocation = Bun.which("node");
 const git = Bun.which("git");
@@ -76,7 +77,8 @@ const executableName = (tool: string) => tool + (windows ? ".exe" : "");
 
 const scratch = realpathSync(mkdtempSync(join(tmpdir(), "semctx-private-selector-")));
 const source = resolve(import.meta.dir, "..");
-const packageInput = output ? join(scratch, "plain") : resolve(input);
+const packageInput = output || replay ? join(scratch, "plain") : resolve(input);
+const seed = join(scratch, "seed");
 const receipts = z.array(z.object({
   name: z.string(), version: z.string(), filename: z.string(), integrity: z.string(),
   files: z.array(z.object({ path: z.string() })),
@@ -101,18 +103,77 @@ function cleanHead() {
   return pass([git!, "rev-parse", "--verify", "HEAD"], source);
 }
 
-try {
-  const head = output ? cleanHead() : undefined;
-  if (output) {
-    assert(!existsSync(output), "receipt output already exists");
-    assert.equal(Bun.version, "1.4.3");
-    assert.equal(pass([node, "-p", "process.platform + '-' + process.arch"], source), nativePreviewHost);
-    const rust = pass(["rustc", "-Vv"], source).split(/\r?\n/u);
-    assert(rust.includes("release: 1.95.0") && rust.includes(`host: ${nativePreviewTarget}`));
-    const build = Bun.spawnSync([process.execPath, join(import.meta.dir, "build-native-preview-package.ts"), packageInput],
-      { cwd: source, env: environment, stdin: "ignore", stdout: "inherit", stderr: "inherit", timeout: 1_800_000 });
-    assert.equal(build.exitCode, 0, "plain native package build");
+async function prepareMatrix(directory: string) {
+  const targets = installedReceipt.shape.platform.options;
+  const names = targets.map((target) => `semctx-native-preview-${target}`);
+  const root = resolve(directory);
+  assert(lstatSync(root).isDirectory(), "expected an ordinary lock directory");
+  function copy(name: string) {
+    const path = join(root, name);
+    assert(lstatSync(path).isFile(), "expected an ordinary lock member: " + name);
+    copyFileSync(path, join(seed, name), constants.COPYFILE_EXCL);
   }
+  copy("package.json");
+  copy("package-lock.json");
+  const bin = { semctx: "cli.mjs", "semctx-mcp": "mcp.mjs" } as const;
+  const entry = z.object({
+    version: installedReceipt.shape.version,
+    resolved: z.string(),
+    integrity: installedReceipt.shape.integrity,
+  });
+  const lock = z.object({
+    lockfileVersion: z.literal(3),
+    packages: z.record(z.unknown()),
+  }).parse(JSON.parse(readFileSync(join(seed, "package-lock.json"), "utf8")));
+  const selector = entry.extend({
+    bin: z.object({ semctx: z.literal(bin.semctx), "semctx-mcp": z.literal(bin["semctx-mcp"]) }).strict(),
+    optionalDependencies: z.record(z.string()),
+  }).strict().parse(lock.packages[`node_modules/${selectorName}`]);
+  const rootManifest = z.object({
+    name: z.literal("private-selector-matrix"), version: z.literal("0.0.0"),
+    private: z.literal(true), dependencies: z.record(z.string()),
+  }).strict()
+    .parse(JSON.parse(readFileSync(join(seed, "package.json"), "utf8")));
+  assert.deepEqual(rootManifest.dependencies, { [selectorName]: selector.resolved });
+  assert.deepEqual(lock.packages[""], rootManifest);
+  assert.deepEqual(Object.keys(lock.packages).sort(), ["", ...[selectorName, ...names].map((name) => `node_modules/${name}`)].sort());
+  assert.deepEqual(selector.optionalDependencies, Object.fromEntries(names.map((name) => [name, selector.version])));
+  function lockedArchive(name: string, locked: z.infer<typeof entry>) {
+    const filename = `${name}-${selector.version}.tgz`;
+    assert.equal(locked.version, selector.version);
+    assert.equal(locked.resolved, "file:" + filename);
+    copy(filename);
+    const archive = join(seed, filename);
+    assert.equal(integrity(archive), locked.integrity, "matrix archive integrity: " + name);
+    return archive;
+  }
+  lockedArchive(selectorName, selector);
+  let reference: string | undefined;
+  for (const [index, target] of targets.entries()) {
+    const name = names[index]!;
+    const [os, cpu] = target.split("-");
+    const platform = entry.extend({
+      os: z.tuple([z.literal(os)]), cpu: z.tuple([z.literal(cpu)]),
+      libc: os === "linux" ? z.literal("glibc") : z.undefined(),
+      optional: z.literal(true),
+    }).strict().parse(lock.packages[`node_modules/${name}`]);
+    const archive = lockedArchive(name, platform);
+    if (target === nativePreviewHost) reference = archive;
+  }
+  assert(reference, "no matrix payload for " + nativePreviewHost);
+  const files = ["package.json", executableName("semctx"), executableName("semctx-mcp"), MCP_CONFIG_NAME, "LICENSE", "NOTICE"];
+  const members = await new Bun.Archive(readFileSync(reference)).files();
+  assert.deepEqual([...members.keys()].sort(), files.map((name) => "package/" + name).sort());
+  mkdirSync(packageInput);
+  for (const file of files) {
+    const member = members.get("package/" + file);
+    assert(member);
+    writeFileSync(join(packageInput, file), new Uint8Array(await member.arrayBuffer()));
+  }
+  return { bin, files, platformName: nativePreviewPackageName, version: selector.version, expectedIntegrity: undefined };
+}
+
+function prepareSingle() {
   if (darwinIntel) {
     const unselected = join(scratch, "unselected-intel");
     assert.throws(() => buildNativePreviewSelector(packageInput, unselected), /explicit macOS Intel/u);
@@ -145,32 +206,64 @@ try {
     assert.equal(receipt.integrity, integrity(join(packs, receipt.filename)));
     return [manifest.name, { version: manifest.version, resolved: "file:" + receipt.filename, integrity: receipt.integrity }];
   }));
+  for (const { filename } of packed) copyFileSync(join(packs, filename), join(seed, filename));
+  const lockedSelector = packageEntries[selectorName];
+  const native = packageEntries[platformManifest.name];
+  assert(lockedSelector && native);
+  const root = { name: "private-selector-witness", version: "0.0.0", private: true, dependencies: { [selectorName]: lockedSelector.resolved } };
+  const lock = {
+    name: root.name, version: root.version, lockfileVersion: 3, requires: true,
+    packages: {
+      "": root,
+      ["node_modules/" + selectorName]: { ...lockedSelector, bin: selectorManifest.bin, optionalDependencies: selectorManifest.optionalDependencies },
+      ["node_modules/" + platformManifest.name]: {
+        ...native, optional: true, os: platformManifest.os, cpu: platformManifest.cpu, libc: platformManifest.libc,
+      },
+    },
+  };
+  writeFileSync(join(seed, "package.json"), JSON.stringify(root) + "\n");
+  writeFileSync(join(seed, "package-lock.json"), JSON.stringify(lock) + "\n");
+  return {
+    bin: selectorManifest.bin, files: [executableName("semctx"), executableName("semctx-mcp")],
+    platformName: platformManifest.name, version: platformManifest.version,
+    expectedIntegrity: packageEntries[platformManifest.name]?.integrity,
+  };
+}
+
+try {
+  const head = output ? cleanHead() : undefined;
+  if (output) {
+    assert(!existsSync(output), "receipt output already exists");
+    assert.equal(Bun.version, "1.4.3");
+    assert.equal(pass([node, "-p", "process.platform + '-' + process.arch"], source), nativePreviewHost);
+    const rust = pass(["rustc", "-Vv"], source).split(/\r?\n/u);
+    assert(rust.includes("release: 1.95.0") && rust.includes(`host: ${nativePreviewTarget}`));
+    const build = Bun.spawnSync([process.execPath, join(import.meta.dir, "build-native-preview-package.ts"), packageInput],
+      { cwd: source, env: environment, stdin: "ignore", stdout: "inherit", stderr: "inherit", timeout: 1_800_000 });
+    assert.equal(build.exitCode, 0, "plain native package build");
+  }
+  mkdirSync(seed);
+  const preview = replay ? await prepareMatrix(input) : prepareSingle();
   function install(consumer: string, omitOptional = false) {
     mkdirSync(consumer);
-    for (const { filename } of packed) copyFileSync(join(packs, filename), join(consumer, filename));
-    const selector = packageEntries[selectorName];
-    const native = packageEntries[platformManifest.name];
-    assert(selector && native);
-    const root = { name: "private-selector-witness", version: "0.0.0", private: true, dependencies: { [selectorName]: selector.resolved } };
-    const lock = {
-      name: root.name, version: root.version, lockfileVersion: 3, requires: true,
-      packages: {
-        "": root,
-        ["node_modules/" + selectorName]: { ...selector, bin: selectorManifest.bin, optionalDependencies: selectorManifest.optionalDependencies },
-        ["node_modules/" + platformManifest.name]: {
-          ...native, optional: true, os: platformManifest.os, cpu: platformManifest.cpu, libc: platformManifest.libc,
-        },
-      },
-    };
-    writeFileSync(join(consumer, "package.json"), JSON.stringify(root) + "\n");
-    writeFileSync(join(consumer, "package-lock.json"), JSON.stringify(lock) + "\n");
+    for (const file of readdirSync(seed)) copyFileSync(join(seed, file), join(consumer, file));
     pass([...npmCommand, "ci", "--offline", "--ignore-scripts", "--no-audit", "--no-fund", ...(omitOptional ? ["--omit=optional"] : [])], consumer);
     return join(consumer, "node_modules");
   }
 
   const installed = install(join(scratch, "installed"));
   const omitted = install(join(scratch, "omitted"), true);
-  const payload = join(installed, platformManifest.name);
+  const payload = join(installed, preview.platformName);
+  if (replay) {
+    for (const [modules, packages] of [[installed, [selectorName, preview.platformName]], [omitted, [selectorName]]] as const) {
+      assert.deepEqual(readdirSync(modules).filter((entry) => !entry.startsWith(".")).sort(), [...packages].sort());
+      assert(!existsSync(join(modules, selectorName, "node_modules")), "unexpected nested selector dependency");
+    }
+  }
+  for (const file of preview.files) {
+    assert(lstatSync(join(payload, file)).isFile());
+    assert.deepEqual(readFileSync(join(payload, file)), readFileSync(join(packageInput, file)));
+  }
   const path = windows ? dirname(git) : join(scratch, "bin");
   if (!windows) {
     mkdirSync(path);
@@ -196,18 +289,16 @@ try {
   pass([join(payload, executableName("semctx")), "index", "--record", "--json"], root, env);
   const bytes = () => [".semctx/semctx.db", ".semctx/verification-state.json", ".git/index"].map((file) => readFileSync(join(root, file)));
   const before = bytes();
-  const launcher = (modules: string, tool: keyof typeof selectorManifest.bin) =>
-    windows ? [node, join(modules, selectorName, selectorManifest.bin[tool])] : [join(modules, ".bin", tool)];
-  for (const [tool, entry] of Object.entries(selectorManifest.bin)) {
+  const launcher = (modules: string, tool: keyof typeof preview.bin) =>
+    windows ? [node, join(modules, selectorName, preview.bin[tool])] : [join(modules, ".bin", tool)];
+  for (const [tool, entry] of Object.entries(preview.bin)) {
     if (windows) {
       assert(lstatSync(join(installed, ".bin", tool + ".cmd")).isFile());
       assert(lstatSync(join(omitted, ".bin", tool + ".cmd")).isFile());
     } else {
       assert.equal(realpathSync(join(installed, ".bin", tool)), join(installed, selectorName, entry));
     }
-    const filename = executableName(tool);
-    assert.deepEqual(readFileSync(join(payload, filename)), readFileSync(join(packageInput, filename)));
-    const absent = observe([...launcher(omitted, tool as keyof typeof selectorManifest.bin), "--version"], root, {
+    const absent = observe([...launcher(omitted, tool as keyof typeof preview.bin), "--version"], root, {
       ...env, PATH: [path, payload].join(delimiter), NODE_PATH: installed,
     });
     assert.equal(absent.code, 1);
@@ -251,12 +342,12 @@ try {
   assert.deepEqual(bytes(), before);
   if (output && head) {
     assert.equal(cleanHead(), head);
-    const consumed = join(dirname(installed), packageFilename(nativePreviewHost, platformManifest.version));
+    const consumed = join(dirname(installed), packageFilename(nativePreviewHost, preview.version));
     const receipt = installedReceipt.parse({
       head, platform: nativePreviewHost, profile: plainProfile,
-      version: platformManifest.version, integrity: integrity(consumed),
+      version: preview.version, integrity: integrity(consumed),
     });
-    assert.equal(receipt.integrity, packageEntries[platformManifest.name]?.integrity);
+    assert.equal(receipt.integrity, preview.expectedIntegrity);
     z.object({ bin: z.never().optional() }).parse(JSON.parse(readFileSync(join(payload, "package.json"), "utf8")));
     mkdirSync(output);
     copyFileSync(consumed, join(output, packageFilename(receipt.platform, receipt.version)), constants.COPYFILE_EXCL);
