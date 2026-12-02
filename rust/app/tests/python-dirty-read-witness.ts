@@ -84,7 +84,10 @@ try {
   assert.deepEqual(exact.changedSymbols.map((item: { name: string }) => item.name), ["edited", "neighbor"]);
 
   const before = workspaceBytes();
-  assert.equal(run([native, "verify", "diff", "--record", "--json"], gitPath).exit, 1);
+  const incompatible = ["verify", "diff", "--staged", "--record", "--json"];
+  const refused = run([process.execPath, cli, ...incompatible]);
+  assert.equal(refused.exit, 1);
+  assert.deepEqual(run([native, ...incompatible], gitPath), refused);
   assert.deepEqual(workspaceBytes(), before);
 } finally {
   rmSync(temporary, { recursive: true, force: true });
