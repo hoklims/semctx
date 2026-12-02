@@ -87,13 +87,27 @@ fn leaves_indexed_and_model_dependent_checks_to_bun() -> io::Result<()> {
 
 #[test]
 fn merges_goals_and_rejects_duplicate_ids_without_bun() -> io::Result<()> {
-    let corpus = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../app-cases");
-    for (case, exit) in [
+    assert_native_cases(&[
         ("semantic-check-native-several-documents", 0),
         ("semantic-check-native-duplicates-across-documents", 1),
         ("semantic-check-native-duplicates-in-one-document", 1),
         ("semantic-check-native-combined-diagnostics", 1),
-    ] {
+    ])
+}
+
+#[test]
+fn checks_authored_ids_and_references_without_bun() -> io::Result<()> {
+    assert_native_cases(&[
+        ("semantic-check-native-resolved-references", 0),
+        ("semantic-check-native-dangling-references", 1),
+        ("semantic-check-native-references-in-replaced-node", 1),
+        ("semantic-check-native-invalid-identifiers", 1),
+    ])
+}
+
+fn assert_native_cases(cases: &[(&str, i32)]) -> io::Result<()> {
+    let corpus = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../app-cases");
+    for &(case, exit) in cases {
         let root = tempfile::tempdir()?;
         let destination = root.path().join(".semctx/semantic");
         fs::create_dir_all(&destination)?;

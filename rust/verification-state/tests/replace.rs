@@ -1,0 +1,103 @@
+#![cfg(unix)]
+
+use semctx_verification_state_native::{capture_baseline, publish_first, replace_baseline};
+use std::fs;
+use std::io;
+use std::os::unix::fs::symlink;
+
+const INITIAL: &str = include_str!("fixtures/one.stdin");
+const NEXT: &str = include_str!("fixtures/unicode.stdin");
+const INVALID: &str = include_str!("fixtures/one-changed.stdin");
+
+#[test]
+fn replaces_an_unchanged_baseline_with_new_verified_bytes() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    let workspace = root.join(".semctx");
+    fs::create_dir(&workspace)?;
+    publish_first(root, INITIAL)?;
+    let prior = capture_baseline(root)?;
+    replace_baseline(root, &prior, NEXT)?;
+    assert_eq!(
+        fs::read_to_string(workspace.join("verification-state.json"))?,
+        include_str!("fixtures/unicode.stdout")
+    );
+    assert_eq!(workspace.read_dir()?.count(), 1);
+    Ok(())
+}
+
+#[test]
+fn admits_one_native_replacement_for_a_captured_baseline() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    let workspace = root.join(".semctx");
+    fs::create_dir(&workspace)?;
+    publish_first(root, INITIAL)?;
+    let prior = capture_baseline(root)?;
+    let barrier = std::sync::Barrier::new(2);
+    let replace = || {
+        barrier.wait();
+        replace_baseline(root, &prior, NEXT).is_ok()
+    };
+    let (a, b) = std::thread::scope(|scope| {
+        let a = scope.spawn(replace);
+        let b = replace();
+        (a.join().unwrap(), b)
+    });
+    assert_ne!(a, b);
+    assert_eq!(
+        fs::read_to_string(workspace.join("verification-state.json"))?,
+        include_str!("fixtures/unicode.stdout")
+    );
+    assert_eq!(workspace.read_dir()?.count(), 1);
+    Ok(())
+}
+
+#[test]
+fn refuses_changed_bytes_or_a_same_bytes_replacement_inode() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    let workspace = root.join(".semctx");
+    fs::create_dir(&workspace)?;
+    let path = workspace.join("verification-state.json");
+    publish_first(root, INITIAL)?;
+    let original = fs::read(&path)?;
+    let prior = capture_baseline(root)?;
+    let mut rewritten = original.clone();
+    rewritten.push(b'\n');
+    fs::write(&path, &rewritten)?;
+    assert!(replace_baseline(root, &prior, NEXT).is_err());
+    assert_eq!(fs::read(&path)?, rewritten);
+    let replacement = workspace.join("replacement");
+    fs::write(&replacement, &original)?;
+    fs::rename(&replacement, &path)?;
+    assert!(replace_baseline(root, &prior, NEXT).is_err());
+    assert_eq!(fs::read(&path)?, original);
+    assert_eq!(workspace.read_dir()?.count(), 1);
+    Ok(())
+}
+
+#[test]
+fn refuses_unknown_or_linked_baselines_without_writing_evidence() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    let workspace = root.join(".semctx");
+    fs::create_dir(&workspace)?;
+    let path = workspace.join("verification-state.json");
+    fs::write(&path, b"{}")?;
+    assert!(capture_baseline(root).is_err());
+    fs::remove_file(&path)?;
+    publish_first(root, INITIAL)?;
+    let prior = capture_baseline(root)?;
+    let original = fs::read(&path)?;
+    assert!(replace_baseline(root, &prior, INVALID).is_err());
+    assert_eq!(fs::read(&path)?, original);
+    let outside = root.join("outside");
+    fs::rename(&path, &outside)?;
+    symlink(&outside, &path)?;
+    assert!(capture_baseline(root).is_err());
+    assert!(replace_baseline(root, &prior, NEXT).is_err());
+    assert_eq!(fs::read(&outside)?, original);
+    assert!(fs::symlink_metadata(&path)?.is_symlink());
+    Ok(())
+}

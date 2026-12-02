@@ -1,3 +1,7 @@
+mod sql_facts;
+
+pub use sql_facts::{decode_sql_facts, read_sql_facts};
+
 use std::fs;
 use std::io;
 use std::path::Path;
@@ -22,6 +26,9 @@ pub struct IndexHealthSnapshot {
     pub plane_a_index_snapshot: Option<String>,
     pub control_index_snapshot: Option<String>,
     pub unresolved_reference_index: Option<String>,
+    pub observed_hunk_index: Option<String>,
+    pub attestation_index: Option<String>,
+    pub schema_version: Option<String>,
     pub nodes: Vec<Map<String, Value>>,
     pub edges: Vec<Map<String, Value>>,
     pub evidence: Vec<Map<String, Value>>,
@@ -39,6 +46,9 @@ pub fn read_checkpointed_index_health_snapshot(
             &connection,
             "plane_a_unresolved_reference_index_v1",
         )?,
+        observed_hunk_index: read_meta(&connection, "control_observed_hunks_v1")?,
+        attestation_index: read_meta(&connection, "control_attestation_index_v1")?,
+        schema_version: read_meta(&connection, "schema_version")?,
         nodes: read_rows(&connection, "SELECT * FROM nodes ORDER BY id")?,
         edges: read_rows(&connection, "SELECT * FROM edges ORDER BY id")?,
         evidence: read_rows(&connection, "SELECT * FROM evidence ORDER BY id")?,
@@ -66,8 +76,8 @@ fn open_checkpointed_index(root: &Path) -> Result<Connection, ReadinessError> {
     }
     let wal = check_entry(&workspace.join("semctx.db-wal"), false)?;
     let shm = check_entry(&workspace.join("semctx.db-shm"), false)?;
-    check_entry(&workspace.join("semctx.db-journal"), false)?;
-    if wal || shm {
+    let journal = check_entry(&workspace.join("semctx.db-journal"), false)?;
+    if wal || shm || journal {
         return Err(ReadinessError::ActiveSidecars);
     }
     let absolute = std::path::absolute(database).map_err(ReadinessError::Inspect)?;

@@ -80,6 +80,10 @@
       "digest": "1981806a6630280ba3780ffe2903f03a22e37eb8144289b8414e7d55a9462c4c",
       "wild": []
     },
+    "semantic-check-native-dangling-references": {
+      "digest": "3f202dac0d25b4540238ce85584f6399ba98233de9b10da4265b2ddbac6a6cbf",
+      "wild": []
+    },
     "semantic-check-native-duplicates-across-documents": {
       "digest": "da82e323b6620fa88dc7cf8219990b02dbc569e4e44be2f61cc642999a96a82a",
       "wild": []
@@ -88,8 +92,20 @@
       "digest": "6603db40700f404b9cfb2d0d5373a411d61f1f94ba20dd9b3006c42a81b65979",
       "wild": []
     },
+    "semantic-check-native-invalid-identifiers": {
+      "digest": "fc6ed3a835961fd44c3571513436ca9cce443cad664e40ebc663dd68a757ec62",
+      "wild": []
+    },
     "semantic-check-native-mixed-diagnostics": {
       "digest": "fef3c2d3fb51a1b1279809b7a47c1d8268fdfc4a3b14dbaa0f9959fe198dbdd3",
+      "wild": []
+    },
+    "semantic-check-native-references-in-replaced-node": {
+      "digest": "d129061c530101499e70af7e8e2c499e1eae91f0278ebd0a3568a99472977d47",
+      "wild": []
+    },
+    "semantic-check-native-resolved-references": {
+      "digest": "8288076345ff494b610686120be83987cf1d1e1fb36915e48173f9919fb99bbf",
       "wild": []
     },
     "semantic-check-native-several-documents": {

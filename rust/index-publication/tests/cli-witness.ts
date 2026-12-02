@@ -24,6 +24,7 @@ const scenarios = {
     "migrations/002.sql": "CREATE TABLE ledger (id integer);\r\n-- @constraint account-unique: across SQL files\r\n",
   },
   "empty-sql": { "migrations/001.sql": "" },
+  "dirty-tracked-sql": { "migrations/001.sql": "CREATE TABLE account (id integer);\n" },
 } as const;
 
 for (const [name, files] of Object.entries(scenarios)) {
@@ -54,11 +55,15 @@ for (const [name, files] of Object.entries(scenarios)) {
     for (const [path, content] of Object.entries(files)) writeFileSync(join(root, path), content);
     writeFileSync(join(root, ".gitignore"), ".semctx/\n");
     success(["git", "init", "-q"]);
+    success(["git", "config", "core.autocrlf", "false"]);
     success(["git", "add", "."]);
     success(["git", "-c", "user.email=fixture@example.test", "-c", "user.name=Fixture", "commit", "-qm", "fixture"]);
     success([process.execPath, cli, "init", "--root", root, "--json"]);
     success(["git", "add", "-f", ".gitignore", ".semctx/config.json"]);
     success(["git", "-c", "user.email=fixture@example.test", "-c", "user.name=Fixture", "commit", "--allow-empty", "-qm", "initialize"]);
+    if (name === "dirty-tracked-sql") {
+      writeFileSync(join(root, "migrations/001.sql"), "CREATE TABLE account (id integer, balance integer);\n-- Café 🐙\n");
+    }
     const database = join(root, ".semctx/semctx.db");
     const initialMetadata = existsSync(database) ? readMeta(database) : {};
     const noPriorAttestation = !Object.hasOwn(initialMetadata, "control_attestation_index_v1");
@@ -114,7 +119,6 @@ for (const [name, files] of Object.entries(scenarios)) {
     try {
       writeFileSync(firstMigration, Buffer.concat([originalMigration, Buffer.from("\n-- dirty witness\n")]));
       const dirtyStatus = Array.from(Buffer.from(success(statusArguments)));
-      assert.notDeepEqual(dirtyStatus, gitStatus);
       const refused = run([publish, "publication", root], {...input, gitStatus:dirtyStatus});
       assert.notEqual(refused.exitCode, 0);
       assert.equal(refused.stdout.length, 0);

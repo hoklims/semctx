@@ -1,0 +1,3 @@
+goal goal.release
+  statement: Release safely
+  requires: [proof.smoke, invariant.stable]

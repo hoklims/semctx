@@ -23,6 +23,8 @@ pub enum ReferenceRequired {
     Import,
     RuntimeImport,
     Nesting,
+    GraphMarker,
+    GraphImportCollision,
 }
 
 impl fmt::Display for ReferenceRequired {
@@ -35,6 +37,8 @@ impl fmt::Display for ReferenceRequired {
             Self::Import => "import outside supported slice",
             Self::RuntimeImport => "runtime import outside supported slice",
             Self::Nesting => "nesting outside supported slice",
+            Self::GraphMarker => "graph marker outside supported slice",
+            Self::GraphImportCollision => "import identity collision",
         })
     }
 }
@@ -425,3 +429,11 @@ fn add_imports(
 fn runtime_module(name: &str) -> bool {
     matches!(name.split('.').next(), Some("sys" | "importlib"))
 }
+
+mod import_resolution;
+
+pub use import_resolution::{PythonImportResolution, ResolvedPythonImport, resolve_python_imports};
+
+mod graph;
+
+pub use graph::{PythonGraphFile, PythonGraphInput, PythonGraphRole, python_graph_facts};

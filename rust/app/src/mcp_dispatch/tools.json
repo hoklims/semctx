@@ -1,0 +1,2341 @@
+[
+  {
+    "name": "semctx_semantic_check",
+    "title": "Check semantic integrity and lifecycle",
+    "description": "Read-only versioned semantic check. Reports canonical reason codes for malformed or stale authored state, repository links, active-change pointers, obsolete contracts, and verification baselines. Returns the same report as `semctx semantic check --json`.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "repositoryRoot": {
+          "description": "absolute repository root; required on every call so plugin-cache launch directories cannot become implicit targets",
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "repositoryRoot"
+      ]
+    },
+    "outputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "schemaVersion": {
+          "description": "Semantic-check schema version.",
+          "type": "number",
+          "const": 1
+        },
+        "kind": {
+          "description": "Report kind.",
+          "type": "string",
+          "const": "semantic_check"
+        },
+        "ok": {
+          "description": "Whether semantic state is valid.",
+          "type": "boolean"
+        },
+        "reasonCodes": {
+          "description": "Canonical semantic-check reason codes.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "diagnostics": {
+          "description": "DSL diagnostics.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "severity": {
+                "description": "Diagnostic severity.",
+                "type": "string",
+                "enum": [
+                  "error",
+                  "warning"
+                ]
+              },
+              "message": {
+                "description": "Diagnostic message.",
+                "type": "string"
+              },
+              "file": {
+                "description": "Source file.",
+                "type": "string"
+              },
+              "line": {
+                "description": "One-based source line.",
+                "type": "integer",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991
+              },
+              "column": {
+                "description": "One-based source column.",
+                "type": "integer",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991
+              },
+              "code": {
+                "description": "Optional diagnostic code.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "severity",
+              "message",
+              "file",
+              "line",
+              "column"
+            ],
+            "additionalProperties": {}
+          }
+        },
+        "duplicateIds": {
+          "description": "Duplicate semantic identifiers.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "invalidIds": {
+          "description": "Invalid identifiers.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "description": "Invalid semantic identifier.",
+                "type": "string"
+              },
+              "kind": {
+                "description": "Semantic entity kind.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "kind"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "danglingReferences": {
+          "description": "Dangling semantic references.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "ownerId": {
+                "description": "Owner identifier.",
+                "type": "string"
+              },
+              "field": {
+                "description": "Referencing field.",
+                "type": "string"
+              },
+              "ref": {
+                "description": "Missing target identifier.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "ownerId",
+              "field",
+              "ref"
+            ],
+            "additionalProperties": {}
+          }
+        },
+        "staleLinks": {
+          "description": "Stale repository links.",
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "ownerId": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "link": {
+                    "type": "object",
+                    "properties": {
+                      "kind": {
+                        "type": "string",
+                        "enum": [
+                          "symbol",
+                          "file",
+                          "claim",
+                          "invariant",
+                          "contract",
+                          "capability",
+                          "test",
+                          "migration",
+                          "evidence"
+                        ]
+                      },
+                      "ref": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "ref"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "resolved": {
+                    "type": "boolean",
+                    "const": true
+                  },
+                  "legacy": {
+                    "type": "boolean",
+                    "const": true
+                  }
+                },
+                "required": [
+                  "ownerId",
+                  "link",
+                  "resolved"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "ownerId": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "link": {
+                    "type": "object",
+                    "properties": {
+                      "kind": {
+                        "type": "string",
+                        "enum": [
+                          "symbol",
+                          "file",
+                          "claim",
+                          "invariant",
+                          "contract",
+                          "capability",
+                          "test",
+                          "migration",
+                          "evidence"
+                        ]
+                      },
+                      "ref": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "ref"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "resolved": {
+                    "type": "boolean",
+                    "const": false
+                  },
+                  "reason": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "reasonCode": {
+                    "type": "string",
+                    "enum": [
+                      "role_removed",
+                      "symbol_gone",
+                      "ambiguous",
+                      "path_absent",
+                      "claim_absent",
+                      "evidence_absent",
+                      "node_absent"
+                    ]
+                  },
+                  "candidates": {
+                    "maxItems": 8,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  }
+                },
+                "required": [
+                  "ownerId",
+                  "link",
+                  "resolved",
+                  "reason",
+                  "reasonCode"
+                ],
+                "additionalProperties": false
+              }
+            ]
+          }
+        },
+        "lifecycleFindings": {
+          "description": "Lifecycle findings.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "description": "Lifecycle reason code.",
+                "type": "string"
+              },
+              "severity": {
+                "description": "Lifecycle severity.",
+                "type": "string",
+                "enum": [
+                  "error",
+                  "warning"
+                ]
+              },
+              "message": {
+                "description": "Lifecycle finding message.",
+                "type": "string"
+              },
+              "subjectIds": {
+                "description": "Affected semantic identifiers.",
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": [
+              "code",
+              "severity",
+              "message",
+              "subjectIds"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "anchorFindings": {
+          "description": "Anchor doctrine findings: durable intent anchored transiently, or a deprecated line-bearing anchor.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "description": "Anchor doctrine finding code.",
+                "type": "string",
+                "enum": [
+                  "DURABLE_ANCHOR_IS_TRANSIENT",
+                  "DEPRECATED_SYMBOL_ANCHOR"
+                ]
+              },
+              "severity": {
+                "description": "Anchor doctrine findings are always advisory.",
+                "type": "string",
+                "const": "warning"
+              },
+              "ownerId": {
+                "description": "Semantic owner identifier.",
+                "type": "string"
+              },
+              "ownerKind": {
+                "description": "Owner semantic kind, or 'link' for a deprecated-anchor finding.",
+                "type": "string"
+              },
+              "ref": {
+                "description": "Repository link reference the finding is about.",
+                "type": "string"
+              },
+              "message": {
+                "description": "Human-readable finding message.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "code",
+              "severity",
+              "ownerId",
+              "ownerKind",
+              "ref",
+              "message"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "graphIndexed": {
+          "description": "Whether a repository graph was available.",
+          "type": "boolean"
+        },
+        "counts": {
+          "description": "Report counts.",
+          "type": "object",
+          "properties": {
+            "nodes": {
+              "description": "Semantic node count.",
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "changes": {
+              "description": "Change-contract count.",
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "errors": {
+              "description": "Error count.",
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "warnings": {
+              "description": "Warning count.",
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": [
+            "nodes",
+            "changes",
+            "errors",
+            "warnings"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "kind",
+        "ok",
+        "reasonCodes",
+        "diagnostics",
+        "duplicateIds",
+        "invalidIds",
+        "danglingReferences",
+        "staleLinks",
+        "lifecycleFindings",
+        "anchorFindings",
+        "graphIndexed",
+        "counts"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "_meta": {
+      "ui": {
+        "visibility": [
+          "model"
+        ]
+      }
+    }
+  },
+  {
+    "name": "semctx_index_health",
+    "title": "Check shared index health",
+    "description": "Read-only bounded IndexHealthReportV2 summary: complete binding, freshness reasons, coverage counts and evaluation totals. Details require section; pages default to 20 items, max 100, and may be shortened by the byte budget. Continue with nextCursor and the same section; a stale cursor requires restarting. Freshness and coverage remain separate; omitted details never imply complete analysis. Time-bounded by budgetMs (default 15000): a call that does not finish returns status 'timeout', which reports nothing as healthy.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "repositoryRoot": {
+          "description": "absolute repository root; required on every call so plugin-cache launch directories cannot become implicit targets",
+          "type": "string",
+          "minLength": 1
+        },
+        "section": {
+          "description": "Opt in to one detail collection; omit for the summary.",
+          "type": "string",
+          "enum": [
+            "candidates",
+            "capabilities",
+            "evaluations",
+            "workspace_nodes",
+            "workspace_edges",
+            "workspace_candidates",
+            "workspace_diagnostics"
+          ]
+        },
+        "cursor": {
+          "description": "Opaque nextCursor from the same section and unchanged report; requires section.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "limit": {
+          "description": "Maximum items per page, default 20; requires section. Byte budget can return fewer.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "budgetMs": {
+          "description": "wall-clock budget in milliseconds (default 15000); past it the call answers TIMEOUT instead of blocking",
+          "type": "integer",
+          "minimum": 1000,
+          "maximum": 600000
+        }
+      },
+      "required": [
+        "repositoryRoot"
+      ]
+    },
+    "outputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "description": "Index-health report kind.",
+              "type": "string",
+              "const": "index_health"
+            },
+            "capturedAt": {
+              "description": "Timestamp of the persisted Plane A snapshot, or null when no snapshot is available.",
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "binding": {
+              "description": "Exact integrity binding between the shared index, sidecar, and workspace projection.",
+              "type": "object",
+              "properties": {
+                "status": {
+                  "description": "Integrity status of the persisted Plane A binding.",
+                  "type": "string",
+                  "enum": [
+                    "valid",
+                    "invalid",
+                    "absent"
+                  ]
+                },
+                "sidecarDigest": {
+                  "description": "Bound sidecar digest, when available.",
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "workspaceDigest": {
+                  "description": "Bound workspace digest, when available.",
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "status",
+                "sidecarDigest",
+                "workspaceDigest"
+              ],
+              "additionalProperties": false
+            },
+            "freshness": {
+              "description": "Current repository freshness, reported separately from analysis coverage.",
+              "type": "object",
+              "properties": {
+                "verdict": {
+                  "description": "Current control-index freshness verdict; independent from coverage.",
+                  "type": "string",
+                  "enum": [
+                    "FRESH",
+                    "DIRTY_KNOWN",
+                    "STALE",
+                    "UNSEALED"
+                  ]
+                },
+                "canRunHighRiskControl": {
+                  "description": "Whether the current freshness state admits high-risk control operations.",
+                  "type": "boolean"
+                },
+                "reasons": {
+                  "description": "Canonical reasons supporting the freshness verdict.",
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "enum": [
+                      "REPOSITORY_NOT_INITIALIZED",
+                      "REPOSITORY_NOT_INDEXED",
+                      "INDEX_SNAPSHOT_MISSING",
+                      "INDEX_SNAPSHOT_INVALID",
+                      "SEMANTIC_MODEL_INVALID",
+                      "SEMANTIC_LIFECYCLE_INVALID",
+                      "GIT_STATE_UNAVAILABLE",
+                      "STORE_SCHEMA_UNAVAILABLE",
+                      "REPOSITORY_ROOT_MISMATCH",
+                      "HEAD_MISMATCH",
+                      "REPOSITORY_GRAPH_MISMATCH",
+                      "SEMANTIC_MODEL_MISMATCH",
+                      "ANALYSIS_INPUT_MISMATCH",
+                      "WORKING_DIFF_MISMATCH",
+                      "STORE_SCHEMA_MISMATCH",
+                      "TOOL_VERSION_MISMATCH",
+                      "WORKING_TREE_DIRTY"
+                    ]
+                  }
+                }
+              },
+              "required": [
+                "verdict",
+                "canRunHighRiskControl",
+                "reasons"
+              ],
+              "additionalProperties": false
+            },
+            "coverage": {
+              "description": "Candidate coverage counts; this does not imply freshness or authority.",
+              "type": "object",
+              "properties": {
+                "status": {
+                  "description": "Aggregate Plane A analysis coverage.",
+                  "type": "string",
+                  "enum": [
+                    "complete",
+                    "partial",
+                    "insufficient"
+                  ]
+                },
+                "candidates": {
+                  "description": "Number of discovered candidates.",
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "selected": {
+                  "description": "Number of selected candidates.",
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "excluded": {
+                  "description": "Number of excluded candidates.",
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "analyzed": {
+                  "description": "Number of successfully analyzed candidates.",
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "disabled": {
+                  "description": "Number of candidates disabled by configuration.",
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "unsupported": {
+                  "description": "Number of unsupported candidates.",
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "failed": {
+                  "description": "Number of failed candidate analyses.",
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                }
+              },
+              "required": [
+                "status",
+                "candidates",
+                "selected",
+                "excluded",
+                "analyzed",
+                "disabled",
+                "unsupported",
+                "failed"
+              ],
+              "additionalProperties": false
+            },
+            "reasonSummary": {
+              "description": "Canonical aggregate health reasons in deterministic order.",
+              "type": "array",
+              "items": {
+                "description": "Canonical Plane A health reason code.",
+                "type": "string",
+                "enum": [
+                  "AMBIGUOUS_LAYOUT",
+                  "AMBIGUOUS_SCOPE",
+                  "DISCOVERY_NOT_ESTABLISHED",
+                  "ANALYSIS_DISABLED",
+                  "LANGUAGE_UNSUPPORTED",
+                  "PRODUCER_FAILED",
+                  "BINDING_UNSEALED",
+                  "BINDING_INVALID",
+                  "CURRENT_STATE_UNSEALED",
+                  "CURRENT_STATE_STALE",
+                  "SCOPE_MISMATCH",
+                  "CAPABILITY_MISSING",
+                  "PRODUCER_VERSION_MISMATCH",
+                  "CONFIG_DIGEST_MISMATCH",
+                  "SCHEMA_DIGEST_MISMATCH",
+                  "EVIDENCE_CONTRACT_MISMATCH",
+                  "NEGATIVE_COMPLETENESS_MISSING",
+                  "POLICY_DENIED"
+                ]
+              }
+            },
+            "schemaVersion": {
+              "description": "Bounded index-health report schema version.",
+              "type": "number",
+              "const": 2
+            },
+            "status": {
+              "description": "Aggregate status from the entire report, independent of the returned page.",
+              "type": "string",
+              "enum": [
+                "healthy",
+                "degraded",
+                "blocked"
+              ]
+            },
+            "evaluations": {
+              "type": "object",
+              "properties": {
+                "reasonSummary": {
+                  "description": "Canonical evaluation reason summary.",
+                  "type": "array",
+                  "items": {
+                    "description": "Canonical Plane A health reason code.",
+                    "type": "string",
+                    "enum": [
+                      "AMBIGUOUS_LAYOUT",
+                      "AMBIGUOUS_SCOPE",
+                      "DISCOVERY_NOT_ESTABLISHED",
+                      "ANALYSIS_DISABLED",
+                      "LANGUAGE_UNSUPPORTED",
+                      "PRODUCER_FAILED",
+                      "BINDING_UNSEALED",
+                      "BINDING_INVALID",
+                      "CURRENT_STATE_UNSEALED",
+                      "CURRENT_STATE_STALE",
+                      "SCOPE_MISMATCH",
+                      "CAPABILITY_MISSING",
+                      "PRODUCER_VERSION_MISMATCH",
+                      "CONFIG_DIGEST_MISMATCH",
+                      "SCHEMA_DIGEST_MISMATCH",
+                      "EVIDENCE_CONTRACT_MISMATCH",
+                      "NEGATIVE_COMPLETENESS_MISSING",
+                      "POLICY_DENIED"
+                    ]
+                  }
+                },
+                "primaryReason": {
+                  "description": "Primary report reason, when any.",
+                  "type": "string",
+                  "enum": [
+                    "AMBIGUOUS_LAYOUT",
+                    "AMBIGUOUS_SCOPE",
+                    "DISCOVERY_NOT_ESTABLISHED",
+                    "ANALYSIS_DISABLED",
+                    "LANGUAGE_UNSUPPORTED",
+                    "PRODUCER_FAILED",
+                    "BINDING_UNSEALED",
+                    "BINDING_INVALID",
+                    "CURRENT_STATE_UNSEALED",
+                    "CURRENT_STATE_STALE",
+                    "SCOPE_MISMATCH",
+                    "CAPABILITY_MISSING",
+                    "PRODUCER_VERSION_MISMATCH",
+                    "CONFIG_DIGEST_MISMATCH",
+                    "SCHEMA_DIGEST_MISMATCH",
+                    "EVIDENCE_CONTRACT_MISMATCH",
+                    "NEGATIVE_COMPLETENESS_MISSING",
+                    "POLICY_DENIED"
+                  ]
+                },
+                "outcomeCounts": {
+                  "type": "object",
+                  "properties": {
+                    "PASS": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    "UNKNOWN": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    "INSUFFICIENT_ANALYSIS": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    "POLICY_DENIED": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    }
+                  },
+                  "required": [
+                    "PASS",
+                    "UNKNOWN",
+                    "INSUFFICIENT_ANALYSIS",
+                    "POLICY_DENIED"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "required": [
+                "reasonSummary",
+                "outcomeCounts"
+              ],
+              "additionalProperties": false
+            },
+            "details": {
+              "type": "object",
+              "properties": {
+                "candidates": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "capabilities": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "evaluations": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "workspace": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "repositoryId": {
+                          "type": "string"
+                        },
+                        "nodes": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "edges": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "candidates": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "diagnostics": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        }
+                      },
+                      "required": [
+                        "repositoryId",
+                        "nodes",
+                        "edges",
+                        "candidates",
+                        "diagnostics"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "candidates",
+                "capabilities",
+                "evaluations",
+                "workspace"
+              ],
+              "additionalProperties": false
+            },
+            "page": {
+              "description": "Opt-in bounded page. Null means details were not requested; it never means there are no details.",
+              "anyOf": [
+                {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "section": {
+                          "type": "string",
+                          "const": "candidates"
+                        },
+                        "total": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "offset": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "returned": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "nextCursor": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "items": {
+                          "description": "Deterministically ordered candidate health records.",
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "candidateIdentity": {
+                                "description": "Stable candidate identity.",
+                                "type": "string"
+                              },
+                              "path": {
+                                "description": "Repository-relative candidate path.",
+                                "type": "string"
+                              },
+                              "language": {
+                                "description": "Candidate language.",
+                                "type": "string"
+                              },
+                              "workspaceUnitId": {
+                                "description": "Owning workspace unit, when resolved.",
+                                "anyOf": [
+                                  {
+                                    "type": "string"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "selectionDecision": {
+                                "description": "Discovery selection decision.",
+                                "type": "string",
+                                "enum": [
+                                  "selected",
+                                  "excluded"
+                                ]
+                              },
+                              "analysisOutcome": {
+                                "description": "Terminal analysis outcome.",
+                                "type": "string",
+                                "enum": [
+                                  "not_applicable",
+                                  "disabled",
+                                  "unsupported",
+                                  "failed",
+                                  "analyzed"
+                                ]
+                              },
+                              "selectionReasons": {
+                                "description": "Reasons for selection or exclusion.",
+                                "type": "array",
+                                "items": {
+                                  "type": "string"
+                                }
+                              },
+                              "analysisReasons": {
+                                "description": "Analyzer outcome details.",
+                                "type": "array",
+                                "items": {
+                                  "type": "string"
+                                }
+                              },
+                              "producer": {
+                                "description": "Selected analyzer producer, when any.",
+                                "anyOf": [
+                                  {
+                                    "type": "object",
+                                    "properties": {
+                                      "identity": {
+                                        "description": "Analyzer producer identity.",
+                                        "type": "string"
+                                      },
+                                      "version": {
+                                        "description": "Analyzer producer version.",
+                                        "type": "string"
+                                      }
+                                    },
+                                    "required": [
+                                      "identity",
+                                      "version"
+                                    ],
+                                    "additionalProperties": false
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "negativeEvidenceEligible": {
+                                "description": "Whether this candidate can support task-relative negative evidence.",
+                                "type": "boolean"
+                              }
+                            },
+                            "required": [
+                              "candidateIdentity",
+                              "path",
+                              "language",
+                              "workspaceUnitId",
+                              "selectionDecision",
+                              "analysisOutcome",
+                              "selectionReasons",
+                              "analysisReasons",
+                              "producer",
+                              "negativeEvidenceEligible"
+                            ],
+                            "additionalProperties": false
+                          }
+                        }
+                      },
+                      "required": [
+                        "section",
+                        "total",
+                        "offset",
+                        "returned",
+                        "nextCursor",
+                        "items"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "section": {
+                          "type": "string",
+                          "const": "capabilities"
+                        },
+                        "total": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "offset": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "returned": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "nextCursor": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "items": {
+                          "description": "Capability profiles bound to the persisted Plane A snapshot.",
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "profileId": {
+                                "description": "Capability profile identifier.",
+                                "type": "string"
+                              },
+                              "factKind": {
+                                "description": "Fact kind emitted by the capability.",
+                                "type": "string"
+                              },
+                              "language": {
+                                "description": "Language covered by the capability.",
+                                "type": "string"
+                              },
+                              "producer": {
+                                "description": "Analyzer producer for the capability.",
+                                "type": "object",
+                                "properties": {
+                                  "identity": {
+                                    "description": "Analyzer producer identity.",
+                                    "type": "string"
+                                  },
+                                  "version": {
+                                    "description": "Analyzer producer version.",
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "identity",
+                                  "version"
+                                ],
+                                "additionalProperties": false
+                              },
+                              "completenessClaim": {
+                                "description": "Declared completeness claim.",
+                                "type": "string"
+                              },
+                              "negativeEvidenceEligible": {
+                                "description": "Whether the capability may support negative evidence.",
+                                "type": "boolean"
+                              },
+                              "label": {
+                                "description": "Optional human-readable capability label.",
+                                "anyOf": [
+                                  {
+                                    "type": "string"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              }
+                            },
+                            "required": [
+                              "profileId",
+                              "factKind",
+                              "language",
+                              "producer",
+                              "completenessClaim",
+                              "negativeEvidenceEligible",
+                              "label"
+                            ],
+                            "additionalProperties": false
+                          }
+                        }
+                      },
+                      "required": [
+                        "section",
+                        "total",
+                        "offset",
+                        "returned",
+                        "nextCursor",
+                        "items"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "section": {
+                          "type": "string",
+                          "const": "evaluations"
+                        },
+                        "total": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "offset": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "returned": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "nextCursor": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "items": {
+                          "description": "Task-relative Plane A evaluation decisions.",
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "decisionKind": {
+                                "description": "Whether evaluation stopped before an exact subject or evaluated one.",
+                                "type": "string",
+                                "enum": [
+                                  "pre_subject",
+                                  "exact_subject"
+                                ]
+                              },
+                              "outcome": {
+                                "description": "Task-relative Plane A decision.",
+                                "type": "string",
+                                "enum": [
+                                  "PASS",
+                                  "UNKNOWN",
+                                  "INSUFFICIENT_ANALYSIS",
+                                  "POLICY_DENIED"
+                                ]
+                              },
+                              "admissible": {
+                                "description": "Whether the evaluated evidence is admissible.",
+                                "type": "boolean"
+                              },
+                              "reasons": {
+                                "description": "Canonical decision reasons.",
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "code": {
+                                      "description": "Canonical Plane A health reason code.",
+                                      "type": "string",
+                                      "enum": [
+                                        "AMBIGUOUS_LAYOUT",
+                                        "AMBIGUOUS_SCOPE",
+                                        "DISCOVERY_NOT_ESTABLISHED",
+                                        "ANALYSIS_DISABLED",
+                                        "LANGUAGE_UNSUPPORTED",
+                                        "PRODUCER_FAILED",
+                                        "BINDING_UNSEALED",
+                                        "BINDING_INVALID",
+                                        "CURRENT_STATE_UNSEALED",
+                                        "CURRENT_STATE_STALE",
+                                        "SCOPE_MISMATCH",
+                                        "CAPABILITY_MISSING",
+                                        "PRODUCER_VERSION_MISMATCH",
+                                        "CONFIG_DIGEST_MISMATCH",
+                                        "SCHEMA_DIGEST_MISMATCH",
+                                        "EVIDENCE_CONTRACT_MISMATCH",
+                                        "NEGATIVE_COMPLETENESS_MISSING",
+                                        "POLICY_DENIED"
+                                      ]
+                                    },
+                                    "details": {
+                                      "description": "Canonical reason details.",
+                                      "type": "array",
+                                      "items": {
+                                        "type": "object",
+                                        "properties": {
+                                          "coordinate": {
+                                            "description": "Coordinate associated with the reason.",
+                                            "type": "string"
+                                          },
+                                          "expected": {
+                                            "description": "Canonical expected value."
+                                          },
+                                          "actual": {
+                                            "description": "Canonical observed value."
+                                          }
+                                        },
+                                        "required": [
+                                          "coordinate",
+                                          "expected",
+                                          "actual"
+                                        ],
+                                        "additionalProperties": {}
+                                      }
+                                    }
+                                  },
+                                  "required": [
+                                    "code",
+                                    "details"
+                                  ],
+                                  "additionalProperties": {}
+                                }
+                              },
+                              "primaryReason": {
+                                "description": "Primary decision reason, when any.",
+                                "type": "string",
+                                "enum": [
+                                  "AMBIGUOUS_LAYOUT",
+                                  "AMBIGUOUS_SCOPE",
+                                  "DISCOVERY_NOT_ESTABLISHED",
+                                  "ANALYSIS_DISABLED",
+                                  "LANGUAGE_UNSUPPORTED",
+                                  "PRODUCER_FAILED",
+                                  "BINDING_UNSEALED",
+                                  "BINDING_INVALID",
+                                  "CURRENT_STATE_UNSEALED",
+                                  "CURRENT_STATE_STALE",
+                                  "SCOPE_MISMATCH",
+                                  "CAPABILITY_MISSING",
+                                  "PRODUCER_VERSION_MISMATCH",
+                                  "CONFIG_DIGEST_MISMATCH",
+                                  "SCHEMA_DIGEST_MISMATCH",
+                                  "EVIDENCE_CONTRACT_MISMATCH",
+                                  "NEGATIVE_COMPLETENESS_MISSING",
+                                  "POLICY_DENIED"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "decisionKind",
+                              "outcome",
+                              "admissible",
+                              "reasons"
+                            ],
+                            "additionalProperties": {}
+                          }
+                        }
+                      },
+                      "required": [
+                        "section",
+                        "total",
+                        "offset",
+                        "returned",
+                        "nextCursor",
+                        "items"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "section": {
+                          "type": "string",
+                          "const": "workspace_nodes"
+                        },
+                        "total": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "offset": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "returned": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "nextCursor": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "items": {
+                          "description": "Discovered workspace package nodes.",
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "id": {
+                                "description": "Workspace node identifier.",
+                                "type": "string"
+                              },
+                              "kind": {
+                                "description": "Workspace node kind.",
+                                "type": "string",
+                                "const": "package"
+                              },
+                              "root": {
+                                "description": "Repository-relative package root.",
+                                "type": "string"
+                              },
+                              "identity": {
+                                "description": "Package identity.",
+                                "type": "string"
+                              },
+                              "evidence": {
+                                "description": "Evidence for this workspace node.",
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "manifestPath": {
+                                      "description": "Repository-relative manifest path.",
+                                      "type": "string"
+                                    },
+                                    "field": {
+                                      "description": "Manifest field that establishes the workspace relation.",
+                                      "type": "string"
+                                    },
+                                    "value": {
+                                      "description": "Manifest value supporting the workspace relation.",
+                                      "anyOf": [
+                                        {
+                                          "type": "string"
+                                        },
+                                        {
+                                          "type": "array",
+                                          "items": {
+                                            "type": "string"
+                                          }
+                                        }
+                                      ]
+                                    }
+                                  },
+                                  "required": [
+                                    "manifestPath",
+                                    "field",
+                                    "value"
+                                  ],
+                                  "additionalProperties": false
+                                }
+                              }
+                            },
+                            "required": [
+                              "id",
+                              "kind",
+                              "root",
+                              "identity",
+                              "evidence"
+                            ],
+                            "additionalProperties": false
+                          }
+                        }
+                      },
+                      "required": [
+                        "section",
+                        "total",
+                        "offset",
+                        "returned",
+                        "nextCursor",
+                        "items"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "section": {
+                          "type": "string",
+                          "const": "workspace_edges"
+                        },
+                        "total": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "offset": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "returned": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "nextCursor": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "items": {
+                          "description": "Discovered workspace relations.",
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "id": {
+                                "description": "Workspace edge identifier.",
+                                "type": "string"
+                              },
+                              "kind": {
+                                "description": "Workspace containment relation.",
+                                "type": "string",
+                                "enum": [
+                                  "contained_in_workspace",
+                                  "workspace_member_of"
+                                ]
+                              },
+                              "from": {
+                                "description": "Source workspace node identifier.",
+                                "type": "string"
+                              },
+                              "to": {
+                                "description": "Target workspace node identifier.",
+                                "type": "string"
+                              },
+                              "evidence": {
+                                "description": "Evidence for this workspace edge.",
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "manifestPath": {
+                                      "description": "Repository-relative manifest path.",
+                                      "type": "string"
+                                    },
+                                    "field": {
+                                      "description": "Manifest field that establishes the workspace relation.",
+                                      "type": "string"
+                                    },
+                                    "value": {
+                                      "description": "Manifest value supporting the workspace relation.",
+                                      "anyOf": [
+                                        {
+                                          "type": "string"
+                                        },
+                                        {
+                                          "type": "array",
+                                          "items": {
+                                            "type": "string"
+                                          }
+                                        }
+                                      ]
+                                    }
+                                  },
+                                  "required": [
+                                    "manifestPath",
+                                    "field",
+                                    "value"
+                                  ],
+                                  "additionalProperties": false
+                                }
+                              }
+                            },
+                            "required": [
+                              "id",
+                              "kind",
+                              "from",
+                              "to",
+                              "evidence"
+                            ],
+                            "additionalProperties": false
+                          }
+                        }
+                      },
+                      "required": [
+                        "section",
+                        "total",
+                        "offset",
+                        "returned",
+                        "nextCursor",
+                        "items"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "section": {
+                          "type": "string",
+                          "const": "workspace_candidates"
+                        },
+                        "total": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "offset": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "returned": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "nextCursor": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "items": {
+                          "description": "Conventional workspace roots that were considered.",
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "root": {
+                                "description": "Repository-relative candidate root.",
+                                "type": "string"
+                              },
+                              "reason": {
+                                "description": "Why the root is a workspace candidate.",
+                                "type": "string",
+                                "const": "conventional-directory"
+                              }
+                            },
+                            "required": [
+                              "root",
+                              "reason"
+                            ],
+                            "additionalProperties": false
+                          }
+                        }
+                      },
+                      "required": [
+                        "section",
+                        "total",
+                        "offset",
+                        "returned",
+                        "nextCursor",
+                        "items"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "section": {
+                          "type": "string",
+                          "const": "workspace_diagnostics"
+                        },
+                        "total": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "offset": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "returned": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "nextCursor": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "items": {
+                          "description": "Workspace layout diagnostics.",
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "code": {
+                                "description": "Workspace diagnostic code.",
+                                "type": "string",
+                                "const": "AMBIGUOUS_LAYOUT"
+                              },
+                              "message": {
+                                "description": "Human-readable workspace diagnostic.",
+                                "type": "string"
+                              },
+                              "roots": {
+                                "description": "Repository-relative roots implicated by the diagnostic.",
+                                "type": "array",
+                                "items": {
+                                  "type": "string"
+                                }
+                              },
+                              "evidence": {
+                                "description": "Evidence for the diagnostic.",
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "manifestPath": {
+                                      "description": "Repository-relative manifest path.",
+                                      "type": "string"
+                                    },
+                                    "field": {
+                                      "description": "Manifest field that establishes the workspace relation.",
+                                      "type": "string"
+                                    },
+                                    "value": {
+                                      "description": "Manifest value supporting the workspace relation.",
+                                      "anyOf": [
+                                        {
+                                          "type": "string"
+                                        },
+                                        {
+                                          "type": "array",
+                                          "items": {
+                                            "type": "string"
+                                          }
+                                        }
+                                      ]
+                                    }
+                                  },
+                                  "required": [
+                                    "manifestPath",
+                                    "field",
+                                    "value"
+                                  ],
+                                  "additionalProperties": false
+                                }
+                              }
+                            },
+                            "required": [
+                              "code",
+                              "message",
+                              "roots",
+                              "evidence"
+                            ],
+                            "additionalProperties": false
+                          }
+                        }
+                      },
+                      "required": [
+                        "section",
+                        "total",
+                        "offset",
+                        "returned",
+                        "nextCursor",
+                        "items"
+                      ],
+                      "additionalProperties": false
+                    }
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "capturedAt",
+            "binding",
+            "freshness",
+            "coverage",
+            "reasonSummary",
+            "schemaVersion",
+            "status",
+            "evaluations",
+            "details",
+            "page"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "schemaVersion": {
+              "description": "Bounded index-health report schema version.",
+              "type": "number",
+              "const": 2
+            },
+            "kind": {
+              "type": "string",
+              "const": "index_health"
+            },
+            "status": {
+              "description": "The call did not finish inside its budget; nothing was observed.",
+              "type": "string",
+              "const": "timeout"
+            },
+            "reason": {
+              "type": "string",
+              "const": "HEALTH_BUDGET_EXCEEDED"
+            },
+            "budget": {
+              "type": "object",
+              "properties": {
+                "budgetMs": {
+                  "type": "integer",
+                  "exclusiveMinimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "elapsedMs": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                }
+              },
+              "required": [
+                "budgetMs",
+                "elapsedMs"
+              ],
+              "additionalProperties": false
+            },
+            "detail": {
+              "type": "string"
+            },
+            "remedy": {
+              "description": "Command that reports the same health outside the budget; never run by semctx.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "schemaVersion",
+            "kind",
+            "status",
+            "reason",
+            "budget",
+            "detail",
+            "remedy"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "_meta": {
+      "ui": {
+        "visibility": [
+          "model"
+        ]
+      }
+    }
+  },
+  {
+    "name": "semctx_control_status",
+    "title": "Check control-plane freshness",
+    "description": "Read-only preflight returning FRESH, DIRTY_KNOWN, STALE, UNSEALED, or TIMEOUT, with one explanation (cause code, detail, remedy command) per reason. High-risk control operations fail closed on STALE, UNSEALED or TIMEOUT. Time-bounded by budgetMs (default 15000); remedies are never run by semctx.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "repositoryRoot": {
+          "description": "absolute repository root; required on every call so plugin-cache launch directories cannot become implicit targets",
+          "type": "string",
+          "minLength": 1
+        },
+        "budgetMs": {
+          "description": "wall-clock budget in milliseconds (default 15000); past it the call answers TIMEOUT instead of blocking",
+          "type": "integer",
+          "minimum": 1000,
+          "maximum": 600000
+        }
+      },
+      "required": [
+        "repositoryRoot"
+      ]
+    },
+    "outputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "schemaVersion": {
+              "type": "number",
+              "const": 1
+            },
+            "kind": {
+              "type": "string",
+              "const": "control_freshness_status"
+            },
+            "basis": {
+              "type": "string",
+              "const": "control_index_snapshot_v1"
+            },
+            "verdict": {
+              "type": "string",
+              "enum": [
+                "FRESH",
+                "DIRTY_KNOWN",
+                "STALE",
+                "UNSEALED"
+              ]
+            },
+            "canRunHighRiskControl": {
+              "type": "boolean"
+            },
+            "reasons": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": [
+                  "REPOSITORY_NOT_INITIALIZED",
+                  "REPOSITORY_NOT_INDEXED",
+                  "INDEX_SNAPSHOT_MISSING",
+                  "INDEX_SNAPSHOT_INVALID",
+                  "SEMANTIC_MODEL_INVALID",
+                  "SEMANTIC_LIFECYCLE_INVALID",
+                  "GIT_STATE_UNAVAILABLE",
+                  "STORE_SCHEMA_UNAVAILABLE",
+                  "REPOSITORY_ROOT_MISMATCH",
+                  "HEAD_MISMATCH",
+                  "REPOSITORY_GRAPH_MISMATCH",
+                  "SEMANTIC_MODEL_MISMATCH",
+                  "ANALYSIS_INPUT_MISMATCH",
+                  "WORKING_DIFF_MISMATCH",
+                  "STORE_SCHEMA_MISMATCH",
+                  "TOOL_VERSION_MISMATCH",
+                  "WORKING_TREE_DIRTY"
+                ]
+              }
+            },
+            "freshnessSeal": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "sealSchemaVersion": {
+                      "type": "number",
+                      "const": 1
+                    },
+                    "kind": {
+                      "type": "string",
+                      "const": "control_freshness_seal"
+                    },
+                    "algorithm": {
+                      "type": "string",
+                      "const": "sha256-v1"
+                    },
+                    "repositoryRoot": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "indexedRepositoryRoot": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "headAtCapture": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "indexedHeadCommit": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "repositoryGraphHash": {
+                      "type": "string",
+                      "pattern": "^sha256:[0-9a-f]{64}$"
+                    },
+                    "indexedRepositoryGraphHash": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "pattern": "^sha256:[0-9a-f]{64}$"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "semanticModelHash": {
+                      "type": "string",
+                      "pattern": "^sha256:[0-9a-f]{64}$"
+                    },
+                    "indexedSemanticModelHash": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "pattern": "^sha256:[0-9a-f]{64}$"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "analysisInputHash": {
+                      "type": "string",
+                      "pattern": "^sha256:[0-9a-f]{64}$"
+                    },
+                    "indexedAnalysisInputHash": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "pattern": "^sha256:[0-9a-f]{64}$"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "workingDiffHash": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "pattern": "^sha256:[0-9a-f]{64}$"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "indexedWorkingDiffHash": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "pattern": "^sha256:[0-9a-f]{64}$"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "indexedAt": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "format": "date-time",
+                          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z))$"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "storeSchemaVersion": {
+                      "anyOf": [
+                        {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "indexedStoreSchemaVersion": {
+                      "anyOf": [
+                        {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "toolVersion": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "indexedToolVersion": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "planeAIndexSnapshotHash": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "pattern": "^sha256:[0-9a-f]{64}$"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "indexedPlaneAIndexSnapshotHash": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "pattern": "^sha256:[0-9a-f]{64}$"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "sealHash": {
+                      "type": "string",
+                      "pattern": "^sha256:[0-9a-f]{64}$"
+                    }
+                  },
+                  "required": [
+                    "sealSchemaVersion",
+                    "kind",
+                    "algorithm",
+                    "repositoryRoot",
+                    "indexedRepositoryRoot",
+                    "headAtCapture",
+                    "indexedHeadCommit",
+                    "repositoryGraphHash",
+                    "indexedRepositoryGraphHash",
+                    "semanticModelHash",
+                    "indexedSemanticModelHash",
+                    "analysisInputHash",
+                    "indexedAnalysisInputHash",
+                    "workingDiffHash",
+                    "indexedWorkingDiffHash",
+                    "indexedAt",
+                    "storeSchemaVersion",
+                    "indexedStoreSchemaVersion",
+                    "toolVersion",
+                    "indexedToolVersion",
+                    "sealHash"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "explanation": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "reason": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "enum": [
+                          "REPOSITORY_NOT_INITIALIZED",
+                          "REPOSITORY_NOT_INDEXED",
+                          "INDEX_SNAPSHOT_MISSING",
+                          "INDEX_SNAPSHOT_INVALID",
+                          "SEMANTIC_MODEL_INVALID",
+                          "SEMANTIC_LIFECYCLE_INVALID",
+                          "GIT_STATE_UNAVAILABLE",
+                          "STORE_SCHEMA_UNAVAILABLE",
+                          "REPOSITORY_ROOT_MISMATCH",
+                          "HEAD_MISMATCH",
+                          "REPOSITORY_GRAPH_MISMATCH",
+                          "SEMANTIC_MODEL_MISMATCH",
+                          "ANALYSIS_INPUT_MISMATCH",
+                          "WORKING_DIFF_MISMATCH",
+                          "STORE_SCHEMA_MISMATCH",
+                          "TOOL_VERSION_MISMATCH",
+                          "WORKING_TREE_DIRTY"
+                        ]
+                      },
+                      {
+                        "type": "string",
+                        "const": "STATUS_BUDGET_EXCEEDED"
+                      }
+                    ]
+                  },
+                  "code": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "detail": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "remedy": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "reason",
+                  "code",
+                  "detail",
+                  "remedy"
+                ],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": [
+            "schemaVersion",
+            "kind",
+            "basis",
+            "verdict",
+            "canRunHighRiskControl",
+            "reasons",
+            "freshnessSeal",
+            "explanation"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "schemaVersion": {
+              "type": "number",
+              "const": 1
+            },
+            "kind": {
+              "type": "string",
+              "const": "control_freshness_status"
+            },
+            "basis": {
+              "type": "string",
+              "const": "control_index_snapshot_v1"
+            },
+            "verdict": {
+              "type": "string",
+              "const": "TIMEOUT"
+            },
+            "canRunHighRiskControl": {
+              "type": "boolean",
+              "const": false
+            },
+            "reasons": {
+              "type": "array",
+              "prefixItems": [
+                {
+                  "type": "string",
+                  "const": "STATUS_BUDGET_EXCEEDED"
+                }
+              ],
+              "minItems": 1,
+              "maxItems": 1
+            },
+            "freshnessSeal": {
+              "type": "null"
+            },
+            "budget": {
+              "type": "object",
+              "properties": {
+                "budgetMs": {
+                  "type": "integer",
+                  "exclusiveMinimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "elapsedMs": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                }
+              },
+              "required": [
+                "budgetMs",
+                "elapsedMs"
+              ],
+              "additionalProperties": false
+            },
+            "explanation": {
+              "type": "array",
+              "prefixItems": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "reason": {
+                      "type": "string",
+                      "const": "STATUS_BUDGET_EXCEEDED"
+                    },
+                    "code": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "detail": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "remedy": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "reason",
+                    "code",
+                    "detail",
+                    "remedy"
+                  ],
+                  "additionalProperties": false
+                }
+              ],
+              "minItems": 1,
+              "maxItems": 1
+            }
+          },
+          "required": [
+            "schemaVersion",
+            "kind",
+            "basis",
+            "verdict",
+            "canRunHighRiskControl",
+            "reasons",
+            "freshnessSeal",
+            "budget",
+            "explanation"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "_meta": {
+      "ui": {
+        "visibility": [
+          "model"
+        ]
+      }
+    }
+  }
+]

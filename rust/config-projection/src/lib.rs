@@ -147,6 +147,7 @@ fn rule(value: &Value) -> Option<Value> {
             &[
                 "invariant_touched_without_test",
                 "critical_contract_changed_without_test",
+                "contract_changed_without_test",
                 "contradiction_unresolved",
                 "security_surface_without_verification",
                 "analysis_scope_incomplete",

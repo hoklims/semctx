@@ -10,6 +10,7 @@ semctx-canonical = { path = "../canonical-json" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip", "preserve_order"] }
 sha2 = "=0.10.9"
+sha1 = "=0.10.7"
 semctx-observed-diff = { path = "../observed-diff" }
 
 [dev-dependencies]

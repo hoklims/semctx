@@ -1,0 +1,3 @@
+goal goal.release
+  statement: Superseded goal
+  requires: missing

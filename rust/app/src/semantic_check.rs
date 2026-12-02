@@ -1,3 +1,4 @@
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs::{self, File, Metadata};
@@ -40,7 +41,8 @@ pub(crate) fn simple_check(args: &[OsString]) -> Option<(String, i32)> {
 
 pub(crate) fn check_at(root: &Path) -> Option<(String, i32)> {
     let workspace = root.join(".semctx");
-    if !fs::symlink_metadata(&workspace).ok()?.is_dir()
+    if !fs::metadata(root).ok()?.is_dir()
+        || !optional_entry(&workspace, Metadata::is_dir)
         || !absent(&workspace.join("semctx.db"))
         || !absent(&workspace.join("verification-state.json"))
         || !optional_entry(&workspace.join("config.json"), Metadata::is_file)
@@ -50,39 +52,67 @@ pub(crate) fn check_at(root: &Path) -> Option<(String, i32)> {
         return None;
     }
     let semantic = workspace.join("semantic");
-    if !fs::symlink_metadata(&semantic).ok()?.is_dir() {
-        return None;
-    }
-
-    let files = authored_files(&semantic)?;
+    let files = if absent(&semantic) {
+        BTreeMap::new()
+    } else {
+        if !fs::symlink_metadata(&semantic).ok()?.is_dir() {
+            return None;
+        }
+        authored_files(&semantic)?
+    };
     let mut bytes_remaining = MAX_SOURCE_BYTES;
-    let mut identifiers = BTreeSet::new();
+    let mut nodes = BTreeMap::new();
     let mut duplicates = BTreeSet::new();
     let mut diagnostics = Vec::new();
     for (name, path) in files {
-        let report = read_goals(&path, &name, &mut bytes_remaining)?;
+        let report = read_authored_document(&path, &name, &mut bytes_remaining)?;
         diagnostics.extend(report.diagnostics);
-        for id in report.identifiers {
-            if identifiers.contains(&id) {
+        for node in report.nodes {
+            let id = node.id.clone();
+            if nodes.insert(id.clone(), node).is_some() {
                 duplicates.insert(id);
-            } else {
-                identifiers.insert(id);
             }
         }
     }
+    let mut duplicate_ids: Vec<_> = duplicates.into_iter().collect();
+    duplicate_ids.sort_by(|left, right| compare_semantic_text(left, right));
+    let mut ordered_nodes: Vec<_> = nodes.values().collect();
+    ordered_nodes.sort_by(|left, right| compare_semantic_text(&left.id, &right.id));
+    let invalid_ids: Vec<_> = ordered_nodes
+        .iter()
+        .filter(|node| !valid_semantic_id(&node.kind, &node.id))
+        .map(|node| json!({"id": node.id, "kind": node.kind}))
+        .collect();
+    let dangling_references: Vec<_> = ordered_nodes
+        .iter()
+        .flat_map(|node| {
+            node.relations
+                .iter()
+                .map(move |(kind, to)| (node, kind, to))
+        })
+        .filter(|(_, _, to)| !nodes.contains_key(*to))
+        .map(|(node, kind, to)| json!({"ownerId": node.id, "field": kind, "ref": to}))
+        .collect();
     let diagnostic_errors = diagnostics
         .iter()
         .filter(|diagnostic| diagnostic["severity"] == "error")
         .count();
     let warnings = diagnostics.len() - diagnostic_errors;
-    let errors = diagnostic_errors + duplicates.len();
+    let errors =
+        diagnostic_errors + duplicate_ids.len() + invalid_ids.len() + dangling_references.len();
     let ok = errors == 0;
     let mut reasons = Vec::new();
     if diagnostic_errors > 0 {
         reasons.push("SEMANTIC_DSL_INVALID");
     }
-    if !duplicates.is_empty() {
+    if !duplicate_ids.is_empty() {
         reasons.push("DUPLICATE_SEMANTIC_ID");
+    }
+    if !invalid_ids.is_empty() {
+        reasons.push("INVALID_SEMANTIC_ID");
+    }
+    if !dangling_references.is_empty() {
+        reasons.push("DANGLING_SEMANTIC_REFERENCE");
     }
     let report = json!({
         "schemaVersion": 1,
@@ -90,14 +120,14 @@ pub(crate) fn check_at(root: &Path) -> Option<(String, i32)> {
         "ok": ok,
         "reasonCodes": reasons,
         "diagnostics": diagnostics,
-        "duplicateIds": duplicates,
-        "invalidIds": [],
-        "danglingReferences": [],
+        "duplicateIds": duplicate_ids,
+        "invalidIds": invalid_ids,
+        "danglingReferences": dangling_references,
         "staleLinks": [],
         "lifecycleFindings": [],
         "anchorFindings": [],
         "graphIndexed": false,
-        "counts": { "nodes": identifiers.len(), "changes": 0, "errors": errors, "warnings": warnings }
+        "counts": { "nodes": nodes.len(), "changes": 0, "errors": errors, "warnings": warnings }
     });
     let exit_code = i32::from(!ok);
     serde_json::to_string_pretty(&report)
@@ -118,15 +148,19 @@ fn authored_files(directory: &Path) -> Option<BTreeMap<String, PathBuf>> {
         }
         files.insert(name, source.path());
     }
-    (!files.is_empty()).then_some(files)
+    Some(files)
 }
 
-struct GoalDocument {
-    identifiers: Vec<String>,
+struct AuthoredDocument {
+    nodes: Vec<AuthoredNode>,
     diagnostics: Vec<Value>,
 }
 
-fn read_goals(path: &Path, name: &str, bytes_remaining: &mut u64) -> Option<GoalDocument> {
+fn read_authored_document(
+    path: &Path,
+    name: &str,
+    bytes_remaining: &mut u64,
+) -> Option<AuthoredDocument> {
     let mut text = String::new();
     File::open(path)
         .ok()?
@@ -147,34 +181,75 @@ fn read_goals(path: &Path, name: &str, bytes_remaining: &mut u64) -> Option<Goal
     let Value::Array(diagnostics) = scanned.remove("diagnostics")? else {
         return None;
     };
-    let identifiers = scanned["blocks"]
+    let nodes = scanned["blocks"]
         .as_array()?
         .iter()
-        .map(goal_identifier)
+        .map(authored_node)
         .collect::<Option<Vec<_>>>()?;
-    Some(GoalDocument {
-        identifiers,
-        diagnostics,
-    })
+    Some(AuthoredDocument { nodes, diagnostics })
 }
 
-fn goal_identifier(block: &Value) -> Option<String> {
-    if block["kind"].as_str()? != "goal" {
+struct AuthoredNode {
+    id: String,
+    kind: String,
+    relations: Vec<(String, String)>,
+}
+
+fn authored_node(block: &Value) -> Option<AuthoredNode> {
+    let kind = block["kind"].as_str()?;
+    if kind == "change" {
         return None;
     }
     let id = block["id"].as_str()?;
-    if !valid_goal_id(id) {
-        return None;
-    }
     let mut has_statement = false;
+    let mut relations = Vec::new();
     for field in block["fields"].as_array()? {
-        match field["key"].as_str()? {
+        let key = field["key"].as_str()?;
+        let value = field["value"].as_str()?;
+        match key {
             "statement" | "rule" => has_statement = true,
-            "status" if field["value"].as_str()? == "declared" => (),
-            _ => return None,
+            "status" if valid_status(value) => (),
+            _ => relations.push((relation_kind(key)?.to_owned(), value.to_owned())),
         }
     }
-    has_statement.then(|| id.to_owned())
+    relations.sort_by(|(left_kind, left), (right_kind, right)| {
+        left_kind
+            .cmp(right_kind)
+            .then_with(|| compare_semantic_text(left, right))
+    });
+    relations.dedup();
+    has_statement.then(|| AuthoredNode {
+        id: id.into(),
+        kind: kind.into(),
+        relations,
+    })
+}
+
+fn relation_kind(key: &str) -> Option<&str> {
+    match key {
+        "requires" => Some("requires_evidence"),
+        "serves" | "preserves" | "implements" | "depends_on" | "justifies"
+        | "requires_evidence" | "proved_by" | "risks" | "contradicts" | "supersedes" => Some(key),
+        _ => None,
+    }
+}
+
+fn valid_status(value: &str) -> bool {
+    matches!(
+        value,
+        "declared"
+            | "proposed"
+            | "assumed"
+            | "tested"
+            | "statically_verified"
+            | "runtime_verified"
+            | "contradicted"
+            | "stale"
+    )
+}
+
+fn compare_semantic_text(left: &str, right: &str) -> Ordering {
+    left.encode_utf16().cmp(right.encode_utf16())
 }
 
 fn absent(path: &Path) -> bool {
@@ -192,10 +267,13 @@ fn ordinary_name_byte(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.')
 }
 
-fn valid_goal_id(id: &str) -> bool {
-    let Some(body) = id.strip_prefix("goal.") else {
+fn valid_semantic_id(kind: &str, id: &str) -> bool {
+    let Some((prefix, body)) = id.split_once('.') else {
         return false;
     };
+    if prefix != kind && !(kind == "evidence" && prefix == "proof") {
+        return false;
+    }
     let lowercase = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit();
     let bytes = body.as_bytes();
     bytes.first().copied().is_some_and(lowercase)

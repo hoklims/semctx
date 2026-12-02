@@ -1,0 +1,343 @@
+use std::ffi::OsStr;
+use std::io::{self, Write};
+use std::path::Path;
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+use semctx_mcp_root::{RepositoryRootResolver, RootError, optional_process_root};
+use serde_json::{Value, json};
+
+pub(crate) fn serve() -> i32 {
+    let result = serve_stdio();
+    if let Err(error) = result {
+        eprintln!("semctx MCP preview: {error}");
+        return 1;
+    }
+    0
+}
+
+fn serve_stdio() -> io::Result<()> {
+    let process_root = std::env::var("SEMCTX_ROOT").ok();
+    let mut resolver = RepositoryRootResolver::new(process_root.as_deref())
+        .map_err(|error| io::Error::other(error.code()))?;
+    let catalogue: Vec<Value> = serde_json::from_str(include_str!("mcp_dispatch/tools.json"))?;
+    let mut diagnostics = io::stderr().lock();
+    match optional_process_root(process_root.as_deref()) {
+        Some(root) => writeln!(diagnostics, "semctx MCP server ready (root: {root})")?,
+        None => writeln!(
+            diagnostics,
+            "semctx MCP server ready (root: pin-on-first-request)"
+        )?,
+    }
+
+    semctx_mcp_stdio::serve(
+        io::stdin().lock(),
+        io::stdout().lock(),
+        diagnostics,
+        env!("SEMCTX_CLI_VERSION"),
+        &catalogue,
+        |name, arguments| {
+            let operation = match name {
+                "semctx_control_status" => Tool::ControlStatus,
+                "semctx_index_health" => Tool::IndexHealth,
+                "semctx_semantic_check" => Tool::SemanticCheck,
+                _ => return None,
+            };
+            Some(call(&mut resolver, operation, &arguments))
+        },
+    )
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tool {
+    ControlStatus,
+    IndexHealth,
+    SemanticCheck,
+}
+
+const PREFLIGHT_DEFAULT_MS: u64 = 15_000;
+const INDEX_HEALTH_RESULT_MAX_BYTES: usize = 255 * 1024;
+const MCP_RESULT_MAX_BYTES: usize = 8 * 1024 * 1024;
+
+fn call(resolver: &mut RepositoryRootResolver, tool: Tool, arguments: &Value) -> Value {
+    let Some(requested_root) = arguments["repositoryRoot"]
+        .as_str()
+        .filter(|root| Path::new(root).has_root())
+    else {
+        return invalid_arguments();
+    };
+    if !input_within_public_budget(arguments)
+        || (tool == Tool::IndexHealth && !valid_health_arguments(arguments))
+    {
+        return invalid_arguments();
+    }
+    let budget = if tool == Tool::SemanticCheck {
+        PREFLIGHT_DEFAULT_MS
+    } else {
+        let Some(budget) = preflight_budget(arguments.get("budgetMs")) else {
+            return invalid_arguments();
+        };
+        budget
+    };
+    let root = match resolver.resolve(requested_root) {
+        Ok(root) => root,
+        Err(error) => return root_error(error),
+    };
+    if tool == Tool::SemanticCheck {
+        return ordinary_result(crate::mcp_read_only::dispatch(
+            OsStr::new("semantic_check"),
+            root,
+            OsStr::new("{}"),
+        ));
+    }
+    if tool == Tool::IndexHealth
+        && arguments.get("section").is_none()
+        && (arguments.get("cursor").is_some() || arguments.get("limit").is_some())
+    {
+        return health_error(Some("INVALID_TASK_INPUT"));
+    }
+    let (operation, request) = if tool == Tool::IndexHealth {
+        let request: serde_json::Map<String, Value> = ["section", "cursor", "limit"]
+            .into_iter()
+            .filter_map(|key| {
+                arguments
+                    .get(key)
+                    .map(|value| (key.to_owned(), value.clone()))
+            })
+            .collect();
+        ("preview_index_health", Value::Object(request))
+    } else {
+        ("preview_control_status", json!({}))
+    };
+    let started = Instant::now();
+    match bounded_report(operation, root, &request, budget) {
+        Ok(report) if tool == Tool::IndexHealth => {
+            if let Some(report) = report.get("report") {
+                health_result(report.clone())
+            } else {
+                health_error(report["error"]["code"].as_str())
+            }
+        }
+        Ok(report) => ordinary_result(report),
+        Err(error) if error.kind() == io::ErrorKind::TimedOut => {
+            let elapsed = started.elapsed().as_millis();
+            if tool == Tool::IndexHealth {
+                health_result(health_timeout(budget, elapsed))
+            } else {
+                ordinary_result(status_timeout(budget, elapsed))
+            }
+        }
+        Err(_) => internal_error(),
+    }
+}
+
+fn bounded_report(operation: &str, root: &Path, request: &Value, budget: u64) -> io::Result<Value> {
+    let executable = std::env::current_exe()?;
+    let mut command = Command::new(executable);
+    command
+        .args(["--semctx-mcp-read-only", operation])
+        .arg(root)
+        .arg(request.to_string());
+    let output = semctx_git_observation::command_output(
+        &mut command,
+        Duration::from_millis(budget),
+        1024 * 1024,
+    )?;
+    if !output.status.success() || !output.stderr.is_empty() {
+        return Err(io::Error::other("native preflight failed"));
+    }
+    Ok(serde_json::from_slice(&output.stdout)?)
+}
+
+fn ordinary_result(report: Value) -> Value {
+    if report.is_null() {
+        return internal_error();
+    }
+    let Ok(text) = serde_json::to_string_pretty(&report) else {
+        return error_result(
+            "INVALID_OUTPUT",
+            "Tool output did not match its public contract",
+        );
+    };
+    let result = successful_result(report, text);
+    if result.to_string().len() > MCP_RESULT_MAX_BYTES {
+        return error_result(
+            "RESPONSE_TOO_LARGE",
+            "Tool result exceeds the MCP response byte limit; narrow the request or use the equivalent CLI command",
+        );
+    }
+    result
+}
+
+fn health_result(report: Value) -> Value {
+    let text = if report["status"] == "timeout" {
+        format!(
+            "Index health: TIMEOUT after {} ms (budget {} ms); binding, freshness and coverage are unknown. Retry with a larger budgetMs or run {}.",
+            report["budget"]["elapsedMs"],
+            report["budget"]["budgetMs"],
+            report["remedy"].as_str().unwrap_or_default()
+        )
+    } else {
+        let (Some(status), Some(binding), Some(freshness), Some(coverage)) = (
+            report["status"].as_str(),
+            report["binding"]["status"].as_str(),
+            report["freshness"]["verdict"].as_str(),
+            report["coverage"]["status"].as_str(),
+        ) else {
+            return internal_error();
+        };
+        format!(
+            "Index health: {status}; binding {binding}; freshness {freshness}; coverage {coverage} ({}/{} analyzed). Read structuredContent for the V2 summary and any requested detail page.",
+            report["coverage"]["analyzed"], report["coverage"]["candidates"]
+        )
+    };
+    let result = successful_result(report, text);
+    if result.to_string().len() > INDEX_HEALTH_RESULT_MAX_BYTES {
+        return health_error(Some("INDEX_HEALTH_RESPONSE_TOO_LARGE"));
+    }
+    result
+}
+
+fn successful_result(report: Value, text: String) -> Value {
+    json!({
+        "content": [{"type":"text","text":text}],
+        "structuredContent": report
+    })
+}
+
+fn status_timeout(budget: u64, elapsed: u128) -> Value {
+    let reason = "STATUS_BUDGET_EXCEEDED";
+    json!({
+        "schemaVersion": 1,
+        "kind": "control_freshness_status",
+        "basis": "control_index_snapshot_v1",
+        "verdict": "TIMEOUT",
+        "canRunHighRiskControl": false,
+        "reasons": [reason],
+        "freshnessSeal": null,
+        "budget": {"budgetMs": budget, "elapsedMs": elapsed},
+        "explanation": [{
+            "reason": reason,
+            "code": reason,
+            "detail": format!("the freshness preflight did not finish within {budget} ms and was stopped; nothing was observed, so nothing is fresh"),
+            "remedy": "semctx status --json"
+        }]
+    })
+}
+
+fn health_timeout(budget: u64, elapsed: u128) -> Value {
+    json!({
+        "schemaVersion": 2,
+        "kind":"index_health",
+        "status":"timeout",
+        "reason":"HEALTH_BUDGET_EXCEEDED",
+        "budget":{"budgetMs": budget, "elapsedMs": elapsed},
+        "detail": format!("index health did not finish within {budget} ms and was stopped; binding, freshness and coverage are unknown"),
+        "remedy":"semctx index-health --summary --json"
+    })
+}
+
+fn preflight_budget(budget: Option<&Value>) -> Option<u64> {
+    let Some(budget) = budget else {
+        return Some(PREFLIGHT_DEFAULT_MS);
+    };
+    budget
+        .as_f64()
+        .filter(|value| value.fract() == 0.0 && (1_000.0..=600_000.0).contains(value))
+        .map(|value| value as u64)
+}
+
+fn valid_health_arguments(arguments: &Value) -> bool {
+    arguments.get("section").is_none_or(|value| {
+        matches!(
+            value.as_str(),
+            Some(
+                "candidates"
+                    | "capabilities"
+                    | "evaluations"
+                    | "workspace_nodes"
+                    | "workspace_edges"
+                    | "workspace_candidates"
+                    | "workspace_diagnostics"
+            )
+        )
+    }) && arguments.get("cursor").is_none_or(|value| {
+        value
+            .as_str()
+            .is_some_and(|cursor| !cursor.is_empty() && cursor.encode_utf16().count() <= 1_024)
+    }) && arguments.get("limit").is_none_or(|value| {
+        value
+            .as_f64()
+            .is_some_and(|limit| limit.fract() == 0.0 && (1.0..=100.0).contains(&limit))
+    })
+}
+
+fn health_error(code: Option<&str>) -> Value {
+    match code {
+        Some("INVALID_TASK_INPUT") => error_result("INVALID_TASK_INPUT", "Tool input is invalid"),
+        Some("INDEX_HEALTH_CURSOR_INVALID") => error_result(
+            "INDEX_HEALTH_CURSOR_INVALID",
+            "Index health cursor is invalid for this section; restart pagination without a cursor",
+        ),
+        Some("INDEX_HEALTH_CURSOR_STALE") => error_result(
+            "INDEX_HEALTH_CURSOR_STALE",
+            "Index health changed; restart pagination without a cursor",
+        ),
+        Some("INDEX_HEALTH_RESPONSE_TOO_LARGE") => error_result(
+            "INDEX_HEALTH_RESPONSE_TOO_LARGE",
+            "Index health summary or detail entry exceeds the response byte limit; use CLI index-health --json for the full report",
+        ),
+        _ => internal_error(),
+    }
+}
+
+fn internal_error() -> Value {
+    error_result("INTERNAL_ERROR", "The tool could not complete the request")
+}
+
+fn input_within_public_budget(input: &Value) -> bool {
+    let mut pending = vec![(input, 0)];
+    let mut nodes = 0;
+    while let Some((value, depth)) = pending.pop() {
+        nodes += 1;
+        if nodes > 100_000 || depth > 64 {
+            return false;
+        }
+        if let Some(array) = value.as_array() {
+            if array.len() > 50_000 {
+                return false;
+            }
+            pending.extend(array.iter().map(|value| (value, depth + 1)));
+        }
+        if let Some(object) = value.as_object() {
+            if object.keys().any(|key| key.encode_utf16().count() > 1_024) {
+                return false;
+            }
+            pending.extend(object.values().map(|value| (value, depth + 1)));
+        }
+        if pending.len() + nodes > 100_000 {
+            return false;
+        }
+    }
+    true
+}
+
+fn invalid_arguments() -> Value {
+    error_result("INVALID_ARGUMENTS", "Tool arguments are invalid")
+}
+
+fn root_error(error: RootError) -> Value {
+    let message = match error {
+        RootError::Invalid => "repository root must be absolute",
+        RootError::Unavailable => "repository root does not exist or is not accessible",
+        RootError::Mismatch => "repository root does not match the server-bound root",
+    };
+    error_result(error.code(), message)
+}
+
+fn error_result(code: &str, message: &str) -> Value {
+    json!({
+        "content": [{"type":"text","text":json!({"code":code,"error":message}).to_string()}],
+        "isError": true
+    })
+}

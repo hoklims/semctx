@@ -1,13 +1,39 @@
+mod cli_prelude;
+mod impact_clean;
+mod index_read;
+mod index_record;
+#[cfg(unix)]
+mod init;
+mod inspect_sql;
+mod mcp_dispatch;
 mod mcp_read_only;
 mod readiness;
 mod semantic_check;
+mod verify_clean;
 mod verify_preflight;
 
+#[cfg(all(feature = "packaged-fallback", not(feature = "native-only")))]
+use std::io;
 use std::path::Path;
-use std::process::{self, Command};
+#[cfg(not(feature = "native-only"))]
+use std::path::PathBuf;
+use std::process;
+#[cfg(not(feature = "native-only"))]
+use std::process::Command;
 
 fn main() {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if matches!(args.as_slice(), [name] if name == "--semctx-mcp-native-preview")
+        || cfg!(feature = "native-only")
+            && args.is_empty()
+            && std::env::args_os().next().is_some_and(|name| {
+                Path::new(&name)
+                    .file_stem()
+                    .is_some_and(|stem| stem == "semctx-mcp")
+            })
+    {
+        process::exit(mcp_dispatch::serve());
+    }
     if let [flag, operation, root, request] = args.as_slice()
         && flag == "--semctx-mcp-read-only"
     {
@@ -17,31 +43,23 @@ fn main() {
         );
         return;
     }
-    if let [argument] = args.as_slice()
-        && (argument == "version" || argument == "--version")
-    {
-        println!("{}", env!("SEMCTX_CLI_VERSION"));
-        return;
-    }
-
-    let help_exit = match args.as_slice() {
-        [] => Some(1),
-        [argument] if argument == "help" || argument == "--help" || argument == "--help=true" => {
-            Some(0)
-        }
-        _ => None,
-    };
-    if let Some(code) = help_exit {
-        println!(
-            "{}",
-            include_str!(concat!(env!("OUT_DIR"), "/cli-help.txt"))
-        );
+    if let Some(code) = cli_prelude::run(&args) {
         process::exit(code);
     }
 
     if let Some(report) = readiness::unavailable_report(&args) {
         println!("{report}");
         process::exit(3);
+    }
+
+    if let Some((report, exit_code)) = index_read::run(&args) {
+        println!("{report}");
+        process::exit(exit_code);
+    }
+
+    if let Some(report) = inspect_sql::run(&args) {
+        println!("{report}");
+        return;
     }
 
     if let Some((report, exit_code)) = semantic_check::simple_check(&args) {
@@ -53,23 +71,90 @@ fn main() {
         process::exit(outcome.write());
     }
 
-    let entrypoint = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/cli/src/index.ts");
-    let mut bun = Command::new("bun");
-    bun.arg(entrypoint).args(args);
+    if let Some(report) = verify_clean::run(&args) {
+        println!("{report}");
+        return;
+    }
 
-    let error = launch(bun);
+    if let Some(report) = impact_clean::run(&args) {
+        println!("{report}");
+        return;
+    }
+
+    if let Some(outcome) = index_record::run(&args) {
+        process::exit(outcome.write());
+    }
+
+    #[cfg(unix)]
+    if let Some(outcome) = init::run(&args) {
+        process::exit(outcome.write());
+    }
+
+    #[cfg(feature = "native-only")]
+    {
+        eprintln!("semctx: command or repository outside native preview scope");
+        process::exit(2);
+    }
+    #[cfg(not(feature = "native-only"))]
+    run_fallback(args);
+}
+
+#[cfg(not(feature = "native-only"))]
+fn run_fallback(args: Vec<std::ffi::OsString>) -> ! {
+    #[cfg(not(feature = "packaged-fallback"))]
+    let error = {
+        let (mut bun, entrypoint) = fallback();
+        bun.arg(entrypoint).args(args);
+        launch(bun)
+    };
+    #[cfg(feature = "packaged-fallback")]
+    let error = match fallback() {
+        Ok((mut bun, entrypoint)) => {
+            bun.arg(entrypoint).args(args);
+            launch(bun)
+        }
+        Err(error) => error,
+    };
     eprintln!("semctx: cannot run Bun: {error}");
     process::exit(127);
 }
 
-#[cfg(unix)]
+#[cfg(all(not(feature = "packaged-fallback"), not(feature = "native-only")))]
+fn fallback() -> (Command, PathBuf) {
+    let entrypoint = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/cli/src/index.ts");
+    (Command::new("bun"), entrypoint)
+}
+
+#[cfg(all(feature = "packaged-fallback", not(feature = "native-only")))]
+fn fallback() -> io::Result<(Command, PathBuf)> {
+    let executable = std::env::current_exe()?;
+    let directory = executable.parent().ok_or_else(|| {
+        io::Error::new(io::ErrorKind::NotFound, "launcher directory is unavailable")
+    })?;
+    let runtime = directory.join(format!("bun{}", std::env::consts::EXE_SUFFIX));
+    let entrypoint = directory.join("semctx.js");
+    for path in [&runtime, &entrypoint] {
+        if !path
+            .symlink_metadata()
+            .is_ok_and(|metadata| metadata.is_file())
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("missing regular packaged file: {}", path.display()),
+            ));
+        }
+    }
+    Ok((Command::new(runtime), entrypoint))
+}
+
+#[cfg(all(unix, not(feature = "native-only")))]
 fn launch(mut bun: Command) -> std::io::Error {
     use std::os::unix::process::CommandExt;
 
     bun.exec()
 }
 
-#[cfg(not(unix))]
+#[cfg(all(not(unix), not(feature = "native-only")))]
 fn launch(mut bun: Command) -> std::io::Error {
     match bun.status() {
         Ok(status) => process::exit(status.code().unwrap_or(1)),

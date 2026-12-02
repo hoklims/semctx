@@ -32,8 +32,8 @@ enum Fact {
 #[serde(rename_all = "camelCase")]
 struct SourceLine {
     file_path: String,
-    source_kind: String,
     start_line: usize,
+    source_kind: String,
 }
 
 impl SourceLine {

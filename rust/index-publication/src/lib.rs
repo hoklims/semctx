@@ -121,6 +121,9 @@ fn hexadecimal(bytes: &str) -> bool {
 }
 
 mod publication;
+mod working_diff;
 pub use publication::{
-    Publication, PublicationInput, observe_clean_status, observe_empty_model, prepare_publication,
+    Publication, PublicationGit, PublicationInput, canonical_repository_path, observe_clean_status,
+    observe_empty_model, prepare_publication,
 };
+pub use working_diff::observe_publication_git;

@@ -81,7 +81,7 @@ fn normalize_nested_evidence(container: &mut Value) -> Result<(), Failure> {
     Ok(())
 }
 
-fn repository_facts_hash(rows: &Value) -> Result<String, Failure> {
+pub fn repository_facts_hash(rows: &Value) -> Result<String, Failure> {
     let mut nodes = array(&rows["graph"], "nodes")?;
     let mut edges = array(&rows["graph"], "edges")?;
     for node in &mut nodes {
@@ -118,8 +118,11 @@ fn repository_facts_hash(rows: &Value) -> Result<String, Failure> {
     ))
 }
 
-fn analysis_input_hash(capture: &Capture) -> Result<String, Failure> {
-    let mut files: Vec<_> = capture.files.iter().collect();
+pub(crate) fn hash_analysis_capture(
+    config: &Value,
+    files: &[sidecar::SourceInput],
+) -> Result<String, Failure> {
+    let mut files: Vec<_> = files.iter().collect();
     files.sort_by(|left, right| compare_text(&left.rel_path, &right.rel_path));
     let files: Vec<_> = files
         .into_iter()
@@ -133,12 +136,12 @@ fn analysis_input_hash(capture: &Capture) -> Result<String, Failure> {
         .collect();
     Ok(hash(
         "analysis-input-manifest",
-        &canonical_json(&json!({ "config": capture.config, "files": files }))?,
+        &canonical_json(&json!({ "config": config, "files": files }))?,
     ))
 }
 
 pub(crate) fn build(args: MetadataCapture) -> Result<Value, Failure> {
-    let analysis_input_hash = analysis_input_hash(&args.capture)?;
+    let analysis_input_hash = hash_analysis_capture(&args.capture.config, &args.capture.files)?;
     let sidecar = sidecar::build(args.capture)?;
     let repository_id = text(&sidecar["scope"], "repositoryIdentity")?;
     let expected_workspace = json!({

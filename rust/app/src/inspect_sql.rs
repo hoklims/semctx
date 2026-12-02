@@ -1,0 +1,149 @@
+use semctx_cli_args::parse_args;
+use semctx_index_snapshot::read_sql_facts;
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsString;
+use std::path::Path;
+
+pub(crate) fn run(args: &[OsString]) -> Option<String> {
+    let utf8 = args
+        .iter()
+        .map(|arg| arg.to_str())
+        .collect::<Option<Vec<_>>>()?;
+    let args = parse_args(&utf8);
+    let ["inspect", kind, query] = args.positionals() else {
+        return None;
+    };
+    if !args.flag_bool("json")
+        || !args.duplicate_flags().is_empty()
+        || args
+            .flags()
+            .iter()
+            .any(|(name, _)| !matches!(*name, "json" | "root"))
+    {
+        return None;
+    }
+    let root = Path::new(if args.flags().iter().any(|(key, _)| *key == "root") {
+        args.flag_string("root")
+            .filter(|root| !root.is_empty() && !root.starts_with('-'))?
+    } else {
+        "."
+    });
+    serde_json::to_string_pretty(&inspect(root, kind, query)?).ok()
+}
+
+pub(crate) fn inspect(root: &Path, kind: &str, query: &str) -> Option<Value> {
+    if !matches!(
+        kind,
+        "symbol" | "capability" | "invariant" | "contract" | "test" | "document" | "any"
+    ) {
+        return None;
+    }
+    let rows = read_sql_facts(root).ok()?;
+    let nodes = rows["graph"]["nodes"].as_array()?;
+    let edges = rows["graph"]["edges"].as_array()?;
+    let claims = rows["claims"].as_array()?;
+    let evidence = rows["evidence"].as_array()?;
+    let needle = query.to_lowercase();
+    let mut matched_nodes = nodes
+        .iter()
+        .filter(|node| {
+            (kind == "any" || node["kind"] == kind)
+                && ["name", "id"].into_iter().any(|key| {
+                    node[key]
+                        .as_str()
+                        .is_some_and(|value| value.to_lowercase().contains(&needle))
+                })
+        })
+        .collect::<Vec<_>>();
+    matched_nodes.sort_by(|left, right| compare_ids(left, right));
+    let matched_ids = matched_nodes
+        .iter()
+        .filter_map(|node| node["id"].as_str())
+        .collect::<BTreeSet<_>>();
+    let names = nodes
+        .iter()
+        .map(|node| Some((node["id"].as_str()?, node["name"].as_str()?)))
+        .collect::<Option<BTreeMap<_, _>>>()?;
+    let mut related_claims = claims
+        .iter()
+        .filter(|claim| {
+            claim["subjectNodeIds"].as_array().is_some_and(|ids| {
+                ids.iter()
+                    .any(|id| id.as_str().is_some_and(|id| matched_ids.contains(id)))
+            })
+        })
+        .map(|claim| (claim["authority"].as_f64().unwrap_or_default(), claim))
+        .collect::<Vec<_>>();
+    related_claims.sort_by(|left, right| {
+        right
+            .0
+            .partial_cmp(&left.0)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| compare_ids(left.1, right.1))
+    });
+    let related_claims = related_claims
+        .into_iter()
+        .map(|(_, claim)| claim)
+        .collect::<Vec<_>>();
+
+    let mut relations = Vec::new();
+    for edge in edges {
+        let from = edge["from"].as_str()?;
+        let to = edge["to"].as_str()?;
+        if matched_ids.contains(from) || matched_ids.contains(to) {
+            relations.push(json!({
+                "from": from, "fromName": names.get(from).copied().unwrap_or(from),
+                "kind": edge["kind"], "to": to, "toName": names.get(to).copied().unwrap_or(to),
+            }));
+        }
+    }
+
+    let mut referenced = BTreeSet::new();
+    for claim in &related_claims {
+        for id in claim["evidenceIds"].as_array()? {
+            referenced.insert(id.as_str()?.to_owned());
+        }
+    }
+    for node in &matched_nodes {
+        for reference in node["evidence"].as_array()? {
+            referenced.insert(evidence_id(reference)?);
+        }
+    }
+    let mut evidence = evidence
+        .iter()
+        .filter(|record| {
+            record["id"]
+                .as_str()
+                .is_some_and(|id| referenced.contains(id))
+        })
+        .collect::<Vec<_>>();
+    evidence.sort_by(|left, right| compare_ids(left, right));
+    let mut files = matched_nodes
+        .iter()
+        .filter_map(|node| node["filePath"].as_str())
+        .collect::<Vec<_>>();
+    files.sort_by(|left, right| left.encode_utf16().cmp(right.encode_utf16()));
+    files.dedup();
+    Some(json!({
+        "query": query, "kind": kind, "matchedNodes": matched_nodes, "relatedClaims": related_claims,
+        "relations": relations, "contradictions": [], "evidence": evidence, "filesToRead": files,
+    }))
+}
+
+fn evidence_id(reference: &Value) -> Option<String> {
+    let path = reference["filePath"].as_str()?.replace('\\', "/");
+    let path = path.strip_prefix("./").unwrap_or(&path);
+    let kind = reference["sourceKind"].as_str()?;
+    let start = reference["startLine"].as_u64().unwrap_or(0);
+    let end = reference["endLine"].as_u64().unwrap_or(0);
+    Some(format!("ev:{kind}:{path}:{start}:{end}"))
+}
+
+fn compare_ids(left: &Value, right: &Value) -> std::cmp::Ordering {
+    left["id"]
+        .as_str()
+        .unwrap_or_default()
+        .encode_utf16()
+        .cmp(right["id"].as_str().unwrap_or_default().encode_utf16())
+}

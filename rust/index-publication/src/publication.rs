@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::ErrorKind;
-use std::path::Path;
+use std::io::{self, ErrorKind};
+use std::path::{Path, PathBuf};
 
 use semctx_canonical::canonical_json;
 use semctx_observed_diff::observed_index_from_patch;
@@ -9,7 +9,10 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::{IndexedInputs, ObservedInputs, SealError, SealInput, assemble_seal, hexadecimal};
+use crate::{
+    IndexedInputs, ObservedInputs, SealError, SealInput, assemble_seal, hexadecimal,
+    observe_publication_git,
+};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -31,6 +34,49 @@ pub struct Publication {
     pub seal: Value,
 }
 
+pub struct PublicationGit {
+    pub head_commit: String,
+    pub working_diff_hash: String,
+}
+
+pub fn canonical_repository_path(root: &Path) -> io::Result<PathBuf> {
+    let path = fs::canonicalize(root)?;
+    #[cfg(windows)]
+    return ordinary_windows_path(path);
+    #[cfg(not(windows))]
+    Ok(path)
+}
+
+#[cfg(windows)]
+fn ordinary_windows_path(path: PathBuf) -> io::Result<PathBuf> {
+    use std::path::{Component, Prefix};
+
+    let invalid_path = || io::Error::other("expected an ordinary local repository path");
+    let mut components = path.components();
+    let Some(Component::Prefix(prefix)) = components.next() else {
+        return Err(invalid_path());
+    };
+    let drive = match prefix.kind() {
+        Prefix::Disk(_) => return Ok(path),
+        Prefix::VerbatimDisk(drive) => drive,
+        _ => return Err(invalid_path()),
+    };
+    if components.next() != Some(Component::RootDir) {
+        return Err(invalid_path());
+    }
+    let mut ordinary = PathBuf::from(format!("{}:\\", char::from(drive)));
+    for component in components {
+        let Component::Normal(name) = component else {
+            return Err(invalid_path());
+        };
+        ordinary.push(name);
+    }
+    if fs::canonicalize(&ordinary)? != path {
+        return Err(invalid_path());
+    }
+    Ok(ordinary)
+}
+
 pub fn observe_empty_model(root: &Path) -> Result<String, SealError> {
     let workspace = root.join(".semctx");
     if !fs::symlink_metadata(&workspace).is_ok_and(|entry| entry.is_dir())
@@ -48,6 +94,14 @@ pub fn observe_empty_model(root: &Path) -> Result<String, SealError> {
 }
 
 pub fn observe_clean_status(bytes: &[u8]) -> Result<&str, SealError> {
+    let (head, mut records) = status_entries(bytes)?;
+    if records.next().is_some() {
+        return Err(SealError::UnsupportedEvidence);
+    }
+    Ok(head)
+}
+
+pub(crate) fn status_entries(bytes: &[u8]) -> Result<(&str, std::str::Split<'_, char>), SealError> {
     let output = std::str::from_utf8(bytes).map_err(|_| SealError::UnsupportedEvidence)?;
     let records = output
         .strip_suffix('\0')
@@ -61,15 +115,13 @@ pub fn observe_clean_status(bytes: &[u8]) -> Result<&str, SealError> {
     if !header(fields.next(), "# branch.head ") {
         return Err(SealError::UnsupportedEvidence);
     }
-    match (fields.next(), fields.next(), fields.next()) {
-        (None, None, None) => Ok(head),
-        (upstream, ahead_behind, None)
-            if header(upstream, "# branch.upstream ") && header(ahead_behind, "# branch.ab ") =>
-        {
-            Ok(head)
+    if header(fields.clone().next(), "# branch.upstream ") {
+        fields.next();
+        if !header(fields.next(), "# branch.ab ") {
+            return Err(SealError::UnsupportedEvidence);
         }
-        _ => Err(SealError::UnsupportedEvidence),
     }
+    Ok((head, fields))
 }
 
 fn header(value: Option<&str>, prefix: &str) -> bool {
@@ -78,12 +130,16 @@ fn header(value: Option<&str>, prefix: &str) -> bool {
         .is_some_and(|body| !body.is_empty())
 }
 
-fn domain_hash(domain: &str, value: &Value) -> Result<String, SealError> {
+pub(crate) fn domain_hash(domain: &str, value: &Value) -> Result<String, SealError> {
     let serialized = canonical_json(value).map_err(SealError::Canonical)?;
+    Ok(hash_bytes(domain, serialized.as_bytes()))
+}
+
+pub(crate) fn hash_bytes(domain: &str, bytes: &[u8]) -> String {
     let mut hash = Sha256::new();
     hash.update(format!("semctx:{domain}:v1\0"));
-    hash.update(serialized);
-    Ok(format!("sha256:{:x}", hash.finalize()))
+    hash.update(bytes);
+    format!("sha256:{:x}", hash.finalize())
 }
 
 pub fn prepare_publication(root: &Path, input: PublicationInput) -> Result<Publication, SealError> {
@@ -99,18 +155,21 @@ pub fn prepare_publication(root: &Path, input: PublicationInput) -> Result<Publi
         tool_version,
         attestation_absent,
     } = input;
-    if repository_identity.is_empty() || !attestation_absent || !tracked_patch.is_empty() {
+    if repository_identity.is_empty() || !attestation_absent {
         return Err(SealError::UnsupportedEvidence);
     }
-    let canonical_root = fs::canonicalize(root).map_err(|_| SealError::UnsupportedEvidence)?;
+    let canonical_root =
+        canonical_repository_path(root).map_err(|_| SealError::UnsupportedEvidence)?;
     if !fs::symlink_metadata(canonical_root.join(".git")).is_ok_and(|entry| entry.is_dir())
         || !fs::symlink_metadata(canonical_root.join(".gitmodules"))
             .is_err_and(|error| error.kind() == ErrorKind::NotFound)
     {
         return Err(SealError::UnsupportedEvidence);
     }
-    let head_commit = observe_clean_status(&git_status)?.to_owned();
-    let working_diff_hash = domain_hash("working-diff", &json!({ "entries": [] }))?;
+    let PublicationGit {
+        head_commit,
+        working_diff_hash,
+    } = observe_publication_git(&canonical_root, &git_status, &tracked_patch)?;
     let semantic_model_hash = observe_empty_model(&canonical_root)?;
     let repository_root = canonical_root
         .to_str()

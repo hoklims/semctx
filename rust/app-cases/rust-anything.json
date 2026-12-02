@@ -54,6 +54,10 @@
     "verify-preflight-invalid-base",
     "verify-preflight-invalid-range-head",
     "verify-preflight-invalid-file-head",
-    "verify-preflight-invalid-working-head"
+    "verify-preflight-invalid-working-head",
+    "semantic-check-native-resolved-references",
+    "semantic-check-native-dangling-references",
+    "semantic-check-native-references-in-replaced-node",
+    "semantic-check-native-invalid-identifiers"
   ]
 }

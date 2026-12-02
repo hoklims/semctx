@@ -1,6 +1,49 @@
 use std::fs;
 
-use semctx_index_publication::{SealError, observe_empty_model};
+use semctx_index_publication::{
+    PublicationInput, SealError, canonical_repository_path, observe_empty_model,
+    prepare_publication,
+};
+
+#[test]
+fn seals_the_native_repository_path_in_control_and_freshness_metadata() {
+    let root = tempfile::tempdir().unwrap();
+    fs::create_dir(root.path().join(".git")).unwrap();
+    fs::create_dir(root.path().join(".semctx")).unwrap();
+    let canonical = canonical_repository_path(root.path()).unwrap();
+    assert_eq!(
+        canonical.canonicalize().unwrap(),
+        root.path().canonicalize().unwrap()
+    );
+    let native = canonical.to_str().unwrap();
+    assert!(!native.starts_with(r"\\?\"));
+
+    let digest = format!("sha256:{}", "a".repeat(64));
+    let publication = prepare_publication(
+        root.path(),
+        PublicationInput {
+            captured_at: "2026-09-10T00:00:00.000Z".to_owned(),
+            repository_identity: "repo:fixture".to_owned(),
+            git_status: format!("# branch.oid {}\0# branch.head main\0", "b".repeat(40))
+                .into_bytes(),
+            repository_graph_hash: digest.clone(),
+            analysis_input_hash: digest.clone(),
+            tracked_patch: Vec::new(),
+            plane_a_index_snapshot_hash: digest,
+            store_schema_version: 1,
+            tool_version: "fixture".to_owned(),
+            attestation_absent: true,
+        },
+    )
+    .unwrap();
+    let control: serde_json::Value =
+        serde_json::from_str(&publication.metadata["control_index_snapshot_v1"]).unwrap();
+    let portable = native.replace('\\', "/");
+    assert_eq!(control["repositoryRoot"], portable);
+    assert_eq!(publication.seal["repositoryRoot"], portable);
+    assert_eq!(publication.seal["indexedRepositoryRoot"], portable);
+    assert!(canonical_repository_path(&root.path().join("missing")).is_err());
+}
 
 #[test]
 fn accepts_absent_semantic_and_working_entries_only() {

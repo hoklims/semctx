@@ -1,0 +1,48 @@
+{"name": "legacy-catalogue-0", "args": ["legacy", "catalogue"]}
+{"name": "legacy-uninitialized-1", "args": ["legacy", "uninitialized"]}
+{"name": "legacy-unindexed-2", "args": ["legacy", "unindexed"]}
+{"name": "legacy-relative-3", "args": ["legacy", "relative"]}
+{"name": "legacy-absent-4", "args": ["legacy", "absent"]}
+{"name": "legacy-missing-5", "args": ["legacy", "missing"]}
+{"name": "legacy-mismatch-6", "args": ["legacy", "mismatch"]}
+{"name": "legacy-uninitialized-7", "args": ["legacy", "uninitialized", "{\"budgetMs\":999}"]}
+{"name": "legacy-uninitialized-8", "args": ["legacy", "uninitialized", "{\"budgetMs\":600001}"]}
+{"name": "legacy-uninitialized-9", "args": ["legacy", "uninitialized", "{\"budgetMs\":\"15000\"}"]}
+{"name": "legacy-uninitialized-10", "args": ["legacy", "uninitialized", "{\"budgetMs\":15000,\"ignored\":\"ignore\"}"]}
+{"name": "modern-catalogue-0", "args": ["modern", "catalogue"]}
+{"name": "modern-uninitialized-1", "args": ["modern", "uninitialized"]}
+{"name": "modern-unindexed-2", "args": ["modern", "unindexed"]}
+{"name": "modern-relative-3", "args": ["modern", "relative"]}
+{"name": "modern-absent-4", "args": ["modern", "absent"]}
+{"name": "modern-missing-5", "args": ["modern", "missing"]}
+{"name": "modern-mismatch-6", "args": ["modern", "mismatch"]}
+{"name": "modern-uninitialized-7", "args": ["modern", "uninitialized", "{\"budgetMs\":999}"]}
+{"name": "modern-uninitialized-8", "args": ["modern", "uninitialized", "{\"budgetMs\":600001}"]}
+{"name": "modern-uninitialized-9", "args": ["modern", "uninitialized", "{\"budgetMs\":\"15000\"}"]}
+{"name": "modern-uninitialized-10", "args": ["modern", "uninitialized", "{\"budgetMs\":15000,\"ignored\":\"ignore\"}"]}
+{"name": "legacy-semantic-uninitialized", "args": ["legacy", "semantic-uninitialized"]}
+{"name": "legacy-semantic-empty", "args": ["legacy", "semantic-empty"]}
+{"name": "legacy-semantic-valid", "args": ["legacy", "semantic-valid"]}
+{"name": "legacy-semantic-invalid", "args": ["legacy", "semantic-invalid"]}
+{"name": "legacy-semantic-relative", "args": ["legacy", "semantic-relative"]}
+{"name": "modern-semantic-uninitialized", "args": ["modern", "semantic-uninitialized"]}
+{"name": "modern-semantic-empty", "args": ["modern", "semantic-empty"]}
+{"name": "modern-semantic-valid", "args": ["modern", "semantic-valid"]}
+{"name": "modern-semantic-invalid", "args": ["modern", "semantic-invalid"]}
+{"name": "modern-semantic-relative", "args": ["modern", "semantic-relative"]}
+{"name": "legacy-health-summary", "args": ["legacy", "health-summary", "{}"]}
+{"name": "legacy-health-page", "args": ["legacy", "health-page", "{\"section\":\"candidates\",\"limit\":1}"]}
+{"name": "legacy-health-without-section", "args": ["legacy", "health-without-section", "{\"limit\":1}"]}
+{"name": "legacy-health-malformed-cursor", "args": ["legacy", "health-malformed-cursor", "{\"section\":\"candidates\",\"cursor\":\"invalid\"}"]}
+{"name": "legacy-health-stale-cursor", "args": ["legacy", "health-stale-cursor", "{\"section\":\"candidates\",\"cursor\":\"eyJvZmZzZXQiOjEsInJlcG9ydERpZ2VzdCI6InNoYTI1NjowMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwic2VjdGlvbiI6ImNhbmRpZGF0ZXMiLCJ2ZXJzaW9uIjoxfQ\"}"]}
+{"name": "legacy-health-empty-cursor", "args": ["legacy", "health-empty-cursor", "{\"section\":\"candidates\",\"cursor\":\"\"}"]}
+{"name": "legacy-health-unknown-section", "args": ["legacy", "health-unknown-section", "{\"section\":\"unknown\"}"]}
+{"name": "legacy-health-oversize-limit", "args": ["legacy", "health-oversize-limit", "{\"section\":\"candidates\",\"limit\":101}"]}
+{"name": "modern-health-summary", "args": ["modern", "health-summary", "{}"]}
+{"name": "modern-health-page", "args": ["modern", "health-page", "{\"section\":\"candidates\",\"limit\":1}"]}
+{"name": "modern-health-without-section", "args": ["modern", "health-without-section", "{\"limit\":1}"]}
+{"name": "modern-health-malformed-cursor", "args": ["modern", "health-malformed-cursor", "{\"section\":\"candidates\",\"cursor\":\"invalid\"}"]}
+{"name": "modern-health-stale-cursor", "args": ["modern", "health-stale-cursor", "{\"section\":\"candidates\",\"cursor\":\"eyJvZmZzZXQiOjEsInJlcG9ydERpZ2VzdCI6InNoYTI1NjowMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwic2VjdGlvbiI6ImNhbmRpZGF0ZXMiLCJ2ZXJzaW9uIjoxfQ\"}"]}
+{"name": "modern-health-empty-cursor", "args": ["modern", "health-empty-cursor", "{\"section\":\"candidates\",\"cursor\":\"\"}"]}
+{"name": "modern-health-unknown-section", "args": ["modern", "health-unknown-section", "{\"section\":\"unknown\"}"]}
+{"name": "modern-health-oversize-limit", "args": ["modern", "health-oversize-limit", "{\"section\":\"candidates\",\"limit\":101}"]}

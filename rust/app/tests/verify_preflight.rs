@@ -63,13 +63,28 @@ fn verify_preflight_delegates_when_git_analysis_or_report_writes_are_needed() ->
             .path()
             .join(format!("bun{}", std::env::consts::EXE_SUFFIX)),
     )?;
+    let (launcher, entry) = if cfg!(feature = "packaged-fallback") {
+        let launcher = workspace
+            .path()
+            .join(format!("semctx{}", std::env::consts::EXE_SUFFIX));
+        std::fs::copy(env!("CARGO_BIN_EXE_semctx"), &launcher)?;
+        let entry = workspace.path().join("semctx.js");
+        std::fs::write(&entry, [])?;
+        (launcher, Some(entry))
+    } else {
+        (env!("CARGO_BIN_EXE_semctx").into(), None)
+    };
     for args in [
         &["--dry-run", "--base", "main"][..],
         &["--dry-run", "--head", "topic"][..],
         &["--dry-run", "--output", "report.json"][..],
         &[][..],
     ] {
-        let output = Command::new(env!("CARGO_BIN_EXE_semctx"))
+        let mut command = Command::new(&launcher);
+        if let Some(entry) = &entry {
+            command.env("SEMCTX_EXPECT_ENTRYPOINT", entry);
+        }
+        let output = command
             .args(["verify", "diff"])
             .args(args)
             .current_dir(workspace.path())

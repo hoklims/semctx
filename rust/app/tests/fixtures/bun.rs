@@ -5,10 +5,11 @@ use std::process::ExitCode;
 fn main() -> io::Result<ExitCode> {
     let mut args = std::env::args_os().skip(1);
     let entrypoint = PathBuf::from(args.next().unwrap_or_default());
-    if !entrypoint.is_absolute()
-        || !entrypoint.ends_with("apps/cli/src/index.ts")
-        || !entrypoint.is_file()
-    {
+    let matches_entrypoint = match std::env::var_os("SEMCTX_EXPECT_ENTRYPOINT") {
+        Some(expected) => entrypoint.as_os_str() == expected,
+        None => entrypoint.ends_with("apps/cli/src/index.ts"),
+    };
+    if !entrypoint.is_absolute() || !matches_entrypoint || !entrypoint.is_file() {
         return Ok(ExitCode::from(91));
     }
     if !std::env::current_dir()?.join("caller-directory").is_file() {

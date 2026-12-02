@@ -1,0 +1,100 @@
+use crate::{capture_typescript_sources, project_ordinary_facts};
+use serde_json::Value;
+use std::fs::File;
+use std::io::{Read, Seek};
+use std::path::Path;
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::time::{Duration, Instant};
+
+const OUTPUT_LIMIT: u64 = 32 * 1024 * 1024;
+const TIMEOUT: Duration = Duration::from_secs(30);
+
+fn await_compiler(
+    child: &mut Child,
+    output: &File,
+    diagnostic: &File,
+) -> Result<ExitStatus, String> {
+    let started = Instant::now();
+    let outcome = loop {
+        let within_limit = |file: &File| {
+            file.metadata()
+                .is_ok_and(|metadata| metadata.len() <= OUTPUT_LIMIT)
+        };
+        if !within_limit(output) || !within_limit(diagnostic) {
+            break Err("native compiler exceeded the output limit".into());
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => return Ok(status),
+            Err(error) => break Err(format!("unable to wait for native compiler: {error}")),
+            Ok(None) if started.elapsed() >= TIMEOUT => {
+                break Err("native compiler timed out".into());
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(10)),
+        }
+    };
+    let _ = child.kill();
+    let _ = child.wait();
+    outcome
+}
+
+pub fn analyze_typescript_root(
+    root: &Path,
+    case_sensitive: bool,
+    compiler: &Path,
+    sdk: &Path,
+) -> Result<Value, String> {
+    let captured = capture_typescript_sources(root, case_sensitive)?;
+    let compiler = compiler
+        .canonicalize()
+        .map_err(|error| format!("native compiler unavailable: {error}"))?;
+    let sdk = sdk
+        .canonicalize()
+        .map_err(|error| format!("compiler SDK unavailable: {error}"))?;
+    let temporary = tempfile::tempdir().map_err(|error| error.to_string())?;
+    let request = temporary.path().join("sources.json");
+    let descriptor = File::create(&request).map_err(|error| error.to_string())?;
+    serde_json::to_writer(descriptor, &captured).map_err(|error| error.to_string())?;
+    let mut output = tempfile::tempfile().map_err(|error| error.to_string())?;
+    let mut diagnostic = tempfile::tempfile().map_err(|error| error.to_string())?;
+    let mut process = Command::new(compiler)
+        .args([Path::new("--batch"), &request, &sdk])
+        .current_dir(captured.root())
+        .env("GOPORT_LIB_PARSE_SNAPSHOT", "0")
+        .env("GOPORT_LIB_SNAPSHOT", "0")
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(
+            output.try_clone().map_err(|error| error.to_string())?,
+        ))
+        .stderr(Stdio::from(
+            diagnostic.try_clone().map_err(|error| error.to_string())?,
+        ))
+        .spawn()
+        .map_err(|error| format!("unable to start native compiler: {error}"))?;
+    let status = await_compiler(&mut process, &output, &diagnostic)?;
+    if !status.success()
+        || diagnostic
+            .metadata()
+            .map_err(|error| error.to_string())?
+            .len()
+            != 0
+    {
+        diagnostic.rewind().map_err(|error| error.to_string())?;
+        let mut detail = Vec::new();
+        diagnostic
+            .take(4096)
+            .read_to_end(&mut detail)
+            .map_err(|error| error.to_string())?;
+        return Err(format!(
+            "native compiler refused ({status}): {}",
+            String::from_utf8_lossy(&detail).trim()
+        ));
+    }
+    if output.metadata().map_err(|error| error.to_string())?.len() > OUTPUT_LIMIT {
+        return Err("native compiler exceeded the output limit".into());
+    }
+    if captured != capture_typescript_sources(root, case_sensitive)? {
+        return Err("repository changed during native analysis".into());
+    }
+    output.rewind().map_err(|error| error.to_string())?;
+    project_ordinary_facts(output.take(OUTPUT_LIMIT))
+}

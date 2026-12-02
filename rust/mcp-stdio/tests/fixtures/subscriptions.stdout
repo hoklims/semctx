@@ -1,0 +1,5 @@
+{"result":{"supportedVersions":["2026-07-28"],"capabilities":{"tools":{"listChanged":true},"resources":{"listChanged":true}},"resultType":"complete","ttlMs":300000,"cacheScope":"private","_meta":{"io.modelcontextprotocol/serverInfo":{"name":"semctx","version":"0.4.5"}}},"jsonrpc":"2.0","id":1}
+{"jsonrpc":"2.0","method":"notifications/subscriptions/acknowledged","params":{"notifications":{"toolsListChanged":true,"resourcesListChanged":true},"_meta":{"io.modelcontextprotocol/subscriptionId":2}}}
+{"jsonrpc":"2.0","id":3,"error":{"code":-32602,"message":"Invalid params: 'notifications' is required and must be a valid SubscriptionFilter"}}
+{"jsonrpc":"2.0","id":4,"error":{"code":-32602,"message":"Invalid _meta envelope: _meta: the per-request envelope is required on protocol revision 2026-07-28"}}
+{"jsonrpc":"2.0","method":"notifications/subscriptions/acknowledged","params":{"notifications":{},"_meta":{"io.modelcontextprotocol/subscriptionId":5}}}

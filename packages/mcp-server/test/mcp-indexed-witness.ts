@@ -1,0 +1,94 @@
+import { Client } from "@modelcontextprotocol/client";
+import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+
+const binary = process.argv[2];
+assert.ok(binary, "expected the Rust semctx executable");
+const native = resolve(binary);
+const gitPath = Bun.which("git");
+assert.ok(gitPath, "Git is required for the indexed witness");
+const git = gitPath;
+const directory = realpathSync.native(mkdtempSync(join(tmpdir(), "semctx-native-mcp-sql-")));
+const root = join(directory, "fixture repository");
+const ignoredConfig = join(directory, "missing-gitconfig");
+const env = { ...process.env, GIT_CONFIG_GLOBAL: ignoredConfig, GIT_CONFIG_NOSYSTEM: "1" };
+const packagePath = process.platform === "win32" ? dirname(git) : join(directory, "bin");
+
+function run(command: string, ...args: string[]) {
+  const result = Bun.spawnSync([command, ...args], { cwd: root, env, stdout: "pipe", stderr: "pipe" });
+  assert.equal(result.exitCode, 0, result.stderr.toString());
+}
+
+function fields(value: unknown): Record<string, unknown> {
+  assert.ok(value !== null && typeof value === "object" && !Array.isArray(value));
+  return value as Record<string, unknown>;
+}
+
+try {
+  mkdirSync(join(root, "migrations"), { recursive: true });
+  for (const [file, table] of [["a", "account"], ["b", "invoice"]]) {
+    writeFileSync(join(root, "migrations", `${file}.sql`), `CREATE TABLE ${table} (id integer);\n`);
+  }
+  writeFileSync(join(root, ".gitignore"), ".semctx/\n");
+  if (process.platform !== "win32") {
+    mkdirSync(packagePath);
+    symlinkSync(git, join(packagePath, "git"));
+  }
+  assert.equal(Bun.which("bun", { PATH: packagePath }), null);
+  run(git, "init", "-q");
+  run(git, "config", "core.autocrlf", "false");
+  run(git, "config", "core.excludesFile", ignoredConfig);
+  const originalCli = join(import.meta.dir, "../../../apps/cli/src/index.ts");
+  run(process.execPath, originalCli, "init", "--json");
+  run(git, "add", "-f", ".gitignore", ".semctx/config.json", "migrations/a.sql", "migrations/b.sql");
+  run(git, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-qm", "schema");
+  run(process.execPath, originalCli, "index", "--record", "--json");
+
+  for (const mode of ["legacy", { pin: "2026-07-28" }] as const) {
+    const makeClient = () => new Client({ name: "semctx-mcp-indexed-witness", version: "0.1.0" },
+      { versionNegotiation: { mode, probe: { timeoutMs: 10_000 } } });
+    const [original, preview] = [makeClient(), makeClient()];
+    const inherited = Object.fromEntries(Object.entries(env).filter(
+      (entry): entry is [string, string] => entry[1] !== undefined,
+    ));
+    const start = (command: string, args: string[], path: string | undefined) => new StdioClientTransport({
+      command, args, cwd: directory, stderr: "pipe",
+      env: { ...inherited, SEMCTX_ROOT: root, ...(path === undefined ? {} : { PATH: path }) },
+    });
+    try {
+      await original.connect(start(process.execPath, [join(import.meta.dir, "../src/index.ts")], undefined));
+      await preview.connect(start(native, ["--semctx-mcp-native-preview"], packagePath));
+      const same = async (name: string, args: Record<string, unknown> = {}) => {
+        const request = { name, arguments: { repositoryRoot: root, ...args } };
+        const expected = await original.callTool(request);
+        const actual = await preview.callTool(request);
+        assert.deepEqual(actual, expected, JSON.stringify(request.arguments));
+        return actual;
+      };
+      const status = await same("semctx_control_status");
+      assert.equal(fields(status.structuredContent)["verdict"], "FRESH");
+      const summary = await same("semctx_index_health");
+      assert.equal(fields(summary.structuredContent)["kind"], "index_health");
+      assert.equal(fields(summary.structuredContent)["status"], "degraded");
+      const first = await same("semctx_index_health", { section: "candidates", limit: 1 });
+      const page = fields(fields(first.structuredContent)["page"]);
+      assert.equal(typeof page["nextCursor"], "string");
+      const second = await same("semctx_index_health", { section: "candidates", cursor: page["nextCursor"], limit: 1 });
+      assert.equal(fields(fields(second.structuredContent)["page"])["offset"], 1);
+      const refused = await same("semctx_index_health", { section: "capabilities", cursor: page["nextCursor"] });
+      assert.equal(refused.isError, true);
+      run(git, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
+        "commit", "--allow-empty", "-qm", "advance HEAD");
+      const staleStatus = await same("semctx_control_status");
+      assert.equal(fields(staleStatus.structuredContent)["verdict"], "STALE");
+      const stale = await same("semctx_index_health", { section: "candidates", cursor: page["nextCursor"] });
+      assert.equal(stale.isError, true);
+      assert.match(stale.content[0]?.type === "text" ? stale.content[0].text : "", /INDEX_HEALTH_CURSOR_STALE/);
+      run(git, "reset", "--soft", "HEAD^");
+    } finally { await Promise.all([original.close(), preview.close()]); }
+  }
+  console.log("Matched indexed status, index health summary and pagination in both MCP protocol eras");
+} finally { rmSync(directory, { recursive: true, force: true }); }

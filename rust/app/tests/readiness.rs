@@ -48,7 +48,10 @@ fn indexed_workspace_and_other_flags_keep_using_bun() -> io::Result<()> {
     let uninitialized = tempfile::tempdir()?;
     for command in ["status", "index-health"] {
         assert_uses_bun(root.path(), &[command, "--json"])?;
-        assert_uses_bun(uninitialized.path(), &[command, "--json", "--version"])?;
+        assert_uses_bun(
+            uninitialized.path(),
+            &[command, "--json", "--budget-ms", "1000"],
+        )?;
         assert_uses_bun(
             uninitialized.path(),
             &[command, "--json", "--root", "missing"],

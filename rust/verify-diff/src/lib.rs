@@ -1,0 +1,494 @@
+#![forbid(unsafe_code)]
+
+mod patch;
+
+use semctx_co_change::CoChange;
+use semctx_observed_diff::DiffHunk;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fmt;
+
+#[derive(Debug)]
+pub enum VerifyDiffError {
+    UnsupportedPatch,
+    UnsupportedConfig,
+    InvalidFacts(serde_json::Error),
+}
+
+impl fmt::Display for VerifyDiffError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UnsupportedPatch => {
+                formatter.write_str("patch outside ordinary legacy text diff scope")
+            }
+            Self::UnsupportedConfig => {
+                formatter.write_str("configured rules outside legacy verification scope")
+            }
+            Self::InvalidFacts(error) => write!(formatter, "invalid repository facts: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for VerifyDiffError {}
+
+#[derive(Deserialize)]
+struct Facts<'a> {
+    #[serde(borrow)]
+    graph: Graph<'a>,
+    #[serde(borrow)]
+    claims: Vec<Claim<'a>>,
+}
+
+#[derive(Deserialize)]
+struct Graph<'a> {
+    #[serde(borrow)]
+    nodes: Vec<Node<'a>>,
+    #[serde(borrow)]
+    edges: Vec<Edge<'a>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Node<'a> {
+    id: &'a str,
+    kind: &'a str,
+    name: &'a str,
+    file_path: Option<&'a str>,
+    exported: Option<bool>,
+    #[serde(borrow)]
+    tags: Vec<&'a str>,
+    evidence: Vec<Line>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Line {
+    start_line: Option<u32>,
+    end_line: Option<u32>,
+}
+
+#[derive(Deserialize)]
+struct Edge<'a> {
+    kind: &'a str,
+    from: &'a str,
+    to: &'a str,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Claim<'a> {
+    id: &'a str,
+    kind: &'a str,
+    statement: &'a str,
+    verification_status: &'a str,
+    #[serde(borrow)]
+    subject_node_ids: Vec<&'a str>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Config<'a> {
+    version: u8,
+    #[serde(borrow)]
+    blocking_rules: Vec<Rule<'a>>,
+}
+
+#[derive(Deserialize)]
+struct Rule<'a> {
+    when: &'a str,
+    severity: Severity,
+    tier: Option<Tier>,
+}
+
+#[derive(Clone, Copy, PartialEq, Deserialize, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+enum Severity {
+    Warn,
+    Block,
+}
+
+#[derive(Clone, Copy, Deserialize, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+enum Tier {
+    Advisory,
+    Strict,
+}
+
+impl Rule<'_> {
+    fn tier(&self) -> Tier {
+        self.tier.unwrap_or(match self.severity {
+            Severity::Warn => Tier::Advisory,
+            Severity::Block => Tier::Strict,
+        })
+    }
+}
+
+impl Node<'_> {
+    fn range(&self) -> Option<(u32, u32)> {
+        let start = self
+            .evidence
+            .iter()
+            .filter_map(|line| line.start_line)
+            .min()?;
+        let end = self
+            .evidence
+            .iter()
+            .filter_map(|line| line.end_line.or(line.start_line))
+            .max()
+            .unwrap_or(start);
+        Some((start, end))
+    }
+
+    fn location(&self) -> Option<Value> {
+        let file = self.file_path?;
+        Some(match self.range() {
+            Some((line, _)) => json!({"file": file, "line": line}),
+            None => json!({"file": file}),
+        })
+    }
+
+    fn symbol(&self) -> Value {
+        let mut symbol = json!({"id": self.id, "name": self.name, "kind": self.kind});
+        if let Some(file) = self.file_path {
+            symbol["file"] = json!(file);
+        }
+        symbol
+    }
+}
+
+impl Claim<'_> {
+    fn report(&self) -> Value {
+        json!({"statement": self.statement, "kind": self.kind, "verificationStatus": self.verification_status})
+    }
+}
+
+struct Index<'a> {
+    nodes: HashMap<&'a str, &'a Node<'a>>,
+    outgoing: HashMap<(&'a str, &'a str), Vec<&'a str>>,
+    incoming: HashMap<(&'a str, &'a str), Vec<&'a str>>,
+}
+
+impl<'a> Index<'a> {
+    fn new(graph: &'a Graph<'a>) -> Self {
+        let mut index = Self {
+            nodes: graph.nodes.iter().map(|node| (node.id, node)).collect(),
+            outgoing: HashMap::new(),
+            incoming: HashMap::new(),
+        };
+        for edge in &graph.edges {
+            index
+                .outgoing
+                .entry((edge.from, edge.kind))
+                .or_default()
+                .push(edge.to);
+            index
+                .incoming
+                .entry((edge.to, edge.kind))
+                .or_default()
+                .push(edge.from);
+        }
+        index
+    }
+
+    fn out(&self, id: &'a str, kind: &'static str) -> &[&'a str] {
+        self.outgoing.get(&(id, kind)).map_or(&[], Vec::as_slice)
+    }
+
+    fn incoming(&self, id: &'a str, kind: &'static str) -> &[&'a str] {
+        self.incoming.get(&(id, kind)).map_or(&[], Vec::as_slice)
+    }
+
+    fn consumers(&self, node: &Node<'a>) -> Vec<&Node<'_>> {
+        let importer_ids = self
+            .incoming(node.id, "declares")
+            .iter()
+            .flat_map(|module| self.incoming(module, "imports"));
+        let ids: HashSet<_> = self
+            .incoming(node.id, "calls")
+            .iter()
+            .chain(importer_ids)
+            .copied()
+            .filter(|id| *id != node.id)
+            .collect();
+        sorted_nodes(ids.into_iter().filter_map(|id| self.nodes.get(id).copied()))
+    }
+}
+
+fn sorted_nodes<'a>(nodes: impl Iterator<Item = &'a Node<'a>>) -> Vec<&'a Node<'a>> {
+    let mut nodes: Vec<_> = nodes.collect();
+    nodes.sort_by(|left, right| left.id.encode_utf16().cmp(right.id.encode_utf16()));
+    nodes
+}
+
+fn touches(hunk: &DiffHunk, (start, end): (u32, u32)) -> bool {
+    let old = hunk.old;
+    if old.lines == 0 {
+        return old.start >= start && old.start < end;
+    }
+    old.start <= end && u64::from(old.start) + u64::from(old.lines) > u64::from(start)
+}
+
+const SYMBOL_KINDS: &[&str] = &["function", "class", "interface", "type", "enum"];
+
+fn candidate(node: &Node<'_>, files: &BTreeMap<&str, Vec<DiffHunk>>) -> bool {
+    (SYMBOL_KINDS.contains(&node.kind)
+        || matches!(node.kind, "module" | "test" | "document" | "migration"))
+        && node.file_path.is_some_and(|path| files.contains_key(path))
+}
+
+fn finding_prefix(when: &str) -> Option<&'static str> {
+    match when {
+        "invariant_touched_without_test" => {
+            Some("invariant-constrained code changed without a covering test")
+        }
+        "critical_contract_changed_without_test" => {
+            Some("critical exported contract changed without a covering test")
+        }
+        "contract_changed_without_test" => {
+            Some("exported contract changed without a covering test")
+        }
+        "security_surface_without_verification" => {
+            Some("security surface changed without verification")
+        }
+        _ => None,
+    }
+}
+
+fn matches_rule<'a>(when: &str, node: &Node<'a>, index: &Index<'a>) -> bool {
+    let exported_contract =
+        matches!(node.kind, "type" | "interface") && node.exported == Some(true);
+    let critical = node
+        .tags
+        .iter()
+        .any(|tag| matches!(*tag, "critical" | "security"));
+    match when {
+        "invariant_touched_without_test" => !index.out(node.id, "constrained_by").is_empty(),
+        "critical_contract_changed_without_test" => exported_contract && critical,
+        "contract_changed_without_test" => exported_contract && !critical,
+        "security_surface_without_verification" => {
+            node.tags.contains(&"security")
+                || index.out(node.id, "related_to").iter().any(|id| {
+                    index
+                        .nodes
+                        .get(id)
+                        .is_some_and(|related| related.tags.contains(&"security"))
+                })
+        }
+        _ => false,
+    }
+}
+
+pub fn verify_legacy_diff(
+    patch: &[u8],
+    rows: &Value,
+    config: &Value,
+    co_changes: &[CoChange],
+) -> Result<Value, VerifyDiffError> {
+    let config = Config::deserialize(config).map_err(|_| VerifyDiffError::UnsupportedConfig)?;
+    if config.version != 1
+        || config.blocking_rules.iter().any(|rule| {
+            finding_prefix(rule.when).is_none()
+                && !matches!(
+                    rule.when,
+                    "contradiction_unresolved"
+                        | "analysis_scope_incomplete"
+                        | "index_binding_stale"
+                )
+        })
+    {
+        return Err(VerifyDiffError::UnsupportedConfig);
+    }
+    let files = patch::modified_files(patch)?;
+    let facts = Facts::deserialize(rows).map_err(VerifyDiffError::InvalidFacts)?;
+    let index = Index::new(&facts.graph);
+    let candidates: Vec<_> = facts
+        .graph
+        .nodes
+        .iter()
+        .filter(|node| candidate(node, &files))
+        .collect();
+    let impacted_nodes = sorted_nodes(candidates.iter().copied().filter(|node| {
+        node.range().is_none_or(|range| {
+            node.file_path
+                .and_then(|path| files.get(path))
+                .is_some_and(|hunks| hunks.iter().any(|hunk| touches(hunk, range)))
+        })
+    }));
+    let impacted_ids: HashSet<_> = impacted_nodes.iter().map(|node| node.id).collect();
+    let mut impacted_claims: Vec<_> = facts
+        .claims
+        .iter()
+        .filter(|claim| {
+            claim
+                .subject_node_ids
+                .iter()
+                .any(|id| impacted_ids.contains(id))
+        })
+        .collect();
+    impacted_claims.sort_by(|left, right| left.id.encode_utf16().cmp(right.id.encode_utf16()));
+    let invariant_claims: Vec<_> = impacted_claims
+        .iter()
+        .copied()
+        .filter(|claim| claim.kind == "invariant")
+        .collect();
+    let conflicts: Vec<_> = impacted_claims
+        .iter()
+        .copied()
+        .filter(|claim| matches!(claim.verification_status, "deprecated" | "contradicted"))
+        .collect();
+    let test_ids: HashSet<_> = candidates
+        .iter()
+        .flat_map(|node| index.out(node.id, "tested_by"))
+        .collect();
+    let tests = sorted_nodes(
+        test_ids
+            .into_iter()
+            .filter_map(|id| index.nodes.get(id).copied())
+            .filter(|node| node.kind == "test"),
+    );
+    let untested: Vec<_> = impacted_nodes
+        .iter()
+        .copied()
+        .filter(|node| index.out(node.id, "tested_by").is_empty())
+        .collect();
+    let (findings, block_count, warn_count) = findings(
+        &config.blocking_rules,
+        &index,
+        &impacted_nodes,
+        &untested,
+        conflicts.len(),
+    );
+    let consumers: Vec<_> = impacted_nodes.iter().filter(|node| node.exported == Some(true)).filter_map(|node| {
+        let consumers = index.consumers(node);
+        (!consumers.is_empty()).then(|| json!({"symbol":node.symbol(),"consumers":consumers.iter().map(|consumer| consumer.symbol()).collect::<Vec<_>>()}))
+    }).collect();
+    let verdict = if block_count > 0 {
+        "BLOCK"
+    } else if warn_count > 0 {
+        "WARN"
+    } else {
+        "PASS"
+    };
+    let mut report = json!({
+        "schemaVersion": 1, "verdict": verdict, "base": null, "head": "HEAD", "mergeBase": null, "range": null,
+        "changedFiles": files.keys().collect::<Vec<_>>(),
+        "changedSymbols": impacted_nodes.iter().filter(|node| SYMBOL_KINDS.contains(&node.kind)).map(|node| node.symbol()).collect::<Vec<_>>(),
+        "impactedContracts": impacted_claims.iter().filter(|claim| claim.kind == "contract").map(|claim| claim.report()).collect::<Vec<_>>(),
+        "impactedInvariants": invariant_claims.iter().map(|claim| claim.report()).collect::<Vec<_>>(),
+        "recommendedTests": tests.iter().map(|test| match test.file_path {
+            Some(file) => json!({"name":test.name,"file":file}),
+            None => json!({"name":test.name}),
+        }).collect::<Vec<_>>(),
+        "contradictions": conflicts.iter().map(|claim| claim.report()).collect::<Vec<_>>(),
+        "unknowns": unknowns(files.is_empty(), &invariant_claims, &untested, &index),
+        "findings": findings,
+    });
+    if !consumers.is_empty() {
+        report["impactedConsumers"] = json!(consumers);
+    }
+    if !co_changes.is_empty() {
+        report["coChangedFiles"] = json!(co_changes.iter().map(|change| json!({
+            "file": change.file, "coChanged": change.co_changed.iter().map(|other| json!({"file":other.file,"commits":other.commits})).collect::<Vec<_>>(),
+        })).collect::<Vec<_>>());
+    }
+    report["summary"] = json!({"blockCount":block_count,"warnCount":warn_count});
+    Ok(report)
+}
+
+fn findings<'a>(
+    rules: &[Rule<'_>],
+    index: &Index<'a>,
+    impacted: &[&Node<'a>],
+    untested: &[&Node<'a>],
+    conflict_count: usize,
+) -> (Vec<Value>, usize, usize) {
+    let mut tiers = HashMap::new();
+    for rule in rules {
+        tiers.entry(rule.when).or_insert_with(|| rule.tier());
+    }
+    let mut findings = Vec::new();
+    let mut blocks = 0;
+    let mut warnings = 0;
+    for rule in rules {
+        let (nodes, message): (Vec<_>, _) =
+            if rule.when == "contradiction_unresolved" && conflict_count > 0 {
+                (
+                    impacted
+                        .iter()
+                        .copied()
+                        .filter(|node| node.kind == "document")
+                        .collect(),
+                    format!("change touches {conflict_count} unresolved contradiction(s)"),
+                )
+            } else if let Some(prefix) = finding_prefix(rule.when) {
+                let nodes: Vec<_> = untested
+                    .iter()
+                    .copied()
+                    .filter(|node| matches_rule(rule.when, node, index))
+                    .collect();
+                if nodes.is_empty() {
+                    continue;
+                }
+                let names = nodes
+                    .iter()
+                    .map(|node| node.name)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                (nodes, format!("{prefix}: {names}"))
+            } else {
+                continue;
+            };
+        match rule.severity {
+            Severity::Block => blocks += 1,
+            Severity::Warn => warnings += 1,
+        }
+        findings.push(json!({
+            "rule": rule.when, "tier": tiers[rule.when], "severity": rule.severity,
+            "message": message, "nodeIds": nodes.iter().map(|node| node.id).collect::<Vec<_>>(),
+            "locations": nodes.iter().filter_map(|node| node.location()).collect::<Vec<_>>(),
+        }));
+    }
+    (findings, blocks, warnings)
+}
+
+fn unknowns<'a>(
+    empty: bool,
+    invariants: &[&Claim<'_>],
+    untested: &[&Node<'a>],
+    index: &Index<'a>,
+) -> Vec<String> {
+    let mut values = Vec::new();
+    if empty {
+        values.push("No changes detected in the diff.".to_string());
+    }
+    values.extend(
+        invariants
+            .iter()
+            .filter(|claim| claim.verification_status != "tested")
+            .map(|claim| format!("Impacted invariant is not test-backed: {}", claim.statement)),
+    );
+    for node in untested {
+        let invariants = index.out(node.id, "constrained_by");
+        if invariants.is_empty() {
+            continue;
+        }
+        let names = invariants
+            .iter()
+            .filter_map(|id| index.nodes.get(id).map(|node| node.name))
+            .filter(|name| !name.is_empty())
+            .collect::<Vec<_>>()
+            .join(", ");
+        values.push(format!("\"{}\" is constrained by [{names}] but has no test — behaviour under change is unverified.", node.name));
+    }
+    let mut seen = HashSet::new();
+    values.retain(|value| seen.insert(value.clone()));
+    values
+}
+
+pub fn legacy_changed_files(patch: &[u8]) -> Result<Vec<String>, VerifyDiffError> {
+    Ok(patch::modified_files(patch)?
+        .keys()
+        .map(|path| (*path).to_owned())
+        .collect())
+}

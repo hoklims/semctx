@@ -1,0 +1,3 @@
+{"result":{"supportedVersions":["2026-07-28"],"capabilities":{"tools":{"listChanged":true},"resources":{"listChanged":true}},"resultType":"complete","ttlMs":300000,"cacheScope":"private","_meta":{"io.modelcontextprotocol/serverInfo":{"name":"semctx","version":"0.4.5"}}},"jsonrpc":"2.0","id":1}
+{"result":{"protocolVersion":"2025-03-26","capabilities":{"tools":{"listChanged":true},"resources":{"listChanged":true}},"serverInfo":{"name":"semctx","version":"0.4.5"}},"jsonrpc":"2.0","id":2}
+{"result":{"tools":[]},"jsonrpc":"2.0","id":3}

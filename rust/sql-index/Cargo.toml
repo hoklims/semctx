@@ -9,7 +9,10 @@ publish = false
 context-scoring = { path = "../context-scoring" }
 regex = "1"
 semctx-canonical = { path = "../canonical-json" }
+semctx-config-projection = { path = "../config-projection" }
 semctx-index-write = { path = "../index-write" }
+semctx-index-publication = { path = "../index-publication" }
+semctx-git-observation = { path = "../git-observation" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 sha2 = "0.10"

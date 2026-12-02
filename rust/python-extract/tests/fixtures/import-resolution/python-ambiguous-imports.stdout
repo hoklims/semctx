@@ -1,0 +1,1 @@
+{"resolved":[{"fromRelPath":"src/a.py","toRelPath":"src/c.py","range":{"startOffset":63,"endOffset":78,"startLine":4,"startColumn":1,"endLine":4,"endColumn":16},"specifier":".:c"}],"reasonsByPath":{"src/a.py":["unresolved-import:1:pkg:thing","unresolved-import:2:..:absent","unresolved-import:3:.:c,d","unresolved-import:5:a:a","unresolved-import:5:z:z"]}}

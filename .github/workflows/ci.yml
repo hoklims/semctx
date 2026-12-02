@@ -196,7 +196,7 @@ jobs:
     # Run 42925366244 (cb176402): Windows needed 50 minutes to reach step 13 and was cancelled at 60.
     # Run 46198452933 (bea8a453): Ubuntu reached comparators after 33 minutes and stopped at 40.
     # Keep bounded budgets; a complete passing run is still required on the candidate head.
-    timeout-minutes: ${{ matrix.os == 'windows-latest' && 75 || matrix.os == 'macos-15' && 65 || 60 }}
+    timeout-minutes: ${{ matrix.os == 'windows-latest' && 90 || matrix.os == 'macos-15' && 65 || 60 }}
     strategy:
       fail-fast: false
       matrix:
@@ -306,6 +306,12 @@ jobs:
           name: rust-qualification-${{ matrix.os }}
           path: ${{ runner.temp }}/qualification/
           if-no-files-found: error
+      - name: Smoke the opt-in native CLI and MCP preview
+        if: github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'native-preview-smoke')
+        run: |
+          preview="$RUNNER_TEMP/semctx-native-preview"
+          bun scripts/build-native-mcp-preview.ts --native "$preview"
+          bun scripts/smoke-native-preview.ts "$preview"
 
   semctx-required:
     name: semctx-required

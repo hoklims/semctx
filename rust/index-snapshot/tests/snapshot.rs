@@ -20,7 +20,10 @@ fn reads_one_checkpointed_snapshot_without_modifying_index_files() {
              CREATE TABLE claims (id TEXT PRIMARY KEY);
              CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
              INSERT INTO meta VALUES ('plane_a_index_snapshot_v1', 'broken json');
-             INSERT INTO meta VALUES ('plane_a_unresolved_reference_index_v1', '');",
+             INSERT INTO meta VALUES ('plane_a_unresolved_reference_index_v1', '');
+             INSERT INTO meta VALUES ('control_observed_hunks_v1', 'observed');
+             INSERT INTO meta VALUES ('control_attestation_index_v1', 'attestation');
+             INSERT INTO meta VALUES ('schema_version', '10');",
         )
         .unwrap();
 
@@ -35,6 +38,9 @@ fn reads_one_checkpointed_snapshot_without_modifying_index_files() {
     );
     assert_eq!(snapshot.control_index_snapshot, None);
     assert_eq!(snapshot.unresolved_reference_index.as_deref(), Some(""));
+    assert_eq!(snapshot.observed_hunk_index.as_deref(), Some("observed"));
+    assert_eq!(snapshot.attestation_index.as_deref(), Some("attestation"));
+    assert_eq!(snapshot.schema_version.as_deref(), Some("10"));
     assert_eq!(fs::read(&database).unwrap(), before);
     assert_eq!(fs::read_dir(&workspace).unwrap().count(), 2);
 

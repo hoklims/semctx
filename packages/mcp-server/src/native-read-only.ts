@@ -1,7 +1,7 @@
 import { execFileSyncWithinBudget } from "../../../plugins/shared/hooks/process-budget.mjs";
 import { nativeMcpWorkerForBundle, nativeReadOnlyRequested } from "./native-mcp-bundle";
 
-type ReadOperation = "control_status" | "index_health" | "semantic_check";
+type ReadOperation = "cli_compatibility" | "control_status" | "index_health" | "semantic_check";
 
 export function nativeReadOnly(
   operation: ReadOperation,
@@ -14,8 +14,11 @@ export function nativeReadOnly(
   const worker = nativeMcpWorkerForBundle(entry, optedIn);
   if (worker === undefined) return undefined;
   try {
+    const serialized = JSON.stringify(request);
+    const stdin = operation === "cli_compatibility";
     const stdout = execFileSyncWithinBudget(worker,
-      ["--semctx-mcp-read-only", operation, root, JSON.stringify(request)], {
+      ["--semctx-mcp-read-only", operation, root, stdin ? "--stdin" : serialized], {
+        ...(stdin ? { input: serialized } : {}),
         cwd: import.meta.dir,
         encoding: "utf8",
         timeout: 500,

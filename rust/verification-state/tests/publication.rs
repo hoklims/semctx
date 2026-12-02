@@ -1,0 +1,133 @@
+#![cfg(any(unix, windows))]
+
+use semctx_verification_state_native::publish_first;
+use serde_json::Value;
+use std::fs;
+
+fn input_and_output() -> (String, &'static [u8]) {
+    (
+        include_str!("fixtures/one.stdin").to_owned(),
+        include_bytes!("fixtures/one.stdout"),
+    )
+}
+
+#[test]
+fn publishes_the_exact_reference_bytes_and_refuses_a_second_write() {
+    let temp = tempfile::tempdir().unwrap();
+    let workspace = temp.path().join(".semctx");
+    fs::create_dir(&workspace).unwrap();
+    let path = workspace.join("verification-state.json");
+    let (input, expected) = input_and_output();
+    publish_first(temp.path(), &input).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), expected);
+
+    let replacement = input.replace("PASS", "WARN");
+    let error = publish_first(temp.path(), &replacement).unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+    assert_eq!(fs::read(path).unwrap(), expected);
+    assert_eq!(fs::read_dir(workspace).unwrap().count(), 1);
+}
+
+#[test]
+fn refused_evidence_leaves_no_state_or_staging_files() {
+    let temp = tempfile::tempdir().unwrap();
+    let workspace = temp.path().join(".semctx");
+    fs::create_dir(&workspace).unwrap();
+    let (input, _) = input_and_output();
+    let mut broken: Value = serde_json::from_str(&input).unwrap();
+    broken["after"]["contentStateHash"] = Value::String("different".to_owned());
+    assert_eq!(
+        publish_first(temp.path(), &broken.to_string())
+            .unwrap_err()
+            .kind(),
+        std::io::ErrorKind::InvalidData,
+    );
+    assert_eq!(fs::read_dir(workspace).unwrap().count(), 0);
+}
+
+#[test]
+#[cfg(unix)]
+fn links_never_redirect_the_first_write() {
+    let temp = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let workspace = temp.path().join(".semctx");
+    let (input, _) = input_and_output();
+    std::os::unix::fs::symlink(outside.path(), &workspace).unwrap();
+    assert!(publish_first(temp.path(), &input).is_err());
+    assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 0);
+
+    fs::remove_file(&workspace).unwrap();
+    fs::create_dir(&workspace).unwrap();
+    let outside_path = outside.path().join("not-created");
+    let destination = workspace.join("verification-state.json");
+    std::os::unix::fs::symlink(&outside_path, &destination).unwrap();
+    assert!(publish_first(temp.path(), &input).is_err());
+    assert!(!outside_path.exists());
+    assert_eq!(fs::read_link(destination).unwrap(), outside_path);
+}
+
+#[test]
+fn competing_writers_publish_one_complete_state() {
+    let temp = tempfile::tempdir().unwrap();
+    let workspace = temp.path().join(".semctx");
+    fs::create_dir(&workspace).unwrap();
+    let (input, expected) = input_and_output();
+    let barrier = std::sync::Barrier::new(2);
+    let results = std::thread::scope(|scope| {
+        let publish = || {
+            barrier.wait();
+            publish_first(temp.path(), &input)
+        };
+        let first = scope.spawn(publish);
+        let second = scope.spawn(publish);
+        [first.join().unwrap(), second.join().unwrap()]
+    });
+    assert_eq!(results.iter().filter(|result| result.is_ok()).count(), 1);
+    assert_eq!(
+        results.into_iter().find_map(Result::err).unwrap().kind(),
+        std::io::ErrorKind::AlreadyExists
+    );
+    assert_eq!(
+        fs::read(workspace.join("verification-state.json")).unwrap(),
+        expected
+    );
+    assert_eq!(fs::read_dir(workspace).unwrap().count(), 1);
+}
+
+#[test]
+#[cfg(windows)]
+fn junctions_never_redirect_the_first_write() {
+    let temp = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let workspace = temp.path().join(".semctx");
+    let (input, _) = input_and_output();
+    let output = std::process::Command::new("cmd.exe")
+        .args(["/d", "/c", "mklink", "/j"])
+        .arg(&workspace)
+        .arg(outside.path())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(publish_first(temp.path(), &input).is_err());
+    assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 0);
+    fs::remove_dir(&workspace).unwrap();
+}
+
+#[test]
+#[cfg(windows)]
+fn parent_components_are_refused_before_windows_normalization() {
+    let temp = tempfile::tempdir().unwrap();
+    let workspace = temp.path().join(".semctx");
+    fs::create_dir(&workspace).unwrap();
+    let alias = workspace.join("..");
+    let (input, _) = input_and_output();
+    assert_eq!(
+        publish_first(&alias, &input).unwrap_err().kind(),
+        std::io::ErrorKind::InvalidInput,
+    );
+    assert_eq!(fs::read_dir(workspace).unwrap().count(), 0);
+}

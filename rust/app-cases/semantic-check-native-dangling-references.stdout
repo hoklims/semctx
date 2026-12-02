@@ -1,0 +1,43 @@
+{
+  "schemaVersion": 1,
+  "kind": "semantic_check",
+  "ok": false,
+  "reasonCodes": [
+    "DANGLING_SEMANTIC_REFERENCE"
+  ],
+  "diagnostics": [],
+  "duplicateIds": [],
+  "invalidIds": [],
+  "danglingReferences": [
+    {
+      "ownerId": "goal.release",
+      "field": "depends_on",
+      "ref": "missing"
+    },
+    {
+      "ownerId": "goal.release",
+      "field": "requires_evidence",
+      "ref": "z"
+    },
+    {
+      "ownerId": "goal.release",
+      "field": "requires_evidence",
+      "ref": "😀"
+    },
+    {
+      "ownerId": "goal.release",
+      "field": "requires_evidence",
+      "ref": ""
+    }
+  ],
+  "staleLinks": [],
+  "lifecycleFindings": [],
+  "anchorFindings": [],
+  "graphIndexed": false,
+  "counts": {
+    "nodes": 1,
+    "changes": 0,
+    "errors": 4,
+    "warnings": 0
+  }
+}

@@ -1,10 +1,16 @@
-use rusqlite::{Connection, params};
+use rusqlite::{
+    Connection, OpenFlags, Transaction, TransactionBehavior, params, types::Value as SqlValue,
+};
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::error::Error;
-use std::path::Path;
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
 use std::{fs, io};
+
+pub const SCHEMA_VERSION: &str = env!("SEMCTX_SCHEMA_VERSION");
+const SCHEMA_SQL: &str = include_str!(concat!(env!("OUT_DIR"), "/schema.sql"));
 
 #[derive(Deserialize)]
 pub struct IndexSnapshot {
@@ -76,10 +82,10 @@ fn initialize(db: &Connection) -> rusqlite::Result<()> {
     db.execute_batch(
         "PRAGMA busy_timeout = 1000; PRAGMA journal_mode = WAL; PRAGMA foreign_keys = OFF;",
     )?;
-    db.execute_batch(include_str!(concat!(env!("OUT_DIR"), "/schema.sql")))?;
+    db.execute_batch(SCHEMA_SQL)?;
     db.execute(
         "INSERT OR REPLACE INTO meta VALUES ('schema_version', ?1)",
-        [env!("SEMCTX_SCHEMA_VERSION")],
+        [SCHEMA_VERSION],
     )?;
     Ok(())
 }
@@ -94,6 +100,13 @@ fn replace_index_with_commit_boundary(
     before_commit: impl FnOnce() -> io::Result<()>,
 ) -> Result<(), Box<dyn Error>> {
     let tx = db.transaction()?;
+    write_rows(&tx, snapshot)?;
+    before_commit()?;
+    tx.commit()?;
+    Ok(())
+}
+
+fn write_rows(tx: &Transaction<'_>, snapshot: &IndexSnapshot) -> Result<(), Box<dyn Error>> {
     tx.execute_batch(
         "DELETE FROM nodes; DELETE FROM edges; DELETE FROM evidence; DELETE FROM claims;",
     )?;
@@ -173,8 +186,228 @@ fn replace_index_with_commit_boundary(
             set_meta.execute(params![key, value])?;
         }
     }
-    before_commit()?;
+    Ok(())
+}
+
+pub fn write_initial_index(
+    destination: &Path,
+    snapshot: &IndexSnapshot,
+) -> Result<(), Box<dyn Error>> {
+    let (parent, name) = quiet_index_path(destination)?;
+    match fs::symlink_metadata(destination) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            publish_new_index(destination, parent, name, Some(snapshot))
+        }
+        Err(error) => Err(error.into()),
+        Ok(metadata) if metadata.is_file() => {
+            write_into_pristine_index(&parent.canonicalize()?.join(name), snapshot)
+        }
+        Ok(_) => Err(io::Error::other("index must be an ordinary file").into()),
+    }
+}
+
+pub fn initialize_pristine_index(destination: &Path) -> Result<(), Box<dyn Error>> {
+    let (parent, name) = quiet_index_path(destination)?;
+    publish_new_index(destination, parent, name, None)
+}
+
+pub struct IndexGeneration {
+    path: PathBuf,
+    contents: GenerationContents,
+}
+
+impl IndexGeneration {
+    pub fn metadata(&self) -> &BTreeMap<String, String> {
+        &self.contents.metadata
+    }
+}
+
+#[derive(PartialEq)]
+struct GenerationContents {
+    metadata: BTreeMap<String, String>,
+    nodes: Vec<Vec<SqlValue>>,
+    edges: Vec<Vec<SqlValue>>,
+    evidence: Vec<Vec<SqlValue>>,
+    claims: Vec<Vec<SqlValue>>,
+}
+
+pub fn capture_index_generation(destination: &Path) -> Result<IndexGeneration, Box<dyn Error>> {
+    let path = existing_index_path(destination)?;
+    let mut db = Connection::open_with_flags(
+        &path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )?;
+    let tx = db.transaction()?;
+    require_checkpointed_schema(&tx)?;
+    let contents = generation_contents(&tx)?;
+    Ok(IndexGeneration { path, contents })
+}
+
+pub fn replace_index_generation(
+    destination: &Path,
+    expected: &IndexGeneration,
+    replacement: &IndexSnapshot,
+) -> Result<(), Box<dyn Error>> {
+    let path = existing_index_path(destination)?;
+    if path != expected.path {
+        return Err(io::Error::other("expected generation belongs to another index").into());
+    }
+    if replacement
+        .metadata
+        .contains_key("control_attestation_index_v1")
+        || replacement.metadata.contains_key("schema_version")
+    {
+        return Err(io::Error::other(
+            "index replacement cannot overwrite attestations or schema metadata",
+        )
+        .into());
+    }
+    let mut db = open_index_writer(&path)?;
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    require_checkpointed_schema(&tx)?;
+    if generation_contents(&tx)? != expected.contents {
+        return Err(io::Error::other("index generation changed before replacement").into());
+    }
+    write_rows(&tx, replacement)?;
     tx.commit()?;
+    Ok(())
+}
+
+fn existing_index_path(destination: &Path) -> io::Result<PathBuf> {
+    let (parent, name) = quiet_index_path(destination)?;
+    if !fs::symlink_metadata(destination)?.is_file() {
+        return Err(io::Error::other("index must be an ordinary file"));
+    }
+    Ok(parent.canonicalize()?.join(name))
+}
+
+fn generation_contents(db: &Connection) -> Result<GenerationContents, Box<dyn Error>> {
+    let mut statement = db.prepare("SELECT key, value FROM meta ORDER BY key")?;
+    let metadata: BTreeMap<String, String> = statement
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+    if metadata.get("schema_version").map(String::as_str) != Some(SCHEMA_VERSION) {
+        return Err(
+            io::Error::other("index schema metadata does not match the store schema").into(),
+        );
+    }
+    let nodes = generation_rows(db, "SELECT * FROM nodes ORDER BY id")?;
+    if nodes.is_empty() {
+        return Err(io::Error::other("index has no published generation").into());
+    }
+    Ok(GenerationContents {
+        metadata,
+        nodes,
+        edges: generation_rows(db, "SELECT * FROM edges ORDER BY id")?,
+        evidence: generation_rows(db, "SELECT * FROM evidence ORDER BY id")?,
+        claims: generation_rows(db, "SELECT * FROM claims ORDER BY id")?,
+    })
+}
+
+fn generation_rows(db: &Connection, sql: &str) -> rusqlite::Result<Vec<Vec<SqlValue>>> {
+    let mut statement = db.prepare(sql)?;
+    let columns = statement.column_count();
+    statement
+        .query_map([], |row| {
+            (0..columns).map(|column| row.get(column)).collect()
+        })?
+        .collect()
+}
+
+fn quiet_index_path(destination: &Path) -> io::Result<(&Path, &OsStr)> {
+    let parent = destination
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    if !fs::symlink_metadata(parent)?.is_dir() {
+        return Err(io::Error::other(
+            "index parent must be an ordinary directory",
+        ));
+    }
+    let name = destination
+        .file_name()
+        .ok_or_else(|| io::Error::other("index filename is missing"))?;
+    for extension in ["-wal", "-shm", "-journal"] {
+        let mut sidecar = name.to_os_string();
+        sidecar.push(extension);
+        match fs::symlink_metadata(parent.join(sidecar)) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+            Err(error) => return Err(error),
+            Ok(_) => return Err(io::Error::other("index staging sidecar exists")),
+        }
+    }
+    Ok((parent, name))
+}
+
+fn publish_new_index(
+    destination: &Path,
+    parent: &Path,
+    name: &OsStr,
+    snapshot: Option<&IndexSnapshot>,
+) -> Result<(), Box<dyn Error>> {
+    let staging = tempfile::tempdir_in(parent)?;
+    let prepared = staging.path().join(name);
+    create_checkpointed_index(&prepared, snapshot)?;
+    fs::hard_link(prepared, destination)?;
+    Ok(())
+}
+
+type SchemaEntry = (String, String, String, Option<String>);
+
+fn schema(db: &Connection) -> rusqlite::Result<Vec<SchemaEntry>> {
+    let mut statement = db.prepare(
+        "SELECT type, name, tbl_name, sql FROM sqlite_schema ORDER BY type, name, tbl_name",
+    )?;
+    statement
+        .query_map([], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })?
+        .collect()
+}
+
+fn write_into_pristine_index(
+    destination: &Path,
+    snapshot: &IndexSnapshot,
+) -> Result<(), Box<dyn Error>> {
+    let mut db = open_index_writer(destination)?;
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    require_checkpointed_schema(&tx)?;
+    let pristine: bool = tx.query_row(
+        "SELECT (SELECT COUNT(*) FROM meta) = 1
+            AND EXISTS (SELECT 1 FROM meta WHERE key = 'schema_version' AND value = ?1)
+            AND NOT EXISTS (SELECT 1 FROM nodes)
+            AND NOT EXISTS (SELECT 1 FROM edges)
+            AND NOT EXISTS (SELECT 1 FROM evidence)
+            AND NOT EXISTS (SELECT 1 FROM claims)
+            AND NOT EXISTS (SELECT 1 FROM task_frames)
+            AND NOT EXISTS (SELECT 1 FROM context_packs)",
+        [SCHEMA_VERSION],
+        |row| row.get(0),
+    )?;
+    if !pristine {
+        return Err(io::Error::new(io::ErrorKind::AlreadyExists, "index is not pristine").into());
+    }
+    write_rows(&tx, snapshot)?;
+    tx.commit()?;
+    Ok(())
+}
+
+fn open_index_writer(path: &Path) -> rusqlite::Result<Connection> {
+    let db = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )?;
+    db.busy_timeout(std::time::Duration::from_secs(1))?;
+    Ok(db)
+}
+
+fn require_checkpointed_schema(db: &Connection) -> Result<(), Box<dyn Error>> {
+    let mode: String = db.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
+    let expected = Connection::open_in_memory()?;
+    expected.execute_batch(SCHEMA_SQL)?;
+    if mode != "delete" || schema(db)? != schema(&expected)? {
+        return Err(io::Error::other("index is outside the checkpointed expected schema").into());
+    }
     Ok(())
 }
 
@@ -182,13 +415,22 @@ pub fn write_fresh_index(
     destination: &Path,
     snapshot: &IndexSnapshot,
 ) -> Result<(), Box<dyn Error>> {
+    create_checkpointed_index(destination, Some(snapshot))
+}
+
+fn create_checkpointed_index(
+    destination: &Path,
+    snapshot: Option<&IndexSnapshot>,
+) -> Result<(), Box<dyn Error>> {
     fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(destination)?;
     let mut db = Connection::open(destination)?;
     initialize(&db)?;
-    replace_index(&mut db, snapshot)?;
+    if let Some(snapshot) = snapshot {
+        replace_index(&mut db, snapshot)?;
+    }
     finish(&db)?;
     db.close().map_err(|(_, error)| error)?;
     Ok(())
@@ -274,6 +516,209 @@ mod tests {
         Ok(serde_json::from_str(include_str!(
             "../tests/fixtures/replacement.stdin"
         ))?)
+    }
+
+    #[test]
+    fn initializes_once_and_remains_eligible_for_first_index() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let database = directory.path().join("semctx.db");
+        initialize_pristine_index(&database)?;
+        let original = fs::read(&database)?;
+        assert!(initialize_pristine_index(&database).is_err());
+        assert_eq!(fs::read(&database)?, original);
+        assert_eq!(directory.path().read_dir()?.count(), 1);
+        write_initial_index(&database, &replacement_fixture()?[0])?;
+        assert_ne!(fs::read(&database)?, original);
+        Ok(())
+    }
+
+    #[test]
+    fn replacement_keeps_attestations_tasks_and_context_changes() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let database = directory.path().join("semctx.db");
+        let snapshots = replacement_fixture()?;
+        write_fresh_index(&database, &snapshots[0])?;
+        let db = Connection::open(&database)?;
+        db.execute_batch(
+            "INSERT INTO meta VALUES ('control_attestation_index_v1','attestations');
+             INSERT INTO task_frames VALUES ('existing','task','{}','date');",
+        )?;
+        let expected = capture_index_generation(&database)?;
+        db.execute_batch("INSERT INTO context_packs VALUES ('new','existing','{}','date');")?;
+        replace_index_generation(&database, &expected, &snapshots[1])?;
+        let updated = capture_index_generation(&database)?;
+        assert_eq!(
+            updated.metadata()["control_attestation_index_v1"],
+            "attestations"
+        );
+        assert_eq!(
+            updated.metadata()["marker"],
+            snapshots[1].metadata["marker"]
+        );
+        assert_eq!(
+            query(&db, "SELECT id FROM task_frames")?,
+            vec![json!({"id":"existing"})]
+        );
+        assert_eq!(
+            query(&db, "SELECT id FROM context_packs")?,
+            vec![json!({"id":"new"})]
+        );
+        assert!(replace_index_generation(&database, &expected, &snapshots[0]).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn replacement_refuses_fact_drift_and_rolls_back_insert_failure() -> Result<(), Box<dyn Error>>
+    {
+        let directory = tempfile::tempdir()?;
+        let database = directory.path().join("semctx.db");
+        let mut snapshots = replacement_fixture()?;
+        write_fresh_index(&database, &snapshots[0])?;
+        let db = Connection::open(&database)?;
+        let expected = capture_index_generation(&database)?;
+        db.execute_batch("UPDATE nodes SET name = 'concurrent writer';")?;
+        let changed = visible_index(&db)?;
+        assert!(replace_index_generation(&database, &expected, &snapshots[1]).is_err());
+        assert_eq!(visible_index(&db)?, changed);
+        let expected = capture_index_generation(&database)?;
+        snapshots[1].claims[0].authority = f64::NAN;
+        assert!(replace_index_generation(&database, &expected, &snapshots[1]).is_err());
+        assert_eq!(visible_index(&db)?, changed);
+        Ok(())
+    }
+
+    #[test]
+    fn publishes_first_index_from_absent_or_initialized_database() -> Result<(), Box<dyn Error>> {
+        let snapshots = replacement_fixture()?;
+        for initialized in [false, true] {
+            let directory = tempfile::tempdir()?;
+            let database = directory.path().join("semctx.db");
+            if initialized {
+                let db = Connection::open(&database)?;
+                initialize(&db)?;
+                finish(&db)?;
+            }
+            write_initial_index(&database, &snapshots[0])?;
+            let db = Connection::open(&database)?;
+            let published = visible_index(&db)?;
+            let mut expected = Connection::open_in_memory()?;
+            initialize(&expected)?;
+            replace_index(&mut expected, &snapshots[0])?;
+            assert_eq!(published, visible_index(&expected)?);
+            let checkpointed: String =
+                db.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
+            assert_eq!(checkpointed, "delete");
+            assert!(write_initial_index(&database, &snapshots[1]).is_err());
+            assert_eq!(visible_index(&db)?, published);
+            assert_eq!(directory.path().read_dir()?.count(), 1);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn simultaneous_replacements_cannot_both_claim_one_prior_generation()
+    -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let database = directory.path().join("semctx.db");
+        let mut snapshots = replacement_fixture()?;
+        write_fresh_index(&database, &snapshots[0])?;
+        let expected = capture_index_generation(&database)?;
+        snapshots[0]
+            .metadata
+            .insert("marker".into(), "different".into());
+        let barrier = std::sync::Barrier::new(2);
+        let write = |index: usize| {
+            barrier.wait();
+            replace_index_generation(&database, &expected, &snapshots[index]).is_ok()
+        };
+        let (first, second) = std::thread::scope(|scope| {
+            let first = scope.spawn(|| write(0));
+            let second = write(1);
+            (first.join().unwrap(), second)
+        });
+        assert_ne!(first, second, "exactly one replacement must succeed");
+        let winner = &snapshots[usize::from(second)];
+        let reference = directory.path().join("expected.db");
+        write_fresh_index(&reference, winner)?;
+        assert_eq!(
+            visible_index(&Connection::open(database)?)?,
+            visible_index(&Connection::open(reference)?)?
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn first_index_refuses_non_pristine_databases_and_sidecars() -> Result<(), Box<dyn Error>> {
+        let snapshots = replacement_fixture()?;
+        let variants = [
+            "INSERT INTO meta VALUES ('other', 'preserve')",
+            "UPDATE meta SET value='99' WHERE key='schema_version'",
+            "INSERT INTO task_frames VALUES ('id','task','{}','date')",
+            "INSERT INTO context_packs VALUES ('id','task','{}','date')",
+            "CREATE TABLE foreign_content (id INTEGER)",
+            "CREATE TRIGGER foreign_trigger AFTER INSERT ON nodes BEGIN DELETE FROM meta; END",
+        ];
+        for variant in variants {
+            let directory = tempfile::tempdir()?;
+            let database = directory.path().join("semctx.db");
+            let db = Connection::open(&database)?;
+            initialize(&db)?;
+            db.execute_batch(variant)?;
+            finish(&db)?;
+            drop(db);
+            let before = fs::read(&database)?;
+            assert!(
+                write_initial_index(&database, &snapshots[0]).is_err(),
+                "{variant}"
+            );
+            assert_eq!(fs::read(&database)?, before, "{variant}");
+        }
+        let directory = tempfile::tempdir()?;
+        let database = directory.path().join("semctx.db");
+        let sidecar = directory.path().join("semctx.db-journal");
+        fs::write(&sidecar, "foreign sidecar")?;
+        assert!(write_initial_index(&database, &snapshots[0]).is_err());
+        assert!(!database.exists());
+        assert_eq!(fs::read(&sidecar)?, b"foreign sidecar");
+        fs::remove_file(sidecar)?;
+        fs::write(&database, "foreign database")?;
+        assert!(write_initial_index(&database, &snapshots[0]).is_err());
+        assert_eq!(fs::read(&database)?, b"foreign database");
+        Ok(())
+    }
+
+    #[test]
+    fn simultaneous_first_writes_publish_one_complete_generation() -> Result<(), Box<dyn Error>> {
+        let snapshots = replacement_fixture()?;
+        for initialized in [false, true] {
+            let directory = tempfile::tempdir()?;
+            let database = directory.path().join("semctx.db");
+            if initialized {
+                let db = Connection::open(&database)?;
+                initialize(&db)?;
+                finish(&db)?;
+            }
+            let barrier = std::sync::Barrier::new(2);
+            let write = |index: usize| {
+                barrier.wait();
+                write_initial_index(&database, &snapshots[index]).is_ok()
+            };
+            let (first, second) = std::thread::scope(|scope| {
+                let first = scope.spawn(|| write(0));
+                let second = write(1);
+                (first.join().unwrap(), second)
+            });
+            assert_ne!(first, second, "exactly one first write must succeed");
+            let winner = usize::from(second);
+            let mut expected = Connection::open_in_memory()?;
+            initialize(&expected)?;
+            replace_index(&mut expected, &snapshots[winner])?;
+            assert_eq!(
+                visible_index(&Connection::open(&database)?)?,
+                visible_index(&expected)?
+            );
+        }
+        Ok(())
     }
 
     #[test]

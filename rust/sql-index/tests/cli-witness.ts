@@ -1,7 +1,7 @@
 import { discoverRepository } from "../../../packages/ts-analyzer/src/discovery";
 import assert from "node:assert/strict";
 import { Database } from "bun:sqlite";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -10,6 +10,7 @@ const checkout = process.argv[2]!;
 const native = process.argv[3]!;
 const storeModule = pathToFileURL(join(checkout, "packages/repository-store/src/index.ts")).href;
 const { loadConfig, SqliteRepositoryReader } = await import(storeModule);
+const { captureTrackedWorkingDiff, controlRepositoryIdentity } = await import(pathToFileURL(join(checkout, "packages/app-services/src/freshness.ts")).href);
 const { legacyTypeScriptAnalysisCompiler } = await import(pathToFileURL(join(checkout, "packages/ts-analyzer/src/analysis-compiler.ts")).href);
 const { canonicalJson } = await import(pathToFileURL(join(checkout, "packages/plane-a-internal/src/index.ts")).href);
 
@@ -88,14 +89,18 @@ for (const [scenario, files] of scenarios) {
     assert.ok(planeAJson && controlJson);
     const planeA = JSON.parse(planeAJson);
     const control = JSON.parse(controlJson);
-    const capture = {
-      ...JSON.parse(facts),
+    const acquired = JSON.parse(successful([native, "acquire", root]));
+    assert.deepEqual(acquired, {
       config,
       producer: legacyTypeScriptAnalysisCompiler.producerIdentity("typescript"),
       dialectVersion: legacyTypeScriptAnalysisCompiler.dialectVersion,
       files: discovery.files.map(({relPath, role, language, content}) => ({relPath, role, language: language ?? null, content})),
       candidates: discovery.candidates,
-    };
+      gitStatus: Array.from(Buffer.from(successful(["git", "--no-optional-locks", "status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all", "--ignore-submodules=none", "--", "."]))),
+      trackedPatch: Array.from(captureTrackedWorkingDiff(root)),
+      repositoryIdentity: controlRepositoryIdentity(root),
+    });
+    const capture = {...JSON.parse(facts), ...acquired};
     const sidecar = successful([native, "sidecar"], JSON.stringify(capture));
     assert.equal(sidecar, canonicalJson({sidecar: planeA.sidecar, sidecarDigest: planeA.sidecarDigest}) + "\n");
     const metadataCapture = {
@@ -127,6 +132,21 @@ for (const [scenario, files] of scenarios) {
       control_observed_hunks_v1: metadata.control_observed_hunks_v1,
     }));
     if (scenario === "tracked-migration") {
+      const configFile = join(root, ".semctx/config.json");
+      const originalConfig = readFileSync(configFile);
+      writeFileSync(configFile, JSON.stringify({...config, exclude: []}));
+      const customExclusions = run([native, "acquire", root]);
+      assert.notEqual(customExclusions.code, 0);
+      assert.equal(customExclusions.stdout, "");
+      writeFileSync(configFile, originalConfig);
+
+      const untrackedSource = join(root, "untracked.sql");
+      writeFileSync(untrackedSource, "CREATE TABLE untracked;");
+      const dirty = run([native, "acquire", root]);
+      assert.notEqual(dirty.code, 0);
+      assert.equal(dirty.stdout, "");
+      rmSync(untrackedSource);
+
       const malformed = JSON.parse(facts);
       malformed.facts[0].ordinal = 0;
       const refusedDatabase = join(temp, "refused.sqlite");

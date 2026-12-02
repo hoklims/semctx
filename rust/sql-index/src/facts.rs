@@ -33,7 +33,11 @@ impl From<io::Error> for Refusal {
     }
 }
 
-fn discover(root: &Path, directory: &Path, paths: &mut Vec<String>) -> Result<(), Refusal> {
+pub(crate) fn discover(
+    root: &Path,
+    directory: &Path,
+    paths: &mut Vec<String>,
+) -> Result<(), Refusal> {
     for entry in fs::read_dir(directory)? {
         let entry = entry?;
         let name = entry.file_name();
@@ -73,14 +77,13 @@ fn discover(root: &Path, directory: &Path, paths: &mut Vec<String>) -> Result<()
             }
             discover(root, &path, paths)?;
         } else if kind.is_file() {
-            if name.ends_with(".sql") {
-                paths.push(relative);
-            } else if [".ts", ".tsx", ".mts", ".cts", ".md", ".mdx"]
+            if [".ts", ".tsx", ".mts", ".cts", ".md", ".mdx"]
                 .iter()
                 .any(|suffix| name.ends_with(suffix))
             {
                 return Err(Refusal::Unsupported);
             }
+            paths.push(relative);
         }
     }
     Ok(())
@@ -109,10 +112,25 @@ pub(crate) fn discover_sql_facts(root: &Path) -> Result<Value, Refusal> {
         .file_name()
         .and_then(|leaf| leaf.to_str())
         .ok_or(Refusal::Unsupported)?;
-    let repository_id = format!("repo:{}", slugify(leaf));
     let mut paths = Vec::new();
     discover(root, root, &mut paths)?;
+    paths.retain(|path| path.ends_with(".sql"));
     paths.sort_by(|left, right| left.encode_utf16().cmp(right.encode_utf16()));
+    let files = paths.iter().map(|path| {
+        let contents = fs::read(root.join(path))?;
+        Ok((
+            path.as_str(),
+            String::from_utf8_lossy(&contents).into_owned(),
+        ))
+    });
+    extract(leaf, files)
+}
+
+pub(crate) fn extract<'a>(
+    leaf: &str,
+    files: impl IntoIterator<Item = Result<(&'a str, String), Refusal>>,
+) -> Result<Value, Refusal> {
+    let repository_id = format!("repo:{}", slugify(leaf));
     let tables = sql_regex(
         r#"(?i-u:create)<ws>+(?i-u:table)<ws>+(?:(?i-u:if)<ws>+(?i-u:not)<ws>+(?i-u:exists)<ws>+)?["'\x60]?([A-Za-z0-9_]+)["'\x60]?"#,
     );
@@ -122,9 +140,10 @@ pub(crate) fn discover_sql_facts(root: &Path) -> Result<Value, Refusal> {
     let trim = sql_regex(r"^<ws>+|<ws>+$");
     let mut facts = Vec::new();
     let mut invariant_names = BTreeMap::<String, String>::new();
-    for path in &paths {
-        let contents = fs::read(root.join(path))?;
-        let content = String::from_utf8_lossy(&contents);
+    let mut paths = Vec::new();
+    for file in files {
+        let (path, content) = file?;
+        paths.push(path);
         let id = format!("mig:{path}");
         let tables = tables
             .captures_iter(&content)

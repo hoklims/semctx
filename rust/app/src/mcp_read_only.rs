@@ -1,4 +1,5 @@
 use std::ffi::OsStr;
+use std::io::{self, Read};
 use std::path::Path;
 
 use serde_json::{Value, json};
@@ -11,34 +12,40 @@ pub(crate) fn dispatch(operation: &OsStr, root: &Path, request: &OsStr) -> Value
 }
 
 fn dispatch_read(operation: &OsStr, root: &Path, request: &OsStr) -> Option<Value> {
-    let request = serde_json::from_str::<Value>(request.to_str()?).ok()?;
+    const MAX_OBSERVATION_BYTES: u64 = 512 * 1024;
+    let request = if operation == "cli_compatibility" && request == "--stdin" {
+        let mut bytes = Vec::new();
+        io::stdin()
+            .take(MAX_OBSERVATION_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .ok()?;
+        if bytes.len() as u64 > MAX_OBSERVATION_BYTES {
+            return None;
+        }
+        serde_json::from_slice::<Value>(&bytes).ok()?
+    } else {
+        serde_json::from_str::<Value>(request.to_str()?).ok()?
+    };
     if !request.is_object() {
         return None;
     }
     match operation.to_str()? {
+        "cli_compatibility" => project_cli_compatibility(&request),
         "semantic_check" => {
             let (report, _) = crate::semantic_check::check_at(root)?;
             serde_json::from_str(&report).ok()
         }
-        "control_status" => {
-            let status = unavailable_report("status", root)?;
-            let explanation = status["explanation"].get(0)?;
-            Some(json!({
-                "schemaVersion": status["schemaVersion"],
-                "kind": status["kind"],
-                "basis": status["basis"],
-                "verdict": status["verdict"],
-                "canRunHighRiskControl": status["canRunHighRiskControl"],
-                "reasons": status["reasons"],
-                "freshnessSeal": status["freshnessSeal"],
-                "explanation": [{
-                    "reason": explanation["reason"],
-                    "code": explanation["code"],
-                    "detail": explanation["detail"],
-                    "remedy": explanation["remedy"]
-                }]
-            }))
-        }
+        "control_status" => unavailable_control_status(root),
+        "preview_control_status" => semctx_git_observation::within_isolated_process_group(|| {
+            unavailable_control_status(root).or_else(|| crate::index_read::mcp_status(root))
+        })
+        .ok()?,
+        "preview_index_health" => semctx_git_observation::within_isolated_process_group(|| {
+            let health = unavailable_report("index-health", root)
+                .or_else(|| crate::index_read::mcp_index_health(root))?;
+            semctx_index_health_projection::project_index_health_data(health, request).ok()
+        })
+        .ok()?,
         "index_health" => {
             let health = unavailable_report("index-health", root)?;
             semctx_index_health_projection::project_index_health_data(health, request)
@@ -50,6 +57,26 @@ fn dispatch_read(operation: &OsStr, root: &Path, request: &OsStr) -> Option<Valu
     }
 }
 
+fn unavailable_control_status(root: &Path) -> Option<Value> {
+    let status = unavailable_report("status", root)?;
+    let explanation = status["explanation"].get(0)?;
+    Some(json!({
+        "schemaVersion": status["schemaVersion"],
+        "kind": status["kind"],
+        "basis": status["basis"],
+        "verdict": status["verdict"],
+        "canRunHighRiskControl": status["canRunHighRiskControl"],
+        "reasons": status["reasons"],
+        "freshnessSeal": status["freshnessSeal"],
+        "explanation": [{
+            "reason": explanation["reason"],
+            "code": explanation["code"],
+            "detail": explanation["detail"],
+            "remedy": explanation["remedy"]
+        }]
+    }))
+}
+
 fn unavailable_report(command: &str, root: &Path) -> Option<Value> {
     let report = crate::readiness::unavailable_report(&[
         command.into(),
@@ -58,4 +85,204 @@ fn unavailable_report(command: &str, root: &Path) -> Option<Value> {
         root.as_os_str().into(),
     ])?;
     serde_json::from_str(&report).ok()
+}
+
+fn project_cli_compatibility(request: &Value) -> Option<Value> {
+    let required = request["requiredVersion"].as_str()?;
+    let observation = request["observation"].as_object()?;
+    let kind = observation.get("kind")?.as_str()?;
+    let (found, version, compatible, reason) = match kind {
+        "not_found" => (false, None, false, "CLI_NOT_FOUND"),
+        "lookup_failed" => (false, None, false, "CLI_PROBE_FAILED"),
+        "probe_failed" => (true, None, false, "CLI_PROBE_FAILED"),
+        "execution" => {
+            let timed_out = observation.get("timedOut")?.as_bool()?;
+            let stdout = observation.get("stdout")?.as_str()?;
+            let status = observation.get("exitCode")?;
+            if !status.is_null() && status.as_i64().is_none() {
+                return None;
+            }
+            if timed_out {
+                (true, None, false, "CLI_PROBE_TIMEOUT")
+            } else if status.as_i64() != Some(0) {
+                (true, None, false, "CLI_PROBE_FAILED")
+            } else {
+                let version = stdout.trim_matches(ecmascript_trim_character);
+                if !valid_version(version) {
+                    (true, None, false, "CLI_VERSION_MALFORMED")
+                } else if version == required {
+                    (true, Some(version), true, "CLI_VERSION_COMPATIBLE")
+                } else {
+                    (true, Some(version), false, "CLI_VERSION_MISMATCH")
+                }
+            }
+        }
+        _ => return None,
+    };
+    Some(json!({
+        "schemaVersion": 1,
+        "kind": "cli_compatibility",
+        "found": found,
+        "version": version,
+        "requiredVersion": required,
+        "compatible": compatible,
+        "reason": reason,
+        "upgradeCommand": format!("bun install -g semctx@{required}")
+    }))
+}
+
+fn ecmascript_trim_character(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{0009}'..='\u{000d}' | '\u{0020}' | '\u{00a0}' | '\u{1680}' |
+        '\u{2000}'..='\u{200a}' | '\u{2028}' | '\u{2029}' | '\u{202f}' |
+        '\u{205f}' | '\u{3000}' | '\u{feff}'
+    )
+}
+
+fn valid_version(version: &str) -> bool {
+    let release = match version.split_once('+') {
+        Some((release, build)) if build.split('.').all(valid_identifier) => release,
+        Some(_) => return false,
+        None => version,
+    };
+    let core = match release.split_once('-') {
+        Some((core, prerelease))
+            if prerelease.split('.').all(|identifier| {
+                valid_identifier(identifier)
+                    && (!identifier.bytes().all(|byte| byte.is_ascii_digit())
+                        || valid_numeric(identifier))
+            }) =>
+        {
+            core
+        }
+        Some(_) => return false,
+        None => release,
+    };
+    let mut parts = core.split('.');
+    (0..3).all(|_| parts.next().is_some_and(valid_numeric)) && parts.next().is_none()
+}
+
+fn valid_identifier(identifier: &str) -> bool {
+    !identifier.is_empty()
+        && identifier
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+}
+
+fn valid_numeric(number: &str) -> bool {
+    !number.is_empty()
+        && (number.len() == 1 || !number.starts_with('0'))
+        && number.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::project_cli_compatibility;
+    use serde_json::json;
+
+    #[test]
+    fn projects_cli_compatibility_without_exposing_an_executable_path() {
+        let project = |observation| {
+            project_cli_compatibility(&json!({"requiredVersion":"0.4.5","observation":observation}))
+        };
+        let observed = |stdout: &str, exit_code, timed_out| json!({"kind":"execution","stdout":stdout,"exitCode":exit_code,"timedOut":timed_out});
+        for (observation, found, version, compatible, reason) in [
+            (
+                json!({"kind":"not_found"}),
+                false,
+                None,
+                false,
+                "CLI_NOT_FOUND",
+            ),
+            (
+                json!({"kind":"lookup_failed"}),
+                false,
+                None,
+                false,
+                "CLI_PROBE_FAILED",
+            ),
+            (
+                json!({"kind":"probe_failed"}),
+                true,
+                None,
+                false,
+                "CLI_PROBE_FAILED",
+            ),
+            (
+                observed("0.4.5", Some(7), false),
+                true,
+                None,
+                false,
+                "CLI_PROBE_FAILED",
+            ),
+            (
+                observed("", None, true),
+                true,
+                None,
+                false,
+                "CLI_PROBE_TIMEOUT",
+            ),
+            (
+                observed("\u{feff}\u{a0}0.4.5\u{2028}", Some(0), false),
+                true,
+                Some("0.4.5"),
+                true,
+                "CLI_VERSION_COMPATIBLE",
+            ),
+            (
+                observed("184467440737095516160.1.0-rc.2+local", Some(0), false),
+                true,
+                Some("184467440737095516160.1.0-rc.2+local"),
+                false,
+                "CLI_VERSION_MISMATCH",
+            ),
+            (
+                observed("01.1.0", Some(0), false),
+                true,
+                None,
+                false,
+                "CLI_VERSION_MALFORMED",
+            ),
+            (
+                observed("1.1.0-01", Some(0), false),
+                true,
+                None,
+                false,
+                "CLI_VERSION_MALFORMED",
+            ),
+            (
+                observed("1.1.0\n2.2.0", Some(0), false),
+                true,
+                None,
+                false,
+                "CLI_VERSION_MALFORMED",
+            ),
+            (
+                observed("\u{0085}0.4.5", Some(0), false),
+                true,
+                None,
+                false,
+                "CLI_VERSION_MALFORMED",
+            ),
+        ] {
+            assert_eq!(
+                project(observation),
+                Some(json!({
+                    "schemaVersion": 1,
+                    "kind": "cli_compatibility",
+                    "found": found,
+                    "version": version,
+                    "requiredVersion": "0.4.5",
+                    "compatible": compatible,
+                    "reason": reason,
+                    "upgradeCommand": "bun install -g semctx@0.4.5",
+                }))
+            );
+        }
+        assert!(project(json!({"kind":"unknown"})).is_none());
+        assert!(
+            project(json!({"kind":"execution","stdout":0,"exitCode":0,"timedOut":false})).is_none()
+        );
+    }
 }

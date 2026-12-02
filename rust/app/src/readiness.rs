@@ -1,31 +1,14 @@
+use semctx_cli_args::parse_args;
 use serde_json::json;
 use std::ffi::OsString;
 use std::fs;
 use std::io::ErrorKind;
-use std::path::{Component, Path, Prefix};
+use std::path::{Component, Path, PathBuf, Prefix};
 
 const UNSEALED: &str = "UNSEALED";
 
 pub fn unavailable_report(args: &[OsString]) -> Option<String> {
-    let (command, root) = match args {
-        [command, format] if format == "--json" => (command, Path::new(".")),
-        [command, format, root_flag, root] if format == "--json" && root_flag == "--root" => {
-            let root = root.to_str()?;
-            if root.starts_with('-') || root.is_empty() {
-                return None;
-            }
-            (command, Path::new(root))
-        }
-        _ => return None,
-    };
-    let kind = match command.to_str()? {
-        "status" => ReportKind::Status,
-        "index-health" => ReportKind::IndexHealth,
-        _ => return None,
-    };
-    if !ordinary_path(root) || !fs::metadata(root).ok()?.is_dir() {
-        return None;
-    }
+    let (kind, root) = request(args)?;
     let workspace = root.join(".semctx");
     let state = match fs::symlink_metadata(&workspace) {
         Err(error) if error.kind() == ErrorKind::NotFound => WorkspaceState::Uninitialized,
@@ -35,6 +18,43 @@ pub fn unavailable_report(args: &[OsString]) -> Option<String> {
         _ => return None,
     };
     kind.render(state)
+}
+
+pub(crate) fn malformed_workspace(args: &[OsString]) -> Option<PathBuf> {
+    let (_, root) = request(args)?;
+    let workspace = root.components().collect::<PathBuf>().join(".semctx");
+    let metadata = fs::symlink_metadata(&workspace).ok()?;
+    if metadata.is_file() {
+        return Some(workspace);
+    }
+    None
+}
+
+fn request(args: &[OsString]) -> Option<(ReportKind, &Path)> {
+    let tokens = args
+        .iter()
+        .map(|arg| arg.to_str())
+        .collect::<Option<Vec<_>>>()?;
+    let parsed = parse_args(&tokens);
+    let kind = match parsed.positionals() {
+        ["status"] => ReportKind::Status,
+        ["index-health"] => ReportKind::IndexHealth,
+        _ => return None,
+    };
+    if !parsed.flag_bool("json")
+        || parsed
+            .flags()
+            .iter()
+            .any(|(flag, _)| !matches!(*flag, "json" | "root" | "version"))
+    {
+        return None;
+    }
+    let root = match parsed.flag_string("root") {
+        Some(path) if path.starts_with('-') || path.is_empty() => return None,
+        Some(path) => Path::new(path),
+        None => Path::new("."),
+    };
+    (ordinary_path(root) && fs::metadata(root).ok()?.is_dir()).then_some((kind, root))
 }
 
 fn configured_without_index(workspace: &Path) -> bool {

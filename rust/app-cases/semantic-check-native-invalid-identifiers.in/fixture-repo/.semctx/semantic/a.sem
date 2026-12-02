@@ -1,0 +1,4 @@
+goal decision.release
+  statement: Kind mismatch
+invariant invariant.BAD!
+  statement: Invalid slug
