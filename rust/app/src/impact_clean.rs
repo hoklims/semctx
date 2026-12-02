@@ -397,7 +397,7 @@ fn observe_empty_python_impact(root: &Path, source: &Source<'_>) -> Option<Value
     let observed = index_read::observe_python_index(root, &version).ok()?;
     let seal = &observed.status["freshnessSeal"];
     let head = seal["headAtCapture"].as_str()?;
-    if !observed.baseline_present
+    if observed.baseline.is_none()
         || observed.status["verdict"] != "FRESH"
         || observed.status["canRunHighRiskControl"] != true
         || seal["workingDiffHash"] != index_read::CLEAN_WORKING_DIFF

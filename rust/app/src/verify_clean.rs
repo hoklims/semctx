@@ -128,7 +128,10 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
             {
                 return None;
             }
-            return python::record_direct(&anchor, format, fail_on);
+            let display_root = args
+                .flag_string("root")
+                .map_or_else(|| anchor.root_path(), Path::new);
+            return python::record_direct(&anchor, display_root, format, fail_on);
         }
     }
     let root = match args.flag_string("root") {

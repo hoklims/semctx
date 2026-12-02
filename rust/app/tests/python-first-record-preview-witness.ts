@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { serializeControlReport } from "../../../packages/control-model/src/canonical";
 import { canonicalJson, digestCanonical } from "../../../packages/plane-a-internal/src/index";
+import { compareRepeatedPythonRecord } from "./python-repeat-record-witness";
 
 const native = process.argv[2];
 assert(native !== undefined && isAbsolute(native), "expected the absolute path to the installed native CLI");
@@ -170,7 +171,6 @@ try {
   assert.equal(object(object(nativeIndex["verification"])["report"])["verdict"], "PASS");
   const existingDatabase = readFileSync(databasePath);
   assert.match(runNative(rebuild, 1).stderr, /first Python index requires workspace containing only config/u);
-  assert.match(runNative(direct, 1).stderr, /first Python evidence requires an absent verification baseline/u);
   assert.deepEqual(readFileSync(databasePath), existingDatabase);
   assert.equal(readFileSync(statePath, "utf8"), nativeEvidence.bytes);
   readback();
@@ -186,6 +186,7 @@ try {
   sameRecoveryAtClock(bunIndex, bunDatabase, nativeEvidence.clock);
   compare(nativeIndex, bunIndex);
   compare(nativeDatabase, bunDatabase);
+  compareRepeatedPythonRecord(workspace, runNative, reference);
   readback();
   readImpact();
 

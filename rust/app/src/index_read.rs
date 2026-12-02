@@ -931,7 +931,7 @@ pub(crate) struct PythonIndexObservation {
     #[cfg(all(unix, feature = "python-index-first-record-preview"))]
     pub(crate) semantic_input_hash: String,
     #[cfg(all(unix, feature = "python-index-first-record-preview"))]
-    pub(crate) baseline_present: bool,
+    pub(crate) baseline: Option<Vec<u8>>,
 }
 
 #[cfg(all(any(unix, windows), feature = "python-index-preview"))]
@@ -993,7 +993,7 @@ pub(crate) fn observe_python_index(
         #[cfg(all(unix, feature = "python-index-first-record-preview"))]
         semantic_input_hash,
         #[cfg(all(unix, feature = "python-index-first-record-preview"))]
-        baseline_present: baseline.is_some(),
+        baseline,
     })
 }
 

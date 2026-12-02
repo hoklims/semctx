@@ -113,7 +113,7 @@ pub(crate) fn record_current(
     before: &(Value, Vec<u8>),
     recovered_seal: Option<&Value>,
 ) -> Result<semctx_verify_diff::LegacyVerification, Box<dyn std::error::Error>> {
-    let prepared = prepare_record(anchor, before, recovered_seal)?;
+    let prepared = prepare_record(anchor, before, recovered_seal, None)?;
     publish_prepared(anchor, &prepared.input)?;
     Ok(prepared.verification)
 }
@@ -131,6 +131,7 @@ fn prepare_record(
     anchor: &semctx_index_write::FirstIndexWorkspace,
     before: &(Value, Vec<u8>),
     recovered_seal: Option<&Value>,
+    incumbent: Option<&semctx_verification_state_native::PriorBaseline>,
 ) -> Result<PreparedRecord, Box<dyn std::error::Error>> {
     use semctx_verification_state_native::{
         capture_recordable_git_observation, fingerprint_verification_source,
@@ -142,7 +143,8 @@ fn prepare_record(
     }
     let version = index_read::tool_version().ok_or("missing application version")?;
     let indexed = index_read::observe_python_index(root, &version)?;
-    if indexed.baseline_present
+    if indexed.baseline.as_deref()
+        != incumbent.map(semctx_verification_state_native::PriorBaseline::bytes)
         || indexed.inputs.git != before.0
         || recovered_seal.is_some_and(|seal| indexed.status["freshnessSeal"] != *seal)
     {
@@ -184,17 +186,17 @@ fn prepare_record(
 #[cfg(feature = "python-index-first-record-preview")]
 pub(super) fn record_direct(
     anchor: &semctx_index_write::FirstIndexWorkspace,
+    display_root: &Path,
     format: Format,
     fail_on: &str,
 ) -> Option<Outcome> {
     let root = anchor.root_path();
     let before = semctx_verification_state_native::capture_recordable_git_observation(root).ok()?;
-    let path = root.join(".semctx/verification-state.json");
-    if std::fs::symlink_metadata(&path).is_ok() {
-        return Some(Outcome::WriteFailed(std::io::Error::other(
-            "first Python evidence requires an absent verification baseline",
-        )));
-    }
+    let incumbent = match semctx_verification_state_native::capture_baseline(root) {
+        Ok(prior) => Some(prior),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Some(Outcome::WriteFailed(error)),
+    };
     if std::fs::symlink_metadata(root.join(".semctx/semctx.db"))
         .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
     {
@@ -210,7 +212,7 @@ pub(super) fn record_direct(
             exit: 1,
         });
     }
-    let prepared = match prepare_record(anchor, &before, None) {
+    let prepared = match prepare_record(anchor, &before, None, incumbent.as_ref()) {
         Ok(prepared) => prepared,
         Err(error) => {
             return Some(Outcome::WriteFailed(std::io::Error::other(
@@ -218,13 +220,16 @@ pub(super) fn record_direct(
             )));
         }
     };
-    let recorded_line = matches!(format, Format::Text).then(|| {
-        index_read::paint(
+    let recorded_line = if matches!(format, Format::Text) {
+        let path = super::recorded_state_output_path(display_root)?;
+        Some(index_read::paint(
             &format!("recorded verification state -> {}", path.display()),
             2,
             index_read::color_enabled(),
-        )
-    });
+        ))
+    } else {
+        None
+    };
     let outcome = render(
         prepared.verification.report,
         prepared.verification.impacted_nodes,
@@ -232,7 +237,13 @@ pub(super) fn record_direct(
         fail_on,
         recorded_line,
     )?;
-    Some(match publish_prepared(anchor, &prepared.input) {
+    let publication = match incumbent {
+        Some(prior) => anchor.current_workspace().and_then(|_| {
+            semctx_verification_state_native::replace_baseline(root, &prior, &prepared.input)
+        }),
+        None => publish_prepared(anchor, &prepared.input),
+    };
+    Some(match publication {
         Ok(()) => outcome,
         Err(error) => Outcome::WriteFailed(error),
     })
