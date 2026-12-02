@@ -463,9 +463,17 @@ jobs:
             bun rust/app/tests/semantic-handoff-first-windows-witness.ts "$GITHUB_WORKSPACE/rust/app/target/debug/semctx.exe" "$native_cli"
           fi
           bun rust/app/tests/typescript-read-witness.ts "$native_cli"
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        if: runner.os == 'macOS' && runner.arch == 'ARM64'
+        with:
+          node-version: "22.12.0"
+          architecture: arm64
+          package-manager-cache: false
       - name: Exercise installed native Codex and Claude plugins offline
         if: runner.os == 'macOS' && runner.arch == 'ARM64'
         run: |
+          test "$(node --version)" = v22.12.0
+          test "$(node -p 'process.platform + "-" + process.arch')" = darwin-arm64
           codex_version=$(node -p 'require("./compatibility.json").hosts.codex.version')
           claude_version=$(node -p 'require("./compatibility.json").hosts.claude.version')
           probe=$(mktemp -d /tmp/semctx-codex-preview.XXXXXX)
