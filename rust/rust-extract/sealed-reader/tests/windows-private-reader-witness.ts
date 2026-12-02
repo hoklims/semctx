@@ -9,19 +9,20 @@ import { createGlobSelectionConfig } from "../../../../packages/core/src/index";
 import { initWorkspace } from "../../../../packages/repository-store/src/index";
 
 const [candidate, mode, ...extra] = process.argv.slice(2);
-assert(candidate && (mode === undefined || mode === "--first-index") && extra.length === 0,
-  "Pass the private observer .exe [--first-index]");
+assert(candidate && (mode === undefined || mode === "--first-index" || mode === "--status-app") && extra.length === 0,
+  "Pass the private observer/app .exe [--first-index | --status-app]");
 assert.equal(process.platform, "win32");
 assert.equal(process.arch, "x64");
 assert.equal(Bun.version, "1.4.3");
 const binary = realpathSync.native(candidate);
-assert.equal(basename(binary), "semctx-rust-markdown-observe.exe");
+const appStatus = mode === "--status-app";
+assert.equal(basename(binary), appStatus ? "semctx.exe" : "semctx-rust-markdown-observe.exe");
 const git = Bun.which("git");
 assert(git);
 const gitPath = dirname(git);
 assert.equal(Bun.which("bun", { PATH: gitPath }), null);
 const scratch = realpathSync.native(mkdtempSync(join(tmpdir(), "semctx-rust-mdx-windows-")));
-const root = join(scratch, "fixture");
+const root = join(scratch, "source-parent", "fixture");
 const cli = resolve(import.meta.dir, "../../../../apps/cli/src/index.ts");
 const clock = resolve(import.meta.dir, "clock.mjs");
 const env = Object.fromEntries(Object.entries(process.env)
@@ -114,7 +115,7 @@ try {
     writeFileSync(sourcePath, priorSource);
     invokeGit("update-index", "--refresh");
     const beforeWrite = tree(root);
-    const observed = run(binary, index, 0);
+    const observed = run(binary, ["--index-first", "."], 0);
     assert.equal(observed.stderr, "");
     const report: unknown = JSON.parse(observed.stdout);
     const capture = z.object({
@@ -153,49 +154,79 @@ try {
     const recordedState = z.object({
       version: z.literal(3), recordedAt: z.literal(indexedAt), verdict: z.literal("PASS"),
     });
-    const status = () => z.object({
-      verdict: z.literal("FRESH"),
-      freshnessSeal: z.object({ repositoryRoot: z.string(), indexedAt: z.literal(indexedAt) }).passthrough(),
-    }).parse(JSON.parse(run(process.execPath, [cli, "status", "--json"], 0).stdout)).freshnessSeal;
+    const statusArgs = appStatus ? ["status", "--rust-index-preview", "--json", "--root", root] : [root];
     const compareRead = () => {
-      const expected = status();
-      assert(win32.isAbsolute(expected.repositoryRoot));
-      assert.equal(realpathSync.native(expected.repositoryRoot), realpathSync.native(root));
+      const expected = run(process.execPath, [cli, "status", "--json"], 0);
+      const seal = z.object({
+        verdict: z.literal("FRESH"),
+        freshnessSeal: z.object({ repositoryRoot: z.string(), indexedAt: z.literal(indexedAt) }).passthrough(),
+      }).parse(JSON.parse(expected.stdout)).freshnessSeal;
+      assert(win32.isAbsolute(seal.repositoryRoot));
+      assert.equal(realpathSync.native(seal.repositoryRoot), realpathSync.native(root));
       const before = tree(root);
-      const observed = run(binary, [root], 0);
-      assert.equal(observed.stderr, "");
-      assert.deepEqual(JSON.parse(observed.stdout), expected);
+      const observed = run(binary, statusArgs, 0);
+      assert.equal(observed.stderr, expected.stderr);
+      if (appStatus) {
+        assert.equal(observed.stdout, expected.stdout);
+        const implicit = run(binary, statusArgs.slice(0, -2), 0);
+        assert.deepEqual(implicit, observed);
+      } else {
+        assert.deepEqual(JSON.parse(observed.stdout), seal);
+      }
       assert.deepEqual(tree(root), before);
     };
-    const checkRefusal = (args: string[], expected: RegExp) => {
+    const checkRefusal = (args: string[], expected: RegExp, exit = 1) => {
       const before = tree(root);
-      const refused = run(binary, args, 1);
+      const refused = run(binary, args, exit);
       assert.equal(refused.stdout, "");
       assert.match(refused.stderr, expected);
       assert.deepEqual(tree(root), before);
     };
     run(process.execPath, ["--preload", clock, cli, "index", "--json"], 0, fixedClock);
     compareRead();
-    checkRefusal(["--index-first", root], /expected <repository>/);
-    checkRefusal(["--record", root], /expected <repository>/);
+    if (appStatus) {
+      const db = join(root, ".semctx", "semctx.db");
+      const alias = join(scratch, "alias-status");
+      symlinkSync(dirname(root), alias, "junction");
+      checkRefusal([...statusArgs.slice(0, -1), join(alias, basename(root))], /ordinary local path/);
+      checkRefusal(["index", "--rust-index-preview", "--json"], /expected status/, 2);
+      checkRefusal([...statusArgs, "--record"], /expected status/, 2);
+      checkRefusal(statusArgs.filter(arg => arg !== "--json"), /expected status/, 2);
+      for (const suffix of ["-wal", "-shm", "-journal"]) {
+        writeFileSync(db + suffix, "occupied");
+        checkRefusal(statusArgs, /ActiveSidecars/);
+        rmSync(db + suffix);
+      }
+      const originalDb = readFileSync(db);
+      {
+        using database = new Database(db);
+        database.run("UPDATE nodes SET name = 'changed' WHERE kind = 'repository'");
+      }
+      checkRefusal(statusArgs, /persisted repository graph does not match/);
+      writeFileSync(db, originalDb);
+      compareRead();
+    } else {
+      checkRefusal(["--index-first", root], /expected <repository>/);
+      checkRefusal(["--record", root], /expected <repository>/);
+    }
     run(process.execPath, ["--preload", clock, cli, "index", "--record", "--json"], 0, fixedClock);
     const bytes = readFileSync(state);
     recordedState.parse(JSON.parse(bytes.toString()));
     compareRead();
     writeFileSync(state, "{");
-    checkRefusal([root], /invalid|expected|EOF/i);
+    checkRefusal(statusArgs, /invalid|expected|EOF/i);
     writeFileSync(state, bytes);
     run(process.execPath, ["--preload", clock, cli, "verify", "diff", "--record", "--json"], 0,
       { ...env, SEMCTX_FIXTURE_CAPTURED_AT: "2026-03-04T05:06:08.000Z" });
-    checkRefusal([root], /differs from independently verified generation/);
+    checkRefusal(statusArgs, /differs from independently verified generation/);
     writeFileSync(state, bytes);
     const changed = join(root, "docs", "use.mdx");
     writeFileSync(changed, "# Changed\n");
     const dirty = tree(root);
-    const refused = run(binary, [root], 1);
+    const refused = run(binary, statusArgs, 1);
     assert.equal(refused.stdout, "");
     assert.deepEqual(tree(root), dirty);
-    console.log("Windows x64: exact absent and v3 Rust/MDX seals, recorded-state and changed-source refusals, no effects");
+    console.log(`Windows x64: exact absent and v3 Rust/MDX ${appStatus ? "status" : "seals"}, refusals without effects`);
   }
 } finally {
   rmSync(scratch, { recursive: true, force: true });

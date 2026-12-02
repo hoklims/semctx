@@ -1,11 +1,23 @@
+#[cfg(unix)]
 use std::ffi::OsString;
 use std::path::Path;
 
-use crate::{index_read, verify_clean};
+use crate::index_read;
+#[cfg(unix)]
+use crate::verify_clean;
+#[cfg(unix)]
 use semctx_cli_args::{FlagValue, parse_args};
+#[cfg(unix)]
 use semctx_index_health_projection::project_index_health_data;
+#[cfg(unix)]
 use serde_json::json;
 
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+pub(crate) use windows::run;
+
+#[cfg(unix)]
 pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     let utf8 = args
         .iter()
@@ -109,6 +121,7 @@ fn status(root: &Path, version: &str, as_json: bool) -> i32 {
     code
 }
 
+#[cfg(unix)]
 fn health(root: &Path, version: &str, as_json: bool, summary: bool) -> i32 {
     fn report(
         root: &Path,
@@ -148,6 +161,7 @@ fn health(root: &Path, version: &str, as_json: bool, summary: bool) -> i32 {
     }
 }
 
+#[cfg(unix)]
 fn verification(parsed: &semctx_cli_args::ParsedArgs<'_>) -> i32 {
     let flags_valid = parsed.flags().iter().all(|(name, value)| match *name {
         "json" | "strict" | "rust-index-preview" => *value == FlagValue::Present,
