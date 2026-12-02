@@ -203,6 +203,28 @@ try {
   }
   const read = runNative("verify", "diff", "--json");
   assert.deepEqual(read, reference("verify", "diff", "--json"));
+  const recorded = bytes();
+  const status = reference("status", "--json");
+  assert.match(status.stdout, /"verdict":\s*"DIRTY_KNOWN"/u);
+  const health = reference("index-health", "--json");
+  assert.equal(health.exit, 2, health.stderr + health.stdout);
+  assert.match(health.stdout, /"status":\s*"partial"/u);
+  for (const command of [
+    ["status"], ["status", "--json"], ["index-health"], ["index-health", "--json"],
+    ["index-health", "--json", "--summary"],
+  ]) {
+    assert.deepEqual(runNative(...command), reference(...command), command.join(" "));
+    assert.deepEqual(bytes(), recorded);
+  }
+  writeFileSync(source, replacement + "\n# Further ordinary source change\n");
+  for (const command of ["status", "index-health"]) {
+    const refused = runNative(command, "--json");
+    assert.equal(refused.exit, 2, refused.stderr + refused.stdout);
+    assert.equal(refused.stdout, "");
+    assert.match(refused.stderr, /outside native preview scope/u);
+    assert.deepEqual(bytes(), recorded);
+  }
+  writeFileSync(source, replacement);
   restore(incumbent);
   const expected = normalize(reference("index", "--record", "--json"));
   assert.equal(canonicalJson(actual), canonicalJson(expected));

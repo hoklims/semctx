@@ -933,9 +933,15 @@ fn assess_sql(root: &Path, tool_version: &str) -> Result<(Value, Value), Failure
 
 #[cfg(all(any(unix, windows), feature = "python-index-preview"))]
 fn assess_python(root: &Path, tool_version: &str) -> Result<(Value, Value), Failure> {
-    observe_python_index(root, tool_version)
+    let assessment = observe_python_index(root, tool_version)
         .map(|observation| (observation.status, observation.plane))
-        .or_else(|_| assess_python_prior_head(root, tool_version))
+        .or_else(|_| assess_python_prior_head(root, tool_version));
+    #[cfg(all(unix, feature = "python-index-first-record-preview"))]
+    let assessment = assessment.or_else(|_| {
+        observe_python_replacement(root, tool_version)
+            .map(|observation| (observation.status, observation.plane))
+    });
+    assessment
 }
 
 #[cfg(all(any(unix, windows), feature = "python-index-preview"))]
