@@ -38,12 +38,14 @@ function capture() {
   return { json, markdown, normalize };
 }
 function snapshot() {
-  return [".semctx/config.json",".semctx/semctx.db",".semctx/verification-state.json",".gitignore"].map(name => {
+  const gitStatus = command(["git", "--no-optional-locks", "status", "--porcelain=v1", "--untracked-files=all"]);
+  equal(gitStatus.code, 0, gitStatus.err);
+  return [gitStatus.out, ...[".semctx/config.json",".semctx/semctx.db",".semctx/verification-state.json",".gitignore"].map(name => {
     const path = join(root, name);
     if (!existsSync(path)) return null;
     const stat = lstatSync(path);
     return [readFileSync(path),stat.ino,stat.mtimeMs];
-  });
+  })];
 }
 try {
   git("init","-q");
@@ -62,16 +64,25 @@ try {
       equal(JSON.parse(readFileSync(join(workspace,"verification-state.json"),"utf8")).verdict,"PASS");
     }
     const before = snapshot();
-    for (const output of [[],["--json"]]) {
-      const flags = ["semantic","handoff","--note","café\nfollow-up",...output];
+    const gitIndex = join(root, ".git", "index");
+    const variants = [[],["--note",""],["--note","café\nfollow-up"]];
+    for (const flags of variants.flatMap(note => [[],["--json"]].map(output => ["semantic","handoff",...note,...output]))) {
+      const jsonOutput = flags.includes("--json");
+      const beforeReference = readFileSync(gitIndex);
       const reference = command([process.execPath,cli,...flags]);
+      deepStrictEqual(readFileSync(gitIndex), beforeReference);
       equal(reference.code,0,reference.err);
       equal(reference.err,"");
       const expected = capture();
-      equal(reference.out, output.length ? expected.json : expected.markdown + "\nwritten -> " + markdownPath + "\n");
+      const noteIndex = flags.indexOf("--note");
+      const note = noteIndex === -1 ? undefined : flags[noteIndex + 1] || undefined;
+      equal(JSON.parse(expected.json).note, note);
+      equal(reference.out, jsonOutput ? expected.json : expected.markdown + "\nwritten -> " + markdownPath + "\n");
       clear();
       if (native !== undefined) {
+        const beforeNative = readFileSync(gitIndex);
         const actual = command([native,...flags],true);
+        deepStrictEqual(readFileSync(gitIndex), beforeNative);
         equal(actual.code,reference.code,actual.err);
         equal(actual.err,reference.err);
         const files = capture();
@@ -86,7 +97,7 @@ try {
       }
     }
     symlinkSync(join(root,"schema.sql"),markdownPath);
-    const refusal = ["semantic","handoff","--note","refused","--json"];
+    const refusal = ["semantic","handoff","--json"];
     const expected = command([process.execPath,cli,...refusal]);
     equal(expected.code,1);
     match(expected.err,/ERROR \[CONFIG_INVALID\] semantic model symlinks are unsupported/);

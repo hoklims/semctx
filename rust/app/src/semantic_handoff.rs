@@ -18,17 +18,20 @@ const ISO_MILLISECONDS: &[time::format_description::BorrowedFormatItem<'static>]
 );
 
 pub(crate) fn run(args: &[OsString]) -> Option<i32> {
-    let [semantic, handoff, flag, note, rest @ ..] = args else {
+    let [semantic, handoff, options @ ..] = args else {
         return None;
     };
-    if semantic != "semantic" || handoff != "handoff" || flag != "--note" {
+    if semantic != "semantic" || handoff != "handoff" {
         return None;
     }
-    let note = note.to_str()?;
+    let (note, output) = match options {
+        [flag, note, output @ ..] if flag == "--note" => (note.to_str()?, output),
+        _ => ("", options),
+    };
     if note.starts_with('-') {
         return None;
     }
-    let print_json = match rest {
+    let print_json = match output {
         [] => false,
         [flag] if flag == "--json" => true,
         _ => return None,
