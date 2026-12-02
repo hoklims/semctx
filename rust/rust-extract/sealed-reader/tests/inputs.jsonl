@@ -1,2 +1,3 @@
 {"name":"direct","args":["direct"]}
 {"name":"module","args":["module"]}
+{"name":"rust-only","args":["rust-only"]}

@@ -33,9 +33,38 @@ fn selected(path: &str) -> Option<&'static str> {
     }
 }
 
-fn collect(root: &Path) -> Result<BTreeMap<String, String>, Failure> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SourceLayout {
+    Rust,
+    RustMarkdown,
+}
+
+impl SourceLayout {
+    fn directories(self) -> &'static [&'static str] {
+        match self {
+            Self::Rust => &["", "src"],
+            Self::RustMarkdown => &["", "src", "docs"],
+        }
+    }
+
+    fn from_config(config: &Value) -> Result<Self, Failure> {
+        let include = &config["include"];
+        let languages = &config["languages"];
+        if include == &json!(["src/**/*.rs"]) && languages == &json!({"rust":"on"}) {
+            return Ok(Self::Rust);
+        }
+        if include == &json!(["src/**/*.rs", "docs/**/*.md", "docs/**/*.mdx"])
+            && languages == &json!({"rust":"on","markdown":"on"})
+        {
+            return Ok(Self::RustMarkdown);
+        }
+        Err("unsupported structural selection".into())
+    }
+}
+
+fn collect(root: &Path, layout: SourceLayout) -> Result<BTreeMap<String, String>, Failure> {
     let mut files = BTreeMap::new();
-    for prefix in ["", "src", "docs"] {
+    for &prefix in layout.directories() {
         for entry in fs::read_dir(root.join(prefix))? {
             let entry = entry?;
             let name = entry.file_name();
@@ -49,7 +78,8 @@ fn collect(root: &Path) -> Result<BTreeMap<String, String>, Failure> {
             let kind = entry.file_type()?;
             if prefix.is_empty()
                 && kind.is_dir()
-                && matches!(name, ".git" | ".semctx" | "src" | "docs" | "target")
+                && (matches!(name, ".git" | ".semctx" | "target")
+                    || layout.directories().contains(&name))
             {
                 continue;
             }
@@ -70,7 +100,7 @@ fn collect(root: &Path) -> Result<BTreeMap<String, String>, Failure> {
     Ok(files)
 }
 
-fn config(root: &Path) -> Result<Value, Failure> {
+fn config(root: &Path) -> Result<(Value, SourceLayout), Failure> {
     let path = root.join(".semctx/config.json");
     if !path.symlink_metadata()?.is_file() {
         return Err("unsupported configuration entry".into());
@@ -82,13 +112,12 @@ fn config(root: &Path) -> Result<Value, Failure> {
     }
     if config["version"] != 2
         || config["selectionMode"] != "globs-v1"
-        || config["include"] != json!(["src/**/*.rs", "docs/**/*.md", "docs/**/*.mdx"])
         || config["exclude"] != json!(["**/target/**"])
-        || config["languages"] != json!({"rust":"on","markdown":"on"})
         || config.get("analysisProfile").is_some()
     {
         return Err("unsupported structural selection".into());
     }
+    let layout = SourceLayout::from_config(&config)?;
     let semctx_config_projection::ConfigProjection::Parsed(projected) =
         semctx_config_projection::project_config(std::str::from_utf8(&bytes)?)
     else {
@@ -96,7 +125,7 @@ fn config(root: &Path) -> Result<Value, Failure> {
     };
     let mut value = projected.into_json();
     value["repositoryRoot"] = json!(root.to_str().ok_or("unsupported root path")?);
-    Ok(value)
+    Ok((value, layout))
 }
 
 fn package_identity(manifest: &str) -> Result<(String, String), Failure> {
@@ -381,15 +410,20 @@ pub fn observe_sealed_index(
 struct PreparedGeneration {
     files: BTreeMap<String, String>,
     config: Value,
+    layout: SourceLayout,
     git: retained::CleanGit,
     projected: Value,
 }
 
 impl PreparedGeneration {
     fn revalidate(&self, root: &Path) -> Result<(), Failure> {
-        if retained::observe(root, &self.files)? != self.git
-            || collect(root)? != self.files
-            || config(root)? != self.config
+        let git = retained::observe(root, &self.files)?;
+        let files = collect(root, self.layout)?;
+        let (config, layout) = config(root)?;
+        if git != self.git
+            || files != self.files
+            || config != self.config
+            || layout != self.layout
             || !retained::baseline_missing(root)
             || semctx_index_publication::observe_empty_model(root)
                 .map_err(|_| "unsupported semantic inputs")?
@@ -406,9 +440,9 @@ fn prepare_generation(
     time: &str,
     version: &str,
 ) -> Result<PreparedGeneration, Failure> {
-    let files = collect(root)?;
+    let (config, layout) = config(root)?;
+    let files = collect(root, layout)?;
     let git = retained::observe(root, &files)?;
-    let config = config(root)?;
     let (name, edition) =
         package_identity(files.get("Cargo.toml").ok_or("missing Cargo manifest")?)?;
     let subset = project(root, &files, &edition)?;
@@ -427,6 +461,7 @@ fn prepare_generation(
     Ok(PreparedGeneration {
         files,
         config,
+        layout,
         git,
         projected,
     })

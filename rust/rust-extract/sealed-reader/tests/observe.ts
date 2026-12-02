@@ -13,8 +13,10 @@ const freshnessStatus = z.object({
 const project = process.env.SEMCTX_ORIGINAL_CHECKOUT;
 const fixtureRoot = process.env.SEMCTX_WITNESS_FIXTURE_ROOT;
 const [variant, candidate, mode, ...extra] = process.argv.slice(2);
-assert.ok(project && fixtureRoot && (variant === "direct" || variant === "module"));
+assert.ok(project && fixtureRoot && (variant === "direct" || variant === "module" || variant === "rust-only"));
 assert.ok(extra.length === 0 && (mode === undefined || mode === "first"));
+const rustOnly = variant === "rust-only";
+const trackedSource = rustOnly ? "src/lib.rs" : "docs/use.mdx";
 const sandbox = join(fixtureRoot, variant);
 const root=join(sandbox,"fixture");
 const gitOnly=join(sandbox,"git-only");
@@ -42,20 +44,24 @@ function run(command:string, args:string[], env=process.env) {
 }
 write(".gitignore",".semctx/\ntarget/\n");
 write("Cargo.toml",'[package]\nname = "ledger"\nversion = "0.1.0"\nedition = "2024"\n');
-write("src/lib.rs", variant==="direct"
+write("src/lib.rs", variant==="direct" || rustOnly
  ? "// café 🐙\r\npub struct Ledger(pub u64);\r\npub fn amount() -> u64 { 1 }\r\n"
  : "mod tools;\n// café 🐙\npub fn amount() -> u64 { tools::add() }\n");
-if (variant!=="direct") write("src/tools.rs","pub fn add() -> u64 { 1 }\n");
-write("src/unowned.rs","pub fn not_a_member() {}\n");
-write("docs/use.mdx","# Use\n\n## Balance\n<Badge />\n");
-write("docs/policy.md","# Policy\n");
+if (variant === "module") write("src/tools.rs","pub fn add() -> u64 { 1 }\n");
+if (!rustOnly) {
+ write("src/unowned.rs","pub fn not_a_member() {}\n");
+ write("docs/use.mdx","# Use\n\n## Balance\n<Badge />\n");
+ write("docs/policy.md","# Policy\n");
+}
 run(git,["init","-q"]);
 run(git,["config","core.autocrlf","false"]);
-run(git,["add","-f",".gitignore","Cargo.toml","docs","src"]);
+run(git,["add","-f",".gitignore","Cargo.toml","src",...(rustOnly ? [] : ["docs"])]);
 run(git,["-c","user.name=Fixture","-c","user.email=fixture@example.test","-c","commit.gpgsign=false","commit","-qm","single crate"]);
 initWorkspace(root, {
- ...createGlobSelectionConfig(root),include:["src/**/*.rs","docs/**/*.md","docs/**/*.mdx"],
- exclude:["**/target/**"],languages:{rust:"on",markdown:"on"},
+ ...createGlobSelectionConfig(root),
+ include: rustOnly ? ["src/**/*.rs"] : ["src/**/*.rs", "docs/**/*.md", "docs/**/*.mdx"],
+ exclude:["**/target/**"],
+ languages: rustOnly ? {rust:"on"} : {rust:"on",markdown:"on"},
 });
  function inventory(directory: string): Array<[string, number, string]> {
   return readdirSync(directory).sort().flatMap(name => {
@@ -104,7 +110,8 @@ if (mode === "first") {
  const binary = candidate;
  const sidecar = db + "-wal";
  const baseline = join(root, ".semctx/verification-state.json");
- const authored = join(root, "docs/policy.md");
+ const unsupported = rustOnly ? trackedSource : "docs/policy.md";
+ const authored = join(root, unsupported);
  const nativeArgs = ["--index-first", root];
  function execute(args: string[]) {
   return Bun.spawnSync([binary, ...args], {cwd:root, env:{...process.env,PATH:gitOnly},
@@ -129,7 +136,7 @@ if (mode === "first") {
  refuses();
  rmSync(baseline);
  const original = readFileSync(authored);
- writeFileSync(authored, "# Dirty source\n");
+ writeFileSync(authored, rustOnly ? "pub fn changed() {}\n" : "# Dirty source\n");
  refuses();
  writeFileSync(authored, original);
  const changedConfig = join(root, ".semctx/config.json");
@@ -186,10 +193,11 @@ if (mode === "first") {
  assert.deepEqual(rows, databaseRows(db));
  assert.equal(existsSync(baseline), false);
  rmSync(db);
- writeFileSync(authored, "---\ncontradicts: [docs/use.mdx#balance]\n---\n# Authored\n");
- run(git, ["add", "docs/policy.md"]);
+ writeFileSync(authored, rustOnly ? "pub enum Unsupported { Value }\n" :
+  "---\ncontradicts: [docs/use.mdx#balance]\n---\n# Authored\n");
+ run(git, ["add", unsupported]);
  run(git, ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
-  "-c", "commit.gpgsign=false", "commit", "-qm", "unsupported authored Markdown"]);
+  "-c", "commit.gpgsign=false", "commit", "-qm", rustOnly ? "unsupported Rust declaration" : "unsupported authored Markdown"]);
  refuses();
  process.stdout.write(JSON.stringify(firstIndexSummary.parse(observed)) + "\n");
  process.exit(0);
@@ -251,27 +259,27 @@ if (candidate) {
  writeFileSync(configPath,JSON.stringify(config));
  refuses();
  writeFileSync(configPath,configBefore);
- const docPath=join(root,"docs/use.mdx");
- const doc=readFileSync(docPath);
- writeFileSync(docPath,doc.toString()+"\nchanged\n");
+ const sourcePath=join(root,trackedSource);
+ const source=readFileSync(sourcePath);
+ writeFileSync(sourcePath,source.toString()+"\nchanged\n");
  refuses();
- writeFileSync(docPath,doc);
+ writeFileSync(sourcePath,source);
  for (const flag of ["assume-unchanged", "skip-worktree"]) {
-  run(git, ["update-index", "--" + flag, "docs/use.mdx"]);
-  writeFileSync(docPath, doc.toString() + "\nlocally hidden bytes\n");
+  run(git, ["update-index", "--" + flag, trackedSource]);
+  writeFileSync(sourcePath, source.toString() + "\nlocally hidden bytes\n");
   assert.equal(run(git, ["status", "--porcelain"]), "");
   refuses(/unsupported local Git index flags/);
-  writeFileSync(docPath, doc);
-  run(git, ["update-index", "--no-" + flag, "docs/use.mdx"]);
+  writeFileSync(sourcePath, source);
+  run(git, ["update-index", "--no-" + flag, trackedSource]);
  }
  const marker = join(root, ".semctx/filter-ran");
  const attributes = join(root, ".git/info/attributes");
- writeFileSync(attributes, "docs/use.mdx filter=semctx-proof\n");
+ writeFileSync(attributes, trackedSource + " filter=semctx-proof\n");
  run(git, ["config", "filter.semctx-proof.clean", "printf called > .semctx/filter-ran; /bin/cat"]);
  run(git, ["config", "filter.semctx-proof.required", "true"]);
  refuses(/unsupported Git attributes/);
  assert.equal(existsSync(marker), false);
- run(git, ["hash-object", "--path=docs/use.mdx", "docs/use.mdx"]);
+ run(git, ["hash-object", "--path=" + trackedSource, trackedSource]);
  assert.equal(readFileSync(marker, "utf8"), "called");
  rmSync(marker);
  rmSync(attributes);
@@ -288,7 +296,7 @@ if (candidate) {
   db.run("PRAGMA journal_mode=DELETE");
  } finally {db.close();}
  before=readFileSync(databasePath);
- if (variant==="direct") refuses();
+ if (variant==="direct" || rustOnly) refuses();
  else {
   const db2=new Database(databasePath);
   try {
@@ -298,10 +306,12 @@ if (candidate) {
   before=readFileSync(databasePath);
   refuses();
  }
- write("docs/policy.md", "---\ncontradicts: [docs/use.mdx#balance]\n---\n# Policy\n");
- run(git, ["add", "docs/policy.md"]);
+ const unsupported = rustOnly ? trackedSource : "docs/policy.md";
+ write(unsupported, rustOnly ? "pub enum Unsupported { Value }\n" :
+  "---\ncontradicts: [docs/use.mdx#balance]\n---\n# Policy\n");
+ run(git, ["add", unsupported]);
  run(git, ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
-   "-c", "commit.gpgsign=false", "commit", "-qm", "authored Markdown"]);
+   "-c", "commit.gpgsign=false", "commit", "-qm", rustOnly ? "unsupported Rust declaration" : "authored Markdown"]);
  run(process.execPath, ["--preload", join(import.meta.dir, "clock.mjs"), cli, "index", "--json"],
    { ...process.env, SEMCTX_FIXTURE_CAPTURED_AT: at });
  assert.equal(freshnessStatus.parse(JSON.parse(run(process.execPath, [cli, ...args]))).verdict, "FRESH");
