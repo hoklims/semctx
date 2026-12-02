@@ -220,6 +220,17 @@ function compareMarkdownVerification() {
   };
   const args = ["verify", "diff", "--root", repository, "--json"];
   const verify = (...flags: string[]) => run([native, ...args, ...flags], nativeEnvironment());
+  const assertRefused = (result: ReturnType<typeof run>, flags: string[] = []) => {
+    if (flavor === "native-only") {
+      assert.equal(result.code, 2, result.stderr);
+      assert.equal(result.stdout, "");
+      assert.match(result.stderr, /outside native preview scope/);
+    } else {
+      assert.deepEqual(result, {
+        code: 37, stdout: [...args, ...flags].join("\n") + "\n", stderr: "bun fallback must be detected\n",
+      });
+    }
+  };
   const compare = (exit: number) => {
     const expected = run([process.execPath, cli, ...args]);
     assert.equal(expected.code, exit, expected.stderr);
@@ -230,9 +241,7 @@ function compareMarkdownVerification() {
   };
   const refuse = (...flags: string[]) => {
     const before = bytes();
-    const result = verify(...flags);
-    assert.equal(result.code, flavor === "native-only" ? 2 : 37, result.stderr);
-    assert.equal(result.stdout, "");
+    assertRefused(verify(...flags), flags);
     assert.deepEqual(bytes(), before);
   };
 
@@ -312,8 +321,7 @@ exec "$SEMCTX_FIXTURE_GIT" "$@"
     rmSync(counter);
     const indexBytes = readFileSync(database);
     const changed = run([native, ...args], { ...instrumented, SEMCTX_MUTATE_AT: finalProbe });
-    assert.equal(changed.code, flavor === "native-only" ? 2 : 37, changed.stderr);
-    assert.equal(changed.stdout, "");
+    assertRefused(changed);
     assert.deepEqual(readFileSync(config), readFileSync(strict));
     assert.deepEqual(readFileSync(database), indexBytes);
     assert.equal(existsSync(baseline), false);
