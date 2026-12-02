@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { serializeControlReport } from "../../../packages/control-model/src/canonical";
@@ -246,29 +246,48 @@ try {
   const read = runNative("verify", "diff", "--json");
   assert.deepEqual(read, reference("verify", "diff", "--json"));
   const recorded = bytes();
+  const verificationIndex = readFileSync(join(root, ".git", "index"));
+  const verificationSources = trackedPython.map(path => readFileSync(join(root, path)));
+  const verificationFiles = readdirSync(workspace).sort();
+  function recordedDiff(result: ReturnType<typeof run>) {
+    const [currentDatabase, currentState] = bytes();
+    assert.deepEqual(currentDatabase, recorded[0]);
+    assert.deepEqual(readFileSync(join(root, ".git", "index")), verificationIndex);
+    assert.deepEqual(trackedPython.map(path => readFileSync(join(root, path))), verificationSources);
+    assert.deepEqual(readdirSync(workspace).sort(), verificationFiles);
+    const old = object(JSON.parse(recorded[1].toString()));
+    const next = object(JSON.parse(currentState.toString()));
+    const timestamp = next["recordedAt"];
+    assert(typeof timestamp === "string" && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/u.test(timestamp));
+    assert.notEqual(timestamp, old["recordedAt"]);
+    assert.equal(next["verdict"], "WARN");
+    const state = currentState.toString().replace(timestamp, "<clock>");
+    const oldTimestamp = old["recordedAt"];
+    assert(typeof oldTimestamp === "string");
+    assert.equal(state, recorded[1].toString().replace(oldTimestamp, "<clock>"));
+    return { result, state };
+  }
+  for (const [flags, exit] of [
+    [[], 0], [["--strict", "--json"], 3], [["--format", "github"], 0],
+  ] as const) {
+    const referenceResult = recordedDiff(reference("verify", "diff", "--record", ...flags));
+    assert.equal(referenceResult.result.exit, exit);
+    restore(recorded);
+    const nativeResult = recordedDiff(runNative("verify", "diff", "--record", ...flags));
+    assert.deepEqual(nativeResult, referenceResult);
+    restore(recorded);
+  }
   if (twoFiles) {
-    assert.notEqual(runNative("verify", "diff", "--record", "--json").exit, 0);
-    assert.deepEqual(bytes(), recorded);
-  } else {
-    function recordedDiff(result: ReturnType<typeof run>) {
-      const [currentDatabase, currentState] = bytes();
-      assert.deepEqual(currentDatabase, recorded[0]);
-      const old = object(JSON.parse(recorded[1].toString()));
-      const next = object(JSON.parse(currentState.toString()));
-      const timestamp = next["recordedAt"];
-      assert(typeof timestamp === "string" && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/u.test(timestamp));
-      assert.notEqual(timestamp, old["recordedAt"]);
-      assert.equal(next["verdict"], "WARN");
-      return { result, state: currentState.toString().replace(timestamp, "<clock>") };
-    }
-    for (const [flags, exit] of [
-      [[], 0], [["--strict", "--json"], 3], [["--format", "github"], 0],
-    ] as const) {
-      const referenceResult = recordedDiff(reference("verify", "diff", "--record", ...flags));
-      assert.equal(referenceResult.result.exit, exit);
-      restore(recorded);
-      const nativeResult = recordedDiff(runNative("verify", "diff", "--record", ...flags));
-      assert.deepEqual(nativeResult, referenceResult);
+    const original = recorded[1].toString();
+    const wrongVerdict = original.replace('"verdict": "WARN"', '"verdict": "PASS"');
+    assert.notEqual(wrongVerdict, original);
+    for (const unsupported of [wrongVerdict, original.trim()]) {
+      assert.notEqual(unsupported, original);
+      writeFileSync(state, unsupported);
+      assert.notEqual(runNative("verify", "diff", "--record", "--json").exit, 0);
+      assert.deepEqual(readFileSync(database), recorded[0]);
+      assert.equal(readFileSync(state, "utf8"), unsupported);
+      assert.deepEqual(readFileSync(join(root, ".git", "index")), verificationIndex);
       restore(recorded);
     }
   }

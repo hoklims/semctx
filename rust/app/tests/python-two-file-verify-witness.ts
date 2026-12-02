@@ -108,8 +108,8 @@ try {
     }
   }
   for (const args of [
-    ["verify", "diff", "--record", "--json"], ["index", "--record", "--json"], ["index"],
-    ...(mode === "mixed" ? [["status", "--json"], ["index-health"]] : []),
+    ["index", "--record", "--json"], ["index"],
+    ...(mode === "mixed" ? [["verify", "diff", "--record", "--json"], ["status", "--json"], ["index-health"]] : []),
   ]) {
     assert.notEqual(rust(...args).exit, 0);
     assert.deepEqual(retained(), known);

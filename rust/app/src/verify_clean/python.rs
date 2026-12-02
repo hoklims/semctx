@@ -348,7 +348,7 @@ fn prepare_record(
     let observe_index = if before.1.is_empty() {
         index_read::observe_python_index
     } else if incumbent.is_some() && recovered_seal.is_none() {
-        index_read::observe_python_replacement
+        index_read::observe_python_recovery_replacements
     } else {
         return Err("first Python evidence requires a clean working tree".into());
     };
@@ -378,6 +378,30 @@ fn prepare_record(
     }
 
     let computation = compute(root, &indexed, &before.1)?;
+    #[cfg(unix)]
+    if computation.report["changedFiles"]
+        .as_array()
+        .is_some_and(|paths| paths.len() == 2)
+    {
+        let incumbent = indexed
+            .baseline
+            .as_deref()
+            .ok_or("missing verified Python baseline")?;
+        let baseline: Value = serde_json::from_slice(incumbent)?;
+        if baseline["verdict"] != "WARN" || computation.report["verdict"] != "WARN" {
+            return Err("expected a repeated Python WARN verdict".into());
+        }
+        let prior = json!({
+            "before": before.0, "after": before.0, "analyzedSourceHash": before.0["analyzedSourceHash"],
+            "verdict": computation.report["verdict"], "recordedAt": baseline["recordedAt"],
+        });
+        if semctx_verification_state_native::verification_state_bytes(&prior.to_string())?
+            .as_slice()
+            != incumbent
+        {
+            return Err("expected the canonical verified Python baseline".into());
+        }
+    }
     finish_record(root, before, recovered_seal, computation, || {
         if indexed != observe_index(root, &version)? {
             return Err("the verified Python rows, registry or semantic inputs changed".into());

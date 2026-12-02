@@ -767,20 +767,6 @@ pub(crate) fn reconstruct(
 }
 
 #[cfg(all(unix, feature = "python-index-first-record-preview"))]
-pub(crate) fn reconstruct_replacement(
-    root: &Path,
-    captured_at: &str,
-    tool_version: &str,
-) -> Result<(PreparedIndex, InputObservation), Box<dyn Error>> {
-    reconstruct_replacements(
-        root,
-        captured_at,
-        tool_version,
-        semctx_verify_diff::PythonReplacementScope::SingleHunk,
-    )
-}
-
-#[cfg(all(unix, feature = "python-index-first-record-preview"))]
 pub(crate) fn reconstruct_recovery_replacements(
     root: &Path,
     captured_at: &str,
