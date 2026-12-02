@@ -558,5 +558,5 @@ pub(crate) fn prepare(
     let mut metadata = plane.metadata;
     metadata.extend(publication.metadata);
     metadata.insert("schema_version".to_owned(), "1".to_owned());
-    Ok(json!({"metadata":metadata,"seal":publication.seal}))
+    Ok(json!({"metadata":metadata,"seal":publication.seal,"rows":rows}))
 }

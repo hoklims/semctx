@@ -3,9 +3,6 @@ use std::path::Path;
 
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let [root] = args.as_slice() else {
-        return Err("expected <repository>".into());
-    };
     let package: serde_json::Value = serde_json::from_str(include_str!(
         "../../../../packages/app-services/package.json"
     ))?;
@@ -16,6 +13,17 @@ fn main() -> Result<(), Box<dyn Error>> {
         .as_str()
         .ok_or("missing app services version")?;
     let version = format!("{name}@{version}");
+    #[cfg(all(unix, feature = "sealed-first-index"))]
+    if let [command, root] = args.as_slice()
+        && command == "--index-first"
+    {
+        let report = semctx_rust_markdown_observe::index_first(Path::new(root), &version)?;
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(());
+    }
+    let [root] = args.as_slice() else {
+        return Err("expected <repository>".into());
+    };
     let canonical_time = time::macros::format_description!(
         "[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond digits:3]Z"
     );

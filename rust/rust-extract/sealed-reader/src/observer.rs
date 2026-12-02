@@ -3,6 +3,12 @@ use crate::{Failure, persisted};
 #[path = "retained.rs"]
 mod retained;
 
+#[cfg(all(unix, feature = "sealed-first-index"))]
+#[path = "first.rs"]
+mod first;
+#[cfg(all(unix, feature = "sealed-first-index"))]
+pub use first::index_first;
+
 use semctx_rust_extract::{RustSource, extract_rust};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -365,35 +371,63 @@ pub fn observe_sealed_index(
     if !validate_capture_time(&indexed.captured_at) {
         return Err("unsupported capture timestamp".into());
     }
-    let files = collect(&root)?;
-    let before = retained::observe(&root, &files)?;
-    let loaded_config = config(&root)?;
+    let generation = prepare_generation(&root, &indexed.captured_at, version)?;
+    persisted::matches(snapshot, &generation.projected)?;
+    generation.revalidate(&root)?;
+    persisted::matches(persisted::open(&root)?, &generation.projected)?;
+    Ok(generation.projected["seal"].clone())
+}
+
+struct PreparedGeneration {
+    files: BTreeMap<String, String>,
+    config: Value,
+    git: retained::CleanGit,
+    projected: Value,
+}
+
+impl PreparedGeneration {
+    fn revalidate(&self, root: &Path) -> Result<(), Failure> {
+        if retained::observe(root, &self.files)? != self.git
+            || collect(root)? != self.files
+            || config(root)? != self.config
+            || !retained::baseline_missing(root)
+            || semctx_index_publication::observe_empty_model(root)
+                .map_err(|_| "unsupported semantic inputs")?
+                != self.projected["seal"]["semanticModelHash"]
+        {
+            return Err("retained projection inputs changed during observation".into());
+        }
+        Ok(())
+    }
+}
+
+fn prepare_generation(
+    root: &Path,
+    time: &str,
+    version: &str,
+) -> Result<PreparedGeneration, Failure> {
+    let files = collect(root)?;
+    let git = retained::observe(root, &files)?;
+    let config = config(root)?;
     let (name, edition) =
         package_identity(files.get("Cargo.toml").ok_or("missing Cargo manifest")?)?;
-    let subset = project(&root, &files, &edition)?;
+    let subset = project(root, &files, &edition)?;
     let projected = retained::prepare(
-        &root,
+        root,
         &files,
-        &loaded_config,
+        &config,
         &name,
         &subset,
         retained::Capture {
-            time: &indexed.captured_at,
-            git: &before,
+            time,
+            git: &git,
             version,
         },
     )?;
-    persisted::matches(snapshot, &projected)?;
-    if retained::observe(&root, &files)? != before
-        || collect(&root)? != files
-        || config(&root)? != loaded_config
-        || !retained::baseline_missing(&root)
-        || semctx_index_publication::observe_empty_model(&root)
-            .map_err(|_| "unsupported semantic inputs")?
-            != projected["seal"]["semanticModelHash"]
-    {
-        return Err("retained projection inputs changed during observation".into());
-    }
-    persisted::matches(persisted::open(&root)?, &projected)?;
-    Ok(projected["seal"].clone())
+    Ok(PreparedGeneration {
+        files,
+        config,
+        git,
+        projected,
+    })
 }

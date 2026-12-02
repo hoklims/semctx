@@ -418,7 +418,7 @@ jobs:
         run: |
           preview="$RUNNER_TEMP/semctx-rust-markdown-observer"
           installed="$RUNNER_TEMP/semctx-rust-markdown-observer-install"
-          bun scripts/build-private-rust-observe.ts "$GITHUB_WORKSPACE" "$preview"
+          bun scripts/build-private-rust-observe.ts "$GITHUB_WORKSPACE" "$preview" --first-index
           mkdir "$installed"
           npm pack --offline --ignore-scripts --json --pack-destination "$installed" "$preview" > "$installed/npm-pack.json"
           bun scripts/prepare-preview-consumer.ts rust-markdown "$preview" "$installed"
@@ -429,6 +429,7 @@ jobs:
           export SEMCTX_WITNESS_FIXTURE_ROOT="$RUNNER_TEMP/semctx-rust-markdown-observer-fixtures"
           for fixture in direct module; do
             bun rust/rust-extract/sealed-reader/tests/observe.ts "$fixture" "$binary"
+            bun rust/rust-extract/sealed-reader/tests/observe.ts "$fixture" "$binary" first
           done
 
   semctx-required:

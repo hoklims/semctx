@@ -1012,10 +1012,13 @@ dependencies = [
 name = "semctx-index-write"
 version = "0.1.0"
 dependencies = [
+ "getrandom",
  "rusqlite",
+ "rustix",
  "serde",
  "serde_json",
  "tempfile",
+ "windows-sys",
 ]
 
 [[package]]
@@ -1311,6 +1314,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "743bd48c283afc0388f9b8827b976905fb217ad9e647fae3a379a9283c4def2c"
 dependencies = [
  "deranged",
+ "itoa",
  "num-conv",
  "powerfmt",
  "serde_core",

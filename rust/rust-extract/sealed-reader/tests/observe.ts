@@ -12,8 +12,9 @@ const freshnessStatus = z.object({
 
 const project = process.env.SEMCTX_ORIGINAL_CHECKOUT;
 const fixtureRoot = process.env.SEMCTX_WITNESS_FIXTURE_ROOT;
-const [variant, candidate] = process.argv.slice(2);
+const [variant, candidate, mode, ...extra] = process.argv.slice(2);
 assert.ok(project && fixtureRoot && (variant === "direct" || variant === "module"));
+assert.ok(extra.length === 0 && (mode === undefined || mode === "first"));
 const sandbox = join(fixtureRoot, variant);
 const root=join(sandbox,"fixture");
 const gitOnly=join(sandbox,"git-only");
@@ -56,6 +57,143 @@ initWorkspace(root, {
  ...createGlobSelectionConfig(root),include:["src/**/*.rs","docs/**/*.md","docs/**/*.mdx"],
  exclude:["**/target/**"],languages:{rust:"on",markdown:"on"},
 });
+ function inventory(directory: string): Array<[string, number, string]> {
+  return readdirSync(directory).sort().flatMap(name => {
+   const path = join(directory, name);
+   const meta = lstatSync(path);
+   if (meta.isDirectory()) return [[path, meta.mode, "directory"], ...inventory(path)];
+   const content = meta.isSymbolicLink() ? readlinkSync(path)
+     : createHash("sha256").update(readFileSync(path)).digest("hex");
+   return [[path, meta.mode, content]];
+  });
+ }
+
+function databaseRows(path: string) {
+ const db = new Database(path, { readonly: true });
+ try {
+  return ["meta", "nodes", "edges", "evidence", "claims"].map(table =>
+   db.query("SELECT * FROM " + table + " ORDER BY " + (table === "meta" ? "key" : "id")).all(),
+  );
+ } finally {
+  db.close();
+ }
+}
+
+const firstIndexSummary = z.object({
+ indexed: z.literal(true),
+ nodes: z.number(),
+ edges: z.number(),
+ evidence: z.number(),
+ claims: z.number(),
+ nodeKinds: z.record(z.number()),
+ claimKinds: z.record(z.number()),
+ unresolvedReferences: z.array(z.unknown()),
+ parallelism: z.record(z.unknown()),
+});
+
+if (mode === "first") {
+ const db = join(root, ".semctx/semctx.db");
+ if (!candidate) {
+  const expected: unknown = JSON.parse(run(process.execPath, ["--preload",join(import.meta.dir,"clock.mjs"),cli,"index","--json"],
+   {...process.env,SEMCTX_FIXTURE_CAPTURED_AT:"2026-01-03T04:05:06.789Z"}));
+  assert.equal(databaseRows(db)[0]?.length, 10);
+  assert.equal(existsSync(join(root, ".semctx/verification-state.json")), false);
+  process.stdout.write(JSON.stringify(firstIndexSummary.parse(expected)) + "\n");
+  process.exit(0);
+ }
+ const binary = candidate;
+ const sidecar = db + "-wal";
+ const baseline = join(root, ".semctx/verification-state.json");
+ const authored = join(root, "docs/policy.md");
+ const nativeArgs = ["--index-first", root];
+ function execute(args: string[]) {
+  return Bun.spawnSync([binary, ...args], {cwd:root, env:{...process.env,PATH:gitOnly},
+   stdout:"pipe", stderr:"pipe"});
+ }
+ function refuses(args=nativeArgs) {
+  const before = inventory(root);
+  const observed = execute(args);
+  assert.equal(observed.exitCode, 1, observed.stderr.toString());
+  assert.equal(observed.stdout.toString(), "");
+  assert.deepEqual(inventory(root), before);
+ }
+ assert.equal(existsSync(db), false);
+ writeFileSync(db, "occupied");
+ refuses();
+ assert.equal(readFileSync(db, "utf8"), "occupied");
+ rmSync(db);
+ writeFileSync(sidecar, "occupied sidecar");
+ refuses();
+ rmSync(sidecar);
+ writeFileSync(baseline, "{}");
+ refuses();
+ rmSync(baseline);
+ const original = readFileSync(authored);
+ writeFileSync(authored, "# Dirty source\n");
+ refuses();
+ writeFileSync(authored, original);
+ const changedConfig = join(root, ".semctx/config.json");
+ const originalConfig = readFileSync(changedConfig);
+ const gitCommand = join(gitOnly, "git");
+ const marker = join(sandbox, "staging-race");
+ const raceScript = [
+  "#!/bin/sh",
+  'for stage in .semctx/*/semctx.db .semctx/.*/semctx.db; do',
+  ' if [ -f "$stage" ]; then',
+  "  printf '%s' '{}' > .semctx/config.json",
+  "  printf '%s' 'called' > ../staging-race",
+  "  break",
+  " fi",
+  "done",
+  'exec ' + JSON.stringify(git) + ' "$@"',
+ ].join("\n") + "\n";
+ rmSync(gitCommand);
+ writeFileSync(gitCommand, raceScript, {mode:0o755});
+ const inventoryBeforeRace = inventory(root);
+ const raced = execute(nativeArgs);
+ assert.equal(raced.exitCode, 1, raced.stderr.toString());
+ assert.equal(raced.stdout.toString(), "");
+ assert.equal(readFileSync(marker, "utf8"), "called");
+ assert.equal(readFileSync(changedConfig, "utf8"), "{}");
+ writeFileSync(changedConfig, originalConfig);
+ assert.deepEqual(inventory(root), inventoryBeforeRace);
+ rmSync(gitCommand);
+ symlinkSync(git, gitCommand);
+ refuses([...nativeArgs, "--record"]);
+ const before = inventory(root);
+ const result = execute(nativeArgs);
+ assert.equal(result.exitCode, 0, result.stderr.toString());
+ assert.equal(result.stderr.toString(), "");
+ const observed: unknown = JSON.parse(result.stdout.toString());
+ const timestamp = z.object({freshnessSeal:z.object({indexedAt:z.string()})}).parse(observed).freshnessSeal.indexedAt;
+ assert.deepEqual(inventory(root).filter(([path]) => path !== db), before);
+ assert.equal(existsSync(baseline), false);
+ assert.equal(existsSync(db), true);
+ const published = inventory(root);
+ const reread = execute([root]);
+ assert.equal(reread.exitCode, 0, reread.stderr.toString());
+ assert.deepEqual(JSON.parse(reread.stdout.toString()), freshnessStatus.shape.freshnessSeal.parse(
+  z.object({freshnessSeal:z.unknown()}).parse(observed).freshnessSeal,
+ ));
+ assert.deepEqual(inventory(root), published);
+ const rows = databaseRows(db);
+ assert.equal(rows[0]?.length, 10);
+ refuses();
+ rmSync(db);
+ const expected: unknown = JSON.parse(run(process.execPath, ["--preload",join(import.meta.dir,"clock.mjs"),cli,"index","--json"],
+  {...process.env,SEMCTX_FIXTURE_CAPTURED_AT:timestamp}));
+ assert.deepEqual(observed, expected);
+ assert.deepEqual(rows, databaseRows(db));
+ assert.equal(existsSync(baseline), false);
+ rmSync(db);
+ writeFileSync(authored, "---\ncontradicts: [docs/use.mdx#balance]\n---\n# Authored\n");
+ run(git, ["add", "docs/policy.md"]);
+ run(git, ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
+  "-c", "commit.gpgsign=false", "commit", "-qm", "unsupported authored Markdown"]);
+ refuses();
+ process.stdout.write(JSON.stringify(firstIndexSummary.parse(observed)) + "\n");
+ process.exit(0);
+}
 const at="2026-01-03T04:05:06.789Z";
 const indexed=run(process.execPath,["--preload",join(import.meta.dir,"clock.mjs"),cli,"index","--json"],{...process.env,SEMCTX_FIXTURE_CAPTURED_AT:at});
 if (process.env.SEMCTX_SAVE_RECORDED === "1") {
@@ -70,16 +208,6 @@ const seal=status.freshnessSeal;
 assert.equal(status.verdict,"FRESH");
 if (candidate) {
  const binary = candidate;
- function inventory(directory: string): Array<[string, number, string]> {
-  return readdirSync(directory).sort().flatMap(name => {
-   const path = join(directory, name);
-   const meta = lstatSync(path);
-   if (meta.isDirectory()) return [[path, meta.mode, "directory"], ...inventory(path)];
-   const content = meta.isSymbolicLink() ? readlinkSync(path)
-     : createHash("sha256").update(readFileSync(path)).digest("hex");
-   return [[path, meta.mode, content]];
-  });
- }
  function native() {
   const before = inventory(root);
   const output = Bun.spawnSync([binary,root],{cwd:root,env:{...process.env,PATH:gitOnly},

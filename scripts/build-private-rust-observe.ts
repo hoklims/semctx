@@ -9,8 +9,11 @@ const cargoMetadata = z.object({
   packages: z.array(z.object({ name: z.string(), version: z.string(), manifest_path: z.string() })),
 });
 
-const [checkout, destination, ...extra] = process.argv.slice(2);
-if (!checkout || !destination || extra.length) throw new Error("expected <locked checkout> <new output directory>");
+const [checkout, destination, mode, ...extra] = process.argv.slice(2);
+if (!checkout || !destination || extra.length || (mode !== undefined && mode !== "--first-index")) {
+  throw new Error("expected <locked checkout> <new output directory> [--first-index]");
+}
+const feature = mode === "--first-index" ? "sealed-first-index" : "sealed-reader";
 const target = new Map([
   ["darwin-arm64", "aarch64-apple-darwin"],
   ["linux-arm64", "aarch64-unknown-linux-gnu"],
@@ -65,7 +68,7 @@ try {
   writeFileSync(join(staging, name), checked(join(vendor, name), digest), { flag: "wx" });
 
   const metadata = cargoMetadata.parse(JSON.parse(cargo(["metadata", "--offline", "--locked", "--format-version=1",
-    "--manifest-path", manifest, "--features", "sealed-reader", "--filter-platform", target])));
+    "--manifest-path", manifest, "--features", feature, "--filter-platform", target])));
   const notices = [readFileSync(join(root, "NOTICE"), "utf8")];
   for (const [digest, relation] of pins(join(crate, "notice-inputs"))) {
     if (relation === "rust-grammar/LICENSE") {
@@ -80,7 +83,7 @@ try {
   }
 
   const artifacts = cargo(["build", "--release", "--offline", "--locked", "--manifest-path", manifest,
-    "--features", "sealed-reader", "--target", target, "--target-dir", join(staging, "target"), "--bin", binary, "--message-format=json"]);
+    "--features", feature, "--target", target, "--target-dir", join(staging, "target"), "--bin", binary, "--message-format=json"]);
   const executable = join(staging, "target", target, "release", binary);
   const emitted = cargoExecutable(artifacts, metadata.resolve.root, binary, "bin");
   if (realpathSync(emitted) !== realpathSync(executable)) {
