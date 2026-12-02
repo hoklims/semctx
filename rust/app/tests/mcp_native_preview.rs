@@ -527,7 +527,8 @@ fn unavailable_authority_observation_does_not_return_a_regime() {
 }
 
 #[test]
-fn semantic_inspect_resolves_authored_sql_links_and_keeps_index_bytes() -> std::io::Result<()> {
+fn semantic_inspect_resolves_authored_sql_and_markdown_links_and_keeps_index_bytes()
+-> std::io::Result<()> {
     use semctx_index_write::{IndexSnapshot, write_fresh_index};
     use std::fs;
 
@@ -538,7 +539,7 @@ fn semantic_inspect_resolves_authored_sql_links_and_keeps_index_bytes() -> std::
     let database = workspace.join("semctx.db");
     let authored = workspace.join("semantic");
     fs::create_dir_all(&authored)?;
-    let source = "goal goal.account\n  statement: Keep account identities stable\n  preserves: invariant.account\ninvariant invariant.account\n  rule: Account identities are unique\n  link: file:schema.sql\n  link: file:missing.sql\n";
+    let source = "goal goal.account\n  statement: Keep account identities stable\n  preserves: invariant.account\ninvariant invariant.account\n  rule: Account identities are unique\n  link: file:schema.sql\n  link: file:missing.sql\n  link: file:README.md\n";
     fs::write(authored.join("model.sem"), source)?;
     fs::create_dir(&empty_path)?;
     let mut command = launch_preview(temporary.path());
@@ -576,6 +577,9 @@ fn semantic_inspect_resolves_authored_sql_links_and_keeps_index_bytes() -> std::
             "nodes":[{
                 "id":"mig:schema.sql","kind":"migration","name":"schema.sql",
                 "filePath":"schema.sql","tags":[],"evidence":[],"metadata":{}
+            },{
+                "id":"doc:README.md","kind":"document","name":"README.md",
+                "filePath":"README.md","tags":[],"evidence":[],"metadata":{}
             }],
             "edges":[]
         },
@@ -595,6 +599,7 @@ fn semantic_inspect_resolves_authored_sql_links_and_keeps_index_bytes() -> std::
     assert_eq!(
         report["linkResolutions"],
         json!([
+            {"ownerId":"invariant.account","link":{"kind":"file","ref":"README.md"},"resolved":true},
             {"ownerId":"invariant.account","link":{"kind":"file","ref":"missing.sql"},
              "resolved":false,"reason":"no indexed file matches this path","reasonCode":"path_absent"},
             {"ownerId":"invariant.account","link":{"kind":"file","ref":"schema.sql"},"resolved":true}

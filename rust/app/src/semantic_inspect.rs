@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use semctx_index_snapshot::{
-    ReadinessError, decode_sql_facts, read_checkpointed_index_health_snapshot,
+    ReadinessError, decode_index_facts, read_checkpointed_index_health_snapshot,
 };
 use serde_json::{Value, json};
 
@@ -35,12 +35,20 @@ fn inspect_at(root: &Path, id: &str) -> Result<Option<Value>, ReadinessError> {
         Err(error) if observed.still_matches(root) => return Err(error),
         Err(_) => return Ok(None),
     };
-    let Ok(facts) = decode_sql_facts(snapshot) else {
-        return Ok(None);
-    };
-    if values(&facts["graph"], "nodes").any(|node| string(node, "id").starts_with("sym:")) {
+    if snapshot.nodes.iter().any(|node| {
+        !matches!(
+            node.get("kind").and_then(Value::as_str),
+            Some("repository" | "migration" | "invariant" | "document")
+        ) || node
+            .get("id")
+            .and_then(Value::as_str)
+            .is_some_and(|id| id.starts_with("sym:"))
+    }) {
         return Ok(None);
     }
+    let Ok(facts) = decode_index_facts(snapshot) else {
+        return Ok(None);
+    };
     let report = inspect(&observed.model, id, &facts);
     Ok(observed.still_matches(root).then_some(report))
 }
