@@ -24,6 +24,7 @@ pub enum ReferenceRequired {
     RuntimeImport,
     Nesting,
     GraphMarker,
+    GraphMarkerConflict,
     GraphImportCollision,
 }
 
@@ -38,6 +39,7 @@ impl fmt::Display for ReferenceRequired {
             Self::RuntimeImport => "runtime import outside supported slice",
             Self::Nesting => "nesting outside supported slice",
             Self::GraphMarker => "graph marker outside supported slice",
+            Self::GraphMarkerConflict => "conflicting Python invariant statements",
             Self::GraphImportCollision => "import identity collision",
         })
     }

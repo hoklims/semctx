@@ -33,20 +33,26 @@ pub enum PythonGraphRole {
     Test,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GraphPolicy {
+    Strict,
+    ReadOnlyPreview,
+}
+
 pub fn python_graph_facts(input: &PythonGraphInput<'_>) -> Result<Value, ReferenceRequired> {
-    python_graph_facts_with_import_policy(input, ImportPolicy::ExplicitNames)
+    graph_facts(input, GraphPolicy::Strict)
 }
 
 #[cfg(any(unix, windows))]
 pub(crate) fn python_sidecar_preview_facts(
     input: &PythonGraphInput<'_>,
 ) -> Result<Value, ReferenceRequired> {
-    python_graph_facts_with_import_policy(input, ImportPolicy::TopLevelStarPreview)
+    graph_facts(input, GraphPolicy::ReadOnlyPreview)
 }
 
-fn python_graph_facts_with_import_policy(
+fn graph_facts(
     input: &PythonGraphInput<'_>,
-    import_policy: ImportPolicy,
+    policy: GraphPolicy,
 ) -> Result<Value, ReferenceRequired> {
     let mut files_by_path = HashMap::new();
     let mut sources = Vec::new();
@@ -67,14 +73,31 @@ fn python_graph_facts_with_import_policy(
         });
     }
 
+    let import_policy = match policy {
+        GraphPolicy::Strict => ImportPolicy::ExplicitNames,
+        GraphPolicy::ReadOnlyPreview => ImportPolicy::TopLevelStarPreview,
+    };
     let extraction = extract_with_import_policy(&sources, import_policy)?;
-    if extraction
-        .symbols
-        .iter()
-        .flat_map(|symbol| &symbol.markers)
-        .any(|marker| marker.tag != "tag")
-    {
-        return Err(ReferenceRequired::GraphMarker);
+    let mut invariant_statements = HashMap::new();
+    for marker in extraction.symbols.iter().flat_map(|symbol| &symbol.markers) {
+        if marker.tag == "tag" {
+            continue;
+        }
+        let statement = marker
+            .statement
+            .as_deref()
+            .filter(|_| {
+                policy == GraphPolicy::ReadOnlyPreview
+                    && marker.tag == "invariant"
+                    && canonical_slug(&marker.slug)
+            })
+            .ok_or(ReferenceRequired::GraphMarker)?;
+        if invariant_statements
+            .insert(marker.slug.as_str(), statement)
+            .is_some_and(|prior| prior != statement)
+        {
+            return Err(ReferenceRequired::GraphMarkerConflict);
+        }
     }
 
     let mut draft = GraphDraft::default();
@@ -134,6 +157,7 @@ fn python_graph_facts_with_import_policy(
         let mut tags = symbol
             .markers
             .iter()
+            .filter(|marker| marker.tag == "tag")
             .map(|marker| &marker.slug)
             .collect::<Vec<_>>();
         tags.sort_by(|left, right| compare_text(left, right));
@@ -150,6 +174,18 @@ fn python_graph_facts_with_import_policy(
             }),
         );
         draft.edge(path, "declares", &owner.id, id, &evidence, json!({}));
+        for marker in symbol
+            .markers
+            .iter()
+            .filter(|marker| marker.tag == "invariant")
+        {
+            let invariant = format!("inv:{}", marker.slug);
+            draft.push(path, json!({
+                "factType": "node", "id": invariant, "kind": "invariant", "name": marker.slug,
+                "evidence": evidence, "tags": ["from-code"], "metadata": {"statement": marker.statement}
+            }));
+            draft.edge(path, "constrained_by", id, &invariant, &evidence, json!({}));
+        }
     }
 
     let imports = resolve_python_imports(&extraction);
@@ -197,6 +233,16 @@ fn python_graph_facts_with_import_policy(
     }
 
     Ok(json!({"factsByPath": draft.facts_by_path, "reasonsByPath": imports.reasons_by_path}))
+}
+
+fn canonical_slug(slug: &str) -> bool {
+    slug.len() <= 60
+        && slug.split('-').all(|segment| {
+            !segment.is_empty()
+                && segment
+                    .bytes()
+                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
+        })
 }
 
 fn compare_text(left: &str, right: &str) -> std::cmp::Ordering {
