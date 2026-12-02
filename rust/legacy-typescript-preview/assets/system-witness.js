@@ -1,6 +1,6 @@
 import ts from "typescript";
 import { join } from "node:path";
-const root = fixtureInput.config.repositoryRoot;
+const root = globalThis.fixtureInput.config.repositoryRoot;
 const src = join(root, "src");
 const config = ts.getParsedCommandLineOfConfigFile(join(root,"tsconfig.json"), {}, {
   ...ts.sys,

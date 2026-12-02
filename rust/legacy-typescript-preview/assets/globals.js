@@ -1,5 +1,5 @@
 globalThis.hostTrace = Object.create(null);
-globalThis.traceHost = name => { hostTrace[name] = (hostTrace[name] ?? 0) + 1; };
+globalThis.traceHost = name => { globalThis.hostTrace[name] = (globalThis.hostTrace[name] ?? 0) + 1; };
 globalThis.refuseHost = name => {
   globalThis.rejectedHostOperation ??= name;
   throw new Error("Unimplemented fixture host operation: " + name);
@@ -19,11 +19,11 @@ globalThis.TextEncoder = class {
   }
 };
 globalThis.TextDecoder = class {
-  decode() { return refuseHost("TextDecoder.decode"); }
+  decode() { return globalThis.refuseHost("TextDecoder.decode"); }
 };
 
-const availablePaths = [...fixtureInput.files.map(file => file.absPath), ...Object.keys(fixtureInput.fixtureReads)];
-const expectedPaths = new Set(fixtureInput.repositoryInventory);
+const availablePaths = [...globalThis.fixtureInput.files.map(file => file.absPath), ...Object.keys(globalThis.fixtureInput.fixtureReads)];
+const expectedPaths = new Set(globalThis.fixtureInput.repositoryInventory);
 const available = new Set(availablePaths);
 if (availablePaths.length !== available.size || expectedPaths.size !== available.size || [...expectedPaths].some(path => !available.has(path))) {
   const absent = [...expectedPaths].filter(path => !available.has(path));

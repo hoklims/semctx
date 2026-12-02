@@ -17,7 +17,7 @@ export function resolve(...paths) {
     if (value) s = value + "/" + s;
     if (isAbsolute(s)) return normalize(s);
   }
-  return normalize(fixtureInput.config.repositoryRoot + "/" + s);
+  return normalize(globalThis.fixtureInput.config.repositoryRoot + "/" + s);
 }
 export function join(...paths) { return normalize(paths.filter(Boolean).join("/")); }
 export function dirname(path) {

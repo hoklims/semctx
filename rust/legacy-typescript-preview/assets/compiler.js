@@ -14,26 +14,26 @@ ts.setSys(new Proxy({
   args: [],
   newLine: "\n",
   useCaseSensitiveFileNames: caseSensitiveFileNames,
-  write: () => refuseHost("typescript.System.write"),
+  write: () => globalThis.refuseHost("typescript.System.write"),
   readFile: readCompiler,
   fileExists: compilerFileExists,
   directoryExists: compilerDirectoryExists,
-  getExecutingFilePath: () => join(fixtureInput.sdk, "typescript.js"),
-  getCurrentDirectory: () => fixtureInput.config.repositoryRoot,
-  createHash: text => { traceHost("typescript.System.createHash"); return hostSha(text); },
-  createSHA256Hash: text => { traceHost("typescript.System.createSHA256Hash"); return hostSha(text); },
+  getExecutingFilePath: () => join(globalThis.fixtureInput.sdk, "typescript.js"),
+  getCurrentDirectory: () => globalThis.fixtureInput.config.repositoryRoot,
+  createHash: text => { globalThis.traceHost("typescript.System.createHash"); return globalThis.hostSha(text); },
+  createSHA256Hash: text => { globalThis.traceHost("typescript.System.createSHA256Hash"); return globalThis.hostSha(text); },
   readDirectory: (path, extensions, excludes, includes, depth) => {
-    traceHost("typescript.System.readDirectory");
+    globalThis.traceHost("typescript.System.readDirectory");
     return ts.matchFiles(path, extensions, excludes, includes, caseSensitiveFileNames,
-      fixtureInput.config.repositoryRoot, depth, compilerDirectoryEntries, systemRealpath);
+      globalThis.fixtureInput.config.repositoryRoot, depth, compilerDirectoryEntries, systemRealpath);
   },
   getDirectories: path => {
-    traceHost("typescript.System.getDirectories");
+    globalThis.traceHost("typescript.System.getDirectories");
     return compilerDirectoryEntries(path).directories.slice();
   },
   realpath: systemRealpath,
 }, { get(target,key) {
   if (Object.hasOwn(target,key)) return target[key];
-  return refuseHost("typescript.System." + String(key));
+  return globalThis.refuseHost("typescript.System." + String(key));
 } }));
 export default ts;
