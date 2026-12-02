@@ -73,11 +73,13 @@ function stored() {
 
 try {
   const producer = preparePinnedPythonAssets(source, scratch, manifest, features, host);
+  const targetDirectory = join(scratch, "target");
+  const buildEnvironment = { ...process.env, SEMCTX_PINNED_LEZER_BUILD_INPUT: producer.input };
   const buildJson = runPinnedPythonBuild([
     "cargo", "build", "--locked", "--release", "--manifest-path", manifest,
-    "--features", features, "--target", host, "--target-dir", join(scratch, "target"),
+    "--features", features, "--target", host, "--target-dir", targetDirectory,
     "--bin", "semctx", "--message-format=json-render-diagnostics",
-  ], source, { ...process.env, SEMCTX_PINNED_LEZER_BUILD_INPUT: producer.input });
+  ], source, buildEnvironment);
   const binary = cargoExecutable(buildJson, producer.packageId, "semctx", "bin");
   const installation = npmCli === undefined ? undefined : installProofBinary(binary, producer.notice, npmCli);
   const native = installation?.installed ?? binary;
@@ -199,7 +201,11 @@ try {
     assert.match(run([native, ...verify, ...flags], 2).stderr, /outside native preview scope/u);
   }
   writeFileSync(python, editedPython);
-  assert.match(run([native, ...verify], 2).stderr, /outside native preview scope/u);
+  const stale = record(JSON.parse(run([native, ...verify], 3).stdout));
+  assert.equal(stale["verdict"], "BLOCK");
+  assert.deepEqual(stale, JSON.parse(reference(verify, 3).stdout));
+  assert.deepEqual(readFileSync(database), bytes);
+  assert.equal(readFileSync(statePath, "utf8"), baseline);
   assert.equal(readFileSync(python, "utf8"), editedPython);
   runGit(["add", "--", "fixture.py"]);
   runGit(["-c", "user.email=fixture@example.test", "-c", "user.name=Fixture", "commit", "-qm", "stale"]);
@@ -208,6 +214,13 @@ try {
   assert.equal(readFileSync(statePath, "utf8"), baseline);
   assert.deepEqual(readdirSync(workspace).sort(), expectedFiles);
   console.log("Windows Python verified-read parity and immutable refusals passed");
+  const lateRefusals = runPinnedPythonBuild([
+    "cargo", "test", "--locked", "--release", "--manifest-path", manifest,
+    "--features", features, "--target", host, "--target-dir", targetDirectory, "--bin", "semctx",
+    "stale_read_refuses_late_postimage_and_checkpoint_sidecar_changes",
+  ], source, buildEnvironment);
+  assert.match(lateRefusals, /test result: ok\. 1 passed;/u);
+
   if (installation) {
     assert.equal(createHash("sha512").update(readFileSync(installation.archive)).digest("hex"), installation.archiveHash);
     assert.deepEqual(readFileSync(installation.installed), readFileSync(binary));

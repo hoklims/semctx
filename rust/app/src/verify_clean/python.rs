@@ -14,7 +14,20 @@ pub(super) fn verify_current_recorded(
     fail_on: &str,
 ) -> Option<Outcome> {
     let version = index_read::tool_version()?;
-    let before = index_read::observe_python_index(root, &version).ok()?;
+    let before = match index_read::observe_python_index(root, &version) {
+        Ok(before) => before,
+        Err(_) => {
+            let stale = crate::index_python::verify_stale_clean_preimage(root, &version).ok()?;
+            return render(
+                stale.report,
+                stale.impacted_nodes,
+                format,
+                fail_on,
+                None,
+                "working tree",
+            );
+        }
+    };
     before.baseline.as_ref()?;
     let computed = compute(root, &before, &[]).ok()?;
     if before != index_read::observe_python_index(root, &version).ok()? {
@@ -250,10 +263,9 @@ fn render(
         stdout,
         stderr,
         recorded_line,
-        exit: if report["verdict"] == "WARN" && fail_on == "warn" {
-            3
-        } else {
-            0
+        exit: match (report["verdict"].as_str(), fail_on) {
+            (Some("BLOCK"), "block" | "warn") | (Some("WARN"), "warn") => 3,
+            _ => 0,
         },
     })
 }

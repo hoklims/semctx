@@ -366,10 +366,31 @@ pub fn compute_legacy_additive_range(
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum ConfigScope {
+enum ConfigScope<'a> {
     CleanGlobsV2,
     Legacy,
     VerifiedPython,
+    StaleVerifiedPython(&'a str),
+}
+
+pub fn compute_stale_python_replacement(
+    patch: &[u8],
+    rows: &Value,
+    config: &Value,
+    co_changes: &[CoChange],
+    unbound_diagnostic: &str,
+) -> Result<LegacyVerification, VerifyDiffError> {
+    compute_legacy(
+        patch,
+        rows,
+        config,
+        co_changes,
+        Source::PythonReplacement {
+            scope: PythonReplacementScope::SingleHunk,
+            retained_patch: None,
+        },
+        ConfigScope::StaleVerifiedPython(unbound_diagnostic),
+    )
 }
 
 pub fn compute_verified_python_diff(
@@ -605,13 +626,15 @@ fn compute_legacy(
     config: &Value,
     co_changes: &[CoChange],
     source: Source<'_>,
-    config_scope: ConfigScope,
+    config_scope: ConfigScope<'_>,
 ) -> Result<LegacyVerification, VerifyDiffError> {
     let config = Config::deserialize(config).map_err(|_| VerifyDiffError::UnsupportedConfig)?;
     let valid_config = match config_scope {
         ConfigScope::Legacy => config.version == 1,
         ConfigScope::CleanGlobsV2 => config.version == 2,
-        ConfigScope::VerifiedPython => config.version == 2 && config.blocking_rules.is_empty(),
+        ConfigScope::VerifiedPython | ConfigScope::StaleVerifiedPython(_) => {
+            config.version == 2 && config.blocking_rules.is_empty()
+        }
     };
     if !valid_config
         || config.blocking_rules.iter().any(|rule| {
@@ -704,7 +727,7 @@ fn compute_legacy(
         .copied()
         .filter(|node| index.out(node.id, "tested_by").is_empty())
         .collect();
-    let (mut findings, block_count, mut warn_count) = findings(
+    let (mut findings, mut block_count, mut warn_count) = findings(
         &config.blocking_rules,
         &index,
         &impacted_nodes,
@@ -725,6 +748,21 @@ fn compute_legacy(
         }));
         unknowns.push(format!("No complete negative reference, dependency, test-link, or impact conclusion is available for: {paths}."));
         warn_count += 1;
+    }
+    if let ConfigScope::StaleVerifiedPython(unbound) = config_scope {
+        let paths = files.keys().copied().collect::<Vec<_>>().join(", ");
+        let nodes = impacted_nodes
+            .iter()
+            .filter(|node| node.file_path.is_some_and(|path| files.contains_key(path)));
+        findings.push(json!({
+            "rule": "analysis_scope_incomplete", "tier": "strict", "severity": "block",
+            "message": format!("selected changed scope lacks a current admissible analyzer: {paths}"),
+            "nodeIds": nodes.clone().map(|node| node.id).collect::<Vec<_>>(),
+            "locations": nodes.filter_map(|node| node.location()).collect::<Vec<_>>(),
+        }));
+        unknowns.push(unbound.to_owned());
+        unknowns.push(format!("Analysis is insufficient for selected changed scope: {paths}. Re-index after resolving disabled, unsupported, failed, stale, or invalid binding state."));
+        block_count += 1;
     }
     let consumers: Vec<_> = impacted_nodes.iter().filter(|node| node.exported == Some(true)).filter_map(|node| {
         let consumers = index.consumers(node);
