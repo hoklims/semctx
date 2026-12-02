@@ -440,6 +440,8 @@ jobs:
             bun rust/app/tests/python-two-file-verify-witness.ts "$native_cli" staged
             bun rust/app/tests/python-two-file-verify-witness.ts "$native_cli" mixed
             bun rust/app/tests/python-dirty-impact-witness.ts "$native_cli"
+            bun packages/mcp-server/test/python-provided-verify-witness.ts "$native_cli"
+            bun packages/mcp-server/test/python-provided-verify-witness.ts "$native_cli" --staged
             set +x
           else
             bun scripts/prove-native-python-index.ts "$native_cli"

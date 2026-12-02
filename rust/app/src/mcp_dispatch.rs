@@ -1,3 +1,4 @@
+use sha2::{Digest, Sha256};
 use std::ffi::OsStr;
 mod planning_input;
 use std::io::{self, Write};
@@ -479,13 +480,13 @@ fn call(
     {
         return health_error(Some("INVALID_TASK_INPUT"));
     }
-    if tool == Tool::VerifyChange
-        && arguments["gitDiff"].as_str().is_some_and(|diff| {
-            !diff
+    let provided_diff = arguments["gitDiff"].as_str().filter(|diff| {
+        tool == Tool::VerifyChange
+            && !diff
                 .trim_matches(crate::mcp_read_only::ecmascript_trim_character)
                 .is_empty()
-        })
-    {
+    });
+    if provided_diff.is_some() && !cfg!(all(unix, feature = "python-index-first-record-preview")) {
         return error_result("UNSUPPORTED", "Operation is unsupported");
     }
     let (operation, request) = if tool == Tool::IndexHealth {
@@ -499,7 +500,11 @@ fn call(
             .collect();
         ("preview_index_health", Value::Object(request))
     } else if tool == Tool::VerifyChange {
-        ("preview_verify_change", json!({}))
+        let request = provided_diff.map_or_else(
+            || json!({}),
+            |diff| json!({"providedPatchDigest": format!("{:x}", Sha256::digest(diff.as_bytes()))}),
+        );
+        ("preview_verify_change", request)
     } else if tool == Tool::CliCompatibility {
         ("preview_cli_compatibility", json!({}))
     } else {
@@ -533,6 +538,7 @@ fn call(
             Some("CONFIG_INVALID") => {
                 error_result("CONFIG_INVALID", "Semctx configuration is invalid")
             }
+            Some("UNSUPPORTED") => error_result("UNSUPPORTED", "Operation is unsupported"),
             _ => ordinary_result(report),
         },
         Ok(report) => ordinary_result(report),

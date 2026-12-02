@@ -15,7 +15,9 @@ pub(crate) mod range;
 ))]
 pub(crate) use python::record_first as record_first_python_index_verification;
 #[cfg(all(unix, feature = "python-index-first-record-preview"))]
-pub(crate) use python::record_prior as record_prior_python_index_verification;
+pub(crate) use python::{
+    provided_python_report, record_prior as record_prior_python_index_verification,
+};
 
 use crate::{index_read, index_record};
 use semctx_cli_args::parse_args;

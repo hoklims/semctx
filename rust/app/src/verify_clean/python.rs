@@ -137,6 +137,51 @@ fn verify_replacement(
     )
 }
 
+#[cfg(all(unix, feature = "python-index-first-record-preview"))]
+pub(crate) fn provided_python_report(root: &Path, patch_digest: &str) -> Option<Value> {
+    use sha2::{Digest, Sha256};
+
+    let version = index_read::tool_version()?;
+    let before = index_read::observe_python_recovery_replacements(root, &version).ok()?;
+    let patch = before.inputs.replacement_patch()?;
+    if before.status["verdict"] != "DIRTY_KNOWN"
+        || before.status["canRunHighRiskControl"] != true
+        || format!("{:x}", Sha256::digest(patch)) != patch_digest
+    {
+        return None;
+    }
+    let paths = legacy_changed_files(patch).ok()?;
+    let health = index_read::index_health(&before.status, &before.plane).ok()?;
+    verify_partial_scope(&health, &paths)?;
+    let mut report = semctx_verify_diff::compute_verified_python_replacement(
+        patch,
+        &before.rows,
+        &before.config,
+        &[],
+    )
+    .ok()?
+    .report;
+    if report["verdict"] != "WARN"
+        || before != index_read::observe_python_recovery_replacements(root, &version).ok()?
+    {
+        return None;
+    }
+    report["verdict"] = json!("BLOCK");
+    report["head"] = json!("(provided)");
+    report["unknowns"].as_array_mut()?.insert(0, json!(
+        "No impact conclusion holds while the index binding is broken (SOURCE_IDENTITY_ABSENT). Re-run `semctx index`, then verify again."
+    ));
+    report["findings"].as_array_mut()?.insert(0, json!({
+        "rule": "index_binding_stale",
+        "tier": "strict",
+        "severity": "block",
+        "message": "impact was computed against an index bound to a different source state: SOURCE_IDENTITY_ABSENT",
+        "nodeIds": [], "locations": []
+    }));
+    report["summary"]["blockCount"] = json!(1);
+    Some(report)
+}
+
 fn compute(
     root: &Path,
     before: &index_read::PythonIndexObservation,

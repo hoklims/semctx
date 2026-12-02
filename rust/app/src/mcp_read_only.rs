@@ -62,7 +62,7 @@ pub(crate) fn preview_worker(operation: &OsStr, root: &Path, request: &OsStr) ->
             }
             "preview_semantic_resume" => crate::semantic_resume::mcp_report(root),
             "preview_semantic_slice" => crate::semantic_slice::mcp_slice(root, &request),
-            "preview_verify_change" => verify_change_report(root),
+            "preview_verify_change" => verify_change_report(root, &request),
             "preview_cli_compatibility" => crate::mcp_dispatch::cli_compatibility::report(),
             "preview_index_health" => {
                 let health = unavailable_report("index-health", root)
@@ -115,7 +115,16 @@ fn dispatch_read(operation: &OsStr, root: &Path, request: &OsStr) -> Option<Valu
     }
 }
 
-fn verify_change_report(root: &Path) -> Option<Value> {
+fn verify_change_report(root: &Path, request: &Value) -> Option<Value> {
+    if let Some(provided) = request.get("providedPatchDigest") {
+        #[cfg(all(unix, feature = "python-index-first-record-preview"))]
+        if let Some(report) = crate::verify_clean::provided_python_report(root, provided.as_str()?)
+        {
+            return Some(report);
+        }
+        let _ = provided;
+        return Some(json!({"readinessError": "UNSUPPORTED"}));
+    }
     if let Some(status) = unavailable_control_status(root) {
         let code = match status["reasons"][0].as_str()? {
             "REPOSITORY_NOT_INITIALIZED" => "CONFIG_NOT_FOUND",
