@@ -15070,5 +15070,1849 @@
         ]
       }
     }
+  },
+  {
+    "name": "semctx_control_refinement_coverage",
+    "title": "Report refinement coverage",
+    "description": "Read-only typed refinement coverage with load-bearing evidence, missing levels, and explicit empty causes.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "repositoryRoot": {
+          "description": "absolute repository root; required on every call so plugin-cache launch directories cannot become implicit targets",
+          "type": "string",
+          "minLength": 1
+        },
+        "sourceId": {
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^repo:.+$"
+                },
+                {
+                  "type": "string",
+                  "pattern": "^semantic:.+$"
+                }
+              ]
+            },
+            {
+              "type": "string",
+              "pattern": "^sha256:[0-9a-f]{64}$"
+            }
+          ]
+        },
+        "targetLevel": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 6
+        },
+        "direction": {
+          "type": "string",
+          "enum": [
+            "lift",
+            "lower"
+          ]
+        },
+        "sourceSeal": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "indexSeal": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "maxDepth": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "maxResults": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10000
+        }
+      },
+      "required": [
+        "repositoryRoot",
+        "sourceId",
+        "targetLevel",
+        "direction"
+      ],
+      "$schema": "https://json-schema.org/draft/2020-12/schema"
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "schemaVersion": {
+          "description": "Control-query envelope schema version.",
+          "type": "number",
+          "const": 1
+        },
+        "kind": {
+          "description": "Control-query kind.",
+          "type": "string",
+          "const": "refinement_coverage"
+        },
+        "freshness": {
+          "description": "Freshness preflight.",
+          "type": "object",
+          "properties": {
+            "verdict": {
+              "description": "Control freshness verdict.",
+              "type": "string",
+              "enum": [
+                "FRESH",
+                "DIRTY_KNOWN",
+                "STALE",
+                "UNSEALED"
+              ]
+            },
+            "reasons": {
+              "description": "Freshness reason codes.",
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": [
+                  "REPOSITORY_NOT_INITIALIZED",
+                  "REPOSITORY_NOT_INDEXED",
+                  "INDEX_SNAPSHOT_MISSING",
+                  "INDEX_SNAPSHOT_INVALID",
+                  "SEMANTIC_MODEL_INVALID",
+                  "SEMANTIC_LIFECYCLE_INVALID",
+                  "GIT_STATE_UNAVAILABLE",
+                  "STORE_SCHEMA_UNAVAILABLE",
+                  "REPOSITORY_ROOT_MISMATCH",
+                  "HEAD_MISMATCH",
+                  "REPOSITORY_GRAPH_MISMATCH",
+                  "SEMANTIC_MODEL_MISMATCH",
+                  "ANALYSIS_INPUT_MISMATCH",
+                  "WORKING_DIFF_MISMATCH",
+                  "STORE_SCHEMA_MISMATCH",
+                  "TOOL_VERSION_MISMATCH",
+                  "WORKING_TREE_DIRTY"
+                ]
+              }
+            },
+            "seal": {
+              "description": "Bound control freshness seal.",
+              "anyOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "sealSchemaVersion": {
+                      "type": "number",
+                      "const": 2
+                    },
+                    "kind": {
+                      "type": "string",
+                      "const": "control_freshness_seal"
+                    },
+                    "algorithm": {
+                      "type": "string",
+                      "const": "sha256-v1"
+                    },
+                    "repositoryRoot": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "indexedRepositoryRoot": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "headAtCapture": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "indexedHeadCommit": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "repositoryGraphHash": {
+                      "type": "string",
+                      "pattern": "^sha256:[0-9a-f]{64}$"
+                    },
+                    "indexedRepositoryGraphHash": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "pattern": "^sha256:[0-9a-f]{64}$"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "semanticModelHash": {
+                      "type": "string",
+                      "pattern": "^sha256:[0-9a-f]{64}$"
+                    },
+                    "indexedSemanticModelHash": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "pattern": "^sha256:[0-9a-f]{64}$"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "analysisInputHash": {
+                      "type": "string",
+                      "pattern": "^sha256:[0-9a-f]{64}$"
+                    },
+                    "indexedAnalysisInputHash": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "pattern": "^sha256:[0-9a-f]{64}$"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "workingDiffHash": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "pattern": "^sha256:[0-9a-f]{64}$"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "indexedWorkingDiffHash": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "pattern": "^sha256:[0-9a-f]{64}$"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "indexedAt": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "format": "date-time",
+                          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z))$"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "storeSchemaVersion": {
+                      "anyOf": [
+                        {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "indexedStoreSchemaVersion": {
+                      "anyOf": [
+                        {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "toolVersion": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "indexedToolVersion": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "planeAIndexSnapshotHash": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "pattern": "^sha256:[0-9a-f]{64}$"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "indexedPlaneAIndexSnapshotHash": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "pattern": "^sha256:[0-9a-f]{64}$"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "attestationSetHash": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "pattern": "^sha256:[0-9a-f]{64}$"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "sealHash": {
+                      "type": "string",
+                      "pattern": "^sha256:[0-9a-f]{64}$"
+                    }
+                  },
+                  "required": [
+                    "sealSchemaVersion",
+                    "kind",
+                    "algorithm",
+                    "repositoryRoot",
+                    "indexedRepositoryRoot",
+                    "headAtCapture",
+                    "indexedHeadCommit",
+                    "repositoryGraphHash",
+                    "indexedRepositoryGraphHash",
+                    "semanticModelHash",
+                    "indexedSemanticModelHash",
+                    "analysisInputHash",
+                    "indexedAnalysisInputHash",
+                    "workingDiffHash",
+                    "indexedWorkingDiffHash",
+                    "indexedAt",
+                    "storeSchemaVersion",
+                    "indexedStoreSchemaVersion",
+                    "toolVersion",
+                    "indexedToolVersion",
+                    "attestationSetHash",
+                    "sealHash"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "verdict",
+            "reasons",
+            "seal"
+          ],
+          "additionalProperties": false
+        },
+        "terminalStatus": {
+          "description": "Query terminal status.",
+          "type": "string",
+          "enum": [
+            "success",
+            "empty",
+            "refused",
+            "budget_exhausted"
+          ]
+        },
+        "reasonCodes": {
+          "description": "Canonical reason codes.",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "COORDINATE_UNKNOWN",
+              "MAPPING_MISSING",
+              "REFINEMENT_DISCONNECTED",
+              "INDEX_STALE",
+              "BUDGET_EXHAUSTED",
+              "PLANNING_COMMIT_MISMATCH",
+              "ATTESTATION_UNBOUND"
+            ]
+          }
+        },
+        "payload": {
+          "description": "Typed query payload, or null on refusal/empty result.",
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "schemaVersion": {
+                  "type": "number",
+                  "const": 1
+                },
+                "rootCoordinate": {
+                  "anyOf": [
+                    {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "pattern": "^repo:.+$"
+                        },
+                        {
+                          "type": "string",
+                          "pattern": "^semantic:.+$"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "string",
+                      "pattern": "^sha256:[0-9a-f]{64}$"
+                    }
+                  ]
+                },
+                "sourceSeal": {
+                  "type": "string",
+                  "pattern": "^sha256:[0-9a-f]{64}$"
+                },
+                "indexSeal": {
+                  "type": "string",
+                  "pattern": "^sha256:[0-9a-f]{64}$"
+                },
+                "direction": {
+                  "type": "string",
+                  "enum": [
+                    "lift",
+                    "lower"
+                  ]
+                },
+                "levelSpan": {
+                  "type": "object",
+                  "properties": {
+                    "from": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 6
+                    },
+                    "to": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 6
+                    }
+                  },
+                  "required": [
+                    "from",
+                    "to"
+                  ],
+                  "additionalProperties": false
+                },
+                "visitedCoordinates": {
+                  "type": "array",
+                  "items": {
+                    "anyOf": [
+                      {
+                        "anyOf": [
+                          {
+                            "type": "string",
+                            "pattern": "^repo:.+$"
+                          },
+                          {
+                            "type": "string",
+                            "pattern": "^semantic:.+$"
+                          }
+                        ]
+                      },
+                      {
+                        "type": "string",
+                        "pattern": "^sha256:[0-9a-f]{64}$"
+                      }
+                    ]
+                  }
+                },
+                "loadBearingSteps": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "relation": {
+                        "type": "object",
+                        "properties": {
+                          "schemaVersion": {
+                            "type": "number",
+                            "const": 1
+                          },
+                          "id": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "kind": {
+                            "type": "string",
+                            "enum": [
+                              "decomposes_to",
+                              "realizes",
+                              "implements",
+                              "constrained_by",
+                              "proved_by"
+                            ]
+                          },
+                          "source": {
+                            "anyOf": [
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "plane": {
+                                    "type": "string",
+                                    "const": "B"
+                                  },
+                                  "kind": {
+                                    "type": "string",
+                                    "const": "semantic_node"
+                                  },
+                                  "nodeId": {
+                                    "type": "string",
+                                    "minLength": 1
+                                  }
+                                },
+                                "required": [
+                                  "plane",
+                                  "kind",
+                                  "nodeId"
+                                ],
+                                "additionalProperties": false
+                              },
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "plane": {
+                                    "type": "string",
+                                    "const": "A"
+                                  },
+                                  "kind": {
+                                    "type": "string",
+                                    "const": "observed_diff_hunk"
+                                  },
+                                  "coordinateDigest": {
+                                    "type": "string",
+                                    "pattern": "^sha256:[0-9a-f]{64}$"
+                                  }
+                                },
+                                "required": [
+                                  "plane",
+                                  "kind",
+                                  "coordinateDigest"
+                                ],
+                                "additionalProperties": false
+                              }
+                            ]
+                          },
+                          "target": {
+                            "anyOf": [
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "plane": {
+                                    "type": "string",
+                                    "const": "B"
+                                  },
+                                  "kind": {
+                                    "type": "string",
+                                    "const": "semantic_node"
+                                  },
+                                  "nodeId": {
+                                    "type": "string",
+                                    "minLength": 1
+                                  }
+                                },
+                                "required": [
+                                  "plane",
+                                  "kind",
+                                  "nodeId"
+                                ],
+                                "additionalProperties": false
+                              },
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "plane": {
+                                    "type": "string",
+                                    "const": "A"
+                                  },
+                                  "kind": {
+                                    "type": "string",
+                                    "const": "observed_diff_hunk"
+                                  },
+                                  "coordinateDigest": {
+                                    "type": "string",
+                                    "pattern": "^sha256:[0-9a-f]{64}$"
+                                  }
+                                },
+                                "required": [
+                                  "plane",
+                                  "kind",
+                                  "coordinateDigest"
+                                ],
+                                "additionalProperties": false
+                              }
+                            ]
+                          },
+                          "epistemicStatus": {
+                            "type": "string",
+                            "enum": [
+                              "human_declared",
+                              "statically_observed",
+                              "dynamically_observed",
+                              "test_observed",
+                              "historically_observed",
+                              "llm_inferred",
+                              "hypothetical"
+                            ]
+                          },
+                          "provenance": {
+                            "type": "string",
+                            "enum": [
+                              "author",
+                              "agent",
+                              "derived"
+                            ]
+                          },
+                          "evidenceRefs": {
+                            "minItems": 1,
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "schemaVersion": {
+                                  "type": "number",
+                                  "const": 1
+                                },
+                                "kind": {
+                                  "type": "string",
+                                  "enum": [
+                                    "semantic_node",
+                                    "observed_diff_hunk",
+                                    "document_span",
+                                    "test_result",
+                                    "commit"
+                                  ]
+                                },
+                                "locator": {
+                                  "type": "string",
+                                  "minLength": 1
+                                },
+                                "digest": {
+                                  "type": "object",
+                                  "properties": {
+                                    "algorithm": {
+                                      "type": "string",
+                                      "const": "sha256"
+                                    },
+                                    "value": {
+                                      "type": "string",
+                                      "pattern": "^[0-9a-f]{64}$"
+                                    }
+                                  },
+                                  "required": [
+                                    "algorithm",
+                                    "value"
+                                  ],
+                                  "additionalProperties": false
+                                }
+                              },
+                              "required": [
+                                "schemaVersion",
+                                "kind",
+                                "locator",
+                                "digest"
+                              ],
+                              "additionalProperties": false
+                            }
+                          },
+                          "relationDigest": {
+                            "type": "string",
+                            "pattern": "^sha256:[0-9a-f]{64}$"
+                          }
+                        },
+                        "required": [
+                          "schemaVersion",
+                          "id",
+                          "kind",
+                          "source",
+                          "target",
+                          "epistemicStatus",
+                          "provenance",
+                          "evidenceRefs"
+                        ],
+                        "additionalProperties": false
+                      },
+                      "from": {
+                        "anyOf": [
+                          {
+                            "type": "object",
+                            "properties": {
+                              "plane": {
+                                "type": "string",
+                                "const": "B"
+                              },
+                              "kind": {
+                                "type": "string",
+                                "const": "semantic_node"
+                              },
+                              "nodeId": {
+                                "type": "string",
+                                "minLength": 1
+                              }
+                            },
+                            "required": [
+                              "plane",
+                              "kind",
+                              "nodeId"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "plane": {
+                                "type": "string",
+                                "const": "A"
+                              },
+                              "kind": {
+                                "type": "string",
+                                "const": "observed_diff_hunk"
+                              },
+                              "coordinateDigest": {
+                                "type": "string",
+                                "pattern": "^sha256:[0-9a-f]{64}$"
+                              }
+                            },
+                            "required": [
+                              "plane",
+                              "kind",
+                              "coordinateDigest"
+                            ],
+                            "additionalProperties": false
+                          }
+                        ]
+                      },
+                      "to": {
+                        "anyOf": [
+                          {
+                            "type": "object",
+                            "properties": {
+                              "plane": {
+                                "type": "string",
+                                "const": "B"
+                              },
+                              "kind": {
+                                "type": "string",
+                                "const": "semantic_node"
+                              },
+                              "nodeId": {
+                                "type": "string",
+                                "minLength": 1
+                              }
+                            },
+                            "required": [
+                              "plane",
+                              "kind",
+                              "nodeId"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "plane": {
+                                "type": "string",
+                                "const": "A"
+                              },
+                              "kind": {
+                                "type": "string",
+                                "const": "observed_diff_hunk"
+                              },
+                              "coordinateDigest": {
+                                "type": "string",
+                                "pattern": "^sha256:[0-9a-f]{64}$"
+                              }
+                            },
+                            "required": [
+                              "plane",
+                              "kind",
+                              "coordinateDigest"
+                            ],
+                            "additionalProperties": false
+                          }
+                        ]
+                      },
+                      "fromLevel": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 6
+                      },
+                      "toLevel": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 6
+                      }
+                    },
+                    "required": [
+                      "relation",
+                      "from",
+                      "to",
+                      "fromLevel",
+                      "toLevel"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "advisorySteps": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "relation": {
+                        "type": "object",
+                        "properties": {
+                          "schemaVersion": {
+                            "type": "number",
+                            "const": 1
+                          },
+                          "id": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "kind": {
+                            "type": "string",
+                            "enum": [
+                              "decomposes_to",
+                              "realizes",
+                              "implements",
+                              "constrained_by",
+                              "proved_by"
+                            ]
+                          },
+                          "source": {
+                            "anyOf": [
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "plane": {
+                                    "type": "string",
+                                    "const": "B"
+                                  },
+                                  "kind": {
+                                    "type": "string",
+                                    "const": "semantic_node"
+                                  },
+                                  "nodeId": {
+                                    "type": "string",
+                                    "minLength": 1
+                                  }
+                                },
+                                "required": [
+                                  "plane",
+                                  "kind",
+                                  "nodeId"
+                                ],
+                                "additionalProperties": false
+                              },
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "plane": {
+                                    "type": "string",
+                                    "const": "A"
+                                  },
+                                  "kind": {
+                                    "type": "string",
+                                    "const": "observed_diff_hunk"
+                                  },
+                                  "coordinateDigest": {
+                                    "type": "string",
+                                    "pattern": "^sha256:[0-9a-f]{64}$"
+                                  }
+                                },
+                                "required": [
+                                  "plane",
+                                  "kind",
+                                  "coordinateDigest"
+                                ],
+                                "additionalProperties": false
+                              }
+                            ]
+                          },
+                          "target": {
+                            "anyOf": [
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "plane": {
+                                    "type": "string",
+                                    "const": "B"
+                                  },
+                                  "kind": {
+                                    "type": "string",
+                                    "const": "semantic_node"
+                                  },
+                                  "nodeId": {
+                                    "type": "string",
+                                    "minLength": 1
+                                  }
+                                },
+                                "required": [
+                                  "plane",
+                                  "kind",
+                                  "nodeId"
+                                ],
+                                "additionalProperties": false
+                              },
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "plane": {
+                                    "type": "string",
+                                    "const": "A"
+                                  },
+                                  "kind": {
+                                    "type": "string",
+                                    "const": "observed_diff_hunk"
+                                  },
+                                  "coordinateDigest": {
+                                    "type": "string",
+                                    "pattern": "^sha256:[0-9a-f]{64}$"
+                                  }
+                                },
+                                "required": [
+                                  "plane",
+                                  "kind",
+                                  "coordinateDigest"
+                                ],
+                                "additionalProperties": false
+                              }
+                            ]
+                          },
+                          "epistemicStatus": {
+                            "type": "string",
+                            "enum": [
+                              "human_declared",
+                              "statically_observed",
+                              "dynamically_observed",
+                              "test_observed",
+                              "historically_observed",
+                              "llm_inferred",
+                              "hypothetical"
+                            ]
+                          },
+                          "provenance": {
+                            "type": "string",
+                            "enum": [
+                              "author",
+                              "agent",
+                              "derived"
+                            ]
+                          },
+                          "evidenceRefs": {
+                            "minItems": 1,
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "schemaVersion": {
+                                  "type": "number",
+                                  "const": 1
+                                },
+                                "kind": {
+                                  "type": "string",
+                                  "enum": [
+                                    "semantic_node",
+                                    "observed_diff_hunk",
+                                    "document_span",
+                                    "test_result",
+                                    "commit"
+                                  ]
+                                },
+                                "locator": {
+                                  "type": "string",
+                                  "minLength": 1
+                                },
+                                "digest": {
+                                  "type": "object",
+                                  "properties": {
+                                    "algorithm": {
+                                      "type": "string",
+                                      "const": "sha256"
+                                    },
+                                    "value": {
+                                      "type": "string",
+                                      "pattern": "^[0-9a-f]{64}$"
+                                    }
+                                  },
+                                  "required": [
+                                    "algorithm",
+                                    "value"
+                                  ],
+                                  "additionalProperties": false
+                                }
+                              },
+                              "required": [
+                                "schemaVersion",
+                                "kind",
+                                "locator",
+                                "digest"
+                              ],
+                              "additionalProperties": false
+                            }
+                          },
+                          "relationDigest": {
+                            "type": "string",
+                            "pattern": "^sha256:[0-9a-f]{64}$"
+                          }
+                        },
+                        "required": [
+                          "schemaVersion",
+                          "id",
+                          "kind",
+                          "source",
+                          "target",
+                          "epistemicStatus",
+                          "provenance",
+                          "evidenceRefs"
+                        ],
+                        "additionalProperties": false
+                      },
+                      "from": {
+                        "anyOf": [
+                          {
+                            "type": "object",
+                            "properties": {
+                              "plane": {
+                                "type": "string",
+                                "const": "B"
+                              },
+                              "kind": {
+                                "type": "string",
+                                "const": "semantic_node"
+                              },
+                              "nodeId": {
+                                "type": "string",
+                                "minLength": 1
+                              }
+                            },
+                            "required": [
+                              "plane",
+                              "kind",
+                              "nodeId"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "plane": {
+                                "type": "string",
+                                "const": "A"
+                              },
+                              "kind": {
+                                "type": "string",
+                                "const": "observed_diff_hunk"
+                              },
+                              "coordinateDigest": {
+                                "type": "string",
+                                "pattern": "^sha256:[0-9a-f]{64}$"
+                              }
+                            },
+                            "required": [
+                              "plane",
+                              "kind",
+                              "coordinateDigest"
+                            ],
+                            "additionalProperties": false
+                          }
+                        ]
+                      },
+                      "to": {
+                        "anyOf": [
+                          {
+                            "type": "object",
+                            "properties": {
+                              "plane": {
+                                "type": "string",
+                                "const": "B"
+                              },
+                              "kind": {
+                                "type": "string",
+                                "const": "semantic_node"
+                              },
+                              "nodeId": {
+                                "type": "string",
+                                "minLength": 1
+                              }
+                            },
+                            "required": [
+                              "plane",
+                              "kind",
+                              "nodeId"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "plane": {
+                                "type": "string",
+                                "const": "A"
+                              },
+                              "kind": {
+                                "type": "string",
+                                "const": "observed_diff_hunk"
+                              },
+                              "coordinateDigest": {
+                                "type": "string",
+                                "pattern": "^sha256:[0-9a-f]{64}$"
+                              }
+                            },
+                            "required": [
+                              "plane",
+                              "kind",
+                              "coordinateDigest"
+                            ],
+                            "additionalProperties": false
+                          }
+                        ]
+                      },
+                      "fromLevel": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 6
+                      },
+                      "toLevel": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 6
+                      }
+                    },
+                    "required": [
+                      "relation",
+                      "from",
+                      "to",
+                      "fromLevel",
+                      "toLevel"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "governingConstraints": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "schemaVersion": {
+                        "type": "number",
+                        "const": 1
+                      },
+                      "id": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "kind": {
+                        "type": "string",
+                        "enum": [
+                          "decomposes_to",
+                          "realizes",
+                          "implements",
+                          "constrained_by",
+                          "proved_by"
+                        ]
+                      },
+                      "source": {
+                        "anyOf": [
+                          {
+                            "type": "object",
+                            "properties": {
+                              "plane": {
+                                "type": "string",
+                                "const": "B"
+                              },
+                              "kind": {
+                                "type": "string",
+                                "const": "semantic_node"
+                              },
+                              "nodeId": {
+                                "type": "string",
+                                "minLength": 1
+                              }
+                            },
+                            "required": [
+                              "plane",
+                              "kind",
+                              "nodeId"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "plane": {
+                                "type": "string",
+                                "const": "A"
+                              },
+                              "kind": {
+                                "type": "string",
+                                "const": "observed_diff_hunk"
+                              },
+                              "coordinateDigest": {
+                                "type": "string",
+                                "pattern": "^sha256:[0-9a-f]{64}$"
+                              }
+                            },
+                            "required": [
+                              "plane",
+                              "kind",
+                              "coordinateDigest"
+                            ],
+                            "additionalProperties": false
+                          }
+                        ]
+                      },
+                      "target": {
+                        "anyOf": [
+                          {
+                            "type": "object",
+                            "properties": {
+                              "plane": {
+                                "type": "string",
+                                "const": "B"
+                              },
+                              "kind": {
+                                "type": "string",
+                                "const": "semantic_node"
+                              },
+                              "nodeId": {
+                                "type": "string",
+                                "minLength": 1
+                              }
+                            },
+                            "required": [
+                              "plane",
+                              "kind",
+                              "nodeId"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "plane": {
+                                "type": "string",
+                                "const": "A"
+                              },
+                              "kind": {
+                                "type": "string",
+                                "const": "observed_diff_hunk"
+                              },
+                              "coordinateDigest": {
+                                "type": "string",
+                                "pattern": "^sha256:[0-9a-f]{64}$"
+                              }
+                            },
+                            "required": [
+                              "plane",
+                              "kind",
+                              "coordinateDigest"
+                            ],
+                            "additionalProperties": false
+                          }
+                        ]
+                      },
+                      "epistemicStatus": {
+                        "type": "string",
+                        "enum": [
+                          "human_declared",
+                          "statically_observed",
+                          "dynamically_observed",
+                          "test_observed",
+                          "historically_observed",
+                          "llm_inferred",
+                          "hypothetical"
+                        ]
+                      },
+                      "provenance": {
+                        "type": "string",
+                        "enum": [
+                          "author",
+                          "agent",
+                          "derived"
+                        ]
+                      },
+                      "evidenceRefs": {
+                        "minItems": 1,
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "schemaVersion": {
+                              "type": "number",
+                              "const": 1
+                            },
+                            "kind": {
+                              "type": "string",
+                              "enum": [
+                                "semantic_node",
+                                "observed_diff_hunk",
+                                "document_span",
+                                "test_result",
+                                "commit"
+                              ]
+                            },
+                            "locator": {
+                              "type": "string",
+                              "minLength": 1
+                            },
+                            "digest": {
+                              "type": "object",
+                              "properties": {
+                                "algorithm": {
+                                  "type": "string",
+                                  "const": "sha256"
+                                },
+                                "value": {
+                                  "type": "string",
+                                  "pattern": "^[0-9a-f]{64}$"
+                                }
+                              },
+                              "required": [
+                                "algorithm",
+                                "value"
+                              ],
+                              "additionalProperties": false
+                            }
+                          },
+                          "required": [
+                            "schemaVersion",
+                            "kind",
+                            "locator",
+                            "digest"
+                          ],
+                          "additionalProperties": false
+                        }
+                      },
+                      "relationDigest": {
+                        "type": "string",
+                        "pattern": "^sha256:[0-9a-f]{64}$"
+                      }
+                    },
+                    "required": [
+                      "schemaVersion",
+                      "id",
+                      "kind",
+                      "source",
+                      "target",
+                      "epistemicStatus",
+                      "provenance",
+                      "evidenceRefs"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "proofs": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "schemaVersion": {
+                        "type": "number",
+                        "const": 1
+                      },
+                      "id": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "kind": {
+                        "type": "string",
+                        "enum": [
+                          "decomposes_to",
+                          "realizes",
+                          "implements",
+                          "constrained_by",
+                          "proved_by"
+                        ]
+                      },
+                      "source": {
+                        "anyOf": [
+                          {
+                            "type": "object",
+                            "properties": {
+                              "plane": {
+                                "type": "string",
+                                "const": "B"
+                              },
+                              "kind": {
+                                "type": "string",
+                                "const": "semantic_node"
+                              },
+                              "nodeId": {
+                                "type": "string",
+                                "minLength": 1
+                              }
+                            },
+                            "required": [
+                              "plane",
+                              "kind",
+                              "nodeId"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "plane": {
+                                "type": "string",
+                                "const": "A"
+                              },
+                              "kind": {
+                                "type": "string",
+                                "const": "observed_diff_hunk"
+                              },
+                              "coordinateDigest": {
+                                "type": "string",
+                                "pattern": "^sha256:[0-9a-f]{64}$"
+                              }
+                            },
+                            "required": [
+                              "plane",
+                              "kind",
+                              "coordinateDigest"
+                            ],
+                            "additionalProperties": false
+                          }
+                        ]
+                      },
+                      "target": {
+                        "anyOf": [
+                          {
+                            "type": "object",
+                            "properties": {
+                              "plane": {
+                                "type": "string",
+                                "const": "B"
+                              },
+                              "kind": {
+                                "type": "string",
+                                "const": "semantic_node"
+                              },
+                              "nodeId": {
+                                "type": "string",
+                                "minLength": 1
+                              }
+                            },
+                            "required": [
+                              "plane",
+                              "kind",
+                              "nodeId"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "plane": {
+                                "type": "string",
+                                "const": "A"
+                              },
+                              "kind": {
+                                "type": "string",
+                                "const": "observed_diff_hunk"
+                              },
+                              "coordinateDigest": {
+                                "type": "string",
+                                "pattern": "^sha256:[0-9a-f]{64}$"
+                              }
+                            },
+                            "required": [
+                              "plane",
+                              "kind",
+                              "coordinateDigest"
+                            ],
+                            "additionalProperties": false
+                          }
+                        ]
+                      },
+                      "epistemicStatus": {
+                        "type": "string",
+                        "enum": [
+                          "human_declared",
+                          "statically_observed",
+                          "dynamically_observed",
+                          "test_observed",
+                          "historically_observed",
+                          "llm_inferred",
+                          "hypothetical"
+                        ]
+                      },
+                      "provenance": {
+                        "type": "string",
+                        "enum": [
+                          "author",
+                          "agent",
+                          "derived"
+                        ]
+                      },
+                      "evidenceRefs": {
+                        "minItems": 1,
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "schemaVersion": {
+                              "type": "number",
+                              "const": 1
+                            },
+                            "kind": {
+                              "type": "string",
+                              "enum": [
+                                "semantic_node",
+                                "observed_diff_hunk",
+                                "document_span",
+                                "test_result",
+                                "commit"
+                              ]
+                            },
+                            "locator": {
+                              "type": "string",
+                              "minLength": 1
+                            },
+                            "digest": {
+                              "type": "object",
+                              "properties": {
+                                "algorithm": {
+                                  "type": "string",
+                                  "const": "sha256"
+                                },
+                                "value": {
+                                  "type": "string",
+                                  "pattern": "^[0-9a-f]{64}$"
+                                }
+                              },
+                              "required": [
+                                "algorithm",
+                                "value"
+                              ],
+                              "additionalProperties": false
+                            }
+                          },
+                          "required": [
+                            "schemaVersion",
+                            "kind",
+                            "locator",
+                            "digest"
+                          ],
+                          "additionalProperties": false
+                        }
+                      },
+                      "relationDigest": {
+                        "type": "string",
+                        "pattern": "^sha256:[0-9a-f]{64}$"
+                      }
+                    },
+                    "required": [
+                      "schemaVersion",
+                      "id",
+                      "kind",
+                      "source",
+                      "target",
+                      "epistemicStatus",
+                      "provenance",
+                      "evidenceRefs"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "coveredLevels": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 6
+                  }
+                },
+                "missingLevels": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 6
+                  }
+                },
+                "loadBearingEvidence": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "schemaVersion": {
+                        "type": "number",
+                        "const": 1
+                      },
+                      "kind": {
+                        "type": "string",
+                        "enum": [
+                          "semantic_node",
+                          "observed_diff_hunk",
+                          "document_span",
+                          "test_result",
+                          "commit"
+                        ]
+                      },
+                      "locator": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "digest": {
+                        "type": "object",
+                        "properties": {
+                          "algorithm": {
+                            "type": "string",
+                            "const": "sha256"
+                          },
+                          "value": {
+                            "type": "string",
+                            "pattern": "^[0-9a-f]{64}$"
+                          }
+                        },
+                        "required": [
+                          "algorithm",
+                          "value"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "required": [
+                      "schemaVersion",
+                      "kind",
+                      "locator",
+                      "digest"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "proofReferences": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "schemaVersion": {
+                        "type": "number",
+                        "const": 1
+                      },
+                      "kind": {
+                        "type": "string",
+                        "enum": [
+                          "semantic_node",
+                          "observed_diff_hunk",
+                          "document_span",
+                          "test_result",
+                          "commit"
+                        ]
+                      },
+                      "locator": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "digest": {
+                        "type": "object",
+                        "properties": {
+                          "algorithm": {
+                            "type": "string",
+                            "const": "sha256"
+                          },
+                          "value": {
+                            "type": "string",
+                            "pattern": "^[0-9a-f]{64}$"
+                          }
+                        },
+                        "required": [
+                          "algorithm",
+                          "value"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "required": [
+                      "schemaVersion",
+                      "kind",
+                      "locator",
+                      "digest"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "terminalStatus": {
+                  "type": "string",
+                  "enum": [
+                    "success",
+                    "empty",
+                    "refused",
+                    "budget_exhausted"
+                  ]
+                },
+                "reasonCode": {
+                  "type": "string",
+                  "enum": [
+                    "COORDINATE_UNKNOWN",
+                    "MAPPING_MISSING",
+                    "REFINEMENT_DISCONNECTED",
+                    "INDEX_STALE",
+                    "BUDGET_EXHAUSTED",
+                    "PLANNING_COMMIT_MISMATCH",
+                    "ATTESTATION_UNBOUND"
+                  ]
+                },
+                "budget": {
+                  "type": "object",
+                  "properties": {
+                    "limit": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    "consumed": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    "remaining": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    "truncated": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "limit",
+                    "consumed",
+                    "remaining",
+                    "truncated"
+                  ],
+                  "additionalProperties": false
+                },
+                "compatibilityNormalization": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "schemaVersion": {
+                        "type": "number",
+                        "const": 1
+                      },
+                      "sourceSchemaVersion": {
+                        "type": "number",
+                        "const": 1
+                      },
+                      "targetSchemaVersion": {
+                        "type": "number",
+                        "const": 2
+                      },
+                      "notes": {
+                        "minItems": 1,
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      }
+                    },
+                    "required": [
+                      "schemaVersion",
+                      "sourceSchemaVersion",
+                      "targetSchemaVersion",
+                      "notes"
+                    ],
+                    "additionalProperties": false
+                  }
+                }
+              },
+              "required": [
+                "schemaVersion",
+                "rootCoordinate",
+                "sourceSeal",
+                "indexSeal",
+                "direction",
+                "levelSpan",
+                "visitedCoordinates",
+                "loadBearingSteps",
+                "advisorySteps",
+                "governingConstraints",
+                "proofs",
+                "coveredLevels",
+                "missingLevels",
+                "loadBearingEvidence",
+                "proofReferences",
+                "terminalStatus",
+                "budget",
+                "compatibilityNormalization"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "kind",
+        "freshness",
+        "terminalStatus",
+        "reasonCodes",
+        "payload"
+      ],
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "_meta": {
+      "ui": {
+        "visibility": [
+          "model"
+        ]
+      }
+    }
   }
 ]

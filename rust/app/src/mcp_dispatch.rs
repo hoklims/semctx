@@ -12,6 +12,7 @@ mod altitude_authority;
 
 #[path = "mcp_cli_compatibility.rs"]
 pub(crate) mod cli_compatibility;
+pub(crate) mod control_coverage;
 pub(crate) mod control_explain;
 pub(crate) mod control_graph;
 pub(crate) mod control_trace;
@@ -59,6 +60,7 @@ fn serve_stdio() -> io::Result<()> {
                 "semctx_control_trace" => Tool::ControlTrace,
                 "semctx_control_graph" => Tool::ControlGraph,
                 "semctx_control_traversal" => Tool::ControlTraversal,
+                "semctx_control_refinement_coverage" => Tool::ControlCoverage,
                 "semctx_cli_compatibility" => Tool::CliCompatibility,
                 "semctx_index_health" => Tool::IndexHealth,
                 "semctx_inspect" => Tool::Inspect,
@@ -87,6 +89,7 @@ enum Tool {
     ControlTrace,
     ControlGraph,
     ControlTraversal,
+    ControlCoverage,
     IndexHealth,
     Inspect,
     PrepareTask,
@@ -117,6 +120,7 @@ fn call(
     };
     if !input_within_public_budget(arguments)
         || (tool == Tool::ControlTrace && !control_trace::valid_arguments(arguments))
+        || (tool == Tool::ControlCoverage && !control_coverage::valid_request(arguments))
         || (tool == Tool::ControlTraversal && !control_traversal::valid_request(arguments))
         || (tool == Tool::ControlExplain && !control_explain::valid_arguments(arguments))
         || (tool == Tool::IndexHealth && !valid_health_arguments(arguments))
@@ -229,7 +233,11 @@ fn call(
     }
     if matches!(
         tool,
-        Tool::ControlExplain | Tool::ControlTrace | Tool::ControlGraph | Tool::ControlTraversal
+        Tool::ControlExplain
+            | Tool::ControlTrace
+            | Tool::ControlGraph
+            | Tool::ControlTraversal
+            | Tool::ControlCoverage
     ) {
         let request = [
             "sourceId",
@@ -237,6 +245,8 @@ fn call(
             "maxResults",
             "direction",
             "targetLevel",
+            "sourceSeal",
+            "indexSeal",
         ]
         .into_iter()
         .filter_map(|key| {
@@ -248,6 +258,7 @@ fn call(
         let operation = match tool {
             Tool::ControlTrace => "preview_control_trace",
             Tool::ControlTraversal => "preview_control_traversal",
+            Tool::ControlCoverage => "preview_control_coverage",
             Tool::ControlGraph => "preview_control_graph",
             _ => "preview_control_explain",
         };

@@ -8,8 +8,9 @@ import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathS
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-const [era, scenario] = process.argv.slice(2);
-const binary = process.env.SEMCTX_CONTROL_TRAVERSAL_NATIVE;
+const [era, scenario, surface] = process.argv.slice(2);
+const coverage = surface === "coverage";
+const binary = coverage ? process.env.SEMCTX_CONTROL_COVERAGE_NATIVE : process.env.SEMCTX_CONTROL_TRAVERSAL_NATIVE;
 const fixed = process.env.SEMCTX_CONTROL_TRAVERSAL_FIXTURE;
 if (fixed !== undefined) mkdirSync(fixed);
 const scratch = realpathSync.native(fixed ?? mkdtempSync(join(tmpdir(), "semctx-control-traversal-")));
@@ -18,7 +19,7 @@ const clock = join(scratch, "clock.js");
 const git = Bun.which("git");
 const cli = join(import.meta.dir, "../../../apps/cli/src/index.ts");
 const database = join(directory, ".semctx/semctx.db");
-const tool = "semctx_control_traversal";
+const tool = coverage ? "semctx_control_refinement_coverage" : "semctx_control_traversal";
 
 function run(command: string, ...args: string[]) {
   const result = Bun.spawnSync([command, ...args], { cwd: directory, stdout: "pipe", stderr: "pipe",
@@ -84,7 +85,7 @@ try {
     }
 
     if (scenario === "proof-drift") writeFileSync(join(directory, "proof.txt"), "Other proof\n");
-    if (scenario === "stale") run(git, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "--allow-empty", "-qm", "move head");
+    if (scenario === "stale" || scenario === "stale-seal-mismatch") run(git, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "--allow-empty", "-qm", "move head");
     if (scenario === "unindexed") rmSync(database);
   }
   const before = snapshot(directory);
@@ -103,10 +104,23 @@ try {
     if (scenario === "catalogue") {
       console.log(JSON.stringify((await client.listTools()).tools.filter(({ name }) => name === tool)));
     } else {
-      const response = await client.callTool({ name: tool, arguments: {
+      const coordinates = {
         repositoryRoot: directory, sourceId: scenario === "lift" ? "semantic:goal.fixture.low" : "semantic:goal.fixture.high",
         direction: scenario === "lift" ? "lift" : "lower",
-        targetLevel: scenario === "lift" ? 2 : 1, maxDepth: scenario === "bounded" ? 0 : 1, maxResults: 1,
+        targetLevel: scenario === "seal-mismatch-outside-hop" ? 0 : scenario === "lift" ? 2 : 1, maxDepth: scenario === "bounded" ? 0 : 1, maxResults: 1,
+      };
+      let sealArguments = {};
+      if (coverage && scenario === "seal-match") {
+        const observed = await client.callTool({ name: "semctx_control_traversal", arguments: coordinates });
+        const content = observed.structuredContent as { freshness?: { seal?: { sealHash?: string } } } | undefined;
+        const hash = content?.freshness?.seal?.sealHash;
+        assert.ok(hash);
+        sealArguments = { sourceSeal: hash, indexSeal: hash };
+      }
+      const response = await client.callTool({ name: tool, arguments: {
+        ...coordinates, ...sealArguments,
+        ...(coverage && scenario?.includes("seal-mismatch") ? { sourceSeal: `sha256:${"0".repeat(64)}` } : {}),
+        ...(coverage && scenario === "invalid-seal" ? { indexSeal: "invalid" } : {}),
       } });
       if (binary !== undefined && ["proof-drift", "untracked-proof"].includes(scenario ?? "")) {
         assert.equal(response.isError, true);

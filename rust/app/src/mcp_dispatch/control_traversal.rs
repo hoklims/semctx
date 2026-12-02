@@ -11,17 +11,7 @@ pub(crate) fn valid_request(arguments: &Value) -> bool {
     if valid_arguments(arguments) {
         return true;
     }
-    let Some(digest) = arguments["sourceId"]
-        .as_str()
-        .and_then(|id| id.strip_prefix("sha256:"))
-    else {
-        return false;
-    };
-    if digest.len() != 64
-        || !digest
-            .bytes()
-            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
-    {
+    if !valid_digest(&arguments["sourceId"]) {
         return false;
     }
     let mut coordinate = arguments.clone();
@@ -29,20 +19,45 @@ pub(crate) fn valid_request(arguments: &Value) -> bool {
     valid_arguments(&coordinate)
 }
 
+pub(super) fn valid_digest(value: &Value) -> bool {
+    value
+        .as_str()
+        .and_then(|id| id.strip_prefix("sha256:"))
+        .is_some_and(|digest| {
+            digest.len() == 64
+                && digest
+                    .bytes()
+                    .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+        })
+}
+
 pub(crate) fn report(root: &Path, arguments: &Value) -> Option<Value> {
+    observed_report(root, arguments).map(|(report, _)| report)
+}
+
+pub(super) fn observed_report(root: &Path, arguments: &Value) -> Option<(Value, Option<u64>)> {
     if !valid_request(arguments) {
         return None;
     }
+    project_observation(crate::semantic_slice::refinement::observe(root)?, arguments)
+}
+
+pub(super) fn project_observation(
+    observation: crate::semantic_slice::refinement::Observation,
+    arguments: &Value,
+) -> Option<(Value, Option<u64>)> {
     let source = arguments["sourceId"].as_str()?;
     let target = arguments["targetLevel"].as_f64()? as u64;
     let direction = arguments["direction"].as_str()?;
-    let observation = crate::semantic_slice::refinement::observe(root)?;
     if observation.stale {
-        return Some(json!({
-            "schemaVersion":1,"kind":"traversal",
-            "freshness":{"verdict":"STALE","reasons":["HEAD_MISMATCH"],"seal":query_seal(&observation.seal)?},
-            "terminalStatus":"refused","reasonCodes":["INDEX_STALE"],"payload":null,
-        }));
+        return Some((
+            json!({
+                "schemaVersion":1,"kind":"traversal",
+                "freshness":{"verdict":"STALE","reasons":["HEAD_MISMATCH"],"seal":query_seal(&observation.seal)?},
+                "terminalStatus":"refused","reasonCodes":["INDEX_STALE"],"payload":null,
+            }),
+            None,
+        ));
     }
 
     let relation = observation.relation;
@@ -92,10 +107,13 @@ pub(crate) fn report(root: &Path, arguments: &Value) -> Option<Value> {
     }
     payload["budget"] = json!({"limit":10_000,"consumed":1,"remaining":9_999,"truncated":bounded});
     payload["compatibilityNormalization"] = json!([]);
-    Some(json!({
-        "schemaVersion":1,"kind":"traversal",
-        "freshness":{"verdict":"FRESH","reasons":[],"seal":query_seal(&observation.seal)?},
-        "terminalStatus":terminal,"reasonCodes":if bounded { vec!["BUDGET_EXHAUSTED"] } else { vec![] },
-        "payload":payload,
-    }))
+    Some((
+        json!({
+            "schemaVersion":1,"kind":"traversal",
+            "freshness":{"verdict":"FRESH","reasons":[],"seal":query_seal(&observation.seal)?},
+            "terminalStatus":terminal,"reasonCodes":if bounded { vec!["BUDGET_EXHAUSTED"] } else { vec![] },
+            "payload":payload,
+        }),
+        Some(from_level),
+    ))
 }
