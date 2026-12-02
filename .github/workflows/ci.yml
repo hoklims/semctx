@@ -310,6 +310,11 @@ jobs:
         if: github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'native-preview-smoke')
         run: |
           cargo test --locked --manifest-path rust/app/Cargo.toml --features native-only --test pre_commit --test python_inspect
+          python_preview="$RUNNER_TEMP/semctx-python-preview"
+          cargo build --locked --manifest-path rust/python-extract/Cargo.toml --example python-sidecar --target-dir "$python_preview"
+          python_sidecar="$python_preview/debug/examples/python-sidecar"
+          if [ "$RUNNER_OS" = Windows ]; then python_sidecar="$python_sidecar.exe"; fi
+          bun rust/python-extract/tests/sidecar-witness.ts "$python_sidecar"
           preview="$RUNNER_TEMP/semctx-native-preview"
           bun scripts/build-native-mcp-preview.ts --native "$preview"
           bun scripts/smoke-native-preview.ts "$preview"
