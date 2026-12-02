@@ -17,6 +17,7 @@ const GITIGNORE_LIMIT: u64 = 1024 * 1024;
 pub(crate) fn publish_setup_scaffold(
     root: &Path,
     scaffold: super::SetupScaffold<'_>,
+    validate_publication: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<()> {
     let repository = Repository::open(root)?;
     if repository.entry(".git")? != Some(Entry::Directory)
@@ -28,6 +29,7 @@ pub(crate) fn publish_setup_scaffold(
             "setup inputs changed before scaffold publication",
         ));
     }
+    validate_publication()?;
     let workspace = repository.create_workspace(scaffold.policy)?;
     let semantic = workspace.directory.join("semantic");
     fs::create_dir(&semantic)?;

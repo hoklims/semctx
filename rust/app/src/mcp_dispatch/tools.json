@@ -2819,6 +2819,1010 @@
     }
   },
   {
+    "name": "semctx_setup",
+    "title": "Bootstrap repository workspace",
+    "description": "PLUGIN-NATIVE SETUP. Initialise .semctx/ (config + semantic scaffold + deterministic graph index + validation) without a global semctx package. Default is dry preflight (confirm omitted/false). Set confirm:true only after the user authorises writes. Idempotent for existing config and authored .sem files. After confirm:true, treat as agent success ONLY when kind==='setup' AND verdict==='SETUP_READY'. Domain outcomes setup_refused (verdict SETUP_REFUSED, e.g. polyglot on v1) and SETUP_NOT_READY are ordinary schema-valid structured results (isError false per ADR 0012) — agents must read kind/verdict, not isError. Catalogue isError is reserved for true transport/input failures without structured setup bodies. Verdict values are namespaced SETUP_* so they never mean Plane C migration READY. Prefer this over shelling out to `semctx setup` when the plugin MCP is available.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "repositoryRoot": {
+          "description": "absolute repository root; required on every call so plugin-cache launch directories cannot become implicit targets",
+          "type": "string",
+          "minLength": 1
+        },
+        "confirm": {
+          "description": "must be true to write .semctx/ and index; false/omitted returns a dry preflight only",
+          "type": "boolean"
+        },
+        "polyglot": {
+          "description": "when writing a FRESH config, use polyglot v2 glob selection. If a non-v2 config already exists, polyglot:true is REFUSED (kind setup_refused / reasonCode POLYGLOT_REQUIRES_CONFIG_V2 / verdict SETUP_REFUSED) — migrate .semctx/config.json to v2 explicitly; it does not silently ignore or overwrite",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "repositoryRoot"
+      ]
+    },
+    "outputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "schemaVersion": {
+              "description": "Setup preflight schema version.",
+              "type": "number",
+              "const": 1
+            },
+            "kind": {
+              "description": "Dry preflight when confirm is not true.",
+              "type": "string",
+              "const": "setup_preflight"
+            },
+            "scope": {
+              "description": "Observed TS/Python selection only; explicit config edit required for proposed includes.",
+              "type": "object",
+              "properties": {
+                "schemaVersion": {
+                  "type": "number",
+                  "const": 1
+                },
+                "basis": {
+                  "type": "string",
+                  "const": "observed-discovery"
+                },
+                "sourceFamilies": {
+                  "type": "array",
+                  "prefixItems": [
+                    {
+                      "type": "string",
+                      "const": "typescript"
+                    },
+                    {
+                      "type": "string",
+                      "const": "python"
+                    }
+                  ]
+                },
+                "counts": {
+                  "type": "object",
+                  "properties": {
+                    "observed": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    "selected": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    "excluded": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    "unavailable": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    }
+                  },
+                  "required": [
+                    "observed",
+                    "selected",
+                    "excluded",
+                    "unavailable"
+                  ],
+                  "additionalProperties": false
+                },
+                "reasonCounts": {
+                  "maxItems": 11,
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "reason": {
+                        "type": "string",
+                        "enum": [
+                          "LEGACY_UNSUPPORTED_EXTENSION",
+                          "INCLUDE_MISS",
+                          "EXCLUDE_MATCH",
+                          "IGNORED_GENERATED_OUTPUT",
+                          "LANGUAGE_DISABLED",
+                          "LANGUAGE_UNSUPPORTED",
+                          "READ_FAILED",
+                          "IMPORT_OUTSIDE_REPOSITORY",
+                          "REFERENCE_OUTSIDE_REPOSITORY",
+                          "SOURCE_LINK_OUTSIDE_REPOSITORY",
+                          "SELECTED"
+                        ]
+                      },
+                      "count": {
+                        "type": "integer",
+                        "exclusiveMinimum": 0,
+                        "maximum": 9007199254740991
+                      }
+                    },
+                    "required": [
+                      "reason",
+                      "count"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "roots": {
+                  "maxItems": 20,
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "root": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 240
+                      },
+                      "counts": {
+                        "type": "object",
+                        "properties": {
+                          "observed": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 9007199254740991
+                          },
+                          "selected": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 9007199254740991
+                          },
+                          "excluded": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 9007199254740991
+                          },
+                          "unavailable": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 9007199254740991
+                          }
+                        },
+                        "required": [
+                          "observed",
+                          "selected",
+                          "excluded",
+                          "unavailable"
+                        ],
+                        "additionalProperties": false
+                      },
+                      "reasonCounts": {
+                        "maxItems": 11,
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "reason": {
+                              "type": "string",
+                              "enum": [
+                                "LEGACY_UNSUPPORTED_EXTENSION",
+                                "INCLUDE_MISS",
+                                "EXCLUDE_MATCH",
+                                "IGNORED_GENERATED_OUTPUT",
+                                "LANGUAGE_DISABLED",
+                                "LANGUAGE_UNSUPPORTED",
+                                "READ_FAILED",
+                                "IMPORT_OUTSIDE_REPOSITORY",
+                                "REFERENCE_OUTSIDE_REPOSITORY",
+                                "SOURCE_LINK_OUTSIDE_REPOSITORY",
+                                "SELECTED"
+                              ]
+                            },
+                            "count": {
+                              "type": "integer",
+                              "exclusiveMinimum": 0,
+                              "maximum": 9007199254740991
+                            }
+                          },
+                          "required": [
+                            "reason",
+                            "count"
+                          ],
+                          "additionalProperties": false
+                        }
+                      },
+                      "samplePaths": {
+                        "maxItems": 3,
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 240
+                        }
+                      },
+                      "samplePathsOmitted": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      }
+                    },
+                    "required": [
+                      "root",
+                      "counts",
+                      "reasonCounts",
+                      "samplePaths",
+                      "samplePathsOmitted"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "rootsTotal": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "rootsOmitted": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "proposedIncludes": {
+                  "maxItems": 20,
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 240
+                  }
+                },
+                "proposedIncludesTotal": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "proposedIncludesOmitted": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "unproposableIncludeMisses": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "applyRequired": {
+                  "type": "boolean",
+                  "const": true
+                }
+              },
+              "required": [
+                "schemaVersion",
+                "basis",
+                "sourceFamilies",
+                "counts",
+                "reasonCounts",
+                "roots",
+                "rootsTotal",
+                "rootsOmitted",
+                "proposedIncludes",
+                "proposedIncludesTotal",
+                "proposedIncludesOmitted",
+                "unproposableIncludeMisses",
+                "applyRequired"
+              ],
+              "additionalProperties": false
+            },
+            "repositoryRoot": {
+              "description": "Absolute repository root.",
+              "type": "string"
+            },
+            "initialized": {
+              "description": "Whether .semctx/ already exists.",
+              "type": "boolean"
+            },
+            "confirmRequired": {
+              "description": "Caller must re-invoke with confirm:true to write.",
+              "type": "boolean",
+              "const": true
+            },
+            "requiresUserAuthorization": {
+              "description": "Human authorization is required before writes; next.arguments never embeds confirm:true.",
+              "type": "boolean",
+              "const": true
+            },
+            "message": {
+              "description": "Human-readable next step (not an auto-follow write payload).",
+              "type": "string"
+            },
+            "next": {
+              "description": "Suggested next MCP call template (no auto-confirm).",
+              "type": "object",
+              "properties": {
+                "tool": {
+                  "description": "Tool to call after user authorisation.",
+                  "type": "string",
+                  "const": "semctx_setup"
+                },
+                "arguments": {
+                  "description": "Argument template without confirm — host must set confirm:true only after user yes.",
+                  "type": "object",
+                  "properties": {
+                    "repositoryRoot": {
+                      "description": "Absolute repository root.",
+                      "type": "string"
+                    },
+                    "polyglot": {
+                      "description": "Optional polyglot config for a fresh workspace.",
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "repositoryRoot"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "required": [
+                "tool",
+                "arguments"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "schemaVersion",
+            "kind",
+            "repositoryRoot",
+            "initialized",
+            "confirmRequired",
+            "requiresUserAuthorization",
+            "message",
+            "next"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "schemaVersion": {
+              "description": "Setup refused schema version.",
+              "type": "number",
+              "const": 1
+            },
+            "kind": {
+              "description": "Policy refusal before mutation (e.g. polyglot against existing v1 config). Treat as failure.",
+              "type": "string",
+              "const": "setup_refused"
+            },
+            "repositoryRoot": {
+              "description": "Absolute repository root.",
+              "type": "string"
+            },
+            "reasonCode": {
+              "description": "Domain policy refuse code (not an MCP catalogue error code).",
+              "type": "string",
+              "const": "POLYGLOT_REQUIRES_CONFIG_V2"
+            },
+            "reason": {
+              "description": "Actionable refusal reason.",
+              "type": "string"
+            },
+            "configVersion": {
+              "description": "Existing config version that blocked the request.",
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            },
+            "polyglot": {
+              "description": "Whether polyglot was requested.",
+              "type": "boolean"
+            },
+            "alreadyInitialized": {
+              "description": "Workspace was already initialized.",
+              "type": "boolean",
+              "const": true
+            },
+            "setupReady": {
+              "description": "Never ready on refusal.",
+              "type": "boolean",
+              "const": false
+            },
+            "analysisReady": {
+              "description": "Never analysis-ready on refusal.",
+              "type": "boolean",
+              "const": false
+            },
+            "verdict": {
+              "description": "Namespaced failure signal (not Plane C READY/BLOCKED).",
+              "type": "string",
+              "const": "SETUP_REFUSED"
+            },
+            "nextSteps": {
+              "description": "Safe migration / next-action guidance.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "schemaVersion",
+            "kind",
+            "repositoryRoot",
+            "reasonCode",
+            "reason",
+            "configVersion",
+            "polyglot",
+            "alreadyInitialized",
+            "setupReady",
+            "analysisReady",
+            "verdict",
+            "nextSteps"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "schemaVersion": {
+              "description": "Setup report schema version.",
+              "type": "number",
+              "const": 1
+            },
+            "kind": {
+              "description": "Full setup report after confirm:true.",
+              "type": "string",
+              "const": "setup"
+            },
+            "scope": {
+              "description": "Observed TS/Python selection only; does not establish semantic coverage or readiness.",
+              "type": "object",
+              "properties": {
+                "schemaVersion": {
+                  "type": "number",
+                  "const": 1
+                },
+                "basis": {
+                  "type": "string",
+                  "const": "observed-discovery"
+                },
+                "sourceFamilies": {
+                  "type": "array",
+                  "prefixItems": [
+                    {
+                      "type": "string",
+                      "const": "typescript"
+                    },
+                    {
+                      "type": "string",
+                      "const": "python"
+                    }
+                  ]
+                },
+                "counts": {
+                  "type": "object",
+                  "properties": {
+                    "observed": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    "selected": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    "excluded": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    "unavailable": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    }
+                  },
+                  "required": [
+                    "observed",
+                    "selected",
+                    "excluded",
+                    "unavailable"
+                  ],
+                  "additionalProperties": false
+                },
+                "reasonCounts": {
+                  "maxItems": 11,
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "reason": {
+                        "type": "string",
+                        "enum": [
+                          "LEGACY_UNSUPPORTED_EXTENSION",
+                          "INCLUDE_MISS",
+                          "EXCLUDE_MATCH",
+                          "IGNORED_GENERATED_OUTPUT",
+                          "LANGUAGE_DISABLED",
+                          "LANGUAGE_UNSUPPORTED",
+                          "READ_FAILED",
+                          "IMPORT_OUTSIDE_REPOSITORY",
+                          "REFERENCE_OUTSIDE_REPOSITORY",
+                          "SOURCE_LINK_OUTSIDE_REPOSITORY",
+                          "SELECTED"
+                        ]
+                      },
+                      "count": {
+                        "type": "integer",
+                        "exclusiveMinimum": 0,
+                        "maximum": 9007199254740991
+                      }
+                    },
+                    "required": [
+                      "reason",
+                      "count"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "roots": {
+                  "maxItems": 20,
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "root": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 240
+                      },
+                      "counts": {
+                        "type": "object",
+                        "properties": {
+                          "observed": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 9007199254740991
+                          },
+                          "selected": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 9007199254740991
+                          },
+                          "excluded": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 9007199254740991
+                          },
+                          "unavailable": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 9007199254740991
+                          }
+                        },
+                        "required": [
+                          "observed",
+                          "selected",
+                          "excluded",
+                          "unavailable"
+                        ],
+                        "additionalProperties": false
+                      },
+                      "reasonCounts": {
+                        "maxItems": 11,
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "reason": {
+                              "type": "string",
+                              "enum": [
+                                "LEGACY_UNSUPPORTED_EXTENSION",
+                                "INCLUDE_MISS",
+                                "EXCLUDE_MATCH",
+                                "IGNORED_GENERATED_OUTPUT",
+                                "LANGUAGE_DISABLED",
+                                "LANGUAGE_UNSUPPORTED",
+                                "READ_FAILED",
+                                "IMPORT_OUTSIDE_REPOSITORY",
+                                "REFERENCE_OUTSIDE_REPOSITORY",
+                                "SOURCE_LINK_OUTSIDE_REPOSITORY",
+                                "SELECTED"
+                              ]
+                            },
+                            "count": {
+                              "type": "integer",
+                              "exclusiveMinimum": 0,
+                              "maximum": 9007199254740991
+                            }
+                          },
+                          "required": [
+                            "reason",
+                            "count"
+                          ],
+                          "additionalProperties": false
+                        }
+                      },
+                      "samplePaths": {
+                        "maxItems": 3,
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 240
+                        }
+                      },
+                      "samplePathsOmitted": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      }
+                    },
+                    "required": [
+                      "root",
+                      "counts",
+                      "reasonCounts",
+                      "samplePaths",
+                      "samplePathsOmitted"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "rootsTotal": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "rootsOmitted": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "proposedIncludes": {
+                  "maxItems": 20,
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 240
+                  }
+                },
+                "proposedIncludesTotal": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "proposedIncludesOmitted": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "unproposableIncludeMisses": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "applyRequired": {
+                  "type": "boolean",
+                  "const": true
+                }
+              },
+              "required": [
+                "schemaVersion",
+                "basis",
+                "sourceFamilies",
+                "counts",
+                "reasonCounts",
+                "roots",
+                "rootsTotal",
+                "rootsOmitted",
+                "proposedIncludes",
+                "proposedIncludesTotal",
+                "proposedIncludesOmitted",
+                "unproposableIncludeMisses",
+                "applyRequired"
+              ],
+              "additionalProperties": false
+            },
+            "repositoryRoot": {
+              "description": "Absolute repository root.",
+              "type": "string"
+            },
+            "configWritten": {
+              "description": "Whether a fresh config was written.",
+              "type": "boolean"
+            },
+            "semctxDir": {
+              "description": "Absolute path to the .semctx/ workspace directory (not config.json).",
+              "type": "string"
+            },
+            "alreadyInitialized": {
+              "description": "Whether the workspace was already initialized.",
+              "type": "boolean"
+            },
+            "polyglot": {
+              "description": "Whether polyglot selection was requested.",
+              "type": "boolean"
+            },
+            "sourceFiles": {
+              "description": "TypeScript source file count (legacy metric).",
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "selectedFiles": {
+              "description": "Files selected for analysis.",
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "selection": {
+              "description": "Discovery selection summary.",
+              "type": "object",
+              "properties": {
+                "configVersion": {
+                  "description": "Config schema version.",
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                },
+                "mode": {
+                  "description": "Selection mode label.",
+                  "type": "string"
+                },
+                "selectedByLanguage": {
+                  "description": "Selected file counts by language.",
+                  "type": "object",
+                  "propertyNames": {
+                    "type": "string"
+                  },
+                  "additionalProperties": {
+                    "type": "number"
+                  }
+                },
+                "excluded": {
+                  "description": "Excluded candidates.",
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "disabled": {
+                  "description": "Disabled candidates.",
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "unsupported": {
+                  "description": "Unsupported candidates.",
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "failed": {
+                  "description": "Failed candidates.",
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                }
+              },
+              "required": [
+                "configVersion",
+                "mode",
+                "selectedByLanguage",
+                "excluded",
+                "disabled",
+                "unsupported",
+                "failed"
+              ],
+              "additionalProperties": false
+            },
+            "nodes": {
+              "description": "Graph node count.",
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "edges": {
+              "description": "Graph edge count.",
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "claims": {
+              "description": "Claim count.",
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "freshnessSeal": {
+              "description": "Control freshness seal payload."
+            },
+            "indexHealth": {
+              "description": "Index health projection (subset required for agent gate consistency).",
+              "type": "object",
+              "properties": {
+                "binding": {
+                  "description": "Index binding projection.",
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "description": "Index binding status.",
+                      "type": "string",
+                      "enum": [
+                        "valid",
+                        "invalid",
+                        "absent"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "status"
+                  ],
+                  "additionalProperties": {}
+                },
+                "freshness": {
+                  "description": "Freshness projection.",
+                  "type": "object",
+                  "properties": {
+                    "canRunHighRiskControl": {
+                      "description": "Whether high-risk control is admitted by freshness.",
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "canRunHighRiskControl"
+                  ],
+                  "additionalProperties": {}
+                },
+                "coverage": {
+                  "description": "Coverage projection.",
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "description": "Analysis coverage status.",
+                      "type": "string",
+                      "enum": [
+                        "complete",
+                        "partial",
+                        "insufficient"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "status"
+                  ],
+                  "additionalProperties": {}
+                },
+                "workspaceDiagnostics": {
+                  "description": "Workspace diagnostics.",
+                  "type": "array",
+                  "items": {}
+                },
+                "reasonSummary": {
+                  "description": "Canonical health reasons.",
+                  "type": "array",
+                  "items": {}
+                }
+              },
+              "required": [
+                "binding",
+                "freshness",
+                "coverage",
+                "workspaceDiagnostics",
+                "reasonSummary"
+              ],
+              "additionalProperties": false
+            },
+            "semanticFilesCreated": {
+              "description": "Scaffolded semantic files count.",
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "gitignore": {
+              "description": "Gitignore scaffold action.",
+              "type": "string",
+              "enum": [
+                "create",
+                "update",
+                "present"
+              ]
+            },
+            "check": {
+              "description": "Semantic model check summary.",
+              "type": "object",
+              "properties": {
+                "ok": {
+                  "description": "Whether the semantic model check passed.",
+                  "type": "boolean"
+                },
+                "nodes": {
+                  "description": "Semantic node count.",
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "changes": {
+                  "description": "Change contract count.",
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "errors": {
+                  "description": "Semantic check error count.",
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                }
+              },
+              "required": [
+                "ok",
+                "nodes",
+                "changes",
+                "errors"
+              ],
+              "additionalProperties": false
+            },
+            "setupReady": {
+              "description": "Whether setup completed in a ready state.",
+              "type": "boolean"
+            },
+            "analysisReady": {
+              "description": "Whether Plane A analysis is ready for high-risk control.",
+              "type": "boolean"
+            },
+            "verdict": {
+              "description": "Namespaced readiness (not Plane C). SETUP_NOT_READY is a domain failure in the body (isError stays false; agents must read verdict).",
+              "type": "string",
+              "enum": [
+                "SETUP_READY",
+                "SETUP_NOT_READY"
+              ]
+            }
+          },
+          "required": [
+            "schemaVersion",
+            "kind",
+            "repositoryRoot",
+            "configWritten",
+            "semctxDir",
+            "alreadyInitialized",
+            "polyglot",
+            "sourceFiles",
+            "selectedFiles",
+            "selection",
+            "nodes",
+            "edges",
+            "claims",
+            "freshnessSeal",
+            "indexHealth",
+            "semanticFilesCreated",
+            "gitignore",
+            "check",
+            "setupReady",
+            "analysisReady",
+            "verdict"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "_meta": {
+      "ui": {
+        "visibility": [
+          "model"
+        ]
+      }
+    }
+  },
+  {
     "name": "semctx_semantic_check",
     "title": "Check semantic integrity and lifecycle",
     "description": "Read-only versioned semantic check. Reports canonical reason codes for malformed or stale authored state, repository links, active-change pointers, obsolete contracts, and verification baselines. Returns the same report as `semctx semantic check --json`.",

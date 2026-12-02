@@ -48,6 +48,28 @@ pub fn capture_for_setup(
     Ok(capture)
 }
 
+pub fn revalidate_setup_inputs(root: &Path, retained: &Value) -> std::io::Result<()> {
+    if !root
+        .join(".gitmodules")
+        .symlink_metadata()
+        .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+    {
+        return Err(std::io::Error::other(
+            "submodule layout changed before setup publication",
+        ));
+    }
+    acquire::require_empty_workspace_projection(root, root)?;
+    let (files, candidates) = acquire::observe_files(root)?;
+    if retained["files"].as_array() != Some(&files)
+        || retained["candidates"].as_array() != Some(&candidates)
+    {
+        return Err(std::io::Error::other(
+            "setup source inputs changed before scaffold publication",
+        ));
+    }
+    Ok(())
+}
+
 pub fn prepare_index(
     root: &Path,
     capture: &Value,

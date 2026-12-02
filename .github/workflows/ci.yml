@@ -318,6 +318,12 @@ jobs:
           preview="$RUNNER_TEMP/semctx-native-preview"
           bun scripts/build-native-mcp-preview.ts --native "$preview"
           bun scripts/smoke-native-preview.ts "$preview"
+          native_cli="$preview/semctx"
+          if [ "$RUNNER_OS" = Windows ]; then native_cli="$native_cli.exe"; fi
+          bun packages/mcp-server/test/mcp-setup-confirm-witness.ts "$native_cli"
+          if [ "$RUNNER_OS" != Windows ]; then
+            bun packages/mcp-server/test/mcp-setup-publication-witness.ts "$native_cli"
+          fi
 
   semctx-required:
     name: semctx-required

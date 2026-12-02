@@ -31,7 +31,7 @@ fn serve_stdio() -> io::Result<()> {
     let mut resolver = RepositoryRootResolver::new(process_root.as_deref())
         .map_err(|error| io::Error::other(error.code()))?;
     let catalogue: Vec<Value> = serde_json::from_str(include_str!("mcp_dispatch/tools.json"))?;
-    let mut diagnostics = io::stderr().lock();
+    let mut diagnostics = io::stderr();
     match optional_process_root(process_root.as_deref()) {
         Some(root) => writeln!(diagnostics, "semctx MCP server ready (root: {root})")?,
         None => writeln!(
@@ -57,6 +57,7 @@ fn serve_stdio() -> io::Result<()> {
                 "semctx_prepare_task" => Tool::PrepareTask,
                 "semctx_verify_change" => Tool::VerifyChange,
                 "semctx_semantic_check" => Tool::SemanticCheck,
+                "semctx_setup" => Tool::Setup,
                 _ => return None,
             };
             Some(call(&mut resolver, operation, &arguments, cancellation))
@@ -74,6 +75,7 @@ enum Tool {
     Inspect,
     PrepareTask,
     SemanticCheck,
+    Setup,
     VerifyChange,
 }
 
@@ -97,6 +99,10 @@ fn call(
         || (tool == Tool::IndexHealth && !valid_health_arguments(arguments))
         || (tool == Tool::Inspect && !valid_inspect_arguments(arguments))
         || (tool == Tool::PrepareTask && !valid_prepare_task_arguments(arguments))
+        || (tool == Tool::Setup
+            && ["confirm", "polyglot"]
+                .iter()
+                .any(|key| arguments.get(*key).is_some_and(|value| !value.is_boolean())))
         || (tool == Tool::VerifyChange
             && arguments
                 .get("gitDiff")
@@ -144,6 +150,20 @@ fn call(
         Ok(root) => root,
         Err(error) => return root_error(error),
     };
+    if tool == Tool::Setup {
+        use crate::setup_native::mcp::{Failure, report};
+        let confirm = arguments["confirm"] == true;
+        let polyglot = arguments["polyglot"] == true;
+        return match report(root, confirm, polyglot, || !cancellation.is_cancelled()) {
+            Ok(report) => ordinary_result(report),
+            Err(Failure::ConfigInvalid) => {
+                error_result("CONFIG_INVALID", "Semctx configuration is invalid")
+            }
+            Err(Failure::Unsupported) => error_result("UNSUPPORTED", "Operation is unsupported"),
+            #[cfg(feature = "native-only")]
+            Err(Failure::Store) => error_result("STORE_ERROR", "Repository state is unavailable"),
+        };
+    }
     if tool == Tool::PrepareTask {
         return prepare_task_result(root, arguments);
     }

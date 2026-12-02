@@ -200,25 +200,7 @@ fn capture_with(root: &Path, mode: CaptureMode<'_>) -> Result<Value, Box<dyn std
             .map_err(|_| "unsupported generated setup changes")?;
         }
     }
-    let mut paths = Vec::new();
-    discover(root, root, &mut paths).map_err(|refusal| match refusal {
-        Refusal::Unsupported | Refusal::Conflict(_) => {
-            io::Error::other("unsupported discovery input")
-        }
-        Refusal::File(error) => error,
-    })?;
-    paths.sort_by(|left, right| left.encode_utf16().cmp(right.encode_utf16()));
-    let mut files = Vec::new();
-    let mut candidates = Vec::new();
-    for path in &paths {
-        if let Some(selected) = IndexedLanguage::for_path(path) {
-            files.push(json!({"relPath": path, "role": selected.file_role(), "language": null, "content": read(root,path)?}));
-            candidates.push(json!({"relPath": path, "language": selected.name(), "selectionDecision": "selected", "reason": "SELECTED"}));
-        } else {
-            candidates.push(json!({"relPath":path,"language":language(path),
-                "selectionDecision":"excluded","analysisOutcome":"not_applicable","reason":"LEGACY_UNSUPPORTED_EXTENSION"}));
-        }
-    }
+    let (files, candidates) = observe_files(root)?;
     require_no_replacement_refs(root)?;
     if git(root, STATUS)? != git_status || git(root, DIFF)? != tracked_patch {
         return Err("observation changed during capture".into());
@@ -284,4 +266,27 @@ pub(crate) fn require_empty_workspace_projection(root: &Path, directory: &Path) 
         }
     }
     Ok(())
+}
+
+pub(crate) fn observe_files(root: &Path) -> io::Result<(Vec<Value>, Vec<Value>)> {
+    let mut paths = Vec::new();
+    discover(root, root, &mut paths).map_err(|refusal| match refusal {
+        Refusal::Unsupported | Refusal::Conflict(_) => {
+            io::Error::other("unsupported discovery input")
+        }
+        Refusal::File(error) => error,
+    })?;
+    paths.sort_by(|left, right| left.encode_utf16().cmp(right.encode_utf16()));
+    let mut files = Vec::new();
+    let mut candidates = Vec::new();
+    for path in &paths {
+        if let Some(selected) = IndexedLanguage::for_path(path) {
+            files.push(json!({"relPath": path, "role": selected.file_role(), "language": null, "content": read(root,path)?}));
+            candidates.push(json!({"relPath": path, "language": selected.name(), "selectionDecision": "selected", "reason": "SELECTED"}));
+        } else {
+            candidates.push(json!({"relPath":path,"language":language(path),
+                "selectionDecision":"excluded","analysisOutcome":"not_applicable","reason":"LEGACY_UNSUPPORTED_EXTENSION"}));
+        }
+    }
+    Ok((files, candidates))
 }

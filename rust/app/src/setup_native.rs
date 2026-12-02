@@ -1,3 +1,6 @@
+#[path = "setup_native/mcp.rs"]
+pub(crate) mod mcp;
+
 #[cfg(feature = "native-only")]
 #[path = "setup_native/write.rs"]
 mod write;

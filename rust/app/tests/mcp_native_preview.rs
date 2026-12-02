@@ -142,6 +142,12 @@ fn native_preview_keeps_root_pinning_and_public_error_envelopes_without_bun() {
             }}
         })
     };
+    let setup = |id, request| {
+        json!({
+            "jsonrpc": "2.0", "id": id, "method": "tools/call",
+            "params": {"name": "semctx_setup", "arguments":request}
+        })
+    };
     let mut preview = Preview::start(
         launch_preview(directory.path())
             .current_dir(directory.path())
@@ -164,12 +170,14 @@ fn native_preview_keeps_root_pinning_and_public_error_envelopes_without_bun() {
         lifecycle_request(12, &directory.path().join("missing"), forged),
         authority(13, &first, 0),
         authority(14, &directory.path().join("missing"), 7),
+        setup(15, json!({"repositoryRoot":first,"confirm":false})),
+        setup(16, json!({"repositoryRoot":first,"confirm":"true"})),
     ]
     .into_iter()
     .map(|message| preview.request(message)["result"].clone())
     .collect();
     preview.finish();
-    assert_eq!(results.len(), 15);
+    assert_eq!(results.len(), 17);
     let tool_names: Vec<_> = results[1]["tools"]
         .as_array()
         .unwrap()
@@ -182,6 +190,7 @@ fn native_preview_keeps_root_pinning_and_public_error_envelopes_without_bun() {
             "semctx_verify_change",
             "semctx_inspect",
             "semctx_prepare_task",
+            "semctx_setup",
             "semctx_semantic_check",
             "semctx_index_health",
             "semctx_cli_compatibility",
@@ -213,6 +222,16 @@ fn native_preview_keeps_root_pinning_and_public_error_envelopes_without_bun() {
     assert_eq!(authority["executionAuthority"], "none");
     assert_eq!(authority["allowsAutonomousWrite"], false);
     assert_eq!(authority["freshness"]["verdict"], "UNSEALED");
+    error(16, "INVALID_ARGUMENTS");
+    let setup_preflight = &results[15]["structuredContent"];
+    assert_eq!(setup_preflight["kind"], "setup_preflight");
+    assert_eq!(setup_preflight["requiresUserAuthorization"], true);
+    assert_eq!(setup_preflight["next"]["tool"], "semctx_setup");
+    assert!(
+        setup_preflight["next"]["arguments"]
+            .get("confirm")
+            .is_none()
+    );
     let checkpoint = &results[11]["structuredContent"];
     assert_eq!(checkpoint["stagePresenceVerdict"], "NO_OP");
     assert_eq!(checkpoint["executionAuthority"], "none");

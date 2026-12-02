@@ -20,6 +20,7 @@ const GITIGNORE_LIMIT: u64 = 1024 * 1024;
 pub(crate) fn publish_setup_scaffold(
     root: &Path,
     scaffold: super::SetupScaffold<'_>,
+    validate_publication: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<()> {
     let directory = open(root, DIRECTORY, Mode::empty())?;
     let repository_root = root.canonicalize()?;
@@ -31,6 +32,7 @@ pub(crate) fn publish_setup_scaffold(
             "setup inputs changed before scaffold publication",
         ));
     }
+    validate_publication()?;
     let folder_mode = Mode::from_bits_truncate(0o777);
     mkdirat(&directory, ".semctx", folder_mode)?;
     let workspace = openat(&directory, ".semctx", DIRECTORY, Mode::empty())?;

@@ -4,6 +4,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+#[derive(PartialEq)]
 struct FreshSetup {
     root: PathBuf,
     report: Value,
@@ -44,7 +45,10 @@ impl FreshSetup {
         &self.policy
     }
 
-    fn publish_scaffold(&self) -> io::Result<()> {
+    fn publish_scaffold(
+        &self,
+        validate_publication: impl FnOnce() -> io::Result<()>,
+    ) -> io::Result<()> {
         let (next, changed) = gitignore::compute_gitignore(&self.gitignore);
         crate::init::publish_setup_scaffold(
             &self.root,
@@ -54,6 +58,7 @@ impl FreshSetup {
                 gitignore_before: Some(&self.gitignore),
                 gitignore_after: changed.then_some(&next),
             },
+            validate_publication,
         )
     }
 
@@ -127,6 +132,14 @@ impl FreshSetup {
 }
 
 pub(super) fn run_setup(root: PathBuf, workers: Value) -> Option<(Value, i32)> {
+    run_setup_after_confirmation(root, workers, || true)
+}
+
+pub(super) fn run_setup_after_confirmation(
+    root: PathBuf,
+    workers: Value,
+    allow_publication: impl FnOnce() -> bool,
+) -> Option<(Value, i32)> {
     let plan = FreshSetup::prepare(root)?;
     let root = plan.root();
     let before = semctx_verification_state_native::capture_clean_git_state(root).ok()?;
@@ -172,9 +185,22 @@ pub(super) fn run_setup(root: PathBuf, workers: Value) -> Option<(Value, i32)> {
     if semctx_verification_state_native::capture_clean_git_state(root).ok()? != before {
         return None;
     }
+    let mut publication_allowed = true;
     let mut phase = "scaffold";
     let completed = (|| -> Result<(Value, i32), Box<dyn std::error::Error>> {
-        plan.publish_scaffold()?;
+        plan.publish_scaffold(|| {
+            if FreshSetup::prepare(root.to_path_buf()).as_ref() != Some(&plan) {
+                return Err(io::Error::other(
+                    "setup scaffold inputs changed before publication",
+                ));
+            }
+            semctx_sql_index::revalidate_setup_inputs(root, &inputs)?;
+            publication_allowed = allow_publication();
+            if !publication_allowed {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            Ok(())
+        })?;
         phase = "index";
         let current = semctx_sql_index::capture_for_setup(root, None)?;
         for field in [
@@ -209,6 +235,9 @@ pub(super) fn run_setup(root: PathBuf, workers: Value) -> Option<(Value, i32)> {
         plan.complete(payload, health)
             .ok_or_else(|| "setup could not validate the published index or semantic inputs".into())
     })();
+    if !publication_allowed {
+        return None;
+    }
     Some(match completed {
         Ok(report) => report,
         Err(error) => {
@@ -252,7 +281,7 @@ mod tests {
         let temporary = fixture()?;
         let root = semctx_index_publication::canonical_repository_path(temporary.path())?;
         let plan = FreshSetup::prepare(root.clone()).unwrap();
-        plan.publish_scaffold()?;
+        plan.publish_scaffold(|| Ok(()))?;
         let workspace = root.join(".semctx");
         assert_eq!(
             fs::read_to_string(workspace.join("config.json"))?,
@@ -274,7 +303,7 @@ mod tests {
             fs::read_to_string(root.join(".gitignore"))?,
             gitignore::compute_gitignore(".semctx/\n").0
         );
-        assert!(plan.publish_scaffold().is_err());
+        assert!(plan.publish_scaffold(|| Ok(())).is_err());
         assert_eq!(
             fs::read_to_string(workspace.join("config.json"))?,
             plan.policy()
@@ -288,11 +317,50 @@ mod tests {
         let root = semctx_index_publication::canonical_repository_path(temporary.path())?;
         let plan = FreshSetup::prepare(root.clone()).unwrap();
         fs::write(root.join(".gitignore"), "concurrent edit\n")?;
-        assert!(plan.publish_scaffold().is_err());
+        assert!(plan.publish_scaffold(|| Ok(())).is_err());
         assert!(!root.join(".semctx").exists());
         assert_eq!(
             fs::read_to_string(root.join(".gitignore"))?,
             "concurrent edit\n"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn cancelled_confirmation_never_enters_setup_publication() -> io::Result<()> {
+        let temporary = fixture()?;
+        let root = semctx_index_publication::canonical_repository_path(temporary.path())?;
+        for args in [
+            &["config", "core.autocrlf", "false"][..],
+            &["add", "-f", ".gitignore", "schema.sql"][..],
+            &[
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.test",
+                "commit",
+                "-qm",
+                "schema",
+            ][..],
+        ] {
+            let output = std::process::Command::new("git")
+                .args(args)
+                .current_dir(&root)
+                .output()?;
+            assert!(output.status.success(), "{output:?}");
+        }
+        let mut publication_checked = false;
+        let result = run_setup_after_confirmation(root.clone(), json!(1), || {
+            publication_checked = true;
+            false
+        });
+        assert!(publication_checked);
+        assert!(result.is_none());
+        assert!(!root.join(".semctx").exists());
+        assert_eq!(fs::read(root.join(".gitignore"))?, b".semctx/\n");
+        assert_eq!(
+            fs::read(root.join("schema.sql"))?,
+            b"create table totals (amount int);\n"
         );
         Ok(())
     }
