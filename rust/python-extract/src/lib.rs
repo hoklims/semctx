@@ -246,7 +246,7 @@ fn extract_with_policy(
 }
 
 fn terminal_open_function(root: Node<'_>, positions: &Positions<'_>, path: &str) -> Option<Symbol> {
-    let count = root.named_child_count().checked_sub(1)?;
+    let count = u32::try_from(root.named_child_count().checked_sub(1)?).ok()?;
     let error = root.named_child(count)?;
     if !error.is_error()
         || error.start_position().column != 0
