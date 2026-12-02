@@ -77,7 +77,7 @@ fn refuses_junctions_in_the_selected_tree_and_root_ancestry()
     let outside = temporary.path().join("outside");
     std::fs::create_dir(&outside)?;
     std::fs::write(outside.join("should-not-read.py"), "import outside\n")?;
-    let junction = root.join("src/junction");
+    let junction = root.join("src").join("junction");
     make_junction(&junction, &outside)?;
     assert!(python_sidecar(&root).is_err());
     std::fs::remove_dir(&junction)?;
