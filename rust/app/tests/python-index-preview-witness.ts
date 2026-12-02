@@ -7,7 +7,9 @@ import { isAbsolute, join } from "node:path";
 import { serializeControlReport } from "../../../packages/control-model/src/canonical";
 import { canonicalJson, digestCanonical } from "../../../packages/plane-a-internal/src/index";
 
-const native = process.argv[2];
+const [native, recordingOption, ...extra] = process.argv.slice(2);
+assert(extra.length === 0 && (recordingOption === undefined || recordingOption === "--first-record-enabled"));
+const firstRecordEnabled = recordingOption === "--first-record-enabled";
 assert(native !== undefined && isAbsolute(native), "expected an absolute path to the installed CLI");
 assert(process.platform !== "win32", "the Python index preview requires Unix");
 const temporary = mkdtempSync(join(tmpdir(), "semctx-python-index-preview-"));
@@ -127,7 +129,9 @@ function verifyCases() {
       compare(report, jsonRecord(expected.stdout.toString()), "read-only Python verify diff");
     }
   }
-  assert.match(runNative(["verify", "diff", "--record", "--json"], 2).stderr, /outside native preview scope/u);
+  if (!firstRecordEnabled) {
+    assert.match(runNative(["verify", "diff", "--record", "--json"], 2).stderr, /outside native preview scope/u);
+  }
   assert.match(runNative(["verify", "diff", "--staged", "--json"], 2).stderr, /outside native preview scope/u);
 
   const changedSource = join(root, "consumer.py");
@@ -164,7 +168,9 @@ try {
   reference([...git, "add", "src/service.py"]);
   reference([...git, "-c", "user.email=fixture@example.test", "-c", "user.name=Fixture", "commit", "-qm", "add service helper"]);
 
-  assert.match(runNative(["index", "--record", "--json"], 1).stderr, /PYTHON_INDEX_PREVIEW_REFUSED.*verification recording/u);
+  if (!firstRecordEnabled) {
+    assert.match(runNative(["index", "--record", "--json"], 1).stderr, /PYTHON_INDEX_PREVIEW_REFUSED.*verification recording/u);
+  }
   assert.match(runNative(["index", "--record=false", "--json"], 1).stderr, /PYTHON_INDEX_PREVIEW_REFUSED.*verification recording/u);
   assert.deepEqual(readdirSync(workspace), ["config.json"]);
   const nativeIndex = jsonRecord(runNative(["index", "--json"]).stdout);
@@ -186,7 +192,10 @@ try {
   assert.equal(stored().rows["context_packs"]?.length, 1);
   writeFileSync(statePath, "{\"version\":3,\"verdict\":\"PASS\"}\n");
   const baselineBefore = readFileSync(statePath);
-  assert.match(runNative(["index", "--record"], 1).stderr, /PYTHON_INDEX_PREVIEW_REFUSED.*verification recording/u);
+  const repeatedRecord = runNative(["index", "--record"], 1);
+  assert.match(repeatedRecord.stderr, firstRecordEnabled
+    ? /PYTHON_INDEX_PREVIEW_REFUSED.*only config\.json/u
+    : /PYTHON_INDEX_PREVIEW_REFUSED.*verification recording/u);
   assert.deepEqual(readFileSync(databasePath), databaseBefore);
   assert.deepEqual(readFileSync(statePath), baselineBefore);
   rmSync(statePath);

@@ -332,8 +332,10 @@ jobs:
             refused="$RUNNER_TEMP/semctx-unsupported-python-index-preview"
             if refusal=$(bun scripts/build-native-preview-package.ts "$refused" --python-index-preview 2>&1); then exit 1; fi
             [[ "$refusal" == *PYTHON_INDEX_PREVIEW_UNSUPPORTED_PLATFORM* && ! -e "$refused" ]]
+            if refusal=$(bun scripts/build-native-preview-package.ts "$refused" --python-index-first-record-preview 2>&1); then exit 1; fi
+            [[ "$refusal" == *PYTHON_INDEX_PREVIEW_UNSUPPORTED_PLATFORM* && ! -e "$refused" ]]
           else
-            python_preview_flags+=(--python-index-preview)
+            python_preview_flags+=(--python-index-first-record-preview)
           fi
           bun scripts/build-native-preview-package.ts "$preview" --typescript-sdk tools/rust-ts-r0/sdk/sdk-input.json "${python_preview_flags[@]}"
           installed="$RUNNER_TEMP/semctx-native-preview-install"
@@ -347,7 +349,8 @@ jobs:
           native_cli="${packages[0]}/semctx"
           if [ "$RUNNER_OS" = Windows ]; then native_cli="$native_cli.exe"; fi
           if [ "$RUNNER_OS" != Windows ]; then
-            bun rust/app/tests/python-index-preview-witness.ts "$native_cli"
+            bun rust/app/tests/python-index-preview-witness.ts "$native_cli" --first-record-enabled
+            bun rust/app/tests/python-first-record-preview-witness.ts "$native_cli"
           else
             cargo test --locked --manifest-path rust/index-write/Cargo.toml --features anchored-first --test windows_first_index
             bun scripts/prove-native-python-index.ts
