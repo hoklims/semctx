@@ -59,6 +59,22 @@ pub fn read_checkpointed_index_health_snapshot(
     })
 }
 
+pub fn read_checkpointed_index_summary(
+    root: &Path,
+) -> Result<(String, i64, String), ReadinessError> {
+    let connection = open_checkpointed_index(root)?;
+    let count = connection
+        .query_row("SELECT COUNT(*) FROM claims", [], |row| {
+            row.get::<_, i64>(0)
+        })
+        .map_err(ReadinessError::Sqlite)?;
+    Ok((
+        read_meta(&connection, "node_count")?.unwrap_or_else(|| "0".into()),
+        count,
+        read_meta(&connection, "indexed_at")?.unwrap_or_else(|| "?".into()),
+    ))
+}
+
 pub fn checkpointed_database_path(root: &Path) -> Result<PathBuf, ReadinessError> {
     let workspace = root.join(".semctx");
     check_entry(&workspace, true).map_err(|_| ReadinessError::ConfigInvalid)?;

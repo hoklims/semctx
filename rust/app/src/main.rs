@@ -1,5 +1,7 @@
 mod cli_prelude;
 mod cli_readiness_refusal;
+#[cfg(all(feature = "native-only", any(unix, windows)))]
+mod doctor;
 #[cfg(any(unix, windows))]
 mod context_artifacts;
 #[cfg(any(unix, windows))]
@@ -87,6 +89,11 @@ fn main() {
 
     #[cfg(any(unix, windows))]
     if let Some(code) = pre_push::run(&args) {
+        process::exit(code);
+    }
+
+    #[cfg(all(feature = "native-only", any(unix, windows)))]
+    if let Some(code) = doctor::run(&args) {
         process::exit(code);
     }
 

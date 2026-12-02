@@ -13,18 +13,45 @@ pub(crate) fn report() -> Option<Value> {
     let package: Value =
         serde_json::from_str(include_str!("../../../packages/mcp-server/package.json")).ok()?;
     let required = package["version"].as_str()?;
-    let observation = match std::env::var_os("PATH").as_deref().map(find_cli) {
-        Some(Ok(Some(path))) => observe_version(path),
-        Some(Err(_)) => json!({"kind":"lookup_failed"}),
-        _ => json!({"kind":"not_found"}),
+    let (_, observation) = observe();
+    project(required, observation)
+}
+
+#[cfg(all(feature = "native-only", any(unix, windows)))]
+pub(crate) fn doctor_report(required: &str) -> Option<Value> {
+    let (path, observation) = observe();
+    let path = match path.as_ref() {
+        Some(path) => Some(path.to_str()?),
+        None => None,
     };
+    let report = project(required, observation)?;
+    Some(json!({
+        "found": report["found"], "path": path,
+        "version": report["version"], "requiredVersion": report["requiredVersion"],
+        "compatible": report["compatible"], "reason": report["reason"],
+        "upgradeCommand": report["upgradeCommand"],
+    }))
+}
+
+fn project(required: &str, observation: Value) -> Option<Value> {
     crate::mcp_read_only::project_cli_compatibility(&json!({
         "requiredVersion": required,
         "observation": observation
     }))
 }
 
-fn observe_version(path: PathBuf) -> Value {
+fn observe() -> (Option<PathBuf>, Value) {
+    match std::env::var_os("PATH").as_deref().map(find_cli) {
+        Some(Ok(Some(path))) => {
+            let result = observe_version(&path);
+            (Some(path), result)
+        }
+        Some(Err(_)) => (None, json!({"kind":"lookup_failed"})),
+        _ => (None, json!({"kind":"not_found"})),
+    }
+}
+
+fn observe_version(path: &std::path::Path) -> Value {
     let mut command = Command::new(path);
     command.arg("--version");
     match semctx_git_observation::command_output(&mut command, PROBE_TIMEOUT, MAX_PROBE_OUTPUT + 1)

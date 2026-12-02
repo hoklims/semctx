@@ -672,6 +672,88 @@ fn observe_stale_status(root: &Path, version: &str) -> Result<Value, Failure> {
     Ok(stale_baseline_status())
 }
 
+#[cfg(all(feature = "native-only", any(unix, windows)))]
+pub(crate) fn doctor_staged_sql_health(root: &Path, mut config: Value) -> Option<Value> {
+    use semctx_index_publication::{canonical_repository_path, repository_facts_hash};
+    use semctx_index_snapshot::decode_sql_facts;
+    use semctx_verification_state_native::capture_staged_git_state;
+
+    let git = capture_staged_git_state(root).ok()?;
+    let baseline = optional_baseline(root).ok()??;
+    let state = valid_baseline(&baseline).ok()?;
+    if git["repositoryStateHash"] != git["indexStateHash"]
+        || git["indexStateHash"] == git["headTreeHash"]
+        || state["headCommit"] != git["headCommit"]
+        || state["headTreeHash"] != git["headTreeHash"]
+        || state["indexStateHash"] != git["headTreeHash"]
+        || state["repositoryStateHash"] != git["headTreeHash"]
+        || state["contentStateHash"] == git["contentStateHash"]
+    {
+        return None;
+    }
+    let root = canonical_repository_path(root).ok()?;
+    config["repositoryRoot"] = json!(root.to_str()?);
+    let version = tool_version()?;
+    let (snapshot, indexed) = read_index(&root).ok()?;
+    let plane = read_plane_binding(&snapshot, &indexed).ok()?;
+    let ledger = plane["sidecar"]["discoveryLedger"].as_array()?;
+    if config["version"] != 1
+        || indexed.inputs.head_commit != git["headCommit"].as_str()?
+        || indexed.inputs.repository_root != root.to_str()?.replace('\\', "/")
+        || indexed.inputs.tool_version != version
+        || indexed.inputs.semantic_model_hash != observe_empty_model(&root).ok()?
+        || indexed.inputs.working_diff_hash.as_deref() != Some(CLEAN_WORKING_DIFF)
+        || plane["sidecar"]["producerConfigurationDigest"] != digest_canonical(&config).ok()?
+        || plane["repositoryGraphHash"] != indexed.inputs.repository_graph_hash
+        || snapshot.schema_version.as_deref() != Some(semctx_index_write::SCHEMA_VERSION)
+    {
+        return None;
+    }
+    let changes = semctx_git_observation::git_output(
+        &root,
+        &[
+            "diff",
+            "--cached",
+            "--name-status",
+            "-z",
+            "--no-renames",
+            "HEAD",
+            "--",
+            ".",
+        ],
+        256 * 1024 * 1024,
+    )
+    .ok()?;
+    if !changes.status.success() || !changes.stderr.is_empty() {
+        return None;
+    }
+    let text = std::str::from_utf8(&changes.stdout)
+        .ok()?
+        .strip_suffix('\0')?;
+    let fields = text.split('\0').collect::<Vec<_>>();
+    let records = fields.chunks_exact(2);
+    if !records.remainder().is_empty()
+        || !records.into_iter().all(|change| {
+            change[0] == "M"
+                && ledger.iter().any(|entry| {
+                    entry["selectionDecision"] == "selected"
+                        && entry["scope"]["language"] == "sql"
+                        && entry["scope"]["selectedPaths"] == json!([change[1]])
+                })
+        })
+    {
+        return None;
+    }
+    let facts = decode_sql_facts(snapshot).ok()?;
+    if repository_facts_hash(&facts).ok()? != indexed.inputs.repository_graph_hash
+        || capture_staged_git_state(&root).ok()? != git
+        || optional_baseline(&root).ok()?? != baseline
+    {
+        return None;
+    }
+    index_health(&stale_baseline_status(), &plane).ok()
+}
+
 fn stale_baseline_status() -> Value {
     json!({
         "schemaVersion": 1, "kind": "control_freshness_status", "basis": "control_index_snapshot_v1",
