@@ -34,20 +34,31 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
         return None;
     }
     let (json, root) = match options {
-        [] => (false, "."),
-        [json] if json == "--json" => (true, "."),
-        [flag, root] if flag == "--root" => (false, root.to_str()?),
-        [json, flag, root] if json == "--json" && flag == "--root" => (true, root.to_str()?),
-        [flag, root, json] if json == "--json" && flag == "--root" => (true, root.to_str()?),
+        [] => (false, None),
+        [json] if json == "--json" => (true, None),
+        [flag, root] if flag == "--root" => (false, Some(root.to_str()?)),
+        [json, flag, root] if json == "--json" && flag == "--root" => (true, Some(root.to_str()?)),
+        [flag, root, json] if json == "--json" && flag == "--root" => (true, Some(root.to_str()?)),
         _ => return None,
     };
-    if root.is_empty() || root.starts_with('-') {
-        return None;
-    }
-    let root = Path::new(root);
-    let capsule = match read(root).ok()? {
-        Some(capsule) => capsule,
-        None => {
+    let root = match root {
+        Some(root) if !root.is_empty() && !root.starts_with('-') => Path::new(root)
+            .components()
+            .filter(|part| *part != std::path::Component::CurDir)
+            .collect(),
+        Some(_) => return None,
+        None => std::env::current_dir().ok()?,
+    };
+    let root = root.as_path();
+    let capsule = match read(root) {
+        Ok(Some(capsule)) => capsule,
+        Err(error) => return cli_refusal(error),
+        Ok(None) => {
+            let root = if root.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                root
+            };
             let observed = ObservedModel::read(root).ok()?;
             if !observed.has_active_change() {
                 if !inputs_still_match(root, &observed) {
@@ -68,6 +79,28 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     };
     println!("{report}");
     Some(0)
+}
+
+fn cli_refusal(error: HandoffReadError) -> Option<i32> {
+    let (message, details) = match error {
+        HandoffReadError::Linked(path) => (
+            "semantic model symlinks are unsupported".to_owned(),
+            json!({"path": path.to_str()?}),
+        ),
+        HandoffReadError::WrongType(path, expected) => (
+            format!("semantic model entry must be a {expected}"),
+            json!({"path": path.to_str()?, "expected": expected}),
+        ),
+        HandoffReadError::InvalidEntry | HandoffReadError::Unsupported => return None,
+    };
+    let color = crate::index_read::color_enabled();
+    let marker = crate::index_read::paint("ERROR", 31, color);
+    eprintln!("{marker} [CONFIG_INVALID] {message}");
+    println!(
+        "{}",
+        crate::index_read::paint(&format!("{details:#}"), 2, color)
+    );
+    Some(1)
 }
 
 fn inputs_still_match(root: &Path, observed: &ObservedModel) -> bool {
@@ -153,7 +186,11 @@ pub(crate) fn mcp_report(root: &Path) -> Option<Value> {
             inputs_still_match(root, &observed)
                 .then(|| json!({"message":"no handoff on record and no active change to resume"}))
         }
-        Err(HandoffReadError::InvalidEntry) => Some(json!({"readinessError":"CONFIG_INVALID"})),
+        Err(
+            HandoffReadError::InvalidEntry
+            | HandoffReadError::Linked(_)
+            | HandoffReadError::WrongType(..),
+        ) => Some(json!({"readinessError":"CONFIG_INVALID"})),
         Err(HandoffReadError::Unsupported) => None,
     }
 }

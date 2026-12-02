@@ -1,5 +1,5 @@
 use std::io::{self, Read};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[cfg(unix)]
 mod unix;
@@ -19,6 +19,9 @@ const MAX_ENTRIES: usize = 4096;
 enum Entry {
     File,
     Directory,
+    Linked,
+    #[cfg(windows)]
+    Reparse,
     Other,
 }
 
@@ -43,52 +46,84 @@ pub(super) struct ModelInputs {
 
 pub(crate) enum HandoffReadError {
     InvalidEntry,
+    Linked(PathBuf),
+    WrongType(PathBuf, &'static str),
     Unsupported,
 }
 
-pub(crate) fn read_handoff(root: &Path) -> Result<Option<String>, HandoffReadError> {
-    use HandoffReadError::{InvalidEntry, Unsupported};
-    let root = Directory::root(root).map_err(|_| Unsupported)?;
-    let Some(workspace) = handoff_directory(&root, ".semctx")? else {
+pub(crate) fn read_handoff(root_path: &Path) -> Result<Option<String>, HandoffReadError> {
+    use HandoffReadError::Unsupported;
+    let anchored_path = if root_path.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        root_path
+    };
+    let root = Directory::root(anchored_path).map_err(|_| Unsupported)?;
+    let Some(workspace) = handoff_directory(&root, root_path, ".semctx")? else {
         return Ok(None);
     };
-    if let Some(semantic) = handoff_directory(&workspace, "semantic")? {
+    let workspace_path = root_path.join(".semctx");
+    if let Some(semantic) = handoff_directory(&workspace, &workspace_path, "semantic")? {
+        let path = workspace_path.join("semantic");
         for name in ["changes", "targets"] {
-            handoff_directory(&semantic, name)?;
+            handoff_directory(&semantic, &path, name)?;
         }
     }
-    let Some(working) = handoff_directory(&workspace, "working")? else {
+    let Some(working) = handoff_directory(&workspace, &workspace_path, "working")? else {
         return Ok(None);
     };
-    for name in ["active-change.sem", "handoff.md"] {
-        if entry(&working, name)
-            .map_err(|_| Unsupported)?
-            .is_some_and(|kind| kind != Entry::File)
-        {
-            return Err(InvalidEntry);
-        }
+    let path = workspace_path.join("working");
+    handoff_entry(&working, &path, "active-change.sem", Entry::File)?;
+    let present = handoff_entry(&working, &path, "handoff.json", Entry::File)?;
+    handoff_entry(&working, &path, "handoff.md", Entry::File)?;
+    if !present {
+        return Ok(None);
     }
-    match entry(&working, "handoff.json").map_err(|_| Unsupported)? {
-        None => Ok(None),
-        Some(Entry::File) => read_source(&working, "handoff.json", &mut { MAX_SOURCE_BYTES })
-            .map(Some)
-            .ok_or(Unsupported),
-        Some(_) => Err(InvalidEntry),
+    read_source(&working, "handoff.json", &mut { MAX_SOURCE_BYTES })
+        .map(Some)
+        .ok_or(Unsupported)
+}
+
+fn handoff_entry(
+    directory: &Directory,
+    path: &Path,
+    name: &str,
+    expected: Entry,
+) -> Result<bool, HandoffReadError> {
+    use HandoffReadError::{Linked, Unsupported, WrongType};
+    let Some(actual) = entry(directory, name).map_err(|_| Unsupported)? else {
+        return Ok(false);
+    };
+    if actual == expected {
+        return Ok(true);
+    }
+    match actual {
+        Entry::Linked => Err(Linked(path.join(name))),
+        #[cfg(windows)]
+        Entry::Reparse => Err(HandoffReadError::InvalidEntry),
+        _ => Err(WrongType(
+            path.join(name),
+            if expected == Entry::File {
+                "file"
+            } else {
+                "directory"
+            },
+        )),
     }
 }
 
 fn handoff_directory(
     directory: &Directory,
+    path: &Path,
     name: &str,
 ) -> Result<Option<Directory>, HandoffReadError> {
-    match entry(directory, name).map_err(|_| HandoffReadError::Unsupported)? {
-        None => Ok(None),
-        Some(Entry::Directory) => directory
-            .child(name)
-            .map(Some)
-            .map_err(|_| HandoffReadError::Unsupported),
-        Some(_) => Err(HandoffReadError::InvalidEntry),
+    if !handoff_entry(directory, path, name, Entry::Directory)? {
+        return Ok(None);
     }
+    directory
+        .child(name)
+        .map(Some)
+        .map_err(|_| HandoffReadError::Unsupported)
 }
 
 pub(super) fn capture(root: &Path) -> Result<ModelInputs, CaptureError> {
@@ -237,7 +272,9 @@ fn walk(
                 document(&relative, &read_source(directory, &name, bytes_remaining)?)?;
             }
             Entry::File => (),
-            Entry::Other => return None,
+            #[cfg(windows)]
+            Entry::Reparse => return None,
+            Entry::Linked | Entry::Other => return None,
         }
     }
     Some(())

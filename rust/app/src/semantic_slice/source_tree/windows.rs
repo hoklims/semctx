@@ -108,8 +108,10 @@ fn open_directory(path: &Path) -> io::Result<File> {
 }
 
 fn classify(metadata: &Metadata) -> Entry {
-    if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-        Entry::Other
+    if metadata.file_type().is_symlink() {
+        Entry::Linked
+    } else if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        Entry::Reparse
     } else if metadata.is_file() {
         Entry::File
     } else if metadata.is_dir() {

@@ -39,6 +39,7 @@ impl Directory {
         Ok(match FileType::from_raw_mode(stat.st_mode) {
             FileType::RegularFile => Entry::File,
             FileType::Directory => Entry::Directory,
+            FileType::Symlink => Entry::Linked,
             _ => Entry::Other,
         })
     }
