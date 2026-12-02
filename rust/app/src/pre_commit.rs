@@ -1,6 +1,6 @@
 use crate::{index_record::Baseline, verify_clean};
 use semctx_git_observation::git_output;
-use semctx_verification_state_native::capture_staged_git_state;
+use semctx_verification_state_native::{capture_pre_commit_git_state, capture_staged_git_state};
 use serde_json::Value;
 use std::ffi::OsString;
 use std::fs;
@@ -50,7 +50,11 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     {
         return None;
     }
-    let before = capture_staged_git_state(&root).ok()?;
+    let Some(before) = capture_pre_commit_git_state(&root).ok()? else {
+        return refusal(
+            "[PARTIAL_INDEX] the index does not materialize the working tree, so the commit would record content the proof does not cover; stage the complete state (or drop the unstaged edits) and retry",
+        );
+    };
     if before["indexStateHash"] != before["repositoryStateHash"] {
         return None;
     }

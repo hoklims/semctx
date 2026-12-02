@@ -219,8 +219,20 @@ enum ExpectedWorktree {
     Unstaged,
     Either,
     Staged,
+    PreCommit,
     Mixed,
 }
+
+#[derive(Debug)]
+struct PartialIndex;
+
+impl std::fmt::Display for PartialIndex {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("the effective index differs from the working tree")
+    }
+}
+
+impl std::error::Error for PartialIndex {}
 
 #[derive(PartialEq, Eq)]
 struct Diffs {
@@ -320,11 +332,11 @@ fn capture_git_state(root: &Path, expectation: ExpectedWorktree) -> io::Result<(
     let index = entries(&index_raw, false, head.len())?;
     let tree_raw = git(&root, &["ls-tree", "-r", "-z", "--full-tree", head])?;
     let head_tree = entries(&tree_raw, true, head.len())?;
-    if !matches!(
+    let staged = matches!(
         expectation,
-        ExpectedWorktree::Staged | ExpectedWorktree::Mixed
-    ) && index != head_tree
-    {
+        ExpectedWorktree::Staged | ExpectedWorktree::PreCommit
+    );
+    if !staged && expectation != ExpectedWorktree::Mixed && index != head_tree {
         return Err(refuse(
             "staged changes are outside native verification scope",
         ));
@@ -345,16 +357,12 @@ fn capture_git_state(root: &Path, expectation: ExpectedWorktree) -> io::Result<(
             diffs.analyzed.is_empty(),
             diffs.unstaged_paths.is_empty(),
         ) {
-            (false, false, false) if expectation != ExpectedWorktree::Staged => (),
-            (false, false, true) if expectation == ExpectedWorktree::Staged => (),
-            (true, true, true)
-                if matches!(
-                    expectation,
-                    ExpectedWorktree::Either | ExpectedWorktree::Staged
-                ) =>
-            {
-                ()
+            (false, false, false) if expectation == ExpectedWorktree::PreCommit => {
+                return Err(io::Error::other(PartialIndex));
             }
+            (false, false, false) if !staged => (),
+            (false, false, true) if staged => (),
+            (true, true, true) if staged || expectation == ExpectedWorktree::Either => (),
             _ => {
                 return Err(refuse(
                     "expected a complete observation of unstaged tracked changes",
@@ -469,6 +477,20 @@ pub fn capture_recordable_git_observation(root: &Path) -> io::Result<(Value, Vec
 
 pub fn capture_staged_git_state(root: &Path) -> io::Result<Value> {
     capture_staged_git_observation(root).map(|(state, _)| state)
+}
+
+pub fn capture_pre_commit_git_state(root: &Path) -> io::Result<Option<Value>> {
+    match capture_git_state(root, ExpectedWorktree::PreCommit) {
+        Ok((state, _)) => Ok(Some(state)),
+        Err(error)
+            if error
+                .get_ref()
+                .is_some_and(|cause| cause.is::<PartialIndex>()) =>
+        {
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
 }
 
 pub fn capture_staged_git_observation(root: &Path) -> io::Result<(Value, Vec<u8>)> {

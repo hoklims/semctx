@@ -354,6 +354,7 @@ jobs:
           if [ "$RUNNER_OS" = Windows ]; then native_cli="$native_cli.exe"; fi
           bun scripts/check-installed-mcp-parity.ts "$native_cli"
           if [ "$RUNNER_OS" != Windows ]; then
+            bun scripts/check-installed-pre-commit-parity.ts "$native_cli"
             bun rust/app/tests/change-open-first-witness.ts "$native_cli"
             bun rust/app/tests/python-index-preview-witness.ts "$native_cli" --first-record-enabled
             bun rust/app/tests/python-first-record-preview-witness.ts "$native_cli"

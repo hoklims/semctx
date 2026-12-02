@@ -199,8 +199,7 @@ fn observes_the_exact_staged_tree_and_declines_authority_changes() {
     }
 
     fs::write(root.join(OTHER), "also unstaged\n").unwrap();
-    let partial = run_hook(root).output().unwrap();
-    assert_eq!(partial.status.code(), Some(2), "{partial:?}");
+    assert_refusal(run_hook(root).output().unwrap(), "[PARTIAL_INDEX]");
     repo.assert_unchanged();
 
     git(root, &["add", "--", OTHER]);
