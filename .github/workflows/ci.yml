@@ -351,9 +351,9 @@ jobs:
           test "$(node -p 'process.platform + "-" + process.arch')" = darwin-x64
           test "$(npm --version)" = 10.9.0
           rustc -Vv | grep -Fx 'host: x86_64-apple-darwin'
-          preview="$RUNNER_TEMP/semctx-native-preview-intel"
-          bun scripts/build-native-preview-package.ts "$preview"
-          bun scripts/check-installed-native-preview-selector.ts "$preview" --darwin-x64-preview
+          receipt="$RUNNER_TEMP/semctx-native-preview-intel-receipt"
+          bun scripts/check-installed-native-preview-selector.ts --retain-plain "$receipt" --darwin-x64-preview
+          bun scripts/check-installed-native-preview-selector.ts --verify-receipt "$receipt" "$(git rev-parse HEAD)" darwin-x64
       - name: Prove the Windows Python index preview
         if: runner.os == 'Windows'
         run: |

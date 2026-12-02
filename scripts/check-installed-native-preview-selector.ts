@@ -1,12 +1,52 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { constants, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { z } from "../packages/core/node_modules/zod";
 import { buildNativePreviewSelector, selectorName } from "./build-native-preview-selector";
+import { nativePreviewHost, nativePreviewTarget } from "./semctx-mcp-config.mjs";
 
-const [input, option, ...extra] = process.argv.slice(2);
+const plainProfile = "cargo-release-locked-native-only";
+const installedReceipt = z.object({
+  head: z.string().regex(/^[a-f0-9]{40}$/u),
+  platform: z.enum(["darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64", "win32-x64"]),
+  profile: z.literal(plainProfile),
+  version: z.string().regex(/^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/u),
+  integrity: z.string().regex(/^sha512-[A-Za-z0-9+/]{86}==$/u),
+}).strict();
+
+function integrity(file: string) {
+  return "sha512-" + createHash("sha512").update(readFileSync(file)).digest("base64");
+}
+
+function packageFilename(platform: string, version: string) {
+  return `semctx-native-preview-${platform}-${version}.tgz`;
+}
+
+function verifyReceipt(directory: string, head: string, platform: string) {
+  const root = resolve(directory);
+  assert(lstatSync(root).isDirectory(), "expected an ordinary receipt directory");
+  const receiptPath = join(root, "receipt.json");
+  assert(lstatSync(receiptPath).isFile(), "expected an ordinary receipt file");
+  const receipt = installedReceipt.parse(JSON.parse(readFileSync(receiptPath, "utf8")));
+  assert.equal(receipt.head, head, "selector receipt source head");
+  assert.equal(receipt.platform, platform, "selector receipt platform");
+  const archive = join(root, packageFilename(receipt.platform, receipt.version));
+  assert(lstatSync(archive).isFile(), "expected an ordinary platform archive");
+  assert.equal(integrity(archive), receipt.integrity, "selector archive integrity");
+}
+const [mode, directory, ...args] = process.argv.slice(2);
+if (mode === "--verify-receipt") {
+  const [head, platform] = args;
+  assert(directory && args.length === 2 && head && platform,
+    "usage: --verify-receipt <receipt-directory> <expected-head> <expected-platform>");
+  verifyReceipt(directory, head, platform);
+  process.exit(0);
+}
+const output = mode === "--retain-plain" ? directory : undefined;
+assert(mode !== "--retain-plain" || output, "usage: --retain-plain <new-receipt-directory> [host-option]");
+const [input, option, ...extra] = output ? [output, ...args] : [mode, directory, ...args];
 const windows = process.platform === "win32";
 const darwinIntel = process.platform === "darwin" && process.arch === "x64";
 const expectedOption = windows ? option && isAbsolute(option)
@@ -35,6 +75,8 @@ const options = windows ? { previewHost: "win32-x64" as const }
 const executableName = (tool: string) => tool + (windows ? ".exe" : "");
 
 const scratch = realpathSync(mkdtempSync(join(tmpdir(), "semctx-private-selector-")));
+const source = resolve(import.meta.dir, "..");
+const packageInput = output ? join(scratch, "plain") : resolve(input);
 const receipts = z.array(z.object({
   name: z.string(), version: z.string(), filename: z.string(), integrity: z.string(),
   files: z.array(z.object({ path: z.string() })),
@@ -52,17 +94,35 @@ function pass(args: string[], cwd: string, env = environment) {
   return result.stdout.trimEnd();
 }
 
+function cleanHead() {
+  assert.equal(pass([git!, "--no-optional-locks", "-c", "core.fsmonitor=false",
+    "status", "--porcelain=v1", "--untracked-files=normal"], source), "",
+    "plain selector witness requires a clean source checkout");
+  return pass([git!, "rev-parse", "--verify", "HEAD"], source);
+}
+
 try {
+  const head = output ? cleanHead() : undefined;
+  if (output) {
+    assert(!existsSync(output), "receipt output already exists");
+    assert.equal(Bun.version, "1.4.3");
+    assert.equal(pass([node, "-p", "process.platform + '-' + process.arch"], source), nativePreviewHost);
+    const rust = pass(["rustc", "-Vv"], source).split(/\r?\n/u);
+    assert(rust.includes("release: 1.95.0") && rust.includes(`host: ${nativePreviewTarget}`));
+    const build = Bun.spawnSync([process.execPath, join(import.meta.dir, "build-native-preview-package.ts"), packageInput],
+      { cwd: source, env: environment, stdin: "ignore", stdout: "inherit", stderr: "inherit", timeout: 1_800_000 });
+    assert.equal(build.exitCode, 0, "plain native package build");
+  }
   if (darwinIntel) {
     const unselected = join(scratch, "unselected-intel");
-    assert.throws(() => buildNativePreviewSelector(resolve(input), unselected), /explicit macOS Intel/u);
+    assert.throws(() => buildNativePreviewSelector(packageInput, unselected), /explicit macOS Intel/u);
     assert(!existsSync(unselected));
   }
 
   const incomplete = join(scratch, "incomplete");
   const failed = join(scratch, "failed");
   mkdirSync(incomplete);
-  copyFileSync(join(input, "package.json"), join(incomplete, "package.json"));
+  copyFileSync(join(packageInput, "package.json"), join(incomplete, "package.json"));
   assert.throws(() => buildNativePreviewSelector(incomplete, failed, options), /ENOENT/u);
   assert(!existsSync(failed));
 
@@ -70,10 +130,10 @@ try {
   mkdirSync(occupied);
   const marker = join(occupied, "marker");
   writeFileSync(marker, "keep");
-  assert.throws(() => buildNativePreviewSelector(resolve(input), occupied, options), /EEXIST/u);
+  assert.throws(() => buildNativePreviewSelector(packageInput, occupied, options), /EEXIST/u);
   assert.equal(readFileSync(marker, "utf8"), "keep");
 
-  const { selector, platform, selectorManifest, platformManifest } = buildNativePreviewSelector(resolve(input), join(scratch, "package"), options);
+  const { selector, platform, selectorManifest, platformManifest } = buildNativePreviewSelector(packageInput, join(scratch, "package"), options);
   const packs = join(scratch, "packs");
   mkdirSync(packs);
   const packed = receipts.parse(JSON.parse(pass([...npmCommand, "pack", "--offline", "--ignore-scripts", "--json", "--pack-destination", packs, selector, platform], scratch)));
@@ -82,8 +142,7 @@ try {
     const receipt = packed.find((pack) => pack.name === manifest.name);
     assert(receipt && receipt.version === manifest.version && receipt.filename === `${manifest.name}-${manifest.version}.tgz`);
     assert.deepEqual(receipt.files.map((file) => file.path).sort(), ["package.json", ...manifest.files].sort());
-    const checksum = createHash("sha512").update(readFileSync(join(packs, receipt.filename))).digest("base64");
-    assert.equal(receipt.integrity, "sha512-" + checksum);
+    assert.equal(receipt.integrity, integrity(join(packs, receipt.filename)));
     return [manifest.name, { version: manifest.version, resolved: "file:" + receipt.filename, integrity: receipt.integrity }];
   }));
   function install(consumer: string, omitOptional = false) {
@@ -147,7 +206,7 @@ try {
       assert.equal(realpathSync(join(installed, ".bin", tool)), join(installed, selectorName, entry));
     }
     const filename = executableName(tool);
-    assert.deepEqual(readFileSync(join(payload, filename)), readFileSync(join(input, filename)));
+    assert.deepEqual(readFileSync(join(payload, filename)), readFileSync(join(packageInput, filename)));
     const absent = observe([...launcher(omitted, tool as keyof typeof selectorManifest.bin), "--version"], root, {
       ...env, PATH: [path, payload].join(delimiter), NODE_PATH: installed,
     });
@@ -190,6 +249,20 @@ try {
     ], root, env);
   }
   assert.deepEqual(bytes(), before);
+  if (output && head) {
+    assert.equal(cleanHead(), head);
+    const consumed = join(dirname(installed), packageFilename(nativePreviewHost, platformManifest.version));
+    const receipt = installedReceipt.parse({
+      head, platform: nativePreviewHost, profile: plainProfile,
+      version: platformManifest.version, integrity: integrity(consumed),
+    });
+    assert.equal(receipt.integrity, packageEntries[platformManifest.name]?.integrity);
+    z.object({ bin: z.never().optional() }).parse(JSON.parse(readFileSync(join(payload, "package.json"), "utf8")));
+    mkdirSync(output);
+    copyFileSync(consumed, join(output, packageFilename(receipt.platform, receipt.version)), constants.COPYFILE_EXCL);
+    writeFileSync(join(output, "receipt.json"), JSON.stringify(receipt, null, 2) + "\n", { flag: "wx" });
+    verifyReceipt(output, head, nativePreviewHost);
+  }
 } finally {
   rmSync(scratch, { recursive: true, force: true });
 }
