@@ -108,8 +108,8 @@ impl Repository {
     }
 
     fn alternate_index(&self) -> PathBuf {
-        let alternative = self.root.join(".semctx/alternate-index");
-        fs::copy(self.root.join(".git/index"), &alternative).unwrap();
+        let alternative = PathBuf::from(".semctx/alternate-index");
+        fs::copy(self.root.join(".git/index"), self.root.join(&alternative)).unwrap();
         fs::write(self.root.join(OTHER), "outside the verified tree\n").unwrap();
         let staged = command(&self.root, "git", &["add", "--", OTHER])
             .env("GIT_INDEX_FILE", &alternative)
