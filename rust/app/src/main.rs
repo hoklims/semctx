@@ -53,6 +53,12 @@ mod status_budget;
 mod task_create;
 mod verify_clean;
 mod verify_preflight;
+#[cfg(all(
+    feature = "native-only",
+    feature = "legacy-typescript-index-preview",
+    any(target_os = "macos", target_os = "linux")
+))]
+mod verify_typescript_clean;
 
 #[cfg(all(feature = "packaged-fallback", not(feature = "native-only")))]
 use std::io;
@@ -136,6 +142,15 @@ fn main() {
         any(target_os = "macos", target_os = "linux")
     ))]
     if let Some(code) = index_typescript_first::run(&args) {
+        process::exit(code);
+    }
+
+    #[cfg(all(
+        feature = "native-only",
+        feature = "legacy-typescript-index-preview",
+        any(target_os = "macos", target_os = "linux")
+    ))]
+    if let Some(code) = verify_typescript_clean::run(&args) {
         process::exit(code);
     }
 

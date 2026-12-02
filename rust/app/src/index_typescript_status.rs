@@ -9,7 +9,7 @@ use semctx_index_snapshot::{
     IndexHealthSnapshot, ReadinessError, decode_index_facts,
     read_checkpointed_index_health_snapshot,
 };
-use semctx_legacy_ts_observe::observation::{Request, observe};
+use semctx_legacy_ts_observe::observation::{Request, observe, source_digest, verified_config};
 use semctx_verification_state_native::capture_clean_git_state;
 use serde_json::{Value, json};
 use std::ffi::OsString;
@@ -53,9 +53,9 @@ pub(crate) fn run(args: &[OsString]) -> Option<(String, i32)> {
         "."
     };
     let root = canonical_repository_path(Path::new(root)).ok()?;
-    let (report, plane) = assess(&root).ok()?;
+    let (report, verified) = assess(&root).ok()?;
     if health_requested {
-        let health = legacy_typescript_index_health(&report, &plane?).ok()?;
+        let health = legacy_typescript_index_health(&report, &verified?.disk.plane).ok()?;
         return Some((serde_json::to_string_pretty(&health).ok()?, 2));
     }
     let exit = if report["canRunHighRiskControl"] == true {
@@ -103,6 +103,7 @@ fn invalid_snapshot() -> Value {
 
 #[derive(PartialEq)]
 struct DiskCapture {
+    rows: Value,
     plane: Value,
     control: Value,
     references: Value,
@@ -131,8 +132,10 @@ fn disk_capture(snapshot: IndexHealthSnapshot) -> Result<DiskCapture, Failure> {
         .as_deref()
         .ok_or("schema absent")?
         .parse()?;
-    let graph_hash = repository_facts_hash(&decode_index_facts(snapshot)?)?;
+    let rows = decode_index_facts(snapshot)?;
+    let graph_hash = repository_facts_hash(&rows)?;
     Ok(DiskCapture {
+        rows,
         plane,
         control,
         references,
@@ -184,12 +187,6 @@ fn clean_git(root: &Path) -> Result<(Value, Vec<u8>, Vec<u8>), Failure> {
     Ok((git, status, diff))
 }
 
-fn capture(root: &Path, time: &str) -> Result<Value, Failure> {
-    Ok(serde_json::from_str(
-        &observe(root, Request::SnapshotAt(time))?.json,
-    )?)
-}
-
 fn assessment_has_bound_source(
     disk: &DiskCapture,
     report: &Value,
@@ -219,7 +216,50 @@ fn assessment_has_bound_source(
     }
 }
 
-fn assess(root: &Path) -> Result<(Value, Option<Value>), Failure> {
+struct ReadObservation {
+    captured_at: String,
+    source_digest: [u8; 32],
+    git: (Value, Vec<u8>, Vec<u8>),
+    semantic_hash: String,
+}
+
+impl ReadObservation {
+    fn revalidate(&self, root: &Path, disk: &DiskCapture) -> Result<(), Failure> {
+        expect(
+            source_digest(root, &self.captured_at)? == self.source_digest
+                && clean_git(root)? == self.git
+                && disk_capture(
+                    read_checkpointed_index_health_snapshot(root)
+                        .map_err(|error| format!("{error:?}"))?,
+                )? == *disk
+                && missing_baseline(root)
+                && observe_empty_model(root).map_err(|error| format!("{error:?}"))?
+                    == self.semantic_hash,
+            "preview state changed during read",
+        )?;
+        verified_config(root)?;
+        Ok(())
+    }
+}
+
+pub(crate) struct VerifiedIndex {
+    disk: DiskCapture,
+    #[cfg(feature = "native-only")]
+    observation: ReadObservation,
+}
+
+#[cfg(feature = "native-only")]
+impl VerifiedIndex {
+    pub(crate) fn rows(&self) -> &Value {
+        &self.disk.rows
+    }
+
+    pub(crate) fn revalidate(&self, root: &Path) -> Result<(), Failure> {
+        self.observation.revalidate(root, &self.disk)
+    }
+}
+
+pub(crate) fn assess(root: &Path) -> Result<(Value, Option<VerifiedIndex>), Failure> {
     expect(
         missing_baseline(root),
         "verification baseline outside preview scope",
@@ -286,7 +326,8 @@ fn assess(root: &Path) -> Result<(Value, Option<Value>), Failure> {
         "stored TypeScript binding invalid",
     )?;
     let git = clean_git(root)?;
-    let captured = capture(root, &indexed.captured_at)?;
+    let observed = observe(root, Request::SnapshotAt(&indexed.captured_at))?;
+    let captured: Value = serde_json::from_str(&observed.json)?;
     expect(
         captured["toolVersion"] == version
             && captured["snapshot"]["sidecar"]["producerConfigurationDigest"]
@@ -344,18 +385,20 @@ fn assess(root: &Path) -> Result<(Value, Option<Value>), Failure> {
     .map_err(|error| format!("{error:?}"))?;
     let status = status_report(seal)?;
     assessment_has_bound_source(&disk, &status, &captured)?;
-    expect(
-        capture(root, &time)? == captured
-            && clean_git(root)? == git
-            && disk_capture(
-                read_checkpointed_index_health_snapshot(root)
-                    .map_err(|error| format!("{error:?}"))?,
-            )? == disk
-            && missing_baseline(root)
-            && observe_empty_model(root).map_err(|error| format!("{error:?}"))?
-                == status["freshnessSeal"]["semanticModelHash"],
-        "preview state changed during read",
-    )?;
-    let plane = (status["verdict"] == "FRESH").then_some(disk.plane);
-    Ok((status, plane))
+    let observation = ReadObservation {
+        captured_at: time,
+        source_digest: observed.source_digest,
+        git,
+        semantic_hash: status["freshnessSeal"]["semanticModelHash"]
+            .as_str()
+            .ok_or("semantic model hash absent")?
+            .to_owned(),
+    };
+    observation.revalidate(root, &disk)?;
+    let verified = (status["verdict"] == "FRESH").then_some(VerifiedIndex {
+        disk,
+        #[cfg(feature = "native-only")]
+        observation,
+    });
+    Ok((status, verified))
 }

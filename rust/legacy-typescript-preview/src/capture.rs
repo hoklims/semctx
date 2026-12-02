@@ -242,14 +242,26 @@ fn check_compiler_options(value: &Value) -> Result<(), Box<dyn std::error::Error
     Ok(())
 }
 
+fn check_config(config: &str) -> io::Result<()> {
+    require(
+        format!("{:x}", Sha256::digest(config.as_bytes())) == CONFIG_SHA256,
+        "Semctx config outside the observed legacy v1 profile",
+    )
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub(crate) fn verified_config(root: &Path) -> Result<Value, Box<dyn std::error::Error>> {
+    let (_, root) = open_root(root)?;
+    let config = String::from_utf8(read(&root.child(".semctx")?, "config.json")?)?;
+    check_config(&config)?;
+    Ok(serde_json::from_str(&config)?)
+}
+
 fn check_inputs(
     files: &BTreeMap<String, String>,
     config: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    require(
-        format!("{:x}", Sha256::digest(config.as_bytes())) == CONFIG_SHA256,
-        "Semctx config outside the observed legacy v1 profile",
-    )?;
+    check_config(config)?;
     if let Some(package) = files.get("package.json") {
         let value: Value = serde_json::from_str(package)?;
         let object = value.as_object().ok_or("expected package object")?;

@@ -6,6 +6,22 @@ use rquickjs::{
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
+pub fn verified_config(root: &Path) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+    capture::verified_config(root)
+}
+
+fn retain_sources(root: &Path, timestamp: &str) -> Result<String, Box<dyn std::error::Error>> {
+    capture::observe(
+        root,
+        timestamp,
+        include_bytes!(concat!(env!("OUT_DIR"), "/sdk.json")),
+    )
+}
+
+pub fn source_digest(root: &Path, timestamp: &str) -> Result<[u8; 32], Box<dyn std::error::Error>> {
+    Ok(Sha256::digest(retain_sources(root, timestamp)?.as_bytes()).into())
+}
+
 pub enum Request<'a> {
     SnapshotAt(&'a str),
     PublicationAt(&'a str),
@@ -16,6 +32,7 @@ pub enum Request<'a> {
 pub struct Observation {
     pub json: String,
     pub trace: String,
+    pub source_digest: [u8; 32],
 }
 
 pub fn observe(
@@ -28,11 +45,8 @@ pub fn observe(
         Request::CompilerSystemAt(time) => (time, true, false, false),
         Request::CapturedEvaluation => ("", false, true, false),
     };
-    let capture = capture::observe(
-        root,
-        timestamp,
-        include_bytes!(concat!(env!("OUT_DIR"), "/sdk.json")),
-    )?;
+    let capture = retain_sources(root, timestamp)?;
+    let source_digest = Sha256::digest(capture.as_bytes()).into();
     let runtime = Runtime::new()?;
     runtime.set_memory_limit(192 * 1024 * 1024);
     runtime.set_max_stack_size(4 * 1024 * 1024);
@@ -92,7 +106,7 @@ pub fn observe(
         if let Err(e) = outcome { eprintln!("{:?}",ctx.catch()); return Err(e); }
         let trace: String = ctx.eval("JSON.stringify(hostTrace)")?;
         let json = ctx.globals().get("analysis")?;
-        Ok(Observation { json, trace })
+        Ok(Observation { json, trace, source_digest })
     })?;
     Ok(observation)
 }
