@@ -19,66 +19,11 @@ pub(crate) fn report(root: &Path, raw_id: &str) -> Option<Value> {
             .then(|| json!({"readinessError":"INVALID_TASK_INPUT"}));
     }
     let (versioned, evidence) = admitted_semantics(&observed, &id)?;
-    let baseline_missing = || {
-        root.join(".semctx/verification-state.json")
-            .symlink_metadata()
-            .is_err_and(|error| error.kind() == ErrorKind::NotFound)
-    };
-    if !baseline_missing() {
-        return None;
-    }
-    let git = semctx_verification_state_native::capture_recordable_git_observation(root).ok()?;
-    if !git.1.is_empty() {
-        return None;
-    }
-    let head = git.0["headCommit"].as_str()?;
-    for document in [&versioned["changes"][0], &versioned["nodes"][0]] {
-        let name = document["sourceRefs"][0]["file"].as_str()?;
-        let (_, source) = observed
-            .inputs
-            .versioned
-            .iter()
-            .find(|(path, _)| path == name)?;
-        require_committed_source(root, head, name, source)?;
-    }
-
-    let capture = semctx_sql_index::capture(root).ok()?;
-    let ConfigProjection::Parsed(default) = project_config(include_str!(
-        "../../../../packages/core/src/config-defaults-v1.json"
-    )) else {
-        return None;
-    };
-    let mut config = capture["config"].clone();
-    config.as_object_mut()?.shift_remove("repositoryRoot");
-    if config != default.into_json()
-        || !capture["files"]
-            .as_array()?
-            .iter()
-            .all(|file| string(file, "relPath").ends_with(".sql"))
-    {
-        return None;
-    }
-    let snapshot = semctx_index_snapshot::read_checkpointed_index_health_snapshot(root).ok()?;
-    let control: Value = serde_json::from_str(snapshot.control_index_snapshot.as_deref()?).ok()?;
-    let captured_at = control["capturedAt"]
-        .as_str()
-        .filter(|value| index_read::canonical_recorded_time(value))?;
-    let version = index_read::tool_version()?;
-    let reconstructed = semctx_sql_index::reconstruct_authored_clean_index(
-        root,
-        &capture,
-        captured_at,
-        &version,
-        &versioned,
-    )
-    .ok()?;
-    if git.0["headCommit"] != reconstructed.seal["indexedHeadCommit"] {
-        return None;
-    }
-    let rows = index_record::check_rebuilt_index(root, &reconstructed).ok()?;
-    let underlying = index_record::verify_worktree(root, &git, &capture, &rows)
-        .ok()?
-        .report;
+    let binding = AuthoredSqlBinding::read(root, &observed.inputs, &versioned)?;
+    let underlying =
+        index_record::verify_worktree(root, &binding.git, &binding.capture, &binding.rows)
+            .ok()?
+            .report;
     if underlying["verdict"] != "PASS" {
         return None;
     }
@@ -100,12 +45,106 @@ pub(crate) fn report(root: &Path, raw_id: &str) -> Option<Value> {
         "pendingEvidence": if proved { vec![] } else { vec![state] },
         "openUnknowns": [], "stale": [], "findings": finding.into_iter().collect::<Vec<_>>(),
     });
-    (semctx_verification_state_native::capture_recordable_git_observation(root).ok()? == git
-        && semctx_sql_index::capture(root).ok()? == capture
-        && index_record::check_rebuilt_index(root, &reconstructed).ok()? == rows
-        && observed.still_matches(root)
-        && baseline_missing())
-    .then_some(report)
+    (binding.still_matches(root) && observed.still_matches(root)).then_some(report)
+}
+
+pub(super) struct AuthoredSqlBinding {
+    git: (Value, Vec<u8>),
+    capture: Value,
+    reconstructed: semctx_sql_index::PreparedIndex,
+    rows: Value,
+}
+
+impl AuthoredSqlBinding {
+    pub(super) fn read(
+        root: &Path,
+        inputs: &super::source_tree::ModelInputs,
+        versioned: &Value,
+    ) -> Option<Self> {
+        if !baseline_missing(root) {
+            return None;
+        }
+        let git =
+            semctx_verification_state_native::capture_recordable_git_observation(root).ok()?;
+        if !git.1.is_empty() {
+            return None;
+        }
+        let head = git.0["headCommit"].as_str()?;
+        for document in versioned["changes"]
+            .as_array()?
+            .iter()
+            .chain(versioned["nodes"].as_array()?)
+        {
+            let name = document["sourceRefs"][0]["file"].as_str()?;
+            let (_, source) = inputs.versioned.iter().find(|(path, _)| path == name)?;
+            require_committed_source(root, head, name, source)?;
+        }
+
+        let capture = semctx_sql_index::capture(root).ok()?;
+        let ConfigProjection::Parsed(default) = project_config(include_str!(
+            "../../../../packages/core/src/config-defaults-v1.json"
+        )) else {
+            return None;
+        };
+        let mut config = capture["config"].clone();
+        config.as_object_mut()?.shift_remove("repositoryRoot");
+        if config != default.into_json()
+            || !capture["files"]
+                .as_array()?
+                .iter()
+                .all(|file| string(file, "relPath").ends_with(".sql"))
+        {
+            return None;
+        }
+        let snapshot = semctx_index_snapshot::read_checkpointed_index_health_snapshot(root).ok()?;
+        let control: Value =
+            serde_json::from_str(snapshot.control_index_snapshot.as_deref()?).ok()?;
+        let captured_at = control["capturedAt"]
+            .as_str()
+            .filter(|value| index_read::canonical_recorded_time(value))?;
+        let version = index_read::tool_version()?;
+        let reconstructed = semctx_sql_index::reconstruct_authored_clean_index(
+            root,
+            &capture,
+            captured_at,
+            &version,
+            versioned,
+        )
+        .ok()?;
+        if git.0["headCommit"] != reconstructed.seal["indexedHeadCommit"] {
+            return None;
+        }
+        let rows = index_record::check_rebuilt_index(root, &reconstructed).ok()?;
+        Some(Self {
+            git,
+            capture,
+            reconstructed,
+            rows,
+        })
+    }
+
+    pub(super) fn seal(&self) -> &Value {
+        &self.reconstructed.seal
+    }
+
+    pub(super) fn still_matches(&self, root: &Path) -> bool {
+        semctx_verification_state_native::capture_recordable_git_observation(root)
+            .ok()
+            .as_ref()
+            == Some(&self.git)
+            && semctx_sql_index::capture(root).ok().as_ref() == Some(&self.capture)
+            && index_record::check_rebuilt_index(root, &self.reconstructed)
+                .ok()
+                .as_ref()
+                == Some(&self.rows)
+            && baseline_missing(root)
+    }
+}
+
+fn baseline_missing(root: &Path) -> bool {
+    root.join(".semctx/verification-state.json")
+        .symlink_metadata()
+        .is_err_and(|error| error.kind() == ErrorKind::NotFound)
 }
 
 fn require_committed_source(root: &Path, head: &str, path: &str, source: &str) -> Option<()> {

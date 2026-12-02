@@ -13,6 +13,7 @@ mod altitude_authority;
 #[path = "mcp_cli_compatibility.rs"]
 pub(crate) mod cli_compatibility;
 pub(crate) mod control_explain;
+pub(crate) mod control_trace;
 
 use semctx_mcp_root::{RepositoryRootResolver, RootError, optional_process_root};
 use semctx_mcp_stdio::Cancellation;
@@ -53,6 +54,7 @@ fn serve_stdio() -> io::Result<()> {
                 "semctx_control_agent_lifecycle" => Tool::AgentLifecycle,
                 "semctx_control_authority" => Tool::AltitudeAuthority,
                 "semctx_control_explain_why" => Tool::ControlExplain,
+                "semctx_control_trace" => Tool::ControlTrace,
                 "semctx_cli_compatibility" => Tool::CliCompatibility,
                 "semctx_index_health" => Tool::IndexHealth,
                 "semctx_inspect" => Tool::Inspect,
@@ -78,6 +80,7 @@ enum Tool {
     CliCompatibility,
     ControlStatus,
     ControlExplain,
+    ControlTrace,
     IndexHealth,
     Inspect,
     PrepareTask,
@@ -107,6 +110,7 @@ fn call(
         return invalid_arguments();
     };
     if !input_within_public_budget(arguments)
+        || (tool == Tool::ControlTrace && !control_trace::valid_arguments(arguments))
         || (tool == Tool::ControlExplain && !control_explain::valid_arguments(arguments))
         || (tool == Tool::IndexHealth && !valid_health_arguments(arguments))
         || (tool == Tool::Inspect && !valid_inspect_arguments(arguments))
@@ -216,17 +220,28 @@ fn call(
             Err(_) => internal_error(),
         };
     }
-    if tool == Tool::ControlExplain {
-        let request = ["sourceId", "maxDepth", "maxResults"]
-            .into_iter()
-            .filter_map(|key| {
-                arguments
-                    .get(key)
-                    .map(|value| (key.to_owned(), value.clone()))
-            })
-            .collect::<serde_json::Map<String, Value>>();
+    if matches!(tool, Tool::ControlExplain | Tool::ControlTrace) {
+        let request = [
+            "sourceId",
+            "maxDepth",
+            "maxResults",
+            "direction",
+            "targetLevel",
+        ]
+        .into_iter()
+        .filter_map(|key| {
+            arguments
+                .get(key)
+                .map(|value| (key.to_owned(), value.clone()))
+        })
+        .collect::<serde_json::Map<String, Value>>();
+        let operation = if tool == Tool::ControlTrace {
+            "preview_control_trace"
+        } else {
+            "preview_control_explain"
+        };
         return match bounded_report(
-            "preview_control_explain",
+            operation,
             root,
             &Value::Object(request),
             budget,
@@ -236,7 +251,21 @@ fn call(
             Ok(report) if report.is_null() => {
                 error_result("UNSUPPORTED", "Operation is unsupported")
             }
-            Ok(report) => ordinary_result(report),
+            Ok(report) => match report["readinessError"].as_str() {
+                Some("CONFIG_NOT_FOUND") => {
+                    error_result("CONFIG_NOT_FOUND", "Semctx configuration was not found")
+                }
+                Some("REPO_NOT_INDEXED") => {
+                    error_result("REPO_NOT_INDEXED", "Repository is not indexed")
+                }
+                Some("CONFIG_INVALID") => {
+                    error_result("CONFIG_INVALID", "Semctx configuration is invalid")
+                }
+                Some("CONTROL_INPUTS_UNSAFE") => {
+                    error_result("CONTROL_INPUTS_UNSAFE", "Control inputs are unsafe")
+                }
+                _ => ordinary_result(report),
+            },
             Err(error) if error.kind() == io::ErrorKind::FileTooLarge => response_too_large(),
             Err(_) => internal_error(),
         };

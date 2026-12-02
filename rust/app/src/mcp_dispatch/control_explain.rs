@@ -41,23 +41,14 @@ pub(crate) fn report(root: &Path, arguments: &Value) -> Option<Value> {
     let (terminal, reason, payload) = if status["canRunHighRiskControl"] != true {
         ("refused", "INDEX_STALE", Value::Null)
     } else {
-        let versioned_seal = &status["freshnessSeal"];
         let source = arguments["sourceId"].as_str()?;
-        let rows = semctx_index_snapshot::read_checkpointed_index_health_snapshot(root)
-            .ok()
-            .and_then(|snapshot| semctx_index_snapshot::decode_sql_facts(snapshot).ok())?;
-        if semctx_index_publication::repository_facts_hash(&rows).ok()?
-            != versioned_seal["repositoryGraphHash"]
-            || semctx_index_publication::observe_empty_model(root).ok()?
-                != versioned_seal["semanticModelHash"]
-            || rows["graph"]["edges"].as_array()?.iter().any(|edge| {
-                matches!(
-                    edge["kind"].as_str(),
-                    Some("serves" | "justifies" | "preserves")
-                )
-            })
-            || crate::index_read::mcp_status(root).as_ref() != Some(&status)
-        {
+        let rows = stable_sql_facts(root, &status)?;
+        if rows["graph"]["edges"].as_array()?.iter().any(|edge| {
+            matches!(
+                edge["kind"].as_str(),
+                Some("serves" | "justifies" | "preserves")
+            )
+        }) {
             return None;
         }
         let present = source.strip_prefix("repo:").is_some_and(|id| {
@@ -88,7 +79,23 @@ pub(crate) fn report(root: &Path, arguments: &Value) -> Option<Value> {
     }))
 }
 
-fn query_seal(status_seal: &Value) -> Option<Value> {
+pub(super) fn stable_sql_facts(root: &Path, status: &Value) -> Option<Value> {
+    let versioned_seal = &status["freshnessSeal"];
+    let rows = semctx_index_snapshot::read_checkpointed_index_health_snapshot(root)
+        .ok()
+        .and_then(|snapshot| semctx_index_snapshot::decode_sql_facts(snapshot).ok())?;
+    if semctx_index_publication::repository_facts_hash(&rows).ok()?
+        != versioned_seal["repositoryGraphHash"]
+        || semctx_index_publication::observe_empty_model(root).ok()?
+            != versioned_seal["semanticModelHash"]
+        || crate::index_read::mcp_status(root).as_ref() != Some(status)
+    {
+        return None;
+    }
+    Some(rows)
+}
+
+pub(super) fn query_seal(status_seal: &Value) -> Option<Value> {
     if status_seal.is_null() {
         return Some(Value::Null);
     }

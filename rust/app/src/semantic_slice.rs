@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 use crate::semantic_check::{compare_semantic_text, relation_kind, valid_status};
 
 pub(crate) mod source_tree;
+pub(crate) mod trace;
 pub(crate) mod verify;
 
 #[derive(Default)]
@@ -203,20 +204,26 @@ fn load_document(model: &mut Model, file: &str, source: &str) -> Option<()> {
     Some(())
 }
 
-fn parse_document(file: &str, source: &str) -> Option<Vec<(bool, Value)>> {
+fn scanned_blocks(file: &str, source: &str) -> Option<Vec<Value>> {
     let lines: Vec<_> = source
         .replace("\r\n", "\n")
         .split('\n')
         .map(str::to_owned)
         .collect();
-    let scanned = scan_semantic_blocks(&lines, file, &[]);
+    let mut scanned = scan_semantic_blocks(&lines, file, &[]);
     if !scanned["diagnostics"].as_array()?.is_empty() {
         return None;
     }
-    scanned["blocks"]
-        .as_array()?
-        .iter()
-        .map(|block| Some((block["kind"] == "change", declaration(block, file)?)))
+    match scanned["blocks"].take() {
+        Value::Array(blocks) => Some(blocks),
+        _ => None,
+    }
+}
+
+fn parse_document(file: &str, source: &str) -> Option<Vec<(bool, Value)>> {
+    scanned_blocks(file, source)?
+        .into_iter()
+        .map(|block| Some((block["kind"] == "change", declaration(&block, file)?)))
         .collect()
 }
 
