@@ -262,3 +262,67 @@ fn real_git_commit_checks_the_index_that_git_will_commit() {
     );
     repo.assert_unchanged();
 }
+
+#[cfg(unix)]
+#[test]
+fn does_not_publish_when_config_changes_during_the_final_index_check() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let repo = Repository::new();
+    let root = &repo.root;
+    let proof: Value = serde_json::from_slice(&repo.proof).unwrap();
+    git(
+        root,
+        &["reset", "--hard", proof["headCommit"].as_str().unwrap()],
+    );
+    fs::remove_file(root.join(PROOF)).unwrap();
+
+    let shim = root.join(".semctx/git-shim");
+    fs::create_dir(&shim).unwrap();
+    let config_file = root.join(".semctx/config.json");
+    let mut config: Value = serde_json::from_slice(&fs::read(&config_file).unwrap()).unwrap();
+    config["docsDirs"] = serde_json::json!(["changed-during-index-check"]);
+    let changed = serde_json::to_vec(&config).unwrap();
+    fs::write(shim.join("config.json"), &changed).unwrap();
+    let binary = shim.join("git");
+    fs::write(
+        &binary,
+        r#"#!/bin/sh
+set -eu
+for arg in "$@"; do
+    if [ "$arg" = --ita-invisible-in-index ]; then
+        marker=.semctx/git-shim/probes
+        count=0
+        if [ -f "$marker" ]; then read -r count < "$marker"; fi
+        count=$((count + 1))
+        printf '%s\n' "$count" > "$marker"
+        if [ "$count" = 2 ]; then
+            cp .semctx/git-shim/config.json .semctx/config.json
+        fi
+    fi
+done
+exec "$SEMCTX_FIXTURE_GIT" "$@"
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(binary, fs::Permissions::from_mode(0o755)).unwrap();
+    let path = std::env::var_os("PATH").unwrap();
+    let git_binary = std::env::split_paths(&path)
+        .map(|dir| dir.join("git"))
+        .find(|candidate| candidate.is_file())
+        .unwrap();
+    let shim_path =
+        std::env::join_paths(std::iter::once(shim.clone()).chain(std::env::split_paths(&path)))
+            .unwrap();
+    let output = run_hook(root)
+        .env("SEMCTX_FIXTURE_GIT", git_binary)
+        .env("PATH", shim_path)
+        .output()
+        .unwrap();
+
+    assert_eq!(fs::read_to_string(shim.join("probes")).unwrap(), "2\n");
+    assert_eq!(fs::read(config_file).unwrap(), changed);
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(!root.join(PROOF).exists());
+    assert_eq!(fs::read(root.join(DATABASE)).unwrap(), repo.database);
+}

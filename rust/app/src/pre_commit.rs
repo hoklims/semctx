@@ -1,10 +1,11 @@
+use crate::{index_record::Baseline, verify_clean};
 use semctx_git_observation::git_output;
-use semctx_verification_state_native::{capture_baseline, capture_staged_git_state};
+use semctx_verification_state_native::capture_staged_git_state;
 use serde_json::Value;
 use std::ffi::OsString;
 use std::fs;
 use std::io::{self, IsTerminal};
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 
 pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     let tokens = args
@@ -19,12 +20,11 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     {
         return None;
     }
-    let root = Path::new(
-        parsed
-            .flag_string("root")
-            .filter(|root| !root.is_empty())
-            .unwrap_or("."),
-    );
+    let displayed_root = match parsed.flag_string("root").filter(|root| !root.is_empty()) {
+        Some(root) => PathBuf::from(root),
+        None => std::env::current_dir().ok()?,
+    };
+    let root = displayed_root.as_path();
     if !uses_default_index(root) {
         return refusal("cannot establish the effective Git index");
     }
@@ -51,30 +51,54 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
         return None;
     }
     let before = capture_staged_git_state(&root).ok()?;
-    let baseline = capture_baseline(&root).ok()?;
-    let state: Value = serde_json::from_slice(baseline.bytes()).ok()?;
-    let verdict = state["verdict"].as_str()?;
-    let color = match verdict {
-        "PASS" => 32,
-        "WARN" => 33,
-        _ => return None,
+    if before["indexStateHash"] != before["repositoryStateHash"] {
+        return None;
+    }
+    let baseline = Baseline::capture(&root)?;
+    let reason = match &baseline {
+        Baseline::Absent => "NO_PROOF",
+        Baseline::Existing(prior) => {
+            let state: Value = serde_json::from_slice(prior.bytes()).ok()?;
+            if before["contentStateHash"] != state["contentStateHash"]
+                || before["repositoryStateHash"] != state["repositoryStateHash"]
+            {
+                return None;
+            }
+            let verdict = state["verdict"].as_str()?;
+            match verdict {
+                "PASS" | "WARN" => {
+                    let color = if verdict == "PASS" { 32 } else { 33 };
+                    if capture_staged_git_state(&root).ok()? != before
+                        || !baseline.still_matches(&root)
+                        || ordinary_index_entries(&root) != Some(true)
+                    {
+                        return None;
+                    }
+                    let recorded_at = state["recordedAt"].as_str()?;
+                    println!(
+                        "{} pre-commit: recorded verification is current ({}, recorded {recorded_at}); no analysis run",
+                        paint("OK", 32),
+                        paint(verdict, color)
+                    );
+                    return Some(0);
+                }
+                "BLOCK" => "PROOF_BLOCK",
+                _ => return None,
+            }
+        }
     };
-    if before["indexStateHash"] != before["repositoryStateHash"]
-        || before["contentStateHash"] != state["contentStateHash"]
-        || before["repositoryStateHash"] != state["repositoryStateHash"]
-        || capture_staged_git_state(&root).ok()? != before
-        || capture_baseline(&root).ok()?.bytes() != baseline.bytes()
+    if before["headTreeHash"] != before["indexStateHash"] {
+        return None;
+    }
+    let prepared =
+        verify_clean::prepare_pre_commit_record(&root, &displayed_root, &before, reason)?;
+    if capture_staged_git_state(&root).ok()? != before
+        || !baseline.still_matches(&root)
         || ordinary_index_entries(&root) != Some(true)
     {
         return None;
     }
-    let recorded_at = state["recordedAt"].as_str()?;
-    println!(
-        "{} pre-commit: recorded verification is current ({}, recorded {recorded_at}); no analysis run",
-        paint("OK", 32),
-        paint(verdict, color)
-    );
-    Some(0)
+    Some(prepared.publish(&root, &baseline)?.write())
 }
 
 fn refusal(message: &str) -> Option<i32> {

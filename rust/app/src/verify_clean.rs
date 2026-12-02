@@ -153,6 +153,89 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
     })
 }
 
+#[cfg(all(feature = "native-only", any(unix, windows)))]
+pub(crate) fn prepare_pre_commit_record(
+    root: &Path,
+    displayed_root: &Path,
+    staged: &Value,
+    reason: &str,
+) -> Option<PreparedPreCommitRecord> {
+    let recorded_at = time::OffsetDateTime::now_utc()
+        .format(ISO_MILLISECONDS)
+        .ok()?;
+    let before = VerificationInputs::observe(root)?;
+    if before.git.0 != *staged
+        || !before.git.1.is_empty()
+        || !matches!(before.binding, Binding::Current(_))
+        || !before.capture["files"].as_array()?.iter().all(|file| {
+            file["relPath"]
+                .as_str()
+                .is_some_and(|path| path.ends_with(".sql"))
+        })
+    {
+        return None;
+    }
+    let verification =
+        index_record::verify_worktree(root, &before.git, &before.capture, &before.rows).ok()?;
+    let report = verification.report;
+    let color = index_read::color_enabled();
+    let (stdout, stderr) = render_text(&report, verification.impacted_nodes, color)?;
+    let title = index_read::paint(
+        &format!(
+            "pre-commit: {reason} — recorded a new verification of the tree about to be committed"
+        ),
+        1,
+        color,
+    );
+    let path = recorded_state_output_path(displayed_root)?;
+    let verdict = report["verdict"].as_str()?.to_owned();
+    let outcome = Outcome::Report {
+        stdout: format!("\n{title}\n{stdout}"),
+        stderr,
+        recorded_line: Some(index_read::paint(
+            &format!("recorded verification state -> {}", path.display()),
+            2,
+            color,
+        )),
+        exit: if verdict == "BLOCK" { 3 } else { 0 },
+    };
+    Some(PreparedPreCommitRecord {
+        before,
+        outcome,
+        verdict,
+        recorded_at,
+    })
+}
+
+#[cfg(all(feature = "native-only", any(unix, windows)))]
+pub(crate) struct PreparedPreCommitRecord {
+    before: VerificationInputs,
+    outcome: Outcome,
+    verdict: String,
+    recorded_at: String,
+}
+
+#[cfg(all(feature = "native-only", any(unix, windows)))]
+impl PreparedPreCommitRecord {
+    pub(crate) fn publish(self, root: &Path, baseline: &index_record::Baseline) -> Option<Outcome> {
+        let after = VerificationInputs::observe(root)?;
+        if self.before != after {
+            return None;
+        }
+        let input = json!({
+            "before": self.before.git.0,
+            "after": after.git.0,
+            "analyzedSourceHash": self.before.git.0["analyzedSourceHash"],
+            "verdict": self.verdict,
+            "recordedAt": self.recorded_at,
+        });
+        Some(match baseline.write(root, &input.to_string()) {
+            Ok(()) => self.outcome,
+            Err(error) => Outcome::WriteFailed(error),
+        })
+    }
+}
+
 #[derive(PartialEq)]
 struct VerificationInputs {
     git: (Value, Vec<u8>),
