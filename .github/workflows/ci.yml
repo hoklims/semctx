@@ -394,6 +394,7 @@ jobs:
           bun rust/app/tests/typescript-status-preview-witness.mjs "$installed/node_modules/semctx-private-legacy-typescript-status/semctx"
           bun rust/app/tests/typescript-first-index-witness.mjs "$installed/node_modules/semctx-private-legacy-typescript-status/semctx"
           bun rust/app/tests/typescript-verify-preview-witness.mjs "$installed/node_modules/semctx-private-legacy-typescript-status/semctx"
+          bun rust/app/tests/typescript-verify-range-preview-witness.mjs "$installed/node_modules/semctx-private-legacy-typescript-status/semctx"
       - name: Compare retained TypeScript compiler inputs on Windows
         if: runner.os == 'Windows' && github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'native-preview-smoke')
         run: |

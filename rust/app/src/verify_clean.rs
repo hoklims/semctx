@@ -7,7 +7,7 @@ mod markdown;
 #[path = "verify_clean/python.rs"]
 mod python;
 #[path = "verify_clean/range.rs"]
-mod range;
+pub(crate) mod range;
 
 #[cfg(any(
     all(unix, feature = "python-index-first-record-preview"),

@@ -11,21 +11,21 @@ use std::process::Output;
 const MAX_GIT_OUTPUT: usize = 256 * 1024 * 1024;
 
 #[derive(PartialEq, Eq)]
-pub(super) struct RangeInputs {
+pub(crate) struct RangeInputs {
     base: String,
-    pub(super) head: String,
-    pub(super) merge_base: String,
-    pub(super) diff: Vec<u8>,
+    pub(crate) head: String,
+    pub(crate) merge_base: String,
+    pub(crate) diff: Vec<u8>,
 }
 
-pub(super) struct Refusal {
+pub(crate) struct Refusal {
     code: &'static str,
     message: String,
     details: Value,
 }
 
 impl Refusal {
-    pub(super) fn outcome(self) -> Outcome {
+    pub(crate) fn outcome(self) -> Outcome {
         let color = index_read::color_enabled();
         let label = index_read::paint("ERROR", 31, color);
         Outcome::Report {
@@ -123,7 +123,7 @@ pub(super) fn verify(
     })
 }
 
-pub(super) fn co_changes(
+pub(crate) fn co_changes(
     root: &Path,
     files: &[String],
     head: &str,
@@ -152,7 +152,7 @@ pub(super) fn co_changes(
     .ok()
 }
 
-pub(super) fn require_local_history(root: &Path) -> Option<()> {
+pub(crate) fn require_local_history(root: &Path) -> Option<()> {
     require_no_replacement_refs(root).ok()?;
     let shallow = git(root, &["rev-parse", "--is-shallow-repository"]).ok()?;
     if !shallow.status.success()
@@ -209,7 +209,7 @@ fn git(root: &Path, args: &[&str]) -> io::Result<Output> {
     git_object_output(root, &args, MAX_GIT_OUTPUT)
 }
 
-pub(super) fn observe(root: &Path, base: &str, head: &str) -> Option<Result<RangeInputs, Refusal>> {
+pub(crate) fn observe(root: &Path, base: &str, head: &str) -> Option<Result<RangeInputs, Refusal>> {
     for (role, reference) in [("head", head), ("base", base)] {
         if reference.starts_with('-') {
             return Some(Err(Refusal {

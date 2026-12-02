@@ -262,6 +262,18 @@ impl VerifiedIndex {
         &self.disk.rows
     }
 
+    pub(crate) fn contains_selected_typescript_path(&self, path: &str) -> bool {
+        self.disk.plane["sidecar"]["discoveryLedger"]
+            .as_array()
+            .is_some_and(|ledger| {
+                ledger.iter().any(|entry| {
+                    entry["selectionDecision"] == "selected"
+                        && entry["scope"]["language"] == "typescript"
+                        && entry["scope"]["selectedPaths"] == json!([path])
+                })
+            })
+    }
+
     pub(crate) fn revalidate(&self, root: &Path) -> Result<(), Failure> {
         self.observation.revalidate(root, &self.disk)
     }

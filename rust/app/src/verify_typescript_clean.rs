@@ -1,11 +1,15 @@
 use semctx_cli_args::parse_args;
 use semctx_index_publication::canonical_repository_path;
 use semctx_legacy_ts_observe::observation::verified_config;
-use semctx_verify_diff::compute_legacy_diff;
+use semctx_verify_diff::{
+    compute_legacy_additive_range, compute_legacy_diff, legacy_changed_files,
+};
+use serde_json::{Value, json};
 use std::ffi::OsString;
 use std::path::Path;
 
-use super::verify_clean::{render_github, render_text};
+use super::index_typescript_status::VerifiedIndex;
+use super::verify_clean::{range, render_github, render_text};
 
 pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     let tokens = args
@@ -24,6 +28,8 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
                 *name,
                 "json"
                     | "root"
+                    | "base"
+                    | "head"
                     | "format"
                     | "strict"
                     | "fail-on"
@@ -47,6 +53,22 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     if !matches!(fail_on, "block" | "warn" | "none") {
         return Some(refuse("unsupported verification failure policy"));
     }
+    let endpoints = match (parsed.flag_string("base"), parsed.flag_string("head")) {
+        (Some(base), head) if format == "json" => Some((base, head.unwrap_or("HEAD"))),
+        (None, None)
+            if !parsed
+                .flags()
+                .iter()
+                .any(|(name, _)| matches!(*name, "base" | "head")) =>
+        {
+            None
+        }
+        _ => {
+            return Some(refuse(
+                "requires a committed additive TypeScript range with JSON output",
+            ));
+        }
+    };
     let display_root = match parsed.flag_string("root") {
         Some(path) if !path.is_empty() && !path.starts_with('-') => path,
         None if !parsed.flags().iter().any(|(name, _)| *name == "root") => ".",
@@ -61,7 +83,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
         ));
     };
     let Some(verified) = verified else {
-        if status["reasons"] == serde_json::json!(["REPOSITORY_NOT_INDEXED"]) {
+        if endpoints.is_none() && status["reasons"] == json!(["REPOSITORY_NOT_INDEXED"]) {
             let mut reference_args = ["verify", "diff", "--json"].map(OsString::from).to_vec();
             if display_root != "." || parsed.flag_string("root").is_some() {
                 reference_args.extend(["--root", display_root].map(OsString::from));
@@ -77,6 +99,16 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     let Ok(config) = verified_config(&root) else {
         return Some(refuse("could not recover the verified legacy v1 rules"));
     };
+    if let Some((base, head)) = endpoints {
+        return Some(verify_range(
+            &root,
+            (base, head),
+            &status,
+            &verified,
+            &config,
+            fail_on,
+        ));
+    }
     let Ok(verification) = compute_legacy_diff(&[], verified.rows(), &config, &[]) else {
         return Some(refuse("could not evaluate the verified index"));
     };
@@ -95,8 +127,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     let Some((stdout, stderr)) = rendered else {
         return Some(refuse("could not render the verification report"));
     };
-    let failed = (report["verdict"] == "BLOCK" && fail_on != "none")
-        || (report["verdict"] == "WARN" && fail_on == "warn");
+    let exit = verification_exit(report, fail_on);
     if verified.revalidate(&root).is_err() {
         return Some(refuse("verified index inputs changed during evaluation"));
     }
@@ -104,7 +135,73 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     if let Some(stderr) = stderr {
         eprintln!("{stderr}");
     }
-    Some(if failed { 3 } else { 0 })
+    Some(exit)
+}
+
+fn verify_range(
+    root: &Path,
+    endpoints: (&str, &str),
+    status: &Value,
+    verified: &VerifiedIndex,
+    config: &Value,
+    fail_on: &str,
+) -> i32 {
+    let (base, head) = endpoints;
+    if range::require_local_history(root).is_none() {
+        return refuse("requires complete local Git history");
+    }
+    let before = match range::observe(root, base, head) {
+        Some(Ok(observed)) => observed,
+        Some(Err(refusal)) => return refusal.outcome().write(),
+        None => return refuse("could not observe the TypeScript verification range"),
+    };
+    let seal = &status["freshnessSeal"];
+    if seal["headAtCapture"] != before.head || seal["indexedHeadCommit"] != before.head {
+        return refuse("range destination must be the verified current TypeScript index");
+    }
+    let Ok(paths) = legacy_changed_files(&before.diff) else {
+        return refuse("unsupported additive TypeScript verification range");
+    };
+    if !matches!(paths.as_slice(), [path] if verified.contains_selected_typescript_path(path)) {
+        return refuse("range requires one selected TypeScript path");
+    }
+    let Some(co_changes) = range::co_changes(root, &paths, &before.head) else {
+        return refuse("could not observe TypeScript co-change history");
+    };
+    let Ok(verification) =
+        compute_legacy_additive_range(&before.diff, verified.rows(), config, &co_changes)
+    else {
+        return refuse("unsupported additive TypeScript verification range");
+    };
+    let mut report = verification.report;
+    report["base"] = json!(base);
+    report["head"] = json!(head);
+    report["mergeBase"] = json!(before.merge_base);
+    report["range"] = json!(format!(
+        "{}..{}",
+        &before.merge_base[..12],
+        &before.head[..12]
+    ));
+    let Ok(stdout) = serde_json::to_string_pretty(&report) else {
+        return refuse("could not render the verification report");
+    };
+    if range::require_local_history(root).is_none()
+        || range::observe(root, base, head)
+            .and_then(Result::ok)
+            .as_ref()
+            != Some(&before)
+        || verified.revalidate(root).is_err()
+    {
+        return refuse("verified range inputs changed during evaluation");
+    }
+    println!("{stdout}");
+    verification_exit(&report, fail_on)
+}
+
+fn verification_exit(report: &Value, fail_on: &str) -> i32 {
+    let failed = (report["verdict"] == "BLOCK" && fail_on != "none")
+        || (report["verdict"] == "WARN" && fail_on == "warn");
+    if failed { 3 } else { 0 }
 }
 
 fn refuse(message: &str) -> i32 {
