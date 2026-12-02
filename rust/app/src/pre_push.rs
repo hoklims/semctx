@@ -1,4 +1,4 @@
-use semctx_git_observation::git_output;
+use semctx_git_observation::git_object_output;
 use semctx_verification_state_native::{capture_baseline, capture_commit_tree_hash};
 use serde_json::{Value, json};
 use std::ffi::OsString;
@@ -216,11 +216,7 @@ fn resolve_head(root: &Path) -> Result<String, Refusal> {
 }
 
 fn git_text(root: &Path, args: &[&str]) -> Result<String, Value> {
-    let bounded_args = ["--no-replace-objects", "--no-lazy-fetch"]
-        .into_iter()
-        .chain(args.iter().copied())
-        .collect::<Vec<_>>();
-    let stderr = match git_output(root, &bounded_args, CAPTURE_LIMIT) {
+    let stderr = match git_object_output(root, args, CAPTURE_LIMIT) {
         Ok(output) if output.status.success() => return Ok(decode_text(&output.stdout)),
         Ok(output) => decode_text(&output.stderr),
         Err(_) => String::new(),

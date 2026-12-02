@@ -194,7 +194,7 @@ fn require_local_history(root: &Path) -> Option<()> {
 }
 
 fn git(root: &Path, args: &[&str]) -> io::Result<Output> {
-    let args: Vec<_> = ["--no-lazy-fetch", "-c", "core.fsmonitor=false"]
+    let args: Vec<_> = ["-c", "core.fsmonitor=false"]
         .into_iter()
         .chain(args.iter().copied())
         .collect();

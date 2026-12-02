@@ -112,7 +112,6 @@ fn require_committed_source(root: &Path, head: &str, path: &str, source: &str) -
     let output = semctx_git_observation::git_object_output(
         root,
         &[
-            "--no-lazy-fetch",
             "--literal-pathspecs",
             "ls-tree",
             "-r",

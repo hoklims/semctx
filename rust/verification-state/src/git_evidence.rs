@@ -204,13 +204,7 @@ fn verify_crlf_checkout(root: &Path, entry: &GitEntry<'_>, bytes: &[u8]) -> io::
     let path = format!("--path={}", entry.path);
     let checkout = git_bytes(
         root,
-        &[
-            "--no-lazy-fetch",
-            "cat-file",
-            "--filters",
-            &path,
-            entry.object,
-        ],
+        &["cat-file", "--filters", &path, entry.object],
         bytes.len() + 1,
     )?;
     if checkout != bytes {
@@ -479,21 +473,11 @@ pub fn capture_commit_tree_hash(root: &Path, object: &str) -> io::Result<String>
     if object.len() != width {
         return Err(refuse("commit id width differs from the Git object format"));
     }
-    let kind = git(&root, &["--no-lazy-fetch", "cat-file", "-t", object])?;
+    let kind = git(&root, &["cat-file", "-t", object])?;
     if kind.trim_end_matches(['\r', '\n']) != "commit" {
         return Err(refuse("Git object is not a commit"));
     }
-    let tree = git(
-        &root,
-        &[
-            "--no-lazy-fetch",
-            "ls-tree",
-            "-r",
-            "-z",
-            "--full-tree",
-            object,
-        ],
-    )?;
+    let tree = git(&root, &["ls-tree", "-r", "-z", "--full-tree", object])?;
     let mut hash = framed("semctx:verification-repository-state:v1");
     for entry in entries(&tree, true, width)? {
         frame_entry(&mut hash, &entry, entry.object);

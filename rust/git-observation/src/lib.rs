@@ -43,6 +43,55 @@ pub fn within_isolated_process_group<T>(operation: impl FnOnce() -> T) -> io::Re
 const GIT_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub fn git_output(root: &Path, args: &[&str], max_stream_bytes: usize) -> io::Result<Output> {
+    let offline: Vec<_> = ["--no-lazy-fetch"]
+        .into_iter()
+        .chain(args.iter().copied())
+        .collect();
+    let output = command_output(
+        &mut git_command(root, &offline),
+        GIT_TIMEOUT,
+        max_stream_bytes.max(4096),
+    )?;
+    let unsupported = output.status.code() == Some(129)
+        && output.stdout.is_empty()
+        && [
+            b"unknown option: --no-lazy-fetch\n".as_slice(),
+            b"unknown option: --no-lazy-fetch\r\n",
+        ]
+        .iter()
+        .any(|prefix| output.stderr.starts_with(prefix));
+    if !unsupported {
+        if output.stdout.len() >= max_stream_bytes || output.stderr.len() >= max_stream_bytes {
+            return Err(io::Error::new(
+                io::ErrorKind::FileTooLarge,
+                "Git reached its capture limit",
+            ));
+        }
+        return Ok(output);
+    }
+    let config = command_output(
+        &mut git_command(
+            root,
+            &[
+                "config",
+                "--includes",
+                "--name-only",
+                "--get-regexp",
+                r"^(extensions[.]partialclone|remote[.].*[.]promisor)$",
+            ],
+        ),
+        GIT_TIMEOUT,
+        4096,
+    )?;
+    if config.status.code() != Some(1) || !config.stdout.is_empty() || !config.stderr.is_empty() {
+        return Err(io::Error::other(
+            "cannot establish local-only Git observation without --no-lazy-fetch",
+        ));
+    }
+    command_output(&mut git_command(root, args), GIT_TIMEOUT, max_stream_bytes)
+}
+
+fn git_command(root: &Path, args: &[&str]) -> Command {
     let mut command = Command::new("git");
     command
         .current_dir(root)
@@ -54,7 +103,8 @@ pub fn git_output(root: &Path, args: &[&str], max_stream_bytes: usize) -> io::Re
             command.env_remove(name);
         }
     }
-    command_output(&mut command, GIT_TIMEOUT, max_stream_bytes)
+    command.env("LC_ALL", "C").env("GIT_ALLOW_PROTOCOL", "");
+    command
 }
 
 pub fn git_object_output(
@@ -74,11 +124,7 @@ pub fn read_local_git_blob(
     object: &str,
     max_stream_bytes: usize,
 ) -> io::Result<Vec<u8>> {
-    let output = git_object_output(
-        root,
-        &["--no-lazy-fetch", "cat-file", "blob", object],
-        max_stream_bytes,
-    )?;
+    let output = git_object_output(root, &["cat-file", "blob", object], max_stream_bytes)?;
     if !output.status.success() || !output.stderr.is_empty() {
         return Err(io::Error::other("cannot read local Git blob"));
     }
@@ -122,14 +168,20 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path();
         let git = |args: &[&str]| {
-            let output = git_output(root, args, 4096).unwrap();
+            let output = command_output(&mut git_command(root, args), GIT_TIMEOUT, 4096).unwrap();
             assert!(output.status.success(), "{:?}", output.stderr);
             String::from_utf8(output.stdout).unwrap().trim().to_owned()
         };
         git(&["init", "--object-format=sha1"]);
         fs::write(root.join("README.md"), "# Committed\n").unwrap();
         let blob = git(&["hash-object", "-w", "README.md"]);
-        fs::remove_file(root.join(".git/objects").join(&blob[..2]).join(&blob[2..])).unwrap();
+        assert_eq!(
+            read_local_git_blob(root, &blob, 13).unwrap(),
+            b"# Committed\n"
+        );
+        assert!(read_local_git_blob(root, &blob, 12).is_err());
+        let object = root.join(".git/objects").join(&blob[..2]).join(&blob[2..]);
+        fs::remove_file(&object).unwrap();
 
         let transport = root.join("transport");
         let attempted = root.join("attempted");
@@ -150,11 +202,26 @@ mod tests {
         git(&["config", "protocol.ext.allow", "always"]);
 
         let args = ["cat-file", "blob", &blob];
+        let git_dir = root.join(".git");
+        let before_config = fs::read(git_dir.join("config")).unwrap();
+        let fetch_head = git_dir.join("FETCH_HEAD");
+        fs::write(&fetch_head, b"sentinel\n").unwrap();
         let offline = read_local_git_blob(root, &blob, 4096);
         assert!(offline.is_err());
         assert!(!attempted.exists());
+        assert!(!object.exists());
+        assert!(
+            fs::read_dir(git_dir.join("objects/pack"))
+                .unwrap()
+                .next()
+                .is_none()
+        );
+        assert_eq!(fs::read(git_dir.join("config")).unwrap(), before_config);
+        assert_eq!(fs::read(fetch_head).unwrap(), b"sentinel\n");
 
-        let control = git_output(root, &args, 4096).unwrap();
+        let mut control = git_command(root, &args);
+        control.env_remove("GIT_ALLOW_PROTOCOL");
+        let control = command_output(&mut control, GIT_TIMEOUT, 4096).unwrap();
         assert!(!control.status.success());
         assert!(attempted.is_file());
     }
