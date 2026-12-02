@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use super::super::{declaration, scanned_blocks, source_tree, trace, values};
 use super::AuthoredSqlBinding;
 
-fn capture(root: &Path) -> Option<Value> {
+pub(in crate::semantic_slice) fn capture(root: &Path) -> Option<Value> {
     let inputs = source_tree::capture(root).ok()?;
     if inputs.active.is_some() {
         return None;

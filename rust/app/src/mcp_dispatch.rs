@@ -44,6 +44,14 @@ fn serve_stdio() -> io::Result<()> {
     let mut resolver = RepositoryRootResolver::new(process_root.as_deref())
         .map_err(|error| io::Error::other(error.code()))?;
     let catalogue: Vec<Value> = serde_json::from_str(include_str!("mcp_dispatch/tools.json"))?;
+    #[cfg(all(unix, feature = "native-only", feature = "handoff-explain-preview"))]
+    let catalogue = {
+        let mut catalogue = catalogue;
+        catalogue.push(serde_json::from_str(include_str!(
+            "mcp_dispatch/handoff_explain_tool.json"
+        ))?);
+        catalogue
+    };
     let mut diagnostics = io::stderr();
     match optional_process_root(process_root.as_deref()) {
         Some(root) => writeln!(diagnostics, "semctx MCP server ready (root: {root})")?,
@@ -67,6 +75,8 @@ fn serve_stdio() -> io::Result<()> {
                 "semctx_control_explain_why" => Tool::ControlExplain,
                 "semctx_control_trace" => Tool::ControlTrace,
                 "semctx_control_graph" => Tool::ControlGraph,
+                #[cfg(all(unix, feature = "native-only", feature = "handoff-explain-preview"))]
+                "semctx_control_handoff_explain" => Tool::HandoffExplain,
                 "semctx_control_plan_change" => Tool::ControlPlanChange,
                 "semctx_control_bind_scope" => Tool::ControlBindScope,
                 "semctx_control_frame_task" => Tool::ControlFrameTask,
@@ -105,6 +115,8 @@ enum Tool {
     ControlGraph,
     ControlBindScope,
     ControlPlanChange,
+    #[cfg(all(unix, feature = "native-only", feature = "handoff-explain-preview"))]
+    HandoffExplain,
     ControlFrameTask,
     ControlPlan,
     ControlExplorer,
@@ -169,6 +181,12 @@ fn call(
             && arguments
                 .get("gitDiff")
                 .is_some_and(|diff| !diff.is_string()))
+    {
+        return invalid_arguments();
+    }
+    #[cfg(all(unix, feature = "native-only", feature = "handoff-explain-preview"))]
+    if tool == Tool::HandoffExplain
+        && !crate::semantic_slice::handoff_explain::valid_arguments(arguments)
     {
         return invalid_arguments();
     }
@@ -268,6 +286,24 @@ fn call(
             Err(_) => internal_error(),
         };
     }
+    #[cfg(all(unix, feature = "native-only", feature = "handoff-explain-preview"))]
+    if tool == Tool::HandoffExplain {
+        return match bounded_report(
+            "preview_control_handoff_explain",
+            root,
+            &arguments["request"],
+            budget,
+            MCP_RESULT_MAX_BYTES,
+            cancellation,
+        ) {
+            Ok(report) if report.is_null() => {
+                error_result("UNSUPPORTED", "Operation is unsupported")
+            }
+            Ok(report) => canonical_control_result(report),
+            Err(error) if error.kind() == io::ErrorKind::FileTooLarge => response_too_large(),
+            Err(_) => internal_error(),
+        };
+    }
     if matches!(
         tool,
         Tool::ControlBindScope | Tool::ControlFrameTask | Tool::ControlPlanChange
@@ -296,20 +332,7 @@ fn call(
                 error_result("UNSUPPORTED", "Operation is unsupported")
             }
             Ok(report) if report["readinessError"] == "INTERNAL_ERROR" => internal_error(),
-            Ok(report) => match semctx_canonical::canonical_json(&report) {
-                Ok(text) => {
-                    let canonical: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
-                    if canonical.is_null() {
-                        return internal_error();
-                    }
-                    let result = successful_result(canonical, text);
-                    if result.to_string().len() > MCP_RESULT_MAX_BYTES {
-                        return response_too_large();
-                    }
-                    result
-                }
-                Err(_) => internal_error(),
-            },
+            Ok(report) => canonical_control_result(report),
             Err(error) if error.kind() == io::ErrorKind::FileTooLarge => response_too_large(),
             Err(_) => internal_error(),
         };
@@ -558,6 +581,20 @@ fn call(
         }
         Err(_) => internal_error(),
     }
+}
+
+fn canonical_control_result(report: Value) -> Value {
+    let Ok(text) = semctx_canonical::canonical_json(&report) else {
+        return internal_error();
+    };
+    let Ok(canonical) = serde_json::from_str(&text) else {
+        return internal_error();
+    };
+    let result = successful_result(canonical, text);
+    if result.to_string().len() > MCP_RESULT_MAX_BYTES {
+        return response_too_large();
+    }
+    result
 }
 
 fn bounded_report(

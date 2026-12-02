@@ -44,6 +44,8 @@ getrandom = "=0.4.3"
 rustix = { version = "=1.1.6", features = ["fs"] }
 tempfile = "=3.27.0"
 
+semctx-observed-diff = { path = "../observed-diff", optional = true }
+
 [target.'cfg(windows)'.dependencies]
 tempfile = "=3.27.0"
 
@@ -64,6 +66,7 @@ legacy-typescript-index-preview = ["dep:semctx-legacy-ts-observe"]
 packaged-fallback = []
 native-only = ["semctx-index-write/anchored-first"]
 windows-semantic-handoff-preview = []
+handoff-explain-preview = ["dep:semctx-observed-diff"]
 
 python-index-preview = ["dep:semctx-python-extract", "semctx-index-write/anchored-first"]
 

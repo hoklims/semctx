@@ -1041,6 +1041,7 @@ dependencies = [
  "semctx-legacy-ts-observe",
  "semctx-mcp-root",
  "semctx-mcp-stdio",
+ "semctx-observed-diff",
  "semctx-python-extract",
  "semctx-rust-markdown-observe",
  "semctx-setup-selection",

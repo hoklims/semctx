@@ -113,7 +113,7 @@ fn plugin_status_matches_bun_when_hosts_are_absent_without_writing_delivery_stat
     fs::set_permissions(&host, fs::Permissions::from_mode(0o755)).unwrap();
     let before = state();
     let result = run(
-        &mut Command::new(env!("CARGO_BIN_EXE_semctx")).env_remove("CODEX_HOME"),
+        Command::new(env!("CARGO_BIN_EXE_semctx")).env_remove("CODEX_HOME"),
         &["--host=codex", "--json"],
     );
     assert_eq!(result.status.code(), Some(2));

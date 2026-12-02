@@ -4,14 +4,16 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
-const [binaryPath, ...extra] = process.argv.slice(2);
-assert.ok(binaryPath && extra.length === 0, "Pass the installed semctx binary path");
+const [binaryPath, mode, ...extra] = process.argv.slice(2);
+assert.ok(binaryPath && (mode === undefined || mode === "--handoff-explain") && extra.length === 0,
+  "Pass the semctx binary path, optionally with --handoff-explain");
+assert.ok(mode === undefined || process.platform !== "win32", "Handoff explanation preview requires Unix");
 assert.equal(Bun.version, "1.4.3");
 const binary = realpathSync.native(binaryPath);
 const git = Bun.which("git");
 assert.ok(git, "Git is required for the MCP parity fixtures");
 
-const witnesses = [
+const installedWitnesses = [
   ["control-traversal", "COVERAGE", "TRAVERSAL", ["fresh", "seal-mismatch-outside-hop"], ["coverage"]],
   ["control-architecture", "ARCHITECTURE", "ARCHITECTURE", ["authored-change"], []],
   ["control-impact", "IMPACT", "IMPACT", ["mixed"], []],
@@ -25,11 +27,18 @@ const witnesses = [
   ["control-bind-scope", "BIND_SCOPE", "BIND_SCOPE",
     ["fresh", "missing-required-edit", "optional-edit-only", "malformed-edit-then-valid", "catalogue"], ["plan"]],
 ] as const;
+const handoffWitnesses = [
+  ["control-handoff-explain-preview", "HANDOFF_EXPLAIN", "HANDOFF_EXPLAIN",
+    ["clean", "dirty", "missing", "invalid-before-root", "invalid-record", "catalogue", "in-flight-drift",
+      "wrong-repository"], []],
+] as const;
+const witnesses = mode === "--handoff-explain" ? handoffWitnesses : installedWitnesses;
+const envPrefix = mode === "--handoff-explain" ? "SEMCTX_" : "SEMCTX_CONTROL_";
 const witnessDirectory = join(import.meta.dir, "../packages/mcp-server/test");
 const controls = new Set(["PATH", "SEMCTX_CONTROL_TRAVERSAL_NATIVE"]);
 for (const [, native, fixture] of witnesses) {
-  controls.add(`SEMCTX_CONTROL_${native}_NATIVE`);
-  controls.add(`SEMCTX_CONTROL_${fixture}_FIXTURE`);
+  controls.add(`${envPrefix}${native}_NATIVE`);
+  controls.add(`${envPrefix}${fixture}_FIXTURE`);
 }
 const hostEnv = Object.fromEntries(
   Object.entries(process.env).filter(([key]) =>
@@ -55,7 +64,7 @@ try {
           GIT_CONFIG_GLOBAL: join(scratch, "gitconfig"),
           GIT_CONFIG_NOSYSTEM: "1",
           PATH: path,
-          [`SEMCTX_CONTROL_${fixture}_FIXTURE`]: join(scratch, `c${passed}`),
+          [`${envPrefix}${fixture}_FIXTURE`]: join(scratch, `c${passed}`),
         };
         const args = [join(witnessDirectory, `${witness}-witness.ts`), era, scenario, ...extraArgs];
         const run = (runtime: string, childEnv: typeof env) => {
@@ -66,13 +75,14 @@ try {
           return result.stdout;
         };
         const reference = run("Bun", env);
-        const candidate = run("native", { ...env, [`SEMCTX_CONTROL_${native}_NATIVE`]: binary });
+        const candidate = run("native", { ...env, [`${envPrefix}${native}_NATIVE`]: binary });
         assert.ok(candidate.equals(reference), `${label}\nBun: ${reference.toString()}\nNative: ${candidate.toString()}`);
         passed++;
       }
     }
   }
-  console.log(`Installed native MCP matched Bun ${Bun.version} in ${passed} cases`);
+  const subject = mode === "--handoff-explain" ? "Native MCP handoff explanation" : "Installed native MCP";
+  console.log(`${subject} matched Bun ${Bun.version} in ${passed} cases`);
 } finally {
   rmSync(scratch, { recursive: true, force: true });
 }

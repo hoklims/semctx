@@ -1,0 +1,306 @@
+use std::path::Path;
+
+use semctx_canonical::digest_canonical;
+use semctx_git_observation::{git_object_output, read_local_git_blob};
+use semctx_verification_state_native::capture_dirty_git_observation;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+
+const LIMIT: usize = 1024 * 1024;
+
+fn dirty_current_diff(root: &Path) -> Option<Value> {
+    let git = root.join(".git");
+    let metadata = git.symlink_metadata().ok()?;
+    if !metadata.is_dir()
+        || metadata.file_type().is_symlink()
+        || git.join("commondir").symlink_metadata().is_ok()
+    {
+        return None;
+    }
+    let identity = format!("repo:{}", root.file_name()?.to_str()?);
+    let initial = capture_dirty_git_observation(root).ok()?;
+    let head = initial.0["headCommit"].as_str()?;
+    let names = git_bytes(
+        root,
+        &[
+            "diff",
+            "--name-status",
+            "-z",
+            "--find-renames",
+            head,
+            "--",
+            ".",
+        ],
+    )?;
+    let names = std::str::from_utf8(&names).ok()?;
+    let files = names.strip_suffix('\0')?.split('\0').collect::<Vec<_>>();
+    let ["M", path] = files.as_slice() else {
+        return None;
+    };
+    if !path.ends_with(".sql")
+        || !path.split('/').all(|segment| {
+            !matches!(segment, "" | "." | "..")
+                && segment
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+        })
+    {
+        return None;
+    }
+    let patch = git_bytes(
+        root,
+        &[
+            "diff",
+            "--binary",
+            "--full-index",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-renames",
+            head,
+            "--",
+            ".",
+        ],
+    )?;
+    let hunks = semctx_observed_diff::observe_diff(&identity, &patch).ok()?;
+    let old_blob = hunks.first()?.old_blob.as_deref()?;
+    if hunks
+        .iter()
+        .any(|hunk| hunk.path != *path || hunk.old_blob.as_deref() != Some(old_blob))
+    {
+        return None;
+    }
+
+    let new_blob = git_bytes(root, &["hash-object", "--no-filters", "--", path])?;
+    let new_blob = std::str::from_utf8(&new_blob)
+        .ok()?
+        .trim_end_matches(['\r', '\n']);
+    if hunks
+        .iter()
+        .any(|hunk| hunk.new_blob.as_deref() != Some(new_blob))
+    {
+        return None;
+    }
+
+    let tree = git_bytes(
+        root,
+        &[
+            "--literal-pathspecs",
+            "ls-tree",
+            "-z",
+            "--full-tree",
+            head,
+            "--",
+            path,
+        ],
+    )?;
+    let record = std::str::from_utf8(&tree).ok()?.strip_suffix('\0')?;
+    let (entry, tree_path) = record.split_once('\t')?;
+    let fields = entry.split(' ').collect::<Vec<_>>();
+    let [mode, "blob", object] = fields.as_slice() else {
+        return None;
+    };
+    if tree_path != *path || !matches!(*mode, "100644" | "100755") || *object != old_blob {
+        return None;
+    }
+    let old = read_local_git_blob(root, old_blob, LIMIT).ok()?;
+    let captured = semctx_sql_index::capture(root).ok()?;
+    let current = captured["files"]
+        .as_array()?
+        .iter()
+        .find(|file| file["relPath"] == *path)?;
+    let current = current["content"].as_str()?.as_bytes();
+    if old.contains(&0) || current.contains(&0) || old == current || current.len() >= LIMIT {
+        return None;
+    }
+    let mut identities = hunks
+        .iter()
+        .map(|hunk| hunk.identity.as_str())
+        .collect::<Vec<_>>();
+    identities.sort_unstable();
+    identities.dedup();
+    let payload = json!({
+        "domain":"SEMCTX_CANDIDATE_DIFF_V1",
+        "changes":[{"kind":"modify","path":path,"oldSourceDigest":sha256(&old),"newSourceDigest":sha256(current)}],
+        "observedHunkIds":identities,
+    });
+    let working_diff = digest_canonical(&payload).ok()?;
+    let final_observation = capture_dirty_git_observation(root).ok()?;
+    if initial != final_observation
+        || semctx_sql_index::capture(root).ok().as_ref() != Some(&captured)
+    {
+        return None;
+    }
+    Some(
+        json!({"repositoryIdentity":identity,"headCommit":head,"workingDiffHash":working_diff,"changedPath":path,"previousContent":std::str::from_utf8(&old).ok()?}),
+    )
+}
+
+fn git_bytes(root: &Path, args: &[&str]) -> Option<Vec<u8>> {
+    let result = git_object_output(root, args, LIMIT).ok()?;
+    (result.status.success() && result.stderr.is_empty()).then_some(result.stdout)
+}
+
+fn sha256(bytes: &[u8]) -> String {
+    format!("sha256:{:x}", Sha256::digest(bytes))
+}
+
+use super::super::verify::require_committed_source;
+use super::super::{declaration, scanned_blocks, source_tree, trace, values};
+
+pub(super) fn reconstruct(root: &Path) -> Option<Value> {
+    let no_baseline = || {
+        root.join(".semctx/verification-state.json")
+            .symlink_metadata()
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+    };
+    if !no_baseline() {
+        return None;
+    }
+    let patch = dirty_current_diff(root)?;
+    let git = capture_dirty_git_observation(root).ok()?;
+    let head = git.0["headCommit"].as_str()?;
+    if patch["headCommit"] != head {
+        return None;
+    }
+    let inputs = source_tree::capture(root).ok()?;
+    if inputs.active.is_some() {
+        return None;
+    }
+    let mut goal = None;
+    let mut change = None;
+    for (file, document) in &inputs.versioned {
+        for mut block in scanned_blocks(file, document)? {
+            match block["kind"].as_str()? {
+                "goal" if goal.is_none() => goal = Some(trace::leveled_goal(&mut block, file)?),
+                "change" if change.is_none() => {
+                    let parsed = declaration(&block, file)?;
+                    if parsed["lifecycle"] != "draft"
+                        || [
+                            "serves",
+                            "preserves",
+                            "requiresEvidence",
+                            "openUnknowns",
+                            "repositoryLinks",
+                            "tags",
+                        ]
+                        .iter()
+                        .any(|key| values(&parsed, key).next().is_some())
+                    {
+                        return None;
+                    }
+                    change = Some(parsed);
+                }
+                _ => return None,
+            }
+        }
+    }
+    let model = json!({"nodes":[goal?],"changes":[change?],"refinementRelations":[]});
+
+    for item in model["nodes"]
+        .as_array()?
+        .iter()
+        .chain(model["changes"].as_array()?)
+    {
+        let path = item["sourceRefs"][0]["file"].as_str()?;
+        let source = inputs
+            .versioned
+            .iter()
+            .find(|(file, _)| file == path)?
+            .1
+            .as_str();
+        require_committed_source(root, head, path, source)?;
+    }
+
+    let current = semctx_sql_index::capture(root).ok()?;
+    let mut config = current["config"].clone();
+    config.as_object_mut()?.shift_remove("repositoryRoot");
+    let semctx_config_projection::ConfigProjection::Parsed(default) =
+        semctx_config_projection::project_config(include_str!(
+            "../../../../../packages/core/src/config-defaults-v1.json"
+        ))
+    else {
+        return None;
+    };
+    if config != default.into_json() {
+        return None;
+    }
+    let mut pristine = current.clone();
+    let mut files = pristine["files"].as_array_mut()?.iter_mut();
+    let file = files.find(|file| file["relPath"] == patch["changedPath"])?;
+    file["content"] = patch["previousContent"].clone();
+    if !pristine["files"].as_array()?.iter().all(|file| {
+        file["relPath"]
+            .as_str()
+            .is_some_and(|path| path.ends_with(".sql"))
+    }) {
+        return None;
+    }
+    let status: Vec<u8> = serde_json::from_value(current["gitStatus"].clone()).ok()?;
+    let text = std::str::from_utf8(&status).ok()?;
+    let mut clean_status = text
+        .split_terminator('\0')
+        .take_while(|line| line.starts_with("# "))
+        .collect::<Vec<_>>()
+        .join("\0");
+    clean_status.push('\0');
+    if semctx_index_publication::observe_clean_status(clean_status.as_bytes()).ok()? != head {
+        return None;
+    }
+    pristine["gitStatus"] = json!(clean_status.as_bytes());
+    pristine["trackedPatch"] = json!([]);
+
+    let snapshot = semctx_index_snapshot::read_checkpointed_index_health_snapshot(root).ok()?;
+    let indexed: Value = serde_json::from_str(snapshot.control_index_snapshot.as_deref()?).ok()?;
+    let captured_at = indexed["capturedAt"]
+        .as_str()
+        .filter(|text| crate::index_read::canonical_recorded_time(text))?;
+    let version = crate::index_read::tool_version()?;
+    let stored = semctx_sql_index::reconstruct_authored_clean_index(
+        root,
+        &pristine,
+        captured_at,
+        &version,
+        &model,
+    )
+    .ok()?;
+    if stored.seal["indexedHeadCommit"] != head || indexed["attestationSetHash"] != Value::Null {
+        return None;
+    }
+    let rows = crate::index_record::check_rebuilt_index(root, &stored).ok()?;
+    crate::mcp_dispatch::control_graph::project(&rows, Some(&model["nodes"][0]))?;
+    let raw = stored.metadata.get("control_index_snapshot_v1")?;
+    let trusted_index: Value = serde_json::from_str(raw).ok()?;
+    let tracked: Vec<u8> = serde_json::from_value(current["trackedPatch"].clone()).ok()?;
+    let working =
+        semctx_index_publication::observe_publication_git(root, &status, &tracked).ok()?;
+    if working.head_commit != head {
+        return None;
+    }
+    let mut fresh_values = trusted_index.clone();
+    fresh_values["analysisInputHash"] =
+        json!(semctx_sql_index::analysis_input_hash(&current).ok()?);
+    fresh_values["workingDiffHash"] = json!(working.working_diff_hash);
+    let inputs_for_seal: semctx_index_publication::SealInput =
+        serde_json::from_value(json!({"current":fresh_values,"indexed":trusted_index})).ok()?;
+    let seal = semctx_index_publication::assemble_seal(&inputs_for_seal).ok()?;
+    let status = crate::index_read::status_report(seal).ok()?;
+    if status["verdict"] != "STALE"
+        || status["reasons"] != json!(["ANALYSIS_INPUT_MISMATCH", "WORKING_DIFF_MISMATCH"])
+        || !no_baseline()
+        || source_tree::capture(root).ok().as_ref() != Some(&inputs)
+        || capture_dirty_git_observation(root).ok().as_ref() != Some(&git)
+        || semctx_sql_index::capture(root).ok().as_ref() != Some(&current)
+        || crate::index_record::check_rebuilt_index(root, &stored)
+            .ok()
+            .as_ref()
+            != Some(&rows)
+        || dirty_current_diff(root).as_ref() != Some(&patch)
+    {
+        return None;
+    }
+    Some(json!({
+        "repositoryIdentity":patch["repositoryIdentity"],"headCommit":head,
+        "workingDiffHash":patch["workingDiffHash"],"indexFreshnessVerdict":status["verdict"],
+        "currentFreshnessSealHash":status["freshnessSeal"]["sealHash"],
+    }))
+}

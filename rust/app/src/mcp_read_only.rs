@@ -31,6 +31,10 @@ pub(crate) fn preview_worker(operation: &OsStr, root: &Path, request: &OsStr) ->
             "preview_control_explorer" => {
                 crate::mcp_dispatch::control_explorer::report(root, &request)
             }
+            #[cfg(all(unix, feature = "native-only", feature = "handoff-explain-preview"))]
+            "preview_control_handoff_explain" => {
+                crate::semantic_slice::handoff_explain::report(root, &request)
+            }
             "preview_control_plan_change" => {
                 crate::semantic_slice::verify::reconciliation::plan_change::report(root, &request)
             }
