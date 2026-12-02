@@ -73,19 +73,12 @@ fn publish_semantic_templates(
 }
 
 #[cfg(feature = "native-only")]
-pub(crate) enum SemanticScaffoldOutcome {
-    LinkedWorkspace,
-    Completed(&'static str),
-    Failed(io::Error),
-}
-
-#[cfg(feature = "native-only")]
 pub(crate) fn semantic_scaffold(
     root: &Path,
     templates: &[(String, String)],
     dry_run: bool,
-) -> Option<SemanticScaffoldOutcome> {
-    use SemanticScaffoldOutcome::{Completed, Failed, LinkedWorkspace};
+) -> Option<super::SemanticScaffoldOutcome> {
+    use super::SemanticScaffoldOutcome::{Completed, Failed, LinkedWorkspace};
     let directory = open(root, DIRECTORY, Mode::empty()).ok()?;
     match entry_type(&directory, ".semctx").ok()? {
         Some(FileType::Symlink) => return Some(LinkedWorkspace),

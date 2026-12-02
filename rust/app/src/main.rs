@@ -217,7 +217,7 @@ fn main() {
         process::exit(code);
     }
 
-    #[cfg(all(unix, feature = "native-only"))]
+    #[cfg(all(any(unix, windows), feature = "native-only"))]
     if let Some(code) = semantic_slice::init_cli::run(&args) {
         process::exit(code);
     }

@@ -31,14 +31,7 @@ pub(crate) fn publish_setup_scaffold(
     }
     validate_publication()?;
     let workspace = repository.create_workspace(scaffold.policy)?;
-    let semantic = workspace.directory.join("semantic");
-    fs::create_dir(&semantic)?;
-    let _semantic_handle = open_directory(&semantic)?;
-    fs::create_dir(semantic.join("changes"))?;
-    fs::create_dir(workspace.directory.join("working"))?;
-    for (name, contents) in scaffold.templates {
-        publish_new(&semantic, name, contents.as_bytes())?;
-    }
+    publish_semantic_templates(&workspace.directory, scaffold.templates)?;
     if !same_gitignore(&repository, scaffold.gitignore_before)? {
         return Err(io::Error::other(".gitignore changed during setup"));
     }
@@ -60,6 +53,80 @@ pub(crate) fn publish_setup_scaffold(
 }
 
 #[cfg(feature = "native-only")]
+fn publish_semantic_templates(workspace: &Path, templates: &[(String, String)]) -> io::Result<()> {
+    let semantic = workspace.join("semantic");
+    fs::create_dir(&semantic)?;
+    let _semantic_handle = open_directory(&semantic)?;
+    fs::create_dir(semantic.join("changes"))?;
+    fs::create_dir(workspace.join("working"))?;
+    for (name, contents) in templates {
+        publish_new(&semantic, name, contents.as_bytes())?;
+    }
+    Ok(())
+}
+
+#[cfg(feature = "native-only")]
+pub(crate) fn semantic_scaffold(
+    root: &Path,
+    templates: &[(String, String)],
+    dry_run: bool,
+) -> Option<super::SemanticScaffoldOutcome> {
+    use super::SemanticScaffoldOutcome::{Completed, Failed, LinkedWorkspace};
+    let repository = Repository::open(root).ok()?;
+    match repository.entry(".semctx").ok()? {
+        Some(Entry::Reparse) => return Some(LinkedWorkspace),
+        Some(_) => return None,
+        None => {}
+    }
+    let existing = match repository.entry(".gitignore").ok()? {
+        None => None,
+        Some(Entry::File) => {
+            let mut file = repository.open_gitignore().ok()?;
+            if entry_kind(&file.metadata().ok()?) != Entry::File {
+                return None;
+            }
+            let mut contents = String::new();
+            (&mut file)
+                .take(GITIGNORE_LIMIT + 1)
+                .read_to_string(&mut contents)
+                .ok()?;
+            if contents.len() as u64 > GITIGNORE_LIMIT {
+                return None;
+            }
+            Some((file, contents))
+        }
+        Some(_) => return None,
+    };
+    let (contents, changed) =
+        compute_gitignore(existing.as_ref().map_or("", |(_, contents)| contents));
+    let action = match (existing.is_some(), changed) {
+        (false, _) => "create",
+        (true, true) => "update",
+        (true, false) => "present",
+    };
+    if dry_run {
+        return Some(Completed(action));
+    }
+    if action == "update" {
+        return None;
+    }
+    let result = (|| {
+        let workspace = repository.path().join(".semctx");
+        fs::create_dir(&workspace)?;
+        let _workspace_handle = open_directory(&workspace)?;
+        publish_semantic_templates(&workspace, templates)?;
+        if existing.is_none() {
+            publish_new(repository.path(), ".gitignore", contents.as_bytes())?;
+        }
+        Ok(())
+    })();
+    Some(match result {
+        Ok(()) => Completed(action),
+        Err(error) => Failed(error),
+    })
+}
+
+#[cfg(feature = "native-only")]
 fn same_gitignore(repository: &Repository, expected: Option<&str>) -> io::Result<bool> {
     let Some(expected) = expected else {
         return Ok(repository.entry(".gitignore")?.is_none());
@@ -67,11 +134,7 @@ fn same_gitignore(repository: &Repository, expected: Option<&str>) -> io::Result
     if repository.entry(".gitignore")? != Some(Entry::File) {
         return Ok(false);
     }
-    let file = OpenOptions::new()
-        .read(true)
-        .share_mode(FILE_SHARE_READ)
-        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
-        .open(repository.path().join(".gitignore"))?;
+    let file = repository.open_gitignore()?;
     if entry_kind(&file.metadata()?) != Entry::File {
         return Ok(false);
     }
@@ -155,16 +218,20 @@ impl Repository {
             .is_ok_and(|path| path == self.root)
     }
 
+    fn open_gitignore(&self) -> io::Result<File> {
+        OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+            .open(self.root.join(".gitignore"))
+    }
+
     fn plan_gitignore(&self) -> io::Result<Option<Gitignore>> {
         let gitignore = match self.entry(".gitignore")? {
             None => Gitignore::Create(compute_gitignore("").0),
             Some(Entry::Reparse) => Gitignore::Refused("a linked .gitignore is unsupported"),
             Some(Entry::File) => {
-                let mut file = OpenOptions::new()
-                    .read(true)
-                    .share_mode(FILE_SHARE_READ)
-                    .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
-                    .open(self.root.join(".gitignore"))?;
+                let mut file = self.open_gitignore()?;
                 match entry_kind(&file.metadata()?) {
                     Entry::File => {
                         let mut bytes = Vec::new();

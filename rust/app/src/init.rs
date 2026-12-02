@@ -26,8 +26,15 @@ pub(crate) struct SetupScaffold<'a> {
 #[cfg(feature = "native-only")]
 pub(crate) use platform::publish_setup_scaffold;
 
-#[cfg(all(unix, feature = "native-only"))]
-pub(crate) use platform::{SemanticScaffoldOutcome, semantic_scaffold};
+#[cfg(all(any(unix, windows), feature = "native-only"))]
+pub(crate) use platform::semantic_scaffold;
+
+#[cfg(all(any(unix, windows), feature = "native-only"))]
+pub(crate) enum SemanticScaffoldOutcome {
+    LinkedWorkspace,
+    Completed(&'static str),
+    Failed(std::io::Error),
+}
 
 #[cfg(feature = "native-only")]
 pub(crate) fn setup_policy() -> Option<String> {

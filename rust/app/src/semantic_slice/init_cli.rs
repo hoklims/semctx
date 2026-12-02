@@ -32,10 +32,15 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     if !readiness::ordinary_path(&root) {
         return None;
     }
+    #[cfg(unix)]
     let observed_root = semctx_index_publication::canonical_repository_path(&root).ok()?;
+    #[cfg(windows)]
+    let observed_root = root.as_path();
     let templates = setup_native::templates()?;
     let dry_run = args.flag_bool("dry-run");
-    let action = match semantic_scaffold(&observed_root, &templates, dry_run)? {
+    #[cfg(unix)]
+    let observed_root = observed_root.as_path();
+    let action = match semantic_scaffold(observed_root, &templates, dry_run)? {
         SemanticScaffoldOutcome::LinkedWorkspace => {
             let path: PathBuf = root
                 .join(".semctx")
