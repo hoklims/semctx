@@ -87,3 +87,6 @@ pub(crate) mod bind_scope;
 
 #[path = "plan_change.rs"]
 pub(crate) mod plan_change;
+
+#[path = "reconcile_clean.rs"]
+pub(crate) mod reconcile_clean;

@@ -4,29 +4,30 @@ use regex::Regex;
 use serde_json::Value;
 use std::collections::BTreeMap;
 
-const SCHEMA: &str = include_str!("schema.json");
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ShapeError {
     UnsupportedSchema,
     InvalidRecordShape,
 }
 
-pub struct HandoffRecordShape {
+pub struct SchemaShape {
     schema: Value,
     patterns: BTreeMap<String, Regex>,
 }
 
-impl HandoffRecordShape {
-    pub fn from_reference_schema() -> Result<Self, ShapeError> {
-        let schema = serde_json::from_str(SCHEMA).map_err(|_| ShapeError::UnsupportedSchema)?;
+impl SchemaShape {
+    pub fn from_schema(schema: Value) -> Result<Self, ShapeError> {
         let mut patterns = BTreeMap::new();
         inspect_schema(&schema, &schema, &mut patterns)?;
         Ok(Self { schema, patterns })
     }
 
-    pub fn validate(&self, value: &Value) -> Result<(), ShapeError> {
-        if self.accepts(value, &self.schema, 0) {
+    pub fn validate(&self, value: &Value, pointer: &str) -> Result<(), ShapeError> {
+        if self
+            .schema
+            .pointer(pointer)
+            .is_some_and(|schema| self.accepts(value, schema, 0))
+        {
             Ok(())
         } else {
             Err(ShapeError::InvalidRecordShape)
@@ -163,7 +164,9 @@ fn inspect_schema(
                 }
             }
             "items" => inspect_schema(value, root, patterns)?,
+            "format" if value == "date-time" && node["pattern"].is_string() => {}
             "$schema"
+            | "description"
             | "type"
             | "const"
             | "required"

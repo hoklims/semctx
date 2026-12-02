@@ -11,7 +11,7 @@ mod planning_bundle;
 mod project;
 mod reader;
 mod receipt;
-mod shape;
+use crate::mcp_dispatch::schema_shape::SchemaShape;
 
 pub(crate) fn valid_arguments(arguments: &Value) -> bool {
     let request = &arguments["request"];
@@ -33,14 +33,18 @@ fn valid_hash(hash: &str) -> bool {
 }
 
 pub(crate) fn report(root: &Path, request: &Value) -> Option<Value> {
-    static SHAPE: OnceLock<Option<shape::HandoffRecordShape>> = OnceLock::new();
+    static SHAPE: OnceLock<Option<SchemaShape>> = OnceLock::new();
     let schema = SHAPE
-        .get_or_init(|| shape::HandoffRecordShape::from_reference_schema().ok())
+        .get_or_init(|| {
+            let schema = serde_json::from_str(include_str!("handoff_explain/schema.json")).ok()?;
+            SchemaShape::from_schema(schema).ok()
+        })
         .as_ref()?;
     let hash = request["capsuleHash"]
         .as_str()
         .filter(|hash| valid_hash(hash))?;
-    let read = || reader::read_stored_handoff(root, hash, |record| schema.validate(record).is_ok());
+    let read =
+        || reader::read_stored_handoff(root, hash, |record| schema.validate(record, "").is_ok());
     let record = match read() {
         Ok(record) => record,
         Err(error) => {

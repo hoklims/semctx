@@ -5,9 +5,9 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
 const [binaryPath, mode, ...extra] = process.argv.slice(2);
-assert.ok(binaryPath && (mode === undefined || mode === "--handoff-explain") && extra.length === 0,
-  "Pass the semctx binary path, optionally with --handoff-explain");
-assert.ok(mode === undefined || process.platform !== "win32", "Handoff explanation preview requires Unix");
+assert.ok(binaryPath && (mode === undefined || mode === "--handoff-explain" || mode === "--reconcile-diff")
+  && extra.length === 0, "Pass the semctx binary path, optionally with --handoff-explain or --reconcile-diff");
+assert.ok(mode === undefined || process.platform !== "win32", "Optional MCP previews require Unix");
 assert.equal(Bun.version, "1.4.3");
 const binary = realpathSync.native(binaryPath);
 const git = Bun.which("git");
@@ -32,7 +32,13 @@ const handoffWitnesses = [
     ["clean", "dirty", "missing", "invalid-before-root", "invalid-record", "catalogue", "in-flight-drift",
       "wrong-repository"], []],
 ] as const;
-const witnesses = mode === "--handoff-explain" ? handoffWitnesses : installedWitnesses;
+const reconcileWitnesses = [
+  ["control-reconcile-diff", "RECONCILE_DIFF", "RECONCILE_DIFF",
+    ["reconcile-clean", "unknown-profile", "missing-scope", "bad-step", "wrong-binding",
+      "valid-add", "valid-delete", "valid-references", "reconcile-catalogue"], []],
+] as const;
+const witnesses = mode === "--reconcile-diff" ? reconcileWitnesses
+  : mode === "--handoff-explain" ? handoffWitnesses : installedWitnesses;
 const envPrefix = mode === "--handoff-explain" ? "SEMCTX_" : "SEMCTX_CONTROL_";
 const witnessDirectory = join(import.meta.dir, "../packages/mcp-server/test");
 const controls = new Set(["PATH", "SEMCTX_CONTROL_TRAVERSAL_NATIVE"]);
@@ -81,8 +87,9 @@ try {
       }
     }
   }
-  const subject = mode === "--handoff-explain" ? "Native MCP handoff explanation" : "Installed native MCP";
-  console.log(`${subject} matched Bun ${Bun.version} in ${passed} cases`);
+  const subject = mode === "--reconcile-diff" ? "Native MCP diff reconciliation"
+    : mode === "--handoff-explain" ? "Native MCP handoff explanation" : "Installed native MCP";
+  console.log(`${subject} passed ${passed} cases against Bun ${Bun.version}`);
 } finally {
   rmSync(scratch, { recursive: true, force: true });
 }

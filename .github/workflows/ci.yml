@@ -454,11 +454,12 @@ jobs:
             bun rust/app/tests/semantic-handoff-first-windows-witness.ts "$GITHUB_WORKSPACE/rust/app/target/debug/semctx.exe" "$native_cli"
           fi
           bun rust/app/tests/typescript-read-witness.ts "$native_cli"
-      - name: Compare native MCP handoff explanation without Bun on its PATH
+      - name: Compare native MCP handoff and reconciliation without Bun on their PATH
         if: runner.os == 'Linux'
         run: |
-          cargo build --locked --manifest-path rust/app/Cargo.toml --bin semctx --features native-only,handoff-explain-preview
+          cargo build --locked --manifest-path rust/app/Cargo.toml --bin semctx --features native-only,handoff-explain-preview,reconcile-diff-preview
           bun scripts/check-installed-mcp-parity.ts "$GITHUB_WORKSPACE/rust/app/target/debug/semctx" --handoff-explain
+          bun scripts/check-installed-mcp-parity.ts "$GITHUB_WORKSPACE/rust/app/target/debug/semctx" --reconcile-diff
       - name: Compare the installed private legacy TypeScript preview
         if: runner.os == 'Linux'
         run: |

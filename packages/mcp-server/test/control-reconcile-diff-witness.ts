@@ -1,0 +1,160 @@
+import { Client } from "@modelcontextprotocol/client";
+import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
+import assert from "node:assert/strict";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { buildPlanningBundle, BuildPlanningBundleCommandV1Schema } from "../../app-services/src/reconciliation-index";
+import { indexRepository } from "@semantic-context/app-services";
+import type { TaskFrame } from "@semantic-context/core";
+import { initWorkspace, openStore } from "@semantic-context/repository-store";
+import { newChangeContract, writeChangeFile, writeKindFile } from "@semantic-context/semantic-engine";
+import { join } from "node:path";
+
+const [era, scenario] = process.argv.slice(2);
+const binary = process.env.SEMCTX_CONTROL_RECONCILE_DIFF_NATIVE;
+const fixed = process.env.SEMCTX_CONTROL_RECONCILE_DIFF_FIXTURE;
+if (fixed !== undefined) mkdirSync(fixed);
+const scratch = realpathSync.native(fixed ?? mkdtempSync(join(tmpdir(), "semctx-reconcile-diff-")));
+const root = join(scratch, "repository");
+const git = Bun.which("git");
+assert.ok(git);
+const gitOnly = join(scratch, "git-only");
+mkdirSync(gitOnly);
+symlinkSync(realpathSync.native(git), join(gitOnly, "git"));
+assert.deepEqual(readdirSync(gitOnly), ["git"]);
+assert.equal(Bun.which("bun", { PATH: gitOnly }), null);
+for (const name of Object.keys(process.env)) {
+  if (name.startsWith("GIT_") || name.startsWith("GCM_")) delete process.env[name];
+}
+const gitConfig = join(scratch, "gitconfig");
+writeFileSync(gitConfig, "");
+process.env.GIT_CONFIG_GLOBAL = gitConfig;
+process.env.GIT_CONFIG_NOSYSTEM = "1";
+function seed() {
+  const git = Bun.which("git");
+  assert.ok(git);
+  const run = (...args: string[]) => {
+    const result = Bun.spawnSync([git, ...args], { cwd: root, stdout: "pipe", stderr: "pipe",
+      env: { ...process.env, GIT_AUTHOR_DATE: "2026-01-01T00:00:00Z", GIT_COMMITTER_DATE: "2026-01-01T00:00:00Z" },
+    });
+    assert.equal(result.exitCode, 0, result.stderr.toString());
+    return result.stdout.toString();
+  };
+  mkdirSync(join(root, "src"), { recursive: true });
+  writeFileSync(join(root, "src/value.sql"), "CREATE TABLE account (id integer);\n");
+  writeFileSync(join(root, ".gitignore"), ".semctx/\n");
+  run("init", "-q");
+  initWorkspace(root);
+  writeChangeFile(root, newChangeContract({
+    id: "change.rust-reconcile", statement: "Adjust SQL identity", lifecycle: "draft",
+  }));
+  writeKindFile(root, "goal", [{
+    id: "goal.rust-reconcile", kind: "goal", statement: "Keep account identity explicit",
+    status: "declared", provenance: "author", sourceRefs: [], repositoryLinks: [], relations: [], tags: [],
+    appliesAtLevel: 2,
+  }]);
+  run("add", "-f", ".gitignore", ".semctx/config.json", ".semctx/semantic", "src");
+  run("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "workspace");
+  assert.equal(run("status", "--porcelain", "--untracked-files=all"), "");
+  indexRepository(root, "2026-03-04T05:06:07.000Z");
+  const frame: TaskFrame = { id: "task.rust-reconcile", rawTask: "Adjust SQL identity", mode: "bugfix",
+    capabilities: [], observedBehavior: [], expectedBehavior: [], boundedContexts: [], hardInvariants: [],
+    softConstraints: [], acceptanceEvidence: [], nonGoals: [], riskSurfaces: [], hypotheses: [],
+    createdAt: "2026-03-04T05:06:07.000Z" };
+  const store = openStore(root);
+  try { store.saveTaskFrame(frame); } finally { store.close(); }
+}
+try {
+  seed();
+  const mode = era === "modern" ? { pin: "2026-07-28" as const } : "legacy" as const;
+  const paths = [".semctx/semctx.db", ".git/index", ".semctx/config.json", "src/value.sql",
+    ".semctx/semantic/goals.sem", ".semctx/semantic/changes/change.rust-reconcile.sem"];
+  const sidecars = [".semctx/semctx.db-shm", ".semctx/semctx.db-wal", ".semctx/verification-state.json"];
+  const snapshot = () => ({
+    files: paths.map((path) => readFileSync(join(root, path)).toString("base64")),
+    sidecarPresence: sidecars.map((path) => existsSync(join(root, path))),
+  });
+  const before = snapshot();
+  const environment = Object.fromEntries(Object.entries(process.env).filter(
+    (entry): entry is [string, string] => entry[1] !== undefined,
+  ));
+  delete environment.SEMCTX_ROOT;
+  environment.PATH = gitOnly;
+
+  const client = new Client({ name: "reconcile-fixture", version: "0.1.0" },
+    { versionNegotiation: { mode, probe: { timeoutMs: 10_000 } } });
+  try {
+    await client.connect(new StdioClientTransport({
+      command: binary ?? process.execPath,
+      args: binary === undefined ? [join(import.meta.dir, "../src/index.ts")] : ["--semctx-mcp-native-preview"],
+      cwd: root, stderr: "pipe", env: environment,
+    }));
+    if (scenario === "reconcile-catalogue") {
+      console.log(JSON.stringify((await client.listTools()).tools.filter((tool: { name: string }) => tool.name === "semctx_control_reconcile_diff")));
+    } else {
+      const path = "src/value.sql";
+      const command = {
+        rollbackDescription: "Restore the committed account definition",
+        repositoryEditExpectations: [{
+          schemaVersion: 1, editId: "edit.account", kind: "modify", path,
+          coordinateIds: ["repo:mig:src/value.sql"], expectedLiftedExpectationIds: [],
+          acceptanceEvidenceIds: [], required: true,
+        }],
+        schemaVersion: 1, taskFrameId: "task.rust-reconcile", changeId: "change.rust-reconcile",
+        explicitDiscoveries: [{ coordinateId: `repo:mig:${path}`, repositoryPath: path,
+          evidenceId: "discovery:rust-value", evidenceProvenance: "test", scope: { kind: "file", path } }],
+      };
+      const edit = command.repositoryEditExpectations?.[0];
+      assert.ok(edit);
+      const bundle = buildPlanningBundle(root, BuildPlanningBundleCommandV1Schema.parse({
+        ...command,
+        ...(scenario === "valid-add" ? {
+          repositoryEditExpectations: [{ ...edit, kind: "add", path: undefined, coordinateIds: undefined, newPath: "src/added.sql" }]
+            .map(({path: _path, coordinateIds: _coordinates, ...added}) => added),
+        } : {}),
+        ...(scenario === "valid-delete" ? {
+          repositoryEditExpectations: [{ ...edit, kind: "delete", oldPath: edit.path }]
+            .map(({path: _path, ...deleted}) => deleted),
+        } : {}),
+        ...(scenario === "valid-references" ? {
+          testReferences: ["fixture-sql-check"],
+          candidateAnchors: [{ schemaVersion: 1, anchorId: "candidate.extra", kind: "path", value: "src/value.sql", provenance: "caller" }],
+        } : {}),
+      }) as Parameters<typeof buildPlanningBundle>[1]);
+      const reconcileTool = "semctx_control_reconcile_diff";
+      const first = join(scratch, "first");
+      mkdirSync(first);
+      if (["unknown-profile", "missing-scope", "bad-step", "wrong-binding"].includes(scenario ?? "")) {
+        const malformed = structuredClone(bundle);
+        if (scenario === "unknown-profile") Reflect.set(malformed.taskEnvelope, "profile", "unknown");
+        else if (scenario === "missing-scope") Reflect.deleteProperty(malformed.taskEnvelope, "declaredReconciliationScope");
+        else if (scenario === "bad-step") Reflect.set(malformed.semanticChangeSet.refinementSteps[0]!, "order", 9);
+        else Reflect.set(malformed.taskEnvelope.resolvedBindings[0]!, "planningCommit", "mismatched");
+        const invalid = await client.callTool({ name: reconcileTool,
+          arguments: { repositoryRoot: first, input: { schemaVersion: 1, planningBundle: malformed } },
+        });
+        assert.match(JSON.stringify(invalid), /INVALID_ARGUMENTS/);
+        console.log(JSON.stringify(invalid));
+      }
+      const result = await client.callTool({ name: reconcileTool, arguments: {
+        repositoryRoot: root, input: { schemaVersion: 1, planningBundle: bundle },
+      } });
+      if (scenario?.startsWith("valid-")) {
+        assert.match(JSON.stringify(result), binary === undefined ? /MISSING_PLANNED_EDIT/ : /UNSUPPORTED/);
+        console.log(JSON.stringify({ validOutOfPreview: true }));
+      } else {
+        assert.match(JSON.stringify(result), /MISSING_PLANNED_EDIT/);
+        console.log(JSON.stringify(result));
+      }
+      if (scenario?.startsWith("valid-")) {
+        const afterFirst = await client.callTool({ name: "semctx_control_status", arguments: { repositoryRoot: first } });
+        assert.match(JSON.stringify(afterFirst), /REPOSITORY_ROOT_MISMATCH/);
+        console.log(JSON.stringify(afterFirst));
+      }
+
+    }
+  } finally {
+    await client.close();
+    assert.deepEqual(snapshot(), before);
+  }
+} finally { rmSync(scratch, { recursive: true, force: true }); }

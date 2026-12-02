@@ -65,6 +65,7 @@ rust-index-preview = ["dep:semctx-rust-markdown-observe"]
 legacy-typescript-index-preview = ["dep:semctx-legacy-ts-observe"]
 packaged-fallback = []
 native-only = ["semctx-index-write/anchored-first"]
+reconcile-diff-preview = []
 windows-semantic-handoff-preview = []
 handoff-explain-preview = ["dep:semctx-observed-diff"]
 

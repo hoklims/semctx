@@ -59,16 +59,7 @@ pub(crate) fn report(root: &Path, command: &Value) -> Option<Value> {
     if edit["required"] == false {
         return Some(internal());
     }
-    let steps = ["localize", "bind_repository", "verify"]
-        .into_iter()
-        .enumerate()
-        .map(|(index, phase)| {
-            json!({"schemaVersion":1,"stepId":format!("refinement:local_patch:0{}:{phase}",index+1),
-                "order":index,"fromExpectationIds":[],"toExpectationIds":[],
-                "repositoryEditIds":if phase == "bind_repository" {vec![edit_id]} else {vec![]},
-                "completionEvidenceRequirementIds":[]})
-        })
-        .collect::<Vec<_>>();
+    let steps = local_patch_steps(edit_id);
     let mut change_set = json!({
         "schemaVersion":1,"kind":"semantic_change_set","executionAuthority":"none",
         "envelopeId":envelope["envelopeId"],"envelopeHash":envelope["envelopeHash"],
@@ -94,6 +85,19 @@ pub(crate) fn report(root: &Path, command: &Value) -> Option<Value> {
     });
     bundle["bundleHash"] = json!(domain_hash("SEMCTX_PLANNING_BUNDLE_V1\0", &bundle)?);
     Some(bundle)
+}
+
+pub(crate) fn local_patch_steps(edit_id: &str) -> Vec<Value> {
+    ["localize", "bind_repository", "verify"]
+        .into_iter()
+        .enumerate()
+        .map(|(index, phase)| {
+            json!({"schemaVersion":1,"stepId":format!("refinement:local_patch:0{}:{phase}",index+1),
+                "order":index,"fromExpectationIds":[],"toExpectationIds":[],
+                "repositoryEditIds":if phase == "bind_repository" {vec![edit_id]} else {vec![]},
+                "completionEvidenceRequirementIds":[]})
+        })
+        .collect()
 }
 
 fn domain_hash(domain: &str, value: &Value) -> Option<String> {

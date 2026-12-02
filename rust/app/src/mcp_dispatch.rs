@@ -1,6 +1,8 @@
 use sha2::{Digest, Sha256};
 use std::ffi::OsStr;
 mod planning_input;
+mod reconciliation_input;
+pub(crate) mod schema_shape;
 use std::io::{self, Write};
 use std::path::Path;
 use std::process::Command;
@@ -39,19 +41,30 @@ pub(crate) fn serve() -> i32 {
     0
 }
 
+fn reconcile_preview_enabled() -> bool {
+    cfg!(all(
+        unix,
+        feature = "native-only",
+        feature = "reconcile-diff-preview"
+    ))
+}
+
 fn serve_stdio() -> io::Result<()> {
     let process_root = std::env::var("SEMCTX_ROOT").ok();
     let mut resolver = RepositoryRootResolver::new(process_root.as_deref())
         .map_err(|error| io::Error::other(error.code()))?;
-    let catalogue: Vec<Value> = serde_json::from_str(include_str!("mcp_dispatch/tools.json"))?;
+    let mut catalogue: Vec<Value> = serde_json::from_str(include_str!("mcp_dispatch/tools.json"))?;
+    if reconcile_preview_enabled() {
+        catalogue.push(serde_json::from_str(include_str!(
+            "mcp_dispatch/reconcile_diff_tool.json"
+        ))?);
+    }
     #[cfg(all(unix, feature = "native-only", feature = "handoff-explain-preview"))]
-    let catalogue = {
-        let mut catalogue = catalogue;
+    {
         catalogue.push(serde_json::from_str(include_str!(
             "mcp_dispatch/handoff_explain_tool.json"
         ))?);
-        catalogue
-    };
+    }
     let mut diagnostics = io::stderr();
     match optional_process_root(process_root.as_deref()) {
         Some(root) => writeln!(diagnostics, "semctx MCP server ready (root: {root})")?,
@@ -77,6 +90,9 @@ fn serve_stdio() -> io::Result<()> {
                 "semctx_control_graph" => Tool::ControlGraph,
                 #[cfg(all(unix, feature = "native-only", feature = "handoff-explain-preview"))]
                 "semctx_control_handoff_explain" => Tool::HandoffExplain,
+                "semctx_control_reconcile_diff" if reconcile_preview_enabled() => {
+                    Tool::ControlReconcileDiff
+                }
                 "semctx_control_plan_change" => Tool::ControlPlanChange,
                 "semctx_control_bind_scope" => Tool::ControlBindScope,
                 "semctx_control_frame_task" => Tool::ControlFrameTask,
@@ -117,6 +133,7 @@ enum Tool {
     ControlPlanChange,
     #[cfg(all(unix, feature = "native-only", feature = "handoff-explain-preview"))]
     HandoffExplain,
+    ControlReconcileDiff,
     ControlFrameTask,
     ControlPlan,
     ControlExplorer,
@@ -190,6 +207,15 @@ fn call(
     {
         return invalid_arguments();
     }
+    let reconcile_admission = if tool == Tool::ControlReconcileDiff {
+        let admission = reconciliation_input::admit(&arguments["input"]);
+        if matches!(admission, reconciliation_input::Admission::Invalid) {
+            return invalid_arguments();
+        }
+        Some(admission)
+    } else {
+        None
+    };
     let frame_command = if tool == Tool::ControlFrameTask {
         let projected = control_frame_task::project_command(&arguments["command"]);
         if matches!(projected, control_frame_task::FrameCommand::Invalid) {
@@ -239,6 +265,12 @@ fn call(
         Ok(root) => root,
         Err(error) => return root_error(error),
     };
+    if matches!(
+        reconcile_admission,
+        Some(reconciliation_input::Admission::Unsupported)
+    ) {
+        return error_result("UNSUPPORTED", "Operation is unsupported");
+    }
     if tool == Tool::Setup {
         use crate::setup_native::mcp::{Failure, report};
         let confirm = arguments["confirm"] == true;
@@ -306,7 +338,10 @@ fn call(
     }
     if matches!(
         tool,
-        Tool::ControlBindScope | Tool::ControlFrameTask | Tool::ControlPlanChange
+        Tool::ControlBindScope
+            | Tool::ControlFrameTask
+            | Tool::ControlPlanChange
+            | Tool::ControlReconcileDiff
     ) {
         let command = match &frame_command {
             Some(control_frame_task::FrameCommand::Binding(command)) => command,
@@ -314,13 +349,14 @@ fn call(
                 return error_result("UNSUPPORTED", "Operation is unsupported");
             }
             Some(control_frame_task::FrameCommand::Invalid) => return invalid_arguments(),
+            None if tool == Tool::ControlReconcileDiff => &arguments["input"]["planningBundle"],
             None => &arguments["command"],
         };
         return match bounded_report(
-            if tool == Tool::ControlPlanChange {
-                "preview_control_plan_change"
-            } else {
-                "preview_control_bind_scope"
+            match tool {
+                Tool::ControlPlanChange => "preview_control_plan_change",
+                Tool::ControlReconcileDiff => "preview_control_reconcile_diff",
+                _ => "preview_control_bind_scope",
             },
             root,
             command,
