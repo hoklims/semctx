@@ -35,8 +35,9 @@ function inventory() {
 }
 
 function compare(label, verdict, reasons, authority) {
-  const expected=run([...bunReference,"status","--json"],fixture,{PATH:"/usr/bin:/bin"});
   const before=inventory();
+  const expected=run([...bunReference,"status","--json"],fixture,{PATH:"/usr/bin:/bin"});
+  assert.deepEqual(inventory(),before);
   const actual=run([native,"status","--legacy-typescript-index-preview","--json","--root",fixture],root,{PATH:gitPath});
   assert.equal(actual.code,expected.code,actual.err);
   assert.equal(actual.out,expected.out);
@@ -46,6 +47,13 @@ function compare(label, verdict, reasons, authority) {
   assert.equal(report.canRunHighRiskControl,authority);
   assert.deepEqual(report.reasons,reasons);
   assert.equal(report.freshnessSeal !== null,verdict !== "UNSEALED");
+  assert.deepEqual(inventory(),before);
+  const explained=run([...bunReference,"status"],fixture,{PATH:"/usr/bin:/bin"});
+  assert.deepEqual(inventory(),before);
+  const actualHuman=run([native,"status","--legacy-typescript-index-preview","--root",fixture],root,{PATH:gitPath});
+  assert.equal(actualHuman.code,explained.code,actualHuman.err);
+  assert.equal(actualHuman.out,explained.out);
+  assert.equal(actualHuman.err,explained.err);
   assert.deepEqual(inventory(),before);
   console.log(label + ": exact " + verdict + " report and exit " + actual.code + ", " + before.length + " unchanged paths");
 }

@@ -16,7 +16,7 @@ use std::ffi::OsString;
 use std::io::ErrorKind;
 use std::path::Path;
 
-use super::index_read::{canonical_recorded_time, status_report, tool_version};
+use super::index_read::{canonical_recorded_time, render_status_text, status_report, tool_version};
 
 type Failure = Box<dyn std::error::Error>;
 
@@ -28,7 +28,6 @@ pub(crate) fn run(args: &[OsString]) -> Option<(String, i32)> {
     let parsed = parse_args(&utf8);
     if parsed.positionals() != ["status"]
         || !parsed.flag_bool("legacy-typescript-index-preview")
-        || !parsed.flag_bool("json")
         || !parsed.duplicate_flags().is_empty()
         || parsed
             .flags()
@@ -51,7 +50,12 @@ pub(crate) fn run(args: &[OsString]) -> Option<(String, i32)> {
     } else {
         3
     };
-    Some((canonical_json(&report).ok()?, exit))
+    let output = if parsed.flag_bool("json") {
+        canonical_json(&report).ok()?
+    } else {
+        render_status_text(&report)?
+    };
+    Some((output, exit))
 }
 
 fn expect(condition: bool, message: &str) -> Result<(), Failure> {
