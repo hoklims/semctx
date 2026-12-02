@@ -1,0 +1,443 @@
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::{self, Read};
+use std::path::Path;
+
+#[cfg(unix)]
+mod unix;
+#[cfg(unix)]
+use unix::{Directory, open_root};
+
+#[derive(PartialEq, Eq)]
+enum Entry {
+    Regular,
+    Directory,
+    Link,
+    Other,
+}
+
+const FILE_LIMIT: u64 = 1024 * 1024;
+const REPOSITORY_LIMIT: usize = 8 * 1024 * 1024;
+const MAX_ENTRIES: usize = 2048;
+
+fn require(condition: bool, message: impl Into<String>) -> io::Result<()> {
+    if condition {
+        Ok(())
+    } else {
+        Err(io::Error::other(message.into()))
+    }
+}
+
+fn read(directory: &Directory, name: &str) -> io::Result<Vec<u8>> {
+    let file = directory.read_file(name)?;
+    let before = file.metadata()?;
+    require(
+        before.len() <= FILE_LIMIT,
+        format!("oversized capture: {name}"),
+    )?;
+    let mut reader = file.take(FILE_LIMIT + 1);
+    let mut bytes = Vec::new();
+    reader.read_to_end(&mut bytes)?;
+    let after = reader.get_ref().metadata()?;
+    require(
+        before.len() == after.len()
+            && before.modified()? == after.modified()?
+            && bytes.len() as u64 == after.len(),
+        format!("file changed during capture: {name}"),
+    )?;
+    Ok(bytes)
+}
+
+fn git(root: &Path, args: &[&str]) -> io::Result<Vec<u8>> {
+    let output = semctx_git_observation::git_object_output(root, args, 4 * 1024 * 1024)?;
+    require(
+        output.status.success() && output.stderr.is_empty(),
+        format!("Git read failed: {}", args.join(" ")),
+    )?;
+    Ok(output.stdout)
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct Blob {
+    mode: String,
+    oid: String,
+}
+
+fn inventory(listing: &[u8], index: bool) -> io::Result<BTreeMap<String, Blob>> {
+    let listing = std::str::from_utf8(listing).map_err(io::Error::other)?;
+    let mut result = BTreeMap::new();
+    for row in listing.split_terminator('\0') {
+        let (coordinates, path) = row
+            .split_once('\t')
+            .ok_or_else(|| io::Error::other("invalid Git inventory row"))?;
+        let columns: Vec<_> = coordinates.split_ascii_whitespace().collect();
+        let [mode, middle, last] = columns.as_slice() else {
+            return Err(io::Error::other("invalid Git entry coordinates"));
+        };
+        require(
+            ["100644", "100755"].contains(mode),
+            format!("Git mode {mode} refused: {path}"),
+        )?;
+        require(
+            if index {
+                *last == "0"
+            } else {
+                *middle == "blob"
+            },
+            format!("unmerged or nonblob Git entry: {path}"),
+        )?;
+        require(
+            path.split('/').all(|part| {
+                !part.is_empty()
+                    && !matches!(part, "." | "..")
+                    && part.bytes().all(|c| {
+                        c.is_ascii_lowercase()
+                            || c.is_ascii_digit()
+                            || matches!(c, b'.' | b'_' | b'-')
+                    })
+            }),
+            format!("unsupported or case-ambiguous Git path: {path}"),
+        )?;
+        let oid = if index { middle } else { last };
+        require(
+            matches!(oid.len(), 40 | 64) && oid.bytes().all(|c| c.is_ascii_hexdigit()),
+            format!("unsupported Git blob identity: {path}"),
+        )?;
+        require(
+            result
+                .insert(
+                    path.into(),
+                    Blob {
+                        mode: (*mode).into(),
+                        oid: (*oid).into(),
+                    },
+                )
+                .is_none(),
+            format!("duplicate Git entry: {path}"),
+        )?;
+        require(
+            result.len() <= MAX_ENTRIES,
+            "Git inventory exceeds capture budget",
+        )?;
+    }
+    Ok(result)
+}
+
+struct Capture<'a> {
+    tracked: &'a BTreeMap<String, Blob>,
+    files: BTreeMap<String, String>,
+    expected_dirs: BTreeSet<String>,
+    budget: usize,
+}
+
+impl Capture<'_> {
+    fn walk(&mut self, current: &Directory, prefix: &str) -> io::Result<()> {
+        for entry in current.entries()? {
+            let name = entry?;
+            let name = name.as_str();
+            if matches!(name, "." | "..") {
+                continue;
+            }
+            let path = if prefix.is_empty() {
+                name.to_owned()
+            } else {
+                format!("{prefix}/{name}")
+            };
+            let kind = current.entry(name)?;
+            if prefix.is_empty() && matches!(name, ".git" | ".semctx") {
+                require(
+                    kind == Entry::Directory,
+                    format!("nonordinary boundary directory: {name}"),
+                )?;
+                continue;
+            }
+            if kind == Entry::Directory {
+                require(
+                    self.expected_dirs.contains(&path),
+                    format!("nontracked directory material refused: {path}"),
+                )?;
+                self.walk(&current.child(name)?, &path)?;
+            } else {
+                require(
+                    kind == Entry::Regular,
+                    format!("nonordinary material refused: {path}"),
+                )?;
+                require(
+                    self.tracked.contains_key(&path),
+                    format!("nontracked material refused: {path}"),
+                )?;
+                let bytes = read(current, name)?;
+                self.budget = self
+                    .budget
+                    .checked_sub(bytes.len())
+                    .ok_or_else(|| io::Error::other("repository byte budget exhausted"))?;
+                self.files
+                    .insert(path, String::from_utf8(bytes).map_err(io::Error::other)?);
+            }
+        }
+        Ok(())
+    }
+}
+
+fn root_match(expected: &Path, observed: &str) -> io::Result<bool> {
+    let path = Path::new(observed).canonicalize()?;
+    Ok(expected.canonicalize()? == path)
+}
+
+const CONFIG_SHA256: &str = "c55a8f1e38eaa8cc9f34f1c042749ca2c2991a51afc983f28b2ad0b93b6927f5";
+
+fn permits_input(path: &str) -> bool {
+    matches!(path, ".gitignore" | "package.json" | "tsconfig.json")
+        || path
+            .rsplit_once('.')
+            .is_some_and(|(_, ext)| matches!(ext, "ts" | "tsx" | "json"))
+}
+
+fn closed_pattern(path: &str) -> bool {
+    !path.is_empty()
+        && path.split('/').all(|part| {
+            !part.is_empty()
+                && part != ".."
+                && part.bytes().all(|byte| {
+                    byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_' | b'*' | b'@')
+                })
+        })
+}
+
+fn check_compiler_options(value: &Value) -> Result<(), Box<dyn std::error::Error>> {
+    let options = value
+        .as_object()
+        .ok_or("expected TypeScript compiler options")?;
+    for (key, value) in options {
+        match key.as_str() {
+            "moduleResolution" => require(
+                value == "bundler",
+                "only Bundler module resolution is observed",
+            )?,
+            "baseUrl" => require(value == ".", "only root TypeScript baseUrl is observed")?,
+            "paths" => {
+                let paths = value
+                    .as_object()
+                    .ok_or("expected TypeScript paths object")?;
+                require(
+                    paths.iter().all(|(key, value)| {
+                        closed_pattern(key)
+                            && value.as_array().is_some_and(|paths| {
+                                paths
+                                    .iter()
+                                    .all(|path| path.as_str().is_some_and(closed_pattern))
+                            })
+                    }),
+                    "TypeScript path mappings must stay within the captured repository",
+                )?;
+            }
+            _ => return Err("unobserved TypeScript compiler option".into()),
+        }
+    }
+    Ok(())
+}
+
+fn check_inputs(
+    files: &BTreeMap<String, String>,
+    config: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    require(
+        format!("{:x}", Sha256::digest(config.as_bytes())) == CONFIG_SHA256,
+        "Semctx config outside the observed legacy v1 profile",
+    )?;
+    if let Some(package) = files.get("package.json") {
+        let value: Value = serde_json::from_str(package)?;
+        let object = value.as_object().ok_or("expected package object")?;
+        require(
+            object.iter().all(|(key, value)| match key.as_str() {
+                "name" | "version" => value.is_string(),
+                "private" => value.is_boolean(),
+                "type" => matches!(value.as_str(), Some("module" | "commonjs")),
+                _ => false,
+            }),
+            "package manifest unsupported by bounded TS resolver",
+        )?;
+    }
+    if let Some(config) = files.get("tsconfig.json") {
+        let value: Value = serde_json::from_str(config)?;
+        let object = value
+            .as_object()
+            .ok_or("expected TypeScript configuration object")?;
+        for (key, value) in object {
+            match key.as_str() {
+                "files" | "include" | "exclude" => {
+                    let paths = value.as_array().ok_or("expected TypeScript path array")?;
+                    require(
+                        paths
+                            .iter()
+                            .all(|path| path.as_str().is_some_and(closed_pattern)),
+                        "TypeScript config paths must stay within the captured repository",
+                    )?;
+                }
+                "compilerOptions" => check_compiler_options(value)?,
+                _ => return Err("unobserved TypeScript configuration field".into()),
+            }
+        }
+    }
+    require(
+        !files.keys().any(|path| {
+            path.ends_with("/tsconfig.json")
+                || path.ends_with("/package.json")
+                || path
+                    .rsplit('/')
+                    .next()
+                    .is_some_and(|name| name == "jsconfig.json")
+        }),
+        "nested compiler/workspace configuration unsupported",
+    )?;
+    Ok(())
+}
+
+pub fn observe(
+    root: &Path,
+    captured_at: &str,
+    sdk_json: &[u8],
+) -> Result<String, Box<dyn std::error::Error>> {
+    let (root_path, root_guard) = open_root(root)?;
+    let root = root_path.as_path();
+    let root_text = root.to_str().ok_or("non-UTF8 fixture root")?;
+    let git_root = root_guard.child(".git")?;
+    let objects = git_root.child("objects")?;
+    let info = objects.child("info")?;
+    for name in ["alternates", "http-alternates"] {
+        require(
+            info.entry(name)
+                .is_err_and(|error| error.kind() == io::ErrorKind::NotFound),
+            format!("external Git object source refused: {name}"),
+        )?;
+    }
+    require(
+        String::from_utf8(git(root, &["rev-parse", "--git-common-dir"])?)?.trim_end() == ".git",
+        "expected self-contained Git directory",
+    )?;
+    require(
+        root_match(
+            root,
+            String::from_utf8(git(root, &["rev-parse", "--show-toplevel"])?)?.trim_end(),
+        )?,
+        "Git root mismatch",
+    )?;
+    semctx_git_observation::require_no_replacement_refs(root)?;
+    let head = String::from_utf8(git(root, &["rev-parse", "HEAD"])?)?
+        .trim_end()
+        .to_owned();
+    let tracked = inventory(&git(root, &["ls-tree", "-r", "-z", &head])?, false)?;
+    require(
+        tracked.keys().all(|path| permits_input(path))
+            && tracked.values().all(|blob| blob.mode == "100644")
+            && tracked
+                .keys()
+                .any(|path| path.ends_with(".ts") || path.ends_with(".tsx")),
+        "repository paths or modes outside bounded TypeScript scope",
+    )?;
+    let index = || inventory(&git(root, &["ls-files", "--stage", "-z"])?, true);
+    require(
+        !tracked.is_empty() && index()? == tracked,
+        "staged paths differ from Git HEAD",
+    )?;
+    let expected_dirs = tracked
+        .keys()
+        .flat_map(|file| {
+            file.match_indices('/')
+                .map(|(index, _)| file[..index].to_owned())
+        })
+        .collect();
+    let mut capture = Capture {
+        tracked: &tracked,
+        files: BTreeMap::new(),
+        expected_dirs,
+        budget: REPOSITORY_LIMIT,
+    };
+    capture.walk(&root_guard, "")?;
+    require(
+        capture.files.len() == tracked.len(),
+        "worktree missing tracked material",
+    )?;
+    for (path, text) in &capture.files {
+        require(
+            text.as_bytes()
+                == semctx_git_observation::read_local_git_blob(
+                    root,
+                    &tracked[path].oid,
+                    FILE_LIMIT as usize + 1,
+                )?,
+            format!("worktree bytes differ from Git blob: {path}"),
+        )?;
+    }
+    for parent in root.ancestors().skip(1) {
+        for name in [
+            "node_modules",
+            "package.json",
+            "tsconfig.json",
+            "jsconfig.json",
+        ] {
+            match parent.join(name).symlink_metadata() {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+                _ => {
+                    return Err(format!(
+                        "ancestor resolver input refused: {}/{}",
+                        parent.display(),
+                        name
+                    )
+                    .into());
+                }
+            }
+        }
+    }
+    let workspace = root_guard.child(".semctx")?;
+    require(
+        workspace.case_insensitive_file("config.json", "CONFIG.JSON")? == cfg!(target_os = "macos"),
+        "fixture volume case behaviour differs from observed legacy runtime",
+    )?;
+    let config = String::from_utf8(read(&workspace, "config.json")?)?;
+    require(
+        serde_json::from_str::<Value>(&config)?["version"] == 1,
+        "expected legacy Semctx v1 config",
+    )?;
+    require(
+        index()? == tracked
+            && String::from_utf8(git(root, &["rev-parse", "HEAD"])?)?.trim_end() == head,
+        "Git state changed during capture",
+    )?;
+    let mut after = Capture {
+        tracked: &tracked,
+        files: BTreeMap::new(),
+        expected_dirs: capture.expected_dirs.clone(),
+        budget: REPOSITORY_LIMIT,
+    };
+    after.walk(&root_guard, "")?;
+    require(
+        after.files == capture.files
+            && String::from_utf8(read(&workspace, "config.json")?)? == config,
+        "worktree bytes changed during capture",
+    )?;
+    check_inputs(&capture.files, &config)?;
+    let mut files = Vec::new();
+    let mut other = BTreeMap::new();
+    let mut inventory = Vec::new();
+    for (path, content) in capture.files {
+        let absolute = format!("{root_text}/{path}");
+        inventory.push(absolute.clone());
+        if path.ends_with(".ts") {
+            files.push(json!({"absPath":absolute, "relPath":path, "content":content}));
+        } else {
+            other.insert(absolute, content);
+        }
+    }
+    let config_path = format!("{root_text}/.semctx/config.json");
+    inventory.push(config_path.clone());
+    other.insert(config_path, config);
+    let libraries: BTreeMap<String, String> = serde_json::from_slice(sdk_json)?;
+    let sdk = "/__semctx_sdk/typescript/lib";
+    Ok(serde_json::to_string(&json!({
+        "root":root_text, "config":{"repositoryRoot":root_text}, "sdk":sdk,
+        "files":files, "fixtureReads":other, "libraries":libraries, "opaqueDirectories":[format!("{root_text}/.git")],
+        "capturedAt":captured_at, "repositoryInventory":inventory
+    }))?)
+}

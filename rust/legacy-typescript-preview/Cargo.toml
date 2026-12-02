@@ -1,0 +1,24 @@
+[package]
+name = "semctx-legacy-ts-observe"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[features]
+embedded-legacy-typescript = ["dep:serde_json", "dep:sha2", "dep:rustix", "dep:semctx-git-observation", "dep:rquickjs"]
+
+[[bin]]
+name = "semctx-legacy-ts-observe"
+required-features = ["embedded-legacy-typescript"]
+
+[dependencies]
+rquickjs = { version = "=0.11.0", default-features = false, features = ["std", "loader"], optional = true }
+sha2 = { version = "=0.10.9", optional = true }
+serde_json = { version = "=1.0.154", optional = true }
+semctx-git-observation = { path = "../git-observation", optional = true }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "=1.1.6", features = ["fs"], optional = true }
+
+[build-dependencies]
+sha2 = "=0.10.9"

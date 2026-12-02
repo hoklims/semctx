@@ -1,0 +1,82 @@
+import { basename, dirname, resolve, sep } from "node:path";
+const root = fixtureInput.config.repositoryRoot;
+const sdk = fixtureInput.sdk;
+const files = new Map(fixtureInput.files.map(f => [f.absPath, f.content]));
+for (const [k,v] of Object.entries({...fixtureInput.libraries, ...fixtureInput.fixtureReads})) files.set(k, v);
+const dirs = new Set();
+for (const path of files.keys()) {
+  for (let d = dirname(path); !dirs.has(d); d = dirname(d)) dirs.add(d);
+}
+for (const path of fixtureInput.opaqueDirectories) dirs.add(path);
+const ancestors = new Set();
+for (let d = root; !ancestors.has(d); d = dirname(d)) ancestors.add(d);
+function allowed(k) {
+  return files.has(k) || dirs.has(k) || k.startsWith(root + sep) || k.startsWith(sdk + sep)
+    || ancestors.has(dirname(k)) && ["node_modules", "package.json", "tsconfig.json"].includes(basename(k))
+    || k.endsWith(sep + "node_modules" + sep + "@types") && ancestors.has(dirname(dirname(k)));
+}
+const knownCase = new Map([...dirs, ...files.keys()].map(path => [path.toLowerCase(), path]));
+function pathFor(path) {
+  const k = resolve(path);
+  const known = knownCase.get(k.toLowerCase());
+  if ((process.platform === "darwin" || process.platform === "win32") && known !== undefined && known !== k) {
+    globalThis.rejectedCasePath ??= "off-case retained path refused: " + k + " (captured " + known + ")";
+    throw new Error(globalThis.rejectedCasePath);
+  }
+  if (!allowed(k)) return refuseHost("filesystem path outside captured fixture: " + k);
+  return k;
+}
+function missing(path) { return Object.assign(new Error("Missing " + path), { code: "ENOENT" }); }
+export function readFileSync(path) { traceHost("readFileSync");
+  const k = pathFor(path);
+  if (!files.has(k)) throw missing(k);
+  return files.get(k);
+}
+export function statSync(path) { traceHost("statSync");
+  const k = pathFor(path);
+  if (!files.has(k) && !dirs.has(k)) throw missing(k);
+  return { isFile: () => files.has(k), isDirectory: () => dirs.has(k), isSymbolicLink: () => false };
+}
+export const lstatSync = statSync;
+export function existsSync(path) { traceHost("existsSync"); const k = pathFor(path); return files.has(k) || dirs.has(k); }
+export function realpathSync(path) { traceHost("realpathSync");
+  const k = pathFor(path);
+  if (!existsSync(k)) throw missing(k);
+  return k;
+}
+realpathSync.native = realpathSync;
+export function readdirSync(path, options) { traceHost("readdirSync");
+  const k = pathFor(path);
+  if (!k.startsWith(root + sep) && k !== root || fixtureInput.opaqueDirectories.includes(k)) {
+    return refuseHost("filesystem enumeration outside captured fixture: " + k);
+  }
+  if (!dirs.has(k)) throw missing(k);
+  return [...dirs, ...files.keys()].filter(p => p !== k && dirname(p) === k).map(p => {
+    const name = basename(p);
+    return options?.withFileTypes ? {name, ...statSync(p)} : name;
+  });
+}
+function refused() { return refuseHost("node:fs unsupported operation"); }
+export const writeSync=refused, fsyncSync=refused, closeSync=refused, mkdirSync=refused, mkdtempSync=refused, openSync=refused,
+  readlinkSync=refused, renameSync=refused, rmSync=refused, writeFileSync=refused;
+export function readCompiler(path) { traceHost("readCompiler"); return files.get(pathFor(path)); }
+export function compilerFileExists(path) { traceHost("compilerFileExists"); return files.has(pathFor(path)); }
+export function compilerDirectoryExists(path) { traceHost("compilerDirectoryExists"); return dirs.has(pathFor(path)); }
+
+export function compilerDirectoryEntries(path) {
+  const k = pathFor(path);
+  const workspace = resolve(root, ".semctx");
+  const git = resolve(root, ".git");
+  if (k !== root && !k.startsWith(root + sep) || k === workspace || k.startsWith(workspace + sep)
+      || k === git || k.startsWith(git + sep)) {
+    return refuseHost("typescript.System unretained directory enumeration: " + k);
+  }
+  traceHost("typescript.System.directoryEntries");
+  const entries = { files: [], directories: [] };
+  if (!dirs.has(k)) return entries;
+  for (const name of files.keys()) if (dirname(name) === k) entries.files.push(basename(name));
+  for (const name of dirs) if (name !== k && dirname(name) === k) entries.directories.push(basename(name));
+  entries.files.sort();
+  entries.directories.sort();
+  return entries;
+}
