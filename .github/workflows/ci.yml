@@ -359,9 +359,15 @@ jobs:
         run: |
           cargo test --locked --manifest-path rust/index-write/Cargo.toml --features anchored-first --lib --test windows_first_index
           bun scripts/prove-native-python-index.ts
-      - name: Prove the Windows Python first record preview
+      - name: Prove the installed Windows Python first record preview
         if: runner.os == 'Windows'
-        run: bun scripts/prove-windows-python-first-record.ts
+        run: |
+          npm_probe="$RUNNER_TEMP/semctx-selector-npm"
+          mkdir "$npm_probe"
+          printf '%s\n' '{"private":true,"scripts":{"npm-cli-path":"node -p process.env.npm_execpath"}}' > "$npm_probe/package.json"
+          npm_cli=$(npm --prefix "$npm_probe" run --silent npm-cli-path)
+          printf '%s\n' "$npm_cli" > "$npm_probe/cli-path"
+          bun scripts/prove-windows-python-first-record.ts --npm-installed "$npm_cli"
       - name: Fetch locked inputs for the offline TypeScript SDK build
         if: ${{ !matrix.intelSelectorOnly }}
         run: |
@@ -408,10 +414,7 @@ jobs:
           [[ ${#packages[@]} == 1 && -f "${packages[0]}/package.json" ]]
           bun scripts/smoke-native-preview.ts "${packages[0]}" --typescript --npm-installed
           if [[ "$RUNNER_OS" == Windows && "$RUNNER_ARCH" == X64 ]]; then
-            npm_probe="$RUNNER_TEMP/semctx-selector-npm"
-            mkdir "$npm_probe"
-            printf '%s\n' '{"private":true,"scripts":{"npm-cli-path":"node -p process.env.npm_execpath"}}' > "$npm_probe/package.json"
-            npm_cli=$(npm --prefix "$npm_probe" run --silent npm-cli-path)
+            npm_cli=$(cat "$RUNNER_TEMP/semctx-selector-npm/cli-path")
             bun scripts/check-installed-native-preview-selector.ts "$preview" "$npm_cli"
           elif [[ "$RUNNER_OS" == Linux && ( "$RUNNER_ARCH" == X64 || "$RUNNER_ARCH" == ARM64 ) ]] ||
                [[ "$RUNNER_OS" == macOS && "$RUNNER_ARCH" == ARM64 ]]; then
@@ -490,7 +493,7 @@ jobs:
           bun rust/app/tests/typescript-verify-range-preview-witness.mjs "$installed/node_modules/semctx-private-legacy-typescript-status/semctx"
           bun rust/app/tests/typescript-prior-evidence-preview-witness.mjs "$installed/node_modules/semctx-private-legacy-typescript-status/semctx"
       - name: Compare retained TypeScript compiler inputs on Windows
-        if: runner.os == 'Windows'
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
         run: |
           witness_target="$RUNNER_TEMP/semctx-windows-typescript-capture"
           cargo build --locked --manifest-path rust/legacy-typescript-preview/Cargo.toml --features windows-capture-witness --example windows-capture-witness --target x86_64-pc-windows-msvc --target-dir "$witness_target"

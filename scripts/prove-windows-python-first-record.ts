@@ -1,15 +1,17 @@
 import { Database } from "bun:sqlite";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { serializeControlReport } from "../packages/control-model/src/canonical";
 import { digestCanonical } from "../packages/plane-a-internal/src/index";
 import { cargoExecutable, preparePinnedPythonAssets, runPinnedPythonBuild } from "./native-python-assets";
 
 assert.equal(process.platform, "win32", "expected a native Windows host");
-assert.equal(process.argv.length, 2, "usage: bun scripts/prove-windows-python-first-record.ts");
+const [mode, npmCli, ...extra] = process.argv.slice(2);
+assert(mode === undefined || (mode === "--npm-installed" && npmCli !== undefined && isAbsolute(npmCli) && extra.length === 0),
+  "usage: bun scripts/prove-windows-python-first-record.ts [--npm-installed <absolute npm-cli.js>]");
 const source = resolve(import.meta.dir, "..");
 const host = "x86_64-pc-windows-msvc";
 assert.match(runPinnedPythonBuild(["rustc", "-vV"], source), /^host: x86_64-pc-windows-msvc$/mu);
@@ -21,6 +23,36 @@ const statePath = join(workspace, "verification-state.json");
 const manifest = "rust/app/Cargo.toml";
 const features = "native-only,python-index-windows-first-record-proof";
 const expectedFiles = ["config.json", "semctx.db", "verification-state.json"];
+
+function installProofBinary(binary: string, notice: string, npm: string) {
+  const name = "semctx-native-preview-win32-x64";
+  const member = "semctx.exe";
+  const preview = join(scratch, "archive input");
+  const consumer = join(scratch, "npm consumer");
+  mkdirSync(preview);
+  mkdirSync(consumer);
+  copyFileSync(binary, join(preview, member));
+  copyFileSync(join(source, "LICENSE"), join(preview, "LICENSE"));
+  writeFileSync(join(preview, "NOTICE"), notice);
+  writeFileSync(join(preview, "package.json"), JSON.stringify({
+    name, version: "0.0.0", private: true, license: "Apache-2.0",
+    os: ["win32"], cpu: ["x64"], files: [member, "LICENSE", "NOTICE"], bin: { semctx: member },
+  }));
+  const node = Bun.which("node");
+  assert(node && lstatSync(npm).isFile(), "expected Node and an ordinary npm CLI file");
+  const pack = runPinnedPythonBuild([node, npm, "pack", "--offline", "--ignore-scripts", "--json",
+    "--pack-destination", consumer, preview], source);
+  writeFileSync(join(consumer, "npm-pack.json"), pack);
+  runPinnedPythonBuild([process.execPath, join(source, "scripts", "prepare-preview-consumer.ts"),
+    "native", preview, consumer], source);
+  const archive = join(consumer, name + "-0.0.0.tgz");
+  const archiveHash = createHash("sha512").update(readFileSync(archive)).digest("hex");
+  runPinnedPythonBuild([node, npm, "ci", "--offline", "--ignore-scripts", "--no-audit", "--no-fund"], consumer);
+  const installed = join(consumer, "node_modules", name, member);
+  assert(lstatSync(installed).isFile());
+  assert.deepEqual(readFileSync(installed), readFileSync(binary), "npm changed the native proof executable");
+  return { installed, archive, archiveHash };
+}
 
 function record(value: unknown): Record<string, unknown> {
   assert(value !== null && typeof value === "object" && !Array.isArray(value));
@@ -46,7 +78,9 @@ try {
     "--features", features, "--target", host, "--target-dir", join(scratch, "target"),
     "--bin", "semctx", "--message-format=json-render-diagnostics",
   ], source, { ...process.env, SEMCTX_PINNED_LEZER_BUILD_INPUT: producer.input });
-  const native = cargoExecutable(buildJson, producer.packageId, "semctx", "bin");
+  const binary = cargoExecutable(buildJson, producer.packageId, "semctx", "bin");
+  const installation = npmCli === undefined ? undefined : installProofBinary(binary, producer.notice, npmCli);
+  const native = installation?.installed ?? binary;
   const git = Bun.which("git");
   assert(git !== null);
   const gitPath = dirname(git);
@@ -174,6 +208,11 @@ try {
   assert.equal(readFileSync(statePath, "utf8"), baseline);
   assert.deepEqual(readdirSync(workspace).sort(), expectedFiles);
   console.log("Windows Python verified-read parity and immutable refusals passed");
+  if (installation) {
+    assert.equal(createHash("sha512").update(readFileSync(installation.archive)).digest("hex"), installation.archiveHash);
+    assert.deepEqual(readFileSync(installation.installed), readFileSync(binary));
+    console.log("Windows Python private npm evidence preserved exact archive and executable bytes");
+  }
 } finally {
   rmSync(scratch, { recursive: true, force: true });
 }
