@@ -1,3 +1,4 @@
+import { HandoffCapsuleSchema } from "@semantic-context/semantic-engine";
 import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import assert from "node:assert/strict";
@@ -43,7 +44,7 @@ try {
   writeFileSync(join(semantic, "evidence.sem"), "evidence evidence.fixture.account\n  statement: Fixture verifies identity\n  status: tested\n");
   if (scenario !== "empty" && scenario !== "catalogue") {
     run(process.execPath, cli, "change", "open", "fixture", "--statement", "Account identity",
-      "--requires", "evidence.fixture.account", "--requires", "evidence.fixture.unconfirmed",
+      "--requires", "evidence.fixture.account,evidence.fixture.unconfirmed",
       "--preserves", "invariant.fixture.identity", "--json");
     run(process.execPath, cli, "semantic", "handoff", "--note", "Restore café context", "--json");
     if (scenario === "numeric-version") {
@@ -87,11 +88,22 @@ try {
       console.log(JSON.stringify((await client.listTools()).tools.filter(({ name }) => name === "semctx_resume")));
     } else {
       const response = await client.callTool({ name: "semctx_resume", arguments: { repositoryRoot: directory } });
-      if (binary !== undefined && scenario === "active-without-handoff") {
-        assert.equal(response.isError, true);
-        assert.equal(response.structuredContent, undefined);
+      if (scenario === "active-without-handoff") {
+        assert.notEqual(response.isError, true);
+        const capsule = HandoffCapsuleSchema.parse(response.structuredContent);
+        assert.equal(capsule.activeChangeId, "change.fixture");
+        assert.deepEqual(capsule.proofsObtained, ["evidence.fixture.account"]);
+        assert.deepEqual(capsule.pendingProofs, ["evidence.fixture.unconfirmed"]);
+        assert.equal(response.content[0]?.type, "text");
+        const block = response.content[0];
+        assert.ok(block?.type === "text");
+        assert.deepEqual(JSON.parse(block.text), response.structuredContent);
+        const { createdAt } = capsule;
+        assert.match(createdAt, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+        console.log(JSON.stringify(response).replaceAll(createdAt, "<createdAt>"));
+      } else {
+        console.log(JSON.stringify(response).replaceAll(directory, "<fixture-root>"));
       }
-      console.log(JSON.stringify(response).replaceAll(directory, "<fixture-root>"));
     }
   } finally { await client.close(); }
   assert.deepEqual(snapshot(directory), before);

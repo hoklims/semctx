@@ -47,7 +47,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<String> {
     let root = Path::new(root);
     let capsule = match read(root).ok()? {
         Some(capsule) => capsule,
-        None => rebuild_active_capsule(root)?,
+        None => rebuild_active_capsule(root, &ObservedModel::read(root).ok()?)?,
     };
     if json {
         return serde_json::to_string_pretty(&capsule).ok();
@@ -55,8 +55,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<String> {
     render(&capsule)
 }
 
-fn rebuild_active_capsule(root: &Path) -> Option<Value> {
-    let observed = ObservedModel::read(root).ok()?;
+fn rebuild_active_capsule(root: &Path, observed: &ObservedModel) -> Option<Value> {
     let change = observed.active_change()?;
     let nodes = &observed.model.nodes;
     let (obtained, pending): (Vec<_>, Vec<_>) =
@@ -129,10 +128,11 @@ pub(crate) fn mcp_report(root: &Path) -> Option<Value> {
                 Ok(model) => model,
                 Err(error) => return error.report(),
             };
-            (!observed.has_active_change()
-                && observed.still_matches(root)
-                && matches!(read_handoff(root), Ok(None)))
-            .then(|| json!({"message":"no handoff on record and no active change to resume"}))
+            if observed.has_active_change() {
+                return rebuild_active_capsule(root, &observed);
+            }
+            (observed.still_matches(root) && matches!(read_handoff(root), Ok(None)))
+                .then(|| json!({"message":"no handoff on record and no active change to resume"}))
         }
         Err(HandoffReadError::InvalidEntry) => Some(json!({"readinessError":"CONFIG_INVALID"})),
         Err(HandoffReadError::Unsupported) => None,
