@@ -7,7 +7,7 @@ mod python;
 mod range;
 
 #[cfg(all(unix, feature = "python-index-first-record-preview"))]
-pub(crate) use python::record_current as record_first_python_verification;
+pub(crate) use python::record_current as record_python_index_verification;
 
 use crate::{index_read, index_record};
 use semctx_cli_args::parse_args;

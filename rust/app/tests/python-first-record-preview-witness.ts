@@ -25,10 +25,10 @@ gitEnv["GIT_CONFIG_GLOBAL"] = join(temporary, "gitconfig");
 gitEnv["GIT_CONFIG_NOSYSTEM"] = "1";
 
 function call(command: string[], env: Record<string, string | undefined>, code: number) {
-  const result = Bun.spawnSync(command, { cwd: root, env });
+  const result = Bun.spawnSync(command, { cwd: root, env, timeout: 30_000 });
   const stdout = result.stdout.toString();
   const stderr = result.stderr.toString();
-  assert.equal(result.exitCode, code, stderr + stdout);
+  assert.equal(result.exitCode, code, `${command.slice(1).join(" ")}\n${stderr}${stdout}`);
   return { stdout, stderr };
 }
 

@@ -10,7 +10,7 @@ use semctx_index_publication::{
     prepare_publication,
 };
 use semctx_index_write::{
-    FirstIndexWorkspace, IndexSnapshot, SCHEMA_VERSION, capture_index_generation,
+    FirstIndexWorkspace, IndexGeneration, IndexSnapshot, SCHEMA_VERSION, capture_index_generation,
 };
 use semctx_python_extract::{python_index_config, python_index_inputs};
 use semctx_sql_index::PreparedIndex;
@@ -21,6 +21,9 @@ use sha2::{Digest, Sha256};
 const FORMAT: &[time::format_description::BorrowedFormatItem<'static>] = time::macros::format_description!(
     "[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond digits:3]Z"
 );
+
+const FIRST_INDEX_LAYOUT_REFUSAL: &str =
+    "first Python index requires workspace containing only config.json";
 
 pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     let args: Vec<_> = args.iter().map(|arg| arg.to_str()).collect::<Option<_>>()?;
@@ -99,15 +102,41 @@ fn recover_first(anchor: &FirstIndexWorkspace, json: bool) -> i32 {
         Ok(_) => return refuse("first Python evidence requires a clean working tree"),
         Err(error) => return refuse(&error.to_string()),
     };
-    let mut payload = match write(anchor) {
+    let existing = match fs::symlink_metadata(root.join(".semctx/semctx.db")) {
+        Ok(_) => true,
+        Err(error) if error.kind() == ErrorKind::NotFound => false,
+        Err(error) => return refuse(&error.to_string()),
+    };
+    if existing {
+        return match recover_prior(anchor, &before) {
+            Ok((payload, verification)) => finish_recovery(root, payload, Ok(verification), json),
+            Err(PriorRecoveryError::BeforeRebuild(error)) => refuse(&error.to_string()),
+            Err(PriorRecoveryError::AfterRebuild(error)) => {
+                super::index_record::Outcome::Rebuilt(error.to_string()).write()
+            }
+        };
+    }
+    let payload = match write(anchor) {
         Ok(payload) => payload,
         Err(error) => return refuse(&error.to_string()),
     };
-    match super::verify_clean::record_first_python_verification(
+    let computed = super::verify_clean::record_python_index_verification(
         anchor,
         &before,
         Some(&payload["freshnessSeal"]),
-    ) {
+        None,
+    );
+    finish_recovery(root, payload, computed, json)
+}
+
+#[cfg(all(unix, feature = "python-index-first-record-preview"))]
+fn finish_recovery(
+    root: &Path,
+    mut payload: Value,
+    computed: Result<semctx_verify_diff::LegacyVerification, Box<dyn Error>>,
+    json: bool,
+) -> i32 {
+    match computed {
         Ok(computation) => {
             payload["verification"] = json!({"recorded":true, "report":computation.report});
             super::index_record::Outcome::Recorded {
@@ -119,6 +148,187 @@ fn recover_first(anchor: &FirstIndexWorkspace, json: bool) -> i32 {
         }
         Err(error) => super::index_record::Outcome::Rebuilt(error.to_string()).write(),
     }
+}
+
+#[cfg(all(unix, feature = "python-index-first-record-preview"))]
+enum PriorRecoveryError {
+    BeforeRebuild(Box<dyn Error>),
+    AfterRebuild(Box<dyn Error>),
+}
+
+#[cfg(all(unix, feature = "python-index-first-record-preview"))]
+fn recover_prior(
+    anchor: &FirstIndexWorkspace,
+    before: &(Value, Vec<u8>),
+) -> Result<(Value, semctx_verify_diff::LegacyVerification), PriorRecoveryError> {
+    use PriorRecoveryError::{AfterRebuild, BeforeRebuild};
+    let root = anchor.root_path();
+    let rebuild = || -> Result<_, Box<dyn Error>> {
+        let prior = semctx_verification_state_native::capture_baseline(root)?;
+        let replacement = prepare_replacement(root, before)?;
+        require_previous_clean_index(root, &prior, before, &replacement)?;
+        let payload = replacement.publish(anchor, before, || {
+            semctx_verification_state_native::capture_baseline(root)
+                .is_ok_and(|current| current.bytes() == prior.bytes())
+        })?;
+        Ok((payload, prior))
+    };
+    let (payload, prior) = rebuild().map_err(BeforeRebuild)?;
+    let computation = super::verify_clean::record_python_index_verification(
+        anchor,
+        before,
+        Some(&payload["freshnessSeal"]),
+        Some(&prior),
+    )
+    .map_err(AfterRebuild)?;
+    Ok((payload, computation))
+}
+
+#[cfg(all(unix, feature = "python-index-first-record-preview"))]
+fn require_previous_clean_index(
+    root: &Path,
+    prior: &semctx_verification_state_native::PriorBaseline,
+    before: &(Value, Vec<u8>),
+    replacement: &IndexReplacement,
+) -> Result<(), Box<dyn Error>> {
+    use semctx_canonical::digest_canonical;
+    use semctx_verification_state_native::reconstruct_clean_commit_git_state;
+    let state: Value = serde_json::from_slice(prior.bytes())?;
+    let old = state["headCommit"].as_str().ok_or("prior HEAD missing")?;
+    let head = before.0["headCommit"]
+        .as_str()
+        .ok_or("current HEAD missing")?;
+    if old == head {
+        return Err(FIRST_INDEX_LAYOUT_REFUSAL.into());
+    }
+    let commit = git_bytes(root, &["cat-file", "commit", head])?;
+    let mut headers = commit.split(|byte| *byte == b'\n');
+    if !headers
+        .next()
+        .is_some_and(|tree| tree.starts_with(b"tree "))
+        || headers
+            .next()
+            .and_then(|line| line.strip_prefix(b"parent "))
+            != Some(old.as_bytes())
+        || headers
+            .take_while(|line| !line.is_empty())
+            .any(|line| line.starts_with(b"parent "))
+    {
+        return Err("Python recovery requires the recorded immediate single parent".into());
+    }
+    let historical = reconstruct_clean_commit_git_state(root, old)?;
+    let expected_fields = historical
+        .as_object()
+        .ok_or("invalid reconstructed clean parent state")?;
+    if expected_fields
+        .iter()
+        .any(|(field, value)| state[field] != *value)
+        || state["contentStateHash"] == before.0["contentStateHash"]
+        || state["repositoryStateHash"] == before.0["repositoryStateHash"]
+    {
+        return Err("prior Python baseline does not bind the clean parent".into());
+    }
+    let index = replacement.prior.metadata();
+    let control: semctx_index_publication::IndexedInputs = serde_json::from_str(
+        index
+            .get("control_index_snapshot_v1")
+            .ok_or("missing prior control index")?,
+    )?;
+    let plane: Value = serde_json::from_str(
+        index
+            .get("plane_a_index_snapshot_v1")
+            .ok_or("missing prior Plane A snapshot")?,
+    )?;
+    let rows = replacement.prior.raw_repository_rows()?;
+    let prior_snapshot = semctx_index_snapshot::IndexHealthSnapshot {
+        plane_a_index_snapshot: index.get("plane_a_index_snapshot_v1").cloned(),
+        control_index_snapshot: index.get("control_index_snapshot_v1").cloned(),
+        unresolved_reference_index: index.get("plane_a_unresolved_reference_index_v1").cloned(),
+        observed_hunk_index: index.get("control_observed_hunks_v1").cloned(),
+        attestation_index: None,
+        schema_version: index.get("schema_version").cloned(),
+        nodes: rows.nodes,
+        edges: rows.edges,
+        evidence: rows.evidence,
+        claims: rows.claims,
+    };
+    let prior_facts = semctx_index_snapshot::decode_index_facts(prior_snapshot)?;
+    let graph_hash = semctx_index_publication::repository_facts_hash(&prior_facts)?;
+    let same_empty_scope = |key| -> Result<bool, Box<dyn Error>> {
+        let old: Value =
+            serde_json::from_str(index.get(key).ok_or("missing prior index metadata")?)?;
+        let current: Value = serde_json::from_str(
+            replacement
+                .snapshot
+                .metadata
+                .get(key)
+                .ok_or("missing rebuilt index metadata")?,
+        )?;
+        Ok(old == current)
+    };
+    let prior_ledger = plane["sidecar"]["discoveryLedger"]
+        .as_array()
+        .ok_or("invalid prior discovery ledger")?;
+    let fresh = &replacement.report["freshnessSeal"];
+    let sidecar = &replacement.observed.analyzed["sidecar"];
+    if index.get("indexed_commit").map(String::as_str) != Some(old)
+        || index.get("indexed_at") != Some(&control.captured_at)
+        || index.get("indexed_repository_graph_hash") != Some(&graph_hash)
+        || graph_hash != control.inputs.repository_graph_hash
+        || plane["repositoryGraphHash"] != graph_hash
+        || !same_empty_scope("control_observed_hunks_v1")?
+        || !same_empty_scope("plane_a_unresolved_reference_index_v1")?
+        || plane["sidecar"]["producerConfigurationDigest"] != sidecar["producerConfigurationDigest"]
+        || plane["sidecar"]["factSchemaDigest"] != sidecar["factSchemaDigest"]
+        || control.schema_version != 2
+        || control.attestation_set_hash.is_some()
+        || control.inputs.head_commit != old
+        || control.inputs.repository_root != fresh["repositoryRoot"]
+        || control.inputs.working_diff_hash.as_deref() != fresh["workingDiffHash"].as_str()
+        || control.inputs.tool_version != fresh["toolVersion"]
+        || digest_canonical(&plane)? != control.inputs.plane_a_index_snapshot_hash
+        || prior_ledger.iter().any(|row| {
+            row["selectionDecision"] == "selected" && row["scope"]["language"] != "python"
+        })
+    {
+        return Err("prior index is outside the clean Python recovery scope".into());
+    }
+    let patch = git_bytes(
+        root,
+        &[
+            "diff",
+            "--relative",
+            "--unified=0",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-renames",
+            old,
+            head,
+            "--",
+        ],
+    )?;
+    let paths = semctx_verify_diff::legacy_changed_files(&patch)?;
+    if paths.is_empty()
+        || paths.iter().any(|path| {
+            !path.ends_with(".py")
+                || !prior_ledger.iter().any(|row| {
+                    row["selectionDecision"] == "selected"
+                        && row["scope"]["selectedPaths"] == json!([path])
+                        && row["selectedProducer"]["identity"]
+                            == "@semantic-context/python-analyzer"
+                })
+        })
+    {
+        return Err("Python recovery requires insertions to existing selected Python files".into());
+    }
+    semctx_verify_diff::compute_verified_python_diff(
+        &patch,
+        &replacement.observed.analyzed["rows"],
+        &replacement.observed.configuration()?,
+        &[],
+    )?;
+    Ok(())
 }
 
 fn refuse(message: &str) -> i32 {
@@ -139,7 +349,7 @@ fn layout(root: &Path, staging: Option<&Path>) -> Result<(), Box<dyn Error>> {
         })
         .collect::<Result<Vec<_>, _>>()?;
     if !matches!(names.as_slice(), [name] if name == "config.json") {
-        return Err("first Python index requires workspace containing only config.json".into());
+        return Err(FIRST_INDEX_LAYOUT_REFUSAL.into());
     }
     if !fs::symlink_metadata(root.join(".gitmodules"))
         .is_err_and(|error| error.kind() == ErrorKind::NotFound)
@@ -423,6 +633,47 @@ fn rewrite(anchor: &FirstIndexWorkspace) -> Result<(Value, bool), Box<dyn Error>
     let baseline = super::index_record::Baseline::capture(root)
         .ok_or("verification baseline is outside the Python preview")?;
     let before = semctx_verification_state_native::capture_recordable_git_observation(root)?;
+    let replacement = prepare_replacement(root, &before)?;
+    let report = replacement.publish(anchor, &before, || baseline.still_matches(root))?;
+    Ok((report, baseline.is_stale(&before.0)))
+}
+
+struct IndexReplacement {
+    prior: IndexGeneration,
+    observed: InputObservation,
+    report: Value,
+    snapshot: IndexSnapshot,
+}
+
+impl IndexReplacement {
+    fn publish(
+        self,
+        anchor: &FirstIndexWorkspace,
+        before: &(Value, Vec<u8>),
+        baseline_matches: impl FnOnce() -> bool,
+    ) -> Result<Value, Box<dyn Error>> {
+        let root = anchor.root_path();
+        anchor.replace_existing_if(&self.prior, &self.snapshot, || {
+            self.observed.revalidate(root)?;
+            if &semctx_verification_state_native::capture_recordable_git_observation(root)?
+                != before
+            {
+                return Err("Git changed before Python index replacement".into());
+            }
+            self.observed.revalidate_local(root)?;
+            if !baseline_matches() {
+                return Err("verification baseline changed before Python index replacement".into());
+            }
+            Ok(())
+        })?;
+        Ok(self.report)
+    }
+}
+
+fn prepare_replacement(
+    root: &Path,
+    before: &(Value, Vec<u8>),
+) -> Result<IndexReplacement, Box<dyn Error>> {
     if !before.1.is_empty() {
         return Err("Python re-index requires a clean working tree".into());
     }
@@ -450,18 +701,12 @@ fn rewrite(anchor: &FirstIndexWorkspace) -> Result<(Value, bool), Box<dyn Error>
     {
         return Err("existing Python index metadata is outside the preview".into());
     }
-    anchor.replace_existing_if(&prior, &snapshot, || {
-        observed.revalidate(root)?;
-        if semctx_verification_state_native::capture_recordable_git_observation(root)? != before {
-            return Err("Git changed before Python index replacement".into());
-        }
-        observed.revalidate_local(root)?;
-        if !baseline.still_matches(root) {
-            return Err("verification baseline changed before Python index replacement".into());
-        }
-        Ok(())
-    })?;
-    Ok((report, baseline.is_stale(&before.0)))
+    Ok(IndexReplacement {
+        prior,
+        observed,
+        report,
+        snapshot,
+    })
 }
 
 fn prepare(root: &Path) -> Result<(InputObservation, Value, IndexSnapshot), Box<dyn Error>> {

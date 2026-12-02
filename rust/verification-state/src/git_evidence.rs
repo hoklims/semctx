@@ -463,7 +463,7 @@ pub fn capture_staged_git_state(root: &Path) -> io::Result<Value> {
     capture_git_state(root, ExpectedWorktree::Staged).map(|(state, _)| state)
 }
 
-pub fn capture_commit_tree_hash(root: &Path, object: &str) -> io::Result<String> {
+fn local_commit_tree(root: &Path, object: &str) -> io::Result<(std::path::PathBuf, String)> {
     if !matches!(object.len(), 40 | 64) || !oid(object, object.len()) {
         return Err(refuse("invalid Git commit object id"));
     }
@@ -483,10 +483,51 @@ pub fn capture_commit_tree_hash(root: &Path, object: &str) -> io::Result<String>
         return Err(refuse("Git object is not a commit"));
     }
     let tree = git(&root, &["ls-tree", "-r", "-z", "--full-tree", object])?;
+    Ok((root, tree))
+}
+
+pub fn capture_commit_tree_hash(root: &Path, object: &str) -> io::Result<String> {
+    let (root, tree) = local_commit_tree(root, object)?;
+    let width = object.len();
     let mut hash = framed("semctx:verification-repository-state:v1");
     for entry in entries(&tree, true, width)? {
         frame_entry(&mut hash, &entry, entry.object);
     }
     require_no_replacement_refs(&root)?;
     Ok(finish(hash))
+}
+
+pub fn reconstruct_clean_commit_git_state(root: &Path, object: &str) -> io::Result<Value> {
+    let (root, tree) = local_commit_tree(root, object)?;
+    let mut remaining = MAX_CAPTURE_BYTES;
+    let mut content = framed("semctx:verification-content-state:v1");
+    let mut repository = framed("semctx:verification-repository-state:v1");
+    for entry in entries(&tree, true, object.len())? {
+        let bytes = semctx_git_observation::read_local_git_blob(
+            &root,
+            entry.object,
+            remaining as usize + 1,
+        )?;
+        remaining = remaining
+            .checked_sub(bytes.len() as u64)
+            .ok_or_else(|| refuse("historical Git content exceeds the capture limit"))?;
+        frame(&mut content, "path", entry.path);
+        frame(&mut content, "mode", entry.mode);
+        frame(&mut content, "kind", "file");
+        frame(&mut content, "content", bytes);
+        frame_entry(&mut repository, &entry, entry.object);
+    }
+    require_no_replacement_refs(&root)?;
+    let mut working = framed("semctx:verification-working-state:v1");
+    frame(&mut working, "tracked-diff", []);
+    let tree_hash = finish(repository);
+    Ok(json!({
+        "headCommit": object,
+        "analyzedSourceHash": fingerprint_verification_source(object, &[]),
+        "workingStateHash": finish(working),
+        "contentStateHash": finish(content),
+        "repositoryStateHash": tree_hash,
+        "indexStateHash": tree_hash,
+        "headTreeHash": tree_hash,
+    }))
 }

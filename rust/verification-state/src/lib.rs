@@ -227,4 +227,4 @@ fn publish_first_bytes_in_workspace(
     Ok(FirstPublication { cleanup })
 }
 
-pub use git_evidence::fingerprint_verification_source;
+pub use git_evidence::{fingerprint_verification_source, reconstruct_clean_commit_git_state};

@@ -112,10 +112,85 @@ pub(crate) fn record_current(
     anchor: &semctx_index_write::FirstIndexWorkspace,
     before: &(Value, Vec<u8>),
     recovered_seal: Option<&Value>,
+    prior: Option<&semctx_verification_state_native::PriorBaseline>,
 ) -> Result<semctx_verify_diff::LegacyVerification, Box<dyn std::error::Error>> {
+    if let Some(prior) = prior {
+        let seal = recovered_seal.ok_or("prior Python recovery requires a rebuilt index seal")?;
+        let prepared = prepare_prior_record(anchor, before, seal, prior)?;
+        anchor.current_workspace()?;
+        semctx_verification_state_native::replace_baseline(
+            anchor.root_path(),
+            prior,
+            &prepared.input,
+        )?;
+        return Ok(prepared.verification);
+    }
     let prepared = prepare_record(anchor, before, recovered_seal, None)?;
     publish_prepared(anchor, &prepared.input)?;
     Ok(prepared.verification)
+}
+
+#[cfg(feature = "python-index-first-record-preview")]
+fn prepare_prior_record(
+    anchor: &semctx_index_write::FirstIndexWorkspace,
+    before: &(Value, Vec<u8>),
+    rebuilt_seal: &Value,
+    prior: &semctx_verification_state_native::PriorBaseline,
+) -> Result<PreparedRecord, Box<dyn std::error::Error>> {
+    use base64::Engine as _;
+    use semctx_canonical::digest_canonical;
+    let root = anchor.root_path();
+    if !before.1.is_empty() {
+        return Err("Python recovery requires a clean working tree".into());
+    }
+    let version = index_read::tool_version().ok_or("missing application version")?;
+    let time = rebuilt_seal["indexedAt"]
+        .as_str()
+        .ok_or("missing rebuilt index time")?;
+    let (expected, observed) = super::super::index_python::reconstruct(root, time, &version)?;
+    if observed.git != before.0 || expected.seal != *rebuilt_seal {
+        return Err("the Python inputs changed before recovery verification".into());
+    }
+    let check_lifecycle = || -> Result<String, Box<dyn std::error::Error>> {
+        let baseline = semctx_verification_state_native::capture_baseline(root)?;
+        if baseline.bytes() != prior.bytes() {
+            return Err("prior Python verification baseline changed during recovery".into());
+        }
+        let state: Value = serde_json::from_slice(baseline.bytes())?;
+        if state["contentStateHash"] == before.0["contentStateHash"]
+            || state["repositoryStateHash"] == before.0["repositoryStateHash"]
+        {
+            return Err("the scoped Python recovery baseline is not stale".into());
+        }
+        let semantic = semctx_index_publication::observe_empty_model(root)
+            .map_err(|_| "unsupported semantic inputs")?;
+        let bytes = base64::engine::general_purpose::STANDARD.encode(baseline.bytes());
+        let baseline = digest_canonical(&json!({
+            "kind": "verification_baseline_observation_v1", "status": "stale", "bytes": bytes
+        }))?;
+        let lifecycle = digest_canonical(&json!({
+            "pointer": {"state": "missing", "diagnostics": []}, "baseline": baseline
+        }))?;
+        Ok(digest_canonical(
+            &json!({"semanticModelHash": semantic, "lifecycleInputHash": lifecycle}),
+        )?)
+    };
+    let lifecycle = check_lifecycle()?;
+    let indexed = super::super::index_record::check_rebuilt_index(root, &expected)?;
+    let computation =
+        compute_verified_python_diff(&before.1, &indexed, &observed.configuration()?, &[])?;
+    observed.revalidate(root)?;
+    finish_record(root, before, Some(rebuilt_seal), computation, || {
+        observed.revalidate_local(root)?;
+        if check_lifecycle()? != lifecycle
+            || super::super::index_record::check_rebuilt_index(root, &expected)? != indexed
+        {
+            return Err(
+                "the rebuilt Python index or stale lifecycle inputs changed during recovery".into(),
+            );
+        }
+        Ok(())
+    })
 }
 
 #[cfg(feature = "python-index-first-record-preview")]
@@ -133,10 +208,6 @@ fn prepare_record(
     recovered_seal: Option<&Value>,
     incumbent: Option<&semctx_verification_state_native::PriorBaseline>,
 ) -> Result<PreparedRecord, Box<dyn std::error::Error>> {
-    use semctx_verification_state_native::{
-        capture_recordable_git_observation, fingerprint_verification_source,
-    };
-
     let root = anchor.root_path();
     if !before.1.is_empty() {
         return Err("first Python evidence requires a clean working tree".into());
@@ -157,11 +228,27 @@ fn prepare_record(
     if indexed != index_read::observe_python_index(root, &version)? {
         return Err("the verified Python rows, registry or semantic inputs changed".into());
     }
+    finish_record(root, before, recovered_seal, computation, || {
+        indexed.inputs.revalidate_local(root)
+    })
+}
+
+#[cfg(feature = "python-index-first-record-preview")]
+fn finish_record(
+    root: &Path,
+    before: &(Value, Vec<u8>),
+    recovered_seal: Option<&Value>,
+    computation: semctx_verify_diff::LegacyVerification,
+    revalidate_local: impl FnOnce() -> Result<(), Box<dyn std::error::Error>>,
+) -> Result<PreparedRecord, Box<dyn std::error::Error>> {
+    use semctx_verification_state_native::{
+        capture_recordable_git_observation, fingerprint_verification_source,
+    };
     let after = capture_recordable_git_observation(root)?;
     if before != &after {
         return Err("the analyzed Python source changed before recording".into());
     }
-    indexed.inputs.revalidate_local(root)?;
+    revalidate_local()?;
     let head = before.0["headCommit"]
         .as_str()
         .ok_or("missing verified head")?;
