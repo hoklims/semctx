@@ -179,6 +179,11 @@ async function verifySqlTaskContext(cli: string, mcp: string, temporary: string,
   initializeGit(repository, [".gitignore", sql]);
   run([cli, "index", "--record", "--json"], repository, gitPath);
   const baseline = readFileSync(state);
+  const reportPath = join(workspace, "impact-report.json");
+  const impact = run([cli, "impact", "diff", "--json"], repository, gitPath);
+  assert.equal(existsSync(reportPath), false);
+  assert.equal(run([cli, "impact", "diff", "--json", "--output", reportPath], repository, gitPath), impact);
+  assert.equal(readFileSync(reportPath, "utf8"), impact);
 
   const task = "Fix reservation capacity";
   const frame: unknown = JSON.parse(run([cli, "task", "create", "--text", task, "--json"], repository, gitPath));

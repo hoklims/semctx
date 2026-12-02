@@ -1,4 +1,4 @@
-use crate::index_read;
+use crate::{index_read, report_output};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use semctx_canonical::digest_canonical;
 use semctx_cli_args::parse_args;
@@ -8,21 +8,62 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::ffi::OsString;
 use std::fs;
-use std::io::ErrorKind;
-use std::path::Path;
+use std::io::{self, ErrorKind};
+use std::path::{Path, PathBuf};
 
-pub(crate) fn run(args: &[OsString]) -> Option<String> {
+pub(crate) enum Outcome {
+    Report(String),
+    LinkedOutput {
+        destination: PathBuf,
+        linked: PathBuf,
+    },
+    OutputFailed(io::Error),
+}
+
+impl Outcome {
+    pub(crate) fn write(self) -> i32 {
+        match self {
+            Self::Report(report) => {
+                println!("{report}");
+                0
+            }
+            Self::LinkedOutput {
+                destination,
+                linked,
+            } => {
+                let color = index_read::color_enabled();
+                let error = index_read::paint("ERROR", 31, color);
+                eprintln!(
+                    "{error} [IO_ERROR] refusing to write through an existing symlink: {}",
+                    linked.display()
+                );
+                let details = format!("{:#}", json!({"path": destination}));
+                println!("{}", index_read::paint(&details, 2, color));
+                1
+            }
+            Self::OutputFailed(error) => {
+                let label = index_read::paint("ERROR", 31, index_read::color_enabled());
+                eprintln!("{label} [IO_ERROR] failed to write impact report: {error}");
+                1
+            }
+        }
+    }
+}
+
+pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
     let utf8 = args
         .iter()
         .map(|arg| arg.to_str())
         .collect::<Option<Vec<_>>>()?;
     let args = parse_args(&utf8);
+    let output = args.flag_string("output");
     if args.positionals() != ["impact", "diff"]
         || !args.duplicate_flags().is_empty()
         || args
             .flags()
             .iter()
-            .any(|(name, _)| !matches!(*name, "json" | "format" | "root"))
+            .any(|(name, _)| !matches!(*name, "json" | "format" | "root" | "output"))
+        || output.is_some() && !cfg!(feature = "native-only")
     {
         return None;
     }
@@ -40,11 +81,34 @@ pub(crate) fn run(args: &[OsString]) -> Option<String> {
         "."
     });
     let report = observe_empty_impact(root)?;
-    if as_json {
-        serde_json::to_string_pretty(&report).ok()
+    let json = if as_json || output.is_some() {
+        Some(serde_json::to_string_pretty(&report).ok()?)
     } else {
-        render_empty_text(&report, index_read::color_enabled())
+        None
+    };
+    let stdout = if as_json {
+        json.as_ref()?.clone()
+    } else {
+        render_empty_text(&report, index_read::color_enabled())?
+    };
+    if let Some(output) = output {
+        let destination = report_output::absolute(Path::new(output)).ok()?;
+        destination.to_str()?;
+        let contents = format!("{}\n", json.as_deref()?);
+        match report_output::replace(root, &destination, contents.as_bytes()) {
+            Ok(()) => (),
+            Err(report_output::OutputError::Linked(linked)) => {
+                return Some(Outcome::LinkedOutput {
+                    destination,
+                    linked,
+                });
+            }
+            Err(report_output::OutputError::Io(error)) => {
+                return Some(Outcome::OutputFailed(error));
+            }
+        }
     }
+    Some(Outcome::Report(stdout))
 }
 
 fn render_empty_text(report: &Value, color: bool) -> Option<String> {

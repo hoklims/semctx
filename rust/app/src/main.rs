@@ -18,6 +18,7 @@ mod pre_commit;
 #[cfg(any(unix, windows))]
 mod pre_push;
 mod readiness;
+mod report_output;
 mod semantic_check;
 mod semantic_inspect;
 mod semantic_slice;
@@ -134,9 +135,8 @@ fn main() {
         process::exit(outcome.write());
     }
 
-    if let Some(report) = impact_clean::run(&args) {
-        println!("{report}");
-        return;
+    if let Some(outcome) = impact_clean::run(&args) {
+        process::exit(outcome.write());
     }
 
     if let Some(code) = task_create::run(&args) {

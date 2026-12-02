@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { Database } from "bun:sqlite";
-import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, join, resolve } from "node:path";
+import { delimiter, join, relative, resolve } from "node:path";
 
 const [, , launcher, bunFixture, flavor] = process.argv;
 assert.ok(launcher && bunFixture && (flavor === "packaged" || flavor === "source" || flavor === "native-only"));
@@ -81,6 +81,88 @@ function compareNativeText(command: string, exit: number, ...args: string[]) {
   assert.deepEqual(workspaceBytes(), before);
 }
 
+function compareImpactOutput() {
+  const relativeFile = join(".semctx", "impact report.json");
+  const file = join(root, relativeFile);
+  const external = join(temp, "report destination");
+  mkdirSync(external);
+  const outsideFile = join(external, "impact.json");
+  const unrelated = join(external, "unrelated.txt");
+  writeFileSync(unrelated, "unrelated bytes");
+  for (const [argument, destination] of [[relativeFile, file], [relative(root, outsideFile), outsideFile]] as const) {
+    const expected = reference("impact");
+    const referenceResult = reference("impact", "--output", argument);
+    assert.deepEqual(referenceResult, expected);
+    assert.equal(readFileSync(destination, "utf8"), expected.stdout);
+    const expectedMode = lstatSync(destination).mode;
+    const before = workspaceBytes(["impact report.json"]);
+    const directoryBefore = readdirSync(external).sort();
+    writeFileSync(destination, "prior durable report");
+    const old = process.platform === "win32" ? undefined : openSync(destination, "r");
+    try {
+      assert.deepEqual(nativeOnly("impact", "--output", argument), expected);
+      if (old !== undefined) assert.equal(readFileSync(old, "utf8"), "prior durable report");
+    } finally {
+      if (old !== undefined) closeSync(old);
+    }
+    assert.equal(readFileSync(destination, "utf8"), expected.stdout);
+    assert.equal(lstatSync(destination).mode, expectedMode);
+    assert.deepEqual(workspaceBytes(["impact report.json"]), before);
+    assert.deepEqual(readdirSync(external).sort(), directoryBefore);
+    assert.equal(readFileSync(unrelated, "utf8"), "unrelated bytes");
+  }
+  rmSync(file);
+  const textFlags = ["impact", "diff", "--root", root, "--output", relativeFile, "--format", "text"];
+  const expectedText = run([process.execPath, cli, ...textFlags]);
+  rmSync(file);
+  assert.deepEqual(run([native, ...textFlags], nativeEnvironment()), expectedText);
+  assert.equal(readFileSync(file, "utf8"), reference("impact").stdout);
+  rmSync(file);
+  assert.deepEqual(nativeOnly("impact", "--output"), reference("impact", "--output"));
+  assert.equal(existsSync(file), false);
+
+  const directory = join(external, "directory output");
+  mkdirSync(directory);
+  const existing = join(directory, "existing.txt");
+  writeFileSync(existing, "kept bytes");
+  const directoryBefore = readdirSync(external).sort();
+  const referenceFailure = reference("impact", "--output", directory);
+  assert.equal(referenceFailure.code, 1, referenceFailure.stderr);
+  const nativeFailure = nativeOnly("impact", "--output", directory);
+  assert.equal(nativeFailure.code, referenceFailure.code);
+  assert.equal(nativeFailure.stdout, referenceFailure.stdout);
+  assert.match(nativeFailure.stderr, /\[IO_ERROR\] failed to write impact report/);
+  assert.deepEqual(readdirSync(external).sort(), directoryBefore);
+  assert.equal(readFileSync(existing, "utf8"), "kept bytes");
+  assert.equal(readFileSync(unrelated, "utf8"), "unrelated bytes");
+
+  if (process.platform !== "win32") {
+    const linked = join(workspace, "redirect");
+    symlinkSync(external, linked, "dir");
+    for (const destination of [join(linked, "absent.json"), join(external, "linked.json"), join(workspace, "dangling.json")]) {
+      if (!destination.startsWith(linked + "/")) {
+        symlinkSync(join(external, "absent.json"), destination);
+      }
+      const expected = reference("impact", "--output", destination);
+      assert.equal(expected.code, 1, expected.stderr);
+      assert.match(expected.stderr, /refusing to write through an existing symlink/);
+      assert.deepEqual(nativeOnly("impact", "--output", destination), expected);
+      assert.equal(existsSync(join(external, "absent.json")), false);
+      if (!destination.startsWith(linked + "/")) {
+        assert.equal(lstatSync(destination).isSymbolicLink(), true);
+      }
+    }
+    const externalAlias = join(temp, "external user link");
+    symlinkSync(external, externalAlias, "dir");
+    const throughExternal = join(externalAlias, "external.json");
+    const expectedOutside = reference("impact", "--output", throughExternal);
+    assert.equal(expectedOutside.code, 0, expectedOutside.stderr);
+    rmSync(join(external, "external.json"));
+    assert.deepEqual(nativeOnly("impact", "--output", throughExternal), expectedOutside);
+    assert.equal(readFileSync(join(external, "external.json"), "utf8"), expectedOutside.stdout);
+  }
+}
+
 function compareNativeRecordedVerify(removePrior: boolean) {
   const baseline = join(workspace, "verification-state.json");
   const previous = JSON.parse(readFileSync(baseline, "utf8"));
@@ -142,6 +224,13 @@ try {
   compareNativeRead("impact", 0);
   compareNativeText("impact", 0);
   compareNativeText("impact", 0, "--format", "text", "--json");
+  if (flavor === "native-only") {
+    compareImpactOutput();
+  } else {
+    const file = join(temp, "fallback output.json");
+    assertNativeRefusal("impact", "--output", file);
+    assert.equal(existsSync(file), false);
+  }
   const baseline = join(workspace, "verification-state.json");
   const savedBaseline = readFileSync(baseline);
   rmSync(baseline);
