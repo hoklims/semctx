@@ -1,5 +1,5 @@
-use sha2::{Digest, Sha256};
-use std::io;
+#[path = "src/frozen_input.rs"]
+mod frozen_input;
 use std::path::PathBuf;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -22,16 +22,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         let path = input.join(name);
         println!("cargo:rerun-if-changed={}", path.display());
-        let meta = path.symlink_metadata()?;
-        if !meta.is_file() || meta.len() > 12 * 1024 * 1024 {
-            return Err(io::Error::other(format!("invalid pinned producer file: {name}")).into());
-        }
-        let bytes = std::fs::read(path)?;
-        if format!("{:x}", Sha256::digest(&bytes)) != expected {
-            return Err(
-                io::Error::other(format!("pinned producer digest mismatch: {name}")).into(),
-            );
-        }
+        let bytes = frozen_input::read_frozen_input(&path, expected)?;
         std::fs::write(output.join(name), bytes)?;
     }
     Ok(())
