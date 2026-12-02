@@ -11,7 +11,9 @@ assert(input && extra.length === 0, "usage: bun scripts/check-installed-native-p
 const npm = Bun.which("npm");
 const node = Bun.which("node");
 const git = Bun.which("git");
-assert(npm && node && git, "Selector witness needs Git, Node and npm");
+const ps = Bun.which("ps");
+const mkfifo = Bun.which("mkfifo");
+assert(npm && node && git && ps && mkfifo, "Selector witness needs Git, Node, npm, ps and mkfifo");
 const scratch = realpathSync(mkdtempSync(join(tmpdir(), "semctx-private-selector-")));
 const receipts = z.array(z.object({
   name: z.string(), version: z.string(), filename: z.string(), integrity: z.string(),
@@ -126,6 +128,11 @@ try {
   const mcp = observe([join(installed, ".bin", "semctx-mcp")], root, env, inputLine);
   assert.deepEqual(mcp, observe([join(payload, "semctx-mcp")], root, env, inputLine));
   z.object({ result: z.object({ protocolVersion: z.literal("2025-11-25") }) }).parse(JSON.parse(mcp.stdout));
+  pass([
+    node, join(import.meta.dir, "check-native-selector-cancellation.mjs"),
+    process.execPath, join(import.meta.dir, "../packages/mcp-server/src/index.ts"),
+    join(payload, "semctx-mcp"), join(installed, ".bin", "semctx-mcp"), root, ps, mkfifo,
+  ], root, env);
   assert.deepEqual(bytes(), before);
 } finally {
   rmSync(scratch, { recursive: true, force: true });

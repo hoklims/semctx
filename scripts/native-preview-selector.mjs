@@ -40,14 +40,29 @@ function resolveExecutable(tool) {
 }
 
 export function launch(tool) {
+  let child;
+  const forwardTerminate = () => child?.kill("SIGTERM");
+  const forwardInterrupt = () => child?.kill("SIGINT");
+  const stopForwarding = () => {
+    process.off("SIGTERM", forwardTerminate);
+    process.off("SIGINT", forwardInterrupt);
+  };
   try {
-    const child = spawn(resolveExecutable(tool), process.argv.slice(2), { stdio: "inherit", shell: false });
-    child.on("error", failure);
-    child.on("exit", (code, signal) => {
+    const executable = resolveExecutable(tool);
+    process.on("SIGTERM", forwardTerminate);
+    process.on("SIGINT", forwardInterrupt);
+    child = spawn(executable, process.argv.slice(2), { stdio: "inherit", shell: false });
+    child.once("error", (error) => {
+      stopForwarding();
+      failure(error);
+    });
+    child.once("exit", (code, signal) => {
+      stopForwarding();
       if (signal) process.kill(process.pid, signal);
       else process.exitCode = code ?? 1;
     });
   } catch (error) {
+    stopForwarding();
     failure(error);
   }
 }
