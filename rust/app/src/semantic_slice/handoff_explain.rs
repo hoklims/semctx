@@ -4,13 +4,13 @@ use std::sync::OnceLock;
 use semctx_canonical::{canonical_json, digest_canonical};
 use serde_json::{Value, json};
 
-mod contract;
+pub(super) mod contract;
 mod coordinates;
-mod dirty;
+pub(super) mod dirty;
 mod planning_bundle;
 mod project;
-mod reader;
-mod receipt;
+pub(super) mod reader;
+pub(super) mod receipt;
 use crate::mcp_dispatch::schema_shape::SchemaShape;
 
 pub(crate) fn valid_arguments(arguments: &Value) -> bool {
@@ -23,7 +23,7 @@ pub(crate) fn valid_arguments(arguments: &Value) -> bool {
         && request["capsuleHash"].as_str().is_some_and(valid_hash)
 }
 
-fn valid_hash(hash: &str) -> bool {
+pub(super) fn valid_hash(hash: &str) -> bool {
     hash.strip_prefix("sha256:").is_some_and(|digest| {
         digest.len() == 64
             && digest
@@ -116,7 +116,7 @@ fn supported(bundle: &Value, capsule: &Value) -> bool {
         && capsule["reconciliationReasonCodes"] == json!(["MISSING_PLANNED_EDIT"])
 }
 
-fn ordinary_git_identity(root: &Path) -> Option<String> {
+pub(super) fn ordinary_git_identity(root: &Path) -> Option<String> {
     let git = root.join(".git");
     let metadata = git.symlink_metadata().ok()?;
     if !metadata.is_dir()

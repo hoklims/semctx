@@ -68,6 +68,7 @@ native-only = ["semctx-index-write/anchored-first"]
 reconcile-diff-preview = []
 windows-semantic-handoff-preview = []
 handoff-explain-preview = ["dep:semctx-observed-diff"]
+resume-v2-preview = []
 
 python-index-preview = ["dep:semctx-python-extract", "semctx-index-write/anchored-first"]
 

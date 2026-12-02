@@ -65,6 +65,19 @@ fn serve_stdio() -> io::Result<()> {
             "mcp_dispatch/handoff_explain_tool.json"
         ))?);
     }
+    #[cfg(all(
+        unix,
+        feature = "native-only",
+        feature = "handoff-explain-preview",
+        feature = "resume-v2-preview"
+    ))]
+    let catalogue = {
+        let mut catalogue = catalogue;
+        catalogue.push(serde_json::from_str(include_str!(
+            "mcp_dispatch/resume_v2_tool.json"
+        ))?);
+        catalogue
+    };
     let mut diagnostics = io::stderr();
     match optional_process_root(process_root.as_deref()) {
         Some(root) => writeln!(diagnostics, "semctx MCP server ready (root: {root})")?,
@@ -90,6 +103,13 @@ fn serve_stdio() -> io::Result<()> {
                 "semctx_control_graph" => Tool::ControlGraph,
                 #[cfg(all(unix, feature = "native-only", feature = "handoff-explain-preview"))]
                 "semctx_control_handoff_explain" => Tool::HandoffExplain,
+                #[cfg(all(
+                    unix,
+                    feature = "native-only",
+                    feature = "handoff-explain-preview",
+                    feature = "resume-v2-preview"
+                ))]
+                "semctx_control_resume" => Tool::ResumeV2,
                 "semctx_control_reconcile_diff" if reconcile_preview_enabled() => {
                     Tool::ControlReconcileDiff
                 }
@@ -133,6 +153,13 @@ enum Tool {
     ControlPlanChange,
     #[cfg(all(unix, feature = "native-only", feature = "handoff-explain-preview"))]
     HandoffExplain,
+    #[cfg(all(
+        unix,
+        feature = "native-only",
+        feature = "handoff-explain-preview",
+        feature = "resume-v2-preview"
+    ))]
+    ResumeV2,
     ControlReconcileDiff,
     ControlFrameTask,
     ControlPlan,
@@ -205,6 +232,15 @@ fn call(
     if tool == Tool::HandoffExplain
         && !crate::semantic_slice::handoff_explain::valid_arguments(arguments)
     {
+        return invalid_arguments();
+    }
+    #[cfg(all(
+        unix,
+        feature = "native-only",
+        feature = "handoff-explain-preview",
+        feature = "resume-v2-preview"
+    ))]
+    if tool == Tool::ResumeV2 && !crate::semantic_slice::resume_v2::valid_arguments(arguments) {
         return invalid_arguments();
     }
     let reconcile_admission = if tool == Tool::ControlReconcileDiff {
@@ -322,6 +358,29 @@ fn call(
     if tool == Tool::HandoffExplain {
         return match bounded_report(
             "preview_control_handoff_explain",
+            root,
+            &arguments["request"],
+            budget,
+            MCP_RESULT_MAX_BYTES,
+            cancellation,
+        ) {
+            Ok(report) if report.is_null() => {
+                error_result("UNSUPPORTED", "Operation is unsupported")
+            }
+            Ok(report) => canonical_control_result(report),
+            Err(error) if error.kind() == io::ErrorKind::FileTooLarge => response_too_large(),
+            Err(_) => internal_error(),
+        };
+    }
+    #[cfg(all(
+        unix,
+        feature = "native-only",
+        feature = "handoff-explain-preview",
+        feature = "resume-v2-preview"
+    ))]
+    if tool == Tool::ResumeV2 {
+        return match bounded_report(
+            "preview_control_resume_v2",
             root,
             &arguments["request"],
             budget,

@@ -641,3 +641,11 @@ mod tests {
         }
     }
 }
+
+#[cfg(all(
+    unix,
+    feature = "native-only",
+    feature = "handoff-explain-preview",
+    feature = "resume-v2-preview"
+))]
+pub(crate) mod resume_v2;

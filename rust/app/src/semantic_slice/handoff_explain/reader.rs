@@ -44,6 +44,18 @@ pub fn read_stored_handoff(
     capsule_hash: &str,
     validate_record: impl FnOnce(&Value) -> bool,
 ) -> Result<Value, ReadRefusal> {
+    let record = read_stored_handoff_address(root, capsule_hash, validate_record)?;
+    if record["capsule"]["capsuleHash"] != capsule_hash {
+        return Err(ReadRefusal::Invalid);
+    }
+    Ok(record)
+}
+
+pub(in crate::semantic_slice) fn read_stored_handoff_address(
+    root: &Path,
+    capsule_hash: &str,
+    validate_record: impl FnOnce(&Value) -> bool,
+) -> Result<Value, ReadRefusal> {
     if !root.is_absolute() {
         return Err(ReadRefusal::Invalid);
     }
@@ -99,7 +111,6 @@ pub fn read_stored_handoff(
     }
     if record["schemaVersion"].as_f64() != Some(2.0)
         || record["kind"] != "control_handoff_record"
-        || record["capsule"]["capsuleHash"] != capsule_hash
         || !validate_record(&record)
         || semctx_canonical::canonical_json(&record).as_deref() != Ok(text)
     {

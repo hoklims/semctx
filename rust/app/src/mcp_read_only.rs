@@ -35,6 +35,13 @@ pub(crate) fn preview_worker(operation: &OsStr, root: &Path, request: &OsStr) ->
             "preview_control_handoff_explain" => {
                 crate::semantic_slice::handoff_explain::report(root, &request)
             }
+            #[cfg(all(
+                unix,
+                feature = "native-only",
+                feature = "handoff-explain-preview",
+                feature = "resume-v2-preview"
+            ))]
+            "preview_control_resume_v2" => crate::semantic_slice::resume_v2::report(root, &request),
             "preview_control_reconcile_diff" => {
                 crate::semantic_slice::verify::reconciliation::reconcile_clean::clean_report(
                     root, &request,

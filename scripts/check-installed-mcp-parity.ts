@@ -5,13 +5,6 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
 const [binaryPath, mode, ...extra] = process.argv.slice(2);
-assert.ok(binaryPath && (mode === undefined || mode === "--handoff-explain" || mode === "--reconcile-diff")
-  && extra.length === 0, "Pass the semctx binary path, optionally with --handoff-explain or --reconcile-diff");
-assert.ok(mode === undefined || process.platform !== "win32", "Optional MCP previews require Unix");
-assert.equal(Bun.version, "1.4.3");
-const binary = realpathSync.native(binaryPath);
-const git = Bun.which("git");
-assert.ok(git, "Git is required for the MCP parity fixtures");
 
 const installedWitnesses = [
   ["control-traversal", "COVERAGE", "TRAVERSAL", ["fresh", "seal-mismatch-outside-hop"], ["coverage"]],
@@ -37,9 +30,27 @@ const reconcileWitnesses = [
     ["reconcile-clean", "unknown-profile", "missing-scope", "bad-step", "wrong-binding",
       "valid-add", "valid-delete", "valid-references", "reconcile-catalogue"], []],
 ] as const;
-const witnesses = mode === "--reconcile-diff" ? reconcileWitnesses
-  : mode === "--handoff-explain" ? handoffWitnesses : installedWitnesses;
-const envPrefix = mode === "--handoff-explain" ? "SEMCTX_" : "SEMCTX_CONTROL_";
+const resumeWitnesses = [
+  ["control-resume-v2", "RESUME_V2", "RESUME_V2",
+    ["current", "dirty", "missing", "malformed-record", "invalid-before-root", "catalogue",
+      "wrong-address", "legacy-only", "non-semctx", "unready", "late-source", "late-index"], []],
+] as const;
+const modes = {
+  installed: { witnesses: installedWitnesses, envPrefix: "SEMCTX_CONTROL_", subject: "Installed native MCP" },
+  "--handoff-explain": { witnesses: handoffWitnesses, envPrefix: "SEMCTX_", subject: "Native MCP handoff explanation" },
+  "--reconcile-diff": { witnesses: reconcileWitnesses, envPrefix: "SEMCTX_CONTROL_", subject: "Native MCP diff reconciliation" },
+  "--resume-v2": { witnesses: resumeWitnesses, envPrefix: "SEMCTX_CONTROL_", subject: "Native MCP v2 resume" },
+};
+const selected = mode ?? "installed";
+assert.ok(binaryPath && extra.length === 0 && (mode === undefined || mode.startsWith("--"))
+  && Object.hasOwn(modes, selected),
+"Pass the semctx binary path, optionally with --handoff-explain, --reconcile-diff or --resume-v2");
+assert.ok(mode === undefined || process.platform !== "win32", "Optional MCP previews require Unix");
+assert.equal(Bun.version, "1.4.3");
+const binary = realpathSync.native(binaryPath);
+const git = Bun.which("git");
+assert.ok(git, "Git is required for the MCP parity fixtures");
+const { witnesses, envPrefix, subject } = modes[selected as keyof typeof modes];
 const witnessDirectory = join(import.meta.dir, "../packages/mcp-server/test");
 const controls = new Set(["PATH", "SEMCTX_CONTROL_TRAVERSAL_NATIVE"]);
 for (const [, native, fixture] of witnesses) {
@@ -87,8 +98,6 @@ try {
       }
     }
   }
-  const subject = mode === "--reconcile-diff" ? "Native MCP diff reconciliation"
-    : mode === "--handoff-explain" ? "Native MCP handoff explanation" : "Installed native MCP";
   console.log(`${subject} passed ${passed} cases against Bun ${Bun.version}`);
 } finally {
   rmSync(scratch, { recursive: true, force: true });

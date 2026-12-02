@@ -148,6 +148,10 @@ use super::super::verify::require_committed_source;
 use super::super::{declaration, scanned_blocks, source_tree, trace, values};
 
 pub(super) fn reconstruct(root: &Path) -> Option<Value> {
+    reconstruct_resume_facts(root).map(|facts| facts["current"].clone())
+}
+
+pub(in crate::semantic_slice) fn reconstruct_resume_facts(root: &Path) -> Option<Value> {
     let no_baseline = || {
         root.join(".semctx/verification-state.json")
             .symlink_metadata()
@@ -267,7 +271,12 @@ pub(super) fn reconstruct(root: &Path) -> Option<Value> {
         return None;
     }
     let rows = crate::index_record::check_rebuilt_index(root, &stored).ok()?;
-    crate::mcp_dispatch::control_graph::project(&rows, Some(&model["nodes"][0]))?;
+    let mut graph = crate::mcp_dispatch::control_graph::project(&rows, Some(&model["nodes"][0]))?;
+    graph["unsupported"] = json!([{
+        "plane":"semantic", "sourceId": model["changes"][0]["id"],
+        "sourceKind":"change", "reason":"control_support_artifact",
+    }]);
+    let graph_seal = digest_canonical(&graph).ok()?;
     let raw = stored.metadata.get("control_index_snapshot_v1")?;
     let trusted_index: Value = serde_json::from_str(raw).ok()?;
     let tracked: Vec<u8> = serde_json::from_value(current["trackedPatch"].clone()).ok()?;
@@ -298,9 +307,31 @@ pub(super) fn reconstruct(root: &Path) -> Option<Value> {
     {
         return None;
     }
+    let index_seal = digest_canonical(&json!({
+        "domain":"SEMCTX_RECONCILIATION_INDEX_V1","indexedSnapshot":indexed,
+    }))
+    .ok()?;
+    let analyzer_config_hash = digest_canonical(&json!({
+        "domain":"SEMCTX_ANALYZER_CONFIG_V1","config":current["config"],
+    }))
+    .ok()?;
     Some(json!({
-        "repositoryIdentity":patch["repositoryIdentity"],"headCommit":head,
-        "workingDiffHash":patch["workingDiffHash"],"indexFreshnessVerdict":status["verdict"],
-        "currentFreshnessSealHash":status["freshnessSeal"]["sealHash"],
+        "current": {
+            "repositoryIdentity":patch["repositoryIdentity"],"headCommit":head,
+            "workingDiffHash":patch["workingDiffHash"],"indexFreshnessVerdict":status["verdict"],
+            "currentFreshnessSealHash":status["freshnessSeal"]["sealHash"],
+        },
+        "planningBaseline":{
+            "schemaVersion":1,"kind":"workspace_baseline",
+            "planningCommit":head,"cleanliness":"FRESH",
+            "freshnessSealHash":stored.seal["sealHash"],
+            "workingDiffHash":indexed["workingDiffHash"],
+            "semanticModelHash":indexed["semanticModelHash"],
+            "analyzerConfigHash":analyzer_config_hash,
+            "toolVersion":indexed["toolVersion"],"storeSchemaVersion":indexed["storeSchemaVersion"],
+            "attestationSetHash":indexed["attestationSetHash"],
+        },
+        "indexSeal":index_seal,"graphSeal":graph_seal,"graph":graph,
+        "changeId":model["changes"][0]["id"],"changedPath":patch["changedPath"],
     }))
 }
