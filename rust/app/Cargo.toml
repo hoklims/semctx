@@ -36,6 +36,7 @@ sha2 = "=0.10.9"
 time = { version = "=0.3.47", features = ["formatting", "macros"] }
 
 [target.'cfg(unix)'.dependencies]
+semctx-python-extract = { path = "../python-extract", optional = true, features = ["pinned-lezer"] }
 getrandom = "=0.4.3"
 rustix = { version = "=1.1.6", features = ["fs"] }
 tempfile = "=3.27.0"
@@ -54,3 +55,5 @@ tempfile = "=3.27.0"
 [features]
 packaged-fallback = []
 native-only = []
+
+python-index-preview = ["dep:semctx-python-extract", "semctx-index-write/anchored-first"]

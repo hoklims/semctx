@@ -383,7 +383,7 @@ fn print_recovery(payload: &Value, destination: &Path) {
     }
 }
 
-fn default_branch_base(root: &Path) -> Option<String> {
+pub(crate) fn default_branch_base(root: &Path) -> Option<String> {
     let capture = semctx_git_observation::git_object_output(
         root,
         &["for-each-ref", "--format=%(symref)", "refs/remotes/**/HEAD"],

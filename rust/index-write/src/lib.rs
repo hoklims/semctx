@@ -1,3 +1,7 @@
+#[cfg(all(unix, feature = "anchored-first"))]
+mod anchored_first;
+#[cfg(all(unix, feature = "anchored-first"))]
+pub use anchored_first::FirstIndexWorkspace;
 mod context;
 pub use context::{ContextPackInputs, capture_context_pack_inputs, save_index_context_pack};
 

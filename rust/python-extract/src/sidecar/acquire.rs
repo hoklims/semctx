@@ -246,10 +246,17 @@ fn capture_files(
     Ok(())
 }
 
+#[cfg(feature = "pinned-lezer")]
+pub(super) fn raw_index_config(root: &Path) -> Result<String, Failure> {
+    let (_, descriptor) = open_root(root)?;
+    let mut budget = MAX_FILE_BYTES;
+    regular_text(&descriptor.child(".semctx")?, "config.json", &mut budget)
+}
+
 pub(super) fn acquire(
     root: &Path,
     selection: Selection,
-) -> Result<(PathBuf, Value, Sources), Failure> {
+) -> Result<(PathBuf, Value, Sources, String), Failure> {
     let (canonical_root, descriptor) = open_root(root)?;
     let root_name = canonical_root
         .file_name()
@@ -300,5 +307,5 @@ pub(super) fn acquire(
     sources
         .files
         .sort_by(|left, right| compare(&left.rel_path, &right.rel_path));
-    Ok((canonical_root, config, sources))
+    Ok((canonical_root, config, sources, config_bytes))
 }

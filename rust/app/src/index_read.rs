@@ -795,6 +795,8 @@ fn assess_index(root: &Path, version: &str) -> Result<(Value, Value), Failure> {
     let assessment = assess_sql(root, version);
     #[cfg(feature = "native-only")]
     let assessment = assessment.or_else(|_| assess_setup_sql(root, version));
+    #[cfg(all(unix, feature = "python-index-preview"))]
+    let assessment = assessment.or_else(|_| assess_python(root, version));
     assessment
 }
 
@@ -901,6 +903,30 @@ fn assess_sql(root: &Path, tool_version: &str) -> Result<(Value, Value), Failure
     Ok((status_report(seal)?, plane))
 }
 
+#[cfg(all(unix, feature = "python-index-preview"))]
+fn assess_python(root: &Path, tool_version: &str) -> Result<(Value, Value), Failure> {
+    let root = semctx_index_publication::canonical_repository_path(root)?;
+    if optional_baseline(&root)?.is_some() {
+        return Err("unsupported Python verification baseline".into());
+    }
+    let (snapshot, indexed) = read_index(&root)?;
+    let (expected, observed) =
+        super::index_python::reconstruct(&root, &indexed.captured_at, tool_version)?;
+    let (seal, plane) = assess_checkpointed_index(snapshot, indexed, &expected, &observed.git)?;
+    if seal != expected.seal {
+        return Err("Python index does not match the observed repository".into());
+    }
+
+    observed.revalidate(&root)?;
+    let (snapshot, indexed) = read_index(&root)?;
+    let (final_seal, final_plane) =
+        assess_checkpointed_index(snapshot, indexed, &expected, &observed.git)?;
+    if final_seal != seal || final_plane != plane || optional_baseline(&root)?.is_some() {
+        return Err("Python index or baseline changed during capture".into());
+    }
+    Ok((status_report(seal)?, plane))
+}
+
 fn assess_markdown_relations(root: &Path, tool_version: &str) -> Result<(Value, Value), Failure> {
     let root = semctx_index_publication::canonical_repository_path(root)?;
     let verified = semctx_verification_state_native::capture_clean_git_state(&root)?;
@@ -959,6 +985,8 @@ fn index_health(status: &Value, plane: &Value) -> Result<Value, Failure> {
                 entry["scope"]["language"].as_str(),
                 Some("sql" | "markdown")
             )
+            && !(cfg!(all(unix, feature = "python-index-preview"))
+                && entry["scope"]["language"] == "python")
     }) {
         return Err("unsupported index-health producer scope".into());
     }

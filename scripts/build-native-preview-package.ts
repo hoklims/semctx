@@ -33,19 +33,21 @@ const manifest = {
   bin: { semctx: cliName, "semctx-mcp": mcpName },
 };
 
-function packagePreview(output: string, rustTarget: string, typescriptSdk?: string): void {
+function packagePreview(output: string, rustTarget: string, options: { typescriptSdk?: string; pinnedPython: boolean }): void {
+  if (options.pinnedPython && process.platform === "win32") throw new Error("PYTHON_INDEX_PREVIEW_UNSUPPORTED_PLATFORM");
   if (existsSync(output)) throw new Error("output already exists");
   const staging = mkdtempSync(join(dirname(output), ".semctx-native-package-"));
   const packageDirectory = join(staging, "package");
   const typescriptDirectory = join(staging, "typescript");
   try {
     let typescriptFiles: string[] = [];
-    if (typescriptSdk !== undefined) {
+    if (options.typescriptSdk !== undefined) {
       mkdirSync(typescriptDirectory);
-      typescriptFiles = prepareNativeTypeScriptAssets(typescriptSdk, rustTarget, typescriptDirectory);
+      typescriptFiles = prepareNativeTypeScriptAssets(options.typescriptSdk, rustTarget, typescriptDirectory);
     }
     const built = Bun.spawnSync([
       process.execPath, join(source, "scripts/build-native-mcp-preview.ts"), "--native", packageDirectory, "--target", rustTarget,
+      ...(options.pinnedPython ? ["--python-index-preview"] : []),
     ], { cwd: source, stdout: "inherit", stderr: "inherit" });
     if (built.exitCode !== 0) throw new Error("native preview build failed");
     const packageManifest = typescriptFiles.length === 0 ? manifest : {
@@ -91,13 +93,16 @@ function installedMcpConfig(host: "claude" | "codex", directory: string): unknow
 
 if (import.meta.main) {
   const args = process.argv.slice(2);
-  if (args.length === 1 && args[0] && !args[0].startsWith("-")) {
-    packagePreview(resolve(args[0]), target);
-  } else if (args.length === 3 && args[0] && !args[0].startsWith("-") && args[1] === "--typescript-sdk" && args[2]) {
-    packagePreview(resolve(args[0]), target, resolve(args[2]));
-  } else if (args.length === 3 && args[0] === "--mcp-config" && (args[1] === "claude" || args[1] === "codex") && args[2]) {
+  const pinnedPython = args.at(-1) === "--python-index-preview";
+  const packageArgs = pinnedPython ? args.slice(0, -1) : args;
+  const [output, sdk, descriptor] = packageArgs;
+  if (packageArgs.length === 1 && output && !output.startsWith("-")) {
+    packagePreview(resolve(output), target, { pinnedPython });
+  } else if (packageArgs.length === 3 && output && !output.startsWith("-") && sdk === "--typescript-sdk" && descriptor) {
+    packagePreview(resolve(output), target, { pinnedPython, typescriptSdk: resolve(descriptor) });
+  } else if (!pinnedPython && args.length === 3 && args[0] === "--mcp-config" && (args[1] === "claude" || args[1] === "codex") && args[2]) {
     console.log(JSON.stringify(installedMcpConfig(args[1], resolve(args[2])), null, 2));
   } else {
-    throw new Error("usage: bun scripts/build-native-preview-package.ts <new-directory> [--typescript-sdk <pinned-descriptor>] | --mcp-config <claude|codex> <installed-package>");
+    throw new Error("usage: bun scripts/build-native-preview-package.ts <new-directory> [--typescript-sdk <pinned-descriptor>] [--python-index-preview] | --mcp-config <claude|codex> <installed-package>");
   }
 }

@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 type Failure = Box<dyn std::error::Error>;
 
@@ -21,8 +21,54 @@ pub fn python_sidecar(root: &Path) -> Result<Value, Failure> {
     analyze_repository(root, Selection::PythonOnly)
 }
 
+#[cfg(feature = "pinned-lezer")]
+pub fn python_index_config(root: &Path) -> Result<String, Failure> {
+    acquire::raw_index_config(root)
+}
+
+#[cfg(feature = "pinned-lezer")]
+pub fn python_index_inputs(root: &Path) -> Result<Value, Failure> {
+    let selection = Selection::PythonOnly;
+    let (root, config, sources, raw_config) = acquire(root, selection)?;
+    let source_digests: BTreeMap<_, _> = sources
+        .files
+        .iter()
+        .map(|file| {
+            (
+                file.rel_path.to_string(),
+                format!("{:x}", Sha256::digest(file.content.as_bytes())),
+            )
+        })
+        .collect();
+    let (sidecar, workspace, analysis_input_hash) =
+        build_sidecar(root, config, sources, selection)?;
+    let rows = python_graph_rows(&sidecar, true)?;
+    Ok(
+        json!({"sidecar": sidecar, "workspace": workspace, "rows": rows,
+        "analysisInputHash": analysis_input_hash, "sourceDigests": source_digests, "rawConfig": raw_config}),
+    )
+}
+
 fn analyze_repository(root: &Path, selection: Selection) -> Result<Value, Failure> {
-    let (canonical_root, config, sources) = acquire(root, selection)?;
+    let (root, config, sources, _) = acquire(root, selection)?;
+    let (sidecar, workspace, analysis_input_hash) =
+        build_sidecar(root, config, sources, selection)?;
+    Ok(match selection {
+        Selection::PythonOnly => json!({"sidecar": sidecar, "workspaceProjection": workspace}),
+        Selection::SetupPolyglot => {
+            let graph_rows = python_graph_rows(&sidecar, false)?;
+            json!({"sidecarFragment": sidecar, "workspaceFragment": workspace,
+                "analysisInputHash": analysis_input_hash, "pythonGraphRows": graph_rows})
+        }
+    })
+}
+
+fn build_sidecar(
+    canonical_root: PathBuf,
+    config: Value,
+    sources: Sources,
+    selection: Selection,
+) -> Result<(Value, Value, String), Failure> {
     let root_name = canonical_root
         .file_name()
         .and_then(|part| part.to_str())
@@ -38,14 +84,7 @@ fn analyze_repository(root: &Path, selection: Selection) -> Result<Value, Failur
     let workspace = workspace_fragment(&identity, package_name.as_deref(), &sources.files);
     let (sidecar, analysis_input_hash) =
         sidecar_rows(&identity, root_name, root_path, &config, sources, selection)?;
-    Ok(match selection {
-        Selection::PythonOnly => json!({"sidecar": sidecar, "workspaceProjection": workspace}),
-        Selection::SetupPolyglot => {
-            let graph_rows = python_graph_rows(&sidecar)?;
-            json!({"sidecarFragment": sidecar, "workspaceFragment": workspace,
-                "analysisInputHash": analysis_input_hash, "pythonGraphRows": graph_rows})
-        }
-    })
+    Ok((sidecar, workspace, analysis_input_hash))
 }
 
 fn compare(left: &str, right: &str) -> std::cmp::Ordering {
@@ -428,7 +467,7 @@ fn ordered_ids(values: &mut [Value]) {
     });
 }
 
-fn python_graph_rows(sidecar: &Value) -> Result<Value, Failure> {
+fn python_graph_rows(sidecar: &Value, full: bool) -> Result<Value, Failure> {
     let mut nodes = Vec::new();
     let mut edges = Vec::new();
     let mut identities = HashSet::new();
@@ -438,7 +477,7 @@ fn python_graph_rows(sidecar: &Value) -> Result<Value, Failure> {
         .ok_or("missing producer batches")?;
     for batch in batches
         .iter()
-        .filter(|batch| batch["scope"]["language"] == "python")
+        .filter(|batch| full || batch["scope"]["language"] == "python")
     {
         for fact in batch["facts"].as_array().ok_or("missing producer facts")? {
             for reference in fact["evidence"].as_array().ok_or("missing fact evidence")? {
@@ -475,5 +514,9 @@ fn python_graph_rows(sidecar: &Value) -> Result<Value, Failure> {
     ordered_ids(&mut nodes);
     ordered_ids(&mut edges);
     ordered_ids(&mut evidence);
-    Ok(json!({"graph": {"nodes": nodes, "edges": edges}, "evidence": evidence}))
+    let mut result = json!({"graph": {"nodes": nodes, "edges": edges}, "evidence": evidence});
+    if full {
+        result["claims"] = json!([]);
+    }
+    Ok(result)
 }

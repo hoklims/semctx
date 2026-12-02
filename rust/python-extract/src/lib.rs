@@ -603,3 +603,6 @@ fn extract_pinned(sources: &[PythonSource<'_>]) -> Result<ExtractedPython, Refer
         eof_parse_errors: Vec::new(),
     })
 }
+
+#[cfg(all(feature = "pinned-lezer", any(unix, windows)))]
+pub use sidecar::{python_index_config, python_index_inputs};

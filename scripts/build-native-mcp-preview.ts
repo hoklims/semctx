@@ -1,10 +1,11 @@
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import {
   NATIVE_MCP_MANIFEST_NAME,
   NATIVE_MCP_WORKER_NAME,
   nativeMcpBundleManifest,
 } from "../packages/mcp-server/src/native-mcp-bundle";
+import { cargoExecutable, preparePinnedPythonAssets } from "./native-python-assets";
 import { buildPortablePluginArtifacts, writePortableTypeScriptLibs } from "./build-plugin-runtime";
 
 const root = resolve(import.meta.dir, "..");
@@ -14,10 +15,15 @@ const hybridCli = mode === "--hybrid-cli";
 const nativeMcp = mode === "--native";
 const native = nativeMcp || mode === "--native-cli";
 const [requestedOutput, ...extra] = hybridCli || native ? args.slice(1) : args;
-const target = nativeMcp && extra.length === 2 && extra[0] === "--target" ? extra[1] : undefined;
+const pinnedPython = nativeMcp && extra.at(-1) === "--python-index-preview";
+const targetArgs = pinnedPython ? extra.slice(0, -1) : extra;
+const target = nativeMcp && targetArgs.length === 2 && targetArgs[0] === "--target" ? targetArgs[1] : undefined;
 const nativeTarget = /^(?:x86_64|aarch64)(?:-apple-darwin|-pc-windows-msvc|-unknown-linux-gnu)$/;
-if (!requestedOutput || (extra.length > 0 && !nativeTarget.test(target ?? ""))) {
-  throw new Error("usage: bun scripts/build-native-mcp-preview.ts [--hybrid-cli | --native-cli | --native] <new-directory> [--target rust-triple with --native]");
+if (!requestedOutput || (targetArgs.length > 0 && !nativeTarget.test(target ?? ""))) {
+  throw new Error("usage: bun scripts/build-native-mcp-preview.ts [--hybrid-cli | --native-cli | --native] <new-directory> [--target rust-triple with --native] [--python-index-preview with --native]");
+}
+if (pinnedPython && (process.platform === "win32" || target?.endsWith("-windows-msvc"))) {
+  throw new Error("PYTHON_INDEX_PREVIEW_UNSUPPORTED_PLATFORM");
 }
 const output = resolve(requestedOutput);
 if (existsSync(output)) throw new Error("output already exists");
@@ -25,12 +31,19 @@ if (existsSync(output)) throw new Error("output already exists");
 const staging = mkdtempSync(join(dirname(output), ".semctx-native-mcp-"));
 const dist = join(staging, "dist");
 const cargoTarget = join(staging, "target");
-const cargoFeatures = native ? ["--features", "native-only"] : hybridCli ? ["--features", "packaged-fallback"] : [];
+const cargoFeatures = pinnedPython ? ["--features", "native-only,python-index-preview"] : native ? ["--features", "native-only"] : hybridCli ? ["--features", "packaged-fallback"] : [];
 try {
+  const python = pinnedPython
+    ? preparePinnedPythonAssets(root, staging, "rust/app/Cargo.toml", "native-only,python-index-preview", target)
+    : undefined;
   const built = Bun.spawnSync(
     ["cargo", "build", "--release", "--locked", "--manifest-path", "rust/app/Cargo.toml",
-      "--bin", "semctx", "--target-dir", cargoTarget, ...cargoFeatures, ...(target ? ["--target", target] : [])],
-    { cwd: root, stdout: "inherit", stderr: "inherit" },
+      "--bin", "semctx", "--target-dir", cargoTarget, ...cargoFeatures, ...(target ? ["--target", target] : []),
+      ...(python ? ["--message-format=json-render-diagnostics"] : [])],
+    python
+      ? { cwd: root, stdout: "pipe", stderr: "inherit",
+        env: { ...process.env, SEMCTX_PINNED_LEZER_BUILD_INPUT: python.input } }
+      : { cwd: root, stdout: "inherit", stderr: "inherit" },
   );
   if (built.exitCode !== 0) throw new Error(native ? "native preview build failed" : "native MCP worker build failed");
 
@@ -38,11 +51,16 @@ try {
   const windows = target ? target.endsWith("-pc-windows-msvc") : process.platform === "win32";
   const suffix = windows ? ".exe" : "";
   const compiled = `semctx${suffix}`;
-  const executable = join(target ? join(cargoTarget, target) : cargoTarget, "release", compiled);
+  const executable = python
+    ? cargoExecutable(built.stdout?.toString() ?? "", python.packageId, "semctx", "bin")
+    : join(target ? join(cargoTarget, target) : cargoTarget, "release", compiled);
+  if (basename(executable) !== compiled) throw new Error("unexpected native preview name from Cargo");
   if (native || hybridCli) copyFileSync(executable, join(dist, compiled));
   if (native) {
     if (nativeMcp) copyFileSync(executable, join(dist, `semctx-mcp${suffix}`));
-    for (const name of ["LICENSE", "NOTICE"]) copyFileSync(join(root, name), join(dist, name));
+    copyFileSync(join(root, "LICENSE"), join(dist, "LICENSE"));
+    if (python) writeFileSync(join(dist, "NOTICE"), python.notice);
+    else copyFileSync(join(root, "NOTICE"), join(dist, "NOTICE"));
   } else {
     for (const [path, bytes] of await buildPortablePluginArtifacts()) {
       const member = join(dist, path);

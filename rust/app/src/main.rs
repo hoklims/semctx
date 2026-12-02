@@ -1,3 +1,8 @@
+#[cfg(all(not(unix), feature = "python-index-preview"))]
+compile_error!(
+    "PYTHON_INDEX_PREVIEW_UNSUPPORTED_PLATFORM: requires Unix anchored SQLite publication"
+);
+
 mod cli_prelude;
 mod cli_readiness_refusal;
 #[cfg(any(unix, windows))]
@@ -7,6 +12,8 @@ mod context_prepare;
 #[cfg(all(feature = "native-only", any(unix, windows)))]
 mod doctor;
 mod impact_clean;
+#[cfg(all(unix, feature = "python-index-preview"))]
+mod index_python;
 mod index_read;
 mod index_record;
 #[cfg(any(unix, windows))]
@@ -163,6 +170,10 @@ fn main() {
         process::exit(code);
     }
 
+    #[cfg(all(unix, feature = "python-index-preview"))]
+    if let Some(code) = index_python::run(&args) {
+        process::exit(code);
+    }
     if let Some(outcome) = index_record::run(&args) {
         process::exit(outcome.write());
     }
