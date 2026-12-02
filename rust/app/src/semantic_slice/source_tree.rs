@@ -23,6 +23,8 @@ enum Entry {
 }
 
 enum ActiveInput {
+    #[cfg(feature = "native-only")]
+    ValidateOnly,
     Refuse,
     Capture,
 }
@@ -98,6 +100,21 @@ pub(super) fn capture(root: &Path) -> Result<ModelInputs, CaptureError> {
     Ok(ModelInputs { versioned, active })
 }
 
+#[cfg(feature = "native-only")]
+pub(super) fn capture_versioned(root: &Path) -> Result<Vec<(String, String)>, CaptureError> {
+    let mut versioned = Vec::new();
+    visit_with_limit(
+        root,
+        MAX_ENTRIES,
+        ActiveInput::ValidateOnly,
+        |name, source| {
+            versioned.push((name.to_owned(), source.to_owned()));
+            Some(())
+        },
+    )?;
+    Ok(versioned)
+}
+
 pub(super) fn visit(root: &Path, document: impl FnMut(&str, &str) -> Option<()>) -> Option<()> {
     visit_with_limit(root, MAX_ENTRIES, ActiveInput::Refuse, document)
         .ok()
@@ -128,10 +145,12 @@ fn visit_with_limit(
                 return Err(InvalidActiveEntry);
             }
             debit(&mut entries_remaining).map_err(|_| Unsupported)?;
-            active = Some(
-                read_source(&working, "active-change.sem", &mut bytes_remaining)
-                    .ok_or(Unsupported)?,
-            );
+            if matches!(active_input, ActiveInput::Capture) {
+                active = Some(
+                    read_source(&working, "active-change.sem", &mut bytes_remaining)
+                        .ok_or(Unsupported)?,
+                );
+            }
         }
         for file in ["handoff.json", "handoff.md"] {
             if let Some(kind) = entry(&working, file).map_err(|_| Unsupported)? {

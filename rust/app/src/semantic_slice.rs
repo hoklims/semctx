@@ -15,6 +15,8 @@ pub(crate) mod change_verify_cli;
 pub(crate) mod render_cli;
 #[cfg(all(unix, feature = "native-only"))]
 pub(crate) mod init_cli;
+#[cfg(all(any(unix, windows), feature = "native-only"))]
+pub(crate) mod format_cli;
 pub(crate) mod refinement;
 pub(crate) mod source_tree;
 pub(crate) mod trace;
