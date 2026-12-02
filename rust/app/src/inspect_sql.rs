@@ -1,3 +1,4 @@
+use crate::index_read::{color_enabled, paint};
 use semctx_cli_args::parse_args;
 #[cfg(feature = "native-only")]
 use semctx_index_snapshot::decode_index_facts as decode_facts;
@@ -7,6 +8,7 @@ use semctx_index_snapshot::{ReadinessError, read_checkpointed_index_health_snaps
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
+use std::fmt::Write as _;
 use std::path::Path;
 
 pub(crate) fn run(args: &[OsString]) -> Option<String> {
@@ -18,8 +20,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<String> {
     let ["inspect", kind, query] = args.positionals() else {
         return None;
     };
-    if !args.flag_bool("json")
-        || !args.duplicate_flags().is_empty()
+    if !args.duplicate_flags().is_empty()
         || args
             .flags()
             .iter()
@@ -33,7 +34,98 @@ pub(crate) fn run(args: &[OsString]) -> Option<String> {
     } else {
         "."
     });
-    serde_json::to_string_pretty(&inspect(root, kind, query)?).ok()
+    let report = inspect(root, kind, query)?;
+    if args.flag_bool("json") {
+        serde_json::to_string_pretty(&report).ok()
+    } else {
+        render_text(&report, color_enabled())
+    }
+}
+
+fn render_text(report: &Value, color: bool) -> Option<String> {
+    let style = |text: &str, value| paint(text, value, color);
+    let title = format!(
+        "Inspect \"{}\" (kind={})",
+        report["query"].as_str()?,
+        report["kind"].as_str()?
+    );
+    let mut output = format!("\n{}\n\n{}", style(&title, 1), style("Matched nodes", 1));
+    let nodes = report["matchedNodes"].as_array()?;
+    if nodes.is_empty() {
+        write!(output, "\n{}", style("  no matches", 2)).ok()?;
+    }
+    for node in nodes {
+        let kind = style(node["kind"].as_str()?, 36);
+        let name = node["name"].as_str()?;
+        let path = style(
+            node["filePath"].as_str().or_else(|| node["id"].as_str())?,
+            2,
+        );
+        write!(output, "\n  {kind} {name} {path}").ok()?;
+    }
+    write!(output, "\n\n{}", style("Related claims (by authority)", 1)).ok()?;
+    let claims = report["relatedClaims"].as_array()?;
+    for claim in claims {
+        write!(
+            output,
+            "\n  ({}/{}) {}",
+            claim["kind"].as_str()?,
+            claim["verificationStatus"].as_str()?,
+            claim["statement"].as_str()?
+        )
+        .ok()?;
+    }
+    if claims.is_empty() {
+        write!(output, "\n{}", style("  none", 2)).ok()?;
+    }
+    write!(output, "\n\n{}", style("Relations", 1)).ok()?;
+    let relations = report["relations"].as_array()?;
+    for relation in relations.iter().take(40) {
+        let arrow = format!("--{}-->", relation["kind"].as_str()?);
+        write!(
+            output,
+            "\n  {} {} {}",
+            relation["fromName"].as_str()?,
+            style(&arrow, 2),
+            relation["toName"].as_str()?
+        )
+        .ok()?;
+    }
+    if relations.len() > 40 {
+        write!(
+            output,
+            "\n{}",
+            style(&format!("  ... and {} more", relations.len() - 40), 2)
+        )
+        .ok()?;
+    }
+    let contradictions = report["contradictions"].as_array()?;
+    if !contradictions.is_empty() {
+        write!(
+            output,
+            "\n\n{}",
+            style("Contradictory / deprecated sources (non-normative)", 1)
+        )
+        .ok()?;
+        for claim in contradictions {
+            write!(
+                output,
+                "\n  {} {}",
+                style("~", 33),
+                claim["statement"].as_str()?
+            )
+            .ok()?;
+        }
+    }
+    write!(output, "\n\n{}", style("Files to read", 1)).ok()?;
+    let files = report["filesToRead"].as_array()?;
+    for file in files {
+        write!(output, "\n  {}", style(file.as_str()?, 32)).ok()?;
+    }
+    if files.is_empty() {
+        write!(output, "\n{}", style("  none", 2)).ok()?;
+    }
+    Some(output)
 }
 
 fn inspect(root: &Path, kind: &str, query: &str) -> Option<Value> {

@@ -3,8 +3,8 @@ use std::io;
 
 mod git_evidence;
 pub use git_evidence::{
-    capture_clean_git_state, capture_dirty_git_observation, capture_dirty_git_state,
-    capture_recordable_git_observation,
+    capture_clean_git_state, capture_commit_tree_hash, capture_dirty_git_observation,
+    capture_dirty_git_state, capture_recordable_git_observation,
 };
 
 #[cfg(unix)]

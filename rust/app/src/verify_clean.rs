@@ -4,22 +4,38 @@ use semctx_verification_state_native::capture_recordable_git_observation;
 use serde_json::{Value, json};
 use std::ffi::OsString;
 use std::io::{self, IsTerminal};
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 
 const ISO_MILLISECONDS: &[time::format_description::BorrowedFormatItem<'static>] = time::macros::format_description!(
     "[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond digits:3]Z"
 );
 
 pub(crate) enum Outcome {
-    Report { stdout: String, exit: i32 },
+    Report {
+        stdout: String,
+        stderr: Option<String>,
+        recorded_line: Option<String>,
+        exit: i32,
+    },
     WriteFailed(io::Error),
 }
 
 impl Outcome {
     pub(crate) fn write(self) -> i32 {
         match self {
-            Self::Report { stdout, exit } => {
+            Self::Report {
+                stdout,
+                stderr,
+                recorded_line,
+                exit,
+            } => {
                 println!("{stdout}");
+                if let Some(stderr) = stderr {
+                    eprintln!("{stderr}");
+                }
+                if let Some(recorded_line) = recorded_line {
+                    println!("{recorded_line}");
+                }
                 exit
             }
             Self::WriteFailed(error) => {
@@ -53,40 +69,58 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
     {
         return None;
     }
-    let has = |name| args.flags().iter().any(|(key, _)| *key == name);
-    if (has("format") && args.flag_string("format") != Some("json"))
-        || (!has("format") && !args.flag_bool("json"))
-    {
-        return None;
-    }
+    let format = match args.flag_string("format") {
+        Some("text") => Format::Text,
+        Some("github") => Format::Github,
+        Some("json") => Format::Json,
+        None if args.flag_bool("json") => Format::Json,
+        None => Format::Text,
+        _ => return None,
+    };
     let fail_on = if args.flag_bool("strict") {
         "warn"
-    } else if has("fail-on") {
-        args.flag_string("fail-on")
-            .filter(|flag| matches!(*flag, "block" | "warn" | "none"))?
     } else {
-        "block"
+        args.flag_string("fail-on").unwrap_or("block")
     };
-    let root = Path::new(if has("root") {
-        args.flag_string("root")
-            .filter(|root| !root.is_empty() && !root.starts_with('-'))?
-    } else {
-        "."
-    });
+    if !matches!(fail_on, "block" | "warn" | "none") {
+        return None;
+    }
+    let root = match args.flag_string("root") {
+        Some(root) if !root.is_empty() && !root.starts_with('-') => PathBuf::from(root),
+        None => std::env::current_dir().ok()?,
+        _ => return None,
+    };
+    let root = root.as_path();
     let baseline = if args.flag_bool("record") {
         Some(index_record::Baseline::capture(root)?)
     } else {
         None
     };
     let before = VerificationInputs::observe(root)?;
-    let mut report =
+    let verification =
         index_record::verify_worktree(root, &before.git, &before.capture, &before.rows).ok()?;
+    let mut report = verification.report;
     if matches!(before.binding, Binding::Stale(_)) {
         report["unknowns"]
             .as_array_mut()?
             .push(json!(index_read::STALE_BASELINE_UNKNOWN));
     }
-    let stdout = serde_json::to_string_pretty(&report).ok()?;
+    let color = index_read::color_enabled();
+    let recorded_line = if matches!(format, Format::Text) && baseline.is_some() {
+        let path = recorded_state_output_path(root)?;
+        Some(index_read::paint(
+            &format!("recorded verification state -> {}", path.display()),
+            2,
+            color,
+        ))
+    } else {
+        None
+    };
+    let (stdout, stderr) = match format {
+        Format::Json => (serde_json::to_string_pretty(&report).ok()?, None),
+        Format::Github => (render_github(&report)?, None),
+        Format::Text => render_text(&report, verification.impacted_nodes, color)?,
+    };
     let verdict = report["verdict"].as_str()?;
     let after = VerificationInputs::observe(root)?;
     if before != after
@@ -113,6 +147,8 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
         (verdict == "BLOCK" && fail_on != "none") || (verdict == "WARN" && fail_on == "warn");
     Some(Outcome::Report {
         stdout,
+        stderr,
+        recorded_line,
         exit: if failed { 3 } else { 0 },
     })
 }
@@ -164,5 +200,226 @@ impl VerificationInputs {
             rows,
             binding: Binding::Current(seal),
         })
+    }
+}
+
+enum Format {
+    Text,
+    Github,
+    Json,
+}
+
+fn recorded_state_output_path(root: &Path) -> Option<PathBuf> {
+    let mut normalized = PathBuf::new();
+    for component in root.components() {
+        match component {
+            Component::CurDir => (),
+            Component::ParentDir => return None,
+            _ => normalized.push(component.as_os_str()),
+        }
+    }
+    Some(normalized.join(".semctx").join("verification-state.json"))
+}
+
+fn github_data(text: &str) -> String {
+    text.replace('%', "%25")
+        .replace('\r', "%0D")
+        .replace('\n', "%0A")
+}
+
+fn github_property(text: &str) -> String {
+    github_data(text).replace(',', "%2C").replace(':', "%3A")
+}
+
+fn render_github(report: &Value) -> Option<String> {
+    let mut lines = Vec::new();
+    for finding in report["findings"].as_array()? {
+        let command = finding_command(finding, "error", "warning")?;
+        let title = github_property(&format!("semctx: {}", finding["rule"].as_str()?));
+        let message = github_data(finding["message"].as_str()?);
+        let locations = finding["locations"].as_array()?;
+        if locations.is_empty() {
+            lines.push(format!("::{command} title={title}::{message}"));
+            continue;
+        }
+        for location in locations {
+            let file = github_property(location["file"].as_str()?);
+            let line = location["line"]
+                .as_u64()
+                .map_or_else(String::new, |line| format!(",line={line}"));
+            lines.push(format!(
+                "::{command} title={title},file={file}{line}::{message}"
+            ));
+        }
+    }
+    lines.push(format!(
+        "::notice::semctx verdict {} — {} block, {} warn (range working tree)",
+        report["verdict"].as_str()?,
+        report["summary"]["blockCount"].as_u64()?,
+        report["summary"]["warnCount"].as_u64()?,
+    ));
+    Some(lines.join("\n"))
+}
+
+fn finding_command<'a>(finding: &Value, block: &'a str, warn: &'a str) -> Option<&'a str> {
+    match finding["severity"].as_str()? {
+        "block" => Some(block),
+        "warn" => Some(warn),
+        _ => None,
+    }
+}
+
+fn render_text(
+    report: &Value,
+    impacted_nodes: usize,
+    color: bool,
+) -> Option<(String, Option<String>)> {
+    let paint = |text: &str, code: u8| index_read::paint(text, code, color);
+    let verdict = report["verdict"].as_str()?;
+    let (verdict_color, label, completion) = match verdict {
+        "PASS" => (32, "OK", "no blocking violations"),
+        "WARN" => (33, "WARN", "non-blocking warnings present"),
+        "BLOCK" => (31, "ERROR", "blocking violations present"),
+        _ => return None,
+    };
+    let changed = report["changedFiles"].as_array()?.len();
+    let mut lines = Vec::new();
+    heading(
+        &mut lines,
+        &format!("Verdict: {}", paint(verdict, verdict_color)),
+        color,
+    );
+    lines.extend([
+        "  range         : working tree".to_owned(),
+        format!("  changed files : {changed}"),
+        format!("  impacted nodes: {impacted_nodes}"),
+    ]);
+    for (field, title, invariant) in [
+        ("impactedInvariants", "Impacted invariants", true),
+        ("impactedContracts", "Impacted contracts", false),
+    ] {
+        let claims = report[field].as_array()?;
+        if !claims.is_empty() {
+            heading(&mut lines, title, color);
+        }
+        for claim in claims {
+            let flag = if invariant {
+                format!("{} ", paint("!", 31))
+            } else {
+                String::new()
+            };
+            let status = format!("[{}]", claim["verificationStatus"].as_str()?);
+            lines.push(format!(
+                "  {flag}{} {}",
+                claim["statement"].as_str()?,
+                paint(&status, 2)
+            ));
+        }
+    }
+    heading(&mut lines, "Recommended tests", color);
+    let tests = report["recommendedTests"].as_array()?;
+    if tests.is_empty() {
+        lines.push(paint("  none", 2));
+    }
+    for test in tests {
+        let name = test["file"].as_str().or_else(|| test["name"].as_str())?;
+        lines.push(format!("  {}", paint(name, 32)));
+    }
+    let contradictions = report["contradictions"].as_array()?;
+    if !contradictions.is_empty() {
+        heading(&mut lines, "Contradictions touched (non-normative)", color);
+        for claim in contradictions {
+            lines.push(format!(
+                "  {} {}",
+                paint("~", 33),
+                claim["statement"].as_str()?
+            ));
+        }
+    }
+    let unknowns = report["unknowns"].as_array()?;
+    if !unknowns.is_empty() {
+        heading(&mut lines, "Unknowns", color);
+        for unknown in unknowns {
+            lines.push(format!("  {} {}", paint("?", 2), unknown.as_str()?));
+        }
+    }
+    if let Some(co_changes) = report["coChangedFiles"]
+        .as_array()
+        .filter(|changes| !changes.is_empty())
+    {
+        heading(&mut lines, "Historically co-changed (advisory)", color);
+        for change in co_changes {
+            let tops = change["coChanged"]
+                .as_array()?
+                .iter()
+                .take(5)
+                .map(|other| {
+                    Some(format!(
+                        "{} ({})",
+                        other["file"].as_str()?,
+                        other["commits"].as_u64()?
+                    ))
+                })
+                .collect::<Option<Vec<_>>>()?
+                .join(", ");
+            lines.push(format!(
+                "  {} {} -> {tops}",
+                paint("~", 2),
+                change["file"].as_str()?
+            ));
+        }
+    }
+    heading(&mut lines, "Findings", color);
+    let findings = report["findings"].as_array()?;
+    if findings.is_empty() {
+        lines.push(paint("  none", 2));
+    }
+    for finding in findings {
+        let tag = finding_command(finding, "BLOCK", "WARN ")?;
+        let tag = paint(tag, if tag == "BLOCK" { 31 } else { 33 });
+        lines.push(format!(
+            "  [{tag}] {}: {}",
+            finding["rule"].as_str()?,
+            finding["message"].as_str()?
+        ));
+    }
+    lines.push(String::new());
+    let completion = format!("{} {completion}", paint(label, verdict_color));
+    let stderr = if verdict == "PASS" {
+        lines.push(completion);
+        None
+    } else {
+        Some(completion)
+    };
+    Some((lines.join("\n"), stderr))
+}
+
+fn heading(lines: &mut Vec<String>, title: &str, color: bool) {
+    lines.extend([String::new(), index_read::paint(title, 1, color)]);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn github_annotations_escape_workflow_properties_and_message_data() {
+        let report = json!({
+            "verdict": "BLOCK",
+            "findings": [
+                {"severity":"block","rule":"test:rule,first","message":"example 100%\r\n::notice:: text",
+                 "locations":[{"file":"a,b:c%.sql","line":2}]},
+                {"severity":"warn","rule":"another","message":"no location","locations":[]}
+            ],
+            "summary": {"blockCount":1,"warnCount":1}
+        });
+        assert_eq!(
+            render_github(&report).unwrap(),
+            concat!(
+                "::error title=semctx%3A test%3Arule%2Cfirst,file=a%2Cb%3Ac%25.sql,line=2::example 100%25%0D%0A::notice:: text\n",
+                "::warning title=semctx%3A another::no location\n",
+                "::notice::semctx verdict BLOCK — 1 block, 1 warn (range working tree)"
+            )
+        );
     }
 }

@@ -68,6 +68,7 @@ async function exchangeMcp(
       const lines = output.split("\n");
       if (!sentTool && lines.length > 1) {
         assert.equal(field(JSON.parse(lines[0]!), "id"), 1);
+        assert.deepEqual(lines.slice(1), [""], "packaged MCP emitted stdout before the tool request");
         await send(followup);
         sentTool = true;
       }

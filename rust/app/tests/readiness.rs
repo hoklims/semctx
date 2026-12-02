@@ -50,7 +50,7 @@ fn indexed_workspace_and_other_flags_keep_using_bun() -> io::Result<()> {
         assert_uses_bun(root.path(), &[command, "--json"])?;
         assert_uses_bun(
             uninitialized.path(),
-            &[command, "--json", "--budget-ms", "1000"],
+            &[command, "--json", "--future-option"],
         )?;
         assert_uses_bun(
             uninitialized.path(),

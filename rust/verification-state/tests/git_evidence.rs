@@ -1,11 +1,11 @@
 use semctx_verification_state_native::{
-    capture_clean_git_state, capture_recordable_git_observation,
+    capture_clean_git_state, capture_commit_tree_hash, capture_recordable_git_observation,
 };
 use std::fs;
 use std::path::Path;
 use std::process::Command;
 
-fn git(root: &Path, args: &[&str]) {
+fn git(root: &Path, args: &[&str]) -> String {
     let output = Command::new("git")
         .current_dir(root)
         .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -16,12 +16,29 @@ fn git(root: &Path, args: &[&str]) {
         .output()
         .unwrap();
     assert!(output.status.success(), "{args:?}: {output:?}");
+    String::from_utf8(output.stdout)
+        .unwrap()
+        .trim_end()
+        .to_owned()
 }
 
 fn fixture(extra_files: &[(&str, &str)]) -> tempfile::TempDir {
+    fixture_with_object_format("sha1", extra_files)
+}
+
+fn fixture_with_object_format(format: &str, extra_files: &[(&str, &str)]) -> tempfile::TempDir {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
-    git(root, &["init", "-q", "--object-format=sha1", "-b", "main"]);
+    git(
+        root,
+        &[
+            "init",
+            "-q",
+            &format!("--object-format={format}"),
+            "-b",
+            "main",
+        ],
+    );
     for (key, value) in [
         ("user.name", "Test"),
         ("user.email", "test@example.com"),
@@ -211,4 +228,76 @@ fn refuses_an_active_checkout_filter_without_launching_it() {
     let error = capture_clean_git_state(root).unwrap_err();
     assert!(error.to_string().contains("unsupported Git attributes"));
     assert!(!root.join("filter-ran").exists());
+}
+
+#[test]
+fn captures_the_named_commit_without_substituting_current_head_or_working_bytes() {
+    let directory = fixture(&[]);
+    let root = directory.path();
+    let first = git(root, &["rev-parse", "HEAD"]);
+    let expected: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/one.stdin")).unwrap();
+    fs::write(root.join("001.sql"), "create table later(id int);\n").unwrap();
+    git(root, &["add", "--", "001.sql"]);
+    git(root, &["commit", "-qm", "later"]);
+    fs::write(root.join("001.sql"), "drop table later;\n").unwrap();
+    let head = git(root, &["rev-parse", "HEAD"]);
+    assert_eq!(
+        capture_commit_tree_hash(root, &first).unwrap(),
+        expected["before"]["headTreeHash"].as_str().unwrap(),
+    );
+    assert_ne!(
+        capture_commit_tree_hash(root, &first).unwrap(),
+        capture_commit_tree_hash(root, &head).unwrap(),
+    );
+}
+
+#[test]
+fn requires_a_full_object_id_matching_the_repository_format_and_commit_type() {
+    let directory = fixture_with_object_format("sha256", &[]);
+    let root = directory.path();
+    let head = git(root, &["rev-parse", "HEAD"]);
+    let tree = git(root, &["rev-parse", "HEAD^{tree}"]);
+    let expected = capture_clean_git_state(root).unwrap();
+    assert_eq!(
+        capture_commit_tree_hash(root, &head).unwrap(),
+        expected["headTreeHash"].as_str().unwrap(),
+    );
+    assert!(capture_commit_tree_hash(root, &head[..40]).is_err());
+    let error = capture_commit_tree_hash(root, &tree).unwrap_err();
+    assert!(error.to_string().contains("object is not a commit"));
+    assert!(capture_commit_tree_hash(root, &"f".repeat(64)).is_err());
+}
+
+#[test]
+fn refuses_commit_tree_observation_with_replacement_refs() {
+    let directory = fixture(&[]);
+    let root = directory.path();
+    let first = git(root, &["rev-parse", "HEAD"]);
+    fs::write(root.join("001.sql"), "select 2;\n").unwrap();
+    git(root, &["add", "--", "001.sql"]);
+    git(root, &["commit", "-qm", "later"]);
+    let head = git(root, &["rev-parse", "HEAD"]);
+    git(root, &["replace", &first, &head]);
+    let error = capture_commit_tree_hash(root, &first).unwrap_err();
+    assert!(error.to_string().contains("replacement refs"));
+}
+
+#[test]
+fn refuses_tree_entry_modes_outside_the_ordinary_blob_scope() {
+    let directory = fixture(&[]);
+    let root = directory.path();
+    let blob = git(root, &["rev-parse", "HEAD:001.sql"]);
+    git(
+        root,
+        &[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            &format!("120000,{blob},link"),
+        ],
+    );
+    git(root, &["commit", "-qm", "include symlink entry"]);
+    let head = git(root, &["rev-parse", "HEAD"]);
+    assert!(capture_commit_tree_hash(root, &head).is_err());
 }

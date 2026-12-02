@@ -129,6 +129,8 @@ fn fresh_sql_setup_publishes_index_and_keeps_verification_unrecorded() -> io::Re
     let before = fs::read(&database)?;
     for (flags, code) in [
         (&["status", "--json"][..], 0),
+        (&["status"][..], 0),
+        (&["index-health"][..], 2),
         (&["index-health", "--summary", "--json"][..], 2),
     ] {
         let expected = Command::new("bun")

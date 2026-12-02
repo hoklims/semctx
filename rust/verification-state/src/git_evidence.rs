@@ -290,13 +290,17 @@ fn frame_entry(hash: &mut Sha256, entry: &GitEntry<'_>, object: &str) {
     frame(hash, "object", object);
 }
 
-fn capture_git_state(root: &Path, expectation: ExpectedWorktree) -> io::Result<(Value, Vec<u8>)> {
+fn exact_worktree_root(root: &Path) -> io::Result<std::path::PathBuf> {
     let root = root.canonicalize()?;
     let git_root = git(&root, &["rev-parse", "--show-toplevel"])?;
     if Path::new(git_root.trim_end_matches(['\r', '\n'])).canonicalize()? != root {
         return Err(refuse("expected exact Git worktree root"));
     }
+    Ok(root)
+}
 
+fn capture_git_state(root: &Path, expectation: ExpectedWorktree) -> io::Result<(Value, Vec<u8>)> {
+    let root = exact_worktree_root(root)?;
     let head_raw = git(&root, &["rev-parse", "--verify", "HEAD"])?;
     let head = head_raw.trim_end_matches(['\r', '\n']);
     if !matches!(head.len(), 40 | 64) || !oid(head, head.len()) {
@@ -437,4 +441,65 @@ pub fn capture_dirty_git_observation(root: &Path) -> io::Result<(Value, Vec<u8>)
 
 pub fn capture_recordable_git_observation(root: &Path) -> io::Result<(Value, Vec<u8>)> {
     capture_git_state(root, ExpectedWorktree::Either)
+}
+
+fn require_no_replacement_refs(root: &Path) -> io::Result<()> {
+    let replacements = git(
+        root,
+        &["for-each-ref", "--format=%(refname)", "refs/replace/"],
+    )?;
+    if !replacements.is_empty() {
+        return Err(refuse(
+            "Git replacement refs are outside native commit verification scope",
+        ));
+    }
+    Ok(())
+}
+
+pub fn capture_commit_tree_hash(root: &Path, object: &str) -> io::Result<String> {
+    if !matches!(object.len(), 40 | 64) || !oid(object, object.len()) {
+        return Err(refuse("invalid Git commit object id"));
+    }
+    let root = exact_worktree_root(root)?;
+    require_no_replacement_refs(&root)?;
+    let format = git(&root, &["rev-parse", "--show-object-format"])?;
+    let width = match format.trim_end_matches(['\r', '\n']) {
+        "sha1" => 40,
+        "sha256" => 64,
+        _ => return Err(refuse("unsupported Git object format")),
+    };
+    if object.len() != width {
+        return Err(refuse("commit id width differs from the Git object format"));
+    }
+    let kind = git(
+        &root,
+        &[
+            "--no-replace-objects",
+            "--no-lazy-fetch",
+            "cat-file",
+            "-t",
+            object,
+        ],
+    )?;
+    if kind.trim_end_matches(['\r', '\n']) != "commit" {
+        return Err(refuse("Git object is not a commit"));
+    }
+    let tree = git(
+        &root,
+        &[
+            "--no-replace-objects",
+            "--no-lazy-fetch",
+            "ls-tree",
+            "-r",
+            "-z",
+            "--full-tree",
+            object,
+        ],
+    )?;
+    let mut hash = framed("semctx:verification-repository-state:v1");
+    for entry in entries(&tree, true, width)? {
+        frame_entry(&mut hash, &entry, entry.object);
+    }
+    require_no_replacement_refs(&root)?;
+    Ok(finish(hash))
 }

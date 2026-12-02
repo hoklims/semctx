@@ -5,7 +5,7 @@ use semctx_index_write::{
 };
 use semctx_sql_index::{PreparedIndex, analysis_input_hash, capture, prepare_index};
 use semctx_verification_state_native::{capture_recordable_git_observation, publish_first};
-use semctx_verify_diff::{legacy_changed_files, verify_legacy_diff};
+use semctx_verify_diff::{LegacyVerification, compute_legacy_diff, legacy_changed_files};
 use serde_json::{Map, Value, json};
 use std::error::Error;
 use std::ffi::OsString;
@@ -439,7 +439,7 @@ pub(crate) fn verify_worktree(
     observation: &(Value, Vec<u8>),
     captured: &Value,
     rows: &Value,
-) -> Result<Value, Box<dyn Error>> {
+) -> Result<LegacyVerification, Box<dyn Error>> {
     let changed = validate_change_scope(&observation.1, captured)?;
     let head = observation.0["headCommit"]
         .as_str()
@@ -467,7 +467,7 @@ pub(crate) fn verify_worktree(
         })
     })
     .map_err(|error| format!("cannot observe co-change history: {error:?}"))?;
-    Ok(verify_legacy_diff(
+    Ok(compute_legacy_diff(
         &observation.1,
         rows,
         &captured["config"],
@@ -505,7 +505,7 @@ fn verify_rebuilt_index(
     if current.seal != prepared.seal || current.metadata != prepared.metadata {
         return Err("semantic or evidence inputs changed during recovery verification".into());
     }
-    let report = verify_worktree(root, &analyzed, &current_capture, &rows)?;
+    let report = verify_worktree(root, &analyzed, &current_capture, &rows)?.report;
     let after = capture_recordable_git_observation(root)?;
     let capture_after = capture(root)?;
     let final_index = prepare_index(

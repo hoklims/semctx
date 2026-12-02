@@ -17,12 +17,24 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
         .map(|arg| arg.to_str())
         .collect::<Option<Vec<_>>>()?;
     let parsed = parse_args(&tokens);
-    if !matches!(parsed.positionals(), ["index"] | ["verify", "diff"])
-        || !parsed.duplicate_flags().is_empty()
+    let verify = match parsed.positionals() {
+        ["verify", "diff"] => true,
+        ["index"] => false,
+        _ => return None,
+    };
+    if !parsed.duplicate_flags().is_empty()
+        || parsed.flags().iter().any(|(name, _)| match *name {
+            "root" | "json" => false,
+            "format" | "strict" | "fail-on" => !verify,
+            _ => true,
+        })
         || parsed
-            .flags()
-            .iter()
-            .any(|(name, _)| !matches!(*name, "root" | "json"))
+            .flag_string("format")
+            .is_some_and(|format| !matches!(format, "text" | "json" | "github"))
+        || !parsed.flag_bool("strict")
+            && parsed
+                .flag_string("fail-on")
+                .is_some_and(|fail_on| !matches!(fail_on, "block" | "warn" | "none"))
     {
         return None;
     }

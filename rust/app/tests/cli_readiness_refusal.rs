@@ -28,15 +28,21 @@ fn verify_reports_the_absent_database_before_parsing_configuration() -> io::Resu
     let bytes = b"{ invalid json";
     fs::write(&config, bytes)?;
 
-    assert_refusal(
-        root,
-        &["verify", "diff", "--json"],
-        &format!(
-            "ERROR [REPO_NOT_INDEXED] repository index is absent at {}; run MCP semctx_setup (confirm:true) or 'semctx setup' first\n",
-            root.display()
-        ),
-        json!({"root": root}),
-    )?;
+    for arguments in [
+        &["verify", "diff", "--json"][..],
+        &["verify", "diff", "--format", "text", "--strict"],
+        &["verify", "diff", "--format", "github", "--fail-on", "none"],
+    ] {
+        assert_refusal(
+            root,
+            arguments,
+            &format!(
+                "ERROR [REPO_NOT_INDEXED] repository index is absent at {}; run MCP semctx_setup (confirm:true) or 'semctx setup' first\n",
+                root.display()
+            ),
+            json!({"root": root}),
+        )?;
+    }
     assert_eq!(fs::read(config)?, bytes);
     assert_eq!(workspace.read_dir()?.count(), 1);
     Ok(())

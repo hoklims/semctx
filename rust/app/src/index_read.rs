@@ -9,6 +9,7 @@ use semctx_index_snapshot::{
 };
 use serde_json::{Value, json};
 use std::ffi::OsString;
+use std::fmt::Write as _;
 use std::fs;
 use std::io::{self, IsTerminal};
 use std::path::Path;
@@ -28,7 +29,8 @@ pub(crate) fn run(args: &[OsString]) -> Option<(String, Option<String>, i32)> {
     let [command @ ("status" | "index-health")] = args.positionals() else {
         return None;
     };
-    if !args.flag_bool("json") || !args.duplicate_flags().is_empty() {
+    let as_json = args.flag_bool("json");
+    if !args.duplicate_flags().is_empty() {
         return None;
     }
     let flags = args.flags();
@@ -48,6 +50,9 @@ pub(crate) fn run(args: &[OsString]) -> Option<(String, Option<String>, i32)> {
     });
     let mut request = json!({});
     let project = has("summary") || has("section");
+    if project && !as_json {
+        return None;
+    }
     if has("summary") && (!args.flag_bool("summary") || has("section")) {
         return None;
     }
@@ -83,8 +88,10 @@ pub(crate) fn run(args: &[OsString]) -> Option<(String, Option<String>, i32)> {
         let rendered = if project {
             let projected = project_index_health_data(health, request).ok()?;
             canonical_json(projected.get("report")?).ok()?
-        } else {
+        } else if as_json {
             serde_json::to_string_pretty(&health).ok()?
+        } else {
+            render_health_text(&health, color_enabled())?
         };
         return Some((rendered, None, exit));
     }
@@ -94,15 +101,105 @@ pub(crate) fn run(args: &[OsString]) -> Option<(String, Option<String>, i32)> {
     } else {
         3
     };
-    let warning = (status["reasons"] == json!(["SEMANTIC_LIFECYCLE_INVALID"])).then(|| {
-        let prefix = if io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none() {
-            "\x1b[33mWARN\x1b[0m"
+    let warning = status_warning(&status);
+    let rendered = if as_json {
+        canonical_json(&status).ok()?
+    } else {
+        render_status_text(&status)?
+    };
+    Some((rendered, warning, exit))
+}
+
+pub(crate) fn status_warning(status: &Value) -> Option<String> {
+    status["reasons"]
+        .as_array()?
+        .iter()
+        .any(|reason| reason == "SEMANTIC_LIFECYCLE_INVALID")
+        .then(|| {
+            let prefix = paint("WARN", 33, color_enabled());
+            format!("{prefix} Run semctx semantic check; for EVIDENCE_BASELINE_STALE, recover with semctx index --record.")
+        })
+}
+
+pub(crate) fn color_enabled() -> bool {
+    io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none()
+}
+
+pub(crate) fn paint(text: &str, code: u8, color: bool) -> String {
+    if color {
+        format!("\x1b[{code}m{text}\x1b[0m")
+    } else {
+        text.to_owned()
+    }
+}
+
+fn reason_text(reasons: &Value, limit: usize) -> Option<String> {
+    Some(
+        reasons
+            .as_array()?
+            .iter()
+            .take(limit)
+            .map(Value::as_str)
+            .collect::<Option<Vec<_>>>()?
+            .join(", "),
+    )
+}
+
+pub(crate) fn render_status_text(report: &Value) -> Option<String> {
+    let mut output = report["verdict"].as_str()?.to_owned();
+    let reasons = reason_text(&report["reasons"], usize::MAX)?;
+    if !reasons.is_empty() {
+        write!(output, ": {reasons}").ok()?;
+    }
+    for entry in report["explanation"].as_array()? {
+        write!(
+            output,
+            "\n  {}: {}",
+            entry["code"].as_str()?,
+            entry["detail"].as_str()?
+        )
+        .ok()?;
+        if let Some(remedy) = entry["remedy"].as_str() {
+            write!(output, " (remedy: {remedy})").ok()?;
+        }
+    }
+    Some(output)
+}
+
+fn render_health_text(report: &Value, color: bool) -> Option<String> {
+    let binding = report["binding"]["status"].as_str()?;
+    let freshness = report["freshness"]["verdict"].as_str()?;
+    let capable = if report["freshness"]["canRunHighRiskControl"].as_bool()? {
+        "yes"
+    } else {
+        "no"
+    };
+    let coverage = &report["coverage"];
+    let coverage_status = coverage["status"].as_str()?;
+    let diagnostics = report["workspace"]["diagnostics"]
+        .as_array()
+        .map_or(0, Vec::len);
+    let top = |reasons: &Value| -> Option<String> {
+        let reasons = reason_text(reasons, 5)?;
+        Some(if reasons.is_empty() {
+            "none".to_owned()
         } else {
-            "WARN"
-        };
-        format!("{prefix} Run semctx semantic check; for EVIDENCE_BASELINE_STALE, recover with semctx index --record.")
-    });
-    Some((canonical_json(&status).ok()?, warning, exit))
+            reasons
+        })
+    };
+    Some(format!(
+        "\n{}\n  binding              {binding}\n  freshness            {freshness} (high-risk capable: {capable})\n  coverage             {coverage_status} ({}/{} selected, {} excluded)\n  outcomes             analyzed {}, disabled {}, unsupported {}, failed {}\n  workspace diagnostics {diagnostics}\n  top coverage reasons {}\n  top freshness reasons {}",
+        paint("Index health", 1, color),
+        coverage["selected"],
+        coverage["candidates"],
+        coverage["excluded"],
+        coverage["analyzed"],
+        coverage["disabled"],
+        coverage["unsupported"],
+        coverage["failed"],
+        top(&report["reasonSummary"])?,
+        top(&report["freshness"]["reasons"])?,
+    ))
 }
 
 pub(crate) fn tool_version() -> Option<String> {

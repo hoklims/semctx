@@ -279,12 +279,26 @@ fn matches_rule<'a>(when: &str, node: &Node<'a>, index: &Index<'a>) -> bool {
     }
 }
 
+pub struct LegacyVerification {
+    pub report: Value,
+    pub impacted_nodes: usize,
+}
+
 pub fn verify_legacy_diff(
     patch: &[u8],
     rows: &Value,
     config: &Value,
     co_changes: &[CoChange],
 ) -> Result<Value, VerifyDiffError> {
+    Ok(compute_legacy_diff(patch, rows, config, co_changes)?.report)
+}
+
+pub fn compute_legacy_diff(
+    patch: &[u8],
+    rows: &Value,
+    config: &Value,
+    co_changes: &[CoChange],
+) -> Result<LegacyVerification, VerifyDiffError> {
     let config = Config::deserialize(config).map_err(|_| VerifyDiffError::UnsupportedConfig)?;
     if config.version != 1
         || config.blocking_rules.iter().any(|rule| {
@@ -393,7 +407,10 @@ pub fn verify_legacy_diff(
         })).collect::<Vec<_>>());
     }
     report["summary"] = json!({"blockCount":block_count,"warnCount":warn_count});
-    Ok(report)
+    Ok(LegacyVerification {
+        report,
+        impacted_nodes: impacted_nodes.len(),
+    })
 }
 
 fn findings<'a>(

@@ -45,12 +45,16 @@ function nativeOnly(command: string, ...args: string[]) {
   const nativeArgs = command === "inspect"
     ? [command, ...args, "--root", root, "--json"]
     : [...commandWords(command), "--root", root, "--json", ...args];
-  return run([native, ...nativeArgs], {
+  return run([native, ...nativeArgs], nativeEnvironment());
+}
+
+function nativeEnvironment() {
+  return {
     ...env,
     PATH: [commands, process.env.PATH ?? ""].join(delimiter),
     ...(flavor === "packaged" ? { SEMCTX_EXPECT_ENTRYPOINT: bundledEntrypoint } : {}),
     SEMCTX_LAUNCHER_TEST: "bun fallback must be detected",
-  });
+  };
 }
 
 function workspaceBytes(excluded: readonly string[] = []) {
@@ -64,6 +68,16 @@ function compareNativeRead(command: string, exit: number, ...args: string[]) {
   assert.equal(expected.code, exit, expected.stderr);
   const before = workspaceBytes();
   assert.deepEqual(nativeOnly(command, ...args), expected);
+  assert.deepEqual(workspaceBytes(), before);
+}
+
+function compareNativeText(command: string, exit: number, ...args: string[]) {
+  const flags = [...commandWords(command), ...args, "--root", root];
+  const expected = run([process.execPath, cli, ...flags]);
+  assert.equal(expected.code, exit, expected.stderr);
+  const before = workspaceBytes();
+  const actual = run([native, ...flags], nativeEnvironment());
+  assert.deepEqual(actual, expected);
   assert.deepEqual(workspaceBytes(), before);
 }
 
@@ -118,7 +132,9 @@ try {
   const indexed = reference("index", "--record");
   assert.equal(indexed.code, 0, indexed.stderr);
   compareNativeRead("status", 0);
+  compareNativeText("status", 0);
   compareNativeRead("index-health", 2);
+  compareNativeText("index-health", 2);
   compareNativeRead("index-health", 2, "--summary");
   compareNativeRead("index-health", 2, "--section", "candidates", "--limit", "1");
   compareNativeRead("verify", 0);
@@ -132,9 +148,13 @@ try {
   compareNativeRead("inspect", 0, "any", "");
   compareNativeRead("inspect", 0, "invariant", "ACCOUNT");
   compareNativeRead("inspect", 0, "symbol", "account");
+  compareNativeText("inspect", 0, "any", "");
+  compareNativeText("inspect", 0, "symbol", "missing");
   git("commit", "--allow-empty", "-qm", "head changed");
   compareNativeRead("status", 3);
+  compareNativeText("status", 3);
   compareNativeRead("index-health", 3);
+  compareNativeText("index-health", 3);
 
   const database = join(workspace, "semctx.db");
   const sidecars = ["semctx.db-wal", "semctx.db-shm"];
@@ -179,7 +199,9 @@ try {
   compareNativeRead("verify", 0);
   compareNativeRecordedVerify(true);
   compareNativeRead("status", 0);
+  compareNativeText("status", 0);
   compareNativeRead("index-health", 2);
+  compareNativeText("index-health", 2);
   compareNativeRead("index-health", 2, "--summary");
   const hunkKey = "control_observed_hunks_v1";
   const dirtyDatabase = new Database(editedDatabase);
@@ -196,6 +218,7 @@ try {
   writeFileSync(editedMigration, "CREATE TABLE account_changed (id integer);\n");
   const staleBaseline = readFileSync(baseline);
   compareNativeRead("status", 3);
+  compareNativeText("status", 3);
   compareNativeRead("verify", 0);
   const registryKey = "plane_a_unresolved_reference_index_v1";
   const invalidRegistry = new Database(editedDatabase);

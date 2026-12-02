@@ -259,7 +259,7 @@ fn successful_result(report: Value, text: String) -> Value {
     })
 }
 
-fn status_timeout(budget: u64, elapsed: u128) -> Value {
+pub(crate) fn status_timeout(budget: u64, elapsed: u128) -> Value {
     let reason = "STATUS_BUDGET_EXCEEDED";
     json!({
         "schemaVersion": 1,

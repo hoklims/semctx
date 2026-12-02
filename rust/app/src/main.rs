@@ -8,9 +8,12 @@ mod init;
 mod inspect_sql;
 mod mcp_dispatch;
 mod mcp_read_only;
+#[cfg(any(unix, windows))]
+mod pre_push;
 mod readiness;
 mod semantic_check;
 mod setup_native;
+mod status_budget;
 mod verify_clean;
 mod verify_preflight;
 
@@ -24,7 +27,11 @@ use std::process;
 use std::process::Command;
 
 fn main() {
+    let started = std::time::Instant::now();
     let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if let Some(code) = status_budget::worker(&args) {
+        process::exit(code);
+    }
     if matches!(args.as_slice(), [name] if name == "--semctx-mcp-native-preview")
         || cfg!(feature = "native-only")
             && args.is_empty()
@@ -55,6 +62,15 @@ fn main() {
         return;
     }
     if let Some(code) = cli_prelude::run(&args) {
+        process::exit(code);
+    }
+
+    if let Some(code) = status_budget::run(&args, started) {
+        process::exit(code);
+    }
+
+    #[cfg(any(unix, windows))]
+    if let Some(code) = pre_push::run(&args) {
         process::exit(code);
     }
 

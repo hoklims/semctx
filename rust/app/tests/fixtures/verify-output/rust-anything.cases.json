@@ -1,0 +1,41 @@
+{
+  "schema": "rust-anything-cases/1",
+  "cases": {
+    "dirty-github": {
+      "digest": "9ffbe3f6e8ab9b12e2a30425a971399def21abedfdc34bba77f656b62061166d",
+      "wild": []
+    },
+    "dirty-github-recorded": {
+      "digest": "34686a45b5468ba3285c900e3da48cbe50106cea334f60e0a85730302b9590f1",
+      "wild": []
+    },
+    "dirty-text": {
+      "digest": "f51653012cdd3932ccc3adcd542982528baebbf428ea41bfb95262bf64aa12e7",
+      "wild": []
+    },
+    "dirty-text-recorded": {
+      "digest": "e00ec565f83e93ef7ef05255e50a387b1d12b51e6c155b970ebb870e96f1f7ef",
+      "wild": []
+    },
+    "headless-format": {
+      "digest": "52e937636394d49caf219bd98f4b5a6e365e234b70f5e4bc97fe782b89a2cc63",
+      "wild": []
+    },
+    "healthy-github": {
+      "digest": "c1ea2b153705378c574e35d118cae39bd4399c8612c2a9a15972d3928182834c",
+      "wild": []
+    },
+    "healthy-text": {
+      "digest": "8d86f93c76c00de981378b4efd8f9cd5011ee4062e804d99f0d0c748026628ae",
+      "wild": []
+    },
+    "missing-github": {
+      "digest": "091a69e6ce9624d4c4e6a5f6237f47dc2000f41ab9db31c41191e6b8949dc700",
+      "wild": []
+    },
+    "missing-text": {
+      "digest": "4ca580db5279cf5973f6964b6634e8b122539e40f675d47271838d488d09d7b1",
+      "wild": []
+    }
+  }
+}
