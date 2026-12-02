@@ -54,7 +54,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     }
     #[cfg(all(unix, feature = "python-index-first-record-preview"))]
     if parsed.flag_bool("record") && !parsed.flags().iter().any(|(name, _)| *name == "workers") {
-        return Some(recover_first(&anchor, parsed.flag_bool("json")));
+        return Some(index_and_record(&anchor, parsed.flag_bool("json")));
     }
     if parsed.flags().iter().any(|(name, _)| *name == "record") {
         return Some(refuse(
@@ -95,11 +95,10 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
 }
 
 #[cfg(all(unix, feature = "python-index-first-record-preview"))]
-fn recover_first(anchor: &FirstIndexWorkspace, json: bool) -> i32 {
+fn index_and_record(anchor: &FirstIndexWorkspace, json: bool) -> i32 {
     let root = anchor.root_path();
     let before = match semctx_verification_state_native::capture_recordable_git_observation(root) {
-        Ok(before) if before.1.is_empty() => before,
-        Ok(_) => return refuse("first Python evidence requires a clean working tree"),
+        Ok(before) => before,
         Err(error) => return refuse(&error.to_string()),
     };
     let existing = match fs::symlink_metadata(root.join(".semctx/semctx.db")) {
@@ -115,6 +114,9 @@ fn recover_first(anchor: &FirstIndexWorkspace, json: bool) -> i32 {
                 super::index_record::Outcome::Rebuilt(error.to_string()).write()
             }
         };
+    }
+    if !before.1.is_empty() {
+        return refuse("first Python evidence requires a clean working tree");
     }
     let payload = match write(anchor) {
         Ok(payload) => payload,
@@ -166,7 +168,11 @@ fn recover_prior(
     let rebuild = || -> Result<_, Box<dyn Error>> {
         let prior = semctx_verification_state_native::capture_baseline(root)?;
         let replacement = prepare_replacement(root, before)?;
-        require_previous_clean_index(root, &prior, before, &replacement)?;
+        if before.1.is_empty() {
+            require_previous_clean_index(root, &prior, before, &replacement)?;
+        } else {
+            require_clean_preimage_index(root, &prior, before, &replacement)?;
+        }
         let payload = replacement.publish(anchor, before, || {
             semctx_verification_state_native::capture_baseline(root)
                 .is_ok_and(|current| current.bytes() == prior.bytes())
@@ -319,6 +325,101 @@ fn require_previous_clean_index(
         &replacement.observed.configuration()?,
         &[],
     )?;
+    Ok(())
+}
+
+#[cfg(all(unix, feature = "python-index-first-record-preview"))]
+fn require_clean_preimage_index(
+    root: &Path,
+    prior: &semctx_verification_state_native::PriorBaseline,
+    before: &(Value, Vec<u8>),
+    candidate: &IndexReplacement,
+) -> Result<(), Box<dyn Error>> {
+    use semctx_index_snapshot::decode_index_fact_rows;
+    use semctx_python_extract::reconstruct_python_index_inputs;
+    use semctx_verification_state_native::reconstruct_checked_out_clean_git_state;
+
+    let historical = reconstruct_checked_out_clean_git_state(root)?;
+    let state: Value = serde_json::from_slice(prior.bytes())?;
+    if state["verdict"] != "PASS"
+        || historical["headCommit"] != before.0["headCommit"]
+        || historical
+            .as_object()
+            .ok_or("invalid reconstructed current HEAD")?
+            .iter()
+            .any(|(key, value)| state[key] != *value)
+        || state["contentStateHash"] == before.0["contentStateHash"]
+        || state["repositoryStateHash"] == before.0["repositoryStateHash"]
+    {
+        return Err("prior Python baseline does not bind the clean checked-out HEAD".into());
+    }
+    let replacement = candidate
+        .observed
+        .replacement
+        .as_ref()
+        .ok_or("missing observed Python replacement")?;
+    let head = historical["headCommit"]
+        .as_str()
+        .ok_or("missing checked-out HEAD")?;
+    let path = replacement.path.as_str();
+    let revision = format!("{head}:{path}");
+    let object = git_bytes(root, &["rev-parse", "--verify", &revision])?;
+    let object = std::str::from_utf8(&object)?.trim_end_matches(['\r', '\n']);
+    let bytes = semctx_git_observation::read_local_git_blob(root, object, 1024 * 1024 + 1)?;
+    let old_sources = reconstruct_python_index_inputs(root, path, std::str::from_utf8(&bytes)?)?;
+    let indexed: semctx_index_publication::IndexedInputs = serde_json::from_str(
+        candidate
+            .prior
+            .metadata()
+            .get("control_index_snapshot_v1")
+            .ok_or("missing prior control index")?,
+    )?;
+    let status = candidate
+        .observed
+        .status
+        .split_inclusive(|byte| *byte == 0)
+        .filter(|entry| entry.starts_with(b"# "))
+        .flatten()
+        .copied()
+        .collect::<Vec<_>>();
+    let tool_version = candidate.report["freshnessSeal"]["toolVersion"]
+        .as_str()
+        .ok_or("missing tool version")?;
+    let old = build_observed_index(
+        root,
+        &indexed.captured_at,
+        tool_version,
+        head,
+        &status,
+        &old_sources,
+        None,
+    )?;
+    let persisted = candidate.prior.metadata();
+    for (key, expected) in &old.metadata {
+        let actual = persisted.get(key).ok_or("missing prior Python metadata")?;
+        let matches = if key.ends_with("_v1") {
+            serde_json::from_str::<Value>(actual)? == serde_json::from_str::<Value>(expected)?
+        } else {
+            actual == expected
+        };
+        if !matches {
+            return Err(format!("prior Python metadata differs from the clean HEAD: {key}").into());
+        }
+    }
+    let raw = candidate.prior.raw_repository_rows()?;
+    let found = decode_index_fact_rows(raw.nodes, raw.edges, raw.evidence, raw.claims)?;
+    if old.seal["repositoryGraphHash"] != semctx_index_publication::repository_facts_hash(&found)? {
+        return Err("prior Python facts differ from the clean HEAD".into());
+    }
+    let computed = semctx_verify_diff::compute_verified_python_replacement(
+        &replacement.patch,
+        &candidate.observed.analyzed["rows"],
+        &candidate.observed.configuration()?,
+        &[],
+    )?;
+    if computed.report["verdict"] != "WARN" {
+        return Err("unexpected Python replacement verification scope".into());
+    }
     Ok(())
 }
 
@@ -667,6 +768,34 @@ fn reconstruct_sources(
     if !strict_config(config_file) {
         return Err("unsupported strict Python configuration".into());
     }
+    let prepared = build_observed_index(
+        root,
+        captured_at,
+        tool_version,
+        head,
+        &status,
+        &analyzed,
+        replacement.as_ref(),
+    )?;
+    let observed = InputObservation {
+        git,
+        status,
+        semantic,
+        analyzed,
+        replacement,
+    };
+    Ok((prepared, observed))
+}
+
+fn build_observed_index(
+    root: &Path,
+    captured_at: &str,
+    tool_version: &str,
+    head: &str,
+    status: &[u8],
+    analyzed: &Value,
+    replacement: Option<&PythonReplacement>,
+) -> Result<PreparedIndex, Box<dyn Error>> {
     let plane = prepare_plane_a(
         &analyzed["rows"],
         &analyzed["sidecar"],
@@ -681,7 +810,7 @@ fn reconstruct_sources(
             .as_str()
             .ok_or("missing identity")?
             .to_owned(),
-        git_status: status.clone(),
+        git_status: status.to_vec(),
         repository_graph_hash: plane.graph_hash,
         analysis_input_hash: analyzed["analysisInputHash"]
             .as_str()
@@ -695,7 +824,8 @@ fn reconstruct_sources(
         tool_version: tool_version.to_owned(),
         attestation_absent: true,
     };
-    let publication = if let Some(path) = changed_path {
+    let publication = if let Some(replacement) = replacement {
+        let path = replacement.path.as_str();
         let source_digest = analyzed["sourceDigests"][path]
             .as_str()
             .ok_or("missing Python postimage digest")?;
@@ -709,19 +839,11 @@ fn reconstruct_sources(
     }
     let mut metadata = plane.metadata;
     metadata.extend(publication.metadata);
-    let prepared = PreparedIndex {
+    Ok(PreparedIndex {
         rows: analyzed["rows"].clone(),
         metadata,
         seal: publication.seal,
-    };
-    let observed = InputObservation {
-        git,
-        status,
-        semantic,
-        analyzed,
-        replacement,
-    };
-    Ok((prepared, observed))
+    })
 }
 
 fn write(anchor: &FirstIndexWorkspace) -> Result<Value, Box<dyn Error>> {
@@ -740,6 +862,9 @@ fn rewrite(anchor: &FirstIndexWorkspace) -> Result<(Value, bool), Box<dyn Error>
     let baseline = super::index_record::Baseline::capture(root)
         .ok_or("verification baseline is outside the Python preview")?;
     let before = semctx_verification_state_native::capture_recordable_git_observation(root)?;
+    if !before.1.is_empty() {
+        return Err("Python re-index requires a clean working tree".into());
+    }
     let replacement = prepare_replacement(root, &before)?;
     let report = replacement.publish(anchor, &before, || baseline.still_matches(root))?;
     Ok((report, baseline.is_stale(&before.0)))
@@ -781,9 +906,6 @@ fn prepare_replacement(
     root: &Path,
     before: &(Value, Vec<u8>),
 ) -> Result<IndexReplacement, Box<dyn Error>> {
-    if !before.1.is_empty() {
-        return Err("Python re-index requires a clean working tree".into());
-    }
     let database = semctx_index_snapshot::checkpointed_database_path(root)
         .map_err(|error| format!("existing Python index is unavailable: {error:?}"))?;
     let prior = capture_index_generation(&database)?;
@@ -793,7 +915,16 @@ fn prepare_replacement(
     {
         return Err("attestations are outside the Python re-index preview".into());
     }
-    let (observed, report, snapshot) = prepare(root)?;
+    let (observed, report, snapshot) = if before.1.is_empty() {
+        prepare(root)?
+    } else {
+        #[cfg(all(unix, feature = "python-index-first-record-preview"))]
+        {
+            prepare_index(root, reconstruct_replacement)?
+        }
+        #[cfg(not(all(unix, feature = "python-index-first-record-preview")))]
+        return Err("Python re-index requires a clean working tree".into());
+    };
     if observed.git != before.0 {
         return Err("Git changed before Python index replacement".into());
     }
@@ -817,6 +948,16 @@ fn prepare_replacement(
 }
 
 fn prepare(root: &Path) -> Result<(InputObservation, Value, IndexSnapshot), Box<dyn Error>> {
+    prepare_index(root, reconstruct)
+}
+
+type Reconstruct =
+    fn(&Path, &str, &str) -> Result<(PreparedIndex, InputObservation), Box<dyn Error>>;
+
+fn prepare_index(
+    root: &Path,
+    reconstruct: Reconstruct,
+) -> Result<(InputObservation, Value, IndexSnapshot), Box<dyn Error>> {
     let captured_at = time::OffsetDateTime::now_utc().format(FORMAT)?;
     let app: Value =
         serde_json::from_str(include_str!("../../../packages/app-services/package.json"))?;

@@ -399,6 +399,24 @@ pub(crate) fn authored_query_status(
     status_report(seal).ok()
 }
 
+#[cfg(all(unix, feature = "python-index-first-record-preview"))]
+pub(crate) fn rebuilt_python_replacement_health(
+    root: &Path,
+    expected: &semctx_sql_index::PreparedIndex,
+    git: &Value,
+) -> Result<Value, Failure> {
+    let (snapshot, indexed) = read_index(root)?;
+    let (seal, plane) = assess_checkpointed_index(snapshot, indexed, expected, git)?;
+    if seal != expected.seal {
+        return Err("the rebuilt Python generation differs from its verified replacement".into());
+    }
+    let status = status_report(seal)?;
+    if status["verdict"] != "DIRTY_KNOWN" {
+        return Err("expected a bound dirty Python generation".into());
+    }
+    index_health(&status, &plane)
+}
+
 pub(crate) fn status_report(seal: Value) -> Result<Value, Failure> {
     let short_head = |key| -> Result<&str, Failure> {
         let head = seal[key].as_str().ok_or("expected observed head")?;

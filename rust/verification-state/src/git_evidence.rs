@@ -535,6 +535,19 @@ pub fn reconstruct_clean_parent_git_state(
     reconstruct_clean_commit_git_state(&root, parent)
 }
 
+pub fn reconstruct_checked_out_clean_git_state(root: &Path) -> io::Result<Value> {
+    let root = exact_worktree_root(root)?;
+    let observed = git(&root, &["rev-parse", "--verify", "HEAD"])?;
+    let head = observed.trim_end_matches(['\r', '\n']);
+    let state = reconstruct_clean_commit_git_state(&root, head)?;
+    if git(&root, &["rev-parse", "--verify", "HEAD"])? != observed {
+        return Err(refuse(
+            "Git HEAD changed during clean source reconstruction",
+        ));
+    }
+    Ok(state)
+}
+
 fn reconstruct_clean_commit_git_state(root: &Path, object: &str) -> io::Result<Value> {
     let (root, tree) = local_commit_tree(root, object)?;
     let mut remaining = MAX_CAPTURE_BYTES;

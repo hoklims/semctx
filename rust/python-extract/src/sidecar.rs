@@ -28,8 +28,33 @@ pub fn python_index_config(root: &Path) -> Result<String, Failure> {
 
 #[cfg(feature = "pinned-lezer")]
 pub fn python_index_inputs(root: &Path) -> Result<Value, Failure> {
+    index_inputs(root, None)
+}
+
+#[cfg(feature = "pinned-lezer")]
+pub fn reconstruct_python_index_inputs(
+    root: &Path,
+    path: &str,
+    committed_source: &str,
+) -> Result<Value, Failure> {
+    index_inputs(root, Some((path, committed_source)))
+}
+
+#[cfg(feature = "pinned-lezer")]
+fn index_inputs(root: &Path, preimage: Option<(&str, &str)>) -> Result<Value, Failure> {
     let selection = Selection::PythonOnly;
-    let (root, config, sources, raw_config) = acquire(root, selection)?;
+    let (root, config, mut sources, raw_config) = acquire(root, selection)?;
+    if let Some((path, contents)) = preimage {
+        let file = sources
+            .files
+            .iter_mut()
+            .find(|file| file.rel_path == path)
+            .ok_or("committed Python source is outside the captured selection")?;
+        if contents.len() > 1024 * 1024 || contents.contains(['\0', '\r']) {
+            return Err("unsupported committed Python source".into());
+        }
+        file.content = std::borrow::Cow::Owned(contents.to_owned());
+    }
     let source_digests: BTreeMap<_, _> = sources
         .files
         .iter()

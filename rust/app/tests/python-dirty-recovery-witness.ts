@@ -1,0 +1,188 @@
+import { Database } from "bun:sqlite";
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { serializeControlReport } from "../../../packages/control-model/src/canonical";
+import { canonicalJson, digestCanonical } from "../../../packages/plane-a-internal/src/index";
+
+const launcher = process.argv[2];
+assert.ok(launcher);
+const native = resolve(launcher);
+const gitBinary = Bun.which("git");
+assert.ok(gitBinary);
+const cli = resolve("apps/cli/src/index.ts");
+const temporary = realpathSync(mkdtempSync(join(tmpdir(), "semctx-dirty-python-recovery-")));
+const gitPath = join(temporary, "git-bin");
+const root = join(temporary, "fixture");
+const workspace = join(root, ".semctx");
+const source = join(root, "service.py");
+const database = join(workspace, "semctx.db");
+const state = join(workspace, "verification-state.json");
+const env = {
+  ...Object.fromEntries(Object.entries(process.env)
+    .filter(([name]) => !/^(?:GIT$|GIT_|GCM_)/iu.test(name))),
+  GIT_CONFIG_GLOBAL: join(temporary, "gitconfig"), GIT_CONFIG_NOSYSTEM: "1", NO_COLOR: "1",
+};
+const config = {
+  version: 2, selectionMode: "globs-v1", languages: { python: "on" },
+  include: ["**/*.py"], exclude: [], docsDirs: [], migrationsDirs: [], testGlobs: [],
+  semanticProvider: "none", blockingRules: [],
+};
+const original = "def service(value):\n    return value\n";
+const replacement = original.replace("return value", "return value + 1");
+
+function run(args: string[], path?: string) {
+  const result = Bun.spawnSync(args, {
+    cwd: root, env: path === undefined ? env : { ...env, PATH: path }, timeout: 30_000,
+  });
+  return { exit: result.exitCode, stdout: result.stdout.toString(), stderr: result.stderr.toString() };
+}
+function succeeds(result: ReturnType<typeof run>) {
+  assert.equal(result.exit, 0, result.stderr + result.stdout);
+  return result;
+}
+function git(...args: string[]) {
+  return succeeds(run(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", ...args])).stdout;
+}
+function runNative(...args: string[]) {
+  return run([native, ...args], gitPath);
+}
+function reference(...args: string[]) {
+  return run([process.execPath, cli, ...args]);
+}
+function bytes() {
+  return [readFileSync(database), readFileSync(state)] as const;
+}
+function restore([db, evidence]: ReturnType<typeof bytes>) {
+  writeFileSync(database, db);
+  writeFileSync(state, evidence);
+}
+function object(value: unknown): Record<string, unknown> {
+  assert(value !== null && typeof value === "object" && !Array.isArray(value));
+  return value as Record<string, unknown>;
+}
+function inspect() {
+  const sql = new Database(database, { readonly: true });
+  try {
+    assert.equal(sql.query<{ integrity_check: string }, []>("PRAGMA integrity_check").get()?.integrity_check, "ok");
+    const rows = Object.fromEntries(["nodes", "edges", "evidence", "claims", "task_frames", "context_packs"].map((table) => [
+      table, sql.query<Record<string, unknown>, []>(`SELECT * FROM ${table} ORDER BY id`).all()
+        .map(row => Object.fromEntries(Object.entries(row).map(([field, value]) => {
+          if (typeof value !== "string" || !["evidence", "metadata", "tags"].includes(field)) return [field, value];
+          const parsed: unknown = JSON.parse(value);
+          return [field, parsed];
+        }))),
+    ]));
+    const metadata = Object.fromEntries(sql.query<{ key: string; value: string }, []>("SELECT key,value FROM meta ORDER BY key").all()
+      .map(({ key, value }) => [key, key.endsWith("_v1") ? object(JSON.parse(value)) : value]));
+    return { rows, metadata };
+  } finally {
+    sql.close();
+  }
+}
+function normalize(result: ReturnType<typeof run>) {
+  const output = object(JSON.parse(succeeds(result).stdout));
+  const evidence = readFileSync(state, "utf8");
+  const baseline = object(JSON.parse(evidence));
+  const stamp = baseline["recordedAt"];
+  assert(typeof stamp === "string" && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/u.test(stamp));
+  const sql = inspect();
+  const control = object(sql.metadata["control_index_snapshot_v1"]);
+  const plane = object(sql.metadata["plane_a_index_snapshot_v1"]);
+  const seal = object(output["freshnessSeal"]);
+  assert.equal(control["capturedAt"], stamp);
+  assert.equal(plane["capturedAt"], stamp);
+  assert.equal(seal["indexedAt"], stamp);
+  assert.equal(seal["headAtCapture"], baseline["headCommit"]);
+  assert.equal(baseline["verdict"], "WARN");
+  assert.equal(object(object(output["verification"])["report"])["verdict"], "WARN");
+
+  control["capturedAt"] = "<clock>";
+  plane["capturedAt"] = "<clock>";
+  const planeHash = digestCanonical(plane);
+  control["planeAIndexSnapshotHash"] = planeHash;
+  sql.metadata["indexed_at"] = "<clock>";
+  seal["indexedAt"] = "<clock>";
+  seal["planeAIndexSnapshotHash"] = planeHash;
+  seal["indexedPlaneAIndexSnapshotHash"] = planeHash;
+  delete seal["sealHash"];
+  seal["sealHash"] = "sha256:" + createHash("sha256")
+    .update("semctx:control-freshness-seal:v1\0").update(serializeControlReport(seal)).digest("hex");
+  return { output, sql, evidence: evidence.replace(stamp, "<clock>"), stderr: result.stderr };
+}
+
+function indexText(result: ReturnType<typeof run>) {
+  const view = object(JSON.parse(succeeds(reference("status", "--json")).stdout));
+  assert.equal(view["verdict"], "DIRTY_KNOWN");
+  const seal = object(view["freshnessSeal"])["sealHash"];
+  if (typeof seal !== "string") throw new Error("expected a sealed dirty index");
+  const line = `\nseal ${seal}\n`;
+  assert(succeeds(result).stdout.includes(line));
+  return { ...result, stdout: result.stdout.replace(line, "\nseal <clock-derived hash>\n") };
+}
+
+try {
+  mkdirSync(workspace, { recursive: true });
+  mkdirSync(gitPath);
+  symlinkSync(gitBinary, join(gitPath, "git"));
+  assert.equal(Bun.which("bun", { PATH: gitPath }), null);
+  writeFileSync(env.GIT_CONFIG_GLOBAL, "");
+  writeFileSync(join(workspace, "config.json"), JSON.stringify(config));
+  writeFileSync(join(root, ".gitignore"), ".semctx/\n");
+  writeFileSync(source, original);
+  git("init", "-q");
+  git("config", "core.autocrlf", "false");
+  git("add", "-f", ".gitignore", "service.py");
+  git("commit", "-qm", "fixture");
+  succeeds(reference("index", "--record", "--json"));
+  const task = object(JSON.parse(succeeds(reference("task", "create", "--text", "Inspect service", "--json")).stdout));
+  const taskId = task["id"];
+  assert(typeof taskId === "string");
+  succeeds(reference("context", "prepare", taskId, "--json"));
+  const incumbent = bytes();
+  const saved = inspect();
+
+  writeFileSync(source, replacement);
+  git("add", "service.py");
+  assert.equal(runNative("index", "--record", "--json").exit, 1);
+  assert.deepEqual(bytes(), incumbent);
+  assert.equal(normalize(reference("index", "--record", "--json")).output["indexed"], true);
+  restore(incumbent);
+  git("restore", "--staged", "service.py");
+
+  writeFileSync(source, original + "\ndef helper():\n    return 32\n");
+  assert.equal(runNative("index", "--record", "--json").exit, 1);
+  assert.deepEqual(bytes(), incumbent);
+  assert.equal(normalize(reference("index", "--record", "--json")).output["indexed"], true);
+  restore(incumbent);
+
+  writeFileSync(source, replacement);
+  rmSync(state);
+  assert.equal(runNative("index", "--record", "--json").exit, 1);
+  assert.deepEqual(readFileSync(database), incumbent[0]);
+  assert.equal(existsSync(state), false);
+  restore(incumbent);
+  succeeds(reference("index", "--json"));
+  const dirtyIndexWithPriorState = bytes();
+  assert.equal(runNative("index", "--record", "--json").exit, 1);
+  assert.deepEqual(bytes(), dirtyIndexWithPriorState);
+  restore(incumbent);
+
+  const actual = normalize(runNative("index", "--record", "--json"));
+  assert.deepEqual(actual.sql.rows["task_frames"], saved.rows["task_frames"]);
+  assert.deepEqual(actual.sql.rows["context_packs"], saved.rows["context_packs"]);
+  const read = runNative("verify", "diff", "--json");
+  assert.deepEqual(read, reference("verify", "diff", "--json"));
+  restore(incumbent);
+  const expected = normalize(reference("index", "--record", "--json"));
+  assert.equal(canonicalJson(actual), canonicalJson(expected));
+
+  restore(incumbent);
+  const text = indexText(runNative("index", "--record"));
+  restore(incumbent);
+  assert.deepEqual(text, indexText(reference("index", "--record")));
+} finally {
+  rmSync(temporary, { recursive: true, force: true });
+}

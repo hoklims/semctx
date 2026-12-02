@@ -605,4 +605,4 @@ fn extract_pinned(sources: &[PythonSource<'_>]) -> Result<ExtractedPython, Refer
 }
 
 #[cfg(all(feature = "pinned-lezer", any(unix, windows)))]
-pub use sidecar::{python_index_config, python_index_inputs};
+pub use sidecar::{python_index_config, python_index_inputs, reconstruct_python_index_inputs};

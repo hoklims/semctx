@@ -173,15 +173,19 @@ fn prepare_prior_record(
     use base64::Engine as _;
     use semctx_canonical::digest_canonical;
     let root = anchor.root_path();
-    if !before.1.is_empty() {
-        return Err("Python recovery requires a clean working tree".into());
-    }
     let version = index_read::tool_version().ok_or("missing application version")?;
     let time = rebuilt_seal["indexedAt"]
         .as_str()
         .ok_or("missing rebuilt index time")?;
-    let (expected, observed) = super::super::index_python::reconstruct(root, time, &version)?;
-    if observed.git != before.0 || expected.seal != *rebuilt_seal {
+    let (expected, observed) = if before.1.is_empty() {
+        super::super::index_python::reconstruct(root, time, &version)?
+    } else {
+        super::super::index_python::reconstruct_replacement(root, time, &version)?
+    };
+    if observed.git != before.0
+        || expected.seal != *rebuilt_seal
+        || observed.replacement_patch().unwrap_or(&[]) != before.1
+    {
         return Err("the Python inputs changed before recovery verification".into());
     }
     let check_lifecycle = || -> Result<String, Box<dyn std::error::Error>> {
@@ -210,8 +214,30 @@ fn prepare_prior_record(
     };
     let lifecycle = check_lifecycle()?;
     let indexed = super::super::index_record::check_rebuilt_index(root, &expected)?;
-    let computation =
-        compute_verified_python_diff(&before.1, &indexed, &observed.configuration()?, &[])?;
+    let config = observed.configuration()?;
+    let computation = if before.1.is_empty() {
+        compute_verified_python_diff(&before.1, &indexed, &config, &[])?
+    } else {
+        let paths = legacy_changed_files(&before.1)?;
+        let health = index_read::rebuilt_python_replacement_health(root, &expected, &observed.git)?;
+        verify_partial_scope(&health, &paths)
+            .ok_or("unsupported rebuilt Python verification coverage")?;
+        let head = before.0["headCommit"]
+            .as_str()
+            .ok_or("missing current HEAD")?;
+        let co_changes =
+            range::co_changes(root, &paths, head).ok_or("cannot observe change history")?;
+        let computed = semctx_verify_diff::compute_verified_python_replacement(
+            &before.1,
+            &indexed,
+            &config,
+            &co_changes,
+        )?;
+        if computed.report["verdict"] != "WARN" {
+            return Err("unexpected rebuilt Python verification verdict".into());
+        }
+        computed
+    };
     observed.revalidate(root)?;
     finish_record(root, before, Some(rebuilt_seal), computation, || {
         observed.revalidate_local(root)?;
