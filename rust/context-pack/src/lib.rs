@@ -1,12 +1,12 @@
 #![forbid(unsafe_code)]
 
+mod declarations;
 mod render;
 mod task;
-mod typescript;
 
 pub use render::{ContextPackArtifacts, render_context_console, render_context_pack};
 
-pub use typescript::build_typescript_context_pack;
+pub use declarations::{build_python_context_pack, build_typescript_context_pack};
 
 use context_priority::guidance::{GuidanceConstraint, PackGuidanceInput, build_pack_guidance};
 use context_priority::{PriorityBatch, RankingTask, evaluate_pack_priority};
@@ -170,7 +170,7 @@ fn line_number(value: &Value, name: &str) -> Result<u64, PackError> {
 
 fn node_evidence_ids_for_path(
     node: &Value,
-    accepts_path: fn(&str) -> bool,
+    accepts_path: impl Fn(&str) -> bool,
 ) -> Result<Vec<String>, PackError> {
     let mut seen = HashSet::new();
     let mut ids = Vec::new();

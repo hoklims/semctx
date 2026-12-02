@@ -2,8 +2,8 @@ use crate::{cli_readiness_refusal::read_config, context_artifacts, index_read, r
 use semctx_cli_args::parse_args;
 use semctx_config_projection::{ConfigProjection, ConfigVersion, project_config};
 use semctx_context_pack::{
-    build_sql_context_pack, build_typescript_context_pack, render_context_console,
-    render_context_pack,
+    build_python_context_pack, build_sql_context_pack, build_typescript_context_pack,
+    render_context_console, render_context_pack,
 };
 use semctx_index_snapshot::{
     checkpointed_database_path, decode_index_fact_rows, decode_sql_fact_rows,
@@ -53,7 +53,12 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     let ConfigProjection::Parsed(config) = project_config(&source) else {
         return None;
     };
-    if config.version() != ConfigVersion::V1 || config.into_json()["semanticProvider"] != "none" {
+    let config_version = config.version();
+    let config = config.into_json();
+    if config["semanticProvider"] != "none"
+        || config_version == ConfigVersion::V2
+            && (config["selectionMode"] != "globs-v1" || config["languages"]["python"] != "on")
+    {
         return None;
     }
     let Some(inputs) = capture_context_pack_inputs(&database, task_id).ok()? else {
@@ -74,14 +79,19 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     let now = time::OffsetDateTime::now_utc()
         .format(ISO_MILLISECONDS)
         .ok()?;
-    let pack = if rows
-        .nodes
-        .iter()
-        .any(|node| node.get("kind").is_some_and(|kind| kind == "function"))
+    let pack = if config_version == ConfigVersion::V2
+        || rows
+            .nodes
+            .iter()
+            .any(|node| node.get("kind").is_some_and(|kind| kind == "function"))
     {
         let facts =
             decode_index_fact_rows(rows.nodes, rows.edges, rows.evidence, rows.claims).ok()?;
-        build_typescript_context_pack(&facts, inputs.task_frame(), &now, "none")
+        let build = match config_version {
+            ConfigVersion::V1 => build_typescript_context_pack,
+            ConfigVersion::V2 => build_python_context_pack,
+        };
+        build(&facts, inputs.task_frame(), &now, "none")
     } else {
         let facts =
             decode_sql_fact_rows(rows.nodes, rows.edges, rows.evidence, rows.claims).ok()?;

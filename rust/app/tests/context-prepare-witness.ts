@@ -223,6 +223,48 @@ function compareTypeScriptContext() {
   assertContextDeclinesBeforeWriting(typeScriptTask.id);
 }
 
+function comparePythonContext() {
+  git("rm", "billing.ts");
+  mkdirSync(join(root, "src"));
+  const source = join(root, "src", "billing.py");
+  const declarations = "def invoice_total(amount: int) -> int:\n    return amount\n\n" +
+    "def account_discount(amount: int) -> int:\n    return amount\n";
+  writeFileSync(source, declarations);
+  const configPath = join(workspace, "config.json");
+  const config = {
+    version: 2, selectionMode: "globs-v1", languages: { python: "on" },
+    include: ["**/*.py"], exclude: [], docsDirs: [], migrationsDirs: [], testGlobs: [],
+    semanticProvider: "none", blockingRules: [],
+  };
+  writeFileSync(configPath, JSON.stringify(config));
+  git("add", "src/billing.py");
+  git("add", "-f", ".semctx/config.json");
+  git("commit", "-qm", "Python v2 fixture");
+  successful(reference("index", "--record"));
+  const task = JSON.parse(successful(native("task", "create", "--text", "Fix invoice_total", "--mode", "bugfix")));
+  compare(task.id, [task.id]);
+  compareConsole(task.id, ["--root", root], [task.id]);
+  const pack = JSON.parse(taskPack(task.id)?.payload ?? "{}");
+  assert.deepEqual(pack.primaryNodes.map((node: { id: string }) => node.id), ["sym:function:src/billing.py:invoice_total"]);
+  assert.deepEqual(pack.secondaryNodes.map((node: { name: string }) => node.name), ["billing.py", "account_discount"]);
+
+  writeFileSync(configPath, JSON.stringify({ ...config, semanticProvider: "cocoindex" }));
+  assertContextDeclinesBeforeWriting(task.id);
+  writeFileSync(configPath, JSON.stringify(config));
+
+  writeFileSync(source, declarations + "\nclass Invoice:\n    pass\n");
+  git("add", "src/billing.py");
+  git("commit", "-qm", "Add unsupported Python class");
+  successful(reference("index", "--record"));
+  const db = new Database(database, { readonly: true });
+  try {
+    assert.ok(db.query("SELECT id FROM nodes WHERE kind = 'class'").get());
+  } finally {
+    db.close();
+  }
+  assertContextDeclinesBeforeWriting(task.id);
+}
+
 try {
   mkdirSync(root);
   mkdirSync(commands);
@@ -296,6 +338,7 @@ try {
     }
   }
   compareTypeScriptContext();
+  comparePythonContext();
 } finally {
   rmSync(temp, { recursive: true, force: true });
 }
