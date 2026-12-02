@@ -8,7 +8,7 @@ use std::path::Path;
 use std::process::Command;
 
 #[test]
-fn verified_python_replacement_hunks_match_bun_without_recording() {
+fn verified_python_replacement_hunks_match_bun_and_repeat_only_the_timestamp() {
     for mode in ["unstaged", "staged"] {
         let output = Command::new("bun")
             .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))

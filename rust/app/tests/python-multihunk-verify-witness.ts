@@ -52,7 +52,10 @@ function rust(...args: string[]) {
   return run([native, ...args], gitPath);
 }
 function retained() {
-  return [readFileSync(db), readFileSync(state), git("ls-files", "--stage")];
+  return [
+    readFileSync(state), readFileSync(db), readFileSync(join(root, ".git", "index")),
+    readFileSync(python), readFileSync(ignore),
+  ] as const;
 }
 
 try {
@@ -99,10 +102,41 @@ try {
     assert.deepEqual(rust("verify", "diff", ...sourceFlags, ...flags), expected);
     assert.deepEqual(retained(), known);
   }
-  for (const args of [["verify", "diff", "--record", "--json"], ["index", "--record", "--json"]]) {
-    assert.notEqual(rust(...args).exit, 0);
-    assert.deepEqual(retained(), known);
+  function recordedDiff(result: ReturnType<typeof run>) {
+    const [current, ...other] = retained();
+    assert.deepEqual(other, known.slice(1));
+    const clockPattern = /"recordedAt": "(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z)"/u;
+    const previous = known[0].toString();
+    const next = current.toString();
+    const stamp = next.match(clockPattern)?.[1];
+    assert(typeof stamp === "string");
+    assert.notEqual(stamp, previous.match(clockPattern)?.[1]);
+    assert.match(next, /"verdict": "WARN"/u);
+    assert.equal(next.replace(clockPattern, "<clock>"), previous.replace(clockPattern, "<clock>"));
+    return result;
   }
+  for (const flags of [[], ["--json"], ["--strict", "--json"], ["--format", "github"]]) {
+    const args = ["verify", "diff", "--record", ...flags];
+    const expected = recordedDiff(reference(...args));
+    assert.equal(expected.exit, flags.includes("--strict") ? 3 : 0);
+    writeFileSync(state, known[0]);
+    assert.deepEqual(recordedDiff(rust(...args)), expected);
+    writeFileSync(state, known[0]);
+  }
+  assert.notEqual(rust("index", "--record", "--json").exit, 0);
+  assert.deepEqual(retained(), known);
+
+  writeFileSync(state, known[0].toString().trim());
+  const reformatted = retained();
+  assert.notEqual(rust("verify", "diff", "--record", "--json").exit, 0);
+  assert.deepEqual(retained(), reformatted);
+  writeFileSync(state, known[0]);
+
+  writeFileSync(python, replacement.replace("return value + 1", "return value + 2"));
+  const stale = retained();
+  assert.notEqual(rust("verify", "diff", "--record", "--json").exit, 0);
+  assert.deepEqual(retained(), stale);
+  writeFileSync(python, replacement);
   if (staged) {
     const args = ["verify", "diff", "--staged", "--record", "--json"];
     assert.equal(reference(...args).exit, 1);
@@ -118,6 +152,7 @@ try {
   succeeds(reference("index", "--record", "--json"));
   const unsupported = retained();
   assert.equal(rust("verify", "diff", "--json").exit, 2);
+  assert.notEqual(rust("verify", "diff", "--record", "--json").exit, 0);
   assert.deepEqual(retained(), unsupported);
 } finally {
   rmSync(temporary, { recursive: true, force: true });

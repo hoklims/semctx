@@ -348,7 +348,7 @@ fn prepare_record(
     let observe_index = if before.1.is_empty() {
         index_read::observe_python_index
     } else if incumbent.is_some() && recovered_seal.is_none() {
-        index_read::observe_python_recovery_replacements
+        index_read::observe_python_verification_replacements
     } else {
         return Err("first Python evidence requires a clean working tree".into());
     };
@@ -362,7 +362,9 @@ fn prepare_record(
     let version = index_read::tool_version().ok_or("missing application version")?;
     let indexed = observe_index(root, &version)?;
     #[cfg(unix)]
-    if indexed.inputs.replacement_patch().unwrap_or(&[]) != before.1 {
+    if indexed.inputs.replacement_patch().unwrap_or(&[]) != before.1
+        || indexed.inputs.staged_subset().is_some()
+    {
         return Err(
             "the Python source or freshly rebuilt index changed before verification".into(),
         );
@@ -379,9 +381,11 @@ fn prepare_record(
 
     let computation = compute(root, &indexed, &before.1)?;
     #[cfg(unix)]
-    if computation.report["changedFiles"]
-        .as_array()
-        .is_some_and(|paths| paths.len() == 2)
+    if semctx_verify_diff::legacy_modified_hunks(&before.1)?
+        .values()
+        .map(Vec::len)
+        .sum::<usize>()
+        > 1
     {
         let incumbent = indexed
             .baseline
