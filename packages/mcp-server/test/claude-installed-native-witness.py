@@ -26,16 +26,32 @@ def main():
     if not __debug__:
         raise RuntimeError("run the installed Claude witness with Python assertions enabled")
     parser = argparse.ArgumentParser()
-    for name in ("claude", "node", "reference-bun", "installed-native-package", "repository", "out"):
+    for name in ("claude", "node", "reference-bun", "installed-native-package", "out"):
         parser.add_argument(f"--{name}", type=Path, required=True)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--repository", type=Path)
+    source.add_argument("--marketplace-archive", type=Path)
     parser.add_argument("--source-commit", required=True)
     options = parser.parse_args()
-    assert platform.system() == "Darwin" and platform.machine() == "arm64"
+    host_platform = platform.system()
+    linux = host_platform == "Linux"
+    if linux:
+        assert platform.machine() == "aarch64"
+        assert {interface.name for interface in Path("/sys/class/net").iterdir()} == {"lo"}, (
+            "run the Linux witness in an isolated container with --network none"
+        )
+        assert options.marketplace_archive is not None
+        platform_name = "linux-arm64"
+    else:
+        assert host_platform == "Darwin" and platform.machine() == "arm64"
+        assert options.repository is not None
+        platform_name = "darwin-arm64"
     assert shutil.which("bun", path=PATH) is None
     commit = options.source_commit
     assert len(commit) == 40 and all(character in "0123456789abcdef" for character in commit)
     out = options.out.resolve()
-    assert out.is_relative_to(Path("/private/tmp")) and out != Path("/private/tmp")
+    temporary_root = Path("/tmp" if linux else "/private/tmp")
+    assert out.is_relative_to(temporary_root) and out != temporary_root
     out.mkdir()
 
     host = Path(shutil.copy2(options.claude.resolve(strict=True), out / "claude"))
@@ -49,7 +65,7 @@ def main():
     installed = out / "native-package"
     shutil.copytree(source_package, installed)
     package = json.loads((installed / "package.json").read_text())
-    assert package["name"] == "semctx-native-preview-darwin-arm64" and package["private"] is True
+    assert package["name"] == f"semctx-native-preview-{platform_name}" and package["private"] is True
     assert sorted(str(path.relative_to(source_package)) for path in entries if path.is_file()) == sorted(
         ["package.json", *package["files"]]
     )
@@ -74,13 +90,22 @@ def main():
     archive = out / "marketplace.tar"
     legacy_market = out / "legacy-marketplace"
     legacy_market.mkdir()
-    subprocess.run(
-        ["/usr/bin/sandbox-exec", "-f", str(archive_policy), "/usr/bin/git", "--no-optional-locks",
-         "-C", str(options.repository.resolve(strict=True)), "archive", "--format=tar",
-         f"--output={archive}", commit, "compatibility.json", str(MARKETPLACE), str(PLUGIN_ROOT)],
-        env={"PATH": PATH, "HOME": str(archive_home), "GIT_ALLOW_PROTOCOL": "", "GIT_NO_LAZY_FETCH": "1"},
-        check=True, timeout=30,
-    )
+    if linux:
+        archive = options.marketplace_archive.resolve(strict=True)
+        with archive.open("rb") as source:
+            provenance = subprocess.run(
+                ["/usr/bin/git", "get-tar-commit-id"], stdin=source, capture_output=True,
+                text=True, timeout=30, check=True,
+            ).stdout.strip()
+        assert provenance == commit
+    else:
+        subprocess.run(
+            ["/usr/bin/sandbox-exec", "-f", str(archive_policy), "/usr/bin/git", "--no-optional-locks",
+             "-C", str(options.repository.resolve(strict=True)), "archive", "--format=tar",
+             f"--output={archive}", commit, "compatibility.json", str(MARKETPLACE), str(PLUGIN_ROOT)],
+            env={"PATH": PATH, "HOME": str(archive_home), "GIT_ALLOW_PROTOCOL": "", "GIT_NO_LAZY_FETCH": "1"},
+            check=True, timeout=30,
+        )
     with tarfile.open(archive, "r") as contents:
         assert all(
             (member.isfile() or member.isdir())
@@ -108,11 +133,19 @@ def main():
             env = dict(isolated)
             if bun_on_path:
                 env["PATH"] = f"{reference_bin}:{PATH}"
-            response = subprocess.run(
-                ["/usr/bin/sandbox-exec", "-f", str(rule), str(program), *args],
-                cwd=project, env=env, stdin=subprocess.DEVNULL, capture_output=True,
-                text=True, timeout=30, check=True,
-            )
+            launcher = [] if linux else ["/usr/bin/sandbox-exec", "-f", str(rule)]
+            mode = None
+            if linux and rule == denial:
+                mode = native.stat().st_mode & 0o777
+                native.chmod(mode & ~0o111)
+            try:
+                response = subprocess.run(
+                    [*launcher, str(program), *args], cwd=project, env=env, stdin=subprocess.DEVNULL,
+                    capture_output=True, text=True, timeout=30, check=True,
+                )
+            finally:
+                if mode is not None:
+                    native.chmod(mode)
             assert not response.stderr, response.stderr
             return response.stdout
 
@@ -148,7 +181,10 @@ def main():
             assert transport["command"] == str(native) and not transport["args"]
             assert f"plugin:semctx:semctx: {native}  - ✔ Connected\n" in without_bun
             second = run(host, "mcp", "list", rule=denial)
-            assert f"EPERM: operation not permitted, posix_spawn '{native}'" in second
+            if linux:
+                assert f"EACCES: permission denied, posix_spawn '{native}'" in second
+            else:
+                assert f"EPERM: operation not permitted, posix_spawn '{native}'" in second
         else:
             assert transport["command"] == "bun"
             assert "ENOENT: Executable not found in $PATH: \"bun\"" in without_bun
@@ -162,7 +198,7 @@ def main():
     assert legacy[:2] == native_installation[:2]
     assert native_installation[0]["version"] == package["version"]
     receipt = {
-        "host": f"Claude Code {version}", "hostSha256": digest(host), "platform": "darwin-arm64",
+        "host": f"Claude Code {version}", "hostSha256": digest(host), "platform": platform_name,
         "marketplaceSourceCommit": commit, "marketplaceMode": "local-installed-preview-config-override",
         "nativeMcpSha256": native_hash, "installed": native_installation[0], "cache": native_installation[1],
         "legacyHealth": legacy[2], "nativeHealth": native_installation[2],
