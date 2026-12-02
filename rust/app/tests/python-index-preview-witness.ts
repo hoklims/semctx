@@ -203,7 +203,7 @@ try {
   const baselineBefore = readFileSync(statePath);
   const repeatedRecord = runNative(["index", "--record"], 1);
   assert.match(repeatedRecord.stderr, firstRecordEnabled
-    ? /PYTHON_INDEX_PREVIEW_REFUSED.*only config\.json/u
+    ? /PYTHON_INDEX_PREVIEW_REFUSED.*expected a compatible v3 verification baseline/u
     : /PYTHON_INDEX_PREVIEW_REFUSED.*verification recording/u);
   assert.deepEqual(readFileSync(databasePath), databaseBefore);
   assert.deepEqual(readFileSync(statePath), baselineBefore);
