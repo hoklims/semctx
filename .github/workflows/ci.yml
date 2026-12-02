@@ -567,6 +567,62 @@ jobs:
             bun rust/rust-extract/sealed-reader/tests/record-composition.ts "$fixture" "$binary" > "$RUNNER_TEMP/rust-index-record-$fixture.json"
           done
 
+  native-windows-observers:
+    if: github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'native-preview-smoke')
+    runs-on: windows-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        preview: [rust-markdown, legacy-typescript]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: 1.4.3
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: "22.12.0"
+          architecture: x64
+          package-manager-cache: false
+      - run: rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy
+      - run: bun install --frozen-lockfile
+      - name: Compare the installed private Rust and Markdown observer
+        if: matrix.preview == 'rust-markdown'
+        run: |
+          set -euo pipefail
+          test "$RUNNER_OS/$RUNNER_ARCH" = Windows/X64
+          cmake --version
+          cargo fetch --locked --target x86_64-pc-windows-msvc --manifest-path rust/rust-extract/Cargo.toml
+          preview="$RUNNER_TEMP/semctx-rust-markdown-observer"
+          installed="$RUNNER_TEMP/semctx-rust-markdown-observer-install"
+          bun scripts/build-private-rust-observe.ts "$GITHUB_WORKSPACE" "$preview" --windows-read-only
+          mkdir "$installed"
+          npm pack --offline --ignore-scripts --json --pack-destination "$installed" "$preview" > "$installed/npm-pack.json"
+          bun scripts/prepare-preview-consumer.ts rust-markdown "$preview" "$installed"
+          (cd "$installed" && npm ci --offline --ignore-scripts --no-audit --no-fund)
+          binary="$installed/node_modules/semctx-private-rust-markdown-observer/semctx-rust-markdown-observe.exe"
+          test -f "$binary"
+          bun rust/rust-extract/sealed-reader/tests/windows-private-reader-witness.ts "$binary"
+      - name: Compare retained TypeScript v1 SQLite metadata
+        if: matrix.preview == 'legacy-typescript'
+        run: |
+          set -euo pipefail
+          test "$RUNNER_OS/$RUNNER_ARCH" = Windows/X64
+          input="$RUNNER_TEMP/semctx-windows-typescript-observation-input"
+          witness_target="$RUNNER_TEMP/semctx-windows-typescript-observation-target"
+          bun scripts/build-legacy-typescript-preview.ts "$GITHUB_WORKSPACE" "$input" --prepare-inputs
+          export SEMCTX_LEGACY_TS_BUILD_INPUT="$(cygpath -aw "$input")"
+          cargo build --locked --release --manifest-path rust/legacy-typescript-preview/Cargo.toml --features windows-observation-witness --examples --target x86_64-pc-windows-msvc --target-dir "$witness_target"
+          examples="$witness_target/x86_64-pc-windows-msvc/release/examples"
+          bun rust/legacy-typescript-preview/tests/windows-capture-witness.mjs "$examples/windows-capture-witness.exe" "$input/typescript.js" "rust/app-cases/status-configured-but-unindexed.in/fixture-repo/.semctx/config.json" "$examples/windows-observation-witness.exe"
+
   native-selector-archives:
     if: github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'native-preview-smoke')
     runs-on: ${{ matrix.os }}
