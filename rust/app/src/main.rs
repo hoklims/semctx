@@ -2,6 +2,8 @@
 compile_error!("PYTHON_INDEX_PREVIEW_UNSUPPORTED_PLATFORM: requires anchored SQLite publication");
 
 #[cfg(all(unix, feature = "native-only"))]
+mod anchored_local_read;
+#[cfg(all(unix, feature = "native-only"))]
 mod change_open;
 mod cli_prelude;
 mod cli_readiness_refusal;
@@ -15,6 +17,8 @@ mod control_impact_cli;
 mod control_trace_cli;
 #[cfg(all(feature = "native-only", any(unix, windows)))]
 mod doctor;
+#[cfg(all(unix, feature = "native-only"))]
+mod feedback_read;
 mod impact_clean;
 #[cfg(all(any(unix, windows), feature = "python-index-preview"))]
 mod index_python;
@@ -201,6 +205,17 @@ fn main() {
     if let Some(report) = control_graph_cli::run(&args) {
         println!("{report}");
         return;
+    }
+
+    #[cfg(all(unix, feature = "native-only"))]
+    if let Some(result) = feedback_read::run(&args) {
+        if let Some(stdout) = result.stdout {
+            println!("{stdout}");
+        }
+        if let Some(stderr) = result.stderr {
+            eprintln!("{stderr}");
+        }
+        process::exit(result.code);
     }
 
     if let Some(report) = inspect_sql::run(&args) {

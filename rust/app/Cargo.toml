@@ -31,7 +31,7 @@ semctx-mcp-stdio = { path = "../mcp-stdio" }
 semctx-verification-state-native = { path = "../verification-state" }
 semctx-verify-diff = { path = "../verify-diff" }
 semantic-dsl-native = { path = "../semantic-dsl-native" }
-serde_json = { version = "=1.0.151", features = ["preserve_order"] }
+serde_json = { version = "=1.0.151", features = ["preserve_order", "raw_value"] }
 sha2 = "=0.10.9"
 time = { version = "=0.3.47", features = ["formatting", "macros"] }
 

@@ -1,0 +1,717 @@
+use std::collections::BTreeSet;
+use std::ffi::OsString;
+use std::fs::{self, File};
+use std::io::{self, Read};
+use std::path::{Component, Path, PathBuf};
+
+use rustix::fd::OwnedFd;
+use rustix::fs::{AtFlags, FileType, Mode, OFlags, Stat, fstat, open, openat, statat};
+use semctx_cli_args::parse_args;
+use serde_json::{Value, json};
+
+use crate::anchored_local_read::{open_nofollow_directory_chain, same_node, same_snapshot};
+use crate::index_read::{color_enabled, paint};
+
+const DIRECTORY: OFlags = OFlags::RDONLY
+    .union(OFlags::DIRECTORY)
+    .union(OFlags::NOFOLLOW)
+    .union(OFlags::CLOEXEC);
+const FILE: OFlags = OFlags::RDONLY
+    .union(OFlags::NOFOLLOW)
+    .union(OFlags::NONBLOCK)
+    .union(OFlags::CLOEXEC);
+const MAX_STORE_BYTES: u64 = 4 * 1024 * 1024;
+
+pub(crate) struct Outcome {
+    pub stdout: Option<String>,
+    pub stderr: Option<String>,
+    pub code: i32,
+}
+
+impl Outcome {
+    fn success(stdout: String) -> Self {
+        Self {
+            stdout: Some(stdout),
+            stderr: None,
+            code: 0,
+        }
+    }
+
+    fn failure(error: impl AsRef<str>, details: Option<Value>) -> Self {
+        let color = color_enabled();
+        Self {
+            stdout: details.map(|details| paint(&format!("{details:#}"), 2, color)),
+            stderr: Some(format!("{} {}", paint("ERROR", 31, color), error.as_ref())),
+            code: 1,
+        }
+    }
+}
+
+enum StoreError {
+    MissingRoot,
+    Linked(&'static str, PathBuf),
+    Corrupted(PathBuf),
+    Changed(PathBuf),
+    Unsupported,
+}
+
+pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
+    let utf8 = args
+        .iter()
+        .map(|arg| arg.to_str())
+        .collect::<Option<Vec<_>>>()?;
+    let parsed = parse_args(&utf8);
+    if !parsed.duplicate_flags().is_empty()
+        || parsed
+            .flags()
+            .iter()
+            .any(|(name, _)| !matches!(*name, "json" | "root"))
+    {
+        return None;
+    }
+    let id = match parsed.positionals() {
+        ["feedback", "list"] => None,
+        ["feedback", "show", id] => Some(*id),
+        ["feedback", "show"] => {
+            return Some(Outcome::failure(
+                "[INVALID_TASK_INPUT] usage: semctx feedback show <record-id>",
+                None,
+            ));
+        }
+        _ => return None,
+    };
+    let (root, cwd) = match parsed.flag_string("root") {
+        Some(root)
+            if Path::new(root).is_absolute()
+                && Path::new(root)
+                    .components()
+                    .all(|part| matches!(part, Component::RootDir | Component::Normal(_))) =>
+        {
+            (PathBuf::from(root), None)
+        }
+        None if !parsed.flags().iter().any(|(flag, _)| *flag == "root") => {
+            let (path, directory) =
+                locate_current_dir(Path::new("."), std::env::current_dir).ok()?;
+            (path, Some(directory))
+        }
+        _ => return None,
+    };
+    let records = match read_records(&root, cwd.as_ref()) {
+        Ok(records) => records,
+        Err(StoreError::MissingRoot) => {
+            return Some(Outcome::failure(
+                "[STORE_ERROR] repository root does not exist",
+                None,
+            ));
+        }
+        Err(StoreError::Linked(label, path)) => {
+            return Some(Outcome::failure(
+                format!("[STORE_ERROR] {label} must not be a symlink"),
+                Some(json!({"path":path.to_str()?})),
+            ));
+        }
+        Err(StoreError::Corrupted(path)) => {
+            let path = path.to_str()?;
+            return Some(Outcome::failure(
+                format!(
+                    "[STORE_ERROR] feedback store is malformed at {path}; inspect or remove it manually before continuing"
+                ),
+                Some(json!({"path":path})),
+            ));
+        }
+        Err(StoreError::Changed(path)) => {
+            return Some(Outcome::failure(
+                "[STORE_ERROR] feedback store changed while reading",
+                Some(json!({"path":path.to_str()?})),
+            ));
+        }
+        Err(StoreError::Unsupported) => return None,
+    };
+    let json_output = parsed.flags().iter().any(|(flag, _)| *flag == "json");
+    let stdout = if let Some(id) = id {
+        let Some(record) = records.iter().find(|record| record["recordId"] == id) else {
+            return Some(Outcome::failure(
+                "[INVALID_TASK_INPUT] feedback record was not found",
+                None,
+            ));
+        };
+        if json_output {
+            format!("{:#}", json!({"record":record}))
+        } else {
+            render_show(record)
+        }
+    } else if json_output {
+        format!("{:#}", json!({"records":records}))
+    } else {
+        render_list(&records)
+    };
+    Some(Outcome::success(stdout))
+}
+
+fn locate_current_dir(
+    current: &Path,
+    path: impl FnOnce() -> io::Result<PathBuf>,
+) -> io::Result<(PathBuf, OwnedFd)> {
+    let directory = open(current, DIRECTORY, Mode::empty())?;
+    Ok((path()?, directory))
+}
+
+fn read_records(root: &Path, cwd: Option<&OwnedFd>) -> Result<Vec<Value>, StoreError> {
+    let anchor = StoreAnchor::capture(root, cwd)?;
+    let Some(opened) = anchor.entry else {
+        anchor.require_current(root, cwd, None)?;
+        return Ok(Vec::new());
+    };
+    let path = root.join(".semctx/feedback/records.json");
+    let file = openat(anchor.parent()?, "records.json", FILE, Mode::empty())
+        .map_err(|_| StoreError::Unsupported)?;
+    let status = fstat(&file).map_err(|_| StoreError::Unsupported)?;
+    if !same_snapshot(&status, &opened)
+        || FileType::from_raw_mode(status.st_mode) != FileType::RegularFile
+    {
+        return Err(StoreError::Changed(path));
+    }
+    let file = File::from(file);
+    let mut bytes = Vec::new();
+    (&file)
+        .take(MAX_STORE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| StoreError::Unsupported)?;
+    if bytes.len() as u64 > MAX_STORE_BYTES {
+        return Err(StoreError::Unsupported);
+    }
+    anchor.require_current(root, cwd, Some(&file))?;
+    let source = String::from_utf8_lossy(&bytes);
+    let parsed = parse_store(&source, &path)?;
+    let records = records(&parsed).ok_or(StoreError::Corrupted(path))?;
+    if records.iter().any(|record| {
+        [
+            &record["finding"]["index"],
+            &record["report"]["schemaVersion"],
+        ]
+        .iter()
+        .any(|number| {
+            number
+                .as_f64()
+                .is_some_and(|number| number > 9_007_199_254_740_991.0)
+        })
+    }) {
+        return Err(StoreError::Unsupported);
+    }
+    Ok(records)
+}
+
+fn parse_store(source: &str, path: &Path) -> Result<Value, StoreError> {
+    serde_json::from_str::<Value>(source).map_err(|error| {
+        let diagnostic = error.to_string();
+        let possibly_non_scalar = diagnostic.starts_with("lone leading surrogate")
+            || diagnostic.starts_with("unexpected end of hex escape")
+            || diagnostic.starts_with("invalid unicode code point");
+        if possibly_non_scalar
+            && serde_json::from_str::<&serde_json::value::RawValue>(source).is_ok()
+        {
+            StoreError::Unsupported
+        } else {
+            StoreError::Corrupted(path.to_owned())
+        }
+    })
+}
+
+struct StoreAnchor {
+    physical: PathBuf,
+    directories: Vec<OwnedFd>,
+    entry: Option<Stat>,
+}
+
+impl StoreAnchor {
+    fn capture(root: &Path, cwd: Option<&OwnedFd>) -> Result<Self, StoreError> {
+        let physical = fs::canonicalize(root).map_err(|error| {
+            if error.kind() == io::ErrorKind::NotFound {
+                StoreError::MissingRoot
+            } else {
+                StoreError::Unsupported
+            }
+        })?;
+        let directories =
+            open_nofollow_directory_chain(&physical).map_err(|_| StoreError::Unsupported)?;
+        let mut anchor = Self {
+            physical,
+            directories,
+            entry: None,
+        };
+        if let Some(cwd) = cwd {
+            let opened = fstat(anchor.parent()?).map_err(|_| StoreError::Unsupported)?;
+            let retained = fstat(cwd).map_err(|_| StoreError::Unsupported)?;
+            if !same_node(&opened, &retained) {
+                return Err(StoreError::Changed(
+                    root.join(".semctx/feedback/records.json"),
+                ));
+            }
+        }
+        let mut path = root.to_path_buf();
+        for (name, label) in [
+            (".semctx", "Semctx directory"),
+            ("feedback", "feedback directory"),
+        ] {
+            path.push(name);
+            let parent = anchor.parent()?;
+            let Some(status) = lookup_entry(parent, name, &path, label, FileType::Directory)?
+            else {
+                return Ok(anchor);
+            };
+            let next = openat(parent, name, DIRECTORY, Mode::empty())
+                .map_err(|_| StoreError::Unsupported)?;
+            if !same_node(&status, &fstat(&next).map_err(|_| StoreError::Unsupported)?) {
+                return Err(StoreError::Changed(path));
+            }
+            anchor.directories.push(next);
+        }
+        path.push("records.json");
+        anchor.entry = lookup_entry(
+            anchor.parent()?,
+            "records.json",
+            &path,
+            "feedback store file",
+            FileType::RegularFile,
+        )?;
+        Ok(anchor)
+    }
+
+    fn parent(&self) -> Result<&OwnedFd, StoreError> {
+        self.directories.last().ok_or(StoreError::Unsupported)
+    }
+
+    fn require_current(
+        &self,
+        root: &Path,
+        cwd: Option<&OwnedFd>,
+        file: Option<&File>,
+    ) -> Result<(), StoreError> {
+        let changed = || StoreError::Changed(root.join(".semctx/feedback/records.json"));
+        let current = match Self::capture(root, cwd) {
+            Ok(current) => current,
+            Err(StoreError::MissingRoot | StoreError::Linked(_, _) | StoreError::Changed(_)) => {
+                return Err(changed());
+            }
+            Err(error) => return Err(error),
+        };
+        if self.physical != current.physical || self.directories.len() != current.directories.len()
+        {
+            return Err(changed());
+        }
+        for (before, after) in self.directories.iter().zip(&current.directories) {
+            if !same_node(
+                &fstat(before).map_err(|_| StoreError::Unsupported)?,
+                &fstat(after).map_err(|_| StoreError::Unsupported)?,
+            ) {
+                return Err(changed());
+            }
+        }
+        match (&self.entry, &current.entry, file) {
+            (Some(before), Some(after), Some(file))
+                if same_snapshot(before, after)
+                    && same_snapshot(
+                        before,
+                        &fstat(file).map_err(|_| StoreError::Unsupported)?,
+                    ) =>
+            {
+                Ok(())
+            }
+            (None, None, None) => Ok(()),
+            _ => Err(changed()),
+        }
+    }
+}
+
+fn lookup_entry(
+    directory: &OwnedFd,
+    name: &str,
+    path: &Path,
+    label: &'static str,
+    expected: FileType,
+) -> Result<Option<Stat>, StoreError> {
+    let status = match statat(directory, name, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(status) => status,
+        Err(rustix::io::Errno::NOENT) => return Ok(None),
+        Err(_) => return Err(StoreError::Unsupported),
+    };
+    let observed = FileType::from_raw_mode(status.st_mode);
+    if observed == FileType::Symlink {
+        return Err(StoreError::Linked(label, path.to_owned()));
+    }
+    if observed != expected {
+        return Err(StoreError::Unsupported);
+    }
+    Ok(Some(status))
+}
+
+fn records(file: &Value) -> Option<Vec<Value>> {
+    if !shape(file, &["schemaVersion", "records"], &[]) || file["schemaVersion"].as_f64()? != 1.0 {
+        return None;
+    }
+    let mut seen = BTreeSet::new();
+    file["records"]
+        .as_array()?
+        .iter()
+        .map(|record| {
+            let normalized = record_projection(record)?;
+            seen.insert(normalized["recordId"].as_str()?.to_owned())
+                .then_some(normalized)
+        })
+        .collect()
+}
+
+fn record_projection(record: &Value) -> Option<Value> {
+    if !shape(
+        record,
+        &[
+            "schemaVersion",
+            "recordId",
+            "report",
+            "finding",
+            "source",
+            "outcome",
+            "recordedAt",
+            "updatedAt",
+        ],
+        &["reason", "note"],
+    ) || record["schemaVersion"].as_f64()? != 1.0
+    {
+        return None;
+    }
+    let record_id = record["recordId"].as_str()?;
+    let index = integer(&record["finding"]["index"])?;
+    let report_version = integer(&record["report"]["schemaVersion"])?;
+    let rule = record["finding"]["rule"]
+        .as_str()
+        .filter(|rule| !rule.is_empty())?;
+    let outcome = record["outcome"].as_str()?;
+    if !digest(record_id, "fb:")
+        || !matches!(
+            outcome,
+            "useful" | "ignored" | "unclear" | "suspected-error"
+        )
+        || !shape(&record["report"], &["schemaVersion", "contentDigest"], &[])
+        || !shape(&record["finding"], &["index", "rule", "digest"], &[])
+        || !shape(&record["source"], &["base", "head", "range"], &[])
+    {
+        return None;
+    }
+    let content_digest = record["report"]["contentDigest"]
+        .as_str()
+        .filter(|value| digest(value, "sha256:"))?;
+    let finding_digest = record["finding"]["digest"]
+        .as_str()
+        .filter(|value| digest(value, "sha256:"))?;
+    let source = &record["source"];
+    if !(source["base"].is_null() || source["base"].is_string())
+        || !(source["range"].is_null() || source["range"].is_string())
+        || !source["head"].is_string()
+    {
+        return None;
+    }
+    let recorded_at = record["recordedAt"].as_str()?;
+    let updated_at = record["updatedAt"].as_str()?;
+    if datetime(updated_at)? < datetime(recorded_at)? {
+        return None;
+    }
+    let report = json!({"schemaVersion":report_version,"contentDigest":content_digest});
+    let finding = json!({"index":index,"rule":rule,"digest":finding_digest});
+    let source = json!({"base":source["base"],"head":source["head"],"range":source["range"]});
+    let digest = semctx_canonical::digest_canonical(
+        &json!({"report":report,"finding":finding,"source":source}),
+    )
+    .ok()?;
+    if record_id.strip_prefix("fb:")? != digest.strip_prefix("sha256:")? {
+        return None;
+    }
+    let mut result = json!({
+        "schemaVersion":1,"recordId":record_id,"report":report,
+        "finding":finding,"source":source,"outcome":outcome
+    });
+    if let Some(reason) = record.get("reason") {
+        let reason = reason.as_str()?;
+        if !matches!(
+            reason,
+            "false-positive"
+                | "already-known"
+                | "not-relevant"
+                | "too-noisy"
+                | "confirmed-correct"
+                | "other"
+        ) {
+            return None;
+        }
+        result["reason"] = json!(reason);
+    }
+    if let Some(note) = record.get("note") {
+        let note = note.as_str()?;
+        if note.encode_utf16().count() > 500 {
+            return None;
+        }
+        result["note"] = json!(note);
+    }
+    result["recordedAt"] = json!(recorded_at);
+    result["updatedAt"] = json!(updated_at);
+    Some(result)
+}
+
+fn shape(value: &Value, required: &[&str], optional: &[&str]) -> bool {
+    value.as_object().is_some_and(|object| {
+        required.iter().all(|key| object.contains_key(*key))
+            && object
+                .keys()
+                .all(|key| required.contains(&key.as_str()) || optional.contains(&key.as_str()))
+    })
+}
+
+fn digest(value: &str, prefix: &str) -> bool {
+    value.strip_prefix(prefix).is_some_and(|hex| {
+        hex.len() == 64
+            && hex
+                .bytes()
+                .all(|byte| matches!(byte,b'0'..=b'9'|b'a'..=b'f'))
+    })
+}
+
+fn integer(value: &Value) -> Option<Value> {
+    let number = value.as_f64()?;
+    if !number.is_finite() || number < 0.0 || number.fract() != 0.0 {
+        return None;
+    }
+    if number < 18_446_744_073_709_551_616.0 {
+        Some(json!(number as u64))
+    } else {
+        Some(json!(number))
+    }
+}
+
+fn datetime(value: &str) -> Option<(time::Date, u8, u8, u8, u16)> {
+    let (date, clock) = value.strip_suffix('Z')?.split_once('T')?;
+    if date.len() != 10
+        || date.as_bytes().get(4) != Some(&b'-')
+        || date.as_bytes().get(7) != Some(&b'-')
+    {
+        return None;
+    }
+    let date = time::Date::from_calendar_date(
+        i32::from(digits(date.get(0..4)?, 4)?),
+        time::Month::try_from(u8::try_from(digits(date.get(5..7)?, 2)?).ok()?).ok()?,
+        u8::try_from(digits(date.get(8..10)?, 2)?).ok()?,
+    )
+    .ok()?;
+    let mut clock = clock.split(':');
+    let hour = u8::try_from(digits(clock.next()?, 2)?)
+        .ok()
+        .filter(|hour| *hour < 24)?;
+    let minute = u8::try_from(digits(clock.next()?, 2)?)
+        .ok()
+        .filter(|minute| *minute < 60)?;
+    let seconds = clock.next().unwrap_or("00");
+    if clock.next().is_some() {
+        return None;
+    }
+    let (seconds, milliseconds) = match seconds.split_once('.') {
+        Some((seconds, subseconds))
+            if !subseconds.is_empty() && subseconds.bytes().all(|byte| byte.is_ascii_digit()) =>
+        {
+            let mut first = subseconds
+                .bytes()
+                .take(3)
+                .chain(std::iter::repeat(b'0'))
+                .take(3);
+            let milliseconds = (0..3).try_fold(0, |total, _| {
+                Some(total * 10 + u16::from(first.next()? - b'0'))
+            })?;
+            (seconds, milliseconds)
+        }
+        Some(_) => return None,
+        None => (seconds, 0),
+    };
+    let seconds = u8::try_from(digits(seconds, 2)?)
+        .ok()
+        .filter(|seconds| *seconds < 60)?;
+    Some((date, hour, minute, seconds, milliseconds))
+}
+
+fn digits(value: &str, width: usize) -> Option<u16> {
+    (value.len() == width && value.bytes().all(|byte| byte.is_ascii_digit()))
+        .then(|| value.parse().ok())
+        .flatten()
+}
+
+fn string<'a>(item: &'a Value, key: &str) -> &'a str {
+    item[key].as_str().unwrap_or_default()
+}
+
+fn render_list(records: &[Value]) -> String {
+    let mut lines = vec![format!(
+        "\n{}",
+        paint("Local feedback (private)", 1, color_enabled())
+    )];
+    if records.is_empty() {
+        lines.push("  none".to_owned());
+    }
+    for record in records {
+        lines.push(format!(
+            "  {}  {:16} rule={} finding={}",
+            string(record, "recordId"),
+            string(record, "outcome"),
+            string(&record["finding"], "rule"),
+            record["finding"]["index"]
+        ));
+    }
+    lines.join("\n")
+}
+
+fn render_show(record: &Value) -> String {
+    let title = format!("Feedback {} (private)", string(record, "recordId"));
+    let mut lines = vec![
+        format!("\n{}", paint(&title, 1, color_enabled())),
+        format!("  outcome    : {}", string(record, "outcome")),
+    ];
+    for key in ["reason", "note"] {
+        if let Some(value) = record[key].as_str() {
+            lines.push(format!("  {key:11}: {value}"));
+        }
+    }
+    lines.extend([
+        format!("  rule       : {}", string(&record["finding"], "rule")),
+        format!("  finding idx: {}", record["finding"]["index"]),
+        format!("  recorded at: {}", string(record, "recordedAt")),
+        format!("  updated at : {}", string(record, "updatedAt")),
+    ]);
+    lines.join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::symlink;
+
+    #[test]
+    fn rejects_a_detached_feedback_directory_and_a_linked_replacement() -> io::Result<()> {
+        let temporary = tempfile::tempdir()?;
+        let root = temporary.path().canonicalize()?;
+        let workspace = root.join(".semctx");
+        let feedback = workspace.join("feedback");
+        let outside = root.join("outside");
+        fs::create_dir_all(&feedback)?;
+        fs::create_dir(&outside)?;
+        fs::write(feedback.join("records.json"), b"original-fictitious")?;
+        fs::write(outside.join("records.json"), b"outside-fictitious")?;
+
+        let anchor = StoreAnchor::capture(&root, None).ok().unwrap();
+        let file = File::from(openat(
+            anchor.parent().ok().unwrap(),
+            "records.json",
+            FILE,
+            Mode::empty(),
+        )?);
+        fs::rename(&feedback, workspace.join("detached"))?;
+        symlink(&outside, &feedback)?;
+
+        assert!(matches!(
+            anchor.require_current(&root, None, Some(&file)),
+            Err(StoreError::Changed(_))
+        ));
+        assert!(matches!(
+            read_records(&root, None),
+            Err(StoreError::Linked("feedback directory", _))
+        ));
+        assert_eq!(
+            fs::read(outside.join("records.json"))?,
+            b"outside-fictitious"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_a_regular_replacement_and_keeps_stable_requested_root_aliases() -> io::Result<()> {
+        let temporary = tempfile::tempdir()?;
+        let base = temporary.path().canonicalize()?;
+        let root = base.join("root");
+        let alias = base.join("alias");
+        let parent = root.join(".semctx/feedback");
+        fs::create_dir_all(&parent)?;
+        symlink(&root, &alias)?;
+        fs::write(
+            parent.join("records.json"),
+            br#"{"schemaVersion":1,"records":[]}"#,
+        )?;
+        assert!(read_records(&alias, None).ok().unwrap().is_empty());
+        let anchor = StoreAnchor::capture(&alias, None).ok().unwrap();
+        let file = File::from(openat(
+            anchor.parent().ok().unwrap(),
+            "records.json",
+            FILE,
+            Mode::empty(),
+        )?);
+        fs::write(parent.join("next"), br#"{"schemaVersion":1,"records":[]}"#)?;
+        fs::rename(parent.join("next"), parent.join("records.json"))?;
+        assert!(matches!(
+            anchor.require_current(&alias, None, Some(&file)),
+            Err(StoreError::Changed(_))
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn refuses_implicit_path_replacement_before_first_store_capture() -> io::Result<()> {
+        let temporary = tempfile::tempdir()?;
+        let base = temporary.path().canonicalize()?;
+        let cwd = base.join("cwd");
+        let retired = base.join("retired");
+        fs::create_dir(&cwd)?;
+        let replacement = b"fixture that must not be read";
+        let (path, directory) = locate_current_dir(&cwd, || {
+            fs::rename(&cwd, &retired)?;
+            fs::create_dir_all(cwd.join(".semctx/feedback"))?;
+            fs::write(cwd.join(".semctx/feedback/records.json"), replacement)?;
+            Ok(cwd.clone())
+        })?;
+
+        assert!(matches!(
+            read_records(&path, Some(&directory)),
+            Err(StoreError::Changed(_))
+        ));
+        assert_eq!(
+            fs::read(cwd.join(".semctx/feedback/records.json"))?,
+            replacement
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_static_unconfirmable_store_type_is_not_reported_as_identity_drift() -> io::Result<()> {
+        let temporary = tempfile::tempdir()?;
+        let root = temporary.path().canonicalize()?;
+        fs::write(root.join(".semctx"), b"ordinary file")?;
+        assert!(matches!(
+            read_records(&root, None),
+            Err(StoreError::Unsupported)
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn only_syntactically_valid_non_scalar_json_is_held() {
+        let path = Path::new("records.json");
+        for value in [r#"{"note":"\uD800"}"#, r#"{"note":"\uDC00"}"#] {
+            assert!(matches!(
+                parse_store(value, path),
+                Err(StoreError::Unsupported)
+            ));
+        }
+        for value in [
+            r#"{"note":"\uD80"}"#,
+            r#"{"note":"\uD800"#,
+            r#"{"note":"\uDZ00"}"#,
+        ] {
+            assert!(matches!(
+                parse_store(value, path),
+                Err(StoreError::Corrupted(_))
+            ));
+        }
+    }
+}

@@ -4,11 +4,13 @@
 use std::fs::File;
 use std::io::Read;
 use std::os::fd::OwnedFd;
-use std::path::{Component, Path};
+use std::path::Path;
 
-use rustix::fs::{AtFlags, FileType, Mode, OFlags, Stat, fstat, open, openat, statat};
+use rustix::fs::{AtFlags, FileType, Mode, OFlags, Stat, fstat, openat, statat};
 use rustix::io::Errno;
 use serde_json::Value;
+
+use crate::anchored_local_read::{open_nofollow_directory_chain, same_node, same_snapshot};
 
 const DIRECTORIES: &[&str] = &[".semctx", "working", "handoffs", "v2"];
 const READ_LIMIT: u64 = 1024 * 1024;
@@ -145,19 +147,16 @@ fn open_parent(root: &Path) -> Result<(OwnedFd, DirectoryChain), ReadRefusal> {
 }
 
 fn open_root(root: &Path) -> Result<OwnedFd, ReadRefusal> {
-    let mut components = root.components();
-    if components.next() != Some(Component::RootDir) {
-        return Err(ReadRefusal::Invalid);
-    }
-    let mut current = open("/", DIRECTORY, Mode::empty()).map_err(|_| ReadRefusal::Invalid)?;
-    for component in components {
-        let Component::Normal(name) = component else {
-            return Err(ReadRefusal::Invalid);
-        };
-        current = openat(&current, name, DIRECTORY, Mode::empty())
-            .map_err(|_| ReadRefusal::UnsafePath)?;
-    }
-    Ok(current)
+    open_nofollow_directory_chain(root)
+        .map_err(|error| {
+            if error.kind() == std::io::ErrorKind::InvalidInput {
+                ReadRefusal::Invalid
+            } else {
+                ReadRefusal::UnsafePath
+            }
+        })?
+        .pop()
+        .ok_or(ReadRefusal::Invalid)
 }
 
 fn lookup_file(parent: &OwnedFd, name: &str) -> Result<Stat, ReadRefusal> {
@@ -175,17 +174,4 @@ fn lookup_refusal(error: Errno) -> ReadRefusal {
     } else {
         ReadRefusal::Invalid
     }
-}
-
-fn same_node(left: &Stat, right: &Stat) -> bool {
-    left.st_dev == right.st_dev && left.st_ino == right.st_ino
-}
-
-fn same_snapshot(left: &Stat, right: &Stat) -> bool {
-    same_node(left, right)
-        && left.st_size == right.st_size
-        && left.st_mtime == right.st_mtime
-        && left.st_mtime_nsec == right.st_mtime_nsec
-        && left.st_ctime == right.st_ctime
-        && left.st_ctime_nsec == right.st_ctime_nsec
 }
