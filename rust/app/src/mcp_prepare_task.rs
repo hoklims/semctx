@@ -1,7 +1,11 @@
 use crate::{cli_readiness_refusal::read_config, task_create::extract_raw_task};
 use semctx_config_projection::{ConfigProjection, ConfigVersion, project_config};
-use semctx_context_pack::build_sql_context_pack;
-use semctx_index_snapshot::{ReadinessError, checkpointed_database_path, decode_sql_fact_rows};
+use semctx_context_pack::{
+    build_python_context_pack, build_sql_context_pack, build_typescript_context_pack,
+};
+use semctx_index_snapshot::{
+    ReadinessError, checkpointed_database_path, decode_index_fact_rows, decode_sql_fact_rows,
+};
 use semctx_index_write::{
     capture_context_pack_inputs, capture_nonempty_index_generation, save_index_context_pack,
     save_index_task_frame,
@@ -46,11 +50,22 @@ pub(crate) fn prepare(root: &Path, task: &str, mode: Option<&str>) -> Result<Val
     let ConfigProjection::Parsed(config) = project_config(&source) else {
         return Err(PrepareError::Unsupported);
     };
-    if config.version() != ConfigVersion::V1 || config.into_json()["semanticProvider"] != "none" {
+    let version = config.version();
+    let config = config.into_json();
+    if config["semanticProvider"] != "none"
+        || version == ConfigVersion::V2
+            && (config["selectionMode"] != "globs-v1" || config["languages"]["python"] != "on")
+    {
         return Err(PrepareError::Unsupported);
     }
-    let facts = decode_sql_fact_rows(rows.nodes, rows.edges, rows.evidence, rows.claims)
-        .map_err(|_| PrepareError::Unsupported)?;
+    let declaration_graph =
+        version == ConfigVersion::V2 || rows.nodes.iter().any(|node| node["kind"] == "function");
+    let facts = if declaration_graph {
+        decode_index_fact_rows(rows.nodes, rows.edges, rows.evidence, rows.claims)
+    } else {
+        decode_sql_fact_rows(rows.nodes, rows.edges, rows.evidence, rows.claims)
+    }
+    .map_err(|_| PrepareError::Unsupported)?;
     let invariants = facts["graph"]["nodes"]
         .as_array()
         .ok_or(PrepareError::Internal)?
@@ -63,6 +78,15 @@ pub(crate) fn prepare(root: &Path, task: &str, mode: Option<&str>) -> Result<Val
         .map_err(|_| PrepareError::Internal)?;
     let frame = extract_raw_task(task, mode, &invariants, &now);
     let task_id = frame["id"].as_str().ok_or(PrepareError::Internal)?;
+    let declaration_pack = if declaration_graph {
+        let build = match version {
+            ConfigVersion::V1 => build_typescript_context_pack,
+            ConfigVersion::V2 => build_python_context_pack,
+        };
+        Some(build(&facts, &frame, &now, "none").map_err(|_| PrepareError::Unsupported)?)
+    } else {
+        None
+    };
     if read_config(&workspace).map_err(|_| PrepareError::Internal)? != source {
         return Err(PrepareError::Internal);
     }
@@ -73,8 +97,11 @@ pub(crate) fn prepare(root: &Path, task: &str, mode: Option<&str>) -> Result<Val
     if !inputs.matches_generation(&generation) || inputs.task_frame() != &frame {
         return Err(PrepareError::Internal);
     }
-    let pack = build_sql_context_pack(&facts, inputs.task_frame(), &now, "none")
-        .map_err(|_| PrepareError::Internal)?;
+    let pack = match declaration_pack {
+        Some(pack) => pack,
+        None => build_sql_context_pack(&facts, inputs.task_frame(), &now, "none")
+            .map_err(|_| PrepareError::Internal)?,
+    };
     if read_config(&workspace).map_err(|_| PrepareError::Internal)? != source {
         return Err(PrepareError::Internal);
     }
