@@ -87,6 +87,20 @@ def main():
 
     archive_home = out / "archive-home"
     archive_home.mkdir()
+    archive_temp = out / "archive-temp"
+    archive_temp.mkdir()
+    git = Path("/usr/bin/git")
+    path = PATH
+    if not linux:
+        git = Path(subprocess.check_output(
+            ["/usr/bin/xcrun", "--no-cache", "--find", "git"], text=True, timeout=30,
+        ).strip()).resolve(strict=True)
+        assert git.is_file() and git != Path("/usr/bin/git")
+        tools = out / "tools"
+        tools.mkdir()
+        (tools / "git").symlink_to(git)
+        path = f"{tools}:{PATH}"
+        assert shutil.which("bun", path=path) is None
     archive = out / "marketplace.tar"
     legacy_market = out / "legacy-marketplace"
     legacy_market.mkdir()
@@ -100,10 +114,11 @@ def main():
         assert provenance == commit
     else:
         subprocess.run(
-            ["/usr/bin/sandbox-exec", "-f", str(archive_policy), "/usr/bin/git", "--no-optional-locks",
+            ["/usr/bin/sandbox-exec", "-f", str(archive_policy), str(git), "--no-optional-locks",
              "-C", str(options.repository.resolve(strict=True)), "archive", "--format=tar",
              f"--output={archive}", commit, "compatibility.json", str(MARKETPLACE), str(PLUGIN_ROOT)],
-            env={"PATH": PATH, "HOME": str(archive_home), "GIT_ALLOW_PROTOCOL": "", "GIT_NO_LAZY_FETCH": "1"},
+            env={"PATH": path, "HOME": str(archive_home), "TMPDIR": str(archive_temp),
+                 "GIT_ALLOW_PROTOCOL": "", "GIT_NO_LAZY_FETCH": "1"},
             check=True, timeout=30,
         )
     with tarfile.open(archive, "r") as contents:
@@ -124,7 +139,7 @@ def main():
         for directory in (profile, project, temporary):
             directory.mkdir()
         isolated = {
-            "PATH": PATH, "HOME": str(profile), "CLAUDE_CONFIG_DIR": str(profile), "TMPDIR": str(temporary),
+            "PATH": path, "HOME": str(profile), "CLAUDE_CONFIG_DIR": str(profile), "TMPDIR": str(temporary),
             "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1", "DISABLE_AUTOUPDATER": "1",
             "BUN_RUNTIME_TRANSPILER_CACHE_PATH": "0", "NO_COLOR": "1",
         }
@@ -132,7 +147,7 @@ def main():
         def run(program, *args, rule=policy, bun_on_path=False):
             env = dict(isolated)
             if bun_on_path:
-                env["PATH"] = f"{reference_bin}:{PATH}"
+                env["PATH"] = f"{reference_bin}:{path}"
             launcher = [] if linux else ["/usr/bin/sandbox-exec", "-f", str(rule)]
             mode = None
             if linux and rule == denial:
@@ -143,6 +158,8 @@ def main():
                     [*launcher, str(program), *args], cwd=project, env=env, stdin=subprocess.DEVNULL,
                     capture_output=True, text=True, timeout=30, check=True,
                 )
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+                raise RuntimeError(f"{error}\nstdout: {error.stdout!r}\nstderr: {error.stderr!r}") from error
             finally:
                 if mode is not None:
                     native.chmod(mode)
@@ -153,6 +170,8 @@ def main():
         if label == "legacy":
             assert run(reference_bin / "bun", "--version") == "1.4.3\n"
         if label == "native":
+            tool_versions["nodeVersion"] = run(node, "--version").strip()
+            tool_versions["gitVersion"] = run(git, "--version").strip()
             fragment = run(node, str(installed / "semctx-mcp-config.mjs"), "claude")
             assert json.loads(fragment)["mcpServers"]["semctx"]["command"] == str(native)
             (marketplace / PLUGIN_ROOT / ".mcp.json").write_text(fragment)
@@ -193,11 +212,13 @@ def main():
         assert not list(project.iterdir())
         return entry, str(cache), {"withoutBun": without_bun, "control": second}
 
+    tool_versions = {}
     legacy = verify_installation("legacy", legacy_market)
     native_installation = verify_installation("native", native_market)
     assert legacy[:2] == native_installation[:2]
     assert native_installation[0]["version"] == package["version"]
     receipt = {
+        **tool_versions,
         "host": f"Claude Code {version}", "hostSha256": digest(host), "platform": platform_name,
         "marketplaceSourceCommit": commit, "marketplaceMode": "local-installed-preview-config-override",
         "nativeMcpSha256": native_hash, "installed": native_installation[0], "cache": native_installation[1],

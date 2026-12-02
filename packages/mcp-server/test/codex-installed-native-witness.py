@@ -133,13 +133,27 @@ def main():
     sandbox = ["/usr/bin/sandbox-exec", "-f", str(policy)]
     temporary = out / "temp"
     temporary.mkdir()
+    git = Path(subprocess.check_output(
+        ["/usr/bin/xcrun", "--no-cache", "--find", "git"], text=True, timeout=TIMEOUT,
+    ).strip()).resolve(strict=True)
+    assert git.is_file() and git != Path("/usr/bin/git")
+    tools = out / "tools"
+    tools.mkdir()
+    (tools / "git").symlink_to(git)
+    path = f"{tools}:{PATH}"
+    assert shutil.which("bun", path=path) is None
 
     def environment(home):
-        return {"PATH": PATH, "HOME": str(home), "CODEX_HOME": str(home), "TMPDIR": str(temporary)}
+        return {"PATH": path, "HOME": str(home), "CODEX_HOME": str(home), "TMPDIR": str(temporary)}
 
     def run(program, home, *args):
-        return subprocess.run(sandbox + [str(program), *args], cwd=out, env=environment(home),
-                              capture_output=True, check=True, timeout=TIMEOUT).stdout
+        try:
+            return subprocess.run(
+                sandbox + [str(program), *args], cwd=out, env=environment(home),
+                capture_output=True, check=True, timeout=TIMEOUT,
+            ).stdout
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+            raise RuntimeError(f"{error}\nstdout: {error.stdout!r}\nstderr: {error.stderr!r}") from error
 
     legacy_home = out / "legacy-home"
     native_home = out / "native-home"
@@ -148,10 +162,10 @@ def main():
     legacy_market = out / "legacy-marketplace"
     legacy_market.mkdir()
     archive = out / "marketplace.tar"
-    git_env = {"PATH": PATH, "HOME": str(legacy_home), "GIT_ALLOW_PROTOCOL": "", "GIT_NO_LAZY_FETCH": "1"}
+    git_env = {**environment(legacy_home), "GIT_ALLOW_PROTOCOL": "", "GIT_NO_LAZY_FETCH": "1"}
     archive_policy = out / "archive-offline.sb"
     archive_policy.write_text(offline, encoding="utf-8")
-    subprocess.run(["/usr/bin/sandbox-exec", "-f", str(archive_policy), "/usr/bin/git",
+    subprocess.run(["/usr/bin/sandbox-exec", "-f", str(archive_policy), str(git),
                     "--no-optional-locks", "-C", str(options.repository.resolve(strict=True)),
                     "archive", "--format=tar", f"--output={archive}", options.source_commit,
                     str(MARKETPLACE), str(PLUGIN_ROOT), str(POLICY), str(COMPATIBILITY)],
@@ -169,6 +183,8 @@ def main():
     assert run(host, native_home, "--version").decode().strip() == host_version
     native_market = out / "native-marketplace"
     shutil.copytree(legacy_market, native_market)
+    node_version = run(node, native_home, "--version").decode().strip()
+    git_version = run(git, native_home, "--version").decode().strip()
     fragment = json.loads(run(node, native_home, str(installed / "semctx-mcp-config.mjs"), "codex"))
     assert fragment["mcpServers"]["semctx"]["command"] == str(native)
     write_json(native_market / PLUGIN_ROOT / ".mcp.json", fragment)
@@ -205,7 +221,7 @@ def main():
 
     fixture = out / "configured-sql"
     fixture.mkdir()
-    run("/usr/bin/git", native_home, "-C", str(fixture), "init", "-q")
+    run(git, native_home, "-C", str(fixture), "init", "-q")
     workspace = fixture / ".semctx"
     workspace.mkdir()
     shutil.copyfile(legacy_market / POLICY, workspace / "config.json")
@@ -214,9 +230,9 @@ def main():
         "CREATE TABLE account (id integer);\n-- @constraint account-unique: Each account is unique.\n",
         encoding="utf-8",
     )
-    run("/usr/bin/git", native_home, "-C", str(fixture), "config", "core.autocrlf", "false")
-    run("/usr/bin/git", native_home, "-C", str(fixture), "add", "-f", ".gitignore", "schema.sql")
-    run("/usr/bin/git", native_home, "-C", str(fixture),
+    run(git, native_home, "-C", str(fixture), "config", "core.autocrlf", "false")
+    run(git, native_home, "-C", str(fixture), "add", "-f", ".gitignore", "schema.sql")
+    run(git, native_home, "-C", str(fixture),
         "-c", "user.name=Semctx fixture", "-c", "user.email=fixture@example.test",
         "commit", "-qm", "Ordinary SQL fixture")
 
@@ -280,6 +296,8 @@ def main():
         "host": host_version,
         "codexSha256": digest(host),
         "platform": "darwin-arm64",
+        "nodeVersion": node_version,
+        "gitVersion": git_version,
         "marketplaceSourceCommit": options.source_commit,
         "marketplaceMode": "local-installed-preview-config-override",
         "plugin": candidate[0],
