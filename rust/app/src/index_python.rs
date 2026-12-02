@@ -482,23 +482,42 @@ fn validate_clean_preimage(
 }
 
 #[cfg(all(windows, feature = "python-index-windows-first-record-proof"))]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StalePythonSource {
+    Unstaged,
+    Staged,
+}
+
+#[cfg(all(windows, feature = "python-index-windows-first-record-proof"))]
 pub(crate) fn verify_stale_clean_preimage(
     root: &Path,
     version: &str,
+    source: StalePythonSource,
 ) -> Result<semctx_verify_diff::LegacyVerification, Box<dyn Error>> {
-    verify_stale_clean_preimage_before_final_check(root, version, || Ok(()))
+    verify_stale_clean_preimage_before_final_check(root, version, source, || Ok(()))
 }
 
 #[cfg(all(windows, feature = "python-index-windows-first-record-proof"))]
 fn verify_stale_clean_preimage_before_final_check(
     root: &Path,
     version: &str,
+    source: StalePythonSource,
     before_final_check: impl FnOnce() -> std::io::Result<()>,
 ) -> Result<semctx_verify_diff::LegacyVerification, Box<dyn Error>> {
     let root = semctx_index_publication::canonical_repository_path(root)?;
     let anchor = FirstIndexWorkspace::from_root(&root)?;
     let root = anchor.root_path();
-    let before = capture_dirty_git_observation(root)?;
+    let before = match source {
+        StalePythonSource::Unstaged => capture_dirty_git_observation(root)?,
+        StalePythonSource::Staged => {
+            semctx_verification_state_native::capture_staged_git_observation(root)?
+        }
+    };
+    if (source == StalePythonSource::Staged)
+        != (before.0["indexStateHash"] != before.0["headTreeHash"])
+    {
+        return Err("Python replacement does not match the requested Git source".into());
+    }
     let hunks = semctx_verify_diff::legacy_modified_hunks(&before.1)?;
     let paths = semctx_verify_diff::python_replacement_paths(
         &hunks,
@@ -507,6 +526,26 @@ fn verify_stale_clean_preimage_before_final_check(
     let full_patch = tracked_patch(root)?;
     if semctx_verify_diff::legacy_changed_files(&full_patch)? != paths {
         return Err("different Python patch scopes".into());
+    }
+    if source == StalePythonSource::Staged
+        && git_bytes(
+            root,
+            &[
+                "--no-optional-locks",
+                "diff",
+                "--cached",
+                "--binary",
+                "--full-index",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-renames",
+                "HEAD",
+                "--",
+                ".",
+            ],
+        )? != full_patch
+    {
+        return Err("staged Python patch differs from the working tree".into());
     }
     let status = git_status(root)?;
     let prior = semctx_verification_state_native::capture_baseline(root)?;
@@ -619,6 +658,7 @@ fn git_status(root: &Path) -> Result<Vec<u8>, Box<dyn Error>> {
     git_bytes(
         root,
         &[
+            "--no-optional-locks",
             "status",
             "--porcelain=v2",
             "--branch",
@@ -1347,38 +1387,54 @@ mod tests {
         let late = "def selected(value):\n    return value + 2\n";
         fs::write(&python, dirty).unwrap();
         let version = super::super::index_read::tool_version().unwrap();
-        assert_eq!(
-            verify_stale_clean_preimage(root, &version).unwrap().report["verdict"],
-            "BLOCK"
-        );
-
-        let error = verify_stale_clean_preimage_before_final_check(root, &version, || {
-            fs::write(&python, late)
-        })
-        .err()
-        .expect("late change must refuse stale verification");
-        assert!(error.to_string().contains("patch changed"), "{error}");
-        assert_eq!(fs::read_to_string(&python).unwrap(), late);
-        fs::write(&python, dirty).unwrap();
-        assert_eq!(fs::read(&baseline).unwrap(), prior);
-        assert_eq!(fs::read(&database).unwrap(), indexed);
-
         let sidecar = workspace.join("semctx.db-wal");
-        let error = verify_stale_clean_preimage_before_final_check(root, &version, || {
-            fs::write(&sidecar, [])
-        })
-        .err()
-        .expect("late change must refuse stale verification");
-        assert!(
-            error
-                .to_string()
-                .contains("final Python index is unavailable"),
-            "{error}"
-        );
-        assert!(fs::read(&sidecar).unwrap().is_empty());
-        assert_eq!(fs::read_to_string(&python).unwrap(), dirty);
-        assert_eq!(fs::read(&baseline).unwrap(), prior);
-        assert_eq!(fs::read(&database).unwrap(), indexed);
+        for source in [StalePythonSource::Unstaged, StalePythonSource::Staged] {
+            if source == StalePythonSource::Staged {
+                git(&["add", "--", "fixture.py"]);
+            }
+            assert_eq!(
+                verify_stale_clean_preimage(root, &version, source)
+                    .unwrap()
+                    .report["verdict"],
+                "BLOCK"
+            );
+            let index = root.join(".git/index");
+            let index_before = fs::read(&index).unwrap();
+
+            let error =
+                verify_stale_clean_preimage_before_final_check(root, &version, source, || {
+                    fs::write(&python, late)
+                })
+                .err()
+                .expect("late edit must refuse stale verification");
+            let diagnostic = match source {
+                StalePythonSource::Unstaged => "patch changed",
+                StalePythonSource::Staged => "expected a complete observation",
+            };
+            assert!(error.to_string().contains(diagnostic), "{error}");
+            assert_eq!(fs::read_to_string(&python).unwrap(), late);
+            assert_eq!(fs::read(&index).unwrap(), index_before);
+            fs::write(&python, dirty).unwrap();
+
+            let error =
+                verify_stale_clean_preimage_before_final_check(root, &version, source, || {
+                    fs::write(&sidecar, [])
+                })
+                .err()
+                .expect("late SQLite sidecar must refuse stale verification");
+            assert!(
+                error
+                    .to_string()
+                    .contains("final Python index is unavailable"),
+                "{error}"
+            );
+            assert!(fs::read(&sidecar).unwrap().is_empty());
+            fs::remove_file(&sidecar).unwrap();
+            assert_eq!(fs::read(&index).unwrap(), index_before);
+            assert_eq!(fs::read_to_string(&python).unwrap(), dirty);
+            assert_eq!(fs::read(&baseline).unwrap(), prior);
+            assert_eq!(fs::read(&database).unwrap(), indexed);
+        }
     }
 
     #[test]

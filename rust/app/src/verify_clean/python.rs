@@ -17,14 +17,12 @@ pub(super) fn verify_current_recorded(
     let before = match index_read::observe_python_index(root, &version) {
         Ok(before) => before,
         Err(_) => {
-            let stale = crate::index_python::verify_stale_clean_preimage(root, &version).ok()?;
-            return render(
-                stale.report,
-                stale.impacted_nodes,
+            return verify_stale_recorded(
+                root,
+                &version,
                 format,
                 fail_on,
-                None,
-                "working tree",
+                crate::index_python::StalePythonSource::Unstaged,
             );
         }
     };
@@ -40,6 +38,46 @@ pub(super) fn verify_current_recorded(
         fail_on,
         None,
         "working tree",
+    )
+}
+
+#[cfg(all(windows, feature = "python-index-windows-first-record-proof"))]
+pub(super) fn verify_staged_recorded(
+    root: &Path,
+    format: Format,
+    fail_on: &str,
+) -> Option<Outcome> {
+    let version = index_read::tool_version()?;
+    verify_stale_recorded(
+        root,
+        &version,
+        format,
+        fail_on,
+        crate::index_python::StalePythonSource::Staged,
+    )
+}
+
+#[cfg(all(windows, feature = "python-index-windows-first-record-proof"))]
+fn verify_stale_recorded(
+    root: &Path,
+    version: &str,
+    format: Format,
+    fail_on: &str,
+    source: crate::index_python::StalePythonSource,
+) -> Option<Outcome> {
+    use crate::index_python::StalePythonSource;
+    let stale = crate::index_python::verify_stale_clean_preimage(root, version, source).ok()?;
+    let label = match source {
+        StalePythonSource::Unstaged => "working tree",
+        StalePythonSource::Staged => "staged changes",
+    };
+    render(
+        stale.report,
+        stale.impacted_nodes,
+        format,
+        fail_on,
+        None,
+        label,
     )
 }
 

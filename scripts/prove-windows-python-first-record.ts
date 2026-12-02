@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { serializeControlReport } from "../packages/control-model/src/canonical";
@@ -208,6 +208,19 @@ try {
   assert.equal(readFileSync(statePath, "utf8"), baseline);
   assert.equal(readFileSync(python, "utf8"), editedPython);
   runGit(["add", "--", "fixture.py"]);
+  utimesSync(python, 1_600_000_000, 1_600_000_000);
+  const staged = [...verify, "--staged"];
+  const index = join(root, ".git", "index");
+  const indexBefore = readFileSync(index);
+  const stagedReport = record(JSON.parse(run([native, ...staged], 3).stdout));
+  assert.equal(stagedReport["verdict"], "BLOCK");
+  assert.deepEqual(readFileSync(index), indexBefore);
+  assert.deepEqual(readFileSync(database), bytes);
+  assert.equal(readFileSync(statePath, "utf8"), baseline);
+  assert.deepEqual(stagedReport, JSON.parse(reference(staged, 3).stdout));
+  writeFileSync(python, editedPython.replace("return 2", "return 3"));
+  assert.match(run([native, ...staged], 2).stderr, /outside native preview scope/u);
+  writeFileSync(python, editedPython);
   runGit(["-c", "user.email=fixture@example.test", "-c", "user.name=Fixture", "commit", "-qm", "stale"]);
   assert.match(run([native, ...verify], 2).stderr, /outside native preview scope/u);
   assert.deepEqual(readFileSync(database), bytes);

@@ -273,7 +273,42 @@ fn capture_diffs(root: &Path, head: &str, expectation: ExpectedWorktree) -> io::
         head,
         "--",
     ])?;
-    let unstaged_paths = if expectation != ExpectedWorktree::Clean {
+    let unstaged_paths = if expectation == ExpectedWorktree::Staged {
+        let stats = git(
+            root,
+            &[
+                "-c",
+                "diff.autoRefreshIndex=false",
+                "diff",
+                "--numstat",
+                "-z",
+                "--relative",
+                "--no-renames",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--",
+                ".",
+            ],
+        )?;
+        let mut paths = String::new();
+        for entry in records(&stats)? {
+            let mut columns = entry.splitn(3, '\t');
+            let valid_count = |count: &str| {
+                count == "-" || !count.is_empty() && count.bytes().all(|byte| byte.is_ascii_digit())
+            };
+            let inserted = columns.next().filter(|count| valid_count(count));
+            let deleted = columns.next().filter(|count| valid_count(count));
+            let path = columns.next().filter(|path| !path.is_empty());
+            match (inserted, deleted, path) {
+                (Some(_), Some(_), Some(path)) => {
+                    paths.push_str(path);
+                    paths.push('\0');
+                }
+                _ => return Err(refuse("invalid Git unstaged diff statistics")),
+            }
+        }
+        paths
+    } else if expectation != ExpectedWorktree::Clean {
         git(
             root,
             &[

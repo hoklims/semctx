@@ -165,9 +165,16 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
         if args
             .flags()
             .iter()
-            .any(|(name, _)| matches!(*name, "record" | "staged" | "base" | "head"))
+            .any(|(name, _)| matches!(*name, "record" | "base" | "head"))
         {
             return None;
+        }
+        if args.flags().iter().any(|(name, _)| *name == "staged") {
+            return if args.flag_bool("staged") {
+                python::verify_staged_recorded(root, format, fail_on)
+            } else {
+                None
+            };
         }
         return python::verify_current_recorded(root, format, fail_on);
     }
