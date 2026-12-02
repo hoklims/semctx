@@ -1,7 +1,7 @@
 import { analyzePlaneARuntime } from "../../../packages/app-services/src/plane-a-runtime";
 import { loadConfig } from "../../../packages/repository-store/src/index";
 import { discoverRepository } from "../../../packages/ts-analyzer/src/discovery";
-import { canonicalJson } from "../../../packages/plane-a-internal/src/index";
+import { canonicalJson, type PlaneAFact } from "../../../packages/plane-a-internal/src/index";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -178,13 +178,13 @@ try {
     ["bc:billing", [], {}, "belongs_to"],
     ["inv:collect-payment", ["from-code"], { statement: "Keep the ledger balanced" }, "constrained_by"],
   ] as const) {
-    const node = markerBatch.facts.find((fact) => fact.factType === "node" && fact.id === id);
+    const node: PlaneAFact | undefined = markerBatch.facts.find((fact) => fact.factType === "node" && fact.id === id);
     assert.ok(node && node.factType === "node");
     assert.equal(node.filePath, undefined);
     assert.deepEqual(node.tags, tags);
     assert.deepEqual(node.metadata, metadata);
     assert.deepEqual(node.evidence, markerEvidence);
-    const edge = markerBatch.facts.find((fact) => fact.factType === "edge" && fact.kind === relation && fact.to === id);
+    const edge: PlaneAFact | undefined = markerBatch.facts.find((fact) => fact.factType === "edge" && fact.kind === relation && fact.to === id);
     assert.ok(edge && edge.factType === "edge");
     assert.equal(edge.from, markedSymbol.id);
     assert.equal(edge.provenance, undefined);
