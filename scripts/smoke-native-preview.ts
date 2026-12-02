@@ -354,15 +354,35 @@ function verifyInstalledGuard(packageDirectory: string, repository: string): voi
 async function verifyInstalledMcp(packageDirectory: string, repository: string, other: string): Promise<void> {
   const buildScript = join(source, "scripts/build-native-preview-package.ts");
   const path = process.env.PATH ?? "";
+  const node = Bun.which("node");
+  assert(node, "the native config bootstrap needs Node");
+  const helper = join(packageDirectory, "semctx-mcp-config.mjs");
+  assert.equal(Bun.which("bun", { PATH: gitPath, cwd: other }), null);
+  const invalid = join(other, "invalid config package");
+  mkdirSync(invalid);
+  const invalidHelper = join(invalid, "semctx-mcp-config.mjs");
+  const expectRefusal = (script: string, host: string, diagnostic: RegExp): void => {
+    const result = Bun.spawnSync([node, script, host], { cwd: other, env: { ...environment, PATH: gitPath }, timeout: 30_000 });
+    assert.equal(result.exitCode, 1, result.stderr.toString());
+    assert.equal(result.stdout.toString(), "");
+    assert.match(result.stderr.toString(), diagnostic);
+  };
+  expectRefusal(helper, "unknown", /expected|usage/u);
+  copyFileSync(helper, invalidHelper);
+  writeFileSync(join(invalid, "package.json"), '{"name":"unknown","private":true}\n');
+  expectRefusal(invalidHelper, "codex", /expected an installed .* package/u);
+  copyFileSync(join(packageDirectory, "package.json"), join(invalid, "package.json"));
+  expectRefusal(invalidHelper, "claude", /expected a regular packaged MCP executable/u);
+  rmSync(invalid, { recursive: true, force: true });
   const installedCli = join(packageDirectory, cliName);
   const stdout = run([installedCli, "status", "--json", "--root", repository], other, gitPath);
   assert.equal(field(JSON.parse(stdout), "verdict"), "FRESH");
   const workspace = join(repository, ".semctx");
   const before = observePublishedIndex(workspace);
   for (const host of ["claude", "codex"] as const) {
-    const generated: unknown = JSON.parse(run([
-      process.execPath, buildScript, "--mcp-config", host, packageDirectory,
-    ], other, path));
+    const rendered = run([node, helper, host], other, gitPath);
+    assert.equal(rendered, run([process.execPath, buildScript, "--mcp-config", host, packageDirectory], other, path));
+    const generated: unknown = JSON.parse(rendered);
     const launch = field(generated, "mcpServers", "semctx");
     const command = field(launch, "command");
     assert.equal(command, join(packageDirectory, mcpName));
@@ -427,7 +447,7 @@ try {
   const workspace = join(repository, ".semctx");
   cpSync(resolve(previewPath), installed, { recursive: true });
   const packageMembers = ["LICENSE", "NOTICE", cliName, mcpName];
-  if (npmInstalled || typescript || existsSync(join(installed, "package.json"))) packageMembers.push("package.json");
+  if (npmInstalled || typescript || existsSync(join(installed, "package.json"))) packageMembers.push("package.json", "semctx-mcp-config.mjs");
   if (typescript) packageMembers.push(typescriptName, `semctx-r0-probe${suffix}`, "typescript-sdk", "ts-rust-notices");
   assert.deepEqual(readdirSync(installed).sort(), packageMembers.sort());
   mkdirSync(workspace, { recursive: true });
