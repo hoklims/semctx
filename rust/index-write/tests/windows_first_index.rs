@@ -64,3 +64,24 @@ fn each_incumbent_is_preserved_without_staging() {
         assert_eq!(fs::read_dir(workspace).unwrap().count(), 1);
     }
 }
+
+#[test]
+fn first_index_preserves_an_incumbent_that_appears_during_validation() {
+    let directory = tempfile::tempdir().unwrap();
+    let anchor = open_workspace(directory.path());
+    let workspace = anchor.root_path().join(".semctx");
+    let destination = workspace.join("semctx.db");
+    let attempted = anchor.publish_first_if(&snapshot(), |staging| {
+        assert!(staging.symlink_metadata()?.is_file());
+        assert_eq!(staging.parent(), Some(workspace.as_path()));
+        fs::write(&destination, b"incumbent")?;
+        Ok(())
+    });
+    let error = attempted.unwrap_err();
+    assert_eq!(
+        error.downcast_ref::<io::Error>().unwrap().kind(),
+        io::ErrorKind::AlreadyExists
+    );
+    assert_eq!(fs::read(destination).unwrap(), b"incumbent");
+    assert_eq!(fs::read_dir(workspace).unwrap().count(), 1);
+}

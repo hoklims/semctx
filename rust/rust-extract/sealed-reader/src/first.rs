@@ -1,11 +1,19 @@
-use super::{
-    Failure, PreparedGeneration, capture_empty_recovery_inputs, persisted, prepare_generation,
-};
+use super::{Failure, prepare_generation};
+#[cfg(unix)]
+use super::{PreparedGeneration, capture_empty_recovery_inputs, persisted};
 use semctx_index_write::{FirstIndexWorkspace, IndexSnapshot, SCHEMA_VERSION};
 use serde_json::{Map, Value, json};
 use std::fs;
 use std::path::Path;
 use time::OffsetDateTime;
+
+#[cfg(windows)]
+fn ordinary(entry: &fs::DirEntry) -> std::io::Result<bool> {
+    use std::os::windows::fs::MetadataExt;
+
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    Ok(entry.metadata()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0)
+}
 
 fn layout(root: &Path, staging: Option<&Path>) -> Result<(), Failure> {
     let workspace = root.join(".semctx");
@@ -16,6 +24,10 @@ fn layout(root: &Path, staging: Option<&Path>) -> Result<(), Failure> {
         let entry = entry?;
         if staging.is_some_and(|path| path == entry.path()) {
             continue;
+        }
+        #[cfg(windows)]
+        if !ordinary(&entry)? {
+            return Err("first index requires ordinary workspace entries".into());
         }
         let name = entry.file_name();
         if name == "config.json" && entry.file_type()?.is_file() {
@@ -33,8 +45,11 @@ fn layout(root: &Path, staging: Option<&Path>) -> Result<(), Failure> {
 }
 
 struct FirstIndex {
+    #[cfg(unix)]
     anchor: FirstIndexWorkspace,
+    #[cfg(unix)]
     generation: PreparedGeneration,
+    #[cfg(unix)]
     timestamp: String,
     payload: Value,
 }
@@ -44,8 +59,13 @@ fn publish_index(root: &Path, version: &str) -> Result<FirstIndex, Failure> {
         return Err("unsupported SQLite store schema".into());
     }
     let anchor = FirstIndexWorkspace::from_root(root)?;
+    layout(anchor.root_path(), None)?;
+    #[cfg(unix)]
     let root = anchor.root_path();
-    layout(root, None)?;
+    #[cfg(windows)]
+    let canonical_root = semctx_index_publication::canonical_repository_path(anchor.root_path())?;
+    #[cfg(windows)]
+    let root = canonical_root.as_path();
     let timestamp = OffsetDateTime::now_utc().format(time::macros::format_description!(
         "[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond digits:3]Z"
     ))?;
@@ -57,11 +77,14 @@ fn publish_index(root: &Path, version: &str) -> Result<FirstIndex, Failure> {
     let snapshot: IndexSnapshot = serde_json::from_value(snapshot)?;
     anchor.publish_first_if(&snapshot, |staging| {
         generation.revalidate(root)?;
-        layout(root, Some(staging))
+        layout(anchor.root_path(), Some(staging))
     })?;
     Ok(FirstIndex {
+        #[cfg(unix)]
         anchor,
+        #[cfg(unix)]
         generation,
+        #[cfg(unix)]
         timestamp,
         payload,
     })
@@ -71,6 +94,7 @@ pub fn index_first(root: &Path, version: &str) -> Result<Value, Failure> {
     Ok(publish_index(root, version)?.payload)
 }
 
+#[cfg(unix)]
 pub fn index_first_record(root: &Path, version: &str) -> Result<Value, Failure> {
     let mut index = publish_index(root, version)?;
     let report = verify_and_record(&index)
@@ -79,6 +103,7 @@ pub fn index_first_record(root: &Path, version: &str) -> Result<Value, Failure> 
     Ok(index.payload)
 }
 
+#[cfg(unix)]
 fn verify_and_record(index: &FirstIndex) -> Result<Value, Failure> {
     let root = index.anchor.root_path();
     let generation = &index.generation;

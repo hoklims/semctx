@@ -1,14 +1,16 @@
 import assert from "node:assert/strict";
+import { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
-import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve, win32 } from "node:path";
 import { z } from "../../../../packages/core/node_modules/zod";
 import { createGlobSelectionConfig } from "../../../../packages/core/src/index";
 import { initWorkspace } from "../../../../packages/repository-store/src/index";
 
-const [candidate, ...extra] = process.argv.slice(2);
-assert(candidate && extra.length === 0, "Pass the private observer .exe");
+const [candidate, mode, ...extra] = process.argv.slice(2);
+assert(candidate && (mode === undefined || mode === "--first-index") && extra.length === 0,
+  "Pass the private observer .exe [--first-index]");
 assert.equal(process.platform, "win32");
 assert.equal(process.arch, "x64");
 assert.equal(Bun.version, "1.4.3");
@@ -71,55 +73,130 @@ try {
     exclude: ["**/target/**"],
     languages: { rust: "on", markdown: "on" },
   });
-  const indexedAt = "2026-03-04T05:06:07.000Z";
-  const fixedClock = { ...env, SEMCTX_FIXTURE_CAPTURED_AT: indexedAt };
+
   const state = join(root, ".semctx", "verification-state.json");
-  const recordedState = z.object({
-    version: z.literal(3), recordedAt: z.literal(indexedAt), verdict: z.literal("PASS"),
-  });
-  const status = () => z.object({
-    verdict: z.literal("FRESH"),
-    freshnessSeal: z.object({ repositoryRoot: z.string(), indexedAt: z.literal(indexedAt) }).passthrough(),
-  }).parse(JSON.parse(run(process.execPath, [cli, "status", "--json"], 0).stdout)).freshnessSeal;
-  const compareRead = () => {
-    const expected = status();
-    assert(win32.isAbsolute(expected.repositoryRoot));
-    assert.equal(realpathSync.native(expected.repositoryRoot), realpathSync.native(root));
-    const before = tree(root);
-    const observed = run(binary, [root], 0);
+  if (mode === "--first-index") {
+    const workspace = join(root, ".semctx");
+    const db = join(workspace, "semctx.db");
+    const index = ["--index-first", root];
+    const checkRefusal = (args: string[], expected: RegExp) => {
+      const before = tree(root);
+      const refused = run(binary, args, 1);
+      assert.equal(refused.stdout, "");
+      assert.match(refused.stderr, expected);
+      assert.deepEqual(tree(root), before);
+    };
+    function rows() {
+      using database = new Database(db, { readonly: true });
+      return [
+        database.query("SELECT * FROM meta ORDER BY key").all(),
+        database.query("SELECT * FROM nodes ORDER BY id").all(),
+        database.query("SELECT * FROM edges ORDER BY id").all(),
+        database.query("SELECT * FROM claims ORDER BY id").all(),
+        database.query("SELECT * FROM evidence ORDER BY id").all(),
+      ];
+    }
+    for (const incumbent of [db, db + "-wal", db + "-shm", db + "-journal", state]) {
+      writeFileSync(incumbent, "occupied");
+      checkRefusal(index, /requires an empty indexed workspace/);
+      assert.equal(readFileSync(incumbent, "utf8"), "occupied");
+      rmSync(incumbent);
+    }
+    checkRefusal(["--record", root], /expected <repository>/);
+    checkRefusal([...index, "--record"], /expected <repository>/);
+    const alias = join(scratch, "alias");
+    symlinkSync(root, alias, "junction");
+    checkRefusal(["--index-first", alias], /ordinary local path/);
+    const sourcePath = join(root, "docs", "use.mdx");
+    const priorSource = readFileSync(sourcePath);
+    writeFileSync(sourcePath, "# Changed\n");
+    checkRefusal(index, /clean|changed|tracked content differs|unsupported/i);
+    writeFileSync(sourcePath, priorSource);
+    invokeGit("update-index", "--refresh");
+    const beforeWrite = tree(root);
+    const observed = run(binary, index, 0);
     assert.equal(observed.stderr, "");
-    assert.deepEqual(JSON.parse(observed.stdout), expected);
-    assert.deepEqual(tree(root), before);
-  };
-  const checkRefusal = (args: string[], expected: RegExp) => {
-    const before = tree(root);
-    const refused = run(binary, args, 1);
+    const report: unknown = JSON.parse(observed.stdout);
+    const capture = z.object({
+      freshnessSeal: z.object({ indexedAt: z.string() }).passthrough(),
+    }).parse(report).freshnessSeal;
+    assert.equal(existsSync(state), false);
+    assert.deepEqual(tree(root).filter(([path]) => path !== db && path !== workspace),
+      beforeWrite.filter(([path]) => path !== workspace));
+    assert.deepEqual(JSON.parse(run(binary, [root], 0).stdout), capture);
+    const actualRows = rows();
+    assert.equal(actualRows[0]?.length, 10);
+    checkRefusal(index, /requires an empty indexed workspace/);
+    rmSync(db);
+    const reference = run(process.execPath, ["--preload", clock, cli, "index", "--json"], 0,
+      { ...env, SEMCTX_FIXTURE_CAPTURED_AT: capture.indexedAt });
+    assert.deepEqual(JSON.parse(reference.stdout), report);
+    assert.deepEqual(rows(), actualRows);
+    assert.equal(existsSync(state), false);
+    const recovery = run(process.execPath, ["--preload", clock, cli, "index", "--record", "--json"], 0,
+      { ...env, SEMCTX_FIXTURE_CAPTURED_AT: capture.indexedAt });
+    z.object({
+      verification: z.object({ recorded: z.literal(true), report: z.object({ verdict: z.literal("PASS") }) }),
+    }).parse(JSON.parse(recovery.stdout));
+    const recordedBytes = readFileSync(state);
+    z.object({ version: z.literal(3), verdict: z.literal("PASS"), recordedAt: z.literal(capture.indexedAt) })
+      .parse(JSON.parse(recordedBytes.toString()));
+    for (const suffix of ["-wal", "-shm", "-journal"]) assert.equal(existsSync(db + suffix), false);
+    rmSync(db);
+    checkRefusal(index, /requires an empty indexed workspace/);
+    assert.equal(existsSync(db), false);
+    assert.deepEqual(readFileSync(state), recordedBytes);
+    console.log("Windows x64: exact private first Rust/MDX index and sealed read, genuine v3 preserved on refusal");
+  } else {
+    const indexedAt = "2026-03-04T05:06:07.000Z";
+    const fixedClock = { ...env, SEMCTX_FIXTURE_CAPTURED_AT: indexedAt };
+    const recordedState = z.object({
+      version: z.literal(3), recordedAt: z.literal(indexedAt), verdict: z.literal("PASS"),
+    });
+    const status = () => z.object({
+      verdict: z.literal("FRESH"),
+      freshnessSeal: z.object({ repositoryRoot: z.string(), indexedAt: z.literal(indexedAt) }).passthrough(),
+    }).parse(JSON.parse(run(process.execPath, [cli, "status", "--json"], 0).stdout)).freshnessSeal;
+    const compareRead = () => {
+      const expected = status();
+      assert(win32.isAbsolute(expected.repositoryRoot));
+      assert.equal(realpathSync.native(expected.repositoryRoot), realpathSync.native(root));
+      const before = tree(root);
+      const observed = run(binary, [root], 0);
+      assert.equal(observed.stderr, "");
+      assert.deepEqual(JSON.parse(observed.stdout), expected);
+      assert.deepEqual(tree(root), before);
+    };
+    const checkRefusal = (args: string[], expected: RegExp) => {
+      const before = tree(root);
+      const refused = run(binary, args, 1);
+      assert.equal(refused.stdout, "");
+      assert.match(refused.stderr, expected);
+      assert.deepEqual(tree(root), before);
+    };
+    run(process.execPath, ["--preload", clock, cli, "index", "--json"], 0, fixedClock);
+    compareRead();
+    checkRefusal(["--index-first", root], /expected <repository>/);
+    checkRefusal(["--record", root], /expected <repository>/);
+    run(process.execPath, ["--preload", clock, cli, "index", "--record", "--json"], 0, fixedClock);
+    const bytes = readFileSync(state);
+    recordedState.parse(JSON.parse(bytes.toString()));
+    compareRead();
+    writeFileSync(state, "{");
+    checkRefusal([root], /invalid|expected|EOF/i);
+    writeFileSync(state, bytes);
+    run(process.execPath, ["--preload", clock, cli, "verify", "diff", "--record", "--json"], 0,
+      { ...env, SEMCTX_FIXTURE_CAPTURED_AT: "2026-03-04T05:06:08.000Z" });
+    checkRefusal([root], /differs from independently verified generation/);
+    writeFileSync(state, bytes);
+    const changed = join(root, "docs", "use.mdx");
+    writeFileSync(changed, "# Changed\n");
+    const dirty = tree(root);
+    const refused = run(binary, [root], 1);
     assert.equal(refused.stdout, "");
-    assert.match(refused.stderr, expected);
-    assert.deepEqual(tree(root), before);
-  };
-  run(process.execPath, ["--preload", clock, cli, "index", "--json"], 0, fixedClock);
-  compareRead();
-  checkRefusal(["--index-first", root], /expected <repository>/);
-  checkRefusal(["--record", root], /expected <repository>/);
-  run(process.execPath, ["--preload", clock, cli, "index", "--record", "--json"], 0, fixedClock);
-  const bytes = readFileSync(state);
-  recordedState.parse(JSON.parse(bytes.toString()));
-  compareRead();
-  writeFileSync(state, "{");
-  checkRefusal([root], /invalid|expected|EOF/i);
-  writeFileSync(state, bytes);
-  run(process.execPath, ["--preload", clock, cli, "verify", "diff", "--record", "--json"], 0,
-    { ...env, SEMCTX_FIXTURE_CAPTURED_AT: "2026-03-04T05:06:08.000Z" });
-  checkRefusal([root], /differs from independently verified generation/);
-  writeFileSync(state, bytes);
-  const changed = join(root, "docs", "use.mdx");
-  writeFileSync(changed, "# Changed\n");
-  const dirty = tree(root);
-  const refused = run(binary, [root], 1);
-  assert.equal(refused.stdout, "");
-  assert.deepEqual(tree(root), dirty);
-  console.log("Windows x64: exact absent and v3 Rust/MDX seals, recorded-state and changed-source refusals, no effects");
+    assert.deepEqual(tree(root), dirty);
+    console.log("Windows x64: exact absent and v3 Rust/MDX seals, recorded-state and changed-source refusals, no effects");
+  }
 } finally {
   rmSync(scratch, { recursive: true, force: true });
 }

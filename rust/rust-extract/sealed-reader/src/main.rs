@@ -13,7 +13,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         .as_str()
         .ok_or("missing app services version")?;
     let version = format!("{name}@{version}");
-    #[cfg(all(unix, feature = "sealed-first-index"))]
+    #[cfg(all(any(unix, windows), feature = "sealed-first-index"))]
     if let [command, root] = args.as_slice()
         && command == "--index-first"
     {

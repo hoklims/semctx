@@ -11,17 +11,19 @@ const cargoMetadata = z.object({
 
 const [checkout, destination, mode, ...extra] = process.argv.slice(2);
 if (!checkout || !destination || extra.length ||
-    (mode !== undefined && mode !== "--first-index" && mode !== "--app-first-index" && mode !== "--windows-read-only")) {
-  throw new Error("expected <locked checkout> <new output directory> [--first-index | --app-first-index | --windows-read-only]");
+    (mode !== undefined && mode !== "--first-index" && mode !== "--app-first-index" && mode !== "--windows-read-only" && mode !== "--windows-first-index")) {
+  throw new Error("expected <locked checkout> <new output directory> [--first-index | --app-first-index | --windows-read-only | --windows-first-index]");
 }
 const windowsReadOnly = mode === "--windows-read-only";
+const windowsFirstIndex = mode === "--windows-first-index";
+const windowsBuild = windowsReadOnly || windowsFirstIndex;
 const windowsX64 = process.platform === "win32" && process.arch === "x64";
-if ((windowsReadOnly && !windowsX64) || (process.platform === "win32" && !windowsReadOnly)) {
-  throw new Error("Windows x64 permits only the private --windows-read-only Rust observer");
+if ((windowsBuild && !windowsX64) || (process.platform === "win32" && !windowsBuild)) {
+  throw new Error("Windows x64 requires --windows-read-only or --windows-first-index");
 }
 const app = mode === "--app-first-index";
-const features = windowsReadOnly ? "sealed-recorded-reader" : app ? "native-only,rust-index-preview" : mode === "--first-index" ? "sealed-first-index" : "sealed-reader";
-const target = windowsReadOnly ? "x86_64-pc-windows-msvc" : new Map([
+const features = windowsReadOnly ? "sealed-recorded-reader" : app ? "native-only,rust-index-preview" : (mode === "--first-index" || windowsFirstIndex) ? "sealed-first-index" : "sealed-reader";
+const target = windowsBuild ? "x86_64-pc-windows-msvc" : new Map([
   ["darwin-arm64", "aarch64-apple-darwin"],
   ["linux-arm64", "aarch64-unknown-linux-gnu"],
   ["linux-x64", "x86_64-unknown-linux-gnu"],
@@ -36,7 +38,7 @@ const output = resolve(destination);
 const crate = join(root, "rust/rust-extract/sealed-reader");
 const manifest = app ? join(root, "rust/app/Cargo.toml") : join(crate, "Cargo.toml");
 const binary = app ? "semctx" : "semctx-rust-markdown-observe";
-const executableName = windowsReadOnly ? binary + ".exe" : binary;
+const executableName = windowsBuild ? binary + ".exe" : binary;
 const vendor = join(reference, "packages/rust-analyzer/vendor");
 
 function checked(path: string, digest: string): Buffer {
@@ -68,7 +70,7 @@ try {
     return result.stdout.toString();
   }
 
-  if (windowsReadOnly) {
+  if (windowsBuild) {
     if (!/^host: x86_64-pc-windows-msvc$/mu.test(Bun.spawnSync(["rustc", "-vV"]).stdout.toString())) {
       throw new Error("Windows observer requires the native x64 MSVC Rust toolchain");
     }
@@ -102,7 +104,7 @@ try {
     "--features", features, "--target", target, "--target-dir", join(staging, "target"), "--bin", binary, "--message-format=json"]);
   const executable = join(staging, "target", target, "release", executableName);
   const emitted = cargoExecutable(artifacts, metadata.resolve.root, binary, "bin");
-  const physicalPath = windowsReadOnly ? realpathSync.native : realpathSync;
+  const physicalPath = windowsBuild ? realpathSync.native : realpathSync;
   if (physicalPath(emitted) !== physicalPath(executable)) {
     throw new Error("Cargo did not emit the expected private observer");
   }
