@@ -54,6 +54,14 @@ fn captures_the_bun_reference_for_an_unstaged_tracked_edit() {
     let expected: serde_json::Value =
         serde_json::from_str(include_str!("fixtures/git-evidence-dirty.stdout")).unwrap();
     assert!(capture_clean_git_state(directory.path()).is_err());
+    let unchanged = fs::File::options()
+        .write(true)
+        .open(directory.path().join("002.sql"))
+        .unwrap();
+    unchanged
+        .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(12_345))
+        .unwrap();
+    drop(unchanged);
     let (state, analyzed_diff) = capture_dirty_git_observation(directory.path()).unwrap();
     assert_eq!(state, expected);
     assert_eq!(

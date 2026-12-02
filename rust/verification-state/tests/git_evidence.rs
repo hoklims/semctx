@@ -71,6 +71,26 @@ fn captures_the_bun_reference_for_a_clean_git_repository() {
 }
 
 #[test]
+fn captures_clean_evidence_without_refreshing_the_git_index() {
+    let directory = fixture(&[]);
+    let root = directory.path();
+    git(root, &["config", "diff.autoRefreshIndex", "true"]);
+    let expected = capture_clean_git_state(root).unwrap();
+    let file = fs::File::options()
+        .write(true)
+        .open(root.join("001.sql"))
+        .unwrap();
+    file.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(12_345))
+        .unwrap();
+    drop(file);
+    let path = root.join(".git/index");
+    let before = fs::read(&path).unwrap();
+
+    assert_eq!(capture_clean_git_state(root).unwrap(), expected);
+    assert!(fs::read(path).unwrap() == before, "Git index bytes changed");
+}
+
+#[test]
 fn captures_the_bun_reference_for_utf16_path_order() {
     let directory = fixture(&[
         ("\u{10000}.sql", "-- hidden characters\n"),

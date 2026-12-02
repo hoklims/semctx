@@ -242,33 +242,37 @@ struct Diffs {
 }
 
 fn capture_diffs(root: &Path, head: &str, expectation: ExpectedWorktree) -> io::Result<Diffs> {
-    let tracked = git(
-        root,
-        &[
-            "diff",
-            "HEAD",
-            "--relative",
-            "--binary",
-            "--no-color",
-            "--no-ext-diff",
-            "--no-textconv",
-            "--",
-            ".",
-        ],
-    )?;
-    let analyzed = git(
-        root,
-        &[
-            "diff",
-            "--relative",
-            "--unified=0",
-            "--no-color",
-            "--no-ext-diff",
-            "--no-textconv",
-            head,
-            "--",
-        ],
-    )?;
+    let diff = |args: &[&str]| {
+        if expectation != ExpectedWorktree::Clean {
+            return git(root, args);
+        }
+        let args: Vec<_> = ["-c", "diff.autoRefreshIndex=false"]
+            .into_iter()
+            .chain(args.iter().copied())
+            .collect();
+        git(root, &args)
+    };
+    let tracked = diff(&[
+        "diff",
+        "HEAD",
+        "--relative",
+        "--binary",
+        "--no-color",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--",
+        ".",
+    ])?;
+    let analyzed = diff(&[
+        "diff",
+        "--relative",
+        "--unified=0",
+        "--no-color",
+        "--no-ext-diff",
+        "--no-textconv",
+        head,
+        "--",
+    ])?;
     let unstaged_paths = if expectation != ExpectedWorktree::Clean {
         git(
             root,
