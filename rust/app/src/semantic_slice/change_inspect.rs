@@ -118,7 +118,7 @@ fn change_id(raw: &str) -> Option<Option<String>> {
     Some(valid.then_some(id))
 }
 
-fn invalid_active(root: &Path, observed_root: &Path) -> Option<i32> {
+pub(super) fn invalid_active(root: &Path, observed_root: &Path) -> Option<i32> {
     let inputs = source_tree::capture(observed_root).ok()?;
     if !inputs.active.as_deref()?.lines().all(|line| {
         let line = line.trim();

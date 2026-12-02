@@ -180,6 +180,11 @@ fn main() {
         process::exit(code);
     }
 
+    #[cfg(all(any(unix, windows), feature = "native-only"))]
+    if let Some(code) = semantic_slice::render_cli::run(&args) {
+        process::exit(code);
+    }
+
     #[cfg(all(unix, feature = "native-only"))]
     if let Some(code) = change_open::run(&args) {
         process::exit(code);

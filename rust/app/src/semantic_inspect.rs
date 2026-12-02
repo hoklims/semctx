@@ -315,7 +315,16 @@ pub(crate) mod cli {
 
     fn render_text(report: &Value, color: bool) -> String {
         let id = string(report, "id");
-        let mut output = format!("\n{}\n{}", paint(id, 1, color), render_owner(report));
+        let owner = if report["node"].is_object() {
+            &report["node"]
+        } else {
+            &report["change"]
+        };
+        let mut output = format!(
+            "\n{}\n{}",
+            paint(id, 1, color),
+            render_owner(owner, Notation::Symbols)
+        );
         if report["incoming"]
             .as_array()
             .is_some_and(|items| !items.is_empty())
@@ -356,39 +365,40 @@ pub(crate) mod cli {
         output
     }
 
-    fn render_owner(report: &Value) -> String {
-        let node = &report["node"];
-        let (owner, glyph, status, label) = if node.is_object() {
-            let glyph = match string(node, "kind") {
-                "goal" => "◇",
-                "invariant" => "□",
-                "decision" => "⊳",
-                "assumption" => "~",
-                "unknown" => "?",
-                "evidence" => "⊢",
-                _ => "",
-            };
-            (
-                node,
-                glyph,
-                string(node, "status"),
-                if node["kind"] == "invariant" {
-                    "rule"
-                } else {
-                    "statement"
-                },
-            )
-        } else {
-            let change = &report["change"];
-            (change, "Δ", string(change, "lifecycle"), "statement")
+    pub(crate) enum Notation {
+        Symbols,
+        Ascii,
+    }
+
+    pub(crate) fn render_owner(owner: &Value, notation: Notation) -> String {
+        let kind = owner["kind"].as_str().unwrap_or("change");
+        let is_node = kind != "change";
+        let id = string(owner, "id");
+        let status = string(owner, if is_node { "status" } else { "lifecycle" });
+        let (header, arrow, link_marker) = match notation {
+            Notation::Symbols => {
+                let glyph = match kind {
+                    "goal" => "◇",
+                    "invariant" => "□",
+                    "decision" => "⊳",
+                    "assumption" => "~",
+                    "unknown" => "?",
+                    "evidence" => "⊢",
+                    "change" => "Δ",
+                    _ => "",
+                };
+                (format!("{glyph} {id}  [{status}]"), "→", "↳")
+            }
+            Notation::Ascii => (format!("[{kind}] {id} ({status})"), "->", "->"),
         };
-        let mut rendered = format!(
-            "{glyph} {}  [{status}]\n  {label}: {}",
-            string(owner, "id"),
-            string(owner, "statement")
-        );
-        if node.is_object() {
-            let mut relations: Vec<_> = values(node, "relations").collect();
+        let label = if kind == "invariant" {
+            "rule"
+        } else {
+            "statement"
+        };
+        let mut rendered = format!("{header}\n  {label}: {}", string(owner, "statement"));
+        if is_node {
+            let mut relations: Vec<_> = values(owner, "relations").collect();
             relations.sort_by(|left, right| {
                 compare_semantic_text(string(left, "kind"), string(right, "kind"))
                     .then_with(|| compare_semantic_text(string(left, "to"), string(right, "to")))
@@ -396,7 +406,7 @@ pub(crate) mod cli {
             for relation in relations {
                 let _ = write!(
                     rendered,
-                    "\n  → {} {}",
+                    "\n  {arrow} {} {}",
                     string(relation, "kind"),
                     string(relation, "to")
                 );
@@ -408,7 +418,7 @@ pub(crate) mod cli {
                 let prefix = if kind == "unknown" {
                     "?".to_owned()
                 } else {
-                    format!("→ {kind}")
+                    format!("{arrow} {kind}")
                 };
                 for id in ids {
                     let _ = write!(rendered, "\n  {prefix} {id}");
@@ -427,7 +437,7 @@ pub(crate) mod cli {
             .collect();
         links.sort_by(|left, right| compare_semantic_text(left, right));
         for link in links {
-            let _ = write!(rendered, "\n  ↳ link {link}");
+            let _ = write!(rendered, "\n  {link_marker} link {link}");
         }
         let mut tags: Vec<_> = strings(owner, "tags").collect();
         tags.sort_by(|left, right| compare_semantic_text(left, right));
