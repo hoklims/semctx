@@ -447,7 +447,7 @@ fn github_property(text: &str) -> String {
     github_data(text).replace(',', "%2C").replace(':', "%3A")
 }
 
-fn render_github(report: &Value) -> Option<String> {
+pub(crate) fn render_github(report: &Value) -> Option<String> {
     render_github_source(report, "working tree")
 }
 
@@ -490,7 +490,7 @@ fn finding_command<'a>(finding: &Value, block: &'a str, warn: &'a str) -> Option
     }
 }
 
-fn render_text(
+pub(crate) fn render_text(
     report: &Value,
     impacted_nodes: usize,
     color: bool,

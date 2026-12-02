@@ -5,6 +5,8 @@ use semctx_verify_diff::compute_legacy_diff;
 use std::ffi::OsString;
 use std::path::Path;
 
+use super::verify_clean::{render_github, render_text};
+
 pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     let tokens = args
         .iter()
@@ -16,14 +18,34 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     {
         return None;
     }
-    if !parsed.flag_bool("json")
-        || !parsed.duplicate_flags().is_empty()
-        || parsed
-            .flags()
-            .iter()
-            .any(|(name, _)| !matches!(*name, "json" | "root" | "legacy-typescript-index-preview"))
+    if !parsed.duplicate_flags().is_empty()
+        || parsed.flags().iter().any(|(name, _)| {
+            !matches!(
+                *name,
+                "json"
+                    | "root"
+                    | "format"
+                    | "strict"
+                    | "fail-on"
+                    | "legacy-typescript-index-preview"
+            )
+        })
     {
-        return Some(refuse("requires clean working-tree JSON verification"));
+        return Some(refuse("requires clean working-tree verification"));
+    }
+    let format = match parsed.flag_string("format") {
+        Some(format @ ("text" | "json" | "github")) => format,
+        None if parsed.flag_bool("json") => "json",
+        None => "text",
+        _ => return Some(refuse("unsupported verification format")),
+    };
+    let fail_on = if parsed.flag_bool("strict") {
+        "warn"
+    } else {
+        parsed.flag_string("fail-on").unwrap_or("block")
+    };
+    if !matches!(fail_on, "block" | "warn" | "none") {
+        return Some(refuse("unsupported verification failure policy"));
     }
     let display_root = match parsed.flag_string("root") {
         Some(path) if !path.is_empty() && !path.starts_with('-') => path,
@@ -58,19 +80,31 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     let Ok(verification) = compute_legacy_diff(&[], verified.rows(), &config, &[]) else {
         return Some(refuse("could not evaluate the verified index"));
     };
-    let Ok(report) = serde_json::to_string_pretty(&verification.report) else {
+    let report = &verification.report;
+    let rendered = match format {
+        "github" => render_github(report).map(|stdout| (stdout, None)),
+        "text" => render_text(
+            report,
+            verification.impacted_nodes,
+            super::index_read::color_enabled(),
+        ),
+        _ => serde_json::to_string_pretty(report)
+            .ok()
+            .map(|stdout| (stdout, None)),
+    };
+    let Some((stdout, stderr)) = rendered else {
         return Some(refuse("could not render the verification report"));
     };
-    let exit = if verification.report["verdict"] == "BLOCK" {
-        3
-    } else {
-        0
-    };
+    let failed = (report["verdict"] == "BLOCK" && fail_on != "none")
+        || (report["verdict"] == "WARN" && fail_on == "warn");
     if verified.revalidate(&root).is_err() {
         return Some(refuse("verified index inputs changed during evaluation"));
     }
-    println!("{report}");
-    Some(exit)
+    println!("{stdout}");
+    if let Some(stderr) = stderr {
+        eprintln!("{stderr}");
+    }
+    Some(if failed { 3 } else { 0 })
 }
 
 fn refuse(message: &str) -> i32 {

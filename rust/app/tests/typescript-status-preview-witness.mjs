@@ -110,6 +110,14 @@ try {
   assert.equal(health.evaluations.decisions.length,17);
   assert.deepEqual(health.reasonSummary,["NEGATIVE_COMPLETENESS_MISSING"]);
   console.log("index-health: exact valid partial report, 18 capabilities and 17 decisions");
+  const expectedSummary=run([...bunReference,"index-health","--json","--summary"],fixture,{PATH:"/usr/bin:/bin"});
+  assert.deepEqual(inventory(),beforeHealth);
+  const actualSummary=run([native,"index-health","--legacy-typescript-index-preview","--json","--summary","--root",fixture],root,{PATH:gitPath});
+  assert.equal(actualSummary.code,2,actualSummary.err);
+  assert.deepEqual(actualSummary,expectedSummary);
+  assert.equal(JSON.parse(actualSummary.out).schemaVersion,2);
+  assert.deepEqual(inventory(),beforeHealth);
+  console.log("index-health --summary: exact Bun v2 projection");
   writeFileSync(join(fixture,"src/cart.ts"),files["src/cart.ts"]+"\n// Later ordinary maintenance.\n");
   succeeds([git,"add","--","src/cart.ts"],fixture);
   succeeds([...commit,"advance fixture"],fixture);

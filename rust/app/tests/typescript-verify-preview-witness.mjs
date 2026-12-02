@@ -80,6 +80,14 @@ try {
   assert.deepEqual(inventory(),indexed);
   assert.deepEqual(preview(),expected);
   assert.deepEqual(inventory(),indexed);
+  for (const options of [[],["--format","text"],["--format","github"],["--strict"],["--fail-on","none"],["--json","--format","github","--strict"]]) {
+    const expectedRender=reference("verify","diff",...options);
+    assert.equal(expectedRender.code,0,expectedRender.err);
+    assert.deepEqual(inventory(),indexed);
+    const actualRender=run([native,"verify","diff","--legacy-typescript-index-preview","--root",fixture,...options],root,{PATH:gitPath});
+    assert.deepEqual(actualRender,expectedRender,JSON.stringify(options));
+    assert.deepEqual(inventory(),indexed);
+  }
   assert.equal(preview("--record").code,1);
   assert.deepEqual(inventory(),indexed);
 

@@ -1,6 +1,7 @@
 use semctx_canonical::{canonical_json, digest_canonical};
 use semctx_cli_args::parse_args;
 use semctx_git_observation::git_object_output;
+use semctx_index_health_projection::project_index_health_data;
 use semctx_index_publication::{
     IndexedInputs, PublicationInput, SealInput, assemble_seal, canonical_repository_path,
     observe_clean_status, observe_empty_model, prepare_publication, repository_facts_hash,
@@ -32,16 +33,17 @@ pub(crate) fn run(args: &[OsString]) -> Option<(String, i32)> {
     let [command @ ("status" | "index-health")] = parsed.positionals() else {
         return None;
     };
+    let health_requested = *command == "index-health";
     if !parsed.flag_bool("legacy-typescript-index-preview")
         || !parsed.duplicate_flags().is_empty()
-        || parsed
-            .flags()
-            .iter()
-            .any(|(name, _)| !matches!(*name, "json" | "root" | "legacy-typescript-index-preview"))
+        || parsed.flags().iter().any(|(name, _)| match *name {
+            "json" | "root" | "legacy-typescript-index-preview" => false,
+            "summary" => !health_requested || !parsed.flag_bool("summary"),
+            _ => true,
+        })
     {
         return None;
     }
-    let health_requested = *command == "index-health";
     if health_requested && !parsed.flag_bool("json") {
         return None;
     }
@@ -56,7 +58,13 @@ pub(crate) fn run(args: &[OsString]) -> Option<(String, i32)> {
     let (report, verified) = assess(&root).ok()?;
     if health_requested {
         let health = legacy_typescript_index_health(&report, &verified?.disk.plane).ok()?;
-        return Some((serde_json::to_string_pretty(&health).ok()?, 2));
+        let output = if parsed.flag_bool("summary") {
+            let projected = project_index_health_data(health, json!({})).ok()?;
+            canonical_json(projected.get("report")?).ok()?
+        } else {
+            serde_json::to_string_pretty(&health).ok()?
+        };
+        return Some((output, 2));
     }
     let exit = if report["canRunHighRiskControl"] == true {
         0
