@@ -57,8 +57,9 @@ try {
     const authoredPath = ".semctx/semantic/goals.sem";
     if (scenario === "authored") writeFileSync(join(directory, authoredPath),
       "goal goal.fixture.rationale\n  statement: Keep account identity\n  appliesAtLevel: 2\n");
-    run(git, "add", "-f", ".gitignore", ".semctx/config.json", ...(scenario === "authored" ? [authoredPath] : []));
+    run(git, "add", "-f", ".gitignore", ".semctx/config.json", ".semctx/semantic");
     run(git, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-qm", "workspace");
+    assert.equal(run(git, "status", "--porcelain", "--untracked-files=all"), "");
     if (scenario === "dirty") writeFileSync(join(directory, "schema.sql"),
       "CREATE TABLE account (id integer, label text);\n");
     run(process.execPath, "--preload", clock, cli, "index", "--json");

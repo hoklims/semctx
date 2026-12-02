@@ -56,9 +56,9 @@ try {
       `evidence evidence.fixture.account\n  statement: Fixture verifies identity\n  status: ${scenario === "blocked" ? "proposed" : "tested"}\n`);
     run(process.execPath, cli, "change", "open", "fixture", "--statement", "Account identity",
       "--requires", "evidence.fixture.account", "--json");
-    run(git, "add", "-f", ".gitignore", ".semctx/config.json", evidencePath,
-      ".semctx/semantic/changes/change.fixture.sem");
+    run(git, "add", "-f", ".gitignore", ".semctx/config.json", ".semctx/semantic");
     run(git, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-qm", "workspace");
+    assert.equal(run(git, "status", "--porcelain", "--untracked-files=all"), "");
     run(process.execPath, "--preload", clock, cli, "index", "--json");
     if (scenario === "stale") run(git, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "--allow-empty", "-qm", "move head");
   }
