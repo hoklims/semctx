@@ -73,7 +73,6 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
         .collect::<Option<Vec<_>>>()?;
     let args = semctx_cli_args::parse_args(&tokens);
     if args.positionals() != ["task", "create"]
-        || !args.flag_bool("json")
         || !args.duplicate_flags().is_empty()
         || args
             .flags()
@@ -123,8 +122,48 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
         eprintln!("{} could not save task frame: {error}", label("ERROR", 31));
         return Some(1);
     }
-    println!("{frame:#}");
+    if args.flag_bool("json") {
+        println!("{frame:#}");
+    } else {
+        print_console(&frame);
+    }
     Some(0)
+}
+
+fn print_console(frame: &Value) {
+    let id = frame["id"].as_str().unwrap_or_default();
+    let mode = frame["mode"].as_str().unwrap_or_default();
+    println!(
+        "{} created task {} (mode={mode})\n\n{}",
+        label("OK", 32),
+        label(id, 1),
+        label("Resolved frame", 1),
+    );
+    for (name, field) in [
+        ("capabilities", "capabilities"),
+        ("invariants", "hardInvariants"),
+        ("bounded ctx", "boundedContexts"),
+    ] {
+        let members = frame[field]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>()
+            .join(", ");
+        let display = if members.is_empty() {
+            label("none", 2)
+        } else {
+            members
+        };
+        println!("  {name:15}: {display}");
+    }
+    let hypotheses = frame["hypotheses"].as_array().map_or(0, Vec::len);
+    println!("  hypotheses     : {hypotheses}\n");
+    println!(
+        "{}",
+        label(&format!("Next: semctx context prepare {id}"), 2)
+    );
 }
 
 fn label(text: &str, color: u8) -> String {
