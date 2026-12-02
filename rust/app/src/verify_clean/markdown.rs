@@ -9,12 +9,15 @@ pub(super) fn observe(root: &Path) -> Option<VerificationInputs> {
         return None;
     }
     let git = capture_recordable_git_observation(root).ok()?;
-    if git.1.is_empty() {
-        return None;
+    let clean = git.1.is_empty();
+    let capture = if clean {
+        semctx_sql_index::capture(root)
+    } else {
+        semctx_sql_index::capture_markdown_relations_for_verify(root)
     }
-    let capture = semctx_sql_index::capture_markdown_relations_for_verify(root).ok()?;
+    .ok()?;
     let changed = index_record::validate_change_scope(&git.1, &capture).ok()?;
-    if changed.is_empty()
+    if (!clean && changed.is_empty())
         || changed
             .iter()
             .any(|path| !path.ends_with(".md") && !path.ends_with(".mdx"))
@@ -28,9 +31,12 @@ pub(super) fn observe(root: &Path) -> Option<VerificationInputs> {
         .as_str()
         .filter(|time| index_read::canonical_recorded_time(time))?;
     let version = index_read::tool_version()?;
-    let expected =
+    let expected = if clean {
+        semctx_sql_index::prepare_clean_markdown_relations(root, &capture, time, &version)
+    } else {
         semctx_sql_index::reconstruct_markdown_relations_for_verify(root, &capture, time, &version)
-            .ok()?;
+    }
+    .ok()?;
     let metadata = [
         (
             "control_index_snapshot_v1",
