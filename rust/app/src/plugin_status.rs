@@ -3,7 +3,9 @@ use crate::{
     index_read::{color_enabled, paint},
     readiness,
 };
+#[cfg(unix)]
 use rustix::fs::{Access, AtFlags, Mode, OFlags, access, open, openat, statat};
+#[cfg(unix)]
 use rustix::io::Errno;
 use semctx_cli_args::parse_args;
 use semctx_git_observation::{git_object_output, git_output};
@@ -12,12 +14,20 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::ffi::OsString;
+#[cfg(unix)]
 use std::fs::{File, Metadata};
+#[cfg(unix)]
 use std::io::ErrorKind;
 #[cfg(target_os = "linux")]
 use std::io::Read;
+#[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
-use std::path::{Component, Path, PathBuf};
+#[cfg(unix)]
+use std::path::Component;
+use std::path::{Path, PathBuf};
+
+#[cfg(windows)]
+mod windows;
 
 const HOSTS: [(&str, &str); 2] = [("codex", "Codex"), ("claude", "Claude Code")];
 const RELEASE_MISSING: &str =
@@ -69,10 +79,12 @@ impl ReleaseObservation {
 }
 
 const HOST_ABSENT: &str = "HOST_NOT_DETECTED";
+#[cfg(unix)]
 const HOST_QUERY_FAILED: &str = "HOST_QUERY_FAILED";
 const MARKETPLACE_ABSENT: &str = "MARKETPLACE_NOT_CONFIGURED";
 const RELEASE_UNRESOLVED: &str = "PUBLIC_RELEASE_UNRESOLVED";
 
+#[cfg(unix)]
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum InventoryObservation {
     AbsentMarketplace,
@@ -91,6 +103,7 @@ enum InventoryObservation {
 enum HostObservation {
     Omitted,
     Absent,
+    #[cfg(unix)]
     Detected {
         executable: (u64, u64),
         profile: (u64, u64),
@@ -104,10 +117,12 @@ impl HostObservation {
         match self {
             Self::Omitted => None,
             Self::Absent => Some(HOST_ABSENT),
+            #[cfg(unix)]
             Self::Detected {
                 inventory: InventoryObservation::AbsentMarketplace,
                 ..
             } => Some(MARKETPLACE_ABSENT),
+            #[cfg(unix)]
             Self::Detected {
                 inventory: InventoryObservation::MissingGitBoundary,
                 ..
@@ -118,6 +133,12 @@ impl HostObservation {
                 ..
             } => Some(MARKETPLACE_ABSENT),
         }
+    }
+    fn detected(self) -> bool {
+        #[cfg(unix)]
+        return matches!(self, Self::Detected { .. });
+        #[cfg(windows)]
+        false
     }
 }
 
@@ -134,6 +155,9 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
             .iter()
             .any(|(name, _)| !matches!(*name, "host" | "root" | "json"))
     {
+        return None;
+    }
+    if cfg!(windows) && !args.flag_bool("json") {
         return None;
     }
     let scope = match args.flag_string("host") {
@@ -160,14 +184,14 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     if !readiness::ordinary_path(&root) {
         return None;
     }
+    #[cfg(windows)]
+    let _root = windows::local_repository(&root)?;
     let observed_root = semctx_index_publication::canonical_repository_path(&root).ok()?;
     let requested = HOSTS.map(|(host, _)| scope == host || matches!(scope, "auto" | "all"));
     let path = std::env::var_os("PATH")?;
     let paths = std::env::split_paths(&path).collect::<Vec<_>>();
     let hosts = observe_hosts(&paths, requested, &root)?;
-    let allow_mirror = !hosts
-        .iter()
-        .any(|host| matches!(host, HostObservation::Detected { .. }));
+    let allow_mirror = cfg!(unix) && !hosts.into_iter().any(HostObservation::detected);
     let (release, canonical_origin, head) = observe_repository(&observed_root, allow_mirror)?;
     let (release_version, release_commit, release_source) = release.coordinate();
     let matches_release = head
@@ -233,6 +257,10 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     Some(3)
 }
 
+#[cfg(windows)]
+use windows::observe_hosts;
+
+#[cfg(unix)]
 fn observe_hosts(
     paths: &[PathBuf],
     requested: [bool; 2],
@@ -244,6 +272,7 @@ fn observe_hosts(
     ])
 }
 
+#[cfg(unix)]
 fn observe_host(
     paths: &[PathBuf],
     requested: bool,
@@ -308,6 +337,7 @@ fn observe_host(
     Some(HostObservation::Absent)
 }
 
+#[cfg(unix)]
 fn absent_directory_entries(
     path: &Path,
     names: &[&str],
@@ -320,15 +350,18 @@ fn absent_directory_entries(
     Some(identity(&File::from(directory).metadata().ok()?))
 }
 
+#[cfg(unix)]
 fn absent_entry(directory: &rustix::fd::OwnedFd, name: &str) -> bool {
     statat(directory, name, AtFlags::SYMLINK_NOFOLLOW).is_err_and(|error| error == Errno::NOENT)
 }
 
+#[cfg(unix)]
 const DIRECTORY_FLAGS: OFlags = OFlags::RDONLY
     .union(OFlags::DIRECTORY)
     .union(OFlags::NOFOLLOW)
     .union(OFlags::CLOEXEC);
 
+#[cfg(unix)]
 fn open_ordinary_directory(
     path: &Path,
     ancestor_entry: Option<&str>,
@@ -409,6 +442,7 @@ fn observe_empty_codex_git_root(root: &Path) -> Option<((u64, u64), InventoryObs
     ))
 }
 
+#[cfg(unix)]
 fn identity(metadata: &Metadata) -> (u64, u64) {
     (metadata.dev(), metadata.ino())
 }
@@ -641,7 +675,7 @@ fn canonical_origin(value: &str) -> Option<bool> {
 }
 
 fn host_report(observation: HostObservation) -> Value {
-    let detected = matches!(observation, HostObservation::Detected { .. });
+    let detected = observation.detected();
     let configured = (observation.reason() == Some(MARKETPLACE_ABSENT)).then_some(false);
     let mut reasons: Vec<_> = observation.reason().into_iter().collect();
     if detected {

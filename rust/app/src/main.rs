@@ -47,7 +47,7 @@ mod install_preview;
 mod mcp_dispatch;
 mod mcp_prepare_task;
 mod mcp_read_only;
-#[cfg(all(unix, feature = "native-only"))]
+#[cfg(all(any(unix, windows), feature = "native-only"))]
 mod plugin_status;
 #[cfg(all(feature = "native-only", any(unix, windows)))]
 mod pre_commit;
@@ -293,7 +293,7 @@ fn main() {
         process::exit(exit_code);
     }
 
-    #[cfg(all(unix, feature = "native-only"))]
+    #[cfg(all(any(unix, windows), feature = "native-only"))]
     if let Some(code) = plugin_status::run(&args) {
         process::exit(code);
     }
