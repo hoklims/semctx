@@ -36,6 +36,8 @@ mod index_typescript_status;
 #[cfg(any(unix, windows))]
 mod init;
 mod inspect_sql;
+#[cfg(all(unix, feature = "native-only"))]
+mod install_preview;
 mod mcp_dispatch;
 mod mcp_prepare_task;
 mod mcp_read_only;
@@ -273,6 +275,12 @@ fn main() {
     #[cfg(all(unix, feature = "native-only"))]
     if let Some(code) = plugin_status::run(&args) {
         process::exit(code);
+    }
+
+    #[cfg(all(unix, feature = "native-only"))]
+    if let Some((report, exit_code)) = install_preview::run(&args) {
+        println!("{report:#}");
+        process::exit(exit_code);
     }
 
     if let Some((report, exit_code)) = setup_native::run(&args) {

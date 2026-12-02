@@ -454,6 +454,7 @@ jobs:
             bun packages/mcp-server/test/mcp-setup-publication-witness.ts "$native_cli"
             bun rust/app/tests/semantic-resume-refusal-witness.ts "$native_cli"
             bun rust/app/tests/index-record-witness.ts "$native_cli"
+            bun rust/app/tests/install-preview-witness.ts "$native_cli"
           else
             cargo build --locked --manifest-path rust/app/Cargo.toml --bin semctx --features native-only,windows-semantic-handoff-preview
             bun rust/app/tests/semantic-handoff-first-windows-witness.ts "$GITHUB_WORKSPACE/rust/app/target/debug/semctx.exe" "$native_cli"
