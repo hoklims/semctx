@@ -125,9 +125,8 @@ fn main() {
     }
 
     #[cfg(any(unix, windows))]
-    if let Some(report) = semantic_resume::run(&args) {
-        println!("{report}");
-        return;
+    if let Some(code) = semantic_resume::run(&args) {
+        process::exit(code);
     }
 
     if let Some(report) = semantic_slice::run(&args) {

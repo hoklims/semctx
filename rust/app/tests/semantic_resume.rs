@@ -108,3 +108,40 @@ fn active_pointer_reconstructs_handoff_without_publishing_it() -> std::io::Resul
     );
     Ok(())
 }
+
+#[test]
+fn absent_handoff_and_active_change_warn_without_creating_workspace() -> std::io::Result<()> {
+    let workspace = tempfile::tempdir()?;
+    for options in [vec![], vec!["--json"]] {
+        let run = || {
+            Command::new(env!("CARGO_BIN_EXE_semctx"))
+                .current_dir(workspace.path())
+                .args(["semantic", "resume"])
+                .args(&options)
+                .env_clear()
+                .output()
+        };
+        let empty = run()?;
+        assert!(empty.status.success());
+        assert!(empty.stdout.is_empty());
+        assert_eq!(
+            empty.stderr,
+            b"WARN no handoff on record and no active change; nothing to resume\n"
+        );
+        assert!(!workspace.path().join(".semctx").exists());
+    }
+    let working = workspace.path().join(".semctx/working");
+    fs::create_dir_all(&working)?;
+    fs::write(working.join("active-change.sem"), "invalid pointer")?;
+    let malformed = Command::new(env!("CARGO_BIN_EXE_semctx"))
+        .current_dir(workspace.path())
+        .args(["semantic", "resume", "--json"])
+        .env_clear()
+        .output()?;
+    assert!(!malformed.status.success());
+    assert!(malformed.stdout.is_empty());
+    assert!(!malformed.stderr.starts_with(b"WARN"));
+    assert!(!working.join("handoff.json").exists());
+    assert!(!working.join("handoff.md").exists());
+    Ok(())
+}

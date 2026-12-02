@@ -26,7 +26,7 @@ const LISTS: [(&str, &str); 7] = [
 ];
 const OPTIONAL_STRINGS: [&str; 4] = ["activeChangeId", "changeLifecycle", "statement", "note"];
 
-pub(crate) fn run(args: &[OsString]) -> Option<String> {
+pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     let [semantic, resume, options @ ..] = args else {
         return None;
     };
@@ -47,12 +47,31 @@ pub(crate) fn run(args: &[OsString]) -> Option<String> {
     let root = Path::new(root);
     let capsule = match read(root).ok()? {
         Some(capsule) => capsule,
-        None => rebuild_active_capsule(root, &ObservedModel::read(root).ok()?)?,
+        None => {
+            let observed = ObservedModel::read(root).ok()?;
+            if !observed.has_active_change() {
+                if !inputs_still_match(root, &observed) {
+                    return None;
+                }
+                let warning =
+                    crate::index_read::paint("WARN", 33, crate::index_read::color_enabled());
+                eprintln!("{warning} no handoff on record and no active change; nothing to resume");
+                return Some(0);
+            }
+            rebuild_active_capsule(root, &observed)?
+        }
     };
-    if json {
-        return serde_json::to_string_pretty(&capsule).ok();
-    }
-    render(&capsule)
+    let report = if json {
+        serde_json::to_string_pretty(&capsule).ok()?
+    } else {
+        render(&capsule)?
+    };
+    println!("{report}");
+    Some(0)
+}
+
+fn inputs_still_match(root: &Path, observed: &ObservedModel) -> bool {
+    observed.still_matches(root) && matches!(read_handoff(root), Ok(None))
 }
 
 fn rebuild_active_capsule(root: &Path, observed: &ObservedModel) -> Option<Value> {
@@ -92,7 +111,7 @@ fn rebuild_active_capsule(root: &Path, observed: &ObservedModel) -> Option<Value
         .filter(|node| node["kind"] == "assumption")
         .map(|node| string(node, "id"))
         .collect();
-    if !observed.still_matches(root) || !matches!(read_handoff(root), Ok(None)) {
+    if !inputs_still_match(root, observed) {
         return None;
     }
     let now = time::OffsetDateTime::now_utc()
@@ -131,7 +150,7 @@ pub(crate) fn mcp_report(root: &Path) -> Option<Value> {
             if observed.has_active_change() {
                 return rebuild_active_capsule(root, &observed);
             }
-            (observed.still_matches(root) && matches!(read_handoff(root), Ok(None)))
+            inputs_still_match(root, &observed)
                 .then(|| json!({"message":"no handoff on record and no active change to resume"}))
         }
         Err(HandoffReadError::InvalidEntry) => Some(json!({"readinessError":"CONFIG_INVALID"})),
