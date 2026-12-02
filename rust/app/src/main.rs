@@ -44,6 +44,8 @@ mod pre_push;
 mod readiness;
 mod report_output;
 mod semantic_check;
+#[cfg(all(unix, feature = "native-only"))]
+mod semantic_handoff;
 mod semantic_inspect;
 #[cfg(any(unix, windows))]
 mod semantic_resume;
@@ -232,6 +234,11 @@ fn main() {
 
     #[cfg(all(unix, feature = "native-only"))]
     if let Some(code) = change_open::run(&args) {
+        process::exit(code);
+    }
+
+    #[cfg(all(unix, feature = "native-only"))]
+    if let Some(code) = semantic_handoff::run(&args) {
         process::exit(code);
     }
 

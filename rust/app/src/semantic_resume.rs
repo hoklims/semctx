@@ -195,7 +195,7 @@ fn validate(capsule: &Value) -> Option<()> {
     (object.len() == expected).then_some(())
 }
 
-fn render(capsule: &Value) -> Option<String> {
+pub(crate) fn render(capsule: &Value) -> Option<String> {
     let mut output = format!(
         "# semctx handoff capsule\n\n- created: {}\n",
         capsule["createdAt"].as_str()?

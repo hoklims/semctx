@@ -105,10 +105,10 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     }
 }
 
-enum PreflightError {
+pub(crate) enum PreflightError {
     Unsupported,
     Named { message: String, details: Value },
-    Publication(crate::context_artifacts::PublicationError),
+    Publication(crate::context_artifacts::AbsentPublicationError),
 }
 
 fn refuse(code: &str, message: &str, details: Option<&Value>) -> i32 {
@@ -148,6 +148,10 @@ impl Scaffold {
         if !effective_policy(&anchor) {
             return Err(Unsupported);
         }
+        Self::open_semantic(root, anchor)
+    }
+
+    fn open_semantic(root: &Path, anchor: OwnedFd) -> Result<Self, PreflightError> {
         let workspace_path = root.join(".semctx");
         let workspace = semantic_directory(&anchor, root, ".semctx")?;
         let semantic = semantic_directory(&workspace, &workspace_path, "semantic")?;
@@ -231,6 +235,27 @@ fn publish_first(root: &Path, filename: &str, text: &str) -> Result<(), Prefligh
         ));
     }
     publish_absent(&scaffold.working, "active-change.sem", text.as_bytes()).map_err(Publication)
+}
+
+pub(crate) fn publish_first_handoff(
+    root: &Path,
+    json: &str,
+    markdown: &str,
+) -> Result<(), PreflightError> {
+    use PreflightError::{Publication, Unsupported};
+    let anchor = open(root, DIRECTORY, Mode::empty()).map_err(|_| Unsupported)?;
+    let scaffold = Scaffold::open_semantic(root, anchor)?;
+    semctx_index_publication::observe_empty_model(root).map_err(|_| Unsupported)?;
+    if !scaffold.current(root) {
+        return Err(Unsupported);
+    }
+    publish_absent(&scaffold.working, "handoff.json", json.as_bytes()).map_err(Publication)?;
+    if !scaffold.current(root) {
+        return Err(Publication(
+            io::Error::other("handoff directory moved after JSON publication").into(),
+        ));
+    }
+    publish_absent(&scaffold.working, "handoff.md", markdown.as_bytes()).map_err(Publication)
 }
 
 fn ignored(root: &Path, path: &str) -> Option<bool> {

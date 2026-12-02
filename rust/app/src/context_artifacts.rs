@@ -60,8 +60,32 @@ pub(crate) fn publish(
 #[cfg(all(unix, feature = "native-only"))]
 pub(crate) use platform::publish_absent;
 
+#[cfg(all(unix, feature = "native-only"))]
+pub(crate) enum AbsentPublicationError {
+    Write(io::Error),
+    Other(io::Error),
+}
+
+#[cfg(all(unix, feature = "native-only"))]
+impl From<io::Error> for AbsentPublicationError {
+    fn from(error: io::Error) -> Self {
+        Self::Other(error)
+    }
+}
+
+#[cfg(all(unix, feature = "native-only"))]
+impl std::fmt::Display for AbsentPublicationError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Write(error) | Self::Other(error) => error.fmt(formatter),
+        }
+    }
+}
+
 #[cfg(unix)]
 mod platform {
+    #[cfg(feature = "native-only")]
+    use super::AbsentPublicationError;
     use super::PublicationError;
     use rustix::fd::OwnedFd;
     use rustix::fs::{
@@ -151,7 +175,7 @@ mod platform {
         directory: &OwnedFd,
         filename: &str,
         bytes: &[u8],
-    ) -> Result<(), PublicationError> {
+    ) -> Result<(), AbsentPublicationError> {
         let nonce = getrandom::u64().map_err(io::Error::other)?;
         let temporary = format!(".semctx-change-{nonce:016x}.tmp");
         let descriptor = openat(
@@ -159,15 +183,17 @@ mod platform {
             temporary.as_str(),
             OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
             Mode::from_bits_truncate(0o644),
-        )?;
-        let file_id = fstat(&descriptor)?;
+        )
+        .map_err(io::Error::from)?;
+        let file_id = fstat(&descriptor).map_err(io::Error::from)?;
         let owns_temporary = || {
             statat(directory, temporary.as_str(), AtFlags::SYMLINK_NOFOLLOW)
                 .is_ok_and(|entry| entry.st_dev == file_id.st_dev && entry.st_ino == file_id.st_ino)
         };
         let result = (|| {
             let mut file = File::from(descriptor);
-            file.write_all(bytes)?;
+            file.write_all(bytes)
+                .map_err(AbsentPublicationError::Write)?;
             if !owns_temporary() {
                 return Err(io::Error::other("authored change staging entry changed").into());
             }
@@ -177,7 +203,8 @@ mod platform {
                 directory,
                 filename,
                 AtFlags::empty(),
-            )?;
+            )
+            .map_err(io::Error::from)?;
             Ok(())
         })();
         if owns_temporary() {
