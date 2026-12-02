@@ -314,7 +314,7 @@ jobs:
       - name: Smoke the opt-in native CLI and MCP preview
         if: github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'native-preview-smoke')
         run: |
-          cargo test --locked --manifest-path rust/app/Cargo.toml --features native-only --test pre_commit --test python_inspect --test verify_mixed_markdown
+          cargo test --locked --manifest-path rust/app/Cargo.toml --features native-only --test pre_commit --test python_inspect --test semantic_inspect_cli --test verify_mixed_markdown
           python_preview="$RUNNER_TEMP/semctx-python-preview"
           cargo build --locked --manifest-path rust/python-extract/Cargo.toml --example python-sidecar --target-dir "$python_preview"
           python_sidecar="$python_preview/debug/examples/python-sidecar"

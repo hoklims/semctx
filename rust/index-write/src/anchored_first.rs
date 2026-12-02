@@ -98,6 +98,21 @@ impl FirstIndexWorkspace {
         snapshot: &IndexSnapshot,
         validate: impl FnOnce(&Path) -> Result<(), Box<dyn Error>>,
     ) -> Result<(), Box<dyn Error>> {
+        self.publish_if(Some(snapshot), validate)
+    }
+
+    pub fn publish_pristine_if(
+        &self,
+        validate: impl FnOnce() -> Result<(), Box<dyn Error>>,
+    ) -> Result<(), Box<dyn Error>> {
+        self.publish_if(None, |_| validate())
+    }
+
+    fn publish_if(
+        &self,
+        snapshot: Option<&IndexSnapshot>,
+        validate: impl FnOnce(&Path) -> Result<(), Box<dyn Error>>,
+    ) -> Result<(), Box<dyn Error>> {
         self.require_current()?;
         let workspace = &self.workspace;
         let workspace_path = self.root_path.join(".semctx");
@@ -125,13 +140,12 @@ impl FirstIndexWorkspace {
                     file.sync_all()?;
                     validate(&workspace_path.join(&temporary))?;
                     self.require_current()?;
-                    if !same_entry(
+                    (same_entry(
                         &staging_id,
                         &statat(workspace, temporary.as_str(), NOFOLLOW)?,
-                    ) || !same_entry(&file_id, &statat(&staging, database_name, NOFOLLOW)?)
-                    {
-                        return Err("index staging entry changed before publication".into());
-                    }
+                    ) && same_entry(&file_id, &statat(&staging, database_name, NOFOLLOW)?))
+                    .then_some(())
+                    .ok_or("index staging entry changed before publication")?;
                     require_absent(workspace, database_name)?;
                     linkat(
                         &staging,

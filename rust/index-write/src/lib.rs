@@ -9,12 +9,14 @@ pub use windows_first::FirstIndexWorkspace;
 
 #[cfg(all(any(unix, windows), feature = "anchored-first"))]
 fn checkpointed_first_index(
-    snapshot: &IndexSnapshot,
+    snapshot: Option<&IndexSnapshot>,
     write: impl FnOnce(&[u8]) -> Result<(), Box<dyn Error>>,
 ) -> Result<(), Box<dyn Error>> {
     let mut database = Connection::open_in_memory()?;
     initialize(&database)?;
-    replace_index(&mut database, snapshot)?;
+    if let Some(snapshot) = snapshot {
+        replace_index(&mut database, snapshot)?;
+    }
     let bytes = database.serialize(rusqlite::MAIN_DB)?;
     if bytes.get(18..20) != Some(&[1, 1]) {
         return Err("serialized SQLite index is not checkpointed".into());
@@ -791,6 +793,61 @@ mod tests {
         db.execute_batch("UPDATE task_frames SET payload = '{}' WHERE id = 'task:a';")?;
         assert!(capture_context_pack_inputs(&path, None).is_err());
         assert!(capture_context_pack_inputs(&path, Some("task:b"))?.is_some());
+        Ok(())
+    }
+
+    #[cfg(all(any(unix, windows), feature = "anchored-first"))]
+    #[test]
+    fn anchored_pristine_publication_matches_existing_pristine_storage()
+    -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let root = directory.path().canonicalize()?;
+        let workspace = root.join(".semctx");
+        fs::create_dir(&workspace)?;
+        let database = workspace.join("semctx.db");
+        let reference = root.join("reference.db");
+        initialize_pristine_index(&reference)?;
+        let expected = visible_index(&Connection::open(&reference)?)?;
+        let anchor = FirstIndexWorkspace::from_root(&root)?;
+
+        let refusal = anchor.publish_pristine_if(|| Err("workspace preflight changed".into()));
+        assert_eq!(
+            refusal.unwrap_err().to_string(),
+            "workspace preflight changed"
+        );
+        assert_eq!(fs::read_dir(&workspace)?.count(), 0);
+
+        anchor.publish_pristine_if(|| Ok(()))?;
+        let actual = Connection::open_with_flags(&database, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        assert_eq!(visible_index(&actual)?, expected);
+        let mode: String = actual.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
+        assert_eq!(mode, "delete");
+        assert_eq!(fs::read_dir(&workspace)?.count(), 1);
+        assert!(
+            anchor
+                .publish_pristine_if(|| panic!("destination already exists"))
+                .is_err()
+        );
+        Ok(())
+    }
+
+    #[cfg(all(unix, feature = "anchored-first"))]
+    #[test]
+    fn anchored_pristine_publication_refuses_replaced_workspace() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let root = directory.path().canonicalize()?;
+        let workspace = root.join(".semctx");
+        let retired = root.join("previous");
+        fs::create_dir(&workspace)?;
+        let anchor = FirstIndexWorkspace::from_root(&root)?;
+        let result = anchor.publish_pristine_if(|| {
+            fs::rename(&workspace, &retired)?;
+            fs::create_dir(&workspace)?;
+            Ok(())
+        });
+        assert!(result.is_err());
+        assert_eq!(fs::read_dir(&workspace)?.count(), 0);
+        assert_eq!(fs::read_dir(&retired)?.count(), 0);
         Ok(())
     }
 

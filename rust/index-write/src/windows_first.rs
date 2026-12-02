@@ -79,6 +79,21 @@ impl FirstIndexWorkspace {
         snapshot: &IndexSnapshot,
         validate: impl FnOnce(&Path) -> Result<(), Box<dyn Error>>,
     ) -> Result<(), Box<dyn Error>> {
+        self.publish_if(Some(snapshot), validate)
+    }
+
+    pub fn publish_pristine_if(
+        &self,
+        validate: impl FnOnce() -> Result<(), Box<dyn Error>>,
+    ) -> Result<(), Box<dyn Error>> {
+        self.publish_if(None, |_| validate())
+    }
+
+    fn publish_if(
+        &self,
+        snapshot: Option<&IndexSnapshot>,
+        validate: impl FnOnce(&Path) -> Result<(), Box<dyn Error>>,
+    ) -> Result<(), Box<dyn Error>> {
         require_absent(&self.workspace)?;
         checkpointed_first_index(snapshot, |bytes| {
             let temporary = tempfile::Builder::new().prefix(".python-index-").make_in(

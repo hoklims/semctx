@@ -169,3 +169,271 @@ fn symbol_refusal(reference: &str) -> (&'static str, String) {
 fn ascii_digits(text: &str) -> bool {
     !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit())
 }
+
+#[cfg(all(feature = "native-only", any(unix, windows)))]
+pub(crate) mod cli {
+    use super::*;
+    use crate::index_read::{color_enabled, paint};
+    use semctx_cli_args::parse_args;
+    use std::ffi::OsString;
+    use std::fmt::Write as _;
+
+    pub(crate) struct CliResult {
+        pub stdout: Option<String>,
+        pub stderr: Option<String>,
+        pub exit_code: i32,
+    }
+
+    pub(crate) fn run(args: &[OsString]) -> Option<CliResult> {
+        let utf8 = args
+            .iter()
+            .map(|arg| arg.to_str())
+            .collect::<Option<Vec<_>>>()?;
+        let parsed = parse_args(&utf8);
+        let ["semantic", "inspect", id] = parsed.positionals() else {
+            return None;
+        };
+        if !parsed.duplicate_flags().is_empty()
+            || parsed
+                .flags()
+                .iter()
+                .any(|(name, _)| !matches!(*name, "json" | "root"))
+        {
+            return None;
+        }
+        let root = Path::new(if parsed.flags().iter().any(|(name, _)| *name == "root") {
+            parsed
+                .flag_string("root")
+                .filter(|root| !root.is_empty() && !root.starts_with('-'))?
+        } else {
+            "."
+        });
+        let anchor = semctx_index_write::FirstIndexWorkspace::from_root(root).ok()?;
+        let root = anchor.root_path();
+        if !ordinary_git_root(root) || !absent_database(root) {
+            return None;
+        }
+        let workspace = root.join(".semctx");
+        let config = crate::cli_readiness_refusal::read_config(&workspace).ok()?;
+        let semctx_config_projection::ConfigProjection::Parsed(projected) =
+            semctx_config_projection::project_config(&config)
+        else {
+            return None;
+        };
+        if projected.version() != semctx_config_projection::ConfigVersion::V1 {
+            return None;
+        }
+        let observed = ObservedModel::read(root).ok()?;
+        let mut report = inspect(&observed.model, id, &Value::Null);
+        report["linkResolutions"] = json!([]);
+        let output = render_cli(&report, id, parsed.flag_bool("json"));
+        let publication = anchor.publish_pristine_if(|| {
+            if !absent_database(root)
+                || crate::cli_readiness_refusal::read_config(&workspace)? != config
+                || !observed.still_matches(root)
+            {
+                return Err("semantic inputs changed before database publication".into());
+            }
+            Ok(())
+        });
+        if publication.is_err() {
+            return Some(CliResult {
+                stdout: None,
+                stderr: Some(format!(
+                    "{} [STORE_ERROR] Repository state is unavailable",
+                    paint("ERROR", 31, color_enabled())
+                )),
+                exit_code: 1,
+            });
+        }
+        Some(output)
+    }
+
+    fn absent_database(root: &Path) -> bool {
+        use semctx_index_snapshot::checkpointed_database_path;
+        use std::io::ErrorKind;
+
+        matches!(
+            checkpointed_database_path(root),
+            Err(ReadinessError::RepoNotIndexed)
+        ) && [
+            "semctx.db",
+            "semctx.db-wal",
+            "semctx.db-shm",
+            "semctx.db-journal",
+        ]
+        .into_iter()
+        .all(|entry| {
+            matches!(root.join(".semctx").join(entry).symlink_metadata(),
+                Err(error) if error.kind() == ErrorKind::NotFound)
+        })
+    }
+
+    fn ordinary_git_root(root: &Path) -> bool {
+        root.join(".git")
+            .symlink_metadata()
+            .is_ok_and(|metadata| metadata.is_dir())
+            && semctx_git_observation::git_output(
+                root,
+                &["--no-optional-locks", "rev-parse", "--show-prefix"],
+                1024,
+            )
+            .is_ok_and(|output| {
+                output.status.success()
+                    && output.stderr.is_empty()
+                    && matches!(output.stdout.as_slice(), b"\n" | b"\r\n")
+            })
+    }
+
+    fn render_cli(report: &Value, id: &str, json: bool) -> CliResult {
+        let found = report["found"] == true;
+        if json {
+            return CliResult {
+                stdout: serde_json::to_string_pretty(&report).ok(),
+                stderr: None,
+                exit_code: i32::from(!found),
+            };
+        };
+        let color = color_enabled();
+        if found {
+            CliResult {
+                stdout: Some(render_text(report, color)),
+                stderr: None,
+                exit_code: 0,
+            }
+        } else {
+            CliResult {
+                stdout: None,
+                stderr: Some(format!(
+                    "{} no semantic node or change with id \"{id}\"",
+                    paint("ERROR", 31, color)
+                )),
+                exit_code: 1,
+            }
+        }
+    }
+
+    fn render_text(report: &Value, color: bool) -> String {
+        let id = string(report, "id");
+        let mut output = format!("\n{}\n{}", paint(id, 1, color), render_owner(report));
+        if report["incoming"]
+            .as_array()
+            .is_some_and(|items| !items.is_empty())
+        {
+            let _ = write!(output, "\n\n{}", paint("Referenced by", 1, color));
+            for reference in values(report, "incoming") {
+                let _ = write!(
+                    output,
+                    "\n  {} ({})",
+                    string(reference, "from"),
+                    string(reference, "field")
+                );
+            }
+        }
+        if report["linkResolutions"]
+            .as_array()
+            .is_some_and(|items| !items.is_empty())
+        {
+            let _ = write!(output, "\n\n{}", paint("Repository links", 1, color));
+            for item in values(report, "linkResolutions") {
+                let label = if item["resolved"] == true {
+                    paint("ok   ", 32, color)
+                } else {
+                    paint("stale", 31, color)
+                };
+                let link = &item["link"];
+                let _ = write!(
+                    output,
+                    "\n  {label} {} {}",
+                    string(link, "kind"),
+                    string(link, "ref")
+                );
+                if let Some(reason) = item["reason"].as_str() {
+                    let _ = write!(output, "{}", paint(&format!("  ({reason})"), 2, color));
+                }
+            }
+        }
+        output
+    }
+
+    fn render_owner(report: &Value) -> String {
+        let node = &report["node"];
+        let (owner, glyph, status, label) = if node.is_object() {
+            let glyph = match string(node, "kind") {
+                "goal" => "◇",
+                "invariant" => "□",
+                "decision" => "⊳",
+                "assumption" => "~",
+                "unknown" => "?",
+                "evidence" => "⊢",
+                _ => "",
+            };
+            (
+                node,
+                glyph,
+                string(node, "status"),
+                if node["kind"] == "invariant" {
+                    "rule"
+                } else {
+                    "statement"
+                },
+            )
+        } else {
+            let change = &report["change"];
+            (change, "Δ", string(change, "lifecycle"), "statement")
+        };
+        let mut rendered = format!(
+            "{glyph} {}  [{status}]\n  {label}: {}",
+            string(owner, "id"),
+            string(owner, "statement")
+        );
+        if node.is_object() {
+            let mut relations: Vec<_> = values(node, "relations").collect();
+            relations.sort_by(|left, right| {
+                compare_semantic_text(string(left, "kind"), string(right, "kind"))
+                    .then_with(|| compare_semantic_text(string(left, "to"), string(right, "to")))
+            });
+            for relation in relations {
+                let _ = write!(
+                    rendered,
+                    "\n  → {} {}",
+                    string(relation, "kind"),
+                    string(relation, "to")
+                );
+            }
+        } else {
+            for (field, kind) in CHANGE_REF_FIELDS {
+                let mut ids: Vec<_> = strings(owner, field).collect();
+                ids.sort_by(|left, right| compare_semantic_text(left, right));
+                let prefix = if kind == "unknown" {
+                    "?".to_owned()
+                } else {
+                    format!("→ {kind}")
+                };
+                for id in ids {
+                    let _ = write!(rendered, "\n  {prefix} {id}");
+                }
+            }
+        }
+        let mut links: Vec<_> = values(owner, "repositoryLinks")
+            .map(|link| {
+                let reference = string(link, "ref");
+                if link["kind"] == "file" {
+                    format!("file:{reference}")
+                } else {
+                    reference.to_owned()
+                }
+            })
+            .collect();
+        links.sort_by(|left, right| compare_semantic_text(left, right));
+        for link in links {
+            let _ = write!(rendered, "\n  ↳ link {link}");
+        }
+        let mut tags: Vec<_> = strings(owner, "tags").collect();
+        tags.sort_by(|left, right| compare_semantic_text(left, right));
+        if !tags.is_empty() {
+            let _ = write!(rendered, "\n  # {}", tags.join(", "));
+        }
+        rendered
+    }
+}

@@ -127,6 +127,17 @@ fn main() {
         process::exit(code);
     }
 
+    #[cfg(all(feature = "native-only", any(unix, windows)))]
+    if let Some(outcome) = semantic_inspect::cli::run(&args) {
+        if let Some(stdout) = outcome.stdout {
+            println!("{stdout}");
+        }
+        if let Some(stderr) = outcome.stderr {
+            eprintln!("{stderr}");
+        }
+        process::exit(outcome.exit_code);
+    }
+
     if let Some(report) = semantic_slice::run(&args) {
         println!("{report}");
         return;
