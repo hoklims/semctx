@@ -155,19 +155,43 @@ try {
         gitCall(git, "add", "migrations/fixture.sql");
         gitCall(git, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-qm", "new schema");
         const prior = effects();
-        const priorDb = readFileSync(join(workspace, "semctx.db"));
+        const database = join(workspace, "semctx.db");
+        const priorDb = readFileSync(database);
         const previewStale = makeClient();
+        const referenceStale = makeClient();
         try {
           await previewStale.connect(connection(resolve(binary), ["--semctx-mcp-native-preview"], path));
           const stale = await confirmed(previewStale);
-          assert.equal(stale.isError, true);
-          assert.equal(stale.structuredContent, undefined);
-          assert.deepEqual(readFileSync(join(workspace, "semctx.db")), priorDb);
+          assert.notEqual(stale.isError, true);
+          const staleBody = structured(stale.structuredContent);
+          assert.equal(staleBody["kind"], "setup");
+          assert.equal(staleBody["alreadyInitialized"], true);
+          assert.equal(staleBody["verdict"], "SETUP_NOT_READY");
+          assert.equal(staleBody["setupReady"], false);
+          assert.equal(staleBody["analysisReady"], false);
+          const health = structured(staleBody["indexHealth"]);
+          assert.deepEqual(health["freshness"], {
+            verdict: "UNSEALED", canRunHighRiskControl: false, reasons: ["SEMANTIC_LIFECYCLE_INVALID"],
+          });
+          const seal = structured(staleBody["freshnessSeal"]);
+          const staleStamp = seal["indexedAt"];
+          assert.ok(typeof staleStamp === "string");
+          assert.equal(seal["indexedHeadCommit"], gitCall(git, "rev-parse", "HEAD"));
+          assert.deepEqual(readFileSync(baseline), baselineBytes);
+          const staleEffects = effects();
+          assert.deepEqual(staleEffects.artifacts, prior.artifacts);
+          assert.equal(staleEffects.gitignore, prior.gitignore);
+          assert.notDeepEqual(staleEffects.tables, prior.tables);
+          await previewStale.close();
+
+          writeFileSync(database, priorDb);
           assert.deepEqual(effects(), prior);
-        } finally { await previewStale.close(); }
-        const staleReference = await confirmed(referenceReindex);
-        assert.equal(structured(staleReference.structuredContent)["alreadyInitialized"], true);
-        assert.deepEqual(readFileSync(baseline), baselineBytes);
+          setTime(staleStamp);
+          await referenceStale.connect(connection(process.execPath, ["--preload", clock, original]));
+          assert.deepEqual(stale, await confirmed(referenceStale));
+          assert.deepEqual(staleEffects, effects());
+          assert.deepEqual(readFileSync(baseline), baselineBytes);
+        } finally { await Promise.all([previewStale.close(), referenceStale.close()]); }
 
       } finally { await referenceReindex.close(); }
 

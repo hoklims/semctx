@@ -219,9 +219,6 @@ pub(super) fn reindex_initialized(
     let before = semctx_verification_state_native::capture_clean_git_state(root).ok()?;
     let workspace = InitializedWorkspace::capture(root)?;
     let baseline = Baseline::capture(root)?;
-    if baseline.is_stale(&before) {
-        return None;
-    }
     let selected = selection(&discover(root).ok()?);
     if selected["selectedByLanguage"]["sql"].as_u64()? == 0
         || selected["selectedByLanguage"]["typescript"] != 0
@@ -280,7 +277,8 @@ pub(super) fn reindex_initialized(
         if !inputs_still_match() {
             return None;
         }
-        let health = crate::index_read::setup_sql_health(root, &prepared, &before).ok()?;
+        let health =
+            crate::index_read::setup_sql_health(root, &prepared, &before, &baseline).ok()?;
         complete(
             root,
             selected.clone(),
@@ -400,7 +398,12 @@ pub(super) fn run_setup_after_confirmation(
         if semctx_sql_index::capture_for_setup(root, None)? != current {
             return Err("repository sources changed after setup index publication".into());
         }
-        let health = crate::index_read::setup_sql_health(root, &prepared, &before)?;
+        let health = crate::index_read::setup_sql_health(
+            root,
+            &prepared,
+            &before,
+            &crate::index_record::Baseline::Absent,
+        )?;
         plan.complete(payload, health)
             .ok_or_else(|| "setup could not validate the published index or semantic inputs".into())
     })();
@@ -533,9 +536,34 @@ mod tests {
         git(&["add", "schema.sql"]);
         commit("updated migration");
         let prior_index = fs::read(&database)?;
+        for _ in 0..2 {
+            let (stale, status) = run_setup(root.clone(), json!(1)).unwrap();
+            assert_eq!(status, 1);
+            assert_eq!(stale["verdict"], "SETUP_NOT_READY");
+            assert_eq!(stale["check"]["ok"], true);
+            assert_eq!(stale["indexHealth"]["binding"]["status"], "valid");
+            assert_eq!(stale["indexHealth"]["coverage"]["status"], "insufficient");
+            assert_eq!(
+                stale["indexHealth"]["freshness"],
+                json!({
+                    "verdict": "UNSEALED",
+                    "canRunHighRiskControl": false,
+                    "reasons": ["SEMANTIC_LIFECYCLE_INVALID"],
+                })
+            );
+            assert_eq!(
+                stale["indexHealth"]["reasonSummary"],
+                json!(["CURRENT_STATE_UNSEALED", "NEGATIVE_COMPLETENESS_MISSING"])
+            );
+            assert_ne!(fs::read(&database)?, prior_index);
+            assert_eq!(fs::read(&state)?, baseline);
+            assert!(InitializedWorkspace::capture(&root).as_ref() == Some(&inputs));
+        }
+        let prior_index = fs::read(&database)?;
+        fs::write(&state, "{}")?;
         assert!(run_setup(root.clone(), json!(1)).is_none());
         assert_eq!(fs::read(&database)?, prior_index);
-        assert_eq!(fs::read(&state)?, baseline);
+        assert_eq!(fs::read(&state)?, b"{}");
 
         fs::remove_file(&state)?;
         let authored =

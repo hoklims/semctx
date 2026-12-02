@@ -226,13 +226,21 @@ pub(crate) fn setup_sql_health(
     root: &Path,
     prepared: &semctx_sql_index::PreparedIndex,
     git_evidence: &Value,
+    baseline: &crate::index_record::Baseline,
 ) -> Result<Value, Failure> {
     let (snapshot, indexed) = read_index(root)?;
     let (seal, plane) = assess_checkpointed_index(snapshot, indexed, prepared, git_evidence)?;
-    if seal != prepared.seal {
-        return Err("published setup index differs from the verified generation".into());
+    if seal != prepared.seal || !baseline.still_matches(root) {
+        return Err(
+            "published setup index or baseline differs from the verified generation".into(),
+        );
     }
-    index_health(&status_report(seal)?, &plane)
+    let status = if baseline.is_stale(git_evidence) {
+        stale_baseline_status()
+    } else {
+        status_report(seal)?
+    };
+    index_health(&status, &plane)
 }
 
 fn parse_meta(raw: Option<&str>) -> Result<Value, Failure> {
@@ -661,7 +669,11 @@ fn observe_stale_status(root: &Path, version: &str) -> Result<Value, Failure> {
     {
         return Err("stale verification inputs changed during freshness capture".into());
     }
-    Ok(json!({
+    Ok(stale_baseline_status())
+}
+
+fn stale_baseline_status() -> Value {
+    json!({
         "schemaVersion": 1, "kind": "control_freshness_status", "basis": "control_index_snapshot_v1",
         "verdict": "UNSEALED", "canRunHighRiskControl": false,
         "reasons": ["SEMANTIC_LIFECYCLE_INVALID"], "freshnessSeal": null,
@@ -670,7 +682,7 @@ fn observe_stale_status(root: &Path, version: &str) -> Result<Value, Failure> {
             "detail": "The recorded verification baseline does not match the current analyzed content state. Run semctx index --record to rebuild, verify and record current evidence.",
             "remedy": REMEDY,
         }],
-    }))
+    })
 }
 
 fn assess_index(root: &Path, version: &str) -> Result<(Value, Value), Failure> {
@@ -785,9 +797,17 @@ fn assess_sql(root: &Path, tool_version: &str) -> Result<(Value, Value), Failure
 
 fn index_health(status: &Value, plane: &Value) -> Result<Value, Failure> {
     let control_runnable = status["canRunHighRiskControl"] == true;
-    if !control_runnable && status["reasons"] != json!(["HEAD_MISMATCH"]) {
+    let closed = if control_runnable {
+        None
+    } else if status["verdict"] == "STALE" && status["reasons"] == json!(["HEAD_MISMATCH"]) {
+        Some(("CURRENT_STATE_STALE", "STALE"))
+    } else if status["verdict"] == "UNSEALED"
+        && status["reasons"] == json!(["SEMANTIC_LIFECYCLE_INVALID"])
+    {
+        Some(("CURRENT_STATE_UNSEALED", "UNSEALED"))
+    } else {
         return Err("unsupported SQL freshness state".into());
-    }
+    };
     let sidecar = &plane["sidecar"];
     let ledger = sidecar["discoveryLedger"]
         .as_array()
@@ -835,11 +855,11 @@ fn index_health(status: &Value, plane: &Value) -> Result<Value, Failure> {
             let mut reasons = vec![json!({"code": negative_incomplete, "details": [{
                 "coordinate": "negativeEvidenceEligible", "expected": true, "actual": false,
             }]})];
-            if !control_runnable {
+            if let Some((code, verdict)) = closed {
                 reasons.insert(
                     0,
-                    json!({"code": "CURRENT_STATE_STALE", "details": [{
-                        "coordinate": "currentFreshness", "expected": "FRESH", "actual": "STALE",
+                    json!({"code": code, "details": [{
+                        "coordinate": "currentFreshness", "expected": "FRESH", "actual": verdict,
                     }]}),
                 );
             }
@@ -866,10 +886,10 @@ fn index_health(status: &Value, plane: &Value) -> Result<Value, Failure> {
         .map(|(_, decision)| decision)
         .collect();
     let mut evaluations = json!({"schemaVersion": 1, "decisions": decisions, "reasonSummary": []});
-    let reasons = if control_runnable {
-        json!(["NEGATIVE_COMPLETENESS_MISSING"])
+    let reasons = if let Some((code, _)) = closed {
+        json!([code, "NEGATIVE_COMPLETENESS_MISSING"])
     } else {
-        json!(["CURRENT_STATE_STALE", "NEGATIVE_COMPLETENESS_MISSING"])
+        json!(["NEGATIVE_COMPLETENESS_MISSING"])
     };
     evaluations["reasonSummary"] = reasons.clone();
     evaluations["primaryReason"] = reasons[0].clone();
