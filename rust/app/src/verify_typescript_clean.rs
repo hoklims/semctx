@@ -77,14 +77,13 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     let Ok(root) = canonical_repository_path(Path::new(display_root)) else {
         return Some(refuse("unsupported repository root"));
     };
-    let assessment = assess(&root).or_else(|error| {
-        if endpoints.is_some() {
-            return Err(error);
-        }
-        let (status, verified) = assess_prior(&root)?;
-        let verified = (status["verdict"] == "FRESH" && status["canRunHighRiskControl"] == true)
-            .then_some(verified);
-        Ok((status, verified))
+    let assessment = assess(&root).or_else(|_| {
+        assess_prior(&root).map(|(status, verified)| {
+            let verified = (status["verdict"] == "FRESH"
+                && status["canRunHighRiskControl"] == true)
+                .then_some(verified);
+            (status, verified)
+        })
     });
     let Ok((status, verified)) = assessment else {
         return Some(refuse(

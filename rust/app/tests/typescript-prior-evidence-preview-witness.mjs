@@ -64,6 +64,12 @@ try {
   succeeds([git,"add","-f","--",...Object.keys(files)],fixture);
   const commit=[git,"-c","user.name=Fixture","-c","user.email=fixture@example.test","commit","-qm"];
   succeeds([...commit,"fixture"],fixture);
+  succeeds([git,"branch","range-base"],fixture);
+  const added=files["src/cart.ts"]+"\nexport function discountTotal(): Total { return makeTotal(1); }\n";
+  writeFileSync(join(fixture,"src/cart.ts"),added);
+  succeeds([git,"add","--","src/cart.ts"],fixture);
+  succeeds([...commit,"add a discount total"],fixture);
+  const range=["--base","range-base","--head","HEAD"];
   const first=reference("index","--record","--json");
   assert.equal(first.code,0,first.err);
   assert.equal(JSON.parse(first.out).verification.report.verdict,"PASS");
@@ -121,6 +127,26 @@ try {
     assert.deepEqual(inventory(),before);
   }
   assert.notEqual(run([native,"verify","diff","--json","--root",fixture],root,{PATH:gitPath}).code,0);
+  const beforeRange=inventory();
+  const expectedRange=reference("verify","diff","--json",...range);
+  assert.equal(expectedRange.code,0,expectedRange.err);
+  assert.equal(JSON.parse(expectedRange.out).verdict,"PASS");
+  assert.deepEqual(JSON.parse(expectedRange.out).changedFiles,["src/cart.ts"]);
+  assert.deepEqual(JSON.parse(expectedRange.out).changedSymbols.map(symbol=>symbol.name),["discountTotal"]);
+  assert.deepEqual(inventory(),beforeRange);
+  assert.deepEqual(verify("--json",...range),expectedRange);
+  assert.deepEqual(inventory(),beforeRange);
+  const unknown=["--base","nonexistent-ts-range","--head","HEAD"];
+  const expectedUnknown=reference("verify","diff","--json",...unknown);
+  assert.equal(expectedUnknown.code,1);
+  assert.deepEqual(inventory(),beforeRange);
+  assert.deepEqual(verify("--json",...unknown),expectedUnknown);
+  assert.deepEqual(inventory(),beforeRange);
+  const expectedRecordRefusal=reference("verify","diff","--json",...range,"--record");
+  assert.equal(expectedRecordRefusal.code,1);
+  assert.match(expectedRecordRefusal.err,/--record is only valid for the current working tree/u);
+  assert.deepEqual(inventory(),beforeRange);
+  refusesVerify(...range,"--record");
   refusesVerify("--record");
   refusesVerify("--base","HEAD");
   const future=new Date(Date.now()+2000);
@@ -180,18 +206,28 @@ exec ${shell(git)} "$@"
   refusesVerify();
   writeFileSync(baseline,genuine);
 
-  writeFileSync(join(fixture,"src/cart.ts"),files["src/cart.ts"]+"\n");
+  writeFileSync(join(fixture,"src/cart.ts"),added+"\n");
   succeeds([git,"add","--","src/cart.ts"],fixture);
   succeeds([...commit,"add newline"],fixture);
   assert.equal(reference("index","--json").code,0);
   assert.equal(readFileSync(baseline,"utf8"),genuine);
+  function refusesUnverifiedRange() {
+    const before=inventory();
+    const referenceRange=reference("verify","diff","--json",...range);
+    assert.equal(referenceRange.code,0,referenceRange.err);
+    assert.equal(JSON.parse(referenceRange.out).verdict,"PASS");
+    assert.deepEqual(inventory(),before);
+    refusesVerify(...range);
+  }
   comparePrior("UNSEALED","EVIDENCE_BASELINE_STALE");
   refusesVerify();
+  refusesUnverifiedRange();
 
   writeFileSync(baseline,"{");
   comparePrior("UNSEALED","EVIDENCE_BASELINE_INVALID");
   refusesVerify();
-  console.log("private verify: exact Bun JSON/text/strict with genuine immutable current v3; late drift, default, replaced, foreign, stale, malformed, range and recording refused unchanged");
+  refusesUnverifiedRange();
+  console.log("private verify: exact Bun JSON/text/strict and additive committed range with genuine immutable current v3; invalid range ref matched; late drift, default, replaced, foreign, stale, malformed and recording refused unchanged");
   console.log("private explicit prior evidence: exact Bun current/stale/malformed status and index-health, altered verdict refused, ordinary default remains unavailable; no writes");
 } finally {
   rmSync(root,{recursive:true,force:true});
