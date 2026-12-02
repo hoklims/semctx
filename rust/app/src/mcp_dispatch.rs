@@ -7,6 +7,9 @@ use std::time::{Duration, Instant};
 #[path = "mcp_agent_lifecycle.rs"]
 mod agent_lifecycle;
 
+#[path = "mcp_altitude_authority.rs"]
+mod altitude_authority;
+
 #[path = "mcp_cli_compatibility.rs"]
 pub(crate) mod cli_compatibility;
 
@@ -47,6 +50,7 @@ fn serve_stdio() -> io::Result<()> {
             let operation = match name {
                 "semctx_control_status" => Tool::ControlStatus,
                 "semctx_control_agent_lifecycle" => Tool::AgentLifecycle,
+                "semctx_control_authority" => Tool::AltitudeAuthority,
                 "semctx_cli_compatibility" => Tool::CliCompatibility,
                 "semctx_index_health" => Tool::IndexHealth,
                 "semctx_inspect" => Tool::Inspect,
@@ -63,6 +67,7 @@ fn serve_stdio() -> io::Result<()> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tool {
     AgentLifecycle,
+    AltitudeAuthority,
     CliCompatibility,
     ControlStatus,
     IndexHealth,
@@ -118,6 +123,15 @@ fn call(
             Err(agent_lifecycle::RepositoryError::Internal) => internal_error(),
         };
     }
+    let altitude = if tool == Tool::AltitudeAuthority {
+        let Some(altitude) = altitude_authority::Altitude::parse(&arguments["requiredAltitude"])
+        else {
+            return invalid_arguments();
+        };
+        Some(altitude)
+    } else {
+        None
+    };
     let budget = if !matches!(tool, Tool::ControlStatus | Tool::IndexHealth) {
         PREFLIGHT_DEFAULT_MS
     } else {
@@ -182,6 +196,10 @@ fn call(
     };
     let started = Instant::now();
     match bounded_report(operation, root, &request, budget, cap, cancellation) {
+        Ok(report) if tool == Tool::AltitudeAuthority => altitude
+            .and_then(|altitude| altitude.report(&report))
+            .map(ordinary_result)
+            .unwrap_or_else(internal_error),
         Ok(report) if tool == Tool::IndexHealth => {
             if let Some(report) = report.get("report") {
                 health_result(report.clone())

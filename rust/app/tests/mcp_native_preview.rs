@@ -133,6 +133,15 @@ fn native_preview_keeps_root_pinning_and_public_error_envelopes_without_bun() {
     };
     let mut forged = lifecycle.clone();
     forged["executionAuthority"] = json!("none");
+    let authority = |id, root: &Path, altitude| {
+        json!({
+            "jsonrpc": "2.0", "id": id, "method": "tools/call",
+            "params": {"name": "semctx_control_authority", "arguments": {
+                "repositoryRoot": root, "requiredAltitude": altitude,
+                "freshness": {"verdict":"FRESH","canRunHighRiskControl":true}
+            }}
+        })
+    };
     let mut preview = Preview::start(
         launch_preview(directory.path())
             .current_dir(directory.path())
@@ -153,12 +162,14 @@ fn native_preview_keeps_root_pinning_and_public_error_envelopes_without_bun() {
         verify_missing_config,
         lifecycle_request(11, &first, lifecycle),
         lifecycle_request(12, &directory.path().join("missing"), forged),
+        authority(13, &first, 0),
+        authority(14, &directory.path().join("missing"), 7),
     ]
     .into_iter()
     .map(|message| preview.request(message)["result"].clone())
     .collect();
     preview.finish();
-    assert_eq!(results.len(), 13);
+    assert_eq!(results.len(), 15);
     let tool_names: Vec<_> = results[1]["tools"]
         .as_array()
         .unwrap()
@@ -176,6 +187,7 @@ fn native_preview_keeps_root_pinning_and_public_error_envelopes_without_bun() {
             "semctx_cli_compatibility",
             "semctx_control_status",
             "semctx_control_agent_lifecycle",
+            "semctx_control_authority",
         ]
     );
     let error = |index: usize, code: &'static str| {
@@ -195,6 +207,12 @@ fn native_preview_keeps_root_pinning_and_public_error_envelopes_without_bun() {
     error(9, "CONFIG_NOT_FOUND");
     error(10, "CONFIG_NOT_FOUND");
     error(12, "INVALID_ARGUMENTS");
+    error(14, "INVALID_ARGUMENTS");
+    let authority = &results[13]["structuredContent"];
+    assert_eq!(authority["regime"], "autonomous");
+    assert_eq!(authority["executionAuthority"], "none");
+    assert_eq!(authority["allowsAutonomousWrite"], false);
+    assert_eq!(authority["freshness"]["verdict"], "UNSEALED");
     let checkpoint = &results[11]["structuredContent"];
     assert_eq!(checkpoint["stagePresenceVerdict"], "NO_OP");
     assert_eq!(checkpoint["executionAuthority"], "none");
@@ -433,6 +451,42 @@ fn cancel_running_read(tool: &str, executable: &str) {
     preview.finish();
     assert_eq!(fs::read(database).unwrap(), b"saved index bytes");
     assert_eq!(fs::read(state).unwrap(), b"saved verification evidence");
+    assert!(!workspace.join("semctx.db-wal").exists());
+    assert!(!workspace.join("semctx.db-shm").exists());
+}
+
+#[test]
+fn unavailable_authority_observation_does_not_return_a_regime() {
+    let directory = tempfile::tempdir().unwrap();
+    let repository = directory.path().join("repository");
+    let workspace = repository.join(".semctx");
+    std::fs::create_dir_all(&workspace).unwrap();
+    std::fs::write(workspace.join("config.json"), "{bad").unwrap();
+    std::fs::write(workspace.join("semctx.db"), "unusable").unwrap();
+    let mut preview = Preview::start(
+        launch_preview(directory.path())
+            .env("SEMCTX_ROOT", &repository)
+            .env("PATH", directory.path()),
+    );
+    assert_eq!(preview.request(initialize())["id"], 0);
+    let response = preview.request(json!({
+        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": {"name":"semctx_control_authority","arguments":{
+            "repositoryRoot":repository,"requiredAltitude":0
+        }}
+    }));
+    preview.finish();
+    assert_eq!(response["result"]["isError"], true);
+    assert!(response["result"].get("structuredContent").is_none());
+    assert!(!response["result"].to_string().contains("autonomous"));
+    assert_eq!(
+        std::fs::read(workspace.join("config.json")).unwrap(),
+        b"{bad"
+    );
+    assert_eq!(
+        std::fs::read(workspace.join("semctx.db")).unwrap(),
+        b"unusable"
+    );
     assert!(!workspace.join("semctx.db-wal").exists());
     assert!(!workspace.join("semctx.db-shm").exists());
 }

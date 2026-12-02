@@ -1,0 +1,16 @@
+{"name": "legacy-catalogue", "args": ["legacy", "catalogue"]}
+{"name": "legacy-uninitialized", "args": ["legacy", "uninitialized"]}
+{"name": "legacy-unready", "args": ["legacy", "unready"]}
+{"name": "legacy-fresh", "args": ["legacy", "fresh"]}
+{"name": "legacy-dirty", "args": ["legacy", "dirty"]}
+{"name": "legacy-stale", "args": ["legacy", "stale"]}
+{"name": "legacy-invalid-altitude", "args": ["legacy", "invalid-altitude"]}
+{"name": "legacy-root-mismatch", "args": ["legacy", "root-mismatch"]}
+{"name": "modern-catalogue", "args": ["modern", "catalogue"]}
+{"name": "modern-uninitialized", "args": ["modern", "uninitialized"]}
+{"name": "modern-unready", "args": ["modern", "unready"]}
+{"name": "modern-fresh", "args": ["modern", "fresh"]}
+{"name": "modern-dirty", "args": ["modern", "dirty"]}
+{"name": "modern-stale", "args": ["modern", "stale"]}
+{"name": "modern-invalid-altitude", "args": ["modern", "invalid-altitude"]}
+{"name": "modern-root-mismatch", "args": ["modern", "root-mismatch"]}

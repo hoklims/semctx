@@ -5637,5 +5637,192 @@
         ]
       }
     }
+  },
+  {
+    "name": "semctx_control_authority",
+    "title": "Report the authority a change altitude requires",
+    "description": "Read-only required-altitude policy: L0-L1 autonomous, L2 constrained, L3 reviewed plan and rollback, L4-L6 explicit human authority. Reports the regime and its obligations; it never grants execution, and a STALE or UNSEALED preflight withdraws autonomous write at every altitude.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "repositoryRoot": {
+          "description": "absolute repository root; required on every call so plugin-cache launch directories cannot become implicit targets",
+          "type": "string",
+          "minLength": 1
+        },
+        "requiredAltitude": {
+          "description": "Abstraction altitude the change requires (L0 syntax through L6 strategy).",
+          "anyOf": [
+            {
+              "type": "number",
+              "const": 0
+            },
+            {
+              "type": "number",
+              "const": 1
+            },
+            {
+              "type": "number",
+              "const": 2
+            },
+            {
+              "type": "number",
+              "const": 3
+            },
+            {
+              "type": "number",
+              "const": 4
+            },
+            {
+              "type": "number",
+              "const": 5
+            },
+            {
+              "type": "number",
+              "const": 6
+            }
+          ]
+        }
+      },
+      "required": [
+        "repositoryRoot",
+        "requiredAltitude"
+      ]
+    },
+    "outputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "schemaVersion": {
+          "type": "number",
+          "const": 1
+        },
+        "kind": {
+          "type": "string",
+          "const": "altitude_authority"
+        },
+        "executionAuthority": {
+          "type": "string",
+          "const": "none"
+        },
+        "requiredAltitude": {
+          "anyOf": [
+            {
+              "type": "number",
+              "const": 0
+            },
+            {
+              "type": "number",
+              "const": 1
+            },
+            {
+              "type": "number",
+              "const": 2
+            },
+            {
+              "type": "number",
+              "const": 3
+            },
+            {
+              "type": "number",
+              "const": 4
+            },
+            {
+              "type": "number",
+              "const": 5
+            },
+            {
+              "type": "number",
+              "const": 6
+            }
+          ]
+        },
+        "regime": {
+          "type": "string",
+          "enum": [
+            "autonomous",
+            "constrained",
+            "reviewed_plan",
+            "human_authority"
+          ]
+        },
+        "obligations": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "preflight_fresh_inputs",
+              "bound_repository_scope",
+              "reviewed_refinement_plan",
+              "declared_rollback",
+              "explicit_human_authority"
+            ]
+          }
+        },
+        "rationale": {
+          "type": "string",
+          "minLength": 1
+        },
+        "allowsAutonomousWrite": {
+          "type": "boolean"
+        },
+        "freshness": {
+          "type": "object",
+          "properties": {
+            "verdict": {
+              "type": "string",
+              "enum": [
+                "FRESH",
+                "DIRTY_KNOWN",
+                "STALE",
+                "UNSEALED"
+              ]
+            },
+            "canRunHighRiskControl": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "verdict",
+            "canRunHighRiskControl"
+          ],
+          "additionalProperties": false
+        },
+        "reasons": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "kind",
+        "executionAuthority",
+        "requiredAltitude",
+        "regime",
+        "obligations",
+        "rationale",
+        "allowsAutonomousWrite",
+        "freshness",
+        "reasons"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "_meta": {
+      "ui": {
+        "visibility": [
+          "model"
+        ]
+      }
+    }
   }
 ]
