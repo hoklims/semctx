@@ -2,11 +2,18 @@ mod frozen_input;
 
 pub use frozen_input::read_frozen_input;
 
-#[cfg(all(
-    feature = "embedded-legacy-typescript",
-    any(target_os = "macos", target_os = "linux")
+#[cfg(any(
+    all(
+        feature = "embedded-legacy-typescript",
+        any(target_os = "macos", target_os = "linux")
+    ),
+    all(windows, feature = "windows-capture-witness")
 ))]
 mod capture;
+
+#[cfg(all(windows, feature = "windows-capture-witness"))]
+#[doc(hidden)]
+pub use capture::observe as capture_windows_witness;
 #[cfg(all(
     feature = "embedded-legacy-typescript",
     any(target_os = "macos", target_os = "linux")

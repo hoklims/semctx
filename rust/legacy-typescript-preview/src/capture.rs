@@ -8,6 +8,10 @@ use std::path::Path;
 mod unix;
 #[cfg(unix)]
 use unix::{Directory, open_root};
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+use windows::{Directory, open_root};
 
 #[derive(PartialEq, Eq)]
 enum Entry {
@@ -392,7 +396,8 @@ pub fn observe(
     }
     let workspace = root_guard.child(".semctx")?;
     require(
-        workspace.case_insensitive_file("config.json", "CONFIG.JSON")? == cfg!(target_os = "macos"),
+        workspace.case_insensitive_file("config.json", "CONFIG.JSON")?
+            == cfg!(any(target_os = "macos", windows)),
         "fixture volume case behaviour differs from observed legacy runtime",
     )?;
     let config = String::from_utf8(read(&workspace, "config.json")?)?;
@@ -421,8 +426,16 @@ pub fn observe(
     let mut files = Vec::new();
     let mut other = BTreeMap::new();
     let mut inventory = Vec::new();
+    let coordinate = |path: &str| {
+        let path = if cfg!(windows) {
+            path.replace('/', "\\")
+        } else {
+            path.to_owned()
+        };
+        format!("{root_text}{}{path}", std::path::MAIN_SEPARATOR)
+    };
     for (path, content) in capture.files {
-        let absolute = format!("{root_text}/{path}");
+        let absolute = coordinate(&path);
         inventory.push(absolute.clone());
         if path.ends_with(".ts") {
             files.push(json!({"absPath":absolute, "relPath":path, "content":content}));
@@ -430,14 +443,31 @@ pub fn observe(
             other.insert(absolute, content);
         }
     }
-    let config_path = format!("{root_text}/.semctx/config.json");
+    let config_path = coordinate(".semctx/config.json");
     inventory.push(config_path.clone());
     other.insert(config_path, config);
     let libraries: BTreeMap<String, String> = serde_json::from_slice(sdk_json)?;
+    #[cfg(windows)]
+    let (sdk, libraries) = {
+        let volume = root_text.get(..2).ok_or("missing fixture volume")?;
+        let prefix = format!("{volume}\\__semctx_sdk");
+        require(
+            !root_text
+                .to_ascii_lowercase()
+                .starts_with(&prefix.to_ascii_lowercase()),
+            "reserved virtual SDK root",
+        )?;
+        let libraries: BTreeMap<_, _> = libraries
+            .into_iter()
+            .map(|(name, text)| (format!("{volume}{}", name.replace('/', "\\")), text))
+            .collect();
+        (format!("{prefix}\\typescript\\lib"), libraries)
+    };
+    #[cfg(not(windows))]
     let sdk = "/__semctx_sdk/typescript/lib";
     Ok(serde_json::to_string(&json!({
         "root":root_text, "config":{"repositoryRoot":root_text}, "sdk":sdk,
-        "files":files, "fixtureReads":other, "libraries":libraries, "opaqueDirectories":[format!("{root_text}/.git")],
+        "files":files, "fixtureReads":other, "libraries":libraries, "opaqueDirectories":[coordinate(".git")],
         "capturedAt":captured_at, "repositoryInventory":inventory
     }))?)
 }
