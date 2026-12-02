@@ -9,7 +9,9 @@ use semctx_index_publication::{
     PublicationInput, observe_clean_status, observe_empty_model, prepare_plane_a,
     prepare_publication,
 };
-use semctx_index_write::{FirstIndexWorkspace, SCHEMA_VERSION};
+use semctx_index_write::{
+    FirstIndexWorkspace, IndexSnapshot, SCHEMA_VERSION, capture_index_generation,
+};
 use semctx_python_extract::{python_index_config, python_index_inputs};
 use semctx_sql_index::PreparedIndex;
 use semctx_verification_state_native::capture_clean_git_state;
@@ -67,11 +69,21 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     } else {
         super::index_record::default_branch_base(root)?
     };
-    Some(match write(&anchor) {
-        Ok(payload) => super::index_record::Outcome::Indexed {
+    let existing = match fs::symlink_metadata(root.join(".semctx/semctx.db")) {
+        Ok(_) => true,
+        Err(error) if error.kind() == ErrorKind::NotFound => false,
+        Err(error) => return Some(refuse(&error.to_string())),
+    };
+    let result = if existing {
+        rewrite(&anchor)
+    } else {
+        write(&anchor).map(|payload| (payload, false))
+    };
+    Some(match result {
+        Ok((payload, stale_baseline)) => super::index_record::Outcome::Indexed {
             payload,
             json,
-            stale_baseline: false,
+            stale_baseline,
             default_base,
         }
         .write(),
@@ -398,6 +410,61 @@ pub(crate) fn reconstruct(
 fn write(anchor: &FirstIndexWorkspace) -> Result<Value, Box<dyn Error>> {
     let root = anchor.root_path();
     layout(root, None)?;
+    let (observed, report, snapshot) = prepare(root)?;
+    anchor.publish_first_if(&snapshot, |staging| {
+        observed.revalidate(root)?;
+        layout(root, Some(staging))
+    })?;
+    Ok(report)
+}
+
+fn rewrite(anchor: &FirstIndexWorkspace) -> Result<(Value, bool), Box<dyn Error>> {
+    let root = anchor.root_path();
+    let baseline = super::index_record::Baseline::capture(root)
+        .ok_or("verification baseline is outside the Python preview")?;
+    let before = semctx_verification_state_native::capture_recordable_git_observation(root)?;
+    if !before.1.is_empty() {
+        return Err("Python re-index requires a clean working tree".into());
+    }
+    let database = semctx_index_snapshot::checkpointed_database_path(root)
+        .map_err(|error| format!("existing Python index is unavailable: {error:?}"))?;
+    let prior = capture_index_generation(&database)?;
+    if prior
+        .metadata()
+        .contains_key("control_attestation_index_v1")
+    {
+        return Err("attestations are outside the Python re-index preview".into());
+    }
+    let (observed, report, snapshot) = prepare(root)?;
+    if observed.git != before.0 {
+        return Err("Git changed before Python index replacement".into());
+    }
+    let metadata = prior.metadata();
+    let required = ["schema_version", "node_count", "edge_count"];
+    if metadata.len() != snapshot.metadata.len() + required.len()
+        || !required.iter().all(|key| metadata.contains_key(*key))
+        || !snapshot
+            .metadata
+            .keys()
+            .all(|key| metadata.contains_key(key))
+    {
+        return Err("existing Python index metadata is outside the preview".into());
+    }
+    anchor.replace_existing_if(&prior, &snapshot, || {
+        observed.revalidate(root)?;
+        if semctx_verification_state_native::capture_recordable_git_observation(root)? != before {
+            return Err("Git changed before Python index replacement".into());
+        }
+        observed.revalidate_local(root)?;
+        if !baseline.still_matches(root) {
+            return Err("verification baseline changed before Python index replacement".into());
+        }
+        Ok(())
+    })?;
+    Ok((report, baseline.is_stale(&before.0)))
+}
+
+fn prepare(root: &Path) -> Result<(InputObservation, Value, IndexSnapshot), Box<dyn Error>> {
     let captured_at = time::OffsetDateTime::now_utc().format(FORMAT)?;
     let app: Value =
         serde_json::from_str(include_str!("../../../packages/app-services/package.json"))?;
@@ -411,11 +478,7 @@ fn write(anchor: &FirstIndexWorkspace) -> Result<Value, Box<dyn Error>> {
     let mut serialized = prepared.rows;
     serialized["metadata"] = serde_json::to_value(prepared.metadata)?;
     let snapshot = serde_json::from_value(serialized)?;
-    anchor.publish_first_if(&snapshot, |staging| {
-        observed.revalidate(root)?;
-        layout(root, Some(staging))
-    })?;
-    Ok(report)
+    Ok((observed, report, snapshot))
 }
 
 #[cfg(test)]

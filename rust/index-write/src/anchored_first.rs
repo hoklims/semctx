@@ -5,11 +5,13 @@ use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::path::{Path, PathBuf};
 
 use rustix::fs::{
-    AtFlags, Mode, OFlags, Stat, fstat, linkat, mkdirat, open, openat, statat, unlinkat,
+    AtFlags, FileType, Mode, OFlags, Stat, fstat, linkat, mkdirat, open, openat, statat, unlinkat,
 };
 use rustix::io::Errno;
 
-use super::{IndexSnapshot, checkpointed_first_index};
+use super::{
+    IndexGeneration, IndexSnapshot, checkpointed_first_index, replace_index_generation_if,
+};
 
 const DIRECTORY: OFlags = OFlags::RDONLY
     .union(OFlags::DIRECTORY)
@@ -66,6 +68,29 @@ impl FirstIndexWorkspace {
     pub fn current_workspace(&self) -> io::Result<BorrowedFd<'_>> {
         self.require_current()?;
         Ok(self.workspace.as_fd())
+    }
+
+    pub fn replace_existing_if(
+        &self,
+        expected: &IndexGeneration,
+        snapshot: &IndexSnapshot,
+        validate: impl FnOnce() -> Result<(), Box<dyn Error>>,
+    ) -> Result<(), Box<dyn Error>> {
+        self.require_current()?;
+        let name = "semctx.db";
+        let initial = statat(&self.workspace, name, NOFOLLOW)?;
+        if FileType::from_raw_mode(initial.st_mode) != FileType::RegularFile {
+            return Err("index must be an ordinary file".into());
+        }
+        let destination = self.root_path.join(".semctx").join(name);
+        replace_index_generation_if(&destination, expected, snapshot, || {
+            validate()?;
+            self.require_current()?;
+            if !same_entry(&initial, &statat(&self.workspace, name, NOFOLLOW)?) {
+                return Err("index changed before publication".into());
+            }
+            Ok(())
+        })
     }
 
     pub fn publish_first_if(

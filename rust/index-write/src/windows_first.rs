@@ -14,7 +14,9 @@ use windows_sys::Win32::Storage::FileSystem::{
     SetFileInformationByHandle,
 };
 
-use super::{IndexSnapshot, checkpointed_first_index};
+use super::{
+    IndexGeneration, IndexSnapshot, checkpointed_first_index, replace_index_generation_if,
+};
 
 pub struct FirstIndexWorkspace {
     root: PathBuf,
@@ -51,6 +53,25 @@ impl FirstIndexWorkspace {
 
     pub fn root_path(&self) -> &Path {
         &self.root
+    }
+
+    pub fn replace_existing_if(
+        &self,
+        expected: &IndexGeneration,
+        snapshot: &IndexSnapshot,
+        validate: impl FnOnce() -> Result<(), Box<dyn Error>>,
+    ) -> Result<(), Box<dyn Error>> {
+        let destination = self.workspace.join("semctx.db");
+        let anchor = OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(&destination)?;
+        let metadata = anchor.metadata()?;
+        if !metadata.is_file() || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(ordinary_path_error().into());
+        }
+        replace_index_generation_if(&destination, expected, snapshot, validate)
     }
 
     pub fn publish_first_if(

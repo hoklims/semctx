@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { serializeControlReport } from "../../../packages/control-model/src/canonical";
@@ -185,11 +185,20 @@ try {
     database.run("INSERT INTO task_frames VALUES (?1, ?2, ?3, ?4)", ["frame", "prior task", "{}", "2026-01-01T00:00:00.000Z"]);
     database.run("INSERT INTO context_packs VALUES (?1, ?2, ?3, ?4)", ["pack", "frame", "{}", "2026-01-01T00:00:00.000Z"]);
   } finally { database.close(); }
+  const taskRows = stored().rows["task_frames"];
+  const packRows = stored().rows["context_packs"];
+  const sameCommit = runNative(["index", "--json"]);
+  const sameCommitStore = stored();
+  assert.equal(sameCommit.stderr, "");
+  const referenceSameCommit = reference([...cli, "index", "--json"]);
+  const referenceSameStore = stored();
+  compareIndex(jsonRecord(sameCommit.stdout), jsonRecord(referenceSameCommit),
+    sameCommitStore.metadata, referenceSameStore.metadata);
+  compare(sameCommitStore.rows, referenceSameStore.rows, "same-HEAD re-index rows");
+  assert.deepEqual(referenceSameStore.rows["task_frames"], taskRows);
+  assert.deepEqual(referenceSameStore.rows["context_packs"], packRows);
+  assert.equal(existsSync(statePath), false);
   const databaseBefore = readFileSync(databasePath);
-  assert.match(runNative(["index", "--json"], 1).stderr, /PYTHON_INDEX_PREVIEW_REFUSED.*only config\.json/u);
-  assert.deepEqual(readFileSync(databasePath), databaseBefore);
-  assert.equal(stored().rows["task_frames"]?.length, 1);
-  assert.equal(stored().rows["context_packs"]?.length, 1);
   writeFileSync(statePath, "{\"version\":3,\"verdict\":\"PASS\"}\n");
   const baselineBefore = readFileSync(statePath);
   const repeatedRecord = runNative(["index", "--record"], 1);
@@ -213,6 +222,41 @@ try {
   const nativeHuman = human(runNative(["index"]).stdout);
   removeDatabase();
   assert.equal(nativeHuman, human(reference([...cli, "index"])));
+  reference([...cli, "index", "--record", "--json"]);
+  const originalBaseline = readFileSync(statePath);
+  const baselineStat = lstatSync(statePath);
+  const priorDatabase = readFileSync(databasePath);
+  const sameBaseline = runNative(["index", "--json"]);
+  assert.equal(sameBaseline.stderr, "");
+  assert.deepEqual(readFileSync(statePath), originalBaseline);
+  writeFileSync(join(root, "src/service.py"), sources["src/service.py"] + "def next_revision(): return 2\n");
+  reference([...git, "add", "src/service.py"]);
+  reference([...git, "-c", "user.email=fixture@example.test", "-c", "user.name=Fixture", "commit", "-qm", "advance Python head"]);
+  writeFileSync(databasePath, priorDatabase);
+  const stale = runNative(["index", "--json"]);
+  const nativeStale = stored();
+  assert.deepEqual(readFileSync(statePath), originalBaseline);
+  assert.match(stale.stderr, /stale verification baseline was preserved/u);
+  writeFileSync(databasePath, priorDatabase);
+  const bunStale = Bun.spawnSync([...cli, "index", "--json"], { cwd: root, env: gitEnv });
+  assert.equal(bunStale.exitCode, 0, bunStale.stderr.toString());
+  assert.equal(stale.stderr, bunStale.stderr.toString());
+  const referenceStale = stored();
+  compareIndex(jsonRecord(stale.stdout), jsonRecord(bunStale.stdout.toString()),
+    nativeStale.metadata, referenceStale.metadata);
+  compare(nativeStale.rows, referenceStale.rows, "new-HEAD re-index rows");
+  assert.deepEqual(readFileSync(statePath), originalBaseline);
+
+  assert.equal(lstatSync(statePath).ino, baselineStat.ino);
+  assert.equal(lstatSync(statePath).mtimeMs, baselineStat.mtimeMs);
+
+  const upToDate = readFileSync(databasePath);
+  const committedSource = readFileSync(join(root, "src/service.py"), "utf8");
+  writeFileSync(join(root, "src/service.py"), committedSource + "def uncommitted(): return 3\n");
+  assert.match(runNative(["index", "--json"], 1).stderr, /Python re-index requires a clean working tree/u);
+  assert.deepEqual(readFileSync(databasePath), upToDate);
+  assert.deepEqual(readFileSync(statePath), originalBaseline);
+
 } finally {
   rmSync(temporary, { recursive: true, force: true });
 }

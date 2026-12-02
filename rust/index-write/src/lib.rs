@@ -304,6 +304,15 @@ pub fn replace_index_generation(
     expected: &IndexGeneration,
     replacement: &IndexSnapshot,
 ) -> Result<(), Box<dyn Error>> {
+    replace_index_generation_if(destination, expected, replacement, || Ok(()))
+}
+
+fn replace_index_generation_if(
+    destination: &Path,
+    expected: &IndexGeneration,
+    replacement: &IndexSnapshot,
+    before_commit: impl FnOnce() -> Result<(), Box<dyn Error>>,
+) -> Result<(), Box<dyn Error>> {
     let path = existing_index_path(destination)?;
     if path != expected.path {
         return Err(io::Error::other("expected generation belongs to another index").into());
@@ -325,6 +334,7 @@ pub fn replace_index_generation(
         return Err(io::Error::other("index generation changed before replacement").into());
     }
     write_rows(&tx, replacement)?;
+    before_commit()?;
     tx.commit()?;
     Ok(())
 }
@@ -781,6 +791,38 @@ mod tests {
         db.execute_batch("UPDATE task_frames SET payload = '{}' WHERE id = 'task:a';")?;
         assert!(capture_context_pack_inputs(&path, None).is_err());
         assert!(capture_context_pack_inputs(&path, Some("task:b"))?.is_some());
+        Ok(())
+    }
+
+    #[cfg(all(any(unix, windows), feature = "anchored-first"))]
+    #[test]
+    fn late_index_replacement_refusal_preserves_published_generation() -> Result<(), Box<dyn Error>>
+    {
+        let directory = tempfile::tempdir()?;
+        let root = directory.path().canonicalize()?;
+        let workspace = root.join(".semctx");
+        fs::create_dir(&workspace)?;
+        let database = workspace.join("semctx.db");
+        let snapshots = replacement_fixture()?;
+        write_fresh_index(&database, &snapshots[0])?;
+        let before = fs::read(&database)?;
+        let expected = capture_index_generation(&database)?;
+        let anchor = FirstIndexWorkspace::from_root(&root)?;
+        let refused = anchor.replace_existing_if(&expected, &snapshots[1], || {
+            Err("input observation changed".into())
+        });
+        assert_eq!(
+            refused.unwrap_err().to_string(),
+            "input observation changed"
+        );
+        assert_eq!(fs::read(&database)?, before);
+        assert!(quiet_index_path(&database).is_ok());
+        anchor.replace_existing_if(&expected, &snapshots[1], || Ok(()))?;
+        let updated = capture_index_generation(&database)?;
+        assert_eq!(
+            updated.metadata()["marker"],
+            snapshots[1].metadata["marker"]
+        );
         Ok(())
     }
 
