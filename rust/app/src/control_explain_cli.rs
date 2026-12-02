@@ -39,15 +39,10 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
         ("max-depth", "maxDepth", 0, 100),
         ("max-results", "maxResults", 1, 10_000),
     ] {
-        if let Some(raw) = args.flag_string(flag) {
-            let Some(number) = integer(raw).filter(|number| (minimum..=maximum).contains(number))
-            else {
-                return Some(refuse(
-                    &format!("--{flag} must be an integer between {minimum} and {maximum}"),
-                    Some(&json!({"value": raw})),
-                ));
-            };
-            request[field] = json!(number);
+        match bounded(args.flag_string(flag), flag, minimum, maximum) {
+            Ok(Some(number)) => request[field] = json!(number),
+            Ok(None) => (),
+            Err(code) => return Some(code),
         }
     }
 
@@ -75,14 +70,38 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     Some(0)
 }
 
-fn refuse(message: &str, details: Option<&Value>) -> i32 {
+pub(crate) fn bounded(
+    raw: Option<&str>,
+    flag: &str,
+    minimum: u64,
+    maximum: u64,
+) -> Result<Option<u64>, i32> {
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    integer(raw)
+        .filter(|number| (minimum..=maximum).contains(number))
+        .map(Some)
+        .ok_or_else(|| {
+            refuse(
+                &format!("--{flag} must be an integer between {minimum} and {maximum}"),
+                Some(&json!({"value": raw})),
+            )
+        })
+}
+
+pub(crate) fn refuse(message: &str, details: Option<&Value>) -> i32 {
+    control_error("INVALID_TASK_INPUT", message, details, 1)
+}
+
+pub(crate) fn control_error(code: &str, message: &str, details: Option<&Value>, exit: i32) -> i32 {
     let color = index_read::color_enabled();
     let label = index_read::paint("ERROR", 31, color);
-    eprintln!("{label} [INVALID_TASK_INPUT] {message}");
+    eprintln!("{label} [{code}] {message}");
     if let Some(details) = details {
         println!("{}", index_read::paint(&format!("{details:#}"), 2, color));
     }
-    1
+    exit
 }
 
 fn integer(raw: &str) -> Option<u64> {

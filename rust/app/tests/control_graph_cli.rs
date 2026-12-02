@@ -91,6 +91,37 @@ fn control_reads_match_indexed_and_refused_bun_envelopes_without_writes() {
         }
     };
     compare_reports("refused", "refused", Some("REPOSITORY_NOT_INITIALIZED"));
+    compare(&["control", "trace", coordinate, "--json"], 1);
+    compare(&["control", "trace", "--max-depth=101", "--json"], 1);
+    compare(
+        &[
+            "control",
+            "trace",
+            "migration",
+            "--direction=back",
+            "--json",
+        ],
+        1,
+    );
+    compare(
+        &["control", "trace", coordinate, "--direction=back", "--to=7"],
+        1,
+    );
+    compare(
+        &["control", "trace", coordinate, "--to=7", "--max-depth=101"],
+        1,
+    );
+    compare(
+        &[
+            "control",
+            "trace",
+            coordinate,
+            "--max-depth=101",
+            "--max-results=0",
+        ],
+        1,
+    );
+    compare(&["control", "trace", coordinate, "--max-results=1.5"], 1);
     compare(&["control", "explain-why", "--max-depth=101", "--json"], 1);
     compare(
         &[
@@ -132,6 +163,7 @@ fn control_reads_match_indexed_and_refused_bun_envelopes_without_writes() {
     )
     .unwrap();
     compare_reports("refused", "refused", Some("REPOSITORY_NOT_INDEXED"));
+    compare(&["control", "trace", coordinate], 1);
 
     let git = |args: &[&str]| {
         let output = Command::new("git")
@@ -158,6 +190,22 @@ fn control_reads_match_indexed_and_refused_bun_envelopes_without_writes() {
     let indexed = reference(&["index", "--record", "--json"]);
     assert!(indexed.status.success(), "{indexed:?}");
     compare_reports("success", "empty", None);
+    compare(&["control", "trace", coordinate], 0);
+    compare(&["control", "trace", coordinate, "--json"], 0);
+    let lower: Value = serde_json::from_slice(&compare(
+        &[
+            "control",
+            "trace",
+            coordinate,
+            "--direction=lower",
+            "--max-depth=0",
+            "--json",
+        ],
+        0,
+    ))
+    .unwrap();
+    assert_eq!(lower["targetLevel"], 0);
+    assert_eq!(lower["reasonCode"], "MAPPING_MISSING");
     compare(
         &[
             "control",
@@ -178,4 +226,52 @@ fn control_reads_match_indexed_and_refused_bun_envelopes_without_writes() {
 
     fs::write(schema, format!("{migration}-- changed after recording\n")).unwrap();
     compare_reports("refused", "refused", Some("SEMANTIC_LIFECYCLE_INVALID"));
+    compare(&["control", "trace", coordinate, "--json"], 1);
+
+    git(&["restore", "--", "001.sql"]);
+    fs::remove_file(workspace.join("verification-state.json")).unwrap();
+    let indexed = reference(&["index", "--json"]);
+    assert!(indexed.status.success(), "{indexed:?}");
+    git(&["commit", "--allow-empty", "-qm", "advance head only"]);
+    compare(&["control", "trace", coordinate, "--json"], 3);
+
+    let setup = reference(&["setup", "--json"]);
+    assert!(setup.status.success(), "{setup:?}");
+    let goal_file = ".semctx/semantic/goals.sem";
+    fs::write(
+        root.join(goal_file),
+        "goal goal.fixture.rationale\n  statement: Keep account identity\n  appliesAtLevel: 2\n",
+    )
+    .unwrap();
+    git(&["add", "-f", ".gitignore", ".semctx/config.json", goal_file]);
+    git(&["commit", "-qm", "author the bounded goal"]);
+    let indexed = reference(&["index", "--json"]);
+    assert!(indexed.status.success(), "{indexed:?}");
+    let goal = "semantic:goal.fixture.rationale";
+    compare(
+        &["control", "trace", goal, "--to=2", "--direction=lower"],
+        0,
+    );
+    let trace: Value =
+        serde_json::from_slice(&compare(&["control", "trace", goal, "--to=2", "--json"], 0))
+            .unwrap();
+    assert_eq!(trace["terminalStatus"], "success");
+    assert_eq!(trace["paths"][0]["coordinates"][0], goal);
+    #[cfg(unix)]
+    {
+        let alias = directory.path().join("repository-alias");
+        std::os::unix::fs::symlink(&root, &alias).unwrap();
+        compare(
+            &[
+                "control",
+                "trace",
+                goal,
+                "--to=2",
+                "--json",
+                "--root",
+                alias.to_str().unwrap(),
+            ],
+            0,
+        );
+    }
 }
