@@ -1,6 +1,7 @@
 use std::ffi::OsString;
 use std::path::Path;
 
+use crate::index_read;
 use semctx_cli_args::{FlagValue, parse_args};
 
 pub(crate) fn run(args: &[OsString]) -> Option<i32> {
@@ -9,7 +10,8 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
         .map(|arg| arg.to_str())
         .collect::<Option<Vec<_>>>()?;
     let parsed = parse_args(&utf8);
-    if parsed.positionals().first() != Some(&"index")
+    let command = *parsed.positionals().first()?;
+    if !matches!(command, "index" | "status")
         || !parsed
             .flags()
             .iter()
@@ -24,19 +26,28 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
             .is_some_and(|root| !root.is_empty() && !root.starts_with('-')),
         _ => false,
     });
-    let args_match = parsed.positionals() == ["index"]
+    let as_json = parsed.flag_bool("json");
+    let args_match = parsed.positionals() == [command]
         && parsed.duplicate_flags().is_empty()
-        && parsed.flag_bool("json")
+        && (command == "status" || as_json)
         && valid_flags;
     if !args_match {
-        eprintln!("semctx: expected index --json --rust-index-preview [--root <path>]");
+        let usage = if command == "status" {
+            "status --rust-index-preview [--json] [--root <path>]"
+        } else {
+            "index --json --rust-index-preview [--root <path>]"
+        };
+        eprintln!("semctx: expected {usage}");
         return Some(2);
     }
     let root = Path::new(parsed.flag_string("root").unwrap_or("."));
-    let Some(version) = crate::index_read::tool_version() else {
-        eprintln!("semctx: Rust index preview: missing app services version");
+    let Some(version) = index_read::tool_version() else {
+        eprintln!("semctx: Rust {command} preview: missing app services version");
         return Some(1);
     };
+    if command == "status" {
+        return Some(status(root, &version, as_json));
+    }
     Some(
         match semctx_rust_markdown_observe::index_first(root, &version) {
             Ok(payload) => {
@@ -49,4 +60,30 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
             }
         },
     )
+}
+
+fn status(root: &Path, version: &str, as_json: bool) -> i32 {
+    let seal = match semctx_rust_markdown_observe::observe_sealed_index(
+        root,
+        version,
+        index_read::canonical_recorded_time,
+    ) {
+        Ok(seal) => seal,
+        Err(error) => {
+            eprintln!("semctx: Rust status preview: {error}");
+            return 1;
+        }
+    };
+    let Some((report, warning, code)) = index_read::status_report(seal)
+        .ok()
+        .and_then(|report| index_read::render_status(&report, as_json))
+    else {
+        eprintln!("semctx: Rust status preview: invalid status report");
+        return 1;
+    };
+    println!("{report}");
+    if let Some(warning) = warning {
+        eprintln!("{warning}");
+    }
+    code
 }

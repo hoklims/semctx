@@ -201,6 +201,47 @@ if (mode === "first" || mode === "app-first") {
   ));
   assert.deepEqual(inventory(root), published);
  }
+ const statusArgs = ["status", "--rust-index-preview", ...(rustOnly ? [] : ["--root", root])];
+ const outputs = mode === "app-first" ? [[], ["--json"]].map(flags => {
+  const snapshot = inventory(root);
+  const status = execute([...statusArgs, ...flags]);
+  assert.equal(status.exitCode, 0, status.stderr.toString());
+  assert.equal(status.stderr.toString(), "");
+  assert.deepEqual(inventory(root), snapshot);
+  return status.stdout.toString();
+ }) : undefined;
+ if (mode === "app-first") {
+  refuses([...statusArgs, "--record"], /expected status/, 2);
+  refuses([...statusArgs, "--budget-ms", "1000"], /expected status/, 2);
+  refuses([...statusArgs, "--json", "--json"], /expected status/, 2);
+  const statusRaceMarker = join(sandbox, "status-race");
+  const statusRace = [
+   "#!/bin/sh",
+   'case " $* " in',
+   ' *" ls-files -v -z ")',
+   '  if [ -f ../status-race ]; then',
+   "   printf '%s' '{}' > .semctx/config.json",
+   "   printf '%s' 'changed' > ../status-race",
+   "  else",
+   "   printf '%s' 'seen' > ../status-race",
+   "  fi",
+   "  ;;",
+   "esac",
+   'exec ' + JSON.stringify(git) + ' "$@"',
+  ].join("\n") + "\n";
+  const beforeStatusRace = inventory(root);
+  rmSync(gitCommand);
+  writeFileSync(gitCommand, statusRace, {mode:0o755});
+  const racedStatus = execute([...statusArgs, "--json"]);
+  assert.equal(racedStatus.exitCode, 1, racedStatus.stderr.toString());
+  assert.equal(racedStatus.stdout.toString(), "");
+  assert.equal(readFileSync(statusRaceMarker, "utf8"), "changed");
+  assert.equal(readFileSync(changedConfig, "utf8"), "{}");
+  writeFileSync(changedConfig, originalConfig);
+  rmSync(gitCommand);
+  symlinkSync(git, gitCommand);
+  assert.deepEqual(inventory(root), beforeStatusRace);
+ }
  const rows = databaseRows(db);
  assert.equal(rows[0]?.length, 10);
  refuses();
@@ -212,6 +253,17 @@ if (mode === "first" || mode === "app-first") {
  if (mode === "app-first") assert.equal(result.stdout.toString(), expectedOutput);
  assert.deepEqual(rows, databaseRows(db));
  assert.equal(existsSync(baseline), false);
+ if (outputs) {
+  const snapshot = inventory(root);
+  for (const [ordinal, flags] of [[], ["--json"]].entries()) {
+   assert.equal(outputs[ordinal], run(process.execPath, [cli, "status", ...flags]));
+   assert.deepEqual(inventory(root), snapshot);
+  }
+  run(process.execPath, [cli, "verify", "diff", "--record", "--json"]);
+  assert.equal(z.object({version:z.literal(3)}).parse(JSON.parse(readFileSync(baseline,"utf8"))).version, 3);
+  refuses([...statusArgs, "--json"], /unsupported verification baseline scope/);
+  rmSync(baseline);
+ }
  rmSync(db);
  if (moduleFolder) {
   const commit = (message: string) => {

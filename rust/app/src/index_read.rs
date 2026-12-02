@@ -101,16 +101,23 @@ pub(crate) fn run(args: &[OsString]) -> Option<(String, Option<String>, i32)> {
     let status = status_at(root, &version)
         .or_else(|_| assess_markdown_relations(root, &version).map(|(status, _)| status))
         .ok()?;
+    render_status(&status, as_json)
+}
+
+pub(crate) fn render_status(
+    status: &Value,
+    as_json: bool,
+) -> Option<(String, Option<String>, i32)> {
     let exit = if status["canRunHighRiskControl"] == true {
         0
     } else {
         3
     };
-    let warning = status_warning(&status);
+    let warning = status_warning(status);
     let rendered = if as_json {
-        canonical_json(&status).ok()?
+        canonical_json(status).ok()?
     } else {
-        render_status_text(&status)?
+        render_status_text(status)?
     };
     Some((rendered, warning, exit))
 }

@@ -117,6 +117,11 @@ fn main() {
         process::exit(code);
     }
 
+    #[cfg(all(unix, feature = "native-only", feature = "rust-index-preview"))]
+    if let Some(code) = index_rust_first::run(&args) {
+        process::exit(code);
+    }
+
     if let Some(code) = status_budget::run(&args, started) {
         process::exit(code);
     }
@@ -302,10 +307,6 @@ fn main() {
 
     #[cfg(all(any(unix, windows), feature = "python-index-preview"))]
     if let Some(code) = index_python::run(&args) {
-        process::exit(code);
-    }
-    #[cfg(all(unix, feature = "native-only", feature = "rust-index-preview"))]
-    if let Some(code) = index_rust_first::run(&args) {
         process::exit(code);
     }
     if let Some(outcome) = index_record::run(&args) {
