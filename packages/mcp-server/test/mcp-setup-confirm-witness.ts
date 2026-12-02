@@ -5,6 +5,7 @@ import { Database } from "bun:sqlite";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
+import scaffoldFiles from "../../semantic-engine/src/scaffold-files.json";
 
 const binary = process.argv[2];
 assert.ok(binary, "Expected the Rust MCP preview binary");
@@ -56,8 +57,9 @@ function effects() {
   } finally { sqlite.close(); }
 }
 
-function structured(report: unknown): Record<string, unknown> {
-  assert.ok(report !== null && typeof report === "object" && !Array.isArray(report));
+function structured(report: unknown, stage: string, reply: unknown): Record<string, unknown> {
+  assert.ok(report !== null && typeof report === "object" && !Array.isArray(report),
+    `${stage}: expected structured data in reply ${JSON.stringify(reply)}`);
   return report as Record<string, unknown>;
 }
 
@@ -71,8 +73,12 @@ try {
   gitCall(git, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-qm", "schema");
   const originalHead = gitCall(git, "rev-parse", "HEAD");
   const stabilize = () => {
-    gitCall(git, "add", ".gitignore");
-    gitCall(git, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-qm", "ignore rules");
+    const versionedScaffold = Object.keys(scaffoldFiles).map((name) => `.semctx/semantic/${name}`);
+    gitCall(git, "add", "-f", "--", ".gitignore", ".semctx/config.json", ...versionedScaffold);
+    gitCall(git, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-qm", "versioned scaffold");
+    assert.equal(gitCall(git, "status", "--porcelain=v1", "--untracked-files=all"), "");
+    const localState = [".semctx/semctx.db", ".semctx/verification-state.json"];
+    assert.deepEqual(gitCall(git, "check-ignore", "--", ...localState).split(/\r?\n/u), localState);
   };
   if (process.platform !== "win32") {
     mkdirSync(path);
@@ -83,6 +89,7 @@ try {
     (entry): entry is [string, string] => entry[1] !== undefined,
   ));
   for (const mode of ["legacy", { pin: "2026-07-28" }] as const) {
+    const era = mode === "legacy" ? mode : mode.pin;
     const makeClient = () => new Client({ name: "semctx-setup-confirm-witness", version: "0.1.0" },
       { versionNegotiation: { mode, probe: { timeoutMs: 10_000 } } });
     const connection = (command: string, args: string[], path?: string) =>
@@ -96,10 +103,10 @@ try {
     try {
       await preview.connect(connection(resolve(binary), ["--semctx-mcp-native-preview"], path));
       const actual = await confirmed(preview);
-      const body = structured(actual.structuredContent);
+      const body = structured(actual.structuredContent, `${era} native initial setup`, actual);
       assert.equal(body["kind"], "setup");
       assert.equal(body["verdict"], "SETUP_READY");
-      const stamp = structured(body["freshnessSeal"])["indexedAt"];
+      const stamp = structured(body["freshnessSeal"], `${era} native initial freshness seal`, actual)["indexedAt"];
       assert.ok(typeof stamp === "string");
       const nativeEffects = effects();
       stabilize();
@@ -107,13 +114,13 @@ try {
       const preflight = await preview.callTool({
         name: "semctx_setup", arguments: { repositoryRoot, confirm: false },
       });
-      assert.equal(structured(preflight.structuredContent)["initialized"], true);
+      assert.equal(structured(preflight.structuredContent, `${era} native initialized preflight`, preflight)["initialized"], true);
       assert.deepEqual(readFileSync(join(workspace, "semctx.db")), beforePreflight);
       const repeated = await confirmed(preview);
-      const repeatedBody = structured(repeated.structuredContent);
+      const repeatedBody = structured(repeated.structuredContent, `${era} native repeated setup`, repeated);
       assert.equal(repeatedBody["alreadyInitialized"], true);
       assert.equal(repeatedBody["configWritten"], false);
-      const repeatedStamp = structured(repeatedBody["freshnessSeal"])["indexedAt"];
+      const repeatedStamp = structured(repeatedBody["freshnessSeal"], `${era} native repeated freshness seal`, repeated)["indexedAt"];
       assert.ok(typeof repeatedStamp === "string");
       const repeatedEffects = effects();
       assert.ok(!existsSync(join(workspace, "verification-state.json")));
@@ -162,18 +169,18 @@ try {
         try {
           await previewStale.connect(connection(resolve(binary), ["--semctx-mcp-native-preview"], path));
           const stale = await confirmed(previewStale);
-          assert.notEqual(stale.isError, true);
-          const staleBody = structured(stale.structuredContent);
+          const staleBody = structured(stale.structuredContent, `${era} native stale setup`, stale);
+          assert.notEqual(stale.isError, true, `${era} native stale setup: ${JSON.stringify(stale)}`);
           assert.equal(staleBody["kind"], "setup");
           assert.equal(staleBody["alreadyInitialized"], true);
           assert.equal(staleBody["verdict"], "SETUP_NOT_READY");
           assert.equal(staleBody["setupReady"], false);
           assert.equal(staleBody["analysisReady"], false);
-          const health = structured(staleBody["indexHealth"]);
+          const health = structured(staleBody["indexHealth"], `${era} native stale index health`, stale);
           assert.deepEqual(health["freshness"], {
             verdict: "UNSEALED", canRunHighRiskControl: false, reasons: ["SEMANTIC_LIFECYCLE_INVALID"],
           });
-          const seal = structured(staleBody["freshnessSeal"]);
+          const seal = structured(staleBody["freshnessSeal"], `${era} native stale freshness seal`, stale);
           const staleStamp = seal["indexedAt"];
           assert.ok(typeof staleStamp === "string");
           assert.equal(seal["indexedHeadCommit"], gitCall(git, "rev-parse", "HEAD"));
