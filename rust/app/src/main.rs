@@ -7,6 +7,7 @@ mod cli_readiness_refusal;
 mod context_artifacts;
 #[cfg(any(unix, windows))]
 mod context_prepare;
+mod control_graph_cli;
 #[cfg(all(feature = "native-only", any(unix, windows)))]
 mod doctor;
 mod impact_clean;
@@ -115,6 +116,11 @@ fn main() {
         }
         println!("{report}");
         process::exit(exit_code);
+    }
+
+    if let Some(report) = control_graph_cli::run(&args) {
+        println!("{report}");
+        return;
     }
 
     if let Some(report) = inspect_sql::run(&args) {
