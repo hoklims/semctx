@@ -1,13 +1,21 @@
 #[path = "verify_clean/markdown.rs"]
 mod markdown;
-#[cfg(all(unix, feature = "python-index-preview"))]
+#[cfg(any(
+    all(unix, feature = "python-index-preview"),
+    all(windows, feature = "python-index-windows-first-record-proof")
+))]
 #[path = "verify_clean/python.rs"]
 mod python;
 #[path = "verify_clean/range.rs"]
 mod range;
 
+#[cfg(any(
+    all(unix, feature = "python-index-first-record-preview"),
+    all(windows, feature = "python-index-windows-first-record-proof")
+))]
+pub(crate) use python::record_first as record_first_python_index_verification;
 #[cfg(all(unix, feature = "python-index-first-record-preview"))]
-pub(crate) use python::record_current as record_python_index_verification;
+pub(crate) use python::record_prior as record_prior_python_index_verification;
 
 use crate::{index_read, index_record};
 use semctx_cli_args::parse_args;

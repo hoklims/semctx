@@ -951,11 +951,17 @@ pub(crate) struct PythonIndexObservation {
     pub(crate) plane: Value,
     pub(crate) rows: Value,
     pub(crate) config: Value,
-    #[cfg(all(unix, feature = "python-index-first-record-preview"))]
+    #[cfg(any(
+        all(unix, feature = "python-index-first-record-preview"),
+        all(windows, feature = "python-index-windows-first-record-proof")
+    ))]
     pub(crate) inputs: super::index_python::InputObservation,
     #[cfg(all(unix, feature = "python-index-first-record-preview"))]
     pub(crate) semantic_input_hash: String,
-    #[cfg(all(unix, feature = "python-index-first-record-preview"))]
+    #[cfg(any(
+        all(unix, feature = "python-index-first-record-preview"),
+        all(windows, feature = "python-index-windows-first-record-proof")
+    ))]
     pub(crate) baseline: Option<Vec<u8>>,
 }
 
@@ -1081,11 +1087,17 @@ fn observe_current_python_generation(
         plane,
         rows: expected.rows,
         config,
-        #[cfg(all(unix, feature = "python-index-first-record-preview"))]
+        #[cfg(any(
+            all(unix, feature = "python-index-first-record-preview"),
+            all(windows, feature = "python-index-windows-first-record-proof")
+        ))]
         inputs: observed,
         #[cfg(all(unix, feature = "python-index-first-record-preview"))]
         semantic_input_hash,
-        #[cfg(all(unix, feature = "python-index-first-record-preview"))]
+        #[cfg(any(
+            all(unix, feature = "python-index-first-record-preview"),
+            all(windows, feature = "python-index-windows-first-record-proof")
+        ))]
         baseline,
     })
 }
@@ -1168,7 +1180,10 @@ fn assess_python_prior_head(root: &Path, tool_version: &str) -> Result<(Value, V
     Ok((stale_baseline_status(), plane))
 }
 
-#[cfg(all(unix, feature = "python-index-first-record-preview"))]
+#[cfg(any(
+    all(unix, feature = "python-index-first-record-preview"),
+    all(windows, feature = "python-index-windows-first-record-proof")
+))]
 fn observe_python_baseline(root: &Path) -> Result<Option<Vec<u8>>, Failure> {
     match semctx_verification_state_native::capture_baseline(root) {
         Ok(baseline) => Ok(Some(baseline.bytes().to_vec())),
@@ -1180,7 +1195,10 @@ fn observe_python_baseline(root: &Path) -> Result<Option<Vec<u8>>, Failure> {
 #[cfg(all(
     any(unix, windows),
     feature = "python-index-preview",
-    not(all(unix, feature = "python-index-first-record-preview"))
+    not(any(
+        all(unix, feature = "python-index-first-record-preview"),
+        all(windows, feature = "python-index-windows-first-record-proof")
+    ))
 ))]
 fn observe_python_baseline(root: &Path) -> Result<Option<Vec<u8>>, Failure> {
     if optional_baseline(root)?.is_some() {

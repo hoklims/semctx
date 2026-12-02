@@ -52,7 +52,10 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     if !strict_config(&config) {
         return None;
     }
-    #[cfg(all(unix, feature = "python-index-first-record-preview"))]
+    #[cfg(any(
+        all(unix, feature = "python-index-first-record-preview"),
+        all(windows, feature = "python-index-windows-first-record-proof")
+    ))]
     if parsed.flag_bool("record") && !parsed.flags().iter().any(|(name, _)| *name == "workers") {
         return Some(index_and_record(&anchor, parsed.flag_bool("json")));
     }
@@ -94,7 +97,10 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     })
 }
 
-#[cfg(all(unix, feature = "python-index-first-record-preview"))]
+#[cfg(any(
+    all(unix, feature = "python-index-first-record-preview"),
+    all(windows, feature = "python-index-windows-first-record-proof")
+))]
 fn index_and_record(anchor: &FirstIndexWorkspace, json: bool) -> i32 {
     let root = anchor.root_path();
     let before = match capture_recovery_git(root) {
@@ -107,6 +113,9 @@ fn index_and_record(anchor: &FirstIndexWorkspace, json: bool) -> i32 {
         Err(error) => return refuse(&error.to_string()),
     };
     if existing {
+        #[cfg(windows)]
+        return refuse(FIRST_INDEX_LAYOUT_REFUSAL);
+        #[cfg(unix)]
         return match recover_prior(anchor, &before) {
             Ok((payload, verification)) => finish_recovery(root, payload, Ok(verification), json),
             Err(PriorRecoveryError::BeforeRebuild(error)) => refuse(&error.to_string()),
@@ -122,11 +131,10 @@ fn index_and_record(anchor: &FirstIndexWorkspace, json: bool) -> i32 {
         Ok(payload) => payload,
         Err(error) => return refuse(&error.to_string()),
     };
-    let computed = super::verify_clean::record_python_index_verification(
+    let computed = super::verify_clean::record_first_python_index_verification(
         anchor,
         &before,
-        Some(&payload["freshnessSeal"]),
-        None,
+        &payload["freshnessSeal"],
     );
     finish_recovery(root, payload, computed, json)
 }
@@ -145,7 +153,15 @@ pub(crate) fn capture_recovery_git(root: &Path) -> Result<(Value, Vec<u8>), std:
     })
 }
 
-#[cfg(all(unix, feature = "python-index-first-record-preview"))]
+#[cfg(all(windows, feature = "python-index-windows-first-record-proof"))]
+pub(crate) fn capture_recovery_git(root: &Path) -> Result<(Value, Vec<u8>), std::io::Error> {
+    semctx_verification_state_native::capture_recordable_git_observation(root)
+}
+
+#[cfg(any(
+    all(unix, feature = "python-index-first-record-preview"),
+    all(windows, feature = "python-index-windows-first-record-proof")
+))]
 fn finish_recovery(
     root: &Path,
     mut payload: Value,
@@ -194,11 +210,11 @@ fn recover_prior(
         Ok((payload, prior))
     };
     let (payload, prior) = rebuild().map_err(BeforeRebuild)?;
-    let computation = super::verify_clean::record_python_index_verification(
+    let computation = super::verify_clean::record_prior_python_index_verification(
         anchor,
         before,
-        Some(&payload["freshnessSeal"]),
-        Some(&prior),
+        &payload["freshnessSeal"],
+        &prior,
     )
     .map_err(AfterRebuild)?;
     Ok((payload, computation))

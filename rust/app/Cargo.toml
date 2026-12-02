@@ -65,3 +65,4 @@ native-only = ["semctx-index-write/anchored-first"]
 python-index-preview = ["dep:semctx-python-extract", "semctx-index-write/anchored-first"]
 
 python-index-first-record-preview = ["python-index-preview"]
+python-index-windows-first-record-proof = ["python-index-preview"]

@@ -3,9 +3,12 @@ use std::path::Path;
 use semctx_verify_diff::{compute_verified_python_diff, legacy_changed_files};
 use serde_json::{Value, json};
 
-use super::{Format, Outcome, range, render_github_source, render_text_source};
+use super::range;
+#[cfg(unix)]
+use super::{Format, Outcome, render_github_source, render_text_source};
 use crate::index_read;
 
+#[cfg(unix)]
 pub(super) fn verify(
     root: &Path,
     source: Option<(&str, &str)>,
@@ -76,7 +79,7 @@ pub(super) fn verify(
     )
 }
 
-#[cfg(feature = "python-index-first-record-preview")]
+#[cfg(all(unix, feature = "python-index-first-record-preview"))]
 fn verify_replacement(
     root: &Path,
     version: &str,
@@ -114,7 +117,7 @@ fn compute(
     let status = &before.status;
     let calculate = match status["verdict"].as_str() {
         Some("FRESH") => compute_verified_python_diff,
-        #[cfg(feature = "python-index-first-record-preview")]
+        #[cfg(all(unix, feature = "python-index-first-record-preview"))]
         Some("DIRTY_KNOWN") if before.inputs.replacement_patch() == Some(patch) => {
             semctx_verify_diff::compute_verified_python_replacements
         }
@@ -134,6 +137,7 @@ fn compute(
     Ok(calculate(patch, &before.rows, &before.config, &co_changes)?)
 }
 
+#[cfg(unix)]
 fn render(
     report: Value,
     impacted_nodes: usize,
@@ -161,36 +165,43 @@ fn render(
     })
 }
 
-#[cfg(feature = "python-index-first-record-preview")]
+#[cfg(any(
+    all(unix, feature = "python-index-first-record-preview"),
+    all(windows, feature = "python-index-windows-first-record-proof")
+))]
 struct PreparedRecord {
     verification: semctx_verify_diff::LegacyVerification,
     input: String,
 }
 
-#[cfg(feature = "python-index-first-record-preview")]
-pub(crate) fn record_current(
+#[cfg(any(
+    all(unix, feature = "python-index-first-record-preview"),
+    all(windows, feature = "python-index-windows-first-record-proof")
+))]
+pub(crate) fn record_first(
     anchor: &semctx_index_write::FirstIndexWorkspace,
     before: &(Value, Vec<u8>),
-    recovered_seal: Option<&Value>,
-    prior: Option<&semctx_verification_state_native::PriorBaseline>,
+    recovered_seal: &Value,
 ) -> Result<semctx_verify_diff::LegacyVerification, Box<dyn std::error::Error>> {
-    if let Some(prior) = prior {
-        let seal = recovered_seal.ok_or("prior Python recovery requires a rebuilt index seal")?;
-        let prepared = prepare_prior_record(anchor, before, seal, prior)?;
-        anchor.current_workspace()?;
-        semctx_verification_state_native::replace_baseline(
-            anchor.root_path(),
-            prior,
-            &prepared.input,
-        )?;
-        return Ok(prepared.verification);
-    }
-    let prepared = prepare_record(anchor, before, recovered_seal, None)?;
+    let prepared = prepare_record(anchor, before, Some(recovered_seal), None)?;
     publish_prepared(anchor, &prepared.input)?;
     Ok(prepared.verification)
 }
 
-#[cfg(feature = "python-index-first-record-preview")]
+#[cfg(all(unix, feature = "python-index-first-record-preview"))]
+pub(crate) fn record_prior(
+    anchor: &semctx_index_write::FirstIndexWorkspace,
+    before: &(Value, Vec<u8>),
+    recovered_seal: &Value,
+    prior: &semctx_verification_state_native::PriorBaseline,
+) -> Result<semctx_verify_diff::LegacyVerification, Box<dyn std::error::Error>> {
+    let prepared = prepare_prior_record(anchor, before, recovered_seal, prior)?;
+    anchor.current_workspace()?;
+    semctx_verification_state_native::replace_baseline(anchor.root_path(), prior, &prepared.input)?;
+    Ok(prepared.verification)
+}
+
+#[cfg(all(unix, feature = "python-index-first-record-preview"))]
 fn prepare_prior_record(
     anchor: &semctx_index_write::FirstIndexWorkspace,
     before: &(Value, Vec<u8>),
@@ -279,7 +290,7 @@ fn prepare_prior_record(
     })
 }
 
-#[cfg(feature = "python-index-first-record-preview")]
+#[cfg(all(unix, feature = "python-index-first-record-preview"))]
 fn publish_prepared(
     anchor: &semctx_index_write::FirstIndexWorkspace,
     input: &str,
@@ -287,7 +298,18 @@ fn publish_prepared(
     semctx_verification_state_native::publish_first_in_workspace(anchor.current_workspace()?, input)
 }
 
-#[cfg(feature = "python-index-first-record-preview")]
+#[cfg(all(windows, feature = "python-index-windows-first-record-proof"))]
+fn publish_prepared(
+    anchor: &semctx_index_write::FirstIndexWorkspace,
+    input: &str,
+) -> std::io::Result<()> {
+    semctx_verification_state_native::publish_first(anchor.root_path(), input)
+}
+
+#[cfg(any(
+    all(unix, feature = "python-index-first-record-preview"),
+    all(windows, feature = "python-index-windows-first-record-proof")
+))]
 fn prepare_record(
     anchor: &semctx_index_write::FirstIndexWorkspace,
     before: &(Value, Vec<u8>),
@@ -295,6 +317,7 @@ fn prepare_record(
     incumbent: Option<&semctx_verification_state_native::PriorBaseline>,
 ) -> Result<PreparedRecord, Box<dyn std::error::Error>> {
     let root = anchor.root_path();
+    #[cfg(unix)]
     let observe_index = if before.1.is_empty() {
         index_read::observe_python_index
     } else if incumbent.is_some() && recovered_seal.is_none() {
@@ -302,12 +325,24 @@ fn prepare_record(
     } else {
         return Err("first Python evidence requires a clean working tree".into());
     };
+    #[cfg(windows)]
+    let observe_index = {
+        if !before.1.is_empty() || incumbent.is_some() {
+            return Err("first Python evidence requires a clean working tree".into());
+        }
+        index_read::observe_python_index
+    };
     let version = index_read::tool_version().ok_or("missing application version")?;
     let indexed = observe_index(root, &version)?;
+    #[cfg(unix)]
+    if indexed.inputs.replacement_patch().unwrap_or(&[]) != before.1 {
+        return Err(
+            "the Python source or freshly rebuilt index changed before verification".into(),
+        );
+    }
     if indexed.baseline.as_deref()
         != incumbent.map(semctx_verification_state_native::PriorBaseline::bytes)
         || indexed.inputs.git != before.0
-        || indexed.inputs.replacement_patch().unwrap_or(&[]) != before.1
         || recovered_seal.is_some_and(|seal| indexed.status["freshnessSeal"] != *seal)
     {
         return Err(
@@ -324,7 +359,10 @@ fn prepare_record(
     })
 }
 
-#[cfg(feature = "python-index-first-record-preview")]
+#[cfg(any(
+    all(unix, feature = "python-index-first-record-preview"),
+    all(windows, feature = "python-index-windows-first-record-proof")
+))]
 fn finish_record(
     root: &Path,
     before: &(Value, Vec<u8>),
@@ -359,7 +397,7 @@ fn finish_record(
     })
 }
 
-#[cfg(feature = "python-index-first-record-preview")]
+#[cfg(all(unix, feature = "python-index-first-record-preview"))]
 pub(super) fn record_direct(
     anchor: &semctx_index_write::FirstIndexWorkspace,
     display_root: &Path,
