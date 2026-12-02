@@ -6,7 +6,7 @@ rust-version = "1.95"
 publish = false
 
 [features]
-sealed-first-index = ["sealed-reader", "dep:semctx-index-write", "semctx-index-write/anchored-first", "time/formatting"]
+sealed-first-index = ["sealed-reader", "dep:semctx-index-write", "dep:semctx-verify-diff", "semctx-index-write/anchored-first", "time/formatting"]
 sealed-reader = [
   "dep:context-scoring",
   "dep:semctx-canonical",
@@ -33,6 +33,7 @@ semctx-config-projection = { path = "../../config-projection", optional = true }
 semctx-git-observation = { path = "../../git-observation", optional = true }
 semctx-index-publication = { path = "../../index-publication" }
 semctx-index-write = { path = "../../index-write", optional = true }
+semctx-verify-diff = { path = "../../verify-diff", optional = true }
 semctx-index-snapshot = { path = "../../index-snapshot" }
 semctx-markdown-index = { path = "../../markdown-index", optional = true }
 semctx-rust-extract = { path = "..", features = ["pinned-wasm"], optional = true }

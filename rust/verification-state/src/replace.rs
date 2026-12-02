@@ -18,6 +18,10 @@ impl PriorBaseline {
     pub fn bytes(&self) -> &[u8] {
         &self.bytes
     }
+
+    pub fn revalidate(&self, root: &Path) -> io::Result<()> {
+        check_unchanged(root, &self.workspace, self)
+    }
 }
 
 pub fn capture_baseline(root: &Path) -> io::Result<PriorBaseline> {

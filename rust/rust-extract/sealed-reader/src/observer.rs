@@ -7,7 +7,7 @@ mod retained;
 #[path = "first.rs"]
 mod first;
 #[cfg(all(unix, feature = "sealed-first-index"))]
-pub use first::index_first;
+pub use first::{index_first, index_first_record};
 
 use semctx_rust_extract::{RustSource, extract_rust};
 use serde_json::{Value, json};
@@ -466,7 +466,27 @@ pub fn observe_sealed_index(
     validate_capture_time: impl FnOnce(&str) -> bool,
 ) -> Result<Value, Box<dyn Error>> {
     let root = semctx_index_publication::canonical_repository_path(root)?;
-    let snapshot = persisted::open(&root)?;
+    observe_checkpoint(&root, version, validate_capture_time, Baseline::Absent)
+}
+
+#[cfg(all(unix, feature = "sealed-first-index"))]
+pub fn observe_sealed_status(
+    root: &Path,
+    version: &str,
+    validate_capture_time: impl FnOnce(&str) -> bool,
+) -> Result<Value, Failure> {
+    let root = semctx_index_publication::canonical_repository_path(root)?;
+    let baseline = Baseline::capture(&root)?;
+    observe_checkpoint(&root, version, validate_capture_time, baseline)
+}
+
+fn observe_checkpoint(
+    root: &Path,
+    version: &str,
+    validate_capture_time: impl FnOnce(&str) -> bool,
+    baseline: Baseline,
+) -> Result<Value, Failure> {
+    let snapshot = persisted::open(root)?;
     let indexed: semctx_index_publication::IndexedInputs = serde_json::from_str(
         snapshot
             .control_index_snapshot
@@ -476,11 +496,43 @@ pub fn observe_sealed_index(
     if !validate_capture_time(&indexed.captured_at) {
         return Err("unsupported capture timestamp".into());
     }
-    let generation = prepare_generation(&root, &indexed.captured_at, version)?;
-    persisted::matches(snapshot, &generation.projected)?;
-    generation.revalidate(&root)?;
-    persisted::matches(persisted::open(&root)?, &generation.projected)?;
+    let generation = prepare_bound_generation(root, &indexed.captured_at, version, baseline)?;
+    let rows = persisted::bound_rows(snapshot, &generation.projected)?;
+    let after = generation.revalidate(root)?;
+    #[cfg(all(unix, feature = "sealed-first-index"))]
+    generation.verify_baseline(&rows, &after, &indexed.captured_at)?;
+    #[cfg(not(all(unix, feature = "sealed-first-index")))]
+    drop((rows, after));
+    persisted::bound_rows(persisted::open(root)?, &generation.projected)?;
+    generation.baseline.revalidate(root)?;
     Ok(generation.projected["seal"].clone())
+}
+
+enum Baseline {
+    Absent,
+    #[cfg(all(unix, feature = "sealed-first-index"))]
+    Recorded(semctx_verification_state_native::PriorBaseline),
+}
+
+impl Baseline {
+    #[cfg(all(unix, feature = "sealed-first-index"))]
+    fn capture(root: &Path) -> Result<Self, Failure> {
+        if retained::baseline_missing(root) {
+            return Ok(Self::Absent);
+        }
+        Ok(Self::Recorded(
+            semctx_verification_state_native::capture_baseline(root)?,
+        ))
+    }
+
+    fn revalidate(&self, root: &Path) -> Result<(), Failure> {
+        match self {
+            Self::Absent if retained::baseline_missing(root) => Ok(()),
+            Self::Absent => Err("unsupported verification baseline scope".into()),
+            #[cfg(all(unix, feature = "sealed-first-index"))]
+            Self::Recorded(prior) => Ok(prior.revalidate(root)?),
+        }
+    }
 }
 
 struct PreparedGeneration {
@@ -489,10 +541,43 @@ struct PreparedGeneration {
     layout: SourceLayout,
     git: retained::CleanGit,
     projected: Value,
+    baseline: Baseline,
 }
 
 impl PreparedGeneration {
-    fn revalidate(&self, root: &Path) -> Result<(), Failure> {
+    #[cfg(all(unix, feature = "sealed-first-index"))]
+    fn verify_baseline(
+        &self,
+        rows: &Value,
+        after: &retained::CleanGit,
+        time: &str,
+    ) -> Result<(), Failure> {
+        let Baseline::Recorded(prior) = &self.baseline else {
+            return Ok(());
+        };
+        if self.projected["rows"]["unresolvedReferences"] != json!([]) {
+            return Err("unsupported authored reference scope".into());
+        }
+        let git = self.git.state();
+        let head = git["headCommit"].as_str().ok_or("missing verified head")?;
+        let source = semctx_verification_state_native::fingerprint_verification_source(head, b"");
+        let report = semctx_verify_diff::compute_globs_v2_clean_diff(b"", rows, &self.config)?;
+        let input = json!({
+            "before": git, "after": after.state(), "analyzedSourceHash": source,
+            "verdict": report["verdict"], "recordedAt": time,
+        });
+        if semctx_verification_state_native::verification_state_bytes(&input.to_string())?
+            != prior.bytes()
+        {
+            return Err(
+                "verification baseline differs from independently verified generation".into(),
+            );
+        }
+        Ok(())
+    }
+
+    fn revalidate(&self, root: &Path) -> Result<retained::CleanGit, Failure> {
+        self.baseline.revalidate(root)?;
         let git = retained::observe(root, &self.files)?;
         let files = collect(root, self.layout)?;
         let (config, layout) = config(root)?;
@@ -500,22 +585,33 @@ impl PreparedGeneration {
             || files != self.files
             || config != self.config
             || layout != self.layout
-            || !retained::baseline_missing(root)
             || semctx_index_publication::observe_empty_model(root)
                 .map_err(|_| "unsupported semantic inputs")?
                 != self.projected["seal"]["semanticModelHash"]
         {
             return Err("retained projection inputs changed during observation".into());
         }
-        Ok(())
+        self.baseline.revalidate(root)?;
+        Ok(git)
     }
 }
 
+#[cfg(all(unix, feature = "sealed-first-index"))]
 fn prepare_generation(
     root: &Path,
     time: &str,
     version: &str,
 ) -> Result<PreparedGeneration, Failure> {
+    prepare_bound_generation(root, time, version, Baseline::Absent)
+}
+
+fn prepare_bound_generation(
+    root: &Path,
+    time: &str,
+    version: &str,
+    baseline: Baseline,
+) -> Result<PreparedGeneration, Failure> {
+    baseline.revalidate(root)?;
     let (config, layout) = config(root)?;
     let files = collect(root, layout)?;
     let git = retained::observe(root, &files)?;
@@ -540,5 +636,24 @@ fn prepare_generation(
         layout,
         git,
         projected,
+        baseline,
     })
+}
+
+#[cfg(all(unix, feature = "sealed-first-index"))]
+fn capture_empty_recovery_inputs(root: &Path) -> Result<String, Failure> {
+    let semantic = semctx_index_publication::observe_empty_model(root)
+        .map_err(|error| format!("{error:?}"))?;
+    if !retained::baseline_missing(root) {
+        return Err("unsupported verification baseline scope".into());
+    }
+    let baseline = semctx_canonical::digest_canonical(
+        &json!({"kind":"verification_baseline_observation_v1","status":"missing","bytes":null}),
+    )?;
+    let lifecycle = semctx_canonical::digest_canonical(
+        &json!({"pointer":{"state":"missing","diagnostics":[]},"baseline":baseline}),
+    )?;
+    Ok(semctx_canonical::digest_canonical(
+        &json!({"semanticModelHash":semantic,"lifecycleInputHash":lifecycle}),
+    )?)
 }

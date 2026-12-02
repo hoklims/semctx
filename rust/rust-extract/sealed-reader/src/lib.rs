@@ -11,4 +11,4 @@ pub use observer::observe_sealed_index;
 type Failure = Box<dyn std::error::Error>;
 
 #[cfg(all(unix, feature = "sealed-first-index"))]
-pub use observer::index_first;
+pub use observer::{index_first, index_first_record, observe_sealed_status};

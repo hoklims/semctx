@@ -405,6 +405,12 @@ pub(crate) struct CleanGit {
     head: String,
 }
 
+#[cfg(all(unix, feature = "sealed-first-index"))]
+impl CleanGit {
+    pub(super) fn state(&self) -> &Value {
+        &self.state
+    }
+}
 pub(crate) fn baseline_missing(root: &Path) -> bool {
     root.join(".semctx/verification-state.json")
         .symlink_metadata()
@@ -471,9 +477,6 @@ fn verify_head_blobs(
 }
 
 pub(crate) fn observe(root: &Path, files: &BTreeMap<String, String>) -> Result<CleanGit, Failure> {
-    if !baseline_missing(root) {
-        return Err("unsupported verification baseline scope".into());
-    }
     ordinary_index_paths(root, files)?;
     let state = semctx_verification_state_native::capture_clean_git_state(root)?;
     let head = frame(&state, "headCommit")?;

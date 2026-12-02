@@ -1,0 +1,184 @@
+import assert from "node:assert/strict";
+import { Database } from "bun:sqlite";
+import { createHash } from "node:crypto";
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { z } from "../../../../packages/core/node_modules/zod";
+
+const project = process.env.SEMCTX_ORIGINAL_CHECKOUT;
+const fixtureRoot = process.env.SEMCTX_WITNESS_FIXTURE_ROOT;
+const [variant, candidate] = process.argv.slice(2);
+assert.ok(project && fixtureRoot && (variant === "direct" || variant === "rust-only"));
+const rustOnly = variant === "rust-only";
+const sandbox = join(fixtureRoot, variant);
+const root=join(sandbox,"fixture");
+const gitOnly=join(sandbox,"git-only");
+const git=Bun.which("git");
+assert.ok(git);
+const cli=resolve(project,"apps/cli/src/index.ts");
+const {createGlobSelectionConfig}=await import(join(project,"packages/core/src/index.ts")) as typeof import("@semantic-context/core");
+const {initWorkspace}=await import(join(project,"packages/repository-store/src/index.ts")) as typeof import("@semantic-context/repository-store");
+assert.equal(Bun.version,"1.4.3");
+rmSync(sandbox,{recursive:true,force:true});
+mkdirSync(root,{recursive:true});
+mkdirSync(gitOnly);
+symlinkSync(git,join(gitOnly,"git"));
+const write=(relative:string,text:string)=>{
+ const target=join(root,relative);
+ mkdirSync(dirname(target),{recursive:true});
+ writeFileSync(target,text);
+};
+function run(command:string, args:string[], env=process.env) {
+ const result=Bun.spawnSync([command,...args],{cwd:root,env:{
+  ...env,NO_COLOR:"1",GIT_AUTHOR_DATE:"2026-01-03T04:05:06Z",GIT_COMMITTER_DATE:"2026-01-03T04:05:06Z",
+ },stdout:"pipe",stderr:"pipe"});
+ assert.equal(result.exitCode,0,result.stderr.toString());
+ return result.stdout.toString();
+}
+write(".gitignore",".semctx/\ntarget/\n");
+write("Cargo.toml",'[package]\nname = "ledger"\nversion = "0.1.0"\nedition = "2024"\n');
+write("src/lib.rs", "// café 🐙\r\npub struct Ledger(pub u64);\r\npub fn amount() -> u64 { 1 }\r\n");
+if (!rustOnly) {
+ write("src/unowned.rs","pub fn not_a_member() {}\n");
+ write("docs/use.mdx","# Use\n\n## Balance\n<Badge />\n");
+ write("docs/policy.md","# Policy\n");
+}
+run(git,["init","-q"]);
+run(git,["config","core.autocrlf","false"]);
+run(git,["add","-f",".gitignore","Cargo.toml","src",...(rustOnly ? [] : ["docs"])]);
+run(git,["-c","user.name=Fixture","-c","user.email=fixture@example.test","-c","commit.gpgsign=false","commit","-qm","single crate"]);
+initWorkspace(root, {
+ ...createGlobSelectionConfig(root),
+ include: rustOnly ? ["src/**/*.rs"] : ["src/**/*.rs", "docs/**/*.md", "docs/**/*.mdx"],
+ exclude:["**/target/**"],
+ languages: rustOnly ? {rust:"on"} : {rust:"on",markdown:"on"},
+});
+
+assert.ok(candidate);
+const binary = candidate;
+const db = join(root,".semctx/semctx.db");
+const state = join(root,".semctx/verification-state.json");
+const config = join(root,".semctx/config.json");
+const originalConfig = readFileSync(config);
+const gitCommand = join(gitOnly,"git");
+function native() {
+ return Bun.spawnSync([binary,"index","--record","--json","--rust-index-preview","--root",root],
+  {cwd:root,env:{...process.env,PATH:gitOnly,NO_COLOR:"1"},stdout:"pipe",stderr:"pipe"});
+}
+function inventory(directory: string): Array<[string, number, string]> {
+ return readdirSync(directory).sort().flatMap(name => {
+  const path = join(directory, name);
+  const meta = lstatSync(path);
+  if (meta.isDirectory()) return [[path, meta.mode, "directory"], ...inventory(path)];
+  const content = meta.isSymbolicLink() ? readlinkSync(path)
+   : createHash("sha256").update(readFileSync(path)).digest("hex");
+  return [[path, meta.mode, content]];
+ });
+}
+function databaseRows(path: string) {
+ const db = new Database(path, { readonly: true });
+ try {
+  return ["meta","nodes","edges","evidence","claims"].map(table =>
+   db.query("SELECT * FROM " + table + " ORDER BY " + (table === "meta" ? "key" : "id")).all(),
+  );
+ } finally { db.close(); }
+}
+const initial = inventory(root);
+const marker = join(sandbox, "post-index-race");
+const poisonTool = join(sandbox, "poison.ts");
+writeFileSync(poisonTool, [
+ 'import { Database } from "bun:sqlite";',
+ 'const db = new Database(".semctx/semctx.db");',
+ "db.run(\"UPDATE nodes SET name = 'tampered' WHERE kind = 'type'\");",
+ 'db.run("PRAGMA journal_mode=DELETE");',
+ 'db.close();',
+].join("\n"));
+const races = [
+ ["printf '%s' '{}' > .semctx/config.json","config"],
+ ["printf '%s' 'incumbent' > .semctx/verification-state.json","baseline"],
+ [JSON.stringify(process.execPath) + " " + JSON.stringify(poisonTool),"graph"],
+] as const;
+for (const [effect, kind] of races) {
+ const instructions = [
+  "#!/bin/sh",
+  'if [ -f .semctx/semctx.db ] && [ ! -f ../post-index-race ]; then',
+  ' case " $* " in',
+  ' *" --unified=0 "*)',
+  '  count=0',
+  '  if [ -f ../post-index-analysis ]; then read count < ../post-index-analysis; fi',
+  '  count=$((count + 1))',
+  '  printf "%s\n" "$count" > ../post-index-analysis',
+  '  if [ "$count" -eq 3 ]; then',
+  '   printf called > ../post-index-race',
+  "   " + effect,
+  "  fi",
+  "  ;;",
+  " esac",
+  "fi",
+  'exec ' + JSON.stringify(git) + ' "$@"',
+ ].join("\n") + "\n";
+ rmSync(gitCommand);
+ writeFileSync(gitCommand,instructions,{mode:0o755});
+ const result = native();
+ assert.equal(result.exitCode,1,result.stderr.toString());
+ assert.equal(result.stdout.toString(),"");
+ assert.match(result.stderr.toString(),/index rebuilt but evidence was not recorded/);
+ assert.equal(readFileSync(marker,"utf8"),"called");
+ assert.ok(existsSync(db));
+ if (kind === "baseline") {
+  assert.equal(readFileSync(state,"utf8"),"incumbent");
+  rmSync(state);
+ } else {
+  assert.equal(existsSync(state),false);
+ }
+ if (kind === "graph") {
+  const poisoned = new Database(db,{readonly:true});
+  assert.ok(poisoned.query("SELECT id FROM nodes WHERE name = 'tampered'").get());
+  poisoned.close();
+ }
+ if (kind === "config") {
+  assert.equal(readFileSync(config,"utf8"),"{}");
+  writeFileSync(config,originalConfig);
+ }
+ rmSync(db);
+ rmSync(marker);
+ rmSync(join(sandbox, "post-index-analysis"));
+ rmSync(gitCommand);
+ symlinkSync(git,gitCommand);
+ assert.deepEqual(inventory(root),initial);
+}
+const result = native();
+assert.equal(result.exitCode,0,result.stderr.toString());
+assert.equal(result.stderr.toString(),"");
+assert.deepEqual(inventory(root).filter(([filename]) => filename !== db && filename !== state),initial);
+const rawState = readFileSync(state,"utf8");
+const nativeRows = databaseRows(db);
+assert.equal(nativeRows[0]?.length,10);
+const report: unknown = JSON.parse(result.stdout.toString());
+const recorded = z.object({freshnessSeal:z.object({indexedAt:z.string()})}).parse(report);
+const beforeRead = inventory(root);
+const read = Bun.spawnSync([binary,"status","--json","--rust-index-preview","--root",root],
+ {cwd:root,env:{...process.env,PATH:gitOnly},stdout:"pipe",stderr:"pipe"});
+assert.equal(read.exitCode,0,read.stderr.toString());
+assert.equal(read.stderr.toString(),"");
+const referenceStatus = run(process.execPath,[cli,"status","--json"]);
+assert.equal(read.stdout.toString(),referenceStatus);
+assert.equal(z.object({verdict:z.string()}).parse(JSON.parse(referenceStatus)).verdict,"FRESH");
+assert.deepEqual(inventory(root),beforeRead);
+const complete = inventory(root);
+const repeated = native();
+assert.equal(repeated.exitCode,1,repeated.stderr.toString());
+assert.equal(repeated.stdout.toString(),"");
+assert.deepEqual(inventory(root),complete);
+rmSync(state);
+rmSync(db);
+const bun = Bun.spawnSync([process.execPath, "--preload", join(import.meta.dir,"clock.mjs"), cli, "index", "--record", "--json"], {
+  cwd:root,env:{...process.env,SEMCTX_FIXTURE_CAPTURED_AT:recorded.freshnessSeal.indexedAt,NO_COLOR:"1"},stdout:"pipe",stderr:"pipe",
+});
+assert.equal(bun.exitCode,0,bun.stderr.toString());
+assert.deepEqual(report,JSON.parse(bun.stdout.toString()));
+assert.equal(readFileSync(state,"utf8"),rawState);
+assert.deepEqual(databaseRows(db),nativeRows);
+const reference = z.object({verification:z.object({report:z.unknown()})}).parse(JSON.parse(bun.stdout.toString()));
+console.log(JSON.stringify({fixture:variant,bunReport:reference.verification.report,rawState,nativeRows,
+ readback:"FRESH matches Bun with no effects"}));

@@ -21,6 +21,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     }
     let valid_flags = parsed.flags().iter().all(|(name, value)| match *name {
         "json" | "rust-index-preview" => *value == FlagValue::Present,
+        "record" => command == "index" && *value == FlagValue::Present,
         "root" => value
             .as_str()
             .is_some_and(|root| !root.is_empty() && !root.starts_with('-')),
@@ -35,7 +36,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
         let usage = if command == "status" {
             "status --rust-index-preview [--json] [--root <path>]"
         } else {
-            "index --json --rust-index-preview [--root <path>]"
+            "index --json --rust-index-preview [--record] [--root <path>]"
         };
         eprintln!("semctx: expected {usage}");
         return Some(2);
@@ -48,22 +49,29 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     if command == "status" {
         return Some(status(root, &version, as_json));
     }
-    Some(
-        match semctx_rust_markdown_observe::index_first(root, &version) {
-            Ok(payload) => {
-                println!("{payload:#}");
+    let result = if parsed.flag_bool("record") {
+        semctx_rust_markdown_observe::index_first_record(root, &version)
+    } else {
+        semctx_rust_markdown_observe::index_first(root, &version)
+    };
+    Some(match result {
+        Ok(payload) => {
+            println!("{payload:#}");
+            if payload["verification"]["report"]["verdict"] == "BLOCK" {
+                3
+            } else {
                 0
             }
-            Err(error) => {
-                eprintln!("semctx: Rust index preview: {error}");
-                1
-            }
-        },
-    )
+        }
+        Err(error) => {
+            eprintln!("semctx: Rust index preview: {error}");
+            1
+        }
+    })
 }
 
 fn status(root: &Path, version: &str, as_json: bool) -> i32 {
-    let seal = match semctx_rust_markdown_observe::observe_sealed_index(
+    let seal = match semctx_rust_markdown_observe::observe_sealed_status(
         root,
         version,
         index_read::canonical_recorded_time,

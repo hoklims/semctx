@@ -973,6 +973,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "semctx-co-change"
+version = "0.1.0"
+
+[[package]]
 name = "semctx-config-projection"
 version = "0.1.0"
 dependencies = [
@@ -1071,6 +1075,7 @@ dependencies = [
  "semctx-markdown-index",
  "semctx-rust-extract",
  "semctx-verification-state-native",
+ "semctx-verify-diff",
  "semver",
  "serde_json",
  "sha2",
@@ -1094,6 +1099,16 @@ dependencies = [
  "tempfile",
  "time",
  "windows-sys",
+]
+
+[[package]]
+name = "semctx-verify-diff"
+version = "0.1.0"
+dependencies = [
+ "semctx-co-change",
+ "semctx-observed-diff",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

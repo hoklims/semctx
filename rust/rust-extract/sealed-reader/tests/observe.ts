@@ -176,7 +176,7 @@ if (mode === "first" || mode === "app-first") {
  rmSync(gitCommand);
  symlinkSync(git, gitCommand);
  if (mode === "app-first") {
-  refuses([...nativeArgs, "--record"], /expected index/, 2);
+  refuses([...nativeArgs, "--record", "--record"], /expected index/, 2);
   refuses([...nativeArgs, "--workers", "1"], /expected index/, 2);
   refuses([...nativeArgs, "--json"], /expected index/, 2);
   refuses(nativeArgs.filter(arg => arg !== "--json"), /expected index/, 2);
@@ -259,10 +259,91 @@ if (mode === "first" || mode === "app-first") {
    assert.equal(outputs[ordinal], run(process.execPath, [cli, "status", ...flags]));
    assert.deepEqual(inventory(root), snapshot);
   }
-  run(process.execPath, [cli, "verify", "diff", "--record", "--json"]);
-  assert.equal(z.object({version:z.literal(3)}).parse(JSON.parse(readFileSync(baseline,"utf8"))).version, 3);
-  refuses([...statusArgs, "--json"], /unsupported verification baseline scope/);
+  const recordedState = z.object({version:z.literal(3),recordedAt:z.string(),headCommit:z.string(),verdict:z.string()}).passthrough();
+  const fixedClock = { ...process.env, SEMCTX_FIXTURE_CAPTURED_AT: "2026-01-03T04:05:06.789Z" };
+  run(process.execPath, ["--preload",join(import.meta.dir,"clock.mjs"),cli,"verify","diff","--record","--json"],
+   {...fixedClock, SEMCTX_FIXTURE_CAPTURED_AT: new Date(Date.parse(timestamp) + 1_000).toISOString()});
+  assert.notEqual(recordedState.parse(JSON.parse(readFileSync(baseline,"utf8"))).recordedAt, timestamp);
+  refuses([...statusArgs, "--json"], /differs from independently verified generation/);
   rmSync(baseline);
+  if (variant === "direct" || variant === "rust-only") {
+   const statusParities = () => {
+    const beforeRead = inventory(root);
+    for (const flags of [[], ["--json"]]) {
+     const native = execute([...statusArgs, ...flags]);
+     assert.equal(native.exitCode, 0, native.stderr.toString());
+     assert.equal(native.stderr.toString(), "");
+     assert.equal(native.stdout.toString(), run(process.execPath, [cli, "status", ...flags]));
+     assert.deepEqual(inventory(root), beforeRead);
+    }
+   };
+   rmSync(db);
+   run(process.execPath, ["--preload",join(import.meta.dir,"clock.mjs"),cli,"index","--record","--json"], fixedClock);
+   const bunEvidence = readFileSync(baseline);
+   assert.equal(recordedState.parse(JSON.parse(bunEvidence.toString())).recordedAt, fixedClock.SEMCTX_FIXTURE_CAPTURED_AT);
+   statusParities();
+   writeFileSync(baseline, "{");
+   refuses([...statusArgs, "--json"]);
+   writeFileSync(baseline, bunEvidence);
+   const mismatched = recordedState.parse(JSON.parse(bunEvidence.toString()));
+   writeFileSync(baseline, JSON.stringify({...mismatched, verdict: "WARN"}, null, 2) + "\n");
+   refuses([...statusArgs, "--json"], /differs from independently verified generation/);
+   rmSync(baseline);
+   const outside = join(sandbox, "baseline-link-target");
+   writeFileSync(outside, bunEvidence);
+   symlinkSync(outside, baseline);
+   refuses([...statusArgs, "--json"]);
+   assert.deepEqual(readFileSync(outside), bunEvidence);
+   rmSync(baseline);
+   writeFileSync(baseline, bunEvidence);
+   const replacementMarker = join(sandbox, "baseline-race");
+   const replaceDuringRead = [
+    "#!/bin/sh",
+    'case " $* " in',
+    ' *" ls-files -v -z ")',
+    '  if [ -f ../baseline-race ]; then',
+    '   /bin/cp .semctx/verification-state.json ../incumbent',
+    '   /bin/mv ../incumbent .semctx/verification-state.json',
+    "   printf '%s' 'replaced' > ../baseline-race",
+    "  else",
+    "   printf '%s' 'seen' > ../baseline-race",
+    "  fi",
+    "  ;;",
+    "esac",
+    'exec ' + JSON.stringify(git) + ' "$@"',
+   ].join("\n") + "\n";
+   rmSync(gitCommand);
+   writeFileSync(gitCommand, replaceDuringRead, {mode:0o755});
+   refuses([...statusArgs, "--json"], /prior verification baseline changed/);
+   assert.equal(readFileSync(replacementMarker, "utf8"), "replaced");
+   rmSync(gitCommand);
+   symlinkSync(git, gitCommand);
+
+   const nativeRecord = [...nativeArgs, "--record"];
+   rmSync(db);
+   rmSync(baseline);
+   const recorded = execute(nativeRecord);
+   assert.equal(recorded.exitCode, 0, recorded.stderr.toString());
+   assert.equal(recorded.stderr.toString(), "");
+   const nativeEvidence = readFileSync(baseline);
+   statusParities();
+
+   const nativeDb = readFileSync(db);
+   const originalHead = run(git, ["rev-parse","HEAD"]).trim();
+   rmSync(db);
+   rmSync(baseline);
+   run(git, ["-c","user.name=Fixture","-c","user.email=fixture@example.test",
+    "-c","commit.gpgsign=false","commit","--allow-empty","-qm","foreign generation"]);
+   run(process.execPath, ["--preload",join(import.meta.dir,"clock.mjs"),cli,"index","--record","--json"],
+    {...fixedClock, SEMCTX_FIXTURE_CAPTURED_AT: recordedState.parse(JSON.parse(nativeEvidence.toString())).recordedAt});
+   assert.notEqual(recordedState.parse(JSON.parse(readFileSync(baseline,"utf8"))).headCommit, originalHead);
+   run(git, ["reset","--hard",originalHead]);
+   writeFileSync(db, nativeDb);
+   refuses([...statusArgs, "--json"], /differs from independently verified generation/);
+   writeFileSync(baseline, nativeEvidence);
+   statusParities();
+   rmSync(baseline);
+  }
  }
  rmSync(db);
  if (moduleFolder) {

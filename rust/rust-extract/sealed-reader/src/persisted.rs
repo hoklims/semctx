@@ -10,7 +10,10 @@ pub(super) fn open(root: &Path) -> Result<IndexHealthSnapshot, Failure> {
         .map_err(|error| format!("cannot read checkpointed index: {error:?}").into())
 }
 
-pub(super) fn matches(snapshot: IndexHealthSnapshot, projected: &Value) -> Result<(), Failure> {
+pub(super) fn bound_rows(
+    snapshot: IndexHealthSnapshot,
+    projected: &Value,
+) -> Result<Value, Failure> {
     if snapshot.attestation_index.is_some() {
         return Err("unsupported persisted attestation index".into());
     }
@@ -39,12 +42,12 @@ pub(super) fn matches(snapshot: IndexHealthSnapshot, projected: &Value) -> Resul
     if projected["seal"]["repositoryGraphHash"] != observed_hash {
         return Err("persisted repository graph does not match the retained projection".into());
     }
-    Ok(())
+    Ok(observed)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Failure, matches, open};
+    use super::{Failure, bound_rows, open};
     use semctx_index_publication::repository_facts_hash;
     use semctx_index_write::{IndexSnapshot, write_initial_index};
     use serde_json::{Value, json};
@@ -98,7 +101,7 @@ mod tests {
         let (root, projection) = fixture()?;
         let database = root.path().join(".semctx/semctx.db");
         let before = fs::read(&database)?;
-        matches(open(root.path())?, &projection)?;
+        bound_rows(open(root.path())?, &projection)?;
         assert_eq!(fs::read(database)?, before);
         for sidecar in ["semctx.db-wal", "semctx.db-shm", "semctx.db-journal"] {
             assert!(!root.path().join(".semctx").join(sidecar).exists());
@@ -118,14 +121,14 @@ mod tests {
         db.pragma_update(None, "journal_mode", "DELETE")?;
         drop(db);
         let before = fs::read(database)?;
-        let graph_error = matches(open(root.path())?, &projection).unwrap_err();
+        let graph_error = bound_rows(open(root.path())?, &projection).unwrap_err();
         assert_eq!(
             graph_error.to_string(),
             "persisted repository graph does not match the retained projection"
         );
         let mut changed_binding = projection.clone();
         changed_binding["metadata"]["control_index_snapshot_v1"] = json!("{\"changed\":true}");
-        let binding_error = matches(open(root.path())?, &changed_binding).unwrap_err();
+        let binding_error = bound_rows(open(root.path())?, &changed_binding).unwrap_err();
         assert_eq!(
             binding_error.to_string(),
             "persisted binding mismatch: control_index_snapshot_v1"

@@ -1,4 +1,6 @@
-use super::{Failure, prepare_generation};
+use super::{
+    Failure, PreparedGeneration, capture_empty_recovery_inputs, persisted, prepare_generation,
+};
 use semctx_index_write::{FirstIndexWorkspace, IndexSnapshot, SCHEMA_VERSION};
 use serde_json::{Map, Value, json};
 use std::fs;
@@ -30,7 +32,14 @@ fn layout(root: &Path, staging: Option<&Path>) -> Result<(), Failure> {
     Ok(())
 }
 
-pub fn index_first(root: &Path, version: &str) -> Result<Value, Failure> {
+struct FirstIndex {
+    anchor: FirstIndexWorkspace,
+    generation: PreparedGeneration,
+    timestamp: String,
+    payload: Value,
+}
+
+fn publish_index(root: &Path, version: &str) -> Result<FirstIndex, Failure> {
     if SCHEMA_VERSION != "1" {
         return Err("unsupported SQLite store schema".into());
     }
@@ -42,7 +51,7 @@ pub fn index_first(root: &Path, version: &str) -> Result<Value, Failure> {
     ))?;
     let generation = prepare_generation(root, &timestamp, version)?;
     let rows = &generation.projected["rows"];
-    let report = report(rows, &generation.projected["seal"])?;
+    let payload = report(rows, &generation.projected["seal"])?;
     let mut snapshot = rows.clone();
     snapshot["metadata"] = generation.projected["metadata"].clone();
     let snapshot: IndexSnapshot = serde_json::from_value(snapshot)?;
@@ -50,6 +59,82 @@ pub fn index_first(root: &Path, version: &str) -> Result<Value, Failure> {
         generation.revalidate(root)?;
         layout(root, Some(staging))
     })?;
+    Ok(FirstIndex {
+        anchor,
+        generation,
+        timestamp,
+        payload,
+    })
+}
+
+pub fn index_first(root: &Path, version: &str) -> Result<Value, Failure> {
+    Ok(publish_index(root, version)?.payload)
+}
+
+pub fn index_first_record(root: &Path, version: &str) -> Result<Value, Failure> {
+    let mut index = publish_index(root, version)?;
+    let report = verify_and_record(&index)
+        .map_err(|error| format!("index rebuilt but evidence was not recorded: {error}"))?;
+    index.payload["verification"] = json!({"recorded":true,"report":report});
+    Ok(index.payload)
+}
+
+fn verify_and_record(index: &FirstIndex) -> Result<Value, Failure> {
+    let root = index.anchor.root_path();
+    let generation = &index.generation;
+    let database = root.join(".semctx/semctx.db");
+    generation.revalidate(root)?;
+    layout(root, Some(&database))?;
+    let rows = persisted::bound_rows(persisted::open(root)?, &generation.projected)?;
+    let source_before = generation.git.state();
+    let head = source_before["headCommit"]
+        .as_str()
+        .ok_or("missing verified head")?;
+    let analyzed = semctx_git_observation::git_object_output(
+        root,
+        &[
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "diff.autoRefreshIndex=false",
+            "diff",
+            "--relative",
+            "--unified=0",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            head,
+            "--",
+        ],
+        1024 * 1024,
+    )?;
+    if !analyzed.status.success() || !analyzed.stderr.is_empty() || !analyzed.stdout.is_empty() {
+        return Err("unsupported nonempty or unbound verification diff".into());
+    }
+    let source =
+        semctx_verification_state_native::fingerprint_verification_source(head, &analyzed.stdout);
+    if generation.projected["rows"]["unresolvedReferences"] != json!([]) {
+        return Err("unsupported authored reference scope".into());
+    }
+    let lifecycle = capture_empty_recovery_inputs(root)?;
+    let report = semctx_verify_diff::compute_globs_v2_clean_diff(
+        &analyzed.stdout,
+        &rows,
+        &generation.config,
+    )?;
+    let after = semctx_verification_state_native::capture_clean_git_state(root)?;
+    generation.revalidate(root)?;
+    if capture_empty_recovery_inputs(root)? != lifecycle {
+        return Err("semantic inputs changed during verification".into());
+    }
+    layout(root, Some(&database))?;
+    persisted::bound_rows(persisted::open(root)?, &generation.projected)?;
+    let state = json!({
+        "before":source_before,"after":after,"analyzedSourceHash":source,"recordedAt":index.timestamp,
+        "verdict":report["verdict"]
+    });
+    let workspace = index.anchor.current_workspace()?;
+    semctx_verification_state_native::publish_first_in_workspace(workspace, &state.to_string())?;
     Ok(report)
 }
 

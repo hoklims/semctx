@@ -15,7 +15,7 @@ fn rust_first_index_refuses_flags_outside_its_explicit_preview() -> io::Result<(
     for args in [
         vec!["index", "--rust-index-preview"],
         vec!["index", "--rust-index-preview", "--json=true"],
-        vec!["index", "--rust-index-preview", "--json", "--record"],
+        vec!["index", "--rust-index-preview", "--json", "--record=false"],
         vec!["index", "--rust-index-preview", "--json", "--workers", "1"],
         vec!["index", "--rust-index-preview", "--json", "--json"],
         vec!["index", "--rust-index-preview=false", "--json"],
@@ -30,7 +30,7 @@ fn rust_first_index_refuses_flags_outside_its_explicit_preview() -> io::Result<(
         assert!(output.stdout.is_empty());
         assert_eq!(
             String::from_utf8_lossy(&output.stderr).trim_end(),
-            "semctx: expected index --json --rust-index-preview [--root <path>]",
+            "semctx: expected index --json --rust-index-preview [--record] [--root <path>]",
         );
         assert_eq!(fs::read(&config)?, b"sentinel");
         assert_eq!(fs::read_dir(&workspace)?.count(), 1);

@@ -317,6 +317,28 @@ pub fn compute_legacy_diff(
     )
 }
 
+pub fn compute_globs_v2_clean_diff(
+    patch: &[u8],
+    rows: &Value,
+    config: &Value,
+) -> Result<Value, VerifyDiffError> {
+    if !patch.is_empty() {
+        return Err(VerifyDiffError::UnsupportedPatch);
+    }
+    if config["selectionMode"] != "globs-v1" || config.get("analysisProfile").is_some() {
+        return Err(VerifyDiffError::UnsupportedConfig);
+    }
+    Ok(compute_legacy(
+        patch,
+        rows,
+        config,
+        &[],
+        Source::WorkingTree,
+        ConfigScope::CleanGlobsV2,
+    )?
+    .report)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Source<'a> {
     WorkingTree,
@@ -345,6 +367,7 @@ pub fn compute_legacy_additive_range(
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ConfigScope {
+    CleanGlobsV2,
     Legacy,
     VerifiedPython,
 }
@@ -587,6 +610,7 @@ fn compute_legacy(
     let config = Config::deserialize(config).map_err(|_| VerifyDiffError::UnsupportedConfig)?;
     let valid_config = match config_scope {
         ConfigScope::Legacy => config.version == 1,
+        ConfigScope::CleanGlobsV2 => config.version == 2,
         ConfigScope::VerifiedPython => config.version == 2 && config.blocking_rules.is_empty(),
     };
     if !valid_config
