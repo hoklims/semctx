@@ -99,36 +99,113 @@ pub(crate) fn mcp_slice(root: &Path, arguments: &Value) -> Option<Value> {
         claim: arguments["claimRef"].as_str(),
         limit: arguments.get("maxNodes").and_then(mcp_max_nodes),
     };
-    let slice = compute(&load(root)?, &scope);
+    let observed = match ObservedModel::read(root) {
+        Ok(model) => model,
+        Err(error) => return error.report(),
+    };
+    let slice = compute(&observed.model, &scope);
     let capsule = render(&slice, true);
-    Some(json!({"slice": slice, "capsule": capsule}))
+    observed
+        .still_matches(root)
+        .then(|| json!({"slice": slice, "capsule": capsule}))
 }
 
-pub(crate) fn load(root: &Path) -> Option<Model> {
-    let mut model = Model::default();
-    source_tree::visit(root, |file, source| {
-        let lines: Vec<_> = source
-            .replace("\r\n", "\n")
-            .split('\n')
-            .map(str::to_owned)
-            .collect();
-        let scanned = scan_semantic_blocks(&lines, file, &[]);
-        if !scanned["diagnostics"].as_array()?.is_empty() {
-            return None;
+pub(crate) enum ModelError {
+    Unsupported,
+    InvalidActive,
+}
+
+impl ModelError {
+    pub(crate) fn report(&self) -> Option<Value> {
+        match self {
+            Self::Unsupported => None,
+            Self::InvalidActive => Some(json!({"readinessError":"CONFIG_INVALID"})),
         }
-        for block in scanned["blocks"].as_array()? {
-            let item = declaration(block, file)?;
-            let id = string(&item, "id").to_owned();
-            let collection = if block["kind"] == "change" {
-                &mut model.changes
-            } else {
-                &mut model.nodes
+    }
+}
+
+pub(crate) struct ObservedModel {
+    pub(crate) model: Model,
+    inputs: source_tree::ModelInputs,
+}
+
+impl ObservedModel {
+    pub(crate) fn read(root: &Path) -> Result<Self, ModelError> {
+        let inputs = source_tree::capture(root).map_err(|error| match error {
+            source_tree::CaptureError::Unsupported => ModelError::Unsupported,
+            source_tree::CaptureError::InvalidActiveEntry => ModelError::InvalidActive,
+        })?;
+        let mut model = Model::default();
+        for (file, source) in &inputs.versioned {
+            load_document(&mut model, file, source).ok_or(ModelError::Unsupported)?;
+        }
+        if model
+            .nodes
+            .values()
+            .chain(model.changes.values())
+            .any(has_empty_link)
+        {
+            return Err(ModelError::Unsupported);
+        }
+        if let Some(source) = &inputs.active {
+            let declarations = parse_document("working/active-change.sem", source)
+                .ok_or(ModelError::Unsupported)?;
+            let [(true, change)] = declarations.as_slice() else {
+                return Err(ModelError::InvalidActive);
             };
-            collection.insert(id, item);
+            if has_empty_link(change) {
+                return Err(ModelError::InvalidActive);
+            }
+            model
+                .changes
+                .insert(string(change, "id").to_owned(), change.clone());
         }
-        Some(())
-    })?;
+        Ok(Self { model, inputs })
+    }
+
+    pub(crate) fn still_matches(&self, root: &Path) -> bool {
+        source_tree::capture(root).ok().as_ref() == Some(&self.inputs)
+    }
+}
+
+fn load(root: &Path) -> Option<Model> {
+    let mut model = Model::default();
+    source_tree::visit(root, |file, source| load_document(&mut model, file, source))?;
     Some(model)
+}
+
+fn load_document(model: &mut Model, file: &str, source: &str) -> Option<()> {
+    for (is_change, item) in parse_document(file, source)? {
+        let id = string(&item, "id").to_owned();
+        let collection = if is_change {
+            &mut model.changes
+        } else {
+            &mut model.nodes
+        };
+        collection.insert(id, item);
+    }
+    Some(())
+}
+
+fn parse_document(file: &str, source: &str) -> Option<Vec<(bool, Value)>> {
+    let lines: Vec<_> = source
+        .replace("\r\n", "\n")
+        .split('\n')
+        .map(str::to_owned)
+        .collect();
+    let scanned = scan_semantic_blocks(&lines, file, &[]);
+    if !scanned["diagnostics"].as_array()?.is_empty() {
+        return None;
+    }
+    scanned["blocks"]
+        .as_array()?
+        .iter()
+        .map(|block| Some((block["kind"] == "change", declaration(block, file)?)))
+        .collect()
+}
+
+fn has_empty_link(item: &Value) -> bool {
+    values(item, "repositoryLinks").any(|link| string(link, "ref").is_empty())
 }
 
 fn declaration(block: &Value, file: &str) -> Option<Value> {
@@ -474,6 +551,34 @@ fn render_link(link: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retained_model_detects_edits_to_the_active_and_shadowed_contracts() -> std::io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?;
+        let semantic = root.join(".semctx/semantic");
+        let working = root.join(".semctx/working");
+        std::fs::create_dir_all(&semantic)?;
+        std::fs::create_dir_all(&working)?;
+        let versioned = semantic.join("contract.sem");
+        let active = working.join("active-change.sem");
+        let contract =
+            |statement| format!("change change.fixture.account\n  statement: {statement}\n");
+        std::fs::write(&versioned, contract("Versioned contract"))?;
+        std::fs::write(&active, contract("Local contract"))?;
+        let captured = ObservedModel::read(&root).ok().unwrap();
+        assert_eq!(
+            captured.model.changes["change.fixture.account"]["statement"],
+            "Local contract"
+        );
+        assert!(captured.still_matches(&root));
+        std::fs::write(&versioned, contract("Edited versioned contract"))?;
+        assert!(!captured.still_matches(&root));
+        let captured = ObservedModel::read(&root).ok().unwrap();
+        std::fs::remove_file(&active)?;
+        assert!(!captured.still_matches(&root));
+        Ok(())
+    }
 
     #[test]
     fn mcp_node_cap_accepts_integral_json_number_spellings() {

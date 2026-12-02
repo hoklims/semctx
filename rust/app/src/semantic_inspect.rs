@@ -6,7 +6,7 @@ use semctx_index_snapshot::{
 use serde_json::{Value, json};
 
 use crate::semantic_check::compare_semantic_text;
-use crate::semantic_slice::{Model, load, string, strings, values};
+use crate::semantic_slice::{Model, ObservedModel, string, strings, values};
 
 const CHANGE_REF_FIELDS: [(&str, &str); 4] = [
     ("serves", "serves"),
@@ -26,17 +26,23 @@ pub(crate) fn mcp_report(root: &Path, id: &str) -> Option<Value> {
 }
 
 fn inspect_at(root: &Path, id: &str) -> Result<Option<Value>, ReadinessError> {
-    let Some(model) = load(root) else {
-        return Ok(None);
+    let observed = match ObservedModel::read(root) {
+        Ok(model) => model,
+        Err(error) => return Ok(error.report()),
     };
-    let snapshot = read_checkpointed_index_health_snapshot(root)?;
+    let snapshot = match read_checkpointed_index_health_snapshot(root) {
+        Ok(snapshot) => snapshot,
+        Err(error) if observed.still_matches(root) => return Err(error),
+        Err(_) => return Ok(None),
+    };
     let Ok(facts) = decode_sql_facts(snapshot) else {
         return Ok(None);
     };
     if values(&facts["graph"], "nodes").any(|node| string(node, "id").starts_with("sym:")) {
         return Ok(None);
     }
-    Ok(Some(inspect(&model, id, &facts)))
+    let report = inspect(&observed.model, id, &facts);
+    Ok(observed.still_matches(root).then_some(report))
 }
 
 fn inspect(model: &Model, id: &str, facts: &Value) -> Value {

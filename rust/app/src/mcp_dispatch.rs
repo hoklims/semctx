@@ -224,6 +224,9 @@ fn call(
             Ok(report) if report.is_null() => {
                 error_result("UNSUPPORTED", "Operation is unsupported")
             }
+            Ok(report) if report["readinessError"] == "CONFIG_INVALID" => {
+                error_result("CONFIG_INVALID", "Semctx configuration is invalid")
+            }
             Ok(report) => ordinary_result(report),
             Err(error) if error.kind() == io::ErrorKind::FileTooLarge => response_too_large(),
             Err(_) => internal_error(),

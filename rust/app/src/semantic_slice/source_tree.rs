@@ -22,47 +22,89 @@ enum Entry {
     Other,
 }
 
+enum ActiveInput {
+    Refuse,
+    Capture,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum CaptureError {
+    Unsupported,
+    InvalidActiveEntry,
+}
+
+#[derive(PartialEq, Eq)]
+pub(super) struct ModelInputs {
+    pub(super) versioned: Vec<(String, String)>,
+    pub(super) active: Option<String>,
+}
+
+pub(super) fn capture(root: &Path) -> Result<ModelInputs, CaptureError> {
+    let mut versioned = Vec::new();
+    let active = visit_with_limit(root, MAX_ENTRIES, ActiveInput::Capture, |name, source| {
+        versioned.push((name.to_owned(), source.to_owned()));
+        Some(())
+    })?;
+    Ok(ModelInputs { versioned, active })
+}
+
 pub(super) fn visit(root: &Path, document: impl FnMut(&str, &str) -> Option<()>) -> Option<()> {
-    visit_with_limit(root, MAX_ENTRIES, document)
+    visit_with_limit(root, MAX_ENTRIES, ActiveInput::Refuse, document)
+        .ok()
+        .map(drop)
 }
 
 fn visit_with_limit(
     root: &Path,
     mut entries_remaining: usize,
+    active_input: ActiveInput,
     mut document: impl FnMut(&str, &str) -> Option<()>,
-) -> Option<()> {
-    let root = Directory::root(root).ok()?;
-    let Some(workspace) = optional_directory(&root, ".semctx").ok()? else {
-        return Some(());
+) -> Result<Option<String>, CaptureError> {
+    use CaptureError::{InvalidActiveEntry, Unsupported};
+    let root = Directory::root(root).map_err(|_| Unsupported)?;
+    let Some(workspace) = optional_directory(&root, ".semctx").map_err(|_| Unsupported)? else {
+        return Ok(None);
     };
-    debit(&mut entries_remaining).ok()?;
-    if let Some(working) = optional_directory(&workspace, "working").ok()? {
-        debit(&mut entries_remaining).ok()?;
-        if entry(&working, "active-change.sem").ok()?.is_some() {
-            return None;
+    debit(&mut entries_remaining).map_err(|_| Unsupported)?;
+    let mut bytes_remaining = MAX_SOURCE_BYTES;
+    let mut active = None;
+    if let Some(working) = optional_directory(&workspace, "working").map_err(|_| Unsupported)? {
+        debit(&mut entries_remaining).map_err(|_| Unsupported)?;
+        if let Some(kind) = entry(&working, "active-change.sem").map_err(|_| Unsupported)? {
+            if matches!(active_input, ActiveInput::Refuse) {
+                return Err(Unsupported);
+            }
+            if kind != Entry::File {
+                return Err(InvalidActiveEntry);
+            }
+            debit(&mut entries_remaining).map_err(|_| Unsupported)?;
+            active = Some(
+                read_source(&working, "active-change.sem", &mut bytes_remaining)
+                    .ok_or(Unsupported)?,
+            );
         }
         for file in ["handoff.json", "handoff.md"] {
-            if let Some(kind) = entry(&working, file).ok()? {
-                debit(&mut entries_remaining).ok()?;
+            if let Some(kind) = entry(&working, file).map_err(|_| Unsupported)? {
+                debit(&mut entries_remaining).map_err(|_| Unsupported)?;
                 if kind != Entry::File {
-                    return None;
+                    return Err(Unsupported);
                 }
             }
         }
     }
-    let Some(semantic) = optional_directory(&workspace, "semantic").ok()? else {
-        return Some(());
+    let Some(semantic) = optional_directory(&workspace, "semantic").map_err(|_| Unsupported)?
+    else {
+        return Ok(active);
     };
-    debit(&mut entries_remaining).ok()?;
+    debit(&mut entries_remaining).map_err(|_| Unsupported)?;
     for name in ["changes", "targets"] {
         if entry(&semantic, name)
-            .ok()?
+            .map_err(|_| Unsupported)?
             .is_some_and(|kind| kind != Entry::Directory)
         {
-            return None;
+            return Err(Unsupported);
         }
     }
-    let mut bytes_remaining = MAX_SOURCE_BYTES;
     walk(
         &semantic,
         ".semctx/semantic",
@@ -71,6 +113,8 @@ fn visit_with_limit(
         &mut entries_remaining,
         &mut document,
     )
+    .ok_or(Unsupported)?;
+    Ok(active)
 }
 
 fn debit(remaining: &mut usize) -> io::Result<()> {
@@ -121,21 +165,25 @@ fn walk(
                 document,
             )?,
             Entry::File if name.ends_with(".sem") => {
-                let mut source = String::new();
-                directory
-                    .file(&name)
-                    .ok()?
-                    .take(*bytes_remaining + 1)
-                    .read_to_string(&mut source)
-                    .ok()?;
-                *bytes_remaining = bytes_remaining.checked_sub(source.len() as u64)?;
-                document(&relative, &source)?;
+                document(&relative, &read_source(directory, &name, bytes_remaining)?)?;
             }
             Entry::File => (),
             Entry::Other => return None,
         }
     }
     Some(())
+}
+
+fn read_source(directory: &Directory, name: &str, bytes_remaining: &mut u64) -> Option<String> {
+    let mut source = String::new();
+    directory
+        .file(name)
+        .ok()?
+        .take(*bytes_remaining + 1)
+        .read_to_string(&mut source)
+        .ok()?;
+    *bytes_remaining = bytes_remaining.checked_sub(source.len() as u64)?;
+    Some(source)
 }
 
 fn valid_entry_name(name: &str) -> bool {
@@ -164,13 +212,16 @@ mod tests {
         fs::write(working.join("handoff.md"), "")?;
 
         let mut documents = Vec::new();
-        assert_eq!(visit_with_limit(&root, 7, |_, _| Some(())), None);
         assert_eq!(
-            visit_with_limit(&root, 8, |name, _| {
+            visit_with_limit(&root, 7, ActiveInput::Refuse, |_, _| Some(())),
+            Err(CaptureError::Unsupported)
+        );
+        assert_eq!(
+            visit_with_limit(&root, 8, ActiveInput::Refuse, |name, _| {
                 documents.push(name.to_owned());
                 Some(())
             }),
-            Some(())
+            Ok(None)
         );
         assert_eq!(documents, [".semctx/semantic/targets/scoped.sem"]);
         Ok(())
