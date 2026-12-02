@@ -84,12 +84,12 @@ fn verify_replacement(
     fail_on: &str,
     staged: bool,
 ) -> Option<Outcome> {
-    let before = index_read::observe_python_replacement(root, version).ok()?;
+    let before = index_read::observe_python_verification_replacements(root, version).ok()?;
     if staged && before.inputs.git["indexStateHash"] == before.inputs.git["headTreeHash"] {
         return None;
     }
     let computed = compute(root, &before, before.inputs.replacement_patch()?).ok()?;
-    if before != index_read::observe_python_replacement(root, version).ok()? {
+    if before != index_read::observe_python_verification_replacements(root, version).ok()? {
         return None;
     }
     render(
@@ -116,7 +116,7 @@ fn compute(
         Some("FRESH") => compute_verified_python_diff,
         #[cfg(feature = "python-index-first-record-preview")]
         Some("DIRTY_KNOWN") if before.inputs.replacement_patch() == Some(patch) => {
-            semctx_verify_diff::compute_verified_python_replacement
+            semctx_verify_diff::compute_verified_python_replacements
         }
         _ => return Err("Python index cannot authorize verification".into()),
     };

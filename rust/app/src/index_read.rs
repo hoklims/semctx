@@ -972,11 +972,32 @@ pub(crate) fn observe_python_replacement(
     root: &Path,
     tool_version: &str,
 ) -> Result<PythonIndexObservation, Failure> {
-    let observation = observe_current_python_generation(
+    observe_python_replacement_generation(
         root,
         tool_version,
         super::index_python::reconstruct_replacement,
-    )?;
+    )
+}
+
+#[cfg(all(unix, feature = "python-index-first-record-preview"))]
+pub(crate) fn observe_python_verification_replacements(
+    root: &Path,
+    tool_version: &str,
+) -> Result<PythonIndexObservation, Failure> {
+    observe_python_replacement_generation(
+        root,
+        tool_version,
+        super::index_python::reconstruct_verification_replacements,
+    )
+}
+
+#[cfg(all(unix, feature = "python-index-first-record-preview"))]
+fn observe_python_replacement_generation(
+    root: &Path,
+    tool_version: &str,
+    reconstruct: ReconstructPython,
+) -> Result<PythonIndexObservation, Failure> {
+    let observation = observe_current_python_generation(root, tool_version, reconstruct)?;
     let baseline: Value = serde_json::from_slice(
         observation
             .baseline

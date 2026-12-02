@@ -227,7 +227,7 @@ fn sorted_nodes<'a>(nodes: impl Iterator<Item = &'a Node<'a>>) -> Vec<&'a Node<'
 
 fn touches(hunk: &DiffHunk, (start, end): (u32, u32), source: Source) -> bool {
     let coordinate = match source {
-        Source::WorkingTree | Source::PythonReplacement => hunk.old,
+        Source::WorkingTree | Source::PythonReplacement(_) => hunk.old,
         Source::AdditiveRange => hunk.new,
     };
     if coordinate.lines == 0 {
@@ -320,7 +320,7 @@ pub fn compute_legacy_diff(
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Source {
     WorkingTree,
-    PythonReplacement,
+    PythonReplacement(PythonReplacementScope),
     AdditiveRange,
 }
 
@@ -368,6 +368,37 @@ pub fn compute_verified_python_replacement(
     config: &Value,
     co_changes: &[CoChange],
 ) -> Result<LegacyVerification, VerifyDiffError> {
+    compute_python_replacement(
+        patch,
+        rows,
+        config,
+        co_changes,
+        PythonReplacementScope::SingleHunk,
+    )
+}
+
+pub fn compute_verified_python_replacements(
+    patch: &[u8],
+    rows: &Value,
+    config: &Value,
+    co_changes: &[CoChange],
+) -> Result<LegacyVerification, VerifyDiffError> {
+    compute_python_replacement(
+        patch,
+        rows,
+        config,
+        co_changes,
+        PythonReplacementScope::SameFile,
+    )
+}
+
+fn compute_python_replacement(
+    patch: &[u8],
+    rows: &Value,
+    config: &Value,
+    co_changes: &[CoChange],
+    scope: PythonReplacementScope,
+) -> Result<LegacyVerification, VerifyDiffError> {
     if config["selectionMode"] != "globs-v1"
         || config["languages"] != json!({"python": "on"})
         || config["include"] != json!(["**/*.py"])
@@ -382,25 +413,42 @@ pub fn compute_verified_python_replacement(
         rows,
         config,
         co_changes,
-        Source::PythonReplacement,
+        Source::PythonReplacement(scope),
         ConfigScope::VerifiedPython,
     )
 }
 
-fn validate_python_replacement(
-    files: &BTreeMap<&str, Vec<DiffHunk>>,
-    facts: &Facts<'_>,
-    index: &Index<'_>,
-) -> Result<(), VerifyDiffError> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum PythonReplacementScope {
+    SingleHunk,
+    SameFile,
+}
+
+pub fn python_replacement_path<'a>(
+    files: &BTreeMap<&'a str, Vec<DiffHunk>>,
+    scope: PythonReplacementScope,
+) -> Result<&'a str, VerifyDiffError> {
     let Some((&path, hunks)) = files.first_key_value() else {
         return Err(VerifyDiffError::UnsupportedPatch);
     };
     if files.len() != 1
         || !path.ends_with(".py")
-        || !matches!(hunks.as_slice(), [hunk] if hunk.old.lines > 0 && hunk.new.lines > 0)
+        || hunks.is_empty()
+        || scope == PythonReplacementScope::SingleHunk && hunks.len() != 1
+        || hunks
+            .iter()
+            .any(|hunk| hunk.old.lines == 0 || hunk.new.lines == 0)
     {
         return Err(VerifyDiffError::UnsupportedPatch);
     }
+    Ok(path)
+}
+
+fn validate_python_replacement(
+    path: &str,
+    facts: &Facts<'_>,
+    index: &Index<'_>,
+) -> Result<(), VerifyDiffError> {
     if !facts.claims.is_empty()
         || index.nodes.len() < 3
         || index.nodes.len() != facts.graph.nodes.len()
@@ -496,8 +544,8 @@ fn compute_legacy(
     }
     let facts = Facts::deserialize(rows).map_err(VerifyDiffError::InvalidFacts)?;
     let index = Index::new(&facts.graph);
-    if source == Source::PythonReplacement {
-        validate_python_replacement(&files, &facts, &index)?;
+    if let Source::PythonReplacement(scope) = source {
+        validate_python_replacement(python_replacement_path(&files, scope)?, &facts, &index)?;
     }
     let candidates: Vec<_> = facts
         .graph

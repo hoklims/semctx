@@ -735,17 +735,39 @@ pub(crate) fn reconstruct_replacement(
     captured_at: &str,
     tool_version: &str,
 ) -> Result<(PreparedIndex, InputObservation), Box<dyn Error>> {
+    reconstruct_replacements(
+        root,
+        captured_at,
+        tool_version,
+        semctx_verify_diff::PythonReplacementScope::SingleHunk,
+    )
+}
+
+#[cfg(all(unix, feature = "python-index-first-record-preview"))]
+pub(crate) fn reconstruct_verification_replacements(
+    root: &Path,
+    captured_at: &str,
+    tool_version: &str,
+) -> Result<(PreparedIndex, InputObservation), Box<dyn Error>> {
+    reconstruct_replacements(
+        root,
+        captured_at,
+        tool_version,
+        semctx_verify_diff::PythonReplacementScope::SameFile,
+    )
+}
+
+#[cfg(all(unix, feature = "python-index-first-record-preview"))]
+fn reconstruct_replacements(
+    root: &Path,
+    captured_at: &str,
+    tool_version: &str,
+    scope: semctx_verify_diff::PythonReplacementScope,
+) -> Result<(PreparedIndex, InputObservation), Box<dyn Error>> {
     let (git, patch) = capture_recovery_git(root)?;
     let hunks = semctx_verify_diff::legacy_modified_hunks(&patch)?;
-    let Some((&path, replacement)) = hunks.first_key_value() else {
-        return Err("expected one Python replacement".into());
-    };
-    if hunks.len() != 1
-        || !path.ends_with(".py")
-        || !matches!(replacement.as_slice(), [hunk] if hunk.old.lines > 0 && hunk.new.lines > 0)
-    {
-        return Err("expected one Python replacement".into());
-    }
+    let path = semctx_verify_diff::python_replacement_path(&hunks, scope)
+        .map_err(|_| "expected one Python replacement")?;
     let full_patch = tracked_patch(root)?;
     if semctx_verify_diff::legacy_changed_files(&full_patch)? != [path] {
         return Err("different Python patch scopes".into());
