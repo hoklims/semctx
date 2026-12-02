@@ -27,6 +27,7 @@ pub(crate) fn preview_worker(operation: &OsStr, root: &Path, request: &OsStr) ->
             "preview_control_architecture" => {
                 crate::mcp_dispatch::control_architecture::report(root, &request)
             }
+            "preview_control_impact" => crate::mcp_dispatch::control_impact::report(root, &request),
             "preview_control_graph" => crate::mcp_dispatch::control_graph::report(root),
             "preview_control_coverage" => {
                 crate::mcp_dispatch::control_coverage::report(root, &request)

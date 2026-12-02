@@ -7,21 +7,27 @@ use sha2::{Digest, Sha256};
 pub(crate) fn valid_arguments(arguments: &Value) -> bool {
     arguments["sourceId"]
         .as_str()
-        .and_then(|id| {
-            id.strip_prefix("repo:")
-                .or_else(|| id.strip_prefix("semantic:"))
-        })
-        .is_some_and(|id| !id.is_empty() && !id.contains(['\n', '\r', '\u{2028}', '\u{2029}']))
-        && [("maxDepth", 0, 100), ("maxResults", 1, 10_000)]
-            .into_iter()
-            .all(|(key, minimum, maximum)| {
-                arguments.get(key).is_none_or(|value| {
-                    integer(value).is_some_and(|number| (minimum..=maximum).contains(&number))
-                })
-            })
+        .is_some_and(qualified_coordinate)
+        && valid_bounds(arguments)
 }
 
-fn integer(value: &Value) -> Option<u64> {
+pub(super) fn qualified_coordinate(id: &str) -> bool {
+    id.strip_prefix("repo:")
+        .or_else(|| id.strip_prefix("semantic:"))
+        .is_some_and(|id| !id.is_empty() && !id.contains(['\n', '\r', '\u{2028}', '\u{2029}']))
+}
+
+pub(super) fn valid_bounds(arguments: &Value) -> bool {
+    [("maxDepth", 0, 100), ("maxResults", 1, 10_000)]
+        .into_iter()
+        .all(|(key, minimum, maximum)| {
+            arguments.get(key).is_none_or(|value| {
+                integer(value).is_some_and(|number| (minimum..=maximum).contains(&number))
+            })
+        })
+}
+
+pub(super) fn integer(value: &Value) -> Option<u64> {
     let number = value.as_f64()?;
     (number.fract() == 0.0 && (0.0..=10_000.0).contains(&number)).then_some(number as u64)
 }

@@ -18155,5 +18155,580 @@
         ]
       }
     }
+  },
+  {
+    "name": "semctx_control_impact",
+    "title": "Report structural impact",
+    "description": "Read-only impact over dependency/data/contract/import edges; typed refinement edges never manufacture impact.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "repositoryRoot": {
+          "description": "absolute repository root; required on every call so plugin-cache launch directories cannot become implicit targets",
+          "type": "string",
+          "minLength": 1
+        },
+        "sourceIds": {
+          "minItems": 1,
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^repo:.+$"
+              },
+              {
+                "type": "string",
+                "pattern": "^semantic:.+$"
+              }
+            ]
+          }
+        },
+        "maxDepth": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "maxResults": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10000
+        }
+      },
+      "required": [
+        "repositoryRoot",
+        "sourceIds"
+      ],
+      "$schema": "https://json-schema.org/draft/2020-12/schema"
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "schemaVersion": {
+          "description": "Control-query envelope schema version.",
+          "type": "number",
+          "const": 1
+        },
+        "kind": {
+          "description": "Control-query kind.",
+          "type": "string",
+          "const": "impact"
+        },
+        "freshness": {
+          "description": "Freshness preflight.",
+          "type": "object",
+          "properties": {
+            "verdict": {
+              "description": "Control freshness verdict.",
+              "type": "string",
+              "enum": [
+                "FRESH",
+                "DIRTY_KNOWN",
+                "STALE",
+                "UNSEALED"
+              ]
+            },
+            "reasons": {
+              "description": "Freshness reason codes.",
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": [
+                  "REPOSITORY_NOT_INITIALIZED",
+                  "REPOSITORY_NOT_INDEXED",
+                  "INDEX_SNAPSHOT_MISSING",
+                  "INDEX_SNAPSHOT_INVALID",
+                  "SEMANTIC_MODEL_INVALID",
+                  "SEMANTIC_LIFECYCLE_INVALID",
+                  "GIT_STATE_UNAVAILABLE",
+                  "STORE_SCHEMA_UNAVAILABLE",
+                  "REPOSITORY_ROOT_MISMATCH",
+                  "HEAD_MISMATCH",
+                  "REPOSITORY_GRAPH_MISMATCH",
+                  "SEMANTIC_MODEL_MISMATCH",
+                  "ANALYSIS_INPUT_MISMATCH",
+                  "WORKING_DIFF_MISMATCH",
+                  "STORE_SCHEMA_MISMATCH",
+                  "TOOL_VERSION_MISMATCH",
+                  "WORKING_TREE_DIRTY"
+                ]
+              }
+            },
+            "seal": {
+              "description": "Bound control freshness seal.",
+              "anyOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "sealSchemaVersion": {
+                      "type": "number",
+                      "const": 2
+                    },
+                    "kind": {
+                      "type": "string",
+                      "const": "control_freshness_seal"
+                    },
+                    "algorithm": {
+                      "type": "string",
+                      "const": "sha256-v1"
+                    },
+                    "repositoryRoot": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "indexedRepositoryRoot": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "headAtCapture": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "indexedHeadCommit": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "repositoryGraphHash": {
+                      "type": "string",
+                      "pattern": "^sha256:[0-9a-f]{64}$"
+                    },
+                    "indexedRepositoryGraphHash": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "pattern": "^sha256:[0-9a-f]{64}$"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "semanticModelHash": {
+                      "type": "string",
+                      "pattern": "^sha256:[0-9a-f]{64}$"
+                    },
+                    "indexedSemanticModelHash": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "pattern": "^sha256:[0-9a-f]{64}$"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "analysisInputHash": {
+                      "type": "string",
+                      "pattern": "^sha256:[0-9a-f]{64}$"
+                    },
+                    "indexedAnalysisInputHash": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "pattern": "^sha256:[0-9a-f]{64}$"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "workingDiffHash": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "pattern": "^sha256:[0-9a-f]{64}$"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "indexedWorkingDiffHash": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "pattern": "^sha256:[0-9a-f]{64}$"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "indexedAt": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "format": "date-time",
+                          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z))$"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "storeSchemaVersion": {
+                      "anyOf": [
+                        {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "indexedStoreSchemaVersion": {
+                      "anyOf": [
+                        {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "toolVersion": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "indexedToolVersion": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "planeAIndexSnapshotHash": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "pattern": "^sha256:[0-9a-f]{64}$"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "indexedPlaneAIndexSnapshotHash": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "pattern": "^sha256:[0-9a-f]{64}$"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "attestationSetHash": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "pattern": "^sha256:[0-9a-f]{64}$"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "sealHash": {
+                      "type": "string",
+                      "pattern": "^sha256:[0-9a-f]{64}$"
+                    }
+                  },
+                  "required": [
+                    "sealSchemaVersion",
+                    "kind",
+                    "algorithm",
+                    "repositoryRoot",
+                    "indexedRepositoryRoot",
+                    "headAtCapture",
+                    "indexedHeadCommit",
+                    "repositoryGraphHash",
+                    "indexedRepositoryGraphHash",
+                    "semanticModelHash",
+                    "indexedSemanticModelHash",
+                    "analysisInputHash",
+                    "indexedAnalysisInputHash",
+                    "workingDiffHash",
+                    "indexedWorkingDiffHash",
+                    "indexedAt",
+                    "storeSchemaVersion",
+                    "indexedStoreSchemaVersion",
+                    "toolVersion",
+                    "indexedToolVersion",
+                    "attestationSetHash",
+                    "sealHash"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "verdict",
+            "reasons",
+            "seal"
+          ],
+          "additionalProperties": false
+        },
+        "terminalStatus": {
+          "description": "Query terminal status.",
+          "type": "string",
+          "enum": [
+            "success",
+            "empty",
+            "refused",
+            "budget_exhausted"
+          ]
+        },
+        "reasonCodes": {
+          "description": "Canonical reason codes.",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "COORDINATE_UNKNOWN",
+              "MAPPING_MISSING",
+              "REFINEMENT_DISCONNECTED",
+              "INDEX_STALE",
+              "BUDGET_EXHAUSTED",
+              "PLANNING_COMMIT_MISMATCH",
+              "ATTESTATION_UNBOUND"
+            ]
+          }
+        },
+        "payload": {
+          "description": "Typed query payload, or null on refusal/empty result.",
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "schemaVersion": {
+                  "type": "number",
+                  "const": 1
+                },
+                "sourceIds": {
+                  "minItems": 1,
+                  "type": "array",
+                  "items": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "pattern": "^repo:.+$"
+                      },
+                      {
+                        "type": "string",
+                        "pattern": "^semantic:.+$"
+                      }
+                    ]
+                  }
+                },
+                "maxDepth": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 100
+                },
+                "maxResults": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 10000
+                },
+                "maxExpansions": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 100000
+                },
+                "maxQueue": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 10000
+                },
+                "affected": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "anyOf": [
+                          {
+                            "type": "string",
+                            "pattern": "^repo:.+$"
+                          },
+                          {
+                            "type": "string",
+                            "pattern": "^semantic:.+$"
+                          }
+                        ]
+                      },
+                      "paths": {
+                        "minItems": 1,
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "nodes": {
+                              "minItems": 1,
+                              "type": "array",
+                              "items": {
+                                "anyOf": [
+                                  {
+                                    "type": "string",
+                                    "pattern": "^repo:.+$"
+                                  },
+                                  {
+                                    "type": "string",
+                                    "pattern": "^semantic:.+$"
+                                  }
+                                ]
+                              }
+                            },
+                            "edges": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "from": {
+                                    "anyOf": [
+                                      {
+                                        "type": "string",
+                                        "pattern": "^repo:.+$"
+                                      },
+                                      {
+                                        "type": "string",
+                                        "pattern": "^semantic:.+$"
+                                      }
+                                    ]
+                                  },
+                                  "to": {
+                                    "anyOf": [
+                                      {
+                                        "type": "string",
+                                        "pattern": "^repo:.+$"
+                                      },
+                                      {
+                                        "type": "string",
+                                        "pattern": "^semantic:.+$"
+                                      }
+                                    ]
+                                  },
+                                  "relation": {
+                                    "type": "string",
+                                    "minLength": 1
+                                  },
+                                  "sourceRelation": {
+                                    "type": "string",
+                                    "minLength": 1
+                                  },
+                                  "evidenceRefs": {
+                                    "type": "array",
+                                    "items": {
+                                      "type": "string"
+                                    }
+                                  }
+                                },
+                                "required": [
+                                  "from",
+                                  "to",
+                                  "relation",
+                                  "evidenceRefs"
+                                ],
+                                "additionalProperties": false
+                              }
+                            }
+                          },
+                          "required": [
+                            "nodes",
+                            "edges"
+                          ],
+                          "additionalProperties": false
+                        }
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "paths"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "truncated": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "schemaVersion",
+                "sourceIds",
+                "maxDepth",
+                "maxResults",
+                "maxExpansions",
+                "maxQueue",
+                "affected",
+                "truncated"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "kind",
+        "freshness",
+        "terminalStatus",
+        "reasonCodes",
+        "payload"
+      ],
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "_meta": {
+      "ui": {
+        "visibility": [
+          "model"
+        ]
+      }
+    }
   }
 ]
