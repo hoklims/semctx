@@ -71,7 +71,7 @@ pub(crate) fn observe_python_replacement_git(
     let record = records.next().ok_or(SealError::UnsupportedEvidence)?;
     if records.next().is_some()
         || !path.ends_with(".py")
-        || modified_source(record, head.len())?.0 != path
+        || modified_source(record, head.len(), true)?.0 != path
     {
         return Err(SealError::UnsupportedEvidence);
     }
@@ -111,9 +111,13 @@ fn observe_worktree(
             entries.push((record, working_entry(record, path, &bytes)));
             continue;
         }
-        let (path, head_blob) = modified_source(record, head_commit.len())?;
+        let (path, head_blob, staged_blob) =
+            modified_source(record, head_commit.len(), python_replacement.is_some())?;
         let (old_blob, new_blob) = patches.remove(path).ok_or(SealError::UnsupportedEvidence)?;
-        if old_blob != head_blob || new_blob == old_blob {
+        if old_blob != head_blob
+            || new_blob == old_blob
+            || staged_blob.is_some_and(|blob| new_blob != blob)
+        {
             return Err(SealError::UnsupportedEvidence);
         }
         if !python_replacement
@@ -144,7 +148,12 @@ fn observe_worktree(
         {
             return Err(SealError::UnsupportedEvidence);
         }
-        entries.push((record, working_entry(record, path, &bytes)));
+        let entry = if staged_blob.is_some() {
+            json!({"record": record, "workingFile": null})
+        } else {
+            working_entry(record, path, &bytes)
+        };
+        entries.push((record, entry));
     }
     if !patches.is_empty() {
         return Err(SealError::UnsupportedEvidence);
@@ -197,20 +206,35 @@ fn generated_setup_files(root: &Path) -> Result<BTreeMap<String, Vec<u8>>, SealE
     Ok(generated)
 }
 
-fn modified_source(record: &str, object_id_length: usize) -> Result<(&str, &str), SealError> {
+fn modified_source(
+    record: &str,
+    object_id_length: usize,
+    allow_staged: bool,
+) -> Result<(&str, &str, Option<&str>), SealError> {
+    let (status, record) = record
+        .strip_prefix("1 ")
+        .and_then(|record| record.split_once(' '))
+        .ok_or(SealError::UnsupportedEvidence)?;
+    let staged = match status {
+        ".M" => false,
+        "M." if allow_staged => true,
+        _ => return Err(SealError::UnsupportedEvidence),
+    };
     let (head_blob, tail) = record
-        .strip_prefix("1 .M N... 100644 100644 100644 ")
+        .strip_prefix("N... 100644 100644 100644 ")
         .and_then(|tail| tail.split_once(' '))
         .ok_or(SealError::UnsupportedEvidence)?;
     let (index_blob, path) = tail.split_once(' ').ok_or(SealError::UnsupportedEvidence)?;
-    if head_blob != index_blob
+    if (head_blob != index_blob) != staged
         || head_blob.len() != object_id_length
+        || index_blob.len() != object_id_length
         || !hexadecimal(head_blob)
+        || !hexadecimal(index_blob)
         || !safe_path(path)
     {
         return Err(SealError::UnsupportedEvidence);
     }
-    Ok((path, head_blob))
+    Ok((path, head_blob, staged.then_some(index_blob)))
 }
 
 fn allowed_tracked_path(path: &str, setup: bool) -> bool {

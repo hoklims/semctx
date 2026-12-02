@@ -8,6 +8,9 @@ import { serializeControlReport } from "../../../packages/control-model/src/cano
 import { canonicalJson, digestCanonical } from "../../../packages/plane-a-internal/src/index";
 
 const launcher = process.argv[2];
+const mode = process.argv[3];
+assert(mode === undefined || mode === "--staged");
+const staged = mode === "--staged";
 assert.ok(launcher);
 const native = resolve(launcher);
 const gitBinary = Bun.which("git");
@@ -146,10 +149,10 @@ try {
 
   writeFileSync(source, replacement);
   git("add", "service.py");
+  writeFileSync(source, replacement.replace("+ 1", "+ 2"));
+  assert.equal(git("diff", "--name-only"), "service.py\n");
   assert.equal(runNative("index", "--record", "--json").exit, 1);
   assert.deepEqual(bytes(), incumbent);
-  assert.equal(normalize(reference("index", "--record", "--json")).output["indexed"], true);
-  restore(incumbent);
   git("restore", "--staged", "service.py");
 
   writeFileSync(source, original + "\ndef helper():\n    return 32\n");
@@ -169,10 +172,35 @@ try {
   assert.equal(runNative("index", "--record", "--json").exit, 1);
   assert.deepEqual(bytes(), dirtyIndexWithPriorState);
   restore(incumbent);
+  if (staged) {
+    git("add", "service.py");
+    assert.equal(git("diff", "--name-only"), "");
+    assert.equal(git("show", ":service.py"), readFileSync(source, "utf8"));
+    assert.deepEqual(
+      git("diff", "HEAD", "--full-index", "--binary"),
+      git("diff", "--cached", "HEAD", "--full-index", "--binary"),
+    );
+    const rejected = runNative("verify", "diff", "--staged", "--record", "--json");
+    assert.equal(rejected.exit, 1);
+    assert.deepEqual(rejected, reference("verify", "diff", "--staged", "--record", "--json"));
+    assert.deepEqual(bytes(), incumbent);
+  }
 
   const actual = normalize(runNative("index", "--record", "--json"));
   assert.deepEqual(actual.sql.rows["task_frames"], saved.rows["task_frames"]);
   assert.deepEqual(actual.sql.rows["context_packs"], saved.rows["context_packs"]);
+  if (staged) {
+    assert.equal(git("diff", "--name-only"), "");
+    assert.equal(git("diff", "--cached", "--name-only"), "service.py\n");
+    const stateAfterRecovery = bytes();
+    for (const flags of [[], ["--json"], ["--strict", "--json"], ["--format", "github"]]) {
+      assert.deepEqual(runNative("verify", "diff", "--staged", ...flags), reference("verify", "diff", "--staged", ...flags));
+    }
+    const rejected = runNative("verify", "diff", "--staged", "--record", "--json");
+    assert.equal(rejected.exit, 1);
+    assert.deepEqual(rejected, reference("verify", "diff", "--staged", "--record", "--json"));
+    assert.deepEqual(bytes(), stateAfterRecovery);
+  }
   const read = runNative("verify", "diff", "--json");
   assert.deepEqual(read, reference("verify", "diff", "--json"));
   restore(incumbent);

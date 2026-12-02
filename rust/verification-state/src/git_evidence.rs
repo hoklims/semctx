@@ -460,7 +460,11 @@ pub fn capture_recordable_git_observation(root: &Path) -> io::Result<(Value, Vec
 }
 
 pub fn capture_staged_git_state(root: &Path) -> io::Result<Value> {
-    capture_git_state(root, ExpectedWorktree::Staged).map(|(state, _)| state)
+    capture_staged_git_observation(root).map(|(state, _)| state)
+}
+
+pub fn capture_staged_git_observation(root: &Path) -> io::Result<(Value, Vec<u8>)> {
+    capture_git_state(root, ExpectedWorktree::Staged)
 }
 
 fn local_commit_tree(root: &Path, object: &str) -> io::Result<(std::path::PathBuf, String)> {

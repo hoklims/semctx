@@ -97,7 +97,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
 #[cfg(all(unix, feature = "python-index-first-record-preview"))]
 fn index_and_record(anchor: &FirstIndexWorkspace, json: bool) -> i32 {
     let root = anchor.root_path();
-    let before = match semctx_verification_state_native::capture_recordable_git_observation(root) {
+    let before = match capture_recovery_git(root) {
         Ok(before) => before,
         Err(error) => return refuse(&error.to_string()),
     };
@@ -129,6 +129,20 @@ fn index_and_record(anchor: &FirstIndexWorkspace, json: bool) -> i32 {
         None,
     );
     finish_recovery(root, payload, computed, json)
+}
+
+#[cfg(all(unix, feature = "python-index-first-record-preview"))]
+pub(crate) fn capture_recovery_git(root: &Path) -> Result<(Value, Vec<u8>), std::io::Error> {
+    use semctx_verification_state_native::{
+        capture_recordable_git_observation, capture_staged_git_observation,
+    };
+    capture_recordable_git_observation(root).or_else(|error| {
+        let staged = capture_staged_git_observation(root)?;
+        if staged.1.is_empty() || staged.0["indexStateHash"] == staged.0["headTreeHash"] {
+            return Err(error);
+        }
+        Ok(staged)
+    })
 }
 
 #[cfg(all(unix, feature = "python-index-first-record-preview"))]
@@ -664,7 +678,11 @@ impl InputObservation {
 
     pub(crate) fn revalidate(&self, root: &Path) -> Result<(), Box<dyn Error>> {
         let current_git = if let Some(replacement) = &self.replacement {
-            let (git, patch) = capture_dirty_git_observation(root)?;
+            let (git, patch) = if self.git["indexStateHash"] != self.git["headTreeHash"] {
+                semctx_verification_state_native::capture_staged_git_observation(root)?
+            } else {
+                capture_dirty_git_observation(root)?
+            };
             if patch != replacement.patch || tracked_patch(root)? != replacement.full_patch {
                 return Err("patch changed during Python index observation".into());
             }
@@ -717,7 +735,7 @@ pub(crate) fn reconstruct_replacement(
     captured_at: &str,
     tool_version: &str,
 ) -> Result<(PreparedIndex, InputObservation), Box<dyn Error>> {
-    let (git, patch) = capture_dirty_git_observation(root)?;
+    let (git, patch) = capture_recovery_git(root)?;
     let hunks = semctx_verify_diff::legacy_modified_hunks(&patch)?;
     let Some((&path, replacement)) = hunks.first_key_value() else {
         return Err("expected one Python replacement".into());
@@ -731,6 +749,25 @@ pub(crate) fn reconstruct_replacement(
     let full_patch = tracked_patch(root)?;
     if semctx_verify_diff::legacy_changed_files(&full_patch)? != [path] {
         return Err("different Python patch scopes".into());
+    }
+    if git["indexStateHash"] != git["headTreeHash"]
+        && git_bytes(
+            root,
+            &[
+                "diff",
+                "--cached",
+                "--binary",
+                "--full-index",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-renames",
+                "HEAD",
+                "--",
+                ".",
+            ],
+        )? != full_patch
+    {
+        return Err("staged Python patch differs from the working tree".into());
     }
     let replacement = PythonReplacement {
         path: path.to_owned(),
@@ -887,9 +924,12 @@ impl IndexReplacement {
         let root = anchor.root_path();
         anchor.replace_existing_if(&self.prior, &self.snapshot, || {
             self.observed.revalidate(root)?;
-            if &semctx_verification_state_native::capture_recordable_git_observation(root)?
-                != before
-            {
+            #[cfg(all(unix, feature = "python-index-first-record-preview"))]
+            let current = capture_recovery_git(root)?;
+            #[cfg(not(all(unix, feature = "python-index-first-record-preview")))]
+            let current =
+                semctx_verification_state_native::capture_recordable_git_observation(root)?;
+            if &current != before {
                 return Err("Git changed before Python index replacement".into());
             }
             self.observed.revalidate_local(root)?;

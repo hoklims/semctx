@@ -3,22 +3,30 @@ use std::path::Path;
 use semctx_verify_diff::{compute_verified_python_diff, legacy_changed_files};
 use serde_json::{Value, json};
 
-use super::{Format, Outcome, range, render_github, render_text};
+use super::{Format, Outcome, range, render_github_source, render_text_source};
 use crate::index_read;
 
 pub(super) fn verify(
     root: &Path,
     source: Option<(&str, &str)>,
+    staged: bool,
     format: Format,
     fail_on: &str,
 ) -> Option<Outcome> {
     let version = index_read::tool_version()?;
+    if staged {
+        #[cfg(feature = "python-index-first-record-preview")]
+        if source.is_none() {
+            return verify_replacement(root, &version, format, fail_on, true);
+        }
+        return None;
+    }
     let before = match index_read::observe_python_index(root, &version) {
         Ok(before) => before,
         Err(_) => {
             #[cfg(feature = "python-index-first-record-preview")]
             if source.is_none() {
-                return verify_replacement(root, &version, format, fail_on);
+                return verify_replacement(root, &version, format, fail_on, false);
             }
             return None;
         }
@@ -58,7 +66,14 @@ pub(super) fn verify(
         report["mergeBase"] = json!(plan.merge_base);
         report["range"] = json!(format!("{}..{}", &plan.merge_base[..12], &plan.head[..12]));
     }
-    render(report, computed.impacted_nodes, format, fail_on, None)
+    render(
+        report,
+        computed.impacted_nodes,
+        format,
+        fail_on,
+        None,
+        "working tree",
+    )
 }
 
 #[cfg(feature = "python-index-first-record-preview")]
@@ -67,8 +82,12 @@ fn verify_replacement(
     version: &str,
     format: Format,
     fail_on: &str,
+    staged: bool,
 ) -> Option<Outcome> {
     let before = index_read::observe_python_replacement(root, version).ok()?;
+    if staged && before.inputs.git["indexStateHash"] == before.inputs.git["headTreeHash"] {
+        return None;
+    }
     let computed = compute(root, &before, before.inputs.replacement_patch()?).ok()?;
     if before != index_read::observe_python_replacement(root, version).ok()? {
         return None;
@@ -79,6 +98,11 @@ fn verify_replacement(
         format,
         fail_on,
         None,
+        if staged {
+            "staged changes"
+        } else {
+            "working tree"
+        },
     )
 }
 
@@ -116,11 +140,14 @@ fn render(
     format: Format,
     fail_on: &str,
     recorded_line: Option<String>,
+    source: &str,
 ) -> Option<Outcome> {
     let (stdout, stderr) = match format {
         Format::Json => (serde_json::to_string_pretty(&report).ok()?, None),
-        Format::Github => (render_github(&report)?, None),
-        Format::Text => render_text(&report, impacted_nodes, index_read::color_enabled())?,
+        Format::Github => (render_github_source(&report, source)?, None),
+        Format::Text => {
+            render_text_source(&report, impacted_nodes, index_read::color_enabled(), source)?
+        }
     };
     Some(Outcome::Report {
         stdout,
@@ -300,10 +327,8 @@ fn finish_record(
     computation: semctx_verify_diff::LegacyVerification,
     revalidate_local: impl FnOnce() -> Result<(), Box<dyn std::error::Error>>,
 ) -> Result<PreparedRecord, Box<dyn std::error::Error>> {
-    use semctx_verification_state_native::{
-        capture_recordable_git_observation, fingerprint_verification_source,
-    };
-    let after = capture_recordable_git_observation(root)?;
+    use semctx_verification_state_native::fingerprint_verification_source;
+    let after = crate::index_python::capture_recovery_git(root)?;
     if before != &after {
         return Err("the analyzed Python source changed before recording".into());
     }
@@ -382,6 +407,7 @@ pub(super) fn record_direct(
         format,
         fail_on,
         recorded_line,
+        "working tree",
     )?;
     let publication = match incumbent {
         Some(prior) => anchor.current_workspace().and_then(|_| {

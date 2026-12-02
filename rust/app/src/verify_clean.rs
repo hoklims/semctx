@@ -74,7 +74,15 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
         || args.flags().iter().any(|(name, _)| {
             !matches!(
                 *name,
-                "json" | "format" | "root" | "fail-on" | "strict" | "record" | "base" | "head"
+                "json"
+                    | "format"
+                    | "root"
+                    | "fail-on"
+                    | "strict"
+                    | "record"
+                    | "base"
+                    | "head"
+                    | "staged"
             )
         })
     {
@@ -158,7 +166,14 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
         } else {
             None
         };
-        return python::verify(root, source, format, fail_on);
+        let staged = args.flag_bool("staged");
+        if args.flags().iter().any(|(name, _)| *name == "staged") && (!staged || source.is_some()) {
+            return None;
+        }
+        return python::verify(root, source, staged, format, fail_on);
+    }
+    if args.flags().iter().any(|(name, _)| *name == "staged") {
+        return None;
     }
     if let Some(base) = args.flag_string("base") {
         return range::verify(
@@ -425,6 +440,10 @@ fn github_property(text: &str) -> String {
 }
 
 fn render_github(report: &Value) -> Option<String> {
+    render_github_source(report, "working tree")
+}
+
+fn render_github_source(report: &Value, source: &str) -> Option<String> {
     let mut lines = Vec::new();
     for finding in report["findings"].as_array()? {
         let command = finding_command(finding, "error", "warning")?;
@@ -450,7 +469,7 @@ fn render_github(report: &Value) -> Option<String> {
         report["verdict"].as_str()?,
         report["summary"]["blockCount"].as_u64()?,
         report["summary"]["warnCount"].as_u64()?,
-        report["range"].as_str().unwrap_or("working tree"),
+        report["range"].as_str().unwrap_or(source),
     ));
     Some(lines.join("\n"))
 }
@@ -467,6 +486,15 @@ fn render_text(
     report: &Value,
     impacted_nodes: usize,
     color: bool,
+) -> Option<(String, Option<String>)> {
+    render_text_source(report, impacted_nodes, color, "working tree")
+}
+
+fn render_text_source(
+    report: &Value,
+    impacted_nodes: usize,
+    color: bool,
+    source: &str,
 ) -> Option<(String, Option<String>)> {
     let paint = |text: &str, code: u8| index_read::paint(text, code, color);
     let verdict = report["verdict"].as_str()?;
@@ -486,7 +514,7 @@ fn render_text(
     lines.extend([
         format!(
             "  range         : {}",
-            report["range"].as_str().unwrap_or("working tree")
+            report["range"].as_str().unwrap_or(source)
         ),
         format!("  changed files : {changed}"),
         format!("  impacted nodes: {impacted_nodes}"),
