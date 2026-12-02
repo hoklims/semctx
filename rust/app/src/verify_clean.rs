@@ -19,6 +19,12 @@ pub(crate) use python::{
     provided_python_report, record_prior as record_prior_python_index_verification,
 };
 
+#[cfg(all(windows, feature = "python-index-windows-first-record-proof"))]
+pub(crate) use python::{
+    replace_current_record as replace_current_python_index_verification,
+    require_current_record as require_current_python_index_verification,
+};
+
 use crate::{index_read, index_record};
 use semctx_cli_args::parse_args;
 use semctx_verification_state_native::capture_recordable_git_observation;

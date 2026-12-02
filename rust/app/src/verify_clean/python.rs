@@ -331,6 +331,54 @@ pub(crate) fn record_first(
     Ok(prepared.verification)
 }
 
+#[cfg(all(windows, feature = "python-index-windows-first-record-proof"))]
+pub(crate) fn require_current_record(
+    anchor: &semctx_index_write::FirstIndexWorkspace,
+    before: &(Value, Vec<u8>),
+    seal: &Value,
+    prior: &semctx_verification_state_native::PriorBaseline,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let prepared = prepare_record(anchor, before, Some(seal), Some(prior))?;
+    if semctx_verification_state_native::verification_state_bytes(&prepared.input)? != prior.bytes()
+    {
+        return Err(
+            "current Python verification state is not the canonical result for this index".into(),
+        );
+    }
+    prior.revalidate(anchor.root_path())?;
+    Ok(())
+}
+
+#[cfg(all(windows, feature = "python-index-windows-first-record-proof"))]
+pub(crate) fn replace_current_record(
+    anchor: &semctx_index_write::FirstIndexWorkspace,
+    before: &(Value, Vec<u8>),
+    seal: &Value,
+    prior: &semctx_verification_state_native::PriorBaseline,
+    before_final_observation: impl FnOnce() -> std::io::Result<()>,
+) -> Result<semctx_verify_diff::LegacyVerification, Box<dyn std::error::Error>> {
+    let prepared = prepare_record(anchor, before, Some(seal), Some(prior))?;
+    semctx_verification_state_native::replace_baseline_if(
+        anchor.root_path(),
+        prior,
+        &prepared.input,
+        || {
+            before_final_observation()?;
+            let final_record = prepare_record(anchor, before, Some(seal), Some(prior))
+                .map_err(|error| std::io::Error::other(error.to_string()))?;
+            if final_record.input != prepared.input
+                || final_record.verification.report != prepared.verification.report
+            {
+                return Err(std::io::Error::other(
+                    "Python verification changed before recording",
+                ));
+            }
+            Ok(())
+        },
+    )?;
+    Ok(prepared.verification)
+}
+
 #[cfg(all(unix, feature = "python-index-first-record-preview"))]
 pub(crate) fn record_prior(
     anchor: &semctx_index_write::FirstIndexWorkspace,
@@ -470,7 +518,7 @@ fn prepare_record(
     };
     #[cfg(windows)]
     let observe_index = {
-        if !before.1.is_empty() || incumbent.is_some() {
+        if !before.1.is_empty() || incumbent.is_some() && recovered_seal.is_none() {
             return Err("first Python evidence requires a clean working tree".into());
         }
         index_read::observe_python_index

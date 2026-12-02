@@ -114,7 +114,7 @@ fn index_and_record(anchor: &FirstIndexWorkspace, json: bool) -> i32 {
     };
     if existing {
         #[cfg(windows)]
-        return refuse(FIRST_INDEX_LAYOUT_REFUSAL);
+        return repeat_current_record(anchor, &before, json);
         #[cfg(unix)]
         return match recover_prior(anchor, &before) {
             Ok((payload, verification)) => finish_recovery(root, payload, Ok(verification), json),
@@ -137,6 +137,58 @@ fn index_and_record(anchor: &FirstIndexWorkspace, json: bool) -> i32 {
         &payload["freshnessSeal"],
     );
     finish_recovery(root, payload, computed, json)
+}
+
+#[cfg(all(windows, feature = "python-index-windows-first-record-proof"))]
+fn repeat_current_record(
+    anchor: &FirstIndexWorkspace,
+    before: &(Value, Vec<u8>),
+    json: bool,
+) -> i32 {
+    let root = anchor.root_path();
+    let (payload, prior) = match rebuild_current_record(anchor, before) {
+        Ok(rebuilt) => rebuilt,
+        Err(error) => return refuse(&error.to_string()),
+    };
+    let computed = super::verify_clean::replace_current_python_index_verification(
+        anchor,
+        before,
+        &payload["freshnessSeal"],
+        &prior,
+        || Ok(()),
+    );
+    finish_recovery(root, payload, computed, json)
+}
+
+#[cfg(all(windows, feature = "python-index-windows-first-record-proof"))]
+fn rebuild_current_record(
+    anchor: &FirstIndexWorkspace,
+    before: &(Value, Vec<u8>),
+) -> Result<(Value, semctx_verification_state_native::PriorBaseline), Box<dyn Error>> {
+    let root = anchor.root_path();
+    if !before.1.is_empty() {
+        return Err("repeated Python evidence requires a clean working tree".into());
+    }
+    let prior = semctx_verification_state_native::capture_baseline(root)?;
+    let replacement = prepare_replacement(root, before)?;
+    let prior_clock = replacement
+        .prior
+        .metadata()
+        .get("indexed_at")
+        .ok_or("missing prior Python index time")?;
+    let version = replacement.report["freshnessSeal"]["toolVersion"]
+        .as_str()
+        .ok_or("missing tool version")?;
+    let (old, observed) = reconstruct(root, prior_clock, version)?;
+    if observed.git != before.0 {
+        return Err("Git changed before binding the current Python index".into());
+    }
+    validate_bound_generation(&replacement.prior, &old)?;
+    super::verify_clean::require_current_python_index_verification(
+        anchor, before, &old.seal, &prior,
+    )?;
+    let payload = replacement.publish(anchor, before, || prior.revalidate(root).is_ok())?;
+    Ok((payload, prior))
 }
 
 #[cfg(all(unix, feature = "python-index-first-record-preview"))]
@@ -402,7 +454,6 @@ fn validate_clean_preimage(
     generation: &IndexGeneration,
     tool_version: &str,
 ) -> Result<Value, Box<dyn Error>> {
-    use semctx_index_snapshot::decode_index_fact_rows;
     use semctx_python_extract::reconstruct_python_index_inputs;
     use semctx_verification_state_native::reconstruct_checked_out_clean_git_state;
 
@@ -461,8 +512,20 @@ fn validate_clean_preimage(
         &old_sources,
         None,
     )?;
+    validate_bound_generation(generation, &old)
+}
+
+#[cfg(any(
+    all(unix, feature = "python-index-first-record-preview"),
+    all(windows, feature = "python-index-windows-first-record-proof")
+))]
+fn validate_bound_generation(
+    generation: &IndexGeneration,
+    expected: &PreparedIndex,
+) -> Result<Value, Box<dyn Error>> {
+    use semctx_index_snapshot::decode_index_fact_rows;
     let persisted = generation.metadata();
-    for (key, expected) in &old.metadata {
+    for (key, expected) in &expected.metadata {
         let actual = persisted.get(key).ok_or("missing prior Python metadata")?;
         let matches = if key.ends_with("_v1") {
             serde_json::from_str::<Value>(actual)? == serde_json::from_str::<Value>(expected)?
@@ -475,7 +538,9 @@ fn validate_clean_preimage(
     }
     let raw = generation.raw_repository_rows()?;
     let found = decode_index_fact_rows(raw.nodes, raw.edges, raw.evidence, raw.claims)?;
-    if old.seal["repositoryGraphHash"] != semctx_index_publication::repository_facts_hash(&found)? {
+    if expected.seal["repositoryGraphHash"]
+        != semctx_index_publication::repository_facts_hash(&found)?
+    {
         return Err("prior Python facts differ from the clean HEAD".into());
     }
     Ok(found)
@@ -1383,7 +1448,29 @@ mod tests {
         let database = workspace.join("semctx.db");
         let prior = fs::read(&baseline).unwrap();
         let indexed = fs::read(&database).unwrap();
+        let original = fs::read(&python).unwrap();
         let dirty = "def selected(value):\n    return value + 1\n";
+        let repeat_sidecar = workspace.join("semctx.db-wal");
+        for (path, changed) in [(&python, dirty.as_bytes()), (&repeat_sidecar, &[][..])] {
+            let (rewritten, prior_generation) = rebuild_current_record(&anchor, &before).unwrap();
+            let rewritten_bytes = fs::read(&database).unwrap();
+            let result = super::super::verify_clean::replace_current_python_index_verification(
+                &anchor,
+                &before,
+                &rewritten["freshnessSeal"],
+                &prior_generation,
+                || fs::write(path, changed),
+            );
+            assert!(result.is_err());
+            assert_eq!(fs::read(path).unwrap(), changed);
+            assert_eq!(fs::read(&baseline).unwrap(), prior);
+            assert_eq!(fs::read(&database).unwrap(), rewritten_bytes);
+            fs::write(&python, &original).unwrap();
+            if repeat_sidecar.exists() {
+                fs::remove_file(&repeat_sidecar).unwrap();
+            }
+            fs::write(&database, &indexed).unwrap();
+        }
         let late = "def selected(value):\n    return value + 2\n";
         fs::write(&python, dirty).unwrap();
         let version = super::super::index_read::tool_version().unwrap();

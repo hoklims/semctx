@@ -95,8 +95,8 @@ try {
   env["NO_COLOR"] = "1";
   env["PATH"] = gitPath;
 
-  function run(argv: string[], code: number) {
-    const result = Bun.spawnSync(argv, { cwd: root, env, timeout: 30_000 });
+  function run(argv: string[], code: number, environment = env) {
+    const result = Bun.spawnSync(argv, { cwd: root, env: environment, timeout: 30_000 });
     const output = { stdout: result.stdout.toString(), stderr: result.stderr.toString() };
     assert.equal(result.exitCode, code, output.stderr + output.stdout);
     return output;
@@ -151,7 +151,6 @@ try {
     const args = [command, "--json"];
     assert.deepEqual(JSON.parse(run([native, ...args], code).stdout), JSON.parse(reference(args, code).stdout));
   }
-  assert.match(run([native, ...rebuild], 1).stderr, /first Python index requires workspace containing only config/u);
   assert.match(run([native, ...direct], 2).stderr, /outside native preview scope/u);
   assert.deepEqual(readFileSync(database), bytes);
   assert.equal(readFileSync(statePath, "utf8"), baseline);
@@ -188,6 +187,34 @@ try {
 
   writeFileSync(database, bytes);
   writeFileSync(statePath, baseline);
+  {
+    using index = new Database(database);
+    index.run("INSERT INTO task_frames VALUES (?1, ?2, ?3, ?4)", ["frame", "prior task", "{}", "2026-01-01T00:00:00.000Z"]);
+    index.run("INSERT INTO context_packs VALUES (?1, ?2, ?3, ?4)", ["pack", "frame", "{}", "2026-01-01T00:00:00.000Z"]);
+  }
+  const seeded = readFileSync(database);
+  const seededRows = stored().rows;
+  const repeated = record(JSON.parse(run([native, ...rebuild], 0).stdout));
+  const repeatedBytes = readFileSync(statePath);
+  const repeatedState = record(JSON.parse(repeatedBytes.toString("utf8")));
+  const repeatedClock = repeatedState["recordedAt"];
+  assert(typeof repeatedClock === "string");
+  assert.equal(record(repeated["freshnessSeal"])["indexedAt"], repeatedClock);
+  const repeatedStore = stored();
+  assert.deepEqual(repeatedStore.rows, seededRows);
+  assert.deepEqual({ ...repeatedState, recordedAt: clock }, state);
+  writeFileSync(database, seeded);
+  writeFileSync(statePath, baseline);
+  const repeatClock = join(source, "rust/rust-extract/sealed-reader/tests/clock.mjs");
+  const repeatReference = run([process.execPath, "--preload", repeatClock,
+    join(source, "apps/cli/src/index.ts"), ...rebuild], 0,
+    { ...env, SEMCTX_FIXTURE_CAPTURED_AT: repeatedClock });
+  assert.deepEqual(JSON.parse(repeatReference.stdout), repeated);
+  assert.deepEqual(readFileSync(statePath), repeatedBytes);
+  assert.deepEqual(stored(), repeatedStore);
+  writeFileSync(database, bytes);
+  writeFileSync(statePath, baseline);
+  console.log("Windows Python repeat recording passed: report, v3 and user rows");
   const verify = ["verify", "diff", "--json"];
   const verified = record(JSON.parse(run([native, ...verify], 0).stdout));
   assert.equal(verified["verdict"], "PASS");
