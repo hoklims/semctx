@@ -1,4 +1,4 @@
-use super::{Failure, frame, selected};
+use super::{Failure, frame, is_test_target, selected};
 use semctx_canonical::{canonical_json, digest_canonical};
 use semctx_index_publication::{
     PublicationInput, observe_clean_status, prepare_plane_a, prepare_publication,
@@ -59,7 +59,11 @@ fn wire_fact(fact: &Value) -> Result<Value, Failure> {
         &["kind", "from", "to", "evidence", "metadata", "provenance"]
     } else if kind == "repository" {
         &["id", "kind", "name", "metadata", "evidence", "tags"]
-    } else if kind == "decision" || fact["id"].as_str().is_some_and(|id| id.starts_with("mod:")) {
+    } else if kind == "decision"
+        || fact["id"]
+            .as_str()
+            .is_some_and(|id| id.starts_with("mod:") || id.starts_with("test:"))
+    {
         &[
             "id",
             "kind",
@@ -167,8 +171,18 @@ impl Records {
     }
 }
 
+fn source_role(path: &str, language: &str) -> &'static str {
+    if is_test_target(path) {
+        "test"
+    } else if language == "rust" {
+        "source"
+    } else {
+        "document"
+    }
+}
+
 fn artifact_file(path: &str, contents: &str, language: &str) -> Value {
-    json!({"relPath":path,"role":if language=="rust"{"source"}else{"document"},
+    json!({"relPath":path,"role":source_role(path, language),
         "language":language,"content":contents.replace("\r\n","\n")})
 }
 
@@ -264,9 +278,10 @@ fn fnv1a(text: &str) -> u32 {
     })
 }
 
-fn code_evidence_id(evidence: &Value) -> Result<String, Failure> {
+fn evidence_id(evidence: &Value) -> Result<String, Failure> {
     Ok(format!(
-        "ev:code:{}:{}:{}",
+        "ev:{}:{}:{}:{}",
+        frame(evidence, "sourceKind")?,
         frame(evidence, "filePath")?,
         evidence["startLine"].as_u64().unwrap_or(0),
         evidence["endLine"].as_u64().unwrap_or(0)
@@ -290,7 +305,7 @@ fn type_claim(node: &Value) -> Result<Value, Failure> {
     let key = fnv1a(&format!("{id}::{statement}"));
     let ids = array(node, "evidence")?
         .iter()
-        .map(code_evidence_id)
+        .map(evidence_id)
         .collect::<Result<Vec<_>, _>>()?;
     Ok(
         json!({"id":format!("claim:contract:{}-{key:08x}",&slug[..slug.len().min(40)]),
@@ -317,7 +332,7 @@ fn rows(root: &str, files: &BTreeMap<String, String>, subset: &Value) -> Result<
         }
         for fact in array(batch, "facts")? {
             for source in array(fact, "evidence")? {
-                let id = code_evidence_id(source)?;
+                let id = evidence_id(source)?;
                 let mut record = source.clone();
                 record["id"] = json!(id);
                 evidence.entry(id).or_insert(record);
@@ -369,7 +384,7 @@ fn workspace(repository: &str, name: &str, rows: &Value) -> Result<Value, Failur
     let evidence = json!([{"manifestPath":"Cargo.toml","field":"package.name","value":name}]);
     let mut edges = Vec::new();
     for node in array(&rows["graph"], "nodes")? {
-        if matches!(node["kind"].as_str(), Some("document" | "module")) {
+        if matches!(node["kind"].as_str(), Some("document" | "module" | "test")) {
             let id = frame(node, "id")?;
             edges.push(json!({"id":format!("contained_in_workspace:{id}->workspace:."),"kind":"contained_in_workspace",
                 "from":id,"to":"workspace:.","evidence":evidence}));
@@ -528,7 +543,7 @@ pub(crate) fn prepare(
                 } else {
                     contents.replace("\r\n", "\n")
                 };
-                json!({"path":path,"role":if language=="rust"{"source"}else{"document"},
+                json!({"path":path,"role":source_role(path, language),
             "contentHash":fingerprint("analysis-input-content",&text)})
             })
         })

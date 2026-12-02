@@ -13,10 +13,11 @@ const freshnessStatus = z.object({
 const project = process.env.SEMCTX_ORIGINAL_CHECKOUT;
 const fixtureRoot = process.env.SEMCTX_WITNESS_FIXTURE_ROOT;
 const [variant, candidate, mode, ...extra] = process.argv.slice(2);
-assert.ok(project && fixtureRoot && (variant === "direct" || variant === "module" || variant === "rust-only" || variant === "module-folder"));
+assert.ok(project && fixtureRoot && (variant === "direct" || variant === "module" || variant === "rust-only" || variant === "module-folder" || variant === "test-target"));
 assert.ok(extra.length === 0 && (mode === undefined || mode === "first"));
 const moduleFolder = variant === "module-folder";
-const rustOnly = variant === "rust-only" || moduleFolder;
+const testTarget = variant === "test-target";
+const rustOnly = variant === "rust-only" || moduleFolder || testTarget;
 const trackedSource = rustOnly ? "src/lib.rs" : "docs/use.mdx";
 const sandbox = join(fixtureRoot, variant);
 const root=join(sandbox,"fixture");
@@ -45,11 +46,12 @@ function run(command:string, args:string[], env=process.env) {
 }
 write(".gitignore",".semctx/\ntarget/\n");
 write("Cargo.toml",'[package]\nname = "ledger"\nversion = "0.1.0"\nedition = "2024"\n');
-write("src/lib.rs", variant==="direct" || variant === "rust-only"
+write("src/lib.rs", variant==="direct" || variant === "rust-only" || testTarget
  ? "// café 🐙\r\npub struct Ledger(pub u64);\r\npub fn amount() -> u64 { 1 }\r\n"
  : moduleFolder
   ? "mod ledger;\n// café 🐙\npub fn amount() -> u64 { ledger::value() }\n"
   : "mod tools;\n// café 🐙\npub fn amount() -> u64 { tools::add() }\n");
+if (testTarget) write("tests/smoke.rs", "#[test]\nfn smoke() { ledger::amount(); }\n");
 if (variant === "module") write("src/tools.rs","pub fn add() -> u64 { 1 }\n");
 if (moduleFolder) write("src/ledger/mod.rs", "pub struct Ledger(pub u64);\npub fn value() -> u64 { 1 }\n");
 if (!rustOnly) {
@@ -59,11 +61,11 @@ if (!rustOnly) {
 }
 run(git,["init","-q"]);
 run(git,["config","core.autocrlf","false"]);
-run(git,["add","-f",".gitignore","Cargo.toml","src",...(rustOnly ? [] : ["docs"])]);
+run(git,["add","-f",".gitignore","Cargo.toml","src",...(rustOnly ? [] : ["docs"]),...(testTarget ? ["tests"] : [])]);
 run(git,["-c","user.name=Fixture","-c","user.email=fixture@example.test","-c","commit.gpgsign=false","commit","-qm","single crate"]);
 initWorkspace(root, {
  ...createGlobSelectionConfig(root),
- include: rustOnly ? ["src/**/*.rs"] : ["src/**/*.rs", "docs/**/*.md", "docs/**/*.mdx"],
+ include: testTarget ? ["src/**/*.rs", "tests/**/*.rs"] : rustOnly ? ["src/**/*.rs"] : ["src/**/*.rs", "docs/**/*.md", "docs/**/*.mdx"],
  exclude:["**/target/**"],
  languages: rustOnly ? {rust:"on"} : {rust:"on",markdown:"on"},
 });
@@ -225,6 +227,47 @@ if (mode === "first") {
   renameSync(outside, module);
  }
 
+ if (testTarget) {
+  const commit = (path: string, message: string) => {
+   run(git, ["add", path]);
+   run(git, ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
+    "-c", "commit.gpgsign=false", "commit", "-qm", message]);
+   assert.equal(run(git, ["status", "--porcelain"]), "");
+  };
+  const manifest = join(root, "Cargo.toml");
+  const originalManifest = readFileSync(manifest, "utf8");
+  writeFileSync(manifest, originalManifest + "autotests = false\n");
+  commit("Cargo.toml", "disable automatic integration tests");
+  refuses(nativeArgs, /unsupported Cargo target configuration/);
+  writeFileSync(manifest, originalManifest);
+  commit("Cargo.toml", "restore automatic integration tests");
+
+  const smoke = join(root, "tests/smoke.rs");
+  const originalSmoke = readFileSync(smoke, "utf8");
+  writeFileSync(smoke, "#[test]\nfn smoke() { assert_eq!(ledger::amount(), 1); }\n");
+  commit("tests/smoke.rs", "test contains a macro");
+  refuses(nativeArgs, /unsupported Rust source limitations/);
+  run(process.execPath, ["--preload",join(import.meta.dir,"clock.mjs"),cli,"index","--json"],
+   {...process.env,SEMCTX_FIXTURE_CAPTURED_AT:timestamp});
+  const reference = new Database(db, {readonly:true});
+  try {
+   const {value} = z.object({value:z.string()}).parse(reference.query(
+    "SELECT value FROM meta WHERE key = 'plane_a_index_snapshot_v1'",
+   ).get());
+   const snapshot = z.object({sidecar:z.object({discoveryLedger:z.array(z.object({
+    candidateIdentity:z.string(), analysisReasons:z.array(z.string()),
+   }))})}).parse(JSON.parse(value));
+   const target = snapshot.sidecar.discoveryLedger.find(entry => entry.candidateIdentity === "rust:tests/smoke.rs");
+   assert.ok(target);
+   assert.ok(target.analysisReasons.includes("rust:macro-expansion:2"));
+   assert.ok(target.analysisReasons.includes("RUST_NAVIGATION_DISABLED"));
+  } finally {
+   reference.close();
+  }
+  rmSync(db);
+  writeFileSync(smoke, originalSmoke);
+  commit("tests/smoke.rs", "restore bounded test source");
+ }
  writeFileSync(authored, rustOnly ? "pub enum Unsupported { Value }\n" :
   "---\ncontradicts: [docs/use.mdx#balance]\n---\n# Authored\n");
  run(git, ["add", unsupported]);

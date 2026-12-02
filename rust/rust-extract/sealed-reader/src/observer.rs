@@ -23,8 +23,14 @@ fn frame(value: &Value, key: &str) -> Result<String, Failure> {
         .to_owned())
 }
 
+fn is_test_target(path: &str) -> bool {
+    path.strip_prefix("tests/")
+        .and_then(|path| path.strip_suffix(".rs"))
+        .is_some_and(ordinary_module_name)
+}
+
 fn selected(path: &str) -> Option<&'static str> {
-    if path.starts_with("src/") && path.ends_with(".rs") {
+    if (path.starts_with("src/") && path.ends_with(".rs")) || is_test_target(path) {
         Some("rust")
     } else if path.starts_with("docs/") && (path.ends_with(".md") || path.ends_with(".mdx")) {
         Some("markdown")
@@ -37,6 +43,7 @@ fn selected(path: &str) -> Option<&'static str> {
 enum SourceLayout {
     Rust,
     RustMarkdown,
+    RustTests,
 }
 
 impl SourceLayout {
@@ -44,6 +51,7 @@ impl SourceLayout {
         match self {
             Self::Rust => &["", "src"],
             Self::RustMarkdown => &["", "src", "docs"],
+            Self::RustTests => &["", "src", "tests"],
         }
     }
 
@@ -52,6 +60,10 @@ impl SourceLayout {
         let languages = &config["languages"];
         if include == &json!(["src/**/*.rs"]) && languages == &json!({"rust":"on"}) {
             return Ok(Self::Rust);
+        }
+        if include == &json!(["src/**/*.rs", "tests/**/*.rs"]) && languages == &json!({"rust":"on"})
+        {
+            return Ok(Self::RustTests);
         }
         if include == &json!(["src/**/*.rs", "docs/**/*.md", "docs/**/*.mdx"])
             && languages == &json!({"rust":"on","markdown":"on"})
@@ -294,10 +306,16 @@ fn rust_facts(
     symbols: &[Value],
     links: &BTreeMap<String, Value>,
 ) -> Result<Vec<Value>, Failure> {
-    let module = format!("mod:{path}");
-    let evidence = json!({"filePath":path,"sourceKind":"code"});
+    let test = is_test_target(path);
+    let (kind, prefix, source_kind) = if test {
+        ("test", "test", "test")
+    } else {
+        ("module", "mod", "code")
+    };
+    let module = format!("{prefix}:{path}");
+    let evidence = json!({"filePath":path,"sourceKind":source_kind});
     let mut out = vec![
-        json!({"factType":"node","id":module,"kind":"module","name":path.rsplit('/').next(),
+        json!({"factType":"node","id":module,"kind":kind,"name":path.rsplit('/').next(),
             "filePath":path,"evidence":[evidence],"metadata":{"language":"rust","grammar":"tree-sitter-rust@0.24.2",
                 "runtime":"web-tree-sitter@0.27.1"},"tags":[]}),
         edge("belongs_to", &module, repository, &evidence, json!({})),
@@ -327,11 +345,11 @@ fn rust_facts(
         let excerpt = source
             .get(start..end)
             .ok_or("invalid Rust evidence excerpt")?;
-        let evidence = json!({"filePath":path,"startLine":range["startLine"],"endLine":range["endLine"],"sourceKind":"code","excerpt":excerpt});
+        let evidence = json!({"filePath":path,"startLine":range["startLine"],"endLine":range["endLine"],"sourceKind":source_kind,"excerpt":excerpt});
         out.push(json!({"factType":"node","id":id,"kind":kind,"name":name,"filePath":path,
-            "exported":symbol["visibility"]=="pub","evidence":[evidence],"tags":[],
+            "exported":symbol["visibility"]=="pub" && !test,"evidence":[evidence],"tags":[],
             "metadata":{"language":"rust","rustKind":symbol["rustKind"],"visibility":symbol["visibility"],
-                "testContext":false,"scope":"","startOffset":range["startOffset"],"endOffset":range["endOffset"],
+                "testContext":test,"scope":"","startOffset":range["startOffset"],"endOffset":range["endOffset"],
                 "startByte":start,"endByte":end,"parser":"tree-sitter-rust@0.24.2/web-tree-sitter@0.27.1"}
         }));
         out.push(edge("declares", &module, &id, &evidence, json!({})));
@@ -372,22 +390,25 @@ fn project(root: &Path, files: &BTreeMap<String, String>, edition: &str) -> Resu
     let symbols = result["symbols"].as_array().ok_or("missing symbols")?;
     let mut links = BTreeMap::new();
     for symbol in symbols {
+        let path = frame(symbol, "relPath")?;
+        let test = is_test_target(&path);
         if symbol["scope"] != json!([])
             || symbol["attributes"] != json!([])
                 && !symbol["attributes"].as_array().is_some_and(|items| {
-                    items
-                        .iter()
-                        .all(|a| a.as_str().is_some_and(|a| a.starts_with("//")))
+                    items.iter().all(|a| {
+                        a.as_str()
+                            .is_some_and(|a| a.starts_with("//") || test && a == "#[test]")
+                    })
                 })
             || symbol["markers"] != json!([])
         {
             return Err("unsupported Rust declaration context".into());
         }
         match symbol["rustKind"].as_str() {
-            Some("function_item" | "struct_item") => (),
-            Some("mod_item") => {
-                let (target, evidence) =
-                    module_link(source, &frame(symbol, "relPath")?, symbol, files)?;
+            Some("function_item") => (),
+            Some("struct_item") if !test => (),
+            Some("mod_item") if !test => {
+                let (target, evidence) = module_link(source, &path, symbol, files)?;
                 if links.insert(target, evidence).is_some() {
                     return Err("unsupported Cargo module ownership".into());
                 }
@@ -422,7 +443,7 @@ fn project(root: &Path, files: &BTreeMap<String, String>, edition: &str) -> Resu
                 json!({"path":path,"language":"markdown","selected":"selected","outcome":"analyzed","selectionReasons":[],"analysisReasons":[]})
             }
             Some("rust") => {
-                if path == "src/lib.rs" || links.contains_key(path) {
+                if path == "src/lib.rs" || links.contains_key(path) || is_test_target(path) {
                     let facts = rust_facts(path, source, &repository, symbols, &links)?;
                     batches.push(json!({"path":path,"facts":canonical(facts)?}));
                     json!({"path":path,"language":"rust","selected":"selected","outcome":"analyzed","selectionReasons":[],
