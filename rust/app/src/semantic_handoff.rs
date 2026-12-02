@@ -2,10 +2,16 @@ use std::ffi::OsString;
 
 use serde_json::json;
 
+#[cfg(unix)]
 use crate::change_open::{PreflightError, publish_first_handoff};
+#[cfg(unix)]
 use crate::context_artifacts::AbsentPublicationError;
+#[cfg(windows)]
+mod windows;
 use crate::index_read::{color_enabled, paint};
 use crate::semantic_resume::render;
+#[cfg(windows)]
+use windows::{PreflightError, publish_first_handoff};
 
 const ISO_MILLISECONDS: &[time::format_description::BorrowedFormatItem<'static>] = time::macros::format_description!(
     "[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond digits:3]Z"
@@ -64,6 +70,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
         }
         Err(PreflightError::Publication(error)) => {
             let marker = paint("ERROR", 31, color);
+            #[cfg(unix)]
             match error {
                 AbsentPublicationError::Write(error)
                     if error.raw_os_error() == Some(rustix::io::Errno::FBIG.raw_os_error()) =>
@@ -72,6 +79,8 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
                 }
                 error => eprintln!("{marker} Error: {error}"),
             }
+            #[cfg(windows)]
+            eprintln!("{marker} Error: {error}");
             return Some(1);
         }
     }

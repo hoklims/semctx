@@ -151,7 +151,7 @@ enum Entry {
     Other,
 }
 
-struct Repository {
+pub(crate) struct Repository {
     root: PathBuf,
     _directories: Vec<File>,
 }
@@ -174,7 +174,7 @@ impl Workspace {
 }
 
 impl Repository {
-    fn open(root: &Path) -> io::Result<Self> {
+    pub(crate) fn open(root: &Path) -> io::Result<Self> {
         if !ordinary_components(root) || root.has_root() && !root.is_absolute() {
             return Err(invalid_path());
         }
@@ -195,7 +195,7 @@ impl Repository {
         })
     }
 
-    fn path(&self) -> &Path {
+    pub(crate) fn path(&self) -> &Path {
         &self.root
     }
 
@@ -343,7 +343,7 @@ fn entry_kind(metadata: &Metadata) -> Entry {
     }
 }
 
-fn open_directory(path: &Path) -> io::Result<File> {
+pub(crate) fn open_directory(path: &Path) -> io::Result<File> {
     let file = OpenOptions::new()
         .read(true)
         .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
@@ -375,7 +375,7 @@ fn normal_drive_path(canonical: PathBuf) -> io::Result<PathBuf> {
     }
 }
 
-fn publish_new(directory: &Path, leaf: &str, bytes: &[u8]) -> io::Result<()> {
+pub(crate) fn publish_new(directory: &Path, leaf: &str, bytes: &[u8]) -> io::Result<()> {
     let mut temporary = tempfile::Builder::new()
         .prefix(".semctx-init-")
         .tempfile_in(directory)?;

@@ -7,6 +7,16 @@ mod platform;
 #[path = "init/windows.rs"]
 mod platform;
 
+#[cfg(all(
+    windows,
+    feature = "native-only",
+    feature = "windows-semantic-handoff-preview"
+))]
+pub(crate) use platform::{
+    Repository as WindowsRepositoryAnchor, open_directory as open_windows_directory,
+    publish_new as publish_new_windows_file,
+};
+
 use serde_json::{Value, json};
 use std::error::Error;
 use std::ffi::OsString;

@@ -407,6 +407,9 @@ jobs:
           bun packages/mcp-server/test/mcp-setup-confirm-witness.ts "$native_cli"
           if [ "$RUNNER_OS" != Windows ]; then
             bun packages/mcp-server/test/mcp-setup-publication-witness.ts "$native_cli"
+          else
+            cargo build --locked --manifest-path rust/app/Cargo.toml --bin semctx --features native-only,windows-semantic-handoff-preview
+            bun rust/app/tests/semantic-handoff-first-windows-witness.ts "$GITHUB_WORKSPACE/rust/app/target/debug/semctx.exe" "$native_cli"
           fi
       - name: Compare the installed private legacy TypeScript preview
         if: runner.os == 'Linux'

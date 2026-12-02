@@ -46,7 +46,10 @@ mod pre_push;
 mod readiness;
 mod report_output;
 mod semantic_check;
-#[cfg(all(unix, feature = "native-only"))]
+#[cfg(all(
+    feature = "native-only",
+    any(unix, all(windows, feature = "windows-semantic-handoff-preview"))
+))]
 mod semantic_handoff;
 mod semantic_inspect;
 #[cfg(any(unix, windows))]
@@ -239,7 +242,10 @@ fn main() {
         process::exit(code);
     }
 
-    #[cfg(all(unix, feature = "native-only"))]
+    #[cfg(all(
+        feature = "native-only",
+        any(unix, all(windows, feature = "windows-semantic-handoff-preview"))
+    ))]
     if let Some(code) = semantic_handoff::run(&args) {
         process::exit(code);
     }

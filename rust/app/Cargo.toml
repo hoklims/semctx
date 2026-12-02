@@ -61,6 +61,7 @@ semctx-legacy-ts-observe = { path = "../legacy-typescript-preview", optional = t
 legacy-typescript-index-preview = ["dep:semctx-legacy-ts-observe"]
 packaged-fallback = []
 native-only = ["semctx-index-write/anchored-first"]
+windows-semantic-handoff-preview = []
 
 python-index-preview = ["dep:semctx-python-extract", "semctx-index-write/anchored-first"]
 
