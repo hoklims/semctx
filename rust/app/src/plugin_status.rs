@@ -20,23 +20,42 @@ const RELEASE_MISSING: &str =
 const CAPTURE_LIMIT: usize = 4 * 1024 * 1024;
 
 const HOST_ABSENT: &str = "HOST_NOT_DETECTED";
+const HOST_QUERY_FAILED: &str = "HOST_QUERY_FAILED";
 const MARKETPLACE_ABSENT: &str = "MARKETPLACE_NOT_CONFIGURED";
 const RELEASE_UNRESOLVED: &str = "PUBLIC_RELEASE_UNRESOLVED";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InventoryObservation {
+    AbsentMarketplace,
+    MissingGitBoundary,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum HostObservation {
     Omitted,
     Absent,
-    EmptyClaude {
+    Detected {
         executable: (u64, u64),
         profile: (u64, u64),
         project: (u64, u64),
+        inventory: InventoryObservation,
     },
 }
 
 impl HostObservation {
-    fn is_empty_claude(self) -> bool {
-        matches!(self, Self::EmptyClaude { .. })
+    fn reason(self) -> Option<&'static str> {
+        match self {
+            Self::Omitted => None,
+            Self::Absent => Some(HOST_ABSENT),
+            Self::Detected {
+                inventory: InventoryObservation::AbsentMarketplace,
+                ..
+            } => Some(MARKETPLACE_ABSENT),
+            Self::Detected {
+                inventory: InventoryObservation::MissingGitBoundary,
+                ..
+            } => Some(HOST_QUERY_FAILED),
+        }
     }
 }
 
@@ -106,16 +125,13 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
             ));
         }
     }
-    let reasons = [
-        hosts
-            .contains(&HostObservation::Absent)
-            .then_some(HOST_ABSENT),
-        hosts[1].is_empty_claude().then_some(MARKETPLACE_ABSENT),
-        Some(RELEASE_UNRESOLVED),
-    ]
-    .into_iter()
-    .flatten()
-    .collect::<Vec<_>>();
+    let mut reasons: Vec<_> = hosts
+        .into_iter()
+        .filter_map(HostObservation::reason)
+        .chain([RELEASE_UNRESOLVED])
+        .collect();
+    reasons.sort_unstable();
+    reasons.dedup();
     if args.flag_bool("json") {
         println!(
             "{:#}",
@@ -167,19 +183,37 @@ fn observe_host(
         let candidate = directory.join(host);
         match std::fs::symlink_metadata(&candidate) {
             Err(error) if error.kind() == ErrorKind::NotFound => continue,
-            Ok(_) if host == "claude" => {
+            Ok(_) => {
                 let executable = std::fs::metadata(&candidate).ok()?;
                 if !executable.is_file() || access(&candidate, Access::EXEC_OK).is_err() {
                     return None;
                 }
-                let profile = std::env::var_os("CLAUDE_CONFIG_DIR")?;
-                let profile =
-                    absent_directory_entries(Path::new(&profile), &["plugins", "settings.json"])?;
-                let project = absent_directory_entries(root, &[".claude"])?;
-                return Some(HostObservation::EmptyClaude {
+                let (profile_var, profile_entries, project_entries, ancestors, inventory) =
+                    match host {
+                        "claude" => (
+                            "CLAUDE_CONFIG_DIR",
+                            ["plugins", "settings.json"].as_slice(),
+                            [".claude"].as_slice(),
+                            None,
+                            InventoryObservation::AbsentMarketplace,
+                        ),
+                        "codex" => (
+                            "CODEX_HOME",
+                            ["config.toml", "plugins", ".tmp", "requirements.toml"].as_slice(),
+                            [].as_slice(),
+                            Some(".git"),
+                            InventoryObservation::MissingGitBoundary,
+                        ),
+                        _ => return None,
+                    };
+                let profile = std::env::var_os(profile_var)?;
+                let profile = absent_directory_entries(Path::new(&profile), profile_entries, None)?;
+                let project = absent_directory_entries(root, project_entries, ancestors)?;
+                return Some(HostObservation::Detected {
                     executable: identity(&executable),
                     profile,
                     project,
+                    inventory,
                 });
             }
             _ => return None,
@@ -188,7 +222,11 @@ fn observe_host(
     Some(HostObservation::Absent)
 }
 
-fn absent_directory_entries(path: &Path, names: &[&str]) -> Option<(u64, u64)> {
+fn absent_directory_entries(
+    path: &Path,
+    names: &[&str],
+    ancestor_entry: Option<&str>,
+) -> Option<(u64, u64)> {
     let source = path.to_str()?;
     let normalized: PathBuf = path.components().collect();
     if !path.is_absolute()
@@ -201,16 +239,21 @@ fn absent_directory_entries(path: &Path, names: &[&str]) -> Option<(u64, u64)> {
     }
     let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
     let mut directory = open("/", flags, Mode::empty()).ok()?;
-    for component in path.components().skip(1) {
+    let absent = |directory: &rustix::fd::OwnedFd, name: &str| {
+        statat(directory, name, AtFlags::SYMLINK_NOFOLLOW).is_err_and(|error| error == Errno::NOENT)
+    };
+    for (depth, component) in path.components().skip(1).enumerate() {
+        if ancestor_entry.is_some_and(|name| depth >= 127 || !absent(&directory, name)) {
+            return None;
+        }
         let Component::Normal(name) = component else {
             return None;
         };
         directory = openat(&directory, name, flags, Mode::empty()).ok()?;
     }
-    if !names.iter().all(|name| {
-        statat(&directory, *name, AtFlags::SYMLINK_NOFOLLOW)
-            .is_err_and(|error| error == Errno::NOENT)
-    }) {
+    if ancestor_entry.is_some_and(|name| !absent(&directory, name))
+        || !names.iter().all(|name| absent(&directory, name))
+    {
         return None;
     }
     Some(identity(&File::from(directory).metadata().ok()?))
@@ -313,20 +356,28 @@ fn canonical_origin(value: &str) -> Option<bool> {
 }
 
 fn host_report(observation: HostObservation) -> Value {
-    let detected = observation.is_empty_claude();
+    let detected = matches!(observation, HostObservation::Detected { .. });
+    let configured = matches!(
+        observation,
+        HostObservation::Detected {
+            inventory: InventoryObservation::AbsentMarketplace,
+            ..
+        }
+    )
+    .then_some(false);
+    let mut reasons: Vec<_> = observation.reason().into_iter().collect();
+    if detected {
+        reasons.push(RELEASE_UNRESOLVED);
+    }
     json!({
         "requested":observation != HostObservation::Omitted, "detected":detected,
-        "marketplace":{"name":"semctx-stable","configured":detected.then_some(false),"source":null,"ref":null,"matchesSemctx":null},
+        "marketplace":{"name":"semctx-stable","configured":configured,"source":null,"ref":null,"matchesSemctx":null},
         "snapshot":{"commit":null,"version":null,"path":null},
         "installed":{"version":null,"path":null,"installed":null,"enabled":null,
             "contentMatchesSnapshot":null,"contentMatchesPublicRelease":null},
         "session":{"status":"unknown","version":null,"reason":null},
         "updateAvailable":null,"delivery":"UNKNOWN","verdict":"UNKNOWN",
-        "reasons": match observation {
-            HostObservation::Omitted => vec![],
-            HostObservation::Absent => vec![HOST_ABSENT],
-            HostObservation::EmptyClaude { .. } => vec![MARKETPLACE_ABSENT, RELEASE_UNRESOLVED],
-        },
+        "reasons": reasons,
         "convergence":[],"activation":null,
     })
 }
@@ -364,7 +415,9 @@ fn render(version: &str, head: Option<String>, hosts: [HostObservation; 2], next
         println!("      snapshot     unknown @ unknown");
         println!("      installed    unknown (content unproven) {}", dim(""));
         println!("      session      unknown");
-        println!("      reasons      {MARKETPLACE_ABSENT}, {RELEASE_UNRESOLVED}");
+        if let Some(reason) = observation.reason() {
+            println!("      reasons      {reason}, {RELEASE_UNRESOLVED}");
+        }
     }
     println!(
         "\n  overall      UNKNOWN {}",
