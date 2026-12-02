@@ -41,7 +41,7 @@ pub(crate) fn report(root: &Path) -> Option<Value> {
     }))
 }
 
-pub(super) fn project(rows: &Value, goal: Option<&Value>) -> Option<Value> {
+pub(crate) fn project(rows: &Value, goal: Option<&Value>) -> Option<Value> {
     let mut nodes = rows["graph"]["nodes"]
         .as_array()?
         .iter()

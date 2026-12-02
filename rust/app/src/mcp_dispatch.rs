@@ -63,6 +63,7 @@ fn serve_stdio() -> io::Result<()> {
                 "semctx_control_explain_why" => Tool::ControlExplain,
                 "semctx_control_trace" => Tool::ControlTrace,
                 "semctx_control_graph" => Tool::ControlGraph,
+                "semctx_control_bind_scope" => Tool::ControlBindScope,
                 "semctx_control_plan" => Tool::ControlPlan,
                 "semctx_control_explorer" => Tool::ControlExplorer,
                 "semctx_control_impact" => Tool::ControlImpact,
@@ -96,6 +97,7 @@ enum Tool {
     ControlExplain,
     ControlTrace,
     ControlGraph,
+    ControlBindScope,
     ControlPlan,
     ControlExplorer,
     ControlImpact,
@@ -243,6 +245,48 @@ fn call(
                 error_result("CONFIG_INVALID", "Semctx configuration is invalid")
             }
             Ok(report) => ordinary_result(report),
+            Err(error) if error.kind() == io::ErrorKind::FileTooLarge => response_too_large(),
+            Err(_) => internal_error(),
+        };
+    }
+    if tool == Tool::ControlBindScope {
+        if !arguments["command"].is_object()
+            || arguments["command"]["explicitDiscoveries"]
+                .as_array()
+                .is_some_and(|discoveries| {
+                    discoveries
+                        .iter()
+                        .any(|discovery| discovery["evidenceProvenance"] == "plane_b_source")
+                })
+        {
+            return invalid_arguments();
+        }
+        return match bounded_report(
+            "preview_control_bind_scope",
+            root,
+            &arguments["command"],
+            budget,
+            MCP_RESULT_MAX_BYTES,
+            cancellation,
+        ) {
+            Ok(report) if report.is_null() => {
+                error_result("UNSUPPORTED", "Operation is unsupported")
+            }
+            Ok(report) if report["readinessError"] == "INTERNAL_ERROR" => internal_error(),
+            Ok(report) => match semctx_canonical::canonical_json(&report) {
+                Ok(text) => {
+                    let canonical: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+                    if canonical.is_null() {
+                        return internal_error();
+                    }
+                    let result = successful_result(canonical, text);
+                    if result.to_string().len() > MCP_RESULT_MAX_BYTES {
+                        return response_too_large();
+                    }
+                    result
+                }
+                Err(_) => internal_error(),
+            },
             Err(error) if error.kind() == io::ErrorKind::FileTooLarge => response_too_large(),
             Err(_) => internal_error(),
         };
