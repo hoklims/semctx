@@ -15,6 +15,12 @@ const cargoMetadata = z.object({
   })),
 });
 
+const cargoArtifact = z.object({
+  reason: z.literal("compiler-artifact"),
+  target: z.object({ name: z.string() }),
+  executable: z.string(),
+});
+
 export const TYPESCRIPT_PREVIEW_BIN = "semctx-typescript-index";
 
 function pinnedFile(path: string, digest: string, label: string): Buffer {
@@ -85,20 +91,32 @@ export function prepareNativeTypeScriptAssets(sdk: string, rustTarget: string, s
     notices.set(`typescript-sdk/${basename(notice.path)}`, bytes);
   }
 
-  const targetDirectory = join(staging, "target");
   const suffix = process.platform === "win32" ? ".exe" : "";
   const binaries: string[] = [];
   for (const [manifest, binary] of [
     [probeManifest, "semctx-r0-probe"],
     ["rust/typescript-index/Cargo.toml", TYPESCRIPT_PREVIEW_BIN],
   ] as const) {
+    const compiler = manifest === probeManifest;
+    const targetDirectory = compiler
+      ? resolve(source, process.env["CARGO_TARGET_DIR"] ?? "tools/rust-ts-r0/target")
+      : join(staging, "target");
+    const buildTarget = compiler ? [] : ["--target", rustTarget];
     const built = Bun.spawnSync([
       "cargo", "build", "--release", "--offline", "--locked", "--manifest-path", manifest,
-      "--target-dir", targetDirectory, "--target", rustTarget, "--bin", binary,
-    ], { cwd: source, stdout: "inherit", stderr: "inherit" });
+      "--target-dir", targetDirectory, ...buildTarget, "--bin", binary, "--message-format=json-render-diagnostics",
+    ], { cwd: source, stdout: "pipe", stderr: "inherit" });
     if (built.exitCode !== 0) throw new Error(`unable to build TypeScript preview binary: ${binary}`);
     const file = binary + suffix;
-    copyFileSync(join(targetDirectory, rustTarget, "release", file), join(staging, file));
+    const expected = join(compiler ? targetDirectory : join(targetDirectory, rustTarget), "release", file);
+    const artifacts = built.stdout.toString().trim().split("\n").flatMap((line) => {
+      const artifact = cargoArtifact.safeParse(JSON.parse(line));
+      return artifact.success && artifact.data.target.name === binary ? [artifact.data.executable] : [];
+    });
+    if (artifacts.length !== 1 || resolve(artifacts[0] ?? "") !== expected) {
+      throw new Error(`expected the native TypeScript preview binary from Cargo: ${binary}`);
+    }
+    copyFileSync(expected, join(staging, file));
     binaries.push(file);
   }
   for (const [file, bytes] of notices) {

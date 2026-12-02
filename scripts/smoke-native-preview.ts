@@ -3,11 +3,15 @@ import { Database } from "bun:sqlite";
 import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import claudeMcp from "../plugins/claude-code/.mcp.json";
+import codexMcp from "../plugins/semctx-control/.mcp.json";
 
 const source = resolve(import.meta.dir, "..");
 const [previewPath, ...options] = process.argv.slice(2);
-const typescript = options.length === 1 && options[0] === "--typescript";
-assert(previewPath && (options.length === 0 || typescript), "usage: bun scripts/smoke-native-preview.ts <preview-directory> [--typescript]");
+const typescript = options.includes("--typescript");
+const npmInstalled = options.includes("--npm-installed");
+assert(previewPath && options.length === Number(typescript) + Number(npmInstalled),
+  "usage: bun scripts/smoke-native-preview.ts <preview-directory> [--typescript] [--npm-installed]");
 const gitExecutable = Bun.which("git");
 assert(gitExecutable, "the native preview needs Git");
 const git = gitExecutable;
@@ -36,11 +40,18 @@ function run(command: string[], cwd: string, path: string, exitCode = 0, diagnos
   return result.stdout.toString();
 }
 
+interface McpLaunch {
+  command: string;
+  args?: string[];
+  env?: Record<string, string>;
+}
+
 async function exchangeMcp(
-  executable: string, cwd: string, path: string, [initialize, ...followup]: readonly [unknown, ...unknown[]],
+  launch: string | McpLaunch, cwd: string, path: string, [initialize, initialized, ...calls]: readonly [unknown, unknown, ...unknown[]],
 ): Promise<string> {
-  const child = Bun.spawn([executable], {
-    cwd, env: { ...environment, PATH: path }, stdin: "pipe", stdout: "pipe", stderr: "ignore",
+  const { command, args = [], env = {} } = typeof launch === "string" ? { command: launch } : launch;
+  const child = Bun.spawn([command, ...args], {
+    cwd, env: { ...environment, ...env, PATH: path }, stdin: "pipe", stdout: "pipe", stderr: "ignore",
   });
   const reader = child.stdout.getReader();
   const decoder = new TextDecoder("utf-8", { fatal: true });
@@ -50,10 +61,9 @@ async function exchangeMcp(
     if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
     void reader.cancel().catch(() => undefined);
   }, 30_000);
-  let output = "";
+  let pending = "";
   let bytes = 0;
-  let sentTool = false;
-  let inputClosed = false;
+  const output: string[] = [];
   async function send(messages: readonly unknown[]): Promise<void> {
     await child.stdin.write(messages.map((message) => JSON.stringify(message) + "\n").join(""));
     await child.stdin.flush();
@@ -65,24 +75,31 @@ async function exchangeMcp(
       if (next.done) break;
       bytes += next.value.byteLength;
       assert(bytes <= 64 * 1024, "packaged MCP exceeded the smoke stdout limit");
-      output += decoder.decode(next.value, { stream: true });
-      const lines = output.split("\n");
-      if (!sentTool && lines.length > 1) {
-        assert.equal(field(JSON.parse(lines[0]!), "id"), 1);
-        assert.deepEqual(lines.slice(1), [""], "packaged MCP emitted stdout before the tool request");
-        await send(followup);
-        sentTool = true;
+      const newline = next.value.indexOf(10);
+      if (newline !== -1) {
+        assert.equal(newline, next.value.byteLength - 1, "packaged MCP emitted stdout before the next request");
       }
-      if (!inputClosed && lines.length > 2) {
-        assert.equal(field(JSON.parse(lines[1]!), "id"), 2);
+      pending += decoder.decode(next.value, { stream: true });
+      if (newline === -1) continue;
+      const line = pending.slice(0, -1);
+      pending = "";
+      const id = output.length + 1;
+      assert(id <= calls.length + 1, "packaged MCP emitted an unsolicited stdout response");
+      assert.equal(field(JSON.parse(line), "id"), id);
+      output.push(line);
+      if (id > calls.length) {
         await child.stdin.end();
-        inputClosed = true;
+      } else {
+        const call = calls[id - 1];
+        await send(id === 1 ? [initialized, call] : [call]);
       }
     }
     const exitCode = await child.exited;
     assert(!expired, "packaged MCP exceeded the smoke deadline");
     assert.equal(exitCode, 0, "packaged MCP did not exit successfully");
-    return output + decoder.decode();
+    assert.equal(output.length, calls.length + 1);
+    assert.equal(pending + decoder.decode(), "");
+    return output.join("\n") + "\n";
   } finally {
     clearTimeout(deadline);
     if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
@@ -268,6 +285,73 @@ function verifyTypescriptAuthority(installed: string, temporary: string): void {
   console.log("TypeScript preview smoke passed: standalone snapshot and publication refusals with and without a baseline");
 }
 
+async function verifyInstalledMcp(packageDirectory: string, repository: string, other: string): Promise<void> {
+  const buildScript = join(source, "scripts/build-native-preview-package.ts");
+  const path = process.env.PATH ?? "";
+  const installedCli = join(packageDirectory, cliName);
+  const stdout = run([installedCli, "status", "--json", "--root", repository], other, gitPath);
+  assert.equal(field(JSON.parse(stdout), "verdict"), "FRESH");
+  const workspace = join(repository, ".semctx");
+  const before = observePublishedIndex(workspace);
+  for (const host of ["claude", "codex"] as const) {
+    const generated: unknown = JSON.parse(run([
+      process.execPath, buildScript, "--mcp-config", host, packageDirectory,
+    ], other, path));
+    const launch = field(generated, "mcpServers", "semctx");
+    const command = field(launch, "command");
+    assert.equal(command, join(packageDirectory, mcpName));
+    assert.deepEqual(field(launch, "args"), []);
+    const plugin = join(source, "plugins", host === "claude" ? "claude-code" : "semctx-control");
+    const fixtureRoots = host === "claude"
+      ? [other, repository, ".", other, repository]
+      : [repository, ".", other, repository];
+    const request = [
+      { jsonrpc: "2.0", id: 1, method: "initialize", params: {
+        protocolVersion: "2025-11-25", capabilities: {},
+        clientInfo: { name: "installed-native-preview", version: "1" },
+      } },
+      { jsonrpc: "2.0", method: "notifications/initialized" },
+      ...fixtureRoots.map((repositoryRoot, index) => ({
+        jsonrpc: "2.0", id: index + 2, method: "tools/call",
+        params: { name: "semctx_control_status", arguments: { repositoryRoot } },
+      })),
+    ] as const;
+    const bundled = host === "claude" ? claudeMcp.mcpServers.semctx : codexMcp.mcpServers.semctx;
+    const reference: McpLaunch = {
+      command: process.execPath,
+      args: bundled.args.map((arg) => arg.replaceAll("${CLAUDE_PLUGIN_ROOT}", plugin)),
+    };
+    const installed: McpLaunch = { command: String(command) };
+    if (host === "claude") {
+      const template = field(launch, "env", "SEMCTX_ROOT");
+      assert.equal(template, "${CLAUDE_PROJECT_DIR}");
+      installed.env = { SEMCTX_ROOT: String(template).replace("${CLAUDE_PROJECT_DIR}", repository) };
+      reference.env = { SEMCTX_ROOT: claudeMcp.mcpServers.semctx.env.SEMCTX_ROOT.replace("${CLAUDE_PROJECT_DIR}", repository) };
+    } else {
+      assert.equal(field(launch, "cwd"), packageDirectory);
+    }
+    const replies = async (target: McpLaunch, cwd: string): Promise<unknown[]> => {
+      const output = await exchangeMcp(target, cwd, gitPath, request);
+      return output.trimEnd().split("\n").slice(1).map((line): unknown => field(JSON.parse(line), "result"));
+    };
+    const native = await replies(installed, host === "claude" ? other : String(field(launch, "cwd")));
+    assert.deepEqual(native, await replies(reference, host === "claude" ? other : join(plugin, codexMcp.mcpServers.semctx.cwd)));
+    for (const [index, root] of fixtureRoots.entries()) {
+      if (root === repository) {
+        assert.equal(field(native[index], "structuredContent", "verdict"), "FRESH");
+      } else {
+        assert.equal(field(native[index], "isError"), true);
+        const content = field(native[index], "content");
+        assert(Array.isArray(content) && content.length === 1);
+        const detail: unknown = JSON.parse(String(field(content[0], "text")));
+        assert.equal(field(detail, "code"), root === "." ? "INVALID_ARGUMENTS" : "REPOSITORY_ROOT_MISMATCH");
+      }
+    }
+    assert.deepEqual(observePublishedIndex(workspace), before);
+  }
+  console.log("Installed native MCP replay passed: Claude process root, Codex request root and read-only refusals");
+}
+
 const temporary = realpathSync(mkdtempSync(join(tmpdir(), "semctx-native-preview-")));
 try {
   const installed = join(temporary, "relocated package");
@@ -277,7 +361,8 @@ try {
   const workspace = join(repository, ".semctx");
   cpSync(resolve(previewPath), installed, { recursive: true });
   const packageMembers = ["LICENSE", "NOTICE", cliName, mcpName];
-  if (typescript) packageMembers.push("package.json", typescriptName, `semctx-r0-probe${suffix}`, "typescript-sdk", "ts-rust-notices");
+  if (npmInstalled || typescript) packageMembers.push("package.json");
+  if (typescript) packageMembers.push(typescriptName, `semctx-r0-probe${suffix}`, "typescript-sdk", "ts-rust-notices");
   assert.deepEqual(readdirSync(installed).sort(), packageMembers.sort());
   mkdirSync(workspace, { recursive: true });
   mkdirSync(uninitialized);
@@ -310,6 +395,7 @@ try {
   assert.equal(field(state, "headCommit"), run([git, "rev-parse", "HEAD"], repository, gitPath).trim());
   const status: unknown = JSON.parse(run([cli, "status", "--json"], repository, gitPath));
   assert.equal(field(status, "verdict"), "FRESH");
+  if (npmInstalled) await verifyInstalledMcp(realpathSync(previewPath), repository, uninitialized);
 
   const cleanSchema = readFileSync(join(repository, sql), "utf8");
   const dirtySchema = cleanSchema.replace("capacity INTEGER NOT NULL CHECK", "capacity INTEGER NOT NULL DEFAULT 0 CHECK");

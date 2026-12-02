@@ -316,9 +316,18 @@ jobs:
           if [ "$RUNNER_OS" = Windows ]; then python_sidecar="$python_sidecar.exe"; fi
           bun rust/python-extract/tests/sidecar-witness.ts "$python_sidecar"
           preview="$RUNNER_TEMP/semctx-native-preview"
-          bun scripts/build-native-mcp-preview.ts --native "$preview"
-          bun scripts/smoke-native-preview.ts "$preview"
-          native_cli="$preview/semctx"
+          bun scripts/build-native-preview-package.ts "$preview" --typescript-sdk tools/rust-ts-r0/sdk/sdk-input.json
+          packed="$RUNNER_TEMP/semctx-native-preview-archives"
+          installed="$RUNNER_TEMP/semctx-native-preview-install"
+          mkdir "$packed" "$installed"
+          npm pack --offline --ignore-scripts --pack-destination "$packed" "$preview"
+          archives=("$packed"/semctx-native-preview-*.tgz)
+          [[ ${#archives[@]} == 1 && -f "${archives[0]}" ]]
+          npm install --offline --ignore-scripts --no-audit --no-fund --prefix "$installed" "${archives[0]}"
+          packages=("$installed"/node_modules/semctx-native-preview-*)
+          [[ ${#packages[@]} == 1 && -f "${packages[0]}/package.json" ]]
+          bun scripts/smoke-native-preview.ts "${packages[0]}" --typescript --npm-installed
+          native_cli="${packages[0]}/semctx"
           if [ "$RUNNER_OS" = Windows ]; then native_cli="$native_cli.exe"; fi
           bun packages/mcp-server/test/mcp-setup-confirm-witness.ts "$native_cli"
           if [ "$RUNNER_OS" != Windows ]; then
