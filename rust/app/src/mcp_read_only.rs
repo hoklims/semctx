@@ -28,6 +28,7 @@ pub(crate) fn preview_worker(operation: &OsStr, root: &Path, request: &OsStr) ->
                 unavailable_control_status(root).or_else(|| crate::index_read::mcp_status(root))
             }
             "preview_verify_change" => verify_change_report(root),
+            "preview_cli_compatibility" => crate::mcp_dispatch::cli_compatibility::report(),
             "preview_index_health" => {
                 let health = unavailable_report("index-health", root)
                     .or_else(|| crate::index_read::mcp_index_health(root))?;
@@ -137,7 +138,7 @@ fn unavailable_report(command: &str, root: &Path) -> Option<Value> {
     serde_json::from_str(&report).ok()
 }
 
-fn project_cli_compatibility(request: &Value) -> Option<Value> {
+pub(crate) fn project_cli_compatibility(request: &Value) -> Option<Value> {
     let required = request["requiredVersion"].as_str()?;
     let observation = request["observation"].as_object()?;
     let kind = observation.get("kind")?.as_str()?;

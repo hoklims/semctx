@@ -140,12 +140,13 @@ fn native_preview_keeps_root_pinning_and_public_error_envelopes_without_bun() {
     .collect();
     preview.finish();
     assert_eq!(results.len(), 11);
-    assert_eq!(results[1]["tools"].as_array().unwrap().len(), 5);
+    assert_eq!(results[1]["tools"].as_array().unwrap().len(), 6);
     assert_eq!(results[1]["tools"][0]["name"], "semctx_verify_change");
     assert_eq!(results[1]["tools"][1]["name"], "semctx_inspect");
     assert_eq!(results[1]["tools"][2]["name"], "semctx_semantic_check");
     assert_eq!(results[1]["tools"][3]["name"], "semctx_index_health");
-    assert_eq!(results[1]["tools"][4]["name"], "semctx_control_status");
+    assert_eq!(results[1]["tools"][4]["name"], "semctx_cli_compatibility");
+    assert_eq!(results[1]["tools"][5]["name"], "semctx_control_status");
     let error = |index: usize, code: &'static str| {
         let response = &results[index];
         assert_eq!(response["isError"], true);
@@ -299,6 +300,17 @@ fn native_preview_worker_refuses_to_observe_without_its_start_acknowledgement() 
 #[cfg(unix)]
 #[test]
 fn cancelled_verification_kills_its_git_process_and_does_not_change_persisted_evidence() {
+    cancel_running_read("semctx_verify_change", "git");
+}
+
+#[cfg(unix)]
+#[test]
+fn cancelled_cli_compatibility_stops_the_running_version_probe() {
+    cancel_running_read("semctx_cli_compatibility", "semctx");
+}
+
+#[cfg(unix)]
+fn cancel_running_read(tool: &str, executable: &str) {
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
     use std::time::Instant;
@@ -307,7 +319,7 @@ fn cancelled_verification_kills_its_git_process_and_does_not_change_persisted_ev
     let root = directory.path().join("repository");
     let workspace = root.join(".semctx");
     let bin = directory.path().join("bin");
-    let started = directory.path().join("git-started");
+    let started = directory.path().join("probe-started");
     fs::create_dir_all(root.join(".git")).unwrap();
     fs::create_dir_all(&workspace).unwrap();
     fs::create_dir(&bin).unwrap();
@@ -315,13 +327,13 @@ fn cancelled_verification_kills_its_git_process_and_does_not_change_persisted_ev
     let state = workspace.join("verification-state.json");
     fs::write(&database, b"saved index bytes").unwrap();
     fs::write(&state, b"saved verification evidence").unwrap();
-    let git = bin.join("git");
+    let external = bin.join(executable);
     fs::write(
-        &git,
+        &external,
         "#!/bin/sh\nprintf '%s\\n' \"$$\" > \"$SEMCTX_CANCEL_PROBE\"\nexec /bin/sleep 9\n",
     )
     .unwrap();
-    fs::set_permissions(&git, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::set_permissions(&external, fs::Permissions::from_mode(0o700)).unwrap();
 
     let mut preview = Preview::start(
         launch_preview(directory.path())
@@ -332,16 +344,19 @@ fn cancelled_verification_kills_its_git_process_and_does_not_change_persisted_ev
     assert_eq!(preview.request(initialize())["id"], 0);
     preview.send(json!({
         "jsonrpc": "2.0", "id": 1, "method": "tools/call",
-        "params": {"name": "semctx_verify_change", "arguments": {"repositoryRoot": root}}
+        "params": {"name": tool, "arguments": {"repositoryRoot": root}}
     }));
     let deadline = Instant::now() + Duration::from_secs(10);
-    let git_pid = loop {
+    let external_pid = loop {
         if let Ok(value) = fs::read_to_string(&started)
             && value.trim().parse::<u32>().is_ok()
         {
             break value.trim().to_owned();
         }
-        assert!(Instant::now() < deadline, "verify worker never entered Git");
+        assert!(
+            Instant::now() < deadline,
+            "worker never entered {executable}"
+        );
         thread::sleep(Duration::from_millis(5));
     };
     let process_field = |pid: &str, field: &str| {
@@ -351,7 +366,7 @@ fn cancelled_verification_kills_its_git_process_and_does_not_change_persisted_ev
             .unwrap();
         String::from_utf8(process.stdout).unwrap().trim().to_owned()
     };
-    let worker_pid = process_field(&git_pid, "ppid=");
+    let worker_pid = process_field(&external_pid, "ppid=");
     assert!(worker_pid.parse::<u32>().is_ok());
     preview.send(json!({
         "jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId":1}
@@ -367,12 +382,12 @@ fn cancelled_verification_kills_its_git_process_and_does_not_change_persisted_ev
     assert_eq!(after_cancellation["result"]["isError"], true);
     assert!(
         process_field(&worker_pid, "stat=").is_empty(),
-        "cancelled verify worker was not reaped"
+        "cancelled worker was not reaped"
     );
-    let state_of_git = process_field(&git_pid, "stat=");
+    let state_of_probe = process_field(&external_pid, "stat=");
     assert!(
-        state_of_git.is_empty() || state_of_git.starts_with('Z'),
-        "cancelled verify left running Git process {git_pid} in state {state_of_git}"
+        state_of_probe.is_empty() || state_of_probe.starts_with('Z'),
+        "cancelled worker left running {executable} process {external_pid} in state {state_of_probe}"
     );
     preview.finish();
     assert_eq!(fs::read(database).unwrap(), b"saved index bytes");

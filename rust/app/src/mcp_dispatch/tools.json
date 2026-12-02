@@ -3150,6 +3150,104 @@
     }
   },
   {
+    "name": "semctx_cli_compatibility",
+    "title": "Check global CLI compatibility",
+    "description": "Read-only offline advisory comparing the plugin/MCP runtime version with the global semctx CLI. It never installs, contacts a registry, blocks MCP-only workflows, or grants execution authority.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "repositoryRoot": {
+          "description": "absolute repository root; required on every call so plugin-cache launch directories cannot become implicit targets",
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "repositoryRoot"
+      ]
+    },
+    "outputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "schemaVersion": {
+          "description": "CLI compatibility schema version.",
+          "type": "number",
+          "const": 1
+        },
+        "kind": {
+          "description": "CLI compatibility report kind.",
+          "type": "string",
+          "const": "cli_compatibility"
+        },
+        "found": {
+          "description": "Whether a global semctx executable was found.",
+          "type": "boolean"
+        },
+        "version": {
+          "description": "Detected global CLI version, when valid.",
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "requiredVersion": {
+          "description": "Version required by this plugin/MCP runtime.",
+          "type": "string"
+        },
+        "compatible": {
+          "description": "Whether the global CLI exactly matches the required version.",
+          "type": "boolean"
+        },
+        "reason": {
+          "description": "Canonical compatibility reason.",
+          "type": "string",
+          "enum": [
+            "CLI_NOT_FOUND",
+            "CLI_VERSION_COMPATIBLE",
+            "CLI_VERSION_MISMATCH",
+            "CLI_VERSION_MALFORMED",
+            "CLI_PROBE_TIMEOUT",
+            "CLI_PROBE_FAILED"
+          ]
+        },
+        "upgradeCommand": {
+          "description": "Explicit manual command for installing the required CLI version.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "kind",
+        "found",
+        "version",
+        "requiredVersion",
+        "compatible",
+        "reason",
+        "upgradeCommand"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "_meta": {
+      "ui": {
+        "visibility": [
+          "model"
+        ]
+      }
+    }
+  },
+  {
     "name": "semctx_control_status",
     "title": "Check control-plane freshness",
     "description": "Read-only preflight returning FRESH, DIRTY_KNOWN, STALE, UNSEALED, or TIMEOUT, with one explanation (cause code, detail, remedy command) per reason. High-risk control operations fail closed on STALE, UNSEALED or TIMEOUT. Time-bounded by budgetMs (default 15000); remedies are never run by semctx.",

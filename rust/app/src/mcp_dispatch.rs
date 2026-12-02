@@ -4,6 +4,9 @@ use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+#[path = "mcp_cli_compatibility.rs"]
+pub(crate) mod cli_compatibility;
+
 use semctx_mcp_root::{RepositoryRootResolver, RootError, optional_process_root};
 use semctx_mcp_stdio::Cancellation;
 use serde_json::{Value, json};
@@ -40,6 +43,7 @@ fn serve_stdio() -> io::Result<()> {
         |name, arguments, cancellation| {
             let operation = match name {
                 "semctx_control_status" => Tool::ControlStatus,
+                "semctx_cli_compatibility" => Tool::CliCompatibility,
                 "semctx_index_health" => Tool::IndexHealth,
                 "semctx_inspect" => Tool::Inspect,
                 "semctx_verify_change" => Tool::VerifyChange,
@@ -53,6 +57,7 @@ fn serve_stdio() -> io::Result<()> {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tool {
+    CliCompatibility,
     ControlStatus,
     IndexHealth,
     Inspect,
@@ -135,6 +140,8 @@ fn call(
         ("preview_index_health", Value::Object(request))
     } else if tool == Tool::VerifyChange {
         ("preview_verify_change", json!({}))
+    } else if tool == Tool::CliCompatibility {
+        ("preview_cli_compatibility", json!({}))
     } else {
         ("preview_control_status", json!({}))
     };
@@ -165,7 +172,10 @@ fn call(
             _ => ordinary_result(report),
         },
         Ok(report) => ordinary_result(report),
-        Err(error) if tool != Tool::VerifyChange && error.kind() == io::ErrorKind::TimedOut => {
+        Err(error)
+            if matches!(tool, Tool::ControlStatus | Tool::IndexHealth)
+                && error.kind() == io::ErrorKind::TimedOut =>
+        {
             let elapsed = started.elapsed().as_millis();
             if tool == Tool::IndexHealth {
                 health_result(health_timeout(budget, elapsed))
