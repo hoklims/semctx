@@ -339,6 +339,11 @@ jobs:
       - name: Prove the Windows Python first record preview
         if: runner.os == 'Windows'
         run: bun scripts/prove-windows-python-first-record.ts
+      - name: Fetch locked inputs for the offline TypeScript SDK build
+        run: |
+          target="$(rustc -Vv | sed -n 's/^host: //p')"
+          cargo fetch --locked --target "$target" --manifest-path tools/rust-ts-r0/Cargo.toml
+          cargo fetch --locked --target "$target" --manifest-path rust/typescript-index/Cargo.toml
       - name: Smoke the opt-in native CLI and MCP preview
         run: |
           cargo test --locked --manifest-path rust/app/Cargo.toml --features native-only --test change_inspect --test change_verify_cli --test plugin_status_cli --test pre_commit --test python_inspect --test semantic_format_cli --test semantic_init_cli --test semantic_inspect_cli --test semantic_render_cli --test verify_mixed_markdown
@@ -423,6 +428,7 @@ jobs:
       - name: Compare the installed private legacy TypeScript preview
         if: runner.os == 'Linux'
         run: |
+          cargo fetch --locked --target "$(rustc -Vv | sed -n 's/^host: //p')" --manifest-path rust/app/Cargo.toml
           preview="$RUNNER_TEMP/semctx-legacy-typescript-preview"
           installed="$RUNNER_TEMP/semctx-legacy-typescript-installed"
           bun scripts/build-legacy-typescript-preview.ts "$GITHUB_WORKSPACE" "$preview" --status-app-preview
