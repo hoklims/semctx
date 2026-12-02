@@ -1,3 +1,4 @@
+import { Database } from "bun:sqlite";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -47,8 +48,26 @@ try {
   function runGit(args: string[]) {
     observe([git!, "-c", `core.hooksPath=${scratch}`, ...args], 0);
   }
-  function runNative(command: string, code: number) {
-    return observe([native, command, "--json"], code, { ...fixtureEnv, PATH: gitPath });
+  function runNative(command: string, code: number, ...flags: string[]) {
+    return observe([native, command, "--json", ...flags], code, { ...fixtureEnv, PATH: gitPath });
+  }
+  function assertIndexed() {
+    const indexed: unknown = JSON.parse(runNative("index", 0).stdout);
+    assert(indexed !== null && typeof indexed === "object" && "indexed" in indexed && indexed.indexed === true);
+    assert.deepEqual(readdirSync(workspace).sort(), ["config.json", "semctx.db"]);
+    const bytes = readFileSync(database);
+    assert.equal(bytes.subarray(0, 16).toString(), "SQLite format 3\0");
+    assert.deepEqual([...bytes.subarray(18, 20)], [1, 1]);
+  }
+  function storedRows() {
+    const index = new Database(database, { readonly: true });
+    try {
+      return ["nodes", "edges", "claims", "evidence", "task_frames", "context_packs"].map((table) =>
+        index.query("SELECT * FROM " + table + " ORDER BY id").all());
+    } finally { index.close(); }
+  }
+  function assertRecordRefusal() {
+    assert.match(runNative("index", 1, "--record").stderr, /PYTHON_INDEX_PREVIEW_REFUSED.*verification recording/u);
   }
   function referenceRead(command: string, code: number) {
     return observe([process.execPath, join(source, "apps/cli/src/index.ts"), command, "--json"], code,
@@ -67,17 +86,28 @@ try {
   }));
   runGit(["add", "-f", ".gitignore", "service.py"]);
   runGit(["-c", "user.email=fixture@example.test", "-c", "user.name=Fixture", "commit", "-qm", "fixture"]);
-  const indexed: unknown = JSON.parse(runNative("index", 0).stdout);
-  assert(indexed !== null && typeof indexed === "object" && "indexed" in indexed && indexed.indexed === true);
-  assert.deepEqual(readdirSync(workspace).sort(), ["config.json", "semctx.db"]);
-  const published = readFileSync(database);
-  assert.equal(published.subarray(0, 16).toString(), "SQLite format 3\0");
-  assert.deepEqual([...published.subarray(18, 20)], [1, 1]);
+  assertRecordRefusal();
+  assert.deepEqual(readdirSync(workspace), ["config.json"]);
+  assertIndexed();
+  const store = new Database(database);
+  try {
+    store.run("INSERT INTO task_frames VALUES (?1, ?2, ?3, ?4)", ["frame", "prior task", "{}", "2026-01-01T00:00:00.000Z"]);
+    store.run("INSERT INTO context_packs VALUES (?1, ?2, ?3, ?4)", ["pack", "frame", "{}", "2026-01-01T00:00:00.000Z"]);
+  } finally { store.close(); }
+  const initialRows = storedRows();
+  assert(initialRows[0]?.some((row) => row !== null && typeof row === "object" && "name" in row && row.name === "service"));
+  const head = observe([git, "rev-parse", "HEAD"], 0).stdout;
+  for (let rewrite = 0; rewrite < 2; rewrite++) {
+    assertIndexed();
+    assert.deepEqual(storedRows(), initialRows);
+    assert.equal(observe([git, "rev-parse", "HEAD"], 0).stdout, head);
+  }
+  const rewritten = readFileSync(database);
   for (const [command, code] of [["status", 0], ["index-health", 2]] as const) {
     assert.deepEqual(JSON.parse(runNative(command, code).stdout), JSON.parse(referenceRead(command, code).stdout));
   }
-  assert.match(runNative("index", 1).stderr, /PYTHON_INDEX_PREVIEW_REFUSED.*only config\.json/u);
-  assert.deepEqual(readFileSync(database), published);
+  assertRecordRefusal();
+  assert.deepEqual(readFileSync(database), rewritten);
   assert.deepEqual(readdirSync(workspace).sort(), ["config.json", "semctx.db"]);
 } finally {
   rmSync(scratch, { recursive: true, force: true });

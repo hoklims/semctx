@@ -352,7 +352,7 @@ jobs:
             bun rust/app/tests/python-index-preview-witness.ts "$native_cli" --first-record-enabled
             bun rust/app/tests/python-first-record-preview-witness.ts "$native_cli"
           else
-            cargo test --locked --manifest-path rust/index-write/Cargo.toml --features anchored-first --test windows_first_index
+            cargo test --locked --manifest-path rust/index-write/Cargo.toml --features anchored-first --lib --test windows_first_index
             bun scripts/prove-native-python-index.ts
           fi
           bun packages/mcp-server/test/mcp-setup-confirm-witness.ts "$native_cli"
