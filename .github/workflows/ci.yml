@@ -306,6 +306,11 @@ jobs:
           name: rust-qualification-${{ matrix.os }}
           path: ${{ runner.temp }}/qualification/
           if-no-files-found: error
+      - name: Prove the Windows Python index preview
+        if: runner.os == 'Windows' && github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'native-preview-smoke')
+        run: |
+          cargo test --locked --manifest-path rust/index-write/Cargo.toml --features anchored-first --lib --test windows_first_index
+          bun scripts/prove-native-python-index.ts
       - name: Smoke the opt-in native CLI and MCP preview
         if: github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'native-preview-smoke')
         run: |
@@ -354,9 +359,6 @@ jobs:
             bun rust/app/tests/python-first-record-preview-witness.ts "$native_cli"
             bun rust/app/tests/python-prior-recovery-witness.ts "$native_cli"
             bun rust/app/tests/python-prior-recovery-witness.ts "$native_cli" --native-seed
-          else
-            cargo test --locked --manifest-path rust/index-write/Cargo.toml --features anchored-first --lib --test windows_first_index
-            bun scripts/prove-native-python-index.ts
           fi
           bun packages/mcp-server/test/mcp-setup-confirm-witness.ts "$native_cli"
           if [ "$RUNNER_OS" != Windows ]; then

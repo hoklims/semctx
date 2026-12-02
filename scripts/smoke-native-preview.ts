@@ -331,7 +331,14 @@ function verifyInstalledGuard(packageDirectory: string, repository: string): voi
   assert.match(blocked, /no verification on record/);
   const quote = (value: string): string => "'" + value.replaceAll("'", "'\\''") + "'";
   const gitRoot = run([git, "rev-parse", "--show-toplevel"], repository, gitPath).trim();
-  assert.equal(realpathSync(gitRoot), realpathSync(repository));
+  run([node, "-e", `
+    const assert = require("node:assert/strict");
+    const { statSync } = require("node:fs");
+    const [actual, expected] = process.argv.slice(1).map(path => statSync(path, { bigint: true }));
+    assert(actual.isDirectory() && expected.isDirectory());
+    assert(actual.ino !== 0n && expected.ino !== 0n, "expected directory identities");
+    assert.deepEqual([actual.dev, actual.ino], [expected.dev, expected.ino]);
+  `, "--", gitRoot, repository], repository, path);
   const recovery = `cd ${quote(plugin)} && ${quote(verifier)} verify diff --record --root ${quote(gitRoot)}`;
   assert(blocked.split("\n").includes(`  ${recovery}`));
   run([verifier, "verify", "diff", "--record", "--root", gitRoot], plugin, path);
