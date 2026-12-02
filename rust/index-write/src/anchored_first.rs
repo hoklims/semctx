@@ -4,13 +4,12 @@ use std::io::{self, Write};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::path::{Path, PathBuf};
 
-use rusqlite::{Connection, MAIN_DB};
 use rustix::fs::{
     AtFlags, Mode, OFlags, Stat, fstat, linkat, mkdirat, open, openat, statat, unlinkat,
 };
 use rustix::io::Errno;
 
-use super::{IndexSnapshot, initialize, replace_index};
+use super::{IndexSnapshot, checkpointed_first_index};
 
 const DIRECTORY: OFlags = OFlags::RDONLY
     .union(OFlags::DIRECTORY)
@@ -75,61 +74,55 @@ impl FirstIndexWorkspace {
         let database_name = std::ffi::OsStr::new("semctx.db");
         require_absent(workspace, database_name)?;
 
-        let mut database = Connection::open_in_memory()?;
-        initialize(&database)?;
-        replace_index(&mut database, snapshot)?;
-        let bytes = database.serialize(MAIN_DB)?;
-        if bytes.get(18..20) != Some(&[1, 1]) {
-            return Err("serialized SQLite index is not checkpointed".into());
-        }
-
-        let entropy = getrandom::u64().map_err(io::Error::other)?;
-        let temporary = format!(".python-index-{entropy:016x}");
-        mkdirat(workspace, temporary.as_str(), Mode::RWXU)?;
-        let staging = openat(workspace, temporary.as_str(), DIRECTORY, Mode::empty())?;
-        let staging_id = fstat(&staging)?;
-        let file = openat(
-            &staging,
-            database_name,
-            OFlags::CREATE | OFlags::EXCL | OFlags::WRONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
-            Mode::RUSR | Mode::WUSR | Mode::RGRP | Mode::WGRP | Mode::ROTH | Mode::WOTH,
-        );
-        let result = (|| {
-            let file = file?;
-            let file_id = fstat(&file)?;
+        checkpointed_first_index(snapshot, |bytes| {
+            let entropy = getrandom::u64().map_err(io::Error::other)?;
+            let temporary = format!(".python-index-{entropy:016x}");
+            mkdirat(workspace, temporary.as_str(), Mode::RWXU)?;
+            let staging = openat(workspace, temporary.as_str(), DIRECTORY, Mode::empty())?;
+            let staging_id = fstat(&staging)?;
+            let file = openat(
+                &staging,
+                database_name,
+                OFlags::CREATE | OFlags::EXCL | OFlags::WRONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+                Mode::RUSR | Mode::WUSR | Mode::RGRP | Mode::WGRP | Mode::ROTH | Mode::WOTH,
+            );
             let result = (|| {
-                let mut file = File::from(file);
-                file.write_all(&bytes)?;
-                file.sync_all()?;
-                validate(&workspace_path.join(&temporary))?;
-                self.require_current()?;
-                if !same_entry(
-                    &staging_id,
-                    &statat(workspace, temporary.as_str(), NOFOLLOW)?,
-                ) || !same_entry(&file_id, &statat(&staging, database_name, NOFOLLOW)?)
-                {
-                    return Err("index staging entry changed before publication".into());
-                }
-                require_absent(workspace, database_name)?;
-                linkat(
-                    &staging,
-                    database_name,
-                    workspace,
-                    database_name,
-                    AtFlags::empty(),
-                )?;
-                Ok(())
+                let file = file?;
+                let file_id = fstat(&file)?;
+                let result = (|| {
+                    let mut file = File::from(file);
+                    file.write_all(bytes)?;
+                    file.sync_all()?;
+                    validate(&workspace_path.join(&temporary))?;
+                    self.require_current()?;
+                    if !same_entry(
+                        &staging_id,
+                        &statat(workspace, temporary.as_str(), NOFOLLOW)?,
+                    ) || !same_entry(&file_id, &statat(&staging, database_name, NOFOLLOW)?)
+                    {
+                        return Err("index staging entry changed before publication".into());
+                    }
+                    require_absent(workspace, database_name)?;
+                    linkat(
+                        &staging,
+                        database_name,
+                        workspace,
+                        database_name,
+                        AtFlags::empty(),
+                    )?;
+                    Ok(())
+                })();
+                discard_owned_entry(staging.as_fd(), database_name, &file_id, AtFlags::empty());
+                result
             })();
-            discard_owned_entry(staging.as_fd(), database_name, &file_id, AtFlags::empty());
+            discard_owned_entry(
+                workspace.as_fd(),
+                std::ffi::OsStr::new(&temporary),
+                &staging_id,
+                AtFlags::REMOVEDIR,
+            );
             result
-        })();
-        discard_owned_entry(
-            workspace.as_fd(),
-            std::ffi::OsStr::new(&temporary),
-            &staging_id,
-            AtFlags::REMOVEDIR,
-        );
-        result
+        })
     }
 }
 

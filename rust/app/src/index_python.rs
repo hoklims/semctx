@@ -391,7 +391,10 @@ mod tests {
         .unwrap();
         let mut incumbent = Vec::new();
         let result = anchor.publish_first_if(&candidate, |staging| {
+            #[cfg(unix)]
             assert!(staging.join("semctx.db").is_file());
+            #[cfg(windows)]
+            assert!(staging.is_file());
             incumbent = std::thread::scope(|scope| {
                 scope
                     .spawn(|| {
@@ -407,6 +410,7 @@ mod tests {
         assert_eq!(fs::read(&db_path).unwrap(), incumbent);
         assert_eq!(fs::read_dir(workspace).unwrap().count(), 1);
     }
+    #[cfg(unix)]
     #[test]
     fn ancestor_replacement_leaves_incumbent_and_foreign_staging_intact() {
         let directory = tempfile::tempdir().unwrap();

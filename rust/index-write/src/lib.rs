@@ -2,6 +2,25 @@
 mod anchored_first;
 #[cfg(all(unix, feature = "anchored-first"))]
 pub use anchored_first::FirstIndexWorkspace;
+#[cfg(all(windows, feature = "anchored-first"))]
+mod windows_first;
+#[cfg(all(windows, feature = "anchored-first"))]
+pub use windows_first::FirstIndexWorkspace;
+
+#[cfg(all(any(unix, windows), feature = "anchored-first"))]
+fn checkpointed_first_index(
+    snapshot: &IndexSnapshot,
+    write: impl FnOnce(&[u8]) -> Result<(), Box<dyn Error>>,
+) -> Result<(), Box<dyn Error>> {
+    let mut database = Connection::open_in_memory()?;
+    initialize(&database)?;
+    replace_index(&mut database, snapshot)?;
+    let bytes = database.serialize(rusqlite::MAIN_DB)?;
+    if bytes.get(18..20) != Some(&[1, 1]) {
+        return Err("serialized SQLite index is not checkpointed".into());
+    }
+    write(&bytes)
+}
 mod context;
 pub use context::{ContextPackInputs, capture_context_pack_inputs, save_index_context_pack};
 

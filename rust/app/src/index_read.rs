@@ -795,7 +795,7 @@ fn assess_index(root: &Path, version: &str) -> Result<(Value, Value), Failure> {
     let assessment = assess_sql(root, version);
     #[cfg(feature = "native-only")]
     let assessment = assessment.or_else(|_| assess_setup_sql(root, version));
-    #[cfg(all(unix, feature = "python-index-preview"))]
+    #[cfg(all(any(unix, windows), feature = "python-index-preview"))]
     let assessment = assessment.or_else(|_| assess_python(root, version));
     assessment
 }
@@ -903,7 +903,7 @@ fn assess_sql(root: &Path, tool_version: &str) -> Result<(Value, Value), Failure
     Ok((status_report(seal)?, plane))
 }
 
-#[cfg(all(unix, feature = "python-index-preview"))]
+#[cfg(all(any(unix, windows), feature = "python-index-preview"))]
 fn assess_python(root: &Path, tool_version: &str) -> Result<(Value, Value), Failure> {
     let root = semctx_index_publication::canonical_repository_path(root)?;
     if optional_baseline(&root)?.is_some() {
@@ -985,7 +985,7 @@ fn index_health(status: &Value, plane: &Value) -> Result<Value, Failure> {
                 entry["scope"]["language"].as_str(),
                 Some("sql" | "markdown")
             )
-            && !(cfg!(all(unix, feature = "python-index-preview"))
+            && !(cfg!(all(any(unix, windows), feature = "python-index-preview"))
                 && entry["scope"]["language"] == "python")
     }) {
         return Err("unsupported index-health producer scope".into());

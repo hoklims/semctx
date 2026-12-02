@@ -35,8 +35,10 @@ serde_json = { version = "=1.0.151", features = ["preserve_order"] }
 sha2 = "=0.10.9"
 time = { version = "=0.3.47", features = ["formatting", "macros"] }
 
-[target.'cfg(unix)'.dependencies]
+[target.'cfg(any(unix, windows))'.dependencies]
 semctx-python-extract = { path = "../python-extract", optional = true, features = ["pinned-lezer"] }
+
+[target.'cfg(unix)'.dependencies]
 getrandom = "=0.4.3"
 rustix = { version = "=1.1.6", features = ["fs"] }
 tempfile = "=3.27.0"
