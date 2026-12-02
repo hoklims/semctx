@@ -63,7 +63,7 @@ function readDatabase() {
     const rows = Object.fromEntries(["nodes", "edges", "evidence", "claims", "task_frames", "context_packs"].map((table) => [
       table, database.query<Record<string, unknown>, []>(`SELECT * FROM ${table} ORDER BY id`).all().map((row) =>
         Object.fromEntries(Object.entries(row).map(([field, value]) => {
-          if (typeof value !== "string" || !["tags", "metadata", "evidence"].includes(field)) return [field, value];
+          if (typeof value !== "string" || !["tags", "metadata"].includes(field)) return [field, value];
           const json: unknown = JSON.parse(value);
           return [field, json];
         }))),

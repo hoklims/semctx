@@ -317,8 +317,8 @@ fn symbol_kind(kind: SymbolKind) -> &'static str {
 
 fn range_evidence(path: &str, range: &crate::SourceRange, role: PythonGraphRole) -> Value {
     json!({
-        "filePath": path, "sourceKind": role.source_kind(),
-        "startLine": range.start_line, "endLine": range.end_line
+        "filePath": path, "startLine": range.start_line,
+        "endLine": range.end_line, "sourceKind": role.source_kind()
     })
 }
 
