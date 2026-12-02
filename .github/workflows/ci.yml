@@ -584,7 +584,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        preview: [rust-markdown, legacy-typescript]
+        preview: [rust-markdown, legacy-typescript, plugin-status]
     defaults:
       run:
         shell: bash
@@ -620,6 +620,22 @@ jobs:
           binary="$installed/node_modules/semctx-private-rust-markdown-observer/semctx-rust-markdown-observe.exe"
           test -f "$binary"
           bun rust/rust-extract/sealed-reader/tests/windows-private-reader-witness.ts "$binary"
+      - name: Compare the installed private Rust and Markdown first index
+        if: ${{ !cancelled() && matrix.preview == 'rust-markdown' }}
+        run: |
+          set -euo pipefail
+          test "$RUNNER_OS/$RUNNER_ARCH" = Windows/X64
+          cargo test --locked --manifest-path rust/index-write/Cargo.toml --features anchored-first --test windows_first_index
+          preview="$RUNNER_TEMP/semctx-rust-markdown-first-index"
+          installed="$RUNNER_TEMP/semctx-rust-markdown-first-index-install"
+          bun scripts/build-private-rust-observe.ts "$GITHUB_WORKSPACE" "$preview" --windows-first-index
+          mkdir "$installed"
+          npm pack --offline --ignore-scripts --json --pack-destination "$installed" "$preview" > "$installed/npm-pack.json"
+          bun scripts/prepare-preview-consumer.ts rust-markdown "$preview" "$installed"
+          (cd "$installed" && npm ci --offline --ignore-scripts --no-audit --no-fund)
+          binary="$installed/node_modules/semctx-private-rust-markdown-observer/semctx-rust-markdown-observe.exe"
+          test -f "$binary"
+          bun rust/rust-extract/sealed-reader/tests/windows-private-reader-witness.ts "$binary" --first-index
       - name: Compare retained TypeScript v1 SQLite metadata
         if: matrix.preview == 'legacy-typescript'
         run: |
@@ -632,6 +648,19 @@ jobs:
           cargo build --locked --release --manifest-path rust/legacy-typescript-preview/Cargo.toml --features windows-observation-witness --examples --target x86_64-pc-windows-msvc --target-dir "$witness_target"
           examples="$witness_target/x86_64-pc-windows-msvc/release/examples"
           bun rust/legacy-typescript-preview/tests/windows-capture-witness.mjs "$examples/windows-capture-witness.exe" "$input/typescript.js" "rust/app-cases/status-configured-but-unindexed.in/fixture-repo/.semctx/config.json" "$examples/windows-observation-witness.exe"
+      - name: Compare opt-in TypeScript v1 JSON status with Bun
+        if: ${{ !cancelled() && matrix.preview == 'legacy-typescript' }}
+        run: |
+          set -euo pipefail
+          input="$RUNNER_TEMP/semctx-windows-typescript-observation-input"
+          witness_target="$RUNNER_TEMP/semctx-windows-typescript-observation-target"
+          examples="$witness_target/x86_64-pc-windows-msvc/release/examples"
+          export SEMCTX_LEGACY_TS_BUILD_INPUT="$(cygpath -aw "$input")"
+          cargo build --locked --release --manifest-path rust/app/Cargo.toml --bin semctx --features native-only,legacy-typescript-windows-status-preview --target x86_64-pc-windows-msvc --target-dir "$witness_target"
+          bun rust/legacy-typescript-preview/tests/windows-capture-witness.mjs "$examples/windows-capture-witness.exe" "$input/typescript.js" "rust/app-cases/status-configured-but-unindexed.in/fixture-repo/.semctx/config.json" "$examples/windows-observation-witness.exe" "$witness_target/x86_64-pc-windows-msvc/release/semctx.exe"
+      - name: Compare plugin status JSON for absent hosts with Bun
+        if: matrix.preview == 'plugin-status'
+        run: cargo test --locked --manifest-path rust/app/Cargo.toml --features native-only --test plugin_status_windows_cli
 
   native-selector-archives:
     if: github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'native-preview-smoke')
