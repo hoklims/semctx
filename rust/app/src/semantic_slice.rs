@@ -164,6 +164,10 @@ impl ObservedModel {
         Ok(Self { model, inputs })
     }
 
+    pub(crate) fn has_active_change(&self) -> bool {
+        self.inputs.active.is_some()
+    }
+
     pub(crate) fn still_matches(&self, root: &Path) -> bool {
         source_tree::capture(root).ok().as_ref() == Some(&self.inputs)
     }

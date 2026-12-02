@@ -200,6 +200,7 @@ fn native_preview_keeps_root_pinning_and_public_error_envelopes_without_bun() {
             "semctx_control_agent_lifecycle",
             "semctx_control_authority",
             "semctx_change_verify",
+            "semctx_resume",
         ]
     );
     let error = |index: usize, code: &'static str| {

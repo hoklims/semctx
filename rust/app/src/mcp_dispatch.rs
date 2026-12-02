@@ -58,6 +58,7 @@ fn serve_stdio() -> io::Result<()> {
                 "semctx_verify_change" => Tool::VerifyChange,
                 "semctx_semantic_check" => Tool::SemanticCheck,
                 "semctx_change_verify" => Tool::ChangeVerify,
+                "semctx_resume" => Tool::Resume,
                 "semctx_semantic_slice" => Tool::SemanticSlice,
                 "semctx_semantic_inspect" => Tool::SemanticInspect,
                 "semctx_setup" => Tool::Setup,
@@ -79,6 +80,7 @@ enum Tool {
     PrepareTask,
     SemanticCheck,
     ChangeVerify,
+    Resume,
     SemanticSlice,
     SemanticInspect,
     Setup,
@@ -201,6 +203,26 @@ fn call(
             }
             Ok(report) if report["readinessError"] == "INVALID_TASK_INPUT" => {
                 error_result("INVALID_TASK_INPUT", "Tool input is invalid")
+            }
+            Ok(report) if report["readinessError"] == "CONFIG_INVALID" => {
+                error_result("CONFIG_INVALID", "Semctx configuration is invalid")
+            }
+            Ok(report) => ordinary_result(report),
+            Err(error) if error.kind() == io::ErrorKind::FileTooLarge => response_too_large(),
+            Err(_) => internal_error(),
+        };
+    }
+    if tool == Tool::Resume {
+        return match bounded_report(
+            "preview_semantic_resume",
+            root,
+            &json!({}),
+            budget,
+            MCP_RESULT_MAX_BYTES,
+            cancellation,
+        ) {
+            Ok(report) if report.is_null() => {
+                error_result("UNSUPPORTED", "Operation is unsupported")
             }
             Ok(report) if report["readinessError"] == "CONFIG_INVALID" => {
                 error_result("CONFIG_INVALID", "Semctx configuration is invalid")

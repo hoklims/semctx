@@ -39,24 +39,54 @@ pub(super) struct ModelInputs {
     pub(super) active: Option<String>,
 }
 
-pub(crate) fn read_handoff(root: &Path) -> Option<String> {
-    let root = Directory::root(root).ok()?;
-    let workspace = root.child(".semctx").ok()?;
-    if let Some(semantic) = optional_directory(&workspace, "semantic").ok()? {
+pub(crate) enum HandoffReadError {
+    InvalidEntry,
+    Unsupported,
+}
+
+pub(crate) fn read_handoff(root: &Path) -> Result<Option<String>, HandoffReadError> {
+    use HandoffReadError::{InvalidEntry, Unsupported};
+    let root = Directory::root(root).map_err(|_| Unsupported)?;
+    let Some(workspace) = handoff_directory(&root, ".semctx")? else {
+        return Ok(None);
+    };
+    if let Some(semantic) = handoff_directory(&workspace, "semantic")? {
         for name in ["changes", "targets"] {
-            optional_directory(&semantic, name).ok()?;
+            handoff_directory(&semantic, name)?;
         }
     }
-    let working = workspace.child("working").ok()?;
+    let Some(working) = handoff_directory(&workspace, "working")? else {
+        return Ok(None);
+    };
     for name in ["active-change.sem", "handoff.md"] {
         if entry(&working, name)
-            .ok()?
+            .map_err(|_| Unsupported)?
             .is_some_and(|kind| kind != Entry::File)
         {
-            return None;
+            return Err(InvalidEntry);
         }
     }
-    read_source(&working, "handoff.json", &mut { MAX_SOURCE_BYTES })
+    match entry(&working, "handoff.json").map_err(|_| Unsupported)? {
+        None => Ok(None),
+        Some(Entry::File) => read_source(&working, "handoff.json", &mut { MAX_SOURCE_BYTES })
+            .map(Some)
+            .ok_or(Unsupported),
+        Some(_) => Err(InvalidEntry),
+    }
+}
+
+fn handoff_directory(
+    directory: &Directory,
+    name: &str,
+) -> Result<Option<Directory>, HandoffReadError> {
+    match entry(directory, name).map_err(|_| HandoffReadError::Unsupported)? {
+        None => Ok(None),
+        Some(Entry::Directory) => directory
+            .child(name)
+            .map(Some)
+            .map_err(|_| HandoffReadError::Unsupported),
+        Some(_) => Err(HandoffReadError::InvalidEntry),
+    }
 }
 
 pub(super) fn capture(root: &Path) -> Result<ModelInputs, CaptureError> {

@@ -2,9 +2,12 @@ use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::path::Path;
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
-use crate::semantic_slice::source_tree::read_handoff;
+use crate::semantic_slice::{
+    ObservedModel,
+    source_tree::{HandoffReadError, read_handoff},
+};
 
 const LISTS: [(&str, &str); 7] = [
     ("touchedInvariants", "Invariants to preserve"),
@@ -35,17 +38,46 @@ pub(crate) fn run(args: &[OsString]) -> Option<String> {
     if root.is_empty() || root.starts_with('-') {
         return None;
     }
-    let capsule: Value = serde_json::from_str(&read_handoff(Path::new(root))?).ok()?;
-    validate(&capsule)?;
+    let capsule = read(Path::new(root)).ok()??;
     if json {
         return serde_json::to_string_pretty(&capsule).ok();
     }
     render(&capsule)
 }
 
+pub(crate) fn mcp_report(root: &Path) -> Option<Value> {
+    match read(root) {
+        Ok(Some(capsule)) => Some(capsule),
+        Ok(None) => {
+            let observed = match ObservedModel::read(root) {
+                Ok(model) => model,
+                Err(error) => return error.report(),
+            };
+            (!observed.has_active_change()
+                && observed.still_matches(root)
+                && matches!(read_handoff(root), Ok(None)))
+            .then(|| json!({"message":"no handoff on record and no active change to resume"}))
+        }
+        Err(HandoffReadError::InvalidEntry) => Some(json!({"readinessError":"CONFIG_INVALID"})),
+        Err(HandoffReadError::Unsupported) => None,
+    }
+}
+
+fn read(root: &Path) -> Result<Option<Value>, HandoffReadError> {
+    read_handoff(root)?
+        .map(|source| {
+            let mut capsule =
+                serde_json::from_str(&source).map_err(|_| HandoffReadError::InvalidEntry)?;
+            validate(&capsule).ok_or(HandoffReadError::InvalidEntry)?;
+            capsule["version"] = json!(1);
+            Ok(capsule)
+        })
+        .transpose()
+}
+
 fn validate(capsule: &Value) -> Option<()> {
     let object = capsule.as_object()?;
-    if capsule["version"].as_u64()? != 1 {
+    if capsule["version"].as_f64()? != 1.0 {
         return None;
     }
     capsule["createdAt"].as_str()?;

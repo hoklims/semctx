@@ -9912,5 +9912,147 @@
         ]
       }
     }
+  },
+  {
+    "name": "semctx_resume",
+    "title": "Resume from a handoff capsule",
+    "description": "Re-emit the last handoff capsule (or one rebuilt from the active change) so a fresh agent context can rehydrate the semantic state: what change is active, which invariants to preserve, what is proven, what remains open.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "repositoryRoot": {
+          "description": "absolute repository root; required on every call so plugin-cache launch directories cannot become implicit targets",
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "repositoryRoot"
+      ],
+      "$schema": "https://json-schema.org/draft/2020-12/schema"
+    },
+    "outputSchema": {
+      "type": "object",
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "version": {
+              "description": "Handoff-capsule schema version.",
+              "type": "number",
+              "const": 1
+            },
+            "createdAt": {
+              "description": "ISO capture timestamp.",
+              "type": "string"
+            },
+            "activeChangeId": {
+              "description": "Optional active change identifier.",
+              "type": "string"
+            },
+            "changeLifecycle": {
+              "description": "Optional active change lifecycle.",
+              "type": "string"
+            },
+            "statement": {
+              "description": "Optional active change statement.",
+              "type": "string"
+            },
+            "touchedInvariants": {
+              "description": "Invariants to preserve.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "proofsObtained": {
+              "description": "Evidence already proven.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "pendingProofs": {
+              "description": "Evidence still pending.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "activeAssumptions": {
+              "description": "Active assumption identifiers.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "exploredLinks": {
+              "description": "Repository links already explored.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "openUnknowns": {
+              "description": "Open unknown identifiers.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "nextValidations": {
+              "description": "Next required validations.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "note": {
+              "description": "Optional handoff note.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "version",
+            "createdAt",
+            "touchedInvariants",
+            "proofsObtained",
+            "pendingProofs",
+            "activeAssumptions",
+            "exploredLinks",
+            "openUnknowns",
+            "nextValidations"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "message": {
+              "description": "Why no resumable semantic state exists.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "message"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "_meta": {
+      "ui": {
+        "visibility": [
+          "model"
+        ]
+      }
+    }
   }
 ]

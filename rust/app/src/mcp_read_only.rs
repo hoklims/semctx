@@ -33,6 +33,7 @@ pub(crate) fn preview_worker(operation: &OsStr, root: &Path, request: &OsStr) ->
             "preview_change_verify" => {
                 crate::semantic_slice::verify::report(root, request["changeId"].as_str()?)
             }
+            "preview_semantic_resume" => crate::semantic_resume::mcp_report(root),
             "preview_semantic_slice" => crate::semantic_slice::mcp_slice(root, &request),
             "preview_verify_change" => verify_change_report(root),
             "preview_cli_compatibility" => crate::mcp_dispatch::cli_compatibility::report(),
