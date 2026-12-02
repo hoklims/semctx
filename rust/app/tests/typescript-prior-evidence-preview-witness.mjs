@@ -98,21 +98,86 @@ try {
     assert.deepEqual(inventory(),before);
   }
 
+  function verify(...flags) {
+    return run([native,"verify","diff","--legacy-typescript-index-preview","--root",fixture,...flags],root,{PATH:gitPath});
+  }
+
+  function refusesVerify(...flags) {
+    const before=inventory();
+    const refused=verify("--json",...flags);
+    assert.equal(refused.code,1,refused.err);
+    assert.equal(refused.out,"");
+    assert.match(refused.err,/LEGACY_TYPESCRIPT_VERIFY_PREVIEW_REFUSED/);
+    assert.deepEqual(inventory(),before);
+  }
+
   comparePrior("FRESH",null);
+  for (const flags of [["--json"],[],["--strict"]]) {
+    const before=inventory();
+    const expected=reference("verify","diff",...flags);
+    assert.equal(expected.code,0,expected.err);
+    assert.deepEqual(inventory(),before);
+    assert.deepEqual(verify(...flags),expected,JSON.stringify(flags));
+    assert.deepEqual(inventory(),before);
+  }
+  assert.notEqual(run([native,"verify","diff","--json","--root",fixture],root,{PATH:gitPath}).code,0);
+  refusesVerify("--record");
+  refusesVerify("--base","HEAD");
   const future=new Date(Date.now()+2000);
   utimesSync(join(fixture,"src/cart.ts"),future,future);
   const untouched=inventory();
   assert.equal(preview("status").code,0);
+  assert.equal(verify("--json").code,0);
   assert.deepEqual(inventory(),untouched);
   const altered=JSON.parse(genuine);
   altered.verdict="WARN";
-  writeFileSync(baseline,JSON.stringify(altered,null,2)+"\n");
+  const changedBaseline=JSON.stringify(altered,null,2)+"\n";
+  const driftPath=mkdirSync(join(root,"Git with late baseline edit"),{recursive:true});
+  const marker=join(driftPath,"observed-status-count");
+  const shell=value=>"'"+value.replaceAll("'", `'"'"'`)+"'";
+  writeFileSync(join(driftPath,"git"),`#!/bin/sh
+for argument do
+  if [ "$argument" = --porcelain=v2 ]; then
+    ${shell(git)} "$@" || exit $?
+    count=0
+    if [ -f ${shell(marker)} ]; then read -r count < ${shell(marker)}; fi
+    count=$((count + 1))
+    printf '%s\\n' "$count" > ${shell(marker)}
+    if [ "$count" -eq 4 ]; then printf '%s' ${shell(changedBaseline)} > ${shell(baseline)}; fi
+    exit 0
+  fi
+done
+exec ${shell(git)} "$@"
+`,{mode:0o700});
+  const unaffected=()=>inventory().filter(([path])=>path!==".semctx/verification-state.json");
+  const beforeLate=unaffected();
+  const late=run([native,"verify","diff","--legacy-typescript-index-preview","--json","--root",fixture],root,{PATH:driftPath});
+  assert.equal(late.code,1,late.err);
+  assert.equal(late.out,"");
+  assert.match(late.err,/verified index inputs changed during evaluation/);
+  assert.equal(readFileSync(marker,"utf8"),"4\n");
+  assert.equal(readFileSync(baseline,"utf8"),changedBaseline);
+  assert.deepEqual(unaffected(),beforeLate);
   const beforeAltered=inventory();
   const refused=preview("status");
   assert.equal(refused.code,2);
   assert.equal(refused.out,"");
   assert.match(refused.err,/outside native preview scope/);
   assert.deepEqual(inventory(),beforeAltered);
+  refusesVerify();
+  const foreign=join(root,"foreign");
+  mkdirSync(join(foreign,".semctx"),{recursive:true});
+  mkdirSync(join(foreign,"src"));
+  copyFileSync(join(fixture,".semctx/config.json"),join(foreign,".semctx/config.json"));
+  for (const [file,text] of Object.entries(files)) {
+    writeFileSync(join(foreign,file),file==="src/cart.ts"?text.replace("makeTotal(42)","makeTotal(43)"):text);
+  }
+  succeeds([git,"init","-q"],foreign);
+  succeeds([git,"add","-f","--",...Object.keys(files)],foreign);
+  succeeds([...commit,"foreign fixture"],foreign);
+  succeeds([...bunReference,"index","--record","--json"],foreign);
+  copyFileSync(join(foreign,".semctx/verification-state.json"),baseline);
+  refusesVerify();
   writeFileSync(baseline,genuine);
 
   writeFileSync(join(fixture,"src/cart.ts"),files["src/cart.ts"]+"\n");
@@ -121,9 +186,12 @@ try {
   assert.equal(reference("index","--json").code,0);
   assert.equal(readFileSync(baseline,"utf8"),genuine);
   comparePrior("UNSEALED","EVIDENCE_BASELINE_STALE");
+  refusesVerify();
 
   writeFileSync(baseline,"{");
   comparePrior("UNSEALED","EVIDENCE_BASELINE_INVALID");
+  refusesVerify();
+  console.log("private verify: exact Bun JSON/text/strict with genuine immutable current v3; late drift, default, replaced, foreign, stale, malformed, range and recording refused unchanged");
   console.log("private explicit prior evidence: exact Bun current/stale/malformed status and index-health, altered verdict refused, ordinary default remains unavailable; no writes");
 } finally {
   rmSync(root,{recursive:true,force:true});

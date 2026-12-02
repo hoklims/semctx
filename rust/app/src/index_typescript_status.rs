@@ -481,7 +481,7 @@ fn assess_with_baseline(
 }
 
 #[cfg(feature = "native-only")]
-fn assess_prior(root: &Path) -> Result<(Value, VerifiedIndex), Failure> {
+pub(crate) fn assess_prior(root: &Path) -> Result<(Value, VerifiedIndex), Failure> {
     use semctx_verification_state_native::{
         capture_baseline, fingerprint_verification_source, verification_state_bytes,
     };

@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use std::ffi::OsString;
 use std::path::Path;
 
-use super::index_typescript_status::VerifiedIndex;
+use super::index_typescript_status::{VerifiedIndex, assess, assess_prior};
 use super::verify_clean::{range, render_github, render_text};
 
 pub(crate) fn run(args: &[OsString]) -> Option<i32> {
@@ -77,7 +77,16 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     let Ok(root) = canonical_repository_path(Path::new(display_root)) else {
         return Some(refuse("unsupported repository root"));
     };
-    let Ok((status, verified)) = super::index_typescript_status::assess(&root) else {
+    let assessment = assess(&root).or_else(|error| {
+        if endpoints.is_some() {
+            return Err(error);
+        }
+        let (status, verified) = assess_prior(&root)?;
+        let verified = (status["verdict"] == "FRESH" && status["canRunHighRiskControl"] == true)
+            .then_some(verified);
+        Ok((status, verified))
+    });
+    let Ok((status, verified)) = assessment else {
         return Some(refuse(
             "requires a verified clean legacy v1 TypeScript index",
         ));
