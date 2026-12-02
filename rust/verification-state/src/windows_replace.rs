@@ -59,7 +59,9 @@ pub fn replace_baseline(root: &Path, prior: &PriorBaseline, input: &str) -> io::
     let mut temp = tempfile::Builder::new()
         .prefix(".verification-state-")
         .make_in(&workspace, |path| {
+            // Rust's Windows OpenOptions checks creation flags independently of the access mask.
             OpenOptions::new()
+                .write(true)
                 .access_mode(GENERIC_WRITE | DELETE)
                 .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
                 .create_new(true)

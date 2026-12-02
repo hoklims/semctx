@@ -10,7 +10,9 @@ use semctx_setup_selection::{
 };
 use serde_json::{Value, json};
 use std::ffi::OsString;
-use std::fs::{self, File};
+use std::fs;
+#[cfg(unix)]
+use std::fs::File;
 use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
 
