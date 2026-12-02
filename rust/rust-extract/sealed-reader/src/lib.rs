@@ -12,5 +12,6 @@ type Failure = Box<dyn std::error::Error>;
 
 #[cfg(all(unix, feature = "sealed-first-index"))]
 pub use observer::{
-    index_first, index_first_record, observe_sealed_health_inputs, observe_sealed_status,
+    index_first, index_first_record, observe_recorded_verification, observe_sealed_health_inputs,
+    observe_sealed_status,
 };

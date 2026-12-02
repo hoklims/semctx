@@ -1,7 +1,7 @@
 use std::ffi::OsString;
 use std::path::Path;
 
-use crate::index_read;
+use crate::{index_read, verify_clean};
 use semctx_cli_args::{FlagValue, parse_args};
 use semctx_index_health_projection::project_index_health_data;
 use serde_json::json;
@@ -13,13 +13,16 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
         .collect::<Option<Vec<_>>>()?;
     let parsed = parse_args(&utf8);
     let command = *parsed.positionals().first()?;
-    if !matches!(command, "index" | "status" | "index-health")
+    if !matches!(command, "index" | "status" | "index-health" | "verify")
         || !parsed
             .flags()
             .iter()
             .any(|(name, _)| *name == "rust-index-preview")
     {
         return None;
+    }
+    if command == "verify" {
+        return Some(verification(&parsed));
     }
     let valid_flags = parsed.flags().iter().all(|(name, value)| match *name {
         "json" | "rust-index-preview" => *value == FlagValue::Present,
@@ -143,4 +146,59 @@ fn health(root: &Path, version: &str, as_json: bool, summary: bool) -> i32 {
             1
         }
     }
+}
+
+fn verification(parsed: &semctx_cli_args::ParsedArgs<'_>) -> i32 {
+    let flags_valid = parsed.flags().iter().all(|(name, value)| match *name {
+        "json" | "strict" | "rust-index-preview" => *value == FlagValue::Present,
+        "root" => value
+            .as_str()
+            .is_some_and(|root| !root.is_empty() && !root.starts_with('-')),
+        _ => false,
+    });
+    if parsed.positionals() != ["verify", "diff"]
+        || !parsed.duplicate_flags().is_empty()
+        || !flags_valid
+    {
+        eprintln!(
+            "semctx: expected verify diff --rust-index-preview [--json] [--strict] [--root <path>]"
+        );
+        return 2;
+    }
+    let Some(version) = index_read::tool_version() else {
+        eprintln!("semctx: Rust verify diff preview: missing app services version");
+        return 1;
+    };
+    let root = Path::new(parsed.flag_string("root").unwrap_or("."));
+    let report = match semctx_rust_markdown_observe::observe_recorded_verification(
+        root,
+        &version,
+        index_read::canonical_recorded_time,
+    ) {
+        Ok(report) => report,
+        Err(error) => {
+            eprintln!("semctx: Rust verify diff preview: {error}");
+            return 1;
+        }
+    };
+    if report["verdict"] != "PASS" || report["changedFiles"] != json!([]) {
+        eprintln!("semctx: Rust verify diff preview: unsupported clean verification report");
+        return 1;
+    }
+    let output = if parsed.flag_bool("json") {
+        serde_json::to_string_pretty(&report)
+            .ok()
+            .map(|text| (text, None))
+    } else {
+        verify_clean::render_text(&report, 0, index_read::color_enabled())
+    };
+    let Some((stdout, stderr)) = output else {
+        eprintln!("semctx: Rust verify diff preview: invalid verification report");
+        return 1;
+    };
+    println!("{stdout}");
+    if let Some(stderr) = stderr {
+        eprintln!("{stderr}");
+    }
+    0
 }

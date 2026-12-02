@@ -467,7 +467,7 @@ pub fn observe_sealed_index(
 ) -> Result<Value, Box<dyn Error>> {
     let root = semctx_index_publication::canonical_repository_path(root)?;
     Ok(
-        observe_checkpoint(&root, version, validate_capture_time, Baseline::Absent)?["seal"]
+        observe_checkpoint(&root, version, validate_capture_time, Baseline::Absent)?.projection["seal"]
             .clone(),
     )
 }
@@ -480,7 +480,10 @@ pub fn observe_sealed_status(
 ) -> Result<Value, Failure> {
     let root = semctx_index_publication::canonical_repository_path(root)?;
     let baseline = Baseline::capture(&root)?;
-    Ok(observe_checkpoint(&root, version, validate_capture_time, baseline)?["seal"].clone())
+    Ok(
+        observe_checkpoint(&root, version, validate_capture_time, baseline)?.projection["seal"]
+            .clone(),
+    )
 }
 
 #[cfg(all(unix, feature = "sealed-first-index"))]
@@ -491,7 +494,8 @@ pub fn observe_sealed_health_inputs(
 ) -> Result<(Value, Value), Failure> {
     let root = semctx_index_publication::canonical_repository_path(root)?;
     let baseline = Baseline::capture(&root)?;
-    let projection = observe_checkpoint(&root, version, validate_capture_time, baseline)?;
+    let projection =
+        observe_checkpoint(&root, version, validate_capture_time, baseline)?.projection;
     let plane = serde_json::from_str(
         projection["metadata"]["plane_a_index_snapshot_v1"]
             .as_str()
@@ -500,12 +504,34 @@ pub fn observe_sealed_health_inputs(
     Ok((projection["seal"].clone(), plane))
 }
 
+#[cfg(all(unix, feature = "sealed-first-index"))]
+pub fn observe_recorded_verification(
+    root: &Path,
+    version: &str,
+    validate_capture_time: impl FnOnce(&str) -> bool,
+) -> Result<Value, Failure> {
+    let root = semctx_index_publication::canonical_repository_path(root)?;
+    let baseline = Baseline::capture(&root)?;
+    if matches!(baseline, Baseline::Absent) {
+        return Err("expected current recorded verification baseline".into());
+    }
+    observe_checkpoint(&root, version, validate_capture_time, baseline)?
+        .verification
+        .ok_or_else(|| "expected verified diff report".into())
+}
+
+struct CheckpointObservation {
+    projection: Value,
+    #[cfg(all(unix, feature = "sealed-first-index"))]
+    verification: Option<Value>,
+}
+
 fn observe_checkpoint(
     root: &Path,
     version: &str,
     validate_capture_time: impl FnOnce(&str) -> bool,
     baseline: Baseline,
-) -> Result<Value, Failure> {
+) -> Result<CheckpointObservation, Failure> {
     let snapshot = persisted::open(root)?;
     let indexed: semctx_index_publication::IndexedInputs = serde_json::from_str(
         snapshot
@@ -520,12 +546,16 @@ fn observe_checkpoint(
     let rows = persisted::bound_rows(snapshot, &generation.projected)?;
     let after = generation.revalidate(root)?;
     #[cfg(all(unix, feature = "sealed-first-index"))]
-    generation.verify_baseline(&rows, &after, &indexed.captured_at)?;
+    let report = generation.verify_baseline(&rows, &after, &indexed.captured_at)?;
     #[cfg(not(all(unix, feature = "sealed-first-index")))]
     drop((rows, after));
     persisted::bound_rows(persisted::open(root)?, &generation.projected)?;
     generation.baseline.revalidate(root)?;
-    Ok(generation.projected)
+    Ok(CheckpointObservation {
+        projection: generation.projected,
+        #[cfg(all(unix, feature = "sealed-first-index"))]
+        verification: report,
+    })
 }
 
 enum Baseline {
@@ -571,9 +601,9 @@ impl PreparedGeneration {
         rows: &Value,
         after: &retained::CleanGit,
         time: &str,
-    ) -> Result<(), Failure> {
+    ) -> Result<Option<Value>, Failure> {
         let Baseline::Recorded(prior) = &self.baseline else {
-            return Ok(());
+            return Ok(None);
         };
         if self.projected["rows"]["unresolvedReferences"] != json!([]) {
             return Err("unsupported authored reference scope".into());
@@ -581,6 +611,9 @@ impl PreparedGeneration {
         let git = self.git.state();
         let head = git["headCommit"].as_str().ok_or("missing verified head")?;
         let source = semctx_verification_state_native::fingerprint_verification_source(head, b"");
+        if git["analyzedSourceHash"] != source || after.state()["analyzedSourceHash"] != source {
+            return Err("verified Git observation differs from the empty working-tree diff".into());
+        }
         let report = semctx_verify_diff::compute_globs_v2_clean_diff(b"", rows, &self.config)?;
         let input = json!({
             "before": git, "after": after.state(), "analyzedSourceHash": source,
@@ -593,7 +626,7 @@ impl PreparedGeneration {
                 "verification baseline differs from independently verified generation".into(),
             );
         }
-        Ok(())
+        Ok(Some(report))
     }
 
     fn revalidate(&self, root: &Path) -> Result<retained::CleanGit, Failure> {

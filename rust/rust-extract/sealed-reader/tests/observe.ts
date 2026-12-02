@@ -222,6 +222,26 @@ if (mode === "first" || mode === "app-first") {
  } else if (mode === "app-first" && variant === "direct") {
   refuses(healthArgs, /unsupported index-health producer scope|unsupported Rust index-health coverage scope/);
  }
+ const verifyWitness = variant === "rust-only" || variant === "direct";
+ const verifyArgs = ["verify", "diff", "--rust-index-preview", "--root", root];
+ function verifyParities() {
+  for (const flags of [[], ["--json"], ["--json", "--strict"]]) {
+   const expected = Bun.spawnSync([process.execPath, cli, "verify", "diff", ...flags], { cwd: root });
+   assert.equal(expected.exitCode, 0, expected.stderr.toString());
+   const before = inventory(root);
+   const native = execute([...verifyArgs, ...flags]);
+   assert.equal(native.exitCode, expected.exitCode, native.stderr.toString());
+   assert.equal(native.stdout.toString(), expected.stdout.toString());
+   assert.equal(native.stderr.toString(), expected.stderr.toString());
+   assert.deepEqual(inventory(root), before);
+  }
+ }
+ if (mode === "app-first" && verifyWitness) {
+  refuses(verifyArgs, /expected current recorded verification baseline/);
+  refuses([...verifyArgs, "--record"], /expected verify diff/, 2);
+  refuses([...verifyArgs, "--staged"], /expected verify diff/, 2);
+  refuses([...verifyArgs, "--base", "HEAD"], /expected verify diff/, 2);
+ }
  const statusArgs = ["status", "--rust-index-preview", ...(rustOnly ? [] : ["--root", root])];
  const outputs = mode === "app-first" ? [[], ["--json"]].map(flags => {
   const snapshot = inventory(root);
@@ -301,11 +321,13 @@ if (mode === "first" || mode === "app-first") {
    rmSync(db);
    run(process.execPath, ["--preload",join(import.meta.dir,"clock.mjs"),cli,"index","--record","--json"], fixedClock);
    const bunEvidence = readFileSync(baseline);
+   if (verifyWitness) verifyParities();
    assert.equal(recordedState.parse(JSON.parse(bunEvidence.toString())).recordedAt, fixedClock.SEMCTX_FIXTURE_CAPTURED_AT);
    statusParities();
    if (variant === "rust-only") healthParities();
    writeFileSync(baseline, "{");
    refuses([...statusArgs, "--json"]);
+   if (verifyWitness) refuses(verifyArgs);
    if (variant === "rust-only") refuses([...healthArgs, "--json"]);
    writeFileSync(baseline, bunEvidence);
    const mismatched = recordedState.parse(JSON.parse(bunEvidence.toString()));
@@ -349,6 +371,7 @@ if (mode === "first" || mode === "app-first") {
    assert.equal(recorded.exitCode, 0, recorded.stderr.toString());
    assert.equal(recorded.stderr.toString(), "");
    const nativeEvidence = readFileSync(baseline);
+   if (verifyWitness) verifyParities();
    statusParities();
    if (variant === "rust-only") healthParities();
 
@@ -365,8 +388,16 @@ if (mode === "first" || mode === "app-first") {
    writeFileSync(db, nativeDb);
    refuses([...statusArgs, "--json"], /differs from independently verified generation/);
    if (variant === "rust-only") refuses(healthArgs, /differs from independently verified generation/);
+   if (verifyWitness) refuses(verifyArgs, /differs from independently verified generation/);
    writeFileSync(baseline, nativeEvidence);
    statusParities();
+   if (verifyWitness) {
+    const source = join(root, trackedSource);
+    const original = readFileSync(source);
+    writeFileSync(source, rustOnly ? "pub fn changed() {}\n" : "# Changed\n");
+    refuses(verifyArgs);
+    writeFileSync(source, original);
+   }
    rmSync(baseline);
   }
  }
