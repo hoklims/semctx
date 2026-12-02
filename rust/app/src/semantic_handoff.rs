@@ -58,7 +58,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
         Ok(()) if print_json => println!("{json}"),
         Ok(()) => {
             println!("{markdown}");
-            let path = root.join(".semctx/working/handoff.md");
+            let path = root.join(".semctx").join("working").join("handoff.md");
             let completion = format!("written -> {}", path.display());
             println!("{}", paint(&completion, 2, color));
         }
