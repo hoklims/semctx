@@ -21,7 +21,7 @@ pub(super) fn valid(command: &Value) -> bool {
     })
 }
 
-fn optional_list(value: Option<&Value>, valid: fn(&Value) -> bool) -> bool {
+pub(super) fn optional_list(value: Option<&Value>, valid: fn(&Value) -> bool) -> bool {
     value.is_none_or(|value| {
         value
             .as_array()
@@ -138,7 +138,7 @@ fn scope(value: &Value) -> bool {
     }
 }
 
-fn canonical_strings(items: &[Value], valid: fn(&Value) -> bool) -> bool {
+pub(super) fn canonical_strings(items: &[Value], valid: fn(&Value) -> bool) -> bool {
     items.iter().all(valid)
         && items.windows(2).all(|pair| {
             let [left, right] = pair else { return false };
@@ -149,7 +149,7 @@ fn canonical_strings(items: &[Value], valid: fn(&Value) -> bool) -> bool {
         })
 }
 
-fn canonical_path(value: &Value) -> bool {
+pub(super) fn canonical_path(value: &Value) -> bool {
     value.as_str().is_some_and(|path| {
         let bytes = path.as_bytes();
         !path.contains(['\0', '\\'])
@@ -160,11 +160,11 @@ fn canonical_path(value: &Value) -> bool {
     })
 }
 
-fn nonempty(value: &Value) -> bool {
+pub(super) fn nonempty(value: &Value) -> bool {
     value.as_str().is_some_and(|value| !value.is_empty())
 }
 
-fn coordinate(value: &Value) -> bool {
+pub(super) fn coordinate(value: &Value) -> bool {
     value
         .as_str()
         .and_then(|value| value.strip_prefix("repo:"))

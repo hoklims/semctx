@@ -61,10 +61,11 @@ try {
   ));
   delete environment.SEMCTX_ROOT;
   const pinScenario = ["malformed-discoveries-then-valid", "reserved-provenance-then-valid",
-    "invalid-advisory-then-valid"].includes(scenario ?? "");
+    "invalid-advisory-then-valid", "malformed-edit-then-valid"].includes(scenario ?? "");
   const client = new Client({ name: "scope-fixture", version: "0.1.0" },
     { versionNegotiation: { mode, probe: { timeoutMs: 10_000 } } });
-  const name = surface === "frame" ? "semctx_control_frame_task" : "semctx_control_bind_scope";
+  const name = surface === "plan" ? "semctx_control_plan_change"
+    : surface === "frame" ? "semctx_control_frame_task" : "semctx_control_bind_scope";
   try {
     await client.connect(new StdioClientTransport({
       command: binary ?? process.execPath,
@@ -76,6 +77,14 @@ try {
     } else {
       const path = scenario === "unknown-coordinate" ? "src/missing.sql" : "src/value.sql";
       const command = {
+        ...(surface === "plan" ? {
+          rollbackDescription: "Restore the committed account definition",
+          repositoryEditExpectations: scenario === "missing-required-edit" ? [] : [{
+            schemaVersion: 1, editId: "edit.account", kind: "modify", path: "src/value.sql",
+            coordinateIds: ["repo:mig:src/value.sql"], expectedLiftedExpectationIds: [],
+            acceptanceEvidenceIds: [], required: scenario !== "optional-edit-only",
+          }],
+        } : {}),
         ...(scenario === "empty-advisory" ? { taskFrameAdvisory: {} } : {}),
         ...(scenario === "invalid-advisory" ? { taskFrameAdvisory: { altitudeCandidate: 7 } } : {}),
         schemaVersion: 1, taskFrameId: "task.rust-reconcile", changeId: "change.rust-reconcile",
@@ -85,8 +94,11 @@ try {
       if (pinScenario) {
         const first = join(scratch, "first");
         mkdirSync(first);
-        const malformed = scenario === "invalid-advisory-then-valid"
-          ? { taskFrameAdvisory: { altitudeCandidate: 7 } }
+        const malformed = scenario === "malformed-edit-then-valid"
+          ? { repositoryEditExpectations: [{ ...command.repositoryEditExpectations?.[0],
+            oldRange: { start: -1, lines: 1 } }] }
+          : scenario === "invalid-advisory-then-valid"
+            ? { taskFrameAdvisory: { altitudeCandidate: 7 } }
           : { explicitDiscoveries: scenario === "malformed-discoveries-then-valid"
             ? {} : [{ ...command.explicitDiscoveries[0], evidenceProvenance: "plane_b_source" }] };
         const invalid = await client.callTool({ name,

@@ -1,4 +1,5 @@
 use std::ffi::OsStr;
+mod planning_input;
 use std::io::{self, Write};
 use std::path::Path;
 use std::process::Command;
@@ -65,6 +66,7 @@ fn serve_stdio() -> io::Result<()> {
                 "semctx_control_explain_why" => Tool::ControlExplain,
                 "semctx_control_trace" => Tool::ControlTrace,
                 "semctx_control_graph" => Tool::ControlGraph,
+                "semctx_control_plan_change" => Tool::ControlPlanChange,
                 "semctx_control_bind_scope" => Tool::ControlBindScope,
                 "semctx_control_frame_task" => Tool::ControlFrameTask,
                 "semctx_control_plan" => Tool::ControlPlan,
@@ -101,6 +103,7 @@ enum Tool {
     ControlTrace,
     ControlGraph,
     ControlBindScope,
+    ControlPlanChange,
     ControlFrameTask,
     ControlPlan,
     ControlExplorer,
@@ -137,6 +140,7 @@ fn call(
         return invalid_arguments();
     };
     if !input_within_public_budget(arguments)
+        || (tool == Tool::ControlPlanChange && !planning_input::valid(&arguments["command"]))
         || (tool == Tool::ControlBindScope && !binding_input::valid(&arguments["command"]))
         || (tool == Tool::ControlTrace && !control_trace::valid_arguments(arguments))
         || (tool == Tool::ControlArchitecture && !control_architecture::valid_target(arguments))
@@ -263,7 +267,10 @@ fn call(
             Err(_) => internal_error(),
         };
     }
-    if matches!(tool, Tool::ControlBindScope | Tool::ControlFrameTask) {
+    if matches!(
+        tool,
+        Tool::ControlBindScope | Tool::ControlFrameTask | Tool::ControlPlanChange
+    ) {
         let command = match &frame_command {
             Some(control_frame_task::FrameCommand::Binding(command)) => command,
             Some(control_frame_task::FrameCommand::Unsupported) => {
@@ -273,7 +280,11 @@ fn call(
             None => &arguments["command"],
         };
         return match bounded_report(
-            "preview_control_bind_scope",
+            if tool == Tool::ControlPlanChange {
+                "preview_control_plan_change"
+            } else {
+                "preview_control_bind_scope"
+            },
             root,
             command,
             budget,

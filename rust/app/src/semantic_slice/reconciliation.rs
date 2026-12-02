@@ -84,3 +84,6 @@ fn capture(root: &Path) -> Option<Value> {
 
 #[path = "bind_scope.rs"]
 pub(crate) mod bind_scope;
+
+#[path = "plan_change.rs"]
+pub(crate) mod plan_change;

@@ -31,6 +31,9 @@ pub(crate) fn preview_worker(operation: &OsStr, root: &Path, request: &OsStr) ->
             "preview_control_explorer" => {
                 crate::mcp_dispatch::control_explorer::report(root, &request)
             }
+            "preview_control_plan_change" => {
+                crate::semantic_slice::verify::reconciliation::plan_change::report(root, &request)
+            }
             "preview_control_bind_scope" => {
                 crate::semantic_slice::verify::reconciliation::bind_scope::worker_report(
                     root, &request,
