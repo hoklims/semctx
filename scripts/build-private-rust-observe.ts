@@ -11,18 +11,23 @@ const cargoMetadata = z.object({
 
 const [checkout, destination, mode, ...extra] = process.argv.slice(2);
 if (!checkout || !destination || extra.length ||
-    (mode !== undefined && mode !== "--first-index" && mode !== "--app-first-index")) {
-  throw new Error("expected <locked checkout> <new output directory> [--first-index | --app-first-index]");
+    (mode !== undefined && mode !== "--first-index" && mode !== "--app-first-index" && mode !== "--windows-read-only")) {
+  throw new Error("expected <locked checkout> <new output directory> [--first-index | --app-first-index | --windows-read-only]");
+}
+const windowsReadOnly = mode === "--windows-read-only";
+const windowsX64 = process.platform === "win32" && process.arch === "x64";
+if ((windowsReadOnly && !windowsX64) || (process.platform === "win32" && !windowsReadOnly)) {
+  throw new Error("Windows x64 permits only the private --windows-read-only Rust observer");
 }
 const app = mode === "--app-first-index";
-const features = app ? "native-only,rust-index-preview" : mode === "--first-index" ? "sealed-first-index" : "sealed-reader";
-const target = new Map([
+const features = windowsReadOnly ? "sealed-recorded-reader" : app ? "native-only,rust-index-preview" : mode === "--first-index" ? "sealed-first-index" : "sealed-reader";
+const target = windowsReadOnly ? "x86_64-pc-windows-msvc" : new Map([
   ["darwin-arm64", "aarch64-apple-darwin"],
   ["linux-arm64", "aarch64-unknown-linux-gnu"],
   ["linux-x64", "x86_64-unknown-linux-gnu"],
 ]).get(process.platform + "-" + process.arch);
 if (Bun.version !== "1.4.3" || target === undefined) {
-  throw new Error("expected Bun 1.4.3 on macOS ARM64 or Linux ARM64/x64");
+  throw new Error("expected Bun 1.4.3 on a supported native host");
 }
 
 const root = resolve(import.meta.dir, "..");
@@ -31,6 +36,7 @@ const output = resolve(destination);
 const crate = join(root, "rust/rust-extract/sealed-reader");
 const manifest = app ? join(root, "rust/app/Cargo.toml") : join(crate, "Cargo.toml");
 const binary = app ? "semctx" : "semctx-rust-markdown-observe";
+const executableName = windowsReadOnly ? binary + ".exe" : binary;
 const vendor = join(reference, "packages/rust-analyzer/vendor");
 
 function checked(path: string, digest: string): Buffer {
@@ -44,7 +50,7 @@ function checked(path: string, digest: string): Buffer {
 }
 
 function pins(path: string): Array<[string, string]> {
-  return readFileSync(path, "utf8").trimEnd().split("\n").map(line => {
+  return readFileSync(path, "utf8").trimEnd().split(/\r?\n/u).map(line => {
     const match = /^([a-f0-9]{64}) ([A-Za-z0-9@._/-]+)$/.exec(line);
     if (!match?.[1] || !match[2]) throw new Error("invalid pin: " + path);
     return [match[1], match[2]];
@@ -60,6 +66,14 @@ try {
     });
     if (result.exitCode !== 0) throw new Error(result.stderr.toString() || "Cargo failed");
     return result.stdout.toString();
+  }
+
+  if (windowsReadOnly) {
+    if (!/^host: x86_64-pc-windows-msvc$/mu.test(Bun.spawnSync(["rustc", "-vV"]).stdout.toString())) {
+      throw new Error("Windows observer requires the native x64 MSVC Rust toolchain");
+    }
+    const cmake = Bun.spawnSync(["cmake", "--version"]);
+    if (cmake.exitCode !== 0) throw new Error("Windows observer requires CMake for the pinned Wasmtime headers");
   }
 
   const grammar = pins(join(root, "rust/rust-extract/producer-inputs"));
@@ -86,22 +100,23 @@ try {
 
   const artifacts = cargo(["build", "--release", "--offline", "--locked", "--manifest-path", manifest,
     "--features", features, "--target", target, "--target-dir", join(staging, "target"), "--bin", binary, "--message-format=json"]);
-  const executable = join(staging, "target", target, "release", binary);
+  const executable = join(staging, "target", target, "release", executableName);
   const emitted = cargoExecutable(artifacts, metadata.resolve.root, binary, "bin");
-  if (realpathSync(emitted) !== realpathSync(executable)) {
+  const physicalPath = windowsReadOnly ? realpathSync.native : realpathSync;
+  if (physicalPath(emitted) !== physicalPath(executable)) {
     throw new Error("Cargo did not emit the expected private observer");
   }
 
   mkdirSync(output);
   try {
-    copyFileSync(executable, join(output, binary));
+    copyFileSync(executable, join(output, executableName));
     copyFileSync(join(root, "LICENSE"), join(output, "LICENSE"));
     writeFileSync(join(output, "NOTICE"), notices.join("\n"), { flag: "wx" });
     writeFileSync(join(output, "package.json"), JSON.stringify({
       name: app ? "semctx-private-rust-index-app" : "semctx-private-rust-markdown-observer",
       version: "0.0.0", private: true, license: "Apache-2.0",
       os: [process.platform], cpu: [process.arch], ...(process.platform === "linux" ? { libc: ["glibc"] } : {}),
-      files: [binary, "LICENSE", "NOTICE"], bin: { [binary]: binary },
+      files: [executableName, "LICENSE", "NOTICE"], bin: { [binary]: executableName },
     }, null, 2) + "\n", { flag: "wx" });
   } catch (error) {
     rmSync(output, { recursive: true, force: true });

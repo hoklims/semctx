@@ -472,7 +472,7 @@ pub fn observe_sealed_index(
     )
 }
 
-#[cfg(all(unix, feature = "sealed-first-index"))]
+#[cfg(all(any(unix, windows), feature = "sealed-recorded-reader"))]
 pub fn observe_sealed_status(
     root: &Path,
     version: &str,
@@ -545,9 +545,15 @@ fn observe_checkpoint(
     let generation = prepare_bound_generation(root, &indexed.captured_at, version, baseline)?;
     let rows = persisted::bound_rows(snapshot, &generation.projected)?;
     let after = generation.revalidate(root)?;
-    #[cfg(all(unix, feature = "sealed-first-index"))]
+    #[cfg(all(any(unix, windows), feature = "sealed-recorded-reader"))]
     let report = generation.verify_baseline(&rows, &after, &indexed.captured_at)?;
-    #[cfg(not(all(unix, feature = "sealed-first-index")))]
+    #[cfg(all(
+        any(unix, windows),
+        feature = "sealed-recorded-reader",
+        not(all(unix, feature = "sealed-first-index"))
+    ))]
+    drop(report);
+    #[cfg(not(all(any(unix, windows), feature = "sealed-recorded-reader")))]
     drop((rows, after));
     persisted::bound_rows(persisted::open(root)?, &generation.projected)?;
     generation.baseline.revalidate(root)?;
@@ -560,12 +566,12 @@ fn observe_checkpoint(
 
 enum Baseline {
     Absent,
-    #[cfg(all(unix, feature = "sealed-first-index"))]
+    #[cfg(all(any(unix, windows), feature = "sealed-recorded-reader"))]
     Recorded(semctx_verification_state_native::PriorBaseline),
 }
 
 impl Baseline {
-    #[cfg(all(unix, feature = "sealed-first-index"))]
+    #[cfg(all(any(unix, windows), feature = "sealed-recorded-reader"))]
     fn capture(root: &Path) -> Result<Self, Failure> {
         if retained::baseline_missing(root) {
             return Ok(Self::Absent);
@@ -579,7 +585,7 @@ impl Baseline {
         match self {
             Self::Absent if retained::baseline_missing(root) => Ok(()),
             Self::Absent => Err("unsupported verification baseline scope".into()),
-            #[cfg(all(unix, feature = "sealed-first-index"))]
+            #[cfg(all(any(unix, windows), feature = "sealed-recorded-reader"))]
             Self::Recorded(prior) => Ok(prior.revalidate(root)?),
         }
     }
@@ -595,7 +601,7 @@ struct PreparedGeneration {
 }
 
 impl PreparedGeneration {
-    #[cfg(all(unix, feature = "sealed-first-index"))]
+    #[cfg(all(any(unix, windows), feature = "sealed-recorded-reader"))]
     fn verify_baseline(
         &self,
         rows: &Value,

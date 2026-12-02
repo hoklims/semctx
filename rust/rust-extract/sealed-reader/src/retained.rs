@@ -405,7 +405,7 @@ pub(crate) struct CleanGit {
     head: String,
 }
 
-#[cfg(all(unix, feature = "sealed-first-index"))]
+#[cfg(all(any(unix, windows), feature = "sealed-recorded-reader"))]
 impl CleanGit {
     pub(super) fn state(&self) -> &Value {
         &self.state

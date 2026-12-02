@@ -27,10 +27,13 @@ fn main() -> Result<(), Box<dyn Error>> {
     let canonical_time = time::macros::format_description!(
         "[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond digits:3]Z"
     );
-    let seal =
-        semctx_rust_markdown_observe::observe_sealed_index(Path::new(root), &version, |stamp| {
-            stamp.len() == 24 && time::PrimitiveDateTime::parse(stamp, canonical_time).is_ok()
-        })?;
+    #[cfg(all(windows, feature = "sealed-recorded-reader"))]
+    let observe = semctx_rust_markdown_observe::observe_sealed_status;
+    #[cfg(not(all(windows, feature = "sealed-recorded-reader")))]
+    let observe = semctx_rust_markdown_observe::observe_sealed_index;
+    let seal = observe(Path::new(root), &version, |stamp: &str| {
+        stamp.len() == 24 && time::PrimitiveDateTime::parse(stamp, canonical_time).is_ok()
+    })?;
     println!("{}", semctx_canonical::canonical_json(&seal)?);
     Ok(())
 }

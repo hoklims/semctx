@@ -29,6 +29,20 @@ impl PriorBaseline {
     pub fn bytes(&self) -> &[u8] {
         &self.bytes
     }
+    pub fn revalidate(&self, root: &Path) -> io::Result<()> {
+        let (workspace, directories) = open_workspace(root)?;
+        if !same_identity(
+            workspace_directory(&directories)?,
+            workspace_directory(&self.directories)?,
+        )? {
+            return Err(changed());
+        }
+        let mut current = open_baseline(&workspace.join(BASELINE), FILE_SHARE_WRITE)?;
+        if !same_identity(&current, &self.file)? || read_baseline(&mut current)? != self.bytes {
+            return Err(changed());
+        }
+        Ok(())
+    }
 }
 
 pub fn capture_baseline(root: &Path) -> io::Result<PriorBaseline> {

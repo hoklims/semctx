@@ -6,7 +6,8 @@ rust-version = "1.95"
 publish = false
 
 [features]
-sealed-first-index = ["sealed-reader", "dep:semctx-index-write", "dep:semctx-verify-diff", "semctx-index-write/anchored-first", "time/formatting"]
+sealed-recorded-reader = ["sealed-reader", "dep:semctx-verify-diff"]
+sealed-first-index = ["sealed-recorded-reader", "dep:semctx-index-write", "semctx-index-write/anchored-first", "time/formatting"]
 sealed-reader = [
   "dep:context-scoring",
   "dep:semctx-canonical",
