@@ -210,6 +210,7 @@ fn native_preview_keeps_root_pinning_and_public_error_envelopes_without_bun() {
             "semctx_control_impact",
             "semctx_control_explorer",
             "semctx_control_plan",
+            "semctx_control_bind_scope",
         ]
     );
     let error = |index: usize, code: &'static str| {
