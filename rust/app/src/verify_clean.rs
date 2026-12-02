@@ -1,5 +1,8 @@
 #[path = "verify_clean/markdown.rs"]
 mod markdown;
+#[cfg(all(unix, feature = "python-index-preview"))]
+#[path = "verify_clean/python.rs"]
+mod python;
 #[path = "verify_clean/range.rs"]
 mod range;
 
@@ -96,6 +99,26 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
         _ => return None,
     };
     let root = root.as_path();
+    #[cfg(all(unix, feature = "python-index-preview"))]
+    if semctx_python_extract::python_index_config(root)
+        .is_ok_and(|config| super::index_python::strict_config(&config))
+    {
+        if args.flags().iter().any(|(name, _)| *name == "record") {
+            return None;
+        }
+        let source = if let Some(base) = args.flag_string("base") {
+            Some((base, args.flag_string("head").unwrap_or("HEAD")))
+        } else if args
+            .flags()
+            .iter()
+            .any(|(name, _)| matches!(*name, "base" | "head"))
+        {
+            return None;
+        } else {
+            None
+        };
+        return python::verify(root, source, format, fail_on);
+    }
     if let Some(base) = args.flag_string("base") {
         return range::verify(
             root,

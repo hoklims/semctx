@@ -303,7 +303,14 @@ pub fn compute_legacy_diff(
     config: &Value,
     co_changes: &[CoChange],
 ) -> Result<LegacyVerification, VerifyDiffError> {
-    compute_legacy(patch, rows, config, co_changes, Source::WorkingTree)
+    compute_legacy(
+        patch,
+        rows,
+        config,
+        co_changes,
+        Source::WorkingTree,
+        ConfigScope::Legacy,
+    )
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -318,7 +325,36 @@ pub fn compute_legacy_additive_range(
     config: &Value,
     co_changes: &[CoChange],
 ) -> Result<LegacyVerification, VerifyDiffError> {
-    compute_legacy(patch, rows, config, co_changes, Source::AdditiveRange)
+    compute_legacy(
+        patch,
+        rows,
+        config,
+        co_changes,
+        Source::AdditiveRange,
+        ConfigScope::Legacy,
+    )
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ConfigScope {
+    Legacy,
+    VerifiedPython,
+}
+
+pub fn compute_verified_python_diff(
+    patch: &[u8],
+    rows: &Value,
+    config: &Value,
+    co_changes: &[CoChange],
+) -> Result<LegacyVerification, VerifyDiffError> {
+    compute_legacy(
+        patch,
+        rows,
+        config,
+        co_changes,
+        Source::AdditiveRange,
+        ConfigScope::VerifiedPython,
+    )
 }
 
 fn compute_legacy(
@@ -327,9 +363,14 @@ fn compute_legacy(
     config: &Value,
     co_changes: &[CoChange],
     source: Source,
+    config_scope: ConfigScope,
 ) -> Result<LegacyVerification, VerifyDiffError> {
     let config = Config::deserialize(config).map_err(|_| VerifyDiffError::UnsupportedConfig)?;
-    if config.version != 1
+    let valid_config = match config_scope {
+        ConfigScope::Legacy => config.version == 1,
+        ConfigScope::VerifiedPython => config.version == 2 && config.blocking_rules.is_empty(),
+    };
+    if !valid_config
         || config.blocking_rules.iter().any(|rule| {
             finding_prefix(rule.when).is_none()
                 && !matches!(
@@ -398,13 +439,28 @@ fn compute_legacy(
         .copied()
         .filter(|node| index.out(node.id, "tested_by").is_empty())
         .collect();
-    let (findings, block_count, warn_count) = findings(
+    let (mut findings, block_count, mut warn_count) = findings(
         &config.blocking_rules,
         &index,
         &impacted_nodes,
         &untested,
         conflicts.len(),
     );
+    let mut unknowns = unknowns(files.is_empty(), &invariant_claims, &untested, &index);
+    if config_scope == ConfigScope::VerifiedPython && !files.is_empty() {
+        let paths = files.keys().copied().collect::<Vec<_>>().join(", ");
+        let nodes = impacted_nodes
+            .iter()
+            .filter(|node| node.file_path.is_some_and(|path| files.contains_key(path)));
+        findings.push(json!({
+            "rule": "analysis_scope_incomplete", "tier": "advisory", "severity": "warn",
+            "message": format!("Plane-A analysis is partial for negative impact/test conclusions: {paths}"),
+            "nodeIds": nodes.clone().map(|node| node.id).collect::<Vec<_>>(),
+            "locations": nodes.filter_map(|node| node.location()).collect::<Vec<_>>(),
+        }));
+        unknowns.push(format!("No complete negative reference, dependency, test-link, or impact conclusion is available for: {paths}."));
+        warn_count += 1;
+    }
     let consumers: Vec<_> = impacted_nodes.iter().filter(|node| node.exported == Some(true)).filter_map(|node| {
         let consumers = index.consumers(node);
         (!consumers.is_empty()).then(|| json!({"symbol":node.symbol(),"consumers":consumers.iter().map(|consumer| consumer.symbol()).collect::<Vec<_>>()}))
@@ -427,7 +483,7 @@ fn compute_legacy(
             None => json!({"name":test.name}),
         }).collect::<Vec<_>>(),
         "contradictions": conflicts.iter().map(|claim| claim.report()).collect::<Vec<_>>(),
-        "unknowns": unknowns(files.is_empty(), &invariant_claims, &untested, &index),
+        "unknowns": unknowns,
         "findings": findings,
     });
     if !consumers.is_empty() {

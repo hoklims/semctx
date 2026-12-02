@@ -11,21 +11,21 @@ use std::process::Output;
 const MAX_GIT_OUTPUT: usize = 256 * 1024 * 1024;
 
 #[derive(PartialEq, Eq)]
-struct RangeInputs {
+pub(super) struct RangeInputs {
     base: String,
-    head: String,
-    merge_base: String,
-    diff: Vec<u8>,
+    pub(super) head: String,
+    pub(super) merge_base: String,
+    pub(super) diff: Vec<u8>,
 }
 
-struct Refusal {
+pub(super) struct Refusal {
     code: &'static str,
     message: String,
     details: Value,
 }
 
 impl Refusal {
-    fn outcome(self) -> Outcome {
+    pub(super) fn outcome(self) -> Outcome {
         let color = index_read::color_enabled();
         let label = index_read::paint("ERROR", 31, color);
         Outcome::Report {
@@ -81,28 +81,7 @@ pub(super) fn verify(
         return None;
     }
 
-    let co_changes = historical_co_changes(&files, &range.head, || -> io::Result<GitCapture> {
-        let output = git(
-            root,
-            &[
-                "log",
-                "--no-merges",
-                "--name-status",
-                "--find-renames",
-                "--format=%x1e",
-                "-n",
-                "400",
-                &range.head,
-                "--",
-            ],
-        )?;
-        Ok(GitCapture {
-            success: output.status.success() && output.stderr.is_empty(),
-            stdout: output.stdout,
-            stderr: output.stderr,
-        })
-    })
-    .ok()?;
+    let co_changes = co_changes(root, &files, &range.head)?;
     let computation = compute_legacy_additive_range(
         &range.diff,
         &before.rows,
@@ -144,7 +123,36 @@ pub(super) fn verify(
     })
 }
 
-fn require_local_history(root: &Path) -> Option<()> {
+pub(super) fn co_changes(
+    root: &Path,
+    files: &[String],
+    head: &str,
+) -> Option<Vec<semctx_co_change::CoChange>> {
+    historical_co_changes(files, head, || -> io::Result<GitCapture> {
+        let output = git(
+            root,
+            &[
+                "log",
+                "--no-merges",
+                "--name-status",
+                "--find-renames",
+                "--format=%x1e",
+                "-n",
+                "400",
+                head,
+                "--",
+            ],
+        )?;
+        Ok(GitCapture {
+            success: output.status.success() && output.stderr.is_empty(),
+            stdout: output.stdout,
+            stderr: output.stderr,
+        })
+    })
+    .ok()
+}
+
+pub(super) fn require_local_history(root: &Path) -> Option<()> {
     require_no_replacement_refs(root).ok()?;
     let shallow = git(root, &["rev-parse", "--is-shallow-repository"]).ok()?;
     if !shallow.status.success()
@@ -201,7 +209,7 @@ fn git(root: &Path, args: &[&str]) -> io::Result<Output> {
     git_object_output(root, &args, MAX_GIT_OUTPUT)
 }
 
-fn observe(root: &Path, base: &str, head: &str) -> Option<Result<RangeInputs, Refusal>> {
+pub(super) fn observe(root: &Path, base: &str, head: &str) -> Option<Result<RangeInputs, Refusal>> {
     for (role, reference) in [("head", head), ("base", base)] {
         if reference.starts_with('-') {
             return Some(Err(Refusal {

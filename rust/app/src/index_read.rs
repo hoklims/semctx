@@ -915,6 +915,24 @@ fn assess_sql(root: &Path, tool_version: &str) -> Result<(Value, Value), Failure
 
 #[cfg(all(any(unix, windows), feature = "python-index-preview"))]
 fn assess_python(root: &Path, tool_version: &str) -> Result<(Value, Value), Failure> {
+    let observation = observe_python_index(root, tool_version)?;
+    Ok((observation.status, observation.plane))
+}
+
+#[cfg(all(any(unix, windows), feature = "python-index-preview"))]
+#[derive(PartialEq)]
+pub(crate) struct PythonIndexObservation {
+    pub(crate) status: Value,
+    pub(crate) plane: Value,
+    pub(crate) rows: Value,
+    pub(crate) config: Value,
+}
+
+#[cfg(all(any(unix, windows), feature = "python-index-preview"))]
+pub(crate) fn observe_python_index(
+    root: &Path,
+    tool_version: &str,
+) -> Result<PythonIndexObservation, Failure> {
     let root = semctx_index_publication::canonical_repository_path(root)?;
     if optional_baseline(&root)?.is_some() {
         return Err("unsupported Python verification baseline".into());
@@ -934,7 +952,12 @@ fn assess_python(root: &Path, tool_version: &str) -> Result<(Value, Value), Fail
     if final_seal != seal || final_plane != plane || optional_baseline(&root)?.is_some() {
         return Err("Python index or baseline changed during capture".into());
     }
-    Ok((status_report(seal)?, plane))
+    Ok(PythonIndexObservation {
+        status: status_report(seal)?,
+        plane,
+        rows: expected.rows,
+        config: observed.configuration()?,
+    })
 }
 
 fn assess_markdown_relations(root: &Path, tool_version: &str) -> Result<(Value, Value), Failure> {
@@ -972,7 +995,7 @@ fn assess_markdown_relations(root: &Path, tool_version: &str) -> Result<(Value, 
     Ok((status, plane))
 }
 
-fn index_health(status: &Value, plane: &Value) -> Result<Value, Failure> {
+pub(crate) fn index_health(status: &Value, plane: &Value) -> Result<Value, Failure> {
     let control_runnable = status["canRunHighRiskControl"] == true;
     let closed = if control_runnable {
         None

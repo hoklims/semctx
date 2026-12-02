@@ -249,7 +249,7 @@ fn bound_claimless_inputs(root: &Path, head: &str, input: &Value) -> Result<(), 
     Ok(())
 }
 
-fn strict_config(text: &str) -> bool {
+pub(crate) fn strict_config(text: &str) -> bool {
     serde_json::from_str::<Value>(text).is_ok_and(|config| config == json!({
         "version":2, "selectionMode":"globs-v1", "languages":{"python":"on"}, "include":["**/*.py"],
         "exclude":[], "docsDirs":[], "migrationsDirs":[], "testGlobs":[], "semanticProvider":"none",
@@ -265,6 +265,13 @@ pub(crate) struct InputObservation {
 }
 
 impl InputObservation {
+    pub(crate) fn configuration(&self) -> Result<Value, Box<dyn Error>> {
+        let raw = self.analyzed["rawConfig"]
+            .as_str()
+            .ok_or("missing captured Python configuration")?;
+        Ok(serde_json::from_str(raw)?)
+    }
+
     pub(crate) fn revalidate(&self, root: &Path) -> Result<(), Box<dyn Error>> {
         if git_status(root)? != self.status || capture_clean_git_state(root)? != self.git {
             return Err("Git changed during Python index observation".into());
