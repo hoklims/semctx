@@ -63,6 +63,98 @@ fn matches_sql_invariant_prefixes_without_changing_task_identity() {
         console.stderr,
         b"WARN ignoring invalid --mode \"invalid\"\n"
     );
+
+    let task_path = root.join("task.md");
+    let document = "\u{feff}Review accounts 🐙\r\n> Mode: Bugfix\r\n* Capability: checkout, checkout\r\nInvariant: manual\r\nRisk: charge duplication\r\nExpected: Unique, Stable\r\n";
+    std::fs::write(&task_path, document).unwrap();
+    let from_document = run(
+        root,
+        &["--json", "--from-file", "task.md", "--text", "wrong input"],
+    );
+    assert_eq!(from_document.status.code(), Some(0), "{from_document:?}");
+    let document_frame: Value = serde_json::from_slice(&from_document.stdout).unwrap();
+    assert!(
+        document_frame["rawTask"]
+            .as_str()
+            .unwrap()
+            .starts_with("Review accounts")
+    );
+    assert_eq!(document_frame["capabilities"], json!(["checkout"]));
+    assert_eq!(
+        document_frame["hardInvariants"],
+        json!(["manual", "account-unique"])
+    );
+    assert_eq!(
+        document_frame["expectedBehavior"],
+        json!(["Unique", "Stable"])
+    );
+    assert_eq!(document_frame["mode"], "bugfix");
+    assert_eq!(document_frame["hypotheses"].as_array().unwrap().len(), 2);
+
+    std::fs::write(root.join("task.json"), r#"{"rawTask":"Review accounts","mode":"audit","softConstraints":["  preserve  ","  preserve  "],"capabilities":[" x ","x"]}"#).unwrap();
+    let structured = run(
+        root,
+        &[
+            "--json",
+            "--from-file",
+            "./task.json",
+            "--mode",
+            "performance",
+        ],
+    );
+    assert_eq!(structured.status.code(), Some(0), "{structured:?}");
+    let structured_frame: Value = serde_json::from_slice(&structured.stdout).unwrap();
+    assert_eq!(structured_frame["mode"], "performance");
+    assert_eq!(
+        structured_frame["softConstraints"],
+        json!(["  preserve  ", "  preserve  "])
+    );
+    assert_eq!(structured_frame["capabilities"], json!(["x"]));
+    assert_eq!(
+        structured_frame["hypotheses"][0]["statement"],
+        "The change primarily affects the \"x\" capability."
+    );
+
+    std::fs::write(root.join("invalid.json"), "{}").unwrap();
+    let before_invalid = std::fs::read(&db).unwrap();
+    let invalid = run(root, &["--json", "--from-file", "invalid.json"]);
+    assert_eq!(invalid.status.code(), Some(1), "{invalid:?}");
+    assert_eq!(
+        invalid.stderr,
+        b"ERROR [INVALID_TASK_INPUT] task JSON failed schema validation\n"
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&invalid.stdout).unwrap(),
+        json!({
+            "issues": [{"code":"invalid_type","expected":"string","received":"undefined","path":["rawTask"],"message":"Required"}]
+        })
+    );
+    assert_eq!(std::fs::read(&db).unwrap(), before_invalid);
+
+    std::fs::write(root.join("truncated.json"), "{\"rawTask\":\n").unwrap();
+    let truncated = run(root, &["--json", "--from-file", "truncated.json"]);
+    assert_eq!(truncated.status.code(), Some(1), "{truncated:?}");
+    assert_eq!(
+        truncated.stderr,
+        b"ERROR SyntaxError: JSON Parse error: Unexpected EOF\n"
+    );
+    assert!(truncated.stdout.is_empty());
+    assert_eq!(std::fs::read(&db).unwrap(), before_invalid);
+
+    let missing = run(
+        root,
+        &["--json", "--from-file", "unknown-directory/../absent"],
+    );
+    assert_eq!(missing.status.code(), Some(1), "{missing:?}");
+    assert!(
+        String::from_utf8_lossy(&missing.stderr)
+            .starts_with("ERROR [IO_ERROR] cannot read task file ")
+    );
+    assert!(
+        String::from_utf8_lossy(&missing.stdout)
+            .contains("Error: ENOENT: no such file or directory")
+    );
+    assert_eq!(std::fs::read(&db).unwrap(), before_invalid);
 }
 
 #[test]
