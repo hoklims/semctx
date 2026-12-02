@@ -12,6 +12,7 @@ mod altitude_authority;
 
 #[path = "mcp_cli_compatibility.rs"]
 pub(crate) mod cli_compatibility;
+pub(crate) mod control_architecture;
 pub(crate) mod control_coverage;
 pub(crate) mod control_explain;
 pub(crate) mod control_graph;
@@ -59,6 +60,7 @@ fn serve_stdio() -> io::Result<()> {
                 "semctx_control_explain_why" => Tool::ControlExplain,
                 "semctx_control_trace" => Tool::ControlTrace,
                 "semctx_control_graph" => Tool::ControlGraph,
+                "semctx_control_compare_architecture" => Tool::ControlArchitecture,
                 "semctx_control_traversal" => Tool::ControlTraversal,
                 "semctx_control_refinement_coverage" => Tool::ControlCoverage,
                 "semctx_cli_compatibility" => Tool::CliCompatibility,
@@ -88,6 +90,7 @@ enum Tool {
     ControlExplain,
     ControlTrace,
     ControlGraph,
+    ControlArchitecture,
     ControlTraversal,
     ControlCoverage,
     IndexHealth,
@@ -120,6 +123,7 @@ fn call(
     };
     if !input_within_public_budget(arguments)
         || (tool == Tool::ControlTrace && !control_trace::valid_arguments(arguments))
+        || (tool == Tool::ControlArchitecture && !control_architecture::valid_target(arguments))
         || (tool == Tool::ControlCoverage && !control_coverage::valid_request(arguments))
         || (tool == Tool::ControlTraversal && !control_traversal::valid_request(arguments))
         || (tool == Tool::ControlExplain && !control_explain::valid_arguments(arguments))
@@ -236,6 +240,7 @@ fn call(
         Tool::ControlExplain
             | Tool::ControlTrace
             | Tool::ControlGraph
+            | Tool::ControlArchitecture
             | Tool::ControlTraversal
             | Tool::ControlCoverage
     ) {
@@ -247,6 +252,7 @@ fn call(
             "targetLevel",
             "sourceSeal",
             "indexSeal",
+            "target",
         ]
         .into_iter()
         .filter_map(|key| {
@@ -260,6 +266,7 @@ fn call(
             Tool::ControlTraversal => "preview_control_traversal",
             Tool::ControlCoverage => "preview_control_coverage",
             Tool::ControlGraph => "preview_control_graph",
+            Tool::ControlArchitecture => "preview_control_architecture",
             _ => "preview_control_explain",
         };
         return match bounded_report(
