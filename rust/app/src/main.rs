@@ -175,6 +175,11 @@ fn main() {
         process::exit(outcome.exit_code);
     }
 
+    #[cfg(all(any(unix, windows), feature = "native-only"))]
+    if let Some(code) = semantic_slice::change_inspect::run(&args) {
+        process::exit(code);
+    }
+
     #[cfg(all(unix, feature = "native-only"))]
     if let Some(code) = change_open::run(&args) {
         process::exit(code);

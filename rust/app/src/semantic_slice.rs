@@ -7,6 +7,8 @@ use serde_json::{Value, json};
 
 use crate::semantic_check::{compare_semantic_text, relation_kind, valid_status};
 
+#[cfg(all(any(unix, windows), feature = "native-only"))]
+pub(crate) mod change_inspect;
 pub(crate) mod refinement;
 pub(crate) mod source_tree;
 pub(crate) mod trace;
