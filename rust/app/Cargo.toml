@@ -12,6 +12,7 @@ path = "tests/fixtures/bun.rs"
 test = false
 
 [dependencies]
+regex = "=1.13.2"
 base64 = "=0.22.1"
 semctx-index-health-projection = { path = "../index-health-projection" }
 semctx-cli-args = { path = "../cli-args" }

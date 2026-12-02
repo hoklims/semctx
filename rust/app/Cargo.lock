@@ -536,6 +536,7 @@ version = "0.1.0"
 dependencies = [
  "base64",
  "getrandom",
+ "regex",
  "rustix",
  "semantic-dsl-native",
  "semctx-canonical",

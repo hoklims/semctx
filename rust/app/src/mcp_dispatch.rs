@@ -4,6 +4,9 @@ use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+#[path = "mcp_agent_lifecycle.rs"]
+mod agent_lifecycle;
+
 #[path = "mcp_cli_compatibility.rs"]
 pub(crate) mod cli_compatibility;
 
@@ -43,6 +46,7 @@ fn serve_stdio() -> io::Result<()> {
         |name, arguments, cancellation| {
             let operation = match name {
                 "semctx_control_status" => Tool::ControlStatus,
+                "semctx_control_agent_lifecycle" => Tool::AgentLifecycle,
                 "semctx_cli_compatibility" => Tool::CliCompatibility,
                 "semctx_index_health" => Tool::IndexHealth,
                 "semctx_inspect" => Tool::Inspect,
@@ -58,6 +62,7 @@ fn serve_stdio() -> io::Result<()> {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tool {
+    AgentLifecycle,
     CliCompatibility,
     ControlStatus,
     IndexHealth,
@@ -93,6 +98,25 @@ fn call(
                 .is_some_and(|diff| !diff.is_string()))
     {
         return invalid_arguments();
+    }
+    if tool == Tool::AgentLifecycle {
+        let Some(request) = agent_lifecycle::Request::parse(arguments) else {
+            return invalid_arguments();
+        };
+        let root = match resolver.resolve(requested_root) {
+            Ok(root) => root,
+            Err(error) => return root_error(error),
+        };
+        return match request.evaluate(root) {
+            Ok(report) => ordinary_result(report),
+            Err(agent_lifecycle::RepositoryError::InvalidRoot) => {
+                error_result("INVALID_TASK_INPUT", "Tool input is invalid")
+            }
+            Err(agent_lifecycle::RepositoryError::ConfigInvalid) => {
+                error_result("CONFIG_INVALID", "Semctx configuration is invalid")
+            }
+            Err(agent_lifecycle::RepositoryError::Internal) => internal_error(),
+        };
     }
     let budget = if !matches!(tool, Tool::ControlStatus | Tool::IndexHealth) {
         PREFLIGHT_DEFAULT_MS

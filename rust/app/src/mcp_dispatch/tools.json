@@ -5254,5 +5254,388 @@
         ]
       }
     }
+  },
+  {
+    "name": "semctx_control_agent_lifecycle",
+    "title": "Record an advisory agent lifecycle checkpoint",
+    "description": "Read-only advisory lifecycle checkpoint in shadow mode. It records stage presence and caller-observed coordinate identifiers, evaluates neither outcomes nor admissibility, blocks nothing, collects no source content, and grants no execution authority.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "repositoryRoot": {
+          "description": "absolute repository root; required on every call so plugin-cache launch directories cannot become implicit targets",
+          "type": "string",
+          "minLength": 1
+        },
+        "request": {
+          "type": "object",
+          "properties": {
+            "schemaVersion": {
+              "type": "number",
+              "const": 1
+            },
+            "checkpoint": {
+              "type": "string",
+              "enum": [
+                "before_implementation_write",
+                "after_repository_edits",
+                "before_completion",
+                "before_compaction"
+              ]
+            },
+            "profile": {
+              "type": "string",
+              "enum": [
+                "implementation",
+                "migration"
+              ]
+            },
+            "requiredAltitude": {
+              "anyOf": [
+                {
+                  "type": "number",
+                  "const": 0
+                },
+                {
+                  "type": "number",
+                  "const": 1
+                },
+                {
+                  "type": "number",
+                  "const": 2
+                },
+                {
+                  "type": "number",
+                  "const": 3
+                },
+                {
+                  "type": "number",
+                  "const": 4
+                },
+                {
+                  "type": "number",
+                  "const": 5
+                },
+                {
+                  "type": "number",
+                  "const": 6
+                }
+              ]
+            },
+            "recordedStageIds": {
+              "maxItems": 15,
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": [
+                  "inspect_repository",
+                  "semantic_check",
+                  "status",
+                  "frame_task",
+                  "bind_scope",
+                  "trace_impact",
+                  "authority",
+                  "target_propose",
+                  "refine",
+                  "change_contract",
+                  "implement",
+                  "reconcile_diff",
+                  "verify_change",
+                  "change_verify",
+                  "handoff"
+                ]
+              }
+            },
+            "priorTouchedCoordinateIds": {
+              "maxItems": 512,
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 512
+              }
+            },
+            "newlyObservedTouchedCoordinateIds": {
+              "maxItems": 256,
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 512
+              }
+            }
+          },
+          "required": [
+            "schemaVersion",
+            "checkpoint",
+            "profile",
+            "requiredAltitude",
+            "recordedStageIds",
+            "priorTouchedCoordinateIds",
+            "newlyObservedTouchedCoordinateIds"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "repositoryRoot",
+        "request"
+      ],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "schemaVersion": {
+          "type": "number",
+          "const": 1
+        },
+        "kind": {
+          "type": "string",
+          "const": "agent_lifecycle_report"
+        },
+        "checkpoint": {
+          "type": "string",
+          "enum": [
+            "before_implementation_write",
+            "after_repository_edits",
+            "before_completion",
+            "before_compaction"
+          ]
+        },
+        "profile": {
+          "type": "string",
+          "enum": [
+            "implementation",
+            "migration"
+          ]
+        },
+        "requiredAltitude": {
+          "anyOf": [
+            {
+              "type": "number",
+              "const": 0
+            },
+            {
+              "type": "number",
+              "const": 1
+            },
+            {
+              "type": "number",
+              "const": 2
+            },
+            {
+              "type": "number",
+              "const": 3
+            },
+            {
+              "type": "number",
+              "const": 4
+            },
+            {
+              "type": "number",
+              "const": 5
+            },
+            {
+              "type": "number",
+              "const": 6
+            }
+          ]
+        },
+        "applicability": {
+          "type": "string",
+          "enum": [
+            "eligible",
+            "not_applicable"
+          ]
+        },
+        "repositoryState": {
+          "type": "string",
+          "enum": [
+            "non_semctx",
+            "semctx_unready",
+            "semctx_ready"
+          ]
+        },
+        "stagePresenceVerdict": {
+          "type": "string",
+          "enum": [
+            "NO_OP",
+            "RECORDED",
+            "INCOMPLETE"
+          ]
+        },
+        "stageOutcomesEvaluated": {
+          "type": "boolean",
+          "const": false
+        },
+        "admissibility": {
+          "type": "string",
+          "const": "not_evaluated"
+        },
+        "reasonCodes": {
+          "maxItems": 4,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "NON_SEMCTX_REPOSITORY",
+              "BELOW_L2_CHECKPOINT_THRESHOLD",
+              "SEMCTX_REPOSITORY_UNREADY",
+              "REQUIRED_STAGE_NOT_RECORDED"
+            ]
+          }
+        },
+        "requiredStageIds": {
+          "maxItems": 15,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "inspect_repository",
+              "semantic_check",
+              "status",
+              "frame_task",
+              "bind_scope",
+              "trace_impact",
+              "authority",
+              "target_propose",
+              "refine",
+              "change_contract",
+              "implement",
+              "reconcile_diff",
+              "verify_change",
+              "change_verify",
+              "handoff"
+            ]
+          }
+        },
+        "recordedStageIds": {
+          "maxItems": 15,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "inspect_repository",
+              "semantic_check",
+              "status",
+              "frame_task",
+              "bind_scope",
+              "trace_impact",
+              "authority",
+              "target_propose",
+              "refine",
+              "change_contract",
+              "implement",
+              "reconcile_diff",
+              "verify_change",
+              "change_verify",
+              "handoff"
+            ]
+          }
+        },
+        "missingStageIds": {
+          "maxItems": 15,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "inspect_repository",
+              "semantic_check",
+              "status",
+              "frame_task",
+              "bind_scope",
+              "trace_impact",
+              "authority",
+              "target_propose",
+              "refine",
+              "change_contract",
+              "implement",
+              "reconcile_diff",
+              "verify_change",
+              "change_verify",
+              "handoff"
+            ]
+          }
+        },
+        "accumulatedTouchedCoordinateIds": {
+          "maxItems": 512,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          }
+        },
+        "touchEvidence": {
+          "type": "string",
+          "const": "caller_observed_advisory"
+        },
+        "accumulationSemantics": {
+          "type": "string",
+          "const": "stateless_caller_reinjected_unbound"
+        },
+        "enforcementMode": {
+          "type": "string",
+          "const": "shadow"
+        },
+        "blockingEnabled": {
+          "type": "boolean",
+          "const": false
+        },
+        "executionAuthority": {
+          "type": "string",
+          "const": "none"
+        },
+        "sourceContentCollected": {
+          "type": "boolean",
+          "const": false
+        },
+        "reportHash": {
+          "type": "string",
+          "pattern": "^sha256:[a-f0-9]{64}$"
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "kind",
+        "checkpoint",
+        "profile",
+        "requiredAltitude",
+        "applicability",
+        "repositoryState",
+        "stagePresenceVerdict",
+        "stageOutcomesEvaluated",
+        "admissibility",
+        "reasonCodes",
+        "requiredStageIds",
+        "recordedStageIds",
+        "missingStageIds",
+        "accumulatedTouchedCoordinateIds",
+        "touchEvidence",
+        "accumulationSemantics",
+        "enforcementMode",
+        "blockingEnabled",
+        "executionAuthority",
+        "sourceContentCollected",
+        "reportHash"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "_meta": {
+      "ui": {
+        "visibility": [
+          "model"
+        ]
+      }
+    }
   }
 ]

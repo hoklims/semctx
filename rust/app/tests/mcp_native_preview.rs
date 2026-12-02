@@ -116,6 +116,23 @@ fn native_preview_keeps_root_pinning_and_public_error_envelopes_without_bun() {
         "jsonrpc": "2.0", "id": 10, "method": "tools/call",
         "params": {"name": "semctx_verify_change", "arguments": {"repositoryRoot": first}}
     });
+    let lifecycle = json!({
+        "schemaVersion": 1,
+        "checkpoint": "after_repository_edits",
+        "profile": "implementation",
+        "requiredAltitude": 3,
+        "recordedStageIds": ["status", "inspect_repository", "status"],
+        "priorTouchedCoordinateIds": ["repo:z", "repo:😀", "repo:�"],
+        "newlyObservedTouchedCoordinateIds": ["semantic:other", "repo:z"]
+    });
+    let lifecycle_request = |id, root: &Path, request| {
+        json!({
+            "jsonrpc": "2.0", "id": id, "method": "tools/call",
+            "params": {"name": "semctx_control_agent_lifecycle", "arguments": {"repositoryRoot": root, "request": request}}
+        })
+    };
+    let mut forged = lifecycle.clone();
+    forged["executionAuthority"] = json!("none");
     let mut preview = Preview::start(
         launch_preview(directory.path())
             .current_dir(directory.path())
@@ -134,12 +151,14 @@ fn native_preview_keeps_root_pinning_and_public_error_envelopes_without_bun() {
         health(8, json!({"limit":1})),
         inspect_missing_config,
         verify_missing_config,
+        lifecycle_request(11, &first, lifecycle),
+        lifecycle_request(12, &directory.path().join("missing"), forged),
     ]
     .into_iter()
     .map(|message| preview.request(message)["result"].clone())
     .collect();
     preview.finish();
-    assert_eq!(results.len(), 11);
+    assert_eq!(results.len(), 13);
     let tool_names: Vec<_> = results[1]["tools"]
         .as_array()
         .unwrap()
@@ -156,6 +175,7 @@ fn native_preview_keeps_root_pinning_and_public_error_envelopes_without_bun() {
             "semctx_index_health",
             "semctx_cli_compatibility",
             "semctx_control_status",
+            "semctx_control_agent_lifecycle",
         ]
     );
     let error = |index: usize, code: &'static str| {
@@ -174,6 +194,16 @@ fn native_preview_keeps_root_pinning_and_public_error_envelopes_without_bun() {
     error(8, "INVALID_TASK_INPUT");
     error(9, "CONFIG_NOT_FOUND");
     error(10, "CONFIG_NOT_FOUND");
+    error(12, "INVALID_ARGUMENTS");
+    let checkpoint = &results[11]["structuredContent"];
+    assert_eq!(checkpoint["stagePresenceVerdict"], "NO_OP");
+    assert_eq!(checkpoint["executionAuthority"], "none");
+    assert_eq!(checkpoint["sourceContentCollected"], false);
+    assert_eq!(checkpoint["blockingEnabled"], false);
+    assert_eq!(
+        checkpoint["reportHash"],
+        "sha256:d63030b86102d46aaf4576e8da8d3c070a59c0a43cc09e3600ebe544abfd026e"
+    );
     let report = &results[4]["structuredContent"];
     assert_eq!(report["verdict"], "UNSEALED");
     assert_eq!(report["canRunHighRiskControl"], false);

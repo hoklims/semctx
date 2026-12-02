@@ -83,6 +83,10 @@ pub fn checkpointed_database_path(root: &Path) -> Result<PathBuf, ReadinessError
     Ok(database)
 }
 
+pub fn check_checkpointed_index_ready(root: &Path) -> Result<(), ReadinessError> {
+    open_checkpointed_index(root).map(drop)
+}
+
 fn open_checkpointed_index(root: &Path) -> Result<Connection, ReadinessError> {
     let absolute =
         std::path::absolute(checkpointed_database_path(root)?).map_err(ReadinessError::Inspect)?;
