@@ -375,7 +375,9 @@ fn require_clean_preimage_index(
     let head = historical["headCommit"]
         .as_str()
         .ok_or("missing checked-out HEAD")?;
-    let path = replacement.path.as_str();
+    let [path] = replacement.paths.as_slice() else {
+        return Err("expected one prior Python replacement path".into());
+    };
     let revision = format!("{head}:{path}");
     let object = git_bytes(root, &["rev-parse", "--verify", &revision])?;
     let object = std::str::from_utf8(&object)?.trim_end_matches(['\r', '\n']);
@@ -515,7 +517,7 @@ fn bound_claimless_inputs(
     root: &Path,
     head: &str,
     input: &Value,
-    changed_path: Option<&str>,
+    changed_paths: &[String],
 ) -> Result<(), Box<dyn Error>> {
     let tree = git_bytes(root, &["ls-tree", "-r", "-z", "--full-tree", head])?;
     let listing = std::str::from_utf8(&tree)?
@@ -586,10 +588,9 @@ fn bound_claimless_inputs(
     if captured.len() + 1 != paths.len() {
         return Err("captured Python sources differ from the committed tree".into());
     }
-    for (path, oid) in paths
-        .into_iter()
-        .filter(|(path, _)| *path != ".gitignore" && Some(*path) != changed_path)
-    {
+    for (path, oid) in paths.into_iter().filter(|(path, _)| {
+        *path != ".gitignore" && !changed_paths.iter().any(|changed| changed == *path)
+    }) {
         let blob = semctx_git_observation::read_local_git_blob(root, oid, 1024 * 1024 + 1)?;
         let digest = format!("{:x}", Sha256::digest(blob));
         if captured.get(path).and_then(Value::as_str) != Some(&digest) {
@@ -656,7 +657,7 @@ pub(crate) struct InputObservation {
 
 #[derive(PartialEq)]
 struct PythonReplacement {
-    path: String,
+    paths: Vec<String>,
     patch: Vec<u8>,
     full_patch: Vec<u8>,
 }
@@ -696,11 +697,11 @@ impl InputObservation {
         let head = self.git["headCommit"]
             .as_str()
             .ok_or("missing committed head")?;
-        let changed_path = self
+        let changed_paths = self
             .replacement
             .as_ref()
-            .map(|replacement| replacement.path.as_str());
-        bound_claimless_inputs(root, head, &self.analyzed, changed_path)?;
+            .map_or(&[][..], |replacement| replacement.paths.as_slice());
+        bound_claimless_inputs(root, head, &self.analyzed, changed_paths)?;
         self.revalidate_local(root)
     }
 
@@ -753,7 +754,7 @@ pub(crate) fn reconstruct_verification_replacements(
         root,
         captured_at,
         tool_version,
-        semctx_verify_diff::PythonReplacementScope::SameFile,
+        semctx_verify_diff::PythonReplacementScope::ReadOnly,
     )
 }
 
@@ -766,10 +767,17 @@ fn reconstruct_replacements(
 ) -> Result<(PreparedIndex, InputObservation), Box<dyn Error>> {
     let (git, patch) = capture_recovery_git(root)?;
     let hunks = semctx_verify_diff::legacy_modified_hunks(&patch)?;
-    let path = semctx_verify_diff::python_replacement_path(&hunks, scope)
-        .map_err(|_| "expected one Python replacement")?;
+    let paths =
+        semctx_verify_diff::python_replacement_paths(&hunks, scope).map_err(|_| match scope {
+            semctx_verify_diff::PythonReplacementScope::SingleHunk => {
+                "expected one Python replacement"
+            }
+            semctx_verify_diff::PythonReplacementScope::ReadOnly => {
+                "expected one or two Python replacements"
+            }
+        })?;
     let full_patch = tracked_patch(root)?;
-    if semctx_verify_diff::legacy_changed_files(&full_patch)? != [path] {
+    if semctx_verify_diff::legacy_changed_files(&full_patch)? != paths {
         return Err("different Python patch scopes".into());
     }
     if git["indexStateHash"] != git["headTreeHash"]
@@ -792,7 +800,7 @@ fn reconstruct_replacements(
         return Err("staged Python patch differs from the working tree".into());
     }
     let replacement = PythonReplacement {
-        path: path.to_owned(),
+        paths: paths.into_iter().map(str::to_owned).collect(),
         patch,
         full_patch,
     };
@@ -817,10 +825,10 @@ fn reconstruct_sources(
     let head = git["headCommit"].as_str().ok_or("missing committed head")?;
     let semantic = observe_empty_model(root).map_err(|_| "expected empty semantic inputs")?;
     let analyzed = python_index_inputs(root)?;
-    let changed_path = replacement
+    let changed_paths = replacement
         .as_ref()
-        .map(|replacement| replacement.path.as_str());
-    bound_claimless_inputs(root, head, &analyzed, changed_path)?;
+        .map_or(&[][..], |replacement| replacement.paths.as_slice());
+    bound_claimless_inputs(root, head, &analyzed, changed_paths)?;
     let config_file = analyzed["rawConfig"]
         .as_str()
         .ok_or("missing captured Python configuration")?;
@@ -884,11 +892,17 @@ fn build_observed_index(
         attestation_absent: true,
     };
     let publication = if let Some(replacement) = replacement {
-        let path = replacement.path.as_str();
-        let source_digest = analyzed["sourceDigests"][path]
-            .as_str()
-            .ok_or("missing Python postimage digest")?;
-        reconstruct_python_replacement_binding(root, input, path, source_digest)
+        let source_digests = replacement
+            .paths
+            .iter()
+            .map(|path| {
+                let digest = analyzed["sourceDigests"][path]
+                    .as_str()
+                    .ok_or("missing Python postimage digest")?;
+                Ok::<_, &str>((path.as_str(), digest))
+            })
+            .collect::<Result<BTreeMap<_, _>, _>>()?;
+        reconstruct_python_replacement_binding(root, input, &source_digests)
     } else {
         prepare_publication(root, input)
     }

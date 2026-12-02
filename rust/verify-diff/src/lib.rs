@@ -388,7 +388,7 @@ pub fn compute_verified_python_replacements(
         rows,
         config,
         co_changes,
-        PythonReplacementScope::SameFile,
+        PythonReplacementScope::ReadOnly,
     )
 }
 
@@ -421,31 +421,32 @@ fn compute_python_replacement(
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum PythonReplacementScope {
     SingleHunk,
-    SameFile,
+    ReadOnly,
 }
 
-pub fn python_replacement_path<'a>(
+pub fn python_replacement_paths<'a>(
     files: &BTreeMap<&'a str, Vec<DiffHunk>>,
     scope: PythonReplacementScope,
-) -> Result<&'a str, VerifyDiffError> {
-    let Some((&path, hunks)) = files.first_key_value() else {
-        return Err(VerifyDiffError::UnsupportedPatch);
-    };
-    if files.len() != 1
-        || !path.ends_with(".py")
-        || hunks.is_empty()
-        || scope == PythonReplacementScope::SingleHunk && hunks.len() != 1
-        || hunks
-            .iter()
-            .any(|hunk| hunk.old.lines == 0 || hunk.new.lines == 0)
+) -> Result<Vec<&'a str>, VerifyDiffError> {
+    if !matches!(files.len(), 1 | 2)
+        || scope == PythonReplacementScope::SingleHunk && files.len() != 1
+        || files.iter().any(|(path, hunks)| {
+            !path.ends_with(".py")
+                || hunks.is_empty()
+                || (scope == PythonReplacementScope::SingleHunk || files.len() == 2)
+                    && hunks.len() != 1
+                || hunks
+                    .iter()
+                    .any(|hunk| hunk.old.lines == 0 || hunk.new.lines == 0)
+        })
     {
         return Err(VerifyDiffError::UnsupportedPatch);
     }
-    Ok(path)
+    Ok(files.keys().copied().collect())
 }
 
 fn validate_python_replacement(
-    path: &str,
+    paths: &[&str],
     facts: &Facts<'_>,
     index: &Index<'_>,
 ) -> Result<(), VerifyDiffError> {
@@ -455,15 +456,21 @@ fn validate_python_replacement(
     {
         return Err(VerifyDiffError::UnsupportedFacts);
     }
-    let module = format!("mod:{path}");
-    let Some(filesystem_module) = index.nodes.get(module.as_str()) else {
-        return Err(VerifyDiffError::UnsupportedFacts);
-    };
-    if filesystem_module.kind != "module"
-        || filesystem_module.name != path.rsplit('/').next().unwrap_or(path)
-    {
-        return Err(VerifyDiffError::UnsupportedFacts);
+    let mut modules = HashMap::new();
+    for &path in paths {
+        let module = format!("mod:{path}");
+        let filesystem_module = index
+            .nodes
+            .get(module.as_str())
+            .ok_or(VerifyDiffError::UnsupportedFacts)?;
+        if filesystem_module.kind != "module"
+            || filesystem_module.name != path.rsplit('/').next().unwrap_or(path)
+        {
+            return Err(VerifyDiffError::UnsupportedFacts);
+        }
+        modules.insert(filesystem_module.id, path);
     }
+    let mut functions = HashSet::new();
     let mut repository = None;
     for node in &facts.graph.nodes {
         if node.exported.is_some() || !node.tags.is_empty() {
@@ -479,34 +486,48 @@ fn validate_python_replacement(
                 repository = Some(node.id)
             }
             "module"
-                if node.id == module && node.file_path == Some(path) && node.range().is_none() => {}
+                if modules
+                    .get(node.id)
+                    .is_some_and(|path| node.file_path == Some(path))
+                    && node.range().is_none() => {}
             "function"
-                if node.file_path == Some(path)
-                    && !node.name.is_empty()
-                    && node.id == format!("sym:function:{path}:{}", node.name)
+                if node.file_path.is_some_and(|path| {
+                    paths.contains(&path) && node.id == format!("sym:function:{path}:{}", node.name)
+                }) && !node.name.is_empty()
                     && node
                         .range()
-                        .is_some_and(|(start, end)| start > 0 && end >= start) => {}
+                        .is_some_and(|(start, end)| start > 0 && end >= start) =>
+            {
+                functions.insert(node.id);
+            }
             _ => return Err(VerifyDiffError::UnsupportedFacts),
         }
     }
     let repository = repository.ok_or(VerifyDiffError::UnsupportedFacts)?;
-    let mut linked = HashSet::new();
+    let mut owned_modules = HashSet::new();
+    let mut declaring_modules = HashSet::new();
     for edge in &facts.graph.edges {
-        if edge.from != module || !linked.insert(edge.to) {
-            return Err(VerifyDiffError::UnsupportedFacts);
-        }
+        let path = modules
+            .get(edge.from)
+            .ok_or(VerifyDiffError::UnsupportedFacts)?;
         match edge.kind {
-            "belongs_to" if edge.to == repository => (),
+            "belongs_to" if edge.to == repository && owned_modules.insert(edge.from) => (),
             "declares"
-                if index
-                    .nodes
-                    .get(edge.to)
-                    .is_some_and(|node| node.kind == "function") => {}
+                if functions.remove(edge.to)
+                    && index
+                        .nodes
+                        .get(edge.to)
+                        .is_some_and(|node| node.file_path == Some(path)) =>
+            {
+                declaring_modules.insert(edge.from);
+            }
             _ => return Err(VerifyDiffError::UnsupportedFacts),
         }
     }
-    if linked.len() + 1 != index.nodes.len() {
+    if !functions.is_empty()
+        || owned_modules.len() != modules.len()
+        || declaring_modules.len() != modules.len()
+    {
         return Err(VerifyDiffError::UnsupportedFacts);
     }
     Ok(())
@@ -545,7 +566,7 @@ fn compute_legacy(
     let facts = Facts::deserialize(rows).map_err(VerifyDiffError::InvalidFacts)?;
     let index = Index::new(&facts.graph);
     if let Source::PythonReplacement(scope) = source {
-        validate_python_replacement(python_replacement_path(&files, scope)?, &facts, &index)?;
+        validate_python_replacement(&python_replacement_paths(&files, scope)?, &facts, &index)?;
     }
     let candidates: Vec<_> = facts
         .graph
