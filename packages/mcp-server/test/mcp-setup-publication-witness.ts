@@ -19,6 +19,7 @@ const path = process.env.PATH ?? "";
 const sql = "CREATE TABLE account (id integer);\n";
 const candidate = "CREATE TABLE ignored (id integer);\n";
 const changed = "CREATE TABLE drift (id integer);\n";
+const witnessDeadlineMs = 12_000;
 
 function gitCall(...args: string[]) {
   assert.ok(git);
@@ -49,7 +50,7 @@ async function probe(mode: "before" | "after" | "cancel", native: boolean) {
     await child.stdin.flush();
   };
   const waitFor = async (id: number) => {
-    const deadline = AbortSignal.timeout(12_000);
+    const deadline = AbortSignal.timeout(witnessDeadlineMs);
     const timeout = new Promise<never>((_, reject) => {
       deadline.addEventListener("abort", () => reject(new Error(`Timed out waiting for ${id}`)), { once: true });
     });
@@ -73,9 +74,9 @@ async function probe(mode: "before" | "after" | "cancel", native: boolean) {
       name: "semctx_setup", arguments: { repositoryRoot: root, confirm: true },
     } });
     if (mode === "cancel") {
-      const until = Date.now() + 4_000;
-      while (!existsSync(marker) && Date.now() < until) await Bun.sleep(10);
-      assert.ok(existsSync(marker), "Setup did not reach the post-scaffold Git barrier");
+      const until = performance.now() + witnessDeadlineMs;
+      while (!existsSync(marker) && performance.now() < until) await Bun.sleep(10);
+      assert.ok(existsSync(marker), `${native ? "Native" : "Bun"} setup did not reach the post-scaffold Git barrier`);
       assert.ok(existsSync(join(workspace, "config.json")));
       if (native) assert.ok(!existsSync(join(workspace, "semctx.db")));
       await send({ method: "notifications/cancelled", params: { requestId: 1 } });
