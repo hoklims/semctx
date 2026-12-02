@@ -247,10 +247,8 @@ try {
   assert.deepEqual(read, reference("verify", "diff", "--json"));
   const recorded = bytes();
   if (twoFiles) {
-    for (const command of [["verify", "diff", "--record", "--json"], ["status", "--json"], ["index-health", "--json"]]) {
-      assert.notEqual(runNative(...command).exit, 0);
-      assert.deepEqual(bytes(), recorded);
-    }
+    assert.notEqual(runNative("verify", "diff", "--record", "--json").exit, 0);
+    assert.deepEqual(bytes(), recorded);
   } else {
     function recordedDiff(result: ReturnType<typeof run>) {
       const [currentDatabase, currentState] = bytes();
@@ -273,18 +271,18 @@ try {
       assert.deepEqual(nativeResult, referenceResult);
       restore(recorded);
     }
-    const status = reference("status", "--json");
-    assert.match(status.stdout, /"verdict":\s*"DIRTY_KNOWN"/u);
-    const health = reference("index-health", "--json");
-    assert.equal(health.exit, 2, health.stderr + health.stdout);
-    assert.match(health.stdout, /"status":\s*"partial"/u);
-    for (const command of [
-      ["status"], ["status", "--json"], ["index-health"], ["index-health", "--json"],
-      ["index-health", "--json", "--summary"],
-    ]) {
-      assert.deepEqual(runNative(...command), reference(...command), command.join(" "));
-      assert.deepEqual(bytes(), recorded);
-    }
+  }
+  const status = reference("status", "--json");
+  assert.match(status.stdout, /"verdict":\s*"DIRTY_KNOWN"/u);
+  const health = reference("index-health", "--json");
+  assert.equal(health.exit, 2, health.stderr + health.stdout);
+  assert.match(health.stdout, /"status":\s*"partial"/u);
+  for (const command of [
+    ["status"], ["status", "--json"], ["index-health"], ["index-health", "--json"],
+    ["index-health", "--json", "--summary"],
+  ]) {
+    assert.deepEqual(runNative(...command), reference(...command), command.join(" "));
+    assert.deepEqual(bytes(), recorded);
   }
   writeFileSync(source, replacement + "\n# Further ordinary source change\n");
   for (const command of ["status", "index-health"]) {

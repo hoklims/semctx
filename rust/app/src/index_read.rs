@@ -938,8 +938,12 @@ fn assess_python(root: &Path, tool_version: &str) -> Result<(Value, Value), Fail
         .or_else(|_| assess_python_prior_head(root, tool_version));
     #[cfg(all(unix, feature = "python-index-first-record-preview"))]
     let assessment = assessment.or_else(|_| {
-        observe_python_replacement(root, tool_version)
-            .map(|observation| (observation.status, observation.plane))
+        observe_python_replacement_generation(
+            root,
+            tool_version,
+            super::index_python::reconstruct_recovery_replacements,
+        )
+        .map(|observation| (observation.status, observation.plane))
     });
     assessment
 }
