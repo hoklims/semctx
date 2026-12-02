@@ -629,6 +629,37 @@ fn compare(actual: &Value, expected: &Value, mode: &str) -> Result<bool, String>
         _ => Err(format!("unimplemented comparator {mode}")),
     }
 }
+fn validate_source_parsing_projection(observed: &Value, steps: &[Value]) -> Result<(), String> {
+    let Some((field, component)) = steps.split_last() else {
+        return Ok(());
+    };
+    if field != "reasons" || component.last() != Some(&json!("sourceParsingObservation")) {
+        return Ok(());
+    }
+    let dto = select(observed, component)?;
+    let invalid = || "source parsing reasons do not bind the diagnostic codes".to_owned();
+    let reasons = dto["reasons"].as_array().ok_or_else(invalid)?;
+    let codes = dto["diagnosticCodes"].as_array().ok_or_else(invalid)?;
+    let diagnostics = dto["diagnostics"].as_array().ok_or_else(invalid)?;
+    if reasons.len() != diagnostics.len() || codes.len() != diagnostics.len() {
+        return Err(invalid());
+    }
+    for ((reason, code), diagnostic) in reasons.iter().zip(codes).zip(diagnostics) {
+        let reason_code = reason
+            .as_str()
+            .and_then(|reason| reason.strip_prefix("SOURCE_PARSE_ERROR:"))
+            .and_then(|suffix| suffix.split_once(':'))
+            .and_then(|(code, _)| code.parse::<u64>().ok());
+        if reason_code.is_none()
+            || reason_code != code.as_u64()
+            || reason_code != diagnostic["code"].as_u64()
+        {
+            return Err(invalid());
+        }
+    }
+    Ok(())
+}
+
 fn evaluate(observed: &Value, check: &Value) -> Value {
     let result = (|| -> Result<bool, String> {
         let steps = check
@@ -636,6 +667,7 @@ fn evaluate(observed: &Value, check: &Value) -> Value {
             .and_then(Value::as_array)
             .ok_or("missing adapter selector")?;
         validate_reason_routing(check)?;
+        validate_source_parsing_projection(observed, steps)?;
         let actual = select(observed, steps)?;
         let filtered = if let Some(filter) = check.get("actual_filter") {
             let f = filter
@@ -7756,5 +7788,46 @@ fn comparator_native_relation_report_preserves_exact_descriptor_dev() {
             relation.get(field),
             "DESCRIPTOR_MISSING: {field}"
         );
+    }
+}
+
+#[test]
+fn comparator_requires_source_parsing_reasons_to_match_observed_diagnostic_codes() {
+    let target = json!(["subjects", {"path":"broken.ts"}, "sourceParsingObservation", "reasons"]);
+    let check = json!({
+        "target":target,
+        "mode":"reason_constraints",
+        "expected":{"contains_prefix":["SOURCE_PARSE_ERROR:"]},
+        "actual_transform":"none",
+        "operation_binding":{
+            "target":target, "status":"VERIFIED_SOURCE_OPERATION",
+            "baseline_operation":"inspectSourceParsing", "authority":"frozen operation",
+        },
+    });
+    let mut observation = json!({"subjects":[{
+        "path":"broken.ts",
+        "sourceParsingObservation":{
+            "executed":true, "unsupported":[],
+            "reasons":["SOURCE_PARSE_ERROR:1005:message text"],
+            "diagnosticCodes":[1005], "diagnostics":[{"code":1005}],
+        },
+    }]});
+    assert_eq!(
+        evaluate(&observation, &check)["state"],
+        "PASS_PROJECTED_PROPERTY"
+    );
+    for (field, invalid) in [
+        ("diagnostics", json!([])),
+        ("diagnosticCodes", json!([1128])),
+        ("reasons", json!(["SOURCE_PARSE_ERROR:1128:message text"])),
+    ] {
+        let cell = &mut observation["subjects"][0]["sourceParsingObservation"][field];
+        let saved = std::mem::replace(cell, invalid);
+        assert_eq!(
+            evaluate(&observation, &check)["state"],
+            "UNKNOWN_UNMAPPED_OR_MALFORMED",
+            "{field}"
+        );
+        observation["subjects"][0]["sourceParsingObservation"][field] = saved;
     }
 }
