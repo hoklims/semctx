@@ -138,7 +138,9 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
                 return None;
             }
             #[cfg(all(unix, feature = "python-index-first-record-preview"))]
-            if let Some(report) = observe_empty_python_impact(root, &source) {
+            if let Some(report) = observe_empty_python_impact(root, &source)
+                .or_else(|| observe_bound_python_impact(root, &source))
+            {
                 return Some(report);
             }
             if source.base.is_some() || source.staged {
@@ -201,13 +203,18 @@ fn render_text(report: &Value, color: bool) -> Option<String> {
         .collect::<Option<Vec<_>>>()?
         .join(", ");
     let mut output = format!(
-        "\n{}\n  binding    : {} ({} side)\n  confidence : {} ({})\n  blast      : {}\n  semantic   : {}\n  coverage   : {}/{} files analyzed\n",
+        "\n{}\n  binding    : {} ({} side)\n  confidence : {} ({})\n  blast      : {}{}\n  semantic   : {}\n  coverage   : {}/{} files analyzed\n",
         heading(&title),
         binding["status"].as_str()?,
         binding["rangeSide"].as_str()?,
         confidence["level"].as_str()?,
         reasons,
         report["blastRadius"]["scope"].as_str()?,
+        if report["blastRadius"]["complete"].as_bool()? {
+            ""
+        } else {
+            " (reach incomplete)"
+        },
         analysis["semanticLayer"].as_str()?,
         coverage["analyzed"].as_u64()?,
         coverage["files"].as_u64()?,
@@ -234,13 +241,18 @@ fn render_text(report: &Value, color: bool) -> Option<String> {
     }
     for unit in report["changes"]["units"].as_array()? {
         let marker = index_read::paint("*", 33, color);
-        writeln!(
-            output,
-            "  {marker} {} {}",
-            unit["kind"].as_str()?,
+        let names = unit["names"]
+            .as_array()?
+            .iter()
+            .map(Value::as_str)
+            .collect::<Option<Vec<_>>>()?
+            .join(", ");
+        let subject = if names.is_empty() {
             unit["file"].as_str()?
-        )
-        .ok()?;
+        } else {
+            &names
+        };
+        writeln!(output, "  {marker} {} {subject}", unit["kind"].as_str()?,).ok()?;
     }
     for (title, key) in [
         ("Directly affected", "directlyAffected"),
@@ -266,6 +278,26 @@ fn render_text(report: &Value, color: bool) -> Option<String> {
             let source = claim["source"].as_str()?;
             let exposure = claim["exposure"].as_str()?;
             writeln!(output, "  {id} {}", dim(&format!("[{source}, {exposure}]"))).ok()?;
+        }
+    }
+    let unresolved = report["unresolved"].as_array()?;
+    if !unresolved.is_empty() {
+        writeln!(
+            output,
+            "\n{}",
+            heading("Unresolved (where the modeled reach stops)")
+        )
+        .ok()?;
+        for gap in unresolved {
+            let at = gap["file"].as_str().or_else(|| gap["nodeId"].as_str())?;
+            writeln!(
+                output,
+                "  {} {} {at} {}",
+                dim("?"),
+                gap["code"].as_str()?,
+                dim(&format!("— {}", gap["detail"].as_str()?))
+            )
+            .ok()?;
         }
     }
     output.push_str(&dim("\nNothing absent from these tiers is shown to be unaffected. semctx decides no proof, test or gate."));
@@ -434,6 +466,108 @@ fn observe_empty_python_impact(root: &Path, source: &Source<'_>) -> Option<Value
         config_hash,
         &observed.semantic_input_hash,
     ))
+}
+
+#[cfg(all(unix, feature = "python-index-first-record-preview"))]
+fn observe_bound_python_impact(root: &Path, source: &Source<'_>) -> Option<Value> {
+    use semctx_index_snapshot::decode_index_facts;
+
+    if source.base.is_some() || source.staged || source.head != "HEAD" {
+        return None;
+    }
+    let version = index_read::tool_version()?;
+    let index = index_inputs(root, decode_index_facts)?;
+    let observed = index_read::observe_python_recovery_replacements(root, &version).ok()?;
+    let patch = observed.inputs.replacement_patch()?;
+    let seal = &observed.status["freshnessSeal"];
+    let head = seal["headAtCapture"].as_str()?;
+    if observed.baseline.is_none()
+        || observed.status["verdict"] != "DIRTY_KNOWN"
+        || observed.status["canRunHighRiskControl"] != true
+        || seal["workingDiffHash"] == index_read::CLEAN_WORKING_DIFF
+        || observed.inputs.git["headCommit"] != head
+        || observed.inputs.git["indexStateHash"] != observed.inputs.git["headTreeHash"]
+        || seal["repositoryGraphHash"] != index.facts
+        || !matches_index(&index, seal)
+        || observed.plane["workspace"]["nodes"] != json!([])
+        || observed.plane["workspace"]["edges"] != json!([])
+    {
+        return None;
+    }
+    let diff = legacy_modified_hunks(patch).ok()?;
+    let (&path, hunks) = diff.first_key_value()?;
+    let [hunk] = hunks.as_slice() else {
+        return None;
+    };
+    if diff.len() != 1
+        || hunk.new.lines != 1
+        || hunk.old.lines != 1
+        || hunk.new.start != hunk.old.start
+    {
+        return None;
+    }
+    semctx_verify_diff::compute_verified_python_replacement(
+        patch,
+        &observed.rows,
+        &observed.config,
+        &[],
+    )
+    .ok()?;
+    let nodes = observed.rows["graph"]["nodes"].as_array()?;
+    if nodes.len() != 3 {
+        return None;
+    }
+    let symbol = nodes
+        .iter()
+        .find(|node| node["kind"] == "function" && node["filePath"] == path)?;
+    let id = symbol["id"].as_str()?;
+    let name = symbol["name"].as_str()?;
+    let [location] = symbol["evidence"].as_array()?.as_slice() else {
+        return None;
+    };
+    let line = u64::from(hunk.new.start);
+    if location["startLine"].as_u64()? >= line || location["endLine"].as_u64()? < line {
+        return None;
+    }
+    if observed != index_read::observe_python_recovery_replacements(root, &version).ok()?
+        || index_inputs(root, decode_index_facts)? != index
+    {
+        return None;
+    }
+
+    let config_hash = observed.plane["sidecar"]["producerConfigurationDigest"].as_str()?;
+    let mut report = empty_impact_report(
+        source,
+        head,
+        &format!("sha256:{:x}", Sha256::digest(patch)),
+        index,
+        config_hash,
+        &observed.semantic_input_hash,
+    );
+    let reason = "REVERSE_REACH_NOT_MODELED";
+    report["analysis"]["binding"]["rangeSide"] = json!("new");
+    report["analysis"]["binding"]["freshness"] = json!({
+        "verdict": "DIRTY_KNOWN", "reasons": ["WORKING_TREE_DIRTY"]
+    });
+    report["analysis"]["confidence"] = json!({"level": "low", "reasons": [reason]});
+    report["analysis"]["fileCoverage"]["files"] = json!(1);
+    report["analysis"]["fileCoverage"]["analyzed"] = json!(1);
+    report["changes"] = json!({
+        "files": [{"path": path, "status": "modified", "hunks": 1,
+            "coverage": {"status": "analyzed", "language": "python"}}],
+        "units": [{"id": id, "kind": "symbol", "file": path, "side": "new",
+            "lines": [{"start": line, "end": line}], "names": [name],
+            "declarationKind": "function", "exported": null, "behavioral": true}]
+    });
+    report["blastRadius"]["scope"] = json!("unknown");
+    report["blastRadius"]["complete"] = json!(false);
+    report["blastRadius"]["known"]["files"] = json!([path]);
+    report["blastRadius"]["rationale"] = json!([reason]);
+    report["unresolved"] = json!([{
+        "code": reason, "scope":"node", "nodeId": id, "file": path, "affects":"reach",
+        "detail":"cause=language_has_no_call_edges: dependents outside this file are listed only as importers (possible tier)"
+    }]);
+    Some(report)
 }
 
 fn observe_dirty_sql_impact(root: &Path, source: &Source<'_>) -> Option<Value> {
