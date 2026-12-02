@@ -285,3 +285,157 @@ fn plugin_status_matches_bun_for_a_detected_codex_without_a_git_boundary() {
     assert!(ancestor.stdout.is_empty());
     assert!(!sentinel.exists());
 }
+
+#[test]
+fn plugin_status_matches_bun_for_a_coherent_local_mirror_without_release_authority() {
+    let temporary = tempfile::tempdir().unwrap();
+    let fixture = temporary.path().canonicalize().unwrap();
+    let repo = fixture.join("repo");
+    let bin = fixture.join("bin");
+    let home = fixture.join("home");
+    for folder in [&repo, &bin, &home] {
+        fs::create_dir(folder).unwrap();
+    }
+    std::os::unix::fs::symlink("/usr/bin/git", bin.join("git")).unwrap();
+    let git = |args: &[&str]| {
+        let output = Command::new("/usr/bin/git")
+            .current_dir(&repo)
+            .env("HOME", &home)
+            .args([
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.test",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{args:?} {output:?}");
+    };
+    git(&["init", "-q"]);
+    git(&[
+        "remote",
+        "add",
+        "origin",
+        "https://github.com/hoklims/semctx.git",
+    ]);
+    let manifest = "apps/cli/package.json";
+    let codex = "plugins/semctx-control/.codex-plugin/plugin.json";
+    let claude = "plugins/claude-code/.claude-plugin/plugin.json";
+    let write = |path: &str, bytes: &[u8]| {
+        let destination = repo.join(path);
+        fs::create_dir_all(destination.parent().unwrap()).unwrap();
+        fs::write(destination, bytes).unwrap();
+    };
+    write(manifest, br#"{"version":"0.4.4"}"#);
+    write(codex, br#"{"name":"semctx-control","version":"0.4.4"}"#);
+    write(claude, br#"{"version":"0.4.4"}"#);
+    for host in ["semctx-control", "claude-code"] {
+        for name in [
+            "semctx-index-worker.js",
+            "semctx-mcp.js",
+            "semctx-shared.js",
+            "semctx.js",
+        ] {
+            write(&format!("plugins/{host}/dist/{name}"), name.as_bytes());
+        }
+    }
+    git(&["add", "-f", "--", "apps", "plugins"]);
+    git(&["commit", "-qm", "local mirror"]);
+    git(&["update-ref", "refs/remotes/origin/stable", "HEAD"]);
+    let entry = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../apps/cli/src/index.ts")
+        .canonicalize()
+        .unwrap();
+    let bun = Command::new("bun")
+        .args(["-p", "process.execPath"])
+        .output()
+        .unwrap();
+    assert!(bun.status.success());
+    let bun = String::from_utf8(bun.stdout).unwrap();
+    let run = |cmd: &mut Command, args: &[&str]| {
+        cmd.current_dir(&repo)
+            .env("HOME", &home)
+            .env("BUN_RUNTIME_TRANSPILER_CACHE_PATH", "0")
+            .env("NO_COLOR", "1")
+            .env("PATH", &bin)
+            .arg("plugin-status")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let state = || {
+        [
+            ".git/config",
+            ".git/index",
+            ".git/HEAD",
+            ".git/refs/remotes/origin/stable",
+            manifest,
+            codex,
+            claude,
+        ]
+        .map(|file| fs::read(repo.join(file)).unwrap())
+    };
+    let compare = |args: &[&str]| {
+        let before = state();
+        let wanted = run(Command::new(bun.trim()).arg(&entry), args);
+        let got = run(&mut Command::new(env!("CARGO_BIN_EXE_semctx")), args);
+        assert_eq!(wanted.status.code(), Some(3), "{wanted:?}");
+        assert_eq!(got.status.code(), Some(3), "{got:?}");
+        assert_eq!(got.stdout, wanted.stdout, "{args:?}");
+        assert_eq!(got.stderr, wanted.stderr, "{args:?}");
+        assert_eq!(state(), before);
+        got.stdout
+    };
+    let report: serde_json::Value = serde_json::from_slice(&compare(&["--json"])).unwrap();
+    assert_eq!(report["publicRelease"]["authority"], "local-mirror");
+    assert_eq!(report["publicRelease"]["status"], "unknown");
+    assert_eq!(report["repository"]["matchesPublicRelease"], true);
+    assert_eq!(report["repository"]["conveysDelivery"], false);
+    assert_eq!(report["delivery"], "UNKNOWN");
+    git(&["commit", "--allow-empty", "-qm", "unreleased head"]);
+    let report: serde_json::Value =
+        serde_json::from_slice(&compare(&["--host=all", "--json"])).unwrap();
+    assert_eq!(report["repository"]["matchesPublicRelease"], false);
+    compare(&["--host=all"]);
+
+    let git_executable = bin.join("git");
+    fs::remove_file(&git_executable).unwrap();
+    fs::write(
+        &git_executable,
+        "#!/bin/sh\ncase \" $* \" in *' cat-file '*) /usr/bin/git update-ref refs/remotes/origin/stable HEAD;; esac\nexec /usr/bin/git \"$@\"\n",
+    )
+    .unwrap();
+    fs::set_permissions(&git_executable, fs::Permissions::from_mode(0o755)).unwrap();
+    let prior = fs::read(repo.join(".git/refs/remotes/origin/stable")).unwrap();
+    let drifted = run(&mut Command::new(env!("CARGO_BIN_EXE_semctx")), &["--json"]);
+    assert_eq!(drifted.status.code(), Some(2));
+    assert!(drifted.stdout.is_empty());
+    assert_ne!(
+        fs::read(repo.join(".git/refs/remotes/origin/stable")).unwrap(),
+        prior
+    );
+    fs::remove_file(&git_executable).unwrap();
+    std::os::unix::fs::symlink("/usr/bin/git", &git_executable).unwrap();
+
+    write(
+        codex,
+        br#"{"name":"semctx-control","version":"0.4.3","\u0076ersion":"0.4.4"}"#,
+    );
+    git(&["add", "-f", "--", codex]);
+    git(&["commit", "-qm", "ambiguous manifest"]);
+    git(&["update-ref", "refs/remotes/origin/stable", "HEAD"]);
+    let before = state();
+    let reference = run(Command::new(bun.trim()).arg(&entry), &["--json"]);
+    assert_eq!(reference.status.code(), Some(3));
+    let report: serde_json::Value = serde_json::from_slice(&reference.stdout).unwrap();
+    assert_eq!(report["publicRelease"]["authority"], "absent");
+    assert_eq!(
+        report["publicRelease"]["reasons"][0],
+        "PUBLIC_RELEASE_MANIFEST_UNREADABLE"
+    );
+    let refused = run(&mut Command::new(env!("CARGO_BIN_EXE_semctx")), &["--json"]);
+    assert_eq!(refused.status.code(), Some(2));
+    assert!(refused.stdout.is_empty());
+    assert_eq!(state(), before);
+}

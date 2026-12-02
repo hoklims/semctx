@@ -8,6 +8,7 @@ use rustix::io::Errno;
 use semctx_cli_args::parse_args;
 use semctx_git_observation::{git_object_output, git_output};
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs::{File, Metadata};
 use std::io::ErrorKind;
@@ -18,6 +19,50 @@ const HOSTS: [(&str, &str); 2] = [("codex", "Codex"), ("claude", "Claude Code")]
 const RELEASE_MISSING: &str =
     "the public stable release could not be attested; treat delivery state as unknown";
 const CAPTURE_LIMIT: usize = 4 * 1024 * 1024;
+const MANIFEST_LIMIT: usize = 1024 * 1024;
+const BUNDLE_LIMIT: usize = 16 * 1024 * 1024;
+const BUNDLES: &[&str] = &[
+    "semctx-index-worker.js",
+    "semctx-mcp.js",
+    "semctx-shared.js",
+    "semctx.js",
+];
+const MIRROR_NEXT: &str = "the local origin/stable mirror is informational only; without an independent public-release attestation, delivery stays unknown even when snapshot and cache match that mirror";
+const HEAD_DIFFERS: &str = "the checkout is not at the released commit; merging or building 'main' does not update an installed plugin, which is delivered only through the public 'stable' channel";
+
+enum ReleaseObservation {
+    Absent(&'static str),
+    LocalMirror { version: String, commit: String },
+}
+
+impl ReleaseObservation {
+    fn authority(&self) -> &'static str {
+        match self {
+            Self::Absent(_) => "absent",
+            Self::LocalMirror { .. } => "local-mirror",
+        }
+    }
+
+    fn coordinate(&self) -> (Option<&str>, Option<&str>, Option<&'static str>) {
+        match self {
+            Self::Absent(_) => (None, None, None),
+            Self::LocalMirror { version, commit } => {
+                (Some(version), Some(commit), Some("git-remote-tracking-ref"))
+            }
+        }
+    }
+
+    fn reasons(&self) -> Vec<&'static str> {
+        match self {
+            Self::Absent(reason) => vec![reason, "PUBLIC_RELEASE_UNATTESTED"],
+            Self::LocalMirror { .. } => vec![
+                "PUBLIC_RELEASE_FRESHNESS_UNATTESTED",
+                "PUBLIC_RELEASE_FROM_LOCAL_MIRROR",
+                "PUBLIC_RELEASE_UNATTESTED",
+            ],
+        }
+    }
+}
 
 const HOST_ABSENT: &str = "HOST_NOT_DETECTED";
 const HOST_QUERY_FAILED: &str = "HOST_QUERY_FAILED";
@@ -103,7 +148,15 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     let path = std::env::var_os("PATH")?;
     let paths = std::env::split_paths(&path).collect::<Vec<_>>();
     let hosts = observe_hosts(&paths, requested, &root)?;
-    let (release_reason, canonical_origin, head) = observe_repository(&observed_root)?;
+    let allow_mirror = !hosts
+        .iter()
+        .any(|host| matches!(host, HostObservation::Detected { .. }));
+    let (release, canonical_origin, head) = observe_repository(&observed_root, allow_mirror)?;
+    let (release_version, release_commit, release_source) = release.coordinate();
+    let matches_release = head
+        .as_deref()
+        .zip(release_commit)
+        .map(|(head, stable)| head == stable);
     if observe_hosts(&paths, requested, &root)? != hosts {
         return None;
     }
@@ -117,13 +170,23 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     let manifest: Value =
         serde_json::from_str(include_str!("../../../apps/cli/package.json")).ok()?;
     let version = manifest["version"].as_str()?;
-    let mut next = vec![RELEASE_MISSING.to_owned()];
+    let mut next = vec![
+        if release_source.is_some() {
+            MIRROR_NEXT
+        } else {
+            RELEASE_MISSING
+        }
+        .to_owned(),
+    ];
     for ((_, label), observation) in HOSTS.into_iter().zip(hosts) {
         if observation == HostObservation::Absent {
             next.push(format!(
                 "{label} is not available on PATH; its delivery state stays unknown"
             ));
         }
+    }
+    if matches_release == Some(false) {
+        next.push(HEAD_DIFFERS.to_owned());
     }
     let mut reasons: Vec<_> = hosts
         .into_iter()
@@ -139,16 +202,16 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
                 "schemaVersion": 2, "kind":"plugin_delivery_status",
                 "verdict":"UNKNOWN", "delivery":"UNKNOWN",
                 "repository": {"version":version,"commit":head,"originIsSemctx":canonical_origin,
-                    "matchesPublicRelease":null,"conveysDelivery":false},
-                "publicRelease": {"authority":"absent","status":"unknown","version":null,
-                    "commit":null,"source":null,"reasons":[release_reason,"PUBLIC_RELEASE_UNATTESTED"]},
+                    "matchesPublicRelease":matches_release,"conveysDelivery":false},
+                "publicRelease": {"authority":release.authority(),"status":"unknown","version":release_version,
+                    "commit":release_commit,"source":release_source,"reasons":release.reasons()},
                 "hosts": {"codex":host_report(hosts[0]),"claude":host_report(hosts[1])},
                 "reasons": reasons,
                 "next":next,
             })
         );
     } else {
-        render(version, head, hosts, &next);
+        render(version, head, &release, hosts, &next);
     }
     Some(3)
 }
@@ -263,7 +326,10 @@ fn identity(metadata: &Metadata) -> (u64, u64) {
     (metadata.dev(), metadata.ino())
 }
 
-fn observe_repository(root: &Path) -> Option<(&'static str, bool, Option<String>)> {
+fn observe_repository(
+    root: &Path,
+    allow_mirror: bool,
+) -> Option<(ReleaseObservation, bool, Option<String>)> {
     let origin = git_output(
         root,
         &["config", "--get", "remote.origin.url"],
@@ -278,7 +344,7 @@ fn observe_repository(root: &Path) -> Option<(&'static str, bool, Option<String>
         1 if origin.stdout.is_empty() => false,
         _ => return None,
     };
-    let reason = if canonical {
+    let release = if canonical {
         let partial = git_output(
             root,
             &["config", "--get", "extensions.partialclone"],
@@ -291,24 +357,16 @@ fn observe_repository(root: &Path) -> Option<(&'static str, bool, Option<String>
         {
             return None;
         }
-        let stable = git_object_output(
-            root,
-            &[
-                "rev-parse",
-                "--verify",
-                "--quiet",
-                "refs/remotes/origin/stable",
-            ],
-            CAPTURE_LIMIT,
-        )
-        .ok()?;
-        if stable.status.code() != Some(1) || !stable.stdout.is_empty() || !stable.stderr.is_empty()
-        {
-            return None;
+        match stable_commit(root)? {
+            None => ReleaseObservation::Absent("PUBLIC_RELEASE_REF_ABSENT"),
+            Some(commit) if allow_mirror => {
+                let version = observe_mirror_version(root, &commit)?;
+                ReleaseObservation::LocalMirror { version, commit }
+            }
+            Some(_) => return None,
         }
-        "PUBLIC_RELEASE_REF_ABSENT"
     } else {
-        "PUBLIC_RELEASE_ORIGIN_NOT_SEMCTX"
+        ReleaseObservation::Absent("PUBLIC_RELEASE_ORIGIN_NOT_SEMCTX")
     };
     let head = git_object_output(root, &["rev-parse", "HEAD"], CAPTURE_LIMIT).ok()?;
     let commit = if head.status.success() && head.stderr.is_empty() {
@@ -326,7 +384,147 @@ fn observe_repository(root: &Path) -> Option<(&'static str, bool, Option<String>
     } else {
         return None;
     };
-    Some((reason, canonical, commit))
+    if let ReleaseObservation::LocalMirror { commit, .. } = &release {
+        let ending_origin = git_output(
+            root,
+            &["config", "--get", "remote.origin.url"],
+            CAPTURE_LIMIT,
+        )
+        .ok()?;
+        if (
+            ending_origin.status,
+            ending_origin.stdout,
+            ending_origin.stderr,
+        ) != (origin.status, origin.stdout, origin.stderr)
+            || stable_commit(root)?.as_ref() != Some(commit)
+        {
+            return None;
+        }
+    }
+    Some((release, canonical, commit))
+}
+
+fn stable_commit(root: &Path) -> Option<Option<String>> {
+    let output = git_object_output(
+        root,
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            "refs/remotes/origin/stable",
+        ],
+        CAPTURE_LIMIT,
+    )
+    .ok()?;
+    if !output.stderr.is_empty() {
+        return None;
+    }
+    match output.status.code()? {
+        1 if output.stdout.is_empty() => Some(None),
+        0 => {
+            let commit = std::str::from_utf8(&output.stdout).ok()?.trim();
+            (commit.len() == 40
+                && commit
+                    .bytes()
+                    .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')))
+            .then(|| Some(commit.to_owned()))
+        }
+        _ => None,
+    }
+}
+
+fn observe_mirror_version(root: &Path, commit: &str) -> Option<String> {
+    let published = mirror_manifest(root, commit, "apps/cli/package.json")?;
+    let version = published["version"].as_str()?;
+    let parts: Vec<_> = version.split('.').collect();
+    if parts.len() != 3
+        || !parts.iter().all(|part| {
+            part.bytes().all(|byte| byte.is_ascii_digit())
+                && (part.len() == 1 || !part.starts_with('0'))
+                && part.parse::<u64>().is_ok()
+        })
+    {
+        return None;
+    }
+    for (host, manifest) in [
+        ("semctx-control", ".codex-plugin"),
+        ("claude-code", ".claude-plugin"),
+    ] {
+        let metadata = mirror_manifest(
+            root,
+            commit,
+            &format!("plugins/{host}/{manifest}/plugin.json"),
+        )?;
+        if metadata["version"].as_str() != Some(version)
+            || (host == "semctx-control" && metadata["name"] != host)
+        {
+            return None;
+        }
+        for bundle in BUNDLES {
+            mirror_blob(
+                root,
+                commit,
+                &format!("plugins/{host}/dist/{bundle}"),
+                BUNDLE_LIMIT,
+            )?;
+        }
+    }
+    Some(version.to_owned())
+}
+
+fn mirror_blob(root: &Path, commit: &str, path: &str, limit: usize) -> Option<Vec<u8>> {
+    let object = format!("{commit}:{path}");
+    let output = git_object_output(root, &["cat-file", "blob", &object], limit + 1).ok()?;
+    (output.status.success()
+        && output.stderr.is_empty()
+        && !output.stdout.is_empty()
+        && output.stdout.len() <= limit)
+        .then_some(output.stdout)
+}
+
+fn mirror_manifest(root: &Path, commit: &str, path: &str) -> Option<Value> {
+    let bytes = mirror_blob(root, commit, path, MANIFEST_LIMIT)?;
+    let manifest: Value = serde_json::from_slice(&bytes).ok()?;
+    if !manifest.is_object() || !unique_json_object_keys(&bytes)? {
+        return None;
+    }
+    Some(manifest)
+}
+
+fn unique_json_object_keys(bytes: &[u8]) -> Option<bool> {
+    let mut objects = Vec::<Option<BTreeSet<String>>>::new();
+    let mut index = 0;
+    while let Some(&byte) = bytes.get(index) {
+        match byte {
+            b'{' => objects.push(Some(BTreeSet::new())),
+            b'[' => objects.push(None),
+            b'}' | b']' => {
+                objects.pop()?;
+            }
+            b'"' => {
+                let start = index;
+                index += 1;
+                while *bytes.get(index)? != b'"' {
+                    if bytes[index] == b'\\' {
+                        index += 1;
+                    }
+                    index += 1;
+                }
+                let next = bytes[index + 1..]
+                    .iter()
+                    .find(|byte| !byte.is_ascii_whitespace());
+                if next == Some(&b':') {
+                    let key: String = serde_json::from_slice(&bytes[start..=index]).ok()?;
+                    if !objects.last_mut()?.as_mut()?.insert(key) {
+                        return Some(false);
+                    }
+                }
+            }
+            _ => {}
+        }
+        index += 1;
+    }
+    Some(objects.is_empty())
 }
 
 fn canonical_origin(value: &str) -> Option<bool> {
@@ -382,9 +580,15 @@ fn host_report(observation: HostObservation) -> Value {
     })
 }
 
-fn render(version: &str, head: Option<String>, hosts: [HostObservation; 2], next: &[String]) {
+fn render(
+    version: &str,
+    head: Option<String>,
+    release: &ReleaseObservation,
+    hosts: [HostObservation; 2],
+    next: &[String],
+) {
     let color = color_enabled();
-    let dim = |text| paint(text, 2, color);
+    let dim = |text: &str| paint(text, 2, color);
     println!(
         "\n{}",
         paint(
@@ -398,9 +602,16 @@ fn render(version: &str, head: Option<String>, hosts: [HostObservation; 2], next
         head.as_deref().unwrap_or("unknown"),
         dim("  (informative; merging main delivers nothing)")
     );
+    let (stable_version, stable_commit, stable_source) = release.coordinate();
     println!(
-        "  stable       unknown @ unknown{}\n",
-        dim(" [absent] (unknown)")
+        "  stable       {} @ {}{}\n",
+        stable_version.unwrap_or("unknown"),
+        stable_commit.unwrap_or("unknown"),
+        dim(&format!(
+            " [{}] ({})",
+            release.authority(),
+            stable_source.unwrap_or("unknown")
+        ))
     );
     for ((_, label), observation) in HOSTS.into_iter().zip(hosts) {
         if observation == HostObservation::Omitted {
