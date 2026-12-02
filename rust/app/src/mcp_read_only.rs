@@ -27,6 +27,9 @@ pub(crate) fn preview_worker(operation: &OsStr, root: &Path, request: &OsStr) ->
             "preview_control_status" => {
                 unavailable_control_status(root).or_else(|| crate::index_read::mcp_status(root))
             }
+            "preview_semantic_inspect" => {
+                crate::semantic_inspect::mcp_report(root, request["id"].as_str()?)
+            }
             "preview_semantic_slice" => crate::semantic_slice::mcp_slice(root, &request),
             "preview_verify_change" => verify_change_report(root),
             "preview_cli_compatibility" => crate::mcp_dispatch::cli_compatibility::report(),

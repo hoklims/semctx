@@ -19,6 +19,7 @@ mod pre_commit;
 mod pre_push;
 mod readiness;
 mod semantic_check;
+mod semantic_inspect;
 mod semantic_slice;
 mod setup_native;
 mod status_budget;

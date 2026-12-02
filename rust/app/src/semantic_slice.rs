@@ -18,9 +18,9 @@ pub(crate) struct Scope<'a> {
 }
 
 #[derive(Default)]
-struct Model {
-    nodes: BTreeMap<String, Value>,
-    changes: BTreeMap<String, Value>,
+pub(crate) struct Model {
+    pub(crate) nodes: BTreeMap<String, Value>,
+    pub(crate) changes: BTreeMap<String, Value>,
 }
 
 const GROUPS: [(&str, &str, &str, &str); 7] = [
@@ -104,7 +104,7 @@ pub(crate) fn mcp_slice(root: &Path, arguments: &Value) -> Option<Value> {
     Some(json!({"slice": slice, "capsule": capsule}))
 }
 
-fn load(root: &Path) -> Option<Model> {
+pub(crate) fn load(root: &Path) -> Option<Model> {
     let mut model = Model::default();
     source_tree::visit(root, |file, source| {
         let lines: Vec<_> = source
@@ -246,15 +246,15 @@ fn repository_link(key: &str, value: &str) -> Value {
     json!({"kind":kind,"ref":reference})
 }
 
-fn strings<'a>(item: &'a Value, key: &str) -> impl Iterator<Item = &'a str> {
+pub(crate) fn strings<'a>(item: &'a Value, key: &str) -> impl Iterator<Item = &'a str> {
     values(item, key).filter_map(Value::as_str)
 }
 
-fn values<'a>(item: &'a Value, key: &str) -> impl Iterator<Item = &'a Value> {
+pub(crate) fn values<'a>(item: &'a Value, key: &str) -> impl Iterator<Item = &'a Value> {
     item[key].as_array().into_iter().flatten()
 }
 
-fn string<'a>(item: &'a Value, key: &str) -> &'a str {
+pub(crate) fn string<'a>(item: &'a Value, key: &str) -> &'a str {
     item[key].as_str().unwrap_or_default()
 }
 

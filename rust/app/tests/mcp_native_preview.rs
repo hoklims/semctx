@@ -193,6 +193,7 @@ fn native_preview_keeps_root_pinning_and_public_error_envelopes_without_bun() {
             "semctx_setup",
             "semctx_semantic_check",
             "semctx_semantic_slice",
+            "semctx_semantic_inspect",
             "semctx_index_health",
             "semctx_cli_compatibility",
             "semctx_control_status",
@@ -509,4 +510,91 @@ fn unavailable_authority_observation_does_not_return_a_regime() {
     );
     assert!(!workspace.join("semctx.db-wal").exists());
     assert!(!workspace.join("semctx.db-shm").exists());
+}
+
+#[test]
+fn semantic_inspect_resolves_authored_sql_links_and_keeps_index_bytes() -> std::io::Result<()> {
+    use semctx_index_write::{IndexSnapshot, write_fresh_index};
+    use std::fs;
+
+    let temporary = tempfile::tempdir()?;
+    let root = temporary.path().join("repository");
+    let empty_path = temporary.path().join("empty-path");
+    let workspace = root.join(".semctx");
+    let database = workspace.join("semctx.db");
+    let authored = workspace.join("semantic");
+    fs::create_dir_all(&authored)?;
+    let source = "goal goal.account\n  statement: Keep account identities stable\n  preserves: invariant.account\ninvariant invariant.account\n  rule: Account identities are unique\n  link: file:schema.sql\n  link: file:missing.sql\n";
+    fs::write(authored.join("model.sem"), source)?;
+    fs::create_dir(&empty_path)?;
+    let mut command = launch_preview(temporary.path());
+    command
+        .current_dir(&root)
+        .env("PATH", &empty_path)
+        .env_remove("SEMCTX_ROOT");
+    let mut preview = Preview::start(&mut command);
+    assert_eq!(preview.request(initialize())["id"], 0);
+    preview.send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
+    let inspect = |request_id, semantic_id| {
+        json!({
+            "jsonrpc":"2.0","id":request_id,"method":"tools/call",
+            "params":{"name":"semctx_semantic_inspect","arguments":{"repositoryRoot":root,"id":semantic_id}},
+        })
+    };
+
+    let refusal = preview.request(inspect(1, "invariant.account"));
+    assert_eq!(refusal["result"]["isError"], true);
+    assert_eq!(
+        serde_json::from_str::<Value>(refusal["result"]["content"][0]["text"].as_str().unwrap())?["code"],
+        "CONFIG_NOT_FOUND"
+    );
+    fs::write(workspace.join("config.json"), "{}")?;
+    let refusal = preview.request(inspect(2, "invariant.account"));
+    assert_eq!(refusal["result"]["isError"], true);
+    assert_eq!(
+        serde_json::from_str::<Value>(refusal["result"]["content"][0]["text"].as_str().unwrap())?["code"],
+        "REPO_NOT_INDEXED"
+    );
+    assert!(!database.exists());
+
+    let index: IndexSnapshot = serde_json::from_value(json!({
+        "graph":{
+            "nodes":[{
+                "id":"mig:schema.sql","kind":"migration","name":"schema.sql",
+                "filePath":"schema.sql","tags":[],"evidence":[],"metadata":{}
+            }],
+            "edges":[]
+        },
+        "claims":[],"evidence":[],"metadata":{}
+    }))?;
+    write_fresh_index(&database, &index)
+        .map_err(|error| std::io::Error::other(error.to_string()))?;
+    let before = fs::read(&database)?;
+    let result = preview.request(inspect(3, "invariant.account"));
+    let report = &result["result"]["structuredContent"];
+    assert_eq!(report["found"], true);
+    assert_eq!(report["node"]["statement"], "Account identities are unique");
+    assert_eq!(
+        report["incoming"],
+        json!([{"from":"goal.account","field":"preserves"}])
+    );
+    assert_eq!(
+        report["linkResolutions"],
+        json!([
+            {"ownerId":"invariant.account","link":{"kind":"file","ref":"missing.sql"},
+             "resolved":false,"reason":"no indexed file matches this path","reasonCode":"path_absent"},
+            {"ownerId":"invariant.account","link":{"kind":"file","ref":"schema.sql"},"resolved":true}
+        ])
+    );
+    assert_eq!(
+        preview.request(inspect(4, "invariant.absent"))["result"]["structuredContent"],
+        json!({"id":"invariant.absent","found":false,"incoming":[],"linkResolutions":[]})
+    );
+    preview.finish();
+
+    assert_eq!(fs::read(&database)?, before);
+    assert_eq!(fs::read_to_string(authored.join("model.sem"))?, source);
+    assert!(!workspace.join("semctx.db-wal").exists());
+    assert!(!workspace.join("semctx.db-shm").exists());
+    Ok(())
 }

@@ -58,6 +58,7 @@ fn serve_stdio() -> io::Result<()> {
                 "semctx_verify_change" => Tool::VerifyChange,
                 "semctx_semantic_check" => Tool::SemanticCheck,
                 "semctx_semantic_slice" => Tool::SemanticSlice,
+                "semctx_semantic_inspect" => Tool::SemanticInspect,
                 "semctx_setup" => Tool::Setup,
                 _ => return None,
             };
@@ -77,6 +78,7 @@ enum Tool {
     PrepareTask,
     SemanticCheck,
     SemanticSlice,
+    SemanticInspect,
     Setup,
     VerifyChange,
 }
@@ -100,6 +102,8 @@ fn call(
     if !input_within_public_budget(arguments)
         || (tool == Tool::IndexHealth && !valid_health_arguments(arguments))
         || (tool == Tool::Inspect && !valid_inspect_arguments(arguments))
+        || (tool == Tool::SemanticInspect
+            && arguments["id"].as_str().is_none_or(str::is_empty))
         || (tool == Tool::SemanticSlice && !valid_slice_arguments(arguments))
         || (tool == Tool::PrepareTask && !valid_prepare_task_arguments(arguments))
         || (tool == Tool::Setup
@@ -172,6 +176,35 @@ fn call(
     }
     if tool == Tool::Inspect {
         return inspect_result(root, arguments);
+    }
+    if tool == Tool::SemanticInspect {
+        let request = json!({"id":arguments["id"]});
+        return match bounded_report(
+            "preview_semantic_inspect",
+            root,
+            &request,
+            budget,
+            MCP_RESULT_MAX_BYTES,
+            cancellation,
+        ) {
+            Ok(report) if report.is_null() => {
+                error_result("UNSUPPORTED", "Operation is unsupported")
+            }
+            Ok(report) => match report["readinessError"].as_str() {
+                Some("CONFIG_NOT_FOUND") => {
+                    error_result("CONFIG_NOT_FOUND", "Semctx configuration was not found")
+                }
+                Some("REPO_NOT_INDEXED") => {
+                    error_result("REPO_NOT_INDEXED", "Repository is not indexed")
+                }
+                Some("CONFIG_INVALID") => {
+                    error_result("CONFIG_INVALID", "Semctx configuration is invalid")
+                }
+                _ => ordinary_result(report),
+            },
+            Err(error) if error.kind() == io::ErrorKind::FileTooLarge => response_too_large(),
+            Err(_) => internal_error(),
+        };
     }
     if tool == Tool::SemanticSlice {
         let request = json!({
