@@ -19,6 +19,7 @@ mod pre_commit;
 mod pre_push;
 mod readiness;
 mod semantic_check;
+mod semantic_slice;
 mod setup_native;
 mod status_budget;
 mod task_create;
@@ -101,6 +102,11 @@ fn main() {
     }
 
     if let Some(report) = inspect_sql::run(&args) {
+        println!("{report}");
+        return;
+    }
+
+    if let Some(report) = semantic_slice::run(&args) {
         println!("{report}");
         return;
     }

@@ -393,7 +393,7 @@ fn malformed_refinements(lines: &[String], file: &str) -> Option<(Vec<usize>, Ve
     Some((consumed, diagnostics))
 }
 
-fn relation_kind(key: &str) -> Option<&str> {
+pub(crate) fn relation_kind(key: &str) -> Option<&str> {
     match key {
         "requires" => Some("requires_evidence"),
         "serves" | "preserves" | "implements" | "depends_on" | "justifies"
@@ -402,7 +402,7 @@ fn relation_kind(key: &str) -> Option<&str> {
     }
 }
 
-fn valid_status(value: &str) -> bool {
+pub(crate) fn valid_status(value: &str) -> bool {
     matches!(
         value,
         "declared"
@@ -416,7 +416,7 @@ fn valid_status(value: &str) -> bool {
     )
 }
 
-fn compare_semantic_text(left: &str, right: &str) -> Ordering {
+pub(crate) fn compare_semantic_text(left: &str, right: &str) -> Ordering {
     left.encode_utf16().cmp(right.encode_utf16())
 }
 

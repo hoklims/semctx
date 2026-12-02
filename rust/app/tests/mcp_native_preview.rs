@@ -192,6 +192,7 @@ fn native_preview_keeps_root_pinning_and_public_error_envelopes_without_bun() {
             "semctx_prepare_task",
             "semctx_setup",
             "semctx_semantic_check",
+            "semctx_semantic_slice",
             "semctx_index_health",
             "semctx_cli_compatibility",
             "semctx_control_status",

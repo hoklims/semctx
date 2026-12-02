@@ -57,6 +57,7 @@ fn serve_stdio() -> io::Result<()> {
                 "semctx_prepare_task" => Tool::PrepareTask,
                 "semctx_verify_change" => Tool::VerifyChange,
                 "semctx_semantic_check" => Tool::SemanticCheck,
+                "semctx_semantic_slice" => Tool::SemanticSlice,
                 "semctx_setup" => Tool::Setup,
                 _ => return None,
             };
@@ -75,6 +76,7 @@ enum Tool {
     Inspect,
     PrepareTask,
     SemanticCheck,
+    SemanticSlice,
     Setup,
     VerifyChange,
 }
@@ -98,6 +100,7 @@ fn call(
     if !input_within_public_budget(arguments)
         || (tool == Tool::IndexHealth && !valid_health_arguments(arguments))
         || (tool == Tool::Inspect && !valid_inspect_arguments(arguments))
+        || (tool == Tool::SemanticSlice && !valid_slice_arguments(arguments))
         || (tool == Tool::PrepareTask && !valid_prepare_task_arguments(arguments))
         || (tool == Tool::Setup
             && ["confirm", "polyglot"]
@@ -169,6 +172,29 @@ fn call(
     }
     if tool == Tool::Inspect {
         return inspect_result(root, arguments);
+    }
+    if tool == Tool::SemanticSlice {
+        let request = json!({
+            "changeId": arguments["changeId"],
+            "symbolRef": arguments["symbolRef"],
+            "claimRef": arguments["claimRef"],
+            "maxNodes": arguments["maxNodes"],
+        });
+        return match bounded_report(
+            "preview_semantic_slice",
+            root,
+            &request,
+            budget,
+            MCP_RESULT_MAX_BYTES,
+            cancellation,
+        ) {
+            Ok(report) if report.is_null() => {
+                error_result("UNSUPPORTED", "Operation is unsupported")
+            }
+            Ok(report) => ordinary_result(report),
+            Err(error) if error.kind() == io::ErrorKind::FileTooLarge => response_too_large(),
+            Err(_) => internal_error(),
+        };
     }
     if tool == Tool::SemanticCheck {
         return ordinary_result(crate::mcp_read_only::dispatch(
@@ -377,6 +403,15 @@ fn preflight_budget(budget: Option<&Value>) -> Option<u64> {
         .as_f64()
         .filter(|value| value.fract() == 0.0 && (1_000.0..=600_000.0).contains(value))
         .map(|value| value as u64)
+}
+
+fn valid_slice_arguments(arguments: &Value) -> bool {
+    ["changeId", "symbolRef", "claimRef"]
+        .iter()
+        .all(|key| arguments.get(key).is_none_or(Value::is_string))
+        && arguments
+            .get("maxNodes")
+            .is_none_or(|value| crate::semantic_slice::mcp_max_nodes(value).is_some())
 }
 
 fn valid_health_arguments(arguments: &Value) -> bool {

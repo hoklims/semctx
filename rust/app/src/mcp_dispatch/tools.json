@@ -4262,6 +4262,1477 @@
     }
   },
   {
+    "name": "semctx_semantic_slice",
+    "title": "Semantic slice (bounded context capsule)",
+    "description": "Produce a compact, deterministic capsule of authored semantic truth — intentions, invariants, decisions, linked symbols/claims, obtained evidence, open unknowns, safety constraints and next proofs — for an EXPLICIT scope. NOT code search: pass a change id and/or a repository symbol/claim ref; it never guesses relevance from free text. Bounded by maxNodes; every line points to a source; absent items are shown as unknown.",
+    "inputSchema": {
+      "type": "object",
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "repositoryRoot": {
+          "description": "absolute repository root; required on every call so plugin-cache launch directories cannot become implicit targets",
+          "type": "string",
+          "minLength": 1
+        },
+        "changeId": {
+          "description": "a change contract id (change.*) to slice around",
+          "type": "string"
+        },
+        "symbolRef": {
+          "description": "a repository graph id (e.g. sym:.., inv:..) whose linked semantic nodes seed the slice",
+          "type": "string"
+        },
+        "claimRef": {
+          "description": "a repository claim id (claim:..) whose linked semantic nodes seed the slice",
+          "type": "string"
+        },
+        "maxNodes": {
+          "description": "node cap (default 60)",
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "repositoryRoot"
+      ]
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "_meta": {
+      "ui": {
+        "visibility": [
+          "model"
+        ]
+      }
+    },
+    "outputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "slice": {
+          "description": "Bounded semantic slice.",
+          "type": "object",
+          "properties": {
+            "scope": {
+              "description": "Explicit slice scope.",
+              "type": "object",
+              "properties": {
+                "changeId": {
+                  "description": "Optional change seed.",
+                  "type": "string"
+                },
+                "symbolRef": {
+                  "description": "Optional symbol seed.",
+                  "type": "string"
+                },
+                "claimRef": {
+                  "description": "Optional claim seed.",
+                  "type": "string"
+                },
+                "maxNodes": {
+                  "description": "Applied node cap.",
+                  "type": "integer",
+                  "exclusiveMinimum": 0,
+                  "maximum": 9007199254740991
+                }
+              },
+              "required": [
+                "maxNodes"
+              ],
+              "additionalProperties": false
+            },
+            "truncated": {
+              "description": "Whether the node cap truncated traversal.",
+              "type": "boolean"
+            },
+            "intentions": {
+              "description": "Selected goal nodes.",
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "goal",
+                      "invariant",
+                      "decision",
+                      "assumption",
+                      "unknown",
+                      "change",
+                      "evidence"
+                    ]
+                  },
+                  "statement": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "string",
+                    "enum": [
+                      "declared",
+                      "proposed",
+                      "assumed",
+                      "tested",
+                      "statically_verified",
+                      "runtime_verified",
+                      "contradicted",
+                      "stale"
+                    ]
+                  },
+                  "provenance": {
+                    "type": "string",
+                    "enum": [
+                      "author",
+                      "agent",
+                      "derived"
+                    ]
+                  },
+                  "sourceRefs": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "file": {
+                          "type": "string"
+                        },
+                        "line": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        }
+                      },
+                      "required": [
+                        "file",
+                        "line"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "repositoryLinks": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "type": "string",
+                          "enum": [
+                            "symbol",
+                            "file",
+                            "claim",
+                            "invariant",
+                            "contract",
+                            "capability",
+                            "test",
+                            "migration",
+                            "evidence"
+                          ]
+                        },
+                        "ref": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "ref"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "relations": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "type": "string",
+                          "enum": [
+                            "implements",
+                            "preserves",
+                            "serves",
+                            "justifies",
+                            "depends_on",
+                            "requires_evidence",
+                            "proved_by",
+                            "risks",
+                            "contradicts",
+                            "supersedes"
+                          ]
+                        },
+                        "to": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "to"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "tags": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "metadata": {
+                    "type": "object",
+                    "properties": {},
+                    "additionalProperties": {
+                      "type": "string"
+                    }
+                  },
+                  "appliesAtLevel": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 6
+                  }
+                },
+                "required": [
+                  "id",
+                  "kind",
+                  "statement",
+                  "status",
+                  "provenance",
+                  "sourceRefs",
+                  "repositoryLinks",
+                  "relations",
+                  "tags"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "invariants": {
+              "description": "Selected invariant nodes.",
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "goal",
+                      "invariant",
+                      "decision",
+                      "assumption",
+                      "unknown",
+                      "change",
+                      "evidence"
+                    ]
+                  },
+                  "statement": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "string",
+                    "enum": [
+                      "declared",
+                      "proposed",
+                      "assumed",
+                      "tested",
+                      "statically_verified",
+                      "runtime_verified",
+                      "contradicted",
+                      "stale"
+                    ]
+                  },
+                  "provenance": {
+                    "type": "string",
+                    "enum": [
+                      "author",
+                      "agent",
+                      "derived"
+                    ]
+                  },
+                  "sourceRefs": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "file": {
+                          "type": "string"
+                        },
+                        "line": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        }
+                      },
+                      "required": [
+                        "file",
+                        "line"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "repositoryLinks": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "type": "string",
+                          "enum": [
+                            "symbol",
+                            "file",
+                            "claim",
+                            "invariant",
+                            "contract",
+                            "capability",
+                            "test",
+                            "migration",
+                            "evidence"
+                          ]
+                        },
+                        "ref": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "ref"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "relations": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "type": "string",
+                          "enum": [
+                            "implements",
+                            "preserves",
+                            "serves",
+                            "justifies",
+                            "depends_on",
+                            "requires_evidence",
+                            "proved_by",
+                            "risks",
+                            "contradicts",
+                            "supersedes"
+                          ]
+                        },
+                        "to": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "to"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "tags": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "metadata": {
+                    "type": "object",
+                    "properties": {},
+                    "additionalProperties": {
+                      "type": "string"
+                    }
+                  },
+                  "appliesAtLevel": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 6
+                  }
+                },
+                "required": [
+                  "id",
+                  "kind",
+                  "statement",
+                  "status",
+                  "provenance",
+                  "sourceRefs",
+                  "repositoryLinks",
+                  "relations",
+                  "tags"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "decisions": {
+              "description": "Selected decision nodes.",
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "goal",
+                      "invariant",
+                      "decision",
+                      "assumption",
+                      "unknown",
+                      "change",
+                      "evidence"
+                    ]
+                  },
+                  "statement": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "string",
+                    "enum": [
+                      "declared",
+                      "proposed",
+                      "assumed",
+                      "tested",
+                      "statically_verified",
+                      "runtime_verified",
+                      "contradicted",
+                      "stale"
+                    ]
+                  },
+                  "provenance": {
+                    "type": "string",
+                    "enum": [
+                      "author",
+                      "agent",
+                      "derived"
+                    ]
+                  },
+                  "sourceRefs": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "file": {
+                          "type": "string"
+                        },
+                        "line": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        }
+                      },
+                      "required": [
+                        "file",
+                        "line"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "repositoryLinks": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "type": "string",
+                          "enum": [
+                            "symbol",
+                            "file",
+                            "claim",
+                            "invariant",
+                            "contract",
+                            "capability",
+                            "test",
+                            "migration",
+                            "evidence"
+                          ]
+                        },
+                        "ref": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "ref"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "relations": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "type": "string",
+                          "enum": [
+                            "implements",
+                            "preserves",
+                            "serves",
+                            "justifies",
+                            "depends_on",
+                            "requires_evidence",
+                            "proved_by",
+                            "risks",
+                            "contradicts",
+                            "supersedes"
+                          ]
+                        },
+                        "to": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "to"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "tags": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "metadata": {
+                    "type": "object",
+                    "properties": {},
+                    "additionalProperties": {
+                      "type": "string"
+                    }
+                  },
+                  "appliesAtLevel": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 6
+                  }
+                },
+                "required": [
+                  "id",
+                  "kind",
+                  "statement",
+                  "status",
+                  "provenance",
+                  "sourceRefs",
+                  "repositoryLinks",
+                  "relations",
+                  "tags"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "assumptions": {
+              "description": "Selected assumption nodes.",
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "goal",
+                      "invariant",
+                      "decision",
+                      "assumption",
+                      "unknown",
+                      "change",
+                      "evidence"
+                    ]
+                  },
+                  "statement": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "string",
+                    "enum": [
+                      "declared",
+                      "proposed",
+                      "assumed",
+                      "tested",
+                      "statically_verified",
+                      "runtime_verified",
+                      "contradicted",
+                      "stale"
+                    ]
+                  },
+                  "provenance": {
+                    "type": "string",
+                    "enum": [
+                      "author",
+                      "agent",
+                      "derived"
+                    ]
+                  },
+                  "sourceRefs": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "file": {
+                          "type": "string"
+                        },
+                        "line": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        }
+                      },
+                      "required": [
+                        "file",
+                        "line"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "repositoryLinks": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "type": "string",
+                          "enum": [
+                            "symbol",
+                            "file",
+                            "claim",
+                            "invariant",
+                            "contract",
+                            "capability",
+                            "test",
+                            "migration",
+                            "evidence"
+                          ]
+                        },
+                        "ref": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "ref"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "relations": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "type": "string",
+                          "enum": [
+                            "implements",
+                            "preserves",
+                            "serves",
+                            "justifies",
+                            "depends_on",
+                            "requires_evidence",
+                            "proved_by",
+                            "risks",
+                            "contradicts",
+                            "supersedes"
+                          ]
+                        },
+                        "to": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "to"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "tags": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "metadata": {
+                    "type": "object",
+                    "properties": {},
+                    "additionalProperties": {
+                      "type": "string"
+                    }
+                  },
+                  "appliesAtLevel": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 6
+                  }
+                },
+                "required": [
+                  "id",
+                  "kind",
+                  "statement",
+                  "status",
+                  "provenance",
+                  "sourceRefs",
+                  "repositoryLinks",
+                  "relations",
+                  "tags"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "changes": {
+              "description": "Selected change contracts.",
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "statement": {
+                    "type": "string"
+                  },
+                  "lifecycle": {
+                    "type": "string",
+                    "enum": [
+                      "draft",
+                      "active",
+                      "verified",
+                      "partial",
+                      "blocked",
+                      "stale",
+                      "superseded"
+                    ]
+                  },
+                  "provenance": {
+                    "type": "string",
+                    "enum": [
+                      "author",
+                      "agent",
+                      "derived"
+                    ]
+                  },
+                  "sourceRefs": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "file": {
+                          "type": "string"
+                        },
+                        "line": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        }
+                      },
+                      "required": [
+                        "file",
+                        "line"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "serves": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "preserves": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "requiresEvidence": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "openUnknowns": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "repositoryLinks": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "type": "string",
+                          "enum": [
+                            "symbol",
+                            "file",
+                            "claim",
+                            "invariant",
+                            "contract",
+                            "capability",
+                            "test",
+                            "migration",
+                            "evidence"
+                          ]
+                        },
+                        "ref": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "ref"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "tags": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "metadata": {
+                    "type": "object",
+                    "properties": {},
+                    "additionalProperties": {
+                      "type": "string"
+                    }
+                  },
+                  "appliesAtLevel": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 6
+                  },
+                  "targetBinding": {
+                    "type": "object",
+                    "properties": {
+                      "schemaVersion": {
+                        "type": "number",
+                        "const": 1
+                      },
+                      "targetId": {
+                        "type": "string",
+                        "pattern": "^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$"
+                      },
+                      "revision": {
+                        "type": "integer",
+                        "exclusiveMinimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "artifactHash": {
+                        "type": "string",
+                        "pattern": "^sha256:[0-9a-f]{64}$"
+                      }
+                    },
+                    "required": [
+                      "schemaVersion",
+                      "targetId",
+                      "revision",
+                      "artifactHash"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "required": [
+                  "id",
+                  "statement",
+                  "lifecycle",
+                  "provenance",
+                  "sourceRefs",
+                  "serves",
+                  "preserves",
+                  "requiresEvidence",
+                  "openUnknowns",
+                  "repositoryLinks",
+                  "tags"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "linkedRepository": {
+              "description": "Selected repository links.",
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "symbol",
+                      "file",
+                      "claim",
+                      "invariant",
+                      "contract",
+                      "capability",
+                      "test",
+                      "migration",
+                      "evidence"
+                    ]
+                  },
+                  "ref": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "required": [
+                  "kind",
+                  "ref"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "evidence": {
+              "description": "Selected evidence nodes.",
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "goal",
+                      "invariant",
+                      "decision",
+                      "assumption",
+                      "unknown",
+                      "change",
+                      "evidence"
+                    ]
+                  },
+                  "statement": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "string",
+                    "enum": [
+                      "declared",
+                      "proposed",
+                      "assumed",
+                      "tested",
+                      "statically_verified",
+                      "runtime_verified",
+                      "contradicted",
+                      "stale"
+                    ]
+                  },
+                  "provenance": {
+                    "type": "string",
+                    "enum": [
+                      "author",
+                      "agent",
+                      "derived"
+                    ]
+                  },
+                  "sourceRefs": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "file": {
+                          "type": "string"
+                        },
+                        "line": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        }
+                      },
+                      "required": [
+                        "file",
+                        "line"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "repositoryLinks": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "type": "string",
+                          "enum": [
+                            "symbol",
+                            "file",
+                            "claim",
+                            "invariant",
+                            "contract",
+                            "capability",
+                            "test",
+                            "migration",
+                            "evidence"
+                          ]
+                        },
+                        "ref": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "ref"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "relations": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "type": "string",
+                          "enum": [
+                            "implements",
+                            "preserves",
+                            "serves",
+                            "justifies",
+                            "depends_on",
+                            "requires_evidence",
+                            "proved_by",
+                            "risks",
+                            "contradicts",
+                            "supersedes"
+                          ]
+                        },
+                        "to": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "to"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "tags": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "metadata": {
+                    "type": "object",
+                    "properties": {},
+                    "additionalProperties": {
+                      "type": "string"
+                    }
+                  },
+                  "appliesAtLevel": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 6
+                  }
+                },
+                "required": [
+                  "id",
+                  "kind",
+                  "statement",
+                  "status",
+                  "provenance",
+                  "sourceRefs",
+                  "repositoryLinks",
+                  "relations",
+                  "tags"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "openUnknowns": {
+              "description": "Selected unknown nodes.",
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "goal",
+                      "invariant",
+                      "decision",
+                      "assumption",
+                      "unknown",
+                      "change",
+                      "evidence"
+                    ]
+                  },
+                  "statement": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "string",
+                    "enum": [
+                      "declared",
+                      "proposed",
+                      "assumed",
+                      "tested",
+                      "statically_verified",
+                      "runtime_verified",
+                      "contradicted",
+                      "stale"
+                    ]
+                  },
+                  "provenance": {
+                    "type": "string",
+                    "enum": [
+                      "author",
+                      "agent",
+                      "derived"
+                    ]
+                  },
+                  "sourceRefs": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "file": {
+                          "type": "string"
+                        },
+                        "line": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        }
+                      },
+                      "required": [
+                        "file",
+                        "line"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "repositoryLinks": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "type": "string",
+                          "enum": [
+                            "symbol",
+                            "file",
+                            "claim",
+                            "invariant",
+                            "contract",
+                            "capability",
+                            "test",
+                            "migration",
+                            "evidence"
+                          ]
+                        },
+                        "ref": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "ref"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "relations": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "type": "string",
+                          "enum": [
+                            "implements",
+                            "preserves",
+                            "serves",
+                            "justifies",
+                            "depends_on",
+                            "requires_evidence",
+                            "proved_by",
+                            "risks",
+                            "contradicts",
+                            "supersedes"
+                          ]
+                        },
+                        "to": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "to"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "tags": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "metadata": {
+                    "type": "object",
+                    "properties": {},
+                    "additionalProperties": {
+                      "type": "string"
+                    }
+                  },
+                  "appliesAtLevel": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 6
+                  }
+                },
+                "required": [
+                  "id",
+                  "kind",
+                  "statement",
+                  "status",
+                  "provenance",
+                  "sourceRefs",
+                  "repositoryLinks",
+                  "relations",
+                  "tags"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "safetyConstraints": {
+              "description": "Critical selected invariants.",
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "goal",
+                      "invariant",
+                      "decision",
+                      "assumption",
+                      "unknown",
+                      "change",
+                      "evidence"
+                    ]
+                  },
+                  "statement": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "string",
+                    "enum": [
+                      "declared",
+                      "proposed",
+                      "assumed",
+                      "tested",
+                      "statically_verified",
+                      "runtime_verified",
+                      "contradicted",
+                      "stale"
+                    ]
+                  },
+                  "provenance": {
+                    "type": "string",
+                    "enum": [
+                      "author",
+                      "agent",
+                      "derived"
+                    ]
+                  },
+                  "sourceRefs": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "file": {
+                          "type": "string"
+                        },
+                        "line": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        }
+                      },
+                      "required": [
+                        "file",
+                        "line"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "repositoryLinks": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "type": "string",
+                          "enum": [
+                            "symbol",
+                            "file",
+                            "claim",
+                            "invariant",
+                            "contract",
+                            "capability",
+                            "test",
+                            "migration",
+                            "evidence"
+                          ]
+                        },
+                        "ref": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "ref"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "relations": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "type": "string",
+                          "enum": [
+                            "implements",
+                            "preserves",
+                            "serves",
+                            "justifies",
+                            "depends_on",
+                            "requires_evidence",
+                            "proved_by",
+                            "risks",
+                            "contradicts",
+                            "supersedes"
+                          ]
+                        },
+                        "to": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "to"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "tags": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "metadata": {
+                    "type": "object",
+                    "properties": {},
+                    "additionalProperties": {
+                      "type": "string"
+                    }
+                  },
+                  "appliesAtLevel": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 6
+                  }
+                },
+                "required": [
+                  "id",
+                  "kind",
+                  "statement",
+                  "status",
+                  "provenance",
+                  "sourceRefs",
+                  "repositoryLinks",
+                  "relations",
+                  "tags"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "nextProofs": {
+              "description": "Outstanding required evidence identifiers.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "scope",
+            "truncated",
+            "intentions",
+            "invariants",
+            "decisions",
+            "assumptions",
+            "changes",
+            "linkedRepository",
+            "evidence",
+            "openUnknowns",
+            "safetyConstraints",
+            "nextProofs"
+          ],
+          "additionalProperties": false
+        },
+        "capsule": {
+          "description": "Rendered deterministic slice capsule.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "slice",
+        "capsule"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
     "name": "semctx_index_health",
     "title": "Check shared index health",
     "description": "Read-only bounded IndexHealthReportV2 summary: complete binding, freshness reasons, coverage counts and evaluation totals. Details require section; pages default to 20 items, max 100, and may be shortened by the byte budget. Continue with nextCursor and the same section; a stale cursor requires restarting. Freshness and coverage remain separate; omitted details never imply complete analysis. Time-bounded by budgetMs (default 15000): a call that does not finish returns status 'timeout', which reports nothing as healthy.",
