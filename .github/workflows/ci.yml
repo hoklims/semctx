@@ -947,6 +947,99 @@ jobs:
           fi
           bun scripts/check-installed-native-preview-selector.ts --replay-matrix "$consumer"
 
+  native-selector-real-plugin-linux-arm64:
+    needs: native-selector-lock
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: native-selector-lock-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/semctx-native-selector-lock/
+      - name: Acquire pinned hosts and prepare read-only inputs
+        env:
+          SELECTOR_LOCK_SHA256: ${{ needs.native-selector-lock.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = aarch64
+          input="$RUNNER_TEMP/semctx-plugin-input"
+          lock="$RUNNER_TEMP/semctx-native-selector-lock"
+          mkdir "$input" "$RUNNER_TEMP/semctx-plugin-receipts"
+          [[ "$SELECTOR_LOCK_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          printf '%s  %s\n' "$SELECTOR_LOCK_SHA256" "$lock/package-lock.json" | sha256sum --check
+          fetch() {
+            local url="$1" name="$2" integrity="$3"
+            curl --fail --silent --show-error --proto '=https' --connect-timeout 15 --max-time 120 --output "$input/$name" "$url"
+            test "$(openssl dgst -sha512 -binary "$input/$name" | openssl base64 -A)" = "$integrity"
+          }
+          fetch 'https://registry.npmjs.org/@openai/codex/-/codex-0.147.0-linux-arm64.tgz' codex.tgz 'SLC1JXw2TYfr/c3HhrJubyyLelq7vTOLWVmiThFA+z0+WgzCPmaseJ/kzDD3Gge/TO7fCnnj7UcPmC0d2c8XAg=='
+          fetch 'https://registry.npmjs.org/@anthropic-ai/claude-code-linux-arm64/-/claude-code-linux-arm64-2.1.229.tgz' claude.tgz 'YYQcKKmc13q2looQ3iho0ZUroFYhnUXTXx4hGljeVghXAU/4f4pPkLbRR8ICafc98iA/W0/SvKXxpcP1V48Jgg=='
+          curl --fail --silent --show-error --proto '=https' --connect-timeout 15 --max-time 120 --output "$input/bun.tgz" \
+            'https://registry.npmjs.org/@oven/bun-linux-aarch64/-/bun-linux-aarch64-1.4.3.tgz'
+          printf '%s  %s\n' '557e9d56871b316ccc56856995283e798839b2fcb21adeef39d6413b715633e1' "$input/bun.tgz" | sha256sum --check
+          curl --fail --silent --show-error --proto '=https' --connect-timeout 15 --max-time 120 --output "$input/node.tar.xz" \
+            'https://nodejs.org/dist/v22.12.0/node-v22.12.0-linux-arm64.tar.xz'
+          printf '%s  %s\n' '8cfd5a8b9afae5a2e0bd86b0148ca31d2589c0ea669c2d0b11c132e35d90ed68' "$input/node.tar.xz" | sha256sum --check
+          head=$(git rev-parse --verify HEAD)
+          printf '%s\n' "$head" > "$input/commit"
+          git archive --format=tar --output="$input/marketplace.tar" "$head" -- \
+            compatibility.json .agents/plugins/marketplace.json .claude-plugin/marketplace.json plugins/semctx-control plugins/claude-code packages/core/src/config-defaults-v1.json
+          cp packages/mcp-server/test/{codex,claude}-installed-native-witness.py "$input/"
+          docker pull --platform linux/arm64 'rust@sha256:7a5c6db0baa0e43a98d399abde801eab592df26b7fa6314897c9c8c451ee82f8'
+      - name: Install the exact lock and exercise both real hosts without network
+        run: |
+          set -euo pipefail
+          docker run --rm --pull never --platform linux/arm64 --network none \
+            --user "$(id -u):$(id -g)" -i \
+            -v "$RUNNER_TEMP/semctx-plugin-input:/input:ro" \
+            -v "$RUNNER_TEMP/semctx-native-selector-lock:/lock:ro" \
+            -v "$RUNNER_TEMP/semctx-plugin-receipts:/output" \
+            'rust@sha256:7a5c6db0baa0e43a98d399abde801eab592df26b7fa6314897c9c8c451ee82f8' bash -se <<'OFFLINE'
+          set -euo pipefail
+          test "$(uname -m)" = aarch64
+          test "$(ls /sys/class/net)" = lo
+          scratch=$(mktemp -d /tmp/semctx-plugin.XXXXXX)
+          mkdir -p "$scratch"/{home,consumer,codex,claude,reference}
+          export PATH=/usr/bin:/bin HOME="$scratch/home" npm_config_cache="$scratch/npm-cache"
+          test -z "$(command -v bun || true)"
+          cp -a /lock/. "$scratch/consumer/"
+          cd "$scratch/consumer"
+          tar -xJf /input/node.tar.xz -C "$scratch"
+          node_root="$scratch/node-v22.12.0-linux-arm64"
+          node="$node_root/bin/node"
+          npm="$node_root/lib/node_modules/npm/bin/npm-cli.js"
+          test "$("$node" --version)" = v22.12.0
+          test "$("$node" "$npm" --version)" = 10.9.0
+          "$node" "$npm" ci --offline --ignore-scripts --no-audit --no-fund
+          package="$PWD/node_modules/semctx-native-preview-linux-arm64"
+          test -x "$package/semctx"
+          test -x "$package/semctx-mcp"
+          test "$(readlink -f node_modules/.bin/semctx)" = "$PWD/node_modules/semctx-native-selector-preview/cli.mjs"
+          tar -xzf /input/codex.tgz -C "$scratch/codex"
+          tar -xzf /input/claude.tgz -C "$scratch/claude" package/claude
+          tar -xzf /input/bun.tgz -C "$scratch/reference" package/bin/bun
+          commit=$(cat /input/commit)
+          common=(--node "$node" --installed-native-package "$package" --marketplace-archive /input/marketplace.tar --source-commit "$commit")
+          python3 /input/codex-installed-native-witness.py \
+            --codex "$scratch/codex/package/vendor/aarch64-unknown-linux-musl/bin/codex" \
+            "${common[@]}" --out "$scratch/codex-proof"
+          python3 /input/claude-installed-native-witness.py \
+            --claude "$scratch/claude/package/claude" --reference-bun "$scratch/reference/package/bin/bun" \
+            "${common[@]}" --out "$scratch/claude-proof"
+          cp "$scratch/codex-proof/receipt.json" /output/codex.json
+          cp "$scratch/claude-proof/receipt.json" /output/claude.json
+          OFFLINE
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: native-selector-real-plugin-linux-arm64-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/semctx-plugin-receipts/
+          if-no-files-found: error
+          retention-days: 7
+
   semctx-required:
     name: semctx-required
     if: always()
