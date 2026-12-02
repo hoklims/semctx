@@ -13,11 +13,31 @@ pub fn read_sql_facts(root: &Path) -> Result<Value, InvalidRow> {
 }
 
 pub fn decode_sql_facts(snapshot: IndexHealthSnapshot) -> Result<Value, InvalidRow> {
-    decode_facts(snapshot, FactScope::Sql)
+    decode_sql_fact_rows(
+        snapshot.nodes,
+        snapshot.edges,
+        snapshot.evidence,
+        snapshot.claims,
+    )
+}
+
+pub fn decode_sql_fact_rows(
+    nodes: Vec<Row>,
+    edges: Vec<Row>,
+    evidence: Vec<Row>,
+    claims: Vec<Row>,
+) -> Result<Value, InvalidRow> {
+    decode_facts(nodes, edges, evidence, claims, FactScope::Sql)
 }
 
 pub fn decode_index_facts(snapshot: IndexHealthSnapshot) -> Result<Value, InvalidRow> {
-    decode_facts(snapshot, FactScope::Index)
+    decode_facts(
+        snapshot.nodes,
+        snapshot.edges,
+        snapshot.evidence,
+        snapshot.claims,
+        FactScope::Index,
+    )
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -84,14 +104,20 @@ impl FactScope {
     }
 }
 
-fn decode_facts(snapshot: IndexHealthSnapshot, scope: FactScope) -> Result<Value, InvalidRow> {
+fn decode_facts(
+    nodes: Vec<Row>,
+    edges: Vec<Row>,
+    evidence: Vec<Row>,
+    claims: Vec<Row>,
+    scope: FactScope,
+) -> Result<Value, InvalidRow> {
     Ok(json!({
         "graph":{
-            "nodes": snapshot.nodes.into_iter().map(|row| node(row, scope)).collect::<Result<Vec<_>, _>>()?,
-            "edges": snapshot.edges.into_iter().map(|row| edge(row, scope)).collect::<Result<Vec<_>, _>>()?,
+            "nodes": nodes.into_iter().map(|row| node(row, scope)).collect::<Result<Vec<_>, _>>()?,
+            "edges": edges.into_iter().map(|row| edge(row, scope)).collect::<Result<Vec<_>, _>>()?,
         },
-        "claims": snapshot.claims.into_iter().map(|row| claim(row, scope)).collect::<Result<Vec<_>, _>>()?,
-        "evidence": snapshot.evidence.into_iter().map(|row| evidence_record(row, scope)).collect::<Result<Vec<_>, _>>()?,
+        "claims": claims.into_iter().map(|row| claim(row, scope)).collect::<Result<Vec<_>, _>>()?,
+        "evidence": evidence.into_iter().map(|row| evidence_record(row, scope)).collect::<Result<Vec<_>, _>>()?,
     }))
 }
 

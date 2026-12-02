@@ -1,10 +1,10 @@
 mod sql_facts;
 
-pub use sql_facts::{decode_index_facts, decode_sql_facts, read_sql_facts};
+pub use sql_facts::{decode_index_facts, decode_sql_fact_rows, decode_sql_facts, read_sql_facts};
 
 use std::fs;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
@@ -56,7 +56,7 @@ pub fn read_checkpointed_index_health_snapshot(
     })
 }
 
-fn open_checkpointed_index(root: &Path) -> Result<Connection, ReadinessError> {
+pub fn checkpointed_database_path(root: &Path) -> Result<PathBuf, ReadinessError> {
     let workspace = root.join(".semctx");
     check_entry(&workspace, true).map_err(|_| ReadinessError::ConfigInvalid)?;
     check_entry(&workspace.join("context-packs"), true)
@@ -80,7 +80,12 @@ fn open_checkpointed_index(root: &Path) -> Result<Connection, ReadinessError> {
     if wal || shm || journal {
         return Err(ReadinessError::ActiveSidecars);
     }
-    let absolute = std::path::absolute(database).map_err(ReadinessError::Inspect)?;
+    Ok(database)
+}
+
+fn open_checkpointed_index(root: &Path) -> Result<Connection, ReadinessError> {
+    let absolute =
+        std::path::absolute(checkpointed_database_path(root)?).map_err(ReadinessError::Inspect)?;
     let mut uri = Url::from_file_path(absolute).map_err(|()| ReadinessError::InvalidDatabaseUri)?;
     uri.set_query(Some("immutable=1"));
     let connection = Connection::open_with_flags(

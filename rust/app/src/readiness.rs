@@ -98,7 +98,7 @@ impl WorkspaceState {
     }
 }
 
-fn ordinary_path(root: &Path) -> bool {
+pub(crate) fn ordinary_path(root: &Path) -> bool {
     !root.components().any(|component| match component {
         Component::ParentDir => true,
         Component::Prefix(prefix) => {

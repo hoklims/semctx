@@ -14,6 +14,7 @@ mod readiness;
 mod semantic_check;
 mod setup_native;
 mod status_budget;
+mod task_create;
 mod verify_clean;
 mod verify_preflight;
 
@@ -117,6 +118,10 @@ fn main() {
     if let Some(report) = impact_clean::run(&args) {
         println!("{report}");
         return;
+    }
+
+    if let Some(code) = task_create::run(&args) {
+        process::exit(code);
     }
 
     if let Some(outcome) = index_record::run(&args) {

@@ -2,7 +2,7 @@ use rusqlite::{
     Connection, OpenFlags, Transaction, TransactionBehavior, params, types::Value as SqlValue,
 };
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 use std::error::Error;
 use std::ffi::OsStr;
@@ -220,15 +220,25 @@ impl IndexGeneration {
     pub fn metadata(&self) -> &BTreeMap<String, String> {
         &self.contents.metadata
     }
+
+    pub fn raw_repository_rows(&self) -> io::Result<IndexRows> {
+        let contents = &self.contents;
+        Ok(IndexRows {
+            nodes: project_rows(&contents.nodes)?,
+            edges: project_rows(&contents.edges)?,
+            evidence: project_rows(&contents.evidence)?,
+            claims: project_rows(&contents.claims)?,
+        })
+    }
 }
 
 #[derive(PartialEq)]
 struct GenerationContents {
     metadata: BTreeMap<String, String>,
-    nodes: Vec<Vec<SqlValue>>,
-    edges: Vec<Vec<SqlValue>>,
-    evidence: Vec<Vec<SqlValue>>,
-    claims: Vec<Vec<SqlValue>>,
+    nodes: GenerationRows,
+    edges: GenerationRows,
+    evidence: GenerationRows,
+    claims: GenerationRows,
 }
 
 pub fn capture_index_generation(destination: &Path) -> Result<IndexGeneration, Box<dyn Error>> {
@@ -273,6 +283,42 @@ pub fn replace_index_generation(
     Ok(())
 }
 
+pub fn save_index_task_frame(
+    destination: &Path,
+    expected: &IndexGeneration,
+    frame: &Value,
+) -> Result<(), Box<dyn Error>> {
+    let id = frame["id"].as_str().ok_or("task frame identity absent")?;
+    let raw_task = frame["rawTask"].as_str().ok_or("task frame text absent")?;
+    let created_at = frame["createdAt"]
+        .as_str()
+        .ok_or("task frame timestamp absent")?;
+    let payload = serde_json::to_string(frame)?;
+    let path = existing_index_path(destination)?;
+    if path != expected.path {
+        return Err(io::Error::other("expected generation belongs to another index").into());
+    }
+    let mut db = open_index_writer(&path)?;
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    require_checkpointed_schema(&tx)?;
+    if generation_contents(&tx)? != expected.contents {
+        return Err(io::Error::other("index generation changed before saving task frame").into());
+    }
+    tx.execute(
+        "INSERT OR REPLACE INTO task_frames (id, raw_task, payload, created_at) VALUES (?1, ?2, ?3, ?4)",
+        params![id, raw_task, payload, created_at],
+    )?;
+    tx.commit()?;
+    Ok(())
+}
+
+pub struct IndexRows {
+    pub nodes: Vec<Map<String, Value>>,
+    pub edges: Vec<Map<String, Value>>,
+    pub evidence: Vec<Map<String, Value>>,
+    pub claims: Vec<Map<String, Value>>,
+}
+
 fn existing_index_path(destination: &Path) -> io::Result<PathBuf> {
     let (parent, name) = quiet_index_path(destination)?;
     if !fs::symlink_metadata(destination)?.is_file() {
@@ -292,7 +338,7 @@ fn generation_contents(db: &Connection) -> Result<GenerationContents, Box<dyn Er
         );
     }
     let nodes = generation_rows(db, "SELECT * FROM nodes ORDER BY id")?;
-    if nodes.is_empty() {
+    if nodes.rows.is_empty() {
         return Err(io::Error::other("index has no published generation").into());
     }
     Ok(GenerationContents {
@@ -304,13 +350,48 @@ fn generation_contents(db: &Connection) -> Result<GenerationContents, Box<dyn Er
     })
 }
 
-fn generation_rows(db: &Connection, sql: &str) -> rusqlite::Result<Vec<Vec<SqlValue>>> {
+#[derive(PartialEq)]
+struct GenerationRows {
+    columns: Vec<String>,
+    rows: Vec<Vec<SqlValue>>,
+}
+
+fn generation_rows(db: &Connection, sql: &str) -> rusqlite::Result<GenerationRows> {
     let mut statement = db.prepare(sql)?;
-    let columns = statement.column_count();
-    statement
+    let columns: Vec<_> = statement
+        .column_names()
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    let rows = statement
         .query_map([], |row| {
-            (0..columns).map(|column| row.get(column)).collect()
+            (0..columns.len()).map(|column| row.get(column)).collect()
         })?
+        .collect::<Result<_, _>>()?;
+    Ok(GenerationRows { columns, rows })
+}
+
+fn project_rows(facts: &GenerationRows) -> io::Result<Vec<Map<String, Value>>> {
+    facts
+        .rows
+        .iter()
+        .map(|row| {
+            facts
+                .columns
+                .iter()
+                .zip(row)
+                .map(|(column, cell)| {
+                    let value = match cell {
+                        SqlValue::Null => Value::Null,
+                        SqlValue::Integer(value) => Value::from(*value),
+                        SqlValue::Real(value) if value.is_finite() => Value::from(*value),
+                        SqlValue::Text(value) => Value::from(value.as_str()),
+                        _ => return Err(io::Error::other("unsupported indexed row value")),
+                    };
+                    Ok((column.clone(), value))
+                })
+                .collect()
+        })
         .collect()
 }
 
@@ -529,6 +610,49 @@ mod tests {
         assert_eq!(directory.path().read_dir()?.count(), 1);
         write_initial_index(&database, &replacement_fixture()?[0])?;
         assert_ne!(fs::read(&database)?, original);
+        Ok(())
+    }
+
+    #[test]
+    fn task_frame_upsert_preserves_index_and_refuses_a_stale_generation()
+    -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("semctx.db");
+        let snapshots = replacement_fixture()?;
+        write_fresh_index(&path, &snapshots[0])?;
+        let db = Connection::open(&path)?;
+        let initial = visible_index(&db)?;
+        let generation = capture_index_generation(&path)?;
+        let raw = generation.raw_repository_rows()?;
+        assert_eq!(json!(raw.nodes), initial["rows"]["nodes"]);
+        assert_eq!(json!(raw.edges), initial["rows"]["edges"]);
+        assert_eq!(json!(raw.evidence), initial["rows"]["evidence"]);
+        let mut frame = json!({"id":"task:a","rawTask":"task","mode":"audit","createdAt":"2026-01-01T10:00:00.000Z"});
+        save_index_task_frame(&path, &generation, &frame)?;
+        frame["mode"] = json!("bugfix");
+        save_index_task_frame(&path, &generation, &frame)?;
+        let recorded = query(
+            &db,
+            "SELECT id,raw_task,payload,created_at FROM task_frames",
+        )?;
+        assert_eq!(
+            recorded,
+            vec![json!({
+                "id": "task:a", "raw_task": "task",
+                "payload": frame.to_string(), "created_at": frame["createdAt"],
+            })]
+        );
+        assert_eq!(visible_index(&db)?, initial);
+        db.execute_batch("UPDATE nodes SET name = 'another generation';")?;
+        frame["mode"] = json!("security");
+        assert!(save_index_task_frame(&path, &generation, &frame).is_err());
+        assert_eq!(
+            query(
+                &db,
+                "SELECT id,raw_task,payload,created_at FROM task_frames"
+            )?,
+            recorded
+        );
         Ok(())
     }
 
