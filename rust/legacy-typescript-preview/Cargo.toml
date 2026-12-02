@@ -14,7 +14,7 @@ required-features = ["embedded-legacy-typescript"]
 [dependencies]
 rquickjs = { version = "=0.11.0", default-features = false, features = ["std", "loader"], optional = true }
 sha2 = "=0.10.9"
-serde_json = { version = "=1.0.154", optional = true }
+serde_json = { version = "=1.0.151", optional = true }
 semctx-git-observation = { path = "../git-observation", optional = true }
 
 [target.'cfg(unix)'.dependencies]
