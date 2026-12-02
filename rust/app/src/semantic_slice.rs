@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 
 use crate::semantic_check::{compare_semantic_text, relation_kind, valid_status};
 
+pub(crate) mod refinement;
 pub(crate) mod source_tree;
 pub(crate) mod trace;
 pub(crate) mod verify;

@@ -15,6 +15,7 @@ pub(crate) mod cli_compatibility;
 pub(crate) mod control_explain;
 pub(crate) mod control_graph;
 pub(crate) mod control_trace;
+pub(crate) mod control_traversal;
 
 use semctx_mcp_root::{RepositoryRootResolver, RootError, optional_process_root};
 use semctx_mcp_stdio::Cancellation;
@@ -57,6 +58,7 @@ fn serve_stdio() -> io::Result<()> {
                 "semctx_control_explain_why" => Tool::ControlExplain,
                 "semctx_control_trace" => Tool::ControlTrace,
                 "semctx_control_graph" => Tool::ControlGraph,
+                "semctx_control_traversal" => Tool::ControlTraversal,
                 "semctx_cli_compatibility" => Tool::CliCompatibility,
                 "semctx_index_health" => Tool::IndexHealth,
                 "semctx_inspect" => Tool::Inspect,
@@ -84,6 +86,7 @@ enum Tool {
     ControlExplain,
     ControlTrace,
     ControlGraph,
+    ControlTraversal,
     IndexHealth,
     Inspect,
     PrepareTask,
@@ -114,6 +117,7 @@ fn call(
     };
     if !input_within_public_budget(arguments)
         || (tool == Tool::ControlTrace && !control_trace::valid_arguments(arguments))
+        || (tool == Tool::ControlTraversal && !control_traversal::valid_request(arguments))
         || (tool == Tool::ControlExplain && !control_explain::valid_arguments(arguments))
         || (tool == Tool::IndexHealth && !valid_health_arguments(arguments))
         || (tool == Tool::Inspect && !valid_inspect_arguments(arguments))
@@ -225,7 +229,7 @@ fn call(
     }
     if matches!(
         tool,
-        Tool::ControlExplain | Tool::ControlTrace | Tool::ControlGraph
+        Tool::ControlExplain | Tool::ControlTrace | Tool::ControlGraph | Tool::ControlTraversal
     ) {
         let request = [
             "sourceId",
@@ -243,6 +247,7 @@ fn call(
         .collect::<serde_json::Map<String, Value>>();
         let operation = match tool {
             Tool::ControlTrace => "preview_control_trace",
+            Tool::ControlTraversal => "preview_control_traversal",
             Tool::ControlGraph => "preview_control_graph",
             _ => "preview_control_explain",
         };

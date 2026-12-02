@@ -53,13 +53,35 @@ pub(super) struct AuthoredSqlBinding {
     capture: Value,
     reconstructed: semctx_sql_index::PreparedIndex,
     rows: Value,
+    stale: Option<Value>,
 }
 
 impl AuthoredSqlBinding {
+    pub(super) fn head(&self) -> Option<&str> {
+        self.git.0["headCommit"].as_str()
+    }
+
     pub(super) fn read(
         root: &Path,
         inputs: &super::source_tree::ModelInputs,
         versioned: &Value,
+    ) -> Option<Self> {
+        Self::observe(root, inputs, versioned, false)
+    }
+
+    pub(super) fn read_for_query(
+        root: &Path,
+        inputs: &super::source_tree::ModelInputs,
+        versioned: &Value,
+    ) -> Option<Self> {
+        Self::observe(root, inputs, versioned, true)
+    }
+
+    fn observe(
+        root: &Path,
+        inputs: &super::source_tree::ModelInputs,
+        versioned: &Value,
+        allow_head_mismatch: bool,
     ) -> Option<Self> {
         if !baseline_missing(root) {
             return None;
@@ -114,13 +136,28 @@ impl AuthoredSqlBinding {
         if git.0["headCommit"] != reconstructed.seal["indexedHeadCommit"] {
             return None;
         }
-        let rows = index_record::check_rebuilt_index(root, &reconstructed).ok()?;
+        let (rows, stale) = match index_record::check_rebuilt_index(root, &reconstructed) {
+            Ok(rows) => (rows, None),
+            Err(_) if allow_head_mismatch => {
+                let status = index_read::authored_query_status(root, &reconstructed, &git.0)?;
+                if status["verdict"] != "STALE" || status["reasons"] != json!(["HEAD_MISMATCH"]) {
+                    return None;
+                }
+                (Value::Null, Some(status))
+            }
+            Err(_) => return None,
+        };
         Some(Self {
             git,
             capture,
             reconstructed,
             rows,
+            stale,
         })
+    }
+
+    pub(super) fn stale_status(&self) -> Option<&Value> {
+        self.stale.as_ref()
     }
 
     pub(super) fn into_facts(self) -> (Value, Value) {
@@ -133,10 +170,19 @@ impl AuthoredSqlBinding {
             .as_ref()
             == Some(&self.git)
             && semctx_sql_index::capture(root).ok().as_ref() == Some(&self.capture)
-            && index_record::check_rebuilt_index(root, &self.reconstructed)
-                .ok()
-                .as_ref()
-                == Some(&self.rows)
+            && match &self.stale {
+                Some(status) => {
+                    index_read::authored_query_status(root, &self.reconstructed, &self.git.0)
+                        .as_ref()
+                        == Some(status)
+                }
+                None => {
+                    index_record::check_rebuilt_index(root, &self.reconstructed)
+                        .ok()
+                        .as_ref()
+                        == Some(&self.rows)
+                }
+            }
             && baseline_missing(root)
     }
 }
@@ -147,7 +193,12 @@ fn baseline_missing(root: &Path) -> bool {
         .is_err_and(|error| error.kind() == ErrorKind::NotFound)
 }
 
-fn require_committed_source(root: &Path, head: &str, path: &str, source: &str) -> Option<()> {
+pub(super) fn require_committed_source(
+    root: &Path,
+    head: &str,
+    path: &str,
+    source: &str,
+) -> Option<()> {
     let output = semctx_git_observation::git_object_output(
         root,
         &[

@@ -243,6 +243,14 @@ fn valid_entry_name(name: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
 }
 
+pub(super) fn read_root_artifact(root: &Path, name: &str) -> Option<String> {
+    if !valid_entry_name(name) {
+        return None;
+    }
+    let directory = Directory::root(root).ok()?;
+    read_source(&directory, name, &mut { MAX_SOURCE_BYTES })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

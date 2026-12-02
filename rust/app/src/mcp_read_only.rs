@@ -25,6 +25,9 @@ pub(crate) fn preview_worker(operation: &OsStr, root: &Path, request: &OsStr) ->
         }
         match operation.to_str()? {
             "preview_control_graph" => crate::mcp_dispatch::control_graph::report(root),
+            "preview_control_traversal" => {
+                crate::mcp_dispatch::control_traversal::report(root, &request)
+            }
             "preview_control_trace" => crate::mcp_dispatch::control_trace::report(root, &request),
             "preview_control_explain" => {
                 crate::mcp_dispatch::control_explain::report(root, &request)

@@ -389,6 +389,16 @@ fn assess_checkpointed_index(
     Ok((seal, plane))
 }
 
+pub(crate) fn authored_query_status(
+    root: &Path,
+    expected: &semctx_sql_index::PreparedIndex,
+    git: &Value,
+) -> Option<Value> {
+    let (snapshot, indexed) = read_index(root).ok()?;
+    let (seal, _) = assess_checkpointed_index(snapshot, indexed, expected, git).ok()?;
+    status_report(seal).ok()
+}
+
 fn status_report(seal: Value) -> Result<Value, Failure> {
     let short_head = |key| -> Result<&str, Failure> {
         let head = seal[key].as_str().ok_or("expected observed head")?;
