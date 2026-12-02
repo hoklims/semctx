@@ -243,7 +243,13 @@ fn control_reads_match_indexed_and_refused_bun_envelopes_without_writes() {
         "goal goal.fixture.rationale\n  statement: Keep account identity\n  appliesAtLevel: 2\n",
     )
     .unwrap();
-    git(&["add", "-f", ".gitignore", ".semctx/config.json", goal_file]);
+    git(&[
+        "add",
+        "-f",
+        ".gitignore",
+        ".semctx/config.json",
+        ".semctx/semantic",
+    ]);
     git(&["commit", "-qm", "author the bounded goal"]);
     let indexed = reference(&["index", "--json"]);
     assert!(indexed.status.success(), "{indexed:?}");
