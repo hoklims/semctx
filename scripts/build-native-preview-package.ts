@@ -34,7 +34,9 @@ const manifest = {
 };
 
 function packagePreview(output: string, rustTarget: string, options: { typescriptSdk?: string; pythonPreview: string | undefined }): void {
-  if (options.pythonPreview && process.platform === "win32") throw new Error("PYTHON_INDEX_PREVIEW_UNSUPPORTED_PLATFORM");
+  if (options.pythonPreview === "--python-index-first-record-preview" && process.platform === "win32") {
+    throw new Error("PYTHON_INDEX_PREVIEW_UNSUPPORTED_PLATFORM");
+  }
   if (existsSync(output)) throw new Error("output already exists");
   const staging = mkdtempSync(join(dirname(output), ".semctx-native-package-"));
   const packageDirectory = join(staging, "package");

@@ -25,7 +25,10 @@ const nativeTarget = /^(?:x86_64|aarch64)(?:-apple-darwin|-pc-windows-msvc|-unkn
 if (!requestedOutput || (targetArgs.length > 0 && !nativeTarget.test(target ?? ""))) {
   throw new Error("usage: bun scripts/build-native-mcp-preview.ts [--hybrid-cli | --native-cli | --native] <new-directory> [--target rust-triple with --native] [--python-index-preview | --python-index-first-record-preview with --native]");
 }
-if (pinnedPython && (process.platform === "win32" || target?.endsWith("-windows-msvc"))) {
+const windowsBuild = process.platform === "win32" || target?.endsWith("-windows-msvc");
+const windowsPlainPython = pythonFeature === "python-index-preview" && process.platform === "win32"
+  && process.arch === "x64" && (target === undefined || target === "x86_64-pc-windows-msvc");
+if (pinnedPython && windowsBuild && !windowsPlainPython) {
   throw new Error("PYTHON_INDEX_PREVIEW_UNSUPPORTED_PLATFORM");
 }
 const output = resolve(requestedOutput);

@@ -2,13 +2,13 @@ import { Database } from "bun:sqlite";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { cargoExecutable, preparePinnedPythonAssets, runPinnedPythonBuild } from "./native-python-assets";
 
-assert.equal(process.argv.length, 2, "usage: bun scripts/prove-native-python-index.ts");
+const [installedCli, ...extra] = process.argv.slice(2);
+assert(extra.length === 0 && (installedCli === undefined || isAbsolute(installedCli)),
+  "usage: bun scripts/prove-native-python-index.ts [absolute-installed-cli]");
 const source = resolve(import.meta.dir, "..");
-const host = /^host: ([\w-]+)$/mu.exec(runPinnedPythonBuild(["rustc", "-vV"], source))?.[1];
-assert(host !== undefined, "expected Rust host target");
 const scratch = realpathSync(mkdtempSync(join(tmpdir(), "semctx-native-python-proof-")));
 const root = join(scratch, "repository");
 const workspace = join(root, ".semctx");
@@ -17,14 +17,20 @@ const cargoTarget = join(scratch, "target");
 const manifest = "rust/app/Cargo.toml";
 const features = "native-only,python-index-preview";
 
-try {
+function buildNativeCli(): string {
+  const host = /^host: ([\w-]+)$/mu.exec(runPinnedPythonBuild(["rustc", "-vV"], source))?.[1];
+  assert(host !== undefined, "expected Rust host target");
   const producer = preparePinnedPythonAssets(source, scratch, manifest, features, host);
   const buildJson = runPinnedPythonBuild([
     "cargo", "build", "--locked", "--release", "--manifest-path", manifest,
     "--features", features, "--target", host, "--target-dir", cargoTarget,
     "--bin", "semctx", "--message-format=json-render-diagnostics",
   ], source, { ...process.env, SEMCTX_PINNED_LEZER_BUILD_INPUT: producer.input });
-  const native = cargoExecutable(buildJson, producer.packageId, "semctx", "bin");
+  return cargoExecutable(buildJson, producer.packageId, "semctx", "bin");
+}
+
+try {
+  const native = installedCli === undefined ? buildNativeCli() : realpathSync(installedCli);
   const git = Bun.which("git");
   assert(git !== null);
   const gitPath = process.platform === "win32" ? dirname(git) : join(scratch, "git-bin");
@@ -67,7 +73,9 @@ try {
     } finally { index.close(); }
   }
   function assertRecordRefusal() {
-    assert.match(runNative("index", 1, "--record").stderr, /PYTHON_INDEX_PREVIEW_REFUSED.*verification recording/u);
+    const refusal = runNative("index", 1, "--record");
+    assert.equal(refusal.stdout, "");
+    assert.match(refusal.stderr, /PYTHON_INDEX_PREVIEW_REFUSED.*verification recording/u);
   }
   function referenceRead(command: string, code: number) {
     return observe([process.execPath, join(source, "apps/cli/src/index.ts"), command, "--json"], code,

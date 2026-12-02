@@ -335,10 +335,9 @@ jobs:
           python_preview_flags=()
           if [ "$RUNNER_OS" = Windows ]; then
             refused="$RUNNER_TEMP/semctx-unsupported-python-index-preview"
-            if refusal=$(bun scripts/build-native-preview-package.ts "$refused" --python-index-preview 2>&1); then exit 1; fi
-            [[ "$refusal" == *PYTHON_INDEX_PREVIEW_UNSUPPORTED_PLATFORM* && ! -e "$refused" ]]
             if refusal=$(bun scripts/build-native-preview-package.ts "$refused" --python-index-first-record-preview 2>&1); then exit 1; fi
             [[ "$refusal" == *PYTHON_INDEX_PREVIEW_UNSUPPORTED_PLATFORM* && ! -e "$refused" ]]
+            python_preview_flags+=(--python-index-preview)
           else
             python_preview_flags+=(--python-index-first-record-preview)
           fi
@@ -367,6 +366,8 @@ jobs:
             bun rust/app/tests/python-multihunk-verify-witness.ts "$native_cli" staged
             bun rust/app/tests/python-two-file-verify-witness.ts "$native_cli" unstaged
             bun rust/app/tests/python-two-file-verify-witness.ts "$native_cli" staged
+          else
+            bun scripts/prove-native-python-index.ts "$native_cli"
           fi
           bun packages/mcp-server/test/mcp-setup-confirm-witness.ts "$native_cli"
           if [ "$RUNNER_OS" != Windows ]; then
