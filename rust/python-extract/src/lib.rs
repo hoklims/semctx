@@ -39,7 +39,7 @@ impl fmt::Display for ReferenceRequired {
             Self::RuntimeImport => "runtime import outside supported slice",
             Self::Nesting => "nesting outside supported slice",
             Self::GraphMarker => "graph marker outside supported slice",
-            Self::GraphMarkerConflict => "conflicting Python invariant statements",
+            Self::GraphMarkerConflict => "conflicting Python marker statements",
             Self::GraphImportCollision => "import identity collision",
         })
     }

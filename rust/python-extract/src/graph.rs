@@ -69,25 +69,26 @@ fn graph_facts(
 
     let extracted = extract_with_policy(&sources, policy)?;
     let extraction = extracted.facts;
-    let mut invariant_statements = HashMap::new();
-    for marker in extraction.symbols.iter().flat_map(|symbol| &symbol.markers) {
-        if marker.tag == "tag" {
-            continue;
-        }
-        let statement = marker
-            .statement
-            .as_deref()
-            .filter(|_| {
-                policy == ExtractionPolicy::ReadOnlyPreview
-                    && marker.tag == "invariant"
-                    && canonical_slug(&marker.slug)
-            })
-            .ok_or(ReferenceRequired::GraphMarker)?;
-        if invariant_statements
-            .insert(marker.slug.as_str(), statement)
-            .is_some_and(|prior| prior != statement)
-        {
-            return Err(ReferenceRequired::GraphMarkerConflict);
+    let mut marker_statements = HashMap::new();
+    for symbol in &extraction.symbols {
+        let mut has_context = false;
+        for marker in symbol.markers.iter().filter(|marker| marker.tag != "tag") {
+            if policy != ExtractionPolicy::ReadOnlyPreview || !canonical_slug(&marker.slug) {
+                return Err(ReferenceRequired::GraphMarker);
+            }
+            match (marker.tag.as_str(), marker.statement.as_deref()) {
+                ("boundedContext", None) if !has_context => has_context = true,
+                ("capability" | "invariant", Some(statement)) => {
+                    let key = (marker.tag.as_str(), marker.slug.as_str());
+                    if marker_statements
+                        .insert(key, statement)
+                        .is_some_and(|prior| prior != statement)
+                    {
+                        return Err(ReferenceRequired::GraphMarkerConflict);
+                    }
+                }
+                _ => return Err(ReferenceRequired::GraphMarker),
+            }
         }
     }
 
@@ -157,25 +158,39 @@ fn graph_facts(
         } else {
             json!({"scope": symbol.scope.join(".")})
         };
-        draft.push(
-            path,
-            json!({
-                "factType": "node", "id": id, "kind": symbol_kind(symbol.kind), "name": symbol.name,
-                "filePath": path, "evidence": evidence, "tags": tags, "metadata": metadata
-            }),
-        );
-        draft.edge(path, "declares", &owner.id, id, &evidence, json!({}));
-        for marker in symbol
+        let mut declaration = json!({
+            "factType": "node", "id": id, "kind": symbol_kind(symbol.kind), "name": symbol.name,
+            "filePath": path, "evidence": evidence, "tags": tags, "metadata": metadata
+        });
+        if let Some(context) = symbol
             .markers
             .iter()
-            .filter(|marker| marker.tag == "invariant")
+            .find(|marker| marker.tag == "boundedContext")
         {
-            let invariant = format!("inv:{}", marker.slug);
-            draft.push(path, json!({
-                "factType": "node", "id": invariant, "kind": "invariant", "name": marker.slug,
-                "evidence": evidence, "tags": ["from-code"], "metadata": {"statement": marker.statement}
-            }));
-            draft.edge(path, "constrained_by", id, &invariant, &evidence, json!({}));
+            declaration["boundedContext"] = json!(context.slug);
+        }
+        draft.push(path, declaration);
+        draft.edge(path, "declares", &owner.id, id, &evidence, json!({}));
+        for marker in &symbol.markers {
+            let (prefix, kind, relation) = match marker.tag.as_str() {
+                "capability" => ("cap", "capability", "implements_capability"),
+                "invariant" => ("inv", "invariant", "constrained_by"),
+                "boundedContext" => ("bc", "bounded_context", "belongs_to"),
+                _ => continue,
+            };
+            let marker_id = format!("{prefix}:{}", marker.slug);
+            let (tags, metadata) = match &marker.statement {
+                Some(statement) => (json!(["from-code"]), json!({"statement": statement})),
+                None => (json!([]), json!({})),
+            };
+            draft.push(
+                path,
+                json!({
+                    "factType": "node", "id": marker_id, "kind": kind, "name": marker.slug,
+                    "evidence": evidence, "tags": tags, "metadata": metadata
+                }),
+            );
+            draft.edge(path, relation, id, &marker_id, &evidence, json!({}));
         }
     }
 

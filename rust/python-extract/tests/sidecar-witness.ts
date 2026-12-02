@@ -153,11 +153,75 @@ try {
   assert.equal(conflict.exitCode, 1);
   assert.match(conflict.stderr.toString(), /^Error: GraphMarkerConflict\s*$/u);
   rmSync(join(root, "conflicting_invariant.py"));
-  write("unsupported_marker.py", "# @capability outside-slice: preserve state\ndef unrelated(): pass\n");
+  write("unsupported_marker.py", "# @contract outside-slice: preserve state\ndef unrelated(): pass\n");
   const outsideMarker = runNative();
   assert.equal(outsideMarker.exitCode, 1);
   assert.match(outsideMarker.stderr.toString(), /^Error: GraphMarker\s*$/u);
   rmSync(join(root, "unsupported_marker.py"));
+
+  write("capability_context.py", "class Billing:\n    # @tag critical @tag audit\n    # @boundedContext billing\n    # @capability collect-payment: Collect payment 💳\n    # @invariant collect-payment: Keep the ledger balanced\n    def settle(self):\n        return 1\n");
+  write("tests/test_billing.py", "# @boundedContext billing\ndef test_settle(): pass\n");
+  git(["add", "-f", "capability_context.py", "tests/test_billing.py"]);
+  git(["-c", "user.email=fixture@example.test", "-c", "user.name=Fixture", "commit", "-qm", "named capability and context"]);
+  const markers = checkParity();
+  const markerPath = "capability_context.py";
+  const markerBatch = markers.factBatches.find((batch) => batch.scope.selectedPaths[0] === markerPath);
+  assert.ok(markerBatch);
+  const markerEvidence = [{ filePath: markerPath, startLine: 6, endLine: 7, sourceKind: "code" }];
+  const markedSymbol = markerBatch.facts.find((fact) => fact.factType === "node" && fact.id === "sym:function:capability_context.py:Billing.settle");
+  assert.ok(markedSymbol && markedSymbol.factType === "node");
+  assert.deepEqual(markedSymbol.tags, ["audit", "critical"]);
+  assert.deepEqual(markedSymbol.metadata, { scope: "Billing" });
+  assert.equal(markedSymbol.boundedContext, "billing");
+  for (const [id, tags, metadata, relation] of [
+    ["cap:collect-payment", ["from-code"], { statement: "Collect payment 💳" }, "implements_capability"],
+    ["bc:billing", [], {}, "belongs_to"],
+    ["inv:collect-payment", ["from-code"], { statement: "Keep the ledger balanced" }, "constrained_by"],
+  ] as const) {
+    const node = markerBatch.facts.find((fact) => fact.factType === "node" && fact.id === id);
+    assert.ok(node && node.factType === "node");
+    assert.equal(node.filePath, undefined);
+    assert.deepEqual(node.tags, tags);
+    assert.deepEqual(node.metadata, metadata);
+    assert.deepEqual(node.evidence, markerEvidence);
+    const edge = markerBatch.facts.find((fact) => fact.factType === "edge" && fact.kind === relation && fact.to === id);
+    assert.ok(edge && edge.factType === "edge");
+    assert.equal(edge.from, markedSymbol.id);
+    assert.equal(edge.provenance, undefined);
+    assert.deepEqual(edge.evidence, markerEvidence);
+  }
+  const testBatch = markers.factBatches.find((batch) => batch.scope.selectedPaths[0] === "tests/test_billing.py");
+  assert.ok(testBatch?.facts.some((fact) => fact.factType === "node" && fact.id === "bc:billing" &&
+    fact.evidence.some((evidence) => evidence.sourceKind === "test")));
+  const markerProfiles = markers.capabilityProfiles.filter((profile) => profile.scope.selectedPaths[0] === markerPath);
+  assert.ok(markerProfiles.some((profile) => profile.factKind === "capability") && markerProfiles.some((profile) => profile.factKind === "bounded_context"));
+  assert.ok(markerProfiles.every((profile) => !profile.negativeEvidenceEligible));
+
+  write("conflicting_capability.py", "# @capability collect-payment: Discard payment\ndef conflicting(): pass\n");
+  const markerConfig = loadConfig(root);
+  const conflicting = analyzePlaneARuntime(markerConfig, discoverRepository(markerConfig)).sidecar.factBatches
+    .flatMap((batch) => batch.facts)
+    .filter((fact) => fact.factType === "node" && fact.id === "cap:collect-payment");
+  assert.equal(conflicting.length, 2);
+  assert.ok(conflicting.every((fact) => fact.factType === "node" && fact.metadata.statement === undefined &&
+    fact.tags.includes("statement-divergent")));
+  const conflictingRun = runNative();
+  assert.equal(conflictingRun.exitCode, 1);
+  assert.match(conflictingRun.stderr.toString(), /^Error: GraphMarkerConflict\s*$/u);
+  rmSync(join(root, "conflicting_capability.py"));
+
+  for (const [path, content] of [
+    ["multiple_contexts.py", "# @boundedContext billing\n# @boundedContext shipping\ndef multiple(): pass\n"],
+    ["context_statement.py", "# @boundedContext billing: unsupported statement\ndef annotated(): pass\n"],
+    ["noncanonical_context.py", "# @boundedContext Billing_Region\ndef alias(): pass\n"],
+    ["capability_without_statement.py", "# @capability collect-payment\ndef empty_statement(): pass\n"],
+  ] as const) {
+    write(path, content);
+    const refused = runNative();
+    assert.equal(refused.exitCode, 1, path);
+    assert.match(refused.stderr.toString(), /^Error: GraphMarker\s*$/u);
+    rmSync(join(root, path));
+  }
 
   write("terminal_open.py", "from external import *\r\ndef retained(): return 1\r\ndef truncated(\r\n");
   write("pep695.py", "type Alias[T] = list[T]\ndef selected[T](value: T) -> T:\n    return value\n");
