@@ -399,7 +399,7 @@ pub(crate) fn authored_query_status(
     status_report(seal).ok()
 }
 
-fn status_report(seal: Value) -> Result<Value, Failure> {
+pub(crate) fn status_report(seal: Value) -> Result<Value, Failure> {
     let short_head = |key| -> Result<&str, Failure> {
         let head = seal[key].as_str().ok_or("expected observed head")?;
         Ok(if head.len() == 40 { &head[..12] } else { head })

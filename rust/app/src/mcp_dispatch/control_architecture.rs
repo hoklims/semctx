@@ -96,7 +96,7 @@ pub(crate) fn report(root: &Path, arguments: &Value) -> Option<Value> {
     Some(envelope)
 }
 
-fn target(value: &Value) -> Option<Value> {
+pub(super) fn target(value: &Value) -> Option<Value> {
     if value.as_object()?.len() != 5 {
         return None;
     }

@@ -48,6 +48,40 @@ pub(crate) fn report(root: &Path, raw_id: &str) -> Option<Value> {
     (binding.still_matches(root) && observed.still_matches(root)).then_some(report)
 }
 
+pub(crate) struct PlanningObservation {
+    pub(crate) change_id: String,
+    pub(crate) evidence: Value,
+    pub(crate) rows: Value,
+    pub(crate) status: Value,
+}
+
+pub(crate) fn planning_observation(root: &Path) -> Option<PlanningObservation> {
+    let observed = ObservedModel::read(root).ok()?;
+    let change_id = observed.active_change()?["id"].as_str()?.to_owned();
+    let (versioned, evidence) = admitted_semantics(&observed, &change_id)?;
+    if evidence["provenance"] != "author" {
+        return None;
+    }
+    let binding = AuthoredSqlBinding::read_for_query(root, &observed.inputs, &versioned)?;
+    if !binding.still_matches(root) || !observed.still_matches(root) {
+        return None;
+    }
+    let stale = binding.stale_status().cloned();
+    let stale_rows = stale.as_ref().map(|_| binding.reconstructed.rows.clone());
+
+    let (rows, seal) = binding.into_facts();
+    let status = match stale {
+        Some(status) => status,
+        None => index_read::status_report(seal).ok()?,
+    };
+    Some(PlanningObservation {
+        change_id,
+        evidence,
+        rows: stale_rows.unwrap_or(rows),
+        status,
+    })
+}
+
 pub(super) struct AuthoredSqlBinding {
     git: (Value, Vec<u8>),
     capture: Value,

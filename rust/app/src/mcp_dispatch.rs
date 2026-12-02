@@ -18,6 +18,7 @@ pub(crate) mod control_explain;
 pub(crate) mod control_explorer;
 pub(crate) mod control_graph;
 pub(crate) mod control_impact;
+pub(crate) mod control_plan;
 pub(crate) mod control_trace;
 pub(crate) mod control_traversal;
 
@@ -62,6 +63,7 @@ fn serve_stdio() -> io::Result<()> {
                 "semctx_control_explain_why" => Tool::ControlExplain,
                 "semctx_control_trace" => Tool::ControlTrace,
                 "semctx_control_graph" => Tool::ControlGraph,
+                "semctx_control_plan" => Tool::ControlPlan,
                 "semctx_control_explorer" => Tool::ControlExplorer,
                 "semctx_control_impact" => Tool::ControlImpact,
                 "semctx_control_compare_architecture" => Tool::ControlArchitecture,
@@ -94,6 +96,7 @@ enum Tool {
     ControlExplain,
     ControlTrace,
     ControlGraph,
+    ControlPlan,
     ControlExplorer,
     ControlImpact,
     ControlArchitecture,
@@ -130,6 +133,7 @@ fn call(
     if !input_within_public_budget(arguments)
         || (tool == Tool::ControlTrace && !control_trace::valid_arguments(arguments))
         || (tool == Tool::ControlArchitecture && !control_architecture::valid_target(arguments))
+        || (tool == Tool::ControlPlan && !control_plan::valid_arguments(arguments))
         || (tool == Tool::ControlExplorer && !control_explorer::valid_arguments(arguments))
         || (tool == Tool::ControlImpact && !control_impact::valid_arguments(arguments))
         || (tool == Tool::ControlCoverage && !control_coverage::valid_request(arguments))
@@ -248,6 +252,7 @@ fn call(
         Tool::ControlExplain
             | Tool::ControlTrace
             | Tool::ControlGraph
+            | Tool::ControlPlan
             | Tool::ControlExplorer
             | Tool::ControlImpact
             | Tool::ControlArchitecture
@@ -257,6 +262,8 @@ fn call(
         let request = [
             "sourceId",
             "sourceIds",
+            "changeId",
+            "delta",
             "maxNodes",
             "maxEdges",
             "maxDepth",
@@ -279,6 +286,7 @@ fn call(
             Tool::ControlTraversal => "preview_control_traversal",
             Tool::ControlCoverage => "preview_control_coverage",
             Tool::ControlGraph => "preview_control_graph",
+            Tool::ControlPlan => "preview_control_plan",
             Tool::ControlExplorer => "preview_control_explorer",
             Tool::ControlImpact => "preview_control_impact",
             Tool::ControlArchitecture => "preview_control_architecture",
@@ -304,6 +312,9 @@ fn call(
                 }
                 Some("CONFIG_INVALID") => {
                     error_result("CONFIG_INVALID", "Semctx configuration is invalid")
+                }
+                Some("INVALID_TASK_INPUT") => {
+                    error_result("INVALID_TASK_INPUT", "Tool input is invalid")
                 }
                 Some("CONTROL_INPUTS_UNSAFE") => {
                     error_result("CONTROL_INPUTS_UNSAFE", "Control inputs are unsafe")
