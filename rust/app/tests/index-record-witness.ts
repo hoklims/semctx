@@ -84,6 +84,7 @@ for (const initialized of [false, true]) {
       cwd: root, stdout: "pipe", stderr: "pipe",
     });
     assert.equal(init.exitCode, 0, init.stderr.toString());
+    writeFileSync(join(root, ".gitignore"), ".semctx/\n");
     runGit("add", ".gitignore");
     runGit("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "--allow-empty", "-qm", "initialize");
     if (initialized) copyFileSync(database, pristine);
@@ -198,5 +199,118 @@ for (const initialized of [false, true]) {
     console.log(JSON.stringify({ initialized, verdict: verification.report.verdict, metadata: nativeIndex.metadata.length }));
   } finally {
     rmSync(temporary, { recursive: true, force: true });
+  }
+}
+
+if (process.platform !== "win32") {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "semctx-deprecated-mdx-record-")));
+  const bin = join(root, ".git-only");
+  const document = join(root, "old.mdx");
+  const source = "---\nstatus: deprecated\n---\n# Old guide\n<Note />\n";
+  const config = join(root, ".semctx", "config.json");
+  const database = join(root, ".semctx", "semctx.db");
+  const state = join(root, ".semctx", "verification-state.json");
+  const launch = (executable: string, args: string[], env: Record<string, string | undefined> = {}) =>
+    Bun.spawnSync([executable, ...args], { cwd: root, env: { ...process.env, NO_COLOR: "1", ...env },
+      stdout: "pipe", stderr: "pipe", timeout: 30_000 });
+  const runGit = (...args: string[]) => assert.equal(launch(git, args).exitCode, 0);
+  const native = (...args: string[]) => launch(binary, args, { PATH: bin });
+  const recordArgs = ["index", "--record", "--json"];
+  const reads = [["status", "--json"], ["index-health", "--json"], ["verify", "diff", "--json"]];
+  try {
+    assert.equal(Bun.version, "1.4.3");
+    runGit("init", "-q");
+    runGit("config", "core.autocrlf", "false");
+    mkdirSync(bin);
+    symlinkSync(git, join(bin, "git"));
+    assert.equal(Bun.which("bun", { PATH: bin }), null);
+    writeFileSync(join(root, ".gitignore"), ".semctx/\n.git-only/\n");
+    writeFileSync(document, source);
+    runGit("add", "--force", ".gitignore", "old.mdx");
+    runGit("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-qm", "docs");
+    const init = launch(process.execPath, [originalCli, "init", "--json"]);
+    assert.equal(init.exitCode, 0, init.stderr.toString());
+    writeFileSync(join(root, ".gitignore"), ".semctx/\n.git-only/\n");
+    runGit("add", "--force", ".gitignore");
+    runGit("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "--allow-empty", "-qm", "init");
+    rmSync(database);
+    writeFileSync(document, source + "\nTracked edit\n");
+    assert.equal(native(...recordArgs).exitCode, 2);
+    assert.equal(readFileSync(document, "utf8"), source + "\nTracked edit\n");
+    assert.equal(existsSync(state), false);
+    assert.equal(existsSync(database), false);
+    writeFileSync(document, source);
+    runGit("update-index", "--refresh");
+    const recorded = native(...recordArgs);
+    assert.equal(recorded.exitCode, 0, recorded.stderr.toString());
+    const payload = JSON.parse(recorded.stdout.toString());
+    assert.equal(payload.claimKinds.deprecation, 1);
+    const nativeState = readFileSync(state);
+    const nativeDb = readFileSync(database);
+    const nativeIndex = readIndex(database);
+    const nativeReads = reads.map(args => native(...args));
+    assert.deepEqual(nativeReads.map(result => result.exitCode), [0, 2, 0]);
+    assert.deepEqual(readFileSync(state), nativeState);
+    assert.deepEqual(readFileSync(database), nativeDb);
+    assert.equal(native(...recordArgs).exitCode, 2);
+    const invalid = '{"version":3}';
+    writeFileSync(state, invalid);
+    assert.equal(native(...recordArgs).exitCode, 2);
+    for (const args of reads) {
+      const result = native(...args);
+      assert.equal(result.exitCode, 2);
+      assert.equal(result.stdout.toString(), "");
+    }
+    assert.equal(readFileSync(state, "utf8"), invalid);
+    assert.deepEqual(readFileSync(database), nativeDb);
+    rmSync(state);
+    rmSync(database);
+    const originalConfig = readFileSync(config);
+    const policy = JSON.parse(originalConfig.toString());
+    const blockingRule = policy.blockingRules[0];
+    blockingRule.severity = blockingRule.severity === "block" ? "warn" : "block";
+    const changed = JSON.stringify(policy);
+    const marker = join(bin, "late");
+    const shim = join(bin, "git");
+    rmSync(shim);
+    writeFileSync(shim, [
+      "#!/bin/sh",
+      'if [ -f .semctx/semctx.db ] && [ ! -f "$SEMC_MARKER" ]; then',
+      '  printf "%s" "$SEMC_POLICY" > .semctx/config.json',
+      '  printf "%s" ran > "$SEMC_MARKER"',
+      "fi",
+      'exec "$SEMC_GIT" "$@"',
+      "",
+    ].join("\n"), { mode: 0o755 });
+    const raced = launch(binary, recordArgs, { PATH: bin, SEMC_MARKER: marker, SEMC_POLICY: changed, SEMC_GIT: git });
+    assert.equal(raced.exitCode, 1, raced.stderr.toString());
+    assert.equal(readFileSync(marker, "utf8"), "ran");
+    assert.equal(readFileSync(config, "utf8"), changed);
+    assert.deepEqual(JSON.parse(raced.stdout.toString()), {
+      indexRebuilt: true, evidenceRecorded: false, cause: "the rebuilt index inputs changed during recovery",
+    });
+    assert.equal(existsSync(database), true);
+    assert.equal(existsSync(state), false);
+    rmSync(shim);
+    symlinkSync(git, shim);
+    writeFileSync(config, originalConfig);
+    rmSync(database);
+    const clock = fileURLToPath(new URL("../../rust-extract/sealed-reader/tests/clock.mjs", import.meta.url));
+    const reference = launch(process.execPath, ["--preload", clock, originalCli, ...recordArgs], {
+      SEMCTX_FIXTURE_CAPTURED_AT: payload.freshnessSeal.indexedAt,
+    });
+    assert.equal(reference.exitCode, 0, reference.stderr.toString());
+    assert.deepEqual(JSON.parse(reference.stdout.toString()), payload);
+    assert.deepEqual(readIndex(database), nativeIndex);
+    assert.deepEqual(readFileSync(state), nativeState);
+    for (const [index, args] of reads.entries()) {
+      const referenceRead = launch(process.execPath, [originalCli, ...args]);
+      assert.equal(referenceRead.exitCode, nativeReads[index]?.exitCode);
+      assert.deepEqual(referenceRead.stdout, nativeReads[index]?.stdout);
+      assert.deepEqual(referenceRead.stderr, nativeReads[index]?.stderr);
+    }
+    console.log("Deprecated MDX record and read match Bun");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 }

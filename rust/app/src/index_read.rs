@@ -531,7 +531,7 @@ pub(crate) fn status_report(seal: Value) -> Result<Value, Failure> {
     }))
 }
 
-fn optional_baseline(root: &Path) -> Result<Option<Vec<u8>>, Failure> {
+pub(crate) fn optional_baseline(root: &Path) -> Result<Option<Vec<u8>>, Failure> {
     let path = root.join(".semctx/verification-state.json");
     match fs::symlink_metadata(&path) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -1220,9 +1220,7 @@ pub(crate) fn assess_markdown_relations(
 ) -> Result<(Value, Value), Failure> {
     let root = semctx_index_publication::canonical_repository_path(root)?;
     let verified = semctx_verification_state_native::capture_clean_git_state(&root)?;
-    if optional_baseline(&root)?.is_some() {
-        return Err("unsupported Markdown relation baseline".into());
-    }
+    let baseline = optional_baseline(&root)?;
     let observed = semctx_sql_index::capture(&root)?;
     let (snapshot, indexed) = read_index(&root)?;
     let expected = semctx_sql_index::prepare_clean_markdown_relations(
@@ -1232,6 +1230,15 @@ pub(crate) fn assess_markdown_relations(
         tool_version,
     )?;
     let (seal, plane) = assess_checkpointed_index(snapshot, indexed, &expected, &verified)?;
+    if let Some(baseline) = &baseline {
+        let analyzed = semctx_verification_state_native::capture_recordable_git_observation(&root)?;
+        if analyzed.0 != verified || seal != expected.seal {
+            return Err("unsupported Markdown relation baseline".into());
+        }
+        crate::index_record::validate_deprecation_baseline(
+            &root, &analyzed, &observed, &expected, baseline,
+        )?;
+    }
     let status = status_report(seal.clone())?;
     if (seal != expected.seal && status["reasons"] != json!(["HEAD_MISMATCH"]))
         || semctx_verification_state_native::capture_clean_git_state(&root)? != verified
@@ -1240,7 +1247,7 @@ pub(crate) fn assess_markdown_relations(
         return Err("Markdown relation generation is not bound to the current source".into());
     }
     semctx_sql_index::revalidate_markdown_relation_inputs(&root, &observed, &expected)?;
-    if optional_baseline(&root)?.is_some() {
+    if optional_baseline(&root)? != baseline {
         return Err("Markdown relation baseline changed during capture".into());
     }
     let (snapshot, indexed) = read_index(&root)?;

@@ -206,14 +206,17 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
     let (prepared, markdown_relations) =
         match prepare_index(root, &capture_before, &recorded_at, &version) {
             Ok(prepared) => (prepared, false),
-            Err(_) if !record && before.1.is_empty() && matches!(baseline, Baseline::Absent) => {
+            Err(_) if before.1.is_empty() && matches!(baseline, Baseline::Absent) => {
                 match prepare_clean_markdown_relations(
                     root,
                     &capture_before,
                     &recorded_at,
                     &version,
                 ) {
-                    Ok(prepared) => (prepared, true),
+                    Ok(prepared) if !record || deprecation_scope(&capture_before, &prepared) => {
+                        (prepared, true)
+                    }
+                    Ok(_) => return None,
                     Err(error) => {
                         let conflict = error.downcast::<DocumentProjectionError>().ok()?;
                         if !matches!(*conflict, DocumentProjectionError::FactIdConflict { .. }) {
@@ -467,7 +470,13 @@ pub(crate) fn check_rebuilt_index(
     {
         return Err("the analyzed index changed while recovery verification was running".into());
     }
-    let rows = decode_index_facts(snapshot)?;
+    let rows = if prepared.rows["claims"].as_array().is_some_and(|claims| {
+        !claims.is_empty() && claims.iter().all(|claim| claim["kind"] == "deprecation")
+    }) {
+        semctx_index_snapshot::decode_markdown_relation_facts(snapshot)?
+    } else {
+        decode_index_facts(snapshot)?
+    };
     if semctx_index_publication::repository_facts_hash(&rows)?
         != prepared.seal["repositoryGraphHash"]
     {
@@ -536,6 +545,61 @@ pub(crate) fn verify_worktree(
     )?)
 }
 
+fn deprecation_scope(capture: &Value, prepared: &PreparedIndex) -> bool {
+    capture["files"].as_array().is_some_and(|files| {
+        files.iter().all(|file| {
+            file["relPath"]
+                .as_str()
+                .is_some_and(|path| path.ends_with(".md") || path.ends_with(".mdx"))
+        })
+    }) && prepared.rows["claims"].as_array().is_some_and(|claims| {
+        !claims.is_empty() && claims.iter().all(|claim| claim["kind"] == "deprecation")
+    }) && prepared.rows["graph"]["edges"]
+        .as_array()
+        .is_some_and(|edges| edges.iter().all(|edge| edge["kind"] == "belongs_to"))
+        && prepared.rows["unresolvedReferences"] == json!([])
+}
+
+pub(crate) fn validate_deprecation_baseline(
+    root: &Path,
+    git: &(Value, Vec<u8>),
+    capture: &Value,
+    prepared: &PreparedIndex,
+    baseline: &[u8],
+) -> Result<(), Box<dyn Error>> {
+    if !git.1.is_empty() || !deprecation_scope(capture, prepared) {
+        return Err("unsupported Markdown relation baseline".into());
+    }
+    let report = verify_worktree(root, git, capture, &prepared.rows)?.report;
+    let input = recording_input(
+        &git.0,
+        &git.0,
+        &git.0,
+        &report,
+        prepared.seal["indexedAt"]
+            .as_str()
+            .ok_or("missing index time")?,
+    );
+    if semctx_verification_state_native::verification_state_bytes(&input)? != baseline {
+        return Err("unsupported Markdown relation baseline".into());
+    }
+    Ok(())
+}
+
+fn recording_input(
+    before: &Value,
+    after: &Value,
+    analyzed: &Value,
+    report: &Value,
+    recorded_at: &str,
+) -> String {
+    json!({
+        "before": before, "after": after, "analyzedSourceHash": analyzed["analyzedSourceHash"],
+        "verdict": report["verdict"], "recordedAt": recorded_at,
+    })
+    .to_string()
+}
+
 fn verify_rebuilt_index(
     root: &Path,
     prepared: &PreparedIndex,
@@ -555,7 +619,16 @@ fn verify_rebuilt_index(
     {
         return Err("the rebuilt index inputs changed during recovery".into());
     }
-    let current = prepare_index(
+    let deprecation = deprecation_scope(capture_before, prepared);
+    if deprecation && (!analyzed.1.is_empty() || !matches!(baseline, Baseline::Absent)) {
+        return Err("unsupported Markdown recovery scope".into());
+    }
+    let prepare = if deprecation {
+        prepare_clean_markdown_relations
+    } else {
+        prepare_index
+    };
+    let current = prepare(
         root,
         &current_capture,
         recorded_at,
@@ -569,7 +642,7 @@ fn verify_rebuilt_index(
     let report = verify_worktree(root, &analyzed, &current_capture, &rows)?.report;
     let after = capture_recordable_git_observation(root)?;
     let capture_after = capture(root)?;
-    let final_index = prepare_index(
+    let final_index = prepare(
         root,
         &capture_after,
         recorded_at,
@@ -585,14 +658,13 @@ fn verify_rebuilt_index(
     {
         return Err("semantic or evidence inputs changed during recovery verification".into());
     }
+    if deprecation {
+        semctx_sql_index::revalidate_markdown_relation_inputs(root, &capture_after, prepared)?;
+    }
     check_rebuilt_index(root, prepared)?;
     baseline.write(
         root,
-        &json!({
-            "before": before.0, "after": after.0, "analyzedSourceHash": analyzed.0["analyzedSourceHash"],
-            "verdict": report["verdict"], "recordedAt": recorded_at,
-        })
-        .to_string(),
+        &recording_input(&before.0, &after.0, &analyzed.0, &report, recorded_at),
     )?;
     Ok(report)
 }

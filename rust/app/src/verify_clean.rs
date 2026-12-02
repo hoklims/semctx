@@ -385,6 +385,7 @@ enum Binding {
     MarkdownReadOnly {
         seal: Value,
         unresolved: Option<String>,
+        baseline: Option<Vec<u8>>,
     },
 }
 

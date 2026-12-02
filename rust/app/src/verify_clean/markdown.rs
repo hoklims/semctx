@@ -1,13 +1,10 @@
 use super::{Binding, VerificationInputs, index_read, index_record};
 use semctx_verification_state_native::capture_recordable_git_observation;
 use serde_json::Value;
-use std::io;
 use std::path::Path;
 
 pub(super) fn observe(root: &Path) -> Option<VerificationInputs> {
-    if !baseline_missing(root) {
-        return None;
-    }
+    let baseline = index_read::optional_baseline(root).ok()?;
     let git = capture_recordable_git_observation(root).ok()?;
     let clean = git.1.is_empty();
     let capture = if clean {
@@ -93,7 +90,11 @@ pub(super) fn observe(root: &Path) -> Option<VerificationInputs> {
         return None;
     }
     semctx_sql_index::revalidate_markdown_relation_inputs(root, &capture, &expected).ok()?;
-    if !baseline_missing(root) {
+    if let Some(baseline) = &baseline {
+        index_record::validate_deprecation_baseline(root, &git, &capture, &expected, baseline)
+            .ok()?;
+    }
+    if index_read::optional_baseline(root).ok()? != baseline {
         return None;
     }
     Some(VerificationInputs {
@@ -103,12 +104,7 @@ pub(super) fn observe(root: &Path) -> Option<VerificationInputs> {
         binding: Binding::MarkdownReadOnly {
             seal: expected.seal,
             unresolved,
+            baseline,
         },
     })
-}
-
-fn baseline_missing(root: &Path) -> bool {
-    root.join(".semctx/verification-state.json")
-        .symlink_metadata()
-        .is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
 }
