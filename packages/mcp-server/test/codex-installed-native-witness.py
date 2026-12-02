@@ -100,15 +100,28 @@ def main():
     parser.add_argument("--codex", required=True, type=Path)
     parser.add_argument("--node", required=True, type=Path)
     parser.add_argument("--installed-native-package", required=True, type=Path)
-    parser.add_argument("--repository", required=True, type=Path)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--repository", type=Path)
+    source.add_argument("--marketplace-archive", type=Path)
     parser.add_argument("--source-commit", required=True)
     parser.add_argument("--out", required=True, type=Path)
     options = parser.parse_args()
-    assert platform.system() == "Darwin" and platform.machine() == "arm64"
+    host_platform = platform.system()
+    linux = host_platform == "Linux"
+    if linux:
+        assert platform.machine() == "aarch64"
+        assert {entry.name for entry in Path("/sys/class/net").iterdir()} == {"lo"}
+        assert options.marketplace_archive is not None
+        platform_name = "linux-arm64"
+    else:
+        assert host_platform == "Darwin" and platform.machine() == "arm64"
+        assert options.repository is not None
+        platform_name = "darwin-arm64"
     assert shutil.which("bun", path=PATH) is None
     assert len(options.source_commit) == 40 and all(c in "0123456789abcdef" for c in options.source_commit)
     out = options.out.resolve()
-    assert out.is_relative_to(Path("/private/tmp")) and out != Path("/private/tmp")
+    temporary_root = Path("/tmp" if linux else "/private/tmp")
+    assert out.is_relative_to(temporary_root) and out != temporary_root
     out.mkdir()
     host = Path(shutil.copy2(options.codex.resolve(strict=True), out / "codex"))
     node = Path(shutil.copy2(options.node.resolve(strict=True), out / "node"))
@@ -117,6 +130,8 @@ def main():
     package_entries = list(package.rglob("*"))
     assert all(not path.is_symlink() and (path.is_file() or path.is_dir()) for path in package_entries)
     package_manifest = json.loads((package / "package.json").read_text(encoding="utf-8"))
+    assert package_manifest["name"] == f"semctx-native-preview-{platform_name}"
+    assert package_manifest["private"] is True
     assert sorted(str(path.relative_to(package)) for path in package_entries if path.is_file()) == sorted(
         ["package.json", *package_manifest["files"]]
     )
@@ -128,19 +143,23 @@ def main():
         f'(allow file-write* (subpath {json.dumps(str(out))}))\n'
         '(allow file-write-data (literal "/dev/null"))\n'
     )
-    policy = out / "offline.sb"
-    policy.write_text(offline + '(deny file-read* (subpath "/Users"))\n', encoding="utf-8")
-    sandbox = ["/usr/bin/sandbox-exec", "-f", str(policy)]
+    sandbox = []
+    git = Path("/usr/bin/git")
+    path = PATH
+    if not linux:
+        policy = out / "offline.sb"
+        policy.write_text(offline + '(deny file-read* (subpath "/Users"))\n', encoding="utf-8")
+        sandbox = ["/usr/bin/sandbox-exec", "-f", str(policy)]
+        git = Path(subprocess.check_output(
+            ["/usr/bin/xcrun", "--no-cache", "--find", "git"], text=True, timeout=TIMEOUT,
+        ).strip()).resolve(strict=True)
+        assert git.is_file() and git != Path("/usr/bin/git")
+        tools = out / "tools"
+        tools.mkdir()
+        (tools / "git").symlink_to(git)
+        path = f"{tools}:{PATH}"
     temporary = out / "temp"
     temporary.mkdir()
-    git = Path(subprocess.check_output(
-        ["/usr/bin/xcrun", "--no-cache", "--find", "git"], text=True, timeout=TIMEOUT,
-    ).strip()).resolve(strict=True)
-    assert git.is_file() and git != Path("/usr/bin/git")
-    tools = out / "tools"
-    tools.mkdir()
-    (tools / "git").symlink_to(git)
-    path = f"{tools}:{PATH}"
     assert shutil.which("bun", path=path) is None
 
     def environment(home):
@@ -163,13 +182,21 @@ def main():
     legacy_market.mkdir()
     archive = out / "marketplace.tar"
     git_env = {**environment(legacy_home), "GIT_ALLOW_PROTOCOL": "", "GIT_NO_LAZY_FETCH": "1"}
-    archive_policy = out / "archive-offline.sb"
-    archive_policy.write_text(offline, encoding="utf-8")
-    subprocess.run(["/usr/bin/sandbox-exec", "-f", str(archive_policy), str(git),
-                    "--no-optional-locks", "-C", str(options.repository.resolve(strict=True)),
-                    "archive", "--format=tar", f"--output={archive}", options.source_commit,
-                    str(MARKETPLACE), str(PLUGIN_ROOT), str(POLICY), str(COMPATIBILITY)],
-                   env=git_env, check=True, timeout=TIMEOUT)
+    if linux:
+        archive = options.marketplace_archive.resolve(strict=True)
+        with archive.open("rb") as source:
+            archived_commit = subprocess.check_output(
+                [str(git), "get-tar-commit-id"], stdin=source, env=git_env, timeout=TIMEOUT,
+            ).decode().strip()
+        assert archived_commit == options.source_commit
+    else:
+        archive_policy = out / "archive-offline.sb"
+        archive_policy.write_text(offline, encoding="utf-8")
+        subprocess.run(["/usr/bin/sandbox-exec", "-f", str(archive_policy), str(git),
+                        "--no-optional-locks", "-C", str(options.repository.resolve(strict=True)),
+                        "archive", "--format=tar", f"--output={archive}", options.source_commit,
+                        str(MARKETPLACE), str(PLUGIN_ROOT), str(POLICY), str(COMPATIBILITY)],
+                       env=git_env, check=True, timeout=TIMEOUT)
     with tarfile.open(archive, "r") as contents:
         assert all(
             (member.isfile() or member.isdir())
@@ -295,7 +322,7 @@ def main():
     write_json(out / "receipt.json", {
         "host": host_version,
         "codexSha256": digest(host),
-        "platform": "darwin-arm64",
+        "platform": platform_name,
         "nodeVersion": node_version,
         "gitVersion": git_version,
         "marketplaceSourceCommit": options.source_commit,
