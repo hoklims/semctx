@@ -68,14 +68,6 @@ impl FreshSetup {
         {
             return None;
         }
-        let semantic_hash = semctx_index_publication::observe_empty_model(&self.root).ok()?;
-        let freshness = index["freshnessSeal"].as_object()?;
-        if freshness.get("indexedSemanticModelHash")?.as_str()? != semantic_hash
-            || freshness.get("semanticModelHash")?.as_str()? != semantic_hash
-            || freshness.get("indexedAt")? != health.get("capturedAt")?
-        {
-            return None;
-        }
         let selected = &self.report["selection"];
         let current = selection(&discover(&self.root).ok()?);
         if current["scope"] != self.report["scope"]
@@ -92,46 +84,218 @@ impl FreshSetup {
         {
             return None;
         }
-        let binding = health["binding"]["status"].as_str()?;
-        let coverage = health["coverage"]["status"].as_str()?;
-        let analysis_ready = binding == "valid"
-            && health["freshness"]["canRunHighRiskControl"].as_bool()?
-            && matches!(coverage, "partial" | "complete");
-        let mut report = json!({
-            "schemaVersion":1, "kind":"setup", "scope":self.report["scope"],
-            "repositoryRoot":self.root, "configWritten":true,
-            "semctxDir":entry_path(&self.root, ".semctx"),
-            "alreadyInitialized":false, "polyglot":false,
-            "sourceFiles":selected["sourceFiles"], "selectedFiles":selected["selectedFiles"],
-            "selection":{
-                "configVersion":1, "mode":"legacy-v1", "selectedByLanguage":selected["selectedByLanguage"],
-                "excluded":selected["excluded"], "disabled":selected["disabled"],
-                "unsupported":selected["unsupported"], "failed":selected["failed"]
-            },
-            "nodes": index["nodes"].as_u64()?, "edges":index["edges"].as_u64()?,
-            "claims":index["claims"].as_u64()?, "freshnessSeal":freshness
-        });
-        if let Some(parallelism) = index.get("parallelism") {
-            report["parallelism"] = parallelism.clone();
-        }
-        report.as_object_mut()?.extend(json!({
+        let workspace = SetupWorkspace::Created {
+            semantic_files: self.templates.len(),
+            gitignore: self.report["semantic"]["gitignore"].as_str()?,
+        };
+        complete(&self.root, current, workspace, index, health)
+    }
+}
+
+enum SetupWorkspace<'a> {
+    Created {
+        semantic_files: usize,
+        gitignore: &'a str,
+    },
+    Kept,
+}
+
+fn complete(
+    root: &Path,
+    selected: Value,
+    workspace: SetupWorkspace<'_>,
+    index: Value,
+    health: Value,
+) -> Option<(Value, i32)> {
+    let semantic_hash = semctx_index_publication::observe_empty_model(root).ok()?;
+    let freshness = index["freshnessSeal"].as_object()?;
+    if freshness.get("indexedSemanticModelHash")?.as_str()? != semantic_hash
+        || freshness.get("semanticModelHash")?.as_str()? != semantic_hash
+        || freshness.get("indexedAt")? != health.get("capturedAt")?
+    {
+        return None;
+    }
+    let (created, semantic_files, gitignore) = match workspace {
+        SetupWorkspace::Created {
+            semantic_files,
+            gitignore,
+        } => (true, semantic_files, gitignore),
+        SetupWorkspace::Kept => (false, 0, "present"),
+    };
+    let binding = health["binding"]["status"].as_str()?;
+    let coverage = health["coverage"]["status"].as_str()?;
+    let analysis_ready = binding == "valid"
+        && health["freshness"]["canRunHighRiskControl"].as_bool()?
+        && matches!(coverage, "partial" | "complete");
+    let mut report = json!({
+        "schemaVersion":1, "kind":"setup", "scope":selected["scope"],
+        "repositoryRoot":root, "configWritten":created,
+        "semctxDir":entry_path(root, ".semctx"),
+        "alreadyInitialized":!created, "polyglot":false,
+        "sourceFiles":selected["selectedByLanguage"]["typescript"], "selectedFiles":selected["selectedFiles"],
+        "selection":{
+            "configVersion":1, "mode":"legacy-v1", "selectedByLanguage":selected["selectedByLanguage"],
+            "excluded":selected["excluded"], "disabled":selected["disabled"],
+            "unsupported":selected["unsupported"], "failed":selected["failed"]
+        },
+        "nodes": index["nodes"].as_u64()?, "edges":index["edges"].as_u64()?,
+        "claims":index["claims"].as_u64()?, "freshnessSeal":freshness
+    });
+    if let Some(parallelism) = index.get("parallelism") {
+        report["parallelism"] = parallelism.clone();
+    }
+    report.as_object_mut()?.extend(
+        json!({
             "indexHealth":{
                 "binding":health["binding"], "freshness":health["freshness"],
                 "coverage":health["coverage"],
                 "workspaceDiagnostics":health["workspace"]["diagnostics"].as_array()?,
                 "reasonSummary":health["reasonSummary"].as_array()?
             },
-            "semanticFilesCreated": self.templates.len(), "gitignore":self.report["semantic"]["gitignore"],
+            "semanticFilesCreated": semantic_files, "gitignore":gitignore,
             "check":{"ok":true,"nodes":0,"changes":0,"errors":0},
             "setupReady": analysis_ready, "analysisReady":analysis_ready,
             "verdict":if analysis_ready { "SETUP_READY" } else { "SETUP_NOT_READY" },
             "preset":null
-        }).as_object()?.clone());
-        Some((report, i32::from(!analysis_ready)))
+        })
+        .as_object()?
+        .clone(),
+    );
+    Some((report, i32::from(!analysis_ready)))
+}
+
+#[derive(PartialEq, Eq)]
+struct InitializedWorkspace {
+    config: String,
+    gitignore: String,
+    scaffold: Vec<(String, String)>,
+}
+
+impl InitializedWorkspace {
+    fn capture(root: &Path) -> Option<Self> {
+        semctx_index_publication::observe_empty_model(root).ok()?;
+        let config = read_regular(&root.join(".semctx/config.json"), 1024 * 1024).ok()?;
+        if serde_json::from_str::<Value>(&config).ok()?
+            != serde_json::from_str::<Value>(&crate::init::setup_policy()?).ok()?
+        {
+            return None;
+        }
+        let gitignore = read_regular(&root.join(".gitignore"), 1024 * 1024).ok()?;
+        if gitignore::compute_gitignore(&gitignore).1 {
+            return None;
+        }
+        let scaffold = templates()?
+            .into_iter()
+            .map(|(name, _)| {
+                let body =
+                    read_regular(&root.join(".semctx/semantic").join(&name), 64 * 1024).ok()?;
+                Some((name, body))
+            })
+            .collect::<Option<_>>()?;
+        Some(Self {
+            config,
+            gitignore,
+            scaffold,
+        })
     }
 }
 
+fn reindex_initialized(root: &Path, workers: Value) -> Option<(Value, i32)> {
+    use crate::index_record::Baseline;
+    use semctx_index_write::{capture_index_generation, replace_index_generation};
+
+    if semctx_index_publication::canonical_repository_path(root)
+        .ok()?
+        .as_path()
+        != root
+    {
+        return None;
+    }
+    let before = semctx_verification_state_native::capture_clean_git_state(root).ok()?;
+    let workspace = InitializedWorkspace::capture(root)?;
+    let baseline = Baseline::capture(root)?;
+    if baseline.is_stale(&before) {
+        return None;
+    }
+    let selected = selection(&discover(root).ok()?);
+    if selected["selectedByLanguage"]["sql"].as_u64()? == 0
+        || selected["selectedByLanguage"]["typescript"] != 0
+    {
+        return None;
+    }
+    let inputs = semctx_sql_index::capture(root).ok()?;
+    let configured = time::OffsetDateTime::now_utc()
+        .format(time::macros::format_description!(
+            "[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond digits:3]Z"
+        ))
+        .ok()?;
+    let version = crate::index_read::tool_version()?;
+    let prepared = semctx_sql_index::prepare_index(root, &inputs, &configured, &version).ok()?;
+    if prepared.seal["indexedHeadCommit"] != before["headCommit"] {
+        return None;
+    }
+    let database = root.join(".semctx/semctx.db");
+    let prior = match fs::symlink_metadata(&database) {
+        Ok(_) => Some(capture_index_generation(&database).ok()?),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(_) => return None,
+    };
+    if prior.as_ref().is_some_and(|generation| {
+        generation
+            .metadata()
+            .contains_key("control_attestation_index_v1")
+    }) {
+        return None;
+    }
+    let payload = crate::index_record::index_payload(&prepared, workers).ok()?;
+    let mut snapshot = prepared.rows.clone();
+    snapshot["metadata"] = serde_json::to_value(&prepared.metadata).ok()?;
+    let snapshot = serde_json::from_value(snapshot).ok()?;
+    let inputs_still_match = || {
+        semctx_verification_state_native::capture_clean_git_state(root)
+            .ok()
+            .as_ref()
+            == Some(&before)
+            && semctx_sql_index::capture(root).ok().as_ref() == Some(&inputs)
+            && discover(root)
+                .ok()
+                .is_some_and(|discovery| selection(&discovery) == selected)
+            && InitializedWorkspace::capture(root).as_ref() == Some(&workspace)
+            && baseline.still_matches(root)
+    };
+    if !inputs_still_match() {
+        return None;
+    }
+    match prior {
+        Some(prior) => replace_index_generation(&database, &prior, &snapshot).ok()?,
+        None => semctx_index_write::write_initial_index(&database, &snapshot).ok()?,
+    }
+
+    let completed = (|| {
+        if !inputs_still_match() {
+            return None;
+        }
+        let health = crate::index_read::setup_sql_health(root, &prepared, &before).ok()?;
+        complete(
+            root,
+            selected.clone(),
+            SetupWorkspace::Kept,
+            payload,
+            health,
+        )
+    })();
+    Some(completed.unwrap_or_else(|| {
+        eprintln!("ERROR [STORE_ERROR] native setup stopped during check: setup could not validate the published index or preserved workspace inputs");
+        (json!({"configPresent":true,"indexPresent":true,"phase":"check"}), 1)
+    }))
+}
+
 pub(super) fn run_setup(root: PathBuf, workers: Value) -> Option<(Value, i32)> {
+    match fs::symlink_metadata(root.join(".semctx/config.json")) {
+        Ok(_) => return reindex_initialized(&root, workers),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+        Err(_) => return None,
+    }
     run_setup_after_confirmation(root, workers, || true)
 }
 
@@ -273,6 +437,97 @@ mod tests {
             "create table totals (amount int);\n",
         )?;
         Ok(temporary)
+    }
+
+    #[test]
+    fn initialized_sql_setup_reindexes_and_preserves_workspace_and_baseline() -> io::Result<()> {
+        let temporary = fixture()?;
+        let root = semctx_index_publication::canonical_repository_path(temporary.path())?;
+        let git = |args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .args(args)
+                .current_dir(&root)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+        };
+        let commit = |message| {
+            git(&[
+                "-c",
+                "user.name=Setup",
+                "-c",
+                "user.email=setup@example.test",
+                "commit",
+                "-qm",
+                message,
+            ]);
+        };
+        git(&["config", "core.autocrlf", "false"]);
+        fs::write(root.join(".git/info/exclude"), ".semctx/\n")?;
+        git(&["add", "-f", ".gitignore", "schema.sql"]);
+        commit("initial repository");
+        let (fresh, status) = run_setup(root.clone(), json!(1)).unwrap();
+        assert_eq!(status, 0);
+        assert_eq!(fresh["configWritten"], true);
+        git(&["add", ".gitignore"]);
+        commit("setup ignore rules");
+
+        let semantic = root.join(".semctx/semantic/goals.sem");
+        fs::write(&semantic, "# Keep my notes here\n")?;
+        let inputs = InitializedWorkspace::capture(&root).unwrap();
+        let database = root.join(".semctx/semctx.db");
+        let state = root.join(".semctx/verification-state.json");
+        fs::remove_file(&database)?;
+        let (initialized, status) = run_setup(root.clone(), json!(1)).unwrap();
+        assert_eq!(status, 0);
+        assert_eq!(initialized["configWritten"], false);
+        assert_eq!(initialized["alreadyInitialized"], true);
+        assert_eq!(initialized["gitignore"], "present");
+        assert_eq!(initialized["semanticFilesCreated"], 0);
+        assert!(!state.exists());
+        assert_eq!(fs::read_to_string(&semantic)?, "# Keep my notes here\n");
+
+        let recorded = crate::index_record::run(&[
+            "index".into(),
+            "--record".into(),
+            "--json".into(),
+            "--root".into(),
+            root.clone().into_os_string(),
+        ]);
+        assert!(matches!(
+            recorded,
+            Some(crate::index_record::Outcome::Recorded { .. })
+        ));
+        let baseline = fs::read(&state)?;
+        for _ in 0..2 {
+            let (initialized, status) = run_setup(root.clone(), json!(1)).unwrap();
+            assert_eq!(status, 0);
+            assert_eq!(initialized["verdict"], "SETUP_READY");
+            assert_eq!(initialized["indexHealth"]["freshness"]["verdict"], "FRESH");
+            assert_eq!(fs::read(&state)?, baseline);
+            assert!(InitializedWorkspace::capture(&root).as_ref() == Some(&inputs));
+        }
+
+        fs::write(
+            root.join("schema.sql"),
+            "create table totals (amount int, count int);\n",
+        )?;
+        git(&["add", "schema.sql"]);
+        commit("updated migration");
+        let prior_index = fs::read(&database)?;
+        assert!(run_setup(root.clone(), json!(1)).is_none());
+        assert_eq!(fs::read(&database)?, prior_index);
+        assert_eq!(fs::read(&state)?, baseline);
+
+        fs::remove_file(&state)?;
+        let authored =
+            "goal goal.fixture.required\n  statement: Authored rule\n  status: declared\n";
+        fs::write(&semantic, authored)?;
+        assert!(run_setup(root, json!(1)).is_none());
+        assert_eq!(fs::read(&database)?, prior_index);
+        assert!(!state.exists());
+        assert_eq!(fs::read_to_string(&semantic)?, authored);
+        Ok(())
     }
 
     #[test]
