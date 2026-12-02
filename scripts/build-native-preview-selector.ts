@@ -5,7 +5,7 @@ import { z } from "../packages/core/node_modules/zod";
 import { nativePreviewHost, nativePreviewPackageName } from "./semctx-mcp-config.mjs";
 
 export const selectorName = "semctx-native-selector-preview";
-const launchers = { semctx: "cli.cjs", "semctx-mcp": "mcp.cjs" } as const;
+const launchers = { semctx: "cli.mjs", "semctx-mcp": "mcp.mjs" } as const;
 const previewManifest = z.object({
   name: z.string(),
   version: z.string().regex(/^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/u),
@@ -40,7 +40,7 @@ export function buildNativePreviewSelector(input: string, output: string) {
   }
   const selectorManifest = {
     name: selectorName, version: original.version, private: true, license: original.license,
-    files: ["launch.cjs", ...Object.values(launchers)], bin: launchers,
+    files: ["launch.mjs", ...Object.values(launchers)], bin: launchers,
     optionalDependencies: { [original.name]: original.version },
   };
   mkdirSync(output);
@@ -54,9 +54,9 @@ export function buildNativePreviewSelector(input: string, output: string) {
       mkdirSync(dirname(target), { recursive: true });
       copyFileSync(join(source, file), target);
     }
-    copyFileSync(join(import.meta.dir, "native-preview-selector.cjs"), join(selector, "launch.cjs"));
+    copyFileSync(join(import.meta.dir, "native-preview-selector.mjs"), join(selector, "launch.mjs"));
     for (const [tool, launcher] of Object.entries(launchers)) {
-      writeFileSync(join(selector, launcher), `#!/usr/bin/env node\nrequire("./launch.cjs")(${JSON.stringify(tool)});\n`, { mode: 0o755 });
+      writeFileSync(join(selector, launcher), `#!/usr/bin/env node\nimport { launch } from "./launch.mjs";\nlaunch(${JSON.stringify(tool)});\n`, { mode: 0o755 });
     }
     for (const [dir, manifest] of [[selector, selectorManifest], [platform, platformManifest]] as const) {
       writeFileSync(join(dir, "package.json"), JSON.stringify(manifest, null, 2) + "\n");

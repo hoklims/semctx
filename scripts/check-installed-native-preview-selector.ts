@@ -117,7 +117,7 @@ try {
   for (const args of [["--version"], ["status", "--json"], ["unsupported-selector-test"]]) {
     const actual = observe([join(installed, ".bin", "semctx"), ...args], root, env);
     assert.deepEqual(actual, observe([join(payload, "semctx"), ...args], root, env));
-    if (args[0] === "status") assert.equal(JSON.parse(actual.stdout).verdict, "FRESH");
+    if (args[0] === "status") z.object({ verdict: z.literal("FRESH") }).parse(JSON.parse(actual.stdout));
     if (args[0] === "unsupported-selector-test") assert.equal(actual.code, 2);
   }
   const inputLine = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {
@@ -125,7 +125,7 @@ try {
   } }) + "\n";
   const mcp = observe([join(installed, ".bin", "semctx-mcp")], root, env, inputLine);
   assert.deepEqual(mcp, observe([join(payload, "semctx-mcp")], root, env, inputLine));
-  assert.equal(JSON.parse(mcp.stdout).result.protocolVersion, "2025-11-25");
+  z.object({ result: z.object({ protocolVersion: z.literal("2025-11-25") }) }).parse(JSON.parse(mcp.stdout));
   assert.deepEqual(bytes(), before);
 } finally {
   rmSync(scratch, { recursive: true, force: true });

@@ -1,8 +1,10 @@
-const { spawn } = require("node:child_process");
-const { lstatSync, readFileSync, realpathSync } = require("node:fs");
-const { basename, dirname, join } = require("node:path");
+import { spawn } from "node:child_process";
+import { lstatSync, readFileSync, realpathSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 
-const selector = require("./package.json");
+const root = realpathSync(dirname(fileURLToPath(import.meta.url)));
+const selector = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
 const supported = new Set(["linux-arm64", "darwin-arm64"]);
 const host = `${process.platform}-${process.arch}`;
 
@@ -12,7 +14,6 @@ function resolveExecutable(tool) {
   }
   const name = `semctx-native-preview-${host}`;
   if (selector.optionalDependencies[name] !== selector.version) throw new Error(`missing exact platform dependency ${name}`);
-  const root = realpathSync(__dirname);
   const npmModules = dirname(root);
   if (basename(npmModules) !== "node_modules") throw new Error("expected an npm-installed selector package");
   const nested = join(root, "node_modules", name);
@@ -38,7 +39,7 @@ function resolveExecutable(tool) {
   return executable;
 }
 
-function launch(tool) {
+export function launch(tool) {
   try {
     const child = spawn(resolveExecutable(tool), process.argv.slice(2), { stdio: "inherit", shell: false });
     child.on("error", failure);
@@ -55,5 +56,3 @@ function failure(error) {
   process.stderr.write(`semctx: ${error.message}\n`);
   process.exitCode = 1;
 }
-
-module.exports = launch;
