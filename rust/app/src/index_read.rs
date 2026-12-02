@@ -178,7 +178,7 @@ pub(crate) fn render_status_text(report: &Value) -> Option<String> {
     Some(output)
 }
 
-fn render_health_text(report: &Value, color: bool) -> Option<String> {
+pub(crate) fn render_health_text(report: &Value, color: bool) -> Option<String> {
     let binding = report["binding"]["status"].as_str()?;
     let freshness = report["freshness"]["verdict"].as_str()?;
     let capable = if report["freshness"]["canRunHighRiskControl"].as_bool()? {
@@ -1267,9 +1267,16 @@ pub(crate) fn legacy_typescript_index_health(
     index_health_projection(status, plane, HealthProducer::LegacyTypescript)
 }
 
+#[cfg(all(unix, feature = "rust-index-preview"))]
+pub(crate) fn rust_index_health(status: &Value, plane: &Value) -> Result<Value, Failure> {
+    index_health_projection(status, plane, HealthProducer::Rust)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum HealthProducer {
     Standard,
+    #[cfg(all(unix, feature = "rust-index-preview"))]
+    Rust,
     #[cfg(all(
         feature = "legacy-typescript-index-preview",
         any(target_os = "macos", target_os = "linux")
@@ -1282,7 +1289,11 @@ fn index_health_projection(
     plane: &Value,
     producer: HealthProducer,
 ) -> Result<Value, Failure> {
-    let legacy_typescript = producer != HealthProducer::Standard;
+    #[cfg(all(unix, feature = "rust-index-preview"))]
+    let rust = producer == HealthProducer::Rust;
+    #[cfg(not(all(unix, feature = "rust-index-preview")))]
+    let rust = false;
+    let legacy_typescript = producer != HealthProducer::Standard && !rust;
     let control_runnable = status["canRunHighRiskControl"] == true;
     if legacy_typescript {
         let fresh = status["verdict"] == "FRESH" && control_runnable;
@@ -1316,6 +1327,7 @@ fn index_health_projection(
             let admitted = match entry["scope"]["language"].as_str() {
                 Some("sql" | "markdown") => true,
                 Some("typescript") => legacy_typescript,
+                Some("rust") => rust && entry["analysisOutcome"] == "analyzed",
                 Some("python") => cfg!(all(any(unix, windows), feature = "python-index-preview")),
                 _ => false,
             };
@@ -1330,11 +1342,31 @@ fn index_health_projection(
     let profiles = sidecar["capabilityProfiles"]
         .as_array()
         .ok_or("missing capability profiles")?;
+    if rust
+        && (!control_runnable
+            || plane["workspace"]["diagnostics"] != json!([])
+            || profiles
+                .iter()
+                .any(|profile| profile["negativeEvidenceEligible"] != false)
+            || ledger
+                .iter()
+                .any(|entry| match entry["selectionDecision"].as_str() {
+                    Some("selected") => {
+                        entry["scope"]["language"] != "rust"
+                            || entry["analysisOutcome"] != "analyzed"
+                    }
+                    Some("excluded") => entry["analysisOutcome"] != "not_applicable",
+                    _ => true,
+                }))
+    {
+        return Err("unsupported Rust index-health coverage scope".into());
+    }
+    let ordered = legacy_typescript || rust;
     let mut candidates = Vec::with_capacity(ledger.len());
     let mut decisions = Vec::new();
     let mut selected_count = 0;
     let mut entries: Vec<_> = ledger.iter().collect();
-    if legacy_typescript {
+    if ordered {
         entries.sort_by(|left, right| {
             let identity = |entry| ledger_identity(entry);
             identity(left)
@@ -1360,7 +1392,7 @@ fn index_health_projection(
         candidates.push(json!({
             "candidateIdentity": entry["candidateIdentity"], "path": path,
             "language": scope["language"],
-            "workspaceUnitId": if legacy_typescript { &scope["workspaceUnitId"] } else { &Value::Null },
+            "workspaceUnitId": if ordered { &scope["workspaceUnitId"] } else { &Value::Null },
             "selectionDecision": entry["selectionDecision"], "analysisOutcome": entry["analysisOutcome"],
             "selectionReasons": entry["selectionReasons"], "analysisReasons": entry["analysisReasons"],
             "producer": entry["selectedProducer"], "negativeEvidenceEligible": false,
@@ -1430,7 +1462,7 @@ fn index_health_projection(
     evaluations["reasonSummary"] = reasons.clone();
     evaluations["primaryReason"] = reasons[0].clone();
     let mut profiles: Vec<_> = profiles.iter().collect();
-    if legacy_typescript {
+    if ordered {
         profiles.sort_by(|left, right| {
             let identity = |profile| profile_identity(profile);
             identity(left)

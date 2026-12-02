@@ -201,6 +201,27 @@ if (mode === "first" || mode === "app-first") {
   ));
   assert.deepEqual(inventory(root), published);
  }
+ const healthArgs = ["index-health", "--rust-index-preview", "--root", root];
+ function healthParities() {
+  for (const flags of [[], ["--json"], ["--json", "--summary"]]) {
+   const expected = Bun.spawnSync([process.execPath, cli, "index-health", ...flags], { cwd: root });
+   assert.equal(expected.exitCode, 2, expected.stderr.toString());
+   assert.equal(expected.stderr.toString(), "");
+   const before = inventory(root);
+   const native = execute([...healthArgs, ...flags]);
+   assert.equal(native.exitCode, expected.exitCode, native.stderr.toString());
+   assert.equal(native.stderr.toString(), "");
+   assert.equal(native.stdout.toString(), expected.stdout.toString());
+   assert.deepEqual(inventory(root), before);
+  }
+ }
+ if (mode === "app-first" && variant === "rust-only") {
+  healthParities();
+  refuses([...healthArgs, "--summary"], /expected index-health/, 2);
+  refuses([...healthArgs, "--record"], /expected index-health/, 2);
+ } else if (mode === "app-first" && variant === "direct") {
+  refuses(healthArgs, /unsupported index-health producer scope|unsupported Rust index-health coverage scope/);
+ }
  const statusArgs = ["status", "--rust-index-preview", ...(rustOnly ? [] : ["--root", root])];
  const outputs = mode === "app-first" ? [[], ["--json"]].map(flags => {
   const snapshot = inventory(root);
@@ -282,8 +303,10 @@ if (mode === "first" || mode === "app-first") {
    const bunEvidence = readFileSync(baseline);
    assert.equal(recordedState.parse(JSON.parse(bunEvidence.toString())).recordedAt, fixedClock.SEMCTX_FIXTURE_CAPTURED_AT);
    statusParities();
+   if (variant === "rust-only") healthParities();
    writeFileSync(baseline, "{");
    refuses([...statusArgs, "--json"]);
+   if (variant === "rust-only") refuses([...healthArgs, "--json"]);
    writeFileSync(baseline, bunEvidence);
    const mismatched = recordedState.parse(JSON.parse(bunEvidence.toString()));
    writeFileSync(baseline, JSON.stringify({...mismatched, verdict: "WARN"}, null, 2) + "\n");
@@ -327,6 +350,7 @@ if (mode === "first" || mode === "app-first") {
    assert.equal(recorded.stderr.toString(), "");
    const nativeEvidence = readFileSync(baseline);
    statusParities();
+   if (variant === "rust-only") healthParities();
 
    const nativeDb = readFileSync(db);
    const originalHead = run(git, ["rev-parse","HEAD"]).trim();
@@ -340,6 +364,7 @@ if (mode === "first" || mode === "app-first") {
    run(git, ["reset","--hard",originalHead]);
    writeFileSync(db, nativeDb);
    refuses([...statusArgs, "--json"], /differs from independently verified generation/);
+   if (variant === "rust-only") refuses(healthArgs, /differs from independently verified generation/);
    writeFileSync(baseline, nativeEvidence);
    statusParities();
    rmSync(baseline);

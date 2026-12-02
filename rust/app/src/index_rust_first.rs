@@ -3,6 +3,8 @@ use std::path::Path;
 
 use crate::index_read;
 use semctx_cli_args::{FlagValue, parse_args};
+use semctx_index_health_projection::project_index_health_data;
+use serde_json::json;
 
 pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     let utf8 = args
@@ -11,7 +13,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
         .collect::<Option<Vec<_>>>()?;
     let parsed = parse_args(&utf8);
     let command = *parsed.positionals().first()?;
-    if !matches!(command, "index" | "status")
+    if !matches!(command, "index" | "status" | "index-health")
         || !parsed
             .flags()
             .iter()
@@ -21,6 +23,9 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     }
     let valid_flags = parsed.flags().iter().all(|(name, value)| match *name {
         "json" | "rust-index-preview" => *value == FlagValue::Present,
+        "summary" => {
+            command == "index-health" && parsed.flag_bool("json") && *value == FlagValue::Present
+        }
         "record" => command == "index" && *value == FlagValue::Present,
         "root" => value
             .as_str()
@@ -30,11 +35,13 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     let as_json = parsed.flag_bool("json");
     let args_match = parsed.positionals() == [command]
         && parsed.duplicate_flags().is_empty()
-        && (command == "status" || as_json)
+        && (command != "index" || as_json)
         && valid_flags;
     if !args_match {
         let usage = if command == "status" {
             "status --rust-index-preview [--json] [--root <path>]"
+        } else if command == "index-health" {
+            "index-health --rust-index-preview [--json [--summary]] [--root <path>]"
         } else {
             "index --json --rust-index-preview [--record] [--root <path>]"
         };
@@ -48,6 +55,9 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     };
     if command == "status" {
         return Some(status(root, &version, as_json));
+    }
+    if command == "index-health" {
+        return Some(health(root, &version, as_json, parsed.flag_bool("summary")));
     }
     let result = if parsed.flag_bool("record") {
         semctx_rust_markdown_observe::index_first_record(root, &version)
@@ -94,4 +104,43 @@ fn status(root: &Path, version: &str, as_json: bool) -> i32 {
         eprintln!("{warning}");
     }
     code
+}
+
+fn health(root: &Path, version: &str, as_json: bool, summary: bool) -> i32 {
+    fn report(
+        root: &Path,
+        version: &str,
+        as_json: bool,
+        summary: bool,
+    ) -> Result<String, Box<dyn std::error::Error>> {
+        let (seal, plane) = semctx_rust_markdown_observe::observe_sealed_health_inputs(
+            root,
+            version,
+            index_read::canonical_recorded_time,
+        )?;
+        let status = index_read::status_report(seal)?;
+        let health = index_read::rust_index_health(&status, &plane)?;
+        if health["coverage"]["status"] != "partial" {
+            return Err("unsupported Rust index-health coverage".into());
+        }
+        if summary {
+            let projected = project_index_health_data(health, json!({}))?;
+            return Ok(semctx_canonical::canonical_json(&projected["report"])?);
+        }
+        if as_json {
+            return Ok(serde_json::to_string_pretty(&health)?);
+        }
+        index_read::render_health_text(&health, index_read::color_enabled())
+            .ok_or_else(|| "invalid index-health report".into())
+    }
+    match report(root, version, as_json, summary) {
+        Ok(rendered) => {
+            println!("{rendered}");
+            2
+        }
+        Err(error) => {
+            eprintln!("semctx: Rust index-health preview: {error}");
+            1
+        }
+    }
 }

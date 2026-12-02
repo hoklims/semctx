@@ -466,7 +466,10 @@ pub fn observe_sealed_index(
     validate_capture_time: impl FnOnce(&str) -> bool,
 ) -> Result<Value, Box<dyn Error>> {
     let root = semctx_index_publication::canonical_repository_path(root)?;
-    observe_checkpoint(&root, version, validate_capture_time, Baseline::Absent)
+    Ok(
+        observe_checkpoint(&root, version, validate_capture_time, Baseline::Absent)?["seal"]
+            .clone(),
+    )
 }
 
 #[cfg(all(unix, feature = "sealed-first-index"))]
@@ -477,7 +480,24 @@ pub fn observe_sealed_status(
 ) -> Result<Value, Failure> {
     let root = semctx_index_publication::canonical_repository_path(root)?;
     let baseline = Baseline::capture(&root)?;
-    observe_checkpoint(&root, version, validate_capture_time, baseline)
+    Ok(observe_checkpoint(&root, version, validate_capture_time, baseline)?["seal"].clone())
+}
+
+#[cfg(all(unix, feature = "sealed-first-index"))]
+pub fn observe_sealed_health_inputs(
+    root: &Path,
+    version: &str,
+    validate_capture_time: impl FnOnce(&str) -> bool,
+) -> Result<(Value, Value), Failure> {
+    let root = semctx_index_publication::canonical_repository_path(root)?;
+    let baseline = Baseline::capture(&root)?;
+    let projection = observe_checkpoint(&root, version, validate_capture_time, baseline)?;
+    let plane = serde_json::from_str(
+        projection["metadata"]["plane_a_index_snapshot_v1"]
+            .as_str()
+            .ok_or("missing verified Plane A snapshot")?,
+    )?;
+    Ok((projection["seal"].clone(), plane))
 }
 
 fn observe_checkpoint(
@@ -505,7 +525,7 @@ fn observe_checkpoint(
     drop((rows, after));
     persisted::bound_rows(persisted::open(root)?, &generation.projected)?;
     generation.baseline.revalidate(root)?;
-    Ok(generation.projected["seal"].clone())
+    Ok(generation.projected)
 }
 
 enum Baseline {
