@@ -156,6 +156,19 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
         _ => return None,
     };
     let root = root.as_path();
+    #[cfg(all(windows, feature = "python-index-windows-first-record-proof"))]
+    if semctx_python_extract::python_index_config(root)
+        .is_ok_and(|config| super::index_python::strict_config(&config))
+    {
+        if args
+            .flags()
+            .iter()
+            .any(|(name, _)| matches!(*name, "record" | "staged" | "base" | "head"))
+        {
+            return None;
+        }
+        return python::verify_current_recorded(root, format, fail_on);
+    }
     #[cfg(all(unix, feature = "python-index-preview"))]
     if semctx_python_extract::python_index_config(root)
         .is_ok_and(|config| super::index_python::strict_config(&config))

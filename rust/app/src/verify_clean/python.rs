@@ -4,9 +4,31 @@ use semctx_verify_diff::{compute_verified_python_diff, legacy_changed_files};
 use serde_json::{Value, json};
 
 use super::range;
-#[cfg(unix)]
 use super::{Format, Outcome, render_github_source, render_text_source};
 use crate::index_read;
+
+#[cfg(all(windows, feature = "python-index-windows-first-record-proof"))]
+pub(super) fn verify_current_recorded(
+    root: &Path,
+    format: Format,
+    fail_on: &str,
+) -> Option<Outcome> {
+    let version = index_read::tool_version()?;
+    let before = index_read::observe_python_index(root, &version).ok()?;
+    before.baseline.as_ref()?;
+    let computed = compute(root, &before, &[]).ok()?;
+    if before != index_read::observe_python_index(root, &version).ok()? {
+        return None;
+    }
+    render(
+        computed.report,
+        computed.impacted_nodes,
+        format,
+        fail_on,
+        None,
+        "working tree",
+    )
+}
 
 #[cfg(unix)]
 pub(super) fn verify(
@@ -164,7 +186,6 @@ fn compute(
     Ok(report?)
 }
 
-#[cfg(unix)]
 fn render(
     report: Value,
     impacted_nodes: usize,

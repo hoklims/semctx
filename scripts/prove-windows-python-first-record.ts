@@ -148,6 +148,32 @@ try {
     .update("semctx:control-freshness-seal:v1\0").update(serializeControlReport(seal)).digest("hex");
   assert.deepEqual(nativeIndex, referenceIndex);
   assert.deepEqual(nativeStore, referenceStore);
+  console.log("Windows Python first-record parity passed: report, verification state, SQLite rows and metadata");
+
+  writeFileSync(database, bytes);
+  writeFileSync(statePath, baseline);
+  const verify = ["verify", "diff", "--json"];
+  const verified = record(JSON.parse(run([native, ...verify], 0).stdout));
+  assert.equal(verified["verdict"], "PASS");
+  assert.deepEqual(verified, JSON.parse(reference(verify).stdout));
+  rmSync(statePath);
+  assert.match(run([native, ...verify], 2).stderr, /outside native preview scope/u);
+  assert.deepEqual(readFileSync(database), bytes);
+  assert.deepEqual(readdirSync(workspace).sort(), ["config.json", "semctx.db"]);
+  writeFileSync(statePath, baseline);
+  for (const flags of [["--staged"], ["--base", "HEAD"]]) {
+    assert.match(run([native, ...verify, ...flags], 2).stderr, /outside native preview scope/u);
+  }
+  writeFileSync(python, editedPython);
+  assert.match(run([native, ...verify], 2).stderr, /outside native preview scope/u);
+  assert.equal(readFileSync(python, "utf8"), editedPython);
+  runGit(["add", "--", "fixture.py"]);
+  runGit(["-c", "user.email=fixture@example.test", "-c", "user.name=Fixture", "commit", "-qm", "stale"]);
+  assert.match(run([native, ...verify], 2).stderr, /outside native preview scope/u);
+  assert.deepEqual(readFileSync(database), bytes);
+  assert.equal(readFileSync(statePath, "utf8"), baseline);
+  assert.deepEqual(readdirSync(workspace).sort(), expectedFiles);
+  console.log("Windows Python verified-read parity and immutable refusals passed");
 } finally {
   rmSync(scratch, { recursive: true, force: true });
 }
