@@ -167,6 +167,31 @@ try {
 
   const stale = jsonObject(reference(["status", "--json"], 3).stdout);
   assert.deepEqual(stale["reasons"], ["SEMANTIC_LIFECYCLE_INVALID"]);
+  reference(["index", "--json"]);
+  const reindexedDatabase = readFileSync(databasePath);
+  assert.notDeepEqual(reindexedDatabase, priorDatabase);
+  assert.equal(readFileSync(statePath, "utf8"), priorBaseline);
+  for (const args of [
+    ["status", "--json"], ["status"], ["index-health", "--json"],
+    ["index-health"], ["index-health", "--json", "--summary"],
+  ]) {
+    assert.deepEqual(runNative(args, 3), reference(args, 3));
+    assert.deepEqual(readFileSync(databasePath), reindexedDatabase);
+    assert.equal(readFileSync(statePath, "utf8"), priorBaseline);
+  }
+  const health = jsonObject(runNative(["index-health", "--json"], 3).stdout);
+  assert.equal(object(health["binding"])["status"], "valid");
+  assert.equal(object(health["coverage"])["status"], "insufficient");
+  assert.deepEqual(health["reasonSummary"], ["CURRENT_STATE_UNSEALED", "NEGATIVE_COMPLETENESS_MISSING"]);
+  const forged = { ...jsonObject(priorBaseline), analyzedSourceHash: `sha256:${"f".repeat(64)}` };
+  const forgedBytes = JSON.stringify(forged);
+  writeFileSync(statePath, forgedBytes);
+  assert.equal(runNative(["status", "--json"], 2).stdout, "");
+  assert.equal(readFileSync(statePath, "utf8"), forgedBytes);
+  assert.deepEqual(readFileSync(databasePath), reindexedDatabase);
+  writeFileSync(databasePath, priorDatabase);
+  writeFileSync(statePath, priorBaseline);
+
   const bunIndex = jsonObject(reference(recover).stdout);
   const bunEvidence = evidence();
   const bunDatabase = readDatabase();

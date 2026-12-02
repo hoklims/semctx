@@ -497,7 +497,45 @@ pub fn capture_commit_tree_hash(root: &Path, object: &str) -> io::Result<String>
     Ok(finish(hash))
 }
 
-pub fn reconstruct_clean_commit_git_state(root: &Path, object: &str) -> io::Result<Value> {
+pub fn reconstruct_clean_parent_git_state(
+    root: &Path,
+    head: &str,
+    parent: &str,
+) -> io::Result<Value> {
+    let width = head.len();
+    if head == parent || !matches!(width, 40 | 64) || !oid(head, width) || !oid(parent, width) {
+        return Err(refuse("invalid Git parent coordinates"));
+    }
+    let root = exact_worktree_root(root)?;
+    require_no_replacement_refs(&root)?;
+    let kind = git_bytes(&root, &["cat-file", "-t", head], 4096)?;
+    if !matches!(kind.as_slice(), b"commit\n" | b"commit\r\n") {
+        return Err(refuse("child object is not a Git commit"));
+    }
+    let commit = git_bytes(&root, &["cat-file", "commit", head], 1024 * 1024)?;
+    let mut headers = commit.split(|byte| *byte == b'\n');
+    if !headers
+        .next()
+        .and_then(|line| line.strip_prefix(b"tree "))
+        .and_then(|tree| std::str::from_utf8(tree).ok())
+        .is_some_and(|tree| oid(tree, width))
+        || headers
+            .next()
+            .and_then(|line| line.strip_prefix(b"parent "))
+            != Some(parent.as_bytes())
+        || headers
+            .take_while(|line| !line.is_empty())
+            .any(|line| line.starts_with(b"parent "))
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "expected the recorded immediate single parent",
+        ));
+    }
+    reconstruct_clean_commit_git_state(&root, parent)
+}
+
+fn reconstruct_clean_commit_git_state(root: &Path, object: &str) -> io::Result<Value> {
     let (root, tree) = local_commit_tree(root, object)?;
     let mut remaining = MAX_CAPTURE_BYTES;
     let mut content = framed("semctx:verification-content-state:v1");

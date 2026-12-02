@@ -192,7 +192,7 @@ fn require_previous_clean_index(
     replacement: &IndexReplacement,
 ) -> Result<(), Box<dyn Error>> {
     use semctx_canonical::digest_canonical;
-    use semctx_verification_state_native::reconstruct_clean_commit_git_state;
+    use semctx_verification_state_native::reconstruct_clean_parent_git_state;
     let state: Value = serde_json::from_slice(prior.bytes())?;
     let old = state["headCommit"].as_str().ok_or("prior HEAD missing")?;
     let head = before.0["headCommit"]
@@ -201,22 +201,13 @@ fn require_previous_clean_index(
     if old == head {
         return Err(FIRST_INDEX_LAYOUT_REFUSAL.into());
     }
-    let commit = git_bytes(root, &["cat-file", "commit", head])?;
-    let mut headers = commit.split(|byte| *byte == b'\n');
-    if !headers
-        .next()
-        .is_some_and(|tree| tree.starts_with(b"tree "))
-        || headers
-            .next()
-            .and_then(|line| line.strip_prefix(b"parent "))
-            != Some(old.as_bytes())
-        || headers
-            .take_while(|line| !line.is_empty())
-            .any(|line| line.starts_with(b"parent "))
-    {
-        return Err("Python recovery requires the recorded immediate single parent".into());
-    }
-    let historical = reconstruct_clean_commit_git_state(root, old)?;
+    let historical = match reconstruct_clean_parent_git_state(root, head, old) {
+        Ok(state) => state,
+        Err(error) if error.kind() == ErrorKind::InvalidInput => {
+            return Err("Python recovery requires the recorded immediate single parent".into());
+        }
+        Err(error) => return Err(error.into()),
+    };
     let expected_fields = historical
         .as_object()
         .ok_or("invalid reconstructed clean parent state")?;

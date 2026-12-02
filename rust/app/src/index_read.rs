@@ -915,8 +915,9 @@ fn assess_sql(root: &Path, tool_version: &str) -> Result<(Value, Value), Failure
 
 #[cfg(all(any(unix, windows), feature = "python-index-preview"))]
 fn assess_python(root: &Path, tool_version: &str) -> Result<(Value, Value), Failure> {
-    let observation = observe_python_index(root, tool_version)?;
-    Ok((observation.status, observation.plane))
+    observe_python_index(root, tool_version)
+        .map(|observation| (observation.status, observation.plane))
+        .or_else(|_| assess_python_prior_head(root, tool_version))
 }
 
 #[cfg(all(any(unix, windows), feature = "python-index-preview"))]
@@ -941,28 +942,24 @@ pub(crate) fn observe_python_index(
 ) -> Result<PythonIndexObservation, Failure> {
     let root = semctx_index_publication::canonical_repository_path(root)?;
     let baseline = observe_python_baseline(&root)?;
-    let (snapshot, indexed) = read_index(&root)?;
-    let (expected, observed) =
-        super::index_python::reconstruct(&root, &indexed.captured_at, tool_version)?;
-    if let Some(bytes) = &baseline {
-        let state = valid_baseline(bytes)?;
-        if state["contentStateHash"] != observed.git["contentStateHash"]
-            || state["repositoryStateHash"] != observed.git["repositoryStateHash"]
-        {
-            return Err("unsupported stale Python verification baseline".into());
+    let BoundPythonGeneration {
+        expected,
+        observed,
+        seal,
+        plane,
+    } = read_bound_python_generation(&root, tool_version, |git| {
+        if let Some(bytes) = &baseline {
+            let state = valid_baseline(bytes)?;
+            if state["contentStateHash"] != git["contentStateHash"]
+                || state["repositoryStateHash"] != git["repositoryStateHash"]
+            {
+                return Err("unsupported stale Python verification baseline".into());
+            }
         }
-    }
-    let (seal, plane) = assess_checkpointed_index(snapshot, indexed, &expected, &observed.git)?;
-    if seal != expected.seal {
-        return Err("Python index does not match the observed repository".into());
-    }
-
-    observed.revalidate(&root)?;
-    let (snapshot, indexed) = read_index(&root)?;
-    let (final_seal, final_plane) =
-        assess_checkpointed_index(snapshot, indexed, &expected, &observed.git)?;
-    if final_seal != seal || final_plane != plane || observe_python_baseline(&root)? != baseline {
-        return Err("Python index or baseline changed during capture".into());
+        Ok(())
+    })?;
+    if observe_python_baseline(&root)? != baseline {
+        return Err("Python baseline changed during capture".into());
     }
     #[cfg(all(unix, feature = "python-index-first-record-preview"))]
     let semantic_input_hash = {
@@ -995,6 +992,80 @@ pub(crate) fn observe_python_index(
         #[cfg(all(unix, feature = "python-index-first-record-preview"))]
         baseline,
     })
+}
+
+#[cfg(all(any(unix, windows), feature = "python-index-preview"))]
+struct BoundPythonGeneration {
+    expected: semctx_sql_index::PreparedIndex,
+    observed: super::index_python::InputObservation,
+    seal: Value,
+    plane: Value,
+}
+
+#[cfg(all(any(unix, windows), feature = "python-index-preview"))]
+fn read_bound_python_generation(
+    root: &Path,
+    tool_version: &str,
+    validate_evidence: impl FnOnce(&Value) -> Result<(), Failure>,
+) -> Result<BoundPythonGeneration, Failure> {
+    let (snapshot, indexed) = read_index(root)?;
+    let (expected, observed) =
+        super::index_python::reconstruct(root, &indexed.captured_at, tool_version)?;
+    validate_evidence(&observed.git)?;
+    let (seal, plane) = assess_checkpointed_index(snapshot, indexed, &expected, &observed.git)?;
+    if seal != expected.seal {
+        return Err("Python index does not match the observed repository".into());
+    }
+    observed.revalidate(root)?;
+    let (snapshot, indexed) = read_index(root)?;
+    let (final_seal, final_plane) =
+        assess_checkpointed_index(snapshot, indexed, &expected, &observed.git)?;
+    if final_seal != seal || final_plane != plane {
+        return Err("Python index changed during capture".into());
+    }
+    Ok(BoundPythonGeneration {
+        expected,
+        observed,
+        seal,
+        plane,
+    })
+}
+
+#[cfg(all(any(unix, windows), feature = "python-index-preview"))]
+fn assess_python_prior_head(root: &Path, tool_version: &str) -> Result<(Value, Value), Failure> {
+    use semctx_verification_state_native::{capture_baseline, reconstruct_clean_parent_git_state};
+
+    let root = semctx_index_publication::canonical_repository_path(root)?;
+    let prior = capture_baseline(&root)?;
+    let state = valid_baseline(prior.bytes())?;
+    if state["verdict"] != "PASS" {
+        return Err("unsupported prior Python verification verdict".into());
+    }
+    let old = state["headCommit"].as_str().ok_or("missing prior HEAD")?;
+    let BoundPythonGeneration { plane, .. } =
+        read_bound_python_generation(&root, tool_version, |git| {
+            let head = git["headCommit"].as_str().ok_or("missing current HEAD")?;
+            if head == old
+                || state["contentStateHash"] == git["contentStateHash"]
+                || state["repositoryStateHash"] == git["repositoryStateHash"]
+            {
+                return Err("expected Python source to differ from the prior HEAD".into());
+            }
+            let historical = reconstruct_clean_parent_git_state(&root, head, old)?;
+            if historical
+                .as_object()
+                .ok_or("invalid clean parent state")?
+                .iter()
+                .any(|(field, value)| state[field] != *value)
+            {
+                return Err("Python baseline does not bind the clean parent".into());
+            }
+            Ok(())
+        })?;
+    if capture_baseline(&root)?.bytes() != prior.bytes() {
+        return Err("Python prior baseline changed during capture".into());
+    }
+    Ok((stale_baseline_status(), plane))
 }
 
 #[cfg(all(unix, feature = "python-index-first-record-preview"))]

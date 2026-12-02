@@ -1,5 +1,6 @@
 use semctx_verification_state_native::{
     capture_clean_git_state, capture_commit_tree_hash, capture_recordable_git_observation,
+    reconstruct_clean_parent_git_state,
 };
 use std::fs;
 use std::path::Path;
@@ -300,4 +301,38 @@ fn refuses_tree_entry_modes_outside_the_ordinary_blob_scope() {
     git(root, &["commit", "-qm", "include symlink entry"]);
     let head = git(root, &["rev-parse", "HEAD"]);
     assert!(capture_commit_tree_hash(root, &head).is_err());
+}
+
+#[test]
+fn reconstructs_only_the_raw_single_parent_of_a_git_commit() {
+    let directory = fixture(&[]);
+    let root = directory.path();
+    let expected = capture_clean_git_state(root).unwrap();
+    let parent = git(root, &["rev-parse", "HEAD"]);
+    fs::write(root.join("001.sql"), "create table child(id int);\n").unwrap();
+    git(root, &["commit", "-qam", "child"]);
+    let child = git(root, &["rev-parse", "HEAD"]);
+    assert_eq!(
+        reconstruct_clean_parent_git_state(root, &child, &parent).unwrap(),
+        expected
+    );
+    assert!(reconstruct_clean_parent_git_state(root, &child, &child).is_err());
+    let tree = git(root, &["rev-parse", "HEAD^{tree}"]);
+    let merge = git(
+        root,
+        &[
+            "commit-tree",
+            &tree,
+            "-p",
+            &parent,
+            "-p",
+            &child,
+            "-m",
+            "merge",
+        ],
+    );
+    assert!(reconstruct_clean_parent_git_state(root, &merge, &parent).is_err());
+    git(root, &["tag", "-a", "child-tag", "-m", "child"]);
+    let tag = git(root, &["rev-parse", "child-tag"]);
+    assert!(reconstruct_clean_parent_git_state(root, &tag, &parent).is_err());
 }
