@@ -923,7 +923,7 @@ fn assess_markdown_relations(root: &Path, tool_version: &str) -> Result<(Value, 
     {
         return Err("Markdown relation generation is not bound to the current source".into());
     }
-    semctx_sql_index::revalidate_clean_markdown_relation_inputs(&root, &observed, &expected)?;
+    semctx_sql_index::revalidate_markdown_relation_inputs(&root, &observed, &expected)?;
     if optional_baseline(&root)?.is_some() {
         return Err("Markdown relation baseline changed during capture".into());
     }

@@ -245,12 +245,8 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
         return None;
     }
     if markdown_relations {
-        semctx_sql_index::revalidate_clean_markdown_relation_inputs(
-            root,
-            &capture_before,
-            &prepared,
-        )
-        .ok()?;
+        semctx_sql_index::revalidate_markdown_relation_inputs(root, &capture_before, &prepared)
+            .ok()?;
         if !baseline.still_matches(root) {
             return None;
         }

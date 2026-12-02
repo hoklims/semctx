@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::Path;
 
-pub use acquire::capture;
+pub use acquire::{capture, capture_markdown_relations_for_verify};
 pub use prototype::run_prototype;
 pub use semctx_index_publication::repository_facts_hash;
 pub use semctx_markdown_index::DocumentProjectionError;
@@ -35,6 +35,7 @@ pub fn analysis_input_hash(capture: &Value) -> Result<String, Box<dyn std::error
 enum PublicationMode<'a> {
     Ordinary,
     MarkdownRelations,
+    MarkdownRelationsRead,
     Setup,
     AuthoredClean(&'a Value),
 }
@@ -106,7 +107,22 @@ pub fn prepare_clean_markdown_relations(
     )
 }
 
-pub fn revalidate_clean_markdown_relation_inputs(
+pub fn reconstruct_markdown_relations_for_verify(
+    root: &Path,
+    capture: &Value,
+    captured_at: &str,
+    tool_version: &str,
+) -> Result<PreparedIndex, Box<dyn std::error::Error>> {
+    prepare(
+        root,
+        capture,
+        captured_at,
+        tool_version,
+        PublicationMode::MarkdownRelationsRead,
+    )
+}
+
+pub fn revalidate_markdown_relation_inputs(
     root: &Path,
     capture: &Value,
     prepared: &PreparedIndex,
@@ -189,7 +205,10 @@ fn analyze(
     if files.is_empty() {
         return Err("expected at least one selected source".into());
     }
-    if matches!(mode, PublicationMode::MarkdownRelations) {
+    if matches!(
+        mode,
+        PublicationMode::MarkdownRelations | PublicationMode::MarkdownRelationsRead
+    ) {
         let documents = files
             .iter()
             .map(|file| {
@@ -276,6 +295,11 @@ fn prepare(
                 acquire::read_ordinary_markdown_base(root, path, object)
             })
         }
+        PublicationMode::MarkdownRelationsRead => {
+            observe_markdown_publication_git(root, &git_status, &tracked_patch, |_, object| {
+                acquire::read_markdown_relation_base(root, object)
+            })
+        }
         PublicationMode::Setup => observe_setup_publication_git(root, &git_status, &tracked_patch),
     }
     .map_err(|_| "unsupported Git status")?;
@@ -302,6 +326,11 @@ fn prepare(
         PublicationMode::Ordinary | PublicationMode::MarkdownRelations => {
             prepare_markdown_publication(root, input, |path, object| {
                 acquire::read_ordinary_markdown_base(root, path, object)
+            })
+        }
+        PublicationMode::MarkdownRelationsRead => {
+            prepare_markdown_publication(root, input, |_, object| {
+                acquire::read_markdown_relation_base(root, object)
             })
         }
         PublicationMode::Setup => prepare_setup_publication(root, input),

@@ -61,6 +61,13 @@ pub(crate) fn read_ordinary_markdown_base(
     Some(bytes)
 }
 
+pub(crate) fn read_markdown_relation_base(root: &Path, object: &str) -> Option<Vec<u8>> {
+    let bytes =
+        semctx_git_observation::read_local_git_blob(root, object, LIMIT as usize + 1).ok()?;
+    std::str::from_utf8(&bytes).ok()?;
+    Some(bytes)
+}
+
 fn read(root: &Path, path: &str) -> Result<String, io::Error> {
     let path = root.join(path);
     if !path.symlink_metadata()?.is_file() {
@@ -88,12 +95,19 @@ fn language(path: &str) -> &str {
 
 enum CaptureMode<'a> {
     Ordinary,
+    MarkdownRelationsRead,
     SetupBefore(&'a str),
     SetupAfter,
 }
 
 pub fn capture(root: &Path) -> Result<Value, Box<dyn std::error::Error>> {
     capture_with(root, CaptureMode::Ordinary)
+}
+
+pub fn capture_markdown_relations_for_verify(
+    root: &Path,
+) -> Result<Value, Box<dyn std::error::Error>> {
+    capture_with(root, CaptureMode::MarkdownRelationsRead)
 }
 
 pub(crate) fn capture_for_setup(
@@ -165,12 +179,15 @@ fn capture_with(root: &Path, mode: CaptureMode<'_>) -> Result<Value, Box<dyn std
     let git_status = git(root, STATUS)?;
     let tracked_patch = git(root, DIFF)?;
     match mode {
-        CaptureMode::Ordinary => {
+        CaptureMode::Ordinary | CaptureMode::MarkdownRelationsRead => {
             semctx_index_publication::observe_markdown_publication_git(
                 root,
                 &git_status,
                 &tracked_patch,
-                |path, object| read_ordinary_markdown_base(root, path, object),
+                |path, object| match mode {
+                    CaptureMode::MarkdownRelationsRead => read_markdown_relation_base(root, object),
+                    _ => read_ordinary_markdown_base(root, path, object),
+                },
             )
             .map_err(|_| "unsupported Git observation")?;
         }

@@ -192,6 +192,135 @@ function assertNativeRefusal(command: string, ...args: string[]) {
   }
 }
 
+function compareMarkdownVerification() {
+  const repository = join(temp, "markdown repository");
+  const metadata = join(repository, ".semctx");
+  mkdirSync(metadata, { recursive: true });
+  const policy = JSON.parse(readFileSync("packages/core/src/config-defaults-v1.json", "utf8"));
+  policy.blockingRules = policy.blockingRules.map((rule: { when: string }) =>
+    rule.when === "contradiction_unresolved" ? { ...rule, severity: "block", tier: "strict" } : rule);
+  writeFileSync(join(metadata, "config.json"), JSON.stringify(policy));
+  writeFileSync(join(repository, ".gitignore"), ".semctx/\n");
+  writeFileSync(join(repository, "target.md"), "# Active rule\n");
+  const source = join(repository, "source.md");
+  const original = "---\ntype: adr\nstatus: deprecated\ncontradicts: [target.md]\n---\n# Rule\n";
+  writeFileSync(source, original);
+  git("-C", repository, "init", "-q");
+  git("-C", repository, "config", "core.autocrlf", "false");
+  git("-C", repository, "add", ".gitignore", "source.md", "target.md");
+  git("-C", repository, "commit", "-qm", "authored documentation");
+
+  const database = join(metadata, "semctx.db");
+  const bytes = () => Object.fromEntries(readdirSync(metadata, { withFileTypes: true })
+    .filter((entry) => entry.isFile())
+    .map((entry) => [entry.name, readFileSync(join(metadata, entry.name))]));
+  const bunIndex = () => {
+    const indexed = run([process.execPath, cli, "index", "--root", repository, "--json"]);
+    assert.equal(indexed.code, 0, indexed.stderr);
+  };
+  const args = ["verify", "diff", "--root", repository, "--json"];
+  const verify = (...flags: string[]) => run([native, ...args, ...flags], nativeEnvironment());
+  const compare = (exit: number) => {
+    const expected = run([process.execPath, cli, ...args]);
+    assert.equal(expected.code, exit, expected.stderr);
+    const before = bytes();
+    assert.deepEqual(verify(), expected);
+    assert.deepEqual(bytes(), before);
+    return JSON.parse(expected.stdout);
+  };
+  const refuse = (...flags: string[]) => {
+    const before = bytes();
+    const result = verify(...flags);
+    assert.equal(result.code, flavor === "native-only" ? 2 : 37, result.stderr);
+    assert.equal(result.stdout, "");
+    assert.deepEqual(bytes(), before);
+  };
+
+  writeFileSync(source, original.replace("---\n", "---  \n"));
+  bunIndex();
+  assert.equal(compare(3).findings[0].rule, "contradiction_unresolved");
+  refuse("--record");
+
+  writeFileSync(source, original.replace("[target.md]", "[target.md#balance, target.md#audit]"));
+  bunIndex();
+  assert.deepEqual(compare(0).unknowns, [
+    "Authored references name targets this repository does not contain: doc:source.md -(contradicts)-> doc:target.md#balance; doc:source.md -(contradicts)-> doc:target.md#audit.",
+  ]);
+  const live = readFileSync(database);
+  const writable = new Database(database);
+  const key = "plane_a_unresolved_reference_index_v1";
+  const prior = writable.query<{ value: string }, [string]>("SELECT value FROM meta WHERE key = ?").get(key);
+  assert.ok(prior);
+  writable.run("UPDATE meta SET value = ? WHERE key = ?", [JSON.stringify({
+    ...JSON.parse(prior.value),
+    indexHash: `sha256:${Bun.CryptoHasher.hash("sha256", "[]", "hex")}`,
+    references: [],
+  }), key]);
+  writable.close();
+  refuse();
+  writeFileSync(database, live);
+  writeFileSync(join(repository, "target.md"), "# Changed target\n");
+  refuse();
+  const baseline = join(metadata, "verification-state.json");
+  assert.equal(existsSync(baseline), false);
+
+  if (process.platform !== "win32") {
+    const config = join(metadata, "config.json");
+    const strict = join(temp, "strict-markdown.json");
+    writeFileSync(strict, readFileSync(config));
+    policy.blockingRules = policy.blockingRules.map((rule: { when: string }) =>
+      rule.when === "contradiction_unresolved" ? { ...rule, severity: "warn" } : rule);
+    writeFileSync(config, JSON.stringify(policy));
+    writeFileSync(source, original.replace("---\n", "---  \n"));
+    writeFileSync(join(repository, "target.md"), "# Active rule\n");
+    bunIndex();
+    assert.equal(compare(0).verdict, "WARN");
+
+    const shim = join(temp, "markdown-git");
+    const counter = join(temp, "markdown-git-count");
+    mkdirSync(shim);
+    writeFileSync(join(shim, "git"), `#!/bin/sh
+set -eu
+for arg in "$@"; do
+  if [ "$arg" = refs/replace/ ]; then
+    count=0
+    if [ -f "$SEMCTX_COUNTER" ]; then read -r count < "$SEMCTX_COUNTER"; fi
+    count=$((count + 1))
+    printf '%s\\n' "$count" > "$SEMCTX_COUNTER"
+    if [ "$count" = "$SEMCTX_MUTATE_AT" ]; then
+      cp "$SEMCTX_STRICT" "$SEMCTX_CONFIGURATION"
+    fi
+  fi
+done
+exec "$SEMCTX_FIXTURE_GIT" "$@"
+`, { mode: 0o755 });
+    const realGit = Bun.which("git");
+    assert.ok(realGit);
+    const child = nativeEnvironment();
+    const instrumented = {
+      ...child,
+      PATH: [shim, child.PATH].join(delimiter),
+      SEMCTX_COUNTER: counter,
+      SEMCTX_STRICT: strict,
+      SEMCTX_CONFIGURATION: config,
+      SEMCTX_FIXTURE_GIT: realGit,
+      SEMCTX_MUTATE_AT: "",
+    };
+    assert.deepEqual(run([native, ...args], instrumented), verify());
+    const finalProbe = readFileSync(counter, "utf8").trim();
+    assert.ok(Number(finalProbe) > 0);
+    rmSync(counter);
+    const indexBytes = readFileSync(database);
+    const changed = run([native, ...args], { ...instrumented, SEMCTX_MUTATE_AT: finalProbe });
+    assert.equal(changed.code, flavor === "native-only" ? 2 : 37, changed.stderr);
+    assert.equal(changed.stdout, "");
+    assert.deepEqual(readFileSync(config), readFileSync(strict));
+    assert.deepEqual(readFileSync(database), indexBytes);
+    assert.equal(existsSync(baseline), false);
+    assert.equal(JSON.parse(run([process.execPath, cli, ...args]).stdout).verdict, "BLOCK");
+  }
+}
+
 try {
   mkdirSync(root);
   mkdirSync(commands);
@@ -366,6 +495,7 @@ try {
   assert.equal(existsSync(filterMarker), false);
   git("--no-optional-locks", "diff", "--binary", "--no-ext-diff", "HEAD", "--", "001.sql");
   assert.equal(existsSync(filterMarker), true);
+  compareMarkdownVerification();
 } finally {
   rmSync(temp, { recursive: true, force: true });
 }

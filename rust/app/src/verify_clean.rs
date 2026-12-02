@@ -1,3 +1,5 @@
+#[path = "verify_clean/markdown.rs"]
+mod markdown;
 #[path = "verify_clean/range.rs"]
 mod range;
 
@@ -116,14 +118,24 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
     } else {
         None
     };
-    let before = VerificationInputs::observe(root)?;
+    let observe = || {
+        VerificationInputs::observe(root).or_else(|| {
+            if baseline.is_some() {
+                return None;
+            }
+            markdown::observe(root)
+        })
+    };
+    let before = observe()?;
     let verification =
         index_record::verify_worktree(root, &before.git, &before.capture, &before.rows).ok()?;
     let mut report = verification.report;
-    if matches!(before.binding, Binding::Stale(_)) {
-        report["unknowns"]
-            .as_array_mut()?
-            .push(json!(index_read::STALE_BASELINE_UNKNOWN));
+    if let Some(unknown) = before.binding.unknown() {
+        let unknowns = report["unknowns"].as_array_mut()?;
+        let unknown = json!(unknown);
+        if !unknowns.contains(&unknown) {
+            unknowns.push(unknown);
+        }
     }
     let color = index_read::color_enabled();
     let recorded_line = if matches!(format, Format::Text) && baseline.is_some() {
@@ -142,7 +154,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
         Format::Text => render_text(&report, verification.impacted_nodes, color)?,
     };
     let verdict = report["verdict"].as_str()?;
-    let after = VerificationInputs::observe(root)?;
+    let after = observe()?;
     if before != after
         || baseline
             .as_ref()
@@ -268,6 +280,20 @@ struct VerificationInputs {
 enum Binding {
     Current(Value),
     Stale(String),
+    MarkdownReadOnly {
+        seal: Value,
+        unresolved: Option<String>,
+    },
+}
+
+impl Binding {
+    fn unknown(&self) -> Option<&str> {
+        match self {
+            Self::Current(_) => None,
+            Self::Stale(_) => Some(index_read::STALE_BASELINE_UNKNOWN),
+            Self::MarkdownReadOnly { unresolved, .. } => unresolved.as_deref(),
+        }
+    }
 }
 
 impl VerificationInputs {
