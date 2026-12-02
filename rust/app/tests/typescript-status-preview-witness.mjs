@@ -34,6 +34,15 @@ function inventory() {
   });
 }
 
+function refusesHealth() {
+  const before=inventory();
+  const actual=run([native,"index-health","--legacy-typescript-index-preview","--json","--root",fixture],root,{PATH:gitPath});
+  assert.equal(actual.code,2);
+  assert.equal(actual.out,"");
+  assert.match(actual.err,/outside native preview scope/);
+  assert.deepEqual(inventory(),before);
+}
+
 function compare(label, verdict, reasons, authority) {
   const before=inventory();
   const expected=run([...bunReference,"status","--json"],fixture,{PATH:"/usr/bin:/bin"});
@@ -82,15 +91,30 @@ try {
   const commit=[git,"-c","user.name=Fixture","-c","user.email=fixture@example.test","commit","-qm"];
   succeeds([...commit,"fixture"],fixture);
   compare("missing DB","UNSEALED",["REPOSITORY_NOT_INDEXED"],false);
+  refusesHealth();
   const storeFile=join(checkout,"packages/repository-store/src/workspace.ts");
   succeeds([process.execPath,"-e",'const {openStore} = await import(process.argv[1]); openStore(process.cwd()).close();',storeFile],fixture);
   compare("empty DB","UNSEALED",["REPOSITORY_NOT_INDEXED"],false);
   succeeds([...bunReference,"index","--json"],fixture);
   compare("indexed","FRESH",[],true);
+  const beforeHealth=inventory();
+  const expectedHealth=run([...bunReference,"index-health","--json"],fixture,{PATH:"/usr/bin:/bin"});
+  assert.deepEqual(inventory(),beforeHealth);
+  const actualHealth=run([native,"index-health","--legacy-typescript-index-preview","--json","--root",fixture],root,{PATH:gitPath});
+  assert.equal(actualHealth.code,2,actualHealth.err);
+  assert.deepEqual(actualHealth,expectedHealth);
+  assert.deepEqual(inventory(),beforeHealth);
+  const health=JSON.parse(actualHealth.out);
+  assert.deepEqual(health.coverage,{status:"partial",candidates:6,selected:4,excluded:2,analyzed:4,disabled:0,unsupported:0,failed:0});
+  assert.equal(health.capabilities.length,18);
+  assert.equal(health.evaluations.decisions.length,17);
+  assert.deepEqual(health.reasonSummary,["NEGATIVE_COMPLETENESS_MISSING"]);
+  console.log("index-health: exact valid partial report, 18 capabilities and 17 decisions");
   writeFileSync(join(fixture,"src/cart.ts"),files["src/cart.ts"]+"\n// Later ordinary maintenance.\n");
   succeeds([git,"add","--","src/cart.ts"],fixture);
   succeeds([...commit,"advance fixture"],fixture);
   compare("committed head advanced","STALE",["HEAD_MISMATCH","ANALYSIS_INPUT_MISMATCH"],false);
+  refusesHealth();
   const database = new Database(join(fixture,".semctx/semctx.db"));
   try {
     database.query("UPDATE meta SET value=? WHERE key=?").run("{","control_observed_hunks_v1");

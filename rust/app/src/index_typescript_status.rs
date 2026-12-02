@@ -16,7 +16,10 @@ use std::ffi::OsString;
 use std::io::ErrorKind;
 use std::path::Path;
 
-use super::index_read::{canonical_recorded_time, render_status_text, status_report, tool_version};
+use super::index_read::{
+    canonical_recorded_time, legacy_typescript_index_health, render_status_text, status_report,
+    tool_version,
+};
 
 type Failure = Box<dyn std::error::Error>;
 
@@ -26,14 +29,20 @@ pub(crate) fn run(args: &[OsString]) -> Option<(String, i32)> {
         .map(|arg| arg.to_str())
         .collect::<Option<Vec<_>>>()?;
     let parsed = parse_args(&utf8);
-    if parsed.positionals() != ["status"]
-        || !parsed.flag_bool("legacy-typescript-index-preview")
+    let [command @ ("status" | "index-health")] = parsed.positionals() else {
+        return None;
+    };
+    if !parsed.flag_bool("legacy-typescript-index-preview")
         || !parsed.duplicate_flags().is_empty()
         || parsed
             .flags()
             .iter()
             .any(|(name, _)| !matches!(*name, "json" | "root" | "legacy-typescript-index-preview"))
     {
+        return None;
+    }
+    let health_requested = *command == "index-health";
+    if health_requested && !parsed.flag_bool("json") {
         return None;
     }
     let root = if parsed.flags().iter().any(|(name, _)| *name == "root") {
@@ -44,7 +53,11 @@ pub(crate) fn run(args: &[OsString]) -> Option<(String, i32)> {
         "."
     };
     let root = canonical_repository_path(Path::new(root)).ok()?;
-    let report = assess(&root).ok()?;
+    let (report, plane) = assess(&root).ok()?;
+    if health_requested {
+        let health = legacy_typescript_index_health(&report, &plane?).ok()?;
+        return Some((serde_json::to_string_pretty(&health).ok()?, 2));
+    }
     let exit = if report["canRunHighRiskControl"] == true {
         0
     } else {
@@ -206,7 +219,7 @@ fn assessment_has_bound_source(
     }
 }
 
-fn assess(root: &Path) -> Result<Value, Failure> {
+fn assess(root: &Path) -> Result<(Value, Option<Value>), Failure> {
     expect(
         missing_baseline(root),
         "verification baseline outside preview scope",
@@ -214,17 +227,23 @@ fn assess(root: &Path) -> Result<Value, Failure> {
     let snapshot = match read_checkpointed_index_health_snapshot(root) {
         Ok(snapshot) => snapshot,
         Err(ReadinessError::RepoNotIndexed) => {
-            return Ok(unsealed(
-                "REPOSITORY_NOT_INDEXED",
-                "the repository has a configuration but no index",
-                "semctx index --record",
+            return Ok((
+                unsealed(
+                    "REPOSITORY_NOT_INDEXED",
+                    "the repository has a configuration but no index",
+                    "semctx index --record",
+                ),
+                None,
             ));
         }
         Err(ReadinessError::ConfigNotFound) => {
-            return Ok(unsealed(
-                "REPOSITORY_NOT_INITIALIZED",
-                "no .semctx/config.json: the repository was never set up",
-                "semctx setup",
+            return Ok((
+                unsealed(
+                    "REPOSITORY_NOT_INITIALIZED",
+                    "no .semctx/config.json: the repository was never set up",
+                    "semctx setup",
+                ),
+                None,
             ));
         }
         Err(error) => return Err(format!("{error:?}").into()),
@@ -234,7 +253,7 @@ fn assess(root: &Path) -> Result<Value, Failure> {
         .as_ref()
         .is_some_and(|raw| serde_json::from_str::<Value>(raw).is_err())
     {
-        return Ok(invalid_snapshot());
+        return Ok((invalid_snapshot(), None));
     }
     let disk = disk_capture(snapshot)?;
     let indexed: IndexedInputs = serde_json::from_value(disk.control.clone())?;
@@ -337,5 +356,6 @@ fn assess(root: &Path) -> Result<Value, Failure> {
                 == status["freshnessSeal"]["semanticModelHash"],
         "preview state changed during read",
     )?;
-    Ok(status)
+    let plane = (status["verdict"] == "FRESH").then_some(disk.plane);
+    Ok((status, plane))
 }

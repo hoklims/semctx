@@ -1246,7 +1246,44 @@ pub(crate) fn assess_markdown_relations(
 }
 
 pub(crate) fn index_health(status: &Value, plane: &Value) -> Result<Value, Failure> {
+    index_health_projection(status, plane, HealthProducer::Standard)
+}
+
+#[cfg(all(
+    feature = "legacy-typescript-index-preview",
+    any(target_os = "macos", target_os = "linux")
+))]
+pub(crate) fn legacy_typescript_index_health(
+    status: &Value,
+    plane: &Value,
+) -> Result<Value, Failure> {
+    index_health_projection(status, plane, HealthProducer::LegacyTypescript)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HealthProducer {
+    Standard,
+    #[cfg(all(
+        feature = "legacy-typescript-index-preview",
+        any(target_os = "macos", target_os = "linux")
+    ))]
+    LegacyTypescript,
+}
+
+fn index_health_projection(
+    status: &Value,
+    plane: &Value,
+    producer: HealthProducer,
+) -> Result<Value, Failure> {
+    let legacy_typescript = producer != HealthProducer::Standard;
     let control_runnable = status["canRunHighRiskControl"] == true;
+    if legacy_typescript
+        && (status["verdict"] != "FRESH"
+            || !control_runnable
+            || plane["workspace"]["diagnostics"] != json!([]))
+    {
+        return Err("unsupported legacy TypeScript index-health status".into());
+    }
     let closed = if control_runnable {
         None
     } else if status["verdict"] == "STALE" && status["reasons"] == json!(["HEAD_MISMATCH"]) {
@@ -1262,15 +1299,19 @@ pub(crate) fn index_health(status: &Value, plane: &Value) -> Result<Value, Failu
     let ledger = sidecar["discoveryLedger"]
         .as_array()
         .ok_or("missing discovery ledger")?;
-    if ledger.iter().any(|entry| {
-        entry["selectionDecision"] == "selected"
-            && !matches!(
-                entry["scope"]["language"].as_str(),
-                Some("sql" | "markdown")
-            )
-            && !(cfg!(all(any(unix, windows), feature = "python-index-preview"))
-                && entry["scope"]["language"] == "python")
-    }) {
+    if ledger
+        .iter()
+        .filter(|entry| entry["selectionDecision"] == "selected")
+        .any(|entry| {
+            let admitted = match entry["scope"]["language"].as_str() {
+                Some("sql" | "markdown") => true,
+                Some("typescript") => legacy_typescript,
+                Some("python") => cfg!(all(any(unix, windows), feature = "python-index-preview")),
+                _ => false,
+            };
+            !admitted
+        })
+    {
         return Err("unsupported index-health producer scope".into());
     }
     let batches = sidecar["factBatches"]
@@ -1282,14 +1323,34 @@ pub(crate) fn index_health(status: &Value, plane: &Value) -> Result<Value, Failu
     let mut candidates = Vec::with_capacity(ledger.len());
     let mut decisions = Vec::new();
     let mut selected_count = 0;
-    for entry in ledger {
+    let mut entries: Vec<_> = ledger.iter().collect();
+    if legacy_typescript {
+        entries.sort_by(|left, right| {
+            let identity = |entry| ledger_identity(entry);
+            identity(left)
+                .encode_utf16()
+                .cmp(identity(right).encode_utf16())
+        });
+    }
+    for entry in entries {
         let scope = &entry["scope"];
+        if legacy_typescript
+            && (scope["selectedPaths"]
+                .as_array()
+                .is_none_or(|paths| paths.len() != 1)
+                || (entry["selectionDecision"] != "selected"
+                    && (entry["selectionDecision"] != "excluded"
+                        || entry["analysisOutcome"] != "not_applicable")))
+        {
+            return Err("unsupported legacy TypeScript discovery candidate".into());
+        }
         let path = scope["selectedPaths"][0]
             .as_str()
             .ok_or("missing candidate path")?;
         candidates.push(json!({
             "candidateIdentity": entry["candidateIdentity"], "path": path,
-            "language": scope["language"], "workspaceUnitId": null,
+            "language": scope["language"],
+            "workspaceUnitId": if legacy_typescript { &scope["workspaceUnitId"] } else { &Value::Null },
             "selectionDecision": entry["selectionDecision"], "analysisOutcome": entry["analysisOutcome"],
             "selectionReasons": entry["selectionReasons"], "analysisReasons": entry["analysisReasons"],
             "producer": entry["selectedProducer"], "negativeEvidenceEligible": false,
@@ -1302,7 +1363,20 @@ pub(crate) fn index_health(status: &Value, plane: &Value) -> Result<Value, Failu
             .iter()
             .find(|batch| batch["scope"] == *scope)
             .ok_or("missing selected SQL fact batch")?;
-        for fact_kind in batch["factKinds"].as_array().ok_or("missing fact kinds")? {
+        let kinds = batch["factKinds"].as_array().ok_or("missing fact kinds")?;
+        if legacy_typescript
+            && (kinds.is_empty()
+                || kinds
+                    .iter()
+                    .enumerate()
+                    .any(|(index, kind)| kinds[..index].contains(kind)))
+        {
+            return Err("unsupported legacy TypeScript fact kinds".into());
+        }
+        for fact_kind in kinds {
+            if legacy_typescript {
+                validate_legacy_typescript_health_kind(sidecar, entry, batch, profiles, fact_kind)?;
+            }
             let negative_incomplete = "NEGATIVE_COMPLETENESS_MISSING";
             let mut reasons = vec![json!({"code": negative_incomplete, "details": [{
                 "coordinate": "negativeEvidenceEligible", "expected": true, "actual": false,
@@ -1345,7 +1419,16 @@ pub(crate) fn index_health(status: &Value, plane: &Value) -> Result<Value, Failu
     };
     evaluations["reasonSummary"] = reasons.clone();
     evaluations["primaryReason"] = reasons[0].clone();
-    let capabilities: Vec<_> = profiles.iter().map(|profile| json!({
+    let mut profiles: Vec<_> = profiles.iter().collect();
+    if legacy_typescript {
+        profiles.sort_by(|left, right| {
+            let identity = |profile| profile_identity(profile);
+            identity(left)
+                .encode_utf16()
+                .cmp(identity(right).encode_utf16())
+        });
+    }
+    let capabilities: Vec<_> = profiles.into_iter().map(|profile| json!({
         "profileId": profile["profileId"], "factKind": profile["factKind"],
         "language": profile["scope"]["language"], "producer": profile["producer"],
         "completenessClaim": profile["completenessClaim"],
@@ -1363,4 +1446,88 @@ pub(crate) fn index_health(status: &Value, plane: &Value) -> Result<Value, Failu
         "candidates": candidates, "capabilities": capabilities, "workspace": plane["workspace"],
         "evaluations": evaluations, "reasonSummary": reasons,
     }))
+}
+
+fn ledger_identity(entry: &Value) -> &str {
+    entry["candidateIdentity"].as_str().unwrap_or_default()
+}
+
+fn profile_identity(profile: &Value) -> &str {
+    profile["profileId"].as_str().unwrap_or_default()
+}
+
+fn validate_legacy_typescript_health_kind(
+    sidecar: &Value,
+    entry: &Value,
+    batch: &Value,
+    profiles: &[Value],
+    kind: &Value,
+) -> Result<(), Failure> {
+    let identity = json!({"identity":"@semantic-context/ts-analyzer","version":"0.1.0"});
+    let digest = digest_canonical(&json!({
+        "schemaVersion": 1, "facts": ["node", "edge"], "evidence": "source-lines-v1",
+    }))?;
+    let scope = &entry["scope"];
+    if scope["language"] != "typescript"
+        || scope["dialectVersion"] != "5.9.3"
+        || entry["selectedProducer"] != identity
+        || batch["producer"] != identity
+        || entry["analysisOutcome"] != "analyzed"
+        || entry["analysisReasons"] != json!([])
+        || batch["factSchemaDigest"] != digest
+        || batch["evidenceContract"] != "source-lines-v1"
+        || batch["producerConfigurationDigest"] != sidecar["producerConfigurationDigest"]
+        || !matches!(
+            kind.as_str(),
+            Some(
+                "module"
+                    | "test"
+                    | "function"
+                    | "class"
+                    | "interface"
+                    | "type"
+                    | "enum"
+                    | "migration"
+                    | "capability"
+                    | "invariant"
+                    | "contract"
+                    | "risk"
+                    | "bounded_context"
+                    | "belongs_to"
+                    | "declares"
+                    | "imports"
+                    | "calls"
+                    | "tested_by"
+                    | "covers"
+                    | "implements_capability"
+                    | "constrained_by"
+                    | "related_to"
+            )
+        )
+    {
+        return Err("unsupported legacy TypeScript capability requirement".into());
+    }
+    let ids = batch["capabilityProfileIds"]
+        .as_array()
+        .ok_or("missing TypeScript capability profile IDs")?;
+    let mut matching = profiles
+        .iter()
+        .filter(|profile| profile["factKind"] == *kind && ids.contains(&profile["profileId"]));
+    let profile = matching
+        .next()
+        .ok_or("missing TypeScript capability profile")?;
+    if matching.next().is_some()
+        || profile["scope"] != *scope
+        || profile["producer"] != identity
+        || profile["producerConfigurationDigest"] != sidecar["producerConfigurationDigest"]
+        || profile["factSchemaDigest"] != digest
+        || profile["evidenceContract"] != "source-lines-v1"
+        || profile["resolutionSemantics"] != "typescript-static-v1"
+        || profile["soundnessClaim"] != "best-effort-static"
+        || profile["completenessClaim"] != "producer-declared"
+        || profile["negativeEvidenceEligible"] != false
+    {
+        return Err("unsupported legacy TypeScript capability profile".into());
+    }
+    Ok(())
 }

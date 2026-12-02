@@ -32,12 +32,14 @@ const packReceipt = z.tuple([z.object({
 })]);
 
 const [kind, packageDirectory, consumerDirectory, ...extra] = process.argv.slice(2);
-assert((kind === "native" || kind === "python") && packageDirectory && consumerDirectory && extra.length === 0,
-  "usage: bun scripts/prepare-preview-consumer.ts <native|python> <built-package> <consumer>");
+assert((kind === "native" || kind === "python" || kind === "legacy-typescript") && packageDirectory && consumerDirectory && extra.length === 0,
+  "usage: bun scripts/prepare-preview-consumer.ts <native|python|legacy-typescript> <built-package> <consumer>");
 
-const expectedName = kind === "native"
-  ? `semctx-native-preview-${process.platform}-${process.arch}`
-  : "semctx-private-python-producer";
+const expectedName = {
+  native: `semctx-native-preview-${process.platform}-${process.arch}`,
+  python: "semctx-private-python-producer",
+  "legacy-typescript": "semctx-private-legacy-typescript-status",
+}[kind];
 const manifest = manifestSchema.parse(JSON.parse(readFileSync(join(packageDirectory, "package.json"), "utf8")));
 const [receipt] = packReceipt.parse(JSON.parse(readFileSync(join(consumerDirectory, "npm-pack.json"), "utf8")));
 assert.equal(manifest.name, expectedName);

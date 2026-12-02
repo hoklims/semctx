@@ -139,7 +139,7 @@ try {
     writeFileSync(join(output, "NOTICE"), notices.join("\n"), { flag: "wx" });
     writeFileSync(join(output, "package.json"), JSON.stringify({
       name: packageName, version: "0.0.0", private: true, license: "Apache-2.0",
-      os: [process.platform], cpu: [process.arch], ...(process.platform === "linux" ? {libc: ["glibc"]} : {}), files: [binary, "LICENSE", "NOTICE"], bin: { [binary]: binary },
+      os: [process.platform], cpu: [process.arch], ...(process.platform === "linux" ? {libc: "glibc"} : {}), files: [binary, "LICENSE", "NOTICE"], bin: { [binary]: binary },
     }, null, 2) + "\n", { flag: "wx" });
   } catch (error) {
     rmSync(output, { recursive: true, force: true });
