@@ -222,6 +222,61 @@ fn refuses_hidden_crlf_bytes_that_git_would_not_check_out() {
 }
 
 #[test]
+fn captures_dirty_lf_with_unchanged_cr_bytes_and_refuses_dirty_cr() {
+    let directory = fixture(&[
+        (
+            ".gitattributes",
+            "notes.bat text eol=crlf\nopaque.dat -text\n",
+        ),
+        ("notes.bat", "echo fixture\n"),
+    ]);
+    let root = directory.path();
+    fs::write(root.join("opaque.dat"), b"\0raw\rpayload").unwrap();
+    git(root, &["add", "opaque.dat"]);
+    git(root, &["commit", "-qm", "binary"]);
+    fs::remove_file(root.join("notes.bat")).unwrap();
+    git(
+        root,
+        &["checkout-index", "--index", "--force", "--", "notes.bat"],
+    );
+    assert_eq!(
+        fs::read(root.join("notes.bat")).unwrap(),
+        b"echo fixture\r\n"
+    );
+    let clean = capture_clean_git_state(root).unwrap();
+
+    fs::write(
+        root.join("001.sql"),
+        "create table initial(id int, extra text);\n",
+    )
+    .unwrap();
+    let (observed, patch) = capture_recordable_git_observation(root).unwrap();
+    assert_eq!(observed["indexStateHash"], clean["indexStateHash"]);
+    assert_eq!(observed["headTreeHash"], clean["headTreeHash"]);
+    assert_ne!(
+        observed["repositoryStateHash"],
+        clean["repositoryStateHash"]
+    );
+    assert_ne!(observed["contentStateHash"], clean["contentStateHash"]);
+    let patch = std::str::from_utf8(&patch).unwrap();
+    assert!(patch.contains("diff --git a/001.sql b/001.sql"));
+    assert!(!patch.contains("notes.bat"));
+    assert!(!patch.contains("opaque.dat"));
+
+    fs::write(
+        root.join("001.sql"),
+        "create table initial(id int, extra text);\r\n",
+    )
+    .unwrap();
+    assert!(
+        capture_recordable_git_observation(root)
+            .unwrap_err()
+            .to_string()
+            .contains("dirty inputs with CR bytes")
+    );
+}
+
+#[test]
 fn refuses_dirty_crlf_even_when_conversion_would_accept_the_content() {
     let directory = crlf_checkout_fixture();
     let root = directory.path();

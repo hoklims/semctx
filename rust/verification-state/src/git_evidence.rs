@@ -384,7 +384,6 @@ fn capture_git_state(root: &Path, expectation: ExpectedWorktree) -> io::Result<(
         }
     }
 
-    let has_unstaged_changes = !observed_paths.is_empty();
     let mut amount = 0;
     let mut content = framed("semctx:verification-content-state:v1");
     let mut repository = framed("semctx:verification-repository-state:v1");
@@ -394,7 +393,7 @@ fn capture_git_state(root: &Path, expectation: ExpectedWorktree) -> io::Result<(
         amount += bytes.len() as u64;
         let mut object = blob_id(&bytes, head.len(), BlobContent::Raw);
         if bytes.contains(&b'\r') {
-            if has_unstaged_changes {
+            if observed_paths.contains(entry.path) {
                 return Err(refuse(
                     "dirty inputs with CR bytes are outside native verification scope",
                 ));
