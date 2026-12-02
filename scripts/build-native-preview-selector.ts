@@ -19,7 +19,7 @@ const previewManifest = z.object({
 });
 
 export function buildNativePreviewSelector(input: string, output: string) {
-  assert(["darwin-arm64", "linux-arm64"].includes(nativePreviewHost), "selector preview supports macOS arm64 and Linux arm64 glibc");
+  assert(["darwin-arm64", "linux-arm64", "linux-x64"].includes(nativePreviewHost), "selector preview supports macOS arm64 and Linux arm64 or x64 glibc");
   const source = realpathSync(input);
   const original = previewManifest.parse(JSON.parse(readFileSync(join(source, "package.json"), "utf8")));
   assert.equal(original.name, nativePreviewPackageName);
