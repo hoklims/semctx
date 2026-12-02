@@ -315,6 +315,19 @@ jobs:
           python_sidecar="$python_preview/debug/examples/python-sidecar"
           if [ "$RUNNER_OS" = Windows ]; then python_sidecar="$python_sidecar.exe"; fi
           bun rust/python-extract/tests/sidecar-witness.ts "$python_sidecar"
+          pinned_python="$RUNNER_TEMP/semctx-pinned-python"
+          pinned_python_archives="$RUNNER_TEMP/semctx-pinned-python-archives"
+          pinned_python_install="$RUNNER_TEMP/semctx-pinned-python-install"
+          bun scripts/build-pinned-python-preview.ts --reference "$GITHUB_WORKSPACE" --output "$pinned_python"
+          mkdir "$pinned_python_archives" "$pinned_python_install"
+          npm pack --offline --ignore-scripts --pack-destination "$pinned_python_archives" "$pinned_python"
+          python_archives=("$pinned_python_archives"/semctx-private-python-producer-*.tgz)
+          [[ ${#python_archives[@]} == 1 && -f "${python_archives[0]}" ]]
+          npm install --offline --ignore-scripts --no-audit --no-fund --prefix "$pinned_python_install" "${python_archives[0]}"
+          installed_python="$pinned_python_install/node_modules/semctx-private-python-producer/python-sidecar"
+          if [ "$RUNNER_OS" = Windows ]; then installed_python="$installed_python.exe"; fi
+          bun rust/python-extract/tests/pinned-package-witness.ts "$installed_python"
+          bun rust/python-extract/tests/polyglot-witness.ts "$installed_python"
           preview="$RUNNER_TEMP/semctx-native-preview"
           bun scripts/build-native-preview-package.ts "$preview" --typescript-sdk tools/rust-ts-r0/sdk/sdk-input.json
           packed="$RUNNER_TEMP/semctx-native-preview-archives"
