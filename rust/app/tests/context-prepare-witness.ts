@@ -162,6 +162,67 @@ function linkedEffects(taskId: string, extension: "json" | "md", invoke: (...arg
   return output;
 }
 
+function assertContextDeclinesBeforeWriting(taskId: string) {
+  const priorPack = taskPack(taskId);
+  assert.ok(priorPack);
+  const stem = taskId.replaceAll(":", "_");
+  const artifactPaths = [join(packs, `${stem}.json`), join(packs, `${stem}.md`)];
+  const priorArtifacts = artifactPaths.map(path => readFileSync(path, "utf8"));
+  const declined = native("context", "prepare", taskId);
+  if (flavor === "native-only") {
+    assert.equal(declined.code, 2);
+    assert.equal(declined.stdout, "");
+  } else {
+    assert.equal(declined.code, 37, declined.stderr);
+    assert.equal(declined.stderr, fallbackMessage + "\n");
+  }
+  assert.deepEqual(taskPack(taskId), priorPack);
+  assert.deepEqual(artifactPaths.map(path => readFileSync(path, "utf8")), priorArtifacts);
+}
+
+function compareTypeScriptContext() {
+  rmSync(packs, { recursive: true, force: true });
+  mkdirSync(packs);
+  git("rm", "001.sql", "002.sql");
+  const declarations = "export function invoiceTotal(amount: number): number { return amount; }\n" +
+    "function accountDiscount(amount: number): number { return amount; }\n";
+  const source = join(root, "billing.ts");
+  writeFileSync(source, declarations);
+  git("add", "billing.ts");
+  git("commit", "-qm", "TypeScript fixture");
+  successful(reference("index", "--record"));
+  const typeScriptTask = JSON.parse(successful(native("task", "create", "--text", "Fix invoiceTotal", "--mode", "bugfix")));
+  compare(typeScriptTask.id, [typeScriptTask.id]);
+  compareConsole(typeScriptTask.id, ["--root", root], [typeScriptTask.id]);
+
+  const configPath = join(workspace, "config.json");
+  const originalConfig = readFileSync(configPath, "utf8");
+  const config = JSON.parse(originalConfig);
+  config.semanticProvider = "cocoindex";
+  writeFileSync(configPath, JSON.stringify(config));
+  assertContextDeclinesBeforeWriting(typeScriptTask.id);
+  writeFileSync(configPath, originalConfig);
+
+  writeFileSync(join(root, "mixed.sql"), "CREATE TABLE account (id integer);\n-- @constraint account-unique: Each account is unique.\n");
+  git("add", "mixed.sql");
+  git("commit", "-qm", "Add mixed graph");
+  successful(reference("index", "--record"));
+  assertContextDeclinesBeforeWriting(typeScriptTask.id);
+
+  git("rm", "mixed.sql");
+  writeFileSync(source, declarations.replace("return amount;", "return accountDiscount(amount);"));
+  git("add", "billing.ts");
+  git("commit", "-qm", "Add a call between declarations");
+  successful(reference("index", "--record"));
+  const db = new Database(database, { readonly: true });
+  try {
+    assert.ok(db.query("SELECT id FROM edges WHERE kind = 'calls'").get());
+  } finally {
+    db.close();
+  }
+  assertContextDeclinesBeforeWriting(typeScriptTask.id);
+}
+
 try {
   mkdirSync(root);
   mkdirSync(commands);
@@ -234,6 +295,7 @@ try {
       assert.doesNotMatch(expectedConsole.stdout, /context pack written/);
     }
   }
+  compareTypeScriptContext();
 } finally {
   rmSync(temp, { recursive: true, force: true });
 }

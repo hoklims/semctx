@@ -2,8 +2,11 @@
 
 mod render;
 mod task;
+mod typescript;
 
 pub use render::{ContextPackArtifacts, render_context_console, render_context_pack};
+
+pub use typescript::build_typescript_context_pack;
 
 use context_priority::guidance::{GuidanceConstraint, PackGuidanceInput, build_pack_guidance};
 use context_priority::{PriorityBatch, RankingTask, evaluate_pack_priority};
@@ -26,16 +29,16 @@ impl std::fmt::Display for PackError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::UnsupportedProvider => {
-                formatter.write_str("semantic provider outside native SQL context pack scope")
+                formatter.write_str("semantic provider outside native context pack scope")
             }
             Self::UnsupportedTask => {
-                formatter.write_str("task frame outside native SQL context pack scope")
+                formatter.write_str("task frame outside native context pack scope")
             }
             Self::UnsupportedPack => {
                 formatter.write_str("context pack shape outside native rendering scope")
             }
             Self::UnsupportedFacts => {
-                formatter.write_str("repository facts outside native SQL context pack scope")
+                formatter.write_str("repository facts outside native context pack scope")
             }
             Self::MissingEvidence => {
                 formatter.write_str("context pack references missing repository evidence")
@@ -165,13 +168,16 @@ fn line_number(value: &Value, name: &str) -> Result<u64, PackError> {
     })
 }
 
-fn node_evidence_ids(node: &Value) -> Result<Vec<String>, PackError> {
+fn node_evidence_ids_for_path(
+    node: &Value,
+    accepts_path: fn(&str) -> bool,
+) -> Result<Vec<String>, PackError> {
     let mut seen = HashSet::new();
     let mut ids = Vec::new();
     for reference in array(&node["evidence"])? {
         let path = text(reference, "filePath")?;
         let kind = text(reference, "sourceKind")?;
-        if !sql_path(path) || kind != "code" {
+        if !accepts_path(path) || kind != "code" {
             return Err(PackError::UnsupportedFacts);
         }
         let start = line_number(reference, "startLine")?;
@@ -293,7 +299,7 @@ pub fn build_sql_context_pack(
     }
     let mut reads = Vec::new();
     for node in &primary_nodes {
-        let ids = node_evidence_ids(node)?;
+        let ids = node_evidence_ids_for_path(node, sql_path)?;
         referenced.extend(ids.iter().cloned());
         if migrations.contains(text(node, "id")?) {
             reads.push((text(node, "filePath")?, ids));

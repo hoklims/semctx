@@ -1,8 +1,13 @@
 use crate::{cli_readiness_refusal::read_config, context_artifacts, index_read, readiness};
 use semctx_cli_args::parse_args;
 use semctx_config_projection::{ConfigProjection, ConfigVersion, project_config};
-use semctx_context_pack::{build_sql_context_pack, render_context_console, render_context_pack};
-use semctx_index_snapshot::{checkpointed_database_path, decode_sql_fact_rows};
+use semctx_context_pack::{
+    build_sql_context_pack, build_typescript_context_pack, render_context_console,
+    render_context_pack,
+};
+use semctx_index_snapshot::{
+    checkpointed_database_path, decode_index_fact_rows, decode_sql_fact_rows,
+};
 use semctx_index_write::{capture_context_pack_inputs, save_index_context_pack};
 use serde_json::{Value, json};
 use std::ffi::OsString;
@@ -66,11 +71,23 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
         ));
     };
     let rows = inputs.raw_repository_rows().ok()?;
-    let rows = decode_sql_fact_rows(rows.nodes, rows.edges, rows.evidence, rows.claims).ok()?;
     let now = time::OffsetDateTime::now_utc()
         .format(ISO_MILLISECONDS)
         .ok()?;
-    let pack = build_sql_context_pack(&rows, inputs.task_frame(), &now, "none").ok()?;
+    let pack = if rows
+        .nodes
+        .iter()
+        .any(|node| node.get("kind").is_some_and(|kind| kind == "function"))
+    {
+        let facts =
+            decode_index_fact_rows(rows.nodes, rows.edges, rows.evidence, rows.claims).ok()?;
+        build_typescript_context_pack(&facts, inputs.task_frame(), &now, "none")
+    } else {
+        let facts =
+            decode_sql_fact_rows(rows.nodes, rows.edges, rows.evidence, rows.claims).ok()?;
+        build_sql_context_pack(&facts, inputs.task_frame(), &now, "none")
+    }
+    .ok()?;
     let output = render_context_pack(&pack).ok()?;
     let console = if args.flag_bool("json") {
         None
