@@ -219,6 +219,7 @@ enum ExpectedWorktree {
     Unstaged,
     Either,
     Staged,
+    Mixed,
 }
 
 #[derive(PartialEq, Eq)]
@@ -319,12 +320,19 @@ fn capture_git_state(root: &Path, expectation: ExpectedWorktree) -> io::Result<(
     let index = entries(&index_raw, false, head.len())?;
     let tree_raw = git(&root, &["ls-tree", "-r", "-z", "--full-tree", head])?;
     let head_tree = entries(&tree_raw, true, head.len())?;
-    if expectation != ExpectedWorktree::Staged && index != head_tree {
+    if !matches!(
+        expectation,
+        ExpectedWorktree::Staged | ExpectedWorktree::Mixed
+    ) && index != head_tree
+    {
         return Err(refuse(
             "staged changes are outside native verification scope",
         ));
     }
 
+    if expectation == ExpectedWorktree::Mixed && index == head_tree {
+        return Err(refuse("mixed Git observation requires staged changes"));
+    }
     let config_args = ["config", "--null", "--name-only", "--list"];
     let config = git(&root, &config_args)?;
     verify_attrs(&root, &index)?;
@@ -465,6 +473,10 @@ pub fn capture_staged_git_state(root: &Path) -> io::Result<Value> {
 
 pub fn capture_staged_git_observation(root: &Path) -> io::Result<(Value, Vec<u8>)> {
     capture_git_state(root, ExpectedWorktree::Staged)
+}
+
+pub fn capture_mixed_git_observation(root: &Path) -> io::Result<(Value, Vec<u8>)> {
+    capture_git_state(root, ExpectedWorktree::Mixed)
 }
 
 fn local_commit_tree(root: &Path, object: &str) -> io::Result<(std::path::PathBuf, String)> {

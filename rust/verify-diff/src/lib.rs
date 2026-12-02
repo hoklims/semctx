@@ -225,9 +225,9 @@ fn sorted_nodes<'a>(nodes: impl Iterator<Item = &'a Node<'a>>) -> Vec<&'a Node<'
     nodes
 }
 
-fn touches(hunk: &DiffHunk, (start, end): (u32, u32), source: Source) -> bool {
+fn touches(hunk: &DiffHunk, (start, end): (u32, u32), source: Source<'_>) -> bool {
     let coordinate = match source {
-        Source::WorkingTree | Source::PythonReplacement(_) => hunk.old,
+        Source::WorkingTree | Source::PythonReplacement { .. } => hunk.old,
         Source::AdditiveRange => hunk.new,
     };
     if coordinate.lines == 0 {
@@ -318,9 +318,12 @@ pub fn compute_legacy_diff(
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Source {
+enum Source<'a> {
     WorkingTree,
-    PythonReplacement(PythonReplacementScope),
+    PythonReplacement {
+        scope: PythonReplacementScope,
+        retained_patch: Option<&'a [u8]>,
+    },
     AdditiveRange,
 }
 
@@ -374,6 +377,7 @@ pub fn compute_verified_python_replacement(
         config,
         co_changes,
         PythonReplacementScope::SingleHunk,
+        None,
     )
 }
 
@@ -389,6 +393,24 @@ pub fn compute_verified_python_replacements(
         config,
         co_changes,
         PythonReplacementScope::ReadOnly,
+        None,
+    )
+}
+
+pub fn compute_verified_python_staged_subset(
+    patch: &[u8],
+    retained_patch: &[u8],
+    rows: &Value,
+    config: &Value,
+    co_changes: &[CoChange],
+) -> Result<LegacyVerification, VerifyDiffError> {
+    compute_python_replacement(
+        patch,
+        rows,
+        config,
+        co_changes,
+        PythonReplacementScope::ReadOnly,
+        Some(retained_patch),
     )
 }
 
@@ -398,6 +420,7 @@ fn compute_python_replacement(
     config: &Value,
     co_changes: &[CoChange],
     scope: PythonReplacementScope,
+    retained_patch: Option<&[u8]>,
 ) -> Result<LegacyVerification, VerifyDiffError> {
     if config["selectionMode"] != "globs-v1"
         || config["languages"] != json!({"python": "on"})
@@ -413,7 +436,10 @@ fn compute_python_replacement(
         rows,
         config,
         co_changes,
-        Source::PythonReplacement(scope),
+        Source::PythonReplacement {
+            scope,
+            retained_patch,
+        },
         ConfigScope::VerifiedPython,
     )
 }
@@ -538,7 +564,7 @@ fn compute_legacy(
     rows: &Value,
     config: &Value,
     co_changes: &[CoChange],
-    source: Source,
+    source: Source<'_>,
     config_scope: ConfigScope,
 ) -> Result<LegacyVerification, VerifyDiffError> {
     let config = Config::deserialize(config).map_err(|_| VerifyDiffError::UnsupportedConfig)?;
@@ -565,8 +591,27 @@ fn compute_legacy(
     }
     let facts = Facts::deserialize(rows).map_err(VerifyDiffError::InvalidFacts)?;
     let index = Index::new(&facts.graph);
-    if let Source::PythonReplacement(scope) = source {
-        validate_python_replacement(&python_replacement_paths(&files, scope)?, &facts, &index)?;
+    if let Source::PythonReplacement {
+        scope,
+        retained_patch,
+    } = source
+    {
+        let paths = python_replacement_paths(&files, scope)?;
+        if let Some(retained_patch) = retained_patch {
+            let retained = patch::modified_files(retained_patch)?;
+            let retained_paths = python_replacement_paths(&retained, scope)?;
+            if paths.len() != 1
+                || retained_paths.len() != 2
+                || files
+                    .iter()
+                    .any(|(path, hunks)| retained.get(path) != Some(hunks))
+            {
+                return Err(VerifyDiffError::UnsupportedPatch);
+            }
+            validate_python_replacement(&retained_paths, &facts, &index)?;
+        } else {
+            validate_python_replacement(&paths, &facts, &index)?;
+        }
     }
     let candidates: Vec<_> = facts
         .graph

@@ -91,7 +91,13 @@ fn verify_replacement(
     if staged && before.inputs.git["indexStateHash"] == before.inputs.git["headTreeHash"] {
         return None;
     }
-    let computed = compute(root, &before, before.inputs.replacement_patch()?).ok()?;
+    let patch = before.inputs.replacement_patch()?;
+    let patch = if staged {
+        before.inputs.staged_subset().unwrap_or(patch)
+    } else {
+        patch
+    };
+    let computed = compute(root, &before, patch).ok()?;
     if before != index_read::observe_python_verification_replacements(root, version).ok()? {
         return None;
     }
@@ -115,14 +121,6 @@ fn compute(
     patch: &[u8],
 ) -> Result<semctx_verify_diff::LegacyVerification, Box<dyn std::error::Error>> {
     let status = &before.status;
-    let calculate = match status["verdict"].as_str() {
-        Some("FRESH") => compute_verified_python_diff,
-        #[cfg(all(unix, feature = "python-index-first-record-preview"))]
-        Some("DIRTY_KNOWN") if before.inputs.replacement_patch() == Some(patch) => {
-            semctx_verify_diff::compute_verified_python_replacements
-        }
-        _ => return Err("Python index cannot authorize verification".into()),
-    };
     if status["canRunHighRiskControl"] != true {
         return Err("Python index cannot authorize verification".into());
     }
@@ -134,7 +132,36 @@ fn compute(
     verify_partial_scope(&health, &paths).ok_or("unsupported Python verification coverage")?;
     let co_changes =
         range::co_changes(root, &paths, head).ok_or("cannot observe change history")?;
-    Ok(calculate(patch, &before.rows, &before.config, &co_changes)?)
+    let report = match status["verdict"].as_str() {
+        Some("FRESH") => {
+            compute_verified_python_diff(patch, &before.rows, &before.config, &co_changes)
+        }
+        #[cfg(all(unix, feature = "python-index-first-record-preview"))]
+        Some("DIRTY_KNOWN") if before.inputs.replacement_patch() == Some(patch) => {
+            semctx_verify_diff::compute_verified_python_replacements(
+                patch,
+                &before.rows,
+                &before.config,
+                &co_changes,
+            )
+        }
+        #[cfg(all(unix, feature = "python-index-first-record-preview"))]
+        Some("DIRTY_KNOWN") if before.inputs.staged_subset() == Some(patch) => {
+            let full = before
+                .inputs
+                .replacement_patch()
+                .ok_or("missing retained Python patch")?;
+            semctx_verify_diff::compute_verified_python_staged_subset(
+                patch,
+                full,
+                &before.rows,
+                &before.config,
+                &co_changes,
+            )
+        }
+        _ => return Err("Python index cannot authorize verification".into()),
+    };
+    Ok(report?)
 }
 
 #[cfg(unix)]

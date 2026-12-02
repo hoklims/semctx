@@ -366,6 +366,7 @@ jobs:
             bun rust/app/tests/python-multihunk-verify-witness.ts "$native_cli" staged
             bun rust/app/tests/python-two-file-verify-witness.ts "$native_cli" unstaged
             bun rust/app/tests/python-two-file-verify-witness.ts "$native_cli" staged
+            bun rust/app/tests/python-two-file-verify-witness.ts "$native_cli" mixed
           else
             bun scripts/prove-native-python-index.ts "$native_cli"
           fi

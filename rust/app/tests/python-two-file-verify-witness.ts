@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
 const [launcher, mode] = process.argv.slice(2);
-assert(typeof launcher === "string" && (mode === "staged" || mode === "unstaged"));
+assert(typeof launcher === "string" && (mode === "staged" || mode === "unstaged" || mode === "mixed"));
 const native = resolve(launcher);
 const cli = resolve("apps/cli/src/index.ts");
 const gitBinary = Bun.which("git");
@@ -72,6 +72,7 @@ try {
   succeeds(reference("index", "--record", "--json"));
   for (const [path, , replacement] of files) writeFileSync(join(root, path), replacement);
   if (mode === "staged") git("add", ...paths);
+  if (mode === "mixed") git("add", "service.py");
   const cleanIncumbent = retained();
   for (const args of [["index"], ["index", "--record", "--json"]]) {
     assert.notEqual(rust(...args).exit, 0);
@@ -87,13 +88,24 @@ try {
     { id: "sym:function:helpers.py:helper", name: "helper", kind: "function", file: "helpers.py" },
     { id: "sym:function:service.py:service", name: "service", kind: "function", file: "service.py" },
   ]);
-  const source = mode === "staged" ? ["--staged"] : [];
-  for (const flags of [[], ["--json"], ["--strict", "--json"], ["--format", "github"]]) {
-    const args = ["verify", "diff", ...source, ...flags];
-    const expected = reference(...args);
-    assert.equal(expected.exit, flags.includes("--strict") ? 3 : 0);
-    assert.deepEqual(rust(...args), expected);
-    assert.deepEqual(retained(), known);
+  const source = mode === "unstaged" ? [] : ["--staged"];
+  const sources = mode === "mixed" ? [[], source] : [source];
+  if (mode === "mixed") {
+    const stagedReport: unknown = JSON.parse(succeeds(reference("verify", "diff", "--staged", "--json")));
+    assert(stagedReport !== null && typeof stagedReport === "object");
+    assert.deepEqual(Reflect.get(stagedReport, "changedFiles"), ["service.py"]);
+    assert.deepEqual(Reflect.get(stagedReport, "changedSymbols"), [
+      { id: "sym:function:service.py:service", name: "service", kind: "function", file: "service.py" },
+    ]);
+  }
+  for (const sourceFlags of sources) {
+    for (const flags of [[], ["--json"], ["--strict", "--json"], ["--format", "github"]]) {
+      const args = ["verify", "diff", ...sourceFlags, ...flags];
+      const expected = reference(...args);
+      assert.equal(expected.exit, flags.includes("--strict") ? 3 : 0);
+      assert.deepEqual(rust(...args), expected);
+      assert.deepEqual(retained(), known);
+    }
   }
   for (const args of [
     ["verify", "diff", "--record", "--json"], ["index", "--record", "--json"],
@@ -102,7 +114,7 @@ try {
     assert.notEqual(rust(...args).exit, 0);
     assert.deepEqual(retained(), known);
   }
-  if (mode === "staged") {
+  if (mode !== "unstaged") {
     const args = ["verify", "diff", "--staged", "--record", "--json"];
     assert.equal(reference(...args).exit, 1);
     assert.deepEqual(rust(...args), reference(...args));
@@ -122,6 +134,19 @@ try {
   const unsupported = retained();
   assert.equal(rust("verify", "diff", ...source, "--json").exit, 2);
   assert.deepEqual(retained(), unsupported);
+
+  if (mode === "mixed") {
+    writeFileSync(join(root, path), replacement);
+    const [stagedPath, , stagedReplacement] = files[1];
+    writeFileSync(join(root, stagedPath), stagedReplacement.replace("+ 1", "+ 2"));
+    assert.match(git("status", "--short"), /^MM service\.py$/mu);
+    succeeds(reference("index", "--record", "--json"));
+    const overlapping = retained();
+    for (const sourceFlags of sources) {
+      assert.equal(rust("verify", "diff", ...sourceFlags, "--json").exit, 2);
+      assert.deepEqual(retained(), overlapping);
+    }
+  }
 } finally {
   rmSync(temporary, { recursive: true, force: true });
 }

@@ -676,6 +676,7 @@ struct PythonReplacement {
     paths: Vec<String>,
     patch: Vec<u8>,
     full_patch: Vec<u8>,
+    staged_subset: Option<Vec<u8>>,
 }
 
 impl InputObservation {
@@ -684,6 +685,11 @@ impl InputObservation {
         self.replacement
             .as_ref()
             .map(|replacement| replacement.patch.as_slice())
+    }
+
+    #[cfg(all(unix, feature = "python-index-first-record-preview"))]
+    pub(crate) fn staged_subset(&self) -> Option<&[u8]> {
+        self.replacement.as_ref()?.staged_subset.as_deref()
     }
 
     pub(crate) fn configuration(&self) -> Result<Value, Box<dyn Error>> {
@@ -695,7 +701,17 @@ impl InputObservation {
 
     pub(crate) fn revalidate(&self, root: &Path) -> Result<(), Box<dyn Error>> {
         let current_git = if let Some(replacement) = &self.replacement {
-            let (git, patch) = if self.git["indexStateHash"] != self.git["headTreeHash"] {
+            let (git, patch) = if let Some(staged) = &replacement.staged_subset {
+                let current =
+                    semctx_verification_state_native::capture_mixed_git_observation(root)?;
+                let head = current.0["headCommit"]
+                    .as_str()
+                    .ok_or("missing mixed Git head")?;
+                if capture_staged_subset(root, head, &current.1, &self.status)? != *staged {
+                    return Err("staged patch changed during Python index observation".into());
+                }
+                current
+            } else if self.git["indexStateHash"] != self.git["headTreeHash"] {
                 semctx_verification_state_native::capture_staged_git_observation(root)?
             } else {
                 capture_dirty_git_observation(root)?
@@ -781,7 +797,14 @@ fn reconstruct_replacements(
     tool_version: &str,
     scope: semctx_verify_diff::PythonReplacementScope,
 ) -> Result<(PreparedIndex, InputObservation), Box<dyn Error>> {
-    let (git, patch) = capture_recovery_git(root)?;
+    let ((git, patch), mixed) = match capture_recovery_git(root) {
+        Ok(observed) => (observed, false),
+        Err(_) if scope == semctx_verify_diff::PythonReplacementScope::ReadOnly => (
+            semctx_verification_state_native::capture_mixed_git_observation(root)?,
+            true,
+        ),
+        Err(error) => return Err(error.into()),
+    };
     let hunks = semctx_verify_diff::legacy_modified_hunks(&patch)?;
     let paths =
         semctx_verify_diff::python_replacement_paths(&hunks, scope).map_err(|_| match scope {
@@ -796,7 +819,8 @@ fn reconstruct_replacements(
     if semctx_verify_diff::legacy_changed_files(&full_patch)? != paths {
         return Err("different Python patch scopes".into());
     }
-    if git["indexStateHash"] != git["headTreeHash"]
+    if !mixed
+        && git["indexStateHash"] != git["headTreeHash"]
         && git_bytes(
             root,
             &[
@@ -815,19 +839,89 @@ fn reconstruct_replacements(
     {
         return Err("staged Python patch differs from the working tree".into());
     }
+    let status = git_status(root)?;
+    let staged_subset = if mixed {
+        let head = git["headCommit"].as_str().ok_or("missing mixed Git head")?;
+        Some(capture_staged_subset(root, head, &patch, &status)?)
+    } else {
+        None
+    };
     let replacement = PythonReplacement {
         paths: paths.into_iter().map(str::to_owned).collect(),
         patch,
         full_patch,
+        staged_subset,
     };
     reconstruct_sources(
         root,
         captured_at,
         tool_version,
         git,
-        git_status(root)?,
+        status,
         Some(replacement),
     )
+}
+
+fn capture_staged_subset(
+    root: &Path,
+    head: &str,
+    full: &[u8],
+    status: &[u8],
+) -> Result<Vec<u8>, Box<dyn Error>> {
+    let changes = std::str::from_utf8(status)?
+        .split_terminator('\0')
+        .filter(|record| !record.starts_with("# "))
+        .collect::<Vec<_>>();
+    if changes.len() != 2
+        || changes
+            .iter()
+            .filter(|record| record.starts_with("1 M. "))
+            .count()
+            != 1
+        || changes
+            .iter()
+            .filter(|record| record.starts_with("1 .M "))
+            .count()
+            != 1
+    {
+        return Err("expected two disjoint staged and unstaged Python replacements".into());
+    }
+    let changed = changes
+        .iter()
+        .find(|record| record.starts_with("1 M. "))
+        .and_then(|record| record.splitn(9, ' ').nth(8))
+        .ok_or("missing staged Python path")?;
+    let staged = git_bytes(
+        root,
+        &[
+            "diff",
+            "--staged",
+            "--relative",
+            "--unified=0",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            head,
+            "--",
+        ],
+    )?;
+    if semctx_verify_diff::legacy_changed_files(&staged)? != [changed] || staged.is_empty() {
+        return Err("staged Python patch is outside its observed path".into());
+    }
+    let patch = std::str::from_utf8(full)?;
+    let marker = format!("diff --git a/{changed} b/{changed}\n");
+    let start = patch
+        .match_indices(&marker)
+        .find(|(offset, _)| *offset == 0 || patch.as_bytes()[offset - 1] == b'\n')
+        .map(|(offset, _)| offset)
+        .ok_or("missing staged Python patch in working tree")?;
+    let end = patch[start + marker.len()..]
+        .find("\ndiff --git ")
+        .map_or(patch.len(), |offset| start + marker.len() + offset + 1);
+    if patch.as_bytes()[start..end] != staged {
+        return Err("staged Python patch differs from retained working tree".into());
+    }
+    Ok(staged)
 }
 
 fn reconstruct_sources(
