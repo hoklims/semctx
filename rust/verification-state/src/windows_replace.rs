@@ -58,6 +58,15 @@ pub fn capture_baseline(root: &Path) -> io::Result<PriorBaseline> {
 }
 
 pub fn replace_baseline(root: &Path, prior: &PriorBaseline, input: &str) -> io::Result<()> {
+    replace_baseline_if(root, prior, input, || Ok(()))
+}
+
+pub fn replace_baseline_if(
+    root: &Path,
+    prior: &PriorBaseline,
+    input: &str,
+    validate: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
     let bytes = verification_state_bytes(input)?;
     validate_baseline(&bytes)?;
     let (workspace, directories) = open_workspace(root)?;
@@ -85,6 +94,7 @@ pub fn replace_baseline(root: &Path, prior: &PriorBaseline, input: &str) -> io::
         .map_err(|error| phase("create temporary verification state", error))?;
     temp.write_all(&bytes)
         .map_err(|error| phase("write temporary verification state", error))?;
+    validate()?;
     let observed = open_baseline(&baseline, 0)?;
     if !same_identity(&observed, &current)? || read_baseline(&mut current)? != prior.bytes {
         return Err(changed());

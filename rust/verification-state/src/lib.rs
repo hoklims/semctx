@@ -21,7 +21,7 @@ pub use windows_publication::publish_first;
 #[cfg(windows)]
 mod windows_replace;
 #[cfg(windows)]
-pub use windows_replace::{PriorBaseline, capture_baseline, replace_baseline};
+pub use windows_replace::{PriorBaseline, capture_baseline, replace_baseline, replace_baseline_if};
 
 #[cfg(any(unix, windows))]
 const ISO_MILLISECONDS: &[time::format_description::BorrowedFormatItem<'static>] = time::macros::format_description!(
