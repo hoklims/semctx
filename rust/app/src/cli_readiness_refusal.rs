@@ -174,7 +174,7 @@ fn unlinked(metadata: &fs::Metadata) -> bool {
     !metadata.file_type().is_symlink()
 }
 
-fn read_config(workspace: &Path) -> io::Result<String> {
+pub(crate) fn read_config(workspace: &Path) -> io::Result<String> {
     let file = open_config(workspace)?;
     let metadata = file.metadata()?;
     if !metadata.is_file() || !unlinked(&metadata) {

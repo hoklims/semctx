@@ -1,3 +1,6 @@
+mod context;
+pub use context::{ContextPackInputs, capture_context_pack_inputs, save_index_context_pack};
+
 use rusqlite::{
     Connection, OpenFlags, Transaction, TransactionBehavior, params, types::Value as SqlValue,
 };
@@ -653,6 +656,88 @@ mod tests {
             )?,
             recorded
         );
+        Ok(())
+    }
+
+    fn task_frame(id: &str, time: &str) -> Value {
+        json!({
+            "id": id, "rawTask":"task","mode":"audit","capabilities":[],"observedBehavior":[],
+            "expectedBehavior":[],"boundedContexts":[],"hardInvariants":[],"softConstraints":[],
+            "acceptanceEvidence":[],"nonGoals":[],"riskSurfaces":[],"hypotheses":[],
+            "createdAt": time, "extension":"preserve",
+        })
+    }
+
+    #[test]
+    fn context_pack_selects_named_or_latest_frame_and_preserves_generation()
+    -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("semctx.db");
+        write_fresh_index(&path, &replacement_fixture()?[0])?;
+        assert!(capture_context_pack_inputs(&path, None)?.is_none());
+        let index = capture_index_generation(&path)?;
+        let first = task_frame("task:a", "2026-01-01T10:00:00.000Z");
+        let latest = task_frame("task:b", "2026-01-02T10:00:00.000Z");
+        save_index_task_frame(&path, &index, &first)?;
+        save_index_task_frame(&path, &index, &latest)?;
+        assert!(capture_context_pack_inputs(&path, Some("missing"))?.is_none());
+        let named = capture_context_pack_inputs(&path, Some("task:a"))?.ok_or("missing frame")?;
+        assert_eq!(named.task_frame(), &first);
+        let selected = capture_context_pack_inputs(&path, None)?.ok_or("missing latest")?;
+        assert_eq!(selected.task_frame(), &latest);
+        let db = Connection::open(&path)?;
+        let expected = visible_index(&db)?;
+        let observed = selected.raw_repository_rows()?;
+        assert_eq!(json!(observed.nodes), expected["rows"]["nodes"]);
+        assert_eq!(json!(observed.edges), expected["rows"]["edges"]);
+        assert_eq!(json!(observed.evidence), expected["rows"]["evidence"]);
+        let pack =
+            json!({"taskFrame": latest, "generatedAt": "2026-01-03T10:00:00.000Z", "unknowns": []});
+        save_index_context_pack(&path, &selected, &pack)?;
+        assert!(save_index_context_pack(&path, &named, &pack).is_err());
+        assert_eq!(visible_index(&db)?, expected);
+        let recorded = query(
+            &db,
+            "SELECT id,task_id,payload,generated_at FROM context_packs",
+        )?;
+        assert_eq!(
+            recorded,
+            vec![json!({
+                "id": "task:b", "task_id": "task:b", "payload": pack.to_string(),
+                "generated_at": pack["generatedAt"],
+            })]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn context_pack_detects_graph_and_selected_frame_drift() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("semctx.db");
+        write_fresh_index(&path, &replacement_fixture()?[0])?;
+        let index = capture_index_generation(&path)?;
+        let first = task_frame("task:a", "2026-01-01T10:00:00.000Z");
+        save_index_task_frame(&path, &index, &first)?;
+        let expected = capture_context_pack_inputs(&path, None)?.ok_or("missing frame")?;
+        let pack = json!({"taskFrame": first, "generatedAt": "2026-01-03T10:00:00.000Z"});
+        let latest = task_frame("task:b", "2026-01-02T10:00:00.000Z");
+        save_index_task_frame(&path, &index, &latest)?;
+        assert!(save_index_context_pack(&path, &expected, &pack).is_err());
+        let db = Connection::open(&path)?;
+        let named =
+            capture_context_pack_inputs(&path, Some("task:a"))?.ok_or("missing named frame")?;
+        db.execute_batch("UPDATE task_frames SET raw_task = 'different' WHERE id = 'task:a';")?;
+        assert!(save_index_context_pack(&path, &named, &pack).is_err());
+        assert!(capture_context_pack_inputs(&path, Some("task:a")).is_err());
+        db.execute_batch("UPDATE task_frames SET raw_task = 'task' WHERE id = 'task:a';")?;
+        let named =
+            capture_context_pack_inputs(&path, Some("task:a"))?.ok_or("missing named frame")?;
+        db.execute_batch("UPDATE nodes SET name = 'different';")?;
+        assert!(save_index_context_pack(&path, &named, &pack).is_err());
+        assert!(query(&db, "SELECT * FROM context_packs")?.is_empty());
+        db.execute_batch("UPDATE task_frames SET payload = '{}' WHERE id = 'task:a';")?;
+        assert!(capture_context_pack_inputs(&path, None).is_err());
+        assert!(capture_context_pack_inputs(&path, Some("task:b"))?.is_some());
         Ok(())
     }
 

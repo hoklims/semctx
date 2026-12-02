@@ -117,7 +117,7 @@ function observePublishedIndex(workspace: string) {
   };
 }
 
-function verifySqlTaskCreation(cli: string, temporary: string, sql: string): void {
+function verifySqlTaskContext(cli: string, temporary: string, sql: string): void {
   const repository = join(temporary, "sql-task-repository");
   const workspace = join(repository, ".semctx");
   const database = join(workspace, "semctx.db");
@@ -135,10 +135,20 @@ function verifySqlTaskCreation(cli: string, temporary: string, sql: string): voi
   const frame: unknown = JSON.parse(run([cli, "task", "create", "--text", task, "--json"], repository, gitPath));
   assert.equal(field(frame, "rawTask"), task);
   assert.equal(field(frame, "mode"), "bugfix");
+  const taskId = field(frame, "id");
+  assert.equal(typeof taskId, "string");
+  const pack: unknown = JSON.parse(run([cli, "context", "prepare", String(taskId), "--json"], repository, gitPath));
+  assert.deepEqual(field(pack, "taskFrame"), frame);
+  const artifacts = join(workspace, "context-packs", String(taskId).replaceAll(":", "_"));
+  assert.equal(readFileSync(`${artifacts}.json`, "utf8"), JSON.stringify(pack, null, 2) + "\n");
+  assert.match(readFileSync(`${artifacts}.md`, "utf8"), /^# Context Pack\b/);
   const connection = new Database(database, { readonly: true });
   try {
     assert.deepEqual(connection.query("SELECT id, raw_task, payload FROM task_frames").all(), [
-      { id: field(frame, "id"), raw_task: task, payload: JSON.stringify(frame) },
+      { id: taskId, raw_task: task, payload: JSON.stringify(frame) },
+    ]);
+    assert.deepEqual(connection.query("SELECT id, task_id, payload FROM context_packs").all(), [
+      { id: taskId, task_id: taskId, payload: JSON.stringify(pack) },
     ]);
   } finally {
     connection.close();
@@ -211,7 +221,7 @@ try {
   initializeGit(repository, [".gitignore", sql, markdown]);
 
   const cli = join(installed, cliName);
-  verifySqlTaskCreation(cli, temporary, sql);
+  verifySqlTaskContext(cli, temporary, sql);
   const index: unknown = JSON.parse(run([cli, "index", "--record", "--json"], repository, gitPath));
   assert.equal(field(index, "indexed"), true);
   assert.equal(field(index, "nodeKinds", "migration"), 1);
@@ -283,7 +293,7 @@ try {
   assert.equal(field(replies[1], "id"), 2);
   assert.equal(field(replies[1], "result", "structuredContent", "verdict"), "UNSEALED");
   assert.deepEqual(field(replies[1], "result", "structuredContent", "reasons"), ["REPOSITORY_NOT_INITIALIZED"]);
-  console.log(`Native preview smoke passed on ${process.platform}/${process.arch}: first SQL and Markdown record, fresh status, dirty SQL record and verification, SQL task creation, MCP control status`);
+  console.log(`Native preview smoke passed on ${process.platform}/${process.arch}: first SQL and Markdown record, fresh status, dirty SQL record and verification, SQL task context, MCP control status`);
 } finally {
   rmSync(temporary, { recursive: true, force: true });
 }

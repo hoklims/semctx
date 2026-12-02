@@ -1,5 +1,9 @@
 mod cli_prelude;
 mod cli_readiness_refusal;
+#[cfg(any(unix, windows))]
+mod context_artifacts;
+#[cfg(any(unix, windows))]
+mod context_prepare;
 mod impact_clean;
 mod index_read;
 mod index_record;
@@ -121,6 +125,11 @@ fn main() {
     }
 
     if let Some(code) = task_create::run(&args) {
+        process::exit(code);
+    }
+
+    #[cfg(any(unix, windows))]
+    if let Some(code) = context_prepare::run(&args) {
         process::exit(code);
     }
 

@@ -1,0 +1,21 @@
+{
+  "schema": "rust-anything-cases/1",
+  "cases": {
+    "bugfix-risk": {
+      "digest": "5cd8bec89ab8d0f30ce19a46e7c93db22157d468f6c0562fb55165eb7a5f45d3",
+      "wild": []
+    },
+    "routed-invariant": {
+      "digest": "801a3bbcb3323aee48ff3d8f7a4ef58cf2da155b46fbdceb5631f0723941d111",
+      "wild": []
+    },
+    "security-gates": {
+      "digest": "6a2298de02a44af3484892cb3f87b029d78292dbdfdff77b7fea596ae302337c",
+      "wild": []
+    },
+    "unmatched-domain": {
+      "digest": "20f5893517827ecfd5dd60a00460ecea093de283774de6769e4b323a8afe3748",
+      "wild": []
+    }
+  }
+}

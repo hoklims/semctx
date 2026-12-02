@@ -17,6 +17,8 @@ semctx-index-health-projection = { path = "../index-health-projection" }
 semctx-cli-args = { path = "../cli-args" }
 semctx-canonical = { path = "../canonical-json" }
 semctx-co-change = { path = "../co-change" }
+semctx-config-projection = { path = "../config-projection" }
+semctx-context-pack = { path = "../context-pack" }
 semctx-git-observation = { path = "../git-observation" }
 semctx-index-publication = { path = "../index-publication" }
 semctx-index-snapshot = { path = "../index-snapshot" }

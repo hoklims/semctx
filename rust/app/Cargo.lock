@@ -55,6 +55,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
+name = "context-priority"
+version = "0.1.0"
+dependencies = [
+ "context-scoring",
+ "serde",
+]
+
+[[package]]
 name = "context-scoring"
 version = "0.1.0"
 
@@ -533,6 +541,8 @@ dependencies = [
  "semctx-canonical",
  "semctx-cli-args",
  "semctx-co-change",
+ "semctx-config-projection",
+ "semctx-context-pack",
  "semctx-git-observation",
  "semctx-index-health-projection",
  "semctx-index-publication",
@@ -572,6 +582,16 @@ name = "semctx-config-projection"
 version = "0.1.0"
 dependencies = [
  "serde_json",
+]
+
+[[package]]
+name = "semctx-context-pack"
+version = "0.1.0"
+dependencies = [
+ "context-priority",
+ "serde",
+ "serde_json",
+ "unicode-normalization",
 ]
 
 [[package]]
