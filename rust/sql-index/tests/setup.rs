@@ -142,3 +142,44 @@ fn setup_preflights_unsupported_facts_and_dirty_git_before_workspace_creation() 
         "setup requires the default configuration"
     );
 }
+
+#[test]
+fn ordinary_index_prepares_docs_without_migrations() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    fixture(root, "---\ntype: guide\nstatus: active\n---\n# Accounts\n");
+    fs::remove_file(root.join("schema.sql")).unwrap();
+    git(root, &["add", "-u", "--", "schema.sql"]);
+    git(
+        root,
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.test",
+            "commit",
+            "-qm",
+            "docs only",
+        ],
+    );
+    assert_eq!(
+        capture_for_setup(root, Some(POLICY))
+            .unwrap_err()
+            .to_string(),
+        "expected at least one migration"
+    );
+
+    fs::create_dir(root.join(".semctx")).unwrap();
+    fs::write(root.join(".semctx/config.json"), POLICY).unwrap();
+    let captured = capture(root).unwrap();
+    let prepared = prepare_index(root, &captured, CAPTURED_AT, "fixture").unwrap();
+    let nodes = prepared.rows["graph"]["nodes"].as_array().unwrap();
+    assert_eq!(nodes.len(), 2);
+    assert_eq!(nodes[0]["id"], "doc:README.md");
+    assert_eq!(nodes[0]["metadata"]["status"], "active");
+    assert_eq!(prepared.rows["claims"], serde_json::json!([]));
+    assert!(!root.join(".semctx/verification-state.json").exists());
+
+    fs::write(root.join("README.md"), "# Edited without commit\n").unwrap();
+    assert!(capture(root).is_err());
+}

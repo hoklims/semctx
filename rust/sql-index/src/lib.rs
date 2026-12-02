@@ -29,6 +29,7 @@ pub fn analysis_input_hash(capture: &Value) -> Result<String, Box<dyn std::error
     publication_metadata::hash_analysis_capture(&capture["config"], &files)
 }
 
+#[derive(Clone, Copy)]
 enum PublicationMode {
     Ordinary,
     Setup,
@@ -40,7 +41,7 @@ pub fn capture_for_setup(
 ) -> Result<Value, Box<dyn std::error::Error>> {
     let capture = acquire::capture_for_setup(root, expected_policy)?;
     if expected_policy.is_some() {
-        let analyzed = analyze(root, &capture)?;
+        let analyzed = analyze(root, &capture, PublicationMode::Setup)?;
         sidecar::build(serde_json::from_value(analyzed.inputs)?)?;
     }
     Ok(capture)
@@ -81,7 +82,11 @@ struct Analysis {
     rows: Value,
 }
 
-fn analyze(root: &Path, capture: &Value) -> Result<Analysis, Box<dyn std::error::Error>> {
+fn analyze(
+    root: &Path,
+    capture: &Value,
+    mode: PublicationMode,
+) -> Result<Analysis, Box<dyn std::error::Error>> {
     acquire::require_empty_workspace_projection(root, root)?;
     let repository_root = capture["config"]["repositoryRoot"]
         .as_str()
@@ -93,13 +98,18 @@ fn analyze(root: &Path, capture: &Value) -> Result<Analysis, Box<dyn std::error:
     let files = capture["files"]
         .as_array()
         .ok_or("missing selected files")?;
-    if !files.iter().any(|file| {
-        file["relPath"]
-            .as_str()
-            .and_then(facts::IndexedLanguage::for_path)
-            == Some(facts::IndexedLanguage::Sql)
-    }) {
+    if matches!(mode, PublicationMode::Setup)
+        && !files.iter().any(|file| {
+            file["relPath"]
+                .as_str()
+                .and_then(facts::IndexedLanguage::for_path)
+                == Some(facts::IndexedLanguage::Sql)
+        })
+    {
         return Err("expected at least one migration".into());
+    }
+    if files.is_empty() {
+        return Err("expected at least one selected source".into());
     }
     let files = files.iter().map(|file| {
         Ok((
@@ -136,7 +146,7 @@ fn prepare(
     tool_version: &str,
     mode: PublicationMode,
 ) -> Result<PreparedIndex, Box<dyn std::error::Error>> {
-    let Analysis { mut inputs, rows } = analyze(root, capture)?;
+    let Analysis { mut inputs, rows } = analyze(root, capture, mode)?;
     let git_status: Vec<u8> = serde_json::from_value(capture["gitStatus"].clone())?;
     let tracked_patch: Vec<u8> = serde_json::from_value(capture["trackedPatch"].clone())?;
     let observation = match mode {
