@@ -63,6 +63,11 @@ impl FirstIndexWorkspace {
         Ok(())
     }
 
+    pub fn current_workspace(&self) -> io::Result<BorrowedFd<'_>> {
+        self.require_current()?;
+        Ok(self.workspace.as_fd())
+    }
+
     pub fn publish_first_if(
         &self,
         snapshot: &IndexSnapshot,

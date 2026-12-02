@@ -6,6 +6,9 @@ mod python;
 #[path = "verify_clean/range.rs"]
 mod range;
 
+#[cfg(all(unix, feature = "python-index-first-record-preview"))]
+pub(crate) use python::record_current as record_first_python_verification;
+
 use crate::{index_read, index_record};
 use semctx_cli_args::parse_args;
 use semctx_verification_state_native::capture_recordable_git_observation;
@@ -92,6 +95,41 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
     };
     if !matches!(fail_on, "block" | "warn" | "none") {
         return None;
+    }
+    #[cfg(all(unix, feature = "python-index-first-record-preview"))]
+    if args.flag_bool("record") {
+        let anchor = match args.flag_string("root") {
+            Some(root) if !root.is_empty() && !root.starts_with('-') => {
+                semctx_index_write::FirstIndexWorkspace::from_root(Path::new(root)).ok()
+            }
+            None if !args.flags().iter().any(|(name, _)| *name == "root") => {
+                semctx_index_write::FirstIndexWorkspace::from_current_dir().ok()
+            }
+            _ => None,
+        };
+        if let Some(anchor) = anchor
+            && semctx_python_extract::python_index_config(anchor.root_path())
+                .is_ok_and(|config| super::index_python::strict_config(&config))
+        {
+            if let Some(base) = args.flag_string("base") {
+                return range::verify(
+                    anchor.root_path(),
+                    base,
+                    args.flag_string("head").unwrap_or("HEAD"),
+                    format,
+                    fail_on,
+                    true,
+                );
+            }
+            if args
+                .flags()
+                .iter()
+                .any(|(name, _)| matches!(*name, "base" | "head"))
+            {
+                return None;
+            }
+            return python::record_direct(&anchor, format, fail_on);
+        }
     }
     let root = match args.flag_string("root") {
         Some(root) if !root.is_empty() && !root.starts_with('-') => PathBuf::from(root),

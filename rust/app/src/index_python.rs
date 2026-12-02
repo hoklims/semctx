@@ -47,6 +47,10 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     if !strict_config(&config) {
         return None;
     }
+    #[cfg(all(unix, feature = "python-index-first-record-preview"))]
+    if parsed.flag_bool("record") && !parsed.flags().iter().any(|(name, _)| *name == "workers") {
+        return Some(recover_first(&anchor, parsed.flag_bool("json")));
+    }
     if parsed.flags().iter().any(|(name, _)| *name == "record") {
         return Some(refuse(
             "verification recording is outside the Python index preview",
@@ -73,6 +77,36 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
         .write(),
         Err(error) => refuse(&error.to_string()),
     })
+}
+
+#[cfg(all(unix, feature = "python-index-first-record-preview"))]
+fn recover_first(anchor: &FirstIndexWorkspace, json: bool) -> i32 {
+    let root = anchor.root_path();
+    let before = match semctx_verification_state_native::capture_recordable_git_observation(root) {
+        Ok(before) if before.1.is_empty() => before,
+        Ok(_) => return refuse("first Python evidence requires a clean working tree"),
+        Err(error) => return refuse(&error.to_string()),
+    };
+    let mut payload = match write(anchor) {
+        Ok(payload) => payload,
+        Err(error) => return refuse(&error.to_string()),
+    };
+    match super::verify_clean::record_first_python_verification(
+        anchor,
+        &before,
+        Some(&payload["freshnessSeal"]),
+    ) {
+        Ok(computation) => {
+            payload["verification"] = json!({"recorded":true, "report":computation.report});
+            super::index_record::Outcome::Recorded {
+                payload,
+                destination: root.join(".semctx/verification-state.json"),
+                json,
+            }
+            .write()
+        }
+        Err(error) => super::index_record::Outcome::Rebuilt(error.to_string()).write(),
+    }
 }
 
 fn refuse(message: &str) -> i32 {
@@ -257,6 +291,7 @@ pub(crate) fn strict_config(text: &str) -> bool {
     }))
 }
 
+#[derive(PartialEq)]
 pub(crate) struct InputObservation {
     pub(crate) git: Value,
     status: Vec<u8>,
@@ -280,6 +315,10 @@ impl InputObservation {
             .as_str()
             .ok_or("missing committed head")?;
         bound_claimless_inputs(root, head, &self.analyzed)?;
+        self.revalidate_local(root)
+    }
+
+    pub(crate) fn revalidate_local(&self, root: &Path) -> Result<(), Box<dyn Error>> {
         if python_index_inputs(root)? != self.analyzed
             || observe_empty_model(root).map_err(|_| "unsupported semantic inputs")?
                 != self.semantic

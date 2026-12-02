@@ -59,3 +59,5 @@ packaged-fallback = []
 native-only = []
 
 python-index-preview = ["dep:semctx-python-extract", "semctx-index-write/anchored-first"]
+
+python-index-first-record-preview = ["python-index-preview"]

@@ -926,6 +926,12 @@ pub(crate) struct PythonIndexObservation {
     pub(crate) plane: Value,
     pub(crate) rows: Value,
     pub(crate) config: Value,
+    #[cfg(all(unix, feature = "python-index-first-record-preview"))]
+    pub(crate) inputs: super::index_python::InputObservation,
+    #[cfg(all(unix, feature = "python-index-first-record-preview"))]
+    pub(crate) semantic_input_hash: String,
+    #[cfg(all(unix, feature = "python-index-first-record-preview"))]
+    pub(crate) baseline_present: bool,
 }
 
 #[cfg(all(any(unix, windows), feature = "python-index-preview"))]
@@ -934,12 +940,18 @@ pub(crate) fn observe_python_index(
     tool_version: &str,
 ) -> Result<PythonIndexObservation, Failure> {
     let root = semctx_index_publication::canonical_repository_path(root)?;
-    if optional_baseline(&root)?.is_some() {
-        return Err("unsupported Python verification baseline".into());
-    }
+    let baseline = observe_python_baseline(&root)?;
     let (snapshot, indexed) = read_index(&root)?;
     let (expected, observed) =
         super::index_python::reconstruct(&root, &indexed.captured_at, tool_version)?;
+    if let Some(bytes) = &baseline {
+        let state = valid_baseline(bytes)?;
+        if state["contentStateHash"] != observed.git["contentStateHash"]
+            || state["repositoryStateHash"] != observed.git["repositoryStateHash"]
+        {
+            return Err("unsupported stale Python verification baseline".into());
+        }
+    }
     let (seal, plane) = assess_checkpointed_index(snapshot, indexed, &expected, &observed.git)?;
     if seal != expected.seal {
         return Err("Python index does not match the observed repository".into());
@@ -949,15 +961,61 @@ pub(crate) fn observe_python_index(
     let (snapshot, indexed) = read_index(&root)?;
     let (final_seal, final_plane) =
         assess_checkpointed_index(snapshot, indexed, &expected, &observed.git)?;
-    if final_seal != seal || final_plane != plane || optional_baseline(&root)?.is_some() {
+    if final_seal != seal || final_plane != plane || observe_python_baseline(&root)? != baseline {
         return Err("Python index or baseline changed during capture".into());
     }
+    #[cfg(all(unix, feature = "python-index-first-record-preview"))]
+    let semantic_input_hash = {
+        use base64::Engine as _;
+        let bytes = baseline
+            .as_ref()
+            .map(|bytes| base64::engine::general_purpose::STANDARD.encode(bytes));
+        let baseline = digest_canonical(&json!({
+            "kind": "verification_baseline_observation_v1",
+            "status": if bytes.is_some() { "valid" } else { "missing" },
+            "bytes": bytes,
+        }))?;
+        let lifecycle = digest_canonical(&json!({
+            "pointer": {"state": "missing", "diagnostics": []}, "baseline": baseline
+        }))?;
+        digest_canonical(&json!({
+            "semanticModelHash": seal["semanticModelHash"], "lifecycleInputHash": lifecycle
+        }))?
+    };
+    let config = observed.configuration()?;
     Ok(PythonIndexObservation {
         status: status_report(seal)?,
         plane,
         rows: expected.rows,
-        config: observed.configuration()?,
+        config,
+        #[cfg(all(unix, feature = "python-index-first-record-preview"))]
+        inputs: observed,
+        #[cfg(all(unix, feature = "python-index-first-record-preview"))]
+        semantic_input_hash,
+        #[cfg(all(unix, feature = "python-index-first-record-preview"))]
+        baseline_present: baseline.is_some(),
     })
+}
+
+#[cfg(all(unix, feature = "python-index-first-record-preview"))]
+fn observe_python_baseline(root: &Path) -> Result<Option<Vec<u8>>, Failure> {
+    match semctx_verification_state_native::capture_baseline(root) {
+        Ok(baseline) => Ok(Some(baseline.bytes().to_vec())),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
+#[cfg(all(
+    any(unix, windows),
+    feature = "python-index-preview",
+    not(all(unix, feature = "python-index-first-record-preview"))
+))]
+fn observe_python_baseline(root: &Path) -> Result<Option<Vec<u8>>, Failure> {
+    if optional_baseline(root)?.is_some() {
+        return Err("unsupported Python verification baseline".into());
+    }
+    Ok(None)
 }
 
 fn assess_markdown_relations(root: &Path, tool_version: &str) -> Result<(Value, Value), Failure> {

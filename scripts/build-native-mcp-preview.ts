@@ -15,12 +15,15 @@ const hybridCli = mode === "--hybrid-cli";
 const nativeMcp = mode === "--native";
 const native = nativeMcp || mode === "--native-cli";
 const [requestedOutput, ...extra] = hybridCli || native ? args.slice(1) : args;
-const pinnedPython = nativeMcp && extra.at(-1) === "--python-index-preview";
+const finalOption = extra.at(-1);
+const pythonFeature = nativeMcp && (finalOption === "--python-index-preview" || finalOption === "--python-index-first-record-preview")
+  ? finalOption.slice(2) : undefined;
+const pinnedPython = pythonFeature !== undefined;
 const targetArgs = pinnedPython ? extra.slice(0, -1) : extra;
 const target = nativeMcp && targetArgs.length === 2 && targetArgs[0] === "--target" ? targetArgs[1] : undefined;
 const nativeTarget = /^(?:x86_64|aarch64)(?:-apple-darwin|-pc-windows-msvc|-unknown-linux-gnu)$/;
 if (!requestedOutput || (targetArgs.length > 0 && !nativeTarget.test(target ?? ""))) {
-  throw new Error("usage: bun scripts/build-native-mcp-preview.ts [--hybrid-cli | --native-cli | --native] <new-directory> [--target rust-triple with --native] [--python-index-preview with --native]");
+  throw new Error("usage: bun scripts/build-native-mcp-preview.ts [--hybrid-cli | --native-cli | --native] <new-directory> [--target rust-triple with --native] [--python-index-preview | --python-index-first-record-preview with --native]");
 }
 if (pinnedPython && (process.platform === "win32" || target?.endsWith("-windows-msvc"))) {
   throw new Error("PYTHON_INDEX_PREVIEW_UNSUPPORTED_PLATFORM");
@@ -31,10 +34,11 @@ if (existsSync(output)) throw new Error("output already exists");
 const staging = mkdtempSync(join(dirname(output), ".semctx-native-mcp-"));
 const dist = join(staging, "dist");
 const cargoTarget = join(staging, "target");
-const cargoFeatures = pinnedPython ? ["--features", "native-only,python-index-preview"] : native ? ["--features", "native-only"] : hybridCli ? ["--features", "packaged-fallback"] : [];
+const nativeFeatures = pythonFeature ? `native-only,${pythonFeature}` : "native-only";
+const cargoFeatures = native ? ["--features", nativeFeatures] : hybridCli ? ["--features", "packaged-fallback"] : [];
 try {
   const python = pinnedPython
-    ? preparePinnedPythonAssets(root, staging, "rust/app/Cargo.toml", "native-only,python-index-preview", target)
+    ? preparePinnedPythonAssets(root, staging, "rust/app/Cargo.toml", nativeFeatures, target)
     : undefined;
   const built = Bun.spawnSync(
     ["cargo", "build", "--release", "--locked", "--manifest-path", "rust/app/Cargo.toml",

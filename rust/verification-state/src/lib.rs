@@ -164,34 +164,67 @@ pub fn verification_state_bytes(input: &str) -> io::Result<Vec<u8>> {
 
 #[cfg(unix)]
 pub fn publish_first(root: &std::path::Path, input: &str) -> io::Result<()> {
-    use rustix::fs::{AtFlags, Mode, OFlags, linkat, open, openat, unlinkat};
-    use std::io::Write;
+    use rustix::fs::{Mode, OFlags, open, openat};
+    use std::os::fd::AsFd;
 
     let bytes = verification_state_bytes(input)?;
     let directory = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW;
     let root = open(root, directory, Mode::empty())?;
     let workspace = openat(&root, ".semctx", directory, Mode::empty())?;
+    publish_first_bytes_in_workspace(workspace.as_fd(), &bytes)?.cleanup
+}
+
+#[cfg(unix)]
+pub fn publish_first_in_workspace(
+    workspace: std::os::fd::BorrowedFd<'_>,
+    input: &str,
+) -> io::Result<()> {
+    let bytes = verification_state_bytes(input)?;
+    let published = publish_first_bytes_in_workspace(workspace, &bytes)?;
+    if let Err(error) = published.cleanup {
+        eprintln!("semctx: published verification state; staging cleanup failed: {error}");
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+struct FirstPublication {
+    cleanup: io::Result<()>,
+}
+
+#[cfg(unix)]
+fn publish_first_bytes_in_workspace(
+    workspace: std::os::fd::BorrowedFd<'_>,
+    bytes: &[u8],
+) -> io::Result<FirstPublication> {
+    use rustix::fs::{AtFlags, Mode, OFlags, linkat, openat, unlinkat};
+    use std::io::Write;
+
     let suffix = getrandom::u64().map_err(io::Error::other)?;
     let temporary = format!(".verification-state-{suffix:016x}");
     let descriptor = openat(
-        &workspace,
+        workspace,
         temporary.as_str(),
         OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC | OFlags::NOFOLLOW,
         Mode::RUSR | Mode::WUSR | Mode::RGRP | Mode::ROTH,
     )?;
-    let result = (|| {
+    let result: io::Result<()> = (|| {
         let mut file = std::fs::File::from(descriptor);
-        file.write_all(&bytes)?;
+        file.write_all(bytes)?;
         drop(file);
         linkat(
-            &workspace,
+            workspace,
             temporary.as_str(),
-            &workspace,
+            workspace,
             "verification-state.json",
             AtFlags::empty(),
         )?;
         Ok(())
     })();
-    let cleanup = unlinkat(&workspace, temporary.as_str(), AtFlags::empty());
-    result.and_then(|()| cleanup.map_err(io::Error::from))
+    let cleanup =
+        unlinkat(workspace, temporary.as_str(), AtFlags::empty()).map_err(io::Error::from);
+    result?;
+    Ok(FirstPublication { cleanup })
 }
+
+pub use git_evidence::fingerprint_verification_source;

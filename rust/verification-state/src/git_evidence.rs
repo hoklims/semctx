@@ -415,9 +415,7 @@ fn capture_git_state(root: &Path, expectation: ExpectedWorktree) -> io::Result<(
         return Err(refuse("repository changed during Git verification capture"));
     }
 
-    let mut source = framed("semctx:verification-analyzed-source:v1");
-    frame(&mut source, "head", head);
-    frame(&mut source, "diff", &diffs.analyzed);
+    let source_hash = fingerprint_verification_source(head, diffs.analyzed.as_bytes());
     let mut working = framed("semctx:verification-working-state:v1");
     frame(&mut working, "tracked-diff", diffs.tracked);
     require_no_replacement_refs(&root)?;
@@ -428,7 +426,7 @@ fn capture_git_state(root: &Path, expectation: ExpectedWorktree) -> io::Result<(
     let indexed = finish(indexed);
     let state = json!({
         "headCommit": head,
-        "analyzedSourceHash": finish(source),
+        "analyzedSourceHash": source_hash,
         "workingStateHash": finish(working),
         "contentStateHash": finish(content),
         "repositoryStateHash": finish(repository),
@@ -436,6 +434,13 @@ fn capture_git_state(root: &Path, expectation: ExpectedWorktree) -> io::Result<(
         "headTreeHash": finish(head_tree_hash),
     });
     Ok((state, diffs.analyzed.into_bytes()))
+}
+
+pub fn fingerprint_verification_source(head: &str, patch: &[u8]) -> String {
+    let mut source = framed("semctx:verification-analyzed-source:v1");
+    frame(&mut source, "head", head);
+    frame(&mut source, "diff", patch);
+    finish(source)
 }
 
 pub fn capture_clean_git_state(root: &Path) -> io::Result<Value> {
