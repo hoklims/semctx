@@ -14,6 +14,8 @@ mod capture;
 #[cfg(all(windows, feature = "windows-capture-witness"))]
 #[doc(hidden)]
 pub use capture::observe as capture_windows_witness;
+#[cfg(all(windows, feature = "windows-observation-witness"))]
+pub use capture::WindowsStatusRoot;
 #[cfg(any(
     all(
         feature = "embedded-legacy-typescript",

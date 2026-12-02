@@ -12,6 +12,8 @@ use unix::{Directory, open_root};
 mod windows;
 #[cfg(windows)]
 use windows::{Directory, open_root};
+#[cfg(all(windows, feature = "windows-observation-witness"))]
+pub use windows::WindowsStatusRoot;
 
 #[derive(PartialEq, Eq)]
 enum Entry {
@@ -249,7 +251,11 @@ fn check_config(config: &str) -> io::Result<()> {
     )
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(
+    target_os = "macos",
+    target_os = "linux",
+    all(windows, feature = "windows-observation-witness")
+))]
 pub(crate) fn verified_config(root: &Path) -> Result<Value, Box<dyn std::error::Error>> {
     let (_, root) = open_root(root)?;
     let config = String::from_utf8(read(&root.child(".semctx")?, "config.json")?)?;

@@ -1148,6 +1148,7 @@ dependencies = [
  "semctx-git-observation",
  "serde_json",
  "sha2",
+ "windows-sys",
 ]
 
 [[package]]

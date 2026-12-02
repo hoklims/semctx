@@ -1,9 +1,12 @@
 use semctx_canonical::{canonical_json, digest_canonical};
 use semctx_cli_args::parse_args;
 use semctx_git_observation::git_object_output;
+#[cfg(not(windows))]
 use semctx_index_health_projection::project_index_health_data;
+#[cfg(not(windows))]
+use semctx_index_publication::canonical_repository_path;
 use semctx_index_publication::{
-    IndexedInputs, PublicationInput, SealInput, assemble_seal, canonical_repository_path,
+    IndexedInputs, PublicationInput, SealInput, assemble_seal,
     observe_clean_status, observe_empty_model, prepare_publication, repository_facts_hash,
 };
 use semctx_index_snapshot::{
@@ -17,8 +20,10 @@ use std::ffi::OsString;
 use std::io::ErrorKind;
 use std::path::Path;
 
+#[cfg(not(windows))]
+use super::index_read::legacy_typescript_index_health;
 use super::index_read::{
-    canonical_recorded_time, legacy_typescript_index_health, render_status_text, status_report,
+    canonical_recorded_time, render_status_text, status_report,
     status_warning, tool_version,
 };
 
@@ -44,7 +49,9 @@ pub(crate) fn run(args: &[OsString]) -> Option<(String, Option<String>, i32)> {
     {
         return None;
     }
-    if health_requested && !parsed.flag_bool("json") {
+    if (health_requested && !parsed.flag_bool("json"))
+        || (cfg!(windows) && (health_requested || !parsed.flag_bool("json")))
+    {
         return None;
     }
     let root = if parsed.flags().iter().any(|(name, _)| *name == "root") {
@@ -54,16 +61,30 @@ pub(crate) fn run(args: &[OsString]) -> Option<(String, Option<String>, i32)> {
     } else {
         "."
     };
+    #[cfg(not(windows))]
     let root = canonical_repository_path(Path::new(root)).ok()?;
-    #[cfg(feature = "native-only")]
+    #[cfg(windows)]
+    let anchor = semctx_legacy_ts_observe::WindowsStatusRoot::open(Path::new(root)).ok()?;
+    #[cfg(windows)]
+    let root = anchor.path().to_path_buf();
+    #[cfg(all(not(windows), feature = "native-only"))]
     let assessment = if missing_baseline(&root) {
         assess(&root)
     } else {
         assess_prior(&root).map(|(report, verified)| (report, Some(verified)))
     };
-    #[cfg(not(feature = "native-only"))]
+    #[cfg(any(windows, not(feature = "native-only")))]
     let assessment = assess(&root);
-    let (report, verified) = assessment.ok()?;
+    let assessed = assessment.ok()?;
+    #[cfg(windows)]
+    let (report, _) = assessed;
+    #[cfg(windows)]
+    if !anchor.has_database() && !report["freshnessSeal"].is_null() {
+        return None;
+    }
+    #[cfg(not(windows))]
+    let (report, verified) = assessed;
+    #[cfg(not(windows))]
     if health_requested {
         let health = legacy_typescript_index_health(&report, &verified?.disk.plane).ok()?;
         let exit = if health["freshness"]["canRunHighRiskControl"] == true {
@@ -110,14 +131,14 @@ fn missing_baseline(root: &Path) -> bool {
 fn baseline_matches(root: &Path, baseline: Option<&[u8]>) -> bool {
     match baseline {
         None => missing_baseline(root),
-        #[cfg(feature = "native-only")]
+        #[cfg(all(not(windows), feature = "native-only"))]
         Some(b"{") => reads_truncated_baseline(root).unwrap_or(false),
         Some(expected) => semctx_verification_state_native::capture_baseline(root)
             .is_ok_and(|prior| prior.bytes() == expected),
     }
 }
 
-#[cfg(feature = "native-only")]
+#[cfg(all(not(windows), feature = "native-only"))]
 fn reads_truncated_baseline(root: &Path) -> Result<bool, Failure> {
     use rustix::fs::{Mode, OFlags, openat};
     use semctx_index_write::FirstIndexWorkspace;
@@ -300,12 +321,13 @@ impl ReadObservation {
 }
 
 pub(crate) struct VerifiedIndex {
+    #[cfg(not(windows))]
     disk: DiskCapture,
-    #[cfg(feature = "native-only")]
+    #[cfg(all(not(windows), feature = "native-only"))]
     observation: ReadObservation,
 }
 
-#[cfg(feature = "native-only")]
+#[cfg(all(not(windows), feature = "native-only"))]
 impl VerifiedIndex {
     pub(crate) fn rows(&self) -> &Value {
         &self.disk.rows
@@ -381,6 +403,8 @@ fn assess_with_baseline(
         "unsupported indexed metadata",
     )?;
     let root_text = root.to_str().ok_or("non-UTF8 root")?;
+    #[cfg(windows)]
+    let root_text = root_text.replace('\\', "/");
     let version = tool_version().ok_or("tool version unavailable")?;
     let plane_hash = digest_canonical(&disk.plane)?;
     let references_hash = digest_canonical(&disk.references["references"])?;
@@ -473,14 +497,15 @@ fn assess_with_baseline(
     };
     observation.revalidate(root, &disk)?;
     let verified = (status["verdict"] == "FRESH").then_some(VerifiedIndex {
+        #[cfg(not(windows))]
         disk,
-        #[cfg(feature = "native-only")]
+        #[cfg(all(not(windows), feature = "native-only"))]
         observation,
     });
     Ok((status, verified))
 }
 
-#[cfg(feature = "native-only")]
+#[cfg(all(not(windows), feature = "native-only"))]
 pub(crate) fn assess_prior(root: &Path) -> Result<(Value, VerifiedIndex), Failure> {
     use semctx_verification_state_native::{
         capture_baseline, fingerprint_verification_source, verification_state_bytes,
@@ -536,7 +561,7 @@ pub(crate) fn assess_prior(root: &Path) -> Result<(Value, VerifiedIndex), Failur
     Ok((status, verified))
 }
 
-#[cfg(feature = "native-only")]
+#[cfg(all(not(windows), feature = "native-only"))]
 fn invalid_baseline_status() -> Value {
     json!({
         "schemaVersion": 1, "kind": "control_freshness_status", "basis": "control_index_snapshot_v1",

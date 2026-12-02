@@ -14,6 +14,79 @@ pub(super) struct Directory {
     _ancestors: Vec<File>,
 }
 
+#[cfg(feature = "windows-observation-witness")]
+pub struct WindowsStatusRoot {
+    path: PathBuf,
+    _initial: File,
+    _root: Directory,
+    _workspace: Directory,
+    _configuration: File,
+    database: Option<File>,
+}
+
+#[cfg(feature = "windows-observation-witness")]
+impl WindowsStatusRoot {
+    pub fn open(root: &Path) -> io::Result<Self> {
+        if root != Path::new(".") && (!root.is_absolute()
+            || !matches!(root.components().next(), Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::Disk(_)))
+            || !ordinary_components(root))
+        {
+            return Err(invalid_path());
+        }
+        let initial = open_directory(root)?;
+        let absolute = std::path::absolute(root)?;
+        let (path, directory) = open_root(&absolute)?;
+        if directory_id(&initial)? != directory_id(&directory._directory)? {
+            return Err(invalid_path());
+        }
+        let workspace = directory.child(".semctx")?;
+        let configuration = workspace.read_file("config.json")?;
+        let database = match workspace.read_file("semctx.db") {
+            Ok(database) => Some(database),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error),
+        };
+        Ok(Self {
+            path,
+            _initial: initial,
+            _root: directory,
+            _workspace: workspace,
+            _configuration: configuration,
+            database,
+        })
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn has_database(&self) -> bool {
+        self.database.is_some()
+    }
+}
+
+#[cfg(feature = "windows-observation-witness")]
+fn directory_id(file: &File) -> io::Result<(u64, [u8; 16])> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ID_INFO, FileIdInfo, GetFileInformationByHandleEx,
+    };
+
+    let mut information = FILE_ID_INFO::default();
+    let result = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileIdInfo,
+            std::ptr::from_mut(&mut information).cast(),
+            std::mem::size_of::<FILE_ID_INFO>() as u32,
+        )
+    };
+    if result == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok((information.VolumeSerialNumber, information.FileId.Identifier))
+}
+
 pub(super) fn open_root(root: &Path) -> io::Result<(PathBuf, Directory)> {
     if !root.is_absolute()
         || !matches!(root.components().next(), Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::Disk(_)))

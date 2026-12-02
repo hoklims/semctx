@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve, win32 } from "node:path";
 import { pathToFileURL } from "node:url";
 
-const [binaryArg, compilerArg, configArg, observationArg, ...extra] = process.argv.slice(2);
+const [binaryArg, compilerArg, configArg, observationArg, statusArg, ...extra] = process.argv.slice(2);
 assert(binaryArg && compilerArg && configArg && extra.length === 0);
 assert.equal(process.platform, "win32");
 assert.equal(process.arch, "x64");
@@ -16,6 +16,9 @@ const binary = realpathSync.native(binaryArg);
 const compiler = realpathSync.native(compilerArg);
 const config = resolve(configArg);
 const observation = observationArg && realpathSync.native(observationArg);
+const status = statusArg && realpathSync.native(statusArg);
+assert(!status || observation, "the status witness uses the same independently examined fixture");
+
 const compilerPin = readFileSync(new URL("../producer-inputs", import.meta.url), "utf8")
   .split(/\r?\n/u).find(line => line.endsWith(" typescript.js"))?.split(" ")[0];
 assert(compilerPin && /^[0-9a-f]{64}$/u.test(compilerPin));
@@ -139,7 +142,70 @@ try {
   if (observation) {
     assert.equal(which("node", { PATH: gitPath }), null);
     const cli = resolve(import.meta.dir, "../../../apps/cli/src/index.ts");
+    const compareStatus = verdict => {
+      const before = snapshot(root);
+      const expected = spawnSync([process.execPath, cli, "status", "--json"], { cwd: root, env, timeout: 30_000 });
+      assert.deepEqual(snapshot(root), before);
+      const actual = spawnSync([status, "status", "--json", "--legacy-typescript-index-preview"], { cwd: root, env, timeout: 30_000 });
+      assert.equal(actual.exitCode, expected.exitCode, actual.stderr.toString());
+      assert.equal(actual.stdout.toString(), expected.stdout.toString());
+      assert.equal(actual.stderr.toString(), expected.stderr.toString());
+      const report = JSON.parse(actual.stdout.toString());
+      assert.equal(report.verdict, verdict);
+      assert.equal(report.canRunHighRiskControl, verdict === "FRESH");
+      assert.deepEqual(snapshot(root), before);
+      assert(!readdirSync(join(root, ".semctx")).includes("verification-state.json"));
+      console.log("Windows legacy TypeScript status --json: exact Bun " + verdict + " report without native writes");
+    };
+    if (status) {
+      compareStatus("UNSEALED");
+      const before = snapshot(root);
+      const refusedIndex = spawnSync([status, "index", "--json", "--legacy-typescript-index-preview"], { cwd: root, env, timeout: 30_000 });
+      assert.equal(refusedIndex.exitCode, 2, refusedIndex.stderr.toString());
+      assert.deepEqual(snapshot(root), before);
+    }
     run(process.execPath, [cli, "index", "--json"], root);
+    if (status) {
+      compareStatus("FRESH");
+      const before = snapshot(root);
+      const statusFlags = ["status", "--json", "--legacy-typescript-index-preview"];
+      const explicit = spawnSync([status, ...statusFlags, "--root", root], { cwd: temp, env, timeout: 30_000 });
+      const reference = spawnSync([process.execPath, cli, "status", "--json"], { cwd: root, env, timeout: 30_000 });
+      assert.equal(explicit.exitCode, 0, explicit.stderr.toString());
+      assert.equal(explicit.stdout.toString(), reference.stdout.toString());
+      assert.equal(explicit.stderr.toString(), reference.stderr.toString());
+      assert.deepEqual(snapshot(root), before);
+      const shell = process.env.ComSpec ?? process.env.COMSPEC;
+      assert(shell);
+      const aliasParent = mkdtempSync(join(tmpdir(), "semctx-ts-alias-"));
+      try {
+        for (const [name, target, suffix] of [["repository junction", root, ""], ["ancestor junction", temp, "repository"]]) {
+          const alias = join(aliasParent, name);
+          run(shell, ["/d", "/c", "mklink", "/J", alias, target], temp);
+          try {
+            const refused = spawnSync([status, ...statusFlags, "--root", join(alias, suffix)], { cwd: temp, env, timeout: 30_000 });
+            assert.equal(refused.exitCode, 2, refused.stderr.toString());
+            assert.equal(refused.stdout.toString(), "");
+            assert.deepEqual(snapshot(root), before);
+          } finally {
+            run(shell, ["/d", "/c", "rmdir", alias], temp);
+          }
+        }
+      } finally {
+        rmSync(aliasParent, { recursive: true, force: true });
+      }
+      const relativeRoot = spawnSync([status, ...statusFlags, "--root", "repository"], { cwd: temp, env, timeout: 30_000 });
+      assert.equal(relativeRoot.exitCode, 2, relativeRoot.stderr.toString());
+      assert.equal(relativeRoot.stdout.toString(), "");
+      assert.deepEqual(snapshot(root), before);
+      for (const flags of [["status", "--json"], ["status", "--legacy-typescript-index-preview"], ["index-health", "--json", "--legacy-typescript-index-preview"]]) {
+        const refused = spawnSync([status, ...flags], { cwd: root, env, timeout: 30_000 });
+        assert.equal(typeof refused.exitCode, "number", refused.stderr.toString());
+        assert.notEqual(refused.exitCode, 0);
+        assert.doesNotMatch(refused.stdout.toString(), /"canRunHighRiskControl":\s*true/u);
+        assert.deepEqual(snapshot(root), before);
+      }
+    }
     const database = new Database(join(root, ".semctx", "semctx.db"), { readonly: true });
     let meta;
     try {
@@ -166,6 +232,22 @@ try {
     assert.equal(refused.stdout.toString(), "");
     assert.match(refused.stderr.toString(), /worktree bytes differ from Git blob: src\/math\.ts/u);
     assert.deepEqual(snapshot(root), beforeRefusal);
+    if (status) {
+      const dirty = spawnSync([status, "status", "--json", "--legacy-typescript-index-preview"], { cwd: root, env, timeout: 30_000 });
+      assert.equal(dirty.exitCode, 2, dirty.stderr.toString());
+      assert.doesNotMatch(dirty.stdout.toString(), /"canRunHighRiskControl":\s*true/u);
+      assert.deepEqual(snapshot(root), beforeRefusal);
+      writeFileSync(join(root, "src", "math.ts"), fixtures.get("src/math.ts"));
+      run(process.execPath, [cli, "index", "--record", "--json"], root);
+      const baselinePath = join(root, ".semctx", "verification-state.json");
+      assert.equal(JSON.parse(readFileSync(baselinePath, "utf8")).version, 3);
+      const beforePrior = snapshot(root);
+      const prior = spawnSync([status, "status", "--json", "--legacy-typescript-index-preview"], { cwd: root, env, timeout: 30_000 });
+      assert.equal(prior.exitCode, 2, prior.stderr.toString());
+      assert.equal(prior.stdout.toString(), "");
+      assert.deepEqual(snapshot(root), beforePrior);
+      console.log("Windows legacy TypeScript status --json: root junction and genuine Bun v3 refused without effects");
+    }
     console.log("Windows legacy TypeScript: exact snapshot, references, control coordinates and dirty-source refusal; no native writes");
   }
 } finally {

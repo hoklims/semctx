@@ -6,7 +6,6 @@ use rquickjs::{
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub fn verified_config(root: &Path) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     capture::verified_config(root)
 }

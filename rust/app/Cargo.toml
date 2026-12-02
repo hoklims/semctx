@@ -47,6 +47,7 @@ tempfile = "=3.27.0"
 semctx-observed-diff = { path = "../observed-diff", optional = true }
 
 [target.'cfg(windows)'.dependencies]
+semctx-legacy-ts-observe = { path = "../legacy-typescript-preview", optional = true, features = ["windows-observation-witness"] }
 tempfile = "=3.27.0"
 
 [build-dependencies]
@@ -63,6 +64,7 @@ semctx-legacy-ts-observe = { path = "../legacy-typescript-preview", optional = t
 [features]
 rust-index-preview = ["dep:semctx-rust-markdown-observe"]
 legacy-typescript-index-preview = ["dep:semctx-legacy-ts-observe"]
+legacy-typescript-windows-status-preview = ["dep:semctx-legacy-ts-observe"]
 packaged-fallback = []
 native-only = ["semctx-index-write/anchored-first"]
 reconcile-diff-preview = []
