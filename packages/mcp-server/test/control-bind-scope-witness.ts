@@ -59,6 +59,8 @@ try {
   const environment = Object.fromEntries(Object.entries(process.env).filter(
     (entry): entry is [string, string] => entry[1] !== undefined,
   ));
+  delete environment.SEMCTX_ROOT;
+  const pinScenario = scenario === "malformed-discoveries-then-valid" || scenario === "reserved-provenance-then-valid";
   const client = new Client({ name: "scope-fixture", version: "0.1.0" },
     { versionNegotiation: { mode, probe: { timeoutMs: 10_000 } } });
   const name = "semctx_control_bind_scope";
@@ -66,7 +68,7 @@ try {
     await client.connect(new StdioClientTransport({
       command: binary ?? process.execPath,
       args: binary === undefined ? [join(import.meta.dir, "../src/index.ts")] : ["--semctx-mcp-native-preview"],
-      cwd: root, stderr: "pipe", env: { ...environment, SEMCTX_ROOT: root },
+      cwd: root, stderr: "pipe", env: pinScenario ? environment : { ...environment, SEMCTX_ROOT: root },
     }));
     if (scenario === "catalogue") {
       console.log(JSON.stringify((await client.listTools()).tools.filter((tool: { name: string }) => tool.name === name)));
@@ -77,7 +79,22 @@ try {
         explicitDiscoveries: [{ coordinateId: `repo:mig:${path}`, repositoryPath: path,
           evidenceId: scenario === "padded-evidence-id" ? "  discovery:rust-value  " : "discovery:rust-value", evidenceProvenance: scenario === "authored-link-provenance" ? "plane_b_source" : "test", scope: { kind: "file", path } }],
       };
-      console.log(JSON.stringify(await client.callTool({ name, arguments: { repositoryRoot: root, command } })));
+      if (pinScenario) {
+        const first = join(scratch, "first");
+        mkdirSync(first);
+        const explicitDiscoveries = scenario === "malformed-discoveries-then-valid"
+          ? {} : [{ ...command.explicitDiscoveries[0], evidenceProvenance: "plane_b_source" }];
+        const invalid = await client.callTool({ name,
+          arguments: { repositoryRoot: first, command: { ...command, explicitDiscoveries } },
+        });
+        assert.equal(invalid.isError, true);
+        assert.equal(invalid.content[0]?.type, "text");
+        assert.match(JSON.stringify(invalid), /INVALID_ARGUMENTS/);
+        console.log(JSON.stringify(invalid));
+      }
+      const result = await client.callTool({ name, arguments: { repositoryRoot: root, command } });
+      if (pinScenario) assert.equal(result.isError, undefined);
+      console.log(JSON.stringify(result));
     }
   } finally {
     await client.close();

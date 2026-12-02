@@ -11,7 +11,7 @@ enum BindingOutcome {
 }
 
 fn report(root: &Path, command: &Value) -> Option<BindingOutcome> {
-    if command["schemaVersion"] != 1 || command.as_object()?.len() != 4 {
+    if command["schemaVersion"].as_f64() != Some(1.0) || command.as_object()?.len() != 4 {
         return None;
     }
     let task_id = command["taskFrameId"]

@@ -10,6 +10,7 @@ mod agent_lifecycle;
 #[path = "mcp_altitude_authority.rs"]
 mod altitude_authority;
 
+mod binding_input;
 #[path = "mcp_cli_compatibility.rs"]
 pub(crate) mod cli_compatibility;
 pub(crate) mod control_architecture;
@@ -133,6 +134,7 @@ fn call(
         return invalid_arguments();
     };
     if !input_within_public_budget(arguments)
+        || (tool == Tool::ControlBindScope && !binding_input::valid(&arguments["command"]))
         || (tool == Tool::ControlTrace && !control_trace::valid_arguments(arguments))
         || (tool == Tool::ControlArchitecture && !control_architecture::valid_target(arguments))
         || (tool == Tool::ControlPlan && !control_plan::valid_arguments(arguments))
@@ -250,17 +252,6 @@ fn call(
         };
     }
     if tool == Tool::ControlBindScope {
-        if !arguments["command"].is_object()
-            || arguments["command"]["explicitDiscoveries"]
-                .as_array()
-                .is_some_and(|discoveries| {
-                    discoveries
-                        .iter()
-                        .any(|discovery| discovery["evidenceProvenance"] == "plane_b_source")
-                })
-        {
-            return invalid_arguments();
-        }
         return match bounded_report(
             "preview_control_bind_scope",
             root,
