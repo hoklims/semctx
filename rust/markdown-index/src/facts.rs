@@ -48,7 +48,8 @@ pub fn document_facts(
     }
 
     if doc.document_type == "adr" || doc.decision.is_some() {
-        let id = format!("dec:{}", slugify(&doc.rel_path));
+        let path_slug = slugify(&doc.rel_path);
+        let id = format!("dec:{}", slugify(&path_slug));
         let statement = doc.decision.as_deref().unwrap_or(&doc.title);
         let mut decision = json!({
             "factType": "node", "id": id, "kind": "decision", "name": doc.title,
