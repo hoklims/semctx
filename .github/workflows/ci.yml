@@ -363,6 +363,8 @@ jobs:
             bun rust/app/tests/python-dirty-read-witness.ts "$native_cli"
             bun rust/app/tests/python-dirty-recovery-witness.ts "$native_cli"
             bun rust/app/tests/python-dirty-recovery-witness.ts "$native_cli" --staged
+            bun rust/app/tests/python-dirty-recovery-witness.ts "$native_cli" --two-files
+            bun rust/app/tests/python-dirty-recovery-witness.ts "$native_cli" --two-files --staged
             bun rust/app/tests/python-multihunk-verify-witness.ts "$native_cli" unstaged
             bun rust/app/tests/python-multihunk-verify-witness.ts "$native_cli" staged
             bun rust/app/tests/python-two-file-verify-witness.ts "$native_cli" unstaged

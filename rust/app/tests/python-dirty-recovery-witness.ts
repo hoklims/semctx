@@ -8,9 +8,11 @@ import { serializeControlReport } from "../../../packages/control-model/src/cano
 import { canonicalJson, digestCanonical } from "../../../packages/plane-a-internal/src/index";
 
 const launcher = process.argv[2];
-const mode = process.argv[3];
-assert(mode === undefined || mode === "--staged");
-const staged = mode === "--staged";
+const modes = process.argv.slice(3);
+assert(modes.every(mode => mode === "--staged" || mode === "--two-files"));
+assert.equal(modes.length, new Set(modes).size);
+const staged = modes.includes("--staged");
+const twoFiles = modes.includes("--two-files");
 assert.ok(launcher);
 const native = resolve(launcher);
 const gitBinary = Bun.which("git");
@@ -21,6 +23,8 @@ const gitPath = join(temporary, "git-bin");
 const root = join(temporary, "fixture");
 const workspace = join(root, ".semctx");
 const source = join(root, "service.py");
+const helperPath = join(root, "helpers.py");
+const trackedPython = twoFiles ? ["helpers.py", "service.py"] : ["service.py"];
 const database = join(workspace, "semctx.db");
 const state = join(workspace, "verification-state.json");
 const env = {
@@ -135,9 +139,10 @@ try {
   writeFileSync(join(workspace, "config.json"), JSON.stringify(config));
   writeFileSync(join(root, ".gitignore"), ".semctx/\n");
   writeFileSync(source, original);
+  if (twoFiles) writeFileSync(helperPath, "def helper(value):\n    return value * 7\n");
   git("init", "-q");
   git("config", "core.autocrlf", "false");
-  git("add", "-f", ".gitignore", "service.py");
+  git("add", "-f", ".gitignore", ...trackedPython);
   git("commit", "-qm", "fixture");
   succeeds(reference("index", "--record", "--json"));
   const task = object(JSON.parse(succeeds(reference("task", "create", "--text", "Inspect service", "--json")).stdout));
@@ -146,6 +151,8 @@ try {
   succeeds(reference("context", "prepare", taskId, "--json"));
   const incumbent = bytes();
   const saved = inspect();
+  const priorEvidence = object(JSON.parse(incumbent[1].toString()));
+  assert.equal(priorEvidence["verdict"], "PASS");
 
   writeFileSync(source, replacement);
   git("add", "service.py");
@@ -162,6 +169,28 @@ try {
   restore(incumbent);
 
   writeFileSync(source, replacement);
+  if (twoFiles) {
+    writeFileSync(helperPath, "def helper(value):\n    return value * 8\n");
+    git("add", "service.py");
+    const gitIndex = readFileSync(join(root, ".git", "index"));
+    assert.equal(runNative("index", "--record", "--json").exit, 1);
+    assert.deepEqual(bytes(), incumbent);
+    assert.deepEqual(readFileSync(join(root, ".git", "index")), gitIndex);
+    git("restore", "--staged", "service.py");
+
+    const incompatible = new Database(database);
+    try {
+      incompatible.run("UPDATE meta SET value = '0' WHERE key = 'schema_version'");
+    } finally {
+      incompatible.close();
+    }
+    const unsupportedSchema = bytes();
+    assert.equal(runNative("index", "--record", "--json").exit, 1);
+    assert.deepEqual(bytes(), unsupportedSchema);
+    restore(incumbent);
+    assert.notEqual(runNative("index", "--json").exit, 0);
+    assert.deepEqual(bytes(), incumbent);
+  }
   rmSync(state);
   assert.equal(runNative("index", "--record", "--json").exit, 1);
   assert.deepEqual(readFileSync(database), incumbent[0]);
@@ -173,7 +202,7 @@ try {
   assert.deepEqual(bytes(), dirtyIndexWithPriorState);
   restore(incumbent);
   if (staged) {
-    git("add", "service.py");
+    git("add", ...trackedPython);
     assert.equal(git("diff", "--name-only"), "");
     assert.equal(git("show", ":service.py"), readFileSync(source, "utf8"));
     assert.deepEqual(
@@ -186,12 +215,25 @@ try {
     assert.deepEqual(bytes(), incumbent);
   }
 
+  const gitIndexBeforeRecovery = readFileSync(join(root, ".git", "index"));
   const actual = normalize(runNative("index", "--record", "--json"));
+  assert.deepEqual(readFileSync(join(root, ".git", "index")), gitIndexBeforeRecovery);
+  if (twoFiles) {
+    const currentEvidence = object(JSON.parse(readFileSync(state, "utf8")));
+    assert.equal(currentEvidence["headCommit"], priorEvidence["headCommit"]);
+    assert.equal(currentEvidence["headTreeHash"], priorEvidence["headTreeHash"]);
+    for (const key of ["workingStateHash", "analyzedSourceHash", "contentStateHash", "repositoryStateHash"]) {
+      assert.notEqual(currentEvidence[key], priorEvidence[key]);
+    }
+    assert.equal(currentEvidence["indexStateHash"], staged ? currentEvidence["repositoryStateHash"] : priorEvidence["indexStateHash"]);
+    const verification = object(object(actual.output["verification"])["report"]);
+    assert.deepEqual(verification["changedFiles"], trackedPython);
+  }
   assert.deepEqual(actual.sql.rows["task_frames"], saved.rows["task_frames"]);
   assert.deepEqual(actual.sql.rows["context_packs"], saved.rows["context_packs"]);
   if (staged) {
     assert.equal(git("diff", "--name-only"), "");
-    assert.equal(git("diff", "--cached", "--name-only"), "service.py\n");
+    assert.equal(git("diff", "--cached", "--name-only"), trackedPython.join("\n") + "\n");
     const stateAfterRecovery = bytes();
     for (const flags of [[], ["--json"], ["--strict", "--json"], ["--format", "github"]]) {
       assert.deepEqual(runNative("verify", "diff", "--staged", ...flags), reference("verify", "diff", "--staged", ...flags));
@@ -204,38 +246,45 @@ try {
   const read = runNative("verify", "diff", "--json");
   assert.deepEqual(read, reference("verify", "diff", "--json"));
   const recorded = bytes();
-  function recordedDiff(result: ReturnType<typeof run>) {
-    const [currentDatabase, currentState] = bytes();
-    assert.deepEqual(currentDatabase, recorded[0]);
-    const old = object(JSON.parse(recorded[1].toString()));
-    const next = object(JSON.parse(currentState.toString()));
-    const timestamp = next["recordedAt"];
-    assert(typeof timestamp === "string" && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/u.test(timestamp));
-    assert.notEqual(timestamp, old["recordedAt"]);
-    assert.equal(next["verdict"], "WARN");
-    return { result, state: currentState.toString().replace(timestamp, "<clock>") };
-  }
-  for (const [flags, exit] of [
-    [[], 0], [["--strict", "--json"], 3], [["--format", "github"], 0],
-  ] as const) {
-    const referenceResult = recordedDiff(reference("verify", "diff", "--record", ...flags));
-    assert.equal(referenceResult.result.exit, exit);
-    restore(recorded);
-    const nativeResult = recordedDiff(runNative("verify", "diff", "--record", ...flags));
-    assert.deepEqual(nativeResult, referenceResult);
-    restore(recorded);
-  }
-  const status = reference("status", "--json");
-  assert.match(status.stdout, /"verdict":\s*"DIRTY_KNOWN"/u);
-  const health = reference("index-health", "--json");
-  assert.equal(health.exit, 2, health.stderr + health.stdout);
-  assert.match(health.stdout, /"status":\s*"partial"/u);
-  for (const command of [
-    ["status"], ["status", "--json"], ["index-health"], ["index-health", "--json"],
-    ["index-health", "--json", "--summary"],
-  ]) {
-    assert.deepEqual(runNative(...command), reference(...command), command.join(" "));
-    assert.deepEqual(bytes(), recorded);
+  if (twoFiles) {
+    for (const command of [["verify", "diff", "--record", "--json"], ["status", "--json"], ["index-health", "--json"]]) {
+      assert.notEqual(runNative(...command).exit, 0);
+      assert.deepEqual(bytes(), recorded);
+    }
+  } else {
+    function recordedDiff(result: ReturnType<typeof run>) {
+      const [currentDatabase, currentState] = bytes();
+      assert.deepEqual(currentDatabase, recorded[0]);
+      const old = object(JSON.parse(recorded[1].toString()));
+      const next = object(JSON.parse(currentState.toString()));
+      const timestamp = next["recordedAt"];
+      assert(typeof timestamp === "string" && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/u.test(timestamp));
+      assert.notEqual(timestamp, old["recordedAt"]);
+      assert.equal(next["verdict"], "WARN");
+      return { result, state: currentState.toString().replace(timestamp, "<clock>") };
+    }
+    for (const [flags, exit] of [
+      [[], 0], [["--strict", "--json"], 3], [["--format", "github"], 0],
+    ] as const) {
+      const referenceResult = recordedDiff(reference("verify", "diff", "--record", ...flags));
+      assert.equal(referenceResult.result.exit, exit);
+      restore(recorded);
+      const nativeResult = recordedDiff(runNative("verify", "diff", "--record", ...flags));
+      assert.deepEqual(nativeResult, referenceResult);
+      restore(recorded);
+    }
+    const status = reference("status", "--json");
+    assert.match(status.stdout, /"verdict":\s*"DIRTY_KNOWN"/u);
+    const health = reference("index-health", "--json");
+    assert.equal(health.exit, 2, health.stderr + health.stdout);
+    assert.match(health.stdout, /"status":\s*"partial"/u);
+    for (const command of [
+      ["status"], ["status", "--json"], ["index-health"], ["index-health", "--json"],
+      ["index-health", "--json", "--summary"],
+    ]) {
+      assert.deepEqual(runNative(...command), reference(...command), command.join(" "));
+      assert.deepEqual(bytes(), recorded);
+    }
   }
   writeFileSync(source, replacement + "\n# Further ordinary source change\n");
   for (const command of ["status", "index-health"]) {

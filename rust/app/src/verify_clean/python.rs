@@ -245,7 +245,7 @@ fn prepare_prior_record(
     let (expected, observed) = if before.1.is_empty() {
         super::super::index_python::reconstruct(root, time, &version)?
     } else {
-        super::super::index_python::reconstruct_replacement(root, time, &version)?
+        super::super::index_python::reconstruct_recovery_replacements(root, time, &version)?
     };
     if observed.git != before.0
         || expected.seal != *rebuilt_seal
@@ -292,7 +292,7 @@ fn prepare_prior_record(
             .ok_or("missing current HEAD")?;
         let co_changes =
             range::co_changes(root, &paths, head).ok_or("cannot observe change history")?;
-        let computed = semctx_verify_diff::compute_verified_python_replacement(
+        let computed = semctx_verify_diff::compute_recovered_python_replacements(
             &before.1,
             &indexed,
             &config,

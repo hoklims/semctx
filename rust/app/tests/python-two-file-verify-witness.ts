@@ -74,7 +74,7 @@ try {
   if (mode === "staged") git("add", ...paths);
   if (mode === "mixed") git("add", "service.py");
   const cleanIncumbent = retained();
-  for (const args of [["index"], ["index", "--record", "--json"]]) {
+  for (const args of mode === "mixed" ? [["index"], ["index", "--record", "--json"]] : [["index"]]) {
     assert.notEqual(rust(...args).exit, 0);
     assert.deepEqual(retained(), cleanIncumbent);
   }

@@ -391,14 +391,18 @@ fn require_clean_preimage_index(
     let head = historical["headCommit"]
         .as_str()
         .ok_or("missing checked-out HEAD")?;
-    let [path] = replacement.paths.as_slice() else {
-        return Err("expected one prior Python replacement path".into());
-    };
-    let revision = format!("{head}:{path}");
-    let object = git_bytes(root, &["rev-parse", "--verify", &revision])?;
-    let object = std::str::from_utf8(&object)?.trim_end_matches(['\r', '\n']);
-    let bytes = semctx_git_observation::read_local_git_blob(root, object, 1024 * 1024 + 1)?;
-    let old_sources = reconstruct_python_index_inputs(root, path, std::str::from_utf8(&bytes)?)?;
+    let committed_sources = replacement
+        .paths
+        .iter()
+        .map(|path| {
+            let revision = format!("{head}:{path}");
+            let object = git_bytes(root, &["rev-parse", "--verify", &revision])?;
+            let object = std::str::from_utf8(&object)?.trim_end_matches(['\r', '\n']);
+            let bytes = semctx_git_observation::read_local_git_blob(root, object, 1024 * 1024 + 1)?;
+            Ok((path.clone(), String::from_utf8(bytes)?))
+        })
+        .collect::<Result<BTreeMap<_, _>, Box<dyn Error>>>()?;
+    let old_sources = reconstruct_python_index_inputs(root, &committed_sources)?;
     let indexed: semctx_index_publication::IndexedInputs = serde_json::from_str(
         candidate
             .prior
@@ -443,7 +447,7 @@ fn require_clean_preimage_index(
     if old.seal["repositoryGraphHash"] != semctx_index_publication::repository_facts_hash(&found)? {
         return Err("prior Python facts differ from the clean HEAD".into());
     }
-    let computed = semctx_verify_diff::compute_verified_python_replacement(
+    let computed = semctx_verify_diff::compute_recovered_python_replacements(
         &replacement.patch,
         &candidate.observed.analyzed["rows"],
         &candidate.observed.configuration()?,
@@ -777,6 +781,20 @@ pub(crate) fn reconstruct_replacement(
 }
 
 #[cfg(all(unix, feature = "python-index-first-record-preview"))]
+pub(crate) fn reconstruct_recovery_replacements(
+    root: &Path,
+    captured_at: &str,
+    tool_version: &str,
+) -> Result<(PreparedIndex, InputObservation), Box<dyn Error>> {
+    reconstruct_replacements(
+        root,
+        captured_at,
+        tool_version,
+        semctx_verify_diff::PythonReplacementScope::Recovery,
+    )
+}
+
+#[cfg(all(unix, feature = "python-index-first-record-preview"))]
 pub(crate) fn reconstruct_verification_replacements(
     root: &Path,
     captured_at: &str,
@@ -811,7 +829,8 @@ fn reconstruct_replacements(
             semctx_verify_diff::PythonReplacementScope::SingleHunk => {
                 "expected one Python replacement"
             }
-            semctx_verify_diff::PythonReplacementScope::ReadOnly => {
+            semctx_verify_diff::PythonReplacementScope::Recovery
+            | semctx_verify_diff::PythonReplacementScope::ReadOnly => {
                 "expected one or two Python replacements"
             }
         })?;
@@ -1106,7 +1125,7 @@ fn prepare_replacement(
     } else {
         #[cfg(all(unix, feature = "python-index-first-record-preview"))]
         {
-            prepare_index(root, reconstruct_replacement)?
+            prepare_index(root, reconstruct_recovery_replacements)?
         }
         #[cfg(not(all(unix, feature = "python-index-first-record-preview")))]
         return Err("Python re-index requires a clean working tree".into());

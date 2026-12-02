@@ -381,6 +381,22 @@ pub fn compute_verified_python_replacement(
     )
 }
 
+pub fn compute_recovered_python_replacements(
+    patch: &[u8],
+    rows: &Value,
+    config: &Value,
+    co_changes: &[CoChange],
+) -> Result<LegacyVerification, VerifyDiffError> {
+    compute_python_replacement(
+        patch,
+        rows,
+        config,
+        co_changes,
+        PythonReplacementScope::Recovery,
+        None,
+    )
+}
+
 pub fn compute_verified_python_replacements(
     patch: &[u8],
     rows: &Value,
@@ -447,6 +463,7 @@ fn compute_python_replacement(
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum PythonReplacementScope {
     SingleHunk,
+    Recovery,
     ReadOnly,
 }
 
@@ -459,7 +476,7 @@ pub fn python_replacement_paths<'a>(
         || files.iter().any(|(path, hunks)| {
             !path.ends_with(".py")
                 || hunks.is_empty()
-                || (scope == PythonReplacementScope::SingleHunk || files.len() == 2)
+                || (scope != PythonReplacementScope::ReadOnly || files.len() == 2)
                     && hunks.len() != 1
                 || hunks
                     .iter()

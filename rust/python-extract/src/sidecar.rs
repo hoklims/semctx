@@ -28,27 +28,29 @@ pub fn python_index_config(root: &Path) -> Result<String, Failure> {
 
 #[cfg(feature = "pinned-lezer")]
 pub fn python_index_inputs(root: &Path) -> Result<Value, Failure> {
-    index_inputs(root, None)
+    index_inputs(root, &BTreeMap::new())
 }
 
 #[cfg(feature = "pinned-lezer")]
 pub fn reconstruct_python_index_inputs(
     root: &Path,
-    path: &str,
-    committed_source: &str,
+    committed_sources: &BTreeMap<String, String>,
 ) -> Result<Value, Failure> {
-    index_inputs(root, Some((path, committed_source)))
+    if !matches!(committed_sources.len(), 1 | 2) {
+        return Err("unsupported committed Python source scope".into());
+    }
+    index_inputs(root, committed_sources)
 }
 
 #[cfg(feature = "pinned-lezer")]
-fn index_inputs(root: &Path, preimage: Option<(&str, &str)>) -> Result<Value, Failure> {
+fn index_inputs(root: &Path, preimage: &BTreeMap<String, String>) -> Result<Value, Failure> {
     let selection = Selection::PythonOnly;
     let (root, config, mut sources, raw_config) = acquire(root, selection)?;
-    if let Some((path, contents)) = preimage {
+    for (path, contents) in preimage {
         let file = sources
             .files
             .iter_mut()
-            .find(|file| file.rel_path == path)
+            .find(|file| file.rel_path == path.as_str())
             .ok_or("committed Python source is outside the captured selection")?;
         if contents.len() > 1024 * 1024 || contents.contains(['\0', '\r']) {
             return Err("unsupported committed Python source".into());

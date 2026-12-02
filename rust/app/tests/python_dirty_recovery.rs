@@ -17,6 +17,12 @@ fn staged_python_recovery_and_staged_verify_match_bun() {
     check_recovery(&["--staged"]);
 }
 
+#[test]
+fn two_file_python_recovery_matches_bun_in_both_staging_modes() {
+    check_recovery(&["--two-files"]);
+    check_recovery(&["--two-files", "--staged"]);
+}
+
 fn check_recovery(args: &[&str]) {
     let output = Command::new("bun")
         .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
