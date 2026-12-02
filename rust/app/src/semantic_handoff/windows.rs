@@ -22,36 +22,45 @@ pub(super) fn publish_first_handoff(
 ) -> Result<(), PreflightError> {
     use PreflightError::{Publication, Unsupported};
     let anchor = WindowsRepositoryAnchor::open(root).map_err(|_| Unsupported)?;
-    let root = anchor.path();
-    let workspace = root.join(".semctx");
-    let _workspace = directory(&workspace)?;
+    let workspace = anchor.path().join(".semctx");
+    let reported_workspace = root.join(".semctx");
+    let _workspace = directory(&workspace, &reported_workspace)?;
     let semantic = workspace.join("semantic");
-    let _semantic = directory(&semantic)?;
-    let _changes = directory(&semantic.join("changes"))?;
-    entry(&semantic.join("targets"), true)?;
+    let reported_semantic = reported_workspace.join("semantic");
+    let _semantic = directory(&semantic, &reported_semantic)?;
+    let _changes = directory(
+        &semantic.join("changes"),
+        &reported_semantic.join("changes"),
+    )?;
+    entry(
+        &semantic.join("targets"),
+        &reported_semantic.join("targets"),
+        true,
+    )?;
     let working = workspace.join("working");
-    let _working = directory(&working)?;
+    let reported_working = reported_workspace.join("working");
+    let _working = directory(&working, &reported_working)?;
     for name in ["active-change.sem", "handoff.json", "handoff.md"] {
-        entry(&working.join(name), false)?;
+        entry(&working.join(name), &reported_working.join(name), false)?;
     }
-    semctx_index_publication::observe_empty_model(root).map_err(|_| Unsupported)?;
+    semctx_index_publication::observe_empty_model(anchor.path()).map_err(|_| Unsupported)?;
     publish_new_windows_file(&working, "handoff.json", json.as_bytes()).map_err(Publication)?;
     publish_new_windows_file(&working, "handoff.md", markdown.as_bytes()).map_err(Publication)
 }
 
-fn directory(path: &Path) -> Result<File, PreflightError> {
-    entry(path, true)?;
+fn directory(path: &Path, reported_path: &Path) -> Result<File, PreflightError> {
+    entry(path, reported_path, true)?;
     open_windows_directory(path).map_err(|_| PreflightError::Unsupported)
 }
 
-fn entry(path: &Path, directory: bool) -> Result<(), PreflightError> {
+fn entry(path: &Path, reported_path: &Path, directory: bool) -> Result<(), PreflightError> {
     use PreflightError::{Named, Unsupported};
     let metadata = match symlink_metadata(path) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
         Err(_) => return Err(Unsupported),
     };
-    let path = path.to_str().ok_or(Unsupported)?;
+    let path = reported_path.to_str().ok_or(Unsupported)?;
     if metadata.file_type().is_symlink() {
         return Err(Named {
             message: "semantic model symlinks are unsupported".to_owned(),
