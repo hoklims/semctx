@@ -3,17 +3,42 @@ use crate::{
     index_read::{color_enabled, paint},
     readiness,
 };
+use rustix::fs::{Access, AtFlags, Mode, OFlags, access, open, openat, statat};
+use rustix::io::Errno;
 use semctx_cli_args::parse_args;
 use semctx_git_observation::{git_object_output, git_output};
 use serde_json::{Value, json};
 use std::ffi::OsString;
+use std::fs::{File, Metadata};
 use std::io::ErrorKind;
-use std::path::{Path, PathBuf};
+use std::os::unix::fs::MetadataExt;
+use std::path::{Component, Path, PathBuf};
 
 const HOSTS: [(&str, &str); 2] = [("codex", "Codex"), ("claude", "Claude Code")];
 const RELEASE_MISSING: &str =
     "the public stable release could not be attested; treat delivery state as unknown";
 const CAPTURE_LIMIT: usize = 4 * 1024 * 1024;
+
+const HOST_ABSENT: &str = "HOST_NOT_DETECTED";
+const MARKETPLACE_ABSENT: &str = "MARKETPLACE_NOT_CONFIGURED";
+const RELEASE_UNRESOLVED: &str = "PUBLIC_RELEASE_UNRESOLVED";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HostObservation {
+    Omitted,
+    Absent,
+    EmptyClaude {
+        executable: (u64, u64),
+        profile: (u64, u64),
+        project: (u64, u64),
+    },
+}
+
+impl HostObservation {
+    fn is_empty_claude(self) -> bool {
+        matches!(self, Self::EmptyClaude { .. })
+    }
+}
 
 pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     let utf8 = args
@@ -54,29 +79,43 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     if !readiness::ordinary_path(&root) {
         return None;
     }
-    let root = semctx_index_publication::canonical_repository_path(&root).ok()?;
+    let observed_root = semctx_index_publication::canonical_repository_path(&root).ok()?;
     let requested = HOSTS.map(|(host, _)| scope == host || matches!(scope, "auto" | "all"));
     let path = std::env::var_os("PATH")?;
     let paths = std::env::split_paths(&path).collect::<Vec<_>>();
-    require_hosts_absent(&paths, requested)?;
-    let (release_reason, canonical_origin, head) = observe_repository(&root)?;
-    require_hosts_absent(&paths, requested)?;
-    let requested = if scope == "auto" {
-        [false; 2]
-    } else {
-        requested
-    };
+    let hosts = observe_hosts(&paths, requested, &root)?;
+    let (release_reason, canonical_origin, head) = observe_repository(&observed_root)?;
+    if observe_hosts(&paths, requested, &root)? != hosts {
+        return None;
+    }
+    let hosts = hosts.map(|state| {
+        if scope == "auto" && state == HostObservation::Absent {
+            HostObservation::Omitted
+        } else {
+            state
+        }
+    });
     let manifest: Value =
         serde_json::from_str(include_str!("../../../apps/cli/package.json")).ok()?;
     let version = manifest["version"].as_str()?;
     let mut next = vec![RELEASE_MISSING.to_owned()];
-    for ((_, label), requested) in HOSTS.into_iter().zip(requested) {
-        if requested {
+    for ((_, label), observation) in HOSTS.into_iter().zip(hosts) {
+        if observation == HostObservation::Absent {
             next.push(format!(
                 "{label} is not available on PATH; its delivery state stays unknown"
             ));
         }
     }
+    let reasons = [
+        hosts
+            .contains(&HostObservation::Absent)
+            .then_some(HOST_ABSENT),
+        hosts[1].is_empty_claude().then_some(MARKETPLACE_ABSENT),
+        Some(RELEASE_UNRESOLVED),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>();
     if args.flag_bool("json") {
         println!(
             "{:#}",
@@ -87,20 +126,37 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
                     "matchesPublicRelease":null,"conveysDelivery":false},
                 "publicRelease": {"authority":"absent","status":"unknown","version":null,
                     "commit":null,"source":null,"reasons":[release_reason,"PUBLIC_RELEASE_UNATTESTED"]},
-                "hosts": {"codex":absent_host(requested[0]),"claude":absent_host(requested[1])},
-                "reasons": if requested.contains(&true) {
-                    vec!["HOST_NOT_DETECTED", "PUBLIC_RELEASE_UNRESOLVED"]
-                } else { vec!["PUBLIC_RELEASE_UNRESOLVED"] },
+                "hosts": {"codex":host_report(hosts[0]),"claude":host_report(hosts[1])},
+                "reasons": reasons,
                 "next":next,
             })
         );
     } else {
-        render(version, head, requested, &next);
+        render(version, head, hosts, &next);
     }
     Some(3)
 }
 
-fn require_hosts_absent(paths: &[PathBuf], requested: [bool; 2]) -> Option<()> {
+fn observe_hosts(
+    paths: &[PathBuf],
+    requested: [bool; 2],
+    root: &Path,
+) -> Option<[HostObservation; 2]> {
+    Some([
+        observe_host(paths, requested[0], "codex", root)?,
+        observe_host(paths, requested[1], "claude", root)?,
+    ])
+}
+
+fn observe_host(
+    paths: &[PathBuf],
+    requested: bool,
+    host: &str,
+    root: &Path,
+) -> Option<HostObservation> {
+    if !requested {
+        return Some(HostObservation::Omitted);
+    }
     for directory in paths {
         if !directory.is_absolute()
             || !readiness::ordinary_path(directory)
@@ -108,16 +164,60 @@ fn require_hosts_absent(paths: &[PathBuf], requested: [bool; 2]) -> Option<()> {
         {
             return None;
         }
-        for ((host, _), requested) in HOSTS.into_iter().zip(requested) {
-            if requested
-                && !std::fs::symlink_metadata(directory.join(host))
-                    .is_err_and(|error| error.kind() == ErrorKind::NotFound)
-            {
-                return None;
+        let candidate = directory.join(host);
+        match std::fs::symlink_metadata(&candidate) {
+            Err(error) if error.kind() == ErrorKind::NotFound => continue,
+            Ok(_) if host == "claude" => {
+                let executable = std::fs::metadata(&candidate).ok()?;
+                if !executable.is_file() || access(&candidate, Access::EXEC_OK).is_err() {
+                    return None;
+                }
+                let profile = std::env::var_os("CLAUDE_CONFIG_DIR")?;
+                let profile =
+                    absent_directory_entries(Path::new(&profile), &["plugins", "settings.json"])?;
+                let project = absent_directory_entries(root, &[".claude"])?;
+                return Some(HostObservation::EmptyClaude {
+                    executable: identity(&executable),
+                    profile,
+                    project,
+                });
             }
+            _ => return None,
         }
     }
-    Some(())
+    Some(HostObservation::Absent)
+}
+
+fn absent_directory_entries(path: &Path, names: &[&str]) -> Option<(u64, u64)> {
+    let source = path.to_str()?;
+    let normalized: PathBuf = path.components().collect();
+    if !path.is_absolute()
+        || path.parent().is_none()
+        || normalized.as_os_str() != path.as_os_str()
+        || source.contains('\\')
+        || source.chars().any(char::is_control)
+    {
+        return None;
+    }
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let mut directory = open("/", flags, Mode::empty()).ok()?;
+    for component in path.components().skip(1) {
+        let Component::Normal(name) = component else {
+            return None;
+        };
+        directory = openat(&directory, name, flags, Mode::empty()).ok()?;
+    }
+    if !names.iter().all(|name| {
+        statat(&directory, *name, AtFlags::SYMLINK_NOFOLLOW)
+            .is_err_and(|error| error == Errno::NOENT)
+    }) {
+        return None;
+    }
+    Some(identity(&File::from(directory).metadata().ok()?))
+}
+
+fn identity(metadata: &Metadata) -> (u64, u64) {
+    (metadata.dev(), metadata.ino())
 }
 
 fn observe_repository(root: &Path) -> Option<(&'static str, bool, Option<String>)> {
@@ -212,21 +312,26 @@ fn canonical_origin(value: &str) -> Option<bool> {
     ))
 }
 
-fn absent_host(requested: bool) -> Value {
+fn host_report(observation: HostObservation) -> Value {
+    let detected = observation.is_empty_claude();
     json!({
-        "requested":requested, "detected":false,
-        "marketplace":{"name":"semctx-stable","configured":null,"source":null,"ref":null,"matchesSemctx":null},
+        "requested":observation != HostObservation::Omitted, "detected":detected,
+        "marketplace":{"name":"semctx-stable","configured":detected.then_some(false),"source":null,"ref":null,"matchesSemctx":null},
         "snapshot":{"commit":null,"version":null,"path":null},
         "installed":{"version":null,"path":null,"installed":null,"enabled":null,
             "contentMatchesSnapshot":null,"contentMatchesPublicRelease":null},
         "session":{"status":"unknown","version":null,"reason":null},
         "updateAvailable":null,"delivery":"UNKNOWN","verdict":"UNKNOWN",
-        "reasons":if requested { vec!["HOST_NOT_DETECTED"] } else { vec![] },
+        "reasons": match observation {
+            HostObservation::Omitted => vec![],
+            HostObservation::Absent => vec![HOST_ABSENT],
+            HostObservation::EmptyClaude { .. } => vec![MARKETPLACE_ABSENT, RELEASE_UNRESOLVED],
+        },
         "convergence":[],"activation":null,
     })
 }
 
-fn render(version: &str, head: Option<String>, requested: [bool; 2], next: &[String]) {
+fn render(version: &str, head: Option<String>, hosts: [HostObservation; 2], next: &[String]) {
     let color = color_enabled();
     let dim = |text| paint(text, 2, color);
     println!(
@@ -246,11 +351,20 @@ fn render(version: &str, head: Option<String>, requested: [bool; 2], next: &[Str
         "  stable       unknown @ unknown{}\n",
         dim(" [absent] (unknown)")
     );
-    for ((_, label), requested) in HOSTS.into_iter().zip(requested) {
-        if requested {
-            println!("  {} {label:<7} UNKNOWN", dim("??"));
-            println!("             {}", dim("not detected on PATH"));
+    for ((_, label), observation) in HOSTS.into_iter().zip(hosts) {
+        if observation == HostObservation::Omitted {
+            continue;
         }
+        println!("  {} {label:<7} UNKNOWN", dim("??"));
+        if observation == HostObservation::Absent {
+            println!("             {}", dim("not detected on PATH"));
+            continue;
+        }
+        println!("      marketplace  semctx-stable ref unknown (unverified source)");
+        println!("      snapshot     unknown @ unknown");
+        println!("      installed    unknown (content unproven) {}", dim(""));
+        println!("      session      unknown");
+        println!("      reasons      {MARKETPLACE_ABSENT}, {RELEASE_UNRESOLVED}");
     }
     println!(
         "\n  overall      UNKNOWN {}",

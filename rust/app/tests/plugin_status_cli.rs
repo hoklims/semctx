@@ -121,3 +121,89 @@ fn plugin_status_matches_bun_when_hosts_are_absent_without_writing_delivery_stat
     assert!(!sentinel.exists());
     assert_eq!(state(), before);
 }
+
+#[test]
+fn plugin_status_matches_bun_for_a_detected_claude_with_an_empty_explicit_profile() {
+    let temporary = tempfile::tempdir().unwrap();
+    let fixture = temporary.path().canonicalize().unwrap();
+    let profile = fixture.join("profile");
+    let home = fixture.join("home");
+    let root = fixture.join("project");
+    let bin = fixture.join("bin");
+    for folder in [&profile, &home, &root, &bin] {
+        fs::create_dir(folder).unwrap();
+    }
+    std::os::unix::fs::symlink("/usr/bin/git", bin.join("git")).unwrap();
+    let sentinel = root.join("unexpected-host-call");
+    let host = bin.join("claude");
+    fs::write(&host, "#!/bin/sh\n: > unexpected-host-call\n").unwrap();
+    fs::set_permissions(&host, fs::Permissions::from_mode(0o755)).unwrap();
+    let entry = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../apps/cli/src/index.ts")
+        .canonicalize()
+        .unwrap();
+    let bun = Command::new("bun")
+        .args(["-p", "process.execPath"])
+        .output()
+        .unwrap();
+    assert!(bun.status.success());
+    let bun = String::from_utf8(bun.stdout).unwrap();
+    let run = |cmd: &mut Command, args: &[&str]| {
+        cmd.current_dir(&root)
+            .env("HOME", &home)
+            .env("BUN_RUNTIME_TRANSPILER_CACHE_PATH", "0")
+            .env("CLAUDE_CONFIG_DIR", &profile)
+            .env("NO_COLOR", "1")
+            .env("PATH", &bin)
+            .arg("plugin-status")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let state = || [&profile, &home, &root].map(|path| fs::read_dir(path).unwrap().count());
+    let before = state();
+    for args in [
+        &["--host=claude", "--json"][..],
+        &["--host=all", "--json"],
+        &["--json"],
+        &["--host=claude"],
+    ] {
+        let expected = run(Command::new(bun.trim()).arg(&entry), args);
+        let actual = run(&mut Command::new(env!("CARGO_BIN_EXE_semctx")), args);
+        assert_eq!(expected.status.code(), Some(3), "{expected:?}");
+        assert_eq!(actual.status.code(), Some(3), "{actual:?}");
+        assert_eq!(actual.stdout, expected.stdout, "{args:?}");
+        assert_eq!(actual.stderr, expected.stderr, "{args:?}");
+        assert_eq!(state(), before);
+        assert!(!sentinel.exists());
+    }
+    fs::create_dir(profile.join("plugins")).unwrap();
+    fs::write(profile.join("plugins/known_marketplaces.json"), "{}").unwrap();
+    let before = state();
+    let refuse = run(
+        &mut Command::new(env!("CARGO_BIN_EXE_semctx")),
+        &["--host=claude", "--json"],
+    );
+    assert_eq!(refuse.status.code(), Some(2));
+    assert!(refuse.stdout.is_empty());
+    assert_eq!(state(), before);
+    assert!(!sentinel.exists());
+
+    fs::remove_dir_all(profile.join("plugins")).unwrap();
+    let git = bin.join("git");
+    fs::remove_file(&git).unwrap();
+    fs::write(
+        &git,
+        "#!/bin/sh\n/bin/mkdir -p \"$CLAUDE_CONFIG_DIR/plugins\"\nexec /usr/bin/git \"$@\"\n",
+    )
+    .unwrap();
+    fs::set_permissions(&git, fs::Permissions::from_mode(0o755)).unwrap();
+    let during_read = run(
+        &mut Command::new(env!("CARGO_BIN_EXE_semctx")),
+        &["--host=claude", "--json"],
+    );
+    assert!(profile.join("plugins").is_dir());
+    assert_eq!(during_read.status.code(), Some(2));
+    assert!(during_read.stdout.is_empty());
+    assert!(!sentinel.exists());
+}
