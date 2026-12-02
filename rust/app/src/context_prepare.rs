@@ -1,12 +1,12 @@
 use crate::{cli_readiness_refusal::read_config, context_artifacts, index_read, readiness};
 use semctx_cli_args::parse_args;
 use semctx_config_projection::{ConfigProjection, ConfigVersion, project_config};
-use semctx_context_pack::{build_sql_context_pack, render_context_pack};
+use semctx_context_pack::{build_sql_context_pack, render_context_console, render_context_pack};
 use semctx_index_snapshot::{checkpointed_database_path, decode_sql_fact_rows};
 use semctx_index_write::{capture_context_pack_inputs, save_index_context_pack};
 use serde_json::{Value, json};
 use std::ffi::OsString;
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 
 const ISO_MILLISECONDS: &[time::format_description::BorrowedFormatItem<'static>] = time::macros::format_description!(
     "[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond digits:3]Z"
@@ -23,8 +23,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
         ["context", "prepare", id] => Some(*id),
         _ => return None,
     };
-    if !args.flag_bool("json")
-        || !args.duplicate_flags().is_empty()
+    if !args.duplicate_flags().is_empty()
         || args
             .flags()
             .iter()
@@ -32,15 +31,16 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     {
         return None;
     }
-    let requested_root = Path::new(match args.flag_string("root") {
+    let root_flag = args.flag_string("root");
+    let display_root = Path::new(match root_flag {
         Some(root) if !root.is_empty() && !root.starts_with('-') => root,
         None => ".",
         _ => return None,
     });
-    if !readiness::ordinary_path(requested_root) {
+    if !readiness::ordinary_path(display_root) {
         return None;
     }
-    let requested_root = std::path::absolute(requested_root).ok()?;
+    let requested_root = std::path::absolute(display_root).ok()?;
     let root = requested_root.canonicalize().ok()?;
     let workspace = root.join(".semctx");
     let database = checkpointed_database_path(&root).ok()?;
@@ -72,6 +72,30 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
         .ok()?;
     let pack = build_sql_context_pack(&rows, inputs.task_frame(), &now, "none").ok()?;
     let output = render_context_pack(&pack).ok()?;
+    let console = if args.flag_bool("json") {
+        None
+    } else {
+        let display_root = match root_flag {
+            Some(_) => display_root
+                .components()
+                .filter(|component| *component != Component::CurDir)
+                .collect::<PathBuf>(),
+            None => std::env::current_dir().ok()?,
+        };
+        let json_path = display_root
+            .join(".semctx")
+            .join("context-packs")
+            .join(format!("{}.json", output.file_stem));
+        Some(
+            render_context_console(
+                &pack,
+                &output.file_stem,
+                json_path.to_str()?,
+                index_read::color_enabled(),
+            )
+            .ok()?,
+        )
+    };
     if requested_root.canonicalize().ok()? != root
         || checkpointed_database_path(&root).ok()? != database
         || read_config(&workspace).ok()? != source
@@ -105,7 +129,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
             }
         });
     }
-    print!("{}", output.json);
+    print!("{}", console.as_ref().unwrap_or(&output.json));
     Some(0)
 }
 

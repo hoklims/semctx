@@ -3,7 +3,7 @@
 mod render;
 mod task;
 
-pub use render::{ContextPackArtifacts, render_context_pack};
+pub use render::{ContextPackArtifacts, render_context_console, render_context_pack};
 
 use context_priority::guidance::{GuidanceConstraint, PackGuidanceInput, build_pack_guidance};
 use context_priority::{PriorityBatch, RankingTask, evaluate_pack_priority};

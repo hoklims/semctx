@@ -134,6 +134,145 @@ pub fn render_context_pack(pack: &Value) -> Result<ContextPackArtifacts, PackErr
     })
 }
 
+pub fn render_context_console(
+    pack: &Value,
+    file_stem: &str,
+    json_path: &str,
+    color: bool,
+) -> Result<String, PackError> {
+    let source = RenderInput::deserialize(pack).map_err(|_| PackError::UnsupportedPack)?;
+    let mut lines = Vec::new();
+    let paint = |text: &str, code| paint_console(text, code, color);
+    let task = &source.task_frame;
+    console_heading(
+        &mut lines,
+        &format!(
+            "Context Pack for {}  ({}, mode={})",
+            task.id, source.meta.question_kind, task.mode
+        ),
+        color,
+    );
+    console_section(
+        &mut lines,
+        "Hard constraints",
+        source.hard_constraints.iter().map(|claim| {
+            format!(
+                "  {} {} {}",
+                paint("!", 31),
+                claim.statement,
+                paint(&format!("[{}]", claim.verification_status), 2)
+            )
+        }),
+        color,
+    );
+    console_section(
+        &mut lines,
+        "Recommended reads (justified)",
+        source.recommended_reads.iter().flat_map(|read| {
+            let priority_color = match read.priority {
+                "critical" => 31,
+                "high" => 33,
+                _ => 2,
+            };
+            [
+                format!(
+                    "  {}  {}",
+                    paint(read.priority, priority_color),
+                    paint(read.path, 36)
+                ),
+                format!("      {}", paint(read.reason, 2)),
+            ]
+        }),
+        color,
+    );
+    console_section(
+        &mut lines,
+        "Impact paths",
+        source
+            .impact_paths
+            .iter()
+            .map(|path| format!("  {}", path.description)),
+        color,
+    );
+    console_section(
+        &mut lines,
+        "Relevant tests",
+        source
+            .relevant_tests
+            .iter()
+            .map(|test| format!("  {}", paint(test.file_path.unwrap_or(test.name), 32))),
+        color,
+    );
+    console_section(
+        &mut lines,
+        "Contradictions (non-normative)",
+        source.contradictions.iter().map(|claim| {
+            format!(
+                "  {} {} {}",
+                paint("~", 33),
+                claim.statement,
+                paint(&format!("[{}]", claim.verification_status), 2)
+            )
+        }),
+        color,
+    );
+    console_section(
+        &mut lines,
+        "Unknowns",
+        source
+            .unknowns
+            .iter()
+            .map(|unknown| format!("  {} {unknown}", paint("?", 2))),
+        color,
+    );
+
+    console_heading(&mut lines, "Verification plan", color);
+    lines.extend(source.verification_plan.steps.iter().map(|step| {
+        let command = step
+            .command
+            .filter(|command| !command.is_empty())
+            .map_or_else(String::new, |command| paint(&format!("  ({command})"), 2));
+        format!("  {}: {}{command}", paint(step.kind, 34), step.description)
+    }));
+    lines.extend([
+        String::new(),
+        format!(
+            "{} context pack written to .semctx/context-packs/{file_stem}.{{json,md}}",
+            paint("OK", 32)
+        ),
+        paint(&format!("  {json_path}"), 2),
+        String::new(),
+    ]);
+    Ok(lines.join("\n"))
+}
+
+fn paint_console(text: &str, code: u8, color: bool) -> String {
+    if color {
+        format!("\x1b[{code}m{text}\x1b[0m")
+    } else {
+        text.to_owned()
+    }
+}
+
+fn console_heading(lines: &mut Vec<String>, title: &str, color: bool) {
+    lines.push(String::new());
+    lines.push(paint_console(title, 1, color));
+}
+
+fn console_section(
+    lines: &mut Vec<String>,
+    title: &str,
+    entries: impl Iterator<Item = String>,
+    color: bool,
+) {
+    console_heading(lines, title, color);
+    let before = lines.len();
+    lines.extend(entries);
+    if lines.len() == before {
+        lines.push(paint_console("  none", 2, color));
+    }
+}
+
 fn markdown(pack: &RenderInput<'_>) -> Result<String, PackError> {
     let task = &pack.task_frame;
     let first_task_line = task

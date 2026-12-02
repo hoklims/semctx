@@ -47,7 +47,11 @@ function referenceAt(requestedRoot: string, ...args: string[]) {
 }
 
 function nativeAt(requestedRoot: string, ...args: string[]) {
-  return run([nativeExecutable, ...args, "--root", requestedRoot, "--json"], {
+  return runNative([...args, "--root", requestedRoot, "--json"]);
+}
+
+function runNative(args: string[]) {
+  return run([nativeExecutable, ...args], {
     ...env, PATH: [commands, process.env.PATH ?? ""].join(delimiter),
     ...(flavor === "packaged" ? { SEMCTX_EXPECT_ENTRYPOINT: packagedEntrypoint } : {}),
     SEMCTX_LAUNCHER_TEST: fallbackMessage,
@@ -98,6 +102,24 @@ function compare(taskId: string, flags: string[], requestedRoot = root) {
   const actual = record(taskId, nativeAt(requestedRoot, "context", "prepare", ...flags));
   const referenceRecord = record(taskId, referenceAt(requestedRoot, "context", "prepare", ...flags));
   assert.deepEqual(actual, referenceRecord);
+  assert.deepEqual(graphAndTasks(), before);
+}
+
+function compareConsole(taskId: string, rootFlags: string[], taskFlags: string[]) {
+  const before = graphAndTasks();
+  const args = ["context", "prepare", ...taskFlags, ...rootFlags];
+  const actual = runNative(args);
+  assert.equal(actual.code, 0, actual.stderr);
+  const stdout = actual.stdout;
+  const stem = taskId.replaceAll(":", "_");
+  const actualJson = readFileSync(join(packs, `${stem}.json`), "utf8");
+  const nativeEffects = record(taskId, { ...actual, stdout: actualJson });
+
+  const expected = run([process.execPath, cli, ...args]);
+  assert.deepEqual(actual, expected);
+  const expectedJson = readFileSync(join(packs, `${stem}.json`), "utf8");
+  assert.deepEqual(nativeEffects, record(taskId, { ...expected, stdout: expectedJson }));
+  assert.match(stdout, /OK context pack written to \.semctx\/context-packs\//);
   assert.deepEqual(graphAndTasks(), before);
 }
 
@@ -173,6 +195,13 @@ try {
   const advanced = JSON.parse(successful(reference("task", "create", "--from-file", input)));
   compare(advanced.id, [advanced.id]);
   compare(advanced.id, []);
+  compareConsole(frame.id, ["--root", root], [frame.id]);
+  compareConsole(advanced.id, [], []);
+  compareConsole(advanced.id, ["--root", "."], []);
+  assert.deepEqual(
+    runNative(["context", "prepare", "task:00000000"]),
+    run([process.execPath, cli, "context", "prepare", "task:00000000"]),
+  );
 
   const originalConfig = readFileSync(join(workspace, "config.json"), "utf8");
   const forcedProvider = JSON.parse(originalConfig);
@@ -194,9 +223,15 @@ try {
     const alias = join(temp, "repository alias");
     symlinkSync(root, alias, "dir");
     compare(advanced.id, [advanced.id], alias);
+    compareConsole(advanced.id, ["--root", alias], []);
     for (const extension of ["json", "md"] as const) {
       const expected = linkedEffects(advanced.id, extension, reference);
       assert.deepEqual(linkedEffects(advanced.id, extension, native), expected);
+      const consoleReference = (...args: string[]) => run([process.execPath, cli, ...args]);
+      const consoleNative = (...args: string[]) => runNative(args);
+      const expectedConsole = linkedEffects(advanced.id, extension, consoleReference);
+      assert.deepEqual(linkedEffects(advanced.id, extension, consoleNative), expectedConsole);
+      assert.doesNotMatch(expectedConsole.stdout, /context pack written/);
     }
   }
 } finally {
