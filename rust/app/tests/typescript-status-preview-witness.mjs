@@ -1,0 +1,93 @@
+import assert from "node:assert/strict";
+import { spawnSync, which } from "bun";
+import { Database } from "bun:sqlite";
+import { createHash } from "node:crypto";
+import { copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+
+const [binary] = process.argv.slice(2);
+assert(binary, "expected installed semctx binary path");
+const native = resolve(binary);
+const checkout = resolve(import.meta.dir, "../../..");
+const root = realpathSync(mkdtempSync(join(tmpdir(), "semctx-typescript-status-")));
+const fixture = join(root, "fixture");
+const git = which("git");
+const gitPath = join(root, "Git only");
+const bunReference = [process.execPath, join(checkout, "apps/cli/src/index.ts")];
+
+function run(command, cwd, env = process.env) {
+  const result = spawnSync(command, {cwd, env});
+  return {code:result.exitCode, out:result.stdout.toString(), err:result.stderr.toString()};
+}
+
+function succeeds(command, cwd) {
+  const result = run(command,cwd);
+  assert.equal(result.code,0,result.err);
+}
+
+function inventory() {
+  return readdirSync(fixture,{recursive:true}).sort().map(name=>{
+    const path=join(fixture,name);
+    const stat=lstatSync(path,{bigint:true});
+    return [name,stat.mtimeNs.toString(),stat.isFile()?createHash("sha256").update(readFileSync(path)).digest("hex"):null];
+  });
+}
+
+function compare(label, verdict, reasons, authority) {
+  const expected=run([...bunReference,"status","--json"],fixture,{PATH:"/usr/bin:/bin"});
+  const before=inventory();
+  const actual=run([native,"status","--legacy-typescript-index-preview","--json","--root",fixture],root,{PATH:gitPath});
+  assert.equal(actual.code,expected.code,actual.err);
+  assert.equal(actual.out,expected.out);
+  assert.equal(actual.err,expected.err);
+  const report=JSON.parse(actual.out);
+  assert.equal(report.verdict,verdict);
+  assert.equal(report.canRunHighRiskControl,authority);
+  assert.deepEqual(report.reasons,reasons);
+  assert.equal(report.freshnessSeal !== null,verdict !== "UNSEALED");
+  assert.deepEqual(inventory(),before);
+  console.log(label + ": exact " + verdict + " report and exit " + actual.code + ", " + before.length + " unchanged paths");
+}
+
+try {
+  assert(git);
+  mkdirSync(join(fixture,".semctx"),{recursive:true});
+  mkdirSync(join(fixture,"src"));
+  mkdirSync(gitPath);
+  symlinkSync(git,join(gitPath,"git"));
+  assert.equal(which("bun",{PATH:gitPath}),null);
+  assert.equal(which("node",{PATH:gitPath}),null);
+  copyFileSync(join(checkout,"rust/app-cases/status-configured-but-unindexed.in/fixture-repo/.semctx/config.json"),join(fixture,".semctx/config.json"));
+  const files={
+    ".gitignore":".semctx/\n",
+    "package.json":'{"name":"@witness/cart","version":"1.0.0","type":"module"}\n',
+    "tsconfig.json":'{"compilerOptions":{"moduleResolution":"bundler","baseUrl":".","paths":{"@domain/*":["src/*"]}}}\n',
+    "src/types.d.ts":"export interface Total { cents: number }\n",
+    "src/math.ts":'import type { Total } from "@domain/types";\nexport function makeTotal(cents: number): Total { return { cents }; }\n',
+    "src/cart.ts":'import type { Total } from "@domain/types";\nimport { makeTotal } from "@domain/math";\nexport function cartTotal(): Total { return makeTotal(42); }\n',
+    "src/cart.test.ts":"export function cartCheck(): boolean { return true; }\n",
+  };
+  for (const [file,text] of Object.entries(files)) writeFileSync(join(fixture,file),text);
+  succeeds([git,"init","-q"],fixture);
+  succeeds([git,"add","-f","--",...Object.keys(files)],fixture);
+  const commit=[git,"-c","user.name=Fixture","-c","user.email=fixture@example.test","commit","-qm"];
+  succeeds([...commit,"fixture"],fixture);
+  compare("missing DB","UNSEALED",["REPOSITORY_NOT_INDEXED"],false);
+  const storeFile=join(checkout,"packages/repository-store/src/workspace.ts");
+  succeeds([process.execPath,"-e",'const {openStore} = await import(process.argv[1]); openStore(process.cwd()).close();',storeFile],fixture);
+  compare("empty DB","UNSEALED",["REPOSITORY_NOT_INDEXED"],false);
+  succeeds([...bunReference,"index","--json"],fixture);
+  compare("indexed","FRESH",[],true);
+  writeFileSync(join(fixture,"src/cart.ts"),files["src/cart.ts"]+"\n// Later ordinary maintenance.\n");
+  succeeds([git,"add","--","src/cart.ts"],fixture);
+  succeeds([...commit,"advance fixture"],fixture);
+  compare("committed head advanced","STALE",["HEAD_MISMATCH","ANALYSIS_INPUT_MISMATCH"],false);
+  const database = new Database(join(fixture,".semctx/semctx.db"));
+  try {
+    database.query("UPDATE meta SET value=? WHERE key=?").run("{","control_observed_hunks_v1");
+  } finally { database.close(); }
+  compare("malformed persisted observed hunk index","UNSEALED",["INDEX_SNAPSHOT_INVALID"],false);
+} finally {
+  rmSync(root,{recursive:true,force:true});
+}

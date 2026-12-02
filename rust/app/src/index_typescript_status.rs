@@ -1,0 +1,337 @@
+use semctx_canonical::{canonical_json, digest_canonical};
+use semctx_cli_args::parse_args;
+use semctx_git_observation::git_object_output;
+use semctx_index_publication::{
+    IndexedInputs, PublicationInput, SealInput, assemble_seal, canonical_repository_path,
+    observe_clean_status, observe_empty_model, prepare_publication, repository_facts_hash,
+};
+use semctx_index_snapshot::{
+    IndexHealthSnapshot, ReadinessError, decode_index_facts,
+    read_checkpointed_index_health_snapshot,
+};
+use semctx_legacy_ts_observe::observation::{Request, observe};
+use semctx_verification_state_native::capture_clean_git_state;
+use serde_json::{Value, json};
+use std::ffi::OsString;
+use std::io::ErrorKind;
+use std::path::Path;
+
+use super::index_read::{canonical_recorded_time, status_report, tool_version};
+
+type Failure = Box<dyn std::error::Error>;
+
+pub(crate) fn run(args: &[OsString]) -> Option<(String, i32)> {
+    let utf8 = args
+        .iter()
+        .map(|arg| arg.to_str())
+        .collect::<Option<Vec<_>>>()?;
+    let parsed = parse_args(&utf8);
+    if parsed.positionals() != ["status"]
+        || !parsed.flag_bool("legacy-typescript-index-preview")
+        || !parsed.flag_bool("json")
+        || !parsed.duplicate_flags().is_empty()
+        || parsed
+            .flags()
+            .iter()
+            .any(|(name, _)| !matches!(*name, "json" | "root" | "legacy-typescript-index-preview"))
+    {
+        return None;
+    }
+    let root = if parsed.flags().iter().any(|(name, _)| *name == "root") {
+        parsed
+            .flag_string("root")
+            .filter(|path| !path.is_empty() && !path.starts_with('-'))?
+    } else {
+        "."
+    };
+    let root = canonical_repository_path(Path::new(root)).ok()?;
+    let report = assess(&root).ok()?;
+    let exit = if report["canRunHighRiskControl"] == true {
+        0
+    } else {
+        3
+    };
+    Some((canonical_json(&report).ok()?, exit))
+}
+
+fn expect(condition: bool, message: &str) -> Result<(), Failure> {
+    if condition {
+        Ok(())
+    } else {
+        Err(message.into())
+    }
+}
+
+fn missing_baseline(root: &Path) -> bool {
+    root.join(".semctx/verification-state.json")
+        .symlink_metadata()
+        .is_err_and(|error| error.kind() == ErrorKind::NotFound)
+}
+
+fn unsealed(reason: &'static str, detail: &'static str, remedy: &'static str) -> Value {
+    json!({
+        "schemaVersion":1,"kind":"control_freshness_status","basis":"control_index_snapshot_v1",
+        "verdict":"UNSEALED","canRunHighRiskControl":false,"freshnessSeal":null,"reasons":[reason],
+        "explanation":[{"code":reason,"reason":reason,"detail":detail,"remedy":remedy}]
+    })
+}
+
+fn invalid_snapshot() -> Value {
+    unsealed(
+        "INDEX_SNAPSHOT_INVALID",
+        "a persisted index record is malformed or no longer bound to its index",
+        "semctx index --record",
+    )
+}
+
+#[derive(PartialEq)]
+struct DiskCapture {
+    plane: Value,
+    control: Value,
+    references: Value,
+    hunks: Value,
+    schema: u64,
+    graph_hash: String,
+}
+
+fn json_meta(value: &Option<String>) -> Result<Value, Failure> {
+    Ok(serde_json::from_str(
+        value.as_deref().ok_or("missing stored record")?,
+    )?)
+}
+
+fn disk_capture(snapshot: IndexHealthSnapshot) -> Result<DiskCapture, Failure> {
+    expect(
+        snapshot.attestation_index.is_none(),
+        "attestation outside preview scope",
+    )?;
+    let plane = json_meta(&snapshot.plane_a_index_snapshot)?;
+    let control = json_meta(&snapshot.control_index_snapshot)?;
+    let references = json_meta(&snapshot.unresolved_reference_index)?;
+    let hunks = json_meta(&snapshot.observed_hunk_index)?;
+    let schema = snapshot
+        .schema_version
+        .as_deref()
+        .ok_or("schema absent")?
+        .parse()?;
+    let graph_hash = repository_facts_hash(&decode_index_facts(snapshot)?)?;
+    Ok(DiskCapture {
+        plane,
+        control,
+        references,
+        hunks,
+        schema,
+        graph_hash,
+    })
+}
+
+fn clean_git(root: &Path) -> Result<(Value, Vec<u8>, Vec<u8>), Failure> {
+    let git = capture_clean_git_state(root)?;
+    let observe = |args: &[&str]| -> Result<Vec<u8>, Failure> {
+        let captured = git_object_output(root, args, 1024 * 1024)?;
+        expect(
+            captured.status.success() && captured.stderr.is_empty(),
+            "Git capture refused",
+        )?;
+        Ok(captured.stdout)
+    };
+    let status = observe(&[
+        "-c",
+        "core.fsmonitor=false",
+        "status",
+        "--porcelain=v2",
+        "--branch",
+        "-z",
+        "--untracked-files=all",
+        "--ignore-submodules=none",
+        "--",
+        ".",
+    ])?;
+    let diff = observe(&[
+        "diff",
+        "--binary",
+        "--full-index",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--no-renames",
+        "HEAD",
+        "--",
+        ".",
+    ])?;
+    expect(
+        diff.is_empty()
+            && git["headCommit"]
+                == observe_clean_status(&status).map_err(|error| format!("{error:?}"))?,
+        "clean Git observations disagree",
+    )?;
+    Ok((git, status, diff))
+}
+
+fn capture(root: &Path, time: &str) -> Result<Value, Failure> {
+    Ok(serde_json::from_str(
+        &observe(root, Request::SnapshotAt(time))?.json,
+    )?)
+}
+
+fn assessment_has_bound_source(
+    disk: &DiskCapture,
+    report: &Value,
+    captured: &Value,
+) -> Result<(), Failure> {
+    if report["verdict"] == "FRESH" {
+        expect(
+            captured["snapshot"] == disk.plane
+                && captured["references"] == disk.references
+                && captured["repositoryGraphHash"] == disk.graph_hash,
+            "producer observation differs from stored binding",
+        )
+    } else {
+        expect(
+            report["verdict"] == "STALE"
+                && report["reasons"].as_array().is_some_and(|reasons| {
+                    reasons.iter().any(|reason| reason == "HEAD_MISMATCH")
+                        && reasons.iter().all(|reason| {
+                            matches!(
+                                reason.as_str(),
+                                Some("HEAD_MISMATCH" | "ANALYSIS_INPUT_MISMATCH")
+                            )
+                        })
+                }),
+            "status outside observed committed stale preview",
+        )
+    }
+}
+
+fn assess(root: &Path) -> Result<Value, Failure> {
+    expect(
+        missing_baseline(root),
+        "verification baseline outside preview scope",
+    )?;
+    let snapshot = match read_checkpointed_index_health_snapshot(root) {
+        Ok(snapshot) => snapshot,
+        Err(ReadinessError::RepoNotIndexed) => {
+            return Ok(unsealed(
+                "REPOSITORY_NOT_INDEXED",
+                "the repository has a configuration but no index",
+                "semctx index --record",
+            ));
+        }
+        Err(ReadinessError::ConfigNotFound) => {
+            return Ok(unsealed(
+                "REPOSITORY_NOT_INITIALIZED",
+                "no .semctx/config.json: the repository was never set up",
+                "semctx setup",
+            ));
+        }
+        Err(error) => return Err(format!("{error:?}").into()),
+    };
+    if snapshot
+        .observed_hunk_index
+        .as_ref()
+        .is_some_and(|raw| serde_json::from_str::<Value>(raw).is_err())
+    {
+        return Ok(invalid_snapshot());
+    }
+    let disk = disk_capture(snapshot)?;
+    let indexed: IndexedInputs = serde_json::from_value(disk.control.clone())?;
+    expect(
+        indexed.schema_version == 2
+            && canonical_recorded_time(&indexed.captured_at)
+            && indexed.attestation_set_hash.is_none()
+            && disk.schema == indexed.inputs.store_schema_version,
+        "unsupported indexed metadata",
+    )?;
+    let root_text = root.to_str().ok_or("non-UTF8 root")?;
+    let version = tool_version().ok_or("tool version unavailable")?;
+    let plane_hash = digest_canonical(&disk.plane)?;
+    let references_hash = digest_canonical(&disk.references["references"])?;
+    expect(
+        indexed.inputs.repository_root == root_text
+            && indexed.inputs.tool_version == version
+            && indexed.inputs.repository_graph_hash == disk.graph_hash
+            && disk.plane["repositoryGraphHash"] == disk.graph_hash
+            && disk.plane["schemaVersion"] == 1
+            && disk.plane["capturedAt"] == indexed.captured_at
+            && disk.plane["sidecarDigest"] == digest_canonical(&disk.plane["sidecar"])?
+            && disk.plane["workspaceDigest"] == digest_canonical(&disk.plane["workspace"])?
+            && disk.references["kind"] == "plane_a_unresolved_reference_index"
+            && disk.references["schemaVersion"] == 1
+            && disk.references["references"].as_array().is_some()
+            && disk.references["indexHash"] == references_hash
+            && disk.plane["unresolvedReferenceIndexHash"] == references_hash
+            && indexed.inputs.plane_a_index_snapshot_hash == plane_hash,
+        "stored TypeScript binding invalid",
+    )?;
+    let git = clean_git(root)?;
+    let captured = capture(root, &indexed.captured_at)?;
+    expect(
+        captured["toolVersion"] == version
+            && captured["snapshot"]["sidecar"]["producerConfigurationDigest"]
+                == disk.plane["sidecar"]["producerConfigurationDigest"],
+        "stored configuration or tool differs from current producer",
+    )?;
+    let expected = prepare_publication(
+        root,
+        PublicationInput {
+            captured_at: indexed.captured_at.clone(),
+            repository_identity: format!(
+                "repo:{}",
+                root.file_name()
+                    .and_then(|name| name.to_str())
+                    .ok_or("invalid root")?
+            ),
+            git_status: git.1.clone(),
+            tracked_patch: git.2.clone(),
+            repository_graph_hash: disk.graph_hash.clone(),
+            analysis_input_hash: captured["analysisInputHash"]
+                .as_str()
+                .ok_or("missing current analyzed inputs")?
+                .into(),
+            plane_a_index_snapshot_hash: plane_hash,
+            store_schema_version: disk.schema,
+            tool_version: version,
+            attestation_absent: true,
+        },
+    )
+    .map_err(|error| format!("{error:?}"))?;
+    let current: IndexedInputs = serde_json::from_str(
+        expected
+            .metadata
+            .get("control_index_snapshot_v1")
+            .ok_or("missing current inputs")?,
+    )?;
+    let expected_hunks: Value = serde_json::from_str(
+        expected
+            .metadata
+            .get("control_observed_hunks_v1")
+            .ok_or("missing observed hunks")?,
+    )?;
+    expect(
+        expected_hunks == disk.hunks
+            && current.observed_hunk_index_hash == indexed.observed_hunk_index_hash
+            && current.inputs.semantic_model_hash == indexed.inputs.semantic_model_hash
+            && current.inputs.working_diff_hash == indexed.inputs.working_diff_hash,
+        "unsupported observed-hunk or semantic binding",
+    )?;
+    let time = indexed.captured_at.clone();
+    let seal = assemble_seal(&SealInput {
+        current: current.inputs,
+        indexed,
+    })
+    .map_err(|error| format!("{error:?}"))?;
+    let status = status_report(seal)?;
+    assessment_has_bound_source(&disk, &status, &captured)?;
+    expect(
+        capture(root, &time)? == captured
+            && clean_git(root)? == git
+            && disk_capture(
+                read_checkpointed_index_health_snapshot(root)
+                    .map_err(|error| format!("{error:?}"))?,
+            )? == disk
+            && missing_baseline(root)
+            && observe_empty_model(root).map_err(|error| format!("{error:?}"))?
+                == status["freshnessSeal"]["semanticModelHash"],
+        "preview state changed during read",
+    )?;
+    Ok(status)
+}

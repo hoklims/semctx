@@ -3,15 +3,12 @@ import { copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirS
 import { dirname, join, resolve } from "node:path";
 import { z } from "../packages/core/node_modules/zod";
 
-const binary = "semctx-legacy-ts-observe";
-const feature = "embedded-legacy-typescript";
 const target = new Map([
   ["darwin-arm64", "aarch64-apple-darwin"],
   ["linux-x64", "x86_64-unknown-linux-gnu"],
 ]).get(process.platform + "-" + process.arch);
 const root = resolve(import.meta.dir, "..");
 const crate = join(root, "rust/legacy-typescript-preview");
-const manifest = join(crate, "Cargo.toml");
 const cargoMetadata = z.object({
   resolve: z.object({ root: z.string() }),
   packages: z.array(z.object({ name: z.string(), version: z.string(), manifest_path: z.string() })),
@@ -76,8 +73,15 @@ globalThis.analysis = JSON.stringify({snapshot, references, analysisInputHash: f
 }
 `;
 
-const [requestedReference, requestedOutput, ...extra] = process.argv.slice(2);
-if (!requestedReference || !requestedOutput || extra.length) throw new Error("expected <locked reference checkout> <new output directory>");
+const [requestedReference, requestedOutput, mode, ...extra] = process.argv.slice(2);
+if (!requestedReference || !requestedOutput || extra.length || (mode !== undefined && mode !== "--status-app-preview")) {
+  throw new Error("expected <locked reference checkout> <new output directory> [--status-app-preview]");
+}
+const statusApp = mode === "--status-app-preview";
+const binary = statusApp ? "semctx" : "semctx-legacy-ts-observe";
+const feature = statusApp ? "native-only,legacy-typescript-index-preview" : "embedded-legacy-typescript";
+const manifest = join(statusApp ? join(root, "rust/app") : crate, "Cargo.toml");
+const packageName = statusApp ? "semctx-private-legacy-typescript-status" : "semctx-private-legacy-typescript-observer";
 if (Bun.version !== "1.4.3" || target === undefined) {
   throw new Error("expected Bun 1.4.3 and native macOS ARM64 or Linux x64 build host");
 }
@@ -126,7 +130,7 @@ try {
   });
   const executable = join(targetDir, target, "release", binary);
   if (emitted.length !== 1 || realpathSync(emitted[0] ?? "") !== realpathSync(executable)) {
-    throw new Error("Cargo did not emit the exact expected legacy observer binary");
+    throw new Error("Cargo did not emit the exact expected legacy TypeScript preview binary");
   }
   mkdirSync(output);
   try {
@@ -134,7 +138,7 @@ try {
     copyFileSync(join(root, "LICENSE"), join(output, "LICENSE"));
     writeFileSync(join(output, "NOTICE"), notices.join("\n"), { flag: "wx" });
     writeFileSync(join(output, "package.json"), JSON.stringify({
-      name: "semctx-private-legacy-typescript-observer", version: "0.0.0", private: true, license: "Apache-2.0",
+      name: packageName, version: "0.0.0", private: true, license: "Apache-2.0",
       os: [process.platform], cpu: [process.arch], ...(process.platform === "linux" ? {libc: ["glibc"]} : {}), files: [binary, "LICENSE", "NOTICE"], bin: { [binary]: binary },
     }, null, 2) + "\n", { flag: "wx" });
   } catch (error) {

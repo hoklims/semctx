@@ -15,6 +15,11 @@ mod impact_clean;
 mod index_python;
 mod index_read;
 mod index_record;
+#[cfg(all(
+    feature = "legacy-typescript-index-preview",
+    any(target_os = "macos", target_os = "linux")
+))]
+mod index_typescript_status;
 #[cfg(any(unix, windows))]
 mod init;
 mod inspect_sql;
@@ -103,6 +108,15 @@ fn main() {
     #[cfg(all(feature = "native-only", any(unix, windows)))]
     if let Some(code) = doctor::run(&args) {
         process::exit(code);
+    }
+
+    #[cfg(all(
+        feature = "legacy-typescript-index-preview",
+        any(target_os = "macos", target_os = "linux")
+    ))]
+    if let Some((report, exit_code)) = index_typescript_status::run(&args) {
+        println!("{report}");
+        process::exit(exit_code);
     }
 
     if let Some(report) = readiness::unavailable_report(&args) {

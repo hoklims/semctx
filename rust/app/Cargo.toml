@@ -54,7 +54,11 @@ tempfile = "=3.27.0"
 
 [workspace]
 
+[target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
+semctx-legacy-ts-observe = { path = "../legacy-typescript-preview", optional = true, features = ["embedded-legacy-typescript"] }
+
 [features]
+legacy-typescript-index-preview = ["dep:semctx-legacy-ts-observe"]
 packaged-fallback = []
 native-only = ["semctx-index-write/anchored-first"]
 

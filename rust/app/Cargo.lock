@@ -595,6 +595,7 @@ dependencies = [
  "semctx-index-publication",
  "semctx-index-snapshot",
  "semctx-index-write",
+ "semctx-legacy-ts-observe",
  "semctx-mcp-root",
  "semctx-mcp-stdio",
  "semctx-python-extract",
@@ -691,6 +692,17 @@ dependencies = [
  "serde_json",
  "tempfile",
  "windows-sys",
+]
+
+[[package]]
+name = "semctx-legacy-ts-observe"
+version = "0.0.0"
+dependencies = [
+ "rquickjs",
+ "rustix",
+ "semctx-git-observation",
+ "serde_json",
+ "sha2",
 ]
 
 [[package]]
