@@ -200,14 +200,19 @@ impl InitializedWorkspace {
     }
 }
 
-fn reindex_initialized(root: &Path, workers: Value) -> Option<(Value, i32)> {
+pub(super) fn reindex_initialized(
+    root: &Path,
+    workers: Value,
+    allow_publication: impl Fn() -> bool,
+) -> Option<(Value, i32)> {
     use crate::index_record::Baseline;
     use semctx_index_write::{capture_index_generation, replace_index_generation};
 
-    if semctx_index_publication::canonical_repository_path(root)
-        .ok()?
-        .as_path()
-        != root
+    if !allow_publication()
+        || semctx_index_publication::canonical_repository_path(root)
+            .ok()?
+            .as_path()
+            != root
     {
         return None;
     }
@@ -263,7 +268,7 @@ fn reindex_initialized(root: &Path, workers: Value) -> Option<(Value, i32)> {
             && InitializedWorkspace::capture(root).as_ref() == Some(&workspace)
             && baseline.still_matches(root)
     };
-    if !inputs_still_match() {
+    if !inputs_still_match() || !allow_publication() {
         return None;
     }
     match prior {
@@ -292,7 +297,7 @@ fn reindex_initialized(root: &Path, workers: Value) -> Option<(Value, i32)> {
 
 pub(super) fn run_setup(root: PathBuf, workers: Value) -> Option<(Value, i32)> {
     match fs::symlink_metadata(root.join(".semctx/config.json")) {
-        Ok(_) => return reindex_initialized(&root, workers),
+        Ok(_) => return reindex_initialized(&root, workers, || true),
         Err(error) if error.kind() == io::ErrorKind::NotFound => (),
         Err(_) => return None,
     }
@@ -499,6 +504,19 @@ mod tests {
             Some(crate::index_record::Outcome::Recorded { .. })
         ));
         let baseline = fs::read(&state)?;
+        let before_cancel = fs::read(&database)?;
+        let cancellation_checks = std::cell::Cell::new(0);
+        let cancelled = reindex_initialized(&root, json!(1), || {
+            let previous = cancellation_checks.get();
+            cancellation_checks.set(previous + 1);
+            previous == 0
+        });
+        assert!(cancelled.is_none());
+        assert_eq!(cancellation_checks.get(), 2);
+        assert_eq!(fs::read(&database)?, before_cancel);
+        assert_eq!(fs::read(&state)?, baseline);
+        assert!(InitializedWorkspace::capture(&root).as_ref() == Some(&inputs));
+
         for _ in 0..2 {
             let (initialized, status) = run_setup(root.clone(), json!(1)).unwrap();
             assert_eq!(status, 0);

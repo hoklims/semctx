@@ -19,8 +19,12 @@ const original = join(import.meta.dir, "../src/index.ts");
 const path = process.platform === "win32" ? dirname(git) : join(directory, "bin");
 
 function gitCall(command: string, ...args: string[]) {
-  const result = Bun.spawnSync([command, ...args], { cwd: repositoryRoot, stdout: "pipe", stderr: "pipe" });
+  const result = Bun.spawnSync([command, ...args], {
+    cwd: repositoryRoot, stdout: "pipe", stderr: "pipe",
+    env: { ...process.env, GIT_AUTHOR_DATE: "2026-01-01T00:00:00Z", GIT_COMMITTER_DATE: "2026-01-01T00:00:00Z" },
+  });
   assert.equal(result.exitCode, 0, result.stderr.toString());
+  return result.stdout.toString().trim();
 }
 
 function artifacts(root: string): Array<[string, string | undefined]> {
@@ -65,6 +69,11 @@ try {
   gitCall(git, "config", "core.autocrlf", "false");
   gitCall(git, "add", "-f", ".gitignore", "migrations/fixture.sql");
   gitCall(git, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-qm", "schema");
+  const originalHead = gitCall(git, "rev-parse", "HEAD");
+  const stabilize = () => {
+    gitCall(git, "add", ".gitignore");
+    gitCall(git, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-qm", "ignore rules");
+  };
   if (process.platform !== "win32") {
     mkdirSync(path);
     symlinkSync(git, join(path, "git"));
@@ -91,31 +100,81 @@ try {
       assert.equal(body["kind"], "setup");
       assert.equal(body["verdict"], "SETUP_READY");
       const stamp = structured(body["freshnessSeal"])["indexedAt"];
-      assert.equal(typeof stamp, "string");
+      assert.ok(typeof stamp === "string");
       const nativeEffects = effects();
+      stabilize();
+      const beforePreflight = readFileSync(join(workspace, "semctx.db"));
+      const preflight = await preview.callTool({
+        name: "semctx_setup", arguments: { repositoryRoot, confirm: false },
+      });
+      assert.equal(structured(preflight.structuredContent)["initialized"], true);
+      assert.deepEqual(readFileSync(join(workspace, "semctx.db")), beforePreflight);
       const repeated = await confirmed(preview);
-      assert.equal(repeated.isError, true);
-      assert.equal(repeated.structuredContent, undefined);
-      assert.deepEqual(effects(), nativeEffects);
+      const repeatedBody = structured(repeated.structuredContent);
+      assert.equal(repeatedBody["alreadyInitialized"], true);
+      assert.equal(repeatedBody["configWritten"], false);
+      const repeatedStamp = structured(repeatedBody["freshnessSeal"])["indexedAt"];
+      assert.ok(typeof repeatedStamp === "string");
+      const repeatedEffects = effects();
       assert.ok(!existsSync(join(workspace, "verification-state.json")));
       await preview.close();
       rmSync(workspace, { recursive: true });
-      writeFileSync(gitignore, ".semctx/\n");
-      writeFileSync(clock, `
-        const instant = Date.parse(${JSON.stringify(stamp)});
+      gitCall(git, "reset", "--hard", originalHead);
+      const setTime = (time: string) => writeFileSync(clock, `
+        const instant = Date.parse(${JSON.stringify(time)});
         globalThis.Date = new Proxy(Date, {
           construct(target, args, ctor) { return Reflect.construct(target, args.length ? args : [instant], ctor) },
           get(target, property, receiver) { if (property === "now") return () => instant; return Reflect.get(target, property, receiver) },
         });
       `);
+      setTime(stamp);
       await reference.connect(connection(process.execPath, ["--preload", clock, original]));
       const expected = await confirmed(reference);
       assert.deepEqual(actual, expected);
       assert.deepEqual(nativeEffects, effects());
-      assert.ok(!existsSync(join(workspace, "verification-state.json")));
+      await reference.close();
+      stabilize();
+      setTime(repeatedStamp);
+      const referenceReindex = makeClient();
+      try {
+        await referenceReindex.connect(connection(process.execPath, ["--preload", clock, original]));
+        const expectedPreflight = await referenceReindex.callTool({
+          name: "semctx_setup", arguments: { repositoryRoot, confirm: false },
+        });
+        assert.deepEqual(preflight, expectedPreflight);
+        assert.deepEqual(repeated, await confirmed(referenceReindex));
+        assert.deepEqual(repeatedEffects, effects());
+        const recorded: ReturnType<typeof Bun.spawnSync> = Bun.spawnSync([resolve(binary), "index", "--record", "--json", "--root", repositoryRoot], {
+          cwd: directory, env: { ...environment, PATH: path }, stdout: "pipe", stderr: "pipe",
+        });
+        assert.equal(recorded.exitCode, 0, recorded.stderr?.toString() ?? "index --record failed");
+        const baseline = join(workspace, "verification-state.json");
+        const baselineBytes = readFileSync(baseline);
+        const tracked = join(repositoryRoot, "migrations/fixture.sql");
+        writeFileSync(tracked, "CREATE TABLE account (id integer, label text);\n");
+        gitCall(git, "add", "migrations/fixture.sql");
+        gitCall(git, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-qm", "new schema");
+        const prior = effects();
+        const priorDb = readFileSync(join(workspace, "semctx.db"));
+        const previewStale = makeClient();
+        try {
+          await previewStale.connect(connection(resolve(binary), ["--semctx-mcp-native-preview"], path));
+          const stale = await confirmed(previewStale);
+          assert.equal(stale.isError, true);
+          assert.equal(stale.structuredContent, undefined);
+          assert.deepEqual(readFileSync(join(workspace, "semctx.db")), priorDb);
+          assert.deepEqual(effects(), prior);
+        } finally { await previewStale.close(); }
+        const staleReference = await confirmed(referenceReindex);
+        assert.equal(structured(staleReference.structuredContent)["alreadyInitialized"], true);
+        assert.deepEqual(readFileSync(baseline), baselineBytes);
+
+      } finally { await referenceReindex.close(); }
+
+      assert.ok(existsSync(join(workspace, "verification-state.json")));
     } finally { await Promise.all([preview.close(), reference.close()]); }
     rmSync(workspace, { recursive: true });
-    writeFileSync(gitignore, ".semctx/\n");
+    gitCall(git, "reset", "--hard", originalHead);
   }
-  console.log("Matched explicitly confirmed setup reports and SQL/scaffold effects in both MCP eras");
+  console.log("Verified both MCP eras for confirmed SQL setup, preflight and baseline preservation");
 } finally { rmSync(directory, { recursive: true, force: true }); }

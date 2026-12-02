@@ -16,7 +16,7 @@ pub(crate) fn report(
     root: &Path,
     confirm: bool,
     polyglot: bool,
-    allow_publication: impl FnOnce() -> bool,
+    allow_publication: impl Fn() -> bool,
 ) -> Result<Value, Failure> {
     let workspace = root.join(".semctx");
     if !check_workspace_entries(root)? {
@@ -33,7 +33,7 @@ pub(crate) fn report(
     if polyglot && parsed.version() == ConfigVersion::V1 {
         return Ok(polyglot_v1_refusal(root));
     }
-    if confirm || polyglot || parsed.version() != ConfigVersion::V1 {
+    if polyglot || parsed.version() != ConfigVersion::V1 {
         return Err(Failure::Unsupported);
     }
     let ConfigProjection::Parsed(default) = project_config(include_str!(
@@ -54,6 +54,16 @@ pub(crate) fn report(
         read_regular(&gitignore, 1024 * 1024).map_err(|_| Failure::ConfigInvalid)?;
     }
     semctx_index_publication::observe_empty_model(root).map_err(|_| Failure::Unsupported)?;
+    if confirm {
+        #[cfg(feature = "native-only")]
+        return confirmed_report(super::write::reindex_initialized(
+            root,
+            json!(1),
+            allow_publication,
+        ));
+        #[cfg(not(feature = "native-only"))]
+        return Err(Failure::Unsupported);
+    }
     let scope = selection(&discover(root).map_err(|_| Failure::Unsupported)?)["scope"].clone();
     Ok(preflight(root, true, scope))
 }
@@ -76,25 +86,29 @@ fn fresh_report(
     }
     #[cfg(feature = "native-only")]
     {
-        let (mut report, _) = super::write::run_setup_after_confirmation(
+        confirmed_report(super::write::run_setup_after_confirmation(
             root.to_path_buf(),
             json!(1),
             allow_publication,
-        )
-        .ok_or(Failure::Unsupported)?;
-        if report["kind"] != "setup" {
-            return Err(Failure::Store);
-        }
-        let fields = report.as_object_mut().ok_or(Failure::Store)?;
-        fields.shift_remove("preset");
-        fields.shift_remove("parallelism");
-        Ok(report)
+        ))
     }
     #[cfg(not(feature = "native-only"))]
     {
         let _ = allow_publication;
         Err(Failure::Unsupported)
     }
+}
+
+#[cfg(feature = "native-only")]
+fn confirmed_report(result: Option<(Value, i32)>) -> Result<Value, Failure> {
+    let (mut report, _) = result.ok_or(Failure::Unsupported)?;
+    if report["kind"] != "setup" {
+        return Err(Failure::Store);
+    }
+    let fields = report.as_object_mut().ok_or(Failure::Store)?;
+    fields.shift_remove("preset");
+    fields.shift_remove("parallelism");
+    Ok(report)
 }
 
 fn check_workspace_entries(root: &Path) -> Result<bool, Failure> {
