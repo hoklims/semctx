@@ -11,6 +11,7 @@ mod context_artifacts;
 mod context_prepare;
 mod control_explain_cli;
 mod control_graph_cli;
+mod control_impact_cli;
 mod control_trace_cli;
 #[cfg(all(feature = "native-only", any(unix, windows)))]
 mod doctor;
@@ -137,6 +138,10 @@ fn main() {
     }
 
     if let Some(code) = control_explain_cli::run(&args) {
+        process::exit(code);
+    }
+
+    if let Some(code) = control_impact_cli::run(&args) {
         process::exit(code);
     }
 
