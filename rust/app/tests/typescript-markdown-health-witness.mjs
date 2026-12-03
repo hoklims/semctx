@@ -57,7 +57,7 @@ try {
   succeeds([git, "config", "core.autocrlf", "false"]);
   succeeds([git, "config", "maintenance.auto", "false"]);
   succeeds([git, "add", "-f", "--", ".gitignore", "index.d.ts", "readme.md"]);
-  succeeds([git, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-qm", "workspace"]);
+  succeeds([git, "-c", "maintenance.auto=false", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-qm", "workspace"]);
   succeeds([...reference, "index", "--record", "--json"]);
   assert.equal(JSON.parse(readFileSync(join(fixture, ".semctx/verification-state.json"), "utf8")).version, 3);
 

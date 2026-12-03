@@ -62,7 +62,7 @@ try {
   for (const [file,text] of Object.entries(files)) writeFileSync(join(fixture,file),text);
   succeeds([git,"init","-q"],fixture);
   succeeds([git,"add","-f","--",...Object.keys(files)],fixture);
-  const commit=[git,"-c","user.name=Fixture","-c","user.email=fixture@example.test","commit","-qm"];
+  const commit=[git,"-c","maintenance.auto=false","-c","user.name=Fixture","-c","user.email=fixture@example.test","commit","-qm"];
   succeeds([...commit,"fixture"],fixture);
   const absent=inventory();
   const missing=reference("verify","diff","--json");
