@@ -12,6 +12,10 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     if change != "change" || open != "open" {
         return None;
     }
+    #[cfg(windows)]
+    let (explicit_root, remaining) = extract_root(rest)?;
+    #[cfg(windows)]
+    let rest = remaining.as_slice();
     let (statement, rest) = match rest {
         [flag, statement, rest @ ..] if flag == "--statement" => (Some(statement), rest),
         _ if cfg!(windows) => (None, rest),
@@ -51,6 +55,12 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     if !ordinary_statement(statement) {
         return None;
     }
+    #[cfg(windows)]
+    let root = match explicit_root {
+        Some(root) => root.to_path_buf(),
+        None => std::env::current_dir().ok()?,
+    };
+    #[cfg(not(windows))]
     let root = std::env::current_dir().ok()?;
     let id = format!("change.{slug}");
     let filename = format!("{id}.sem");
@@ -74,7 +84,11 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     let text = format!(
         "change {id}\n  statement: {statement}\n  status: {lifecycle}\n  provenance: author\n"
     );
-    match publish_first(&root, &filename, &text) {
+    #[cfg(windows)]
+    let published = publish_first(&root, &filename, &text, explicit_root);
+    #[cfg(not(windows))]
+    let published = publish_first(&root, &filename, &text);
+    match published {
         Ok(()) => {
             if json_output {
                 println!("{response:#}");
@@ -106,6 +120,33 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
             Some(1)
         }
     }
+}
+
+#[cfg(windows)]
+fn extract_root(args: &[OsString]) -> Option<(Option<&std::path::Path>, Vec<OsString>)> {
+    use std::path::{Component, Path, Prefix};
+
+    let mut args = args.iter();
+    let mut root = None;
+    let mut remaining = Vec::new();
+    while let Some(arg) = args.next() {
+        if arg == "--root" {
+            let path = Path::new(args.next()?);
+            if root.is_some()
+                || !path.is_absolute()
+                || !matches!(path.components().next(), Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::Disk(_)))
+            {
+                return None;
+            }
+            root = Some(path);
+        } else {
+            remaining.push(arg.clone());
+            if arg == "--statement" {
+                remaining.push(args.next()?.clone());
+            }
+        }
+    }
+    Some((root, remaining))
 }
 
 pub(super) fn slug(id: &str) -> Option<&str> {

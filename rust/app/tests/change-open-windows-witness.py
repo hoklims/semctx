@@ -217,7 +217,7 @@ def protected_working(directory):
 
 cases = ["active", "draft", "incumbent", "config-drift", "second-file-denied"]
 if windows:
-    cases += ["text", "text-draft", "default-text", "default-text-draft", "default-json", "default-json-draft"]
+    cases += ["text", "text-draft", "default-text", "default-text-draft", "default-json", "default-json-draft", "explicit-root-json"]
 report = {}
 with tempfile.TemporaryDirectory(prefix="semctx-change-open-oracle-") as directory:
     work = Path(directory).resolve()
@@ -245,7 +245,14 @@ with tempfile.TemporaryDirectory(prefix="semctx-change-open-oracle-") as directo
             arguments.append("--draft")
         if as_json:
             arguments.append("--json")
+        explicit_root = case == "explicit-root-json"
+        caller = work / "separate-caller" if explicit_root else root
+        if explicit_root:
+            fixture(caller, work)
+            caller_before = snap(caller)
         args += [cli, *arguments]
+        if explicit_root:
+            args += ["--root", str(root)]
         permission_probe = None
         if case == "second-file-denied":
             if not windows:
@@ -253,7 +260,9 @@ with tempfile.TemporaryDirectory(prefix="semctx-change-open-oracle-") as directo
             with protected_working((root / ACTIVE).parent) as permission_probe:
                 output = run(args, root, ok=False, restricted=windows)
         else:
-            output = run(args, root, ok=False)
+            output = run(args, caller, ok=False)
+        if explicit_root:
+            assert snap(caller) == caller_before, "Bun wrote to the caller"
         after = snap(root)
         changed = sorted(name for name in before.keys() | after.keys() if before.get(name) != after.get(name))
         expected = [CONTRACT] if case == "second-file-denied" else [CONTRACT, ACTIVE]
@@ -286,7 +295,10 @@ with tempfile.TemporaryDirectory(prefix="semctx-change-open-oracle-") as directo
         if case == "incumbent":
             run([bun, cli, "change", "open", "account", "--statement", "Prior statement", "--json"], native_root)
         native_before = snap(native_root)
-        command = [str(options.native.resolve(strict=True)), *arguments]
+        native = str(options.native.resolve(strict=True))
+        command = [native, *arguments]
+        if explicit_root:
+            command = [native, *arguments[:3], "--root", str(native_root), *arguments[3:]]
         if case == "second-file-denied":
             traced_native_env = native_environment
             if options.diagnose_admission:
@@ -327,7 +339,9 @@ print(json.dumps(result))
             if native_permission_probe is not None:
                 report[case]["nativePermissionProbe"] = native_permission_probe
         else:
-            candidate = run(command, native_root, ok=False, env=native_environment)
+            candidate = run(command, caller if explicit_root else native_root, ok=False, env=native_environment)
+        if explicit_root:
+            assert snap(caller) == caller_before, "Rust wrote to the caller"
         native_after = snap(native_root)
         native_changed = sorted(name for name in native_before.keys() | native_after.keys()
                                 if native_before.get(name) != native_after.get(name))

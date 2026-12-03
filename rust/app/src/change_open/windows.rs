@@ -45,7 +45,24 @@ fn unsupported_at(stage: &str, error: impl std::fmt::Debug) -> PreflightError {
     PreflightError::Unsupported
 }
 
-fn publish_first(root: &Path, name: &str, source: &str) -> Result<(), PreflightError> {
+fn publish_first(
+    root: &Path,
+    name: &str,
+    source: &str,
+    explicit_root: Option<&Path>,
+) -> Result<(), PreflightError> {
+    use semctx_index_write::FirstIndexWorkspace;
+
+    let explicit_anchor = explicit_root
+        .map(|raw_root| {
+            let anchor = FirstIndexWorkspace::from_root(raw_root)
+                .map_err(|error| unsupported_at("root-anchor", error))?;
+            if anchor.root_path() != root {
+                return Err(unsupported_at("root-path", (root, anchor.root_path())));
+            }
+            Ok(anchor)
+        })
+        .transpose()?;
     check_entry(&root.join(".gitignore"), "file", true)?;
     for directory in [
         ".semctx",
@@ -59,8 +76,11 @@ fn publish_first(root: &Path, name: &str, source: &str) -> Result<(), PreflightE
     for file in ["active-change.sem", "handoff.json", "handoff.md"] {
         check_entry(&root.join(".semctx/working").join(file), "file", false)?;
     }
-    let root_anchor = semctx_index_write::FirstIndexWorkspace::from_current_dir()
-        .map_err(|error| unsupported_at("root-anchor", error))?;
+    let root_anchor = match explicit_anchor {
+        Some(anchor) => anchor,
+        None => FirstIndexWorkspace::from_current_dir()
+            .map_err(|error| unsupported_at("root-anchor", error))?,
+    };
     if root_anchor.root_path() != root {
         return Err(unsupported_at("root-path", (root, root_anchor.root_path())));
     }
