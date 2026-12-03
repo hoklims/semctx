@@ -628,6 +628,15 @@ jobs:
       - name: Compare the private native MCP authorization advisory
         if: runner.os == 'Linux'
         run: cargo test --locked --manifest-path rust/app/Cargo.toml --features mcp-verify-authorization-proof --test mcp_native_preview authorization
+      - name: Compare the private native MCP transition authorization report
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          installed="$RUNNER_TEMP/semctx-native-preview-install"
+          packages=("$installed"/node_modules/semctx-native-preview-*)
+          [[ ${#packages[@]} == 1 && -x "${packages[0]}/semctx" ]]
+          cargo build --locked --manifest-path rust/app/Cargo.toml --bin semctx --features unix-mcp-transition-authorization-proof
+          bun packages/mcp-server/test/transition-authorization-native-witness.ts "$GITHUB_WORKSPACE/rust/app/target/debug/semctx" "${packages[0]}/semctx"
       - name: Compare native continuation tools and ordinary SQL v2 without Bun on their PATH
         if: runner.os == 'Linux'
         run: |

@@ -1246,6 +1246,164 @@ fn assess_sql(root: &Path, tool_version: &str) -> Result<(Value, Value), Failure
     Ok((status_report(seal)?, plane))
 }
 
+#[cfg(all(unix, feature = "unix-mcp-transition-authorization-proof"))]
+pub(crate) struct TransitionSqlObservation {
+    pub(crate) status: Value,
+    pub(crate) attestation_set_hash: Option<String>,
+    pub(crate) attestation_index: Option<String>,
+    pub(crate) evidence: Value,
+}
+
+#[cfg(all(unix, feature = "unix-mcp-transition-authorization-proof"))]
+pub(crate) fn observe_transition_sql(root: &Path) -> Option<TransitionSqlObservation> {
+    use crate::anchored_local_read::{RetainedInput, same_snapshot};
+    use rustix::fs::{AtFlags, FileType, Mode, OFlags, fstat, openat, statat};
+    use std::ffi::OsStr;
+
+    let anchor = semctx_index_write::FirstIndexWorkspace::from_root(root).ok()?;
+    let root = anchor.root_path();
+    let workspace = anchor.current_workspace().ok()?;
+    let config_name = OsStr::new("config.json");
+    let config = RetainedInput::open(workspace, config_name).ok()?;
+    semctx_index_snapshot::checkpointed_database_path(root).ok()?;
+    let handle = openat(
+        workspace,
+        "semctx.db",
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
+        Mode::empty(),
+    )
+    .ok()?;
+    let checkpoint = fstat(&handle).ok()?;
+    if FileType::from_raw_mode(checkpoint.st_mode) != FileType::RegularFile
+        || checkpoint.st_nlink != 1
+    {
+        return None;
+    }
+    let baseline = optional_baseline(root).ok()?;
+    if baseline.is_some() {
+        return None;
+    }
+    let semantic =
+        semctx_index_publication::EmptySemanticRead::observe_at(anchor.current_workspace().ok()?)
+            .ok()?;
+    let git = semctx_verification_state_native::capture_recordable_git_observation(root).ok()?;
+    let capture = semctx_sql_index::capture(root).ok()?;
+    let mut config_projection =
+        match semctx_config_projection::project_config(std::str::from_utf8(&config.bytes).ok()?) {
+            semctx_config_projection::ConfigProjection::Parsed(projected) => projected.into_json(),
+            _ => return None,
+        };
+    config_projection["repositoryRoot"] = json!(root.to_str()?);
+    if capture["config"] != config_projection {
+        return None;
+    }
+    let mut snapshot = read_checkpointed_index_health_snapshot(root).ok()?;
+    let indexed: Value = parse_meta(snapshot.control_index_snapshot.as_deref()).ok()?;
+    let (status, attestation_set_hash, attestation_index, evidence) = if indexed["schemaVersion"]
+        == 1
+    {
+        semctx_index_snapshot::decode_sql_facts(snapshot).ok()?;
+        (
+            json!({
+                "verdict": "UNSEALED", "reasons": ["INDEX_SNAPSHOT_INVALID"],
+                "freshnessSeal": null, "canRunHighRiskControl": false,
+            }),
+            None,
+            None,
+            Value::Null,
+        )
+    } else {
+        let mut indexed: IndexedInputs = serde_json::from_value(indexed).ok()?;
+        if !canonical_recorded_time(&indexed.captured_at) {
+            return None;
+        }
+        let attestation_set_hash = indexed.attestation_set_hash.take();
+        if attestation_set_hash
+            .as_ref()
+            .is_some_and(|hash| !valid_digest(&json!(hash)))
+        {
+            return None;
+        }
+        let attestation_index = snapshot.attestation_index.take();
+        let expected =
+            semctx_sql_index::prepare_index(root, &capture, &indexed.captured_at, &tool_version()?)
+                .ok()?;
+        let (seal, _) = assess_checkpointed_index(snapshot, indexed, &expected, &git.0).ok()?;
+        let status = status_report(seal).ok()?;
+        let evidence = transition_evidence(&status, &expected)?;
+        (status, attestation_set_hash, attestation_index, evidence)
+    };
+    if semctx_verification_state_native::capture_recordable_git_observation(root).ok()? != git
+        || semctx_sql_index::capture(root).ok()? != capture
+        || optional_baseline(root).ok()? != baseline
+        || !semantic.still_matches_at(anchor.current_workspace().ok()?)
+        || !config
+            .matches(RetainedInput::open(anchor.current_workspace().ok()?, config_name).ok()?)
+            .ok()?
+        || !same_snapshot(&checkpoint, &fstat(&handle).ok()?)
+        || !same_snapshot(
+            &checkpoint,
+            &statat(workspace, "semctx.db", AtFlags::SYMLINK_NOFOLLOW).ok()?,
+        )
+    {
+        return None;
+    }
+    semctx_index_snapshot::checkpointed_database_path(root).ok()?;
+    anchor.current_workspace().ok()?;
+    Some(TransitionSqlObservation {
+        status,
+        attestation_set_hash,
+        attestation_index,
+        evidence,
+    })
+}
+
+#[cfg(all(unix, feature = "unix-mcp-transition-authorization-proof"))]
+fn transition_evidence(
+    status: &Value,
+    expected: &semctx_sql_index::PreparedIndex,
+) -> Option<Value> {
+    if status["verdict"] != "FRESH" {
+        return Some(Value::Null);
+    }
+    if status["freshnessSeal"] != expected.seal {
+        return None;
+    }
+    expected.rows["evidence"].as_array()?;
+    Some(expected.rows["evidence"].clone())
+}
+
+#[cfg(all(test, unix, feature = "unix-mcp-transition-authorization-proof"))]
+#[test]
+fn transition_uses_evidence_only_from_the_independently_prepared_fresh_generation() {
+    let extract = json!([{"id": "evidence:account", "sourceKind": "code"}]);
+    let seal = json!({
+        "repositoryGraphHash": "sha256:independent",
+        "indexedRepositoryGraphHash": "sha256:independent",
+        "analysisInputHash": "sha256:analysis",
+    });
+    let expected = semctx_sql_index::PreparedIndex {
+        rows: json!({"evidence": extract}),
+        metadata: Default::default(),
+        seal,
+    };
+    let mut observation = json!({"verdict": "FRESH", "freshnessSeal": expected.seal});
+    assert_eq!(transition_evidence(&observation, &expected), Some(extract));
+
+    let divergent_facts = json!({"evidence":[{"id":"evidence:other","sourceKind":"code"}],
+        "graph":{"nodes":[],"edges":[]},"claims":[]});
+    let divergent = semctx_index_publication::repository_facts_hash(&divergent_facts).unwrap();
+    observation["freshnessSeal"]["repositoryGraphHash"] = json!(divergent);
+    observation["freshnessSeal"]["indexedRepositoryGraphHash"] = json!(divergent);
+    assert_eq!(transition_evidence(&observation, &expected), None);
+
+    observation["verdict"] = json!("STALE");
+    assert_eq!(
+        transition_evidence(&observation, &expected),
+        Some(Value::Null)
+    );
+}
+
 #[cfg(all(any(unix, windows), feature = "python-index-preview"))]
 fn assess_python(root: &Path, tool_version: &str) -> Result<(Value, Value), Failure> {
     let assessment = observe_python_index(root, tool_version)

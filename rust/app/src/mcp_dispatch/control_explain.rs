@@ -102,6 +102,13 @@ pub(super) fn stable_sql_facts(root: &Path, status: &Value) -> Option<Value> {
 }
 
 pub(super) fn query_seal(status_seal: &Value) -> Option<Value> {
+    query_seal_with_attestations(status_seal, None)
+}
+
+pub(super) fn query_seal_with_attestations(
+    status_seal: &Value,
+    attestation_set_hash: Option<&str>,
+) -> Option<Value> {
     if status_seal.is_null() {
         return Some(Value::Null);
     }
@@ -111,7 +118,7 @@ pub(super) fn query_seal(status_seal: &Value) -> Option<Value> {
     let mut seal = status_seal.clone();
     seal.as_object_mut()?.shift_remove("sealHash");
     seal["sealSchemaVersion"] = json!(2);
-    seal["attestationSetHash"] = Value::Null;
+    seal["attestationSetHash"] = json!(attestation_set_hash);
     let mut hash = Sha256::new();
     hash.update(b"SEMCTX_CONTROL_FRESHNESS_SEAL_V2\0");
     hash.update(canonical_json(&seal).ok()?);

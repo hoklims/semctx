@@ -20,6 +20,8 @@ mod binding_input;
 #[path = "mcp_cli_compatibility.rs"]
 pub(crate) mod cli_compatibility;
 pub(crate) mod control_architecture;
+#[cfg(all(unix, feature = "unix-mcp-transition-authorization-proof"))]
+pub(crate) mod control_authorize_transition;
 pub(crate) mod control_coverage;
 pub(crate) mod control_explain;
 pub(crate) mod control_explorer;
@@ -114,6 +116,19 @@ fn serve_stdio() -> io::Result<()> {
         ))?);
         catalogue
     };
+    #[cfg(all(unix, feature = "unix-mcp-transition-authorization-proof"))]
+    let catalogue = {
+        let mut catalogue = catalogue;
+        let before_plan = catalogue
+            .iter()
+            .position(|tool| tool["name"] == "semctx_control_plan")
+            .ok_or_else(|| io::Error::other("missing native control planning catalogue entry"))?;
+        catalogue.insert(
+            before_plan,
+            serde_json::from_str(control_authorize_transition::TOOL)?,
+        );
+        catalogue
+    };
     let mut diagnostics = io::stderr();
     match optional_process_root(process_root.as_deref()) {
         Some(root) => writeln!(diagnostics, "semctx MCP server ready (root: {root})")?,
@@ -141,6 +156,14 @@ fn serve_stdio() -> io::Result<()> {
             ))]
             if name == "semctx_control_target_propose" {
                 return Some(target_propose::call(
+                    &mut resolver,
+                    &arguments,
+                    cancellation,
+                ));
+            }
+            #[cfg(all(unix, feature = "unix-mcp-transition-authorization-proof"))]
+            if name == "control_authorize_transition" {
+                return Some(control_authorize_transition::call(
                     &mut resolver,
                     &arguments,
                     cancellation,
