@@ -499,18 +499,18 @@ try {
   assert(readDatabase(dbPath).rows.nodes.some(node=>node.id==="mod:example/demo.ts"));
   assert(!readdirSync(fixture).includes("dist"));
   renameSync(dbPath,join(root,"historical-config-index.db"));
-  for (const config of [
-    {...historicalConfig,compilerOptions:{...historicalConfig.compilerOptions,baseUrl:".",paths:{"@domain/*":["src/*"]}}},
-    {...historicalConfig,compilerOptions:{...historicalConfig.compilerOptions,types:["node"]}},
-    {...historicalConfig,compilerOptions:{...historicalConfig.compilerOptions,outDir:"../dist"}},
-    {...historicalConfig,compilerOptions:{...historicalConfig.compilerOptions,module:"nodenext"}},
-    {...historicalConfig,include:["example/*.ts"]},
-    {...historicalConfig,extends:"other/package.json"},
+  for (const [config,reason] of [
+    [{...historicalConfig,compilerOptions:{...historicalConfig.compilerOptions,baseUrl:".",paths:{"@domain/*":["../src/*"]}}},/TypeScript path mappings must stay within the captured repository/u],
+    [{...historicalConfig,compilerOptions:{...historicalConfig.compilerOptions,types:["node"]}},/unobserved TypeScript compiler option/u],
+    [{...historicalConfig,compilerOptions:{...historicalConfig.compilerOptions,outDir:"../dist"}},/unobserved TypeScript compiler option/u],
+    [{...historicalConfig,compilerOptions:{...historicalConfig.compilerOptions,module:"nodenext"}},/unobserved TypeScript compiler option/u],
+    [{...historicalConfig,include:["../example/*.ts"]},/TypeScript config paths must stay within the captured repository/u],
+    [{...historicalConfig,extends:"other/package.json"},/unobserved TypeScript compiler option/u],
   ]) {
     trackHistoricalConfig(config,"vary the historical compiler configuration");
-    refusesAuxiliary(/unobserved TypeScript compiler option/u);
+    refusesAuxiliary(reason);
   }
-  console.log("historical build tsconfig: exact Bun outputs and SQLite, source outside include indexed; changed options refused without writes");
+  console.log("historical build tsconfig: exact Bun outputs and SQLite, source outside include indexed; unsupported options refused without writes");
 
   succeeds([git,"rm","--","src/cart.ts","src/cart.test.ts","src/math.ts","src/types.d.ts","example/demo.ts","tsconfig.json"],fixture);
   mkdirSync(join(fixture,"src"),{recursive:true});
