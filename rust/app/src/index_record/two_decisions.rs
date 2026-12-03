@@ -2,20 +2,24 @@ use super::{
     Outcome, PreparedIndex, STATE_PATH, capture_recordable_git_observation, deprecated_repeat,
     index_snapshot, recorded_outcome, verify_rebuilt_index,
 };
-use crate::anchored_local_read::{RetainedInput, open_nofollow_directory_chain};
-use rustix::fs::{AtFlags, statat};
+use crate::anchored_local_read::{
+    RetainedInput, open_nofollow_directory_chain, same_node, same_snapshot,
+};
+use rustix::fs::{AtFlags, FileType, fstat, statat};
 use rustix::io::Errno;
 use semctx_config_projection::{ConfigProjection, ConfigVersion, project_config};
 use semctx_git_observation::{git_object_output, read_local_git_blob};
 use semctx_index_publication::EmptySemanticRead;
 use semctx_index_snapshot::read_immutable_staged_index;
-use semctx_index_write::{FirstIndexWorkspace, read_checkpointed_generation_for_replace};
+use semctx_index_write::{
+    FirstIndexWorkspace, IndexSnapshot, read_checkpointed_generation_for_replace,
+};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::error::Error;
 use std::ffi::OsStr;
 use std::io;
-use std::os::fd::AsFd;
+use std::os::fd::{AsFd, OwnedFd};
 use std::path::Path;
 
 type Failure = Box<dyn Error>;
@@ -224,37 +228,93 @@ fn require_absent_state(anchor: &FirstIndexWorkspace) -> Result<(), Failure> {
     }
 }
 
-pub(super) fn record(
+pub(super) enum DatabaseTarget {
+    Absent,
+    Incumbent,
+}
+
+enum PublishedDatabase {
+    Placed(RetainedInput),
+    Rebuilt(OwnedFd),
+}
+
+fn replace_authenticated_database(
     anchor: &FirstIndexWorkspace,
-    before: &(Value, Vec<u8>),
     sources: &Value,
     prepared: &PreparedIndex,
-    payload: Value,
-    json: bool,
-) -> Result<Outcome, Failure> {
-    let root = anchor.root_path();
-    let destination = root.join(STATE_PATH);
-    let paths = paths(sources).ok_or("missing Markdown decision paths")?;
-    let inputs = Inputs::open(anchor, paths)?;
-    let head = before.0["headCommit"]
+    snapshot: &IndexSnapshot,
+    fence: impl Fn() -> Result<(), Failure>,
+) -> Result<OwnedFd, Failure> {
+    let name = OsStr::new("semctx.db");
+    deprecated_repeat::require_sidecars_absent(anchor, deprecated_repeat::Sidecars::All)?;
+    let incumbent = RetainedInput::open(anchor.current_workspace()?, name)?;
+    let database = incumbent.opened_file().as_fd().try_clone_to_owned()?;
+    let generation = deprecated_repeat::read_generation(anchor, &database)?;
+    let indexed_at = generation
+        .metadata()
+        .get("indexed_at")
+        .filter(|time| crate::index_read::canonical_recorded_time(time))
+        .ok_or("invalid existing Markdown index timestamp")?;
+    let version = prepared.seal["toolVersion"]
         .as_str()
-        .ok_or("missing Markdown Git HEAD")?;
-    inputs.bind(root, paths, sources, head)?;
-    let fence = || -> Result<(), Failure> {
-        if &capture_recordable_git_observation(root)? != before
-            || &semctx_sql_index::capture(root)? != sources
-        {
-            return Err("Markdown decision inputs changed during verification".into());
+        .ok_or("missing Markdown tool version")?;
+    let prior = semctx_sql_index::prepare_clean_markdown_relations(
+        anchor.root_path(),
+        sources,
+        indexed_at,
+        version,
+    )?;
+    deprecated_repeat::check_generation(&generation, &prior).map_err(|error| {
+        io::Error::other(format!(
+            "prior Markdown generation does not match the repository: {error}"
+        ))
+    })?;
+    fence()?;
+    deprecated_repeat::require_sidecars_absent(anchor, deprecated_repeat::Sidecars::All)?;
+    if !incumbent.matches(RetainedInput::open(anchor.current_workspace()?, name)?)? {
+        return Err("existing Markdown SQLite changed before replacement".into());
+    }
+    anchor.replace_existing_if(&generation, snapshot, || {
+        let journal_name = "semctx.db-journal";
+        let journal = statat(
+            anchor.current_workspace()?,
+            journal_name,
+            AtFlags::SYMLINK_NOFOLLOW,
+        )?;
+        if FileType::from_raw_mode(journal.st_mode) != FileType::RegularFile {
+            return Err("expected ordinary Markdown rollback journal during replacement".into());
         }
-        require_absent_state(anchor)?;
-        deprecated_repeat::require_sidecars_absent(anchor, deprecated_repeat::Sidecars::All)?;
-        inputs.require_current(anchor, paths)
-    };
-    let snapshot = index_snapshot(prepared)?;
-    let database_name = OsStr::new("semctx.db");
-    let mut database = None;
-    anchor.publish_first_if(&snapshot, |staging| {
         fence()?;
+        let current = statat(
+            anchor.current_workspace()?,
+            journal_name,
+            AtFlags::SYMLINK_NOFOLLOW,
+        )?;
+        if !same_snapshot(&journal, &current) {
+            return Err("Markdown rollback journal changed during replacement".into());
+        }
+        let current = deprecated_repeat::require_database_identity(anchor, &database)?;
+        if current.st_nlink != 1 {
+            return Err("Markdown SQLite gained another link during replacement".into());
+        }
+        deprecated_repeat::require_sidecars_absent(anchor, deprecated_repeat::Sidecars::Wal)?;
+        Ok(())
+    })?;
+    Ok(database)
+}
+
+fn publish_first_database(
+    anchor: &FirstIndexWorkspace,
+    prepared: &PreparedIndex,
+    snapshot: &IndexSnapshot,
+    database_name: &OsStr,
+    fence: impl Fn() -> Result<(), Failure>,
+    check_inputs: impl Fn() -> Result<(), Failure>,
+) -> Result<RetainedInput, Failure> {
+    let mut database = None;
+    anchor.publish_first_if(snapshot, |staging| {
+        fence()?;
+        deprecated_repeat::require_sidecars_absent(anchor, deprecated_repeat::Sidecars::All)?;
         let chain = open_nofollow_directory_chain(staging)?;
         let directory = chain
             .last()
@@ -276,7 +336,7 @@ pub(super) fn record(
             },
         )?;
         deprecated_repeat::check_generation(&generation, prepared)?;
-        inputs.require_current(anchor, paths)?;
+        check_inputs()?;
         require_absent_state(anchor)?;
         deprecated_repeat::require_sidecars_absent(anchor, deprecated_repeat::Sidecars::All)?;
         if !staged.matches(RetainedInput::open(directory.as_fd(), database_name)?)? {
@@ -285,8 +345,64 @@ pub(super) fn record(
         database = Some(staged);
         Ok(())
     })?;
+    database.ok_or_else(|| "missing retained Markdown SQLite generation".into())
+}
+
+pub(super) fn record(
+    anchor: &FirstIndexWorkspace,
+    before: &(Value, Vec<u8>),
+    sources: &Value,
+    prepared: &PreparedIndex,
+    payload: Value,
+    json: bool,
+    target: DatabaseTarget,
+) -> Result<Outcome, Failure> {
+    let root = anchor.root_path();
+    let destination = root.join(STATE_PATH);
+    let paths = paths(sources).ok_or("missing Markdown decision paths")?;
+    let inputs = Inputs::open(anchor, paths)?;
+    let head = before.0["headCommit"]
+        .as_str()
+        .ok_or("missing Markdown Git HEAD")?;
+    inputs.bind(root, paths, sources, head)?;
+    let fence = || -> Result<(), Failure> {
+        if &capture_recordable_git_observation(root)? != before
+            || &semctx_sql_index::capture(root)? != sources
+        {
+            return Err("Markdown decision inputs changed during verification".into());
+        }
+        require_absent_state(anchor)?;
+        inputs.require_current(anchor, paths)
+    };
+    let snapshot = index_snapshot(prepared)?;
+    let database_name = OsStr::new("semctx.db");
+    let published = match target {
+        DatabaseTarget::Absent => PublishedDatabase::Placed(publish_first_database(
+            anchor,
+            prepared,
+            &snapshot,
+            database_name,
+            &fence,
+            || inputs.require_current(anchor, paths),
+        )?),
+        DatabaseTarget::Incumbent => {
+            match replace_authenticated_database(anchor, sources, prepared, &snapshot, &fence) {
+                Ok(database) => PublishedDatabase::Rebuilt(database),
+                Err(error) => return Ok(Outcome::MarkdownIncumbentRefused(error.to_string())),
+            }
+        }
+    };
     let verification = || -> Result<Value, Failure> {
-        let database = database.ok_or("missing retained Markdown SQLite generation")?;
+        let database = match published {
+            PublishedDatabase::Placed(database) => database,
+            PublishedDatabase::Rebuilt(original) => {
+                let current = RetainedInput::open(anchor.current_workspace()?, database_name)?;
+                if !same_node(&fstat(&original)?, &fstat(current.opened_file())?) {
+                    return Err("Markdown SQLite changed identity during replacement".into());
+                }
+                current
+            }
+        };
         let current_database = || -> Result<(), Failure> {
             if !database.matches(RetainedInput::open(
                 anchor.current_workspace()?,

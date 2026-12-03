@@ -52,6 +52,8 @@ pub(crate) enum Outcome {
         json: bool,
     },
     Rebuilt(String),
+    #[cfg(all(unix, feature = "native-only"))]
+    MarkdownIncumbentRefused(String),
     #[cfg(all(unix, feature = "sql-python-first-record-preview"))]
     MixedRefused(String),
     #[cfg(all(unix, feature = "native-only"))]
@@ -167,6 +169,11 @@ impl Outcome {
                 );
                 println!("{:#}", json!({"untrackedPaths": paths}));
                 1
+            }
+            #[cfg(all(unix, feature = "native-only"))]
+            Self::MarkdownIncumbentRefused(error) => {
+                eprintln!("semctx: existing Markdown index refused: {error}");
+                2
             }
             #[cfg(all(unix, feature = "sql-python-first-record-preview"))]
             Self::MixedRefused(error) => {
@@ -373,8 +380,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
                         if matches!(baseline, Baseline::Absent)
                             && (!record
                                 || markdown_record_scope(&capture_before, &prepared)
-                                || (first_generation
-                                    && two_decision_record_scope(&capture_before, &prepared)))
+                                || two_decision_record_scope(&capture_before, &prepared))
                             || repeat_supported
                                 && markdown_repeat_scope(&capture_before, &prepared) =>
                     {
@@ -398,10 +404,15 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
     let payload = index_payload(&prepared, workers).ok()?;
     #[cfg(all(unix, feature = "native-only"))]
     if record
-        && first_generation
+        && matches!(baseline, Baseline::Absent)
         && markdown_relations
         && two_decisions::matches(&capture_before, &prepared)
     {
+        let publication = if first_generation {
+            two_decisions::DatabaseTarget::Absent
+        } else {
+            two_decisions::DatabaseTarget::Incumbent
+        };
         return two_decisions::record(
             candidate_anchor.as_ref()?,
             &before,
@@ -409,6 +420,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
             &prepared,
             payload,
             json,
+            publication,
         )
         .ok();
     }

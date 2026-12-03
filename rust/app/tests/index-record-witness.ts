@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { Database } from "bun:sqlite";
 import {
   copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync,
-  renameSync, rmSync, symlinkSync, writeFileSync,
+  renameSync, rmSync, statSync, symlinkSync, writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -611,9 +611,106 @@ if (!sqlFirstOnly && (process.platform !== "win32" || markdownOnly)) {
     const plainStatus = native("status", "--json");
     assert.equal(plainStatus.exitCode, 0, plainStatus.stderr.toString());
     const priorIndex = readFileSync(database);
-    assert.equal(native(...recordArgs).exitCode, 2);
-    assert.deepEqual(readFileSync(database), priorIndex);
-    assert.equal(existsSync(state), false);
+    if (windows) {
+      assert.equal(native(...recordArgs).exitCode, 2);
+      assert.deepEqual(readFileSync(database), priorIndex);
+      assert.equal(existsSync(state), false);
+    } else {
+      {
+        using incumbent = new Database(database);
+        incumbent.run("UPDATE claims SET statement = 'forged'");
+      }
+      const forged = readFileSync(database);
+      const refusedPrior = native(...recordArgs);
+      assert.equal(refusedPrior.exitCode, 2, refusedPrior.stderr.toString());
+      assert.equal(refusedPrior.stdout.toString(), "");
+      assert.match(refusedPrior.stderr.toString(),
+        /^semctx: existing Markdown index refused: prior Markdown generation does not match the repository:/u);
+      assert.deepEqual(readFileSync(database), forged);
+      assert.equal(existsSync(state), false);
+      writeFileSync(database, priorIndex);
+
+      const task = launch(process.execPath, [originalCli, "task", "create", "--text", "Review both decisions", "--json"]);
+      assert.equal(task.exitCode, 0, task.stderr.toString());
+      const pack = launch(process.execPath, [originalCli, "context", "prepare", JSON.parse(task.stdout.toString()).id, "--json"]);
+      assert.equal(pack.exitCode, 0, pack.stderr.toString());
+      const ownedIndex = readFileSync(database);
+      const ownedRows = readIndex(database);
+      assert.equal(ownedRows.taskFrames.length, 1);
+      assert.equal(ownedRows.contextPacks.length, 1);
+
+      function substituteWhilePublishing(stage: string, target: string) {
+        const original = readFileSync(config);
+        const shim = join(bin, "git");
+        const marker = join(bin, "markdown-incumbent-publication");
+        const temporary = join(bin, "markdown-incumbent-replacement");
+        rmSync(shim);
+        writeFileSync(shim, [
+          "#!/bin/sh",
+          'for candidate in .semctx/$SEMC_STAGE; do',
+          '  if [ -f "$candidate" ] && [ ! -f "$SEMC_MARKER" ]; then',
+          '    /bin/cp "$SEMC_TARGET" "$SEMC_TEMPORARY" || exit 91',
+          '    /bin/mv "$SEMC_TEMPORARY" "$SEMC_TARGET" || exit 92',
+          '    printf "%s" "$candidate" > "$SEMC_MARKER"',
+          "  fi",
+          "done",
+          'exec "$SEMC_GIT" "$@"',
+          "",
+        ].join("\n"), { mode: 0o755 });
+        const result = launch(binary, recordArgs, {
+          SEMC_MARKER: marker, SEMC_TEMPORARY: temporary, SEMC_STAGE: stage,
+          SEMC_TARGET: target, SEMC_GIT: git,
+        });
+        rmSync(shim);
+        symlinkSync(git, shim);
+        assert(readFileSync(marker, "utf8").startsWith(".semctx/"));
+        rmSync(marker);
+        assert.deepEqual(readFileSync(config), original);
+        assert.equal(existsSync(state), false);
+        return result;
+      }
+
+      const refusedCommit = substituteWhilePublishing("semctx.db-journal", config);
+      assert.equal(refusedCommit.exitCode, 2, refusedCommit.stdout.toString() + refusedCommit.stderr.toString());
+      assert.equal(refusedCommit.stdout.toString(), "");
+      assert.equal(refusedCommit.stderr.toString(),
+        "semctx: existing Markdown index refused: retained Markdown inputs changed before publication\n");
+      assert.equal(existsSync(database + "-journal"), false);
+      assert.deepEqual(readFileSync(database), ownedIndex);
+      const refusedEvidence = substituteWhilePublishing(".verification-state-*", database);
+      assert.equal(refusedEvidence.exitCode, 1, refusedEvidence.stdout.toString() + refusedEvidence.stderr.toString());
+      assert.deepEqual(JSON.parse(refusedEvidence.stdout.toString()), {
+        indexRebuilt: true, evidenceRecorded: false, cause: "Markdown SQLite changed before verification state publication",
+      });
+      const partial = readIndex(database);
+      assert.notDeepEqual(partial.metadata, ownedRows.metadata);
+      assert.deepEqual(partial.taskFrames, ownedRows.taskFrames);
+      assert.deepEqual(partial.contextPacks, ownedRows.contextPacks);
+      writeFileSync(database, ownedIndex);
+
+      const originalIdentity = statSync(database, { bigint: true });
+      const firstEvidence = native(...recordArgs);
+      assert.equal(firstEvidence.exitCode, 0, firstEvidence.stdout.toString() + firstEvidence.stderr.toString());
+      const currentIdentity = statSync(database, { bigint: true });
+      assert.equal(currentIdentity.ino, originalIdentity.ino);
+      assert.equal(currentIdentity.dev, originalIdentity.dev);
+      const firstPayload = JSON.parse(firstEvidence.stdout.toString());
+      const recordedRows = readIndex(database);
+      const recordedState = readFileSync(state);
+      assert.equal(firstPayload.verification.report.verdict, "PASS");
+      assert.deepEqual(recordedRows.taskFrames, ownedRows.taskFrames);
+      assert.deepEqual(recordedRows.contextPacks, ownedRows.contextPacks);
+      rmSync(state);
+      writeFileSync(database, ownedIndex);
+      const bunEvidence = launch(process.execPath, ["--preload", clock, originalCli, ...recordArgs], {
+        SEMCTX_FIXTURE_CAPTURED_AT: firstPayload.freshnessSeal.indexedAt,
+      });
+      assert.equal(bunEvidence.exitCode, 0, bunEvidence.stderr.toString());
+      assert.deepEqual(JSON.parse(bunEvidence.stdout.toString()), firstPayload);
+      assert.deepEqual(readIndex(database), recordedRows);
+      assert.deepEqual(readFileSync(state), recordedState);
+      rmSync(state);
+    }
     rmSync(database);
     const referenceAnnotated = launch(process.execPath, ["--preload", clock, originalCli, ...recordArgs], {
       SEMCTX_FIXTURE_CAPTURED_AT: annotatedPayload.freshnessSeal.indexedAt,
@@ -630,9 +727,21 @@ if (!sqlFirstOnly && (process.platform !== "win32" || markdownOnly)) {
     assert.equal(referenceStatus.exitCode, plainStatus.exitCode, referenceStatus.stderr.toString());
     assert.deepEqual(referenceStatus.stdout, plainStatus.stdout);
     assert.deepEqual(referenceStatus.stderr, plainStatus.stderr);
-    console.log("Annotated Markdown plain indexing matches Bun. The existing generation remains outside the native recording preview.");
+    console.log("Annotated Markdown indexing and Unix first evidence over an authenticated existing generation match Bun.");
 
     if (!windows) {
+      const historical = readFileSync(database);
+      writeFileSync(join(root, annotated), annotatedSource + "\nNew committed source revision.\n");
+      runGit("add", "--force", annotated);
+      runGit("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
+        "commit", "-qm", "Advance the authored decision checkout");
+      const refusedHistorical = native(...recordArgs);
+      assert.equal(refusedHistorical.exitCode, 2, refusedHistorical.stderr.toString());
+      assert.equal(refusedHistorical.stdout.toString(), "");
+      assert.match(refusedHistorical.stderr.toString(),
+        /^semctx: existing Markdown index refused: prior Markdown generation does not match the repository:/u);
+      assert.deepEqual(readFileSync(database), historical);
+      assert.equal(existsSync(state), false);
       rmSync(database);
       const duplicate = "cash_decision.md";
       renameSync(join(root, annotated), join(root, duplicate));
