@@ -82,7 +82,7 @@ try {
   } finally {
     process.umask(previousMask);
   }
-  witness(app + "python-workspace-first-preview-witness.ts", [semctx], {
+  witness(app + "python-workspace-first-preview-witness.ts", [join(pkg, "semctx")], {
     ...process.env,
     SEMCTX_WITNESS_PYTHON_UNFLAGGED: "1",
     SEMCTX_WITNESS_PYTHON_UNFLAGGED_READERS: "1",
