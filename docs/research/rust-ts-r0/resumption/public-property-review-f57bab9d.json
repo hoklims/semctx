@@ -1,12 +1,12 @@
 {
   "recordVersion": 1,
   "sourceHead": "f57bab9d4c06bd3c05924c77967a8a03ba4af690",
-  "scope": "New bounded public property review across eight families and 41 obligations. The historical 178-obligation review remains separate.",
+  "scope": "New bounded public property review across eleven families and 63 obligations. The historical 178-obligation review remains separate.",
   "campaignReceipt": "local-campaigns-f57bab9d.json",
   "custody": "Evidence paths resolve against git rev-parse --absolute-git-dir. The bytes are locally held, are not tracked or published, and must be available and hash-verified to audit this record.",
   "environment": "Retained public macOS ARM64 and Debian 12 ARM64 campaign outputs. Additional bounded DEV evidence on macOS ARM64 only.",
-  "reviewedObligations": 41,
-  "reviewedProperties": 90,
+  "reviewedObligations": 63,
+  "reviewedProperties": 119,
   "closedObligations": 0,
   "qualificationCredit": 0,
   "r0Decision": null,
@@ -1053,6 +1053,440 @@
               "canonical": "import.meta.require is actual native factory despite callable-member helper exception",
               "reviewState": "GAP",
               "observation": "Adjacent V3-SDK-13-05 stdout has native flag true and no unknown members. -01/-03 show false for import.meta.invoke. The -05 recipe asserts only the semantic callable-reason exclusion, leaving the native factory contrast unbound."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "family": "configuration-eligibility",
+      "evidence": [
+        {
+          "role": "macOS ARM64 raw campaign report",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/macos/macos-fresh/t00-original-campaign/evidence/report.json",
+          "sha256": "0c4429b2649834d211cb92f32995e1a39e4e5a75850cb89ce3582ec011f60461"
+        },
+        {
+          "role": "Debian 12 ARM64 raw campaign report",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/linux/report.json",
+          "sha256": "021e73d899bb9fd8005d2aa0ec50969a0a30bc9a8b79c3093bb905b85c1e82b1"
+        },
+        {
+          "role": "macOS ARM64 V2-F03 process stdout",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/macos/macos-fresh/t00-original-campaign/evidence/unit-117/process-outcome.json",
+          "sha256": "7c33c951f3ea74f8753de0f8e7e59c407ead23034d2a40857525379b2075be3b"
+        },
+        {
+          "role": "macOS ARM64 adjacent V2-J05 process stdout",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/macos/macos-fresh/t00-original-campaign/evidence/unit-110/process-outcome.json",
+          "sha256": "61bb75e3c60eaf9b84a6fa1660e70eb9238db1dfeb90693acc157776789c4a4f"
+        },
+        {
+          "role": "Debian 12 ARM64 raw archive with V2-F03 and adjacent V2-J05 process stdout",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/linux/linux-native-evidence.tar.gz",
+          "sha256": "785144864c7ce4a63b5feb5a97793045f6d8edb5bb5b63e5ba42dcce1e4205ee"
+        }
+      ],
+      "obligations": [
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-javascript-diagnostics-ts-inspectunconsumednamedconfiguration-d0f99d2f4b",
+          "frozenUnitIds": [
+            "V2-F03-reference-does-not-consume-named-config::base"
+          ],
+          "properties": [
+            {
+              "canonical": "owning consumer observable rule(s) in canonical family/call-path contract",
+              "reviewState": "Partial support with GAP",
+              "observation": "V2-F03 requires the named-configuration reason on a complete retained component for a config present only in references. Both raw outputs contain it. An implementation refusing every named config would pass. Adjacent J05 reads its extends target and omits the named-config reason in raw output on both hosts. Its frozen assertion checks the helpers reason only, so it leaves the negative named-config branch unbound."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-javascript-diagnostics-ts-inspectunconsumednamedconfiguration-a9112ffbd4",
+          "frozenUnitIds": [
+            "V2-F03-reference-does-not-consume-named-config::base"
+          ],
+          "properties": [
+            {
+              "canonical": "owning consumer observable rule(s) in canonical family/call-path contract",
+              "reviewState": "GAP",
+              "observation": "Callback @351 supplies fileExists to root-config discovery. V2-F03 reads the root config, but the reason remains correct with discovery disabled because every named config would then be considered unread. No asserted discovery contrast with an inherited config consumed only through the governing root."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-javascript-diagnostics-ts-inspectunconsumednamedconfiguration-6deb8cb77a",
+          "frozenUnitIds": [
+            "V2-F03-reference-does-not-consume-named-config::base"
+          ],
+          "properties": [
+            {
+              "canonical": "owning consumer observable rule(s) in canonical family/call-path contract",
+              "reviewState": "GAP",
+              "observation": "The references-only path never enters the consumed set. Identity normalization can pass V2-F03. Relative aliases, separator normalization and platform casing require a matched named-path equivalence control."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-javascript-diagnostics-ts-inspectunconsumednamedconfiguration-f7746cfe22",
+          "frozenUnitIds": [
+            "V2-F03-reference-does-not-consume-named-config::base"
+          ],
+          "properties": [
+            {
+              "canonical": "owning consumer observable rule(s) in canonical family/call-path contract",
+              "reviewState": "GAP",
+              "observation": "V2-F03 read provenance contains the root config and omits the referenced config on both hosts, but the frozen checks assert reason and completeness only. A readFile callback that forwards bytes without recording consumption can still pass. Adjacent J05 shows the consequence of a consumed named extends target without a matching absence assertion."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "family": "javascript-parsing",
+      "evidence": [
+        {
+          "role": "macOS ARM64 raw campaign report",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/macos/macos-fresh/t00-original-campaign/evidence/report.json",
+          "sha256": "0c4429b2649834d211cb92f32995e1a39e4e5a75850cb89ce3582ec011f60461"
+        },
+        {
+          "role": "Debian 12 ARM64 raw campaign report",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/linux/report.json",
+          "sha256": "021e73d899bb9fd8005d2aa0ec50969a0a30bc9a8b79c3093bb905b85c1e82b1"
+        },
+        {
+          "role": "Debian 12 ARM64 raw process stdout archive",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/linux/linux-native-evidence.tar.gz",
+          "sha256": "785144864c7ce4a63b5feb5a97793045f6d8edb5bb5b63e5ba42dcce1e4205ee"
+        },
+        {
+          "role": "macOS ARM64 process stdout unit 108",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/macos/macos-fresh/t00-original-campaign/evidence/unit-108/process-outcome.json",
+          "sha256": "bc710693105a23733f3e9735a0ef2f96d539e4d46b9f02e0cdd8e9c202f660d7"
+        },
+        {
+          "role": "macOS ARM64 process stdout unit 111",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/macos/macos-fresh/t00-original-campaign/evidence/unit-111/process-outcome.json",
+          "sha256": "a0663544ef41dec5a36764e00065124552784f09ddc20caeaabb51549dce0ffa"
+        },
+        {
+          "role": "macOS ARM64 process stdout unit 112",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/macos/macos-fresh/t00-original-campaign/evidence/unit-112/process-outcome.json",
+          "sha256": "88f5b8bdf5b545ec5040ca1c7c08770f55f86b3433425564a18be06791c83652"
+        }
+      ],
+      "obligations": [
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-javascript-diagnostics-ts-inspectjavascriptsource-5e3eda13a6",
+          "frozenUnitIds": [
+            "V2-J03-retained-jsx-source-reason-prefix::base"
+          ],
+          "properties": [
+            {
+              "canonical": "owning consumer observable rule(s) in canonical family/call-path contract",
+              "reviewState": "Observed bounded",
+              "observation": "J03 requires the SOURCE-prefixed classic JSX reason in a complete javascriptObservation and its absence under ordinaryWithoutSnapshot. This distinguishes omission and a JAVASCRIPT-only rewrite. Static links, exports and general reason inventory are outside its projection."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-javascript-diagnostics-ts-inspectjavascriptsource-callback-24-d0ac8d43e4",
+          "frozenUnitIds": [
+            "V2-J03-retained-jsx-source-reason-prefix::base"
+          ],
+          "properties": [
+            {
+              "canonical": "owning consumer observable rule(s) in canonical family/call-path contract",
+              "reviewState": "GAP",
+              "observation": "J03 has no JavaScript parse diagnostic. Removing the diagnostic-to-JAVASCRIPT_PARSE_ERROR formatter leaves its JSX checks green. P01/P02 check the distinct SOURCE parser surface."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-javascript-diagnostics-ts-inspectjavascriptsource-callback-29-88784073d1",
+          "frozenUnitIds": [
+            "V2-J03-retained-jsx-source-reason-prefix::base"
+          ],
+          "properties": [
+            {
+              "canonical": "owning consumer observable rule(s) in canonical family/call-path contract",
+              "reviewState": "GAP",
+              "observation": "J03 stdout lists render as a function export. No frozen check observes staticExports or contrasts an unexported declaration, so the ExportKeyword predicate remains unbound."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-javascript-diagnostics-ts-inspectjavascriptsource-isdeclarede-18f3561a09",
+          "frozenUnitIds": [
+            "V2-J03-retained-jsx-source-reason-prefix::base"
+          ],
+          "properties": [
+            {
+              "canonical": "owning consumer observable rule(s) in canonical family/call-path contract",
+              "reviewState": "GAP",
+              "observation": "J03 resolves a relative factory import. With this input the external manifest fallback can be deleted without changing the allocated reason checks. No dependency, local self-package or repository-boundary contrast."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-javascript-diagnostics-ts-inspectjavascriptsource-visit-d99ce9ad30",
+          "frozenUnitIds": [
+            "V2-J03-retained-jsx-source-reason-prefix::base"
+          ],
+          "properties": [
+            {
+              "canonical": "owning consumer observable rule(s) in canonical family/call-path contract",
+              "reviewState": "GAP",
+              "observation": "J03 stdout records a resolved factory link, but the frozen checks only inspect configuration reasons and completeness. The visit callback can omit static links or nested invocation diagnostics without affecting those checks."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-javascript-diagnostics-ts-inspectsourceparsing-77d5a6d4cb",
+          "frozenUnitIds": [
+            "V2-P01-parser-recovery-not-completeness::base",
+            "V2-P02-type-error-is-not-parser-error::base"
+          ],
+          "properties": [
+            {
+              "canonical": "owning consumer observable rule(s) in canonical family/call-path contract",
+              "reviewState": "Observed bounded",
+              "observation": "P01 requires a SOURCE_PARSE_ERROR prefix, outline syntax failure and incomplete outcome despite recovered symbols in stdout. P02 requires empty reasons on syntactically valid code with a type mismatch. The f57 assertions do not bind diagnostic count, codes, spans or typecheck success."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-javascript-diagnostics-ts-inspectsourceparsing-callback-336-32172632bc",
+          "frozenUnitIds": [
+            "V2-P01-parser-recovery-not-completeness::base",
+            "V2-P02-type-error-is-not-parser-error::base"
+          ],
+          "properties": [
+            {
+              "canonical": "owning consumer observable rule(s) in canonical family/call-path contract",
+              "reviewState": "Partial support with GAP",
+              "observation": "The P01/P02 contrast binds presence and absence of parse reasons. A formatter emitting a constant SOURCE_PARSE_ERROR suffix per error can pass f57. Exact codes and text in stdout remain separate from this frozen comparison."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "family": "ordinary-program",
+      "evidence": [
+        {
+          "role": "macOS ARM64 raw campaign report",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/macos/macos-fresh/t00-original-campaign/evidence/report.json",
+          "sha256": "0c4429b2649834d211cb92f32995e1a39e4e5a75850cb89ce3582ec011f60461"
+        },
+        {
+          "role": "Debian 12 ARM64 raw campaign report",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/linux/report.json",
+          "sha256": "021e73d899bb9fd8005d2aa0ec50969a0a30bc9a8b79c3093bb905b85c1e82b1"
+        },
+        {
+          "role": "Debian 12 ARM64 raw process stdout archive",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/linux/linux-native-evidence.tar.gz",
+          "sha256": "785144864c7ce4a63b5feb5a97793045f6d8edb5bb5b63e5ba42dcce1e4205ee"
+        },
+        {
+          "role": "macOS ARM64 process stdout unit 006",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/macos/macos-fresh/t00-original-campaign/evidence/unit-006/process-outcome.json",
+          "sha256": "de5ba2ca1a4ee9e0bf33a6850515ad0e71e0cd043c307151d04146f73268ff8f"
+        },
+        {
+          "role": "macOS ARM64 process stdout unit 030",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/macos/macos-fresh/t00-original-campaign/evidence/unit-030/process-outcome.json",
+          "sha256": "4a6308351e018645f03bee0417a4f38c67f1c2fff028afe824d71323bea748e8"
+        },
+        {
+          "role": "macOS ARM64 process stdout unit 283",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/macos/macos-fresh/t00-original-campaign/evidence/unit-283/process-outcome.json",
+          "sha256": "330e14e9bbaf6e2ce5f5dd49f0bee2fa133767cfbb09a8926daed732c66fe8ef"
+        }
+      ],
+      "obligations": [
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-ts-symbols-ts-compiler-options-469a3ad01e",
+          "frozenUnitIds": [
+            "P02-retained-configured-alias::base"
+          ],
+          "properties": [
+            {
+              "canonical": "retained resolver actual target",
+              "reviewState": "Observed bounded",
+              "observation": "P02 requires the retained mapping from @fixture/leaf to leaf.mjs and its call endpoint rather than other.mjs. This exercises the resolved target, with no assertion for the rest of the compiler options."
+            },
+            {
+              "canonical": "absence only AUTOMATIC_JSX/CLASSIC_JSX configuration reasons",
+              "reviewState": "GAP",
+              "observation": "P02 frozen checks cover raw calls/imports and the forbidden endpoint. No automatic/classic JSX reason exclusion is checked in this fixture."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-ts-symbols-ts-createprogram-67dc915614",
+          "frozenUnitIds": [
+            "P01-retained-source::base",
+            "P02-retained-configured-alias::base"
+          ],
+          "properties": [
+            {
+              "canonical": "source bytes leaf retained instead of transient",
+              "reviewState": "Observed bounded",
+              "observation": "P01 requires the retained leaf symbol and exact single-source collections against the physical post-capture replacement. Reading the changed source instead breaks the checks."
+            },
+            {
+              "canonical": "retained config chooses leaf target",
+              "reviewState": "Observed bounded",
+              "observation": "P02 requires the mapped import and leaf call target in retained mode while excluding the same-named alternative."
+            },
+            {
+              "canonical": "historical TS-only does not consume live config",
+              "reviewState": "GAP",
+              "observation": "Neither allocated unit executes historical snapshot-free extraction with a competing live config. P02 exercises only the retained positive."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-ts-symbols-ts-createprogram-callback-171-61dd1124fe",
+          "frozenUnitIds": [
+            "ORD-RETAINED-SYSTEM::base",
+            "P01-retained-source::base"
+          ],
+          "properties": [
+            {
+              "canonical": "readFile retained versus live-only",
+              "reviewState": "Observed bounded",
+              "observation": "ORD-RETAINED-SYSTEM reads retained text and returns missing for a physical live-only path; direct System observation does not identify which createProgram callback supplies it."
+            },
+            {
+              "canonical": "symbols retained leaf, transient absent",
+              "reviewState": "Observed bounded",
+              "observation": "P01 requires leaf and explicitly forbids transient in extracted symbols. That observable does not isolate parser reads from other paths supplying retained text to the program."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-ts-symbols-ts-createprogram-callback-172-197ebbbd27",
+          "frozenUnitIds": [
+            "ORD-RETAINED-SYSTEM::base"
+          ],
+          "properties": [
+            {
+              "canonical": "fileExists true retained, false live-only",
+              "reviewState": "Observed bounded",
+              "observation": "ORD-RETAINED-SYSTEM requires file_exists true for the retained path and false for the live-only path. It observes System directly, with no independent exercise of createProgram host delegation."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-ts-symbols-ts-createprogram-callback-173-b82e64d228",
+          "frozenUnitIds": [
+            "ORD-RETAINED-SYSTEM::base"
+          ],
+          "properties": [
+            {
+              "canonical": "directoryExists retained ancestors true/missing false",
+              "reviewState": "Observed bounded",
+              "observation": "ORD-RETAINED-SYSTEM requires true for the retained src ancestor and false for missing. It observes System directly, without isolating createProgram host delegation."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-ts-symbols-ts-createprogram-callback-180-a0436dd435",
+          "frozenUnitIds": [
+            "P02-retained-configured-alias::base"
+          ],
+          "properties": [
+            {
+              "canonical": "configured alias resolved relative target",
+              "reviewState": "Observed bounded",
+              "observation": "P02 requires @fixture/leaf to resolve to leaf.mjs and bind main's call to that leaf, excluding other.mjs."
+            },
+            {
+              "canonical": "unresolved configured target",
+              "reviewState": "GAP",
+              "observation": "P02 has a valid mapping only. A matching alias whose target is absent must be observed separately to bind refusal or fallback."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-ts-symbols-ts-snapshotsystem-c1c525f129",
+          "frozenUnitIds": [
+            "ORD-RETAINED-SYSTEM::base",
+            "P01-retained-source::base"
+          ],
+          "properties": [
+            {
+              "canonical": "retained bytes and absence; directories/readDirectory",
+              "reviewState": "Observed bounded",
+              "observation": "ORD-RETAINED-SYSTEM checks retained bytes, live-only absence, true/false file and ancestor probes, and the historical empty readDirectory profile. These are direct queried values, without global filesystem exclusion."
+            },
+            {
+              "canonical": "live transient ignored",
+              "reviewState": "Observed bounded",
+              "observation": "P01 keeps the retained leaf and excludes transient after physical replacement. It checks full logical projections for this fixture."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-ts-symbols-ts-snapshotsystem-directoryexists-ee83d1d5c8",
+          "frozenUnitIds": [
+            "ORD-RETAINED-SYSTEM::base"
+          ],
+          "properties": [
+            {
+              "canonical": "retained ancestor true versus missing false",
+              "reviewState": "Observed bounded",
+              "observation": "ORD-RETAINED-SYSTEM distinguishes the retained src ancestor from missing. It does not distinguish an indexed ancestor set from another correct derivation."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-ts-symbols-ts-snapshotsystem-fileexists-5ecaa00d92",
+          "frozenUnitIds": [
+            "ORD-RETAINED-SYSTEM::base"
+          ],
+          "properties": [
+            {
+              "canonical": "retained true versus live-only false",
+              "reviewState": "Observed bounded",
+              "observation": "ORD-RETAINED-SYSTEM distinguishes a retained file from a physical live-only path even though the latter exists on disk."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-ts-symbols-ts-snapshotsystem-readfile-f4dc7533c6",
+          "frozenUnitIds": [
+            "ORD-RETAINED-SYSTEM::base",
+            "P01-retained-source::base"
+          ],
+          "properties": [
+            {
+              "canonical": "retained text versus live-only undefined",
+              "reviewState": "Observed bounded",
+              "observation": "ORD-RETAINED-SYSTEM requires found=true with retained text and found=false with null for the live-only path in its DTO."
+            },
+            {
+              "canonical": "actual source leaf from retained bytes",
+              "reviewState": "Observed bounded",
+              "observation": "P01 observes actual leaf extraction from retained bytes and excludes the competing transient symbol. No SDK path is involved in this attribution."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-ts-symbols-ts-typescriptlibrarydirectory-e9855a4e4f",
+          "frozenUnitIds": [
+            "V3-SDK-01-01::base",
+            "V3-SDK-01-05::base"
+          ],
+          "properties": [
+            {
+              "canonical": "explicitly does not assert SDK fallback",
+              "reviewState": "GAP",
+              "observation": "V3-SDK-01-01/05 check bound SDK-origin and semantic reason projections with explicit supplied SDK. They do not compare retained-host live fallback or verify which exact compiler library directory the historical helper chooses."
             }
           ]
         }
