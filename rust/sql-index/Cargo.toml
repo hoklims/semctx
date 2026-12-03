@@ -5,6 +5,9 @@ edition = "2024"
 rust-version = "1.95"
 publish = false
 
+[features]
+extended-clean-v2-discovery = []
+
 [dependencies]
 context-scoring = { path = "../context-scoring" }
 regex = "1"

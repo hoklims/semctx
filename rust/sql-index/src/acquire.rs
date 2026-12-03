@@ -6,6 +6,9 @@ use std::io::{self, Read};
 use std::path::Path;
 
 const LIMIT: u64 = 1024 * 1024;
+const MAX_SQL_SOURCES: usize = 24;
+const MAX_EXTENDED_SQL_CANDIDATES: usize = 128;
+const MAX_EXTENDED_SQL_ENTRIES: usize = 256;
 const STATUS: &[&str] = &[
     "--no-optional-locks",
     "status",
@@ -459,6 +462,8 @@ fn sql_v2_listing(
     dir: &Path,
     listing: &mut Vec<String>,
     depth: usize,
+    extended: bool,
+    remaining_entries: &mut usize,
 ) -> io::Result<()> {
     if depth > 12 {
         return Err(io::Error::other("SQL discovery depth exceeded"));
@@ -490,19 +495,51 @@ fn sql_v2_listing(
         if depth == 0 && kind.is_dir() && matches!(text.as_str(), ".git" | ".semctx") {
             continue;
         }
+        if extended
+            && (parts.last().is_some_and(|name| {
+                name.eq_ignore_ascii_case("package.json")
+                    || name.eq_ignore_ascii_case("pyproject.toml")
+            }) || parts.first().is_some_and(|name| {
+                name.eq_ignore_ascii_case("apps") || name.eq_ignore_ascii_case("packages")
+            }))
+        {
+            return Err(io::Error::other(
+                "unsupported SQL discovery workspace layout",
+            ));
+        }
+        if extended {
+            *remaining_entries = remaining_entries
+                .checked_sub(1)
+                .ok_or_else(|| io::Error::other("SQL discovery entry count exceeded"))?;
+        }
         if !safe_sql_v2_path(&text)
             || text.split('/').any(|component| {
-                component.starts_with('.')
-                    || matches!(component, "node_modules" | "dist" | "build" | "coverage")
+                matches!(
+                    component,
+                    ".git"
+                        | ".semctx"
+                        | "node_modules"
+                        | "dist"
+                        | "build"
+                        | "coverage"
+                        | ".turbo"
+                        | ".next"
+                ) || (!extended && component.starts_with('.'))
             })
         {
             return Err(io::Error::other("unsupported SQL source path"));
         }
         if kind.is_dir() {
-            sql_v2_listing(root, &path, listing, depth + 1)?;
+            sql_v2_listing(root, &path, listing, depth + 1, extended, remaining_entries)?;
         } else if kind.is_file() {
             listing.push(text);
-            if listing.len() > 24 {
+            if listing.len()
+                > if extended {
+                    MAX_EXTENDED_SQL_CANDIDATES
+                } else {
+                    MAX_SQL_SOURCES
+                }
+            {
                 return Err(io::Error::other("SQL discovery path count exceeded"));
             }
         } else {
@@ -515,7 +552,7 @@ fn sql_v2_listing(
 #[cfg(windows)]
 pub fn revalidate_sql_v2_local_inventory(root: &Path, observed: &Value) -> io::Result<()> {
     let mut listing = Vec::new();
-    sql_v2_listing(root, root, &mut listing, 0)?;
+    sql_v2_listing(root, root, &mut listing, 0, false, &mut 0)?;
     listing.sort_unstable();
     let mut observed = observed["candidates"]
         .as_array()
@@ -579,7 +616,9 @@ fn observe_sql_v2_files(
     let mut tracked = paths.trim_end_matches('\0').split('\0').collect::<Vec<_>>();
     tracked.sort_unstable();
     let mut listing = Vec::new();
-    sql_v2_listing(root, root, &mut listing, 0)?;
+    let extended = cfg!(all(unix, feature = "extended-clean-v2-discovery")) && edited.is_none();
+    let mut entry_budget = MAX_EXTENDED_SQL_ENTRIES;
+    sql_v2_listing(root, root, &mut listing, 0, extended, &mut entry_budget)?;
     listing.sort_unstable();
     if listing.iter().map(String::as_str).ne(tracked)
         || listing.iter().map(String::as_str).ne(blobs.keys().copied())
@@ -605,8 +644,14 @@ fn observe_sql_v2_files(
         let excluded = exclude.iter().any(|pattern| matches(pattern));
         match IndexedLanguage::for_path(&path) {
             Some(IndexedLanguage::Sql)
-                if included && !excluded && path.starts_with("migrations/") =>
+                if included
+                    && !excluded
+                    && (path.starts_with("migrations/") || extended)
+                    && !path.split('/').any(|part| part.starts_with('.')) =>
             {
+                if files.len() == MAX_SQL_SOURCES {
+                    return Err(io::Error::other("SQL selected source count exceeded"));
+                }
                 let checkout = read(root, &path)?;
                 let blob = semctx_git_observation::read_local_git_blob(
                     root,
@@ -636,6 +681,21 @@ fn observe_sql_v2_files(
                     "INCLUDE_MISS"
                 };
                 candidates.push(json!({"relPath":path,"language":"markdown","selectionDecision":"excluded","analysisOutcome":"not_applicable","reason":reason}));
+            }
+            None if extended
+                && (!included || excluded)
+                && language(&path) == "unknown"
+                && !matches!(
+                    path.rsplit_once('.').map(|(_, extension)| extension),
+                    Some("ts" | "tsx" | "mts" | "cts")
+                ) =>
+            {
+                let reason = if excluded {
+                    "EXCLUDE_MATCH"
+                } else {
+                    "INCLUDE_MISS"
+                };
+                candidates.push(json!({"relPath":path,"language":"unknown","selectionDecision":"excluded","analysisOutcome":"not_applicable","reason":reason}));
             }
             _ => return Err(io::Error::other("unsupported SQL discovery candidate")),
         }

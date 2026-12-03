@@ -431,8 +431,10 @@ pub(crate) fn build(capture: Capture) -> Result<Value, Failure> {
                     "selectionReasons": [reason], "analysisReasons": [reason]
                 }));
             }
-            ("markdown", "excluded", "INCLUDE_MISS" | "EXCLUDE_MATCH")
+            ("markdown" | "unknown", "excluded", "INCLUDE_MISS" | "EXCLUDE_MATCH")
                 if v2
+                    && (language == "markdown"
+                        || cfg!(all(unix, feature = "extended-clean-v2-discovery")))
                     && candidate["analysisOutcome"] == "not_applicable"
                     && !sources.contains_key(path) =>
             {
