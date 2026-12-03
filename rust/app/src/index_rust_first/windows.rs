@@ -257,7 +257,7 @@ mod tests {
     #[test]
     fn ordinary_first_record_retains_config_and_sources_at_both_publications()
     -> Result<(), Box<dyn std::error::Error>> {
-        let temp = tempfile::tempdir()?;
+        let temp = tempfile::tempdir_in(std::env::current_dir()?)?;
         let root = temp.path().join("fixture");
         let workspace = root.join(".semctx");
         fs::create_dir_all(&workspace)?;
