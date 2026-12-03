@@ -193,6 +193,38 @@ try {
   console.log("editor configuration first index: unchanged analysis and graph; exact Bun JSON, SQLite rows, 10 metadata values and FRESH status");
 
   renameSync(dbPath,join(root,"editor-configuration-index.db"));
+  mkdirSync(join(fixture,"media"));
+  writeFileSync(join(fixture,"media/logo.jpg"),Uint8Array.of(0xff,0xd8,0xff,0xd9));
+  succeeds([git,"add","-f","--","media/logo.jpg"],fixture);
+  succeeds([...commit,"add ordinary binary asset"],fixture);
+  const asset=compareFirstIndex(join(root,"reference-binary-asset.db"));
+  assert.equal(asset.freshnessSeal.analysisInputHash,editorConfig.freshnessSeal.analysisInputHash);
+  assert.equal(asset.freshnessSeal.repositoryGraphHash,editorConfig.freshnessSeal.repositoryGraphHash);
+  console.log("ordinary JPEG inventory: unchanged analysis and graph; exact Bun JSON, SQLite rows, 10 metadata values and FRESH status");
+  renameSync(dbPath,join(root,"binary-asset-index.db"));
+  const assetPath=join(fixture,"media/logo.jpg");
+  const assetBytes=readFileSync(assetPath);
+  const changedAsset=Buffer.from(assetBytes);
+  changedAsset[changedAsset.length-1]^=1;
+  function refusesAsset(reason) {
+    const before=inventory();
+    const refused=preview();
+    assert.equal(refused.code,1);
+    assert.equal(refused.out,"");
+    assert.match(refused.err,reason);
+    assert.deepEqual(inventory(),before);
+    assert.deepEqual(readdirSync(join(fixture,".semctx")),["config.json"]);
+  }
+  writeFileSync(assetPath,changedAsset);
+  refusesAsset(/tracked content differs from the observed Git diff|CRLF bytes differ from the indexed Git blob/u);
+  rmSync(assetPath);
+  symlinkSync("../readme.md",assetPath);
+  refusesAsset(/tracked file type or mode differs from the index/u);
+  rmSync(assetPath);
+  writeFileSync(assetPath,assetBytes);
+  assert.deepEqual(run([git,"--no-optional-locks","status","--porcelain"],fixture),{code:0,out:"",err:""});
+
+
   const packagePath=join(fixture,"package.json");
   const originalPackage=JSON.parse(files["package.json"]);
   const descriptivePackage={...originalPackage,description:"A cart utility.",license:"MIT",keywords:["cart","utility"]};

@@ -131,9 +131,31 @@ fn inventory(listing: &[u8], index: bool) -> io::Result<BTreeMap<String, Blob>> 
     Ok(result)
 }
 
+#[derive(PartialEq, Eq)]
+enum CapturedFile {
+    Text(String),
+    Binary(Vec<u8>),
+}
+
+impl CapturedFile {
+    fn as_bytes(&self) -> &[u8] {
+        match self {
+            Self::Text(text) => text.as_bytes(),
+            Self::Binary(bytes) => bytes,
+        }
+    }
+
+    fn as_text(&self) -> Option<&str> {
+        match self {
+            Self::Text(text) => Some(text),
+            Self::Binary(_) => None,
+        }
+    }
+}
+
 struct Capture<'a> {
     tracked: &'a BTreeMap<String, Blob>,
-    files: BTreeMap<String, String>,
+    files: BTreeMap<String, CapturedFile>,
     expected_dirs: BTreeSet<String>,
     budget: usize,
 }
@@ -179,8 +201,12 @@ impl Capture<'_> {
                     .budget
                     .checked_sub(bytes.len())
                     .ok_or_else(|| io::Error::other("repository byte budget exhausted"))?;
-                self.files
-                    .insert(path, String::from_utf8(bytes).map_err(io::Error::other)?);
+                let content = if unix_binary_asset(&path) {
+                    CapturedFile::Binary(bytes)
+                } else {
+                    CapturedFile::Text(String::from_utf8(bytes).map_err(io::Error::other)?)
+                };
+                self.files.insert(path, content);
             }
         }
         Ok(())
@@ -199,8 +225,12 @@ fn unix_root_document(path: &str) -> bool {
     cfg!(unix) && matches!(path, "AGENTS.md" | "readme.md")
 }
 
+fn unix_binary_asset(path: &str) -> bool {
+    cfg!(unix) && path.ends_with(".jpg")
+}
+
 fn unix_inventory_only(path: &str) -> bool {
-    cfg!(unix) && path == ".editorconfig"
+    (cfg!(unix) && path == ".editorconfig") || unix_binary_asset(path)
 }
 
 fn permits_input(path: &str) -> bool {
@@ -300,11 +330,11 @@ pub(crate) fn verified_config(root: &Path) -> Result<(Value, String), Box<dyn st
 }
 
 fn check_inputs(
-    files: &BTreeMap<String, String>,
+    files: &BTreeMap<String, CapturedFile>,
     config: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
     check_config(config)?;
-    if let Some(package) = files.get("package.json") {
+    if let Some(package) = files.get("package.json").and_then(CapturedFile::as_text) {
         let value: Value = serde_json::from_str(package)?;
         let object = value.as_object().ok_or("expected package object")?;
         require(
@@ -321,7 +351,7 @@ fn check_inputs(
             "package manifest unsupported by bounded TS resolver",
         )?;
     }
-    if let Some(config) = files.get("tsconfig.json") {
+    if let Some(config) = files.get("tsconfig.json").and_then(CapturedFile::as_text) {
         let value: Value = serde_json::from_str(config)?;
         let object = value
             .as_object()
@@ -352,6 +382,7 @@ fn check_inputs(
                     let inherited: Value = serde_json::from_str(
                         files
                             .get(path)
+                            .and_then(CapturedFile::as_text)
                             .ok_or("TypeScript base configuration is not retained")?,
                     )?;
                     let inherited = inherited
@@ -521,15 +552,20 @@ pub fn observe(
     for (path, content) in capture.files {
         let absolute = coordinate(&path);
         inventory.push(absolute.clone());
-        if unix_inventory_only(&path) {
-            inventory_only.insert(
-                absolute,
-                format!("{:x}", Sha256::digest(content.as_bytes())),
-            );
-        } else if path.ends_with(".ts") {
-            files.push(json!({"absPath":absolute, "relPath":path, "content":content}));
-        } else {
-            other.insert(absolute, content);
+        match content {
+            CapturedFile::Text(content) if !unix_inventory_only(&path) => {
+                if path.ends_with(".ts") {
+                    files.push(json!({"absPath":absolute, "relPath":path, "content":content}));
+                } else {
+                    other.insert(absolute, content);
+                }
+            }
+            content => {
+                inventory_only.insert(
+                    absolute,
+                    format!("{:x}", Sha256::digest(content.as_bytes())),
+                );
+            }
         }
     }
     let config_path = coordinate(".semctx/config.json");

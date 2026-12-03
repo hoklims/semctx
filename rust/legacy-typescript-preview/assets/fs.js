@@ -6,7 +6,7 @@ for (const [k,v] of Object.entries({...globalThis.fixtureInput.libraries, ...glo
 const inventoryOnly = new Set(Object.keys(globalThis.fixtureInput.inventoryOnly));
 const repositoryFiles = new Set([...files.keys(), ...inventoryOnly]);
 const dirs = new Set();
-for (const path of files.keys()) {
+for (const path of repositoryFiles) {
   for (let d = dirname(path); !dirs.has(d); d = dirname(d)) dirs.add(d);
 }
 for (const path of globalThis.fixtureInput.opaqueDirectories) dirs.add(path);
