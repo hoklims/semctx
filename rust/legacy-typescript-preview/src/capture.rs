@@ -73,6 +73,7 @@ struct Blob {
 fn inventory(listing: &[u8], index: bool) -> io::Result<BTreeMap<String, Blob>> {
     let listing = std::str::from_utf8(listing).map_err(io::Error::other)?;
     let mut result = BTreeMap::new();
+    let mut root_spellings = BTreeMap::new();
     for row in listing.split_terminator('\0') {
         let (coordinates, path) = row
             .split_once('\t')
@@ -95,6 +96,7 @@ fn inventory(listing: &[u8], index: bool) -> io::Result<BTreeMap<String, Blob>> 
         )?;
         require(
             unix_root_document(path)
+                || (cfg!(unix) && path == "LICENSE")
                 || path.split('/').all(|part| {
                     !part.is_empty()
                         && !matches!(part, "." | "..")
@@ -106,6 +108,15 @@ fn inventory(listing: &[u8], index: bool) -> io::Result<BTreeMap<String, Blob>> 
                 }),
             format!("unsupported or case-ambiguous Git path: {path}"),
         )?;
+        if cfg!(unix) {
+            let name = path.split('/').next().unwrap_or(path);
+            require(
+                root_spellings
+                    .insert(name.to_ascii_lowercase(), name)
+                    .is_none_or(|retained| retained == name),
+                format!("case-colliding Git root path: {name}"),
+            )?;
+        }
         let oid = if index { middle } else { last };
         require(
             matches!(oid.len(), 40 | 64) && oid.bytes().all(|c| c.is_ascii_hexdigit()),
@@ -222,7 +233,7 @@ fn root_match(expected: &Path, observed: &str) -> io::Result<bool> {
 const CONFIG_SHA256: &str = "c55a8f1e38eaa8cc9f34f1c042749ca2c2991a51afc983f28b2ad0b93b6927f5";
 
 fn unix_root_document(path: &str) -> bool {
-    cfg!(unix) && matches!(path, "AGENTS.md" | "readme.md")
+    cfg!(unix) && matches!(path, "AGENTS.md" | "readme.md" | "README.md")
 }
 
 fn unix_binary_asset(path: &str) -> bool {
@@ -230,7 +241,7 @@ fn unix_binary_asset(path: &str) -> bool {
 }
 
 fn unix_inventory_only(path: &str) -> bool {
-    (cfg!(unix) && path == ".editorconfig") || unix_binary_asset(path)
+    (cfg!(unix) && matches!(path, ".editorconfig" | "LICENSE")) || unix_binary_asset(path)
 }
 
 fn permits_input(path: &str) -> bool {
@@ -595,4 +606,57 @@ pub fn observe(
         "files":files, "fixtureReads":other, "libraries":libraries, "opaqueDirectories":[coordinate(".git")],
         "capturedAt":captured_at, "repositoryInventory":inventory, "inventoryOnly":inventory_only
     }))?)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::{
+        io::Write,
+        process::{Command, Stdio},
+    };
+
+    fn git(root: &Path, args: &[&str], input: &[u8]) -> Vec<u8> {
+        let mut child = Command::new("git")
+            .current_dir(root)
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(input).unwrap();
+        let result = child.wait_with_output().unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        result.stdout
+    }
+
+    #[test]
+    fn refuses_case_collisions_in_an_actual_git_tree() {
+        let repo = tempfile::tempdir().unwrap();
+        let root = repo.path();
+        git(root, &["init", "-q"], b"");
+        let blob =
+            String::from_utf8(git(root, &["hash-object", "-w", "--stdin"], b"README")).unwrap();
+        let blob = blob.trim_end();
+        let upper = format!("100644 blob {blob}\tREADME.md\n");
+        let tree = String::from_utf8(git(root, &["mktree"], upper.as_bytes())).unwrap();
+        let exact = git(root, &["ls-tree", "-r", "-z", tree.trim_end()], b"");
+        assert_eq!(
+            inventory(&exact, false).unwrap().keys().next().unwrap(),
+            "README.md"
+        );
+
+        let both = format!("{upper}100644 blob {blob}\treadme.md\n");
+        let tree = String::from_utf8(git(root, &["mktree"], both.as_bytes())).unwrap();
+        let exact = git(root, &["ls-tree", "-r", "-z", tree.trim_end()], b"");
+        assert_eq!(
+            inventory(&exact, false).err().unwrap().to_string(),
+            "case-colliding Git root path: readme.md"
+        );
+    }
 }

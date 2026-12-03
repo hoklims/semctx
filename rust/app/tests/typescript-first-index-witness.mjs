@@ -179,16 +179,28 @@ try {
   console.log("root documents first index: 2 document nodes; exact Bun JSON, SQLite rows, 10 metadata values and FRESH status");
 
   renameSync(dbPath,join(root,"root-documents-index.db"));
+  succeeds([git,"mv","--","readme.md","readme-tmp.md"],fixture);
+  succeeds([git,"mv","--","readme-tmp.md","README.md"],fixture);
+  writeFileSync(join(fixture,"LICENSE"),"Fixture license text.\n");
+  succeeds([git,"add","-f","--","LICENSE"],fixture);
+  succeeds([...commit,"add ordinary uppercase root documents"],fixture);
+  const uppercase=compareFirstIndex(join(root,"reference-uppercase-root-documents.db"));
+  assert.equal(uppercase.nodeKinds.document,2);
+  assert(readDatabase(dbPath).rows.nodes.some(node=>node.id==="doc:README.md"));
+  assert(!readDatabase(dbPath).rows.nodes.some(node=>node.id==="doc:LICENSE"));
+  console.log("uppercase root paths: exact README.md document, inventory-only LICENSE, Bun SQLite parity and no unexpected effects");
+  renameSync(dbPath,join(root,"uppercase-root-documents-index.db"));
+
   writeFileSync(join(fixture,".editorconfig"),"root = true\n[*]\nindent_style = space\n");
   succeeds([git,"add","-f","--",".editorconfig"],fixture);
   succeeds([...commit,"add ordinary editor configuration"],fixture);
   const editorConfig=compareFirstIndex(join(root,"reference-editor-config.db"));
   for (const key of ["nodes","edges","evidence","claims","nodeKinds"]) {
-    assert.deepEqual(editorConfig[key],documents[key],key);
+    assert.deepEqual(editorConfig[key],uppercase[key],key);
   }
-  assert.notEqual(editorConfig.freshnessSeal.headAtCapture,documents.freshnessSeal.headAtCapture);
+  assert.notEqual(editorConfig.freshnessSeal.headAtCapture,uppercase.freshnessSeal.headAtCapture);
   for (const key of ["analysisInputHash","repositoryGraphHash"]) {
-    assert.equal(editorConfig.freshnessSeal[key],documents.freshnessSeal[key],key);
+    assert.equal(editorConfig.freshnessSeal[key],uppercase.freshnessSeal[key],key);
   }
   console.log("editor configuration first index: unchanged analysis and graph; exact Bun JSON, SQLite rows, 10 metadata values and FRESH status");
 
@@ -218,7 +230,7 @@ try {
   writeFileSync(assetPath,changedAsset);
   refusesAsset(/tracked content differs from the observed Git diff|CRLF bytes differ from the indexed Git blob/u);
   rmSync(assetPath);
-  symlinkSync("../readme.md",assetPath);
+  symlinkSync("../README.md",assetPath);
   refusesAsset(/tracked file type or mode differs from the index/u);
   rmSync(assetPath);
   writeFileSync(assetPath,assetBytes);
