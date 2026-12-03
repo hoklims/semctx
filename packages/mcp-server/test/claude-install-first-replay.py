@@ -106,21 +106,25 @@ def inspect_effects(options, profile, expected_head, case):
 
 
 def install(options, git, work, engine, case):
-    root, profile = work / "root", work / "profile"
-    for path in (root, profile, work / "bin", work / "home", work / "tmp"):
+    profile = work / "profile"
+    root = options.disabled_checkout if case == "project-disabled" else options.checkout
+    for path in (profile, work / "bin", work / "home", work / "tmp"):
         path.mkdir()
-    git_root = git.parent.parent
-    assert (git_root / "libexec/git-core/git-submodule").is_file()
-    assert (git_root / "share/git-core/templates").is_dir()
     env = {
         "PATH": f"{work}/bin:/usr/bin:/bin", "HOME": str(work / "home"),
         "CLAUDE_CONFIG_DIR": str(profile), "TMPDIR": str(work / "tmp"), "NO_COLOR": "1",
         "GIT_CONFIG_GLOBAL": str(work / "gitconfig"), "GIT_CONFIG_NOSYSTEM": "1",
         "GIT_ALLOW_PROTOCOL": "file", "GIT_TERMINAL_PROMPT": "0",
-        "GIT_EXEC_PATH": str(git_root / "libexec/git-core"),
-        "GIT_TEMPLATE_DIR": str(git_root / "share/git-core/templates"),
     }
-    good([git, "init", "-q", root], work, env)
+    if root is None:
+        root = work / "root"
+        root.mkdir()
+        git_root = git.parent.parent
+        assert (git_root / "libexec/git-core/git-submodule").is_file()
+        assert (git_root / "share/git-core/templates").is_dir()
+        env.update(GIT_EXEC_PATH=str(git_root / "libexec/git-core"),
+                   GIT_TEMPLATE_DIR=str(git_root / "share/git-core/templates"))
+        good([git, "init", "-q", root], work, env)
     (work / "bin/git").symlink_to(git)
     if case != "missing":
         (work / "bin/claude").symlink_to(options.claude)
@@ -135,8 +139,13 @@ def install(options, git, work, engine, case):
     if case == "malformed-settings":
         (profile / "settings.json").write_text("{\n")
     if case == "project-disabled":
-        (root / ".claude").mkdir()
-        (root / ".claude/settings.local.json").write_text(json.dumps({"enabledPlugins": {PLUGIN_ID: False}}))
+        local = root / ".claude/settings.local.json"
+        disabled = {"enabledPlugins": {PLUGIN_ID: False}}
+        if options.disabled_checkout is None:
+            local.parent.mkdir()
+            local.write_text(json.dumps(disabled))
+        else:
+            assert json.loads(local.read_bytes()) == disabled
     if case == "conflict":
         directory = work / "directory-marketplace"
         (directory / MARKETPLACE).parent.mkdir(parents=True)
@@ -171,26 +180,46 @@ def install(options, git, work, engine, case):
 def main():
     if not __debug__:
         raise RuntimeError("run the first installation witness with Python assertions enabled")
-    assert (platform.system(), platform.machine()) == ("Darwin", "arm64")
+    system = platform.system()
+    assert (system, platform.machine()) in {("Darwin", "arm64"), ("Linux", "aarch64")}
+    linux = system == "Linux"
     parser = argparse.ArgumentParser()
     parser.add_argument("engine", choices=("reference", "candidate", "compare"))
     parser.add_argument("case", choices=(*CASES, "all"))
-    for name in ("bun", "claude", "candidate", "stable", "native-payload", "source"):
-        parser.add_argument("--" + name, required=True, type=lambda path: Path(path).resolve(strict=True))
+    for name in ("bun", "claude", "candidate", "stable", "native-payload", "source",
+                 "checkout", "disabled-checkout"):
+        parser.add_argument("--" + name, required=name in ("claude", "stable", "native-payload"),
+                            type=lambda path: Path(path).resolve(strict=True))
     for name in ("bun-sha", "candidate-sha", "claude-sha", "payload-sha"):
-        parser.add_argument("--" + name, required=True)
+        parser.add_argument("--" + name, required=name in ("claude-sha", "payload-sha"))
     options = parser.parse_args()
+    if linux:
+        assert options.checkout and options.disabled_checkout and options.checkout != options.disabled_checkout
+        assert options.engine in ("reference", "candidate")
+        if options.engine == "reference":
+            assert options.bun and options.bun_sha and options.source
+            assert not options.candidate and not options.candidate_sha
+        else:
+            assert options.candidate and options.candidate_sha
+            assert not any((options.bun, options.bun_sha, options.source))
+            assert not Path("/reference-bun").exists() and not Path("/source").exists()
+        git = Path("/usr/bin/git")
+    else:
+        assert options.checkout is None and options.disabled_checkout is None
+        assert options.bun and options.bun_sha and options.source
+        assert options.candidate and options.candidate_sha
+        git = Path(subprocess.check_output(["/usr/bin/xcrun", "--no-cache", "--find", "git"], text=True).strip())
     for path, sha in ((options.bun, options.bun_sha), (options.claude, options.claude_sha),
                       (options.candidate, options.candidate_sha), (options.native_payload, options.payload_sha)):
-        assert path.is_file() and digest(path) == sha
-    git = Path(subprocess.check_output(["/usr/bin/xcrun", "--no-cache", "--find", "git"], text=True).strip())
+        if path is not None:
+            assert path.is_file() and digest(path) == sha
     assert good([git, "-C", options.stable, "rev-parse", "refs/heads/stable"], options.stable,
                 {"PATH": "/usr/bin:/bin"}).decode().strip() == STABLE
     results = {}
     for case in CASES if options.case == "all" else (options.case,):
         outcomes = []
         for engine in ("reference", "candidate") if options.engine == "compare" else (options.engine,):
-            with tempfile.TemporaryDirectory(prefix="semctx-claude-install-", dir="/private/tmp") as temporary:
+            with tempfile.TemporaryDirectory(prefix="semctx-claude-install-", dir="/tmp" if linux else "/private/tmp") as temporary:
                 outcomes.append(install(options, git, Path(temporary), engine, case))
         assert outcomes[0] == outcomes[-1], (case, outcomes)
         results[case] = outcomes[0]

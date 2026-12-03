@@ -1848,7 +1848,7 @@ jobs:
           test "$(uname -m)" = aarch64
           test "$(ls /sys/class/net)" = lo
           cargo build --locked --offline --jobs 2 --manifest-path /source/rust/app/Cargo.toml \
-            --features codex-first-install-proof --bin semctx
+            --features codex-first-install-proof,claude-first-install-proof --bin semctx
           install -m755 /scratch/target/debug/semctx /output/semctx
           COMPILE
           payload_sha=$(sha256sum "$proof/semctx-mcp" | cut -d' ' -f1)
@@ -1880,6 +1880,54 @@ jobs:
           printf 'head=%s\nstable=%s\nselectorLockSha256=%s\ncandidateSha256=%s\npayloadSha256=%s\nbunSha256=%s\ncodexSha256=%s\n' \
             "$(cat "$input/commit")" "$stable" "$(cat "$input/lock-sha256")" \
             "$candidate_sha" "$payload_sha" "$bun_sha" "$codex_sha" > "$evidence/codex-first-inputs.txt"
+
+      - name: Replay private first Claude installation on ARM64
+        run: |
+          set -euo pipefail
+          proof="$RUNNER_TEMP/semctx-codex-first-linux"
+          input="$RUNNER_TEMP/semctx-plugin-input"
+          evidence="$RUNNER_TEMP/semctx-plugin-receipts"
+          image='rust@sha256:7a5c6db0baa0e43a98d399abde801eab592df26b7fa6314897c9c8c451ee82f8'
+          stable=35e6c4198851efa5288a25452c78bbfb7f1da1c0
+          bun_sha=029ece746ac9f970c76d8f48bdd1b1d0c52f3636b74d19f546f5e7c1165c0abe
+          claude_sha=ba53130acbda3ddb00b3dd5641f11733867f5d837a258b7e6ccef4927cc1a509
+          bun="$proof/reference/package/bin/bun"
+          test "$(git -C "$proof/stable.git" rev-parse refs/heads/stable)" = "$stable"
+          cp packages/mcp-server/test/claude-install-first-replay.py "$proof/witness/"
+          git init -q "$proof/disabled-checkout"
+          mkdir "$proof/disabled-checkout/.claude"
+          printf '%s\n' '{"enabledPlugins":{"semctx@semctx-stable":false}}' \
+            > "$proof/disabled-checkout/.claude/settings.local.json"
+          payload_sha=$(sha256sum "$proof/semctx-mcp" | cut -d' ' -f1)
+          candidate_sha=$(sha256sum "$proof/candidate/semctx" | cut -d' ' -f1)
+          host=(--rm --pull never --platform linux/arm64 --read-only --user "$(id -u):$(id -g)")
+          for mode in reference candidate; do
+            mounts=(-v "$GITHUB_WORKSPACE:/source:ro" -v "$bun:/reference-bun:ro")
+            if [ "$mode" = candidate ]; then
+              mounts=(-v "$proof/candidate:/candidate:ro")
+            fi
+            docker run "${host[@]}" --network none --tmpfs /tmp:exec,size=220m,mode=1777 --tmpfs /hosts:exec,size=300m,mode=1777 \
+              "${mounts[@]}" -v "$proof/checkout:/readonly-root:ro" -v "$proof/disabled-checkout:/disabled-root:ro" \
+              -v "$proof/stable.git:/stable:ro" -v "$proof/witness:/witness:ro" \
+              -v "$proof/semctx-mcp:/native-payload:ro" -v "$input/claude.tgz:/claude.tgz:ro" \
+              -e MODE="$mode" -e CLAUDE_SHA="$claude_sha" -e BUN_SHA="$bun_sha" \
+              -e PAYLOAD_SHA="$payload_sha" -e CANDIDATE_SHA="$candidate_sha" "$image" bash -se > "$proof/claude-$mode.json" <<'REPLAY'
+          set -euo pipefail
+          tar -xzf /claude.tgz -C /hosts package/claude
+          command=(--source /source --bun /reference-bun --bun-sha "$BUN_SHA")
+          if [ "$MODE" = candidate ]; then
+            command=(--candidate /candidate/semctx --candidate-sha "$CANDIDATE_SHA")
+          fi
+          python3 -I /witness/claude-install-first-replay.py "$MODE" all --checkout /readonly-root \
+            --disabled-checkout /disabled-root --stable /stable --claude /hosts/package/claude --claude-sha "$CLAUDE_SHA" \
+            --native-payload /native-payload --payload-sha "$PAYLOAD_SHA" "${command[@]}"
+          REPLAY
+          done
+          cmp "$proof/claude-reference.json" "$proof/claude-candidate.json"
+          cp "$proof/claude-candidate.json" "$evidence/claude-first-install.json"
+          printf 'head=%s\nstable=%s\nselectorLockSha256=%s\ncandidateSha256=%s\npayloadSha256=%s\nbunSha256=%s\nclaudeSha256=%s\n' \
+            "$(cat "$input/commit")" "$stable" "$(cat "$input/lock-sha256")" \
+            "$candidate_sha" "$payload_sha" "$bun_sha" "$claude_sha" > "$evidence/claude-first-inputs.txt"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: ${{ !cancelled() }}

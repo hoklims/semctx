@@ -1,6 +1,12 @@
-#[cfg(all(target_os = "macos", feature = "claude-first-install-proof"))]
+#[cfg(all(
+    any(target_os = "macos", all(target_os = "linux", target_arch = "aarch64")),
+    feature = "claude-first-install-proof"
+))]
 mod claude_first;
-#[cfg(all(target_os = "macos", feature = "claude-first-install-proof"))]
+#[cfg(all(
+    any(target_os = "macos", all(target_os = "linux", target_arch = "aarch64")),
+    feature = "claude-first-install-proof"
+))]
 mod claude_first_observation;
 #[cfg(all(
     any(target_os = "macos", target_os = "linux"),
@@ -18,7 +24,10 @@ mod codex_first_cli;
 ))]
 mod codex_first_observation;
 #[cfg(any(
-    all(target_os = "macos", feature = "claude-first-install-proof"),
+    all(
+        any(target_os = "macos", all(target_os = "linux", target_arch = "aarch64")),
+        feature = "claude-first-install-proof"
+    ),
     all(
         any(target_os = "macos", target_os = "linux"),
         feature = "codex-first-install-proof"
@@ -56,7 +65,10 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     let json_output = parsed.flag_bool("json");
     let claude_text = !json_output
         && cfg!(all(
-            target_os = "macos",
+            any(
+                target_os = "macos",
+                all(target_os = "linux", target_arch = "aarch64")
+            ),
             feature = "claude-first-install-proof"
         ))
         && skip_setup
@@ -118,7 +130,10 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
         if selection == "codex" && skip_setup && !absent_on_path(&paths, "codex")? {
             return codex_first_cli::run(&root, &paths, workspace, version, dry_run);
         }
-        #[cfg(all(target_os = "macos", feature = "claude-first-install-proof"))]
+        #[cfg(all(
+            any(target_os = "macos", all(target_os = "linux", target_arch = "aarch64")),
+            feature = "claude-first-install-proof"
+        ))]
         if selection == "claude" && skip_setup && !absent_on_path(&paths, "claude")? {
             return claude_first::run(&root, &paths, workspace, version, dry_run, json_output);
         }
@@ -132,7 +147,10 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
         workspace
     };
     let report = missing_hosts(workspace, version, selection, dry_run, requested);
-    #[cfg(all(target_os = "macos", feature = "claude-first-install-proof"))]
+    #[cfg(all(
+        any(target_os = "macos", all(target_os = "linux", target_arch = "aarch64")),
+        feature = "claude-first-install-proof"
+    ))]
     if claude_text {
         claude_first::render_text(&report);
         return Some(1);

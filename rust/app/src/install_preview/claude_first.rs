@@ -39,7 +39,11 @@ pub(super) fn run(
     let profile = PathBuf::from(std::env::var_os("CLAUDE_CONFIG_DIR")?);
     let temporary = PathBuf::from(std::env::var_os("TMPDIR")?);
     let group = home.parent()?;
-    let allowed_root = Path::new("/private/tmp");
+    let allowed_root = if cfg!(target_os = "macos") {
+        Path::new("/private/tmp")
+    } else {
+        Path::new("/tmp")
+    };
     if group == allowed_root
         || !group.starts_with(allowed_root)
         || profile.parent()? != group
