@@ -918,6 +918,22 @@ jobs:
           installed="$consumer/node_modules/semctx-private-legacy-typescript-record/semctx.exe"
           cmp "$installed" "$preview/semctx.exe"
           bun rust/legacy-typescript-preview/tests/windows-pinned-first-record-witness.mjs "$installed" "$fixture" --ordinary "$explicit"
+      - name: Observe the resolved TypeScript corpus with private native V8
+        id: v8_windows_observer
+        if: matrix.preview == 'legacy-typescript'
+        shell: pwsh
+        run: |
+          $probe = Join-Path $env:GITHUB_WORKSPACE 'rust/legacy-typescript-preview/tests/native-v8-windows/run-hosted.ps1'
+          $frozen = Join-Path $env:RUNNER_TEMP 'semctx-windows-typescript-observation-input'
+          $attempt = Join-Path $env:RUNNER_TEMP 'semctx-native-v8-windows'
+          & $probe -Checkout $env:GITHUB_WORKSPACE -FrozenInputs $frozen -Attempt $attempt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: ${{ !cancelled() && steps.v8_windows_observer.outcome != '' && steps.v8_windows_observer.outcome != 'skipped' }}
+        with:
+          name: native-v8-windows-diagnostic-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/semctx-native-v8-windows/evidence/
+          if-no-files-found: warn
+          retention-days: 1
       - name: Compare plugin status and install dry-run JSON for absent hosts with Bun
         if: matrix.preview == 'plugin-status'
         run: cargo test --locked --manifest-path rust/app/Cargo.toml --features native-only --test plugin_status_windows_cli --test install_preview_windows_cli

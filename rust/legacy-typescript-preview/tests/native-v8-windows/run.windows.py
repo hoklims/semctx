@@ -1,0 +1,113 @@
+from pathlib import Path
+import hashlib, json, os, stat, struct, subprocess, sys, tempfile, time
+
+assert os.name == 'nt'
+scratch = Path(__file__).resolve().parent
+checkout, frozen, fixture, compiler, bun, git, exe, evidence, assets = [Path(argument).resolve(strict=True) for argument in sys.argv[1:]]
+assert fixture.drive and fixture.is_dir() and not str(fixture).startswith(chr(92))
+assert evidence.is_dir() and not (evidence/'receipt.json').exists()
+assert not (evidence/'bun.stdout').exists() and not (evidence/'native.stdout').exists()
+assert not (fixture/'node_modules').exists()
+
+def digest(content):
+    return hashlib.sha256(content).hexdigest()
+
+def stage(name, argv, *, cwd, stdin=None, env=None, timeout=60, expected=0, keep_output=True):
+    start=time.monotonic()
+    proc=subprocess.run([str(x) for x in argv],cwd=cwd,input=stdin,env=env,capture_output=True,timeout=timeout)
+    wall=time.monotonic()-start
+    if keep_output: (evidence/(name+'.stdout')).write_bytes(proc.stdout)
+    (evidence/(name+'.stderr')).write_bytes(proc.stderr)
+    (evidence/(name+'.exit')).write_text(str(proc.returncode)+'\n')
+    assert proc.returncode==expected,(name,proc.returncode,proc.stderr[:500])
+    return proc,wall
+
+def snapshot(root):
+    entries={}
+    total=0
+    pending=[root]
+    while pending:
+        path=pending.pop()
+        assert len(entries)<4096
+        metadata=path.lstat()
+        assert not getattr(metadata,'st_file_attributes',0)&0x400, path
+        value=metadata.st_mode
+        if stat.S_ISREG(metadata.st_mode):
+            total+=metadata.st_size
+            assert total<16*1024*1024, path
+            value=(metadata.st_mode,digest(path.read_bytes()))
+        else:
+            assert stat.S_ISDIR(metadata.st_mode), path
+            pending.extend(path.iterdir())
+        entries[path.relative_to(root).as_posix()]=value
+    return entries
+
+expected_compiler='3ae902c92cc44dace175c0e69e13a4b0899f6983c6121d76b9ab8dd5795e7675'
+assert digest(compiler.read_bytes())==expected_compiler
+assert digest((frozen/'typescript.js').read_bytes())==expected_compiler
+assert digest((frozen/'analyzer.js').read_bytes())=='c14b03e425121a6b237b270720a589161d3b7cbe01783e12aa0ad5a9a8f0477d'
+assert digest((frozen/'sdk.json').read_bytes())=='93ed51ef63177ec3469656890b6d8788280dd5022473db4a86c53d95e3d21fdc'
+payload=exe.read_bytes()
+assert payload[:2]==b'MZ'
+offset=struct.unpack_from('<I',payload,60)[0]
+assert payload[offset:offset+4]==b'PE\x00\x00' and struct.unpack_from('<H',payload,offset+4)[0]==0x8664
+binary_digest=digest(payload)
+del payload
+overlay_pin=digest((scratch/'inventory.json').read_bytes().rstrip(b'\n'))
+timestamp='2026-12-03T14:51:28.238Z'
+before=snapshot(fixture)
+env=dict(os.environ,BUN_RUNTIME_TRANSPILER_CACHE_PATH='0',SEMCTX_REFERENCE_ROOT=str(checkout),
+         SEMCTX_REFERENCE_COMPILER=str(compiler),SEMCTX_TS_OVERLAY_REALPATH='1',SEMCTX_FIXTURE_GIT=str(git))
+declarations,_=stage('vendor-bun',[sys.executable,scratch/'overlay.py','--declarations'],cwd=scratch,env=env,keep_output=False)
+ref,reference_time=stage('bun',[bun,'--no-install','--preload',scratch/'virtual-system.windows.ts',
+                              scratch/'reference.windows.ts',fixture,timestamp],cwd=fixture,stdin=declarations.stdout,env=env)
+assert snapshot(fixture)==before
+ref_trace=json.loads(ref.stderr)
+expected_reads=json.loads((scratch/'expected-read-paths.json').read_text())
+assert ref_trace['version']=='5.9.3' and ref_trace['unsupported']==[] and len(expected_reads)==463
+assert ref_trace['accessed']==expected_reads
+overlay,_=stage('vendor-rust',[sys.executable,scratch/'overlay.py','--rust'],cwd=scratch,env=env,keep_output=False)
+capture,_=stage('closed-capture',[sys.executable,scratch/'fixture.windows.py',fixture,checkout,frozen],
+                cwd=scratch,stdin=overlay.stdout,env=env,keep_output=False)
+with tempfile.TemporaryDirectory(dir=evidence) as directory:
+    work=Path(directory)
+    empty=work/'empty-path'
+    empty.mkdir()
+    temp=work/'temp'
+    temp.mkdir()
+    candidate_env={k:os.environ[k] for k in ('SystemRoot','SystemDrive') if k in os.environ}
+    assert 'SystemRoot' in candidate_env
+    candidate_env.update(PATH=str(empty),TEMP=str(temp),TMP=str(temp),SEMCTX_DIAGNOSTIC_ICU='1')
+    assert not list(empty.iterdir())
+    control,_=stage('locale-on',[exe,'--probe-locale'],cwd=work,env=candidate_env)
+    assert json.loads(control.stdout)=={'localeCompare':-1}
+    without_icu={**candidate_env,'SEMCTX_DIAGNOSTIC_ICU':'0'}
+    refusal,_=stage('locale-off',[exe,'--probe-locale'],cwd=work,env=without_icu,expected=1)
+    assert b'Icu error' in refusal.stdout + refusal.stderr
+    modified=json.loads(capture.stdout)
+    key="node_modules/@sindresorhus/tsconfig/tsconfig.json"
+    original=modified['overlay']['contents'][key]
+    assert original
+    modified['overlay']['contents'][key]=('#' if original[0]!='#' else '*')+original[1:]
+    invalid,_=stage('altered-content',[exe,assets,overlay_pin,fixture,frozen],cwd=work,
+                    stdin=json.dumps(modified,separators=(',',':'),ensure_ascii=False).encode(),env=candidate_env,expected=1)
+    assert not invalid.stdout and b'wrong dependency content' in invalid.stderr
+    del modified
+    native,wall=stage('native',[exe,assets,overlay_pin,fixture,frozen],cwd=work,
+                     stdin=capture.stdout,env=candidate_env)
+    assert sorted(x.name for x in work.iterdir())==['empty-path','temp']
+    assert snapshot(fixture)==before
+    assert native.stdout==ref.stdout
+    native_trace=json.loads(native.stderr)
+    assert native_trace['engine']=='12.4.254.13'
+    assert native_trace['reads']==ref_trace['accessed']
+    assert not list(empty.iterdir()) and not list(temp.iterdir())
+
+receipt={
+ 'platform':'Windows x64','engine':native_trace['engine'],'compiler':'5.9.3','readPaths':len(native_trace['reads']),
+ 'nativeStdoutSha256':digest(native.stdout),'referenceStdoutSha256':digest(ref.stdout),
+ 'sourceDigest':overlay_pin,'peSha256':binary_digest,'emptyPath':True,'byteParity':True,'fixtureMutations':False,
+ 'nativeWallSeconds':wall,'referenceWallSeconds':reference_time,'runtimeElapsedMs':native_trace['elapsedMs']
+}
+(evidence/'receipt.json').write_text(json.dumps(receipt,indent=2)+'\n')
+print(json.dumps(receipt))
