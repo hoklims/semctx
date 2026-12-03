@@ -1136,6 +1136,22 @@ jobs:
           cargo test --locked --manifest-path rust/app/Cargo.toml --features sql-v2-windows-first-record-proof --target x86_64-pc-windows-msvc --bin semctx --test windows_sql_v2_first_record windows_sql_v2 -- --nocapture
           cargo test --locked --manifest-path rust/app/Cargo.toml --features sql-v2-windows-ordinary-first-record-preview --target x86_64-pc-windows-msvc --test windows_sql_v2_first_record windows_sql_v2_ordinary_first_record_matches_bun -- --nocapture
 
+      - name: Compare the npm-installed private Windows SQL v2 first record with Bun
+        if: matrix.preview == 'sql-v2-first-record'
+        run: |
+          set -euo pipefail
+          test "$RUNNER_OS/$RUNNER_ARCH" = Windows/X64
+          preview="$RUNNER_TEMP/semctx-windows-sql-v2-first-preview"
+          installed="$RUNNER_TEMP/semctx-windows-sql-v2-first-install"
+          bun scripts/build-native-preview-package.ts "$preview" --windows-sql-v2-first-record-preview
+          mkdir "$installed"
+          npm pack --offline --ignore-scripts --json --pack-destination "$installed" "$preview" > "$installed/npm-pack.json"
+          bun scripts/prepare-preview-consumer.ts native "$preview" "$installed"
+          (cd "$installed" && npm ci --offline --ignore-scripts --no-audit --no-fund)
+          binary="$installed/node_modules/semctx-native-preview-win32-x64/semctx.exe"
+          test -f "$binary"
+          bun rust/app/tests/sql-v2-first-record-witness.ts "$binary" --windows-ordinary-first-proof
+
       - name: Compare the private Windows feedback reader
         if: matrix.preview == 'feedback-read'
         run: |

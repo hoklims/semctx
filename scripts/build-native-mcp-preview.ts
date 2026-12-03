@@ -26,15 +26,19 @@ const reconcilePreview = nativeMcp && finalOption === "--reconcile-diff-preview"
 const continuationPreview = nativeMcp && finalOption === "--continuation-preview";
 const changeOpenPreview = nativeMcp && finalOption === "--change-open-preview";
 const productPreview = nativeMcp && finalOption === "--product-preview";
-const targetArgs = pinnedPython || reconcilePreview || continuationPreview || changeOpenPreview || productPreview ? extra.slice(0, -1) : extra;
+const windowsSqlV2Preview = nativeMcp && finalOption === "--windows-sql-v2-first-record-preview";
+const targetArgs = windowsSqlV2Preview || pinnedPython || reconcilePreview || continuationPreview || changeOpenPreview || productPreview ? extra.slice(0, -1) : extra;
 const target = nativeMcp && targetArgs.length === 2 && targetArgs[0] === "--target" ? targetArgs[1] : undefined;
 const nativeTarget = /^(?:x86_64|aarch64)(?:-apple-darwin|-pc-windows-msvc|-unknown-linux-gnu)$/;
 if (!requestedOutput || (targetArgs.length > 0 && !nativeTarget.test(target ?? ""))) {
-  throw new Error("usage: bun scripts/build-native-mcp-preview.ts [--hybrid-cli | --native-cli | --native] <new-directory> [--target rust-triple with --native] [--python-index-preview | --python-index-first-record-preview | --python-index-workspace-first-probe | --python-workspace-unflagged-preview | --reconcile-diff-preview | --continuation-preview | --change-open-preview | --product-preview with --native]");
+  throw new Error("usage: bun scripts/build-native-mcp-preview.ts [--hybrid-cli | --native-cli | --native] <new-directory> [--target rust-triple with --native] [--python-index-preview | --python-index-first-record-preview | --python-index-workspace-first-probe | --python-workspace-unflagged-preview | --reconcile-diff-preview | --continuation-preview | --change-open-preview | --product-preview | --windows-sql-v2-first-record-preview with --native]");
 }
 const windowsBuild = process.platform === "win32" || target?.endsWith("-windows-msvc");
 const windowsX64 = target === "x86_64-pc-windows-msvc"
   || (target === undefined && process.platform === "win32" && process.arch === "x64");
+if (windowsSqlV2Preview && !(process.platform === "win32" && process.arch === "x64" && windowsX64)) {
+  throw new Error("WINDOWS_SQL_V2_FIRST_RECORD_PREVIEW_UNSUPPORTED_PLATFORM");
+}
 if (continuationPreview && windowsBuild && !windowsX64) {
   throw new Error("CONTINUATION_PREVIEW_UNSUPPORTED_PLATFORM");
 }
@@ -62,7 +66,10 @@ const changeOpenFeature = changeOpenPreview ? "unix-mcp-change-open-proof" : und
 const feature = productPreview ? productPreviewFeatures : pythonFeature === "python-workspace-unflagged-preview"
   ? `${pythonFeature},sql-python-ordinary-record-preview`
   : pythonFeature ?? reconcileFeature ?? continuationFeatures ?? changeOpenFeature;
-const nativeFeatures = ["native-only", windowsX64 ? "windows-support-preview" : undefined, feature]
+const nativeFeatures = [
+  "native-only", windowsX64 ? "windows-support-preview" : undefined, feature,
+  windowsSqlV2Preview ? "sql-v2-windows-ordinary-first-record-preview" : undefined,
+]
   .filter(Boolean).join(",");
 const cargoFeatures = native ? ["--features", nativeFeatures] : hybridCli ? ["--features", "packaged-fallback"] : [];
 try {
