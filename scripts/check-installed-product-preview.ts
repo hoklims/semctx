@@ -47,7 +47,7 @@ const coordinate = `node_modules/${name}`;
 assert.deepEqual(Object.keys(lock.packages).sort(), ["", coordinate]);
 assert.deepEqual(lock.packages[coordinate], {version, resolved: "file:" + pack.filename, integrity});
 
-const packedManifest = Bun.spawnSync(["tar", "-xOf", archive, "package/package.json"]);
+const packedManifest = Bun.spawnSync(["tar", "-xOf", pack.filename, "package/package.json"], {cwd: consumer});
 assert.equal(packedManifest.exitCode, 0, packedManifest.stderr.toString());
 assert.deepEqual(packedManifest.stdout, builtManifest);
 const pkg = join(consumer, coordinate);
@@ -59,7 +59,7 @@ const semctx = memberPath("semctx");
 const mcp = memberPath("semctx-mcp");
 for (const name of ["semctx", "semctx-mcp"]) {
   const relative = "package/" + name + suffix;
-  const tar = Bun.spawn(["tar", "-xOf", archive, relative], {stdout: "pipe", stderr: "inherit"});
+  const tar = Bun.spawn(["tar", "-xOf", pack.filename, relative], {cwd: consumer, stdout: "pipe", stderr: "inherit"});
   const archived = new Bun.CryptoHasher("sha256");
   for await (const chunk of tar.stdout) archived.update(chunk);
   assert.equal(await tar.exited, 0, relative);
