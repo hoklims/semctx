@@ -249,17 +249,20 @@ fn index_and_record_workspace(
                 Err(error) => return refuse(&error.to_string()),
             };
             let rebuilt = if before.1.is_empty() {
-                rebuild_current_workspace_record(anchor, &before, record_time)
+                rebuild_current_workspace_record(anchor, &before, record_time).map(
+                    |(payload, prior)| (payload, prior, WorkspaceRebuildBaseline::HistoricalPass),
+                )
             } else {
-                rebuild_dirty_workspace_record(anchor, &before)
+                rebuild_dirty_workspace_record(anchor, &before, record_time)
             };
             return match rebuilt {
-                Ok((payload, prior)) => {
+                Ok((payload, prior, prior_kind)) => {
                     let verified = crate::verify_clean::replace_current_workspace_record(
                         anchor,
                         &before,
                         &payload["freshnessSeal"],
                         &prior,
+                        prior_kind,
                         revalidate_staged,
                     );
                     finish_recovery(root, payload, verified, json)
@@ -324,7 +327,15 @@ fn rebuild_current_workspace_record(
 fn rebuild_dirty_workspace_record(
     anchor: &FirstIndexWorkspace,
     before: &(Value, Vec<u8>),
-) -> Result<(Value, semctx_verification_state_native::PriorBaseline), Box<dyn Error>> {
+    clock: crate::index_read::PythonWorkspaceRecordTime,
+) -> Result<
+    (
+        Value,
+        semctx_verification_state_native::PriorBaseline,
+        WorkspaceRebuildBaseline,
+    ),
+    Box<dyn Error>,
+> {
     let root = anchor.root_path();
     let prior = semctx_verification_state_native::capture_baseline(root)?;
     let replacement = prepare_replacement_with(root, before, || {
@@ -333,9 +344,22 @@ fn rebuild_dirty_workspace_record(
     if replacement.observed.replacement_patch() != Some(&before.1) {
         return Err("workspace diff changed before rebuilding its recorded index".into());
     }
-    require_clean_preimage_index(root, &prior, &replacement)?;
+    #[cfg(not(feature = "python-workspace-unflagged-preview"))]
+    let _ = clock;
+    let prior_kind = WorkspaceRebuildBaseline::HistoricalPass;
+    #[cfg(feature = "python-workspace-unflagged-preview")]
+    let prior_kind = if matches!(
+        clock,
+        crate::index_read::PythonWorkspaceRecordTime::Verified
+    ) && serde_json::from_slice::<Value>(prior.bytes())?["verdict"] == "BLOCK"
+    {
+        WorkspaceRebuildBaseline::CurrentBlock
+    } else {
+        prior_kind
+    };
+    require_workspace_preimage_index(root, &prior, &replacement, prior_kind)?;
     let payload = replacement.publish(anchor, before, || prior.revalidate(root).is_ok())?;
-    Ok((payload, prior))
+    Ok((payload, prior, prior_kind))
 }
 
 #[cfg(all(windows, feature = "python-index-windows-first-record-proof"))]
@@ -675,15 +699,42 @@ fn require_clean_preimage_index(
     prior: &semctx_verification_state_native::PriorBaseline,
     candidate: &IndexReplacement,
 ) -> Result<(), Box<dyn Error>> {
+    require_workspace_preimage_index(
+        root,
+        prior,
+        candidate,
+        WorkspaceRebuildBaseline::HistoricalPass,
+    )
+}
+
+#[cfg(any(
+    all(unix, feature = "python-index-first-record-preview"),
+    all(windows, feature = "python-index-windows-first-record-proof")
+))]
+#[derive(Clone, Copy)]
+pub(crate) enum WorkspaceRebuildBaseline {
+    HistoricalPass,
+    #[cfg(all(unix, feature = "python-workspace-unflagged-preview"))]
+    CurrentBlock,
+}
+
+#[cfg(all(unix, feature = "python-index-first-record-preview"))]
+fn require_workspace_preimage_index(
+    root: &Path,
+    prior: &semctx_verification_state_native::PriorBaseline,
+    candidate: &IndexReplacement,
+    prior_kind: WorkspaceRebuildBaseline,
+) -> Result<(), Box<dyn Error>> {
     let tool_version = candidate.report["freshnessSeal"]["toolVersion"]
         .as_str()
         .ok_or("missing tool version")?;
-    validate_clean_preimage(
+    validate_clean_preimage_for(
         root,
         prior,
         &candidate.observed,
         &candidate.prior,
         tool_version,
+        prior_kind,
     )?;
     let replacement = candidate
         .observed
@@ -720,7 +771,7 @@ fn require_clean_preimage_index(
 }
 
 #[cfg(any(
-    all(unix, feature = "python-index-first-record-preview"),
+    all(unix, feature = "python-workspace-unflagged-preview"),
     all(windows, feature = "python-index-windows-first-record-proof")
 ))]
 fn validate_clean_preimage(
@@ -730,22 +781,61 @@ fn validate_clean_preimage(
     generation: &IndexGeneration,
     tool_version: &str,
 ) -> Result<Value, Box<dyn Error>> {
+    validate_clean_preimage_for(
+        root,
+        prior,
+        observed,
+        generation,
+        tool_version,
+        WorkspaceRebuildBaseline::HistoricalPass,
+    )
+}
+
+#[cfg(any(
+    all(unix, feature = "python-index-first-record-preview"),
+    all(windows, feature = "python-index-windows-first-record-proof")
+))]
+fn validate_clean_preimage_for(
+    root: &Path,
+    prior: &semctx_verification_state_native::PriorBaseline,
+    observed: &InputObservation,
+    generation: &IndexGeneration,
+    tool_version: &str,
+    prior_kind: WorkspaceRebuildBaseline,
+) -> Result<Value, Box<dyn Error>> {
     use semctx_python_extract::reconstruct_python_index_inputs;
     use semctx_verification_state_native::reconstruct_checked_out_clean_git_state;
 
     let historical = reconstruct_checked_out_clean_git_state(root)?;
     let state: Value = serde_json::from_slice(prior.bytes())?;
-    if state["verdict"] != "PASS"
-        || historical["headCommit"] != observed.git["headCommit"]
-        || historical
-            .as_object()
-            .ok_or("invalid reconstructed current HEAD")?
-            .iter()
-            .any(|(key, value)| state[key] != *value)
-        || state["contentStateHash"] == observed.git["contentStateHash"]
-        || state["repositoryStateHash"] == observed.git["repositoryStateHash"]
+    if historical["headCommit"] != observed.git["headCommit"]
+        || historical["contentStateHash"] == observed.git["contentStateHash"]
+        || historical["repositoryStateHash"] == observed.git["repositoryStateHash"]
     {
         return Err("prior Python baseline does not bind the clean checked-out HEAD".into());
+    }
+    match prior_kind {
+        WorkspaceRebuildBaseline::HistoricalPass => {
+            if state["verdict"] != "PASS"
+                || historical
+                    .as_object()
+                    .ok_or("invalid reconstructed current HEAD")?
+                    .iter()
+                    .any(|(key, value)| state[key] != *value)
+            {
+                return Err(
+                    "prior Python baseline does not bind the clean checked-out HEAD".into(),
+                );
+            }
+        }
+        #[cfg(all(unix, feature = "python-workspace-unflagged-preview"))]
+        WorkspaceRebuildBaseline::CurrentBlock => {
+            if !observed.scope.is_workspace() || state["verdict"] != "BLOCK" {
+                return Err(
+                    "expected a current BLOCK against a prior Python workspace generation".into(),
+                );
+            }
+        }
     }
     let replacement = observed
         .replacement
@@ -823,6 +913,21 @@ fn validate_clean_preimage(
         )?;
         if check_workspace_generation(root, &old)? != rows {
             return Err("clean Python workspace index changed before replacement".into());
+        }
+        #[cfg(feature = "python-workspace-unflagged-preview")]
+        if matches!(prior_kind, WorkspaceRebuildBaseline::CurrentBlock) {
+            let verification = compute_workspace_stale_block(root, observed, &rows)?;
+            let current = &observed.git;
+            let input = json!({
+                "before": current, "after": current, "analyzedSourceHash": current["analyzedSourceHash"],
+                "verdict": verification.report["verdict"], "recordedAt": state["recordedAt"],
+            });
+            if semctx_verification_state_native::verification_state_bytes(&input.to_string())?
+                != prior.bytes()
+            {
+                return Err("current BLOCK differs from verification of the prior Python workspace generation".into());
+            }
+            return Ok(rows);
         }
         let verification = semctx_verify_diff::compute_verified_python_diff(
             &[],
@@ -1062,6 +1167,66 @@ fn verify_stale_clean_preimage_before_final_check(
         return Err("stale Python generation changed during verification".into());
     }
     Ok(report)
+}
+
+#[cfg(all(unix, feature = "python-workspace-unflagged-preview"))]
+pub(crate) fn observe_stale_python_workspace(
+    anchor: &FirstIndexWorkspace,
+    tool_version: &str,
+    prior: &semctx_verification_state_native::PriorBaseline,
+) -> Result<(semctx_verify_diff::LegacyVerification, Value), Box<dyn Error>> {
+    let root = anchor.root_path();
+    anchor.current_workspace()?;
+    let generation = semctx_index_snapshot::read_immutable_checkpointed_index(
+        root,
+        semctx_index_write::read_checkpointed_generation_for_replace,
+    )?;
+    let indexed: semctx_index_publication::IndexedInputs = serde_json::from_str(
+        generation
+            .metadata()
+            .get("control_index_snapshot_v1")
+            .ok_or("missing prior control index")?,
+    )?;
+    let (_, observed) =
+        reconstruct_workspace_replacement(root, &indexed.captured_at, tool_version)?;
+    let rows = validate_clean_preimage(root, prior, &observed, &generation, tool_version)?;
+    let verification = compute_workspace_stale_block(root, &observed, &rows)?;
+    observed.revalidate(root)?;
+    if validate_clean_preimage(root, prior, &observed, &generation, tool_version)? != rows {
+        return Err("stale Python workspace index changed during verification".into());
+    }
+    prior.revalidate(root)?;
+    observed.revalidate_local(root)?;
+    anchor.current_workspace()?;
+    Ok((verification, observed.git))
+}
+
+#[cfg(all(unix, feature = "python-workspace-unflagged-preview"))]
+fn compute_workspace_stale_block(
+    root: &Path,
+    observed: &InputObservation,
+    rows: &Value,
+) -> Result<semctx_verify_diff::LegacyVerification, Box<dyn Error>> {
+    let patch = observed
+        .replacement_patch()
+        .ok_or("missing observed Python replacement")?;
+    let paths = semctx_verify_diff::legacy_changed_files(patch)?;
+    let head = observed.git["headCommit"]
+        .as_str()
+        .ok_or("missing Git HEAD")?;
+    let co_changes = super::verify_clean::range::co_changes(root, &paths, head)
+        .ok_or("cannot observe change history")?;
+    let verification = semctx_verify_diff::compute_stale_python_workspace_replacement(
+        patch,
+        rows,
+        &observed.configuration()?,
+        &co_changes,
+        super::index_read::STALE_BASELINE_UNKNOWN,
+    )?;
+    if verification.report["verdict"] != "BLOCK" {
+        return Err("unsupported stale Python workspace verdict".into());
+    }
+    Ok(verification)
 }
 
 fn refuse(message: &str) -> i32 {
@@ -2070,9 +2235,14 @@ mod tests {
     fn workspace_first_revalidates_after_staging() {
         let cases = ["manifest", "source", "excluded", "sidecar", "conflict"];
         let repeat_cases = ["repeat", "dirty-repeat", "dirty-metadata"];
-        let standalone_case = ["standalone-source", "standalone-index", "standalone-dirty"]
-            .into_iter()
-            .filter(|_| cfg!(all(unix, feature = "python-workspace-unflagged-preview")));
+        let standalone_case = [
+            "standalone-source",
+            "standalone-index",
+            "standalone-dirty",
+            "standalone-stale",
+        ]
+        .into_iter()
+        .filter(|_| cfg!(all(unix, feature = "python-workspace-unflagged-preview")));
         for case in cases
             .into_iter()
             .chain(repeat_cases.into_iter().filter(|_| cfg!(unix)))
@@ -2141,6 +2311,7 @@ mod tests {
                     | "standalone-source"
                     | "standalone-index"
                     | "standalone-dirty"
+                    | "standalone-stale"
             )
             .then(|| {
                 assert_eq!(
@@ -2153,6 +2324,10 @@ mod tests {
                     0
                 );
                 if matches!(case, "dirty-repeat" | "dirty-metadata") {
+                    fs::write(&source, "def selected(value):\n    return int(value)\n").unwrap();
+                }
+                #[cfg(all(unix, feature = "python-workspace-unflagged-preview"))]
+                if case == "standalone-stale" {
                     fs::write(&source, "def selected(value):\n    return int(value)\n").unwrap();
                 }
                 #[cfg(all(unix, feature = "python-workspace-unflagged-preview"))]
@@ -2191,7 +2366,10 @@ mod tests {
                                         .starts_with(".verification-state-")
                                 }
                             ));
-                            if matches!(case, "standalone-source" | "standalone-dirty") {
+                            if matches!(
+                                case,
+                                "standalone-source" | "standalone-dirty" | "standalone-stale"
+                            ) {
                                 fs::write(&source, "def selected(value):\n    return False\n")
                             } else {
                                 let replacement = temporary.path().join("replacement.db");
@@ -2205,7 +2383,10 @@ mod tests {
                 assert_eq!((after.dev(), after.ino()), (stamp.dev(), stamp.ino()));
                 assert_eq!(fs::read(&baseline).ok(), incumbent);
                 assert_eq!(fs::read(&database).unwrap(), database_before);
-                if matches!(case, "standalone-source" | "standalone-dirty") {
+                if matches!(
+                    case,
+                    "standalone-source" | "standalone-dirty" | "standalone-stale"
+                ) {
                     assert_eq!(
                         fs::read(&source).unwrap(),
                         b"def selected(value):\n    return False\n"

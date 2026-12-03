@@ -133,7 +133,18 @@ pub(crate) fn record_profiled_workspace(
         )
     };
     let observe = || -> Result<_, Box<dyn std::error::Error>> {
-        let observation = observe_profiled_python_workspace_generation(anchor, version, &prior)?;
+        let observation = observe_profiled_python_workspace_generation(anchor, version, &prior)
+            .map(|(workspace, git)| {
+                (
+                    workspace.verification,
+                    git,
+                    Some((workspace.status, workspace.plane)),
+                )
+            })
+            .or_else(|_| {
+                crate::index_python::observe_stale_python_workspace(anchor, version, &prior)
+                    .map(|(verification, git)| (verification, git, None))
+            })?;
         let current = statat(
             anchor.current_workspace()?,
             "semctx.db",
@@ -146,13 +157,13 @@ pub(crate) fn record_profiled_workspace(
         }
         Ok(observation)
     };
-    let (observed, git) = observe().ok()?;
+    let (verification, git, binding) = observe().ok()?;
     let recorded_at = time::OffsetDateTime::now_utc()
         .format(super::ISO_MILLISECONDS)
         .ok()?;
     let input = json!({
         "before": git, "after": git, "analyzedSourceHash": git["analyzedSourceHash"],
-        "verdict": observed.verification.report["verdict"], "recordedAt": recorded_at,
+        "verdict": verification.report["verdict"], "recordedAt": recorded_at,
     });
     let format = if as_json { Format::Json } else { Format::Text };
     let recorded_line = matches!(format, Format::Text).then(|| {
@@ -166,8 +177,8 @@ pub(crate) fn record_profiled_workspace(
         )
     });
     let outcome = render(
-        observed.verification.report.clone(),
-        observed.verification.impacted_nodes,
+        verification.report.clone(),
+        verification.impacted_nodes,
         format,
         "block",
         recorded_line,
@@ -175,13 +186,12 @@ pub(crate) fn record_profiled_workspace(
     )?;
     let result = replace_baseline_if(root, &prior, &input.to_string(), || {
         before_final_check()?;
-        let (after, after_git) =
+        let (after, after_git, after_binding) =
             observe().map_err(|error| std::io::Error::other(error.to_string()))?;
         if after_git != git
-            || after.status != observed.status
-            || after.plane != observed.plane
-            || after.verification.report != observed.verification.report
-            || after.verification.impacted_nodes != observed.verification.impacted_nodes
+            || after_binding != binding
+            || after.report != verification.report
+            || after.impacted_nodes != verification.impacted_nodes
         {
             return Err(std::io::Error::other(
                 "Python workspace changed while recording verification",
@@ -621,6 +631,7 @@ pub(crate) fn replace_current_workspace_record(
     before: &(Value, Vec<u8>),
     seal: &Value,
     prior: &semctx_verification_state_native::PriorBaseline,
+    prior_kind: crate::index_python::WorkspaceRebuildBaseline,
     revalidate_staged: impl FnOnce(&Path) -> Result<(), Box<dyn std::error::Error>>,
 ) -> Result<semctx_verify_diff::LegacyVerification, Box<dyn std::error::Error>> {
     let prepare = || {
@@ -639,6 +650,7 @@ pub(crate) fn replace_current_workspace_record(
                 seal,
                 prior,
                 crate::index_python::reconstruct_workspace_replacement,
+                prior_kind,
             )
         }
     };
@@ -789,7 +801,14 @@ fn prepare_prior_record(
     } else {
         crate::index_python::reconstruct_recovery_replacements
     };
-    prepare_prior_record_with(anchor, before, rebuilt_seal, prior, reconstruct)
+    prepare_prior_record_with(
+        anchor,
+        before,
+        rebuilt_seal,
+        prior,
+        reconstruct,
+        crate::index_python::WorkspaceRebuildBaseline::HistoricalPass,
+    )
 }
 
 #[cfg(all(unix, feature = "python-index-first-record-preview"))]
@@ -799,6 +818,7 @@ fn prepare_prior_record_with(
     rebuilt_seal: &Value,
     prior: &semctx_verification_state_native::PriorBaseline,
     reconstruct: crate::index_python::Reconstruct,
+    prior_kind: crate::index_python::WorkspaceRebuildBaseline,
 ) -> Result<PreparedRecord, Box<dyn std::error::Error>> {
     use base64::Engine as _;
     use semctx_canonical::digest_canonical;
@@ -820,16 +840,39 @@ fn prepare_prior_record_with(
             return Err("prior Python verification baseline changed during recovery".into());
         }
         let state: Value = serde_json::from_slice(baseline.bytes())?;
-        if state["contentStateHash"] == before.0["contentStateHash"]
-            || state["repositoryStateHash"] == before.0["repositoryStateHash"]
-        {
-            return Err("the scoped Python recovery baseline is not stale".into());
-        }
+        let status = match prior_kind {
+            crate::index_python::WorkspaceRebuildBaseline::HistoricalPass => {
+                if state["contentStateHash"] == before.0["contentStateHash"]
+                    || state["repositoryStateHash"] == before.0["repositoryStateHash"]
+                {
+                    return Err("the scoped Python recovery baseline is not stale".into());
+                }
+                "stale"
+            }
+            #[cfg(feature = "python-workspace-unflagged-preview")]
+            crate::index_python::WorkspaceRebuildBaseline::CurrentBlock => {
+                let git = &before.0;
+                let input = json!({
+                    "before": git, "after": git, "analyzedSourceHash": git["analyzedSourceHash"],
+                    "verdict": "BLOCK", "recordedAt": state["recordedAt"],
+                });
+                if before.1.is_empty()
+                    || !observed.is_workspace()
+                    || semctx_verification_state_native::verification_state_bytes(
+                        &input.to_string(),
+                    )? != baseline.bytes()
+                {
+                    return Err("the scoped Python recovery baseline is no longer the verified current BLOCK".into());
+                }
+                prior.revalidate(root)?;
+                "valid"
+            }
+        };
         let semantic = semctx_index_publication::observe_empty_model(root)
             .map_err(|_| "unsupported semantic inputs")?;
         let bytes = base64::engine::general_purpose::STANDARD.encode(baseline.bytes());
         let baseline = digest_canonical(&json!({
-            "kind": "verification_baseline_observation_v1", "status": "stale", "bytes": bytes
+            "kind": "verification_baseline_observation_v1", "status": status, "bytes": bytes
         }))?;
         let lifecycle = digest_canonical(&json!({
             "pointer": {"state": "missing", "diagnostics": []}, "baseline": baseline

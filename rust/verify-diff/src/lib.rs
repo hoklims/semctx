@@ -436,6 +436,23 @@ pub fn compute_stale_python_replacement(
     )
 }
 
+pub fn compute_stale_python_workspace_replacement(
+    patch: &[u8],
+    rows: &Value,
+    config: &Value,
+    co_changes: &[CoChange],
+    unbound_diagnostic: &str,
+) -> Result<LegacyVerification, VerifyDiffError> {
+    compute_legacy(
+        patch,
+        rows,
+        config,
+        co_changes,
+        Source::PythonWorkspaceReplacement,
+        ConfigScope::StaleVerifiedPython(unbound_diagnostic),
+    )
+}
+
 pub fn compute_verified_python_diff(
     patch: &[u8],
     rows: &Value,

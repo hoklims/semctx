@@ -397,10 +397,29 @@ try {
     writeFileSync(editedPath, edited);
     if (standaloneRecord) {
       const stale = effects();
-      run(["verify", "diff", "--record", "--json"], 1);
-      assert.deepEqual(effects(), stale);
+      for (const format of [[], ["--json"]]) {
+        const standalone = ["verify", "diff", "--record", ...format];
+        writeFileSync(state, stale[2]!);
+        const blocked = run(standalone, 3);
+        const blockedState = readFileSync(state);
+        const evidence = z.object({ recordedAt: z.string(), verdict: z.literal("BLOCK") })
+          .parse(JSON.parse(blockedState.toString()));
+        assert.deepEqual(effects(), [...stale.slice(0, 2), blockedState]);
+        writeFileSync(state, stale[2]!);
+        assert.deepEqual(blocked, observeSemctx([process.execPath, "--preload", clock, reference, ...standalone], 3,
+          { ...baseEnvironment, SEMCTX_FIXTURE_CAPTURED_AT: evidence.recordedAt }));
+        assert.deepEqual(effects(), [...stale.slice(0, 2), blockedState]);
+      }
+      const authentic = readFileSync(state);
+      const forged = z.record(z.unknown()).parse(JSON.parse(authentic.toString()));
+      writeFileSync(state, JSON.stringify({ ...forged, workingStateHash: "sha256:" + "0".repeat(64) }, null, 2) + "\n");
+      const beforeForgery = effects();
+      expectRefusal(nativeRecord, /current BLOCK differs from verification of the prior Python workspace generation/u);
+      assert.deepEqual(effects(), beforeForgery);
+      writeFileSync(state, authentic);
     }
 
+    const recoveryIncumbent = readFileSync(state);
     const replaced = run(nativeRecord, 0);
     assert.equal(replaced.stderr, "");
     const dirty = z.object({
@@ -411,7 +430,7 @@ try {
     const replacedRows = readDatabase();
     assert.deepEqual(replacedRows.rows.slice(4), repeatedRows.rows.slice(4));
     writeFileSync(database, previousDatabase);
-    writeFileSync(state, repeatedState);
+    writeFileSync(state, recoveryIncumbent);
     const dirtyReference = observeSemctx([process.execPath, "--preload", clock, reference, ...record], 0,
       { ...baseEnvironment, SEMCTX_FIXTURE_CAPTURED_AT: dirty.freshnessSeal.indexedAt });
     assert.deepEqual(replaced, dirtyReference);
