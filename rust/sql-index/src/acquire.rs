@@ -549,10 +549,12 @@ fn sql_v2_listing(
     Ok(())
 }
 
-#[cfg(windows)]
+#[cfg(any(unix, windows))]
 pub fn revalidate_sql_v2_local_inventory(root: &Path, observed: &Value) -> io::Result<()> {
     let mut listing = Vec::new();
-    sql_v2_listing(root, root, &mut listing, 0, false, &mut 0)?;
+    let extended = cfg!(all(unix, feature = "extended-clean-v2-discovery"));
+    let mut entry_budget = MAX_EXTENDED_SQL_ENTRIES;
+    sql_v2_listing(root, root, &mut listing, 0, extended, &mut entry_budget)?;
     listing.sort_unstable();
     let mut observed = observed["candidates"]
         .as_array()
@@ -563,7 +565,11 @@ pub fn revalidate_sql_v2_local_inventory(root: &Path, observed: &Value) -> io::R
         .ok_or_else(|| io::Error::other("invalid SQL v2 discovery inventory"))?;
     observed.sort_unstable();
     if listing.iter().map(String::as_str).ne(observed) {
-        return Err(io::Error::other("Windows SQL v2 local inventory changed"));
+        return Err(io::Error::other(if cfg!(windows) {
+            "Windows SQL v2 local inventory changed"
+        } else {
+            "SQL v2 local inventory changed"
+        }));
     }
     Ok(())
 }
@@ -616,7 +622,7 @@ fn observe_sql_v2_files(
     let mut tracked = paths.trim_end_matches('\0').split('\0').collect::<Vec<_>>();
     tracked.sort_unstable();
     let mut listing = Vec::new();
-    let extended = cfg!(all(unix, feature = "extended-clean-v2-discovery")) && edited.is_none();
+    let extended = cfg!(all(unix, feature = "extended-clean-v2-discovery"));
     let mut entry_budget = MAX_EXTENDED_SQL_ENTRIES;
     sql_v2_listing(root, root, &mut listing, 0, extended, &mut entry_budget)?;
     listing.sort_unstable();

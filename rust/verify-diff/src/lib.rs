@@ -343,6 +343,7 @@ pub fn compute_globs_v2_clean_diff(
 
 pub fn compute_stale_sql_v2_replacement(
     patch: &[u8],
+    selected_path: &str,
     rows: &Value,
     config: &Value,
     co_changes: &[CoChange],
@@ -353,7 +354,7 @@ pub fn compute_stale_sql_v2_replacement(
         return Err(VerifyDiffError::UnsupportedPatch);
     };
     if files.len() != 1
-        || !path.starts_with("migrations/")
+        || *path != selected_path
         || !path.ends_with(".sql")
         || hunks.len() != 1
         || hunks[0].old.lines != 1

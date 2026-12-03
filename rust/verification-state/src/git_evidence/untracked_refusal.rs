@@ -45,6 +45,7 @@ pub fn observe_untracked_record_refusal(
             ExpectedWorktree::Clean,
             &inventory,
             TRACKED_LIMIT,
+            None,
             |_, entry, remaining| {
                 let file = ordinary_file(&directory, entry.path)?;
                 if !file_mode(&file.metadata()?, entry.mode) {

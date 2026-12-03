@@ -219,6 +219,7 @@ function checkInstalledFirstRecord(source: string, executable: string, fixture: 
     const rawHealth: unknown = JSON.parse(health);
     const observedHealth = healthSchema.parse(rawHealth);
     if (sqlV2) {
+      assert.equal(z.object({ verdict: z.literal("PASS") }).parse(JSON.parse(results[3]!)).verdict, "PASS");
       const ledger = z.object({ sidecar: z.object({ discoveryLedger: z.array(z.object({
         candidateIdentity: z.string(), selectionDecision: z.string(), analysisOutcome: z.string(),
       })) }) }).parse(plane).sidecar.discoveryLedger;
@@ -266,7 +267,8 @@ function checkInstalledFirstRecord(source: string, executable: string, fixture: 
     assert.equal(actual.rows["claims"]?.length, 0);
   }
   let reindex;
-  if (pinned === chinook && !sqlV2) {
+  let staleVerify;
+  if (pinned === chinook) {
     const sql = join(workingRoot, pinned.path);
     const original = readFileSync(sql);
     const beforeDeclaration = "[Title] NVARCHAR(160)  NOT NULL";
@@ -276,19 +278,54 @@ function checkInstalledFirstRecord(source: string, executable: string, fixture: 
     writeFileSync(sql, changed);
     try {
       verifyCheckout(true);
-      const incumbent = join(out, "reference");
-      const replay = (mode: string, prefix: string[]) => {
+      if (sqlV2) {
+        const batchPaths = gitAt(workingRoot, "ls-files", "--", "*.bat").split("\n");
+        assert.equal(batchPaths.length, 6);
+        for (const path of batchPaths) {
+          assert(readFileSync(join(workingRoot, path)).includes(Buffer.from("\r\n")));
+          assert.notEqual(gitAt(workingRoot, "hash-object", "--no-filters", "--", path),
+            gitAt(workingRoot, "rev-parse", "HEAD:" + path));
+        }
+        const incumbent = join(out, "native");
         for (const item of [database, state]) copyFileSync(join(incumbent, item + ".final"), join(workspace, item));
-        return inspect(capture(mode + "-reindex", prefix, true));
-      };
-      const recorded = replay("native", [native]);
-      assert.deepEqual(recorded, replay("reference", [process.execPath, cli]));
-      assert.notEqual(recorded.state, actual.state);
-      reindex = {
-        sqlBlob: editedChinookBlob, changedFiles: [pinned.path],
-        normalizedEvidenceSha256: sha256(JSON.stringify(recorded)),
-        metadataValues: Object.keys(recorded.meta).length, verdict: "PASS", status: "DIRTY_KNOWN", indexHealthExit: 2,
-      };
+        const retained = [database, state].map(item => readFileSync(join(workspace, item)));
+        const dirtyFixture = fixtureBytes(workingRoot);
+        const verifyStale = (mode: string, prefix: string[]) => {
+          const result = run([...prefix, "verify", "diff", "--json"], workingRoot);
+          assert.equal(result.exitCode, 3, result.stderr.toString());
+          assert.equal(result.stderr.length, 0);
+          const report = z.object({ verdict: z.literal("BLOCK"), changedFiles: z.array(z.string()) })
+            .parse(JSON.parse(result.stdout.toString()));
+          assert.deepEqual(report.changedFiles, [pinned.path]);
+          assert.deepEqual(readdirSync(workspace).sort(), ["config.json", database, state].sort());
+          assert.deepEqual([database, state].map(item => readFileSync(join(workspace, item))), retained);
+          assert.deepEqual(untouched(true), before);
+          assert.deepEqual(fixtureBytes(workingRoot), dirtyFixture);
+          writeFileSync(join(out, mode + "-stale-verify.json"), result.stdout);
+          return result.stdout;
+        };
+        try {
+          const reported = verifyStale("native", [native]);
+          assert.deepEqual(reported, verifyStale("reference", [process.execPath, cli]));
+          staleVerify = { verdict: "BLOCK", exit: 3, reportSha256: sha256(reported), unchangedCrlfPaths: batchPaths.length };
+        } finally {
+          for (const item of [database, state]) renameSync(join(workspace, item), join(out, "stale-" + item));
+        }
+      } else {
+        const incumbent = join(out, "reference");
+        const replay = (mode: string, prefix: string[]) => {
+          for (const item of [database, state]) copyFileSync(join(incumbent, item + ".final"), join(workspace, item));
+          return inspect(capture(mode + "-reindex", prefix, true));
+        };
+        const recorded = replay("native", [native]);
+        assert.deepEqual(recorded, replay("reference", [process.execPath, cli]));
+        assert.notEqual(recorded.state, actual.state);
+        reindex = {
+          sqlBlob: editedChinookBlob, changedFiles: [pinned.path],
+          normalizedEvidenceSha256: sha256(JSON.stringify(recorded)),
+          metadataValues: Object.keys(recorded.meta).length, verdict: "PASS", status: "DIRTY_KNOWN", indexHealthExit: 2,
+        };
+      }
     } finally {
       writeFileSync(sql, original);
     }
@@ -362,6 +399,7 @@ function checkInstalledFirstRecord(source: string, executable: string, fixture: 
   const receipt = {
     sourceHead,
     reindex,
+    staleVerify,
     ...(sqlV2 ? { configurationVersion: 2, chinookTree: pinned.tree, verifyDiffExit: 0, candidates: 75, selected: 11, excluded: 64, caseInsensitiveManifests } : {}),
     ...(pinned.docs
       ? { styleguideHead: pinned.head, readmeBlob: pinned.blob, verifyDiffExit: 0 }

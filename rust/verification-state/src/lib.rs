@@ -251,6 +251,6 @@ fn publish_first_bytes_in_workspace(
 }
 
 pub use git_evidence::{
-    fingerprint_verification_source, reconstruct_checked_out_clean_git_state,
-    reconstruct_clean_parent_git_state,
+    capture_single_unstaged_git_observation_with_clean_preimage, fingerprint_verification_source,
+    reconstruct_checked_out_clean_git_state, reconstruct_clean_parent_git_state,
 };

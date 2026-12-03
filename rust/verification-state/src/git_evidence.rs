@@ -6,6 +6,7 @@ use std::io::{self, Read};
 use std::path::Path;
 
 const MAX_CAPTURE_BYTES: u64 = 256 * 1024 * 1024;
+const MAX_SINGLE_PREIMAGE_BYTES: usize = 1024 * 1024;
 
 #[derive(PartialEq, Eq)]
 struct GitEntry<'a> {
@@ -379,7 +380,14 @@ mod untracked_refusal;
 pub use untracked_refusal::observe_untracked_record_refusal;
 
 fn capture_git_state(root: &Path, expectation: ExpectedWorktree) -> io::Result<(Value, Vec<u8>)> {
-    capture_tracked_state(root, expectation, "", MAX_CAPTURE_BYTES, read_tracked_file)
+    capture_tracked_state(
+        root,
+        expectation,
+        "",
+        MAX_CAPTURE_BYTES,
+        None,
+        read_tracked_file,
+    )
 }
 
 fn capture_tracked_state(
@@ -387,6 +395,7 @@ fn capture_tracked_state(
     expectation: ExpectedWorktree,
     untracked_inventory: &str,
     capture_limit: u64,
+    mut clean_preimage: Option<&mut Sha256>,
     mut read_file: impl FnMut(&Path, &GitEntry<'_>, u64) -> io::Result<Vec<u8>>,
 ) -> io::Result<(Value, Vec<u8>)> {
     let root = exact_worktree_root(root)?;
@@ -455,6 +464,13 @@ fn capture_tracked_state(
         }
     }
 
+    if clean_preimage.is_some()
+        && (expectation != ExpectedWorktree::Unstaged || observed_paths.len() != 1)
+    {
+        return Err(refuse(
+            "clean preimage requires exactly one unstaged tracked edit",
+        ));
+    }
     let mut amount = 0;
     let mut content = framed("semctx:verification-content-state:v1");
     let mut repository = framed("semctx:verification-repository-state:v1");
@@ -474,13 +490,26 @@ fn capture_tracked_state(
                 object = entry.object.to_owned();
             }
         }
-        if (object != entry.object) != observed_paths.remove(entry.path) {
+        let changed = observed_paths.remove(entry.path);
+        if (object != entry.object) != changed {
             return Err(refuse("tracked content differs from the observed Git diff"));
         }
-        frame(&mut content, "path", entry.path);
-        frame(&mut content, "mode", entry.mode);
-        frame(&mut content, "kind", "file");
-        frame(&mut content, "content", bytes);
+        if let Some(preimage) = clean_preimage.as_deref_mut() {
+            if changed {
+                let previous = semctx_git_observation::read_local_git_blob(
+                    &root,
+                    entry.object,
+                    MAX_SINGLE_PREIMAGE_BYTES + 1,
+                )?;
+                if previous.len() > MAX_SINGLE_PREIMAGE_BYTES {
+                    return Err(refuse("clean preimage exceeds the single source limit"));
+                }
+                frame_tracked_content(preimage, entry, &previous);
+            } else {
+                frame_tracked_content(preimage, entry, &bytes);
+            }
+        }
+        frame_tracked_content(&mut content, entry, &bytes);
         frame_entry(&mut repository, entry, &object);
         frame_entry(&mut indexed, entry, entry.object);
     }
@@ -524,6 +553,42 @@ fn capture_tracked_state(
         "headTreeHash": finish(head_tree_hash),
     });
     Ok((state, diffs.analyzed.into_bytes()))
+}
+
+fn frame_tracked_content(hash: &mut Sha256, entry: &GitEntry<'_>, bytes: &[u8]) {
+    frame(hash, "path", entry.path);
+    frame(hash, "mode", entry.mode);
+    frame(hash, "kind", "file");
+    frame(hash, "content", bytes);
+}
+
+pub fn capture_single_unstaged_git_observation_with_clean_preimage(
+    root: &Path,
+) -> io::Result<((Value, Vec<u8>), Value)> {
+    let mut clean_content = framed("semctx:verification-content-state:v1");
+    let (observed, patch) = capture_tracked_state(
+        root,
+        ExpectedWorktree::Unstaged,
+        "",
+        MAX_CAPTURE_BYTES,
+        Some(&mut clean_content),
+        read_tracked_file,
+    )?;
+    let head = observed["headCommit"]
+        .as_str()
+        .ok_or_else(|| refuse("missing Git HEAD"))?;
+    let mut working = framed("semctx:verification-working-state:v1");
+    frame(&mut working, "tracked-diff", []);
+    let clean = json!({
+        "headCommit": head,
+        "analyzedSourceHash": fingerprint_verification_source(head, &[]),
+        "workingStateHash": finish(working),
+        "contentStateHash": finish(clean_content),
+        "repositoryStateHash": observed["indexStateHash"],
+        "indexStateHash": observed["indexStateHash"],
+        "headTreeHash": observed["headTreeHash"],
+    });
+    Ok(((observed, patch), clean))
 }
 
 pub fn fingerprint_verification_source(head: &str, patch: &[u8]) -> String {
