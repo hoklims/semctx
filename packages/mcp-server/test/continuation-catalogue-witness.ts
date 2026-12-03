@@ -14,6 +14,7 @@ const environment = Object.fromEntries(Object.entries(process.env)
   .filter((entry): entry is [string, string] => entry[0].toUpperCase() !== "SEMCTX_ROOT" && entry[1] !== undefined && entry[0].toUpperCase() !== "PATH"));
 const environmentWithGit = { ...environment, PATH: path };
 const additions = ["semctx_control_handoff_explain", "semctx_control_reconcile_diff"];
+if (process.platform !== "win32") additions.push("semctx_control_resume", "semctx_change_open");
 
 for (const mode of ["legacy", { pin: "2026-07-28" }] as const) {
   async function list(command: string, args: string[]) {

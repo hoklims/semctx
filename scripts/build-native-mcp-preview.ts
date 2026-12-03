@@ -53,7 +53,7 @@ const reconcileFeature = reconcilePreview
   : undefined;
 const continuationFeatures = continuationPreview
   ? windowsBuild ? "windows-handoff-explain-preview,windows-reconcile-diff-preview"
-    : "handoff-explain-preview,reconcile-diff-preview,resume-v2-preview"
+    : "handoff-explain-preview,reconcile-diff-preview,resume-v2-preview,unix-mcp-change-open-proof"
   : undefined;
 const changeOpenFeature = changeOpenPreview ? "unix-mcp-change-open-proof" : undefined;
 const feature = pythonFeature === "python-workspace-unflagged-preview"

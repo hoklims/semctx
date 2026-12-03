@@ -53,18 +53,22 @@ const targetWitnesses = [
 const changeOpenWitnesses = [
   ["change-open", "CHANGE_OPEN", "CHANGE_OPEN", ["active", "draft", "invalid", "cancelled"], []],
 ] as const;
+const continuationChangeOpenWitnesses = changeOpenWitnesses.map(([witness, native, fixture, cases]) =>
+  [witness, native, fixture, cases, ["continuation"]] as const
+);
 const modes = {
   installed: { witnesses: installedWitnesses, envPrefix: "SEMCTX_CONTROL_", subject: "Installed native MCP" },
   "--handoff-explain": { witnesses: handoffWitnesses, envPrefix: "SEMCTX_", subject: "Native MCP handoff explanation" },
   "--reconcile-diff": { witnesses: reconcileWitnesses, envPrefix: "SEMCTX_CONTROL_", subject: "Native MCP diff reconciliation" },
   "--resume-v2": { witnesses: resumeWitnesses, envPrefix: "SEMCTX_CONTROL_", subject: "Native MCP v2 resume" },
+  "--continuation-change-open": { witnesses: continuationChangeOpenWitnesses, envPrefix: "SEMCTX_", subject: "Native continuation MCP change open" },
   "--change-open": { witnesses: changeOpenWitnesses, envPrefix: "SEMCTX_", subject: "Native MCP change open" },
   "--target-propose": { witnesses: targetWitnesses, envPrefix: "SEMCTX_", subject: "Native MCP target proposals" },
 };
 const selected = mode ?? "installed";
 assert.ok(binaryPath && extra.length === 0 && (mode === undefined || mode.startsWith("--"))
   && Object.hasOwn(modes, selected),
-"Pass the semctx binary path, optionally with --handoff-explain, --reconcile-diff, --resume-v2, --change-open or --target-propose");
+"Pass the semctx binary path, optionally with --handoff-explain, --reconcile-diff, --resume-v2, --change-open, --continuation-change-open or --target-propose");
 assert.ok(mode === undefined || mode === "--handoff-explain" || process.platform !== "win32",
   "Only the handoff explanation preview is supported by this Windows parity runner");
 assert.equal(Bun.version, "1.4.3");
