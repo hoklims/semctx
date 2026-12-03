@@ -91,7 +91,7 @@ pub(super) fn observe(root: &Path) -> Option<VerificationInputs> {
     }
     semctx_sql_index::revalidate_markdown_relation_inputs(root, &capture, &expected).ok()?;
     if let Some(baseline) = &baseline {
-        index_record::validate_deprecation_baseline(root, &git, &capture, &expected, baseline)
+        index_record::validate_markdown_record_baseline(root, &git, &capture, &expected, baseline)
             .ok()?;
     }
     if index_read::optional_baseline(root).ok()? != baseline {

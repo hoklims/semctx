@@ -1235,7 +1235,7 @@ pub(crate) fn assess_markdown_relations(
         if analyzed.0 != verified || seal != expected.seal {
             return Err("unsupported Markdown relation baseline".into());
         }
-        crate::index_record::validate_deprecation_baseline(
+        crate::index_record::validate_markdown_record_baseline(
             &root, &analyzed, &observed, &expected, baseline,
         )?;
     }

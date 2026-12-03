@@ -11,6 +11,9 @@ import { recoverIndexEvidenceAsync } from "../../../packages/app-services/src/in
 
 const binaryArgument = process.argv[2];
 assert.ok(binaryArgument, "expected path to the native-only semctx binary");
+const [mode, ...extra] = process.argv.slice(3);
+assert(extra.length === 0 && (mode === undefined || mode === "--markdown-only"));
+const markdownOnly = mode === "--markdown-only";
 const binary = resolve(binaryArgument);
 const gitPath = Bun.which("git");
 assert.ok(gitPath, "Git is required for the fixtures");
@@ -40,7 +43,7 @@ function frequencies(entries: readonly { kind: string }[]) {
   return Object.fromEntries(counts);
 }
 
-for (const initialized of [false, true]) {
+for (const initialized of markdownOnly ? [] : [false, true]) {
   const temporary = realpathSync(mkdtempSync(join(tmpdir(), "semctx-native-index-record-")));
   const root = join(temporary, "fixture repository");
   const schema = join(root, "migrations", "schema.sql");
@@ -202,16 +205,23 @@ for (const initialized of [false, true]) {
   }
 }
 
-if (process.platform !== "win32") {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "semctx-deprecated-mdx-record-")));
-  const bin = join(root, ".git-only");
+if (process.platform !== "win32" || markdownOnly) {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), "semctx-deprecated-mdx-record-")));
+  const windows = process.platform === "win32";
+  if (windows) assert.equal(process.arch, "x64");
+  const bin = windows ? dirname(git) : join(root, ".git-only");
   const document = join(root, "old.mdx");
   const source = "---\nstatus: deprecated\n---\n# Old guide\n<Note />\n";
   const config = join(root, ".semctx", "config.json");
   const database = join(root, ".semctx", "semctx.db");
   const state = join(root, ".semctx", "verification-state.json");
+  const isolatedGit = Object.fromEntries(Object.entries(process.env)
+    .filter(([key]) => !/^(?:GIT$|GIT_|GCM_|PATH$|SEMCTX_)/iu.test(key)));
+  isolatedGit.PATH = bin;
+  isolatedGit.GIT_CONFIG_GLOBAL = join(root, ".git-only", "global-git-config");
+  isolatedGit.GIT_CONFIG_NOSYSTEM = "1";
   const launch = (executable: string, args: string[], env: Record<string, string | undefined> = {}) =>
-    Bun.spawnSync([executable, ...args], { cwd: root, env: { ...process.env, NO_COLOR: "1", ...env },
+    Bun.spawnSync([executable, ...args], { cwd: root, env: { ...isolatedGit, NO_COLOR: "1", ...env },
       stdout: "pipe", stderr: "pipe", timeout: 30_000 });
   const runGit = (...args: string[]) => assert.equal(launch(git, args).exitCode, 0);
   const native = (...args: string[]) => launch(binary, args, { PATH: bin });
@@ -221,8 +231,9 @@ if (process.platform !== "win32") {
     assert.equal(Bun.version, "1.4.3");
     runGit("init", "-q");
     runGit("config", "core.autocrlf", "false");
-    mkdirSync(bin);
-    symlinkSync(git, join(bin, "git"));
+    mkdirSync(join(root, ".git-only"));
+    if (!windows) symlinkSync(git, join(bin, "git"));
+    assert.ok(Bun.which("git", { PATH: bin }));
     assert.equal(Bun.which("bun", { PATH: bin }), null);
     writeFileSync(join(root, ".gitignore"), ".semctx/\n.git-only/\n");
     writeFileSync(document, source);
@@ -248,6 +259,8 @@ if (process.platform !== "win32") {
     const nativeState = readFileSync(state);
     const nativeDb = readFileSync(database);
     const nativeIndex = readIndex(database);
+    assert.equal(nativeIndex.metadata.length, 10);
+    for (const suffix of ["-wal", "-shm", "-journal"]) assert.equal(existsSync(database + suffix), false);
     const nativeReads = reads.map(args => native(...args));
     assert.deepEqual(nativeReads.map(result => result.exitCode), [0, 2, 0]);
     assert.deepEqual(readFileSync(state), nativeState);
@@ -265,36 +278,38 @@ if (process.platform !== "win32") {
     assert.deepEqual(readFileSync(database), nativeDb);
     rmSync(state);
     rmSync(database);
-    const originalConfig = readFileSync(config);
-    const policy = JSON.parse(originalConfig.toString());
-    const blockingRule = policy.blockingRules[0];
-    blockingRule.severity = blockingRule.severity === "block" ? "warn" : "block";
-    const changed = JSON.stringify(policy);
-    const marker = join(bin, "late");
-    const shim = join(bin, "git");
-    rmSync(shim);
-    writeFileSync(shim, [
-      "#!/bin/sh",
-      'if [ -f .semctx/semctx.db ] && [ ! -f "$SEMC_MARKER" ]; then',
-      '  printf "%s" "$SEMC_POLICY" > .semctx/config.json',
-      '  printf "%s" ran > "$SEMC_MARKER"',
-      "fi",
-      'exec "$SEMC_GIT" "$@"',
-      "",
-    ].join("\n"), { mode: 0o755 });
-    const raced = launch(binary, recordArgs, { PATH: bin, SEMC_MARKER: marker, SEMC_POLICY: changed, SEMC_GIT: git });
-    assert.equal(raced.exitCode, 1, raced.stderr.toString());
-    assert.equal(readFileSync(marker, "utf8"), "ran");
-    assert.equal(readFileSync(config, "utf8"), changed);
-    assert.deepEqual(JSON.parse(raced.stdout.toString()), {
-      indexRebuilt: true, evidenceRecorded: false, cause: "the rebuilt index inputs changed during recovery",
-    });
-    assert.equal(existsSync(database), true);
-    assert.equal(existsSync(state), false);
-    rmSync(shim);
-    symlinkSync(git, shim);
-    writeFileSync(config, originalConfig);
-    rmSync(database);
+    if (!windows) {
+      const originalConfig = readFileSync(config);
+      const policy = JSON.parse(originalConfig.toString());
+      const blockingRule = policy.blockingRules[0];
+      blockingRule.severity = blockingRule.severity === "block" ? "warn" : "block";
+      const changed = JSON.stringify(policy);
+      const marker = join(bin, "late");
+      const shim = join(bin, "git");
+      rmSync(shim);
+      writeFileSync(shim, [
+        "#!/bin/sh",
+        'if [ -f .semctx/semctx.db ] && [ ! -f "$SEMC_MARKER" ]; then',
+        '  printf "%s" "$SEMC_POLICY" > .semctx/config.json',
+        '  printf "%s" ran > "$SEMC_MARKER"',
+        "fi",
+        'exec "$SEMC_GIT" "$@"',
+        "",
+      ].join("\n"), { mode: 0o755 });
+      const raced = launch(binary, recordArgs, { PATH: bin, SEMC_MARKER: marker, SEMC_POLICY: changed, SEMC_GIT: git });
+      assert.equal(raced.exitCode, 1, raced.stderr.toString());
+      assert.equal(readFileSync(marker, "utf8"), "ran");
+      assert.equal(readFileSync(config, "utf8"), changed);
+      assert.deepEqual(JSON.parse(raced.stdout.toString()), {
+        indexRebuilt: true, evidenceRecorded: false, cause: "the rebuilt index inputs changed during recovery",
+      });
+      assert.equal(existsSync(database), true);
+      assert.equal(existsSync(state), false);
+      rmSync(shim);
+      symlinkSync(git, shim);
+      writeFileSync(config, originalConfig);
+      rmSync(database);
+    }
     const clock = fileURLToPath(new URL("../../rust-extract/sealed-reader/tests/clock.mjs", import.meta.url));
     const reference = launch(process.execPath, ["--preload", clock, originalCli, ...recordArgs], {
       SEMCTX_FIXTURE_CAPTURED_AT: payload.freshnessSeal.indexedAt,
@@ -310,6 +325,52 @@ if (process.platform !== "win32") {
       assert.deepEqual(referenceRead.stderr, nativeReads[index]?.stderr);
     }
     console.log("Deprecated MDX record and read match Bun");
+
+    rmSync(state);
+    rmSync(database);
+    rmSync(document);
+    const annotated = "decision.md";
+    const annotatedSource = "---\ntype: adr\ndecision: Keep the ledger authorized\n---\n# Decision\n";
+    writeFileSync(join(root, annotated), annotatedSource);
+    writeFileSync(join(root, "cash-decision.md"),
+      annotatedSource.replace("the ledger authorized", "cash receipts immutable").replace("# Decision", "# Receipts"));
+    runGit("add", "--all");
+    runGit("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
+      "commit", "-qm", "Replace the deprecated guide with an authored decision");
+    const refused = native(...recordArgs);
+    assert.equal(refused.exitCode, 2, refused.stderr.toString());
+    assert.equal(refused.stdout.toString(), "");
+    assert.equal(existsSync(state), false);
+    assert.equal(existsSync(database), false);
+    assert.equal(readFileSync(join(root, annotated), "utf8"), annotatedSource);
+    const indexed = native("index", "--json");
+    assert.equal(indexed.exitCode, 0, indexed.stderr.toString());
+    const annotatedPayload = JSON.parse(indexed.stdout.toString());
+    assert.equal(annotatedPayload.claimKinds.decision, 2);
+    const annotatedIndex = readIndex(database);
+    const plainStatus = native("status", "--json");
+    assert.equal(plainStatus.exitCode, 0, plainStatus.stderr.toString());
+    const priorIndex = readFileSync(database);
+    assert.equal(native(...recordArgs).exitCode, 2);
+    assert.deepEqual(readFileSync(database), priorIndex);
+    assert.equal(existsSync(state), false);
+    rmSync(database);
+    const referenceAnnotated = launch(process.execPath, ["--preload", clock, originalCli, ...recordArgs], {
+      SEMCTX_FIXTURE_CAPTURED_AT: annotatedPayload.freshnessSeal.indexedAt,
+    });
+    assert.equal(referenceAnnotated.exitCode, 0, referenceAnnotated.stderr.toString());
+    const { verification, ...referencePlain } = JSON.parse(referenceAnnotated.stdout.toString());
+    assert.deepEqual(annotatedPayload, referencePlain);
+    assert.equal(verification.recorded, true);
+    assert.equal(verification.report.verdict, "PASS");
+    assert.deepEqual(readIndex(database), annotatedIndex);
+    assert.equal(JSON.parse(readFileSync(state, "utf8")).version, 3);
+    rmSync(state);
+    const referenceStatus = launch(process.execPath, [originalCli, "status", "--json"]);
+    assert.equal(referenceStatus.exitCode, plainStatus.exitCode, referenceStatus.stderr.toString());
+    assert.deepEqual(referenceStatus.stdout, plainStatus.stdout);
+    assert.deepEqual(referenceStatus.stderr, plainStatus.stderr);
+    console.log("Annotated Markdown plain indexing matches Bun. Native local recording is outside the preview scope.");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

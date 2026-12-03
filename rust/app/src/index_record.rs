@@ -169,6 +169,16 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
     {
         return None;
     }
+    #[cfg(all(feature = "native-only", any(unix, windows)))]
+    let candidate_anchor = if parsed.flag_bool("record") {
+        let caller_root = parsed
+            .flag_string("root")
+            .map(Path::new)
+            .unwrap_or(Path::new("."));
+        semctx_index_write::FirstIndexWorkspace::from_root(caller_root).ok()
+    } else {
+        None
+    };
     let root_path = match parsed.flag_string("root") {
         Some(root) if !root.is_empty() && !root.starts_with('-') => PathBuf::from(root),
         None => std::env::current_dir().ok()?,
@@ -213,7 +223,9 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
                     &recorded_at,
                     &version,
                 ) {
-                    Ok(prepared) if !record || deprecation_scope(&capture_before, &prepared) => {
+                    Ok(prepared)
+                        if !record || markdown_record_scope(&capture_before, &prepared) =>
+                    {
                         (prepared, true)
                     }
                     Ok(_) => return None,
@@ -230,6 +242,21 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
         };
     let mut payload = index_payload(&prepared, workers).ok()?;
     let database = root.join(DATABASE_PATH);
+    let first_decision = record && decision_graph(&prepared.rows);
+    #[cfg(all(feature = "native-only", any(unix, windows)))]
+    let decision_anchor = if first_decision {
+        if !missing(&database) {
+            return None;
+        }
+        Some(candidate_anchor?)
+    } else {
+        drop(candidate_anchor);
+        None
+    };
+    #[cfg(not(all(feature = "native-only", any(unix, windows))))]
+    if first_decision {
+        return None;
+    }
     let prior = capture_index_generation(&database).ok();
     if prior.as_ref().is_some_and(|generation| {
         generation
@@ -254,7 +281,28 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
             return None;
         }
     }
-    if let Some(prior) = prior {
+    if first_decision {
+        #[cfg(all(feature = "native-only", any(unix, windows)))]
+        {
+            let anchor = decision_anchor.as_ref()?;
+            anchor
+                .publish_first_if(&snapshot, |_| {
+                    let bound = anchor.root_path();
+                    if capture_recordable_git_observation(bound)? != before
+                        || capture(bound)? != capture_before
+                        || !baseline.still_matches(bound)
+                    {
+                        return Err("decision index inputs changed before first publication".into());
+                    }
+                    semctx_sql_index::revalidate_markdown_relation_inputs(
+                        bound,
+                        &capture_before,
+                        &prepared,
+                    )
+                })
+                .ok()?;
+        }
+    } else if let Some(prior) = prior {
         replace_index_generation(&database, &prior, &snapshot).ok()?;
     } else {
         write_initial_index(&database, &snapshot).ok()?;
@@ -267,6 +315,10 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
             default_base,
         });
     }
+    #[cfg(all(feature = "native-only", any(unix, windows)))]
+    let root = decision_anchor
+        .as_ref()
+        .map_or(root, semctx_index_write::FirstIndexWorkspace::root_path);
     let result = verify_rebuilt_index(
         root,
         &prepared,
@@ -274,6 +326,16 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
         &capture_before,
         &recorded_at,
         &baseline,
+        |input| {
+            #[cfg(all(feature = "native-only", unix))]
+            if let Some(anchor) = &decision_anchor {
+                let workspace = anchor.current_workspace()?;
+                return semctx_verification_state_native::publish_first_in_workspace(
+                    workspace, input,
+                );
+            }
+            baseline.write(root, input)
+        },
     );
     Some(match result {
         Ok(report) => {
@@ -470,9 +532,7 @@ pub(crate) fn check_rebuilt_index(
     {
         return Err("the analyzed index changed while recovery verification was running".into());
     }
-    let rows = if prepared.rows["claims"].as_array().is_some_and(|claims| {
-        !claims.is_empty() && claims.iter().all(|claim| claim["kind"] == "deprecation")
-    }) {
+    let rows = if deprecation_claims(&prepared.rows) || decision_graph(&prepared.rows) {
         semctx_index_snapshot::decode_markdown_relation_facts(snapshot)?
     } else {
         decode_index_facts(snapshot)?
@@ -545,29 +605,96 @@ pub(crate) fn verify_worktree(
     )?)
 }
 
-fn deprecation_scope(capture: &Value, prepared: &PreparedIndex) -> bool {
+fn markdown_record_scope(capture: &Value, prepared: &PreparedIndex) -> bool {
     capture["files"].as_array().is_some_and(|files| {
         files.iter().all(|file| {
             file["relPath"]
                 .as_str()
                 .is_some_and(|path| path.ends_with(".md") || path.ends_with(".mdx"))
         })
-    }) && prepared.rows["claims"].as_array().is_some_and(|claims| {
-        !claims.is_empty() && claims.iter().all(|claim| claim["kind"] == "deprecation")
-    }) && prepared.rows["graph"]["edges"]
-        .as_array()
-        .is_some_and(|edges| edges.iter().all(|edge| edge["kind"] == "belongs_to"))
+    }) && (deprecation_graph(&prepared.rows) || decision_graph(&prepared.rows))
         && prepared.rows["unresolvedReferences"] == json!([])
 }
 
-pub(crate) fn validate_deprecation_baseline(
+fn deprecation_claims(rows: &Value) -> bool {
+    rows["claims"].as_array().is_some_and(|claims| {
+        !claims.is_empty() && claims.iter().all(|claim| claim["kind"] == "deprecation")
+    })
+}
+
+fn deprecation_graph(rows: &Value) -> bool {
+    deprecation_claims(rows)
+        && rows["graph"]["edges"]
+            .as_array()
+            .is_some_and(|edges| edges.iter().all(|edge| edge["kind"] == "belongs_to"))
+}
+
+fn decision_graph(rows: &Value) -> bool {
+    let (Some(claims), Some(nodes), Some(edges)) = (
+        rows["claims"].as_array(),
+        rows["graph"]["nodes"].as_array(),
+        rows["graph"]["edges"].as_array(),
+    ) else {
+        return false;
+    };
+    let [claim] = claims.as_slice() else {
+        return false;
+    };
+    let Some(subjects) = claim["subjectNodeIds"].as_array() else {
+        return false;
+    };
+    let [subject] = subjects.as_slice() else {
+        return false;
+    };
+    if claim["kind"] != "decision" || claim["verificationStatus"] != "documented" {
+        return false;
+    }
+    let mut decision = nodes.iter().filter(|node| node["kind"] == "decision");
+    let Some(node) = decision.next() else {
+        return false;
+    };
+    decision.next().is_none()
+        && &node["id"] == subject
+        && nodes.iter().all(|node| {
+            matches!(
+                node["kind"].as_str(),
+                Some("repository" | "document" | "decision")
+            )
+        })
+        && edges
+            .iter()
+            .filter(|edge| edge["kind"] == "decides")
+            .count()
+            == 1
+        && edges.iter().all(|edge| match edge["kind"].as_str() {
+            Some("decides") => {
+                &edge["to"] == subject
+                    && nodes.iter().any(|doc| {
+                        doc["kind"] == "document"
+                            && doc["id"] == edge["from"]
+                            && doc["filePath"] == node["filePath"]
+                    })
+            }
+            Some("belongs_to") => {
+                edge["from"]
+                    .as_str()
+                    .is_some_and(|from| from.starts_with("doc:"))
+                    && edge["to"]
+                        .as_str()
+                        .is_some_and(|to| to.starts_with("repo:"))
+            }
+            _ => false,
+        })
+}
+
+pub(crate) fn validate_markdown_record_baseline(
     root: &Path,
     git: &(Value, Vec<u8>),
     capture: &Value,
     prepared: &PreparedIndex,
     baseline: &[u8],
 ) -> Result<(), Box<dyn Error>> {
-    if !git.1.is_empty() || !deprecation_scope(capture, prepared) {
+    if !git.1.is_empty() || !markdown_record_scope(capture, prepared) {
         return Err("unsupported Markdown relation baseline".into());
     }
     let report = verify_worktree(root, git, capture, &prepared.rows)?.report;
@@ -607,6 +734,7 @@ fn verify_rebuilt_index(
     capture_before: &Value,
     recorded_at: &str,
     baseline: &Baseline,
+    publish: impl FnOnce(&str) -> std::io::Result<()>,
 ) -> Result<Value, Box<dyn Error>> {
     let rows = check_rebuilt_index(root, prepared)?;
     let analyzed = capture_recordable_git_observation(root)?;
@@ -619,11 +747,11 @@ fn verify_rebuilt_index(
     {
         return Err("the rebuilt index inputs changed during recovery".into());
     }
-    let deprecation = deprecation_scope(capture_before, prepared);
-    if deprecation && (!analyzed.1.is_empty() || !matches!(baseline, Baseline::Absent)) {
+    let markdown = markdown_record_scope(capture_before, prepared);
+    if markdown && (!analyzed.1.is_empty() || !matches!(baseline, Baseline::Absent)) {
         return Err("unsupported Markdown recovery scope".into());
     }
-    let prepare = if deprecation {
+    let prepare = if markdown {
         prepare_clean_markdown_relations
     } else {
         prepare_index
@@ -658,14 +786,17 @@ fn verify_rebuilt_index(
     {
         return Err("semantic or evidence inputs changed during recovery verification".into());
     }
-    if deprecation {
+    if markdown {
         semctx_sql_index::revalidate_markdown_relation_inputs(root, &capture_after, prepared)?;
     }
     check_rebuilt_index(root, prepared)?;
-    baseline.write(
-        root,
-        &recording_input(&before.0, &after.0, &analyzed.0, &report, recorded_at),
-    )?;
+    publish(&recording_input(
+        &before.0,
+        &after.0,
+        &analyzed.0,
+        &report,
+        recorded_at,
+    ))?;
     Ok(report)
 }
 
@@ -757,6 +888,7 @@ mod tests {
             &inputs,
             time,
             &Baseline::Absent,
+            |input| publish_first(&root, input),
         )
         .unwrap_err();
         assert!(
@@ -780,7 +912,8 @@ mod tests {
                 &evidence,
                 &inputs,
                 time,
-                &Baseline::Absent
+                &Baseline::Absent,
+                |input| publish_first(&root, input),
             )
             .is_err()
         );
