@@ -55,6 +55,10 @@ pub(crate) fn preview_worker(operation: &OsStr, root: &Path, request: &OsStr) ->
             ))]
             "preview_control_resume_v2" => crate::semantic_slice::resume_v2::report(root, &request),
             "preview_control_reconcile_diff" => {
+                #[cfg(all(unix, feature = "native-only", feature = "reconcile-diff-preview"))]
+                if reconcile_workspace_absent(root) {
+                    return Some(json!({"readinessError":"CONFIG_NOT_FOUND"}));
+                }
                 #[cfg(all(
                     windows,
                     feature = "native-only",
@@ -147,6 +151,21 @@ fn dispatch_read(operation: &OsStr, root: &Path, request: &OsStr) -> Option<Valu
         }
         _ => None,
     }
+}
+
+#[cfg(all(unix, feature = "native-only", feature = "reconcile-diff-preview"))]
+fn reconcile_workspace_absent(root: &Path) -> bool {
+    use rustix::fs::{AtFlags, statat};
+    use rustix::io::Errno;
+
+    crate::anchored_local_read::open_nofollow_directory_chain(root).is_ok_and(|directories| {
+        directories.last().is_some_and(|parent| {
+            matches!(
+                statat(parent, ".semctx", AtFlags::SYMLINK_NOFOLLOW),
+                Err(Errno::NOENT)
+            )
+        })
+    })
 }
 
 fn verify_change_report(root: &Path, request: &Value) -> Option<Value> {

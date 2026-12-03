@@ -444,6 +444,13 @@ fn call(
             Ok(report) if report.is_null() => {
                 error_result("UNSUPPORTED", "Operation is unsupported")
             }
+            #[cfg(all(unix, feature = "native-only", feature = "reconcile-diff-preview"))]
+            Ok(report)
+                if tool == Tool::ControlReconcileDiff
+                    && report["readinessError"] == "CONFIG_NOT_FOUND" =>
+            {
+                error_result("CONFIG_NOT_FOUND", "Semctx configuration was not found")
+            }
             Ok(report) if report["readinessError"] == "INTERNAL_ERROR" => internal_error(),
             Ok(report) => canonical_control_result(report),
             Err(error) if error.kind() == io::ErrorKind::FileTooLarge => response_too_large(),
