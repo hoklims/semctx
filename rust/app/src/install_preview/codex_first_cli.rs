@@ -22,8 +22,13 @@ pub(super) fn run(
     let profile = PathBuf::from(std::env::var_os("CODEX_HOME")?);
     let temporary = PathBuf::from(std::env::var_os("TMPDIR")?);
     let sandbox_root = home.parent()?;
-    if sandbox_root == Path::new("/private/tmp")
-        || !sandbox_root.starts_with("/private/tmp")
+    let allowed_root = if cfg!(target_os = "macos") {
+        Path::new("/private/tmp")
+    } else {
+        Path::new("/tmp")
+    };
+    if sandbox_root == allowed_root
+        || !sandbox_root.starts_with(allowed_root)
         || profile.parent()? != sandbox_root
         || temporary.parent()? != sandbox_root
         || home == profile

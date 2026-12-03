@@ -1681,7 +1681,7 @@ jobs:
           test "$(uname -m)" = aarch64
           input="$RUNNER_TEMP/semctx-plugin-input"
           lock="$RUNNER_TEMP/semctx-native-selector-lock"
-          mkdir "$input" "$RUNNER_TEMP/semctx-plugin-receipts"
+          mkdir "$input" "$RUNNER_TEMP/semctx-plugin-receipts" "$RUNNER_TEMP/semctx-codex-first-linux"
           [[ "$SELECTOR_LOCK_SHA256" =~ ^[0-9a-f]{64}$ ]]
           printf '%s  %s\n' "$SELECTOR_LOCK_SHA256" "$lock/package-lock.json" | sha256sum --check
           fetch() {
@@ -1720,6 +1720,7 @@ jobs:
             -v "$RUNNER_TEMP/semctx-plugin-input:/input:ro" \
             -v "$RUNNER_TEMP/semctx-native-selector-lock:/lock:ro" \
             -v "$RUNNER_TEMP/semctx-plugin-receipts:/output" \
+            -v "$RUNNER_TEMP/semctx-codex-first-linux:/codex-first" \
             'rust@sha256:7a5c6db0baa0e43a98d399abde801eab592df26b7fa6314897c9c8c451ee82f8' bash -se <<'OFFLINE'
           set -euo pipefail
           test "$(uname -m)" = aarch64
@@ -1740,6 +1741,7 @@ jobs:
           package="$PWD/node_modules/semctx-native-preview-linux-arm64"
           test -x "$package/semctx"
           test -x "$package/semctx-mcp"
+          install -m755 "$package/semctx-mcp" /codex-first/semctx-mcp
           test "$(readlink -f node_modules/.bin/semctx)" = "$PWD/node_modules/semctx-native-selector-preview/cli.mjs"
           tar -xzf /input/codex.tgz -C "$scratch/codex"
           tar -xzf /input/claude.tgz -C "$scratch/claude" package/claude
@@ -1777,6 +1779,80 @@ jobs:
             --marketplace-archive /input/marketplace.tar --source-commit "$commit" --out "$scratch/omp-provider-proof"
           cp "$scratch/omp-provider-proof/receipt.json" /output/omp-provider.json
           OFFLINE
+      - name: Replay private first Codex installation on ARM64
+        run: |
+          set -euo pipefail
+          proof="$RUNNER_TEMP/semctx-codex-first-linux"
+          input="$RUNNER_TEMP/semctx-plugin-input"
+          evidence="$RUNNER_TEMP/semctx-plugin-receipts"
+          image='rust@sha256:7a5c6db0baa0e43a98d399abde801eab592df26b7fa6314897c9c8c451ee82f8'
+          stable=35e6c4198851efa5288a25452c78bbfb7f1da1c0
+          bun_sha=029ece746ac9f970c76d8f48bdd1b1d0c52f3636b74d19f546f5e7c1165c0abe
+          codex_sha=e23d0be344d2496986c985cd3db61e6f649b1ddd900e6afc1b5aaabbffcbb4e2
+          toolchain=/usr/local/rustup/toolchains/1.95.0-aarch64-unknown-linux-gnu/bin
+          mkdir "$proof"/{registry,candidate,reference,checkout,witness}
+          tar -xzf "$input/bun.tgz" -C "$proof/reference" package/bin/bun
+          bun="$proof/reference/package/bin/bun"
+          printf '%s  %s\n' "$bun_sha" "$bun" | sha256sum --check
+          test "$("$bun" --version)" = 1.4.3
+          "$bun" install --frozen-lockfile --ignore-scripts
+          git diff --quiet HEAD
+          git init -q "$proof/checkout"
+          git init -q --bare "$proof/stable.git"
+          GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_ALLOW_PROTOCOL=https \
+            git -C "$proof/stable.git" -c transfer.fsckObjects=true fetch -q --no-tags --depth=1 \
+              https://github.com/hoklims/semctx.git "${stable}:refs/heads/stable"
+          test "$(git -C "$proof/stable.git" rev-parse refs/heads/stable)" = "$stable"
+          cp packages/mcp-server/test/{codex-installed-native-witness,codex-install-first-replay}.py "$proof/witness/"
+          host=(--rm --pull never --platform linux/arm64 --read-only --user "$(id -u):$(id -g)")
+          docker run "${host[@]}" --tmpfs /tmp:exec,size=64m,mode=1777 \
+            -v "$GITHUB_WORKSPACE:/source:ro" -v "$proof/registry:/cargo" \
+            -e CARGO_HOME=/cargo -e HOME=/tmp -e RUSTC="$toolchain/rustc" "$image" \
+            "$toolchain/cargo" fetch --locked --target aarch64-unknown-linux-gnu --manifest-path /source/rust/app/Cargo.toml
+          docker run "${host[@]}" --network none --tmpfs /scratch:exec,size=760m,mode=1777 --tmpfs /tmp:exec,size=64m,mode=1777 \
+            -v "$GITHUB_WORKSPACE:/source:ro" -v "$proof/registry/registry:/registry:ro" -v "$proof/candidate:/output" \
+            -e TOOLCHAIN="$toolchain" "$image" bash -se <<'COMPILE'
+          set -euo pipefail
+          mkdir /scratch/cargo /scratch/home
+          ln -s /registry /scratch/cargo/registry
+          export PATH="$TOOLCHAIN:/usr/bin:/bin" CARGO_HOME=/scratch/cargo HOME=/scratch/home
+          export CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_TARGET_DIR=/scratch/target
+          test "$(uname -m)" = aarch64
+          test "$(ls /sys/class/net)" = lo
+          cargo build --locked --offline --jobs 2 --manifest-path /source/rust/app/Cargo.toml \
+            --features codex-first-install-proof --bin semctx
+          install -m755 /scratch/target/debug/semctx /output/semctx
+          COMPILE
+          payload_sha=$(sha256sum "$proof/semctx-mcp" | cut -d' ' -f1)
+          candidate_sha=$(sha256sum "$proof/candidate/semctx" | cut -d' ' -f1)
+          for mode in reference candidate; do
+            mounts=(-v "$GITHUB_WORKSPACE:/source:ro" -v "$bun:/reference-bun:ro")
+            if [ "$mode" = candidate ]; then
+              mounts=(-v "$proof/candidate:/candidate:ro")
+            fi
+            docker run "${host[@]}" --network none --tmpfs /tmp:exec,size=320m,mode=1777 --tmpfs /hosts:exec,size=300m,mode=1777 \
+              "${mounts[@]}" -v "$proof/checkout:/readonly-root:ro" -v "$proof/stable.git:/stable:ro" \
+              -v "$proof/witness:/witness:ro" -v "$proof/semctx-mcp:/native-payload:ro" -v "$input/codex.tgz:/codex.tgz:ro" \
+              -e MODE="$mode" -e CODEX_SHA="$codex_sha" -e BUN_SHA="$bun_sha" \
+              -e PAYLOAD_SHA="$payload_sha" -e CANDIDATE_SHA="$candidate_sha" "$image" bash -se > "$proof/$mode.json" <<'REPLAY'
+          set -euo pipefail
+          member=package/vendor/aarch64-unknown-linux-musl/bin/codex
+          tar -xzf /codex.tgz -C /hosts "$member"
+          command=(--source /source --bun /reference-bun --bun-sha "$BUN_SHA")
+          if [ "$MODE" = candidate ]; then
+            command=(--source /witness --candidate /candidate/semctx --candidate-sha "$CANDIDATE_SHA")
+          fi
+          python3 -I /witness/codex-install-first-replay.py "$MODE" all --checkout /readonly-root --stable /stable \
+            --codex "/hosts/$member" --codex-sha "$CODEX_SHA" \
+            --native-payload /native-payload --payload-sha "$PAYLOAD_SHA" "${command[@]}"
+          REPLAY
+          done
+          cmp "$proof/reference.json" "$proof/candidate.json"
+          cp "$proof/candidate.json" "$evidence/codex-first-install.json"
+          printf 'head=%s\nstable=%s\nselectorLockSha256=%s\ncandidateSha256=%s\npayloadSha256=%s\nbunSha256=%s\ncodexSha256=%s\n' \
+            "$(cat "$input/commit")" "$stable" "$(cat "$input/lock-sha256")" \
+            "$candidate_sha" "$payload_sha" "$bun_sha" "$codex_sha" > "$evidence/codex-first-inputs.txt"
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: ${{ !cancelled() }}
         with:

@@ -3,13 +3,17 @@ use crate::plugin_status::metadata::{
     DIRECTORY_FLAGS as DIRECTORY, open_ordinary_path, unique_json_object_keys,
 };
 use rustix::fs::OFlags;
-use semctx_git_observation::{command_output, git_output};
+#[cfg(target_os = "macos")]
+use semctx_git_observation::command_output;
+use semctx_git_observation::git_output;
 use serde_json::Value;
 use std::fs::{File, Metadata};
 use std::io::{self, Read};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+#[cfg(target_os = "macos")]
 use std::process::Command;
+#[cfg(target_os = "macos")]
 use std::time::Duration;
 
 const FILE: OFlags = OFlags::RDONLY
@@ -22,6 +26,7 @@ const PLUGIN: &str = "semctx-control";
 const PLUGIN_ID: &str = "semctx-control@semctx-stable";
 const RECHECK_FAILED: &str =
     "cannot re-read Codex declarative plugin metadata safely after installation";
+#[cfg(target_os = "macos")]
 const MANAGED_PREFERENCES: &str = r#"
 ObjC.import('Foundation');
 ObjC.bindFunction('CFPreferencesCopyAppValue', ['id', ['id', 'id']]);
@@ -106,7 +111,12 @@ impl<'a> Observation<'a> {
             return None;
         }
         for file in ["config.toml", "requirements.toml", "managed_config.toml"] {
-            absent(&Path::new("/private/etc/codex").join(file), &mut evidence)?;
+            let directory = if cfg!(target_os = "macos") {
+                "/private/etc/codex"
+            } else {
+                "/etc/codex"
+            };
+            absent(&Path::new(directory).join(file), &mut evidence)?;
         }
         for name in [".agents", ".claude-plugin", ".cursor-plugin"] {
             absent(&self.home.join(name), &mut evidence)?;
@@ -344,6 +354,7 @@ fn valid_head(bytes: &[u8]) -> bool {
     })
 }
 
+#[cfg(target_os = "macos")]
 fn managed_absent(root: &Path) -> bool {
     let mut command = Command::new("/usr/bin/osascript");
     command
@@ -352,6 +363,11 @@ fn managed_absent(root: &Path) -> bool {
     command_output(&mut command, Duration::from_secs(5), 1024).is_ok_and(|output| {
         output.status.success() && output.stderr.is_empty() && output.stdout == b"absent\n"
     })
+}
+
+#[cfg(target_os = "linux")]
+fn managed_absent(_: &Path) -> bool {
+    true
 }
 
 fn file_stamp(meta: &Metadata) -> (u64, u64, u64, i64, i64, i64, i64) {

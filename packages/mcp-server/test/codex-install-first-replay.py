@@ -17,7 +17,6 @@ MARKETPLACE = Path(".agents/plugins/marketplace.json")
 CACHE = Path("plugins/cache/semctx-stable/semctx-control")
 HOST_WITNESS = runpy.run_path(str(Path(__file__).with_name("codex-installed-native-witness.py")))
 digest, rpc, write_json = (HOST_WITNESS[key] for key in ("digest", "rpc", "write_json"))
-ROOT = Path(__file__).resolve().parents[3]
 CASES = {
     "stable": (0, (True, True, ["0.4.5"])),
     "native": (0, (True, True, ["0.4.5"])),
@@ -107,20 +106,16 @@ def inspect_cache(sandbox, codex, root, env, tools_expected):
     return tools
 
 
-def install(options, work, git, engine, case):
-    env = {"PATH": f"{work}/bin:/usr/bin:/bin", "HOME": str(work / "home"), "CODEX_HOME": str(work / "profile"),
-           "TMPDIR": str(work / "tmp"), "GIT_CONFIG_GLOBAL": str(work / "gitconfig"), "GIT_CONFIG_NOSYSTEM": "1",
-           "GIT_ALLOW_PROTOCOL": "file", "GIT_NO_LAZY_FETCH": "1", "NO_COLOR": "1"}
-    root = work / "repository"
-    for path in (root, work / "bin", Path(env["HOME"]), Path(env["CODEX_HOME"]), Path(env["TMPDIR"])):
-        path.mkdir()
-    (work / "bin/git").symlink_to(git)
-    (work / "bin/codex").symlink_to(options.codex)
-    repository, head = mirror(case, options.stable, git, work, env, options.native_payload)
-    good([git, "config", "-f", env["GIT_CONFIG_GLOBAL"], "url." + repository.as_uri() + ".insteadOf", ORIGIN], work, env)
-    good([git, "init", "-q", root], work, env)
-    profile = Path(env["CODEX_HOME"])
-    assert shutil.which("bun", path=env["PATH"]) is None
+def isolation(options, work, root, env):
+    sentinel = root / "write-probe"
+    if platform.system() == "Linux":
+        assert os.getuid() != 0
+        assert set(os.listdir("/sys/class/net")) == {"lo"}
+        for path in (Path("/"), root, options.stable, options.native_payload):
+            assert os.statvfs(path).f_flag & os.ST_RDONLY, path
+        assert invoke(["/usr/bin/touch", sentinel], root, env).returncode == 1
+        assert not sentinel.exists()
+        return [], []
     policy = work / "sandbox.sb"
     quoted = json.dumps
     host_homes = {Path.home().resolve(), Path(pwd.getpwuid(os.getuid()).pw_dir).resolve()}
@@ -140,11 +135,31 @@ def install(options, work, git, engine, case):
     sentinel = root / "write-probe"
     assert invoke(probe + ["/usr/bin/touch", sentinel], root, env).returncode == 1
     assert not sentinel.exists()
+    return probe, scratch_probe
+
+
+def install(options, work, git, engine, case):
+    env = {"PATH": f"{work}/bin:/usr/bin:/bin", "HOME": str(work / "home"), "CODEX_HOME": str(work / "profile"),
+           "TMPDIR": str(work / "tmp"), "GIT_CONFIG_GLOBAL": str(work / "gitconfig"), "GIT_CONFIG_NOSYSTEM": "1",
+           "GIT_ALLOW_PROTOCOL": "file", "GIT_NO_LAZY_FETCH": "1", "NO_COLOR": "1"}
+    root = options.checkout or work / "repository"
+    for path in (work / "bin", Path(env["HOME"]), Path(env["CODEX_HOME"]), Path(env["TMPDIR"])):
+        path.mkdir()
+    if options.checkout is None:
+        root.mkdir()
+        good([git, "init", "-q", root], work, env)
+    (work / "bin/git").symlink_to(git)
+    (work / "bin/codex").symlink_to(options.codex)
+    repository, head = mirror(case, options.stable, git, work, env, options.native_payload)
+    good([git, "config", "-f", env["GIT_CONFIG_GLOBAL"], "url." + repository.as_uri() + ".insteadOf", ORIGIN], work, env)
+    profile = Path(env["CODEX_HOME"])
+    assert shutil.which("bun", path=env["PATH"]) is None
+    probe, scratch_probe = isolation(options, work, root, env)
     args = ["install", "--host", "codex", "--skip-setup", "--json", "--root", root]
     if case == "plan":
         args += ["--dry-run"]
     before = {path.relative_to(root): digest(path) for path in root.rglob("*") if path.is_file()}
-    command = probe + [options.bun, ROOT / "apps/cli/src/index.ts"] if engine == "reference" else scratch_probe + [options.candidate]
+    command = probe + [options.bun, options.source / "apps/cli/src/index.ts"] if engine == "reference" else scratch_probe + [options.candidate]
     result = invoke(command + args, root, env)
     exit_code, expected_effects = CASES[case]
     assert result.returncode == exit_code and result.stderr == b"", (engine, case, result.returncode, result.stdout, result.stderr)
@@ -181,22 +196,36 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("engine", choices=("reference", "candidate", "compare"))
     parser.add_argument("case", choices=(*CASES, "all"))
-    for name in ("bun", "codex", "candidate", "stable", "native-payload"):
-        parser.add_argument("--" + name, required=True, type=lambda path: Path(path).resolve(strict=True))
+    for name in ("bun", "codex", "candidate", "stable", "native-payload", "checkout", "source"):
+        parser.add_argument("--" + name, required=name in ("codex", "stable", "native-payload"),
+                            type=lambda path: Path(path).resolve(strict=True))
     for name in ("bun-sha", "candidate-sha", "codex-sha", "payload-sha"):
-        parser.add_argument("--" + name, required=True)
+        parser.add_argument("--" + name)
     options = parser.parse_args()
-    assert platform.system() == "Darwin" and platform.machine() == "arm64", platform.machine()
-    for path, sha in ((options.bun, options.bun_sha), (options.codex, options.codex_sha), (options.candidate, options.candidate_sha),
-                      (options.native_payload, options.payload_sha)):
-        assert path.is_file() and digest(path) == sha
-    git = Path(subprocess.check_output(["/usr/bin/xcrun", "--no-cache", "--find", "git"], text=True).strip())
+    system = platform.system()
+    assert (system, platform.machine()) in {("Darwin", "arm64"), ("Linux", "aarch64")}
+    if system == "Darwin":
+        assert options.checkout is None and options.bun and options.candidate
+        git = Path(subprocess.check_output(["/usr/bin/xcrun", "--no-cache", "--find", "git"], text=True).strip())
+    else:
+        assert options.checkout is not None and options.engine != "compare"
+        assert bool(options.bun) == (options.engine == "reference")
+        assert bool(options.candidate) == (options.engine == "candidate")
+        if options.engine == "candidate":
+            assert not Path("/reference-bun").exists()
+        git = Path("/usr/bin/git")
+    options.source = options.source or Path(__file__).resolve().parents[3]
+    for path, sha in ((options.bun, options.bun_sha), (options.codex, options.codex_sha),
+                      (options.candidate, options.candidate_sha), (options.native_payload, options.payload_sha)):
+        if path is not None:
+            assert path.is_file() and digest(path) == sha
+    scratch_root = "/private/tmp" if system == "Darwin" else "/tmp"
     results = {}
     for case in CASES if options.case == "all" else (options.case,):
         engines = ("reference", "candidate") if options.engine == "compare" else (options.engine,)
         outcomes = []
         for engine in engines:
-            with tempfile.TemporaryDirectory(prefix="semctx-codex-install-replay-", dir="/private/tmp") as temporary:
+            with tempfile.TemporaryDirectory(prefix="semctx-codex-install-replay-", dir=scratch_root) as temporary:
                 outcomes.append(install(options, Path(temporary), git, engine, case))
         assert outcomes[0] == outcomes[-1], case
         results[case] = outcomes[0]
