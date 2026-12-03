@@ -144,13 +144,20 @@ def observe(args, root, server):
             if event.get("id") == "fixture":
                 assert event.get("success") is not False and event.get("agentInvoked") is not False, event
             events.append(event)
-        found, absent, escaped = [event for event in events if event.get("type") == "tool_execution_end"]
-        assert all(event["toolName"] == "bash" for event in (found, absent, escaped))
-        assert not found["isError"] and absent["isError"] and escaped["isError"]
-        observed = found["result"]["content"][0]["text"].split("\n\nWall time:", 1)[0].strip()
-        assert Path(observed).samefile(sentinel), observed
-        assert "does not exist" in absent["result"]["content"][0]["text"]
-        assert "resolves outside the plugin root" in escaped["result"]["content"][0]["text"]
+        results = [event for event in events if event.get("type") == "tool_execution_end"]
+        assert len(results) == 3, f"expected three locator tool results, got {len(results)}"
+        observed = {}
+        for case, event in zip(("sentinel", "absent", "outside"), results, strict=True):
+            raw = event["result"]["content"][0]["text"].replace("\r\n", "\n")
+            output = raw.split("\n\nWall time:", 1)[0].strip()
+            observed[case] = {"tool": event["toolName"], "error": event["isError"], "output": output[:512]}
+            assert len(output) <= 512, observed
+            assert event["toolName"] == "bash" and event["isError"] is False, observed
+            if case == "sentinel":
+                resolved = Path(output)
+                assert resolved.is_absolute() and resolved.exists() and resolved.samefile(sentinel), observed
+            else:
+                assert output == f"{locator}/{case}.exe", observed
         assert server.request_count == 4
     finally:
         try: stop_fixture(child, env)
@@ -172,7 +179,7 @@ def observe(args, root, server):
             "cacheEntry": cached.relative_to(cache_root).as_posix(), "fileUrlSameIdentity": True,
             "urlLexicallyPhysical": entry["source"] == entry["physicalSource"],
             "cacheContentMatchesCatalogue": True, "registeredSkill": listed["name"],
-            "locatorSameIdentity": True, "missingLocatorRefused": True, "outsideLocatorRefused": True,
+            "locatorSameIdentity": True, "missingLocatorUnexpanded": True, "outsideLocatorUnexpanded": True,
             "payloadExecuted": False, "loopbackRequests": server.request_count}
 
 
