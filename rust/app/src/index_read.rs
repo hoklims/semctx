@@ -1328,14 +1328,19 @@ pub(crate) fn observe_profiled_python_workspace_index(
     tool_version: &str,
 ) -> Result<RecordedPythonWorkspace, Failure> {
     let baseline = semctx_verification_state_native::capture_baseline(anchor.root_path())?;
-    observe_clean_python_workspace(
-        anchor,
-        tool_version,
-        &baseline,
-        PythonWorkspaceRecordTime::Verified,
-    )
-    .map(|(workspace, _)| workspace)
-    .or_else(|_| observe_recorded_dirty_python_workspace_index(anchor, tool_version))
+    observe_profiled_python_workspace_generation(anchor, tool_version, &baseline)
+        .map(|(workspace, _)| workspace)
+}
+
+#[cfg(all(unix, feature = "python-workspace-unflagged-preview"))]
+pub(crate) fn observe_profiled_python_workspace_generation(
+    anchor: &semctx_index_write::FirstIndexWorkspace,
+    tool_version: &str,
+    baseline: &semctx_verification_state_native::PriorBaseline,
+) -> Result<(RecordedPythonWorkspace, Value), Failure> {
+    let clock = PythonWorkspaceRecordTime::Verified;
+    observe_clean_python_workspace(anchor, tool_version, baseline, clock)
+        .or_else(|_| observe_dirty_python_workspace(anchor, tool_version, baseline, clock))
 }
 
 #[cfg(all(
@@ -1354,6 +1359,37 @@ pub(crate) enum PythonWorkspaceRecordTime {
     Indexed,
     #[cfg(all(unix, feature = "python-workspace-unflagged-preview"))]
     Verified,
+}
+
+#[cfg(all(
+    feature = "python-index-workspace-first-probe",
+    any(
+        unix,
+        all(
+            windows,
+            feature = "native-only",
+            feature = "python-index-windows-first-record-proof"
+        )
+    )
+))]
+impl PythonWorkspaceRecordTime {
+    fn resolve(
+        self,
+        seal: &Value,
+        _baseline: &semctx_verification_state_native::PriorBaseline,
+    ) -> Result<String, Failure> {
+        Ok(match self {
+            Self::Indexed => seal["indexedAt"]
+                .as_str()
+                .ok_or("missing index time")?
+                .to_owned(),
+            #[cfg(all(unix, feature = "python-workspace-unflagged-preview"))]
+            Self::Verified => valid_baseline(_baseline.bytes())?["recordedAt"]
+                .as_str()
+                .ok_or("missing verification time")?
+                .to_owned(),
+        })
+    }
 }
 
 #[cfg(all(
@@ -1390,17 +1426,7 @@ pub(crate) fn observe_clean_python_workspace(
     }
     let status = status_report(seal.clone())?;
     let head = git["headCommit"].as_str().ok_or("missing committed head")?;
-    let recorded_at = match clock {
-        PythonWorkspaceRecordTime::Indexed => seal["indexedAt"]
-            .as_str()
-            .ok_or("missing index time")?
-            .to_owned(),
-        #[cfg(all(unix, feature = "python-workspace-unflagged-preview"))]
-        PythonWorkspaceRecordTime::Verified => valid_baseline(baseline.bytes())?["recordedAt"]
-            .as_str()
-            .ok_or("missing verification time")?
-            .to_owned(),
-    };
+    let recorded_at = clock.resolve(&seal, baseline)?;
     #[cfg(all(unix, feature = "python-workspace-unflagged-preview"))]
     let persisted = match clock {
         PythonWorkspaceRecordTime::Indexed => None,
@@ -1460,12 +1486,28 @@ fn observe_recorded_dirty_python_workspace_index(
     anchor: &semctx_index_write::FirstIndexWorkspace,
     tool_version: &str,
 ) -> Result<RecordedPythonWorkspace, Failure> {
+    let baseline = semctx_verification_state_native::capture_baseline(anchor.root_path())?;
+    observe_dirty_python_workspace(
+        anchor,
+        tool_version,
+        &baseline,
+        PythonWorkspaceRecordTime::Indexed,
+    )
+    .map(|(workspace, _)| workspace)
+}
+
+#[cfg(all(unix, feature = "python-index-workspace-first-probe"))]
+fn observe_dirty_python_workspace(
+    anchor: &semctx_index_write::FirstIndexWorkspace,
+    tool_version: &str,
+    baseline: &semctx_verification_state_native::PriorBaseline,
+    clock: PythonWorkspaceRecordTime,
+) -> Result<(RecordedPythonWorkspace, Value), Failure> {
     use semctx_verification_state_native::{
-        capture_baseline, fingerprint_verification_source, verification_state_bytes,
+        fingerprint_verification_source, verification_state_bytes,
     };
     let root = anchor.root_path();
     anchor.current_workspace()?;
-    let baseline = capture_baseline(root)?;
     let BoundPythonGeneration {
         expected,
         observed,
@@ -1502,7 +1544,7 @@ fn observe_recorded_dirty_python_workspace_index(
     if verification.report["verdict"] != "WARN" {
         return Err("unsupported recorded dirty Python workspace verdict".into());
     }
-    let recorded_at = seal["indexedAt"].as_str().ok_or("missing index time")?;
+    let recorded_at = clock.resolve(&seal, baseline)?;
     let input = json!({
         "before": git, "after": git, "analyzedSourceHash": fingerprint_verification_source(head, patch),
         "verdict": verification.report["verdict"], "recordedAt": recorded_at,
@@ -1516,11 +1558,14 @@ fn observe_recorded_dirty_python_workspace_index(
     }
     baseline.revalidate(root)?;
     anchor.current_workspace()?;
-    Ok(RecordedPythonWorkspace {
-        status,
-        plane,
-        verification,
-    })
+    Ok((
+        RecordedPythonWorkspace {
+            status,
+            plane,
+            verification,
+        },
+        git.clone(),
+    ))
 }
 
 #[cfg(all(unix, feature = "python-index-first-record-preview"))]

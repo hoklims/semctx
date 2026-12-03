@@ -2070,7 +2070,7 @@ mod tests {
     fn workspace_first_revalidates_after_staging() {
         let cases = ["manifest", "source", "excluded", "sidecar", "conflict"];
         let repeat_cases = ["repeat", "dirty-repeat", "dirty-metadata"];
-        let standalone_case = ["standalone-source", "standalone-index"]
+        let standalone_case = ["standalone-source", "standalone-index", "standalone-dirty"]
             .into_iter()
             .filter(|_| cfg!(all(unix, feature = "python-workspace-unflagged-preview")));
         for case in cases
@@ -2140,6 +2140,7 @@ mod tests {
                     | "dirty-metadata"
                     | "standalone-source"
                     | "standalone-index"
+                    | "standalone-dirty"
             )
             .then(|| {
                 assert_eq!(
@@ -2154,11 +2155,26 @@ mod tests {
                 if matches!(case, "dirty-repeat" | "dirty-metadata") {
                     fs::write(&source, "def selected(value):\n    return int(value)\n").unwrap();
                 }
+                #[cfg(all(unix, feature = "python-workspace-unflagged-preview"))]
+                if case == "standalone-dirty" {
+                    fs::write(&source, "def selected(value):\n    return int(value)\n").unwrap();
+                    let result = semctx_python_extract::with_workspace_extraction_reuse(|| {
+                        index_and_record_workspace(
+                            &anchor,
+                            true,
+                            crate::index_read::PythonWorkspaceRecordTime::Indexed,
+                            |_| Ok(()),
+                        )
+                    });
+                    assert_eq!(result, 0);
+                    let v3: Value = serde_json::from_slice(&fs::read(&baseline).unwrap()).unwrap();
+                    assert_eq!(v3["verdict"], "WARN");
+                }
                 fs::read(&baseline).unwrap()
             });
             #[cfg(all(unix, feature = "python-workspace-unflagged-preview"))]
             if case.starts_with("standalone-") {
-                use crate::verify_clean::{Outcome, record_profiled_clean_workspace};
+                use crate::verify_clean::{Outcome, record_profiled_workspace};
                 use std::os::unix::fs::MetadataExt;
 
                 let database_before = fs::read(&database).unwrap();
@@ -2166,7 +2182,7 @@ mod tests {
                 let version = crate::index_read::tool_version().unwrap();
                 let changed =
                     semctx_python_extract::with_workspace_extraction_reuse(|| {
-                        record_profiled_clean_workspace(&anchor, &version, true, || {
+                        record_profiled_workspace(&anchor, &version, true, || {
                             assert!(fs::read_dir(&workspace)?.filter_map(Result::ok).any(
                                 |entry| {
                                     entry
@@ -2175,7 +2191,7 @@ mod tests {
                                         .starts_with(".verification-state-")
                                 }
                             ));
-                            if case == "standalone-source" {
+                            if matches!(case, "standalone-source" | "standalone-dirty") {
                                 fs::write(&source, "def selected(value):\n    return False\n")
                             } else {
                                 let replacement = temporary.path().join("replacement.db");
@@ -2189,7 +2205,7 @@ mod tests {
                 assert_eq!((after.dev(), after.ino()), (stamp.dev(), stamp.ino()));
                 assert_eq!(fs::read(&baseline).ok(), incumbent);
                 assert_eq!(fs::read(&database).unwrap(), database_before);
-                if case == "standalone-source" {
+                if matches!(case, "standalone-source" | "standalone-dirty") {
                     assert_eq!(
                         fs::read(&source).unwrap(),
                         b"def selected(value):\n    return False\n"

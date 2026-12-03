@@ -13,7 +13,7 @@ mod stale_parent;
 #[path = "verify_clean/python.rs"]
 mod python;
 #[cfg(all(test, unix, feature = "python-workspace-unflagged-preview"))]
-pub(crate) use python::record_profiled_clean_workspace;
+pub(crate) use python::record_profiled_workspace;
 
 #[cfg(all(unix, feature = "python-index-workspace-first-probe"))]
 pub(crate) use python::{replace_current_workspace_record, verify_partial_scope};

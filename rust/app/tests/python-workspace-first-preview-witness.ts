@@ -314,7 +314,7 @@ try {
     assert.deepEqual(effects(), referenceEffects);
   }
   if (!windows) {
-    if (standaloneRecord) {
+    const assertStandaloneRecord = (indexedAt: string, verdict: "PASS" | "WARN") => {
       for (const format of [[], ["--json"]]) {
         const standalone = ["verify", "diff", "--record", ...format];
         const beforeRecord = effects();
@@ -322,7 +322,8 @@ try {
         const recordedState = readFileSync(state);
         const recordedAt = z.object({ recordedAt: z.string() }).parse(JSON.parse(recordedState.toString())).recordedAt;
         assert.match(recordedAt, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u);
-        assert.notEqual(recordedAt, capturedAt);
+        assert.notEqual(recordedAt, indexedAt);
+        assert.equal(z.object({ verdict: z.string() }).parse(JSON.parse(recordedState.toString())).verdict, verdict);
         assert.deepEqual(effects().slice(0, 2), beforeRecord.slice(0, 2));
         writeFileSync(state, beforeRecord[2]!);
         assert.deepEqual(actual, observeSemctx([process.execPath, "--preload", clock, reference, ...standalone], 0,
@@ -334,7 +335,8 @@ try {
           assert.deepEqual(effects(), [...beforeRecord.slice(0, 2), recordedState]);
         }
       }
-    }
+    };
+    if (standaloneRecord) assertStandaloneRecord(capturedAt, "PASS");
     const cleanIncumbent = readFileSync(state);
     {
       using userRows = new Database(database);
@@ -393,6 +395,11 @@ try {
     assert.deepEqual(effects(), beforeExpansion);
     assert.equal(readFileSync(editedPath, "utf8"), expanded);
     writeFileSync(editedPath, edited);
+    if (standaloneRecord) {
+      const stale = effects();
+      run(["verify", "diff", "--record", "--json"], 1);
+      assert.deepEqual(effects(), stale);
+    }
 
     const replaced = run(nativeRecord, 0);
     assert.equal(replaced.stderr, "");
@@ -431,6 +438,7 @@ try {
     assert.equal(lstatSync(wal).size, 0);
     rmSync(wal);
     assert.deepEqual(effects(), dirtyEffects);
+    if (standaloneRecord) assertStandaloneRecord(dirty.freshnessSeal.indexedAt, "WARN");
     assert.equal(readFileSync(editedPath, "utf8"), edited);
     writeFileSync(editedPath, previousSource);
     runGit(["update-index", "--refresh"]);

@@ -83,12 +83,7 @@ pub(super) fn verify_profiled_workspace(args: &semctx_cli_args::ParsedArgs<'_>) 
     };
     semctx_python_extract::with_workspace_extraction_reuse(|| {
         if args.flag_bool("record") {
-            return record_profiled_clean_workspace(
-                &anchor,
-                &version,
-                args.flag_bool("json"),
-                || Ok(()),
-            );
+            return record_profiled_workspace(&anchor, &version, args.flag_bool("json"), || Ok(()));
         }
         let observed =
             index_read::observe_profiled_python_workspace_index(&anchor, &version).ok()?;
@@ -104,13 +99,13 @@ pub(super) fn verify_profiled_workspace(args: &semctx_cli_args::ParsedArgs<'_>) 
 }
 
 #[cfg(all(unix, feature = "python-workspace-unflagged-preview"))]
-pub(crate) fn record_profiled_clean_workspace(
+pub(crate) fn record_profiled_workspace(
     anchor: &semctx_index_write::FirstIndexWorkspace,
     version: &str,
     as_json: bool,
     before_final_check: impl FnOnce() -> std::io::Result<()>,
 ) -> Option<Outcome> {
-    use index_read::{PythonWorkspaceRecordTime, observe_clean_python_workspace};
+    use index_read::observe_profiled_python_workspace_generation;
     use rustix::fs::{AtFlags, FileType, Mode, OFlags, fstat, openat, statat};
     use semctx_verification_state_native::{capture_baseline, replace_baseline_if};
     let root = anchor.root_path();
@@ -138,12 +133,7 @@ pub(crate) fn record_profiled_clean_workspace(
         )
     };
     let observe = || -> Result<_, Box<dyn std::error::Error>> {
-        let observation = observe_clean_python_workspace(
-            anchor,
-            version,
-            &prior,
-            PythonWorkspaceRecordTime::Verified,
-        )?;
+        let observation = observe_profiled_python_workspace_generation(anchor, version, &prior)?;
         let current = statat(
             anchor.current_workspace()?,
             "semctx.db",
