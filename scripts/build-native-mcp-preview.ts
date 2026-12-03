@@ -23,11 +23,12 @@ const pythonFeature = nativeMcp && (finalOption === "--python-index-preview"
 const pinnedPython = pythonFeature !== undefined;
 const reconcilePreview = nativeMcp && finalOption === "--reconcile-diff-preview";
 const continuationPreview = nativeMcp && finalOption === "--continuation-preview";
-const targetArgs = pinnedPython || reconcilePreview || continuationPreview ? extra.slice(0, -1) : extra;
+const changeOpenPreview = nativeMcp && finalOption === "--change-open-preview";
+const targetArgs = pinnedPython || reconcilePreview || continuationPreview || changeOpenPreview ? extra.slice(0, -1) : extra;
 const target = nativeMcp && targetArgs.length === 2 && targetArgs[0] === "--target" ? targetArgs[1] : undefined;
 const nativeTarget = /^(?:x86_64|aarch64)(?:-apple-darwin|-pc-windows-msvc|-unknown-linux-gnu)$/;
 if (!requestedOutput || (targetArgs.length > 0 && !nativeTarget.test(target ?? ""))) {
-  throw new Error("usage: bun scripts/build-native-mcp-preview.ts [--hybrid-cli | --native-cli | --native] <new-directory> [--target rust-triple with --native] [--python-index-preview | --python-index-first-record-preview | --python-index-workspace-first-probe | --python-workspace-unflagged-preview | --reconcile-diff-preview | --continuation-preview with --native]");
+  throw new Error("usage: bun scripts/build-native-mcp-preview.ts [--hybrid-cli | --native-cli | --native] <new-directory> [--target rust-triple with --native] [--python-index-preview | --python-index-first-record-preview | --python-index-workspace-first-probe | --python-workspace-unflagged-preview | --reconcile-diff-preview | --continuation-preview | --change-open-preview with --native]");
 }
 const windowsBuild = process.platform === "win32" || target?.endsWith("-windows-msvc");
 const windowsX64 = target === "x86_64-pc-windows-msvc"
@@ -35,6 +36,7 @@ const windowsX64 = target === "x86_64-pc-windows-msvc"
 if (continuationPreview && windowsBuild && !windowsX64) {
   throw new Error("CONTINUATION_PREVIEW_UNSUPPORTED_PLATFORM");
 }
+if (changeOpenPreview && windowsBuild) throw new Error("CHANGE_OPEN_PREVIEW_UNSUPPORTED_PLATFORM");
 const windowsPlainPython = pythonFeature === "python-index-preview" && process.platform === "win32"
   && process.arch === "x64" && (target === undefined || target === "x86_64-pc-windows-msvc");
 if (pinnedPython && windowsBuild && !windowsPlainPython) {
@@ -53,9 +55,10 @@ const continuationFeatures = continuationPreview
   ? windowsBuild ? "windows-handoff-explain-preview,windows-reconcile-diff-preview"
     : "handoff-explain-preview,reconcile-diff-preview,resume-v2-preview"
   : undefined;
+const changeOpenFeature = changeOpenPreview ? "unix-mcp-change-open-proof" : undefined;
 const feature = pythonFeature === "python-workspace-unflagged-preview"
   ? `${pythonFeature},sql-python-first-record-preview`
-  : pythonFeature ?? reconcileFeature ?? continuationFeatures;
+  : pythonFeature ?? reconcileFeature ?? continuationFeatures ?? changeOpenFeature;
 const nativeFeatures = feature ? `native-only,${feature}` : "native-only";
 const cargoFeatures = native ? ["--features", nativeFeatures] : hybridCli ? ["--features", "packaged-fallback"] : [];
 try {
