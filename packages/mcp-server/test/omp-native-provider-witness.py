@@ -83,6 +83,8 @@ def observe_agent(child, pending, server, deadline):
 
 
 HOSTS = {
+    ("Darwin", "x86_64"): ("darwin-x64", "a807645d114470a1e2ad72b3646f118532141a36b0de062478fef999a8c3fac3"),
+    ("Linux", "x86_64"): ("linux-x64", "2b2c785bbbafd3b43fb6096e4ae63a0342c4d8069de2f875a9b76ea9947c2383"),
     ("Darwin", "arm64"): ("darwin-arm64", "a81b2a98d99d5b34491d25232020d53cb0e5526095ef21c4cb9d4283e6511807"),
     ("Linux", "aarch64"): ("linux-arm64", "20dd6c946dcb61e2f79df83feeea513ae7ee93c71190d1cb8e7f81a82d5e5e13"),
 }
@@ -115,14 +117,14 @@ with socket.socket() as external:
 
 
 def children_of(pid):
-    if TARGET == "linux-arm64":
+    if TARGET.startswith("linux-"):
         return sorted(int(id) for id in Path(f"/proc/{pid}/task/{pid}/children").read_text().split())
     rows = subprocess.check_output(["/bin/ps", "-axo", "pid=,ppid="], text=True, timeout=5).splitlines()
     return sorted(int(child) for child, parent in (row.split() for row in rows) if int(parent) == pid)
 
 
 def executable_for(pid):
-    if TARGET == "linux-arm64":
+    if TARGET.startswith("linux-"):
         return (Path("/proc")/str(pid)/"exe").resolve(strict=True)
     path = ctypes.create_string_buffer(4096)
     count = ctypes.CDLL("/usr/lib/libproc.dylib", use_errno=True).proc_pidpath(pid, path, len(path))
@@ -230,7 +232,7 @@ def observe(label, host, reference_bin, native, native_hash, cli_hash, archive, 
             for pid in children:
                 try:
                     executable = executable_for(pid)
-                    if TARGET == "linux-arm64":
+                    if TARGET.startswith("linux-"):
                         argv = (Path("/proc")/str(pid)/"cmdline").read_bytes().split(b"\0")
                         commands.append([part.decode() for part in argv if part])
                     else:
@@ -423,7 +425,7 @@ def main():
     parser.add_argument("--lock-sha256", required=True)
     args = parser.parse_args()
     assert TARGET, (platform.system(), platform.machine())
-    if TARGET == "linux-arm64":
+    if TARGET.startswith("linux-"):
         assert {entry.name for entry in Path("/sys/class/net").iterdir()} == {"lo"}
     for command in ("bun", "node", "semctx"):
         assert shutil.which(command, path=PATH) is None, command
@@ -457,7 +459,7 @@ def main():
     assert digest(payload) == native_hash
     assert digest(payload.with_name("semctx")) == cli_hash
     args.out.mkdir(exist_ok=False)
-    sandbox = macos_sandbox(args.out) if TARGET == "darwin-arm64" else []
+    sandbox = macos_sandbox(args.out) if TARGET.startswith("darwin-") else []
     with tempfile.TemporaryDirectory(prefix="semctx-omp-", dir=args.out.parent) as temporary:
         root = Path(temporary)
         reference_bin = root / "reference-bin"

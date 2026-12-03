@@ -74,7 +74,7 @@ def assemble(source, lock_dir, lock_sha, head, output):
         mcp.write_text('{"mcpServers":{}}\n')
         original_skill = plugin / "skills/semctx-control"
         payloads = {}
-        for os_name, arch in (("linux", "arm64"), ("linux", "x64"), ("darwin", "arm64")):
+        for os_name, arch in (("linux", "arm64"), ("linux", "x64"), ("darwin", "arm64"), ("darwin", "x64")):
             target = f"{os_name}-{arch}"
             name = f"semctx-native-preview-{target}"
             filename = f"{name}-{version}.tgz"

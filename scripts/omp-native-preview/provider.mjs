@@ -7,7 +7,7 @@ import { measuredFile } from "./native-measure.mjs";
 
 export default function semctxNativeProviders() {
   const target = `${process.platform}-${process.arch}`;
-  if (!["linux-arm64", "darwin-arm64"].includes(target)) {
+  if (!["linux-arm64", "linux-x64", "darwin-arm64", "darwin-x64"].includes(target)) {
     console.error(`Semctx OMP preview: unsupported target ${target}`);
     return;
   }

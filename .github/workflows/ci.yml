@@ -1543,11 +1543,34 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
-  native-selector-real-omp-macos-arm64:
+  native-selector-real-omp:
     if: github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'native-preview-smoke')
     needs: native-selector-lock
-    runs-on: macos-15
+    name: native-selector-real-omp-${{ matrix.label }}
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            label: macos-arm64
+            platform: darwin-arm64
+            arch: arm64
+            machine: arm64
+            omp-sha256: a81b2a98d99d5b34491d25232020d53cb0e5526095ef21c4cb9d4283e6511807
+          - os: macos-15-intel
+            label: macos-x64
+            platform: darwin-x64
+            arch: x64
+            machine: x86_64
+            omp-sha256: a807645d114470a1e2ad72b3646f118532141a36b0de062478fef999a8c3fac3
+          - os: ubuntu-24.04
+            label: linux-x64
+            platform: linux-x64
+            arch: x64
+            machine: x86_64
+            omp-sha256: 2b2c785bbbafd3b43fb6096e4ae63a0342c4d8069de2f875a9b76ea9947c2383
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -1556,12 +1579,12 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version: "22.12.0"
-          architecture: arm64
+          architecture: ${{ matrix.arch }}
           package-manager-cache: false
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
         with:
           python-version: "3.13.5"
-          architecture: arm64
+          architecture: ${{ matrix.arch }}
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
           bun-version: 1.4.3
@@ -1571,14 +1594,17 @@ jobs:
           path: ${{ runner.temp }}/semctx-native-selector-lock/
       - name: Acquire the pinned OMP host and archive this run's source
         env:
+          SELECTOR_PLATFORM: ${{ matrix.platform }}
+          EXPECTED_MACHINE: ${{ matrix.machine }}
+          OMP_SHA256: ${{ matrix.omp-sha256 }}
           PREVIEW_HEAD: ${{ github.event.pull_request.head.sha }}
           SELECTOR_LOCK_SHA256: ${{ needs.native-selector-lock.outputs.sha256 }}
         run: |
           set -euo pipefail
-          test "$RUNNER_OS/$RUNNER_ARCH" = macOS/ARM64
-          test "$(uname -m)" = arm64
+          test "$(uname -m)" = "$EXPECTED_MACHINE"
+          test "$(node -p 'process.platform + "-" + process.arch')" = "$SELECTOR_PLATFORM"
           lock="$RUNNER_TEMP/semctx-native-selector-lock"
-          input="$RUNNER_TEMP/semctx-omp-macos-input"
+          input="$RUNNER_TEMP/semctx-omp-input"
           mkdir "$input"
           [[ "$SELECTOR_LOCK_SHA256" =~ ^[0-9a-f]{64}$ ]]
           printf '%s  %s\n' "$SELECTOR_LOCK_SHA256" "$lock/package-lock.json" | shasum -a 256 --check
@@ -1586,43 +1612,89 @@ jobs:
           test "$head" = "$PREVIEW_HEAD"
           curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
             --connect-timeout 15 --max-time 120 --output "$input/omp" \
-            'https://github.com/can1357/oh-my-pi/releases/download/v18.1.11/omp-darwin-arm64'
-          printf '%s  %s\n' 'a81b2a98d99d5b34491d25232020d53cb0e5526095ef21c4cb9d4283e6511807' "$input/omp" | shasum -a 256 --check
+            "https://github.com/can1357/oh-my-pi/releases/download/v18.1.11/omp-$SELECTOR_PLATFORM"
+          printf '%s  %s\n' "$OMP_SHA256" "$input/omp" | shasum -a 256 --check
           chmod 755 "$input/omp"
           test "$(bun --version)" = 1.4.3
           cp "$(command -v bun)" "$input/bun"
           printf '%s\n' "$head" > "$input/commit"
           git archive --format=tar --output="$input/marketplace.tar" "$head" -- \
             .omp-plugin/marketplace.json plugins/claude-code packages/core/src/config-defaults-v1.json
-      - name: Install the exact lock offline and exercise the OMP provider
-        env:
-          SELECTOR_LOCK_SHA256: ${{ needs.native-selector-lock.outputs.sha256 }}
+          cp scripts/assemble-omp-native-preview.py packages/mcp-server/test/omp-{installed-native,native-provider}-witness.py "$input/"
+          cp -R scripts/omp-native-preview "$input/"
+      - name: Install the exact npm lock offline
         run: |
           set -euo pipefail
           test "$(node --version)" = v22.12.0
           test "$(npm --version)" = 10.9.0
+          consumer="$RUNNER_TEMP/semctx-omp-consumer"
+          cache="$RUNNER_TEMP/semctx-omp-npm-cache"
+          mkdir "$consumer" "$cache" "$RUNNER_TEMP/semctx-omp-receipts"
+          cp -R "$RUNNER_TEMP/semctx-native-selector-lock/." "$consumer/"
+          (cd "$consumer" && npm ci --offline --ignore-scripts --no-audit --no-fund --cache "$cache")
+      - name: Run the installed OMP provider on macOS
+        if: runner.os == 'macOS'
+        env:
+          SELECTOR_PLATFORM: ${{ matrix.platform }}
+          SELECTOR_LOCK_SHA256: ${{ needs.native-selector-lock.outputs.sha256 }}
+        run: |
+          set -euo pipefail
           python_exe=$(command -v python3)
           lock="$RUNNER_TEMP/semctx-native-selector-lock"
-          input="$RUNNER_TEMP/semctx-omp-macos-input"
-          scratch=$(mktemp -d "$RUNNER_TEMP/semctx-omp-macos.XXXXXX")
-          scratch=$(cd "$scratch" && pwd -P)
-          mkdir "$scratch/home" "$scratch/npm-cache" "$scratch/consumer"
-          cp -R "$lock/." "$scratch/consumer/"
-          (cd "$scratch/consumer" && npm ci --offline --ignore-scripts --no-audit --no-fund --cache "$scratch/npm-cache")
-          package="$scratch/consumer/node_modules/semctx-native-preview-darwin-arm64"
+          input="$RUNNER_TEMP/semctx-omp-input"
+          scratch=$(cd "$RUNNER_TEMP/semctx-omp-consumer" && pwd -P)
           head=$(cat "$input/commit")
-          "$python_exe" -I scripts/assemble-omp-native-preview.py --source "$input/marketplace.tar" \
+          mkdir "$scratch/home"
+          "$python_exe" -I "$input/assemble-omp-native-preview.py" --source "$input/marketplace.tar" \
             --source-head "$head" --lock-directory "$lock" --lock-sha256 "$SELECTOR_LOCK_SHA256" \
             --output "$scratch/native-provider"
           env -i HOME="$scratch/home" PATH=/usr/bin:/bin "$python_exe" -E -s \
-            packages/mcp-server/test/omp-native-provider-witness.py \
+            "$input/omp-native-provider-witness.py" \
             --native-marketplace "$scratch/native-provider/marketplace" \
             --omp "$input/omp" --reference-bun "$input/bun" \
-            --installed-native-package "$package" --lock-directory "$lock" --lock-sha256 "$SELECTOR_LOCK_SHA256" \
+            --installed-native-package "$scratch/node_modules/semctx-native-preview-$SELECTOR_PLATFORM" \
+            --lock-directory "$lock" --lock-sha256 "$SELECTOR_LOCK_SHA256" \
             --marketplace-archive "$input/marketplace.tar" --source-commit "$head" --out "$scratch/provider-proof"
-          receipts="$RUNNER_TEMP/semctx-omp-macos-receipts"
-          mkdir "$receipts"
-          cp "$scratch/provider-proof/receipt.json" "$receipts/omp-provider.json"
+          cp "$scratch/provider-proof/receipt.json" "$RUNNER_TEMP/semctx-omp-receipts/omp-provider.json"
+      - name: Run the installed OMP provider on Linux x64 without network
+        if: runner.os == 'Linux'
+        env:
+          SELECTOR_LOCK_SHA256: ${{ needs.native-selector-lock.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          image='buildpack-deps@sha256:c00fb298d50fcb532cca380f15748f848d27826fafd45a28ce0d5d8ed0db3579'
+          docker pull --platform linux/amd64 "$image"
+          docker run --rm --pull never --platform linux/amd64 --network none \
+            --user "$(id -u):$(id -g)" -i \
+            -v "$RUNNER_TEMP/semctx-omp-input:/input:ro" \
+            -v "$RUNNER_TEMP/semctx-native-selector-lock:/lock:ro" \
+            -v "$RUNNER_TEMP/semctx-omp-consumer/node_modules/semctx-native-preview-linux-x64:/package:ro" \
+            -v "$RUNNER_TEMP/semctx-omp-receipts:/output" \
+            "$image" env -i PATH=/usr/bin:/bin bash -se -- "$SELECTOR_LOCK_SHA256" <<'OFFLINE'
+          set -euo pipefail
+          test "$(uname -m)" = x86_64
+          lock_sha="$1"
+          head=$(cat /input/commit)
+          scratch=$(mktemp -d)
+          mkdir "$scratch/home"
+          export HOME="$scratch/home"
+          python3 -I /input/assemble-omp-native-preview.py --source /input/marketplace.tar \
+            --source-head "$head" --lock-directory /lock --lock-sha256 "$lock_sha" --output "$scratch/native-provider"
+          python3 -E -s /input/omp-native-provider-witness.py \
+            --native-marketplace "$scratch/native-provider/marketplace" \
+            --omp /input/omp --reference-bun /input/bun --installed-native-package /package \
+            --lock-directory /lock --lock-sha256 "$lock_sha" --marketplace-archive /input/marketplace.tar \
+            --source-commit "$head" --out "$scratch/provider-proof"
+          cp "$scratch/provider-proof/receipt.json" /output/omp-provider.json
+          OFFLINE
+      - name: Bind the platform receipt to this run
+        env:
+          SELECTOR_LOCK_SHA256: ${{ needs.native-selector-lock.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          python_exe=$(command -v python3)
+          head=$(cat "$RUNNER_TEMP/semctx-omp-input/commit")
+          receipts="$RUNNER_TEMP/semctx-omp-receipts"
           "$python_exe" -I - "$head" "$SELECTOR_LOCK_SHA256" "$GITHUB_RUN_ATTEMPT" "$receipts" <<'PY'
           import hashlib
           import json
@@ -1642,8 +1714,8 @@ jobs:
           PY
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: native-selector-real-omp-macos-arm64-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/semctx-omp-macos-receipts/
+          name: native-selector-real-omp-${{ matrix.label }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/semctx-omp-receipts/
           if-no-files-found: error
           retention-days: 7
 
