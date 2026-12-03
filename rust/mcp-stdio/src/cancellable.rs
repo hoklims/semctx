@@ -6,7 +6,7 @@ use std::thread;
 
 use serde_json::{Value, json};
 
-use crate::{Submission, ToolCalls, serve_messages, tool_reply, write_reply};
+use crate::{RecoveredToolCall, Submission, ToolCalls, serve_messages, tool_reply, write_reply};
 
 const MAX_WAITING_CALLS: usize = 4;
 
@@ -32,23 +32,31 @@ impl Cancellation {
     }
 }
 
-struct Job {
+struct Job<R> {
     id: Value,
     modern: bool,
     name: String,
     arguments: Value,
+    recovered: Option<R>,
     cancellation: Arc<Cancellation>,
 }
 
 type Pending = Mutex<HashMap<String, Arc<Cancellation>>>;
 
-struct Queue<'a> {
-    sender: SyncSender<Job>,
+struct Queue<'a, R> {
+    sender: SyncSender<Job<R>>,
     pending: &'a Pending,
 }
 
-impl ToolCalls for Queue<'_> {
-    fn submit(&mut self, id: &Value, modern: bool, name: &str, arguments: Value) -> Submission {
+impl<R> ToolCalls<R> for Queue<'_, R> {
+    fn submit(
+        &mut self,
+        id: &Value,
+        modern: bool,
+        name: &str,
+        arguments: Value,
+        recovered: Option<R>,
+    ) -> Submission {
         let mut pending = self
             .pending
             .lock()
@@ -63,6 +71,7 @@ impl ToolCalls for Queue<'_> {
             modern,
             name: name.into(),
             arguments,
+            recovered,
             cancellation: Arc::clone(&cancellation),
         };
         if self.sender.try_send(job).is_err() {
@@ -91,6 +100,26 @@ pub fn serve_cancellable(
     catalogue: &[Value],
     mut call: impl FnMut(&str, Value, &Cancellation) -> Option<Value> + Send,
 ) -> io::Result<()> {
+    serve_cancellable_recovering(
+        input,
+        output,
+        diagnostics,
+        version,
+        catalogue,
+        |_| None,
+        |name, arguments, _recovered: Option<()>, cancellation| call(name, arguments, cancellation),
+    )
+}
+
+pub fn serve_cancellable_recovering<R: Send>(
+    input: impl BufRead,
+    output: impl Write + Send,
+    diagnostics: impl Write,
+    version: &str,
+    catalogue: &[Value],
+    recover: impl Fn(&[u8]) -> Option<RecoveredToolCall<R>>,
+    mut call: impl FnMut(&str, Value, Option<R>, &Cancellation) -> Option<Value> + Send,
+) -> io::Result<()> {
     let identity = json!({"name":"semctx","version":version});
     let output = Mutex::new(output);
     let pending = Pending::default();
@@ -101,7 +130,7 @@ pub fn serve_cancellable(
         write_reply(&mut *out, reply)
     };
     thread::scope(|scope| {
-        let (sender, receiver) = mpsc::sync_channel::<Job>(MAX_WAITING_CALLS);
+        let (sender, receiver) = mpsc::sync_channel::<Job<R>>(MAX_WAITING_CALLS);
         let pending = &pending;
         let identity = &identity;
         let worker = scope.spawn(move || {
@@ -109,7 +138,7 @@ pub fn serve_cancellable(
                 if job.cancellation.is_cancelled() {
                     continue;
                 }
-                let result = call(&job.name, job.arguments, &job.cancellation);
+                let result = call(&job.name, job.arguments, job.recovered, &job.cancellation);
                 let mut pending = pending
                     .lock()
                     .map_err(|_| io::Error::other("tool state lock poisoned"))?;
@@ -125,7 +154,15 @@ pub fn serve_cancellable(
             Ok(())
         });
         let mut queue = Queue { sender, pending };
-        let outcome = serve_messages(input, diagnostics, identity, catalogue, &mut queue, send);
+        let outcome = serve_messages(
+            input,
+            diagnostics,
+            identity,
+            catalogue,
+            &mut queue,
+            recover,
+            send,
+        );
         {
             let mut active = pending.lock().unwrap_or_else(|error| error.into_inner());
             for cancellation in active.drain().map(|(_, token)| token) {

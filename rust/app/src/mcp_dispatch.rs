@@ -123,7 +123,7 @@ fn serve_stdio() -> io::Result<()> {
         )?,
     }
 
-    semctx_mcp_stdio::serve_cancellable(
+    serve_mcp_dispatch(
         io::stdin().lock(),
         io::stdout(),
         diagnostics,
@@ -194,6 +194,34 @@ fn serve_stdio() -> io::Result<()> {
                 _ => return None,
             };
             Some(call(&mut resolver, operation, &arguments, cancellation))
+        },
+    )
+}
+
+#[cfg(not(feature = "mcp-verify-authorization-proof"))]
+use semctx_mcp_stdio::serve_cancellable as serve_mcp_dispatch;
+
+#[cfg(feature = "mcp-verify-authorization-proof")]
+fn serve_mcp_dispatch(
+    input: impl io::BufRead,
+    output: impl Write + Send,
+    diagnostics: impl Write,
+    version: &str,
+    catalogue: &[Value],
+    mut dispatch: impl FnMut(&str, Value, &Cancellation) -> Option<Value> + Send,
+) -> io::Result<()> {
+    semctx_mcp_stdio::serve_cancellable_recovering(
+        input,
+        output,
+        diagnostics,
+        version,
+        catalogue,
+        authorization_verifier::raw_ingress::recover,
+        move |name, arguments, recovery, cancellation| {
+            if let Some(recovered) = recovery {
+                return Some(authorization_verifier::call_recovered(recovered));
+            }
+            dispatch(name, arguments, cancellation)
         },
     )
 }

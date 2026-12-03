@@ -31,7 +31,12 @@ enum Era {
     Modern,
 }
 
-pub use cancellable::{Cancellation, serve_cancellable};
+pub use cancellable::{Cancellation, serve_cancellable, serve_cancellable_recovering};
+
+pub struct RecoveredToolCall<R> {
+    pub envelope: Value,
+    pub arguments: R,
+}
 
 enum Submission {
     Complete(Option<Value>),
@@ -39,15 +44,29 @@ enum Submission {
     Busy,
 }
 
-trait ToolCalls {
-    fn submit(&mut self, id: &Value, modern: bool, name: &str, arguments: Value) -> Submission;
+trait ToolCalls<R> {
+    fn submit(
+        &mut self,
+        id: &Value,
+        modern: bool,
+        name: &str,
+        arguments: Value,
+        recovered: Option<R>,
+    ) -> Submission;
     fn cancel(&mut self, _id: &Value) {}
 }
 
 struct SynchronousCall<F>(F);
 
-impl<F: FnMut(&str, Value) -> Option<Value>> ToolCalls for SynchronousCall<F> {
-    fn submit(&mut self, _: &Value, _: bool, name: &str, arguments: Value) -> Submission {
+impl<F: FnMut(&str, Value) -> Option<Value>> ToolCalls<()> for SynchronousCall<F> {
+    fn submit(
+        &mut self,
+        _: &Value,
+        _: bool,
+        name: &str,
+        arguments: Value,
+        _: Option<()>,
+    ) -> Submission {
         Submission::Complete(self.0(name, arguments))
     }
 }
@@ -67,16 +86,18 @@ pub fn serve(
         &identity,
         catalogue,
         &mut SynchronousCall(call),
+        |_| None,
         |reply| write_reply(&mut output, reply),
     )
 }
 
-fn serve_messages(
+fn serve_messages<R>(
     mut input: impl BufRead,
     mut diagnostics: impl Write,
     identity: &Value,
     catalogue: &[Value],
-    calls: &mut impl ToolCalls,
+    calls: &mut impl ToolCalls<R>,
+    recover: impl Fn(&[u8]) -> Option<RecoveredToolCall<R>>,
     mut send: impl FnMut(&Value) -> io::Result<()>,
 ) -> io::Result<()> {
     let mut era = Era::Opening;
@@ -98,16 +119,29 @@ fn serve_messages(
         if line.is_none() {
             continue;
         }
-        if let Ok(message) = serde_json::from_str::<Value>(&String::from_utf8_lossy(&frame))
-            && let Some(reply) = dispatch(
+        let reply = match serde_json::from_str::<Value>(&String::from_utf8_lossy(&frame)) {
+            Ok(message) => dispatch(
                 &mut era,
                 &mut subscriptions,
                 &message,
                 identity,
                 catalogue,
                 calls,
-            )
-        {
+                None,
+            ),
+            Err(_) => recover(&frame).and_then(|call| {
+                dispatch(
+                    &mut era,
+                    &mut subscriptions,
+                    &call.envelope,
+                    identity,
+                    catalogue,
+                    calls,
+                    Some(call.arguments),
+                )
+            }),
+        };
+        if let Some(reply) = reply {
             send(&reply)?;
         }
         frame.clear();
@@ -120,13 +154,14 @@ fn write_reply(mut output: impl Write, reply: &Value) -> io::Result<()> {
     output.flush()
 }
 
-fn dispatch(
+fn dispatch<R>(
     era: &mut Era,
     subscriptions: &mut subscriptions::Subscriptions,
     message: &Value,
     identity: &Value,
     catalogue: &[Value],
-    calls: &mut impl ToolCalls,
+    calls: &mut impl ToolCalls<R>,
+    recovered: Option<R>,
 ) -> Option<Value> {
     let method = message["method"].as_str()?;
     let id = message.get("id").map(normalize_request_id);
@@ -340,7 +375,13 @@ fn dispatch(
             }
             let name = name.and_then(Value::as_str)?;
             let submission = if catalogue.iter().any(|tool| tool["name"] == name) {
-                calls.submit(id, modern, name, args.cloned().unwrap_or_else(|| json!({})))
+                calls.submit(
+                    id,
+                    modern,
+                    name,
+                    args.cloned().unwrap_or_else(|| json!({})),
+                    recovered,
+                )
             } else {
                 Submission::Complete(None)
             };

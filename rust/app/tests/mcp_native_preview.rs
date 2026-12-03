@@ -687,6 +687,71 @@ fn native_alias_verifies_authorization_in_both_protocol_eras_without_bun() {
             r#"{"code":"INVALID_ARGUMENTS","error":"Tool arguments are invalid"}"#
         );
         assert!(refused["result"].get("structuredContent").is_none());
+        let wire = call(4, &sealed).to_string().replacen(
+            r#""kind":"change_authorization_capsule""#,
+            r#""kind":"change_authorization_capsule\ud800""#,
+            1,
+        );
+        writeln!(server.child.stdin.as_mut().unwrap(), "{wire}").unwrap();
+        let refused = server.recv();
+        assert_eq!(refused["result"]["structuredContent"]["result"], "FAILED");
+        assert_eq!(
+            refused["result"]["structuredContent"]["integrity"]["reasons"],
+            json!(["CAPSULE_SCHEMA_INVALID"])
+        );
+
+        let wire = call(5, &sealed).to_string().replacen(
+            r#""kind":"change_authorization_capsule""#,
+            r#""kind":"earlier\ud800","kind":"change_authorization_capsule""#,
+            1,
+        );
+        writeln!(server.child.stdin.as_mut().unwrap(), "{wire}").unwrap();
+        let recovered = server.recv();
+        assert_eq!(recovered["result"]["content"][0]["text"], expected_text);
+
+        let mut offset = sealed.clone();
+        offset["verifiedAt"] = json!("2026-08-01T10:00:00+00:00");
+        let wire = call(6, &offset).to_string().replacen(
+            r#""kind":"change_authorization_capsule""#,
+            r#""kind":"change_authorization_capsule\ud800""#,
+            1,
+        );
+        writeln!(server.child.stdin.as_mut().unwrap(), "{wire}").unwrap();
+        let refused = server.recv();
+        assert_eq!(refused["result"]["isError"], true);
+        assert_eq!(
+            refused["result"]["content"][0]["text"],
+            r#"{"code":"INVALID_ARGUMENTS","error":"Tool arguments are invalid"}"#
+        );
+        assert!(refused["result"].get("structuredContent").is_none());
+        let large_array = format!("[{}0]", "0,".repeat(50_000));
+        let poisoned_kind = r#""kind":"change_authorization_capsule\ud800""#;
+        let wire = call(7, &sealed).to_string().replacen(
+            r#""kind":"change_authorization_capsule""#,
+            &format!(r#"{poisoned_kind},"overflow":{large_array}"#),
+            1,
+        );
+        writeln!(server.child.stdin.as_mut().unwrap(), "{wire}").unwrap();
+        let refused = server.recv();
+        assert_eq!(refused["result"]["isError"], true);
+        assert_eq!(
+            refused["result"]["content"][0]["text"],
+            r#"{"code":"INVALID_ARGUMENTS","error":"Tool arguments are invalid"}"#
+        );
+
+        let wire = call(8, &sealed).to_string().replacen(
+            r#""kind":"change_authorization_capsule""#,
+            &format!(r#""k\u0069nd":{large_array},"kind":"change_authorization_capsule""#),
+            1,
+        );
+        let wire = wire.replacen(
+            r#""verifiedAt":"#,
+            r#""verifiedAt":"\ud800","verif\u0069edAt":"#,
+            1,
+        );
+        writeln!(server.child.stdin.as_mut().unwrap(), "{wire}").unwrap();
+        let recovered = server.recv();
+        assert_eq!(recovered["result"]["content"][0]["text"], expected_text);
         server.finish();
         assert_eq!(std::fs::read_dir(&working).unwrap().count(), 0);
     }

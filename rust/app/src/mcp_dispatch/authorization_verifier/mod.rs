@@ -12,6 +12,7 @@ mod instant;
 mod primitives;
 mod progress;
 mod proofs;
+pub(super) mod raw_ingress;
 mod replay;
 mod request;
 mod rules;
@@ -143,13 +144,51 @@ fn report(
     integrity_reasons: &[&str],
     sealed: Value,
 ) -> Result<Assembly, serde_json::Error> {
+    Ok(Assembly::Report(report_for(
+        request.authority_digest.as_deref(),
+        &request.verified_at,
+        integrity_reasons,
+        sealed,
+    )?))
+}
+
+fn report_for(
+    expected_digest: Option<&str>,
+    verified_at: &str,
+    integrity_reasons: &[&str],
+    sealed: Value,
+) -> Result<Value, serde_json::Error> {
     let input = serde_json::from_value(json!({
-        "expectedDigest": request.authority_digest,
-        "verifiedAt": request.verified_at,
+        "expectedDigest": expected_digest,
+        "verifiedAt": verified_at,
         "integrityReasons": integrity_reasons,
         "sealed": sealed,
     }))?;
-    Ok(Assembly::Report(advisory::render_advisory(input)?))
+    advisory::render_advisory(input)
+}
+
+pub(super) enum Recovery {
+    Decoded(Value),
+    InvalidArguments,
+    InvalidCapsule {
+        pin: Option<String>,
+        verified_at: String,
+    },
+}
+
+pub(super) fn call_recovered(arguments: Recovery) -> Value {
+    match arguments {
+        Recovery::Decoded(arguments) => call(&arguments),
+        Recovery::InvalidArguments => super::invalid_arguments(),
+        Recovery::InvalidCapsule { pin, verified_at } => report_for(
+            pin.as_deref(),
+            &verified_at,
+            &["CAPSULE_SCHEMA_INVALID"],
+            Value::Null,
+        )
+        .map(render_result)
+        .unwrap_or_else(|_| super::internal_error()),
+    }
 }
 
 fn authorization_shell(capsule: &Value) -> bool {
@@ -291,17 +330,19 @@ pub(super) fn call(arguments: &Value) -> Value {
         return super::internal_error();
     };
     match assemble(&input) {
-        Ok(Assembly::Report(report)) => {
-            let Ok(text) = serde_json_canonicalizer::to_string(&report) else {
-                return super::internal_error();
-            };
-            let result = super::successful_result(report, text);
-            if result.to_string().len() > MCP_RESULT_MAX_BYTES {
-                return super::response_too_large();
-            }
-            result
-        }
+        Ok(Assembly::Report(report)) => render_result(report),
         Ok(Assembly::RequestError) => super::invalid_arguments(),
         Err(_) => super::internal_error(),
     }
+}
+
+fn render_result(report: Value) -> Value {
+    let Ok(text) = serde_json_canonicalizer::to_string(&report) else {
+        return super::internal_error();
+    };
+    let result = super::successful_result(report, text);
+    if result.to_string().len() > MCP_RESULT_MAX_BYTES {
+        return super::response_too_large();
+    }
+    result
 }

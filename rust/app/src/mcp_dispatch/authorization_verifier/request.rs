@@ -102,7 +102,7 @@ pub fn parse(input: &[u8]) -> Result<Request<'_>, String> {
     })
 }
 
-fn valid_digest(text: &str) -> bool {
+pub(super) fn valid_digest(text: &str) -> bool {
     text.strip_prefix("sha256:").is_some_and(|hex| {
         hex.len() == 64
             && hex
