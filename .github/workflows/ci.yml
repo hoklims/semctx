@@ -918,7 +918,8 @@ jobs:
           node_root=$(dirname "$(dirname "$(realpath "$(command -v node)")")")
           bun_path=$(realpath "$(command -v bun)")
           mkdir "$state/registry" "$state/cargo-git" "$state/tmp"
-          fixture="$state/sort-array-objects"
+          fixture_input=$(mktemp -d "$RUNNER_TEMP/semctx-product-ts-input.XXXXXX")
+          fixture="$fixture_input/sort-array-objects"
           head=03eb2100fc59b8f6e57c7e8f205a19a0634a3708
           tree=0d6294653ea793f5d1e047f56ed0e62ded0e80a5
           git -c maintenance.auto=false init --quiet --template= "$fixture"
@@ -929,6 +930,8 @@ jobs:
           test "$(git -C "$fixture" rev-parse 'HEAD^{tree}')" = "$tree"
           test ! -e "$fixture/.git/objects/info/alternates"
           test -z "$(git -C "$fixture" status --porcelain)"
+          bundle="$fixture_input/sort-array-objects.bundle"
+          git -C "$fixture" bundle create "$bundle" HEAD
           verify=(
             --rm --platform linux/arm64
             --mount "type=bind,source=$GITHUB_WORKSPACE,target=/source"
@@ -963,17 +966,20 @@ jobs:
           bun install --frozen-lockfile --ignore-scripts
           cargo +1.95.0 fetch --locked --target aarch64-unknown-linux-gnu --manifest-path rust/app/Cargo.toml
           PROVISION
-          docker run -i --network none "${verify[@]}" "$image" bash -se <<'REPLAY'
+          docker run -i --network none "${verify[@]}" \
+            --mount "type=bind,source=$bundle,target=/product-fixture.bundle,readonly" \
+            --env PRODUCT_FIXTURE_HEAD="$head" --env PRODUCT_FIXTURE_TREE="$tree" \
+            "$image" bash -se <<'REPLAY'
           set -euo pipefail
           export CARGO_NET_OFFLINE=true TMPDIR=/proof/tmp npm_config_cache=/proof/npm-cache
           git config --global --add safe.directory /source
-          git config --global --add safe.directory /proof/sort-array-objects
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           fixture=/proof/owned-sort-array-objects
-          git -c maintenance.auto=false clone --no-local --no-checkout --no-tags -- /proof/sort-array-objects "$fixture"
+          git -c maintenance.auto=false clone --no-checkout --no-tags -- /product-fixture.bundle "$fixture"
           git -C "$fixture" config maintenance.auto false
-          git -C "$fixture" -c core.autocrlf=false checkout --quiet --detach 03eb2100fc59b8f6e57c7e8f205a19a0634a3708
-          test "$(git -C "$fixture" rev-parse 'HEAD^{tree}')" = 0d6294653ea793f5d1e047f56ed0e62ded0e80a5
+          git -C "$fixture" -c core.autocrlf=false checkout --quiet --detach "$PRODUCT_FIXTURE_HEAD"
+          test "$(git -C "$fixture" rev-parse HEAD)" = "$PRODUCT_FIXTURE_HEAD"
+          test "$(git -C "$fixture" rev-parse 'HEAD^{tree}')" = "$PRODUCT_FIXTURE_TREE"
           test ! -e "$fixture/.git/objects/info/alternates"
           test -z "$(git -C "$fixture" status --porcelain)"
           df -Pk /proof
