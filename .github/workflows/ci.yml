@@ -529,6 +529,10 @@ jobs:
             --codex "$probe/$codex_member" --node "$(command -v node)" \
             --installed-native-package "$package" --repository "$GITHUB_WORKSPACE" \
             --source-commit "$source_commit" --out "$probe/codex-proof"
+          python3 packages/mcp-server/test/codex-installed-native-witness.py \
+            --codex "$probe/$codex_member" --node "$(command -v node)" \
+            --installed-native-package "$package" --repository "$GITHUB_WORKSPACE" \
+            --source-commit "$source_commit" --embedded-manifest --out "$probe/codex-manifest-proof"
           npm pack --ignore-scripts --pack-destination "$probe" "@anthropic-ai/claude-code-darwin-arm64@${claude_version}"
           tar -xzf "$probe/anthropic-ai-claude-code-darwin-arm64-${claude_version}.tgz" -C "$probe" package/claude
           python3 packages/mcp-server/test/claude-installed-native-witness.py \

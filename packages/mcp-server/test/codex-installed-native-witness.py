@@ -169,7 +169,7 @@ def main(*, windows_offline_proxy=None):
     options = parser.parse_args()
     host_platform = platform.system()
     linux = host_platform == "Linux"
-    assert not options.embedded_manifest or linux, "embedded manifest witness requires Linux ARM64"
+    assert not options.embedded_manifest or host_platform in ("Linux", "Darwin"), "embedded manifest witness requires Unix ARM64"
     windows = host_platform == "Windows"
     if windows:
         assert platform.machine().lower() in {"amd64", "x86_64"}
