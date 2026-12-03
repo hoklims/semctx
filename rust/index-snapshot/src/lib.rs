@@ -156,11 +156,46 @@ pub fn read_immutable_checkpointed_index<T>(
     root: &Path,
     read: impl FnOnce(&Connection) -> Result<T, Box<dyn std::error::Error>>,
 ) -> Result<T, Box<dyn std::error::Error>> {
+    read_immutable_unix_index(|| checkpointed_database_path(root), None, read)
+}
+
+#[cfg(unix)]
+pub fn read_immutable_staged_index<T>(
+    staging: &Path,
+    retained: &fs::File,
+    read: impl FnOnce(&Connection) -> Result<T, Box<dyn std::error::Error>>,
+) -> Result<T, Box<dyn std::error::Error>> {
+    read_immutable_unix_index(
+        || {
+            if !check_entry(staging, true)? {
+                return Err(ReadinessError::RepoNotIndexed);
+            }
+            for sidecar in ["semctx.db-wal", "semctx.db-shm", "semctx.db-journal"] {
+                if check_entry(&staging.join(sidecar), false)? {
+                    return Err(ReadinessError::ActiveSidecars);
+                }
+            }
+            let database = staging.join("semctx.db");
+            if !check_entry(&database, false)? {
+                return Err(ReadinessError::RepoNotIndexed);
+            }
+            Ok(database)
+        },
+        Some(retained),
+        read,
+    )
+}
+
+#[cfg(unix)]
+fn read_immutable_unix_index<T>(
+    database: impl Fn() -> Result<PathBuf, ReadinessError>,
+    retained: Option<&fs::File>,
+    read: impl FnOnce(&Connection) -> Result<T, Box<dyn std::error::Error>>,
+) -> Result<T, Box<dyn std::error::Error>> {
     use std::io::Read;
     use std::os::unix::fs::MetadataExt;
 
-    let path =
-        checkpointed_database_path(root).map_err(|error| io::Error::other(format!("{error:?}")))?;
+    let path = database().map_err(|error| io::Error::other(format!("{error:?}")))?;
     let mut held = fs::File::open(&path)?;
     let stamp = |metadata: &fs::Metadata| {
         (
@@ -175,7 +210,20 @@ pub fn read_immutable_checkpointed_index<T>(
     };
     let initial = held.metadata()?;
     let entry = fs::symlink_metadata(&path)?;
-    if !initial.is_file() || !entry.is_file() || stamp(&initial) != stamp(&entry) {
+    let retains_entry = || -> io::Result<bool> {
+        retained
+            .map(|file| {
+                file.metadata()
+                    .map(|metadata| stamp(&metadata) == stamp(&initial))
+            })
+            .transpose()
+            .map(|same| same.unwrap_or(true))
+    };
+    if !initial.is_file()
+        || !entry.is_file()
+        || stamp(&initial) != stamp(&entry)
+        || !retains_entry()?
+    {
         return Err(
             io::Error::other("index entry changed before immutable generation capture").into(),
         );
@@ -190,13 +238,13 @@ pub fn read_immutable_checkpointed_index<T>(
         .map_err(|error| io::Error::other(format!("{error:?}")))?;
     let observed = read(&connection)?;
     drop(connection);
-    let after_path =
-        checkpointed_database_path(root).map_err(|error| io::Error::other(format!("{error:?}")))?;
+    let after_path = database().map_err(|error| io::Error::other(format!("{error:?}")))?;
     let after = fs::symlink_metadata(&path)?;
     if after_path != path
         || !after.is_file()
         || stamp(&initial) != stamp(&held.metadata()?)
         || stamp(&initial) != stamp(&after)
+        || !retains_entry()?
     {
         return Err(
             io::Error::other("index entry changed during immutable generation capture").into(),

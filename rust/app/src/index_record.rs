@@ -8,6 +8,8 @@ pub(crate) use deprecated_repeat::{
     open_database as open_sql_v2_database, read_generation as read_sql_v2_generation,
     require_database_identity as require_sql_v2_database_identity,
 };
+#[cfg(all(unix, feature = "native-only"))]
+mod two_decisions;
 
 use semctx_co_change::{GitCapture, historical_co_changes};
 use semctx_index_snapshot::{decode_index_facts, read_checkpointed_index_health_snapshot};
@@ -369,7 +371,10 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
                 ) {
                     Ok(prepared)
                         if matches!(baseline, Baseline::Absent)
-                            && (!record || markdown_record_scope(&capture_before, &prepared))
+                            && (!record
+                                || markdown_record_scope(&capture_before, &prepared)
+                                || (first_generation
+                                    && two_decision_record_scope(&capture_before, &prepared)))
                             || repeat_supported
                                 && markdown_repeat_scope(&capture_before, &prepared) =>
                     {
@@ -391,6 +396,22 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
             Err(_) => return None,
         };
     let payload = index_payload(&prepared, workers).ok()?;
+    #[cfg(all(unix, feature = "native-only"))]
+    if record
+        && first_generation
+        && markdown_relations
+        && two_decisions::matches(&capture_before, &prepared)
+    {
+        return two_decisions::record(
+            candidate_anchor.as_ref()?,
+            &before,
+            &capture_before,
+            &prepared,
+            payload,
+            json,
+        )
+        .ok();
+    }
     #[cfg(all(unix, feature = "native-only"))]
     if markdown_relations && let Baseline::Existing(prior) = &baseline {
         let anchor = candidate_anchor.as_ref()?;
@@ -1020,6 +1041,15 @@ pub(crate) fn worktree_co_changes(
     .map_err(|error| format!("cannot observe co-change history: {error:?}").into())
 }
 
+fn two_decision_record_scope(capture: &Value, prepared: &PreparedIndex) -> bool {
+    #[cfg(all(unix, feature = "native-only"))]
+    return two_decisions::matches(capture, prepared);
+    #[cfg(not(all(unix, feature = "native-only")))]
+    let _ = (capture, prepared);
+    #[cfg(not(all(unix, feature = "native-only")))]
+    false
+}
+
 fn markdown_record_scope(capture: &Value, prepared: &PreparedIndex) -> bool {
     capture["files"].as_array().is_some_and(|files| {
         files.iter().all(|file| {
@@ -1286,7 +1316,9 @@ fn verify_rebuilt_index(
         .get("indexed_at")
         .ok_or("missing index timestamp")?;
     let sql_v2 = capture_before["config"]["version"] == 2;
-    let markdown = markdown_record_scope(capture_before, prepared);
+    let two_decisions =
+        matches!(baseline, Baseline::Absent) && two_decision_record_scope(capture_before, prepared);
+    let markdown = two_decisions || markdown_record_scope(capture_before, prepared);
     let repeat = cfg!(all(unix, feature = "native-only"))
         && !matches!(baseline, Baseline::Absent)
         && markdown_repeat_scope(capture_before, prepared);
@@ -1297,6 +1329,7 @@ fn verify_rebuilt_index(
     let check = if sql_v2 || capture_before["legacyExcludedPythonEdit"] == true {
         check_complete_sql_generation
     } else if repeat
+        || two_decisions
         || (cfg!(all(unix, feature = "native-only"))
             && resolved_contradiction_graph(&prepared.rows))
     {

@@ -133,7 +133,7 @@ pub(super) fn check_held_generation(
     check_generation(&read_generation(anchor, database)?, prepared)
 }
 
-fn check_generation(
+pub(super) fn check_generation(
     generation: &IndexGeneration,
     prepared: &PreparedIndex,
 ) -> Result<Value, Box<dyn Error>> {

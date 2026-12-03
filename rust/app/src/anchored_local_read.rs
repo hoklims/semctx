@@ -98,6 +98,10 @@ impl RetainedInput {
         Ok(Self { file, bytes })
     }
 
+    pub(crate) fn opened_file(&self) -> &std::fs::File {
+        &self.file
+    }
+
     pub(crate) fn matches(&self, current: Self) -> io::Result<bool> {
         Ok(same_snapshot(&fstat(&self.file)?, &fstat(&current.file)?)
             && self.bytes == current.bytes)

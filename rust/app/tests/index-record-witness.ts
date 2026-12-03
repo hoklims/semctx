@@ -534,15 +534,74 @@ if (!sqlFirstOnly && (process.platform !== "win32" || markdownOnly)) {
     const annotatedSource = "---\ntype: adr\ndecision: Keep the ledger authorized\n---\n# Decision\n";
     writeFileSync(join(root, annotated), annotatedSource);
     writeFileSync(join(root, "cash-decision.md"),
-      annotatedSource.replace("the ledger authorized", "cash receipts immutable").replace("# Decision", "# Receipts"));
+      "---\ntype: adr\n---\n# Keep cash receipts immutable\n");
     runGit("add", "--all");
     runGit("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
       "commit", "-qm", "Replace the deprecated guide with an authored decision");
-    const refused = native(...recordArgs);
-    assert.equal(refused.exitCode, 2, refused.stderr.toString());
-    assert.equal(refused.stdout.toString(), "");
-    assert.equal(existsSync(state), false);
-    assert.equal(existsSync(database), false);
+    if (windows) {
+      const refused = native(...recordArgs);
+      assert.equal(refused.exitCode, 2, refused.stderr.toString());
+      assert.equal(refused.stdout.toString(), "");
+      assert.equal(existsSync(state), false);
+      assert.equal(existsSync(database), false);
+    } else {
+      const shim = join(bin, "git");
+      const marker = join(bin, "mutated-two-decisions-stage");
+      const mutate = [
+        'import { Database } from "bun:sqlite";',
+        'import { statSync, writeFileSync } from "node:fs";',
+        'const [file, marker] = process.argv.slice(1);',
+        'const before = statSync(file, { bigint: true });',
+        'const db = new Database(file);',
+        `const count = db.run("UPDATE claims SET statement = 'forged'").changes;`,
+        'db.close();',
+        'const after = statSync(file, { bigint: true });',
+        'if (count !== 2 || before.dev !== after.dev || before.ino !== after.ino) process.exit(91);',
+        'writeFileSync(marker, "same inode, two claims mutated");',
+      ].join("\n");
+      rmSync(shim);
+      writeFileSync(shim, [
+        "#!/bin/sh",
+        'for staged in .semctx/.python-index-*/semctx.db; do',
+        '  if [ -f "$staged" ] && [ ! -f "$SEMC_MARKER" ]; then',
+        '    "$SEMC_BUN" --eval "$SEMC_MUTATE" "$staged" "$SEMC_MARKER" || exit 92',
+        "  fi",
+        "done",
+        'exec "$SEMC_GIT" "$@"',
+        "",
+      ].join("\n"), { mode: 0o755 });
+      const mutated = launch(binary, recordArgs, {
+        SEMC_MARKER: marker, SEMC_BUN: process.execPath, SEMC_MUTATE: mutate, SEMC_GIT: git,
+      });
+      rmSync(shim);
+      symlinkSync(git, shim);
+      assert.equal(readFileSync(marker, "utf8"), "same inode, two claims mutated");
+      rmSync(marker);
+      assert.equal(mutated.exitCode, 2, mutated.stdout.toString() + mutated.stderr.toString());
+      assert.equal(mutated.stdout.toString(), "");
+      assert.equal(existsSync(database), false);
+      assert.equal(existsSync(state), false);
+      assert.equal(readdirSync(dirname(database)).some(name => name.startsWith(".python-index-")), false);
+      const firstDecision = native(...recordArgs);
+      assert.equal(firstDecision.exitCode, 0, firstDecision.stderr.toString());
+      const firstPayload = JSON.parse(firstDecision.stdout.toString());
+      assert.equal(firstPayload.claimKinds.decision, 2);
+      assert.equal(firstPayload.verification.recorded, true);
+      assert.equal(firstPayload.verification.report.verdict, "PASS");
+      const firstIndex = readIndex(database);
+      const firstState = readFileSync(state);
+      rmSync(database);
+      rmSync(state);
+      const referenceFirst = launch(process.execPath, ["--preload", clock, originalCli, ...recordArgs], {
+        SEMCTX_FIXTURE_CAPTURED_AT: firstPayload.freshnessSeal.indexedAt,
+      });
+      assert.equal(referenceFirst.exitCode, 0, referenceFirst.stderr.toString());
+      assert.deepEqual(JSON.parse(referenceFirst.stdout.toString()), firstPayload);
+      assert.deepEqual(readIndex(database), firstIndex);
+      assert.deepEqual(readFileSync(state), firstState);
+      rmSync(database);
+      rmSync(state);
+    }
     assert.equal(readFileSync(join(root, annotated), "utf8"), annotatedSource);
     const indexed = native("index", "--json");
     assert.equal(indexed.exitCode, 0, indexed.stderr.toString());
@@ -571,11 +630,26 @@ if (!sqlFirstOnly && (process.platform !== "win32" || markdownOnly)) {
     assert.equal(referenceStatus.exitCode, plainStatus.exitCode, referenceStatus.stderr.toString());
     assert.deepEqual(referenceStatus.stdout, plainStatus.stdout);
     assert.deepEqual(referenceStatus.stderr, plainStatus.stderr);
-    console.log("Annotated Markdown plain indexing matches Bun. Native local recording is outside the preview scope.");
+    console.log("Annotated Markdown plain indexing matches Bun. The existing generation remains outside the native recording preview.");
 
     if (!windows) {
       rmSync(database);
-      rmSync(join(root, annotated));
+      const duplicate = "cash_decision.md";
+      renameSync(join(root, annotated), join(root, duplicate));
+      runGit("add", "--all", "--force", annotated, duplicate);
+      runGit("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
+        "commit", "-qm", "Duplicate authored decision identity");
+      const duplicateNative = native(...recordArgs);
+      const duplicateReference = launch(process.execPath, [originalCli, ...recordArgs]);
+      assert.equal(duplicateNative.exitCode, 1, duplicateNative.stderr.toString());
+      assert.equal(duplicateReference.exitCode, 1, duplicateReference.stderr.toString());
+      assert.equal(duplicateNative.stdout.toString(), "");
+      assert.deepEqual(duplicateNative.stdout, duplicateReference.stdout);
+      assert.match(duplicateNative.stderr.toString(), /FACT_ID_CONFLICT.*dec:cash-decision-md/u);
+      assert.deepEqual(duplicateNative.stderr, duplicateReference.stderr);
+      assert.equal(existsSync(database), false);
+      assert.equal(existsSync(state), false);
+      rmSync(join(root, duplicate));
       rmSync(join(root, "cash-decision.md"));
       const contradiction = join(root, "source.md");
       const target = join(root, "target.md");
