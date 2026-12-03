@@ -434,6 +434,7 @@ jobs:
           if [ "$RUNNER_OS" != Windows ]; then
             bun scripts/check-installed-pre-commit-parity.ts "$native_cli"
             bun rust/app/tests/sql-stale-parent-record-witness.ts "$native_cli"
+            bun rust/app/tests/inspect-unknown-kind-witness.ts "$native_cli"
             bun rust/app/tests/change-open-first-witness.ts "$native_cli"
             bun rust/app/tests/semantic-handoff-first-witness.ts "$native_cli"
             set -x

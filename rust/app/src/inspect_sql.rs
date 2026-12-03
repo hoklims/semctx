@@ -17,6 +17,16 @@ use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::path::Path;
 
+const INSPECT_KINDS: &[&str] = &[
+    "symbol",
+    "capability",
+    "invariant",
+    "contract",
+    "test",
+    "document",
+    "any",
+];
+
 pub(crate) fn run(args: &[OsString]) -> Option<String> {
     let utf8 = args
         .iter()
@@ -40,12 +50,28 @@ pub(crate) fn run(args: &[OsString]) -> Option<String> {
     } else {
         "."
     });
-    let report = inspect(root, kind, query)?;
-    if args.flag_bool("json") {
-        serde_json::to_string_pretty(&report).ok()
+    let unknown_kind = !INSPECT_KINDS.contains(kind);
+    let report = if unknown_kind {
+        inspect_snapshot(root, "any", query, |snapshot| {
+            semctx_index_snapshot::decode_sql_facts(snapshot).ok()
+        })
+        .ok()??
     } else {
-        render_text(&report, color_enabled())
+        inspect(root, kind, query)?
+    };
+    let color = color_enabled();
+    let rendered = if args.flag_bool("json") {
+        serde_json::to_string_pretty(&report).ok()?
+    } else {
+        render_text(&report, color)?
+    };
+    if unknown_kind {
+        eprintln!(
+            "{} unknown inspect kind \"{kind}\", searching all kinds",
+            paint("WARN", 33, color)
+        );
     }
+    Some(rendered)
 }
 
 fn render_text(report: &Value, color: bool) -> Option<String> {
@@ -156,10 +182,7 @@ fn inspect_snapshot(
     query: &str,
     decode: impl FnOnce(IndexHealthSnapshot) -> Option<Value>,
 ) -> Result<Option<Value>, ReadinessError> {
-    if !matches!(
-        kind,
-        "symbol" | "capability" | "invariant" | "contract" | "test" | "document" | "any"
-    ) {
+    if !INSPECT_KINDS.contains(&kind) {
         return Ok(None);
     }
     let snapshot = read_checkpointed_index_health_snapshot(root)?;
