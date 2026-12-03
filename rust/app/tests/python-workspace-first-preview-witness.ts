@@ -410,10 +410,23 @@ try {
           { ...baseEnvironment, SEMCTX_FIXTURE_CAPTURED_AT: evidence.recordedAt }));
         assert.deepEqual(effects(), [...stale.slice(0, 2), blockedState]);
       }
+      const incumbentBlock = readFileSync(state);
+      const repeatedRecord = ["verify", "diff", "--record", "--json"];
+      const repeatedBlock = run(repeatedRecord, 3);
       const authentic = readFileSync(state);
+      const block = z.object({ recordedAt: z.string(), verdict: z.literal("BLOCK") })
+        .parse(JSON.parse(authentic.toString()));
+      assert.match(repeatedBlock.stdout, /STALE: ANALYSIS_INPUT_MISMATCH, WORKING_DIFF_MISMATCH/u);
+      assert.deepEqual(effects(), [...stale.slice(0, 2), authentic]);
+      writeFileSync(state, incumbentBlock);
+      assert.deepEqual(repeatedBlock, observeSemctx([process.execPath, "--preload", clock, reference, ...repeatedRecord], 3,
+        { ...baseEnvironment, SEMCTX_FIXTURE_CAPTURED_AT: block.recordedAt }));
+      assert.deepEqual(effects(), [...stale.slice(0, 2), authentic]);
       const forged = z.record(z.unknown()).parse(JSON.parse(authentic.toString()));
       writeFileSync(state, JSON.stringify({ ...forged, workingStateHash: "sha256:" + "0".repeat(64) }, null, 2) + "\n");
       const beforeForgery = effects();
+      run(repeatedRecord, 1);
+      assert.deepEqual(effects(), beforeForgery);
       expectRefusal(nativeRecord, /current BLOCK differs from verification of the prior Python workspace generation/u);
       assert.deepEqual(effects(), beforeForgery);
       writeFileSync(state, authentic);

@@ -770,10 +770,7 @@ fn require_workspace_preimage_index(
     Ok(())
 }
 
-#[cfg(any(
-    all(unix, feature = "python-workspace-unflagged-preview"),
-    all(windows, feature = "python-index-windows-first-record-proof")
-))]
+#[cfg(all(windows, feature = "python-index-windows-first-record-proof"))]
 fn validate_clean_preimage(
     root: &Path,
     prior: &semctx_verification_state_native::PriorBaseline,
@@ -916,7 +913,12 @@ fn validate_clean_preimage_for(
         }
         #[cfg(feature = "python-workspace-unflagged-preview")]
         if matches!(prior_kind, WorkspaceRebuildBaseline::CurrentBlock) {
-            let verification = compute_workspace_stale_block(root, observed, &rows)?;
+            let verification = compute_workspace_stale_block(
+                root,
+                observed,
+                &rows,
+                super::index_read::STALE_BASELINE_UNKNOWN,
+            )?;
             let current = &observed.git;
             let input = json!({
                 "before": current, "after": current, "analyzedSourceHash": current["analyzedSourceHash"],
@@ -1187,12 +1189,36 @@ pub(crate) fn observe_stale_python_workspace(
             .get("control_index_snapshot_v1")
             .ok_or("missing prior control index")?,
     )?;
-    let (_, observed) =
+    let (current, observed) =
         reconstruct_workspace_replacement(root, &indexed.captured_at, tool_version)?;
-    let rows = validate_clean_preimage(root, prior, &observed, &generation, tool_version)?;
-    let verification = compute_workspace_stale_block(root, &observed, &rows)?;
+    let state: Value = serde_json::from_slice(prior.bytes())?;
+    let prior_kind = if state["verdict"] == "BLOCK" {
+        WorkspaceRebuildBaseline::CurrentBlock
+    } else {
+        WorkspaceRebuildBaseline::HistoricalPass
+    };
+    let validate = || {
+        validate_clean_preimage_for(
+            root,
+            prior,
+            &observed,
+            &generation,
+            tool_version,
+            prior_kind,
+        )
+    };
+    let rows = validate()?;
+    let stale_diagnostic;
+    let diagnostic = match prior_kind {
+        WorkspaceRebuildBaseline::HistoricalPass => super::index_read::STALE_BASELINE_UNKNOWN,
+        WorkspaceRebuildBaseline::CurrentBlock => {
+            stale_diagnostic = current_block_workspace_diagnostic(indexed, &current, &rows)?;
+            &stale_diagnostic
+        }
+    };
+    let verification = compute_workspace_stale_block(root, &observed, &rows, diagnostic)?;
     observed.revalidate(root)?;
-    if validate_clean_preimage(root, prior, &observed, &generation, tool_version)? != rows {
+    if validate()? != rows {
         return Err("stale Python workspace index changed during verification".into());
     }
     prior.revalidate(root)?;
@@ -1202,10 +1228,58 @@ pub(crate) fn observe_stale_python_workspace(
 }
 
 #[cfg(all(unix, feature = "python-workspace-unflagged-preview"))]
+fn current_block_workspace_diagnostic(
+    indexed: semctx_index_publication::IndexedInputs,
+    current: &PreparedIndex,
+    verified_rows: &Value,
+) -> Result<String, Box<dyn Error>> {
+    use semctx_index_publication::{
+        IndexedInputs, SealInput, assemble_seal, repository_facts_hash,
+    };
+
+    let reconstructed: IndexedInputs = serde_json::from_str(
+        current
+            .metadata
+            .get("control_index_snapshot_v1")
+            .ok_or("missing current Python control observation")?,
+    )?;
+    let mut inputs = reconstructed.inputs;
+    inputs.repository_graph_hash = repository_facts_hash(verified_rows)?;
+    inputs.plane_a_index_snapshot_hash = indexed.inputs.plane_a_index_snapshot_hash.clone();
+    let seal = assemble_seal(&SealInput {
+        current: inputs,
+        indexed,
+    })
+    .map_err(|error| format!("unsupported observed stale Python seal: {error:?}"))?;
+    let status = super::index_read::status_report(seal)?;
+    let reasons = status["reasons"]
+        .as_array()
+        .ok_or("missing stale Python workspace reasons")?;
+    if status["verdict"] != "STALE"
+        || reasons.as_slice()
+            != [
+                json!("ANALYSIS_INPUT_MISMATCH"),
+                json!("WORKING_DIFF_MISMATCH"),
+            ]
+    {
+        return Err("unsupported stale Python workspace reasons".into());
+    }
+    let reasons = reasons
+        .iter()
+        .map(|reason| reason.as_str().ok_or("invalid stale Python reason"))
+        .collect::<Result<Vec<_>, _>>()?
+        .join(", ");
+    Ok(format!(
+        "Could not confirm index binding (STALE: {reasons}); impact is reported without a freshness proof."
+    ))
+}
+
+#[cfg(all(unix, feature = "python-workspace-unflagged-preview"))]
 fn compute_workspace_stale_block(
     root: &Path,
     observed: &InputObservation,
     rows: &Value,
+    diagnostic: &str,
 ) -> Result<semctx_verify_diff::LegacyVerification, Box<dyn Error>> {
     let patch = observed
         .replacement_patch()
@@ -1221,7 +1295,7 @@ fn compute_workspace_stale_block(
         rows,
         &observed.configuration()?,
         &co_changes,
-        super::index_read::STALE_BASELINE_UNKNOWN,
+        diagnostic,
     )?;
     if verification.report["verdict"] != "BLOCK" {
         return Err("unsupported stale Python workspace verdict".into());
@@ -2240,6 +2314,7 @@ mod tests {
             "standalone-index",
             "standalone-dirty",
             "standalone-stale",
+            "standalone-repeat-stale",
         ]
         .into_iter()
         .filter(|_| cfg!(all(unix, feature = "python-workspace-unflagged-preview")));
@@ -2312,6 +2387,7 @@ mod tests {
                     | "standalone-index"
                     | "standalone-dirty"
                     | "standalone-stale"
+                    | "standalone-repeat-stale"
             )
             .then(|| {
                 assert_eq!(
@@ -2327,7 +2403,7 @@ mod tests {
                     fs::write(&source, "def selected(value):\n    return int(value)\n").unwrap();
                 }
                 #[cfg(all(unix, feature = "python-workspace-unflagged-preview"))]
-                if case == "standalone-stale" {
+                if matches!(case, "standalone-stale" | "standalone-repeat-stale") {
                     fs::write(&source, "def selected(value):\n    return int(value)\n").unwrap();
                 }
                 #[cfg(all(unix, feature = "python-workspace-unflagged-preview"))]
@@ -2344,6 +2420,22 @@ mod tests {
                     assert_eq!(result, 0);
                     let v3: Value = serde_json::from_slice(&fs::read(&baseline).unwrap()).unwrap();
                     assert_eq!(v3["verdict"], "WARN");
+                }
+                #[cfg(all(unix, feature = "python-workspace-unflagged-preview"))]
+                if case == "standalone-repeat-stale" {
+                    let version = crate::index_read::tool_version().unwrap();
+                    let first = semctx_python_extract::with_workspace_extraction_reuse(|| {
+                        crate::verify_clean::record_profiled_workspace(
+                            &anchor,
+                            &version,
+                            true,
+                            || Ok(()),
+                        )
+                    });
+                    assert!(matches!(
+                        first,
+                        Some(crate::verify_clean::Outcome::Report { exit: 3, .. })
+                    ));
                 }
                 fs::read(&baseline).unwrap()
             });
@@ -2368,7 +2460,10 @@ mod tests {
                             ));
                             if matches!(
                                 case,
-                                "standalone-source" | "standalone-dirty" | "standalone-stale"
+                                "standalone-source"
+                                    | "standalone-dirty"
+                                    | "standalone-stale"
+                                    | "standalone-repeat-stale"
                             ) {
                                 fs::write(&source, "def selected(value):\n    return False\n")
                             } else {
@@ -2385,7 +2480,10 @@ mod tests {
                 assert_eq!(fs::read(&database).unwrap(), database_before);
                 if matches!(
                     case,
-                    "standalone-source" | "standalone-dirty" | "standalone-stale"
+                    "standalone-source"
+                        | "standalone-dirty"
+                        | "standalone-stale"
+                        | "standalone-repeat-stale"
                 ) {
                     assert_eq!(
                         fs::read(&source).unwrap(),
