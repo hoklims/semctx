@@ -952,3 +952,6 @@ mod inherited_directory_tests {
 
 #[cfg(all(test, feature = "windows-handoff-explain-preview"))]
 mod resume_readiness;
+
+#[cfg(all(test, feature = "windows-handoff-explain-preview"))]
+mod resume_database;
