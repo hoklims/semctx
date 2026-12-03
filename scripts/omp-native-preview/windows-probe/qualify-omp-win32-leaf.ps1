@@ -12,6 +12,6 @@ Invoke-WebRequest -Uri 'https://github.com/can1357/oh-my-pi/releases/download/v1
 if ((Get-FileHash -LiteralPath $hostExe -Algorithm SHA256).Hash.ToLowerInvariant() -cne $sha256) {
   throw 'Pinned OMP asset hash mismatch'
 }
-$git = (Get-Command 'git.exe' -CommandType Application).Path
+$git = (Get-Command 'git.exe' -CommandType Application | Select-Object -First 1).Path
 & python (Join-Path $PSScriptRoot 'qualify-omp-win32-leaf.py') --omp $hostExe --git $git --out (Join-Path $Scratch 'receipt.json')
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
