@@ -51,56 +51,47 @@ pub(super) fn publish(
             Failure::Conflict,
         )
     })();
-    let result = match staged {
-        Ok(mut stage) => {
-            let publication = (|| {
-                stage.file.write_all(record).map_err(|_| Failure::Io)?;
-                stage.file.sync_all().map_err(|_| Failure::Io)?;
-                let lock_before = fstat(&lock.file).map_err(|_| Failure::Io)?;
-                let stage_before = fstat(&stage.file).map_err(|_| Failure::Io)?;
-                let current = revalidate();
-                match destination {
-                    Destination::Absent => require_store_absent(directory)?,
-                    Destination::Replace => require_replacement(directory, current)?,
-                }
-                if !current
-                    || !lock.still_matches(&lock_before)?
-                    || !stage.still_matches(&stage_before)?
-                {
-                    return Err(Failure::Conflict);
-                }
-                match destination {
-                    Destination::Absent => {
-                        linkat(directory, &stage.name, directory, STORE, AtFlags::empty()).map_err(
-                            |error| {
-                                if error == Errno::EXIST {
-                                    require_store_absent(directory)
-                                        .err()
-                                        .unwrap_or(Failure::Conflict)
-                                } else {
-                                    Failure::Io
-                                }
-                            },
-                        )?
-                    }
-                    Destination::Replace => renameat(directory, &stage.name, directory, STORE)
-                        .map_err(|_| Failure::Io)?,
-                }
-                Ok(Published::Clean)
-            })();
-            let cleanup = if destination == Destination::Replace && publication.is_ok() {
-                Ok(())
-            } else {
-                stage.remove()
-            };
-            if cleanup.is_err() {
-                return finish(publication, cleanup);
-            }
-            publication
-        }
-        Err(error) => Err(error),
+    let mut stage = match staged {
+        Ok(stage) => stage,
+        Err(error) => return finish(Err(error), lock.remove()),
     };
-    finish(result, lock.remove())
+    let publication = (|| {
+        stage.file.write_all(record).map_err(|_| Failure::Io)?;
+        stage.file.sync_all().map_err(|_| Failure::Io)?;
+        let lock_before = fstat(&lock.file).map_err(|_| Failure::Io)?;
+        let stage_before = fstat(&stage.file).map_err(|_| Failure::Io)?;
+        let current = revalidate();
+        match destination {
+            Destination::Absent => require_store_absent(directory)?,
+            Destination::Replace => require_replacement(directory, current)?,
+        }
+        if !current || !lock.still_matches(&lock_before)? || !stage.still_matches(&stage_before)? {
+            return Err(Failure::Conflict);
+        }
+        match destination {
+            Destination::Absent => {
+                linkat(directory, &stage.name, directory, STORE, AtFlags::empty()).map_err(
+                    |error| match error {
+                        Errno::EXIST => require_store_absent(directory)
+                            .err()
+                            .unwrap_or(Failure::Conflict),
+                        _ => Failure::Io,
+                    },
+                )?
+            }
+            Destination::Replace => {
+                renameat(directory, &stage.name, directory, STORE).map_err(|_| Failure::Io)?
+            }
+        }
+        Ok(Published::Clean)
+    })();
+    if destination != Destination::Replace || publication.is_err() {
+        let cleanup = stage.remove();
+        if cleanup.is_err() {
+            return finish(publication, cleanup);
+        }
+    }
+    finish(publication, lock.remove())
 }
 
 fn require_replacement(directory: &OwnedFd, revalidated: bool) -> Result<(), Failure> {
