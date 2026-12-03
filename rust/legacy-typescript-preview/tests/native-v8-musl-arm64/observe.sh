@@ -32,10 +32,12 @@ download=(curl --fail --silent --show-error --location --proto '=https' --proto-
 2fbe95aeae129a215b01f5934443be1091f12bd8fc7d3e5a599e8e1c52f41403  src_binding_release_aarch64-unknown-linux-musl.rs
 PINS
 )
-"${download[@]}" --max-filesize 8388608 --output "$work/icu.b64" \
-  "https://chromium.googlesource.com/chromium/deps/icu/+/$icu_commit/flutter_desktop/icudtl.dat?format=TEXT"
+"${download[@]}" --max-filesize 15000000 --output "$work/icu.b64" \
+  "https://chromium.googlesource.com/chromium/deps/icu/+/$icu_commit/common/icudtl.dat?format=TEXT"
 base64 --decode "$work/icu.b64" > "$work/driver/icu78.dat"
-[[ "$(git hash-object "$work/driver/icu78.dat")" == 541cb70ca5dd8fb579911e83ad244188b476d052 ]]
+[[ "$(git hash-object "$work/driver/icu78.dat")" == 146f0614fb92d9d9826cc536da756ab4639265b2 ]]
+[[ "$(stat -c %s "$work/driver/icu78.dat")" == 10824576 ]]
+printf 'e1ed8f674bb8449731b79cae956042da59f9ecbd37c8d3f86586a22b4836e5b2  %s\n' "$work/driver/icu78.dat" | sha256sum --check
 sha256sum "$work/$archive_name" "$work/$bindings_name" "$work/driver/icu78.dat" "$work/driver/Cargo.lock" "$work/driver/src/main.rs" > "$evidence/inputs.sha256"
 
 docker pull --platform linux/arm64 "$builder"
