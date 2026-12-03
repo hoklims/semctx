@@ -259,8 +259,113 @@ try {
     assertUnselected();
     writeFileSync(migrationFile,ddl);
     gitOutput(fixture,"update-index","--refresh");
+    const mixedGit = join(gitOnly,"git");
+    const lateSqlMarker = join(root,"mixed-first-late-sql");
+    rmSync(mixedGit);
+    writeFileSync(mixedGit,`#!/bin/sh
+for staged in .semctx/.verification-state-*; do
+  if test -f "$staged" && ! test -f ${shellQuote(lateSqlMarker)}; then
+    test -f .semctx/semctx.db && ! test -f .semctx/verification-state.json || exit 78
+    printf '%s\n' '-- changed after checkpoint staging' >> ${shellQuote(migrationFile)} || exit 79
+    printf %s 'updated tracked migration with v3 staged' > ${shellQuote(lateSqlMarker)}
+  fi
+done
+exec ${shellQuote(git)} "$@"
+`, {mode:0o755});
+    const lateMixed = run([native,...mixedArgs]);
+    rmSync(mixedGit);
+    symlinkSync(git,mixedGit);
+    assert.equal(readFileSync(lateSqlMarker,"utf8"),"updated tracked migration with v3 staged");
+    assert.equal(lateMixed.code,1,lateMixed.out+lateMixed.err);
+    assert.match(lateMixed.err,/index rebuilt but evidence was not recorded/u);
+    assert.equal(JSON.parse(lateMixed.out).indexRebuilt,true);
+    assert.equal(JSON.parse(lateMixed.out).evidenceRecorded,false);
+    assert.equal(readFileSync(migrationFile,"utf8"),ddl+"-- changed after checkpoint staging\n");
+    assert(existsSync(database) && !existsSync(verificationState));
+    assert.deepEqual(readdirSync(workspace).sort(),["config.json","semctx.db"]);
+    rmSync(database);
+    writeFileSync(migrationFile,ddl);
+    gitOutput(fixture,"update-index","--refresh");
+
     const actualMixed = index([native,...mixedArgs],true,false,false,mixedCounts);
     compare(actualMixed,expectedMixed);
+    const mixedReads = [["status","--json"],["index-health","--json"]];
+    const mixedStatus = JSON.parse(compareRead(mixedReads[0],0).out);
+    const mixedHealth = JSON.parse(compareRead(mixedReads[1],2).out);
+    assert.equal(mixedStatus.verdict,"FRESH");
+    assert.equal(mixedHealth.binding.status,"valid");
+    assert.equal(mixedHealth.coverage.status,"partial");
+    const mixedDecisions = mixedHealth.evaluations.decisions.filter(decision=>decision.scope.language==="sql");
+    assert.deepEqual(mixedDecisions.map(decision=>decision.factKind),["belongs_to","migration"]);
+    for (const decision of mixedDecisions) {
+      assert.deepEqual(decision.scope.selectedPaths,[migration]);
+      assert.equal(decision.candidateIdentity,"sql:"+migration);
+      assert.equal(decision.admissible,false);
+      assert.equal(decision.primaryReason,"NEGATIVE_COMPLETENESS_MISSING");
+    }
+
+    const mixedCheckpoint = readFileSync(verificationState);
+    const mixedDatabase = readFileSync(database);
+    const mixedReadRefusal = {code:2,out:"",err:"semctx: command or repository outside native preview scope\n"};
+    const rejectMixedReads = () => {
+      const current = inventory(fixture);
+      for (const args of mixedReads) assert.deepEqual(run([native,...args]),mixedReadRefusal);
+      assert.deepEqual(inventory(fixture),current);
+    };
+    writeFileSync(verificationState,JSON.stringify({...JSON.parse(mixedCheckpoint.toString()),verdict:"BLOCK"}));
+    rejectMixedReads();
+    rmSync(verificationState);
+    rejectMixedReads();
+    writeFileSync(verificationState,mixedCheckpoint);
+    {
+      const writer = new Database(database);
+      try {
+        assert.equal(writer.run("UPDATE nodes SET metadata = ? WHERE kind = ?",
+          ['{"tables":"forged"}',"migration"]).changes,1);
+      } finally {
+        writer.close();
+      }
+    }
+    const mixedForgedInventory = inventory(fixture);
+    const mixedForgedStatus = run([...bun,...mixedReads[0]]);
+    const mixedForgedHealth = run([...bun,...mixedReads[1]]);
+    assert.equal(mixedForgedStatus.code,3,mixedForgedStatus.err);
+    assert.deepEqual(JSON.parse(mixedForgedStatus.out).reasons,["REPOSITORY_GRAPH_MISMATCH"]);
+    assert.equal(mixedForgedHealth.code,3,mixedForgedHealth.err);
+    assert.equal(JSON.parse(mixedForgedHealth.out).binding.status,"invalid");
+    assert.deepEqual(inventory(fixture),mixedForgedInventory);
+    rejectMixedReads();
+    writeFileSync(database,mixedDatabase);
+    const mixedReadGit = join(gitOnly,"git");
+    const migrationBlob = gitOutput(fixture,"rev-parse","HEAD:"+migration).toString().trim();
+    for (const [target,args] of [[database,mixedReads[0]],[verificationState,mixedReads[1]]]) {
+      const marker = join(root,"mixed-read-replaced");
+      const replacement = join(root,"mixed-read-copy");
+      const before = inventory(fixture);
+      rmSync(mixedReadGit);
+      writeFileSync(mixedReadGit,`#!/bin/sh
+case " $* " in
+  *" cat-file blob ${migrationBlob} "*)
+    if ! test -f ${shellQuote(marker)}; then
+      /bin/cp ${shellQuote(target)} ${shellQuote(replacement)} || exit 78
+      /bin/mv ${shellQuote(replacement)} ${shellQuote(target)} || exit 79
+      printf %s replaced > ${shellQuote(marker)}
+    fi
+    ;;
+esac
+exec ${shellQuote(git)} "$@"
+`, {mode:0o755});
+      const result = run([native,...args]);
+      rmSync(mixedReadGit);
+      symlinkSync(git,mixedReadGit);
+      assert.equal(readFileSync(marker,"utf8"),"replaced");
+      rmSync(marker);
+      assert.deepEqual(result,mixedReadRefusal);
+      assert.deepEqual(readFileSync(database),mixedDatabase);
+      assert.deepEqual(readFileSync(verificationState),mixedCheckpoint);
+      const unchanged = rows => rows.filter(([name])=>name!==".semctx" && join(fixture,name)!==target);
+      assert.deepEqual(unchanged(inventory(fixture)),unchanged(before));
+    }
     const recordedMixed = inventory(fixture);
     assert.notEqual(run([native,...mixedArgs]).code,0);
     assert.deepEqual(inventory(fixture),recordedMixed);

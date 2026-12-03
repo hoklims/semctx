@@ -2370,6 +2370,38 @@ pub(crate) fn legacy_typescript_root_adr_index_health(
     index_health_projection(status, plane, HealthProducer::LegacyTypescriptRootAdr)
 }
 
+#[cfg(all(
+    feature = "legacy-typescript-index-preview",
+    any(target_os = "macos", target_os = "linux")
+))]
+pub(crate) fn legacy_typescript_single_migration_index_health(
+    status: &Value,
+    plane: &Value,
+    path: &str,
+) -> Result<Value, Failure> {
+    let ledger = plane["sidecar"]["discoveryLedger"]
+        .as_array()
+        .ok_or("missing TypeScript and SQL discovery ledger")?;
+    let mut migrations = ledger
+        .iter()
+        .filter(|entry| entry["scope"]["language"] == "sql");
+    let migration = migrations.next().ok_or("missing SQL health candidate")?;
+    if status["verdict"] != "FRESH"
+        || status["canRunHighRiskControl"] != true
+        || migrations.next().is_some()
+        || migration["scope"]["selectedPaths"] != json!([path])
+        || migration["candidateIdentity"] != format!("sql:{path}")
+        || migration["selectionDecision"] != "selected"
+    {
+        return Err("unsupported TypeScript and SQL health scope".into());
+    }
+    index_health_projection(
+        status,
+        plane,
+        HealthProducer::LegacyTypescriptSingleMigration,
+    )
+}
+
 #[cfg(all(unix, feature = "legacy-typescript-dirty-worktree-preview"))]
 pub(crate) fn dirty_legacy_typescript_index_health(
     status: &Value,
@@ -2419,6 +2451,11 @@ enum HealthProducer {
         any(target_os = "macos", target_os = "linux")
     ))]
     LegacyTypescriptRootAdr,
+    #[cfg(all(
+        feature = "legacy-typescript-index-preview",
+        any(target_os = "macos", target_os = "linux")
+    ))]
+    LegacyTypescriptSingleMigration,
     #[cfg(all(unix, feature = "legacy-typescript-dirty-worktree-preview"))]
     DirtyLegacyTypescript,
 }
@@ -2452,9 +2489,9 @@ fn index_health_projection(
             feature = "legacy-typescript-index-preview",
             any(target_os = "macos", target_os = "linux")
         ))]
-        HealthProducer::LegacyTypescript | HealthProducer::LegacyTypescriptRootAdr => {
-            (true, false, false)
-        }
+        HealthProducer::LegacyTypescript
+        | HealthProducer::LegacyTypescriptRootAdr
+        | HealthProducer::LegacyTypescriptSingleMigration => (true, false, false),
         #[cfg(all(unix, feature = "legacy-typescript-dirty-worktree-preview"))]
         HealthProducer::DirtyLegacyTypescript => (true, false, false),
     };
@@ -2466,16 +2503,6 @@ fn index_health_projection(
     let dirty_typescript = producer == HealthProducer::DirtyLegacyTypescript;
     #[cfg(not(all(unix, feature = "legacy-typescript-dirty-worktree-preview")))]
     let dirty_typescript = false;
-    #[cfg(all(
-        feature = "legacy-typescript-index-preview",
-        any(target_os = "macos", target_os = "linux")
-    ))]
-    let root_adr = producer == HealthProducer::LegacyTypescriptRootAdr;
-    #[cfg(not(all(
-        feature = "legacy-typescript-index-preview",
-        any(target_os = "macos", target_os = "linux")
-    )))]
-    let root_adr = false;
     let control_runnable = status["canRunHighRiskControl"] == true;
     if legacy_typescript {
         let fresh = status["verdict"] == "FRESH" && control_runnable;
@@ -2671,7 +2698,7 @@ fn index_health_projection(
                     profiles,
                     fact_kind,
                     control_runnable,
-                    root_adr,
+                    producer,
                 )?;
             }
             let negative_incomplete = "NEGATIVE_COMPLETENESS_MISSING";
@@ -2762,7 +2789,7 @@ fn validate_legacy_typescript_health_kind(
     profiles: &[Value],
     kind: &Value,
     fresh: bool,
-    root_adr: bool,
+    _producer: HealthProducer,
 ) -> Result<(), Failure> {
     let identity = json!({"identity":"@semantic-context/ts-analyzer","version":"0.1.0"});
     let digest = digest_canonical(&json!({
@@ -2770,7 +2797,28 @@ fn validate_legacy_typescript_health_kind(
     }))?;
     let scope = &entry["scope"];
     let structural_markdown = scope["language"] == "markdown";
-    let resolution_semantics = if structural_markdown {
+    #[cfg(all(
+        feature = "legacy-typescript-index-preview",
+        any(target_os = "macos", target_os = "linux")
+    ))]
+    let (root_adr, structural_sql) = (
+        _producer == HealthProducer::LegacyTypescriptRootAdr,
+        _producer == HealthProducer::LegacyTypescriptSingleMigration && scope["language"] == "sql",
+    );
+    #[cfg(not(all(
+        feature = "legacy-typescript-index-preview",
+        any(target_os = "macos", target_os = "linux")
+    )))]
+    let (root_adr, structural_sql) = (false, false);
+    let resolution_semantics = if structural_sql {
+        if !fresh
+            || scope.get("dialectVersion").is_some()
+            || batch["factKinds"] != json!(["belongs_to", "migration"])
+        {
+            return Err("unsupported first SQL migration capability requirement".into());
+        }
+        "structural-source-v1"
+    } else if structural_markdown {
         let allowed_kind = matches!(kind.as_str(), Some("belongs_to" | "document"))
             || (root_adr
                 && scope["selectedPaths"] == json!(["README.md"])
@@ -2840,7 +2888,7 @@ fn validate_legacy_typescript_health_kind(
         || profile["factSchemaDigest"] != digest
         || profile["evidenceContract"] != "source-lines-v1"
         || profile["resolutionSemantics"] != resolution_semantics
-        || (structural_markdown && profile["label"] != "structural")
+        || ((structural_markdown || structural_sql) && profile["label"] != "structural")
         || profile["soundnessClaim"] != "best-effort-static"
         || profile["completenessClaim"] != "producer-declared"
         || profile["negativeEvidenceEligible"] != false

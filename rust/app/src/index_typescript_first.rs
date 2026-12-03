@@ -1016,7 +1016,10 @@ fn capture_clean_git(root: &Path) -> Result<(Value, Vec<u8>), Box<dyn Error>> {
 }
 
 #[cfg(unix)]
-fn verify_migration_profile(root: &Path, observed: &Value) -> Result<(), Box<dyn Error>> {
+pub(super) fn verify_migration_profile(
+    root: &Path,
+    observed: &Value,
+) -> Result<(), Box<dyn Error>> {
     if observed["claimVerdict"] != "direct-types" {
         return Err("unsupported claims in the TypeScript and SQL first index".into());
     }

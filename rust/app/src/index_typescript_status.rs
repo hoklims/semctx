@@ -28,7 +28,7 @@ use super::index_read::{
 #[cfg(not(windows))]
 use super::index_read::{
     color_enabled, legacy_typescript_index_health, legacy_typescript_root_adr_index_health,
-    render_health_text,
+    legacy_typescript_single_migration_index_health, render_health_text,
 };
 
 type Failure = Box<dyn std::error::Error>;
@@ -146,7 +146,9 @@ pub(crate) fn run(args: &[OsString]) -> Option<(String, Option<String>, i32)> {
     #[cfg(not(windows))]
     if health_requested {
         let disk = verified?.disk;
-        let health = if disk.root_adr {
+        let health = if let Some(path) = &disk.migration_path {
+            legacy_typescript_single_migration_index_health(&report, &disk.plane, path)
+        } else if disk.root_adr {
             legacy_typescript_root_adr_index_health(&report, &disk.plane)
         } else {
             legacy_typescript_index_health(&report, &disk.plane)
@@ -254,6 +256,14 @@ struct DiskCapture {
     schema: u64,
     graph_hash: String,
     root_adr: bool,
+    migration_path: Option<String>,
+}
+
+impl DiskCapture {
+    #[cfg(feature = "native-only")]
+    fn requires_first_checkpoint(&self) -> bool {
+        self.root_adr || self.migration_path.is_some()
+    }
 }
 
 fn json_meta(value: &Option<String>) -> Result<Value, Failure> {
@@ -293,6 +303,37 @@ fn disk_capture_with_scope(
             .any(|claim| claim.get("kind").and_then(Value::as_str) == Some("decision"));
     #[cfg(not(all(unix, feature = "native-only")))]
     let root_adr = false;
+    #[cfg(all(unix, feature = "native-only"))]
+    let migration_path = if matches!(purpose, ReadPurpose::FirstRecordedStatusHealth) {
+        let discovery = plane["sidecar"]["discoveryLedger"]
+            .as_array()
+            .ok_or("missing TypeScript discovery ledger")?;
+        let mut sql_entries = discovery
+            .iter()
+            .filter(|entry| entry["scope"]["language"] == "sql");
+        if let Some(entry) = sql_entries.next() {
+            expect(
+                !root_adr && sql_entries.next().is_none(),
+                "first TypeScript and SQL read requires one migration and direct claims",
+            )?;
+            let paths = entry["scope"]["selectedPaths"]
+                .as_array()
+                .filter(|paths| paths.len() == 1)
+                .ok_or("missing single SQL migration scope")?;
+            Some(
+                paths[0]
+                    .as_str()
+                    .ok_or("invalid SQL migration path")?
+                    .to_owned(),
+            )
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    #[cfg(not(all(unix, feature = "native-only")))]
+    let migration_path = None;
     let rows = if root_adr {
         semctx_index_snapshot::decode_typescript_root_adr_rows(
             snapshot.nodes,
@@ -313,6 +354,7 @@ fn disk_capture_with_scope(
         schema,
         graph_hash,
         root_adr,
+        migration_path,
     })
 }
 
@@ -346,6 +388,7 @@ fn has_selected_typescript(plane: &Value) -> bool {
 #[cfg(unix)]
 struct OrdinaryGeneration {
     database: std::fs::File,
+    migration_stamp: Option<rustix::fs::Stat>,
     metadata: std::collections::BTreeMap<String, String>,
     facts: String,
 }
@@ -353,12 +396,15 @@ struct OrdinaryGeneration {
 #[cfg(unix)]
 impl OrdinaryGeneration {
     fn capture(root: &Path, purpose: ReadPurpose) -> Result<(Self, DiskCapture), Failure> {
-        use rustix::fs::{Mode, OFlags, open};
+        use crate::anchored_local_read::same_snapshot;
+        use rustix::fs::{Mode, OFlags, fstat, open};
+
         let database = std::fs::File::from(open(
             root.join(".semctx/semctx.db"),
             OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
             Mode::empty(),
         )?);
+        let stamp = fstat(&database)?;
         let (metadata, raw) = Self::read(root, &database)?;
         expect(
             metadata.len() == 10,
@@ -366,9 +412,19 @@ impl OrdinaryGeneration {
         )?;
         let facts = Self::facts(&raw)?;
         let disk = disk_from_generation(&metadata, raw, purpose)?;
+        let migration_stamp = if disk.migration_path.is_some() {
+            expect(
+                same_snapshot(&stamp, &fstat(&database)?),
+                "the first TypeScript and SQL database changed during initial capture",
+            )?;
+            Some(stamp)
+        } else {
+            None
+        };
         Ok((
             Self {
                 database,
+                migration_stamp,
                 metadata,
                 facts,
             },
@@ -424,7 +480,7 @@ impl OrdinaryGeneration {
         )
     }
 
-    fn revalidate_root_adr(
+    fn revalidate_scoped_first(
         &self,
         root: &Path,
         sources: &semctx_legacy_ts_observe::observation::LocalSourceFence,
@@ -433,19 +489,24 @@ impl OrdinaryGeneration {
         use crate::anchored_local_read::same_snapshot;
         use rustix::fs::{AtFlags, CWD, fstat, statat};
 
-        let original = fstat(&self.database)?;
+        let before_read = fstat(&self.database)?;
+        let original = self.migration_stamp.as_ref().unwrap_or(&before_read);
+        expect(
+            same_snapshot(original, &before_read),
+            "the first TypeScript database changed before final read validation",
+        )?;
         self.revalidate(root)?;
         sources.revalidate(root)?;
         expect(
             observe_empty_model(root).map_err(|error| format!("{error:?}"))? == semantic_hash,
-            "the TypeScript root ADR semantic inputs changed during final read validation",
+            "the first TypeScript semantic inputs changed during final read validation",
         )?;
         let path = semctx_index_snapshot::checkpointed_database_path(root)
             .map_err(|error| format!("{error:?}"))?;
         let named = statat(CWD, path, AtFlags::SYMLINK_NOFOLLOW)?;
         expect(
-            same_snapshot(&original, &named) && same_snapshot(&original, &fstat(&self.database)?),
-            "the TypeScript root ADR database changed during final read validation",
+            same_snapshot(original, &named) && same_snapshot(original, &fstat(&self.database)?),
+            "the first TypeScript database changed during final read validation",
         )
     }
 
@@ -621,12 +682,27 @@ struct ReadObservation {
     baseline: ReadBaseline,
     #[cfg(unix)]
     ordinary_generation: Option<OrdinaryGeneration>,
+    #[cfg(all(unix, feature = "native-only"))]
+    migration_sources: Option<semctx_legacy_ts_observe::observation::LocalSourceFence>,
 }
 
 impl ReadObservation {
     fn revalidate(&self, root: &Path, disk: Option<&DiskCapture>) -> Result<(), Failure> {
         #[cfg(unix)]
         if let Some(generation) = &self.ordinary_generation {
+            #[cfg(feature = "native-only")]
+            if let Some(sources) = &self.migration_sources {
+                expect(
+                    clean_git(root)? == self.git
+                        && verified_config_source(root)? == self.config_source,
+                    "TypeScript and SQL Git or config inputs changed during read",
+                )?;
+                generation.revalidate_scoped_first(root, sources, &self.semantic_hash)?;
+                return expect(
+                    self.baseline.matches(root),
+                    "recorded checkpoint changed during read",
+                );
+            }
             expect(
                 source_digest(root, &self.captured_at)? == self.source_digest
                     && clean_git(root)? == self.git
@@ -641,7 +717,7 @@ impl ReadObservation {
                     &self.captured_at,
                     self.source_digest,
                 )?;
-                generation.revalidate_root_adr(root, &sources, &self.semantic_hash)?;
+                generation.revalidate_scoped_first(root, &sources, &self.semantic_hash)?;
             } else {
                 generation.revalidate(root)?;
             }
@@ -841,6 +917,9 @@ fn assess_with_purpose(
     #[cfg(unix)]
     let request = match profile {
         ReadProfile::Explicit => Request::SnapshotAt(&indexed.captured_at),
+        ReadProfile::Ordinary if disk.migration_path.is_some() => {
+            Request::OrdinaryFirstMigrationAt(&indexed.captured_at)
+        }
         ReadProfile::Ordinary if disk.root_adr => {
             Request::OrdinaryFirstRecordAt(&indexed.captured_at)
         }
@@ -850,6 +929,10 @@ fn assess_with_purpose(
     let request = Request::SnapshotAt(&indexed.captured_at);
     let observed = observe(root, request)?;
     let captured: Value = serde_json::from_str(&observed.json)?;
+    #[cfg(all(unix, feature = "native-only"))]
+    if disk.migration_path.is_some() {
+        super::index_typescript_first::verify_migration_profile(root, &captured)?;
+    }
     if disk.root_adr {
         expect(
             captured["claimVerdict"] == "direct-types-and-root-adr",
@@ -862,6 +945,18 @@ fn assess_with_purpose(
                 == disk.plane["sidecar"]["producerConfigurationDigest"],
         "stored configuration or tool differs from current producer",
     )?;
+    #[cfg(all(unix, feature = "native-only"))]
+    let migration_sources = if disk.migration_path.is_some() {
+        Some(
+            semctx_legacy_ts_observe::observation::retain_migration_sources(
+                root,
+                &indexed.captured_at,
+                observed.source_digest,
+            )?,
+        )
+    } else {
+        None
+    };
     let expected = prepare_publication(
         root,
         PublicationInput {
@@ -933,6 +1028,8 @@ fn assess_with_purpose(
         baseline,
         #[cfg(unix)]
         ordinary_generation,
+        #[cfg(all(unix, feature = "native-only"))]
+        migration_sources,
         semantic_hash: status["freshnessSeal"]["semanticModelHash"]
             .as_str()
             .ok_or("semantic model hash absent")?
@@ -1024,7 +1121,7 @@ fn require_current_prior(
         .ok_or("missing index timestamp")?;
     let timestamp_matches = match profile {
         ReadProfile::Explicit => recorded_at == indexed_at,
-        ReadProfile::Ordinary if verified.disk.root_adr => {
+        ReadProfile::Ordinary if verified.disk.requires_first_checkpoint() => {
             recorded_at == indexed_at && recorded_at <= verification_time()?.as_str()
         }
         ReadProfile::Ordinary => {
@@ -1040,10 +1137,10 @@ fn require_current_prior(
     let config = verified.retained_config()?;
     let report =
         semctx_verify_diff::compute_legacy_diff(&[], verified.rows(), &config, &[])?.report;
-    if verified.disk.root_adr {
+    if verified.disk.requires_first_checkpoint() {
         expect(
             report["verdict"] == "PASS",
-            "the first TypeScript root ADR evidence did not pass",
+            "the scoped first TypeScript evidence did not pass",
         )?;
     }
     let head = git["headCommit"]
@@ -1183,7 +1280,7 @@ fn assess_prior_with_purpose(
         .bytes()
         .ok_or("missing recorded checkpoint")?;
     let (git, _, _) = &verified.observation.git;
-    let status = if verified.disk.root_adr {
+    let status = if verified.disk.requires_first_checkpoint() {
         require_current_prior(&fresh, &verified, bytes, profile)?;
         fresh
     } else if bytes == b"{" {
