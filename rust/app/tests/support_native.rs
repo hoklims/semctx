@@ -47,7 +47,13 @@ fn support_preview_and_new_output_preserve_the_privacy_projection_and_repository
             args,
         )
     };
-    let git_command = |args: &[&str]| assert!(run(&mut Command::new(&git), args).status.success());
+    let git_command = |args: &[&str]| {
+        let output = run(
+            Command::new(&git).args(["-c", "maintenance.auto=false"]),
+            args,
+        );
+        assert!(output.status.success(), "{output:?}");
+    };
     let observe = |args: &[&str], workspace: Value, index: Value| {
         let saved = snapshot(&root);
         let reference = bun_cli(args);
@@ -258,7 +264,9 @@ fn snapshot(root: &Path) -> Vec<(String, Vec<u8>)> {
     files
         .into_iter()
         .flat_map(|path| {
-            let kind = fs::symlink_metadata(&path).unwrap().file_type();
+            let kind = fs::symlink_metadata(&path)
+                .unwrap_or_else(|error| panic!("metadata {}: {error}", path.display()))
+                .file_type();
             let display = path.display().to_string();
             if kind.is_symlink() {
                 vec![(
