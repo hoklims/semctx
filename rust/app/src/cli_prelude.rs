@@ -48,6 +48,30 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
         println!("{HELP}");
         return Some(0);
     }
+    if let ["verify", rest @ ..] = parsed.positionals() {
+        match rest {
+            ["diff", ..] | ["hook", "pre-commit" | "pre-push", ..] => (),
+            ["hook", operands @ ..] => {
+                let hook = operands.first().copied();
+                let details = serde_json::json!({"hook": hook});
+                eprintln!(
+                    "{} [INVALID_TASK_INPUT] verify hook expects pre-commit or pre-push, got \"{}\"",
+                    paint("ERROR", 31),
+                    hook.unwrap_or("(none)")
+                );
+                println!("{}", paint(&format!("{details:#}"), 2));
+                return Some(1);
+            }
+            _ => {
+                let subcommand = rest.first().copied().unwrap_or("(none)");
+                eprintln!(
+                    "{} unknown 'verify' subcommand: {subcommand} (expected: diff, hook)",
+                    paint("ERROR", 31)
+                );
+                return Some(2);
+            }
+        }
+    }
     if let Some(path) = readiness::malformed_workspace(args) {
         let details = serde_json::json!({"path": path, "expected": "directory"});
         eprintln!(

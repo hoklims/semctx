@@ -82,3 +82,58 @@ fn malformed_workspace_is_a_refusal_without_writes_or_bun() -> io::Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn rejects_unknown_verify_commands_before_reading_workspace_or_hook_input() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let workspace = root.path().join(".semctx");
+    fs::write(&workspace, b"preserve")?;
+    for (args, hook) in [
+        (&["verify", "hook"][..], None),
+        (&["verify", "hook", "post-commit"][..], Some("post-commit")),
+        (&["verify", "hook", ""][..], Some("")),
+        (
+            &["verify", "hook", "post-commit", "--version"][..],
+            Some("post-commit"),
+        ),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_semctx"))
+            .args(args)
+            .current_dir(root.path())
+            .env("PATH", root.path())
+            .output()?;
+        assert_eq!(output.status.code(), Some(1), "{args:?} {output:?}");
+        assert_eq!(
+            output.stderr,
+            format!(
+                "ERROR [INVALID_TASK_INPUT] verify hook expects pre-commit or pre-push, got \"{}\"\n",
+                hook.unwrap_or("(none)")
+            )
+            .as_bytes()
+        );
+        assert_eq!(
+            output.stdout,
+            format!("{:#}\n", serde_json::json!({"hook": hook})).as_bytes()
+        );
+    }
+    for (args, subcommand) in [
+        (&["verify"][..], "(none)"),
+        (&["verify", "unknown"][..], "unknown"),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_semctx"))
+            .args(args)
+            .current_dir(root.path())
+            .env("PATH", root.path())
+            .output()?;
+        assert_eq!(output.status.code(), Some(2), "{args:?} {output:?}");
+        assert!(output.stdout.is_empty());
+        assert_eq!(
+            output.stderr,
+            format!("ERROR unknown 'verify' subcommand: {subcommand} (expected: diff, hook)\n")
+                .as_bytes()
+        );
+    }
+    assert_eq!(fs::read(&workspace)?, b"preserve");
+    assert_eq!(fs::read_dir(root.path())?.count(), 1);
+    Ok(())
+}
