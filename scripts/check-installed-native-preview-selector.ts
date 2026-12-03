@@ -363,6 +363,15 @@ try {
       const lockSha256 = createHash("sha256").update(readFileSync(join(seed, "package-lock.json"))).digest("hex");
       checkInstalledChinookFirstRecord(source, join(payload, executableName("semctx")), chinookFixture, chinookOutput, lockSha256);
     }
+    const styleguideFixture = process.env["SEMCTX_STYLEGUIDE_FIXTURE"];
+    const styleguideOutput = process.env["SEMCTX_STYLEGUIDE_OUTPUT"];
+    if (styleguideFixture !== undefined || styleguideOutput !== undefined) {
+      assert(styleguideFixture && styleguideOutput && isAbsolute(styleguideFixture) && isAbsolute(styleguideOutput),
+        "Styleguide replay requires the absolute local fixture and output paths");
+      const { checkInstalledStyleguideFirstRecord } = await import("./check-installed-chinook-first-record");
+      const lockSha256 = createHash("sha256").update(readFileSync(join(seed, "package-lock.json"))).digest("hex");
+      checkInstalledStyleguideFirstRecord(source, join(payload, executableName("semctx")), styleguideFixture, styleguideOutput, lockSha256);
+    }
   }
   assert.deepEqual(bytes(), before);
   if (output && head) {

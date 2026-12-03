@@ -7,9 +7,18 @@ import { serializeControlReport } from "../packages/control-model/src/canonical"
 import { digestCanonical } from "../packages/plane-a-internal/src/canonical";
 import { z } from "../packages/core/node_modules/zod";
 
-const chinookHead = "7f67772503d71ba90f19283c38e93923addb43fa";
-const sql = "ChinookDatabase/DataSources/Chinook_Sqlite.sql";
-const sqlBlob = "299610dc69f04a2b16b3a2e45bd2af82ed2872a2";
+const chinook = {
+  head: "7f67772503d71ba90f19283c38e93923addb43fa",
+  path: "ChinookDatabase/DataSources/Chinook_Sqlite.sql",
+  blob: "299610dc69f04a2b16b3a2e45bd2af82ed2872a2",
+  docs: false,
+};
+const styleguide = {
+  head: "8d6165bd9ae44050c99c5f093d51d8e4a29491a1",
+  path: "README.md",
+  blob: "c39b63b42d0f77f0f2754b87bcbfd7bf77a51e66",
+  docs: true,
+};
 const tables = ["nodes", "edges", "evidence", "claims", "task_frames", "context_packs"];
 const timestamp = "2000-01-01T00:00:00.000Z";
 const sealSchema = z.object({
@@ -22,12 +31,21 @@ const indexSchema = z.object({
 });
 const statusSchema = z.object({ verdict: z.literal("FRESH"), freshnessSeal: sealSchema });
 const healthSchema = z.object({ capturedAt: z.string(), freshness: z.object({ verdict: z.literal("FRESH") }) });
-const stateSchema = z.object({ version: z.literal(3), verdict: z.literal("PASS"), headCommit: z.literal(chinookHead), recordedAt: z.string() });
+const stateSchema = z.object({ version: z.literal(3), verdict: z.literal("PASS"), headCommit: z.string(), recordedAt: z.string() });
 const planeSchema = z.object({ capturedAt: z.string() }).passthrough();
 const controlSchema = z.object({ capturedAt: z.string(), planeAIndexSnapshotHash: z.string() });
 const sha256 = (bytes: string | Buffer) => createHash("sha256").update(bytes).digest("hex");
 
 export function checkInstalledChinookFirstRecord(source: string, executable: string, fixture: string, output: string, selectorLockSha256?: string) {
+  checkInstalledFirstRecord(source, executable, fixture, output, chinook, selectorLockSha256);
+}
+
+export function checkInstalledStyleguideFirstRecord(source: string, executable: string, fixture: string, output: string, selectorLockSha256?: string) {
+  checkInstalledFirstRecord(source, executable, fixture, output, styleguide, selectorLockSha256);
+}
+
+function checkInstalledFirstRecord(source: string, executable: string, fixture: string, output: string,
+  pinned: typeof chinook, selectorLockSha256?: string) {
   assert.equal(Bun.version, "1.4.3");
   const native = realpathSync(executable);
   const workingRoot = realpathSync(fixture);
@@ -64,10 +82,26 @@ export function checkInstalledChinookFirstRecord(source: string, executable: str
   assert.equal(gitAt(workingRoot, "config", "--local", "--get", "core.fsmonitor"), "false");
   function verifyCheckout() {
     assert.equal(gitAt(workingRoot, "--no-optional-locks", "status", "--porcelain=v1", "--untracked-files=all"), "");
-    assert.equal(gitAt(workingRoot, "rev-parse", "--verify", "HEAD"), chinookHead);
-    assert.equal(gitAt(workingRoot, "hash-object", "--no-filters", "--", sql), sqlBlob);
+    assert.equal(gitAt(workingRoot, "rev-parse", "--verify", "HEAD"), pinned.head);
+    assert.equal(gitAt(workingRoot, "hash-object", "--no-filters", "--", pinned.path), pinned.blob);
   }
   verifyCheckout();
+  if (pinned.docs) {
+    const markdown = gitAt(workingRoot, "ls-tree", "-r", "--full-tree", "HEAD").split(/\r?\n/u)
+      .filter(entry => /\.mdx?$/u.test(entry))
+      .map(entry => {
+        const match = /^100644 blob ([0-9a-f]{40})\t([A-Za-z0-9_./-]+)$/u.exec(entry);
+        assert(match?.[1] && match[2], entry);
+        return { oid: match[1], path: match[2] };
+      });
+    assert.equal(markdown.length, 32);
+    const paths = markdown.map(({ path }) => path).join("\n") + "\n";
+    const hashes = Bun.spawnSync([git, "hash-object", "--no-filters", "--stdin-paths"], {
+      cwd: workingRoot, env, stdin: Buffer.from(paths), stdout: "pipe", stderr: "pipe", timeout: 120_000,
+    });
+    assert.equal(hashes.exitCode, 0, hashes.stderr.toString());
+    assert.deepEqual(hashes.stdout.toString().trimEnd().split(/\r?\n/u), markdown.map(({ oid }) => oid));
+  }
   const workspace = join(workingRoot, ".semctx");
   const config = join(workspace, "config.json");
   const exclude = join(workingRoot, ".git", "info", "exclude");
@@ -78,6 +112,17 @@ export function checkInstalledChinookFirstRecord(source: string, executable: str
     verifyCheckout();
     return [config, exclude, ...["index", "config", "HEAD"].map(name => join(workingRoot, ".git", name))].map(name => readFileSync(name));
   }
+  function fixtureBytes(directory: string): unknown[] {
+    return readdirSync(directory).sort().flatMap(name => {
+      const path = join(directory, name);
+      if (directory === workspace && (name === "semctx.db" || name === "verification-state.json")) return [];
+      const stat = lstatSync(path);
+      assert(!stat.isSymbolicLink());
+      const content = stat.isDirectory() ? fixtureBytes(path) : sha256(readFileSync(path));
+      return [[name, stat.mode, content]];
+    });
+  }
+  const fixtureBefore = pinned.docs ? fixtureBytes(workingRoot) : undefined;
   const before = untouched();
   const cli = join(source, "apps/cli/src/index.ts");
   const database = "semctx.db";
@@ -88,10 +133,16 @@ export function checkInstalledChinookFirstRecord(source: string, executable: str
     assert.deepEqual(readdirSync(workspace), ["config.json"]);
     assert.deepEqual(untouched(), before);
     const start = Date.now();
-    const results = [["index", "--record", "--json"], ["status", "--json"], ["index-health", "--json"]].map((args, index) => {
+    const commands = [
+      { args: ["index", "--record", "--json"], code: 0 },
+      { args: ["status", "--json"], code: 0 },
+      { args: ["index-health", "--json"], code: 2 },
+      ...(pinned.docs ? [{ args: ["verify", "diff", "--json"], code: 0 }] : []),
+    ];
+    const results = commands.map(({ args, code }, index) => {
       const result = run([...prefix, ...args], workingRoot);
       if (index === 0) writeFileSync(join(directory, "index-window.json"), JSON.stringify([start, Date.now()]));
-      assert.equal(result.exitCode, [0, 0, 2][index], `${mode} ${args[0]}: ${result.stderr.toString()}`);
+      assert.equal(result.exitCode, code, `${mode} ${args[0]}: ${result.stderr.toString()}`);
       assert.equal(result.stderr.length, 0);
       assert.deepEqual(readdirSync(workspace).sort(), ["config.json", database, state].sort());
       for (const item of [database, state]) {
@@ -101,6 +152,7 @@ export function checkInstalledChinookFirstRecord(source: string, executable: str
         else assert.deepEqual(readFileSync(path), readFileSync(join(directory, item)));
       }
       assert.deepEqual(untouched(), before);
+      if (fixtureBefore) assert.deepEqual(fixtureBytes(workingRoot), fixtureBefore);
       writeFileSync(join(directory, args[0] + ".json"), result.stdout);
       return result.stdout.toString();
     });
@@ -117,7 +169,7 @@ export function checkInstalledChinookFirstRecord(source: string, executable: str
       .map(({key, value}) => [key, value]));
     db.close();
     assert.equal(Object.keys(meta).length, 10);
-    assert.equal(meta.indexed_commit, chinookHead);
+    assert.equal(meta.indexed_commit, pinned.head);
     const indexedAt = meta.indexed_at;
     assert(indexedAt && meta.plane_a_index_snapshot_v1 && meta.control_index_snapshot_v1);
     assert.match(indexedAt, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/u);
@@ -141,7 +193,9 @@ export function checkInstalledChinookFirstRecord(source: string, executable: str
     assert.equal(payload.indexedPlaneAIndexSnapshotHash, observedPlaneHash);
     assert.equal(sealHash, "sha256:" + sha256("semctx:control-freshness-seal:v1\0" + serializeControlReport(payload)));
     const rawState = readFileSync(join(directory, state), "utf8");
-    assert.equal(stateSchema.parse(JSON.parse(rawState)).recordedAt, indexedAt);
+    const prior = stateSchema.parse(JSON.parse(rawState));
+    assert.equal(prior.recordedAt, indexedAt);
+    assert.equal(prior.headCommit, pinned.head);
 
     const normalize = (raw: string) => raw.replaceAll(indexedAt, timestamp)
       .replaceAll(observedPlaneHash, digestCanonical({ ...plane, capturedAt: timestamp }))
@@ -152,8 +206,18 @@ export function checkInstalledChinookFirstRecord(source: string, executable: str
 
   const actual = inspect(capture("native", [native]));
   assert.deepEqual(actual, inspect(capture("reference", [process.execPath, cli])));
+  if (pinned.docs) {
+    assert.equal(actual.rows["nodes"]?.length, 31);
+    assert.equal(actual.rows["edges"]?.length, 30);
+    assert.equal(actual.rows["evidence"]?.length, 30);
+    assert.equal(actual.rows["claims"]?.length, 0);
+  }
   const receipt = {
-    sourceHead, chinookHead, sqlBlob, selectorLockSha256, nativeSha256: sha256(readFileSync(native)),
+    sourceHead,
+    ...(pinned.docs
+      ? { styleguideHead: pinned.head, readmeBlob: pinned.blob, verifyDiffExit: 0 }
+      : { chinookHead: pinned.head, sqlBlob: pinned.blob }),
+    selectorLockSha256, nativeSha256: sha256(readFileSync(native)),
     platform: process.platform, architecture: process.arch, bun: Bun.version,
     normalizedEvidenceSha256: sha256(JSON.stringify(actual)),
     rows: Object.fromEntries(Object.entries(actual.rows).map(([table, rows]) => [table, rows.length])),

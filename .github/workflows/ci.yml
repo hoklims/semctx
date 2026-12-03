@@ -1040,6 +1040,7 @@ jobs:
           - { os: macos-15-intel, platform: darwin-x64, node-arch: x64 }
           - { os: windows-latest, platform: win32-x64, node-arch: x64 }
           - { os: windows-latest, platform: win32-x64, node-arch: x64, chinook: true }
+          - { os: windows-latest, platform: win32-x64, node-arch: x64, styleguide: true }
     defaults:
       run:
         shell: bash
@@ -1079,11 +1080,30 @@ jobs:
           GIT_ALLOW_PROTOCOL=file git -C "$checkout" -c transfer.fsckObjects=true fetch --depth=1 --no-tags "$fixture" "$head"
           git -C "$checkout" checkout --quiet --detach "$head"
           test "$(git -C "$checkout" rev-parse --verify HEAD)" = "$head"
+      - name: Prepare the pinned public Google styleguide repository
+        if: matrix.styleguide
+        run: |
+          set -euo pipefail
+          fixture="$RUNNER_TEMP/semctx-styleguide.git"
+          checkout="$RUNNER_TEMP/semctx-styleguide-checkout/styleguide"
+          head=8d6165bd9ae44050c99c5f093d51d8e4a29491a1
+          git init --bare "$fixture"
+          git -C "$fixture" -c transfer.fsckObjects=true fetch --depth=1 --no-tags https://github.com/google/styleguide.git "${head}:refs/heads/fixture"
+          git -C "$fixture" symbolic-ref HEAD refs/heads/fixture
+          test "$(git -C "$fixture" rev-parse --verify HEAD)" = "$head"
+          git init "$checkout"
+          git -C "$checkout" config core.autocrlf false
+          git -C "$checkout" config core.eol lf
+          git -C "$checkout" config core.fsmonitor false
+          GIT_ALLOW_PROTOCOL=file git -C "$checkout" -c transfer.fsckObjects=true fetch --depth=1 --no-tags "$fixture" "$head"
+          git -C "$checkout" checkout --quiet --detach "$head"
+          test "$(git -C "$checkout" rev-parse --verify HEAD)" = "$head"
       - name: Install the identical lock and compare the selected CLI and MCP without Bun
         env:
           SELECTOR_PLATFORM: ${{ matrix.platform }}
           SELECTOR_LOCK_SHA256: ${{ needs.native-selector-lock.outputs.sha256 }}
           RUN_CHINOOK: ${{ matrix.chinook || false }}
+          RUN_STYLEGUIDE: ${{ matrix.styleguide || false }}
         run: |
           set -euo pipefail
           test "$(bun -p 'process.platform + "-" + process.arch')" = "$SELECTOR_PLATFORM"
@@ -1102,6 +1122,10 @@ jobs:
                 export SEMCTX_CHINOOK_FIXTURE="$RUNNER_TEMP/semctx-chinook-checkout/chinook"
                 export SEMCTX_CHINOOK_OUTPUT="$RUNNER_TEMP/semctx-chinook-evidence"
               fi
+              if [[ "$RUN_STYLEGUIDE" == true ]]; then
+                export SEMCTX_STYLEGUIDE_FIXTURE="$RUNNER_TEMP/semctx-styleguide-checkout/styleguide"
+                export SEMCTX_STYLEGUIDE_OUTPUT="$RUNNER_TEMP/semctx-styleguide-evidence"
+              fi
               ;;
             darwin-x64) set -- --darwin-x64-preview ;;
           esac
@@ -1117,6 +1141,14 @@ jobs:
         with:
           name: native-selector-chinook-windows-x64-${{ github.run_attempt }}
           path: ${{ runner.temp }}/semctx-chinook-evidence/receipt.json
+          if-no-files-found: error
+          retention-days: 7
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: matrix.styleguide
+        with:
+          name: native-selector-styleguide-windows-x64-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/semctx-styleguide-evidence/receipt.json
           if-no-files-found: error
           retention-days: 7
 
