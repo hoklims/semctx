@@ -103,7 +103,8 @@ function index(argv, record, replacing = false, text = false, counts = [6,6,9,1]
   const before = inventory(fixture);
   const result = run(argv);
   const after = inventory(fixture);
-  if (result.code !== 0) assert.deepEqual(after, before, "refused index changed the fixture");
+  if (result.code !== 0) assert.deepEqual(after, before,
+    `refused index changed the fixture: ${argv.join(" ")} (${result.code}) ${result.err}`);
   assert.equal(result.code, 0, result.err);
   assert.equal(result.err, "");
   assert.deepEqual(withoutPublicationEffects(after,false,record), withoutPublicationEffects(before,false,record));
@@ -235,11 +236,65 @@ try {
 
     const commit = message => gitOutput(fixture,"-c","user.name=Fixture","-c","user.email=fixture@example.invalid","commit","-qm",message);
     mkdirSync(join(fixture,"migrations"));
-    writeFileSync(join(fixture,"migrations/001.sql"),"CREATE TABLE account (id integer);\n");
-    gitOutput(fixture,"add","-f","--","migrations/001.sql");
-    commit("mixed TypeScript and SQL");
+    const migration = "migrations/catalog-account.sql";
+    const ddl = "CREATE TABLE account (id integer);\n";
+    const migrationFile = join(fixture,migration);
+    writeFileSync(migrationFile,ddl);
+    gitOutput(fixture,"add","-f","--",migration);
+    commit("One plain SQL migration beside the TypeScript compiler input");
+    const mixedArgs = ["index","--record","--json"];
+    const mixedCounts = [7,7,10,1];
+    const expectedMixed = index([...bun,...mixedArgs],true,false,false,mixedCounts);
+    assert.deepEqual(expectedMixed.rows.claims.map(claim=>claim.kind),["contract"]);
+    assert(expectedMixed.rows.nodes.some(node=>node.kind==="migration" &&
+      node.file_path===migration && JSON.parse(node.metadata).tables==="account"));
+    rmSync(database);
+    rmSync(verificationState);
+    const beforeMixed = inventory(fixture);
+    for (const args of [["index","--json"],[...mixedArgs,preview,"--legacy-typescript-record-preview"]]) {
+      assert.notEqual(run([native,...args]).code,0);
+      assert.deepEqual(inventory(fixture),beforeMixed);
+    }
+    writeFileSync(migrationFile,ddl+"\n");
+    assertUnselected();
+    writeFileSync(migrationFile,ddl);
+    gitOutput(fixture,"update-index","--refresh");
+    const actualMixed = index([native,...mixedArgs],true,false,false,mixedCounts);
+    compare(actualMixed,expectedMixed);
+    const recordedMixed = inventory(fixture);
+    assert.notEqual(run([native,...mixedArgs]).code,0);
+    assert.deepEqual(inventory(fixture),recordedMixed);
+    rmSync(database);
+    rmSync(verificationState);
+
+    const mixedReadme = join(fixture,"README.md");
+    const previousReadme = readFileSync(mixedReadme,"utf8");
+    writeFileSync(mixedReadme,"---\ntype: adr\ndecision: Pick a sorting policy\n---\n# Sorting\n");
+    gitOutput(fixture,"add","-f","--","README.md");
+    commit("Markdown decision remains outside the plain SQL migration profile");
+    const mixedNormative = inventory(fixture);
+    const refusedMixedNormative = run([native,...mixedArgs]);
+    assert.equal(refusedMixedNormative.code,1,refusedMixedNormative.out+refusedMixedNormative.err);
+    assert.match(refusedMixedNormative.err,/unsupported claims in the TypeScript and SQL first index/u);
+    assert.deepEqual(inventory(fixture),mixedNormative);
+    writeFileSync(mixedReadme,previousReadme);
+
+    writeFileSync(migrationFile,ddl+"-- @constraint account-id-stable: Each account keeps one stable identifier\n");
+    gitOutput(fixture,"add","-f","--",migration,"README.md");
+    commit("The authored SQL constraint is outside the first record profile");
+    const constrained = inventory(fixture);
+    const refusedConstraint = run([native,...mixedArgs]);
+    assert.equal(refusedConstraint.code,1,refusedConstraint.out+refusedConstraint.err);
+    assert.match(refusedConstraint.err,/unsupported claims in the TypeScript and SQL first index/u);
+    assert.deepEqual(inventory(fixture),constrained);
+
+    writeFileSync(migrationFile,ddl);
+    writeFileSync(join(fixture,"migrations/ledger.sql"),"CREATE TABLE ledger (entry integer);\n");
+    gitOutput(fixture,"add","-f","--",migration,"migrations/ledger.sql");
+    commit("Two migrations are outside the first record profile");
     assertUnselected();
     gitOutput(fixture,"checkout","-q","--detach",head);
+    console.log("One tracked SQL migration and the TypeScript contract match Bun on first ordinary record");
 
     gitOutput(fixture,"mv","--","src/index.ts","src/index.d.ts");
     commit("declarations only");

@@ -38,6 +38,69 @@ mod ordinary_windows;
 
 const ROOT_ADR_CLAIMS: &str = "direct-types-and-root-adr";
 
+#[cfg(unix)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum UnixPublication {
+    Explicit,
+    Ordinary,
+    SingleMigration,
+}
+
+#[cfg(unix)]
+#[derive(Clone, Copy)]
+enum GuardedTypeScriptProfile {
+    RootAdr,
+    SingleMigration,
+}
+
+#[cfg(unix)]
+impl GuardedTypeScriptProfile {
+    fn request(self, at: &str) -> Request<'_> {
+        match self {
+            Self::RootAdr => Request::OrdinaryFirstRecordAt(at),
+            Self::SingleMigration => Request::OrdinaryFirstMigrationAt(at),
+        }
+    }
+
+    fn retain_sources(
+        self,
+        root: &Path,
+        at: &str,
+        digest: [u8; 32],
+    ) -> Result<semctx_legacy_ts_observe::observation::LocalSourceFence, Box<dyn Error>> {
+        use semctx_legacy_ts_observe::observation::{
+            retain_local_sources, retain_migration_sources,
+        };
+        match self {
+            Self::RootAdr => retain_local_sources(root, at, digest),
+            Self::SingleMigration => retain_migration_sources(root, at, digest),
+        }
+    }
+
+    fn decode_rows(
+        self,
+        rows: semctx_index_write::IndexRows,
+        graph_hash: &str,
+    ) -> Result<Value, Box<dyn Error>> {
+        match self {
+            Self::RootAdr => decode_root_adr_rows(rows, graph_hash),
+            Self::SingleMigration => decode_record_rows(rows, graph_hash),
+        }
+    }
+}
+
+#[cfg(unix)]
+struct GuardedTypeScriptDatabase {
+    profile: GuardedTypeScriptProfile,
+    input: RetainedInput,
+}
+
+#[cfg(unix)]
+struct PublicationFence<'a> {
+    profile: Option<GuardedTypeScriptProfile>,
+    published: &'a mut Option<GuardedTypeScriptDatabase>,
+}
+
 const TIMESTAMP: &[time::format_description::BorrowedFormatItem<'static>] = time::macros::format_description!(
     "[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond digits:3]Z"
 );
@@ -126,12 +189,21 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     let Ok(anchor) = anchor else {
         return explicit.then(|| refuse("requires an ordinary initialized workspace"));
     };
-    #[cfg(all(unix, feature = "legacy-typescript-ordinary-record-preview"))]
-    if ordinary
-        && !semctx_legacy_ts_observe::observation::matches_ordinary_record(anchor.root_path())
+    #[cfg(unix)]
+    let publication = if !ordinary {
+        UnixPublication::Explicit
+    } else if semctx_legacy_ts_observe::observation::matches_ordinary_record(anchor.root_path()) {
+        UnixPublication::Ordinary
+    } else if record
+        && layout(anchor.root_path(), None, false, false).is_ok()
+        && semctx_legacy_ts_observe::observation::matches_ordinary_migration_record(
+            anchor.root_path(),
+        )
     {
+        UnixPublication::SingleMigration
+    } else {
         return None;
-    }
+    };
     let json = parsed.flag_bool("json");
     let default_base = if record || json {
         String::new()
@@ -147,7 +219,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
         anchor.root_path(),
         requested_root,
         record,
-        ordinary,
+        publication,
     );
     #[cfg(windows)]
     let result = publish(
@@ -379,7 +451,7 @@ fn publish(
     root: &Path,
     #[cfg(unix)] requested_root: Option<&Path>,
     _record: bool,
-    #[cfg(unix)] ordinary: bool,
+    #[cfg(unix)] publication: UnixPublication,
     #[cfg(all(
         windows,
         target_arch = "x86_64",
@@ -388,7 +460,10 @@ fn publish(
     retained: Option<&ordinary_windows::Inputs>,
 ) -> Result<PublicationOutcome, Box<dyn Error>> {
     #[cfg(unix)]
-    let replacement = if _record
+    let ordinary = publication != UnixPublication::Explicit;
+    #[cfg(unix)]
+    let replacement = if publication != UnixPublication::SingleMigration
+        && _record
         && root
             .join(".semctx/verification-state.json")
             .symlink_metadata()
@@ -416,7 +491,9 @@ fn publish(
     let head = observe_clean_status(&before.1).map_err(|error| format!("{error:?}"))?;
     let at = time::OffsetDateTime::now_utc().format(TIMESTAMP)?;
     #[cfg(unix)]
-    let request = if ordinary && _record && replacement.is_none() {
+    let request = if publication == UnixPublication::SingleMigration {
+        Request::OrdinaryFirstMigrationAt(&at)
+    } else if ordinary && _record && replacement.is_none() {
         Request::OrdinaryFirstRecordAt(&at)
     } else if ordinary {
         Request::OrdinaryPublicationAt(&at)
@@ -426,6 +503,15 @@ fn publish(
     #[cfg(windows)]
     let request = Request::PublicationAt(&at);
     let observed = observe_rows(root, request)?;
+    #[cfg(unix)]
+    let guarded_profile = if publication == UnixPublication::SingleMigration {
+        verify_migration_profile(root, &observed.0)?;
+        Some(GuardedTypeScriptProfile::SingleMigration)
+    } else if observed.0["claimVerdict"] == ROOT_ADR_CLAIMS {
+        Some(GuardedTypeScriptProfile::RootAdr)
+    } else {
+        None
+    };
     #[cfg(unix)]
     if let Some(replacement) = &replacement {
         let prior: Value = serde_json::from_slice(replacement.prior.bytes())?;
@@ -465,7 +551,10 @@ fn publish(
             &before,
             &observed,
             &at,
-            &mut guarded_database,
+            PublicationFence {
+                profile: guarded_profile,
+                published: &mut guarded_database,
+            },
         )?;
     }
     #[cfg(windows)]
@@ -527,7 +616,7 @@ fn publish_first(
     before: &(Value, Vec<u8>),
     observed: &(Value, [u8; 32]),
     at: &str,
-    #[cfg(unix)] guarded_database: &mut Option<RetainedInput>,
+    #[cfg(unix)] fence: PublicationFence<'_>,
     #[cfg(all(
         windows,
         target_arch = "x86_64",
@@ -537,13 +626,7 @@ fn publish_first(
 ) -> Result<(), Box<dyn Error>> {
     anchor.publish_first_if(snapshot, |staging| {
         #[cfg(unix)]
-        let root_adr = observed.0["claimVerdict"] == ROOT_ADR_CLAIMS;
-        #[cfg(unix)]
-        let request = if root_adr {
-            Request::OrdinaryFirstRecordAt(at)
-        } else {
-            Request::PublicationAt(at)
-        };
+        let request = fence.profile.map_or(Request::PublicationAt(at), |profile| profile.request(at));
         #[cfg(windows)]
         let request = Request::PublicationAt(at);
         if capture_clean_git(root)? != *before || observe_rows(root, request)? != *observed {
@@ -558,15 +641,15 @@ fn publish_first(
             inputs.revalidate(root)?;
         }
         #[cfg(unix)]
-        if root_adr {
-            let sources = semctx_legacy_ts_observe::observation::retain_local_sources(root, at, observed.1)?;
+        if let Some(profile) = fence.profile {
+            let sources = profile.retain_sources(root, at, observed.1)?;
             let chain = open_nofollow_directory_chain(staging)?;
             let directory = chain.last().ok_or("missing anchored TypeScript index stage")?;
             let name = std::ffi::OsStr::new("semctx.db");
             let database = RetainedInput::open(directory.as_fd(), name)?;
             let metadata = record_metadata(snapshot);
             let graph_hash = observed.0["repositoryGraphHash"]
-                .as_str().ok_or("missing root ADR graph binding")?;
+                .as_str().ok_or("missing guarded TypeScript graph binding")?;
             let (persisted, raw) = semctx_index_snapshot::read_immutable_staged_index(
                 staging,
                 database.opened_file(),
@@ -584,14 +667,14 @@ fn publish_first(
             if persisted != metadata {
                 return Err("staged TypeScript metadata differs from the analyzed generation".into());
             }
-            decode_root_adr_rows(raw, graph_hash)?;
+            profile.decode_rows(raw, graph_hash)?;
             sources.revalidate(root)?;
             layout(root, Some(staging), false, false)?;
             anchor.current_workspace()?;
             if !database.matches(RetainedInput::open(directory.as_fd(), name)?)? {
                 return Err("staged TypeScript SQLite changed before publication".into());
             }
-            *guarded_database = Some(database);
+            *fence.published = Some(GuardedTypeScriptDatabase { profile, input: database });
         }
         layout(root, Some(staging), false, false)
     })
@@ -605,7 +688,7 @@ struct RecordedInputs<'a> {
     at: &'a str,
     source: [u8; 32],
     #[cfg(unix)]
-    guarded_database: Option<&'a RetainedInput>,
+    guarded_database: Option<&'a GuardedTypeScriptDatabase>,
 }
 
 #[cfg(any(
@@ -659,6 +742,21 @@ fn record(
     }
     #[cfg(windows)]
     layout(root, None, true, false)?;
+    #[cfg(unix)]
+    let checked_sources = || -> Result<Option<semctx_legacy_ts_observe::observation::LocalSourceFence>, Box<dyn Error>> {
+        if let Some(database) = guarded_database
+            && matches!(database.profile, GuardedTypeScriptProfile::SingleMigration)
+        {
+            return database.profile.retain_sources(root, at, source).map(Some);
+        }
+        if source_digest(root, at)? != source {
+            return Err("the rebuilt index inputs changed during recovery verification".into());
+        }
+        Ok(None)
+    };
+    #[cfg(unix)]
+    checked_sources()?;
+    #[cfg(windows)]
     if source_digest(root, at)? != source {
         return Err("the rebuilt index inputs changed during recovery verification".into());
     }
@@ -668,18 +766,25 @@ fn record(
         .ok_or("missing rebuilt graph binding")?
         .to_owned();
     #[cfg(unix)]
-    let require_guarded_database = |database: &RetainedInput| -> Result<(), Box<dyn Error>> {
-        let current = RetainedInput::open(
-            workspace.current_workspace()?,
-            std::ffi::OsStr::new("semctx.db"),
-        )?;
-        if !database.matches(current)? {
-            return Err(
-                "TypeScript SQLite changed before root ADR verification publication".into(),
-            );
-        }
-        Ok(())
-    };
+    let require_guarded_database =
+        |database: &GuardedTypeScriptDatabase| -> Result<(), Box<dyn Error>> {
+            let current = RetainedInput::open(
+                workspace.current_workspace()?,
+                std::ffi::OsStr::new("semctx.db"),
+            )?;
+            if !database.input.matches(current)? {
+                return Err(match database.profile {
+                    GuardedTypeScriptProfile::RootAdr => {
+                        "TypeScript SQLite changed before root ADR verification publication"
+                    }
+                    GuardedTypeScriptProfile::SingleMigration => {
+                        "TypeScript and SQL SQLite changed before verification publication"
+                    }
+                }
+                .into());
+            }
+            Ok(())
+        };
     let read_rows = || {
         #[cfg(unix)]
         if replacement.is_some() || guarded_database.is_some() {
@@ -696,7 +801,7 @@ fn record(
                 );
             }
             if let Some(database) = guarded_database {
-                let rows = decode_root_adr_rows(raw, &graph_hash)?;
+                let rows = database.profile.decode_rows(raw, &graph_hash)?;
                 require_guarded_database(database)?;
                 return Ok(rows);
             }
@@ -721,17 +826,20 @@ fn record(
     report["verification"] = json!({ "recorded": true, "report": verification });
     let validate_publication = |staging: Option<&Path>| {
         let validate = || -> Result<(), Box<dyn Error>> {
-            if capture_clean_git(root)? != git || source_digest(root, at)? != source {
+            if capture_clean_git(root)? != git {
                 return Err("the rebuilt index inputs changed during recovery verification".into());
             }
             #[cfg(unix)]
-            let guarded_sources = if guarded_database.is_some() {
-                Some(semctx_legacy_ts_observe::observation::retain_local_sources(
-                    root, at, source,
-                )?)
-            } else {
-                None
+            let guarded_sources = match checked_sources()? {
+                Some(sources) => Some(sources),
+                None => guarded_database
+                    .map(|database| database.profile.retain_sources(root, at, source))
+                    .transpose()?,
             };
+            #[cfg(windows)]
+            if source_digest(root, at)? != source {
+                return Err("the rebuilt index inputs changed during recovery verification".into());
+            }
             if let Some(staging) = staging {
                 layout(root, Some(staging), true, false)?;
             } else if verified_config(root)? != config {
@@ -905,6 +1013,31 @@ fn capture_clean_git(root: &Path) -> Result<(Value, Vec<u8>), Box<dyn Error>> {
         return Err("first index requires clean tracked TypeScript sources".into());
     }
     Ok((state, status.stdout))
+}
+
+#[cfg(unix)]
+fn verify_migration_profile(root: &Path, observed: &Value) -> Result<(), Box<dyn Error>> {
+    if observed["claimVerdict"] != "direct-types" {
+        return Err("unsupported claims in the TypeScript and SQL first index".into());
+    }
+    let files = observed["discovery"]["files"]
+        .as_array()
+        .ok_or("missing TypeScript discovery")?;
+    let mut migrations = files.iter().filter(|file| file["role"] == "migration");
+    let migration = migrations.next().ok_or("missing selected SQL migration")?;
+    if migrations.next().is_some() {
+        return Err("first TypeScript and SQL index requires one migration".into());
+    }
+    semctx_sql_index::verify_single_plain_migration_rows(
+        root,
+        migration["relPath"]
+            .as_str()
+            .ok_or("missing migration path")?,
+        migration["content"]
+            .as_str()
+            .ok_or("missing retained migration bytes")?,
+        &observed["rows"],
+    )
 }
 
 fn prepare(

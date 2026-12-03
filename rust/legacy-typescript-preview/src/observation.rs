@@ -35,6 +35,23 @@ pub fn matches_ordinary_record(root: &Path) -> bool {
 }
 
 #[cfg(unix)]
+pub fn matches_ordinary_migration_record(root: &Path) -> bool {
+    captured_migration_input(root, "").is_ok_and(|input| ordinary_record_input(root, &input))
+}
+
+#[cfg(unix)]
+fn captured_migration_input(
+    root: &Path,
+    timestamp: &str,
+) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+    capture::observe_one_migration(
+        root,
+        timestamp,
+        include_bytes!(concat!(env!("OUT_DIR"), "/sdk.json")),
+    )
+}
+
+#[cfg(unix)]
 fn ordinary_record_input(root: &Path, input: &serde_json::Value) -> bool {
     let config_path = root.join(".semctx/config.json");
     let Some(config) = config_path
@@ -76,6 +93,20 @@ pub fn retain_local_sources(
     expected: [u8; 32],
 ) -> Result<LocalSourceFence, Box<dyn std::error::Error>> {
     retain_sources_for_version(root, timestamp, expected, capture::CaptureVersion::Clean)
+}
+
+#[cfg(unix)]
+pub fn retain_migration_sources(
+    root: &Path,
+    timestamp: &str,
+    expected: [u8; 32],
+) -> Result<LocalSourceFence, Box<dyn std::error::Error>> {
+    retain_sources_for_version(
+        root,
+        timestamp,
+        expected,
+        capture::CaptureVersion::CleanOneMigration,
+    )
 }
 
 #[cfg(all(unix, feature = "dirty-worktree-witness"))]
@@ -130,6 +161,8 @@ pub enum Request<'a> {
     OrdinaryPublicationAt(&'a str),
     #[cfg(unix)]
     OrdinaryFirstRecordAt(&'a str),
+    #[cfg(unix)]
+    OrdinaryFirstMigrationAt(&'a str),
     CompilerSystemAt(&'a str),
     CapturedEvaluation,
 }
@@ -156,9 +189,9 @@ pub fn observe(
         Request::OrdinarySnapshotAt(time) => (time, false, false, false),
         Request::PublicationAt(time) => (time, false, false, true),
         #[cfg(unix)]
-        Request::OrdinaryPublicationAt(time) | Request::OrdinaryFirstRecordAt(time) => {
-            (time, false, false, true)
-        }
+        Request::OrdinaryPublicationAt(time)
+        | Request::OrdinaryFirstRecordAt(time)
+        | Request::OrdinaryFirstMigrationAt(time) => (time, false, false, true),
         Request::CompilerSystemAt(time) => (time, true, false, false),
         Request::CapturedEvaluation => ("", false, true, false),
     };
@@ -174,12 +207,16 @@ pub fn observe(
                 capture::CaptureVersion::DirtyWorktree
             },
         )?,
+        #[cfg(unix)]
+        Request::OrdinaryFirstMigrationAt(_) => captured_migration_input(root, timestamp)?,
         _ => captured_input(root, timestamp)?,
     };
     #[cfg(unix)]
     if matches!(
         request,
-        Request::OrdinaryPublicationAt(_) | Request::OrdinaryFirstRecordAt(_)
+        Request::OrdinaryPublicationAt(_)
+            | Request::OrdinaryFirstRecordAt(_)
+            | Request::OrdinaryFirstMigrationAt(_)
     ) && !ordinary_record_input(root, &input)
     {
         return Err("tracked TypeScript publication inputs changed after route selection".into());

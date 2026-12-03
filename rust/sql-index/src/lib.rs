@@ -31,6 +31,68 @@ pub struct PreparedIndex {
     pub seal: Value,
 }
 
+pub fn verify_single_plain_migration_rows(
+    root: &Path,
+    path: &str,
+    content: &str,
+    observed: &Value,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let name = root
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or("invalid migration root")?;
+    let root = root.to_str().ok_or("invalid migration repository path")?;
+    if facts::IndexedLanguage::for_path(path) != Some(facts::IndexedLanguage::Sql) {
+        return Err("unsupported migration path".into());
+    }
+    let facts = facts::extract(name, [Ok((path, content.to_owned()))])
+        .map_err(|_| "unsupported retained SQL migration")?;
+    let expected = snapshot::assemble(root, serde_json::from_value(facts)?)?;
+    let shape = |value: &Value| value.as_array().cloned().ok_or("missing migration facts");
+    let expected_nodes = shape(&expected["graph"]["nodes"])?;
+    let expected_edges = shape(&expected["graph"]["edges"])?;
+    let expected_evidence = shape(&expected["evidence"])?;
+    let nodes = shape(&observed["graph"]["nodes"])?;
+    let edges = shape(&observed["graph"]["edges"])?;
+    let evidence = shape(&observed["evidence"])?;
+    let id = format!("mig:{path}");
+    let expected_migration = expected_nodes
+        .into_iter()
+        .filter(|node| node["kind"] == "migration")
+        .collect::<Vec<_>>();
+    let [migration] = expected_migration.as_slice() else {
+        return Err("expected exactly one retained SQL migration".into());
+    };
+    if expected["claims"] != json!([])
+        || expected_edges.len() != 1
+        || expected_evidence.len() != 1
+        || !migration["metadata"]["tables"]
+            .as_str()
+            .is_some_and(|tables| !tables.is_empty())
+    {
+        return Err("unsupported authored or empty SQL migration".into());
+    }
+    let observed_migrations = nodes
+        .into_iter()
+        .filter(|node| node["kind"] == "migration" || node["filePath"] == path)
+        .collect::<Vec<_>>();
+    let observed_edges = edges
+        .into_iter()
+        .filter(|edge| edge["from"] == id || edge["to"] == id)
+        .collect::<Vec<_>>();
+    let observed_evidence = evidence
+        .into_iter()
+        .filter(|source| source["filePath"] == path)
+        .collect::<Vec<_>>();
+    if observed_migrations != expected_migration
+        || observed_edges != expected_edges
+        || observed_evidence != expected_evidence
+    {
+        return Err("TypeScript analysis SQL facts differ from retained migration".into());
+    }
+    Ok(())
+}
+
 pub fn analysis_input_hash(capture: &Value) -> Result<String, Box<dyn std::error::Error>> {
     let files: Vec<sidecar::SourceInput> = serde_json::from_value(capture["files"].clone())?;
     publication_metadata::hash_analysis_capture(&capture["config"], &files)

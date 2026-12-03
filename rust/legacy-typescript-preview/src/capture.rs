@@ -701,6 +701,8 @@ pub(crate) fn observe_with_local_fence(
 #[derive(Clone, Copy)]
 pub(crate) enum CaptureVersion {
     Clean,
+    #[cfg(unix)]
+    CleanOneMigration,
     #[cfg(all(unix, feature = "dirty-worktree-witness"))]
     DirtyWorktree,
     #[cfg(all(unix, feature = "dirty-worktree-witness"))]
@@ -801,6 +803,21 @@ pub fn observe(
     )
 }
 
+#[cfg(unix)]
+pub(crate) fn observe_one_migration(
+    root: &Path,
+    captured_at: &str,
+    sdk_json: &[u8],
+) -> Result<Value, Box<dyn std::error::Error>> {
+    observe_inputs(
+        root,
+        captured_at,
+        sdk_json,
+        CaptureVersion::CleanOneMigration,
+        |_, _| (),
+    )
+}
+
 fn observe_inputs(
     root: &Path,
     captured_at: &str,
@@ -828,8 +845,15 @@ fn observe_inputs(
         .trim_end()
         .to_owned();
     let tracked = inventory(&git(root, &["ls-tree", "-r", "-z", &head])?, false)?;
+    #[cfg(unix)]
+    let admit_migration = matches!(version, CaptureVersion::CleanOneMigration);
+    #[cfg(not(unix))]
+    let admit_migration = false;
     require(
-        tracked.keys().all(|path| permits_input(path))
+        (!admit_migration || tracked.keys().filter(|path| path.ends_with(".sql")).count() == 1)
+            && tracked
+                .keys()
+                .all(|path| permits_input(path) || (admit_migration && path.ends_with(".sql")))
             && tracked.values().all(|blob| blob.mode == "100644")
             && tracked
                 .keys()
@@ -874,6 +898,10 @@ fn observe_inputs(
             CaptureVersion::Clean => {
                 return Err(format!("worktree bytes differ from Git blob: {path}").into());
             }
+            #[cfg(unix)]
+            CaptureVersion::CleanOneMigration => {
+                return Err(format!("worktree bytes differ from Git blob: {path}").into());
+            }
             #[cfg(all(unix, feature = "dirty-worktree-witness"))]
             CaptureVersion::DirtyWorktree | CaptureVersion::DirtyHead => {
                 require(dirty.is_none(), "expected exactly one modified source")?;
@@ -912,7 +940,10 @@ fn observe_inputs(
         "worktree bytes changed during capture",
     )?;
     #[cfg(all(unix, feature = "dirty-worktree-witness"))]
-    if !matches!(version, CaptureVersion::Clean) {
+    if matches!(
+        version,
+        CaptureVersion::DirtyWorktree | CaptureVersion::DirtyHead
+    ) {
         let (path, old) = dirty.ok_or("expected exactly one modified source")?;
         validate_single_dirty_path(
             root,
