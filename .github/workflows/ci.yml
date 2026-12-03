@@ -470,6 +470,7 @@ jobs:
             bun rust/app/tests/index-record-witness.ts "$native_cli" --markdown-only
           fi
           bun rust/app/tests/markdown-decision-record-witness.ts "$native_cli"
+          bun rust/app/tests/markdown-decision-record-witness.ts "$native_cli" --invariant
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         if: runner.os == 'macOS' && runner.arch == 'ARM64'
         with:

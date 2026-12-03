@@ -242,9 +242,9 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
         };
     let mut payload = index_payload(&prepared, workers).ok()?;
     let database = root.join(DATABASE_PATH);
-    let first_decision = record && decision_graph(&prepared.rows);
+    let first_annotation = record && first_annotation_graph(&prepared.rows);
     #[cfg(all(feature = "native-only", any(unix, windows)))]
-    let decision_anchor = if first_decision {
+    let annotation_anchor = if first_annotation {
         if !missing(&database) {
             return None;
         }
@@ -254,7 +254,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
         None
     };
     #[cfg(not(all(feature = "native-only", any(unix, windows))))]
-    if first_decision {
+    if first_annotation {
         return None;
     }
     let prior = capture_index_generation(&database).ok();
@@ -281,10 +281,10 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
             return None;
         }
     }
-    if first_decision {
+    if first_annotation {
         #[cfg(all(feature = "native-only", any(unix, windows)))]
         {
-            let anchor = decision_anchor.as_ref()?;
+            let anchor = annotation_anchor.as_ref()?;
             anchor
                 .publish_first_if(&snapshot, |_| {
                     let bound = anchor.root_path();
@@ -316,7 +316,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
         });
     }
     #[cfg(all(feature = "native-only", any(unix, windows)))]
-    let root = decision_anchor
+    let root = annotation_anchor
         .as_ref()
         .map_or(root, semctx_index_write::FirstIndexWorkspace::root_path);
     let result = verify_rebuilt_index(
@@ -328,7 +328,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
         &baseline,
         |input| {
             #[cfg(all(feature = "native-only", unix))]
-            if let Some(anchor) = &decision_anchor {
+            if let Some(anchor) = &annotation_anchor {
                 let workspace = anchor.current_workspace()?;
                 return semctx_verification_state_native::publish_first_in_workspace(
                     workspace, input,
@@ -532,7 +532,7 @@ pub(crate) fn check_rebuilt_index(
     {
         return Err("the analyzed index changed while recovery verification was running".into());
     }
-    let rows = if deprecation_claims(&prepared.rows) || decision_graph(&prepared.rows) {
+    let rows = if deprecation_claims(&prepared.rows) || first_annotation_graph(&prepared.rows) {
         semctx_index_snapshot::decode_markdown_relation_facts(snapshot)?
     } else {
         decode_index_facts(snapshot)?
@@ -612,7 +612,7 @@ fn markdown_record_scope(capture: &Value, prepared: &PreparedIndex) -> bool {
                 .as_str()
                 .is_some_and(|path| path.ends_with(".md") || path.ends_with(".mdx"))
         })
-    }) && (deprecation_graph(&prepared.rows) || decision_graph(&prepared.rows))
+    }) && (deprecation_graph(&prepared.rows) || first_annotation_graph(&prepared.rows))
         && prepared.rows["unresolvedReferences"] == json!([])
 }
 
@@ -627,6 +627,70 @@ fn deprecation_graph(rows: &Value) -> bool {
         && rows["graph"]["edges"]
             .as_array()
             .is_some_and(|edges| edges.iter().all(|edge| edge["kind"] == "belongs_to"))
+}
+
+fn first_annotation_graph(rows: &Value) -> bool {
+    decision_graph(rows) || documented_invariant_graph(rows)
+}
+
+fn documented_invariant_graph(rows: &Value) -> bool {
+    let (Some(claims), Some(nodes), Some(edges)) = (
+        rows["claims"].as_array(),
+        rows["graph"]["nodes"].as_array(),
+        rows["graph"]["edges"].as_array(),
+    ) else {
+        return false;
+    };
+    let [claim] = claims.as_slice() else {
+        return false;
+    };
+    if claim["kind"] != "invariant" || claim["verificationStatus"] != "documented" {
+        return false;
+    }
+    let mut invariants = nodes.iter().filter(|node| node["kind"] == "invariant");
+    let Some(invariant) = invariants.next() else {
+        return false;
+    };
+    if invariants.next().is_some()
+        || invariant["tags"] != json!(["from-doc"])
+        || claim["subjectNodeIds"] != json!([invariant["id"]])
+        || !nodes.iter().all(|node| {
+            matches!(
+                node["kind"].as_str(),
+                Some("repository" | "document" | "invariant")
+            )
+        })
+    {
+        return false;
+    }
+    let mut links = edges.iter().filter(|edge| edge["kind"] == "documents");
+    let Some(link) = links.next() else {
+        return false;
+    };
+    links.next().is_none()
+        && link["to"] == invariant["id"]
+        && nodes.iter().any(|doc| {
+            doc["kind"] == "document"
+                && doc["id"] == link["from"]
+                && doc["evidence"].as_array().is_some_and(|sources| {
+                    matches!(sources.as_slice(), [source]
+                        if source["filePath"] == doc["filePath"] && source["sourceKind"] == "document")
+                })
+                && doc["evidence"] == invariant["evidence"]
+                && doc["evidence"] == link["evidence"]
+        })
+        && edges.iter().all(|edge| match edge["kind"].as_str() {
+            Some("documents") => true,
+            Some("belongs_to") => {
+                edge["from"]
+                    .as_str()
+                    .is_some_and(|from| from.starts_with("doc:"))
+                    && edge["to"]
+                        .as_str()
+                        .is_some_and(|to| to.starts_with("repo:"))
+            }
+            _ => false,
+        })
 }
 
 fn decision_graph(rows: &Value) -> bool {

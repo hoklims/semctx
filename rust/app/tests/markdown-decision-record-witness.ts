@@ -5,8 +5,11 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { z } from "../../../packages/core/node_modules/zod";
 
-const [candidate, ...extra] = process.argv.slice(2);
-assert(candidate && extra.length === 0);
+const [candidate, profile, ...extra] = process.argv.slice(2);
+assert(candidate && (profile === undefined || profile === "--invariant") && extra.length === 0);
+const invariant = profile === "--invariant";
+const claimKind = invariant ? "invariant" : "decision";
+const subject = invariant ? "Every ledger entry balances" : "Keep the ledger authorized";
 assert.equal(Bun.version, "1.4.3");
 const binary = resolve(candidate);
 const gitPath = Bun.which("git");
@@ -23,7 +26,9 @@ const db = join(workspace, "semctx.db");
 const state = join(workspace, "verification-state.json");
 const config = join(workspace, "config.json");
 const document = join(root, "docs", "one.md");
-const authored = "---\ntype: adr\ndecision: Keep the ledger authorized\n---\n# Ledger decision\n";
+const authored = invariant
+  ? `---\ninvariants: [${subject}]\n---\n# Ledger invariant\n`
+  : `---\ntype: adr\ndecision: ${subject}\n---\n# Ledger decision\n`;
 const args = ["index", "--record", "--json"];
 const env = Object.fromEntries(Object.entries(process.env)
   .filter(([key]) => !/^(?:GIT$|GIT_|GCM_|PATH$|SEMCTX_)/iu.test(key)));
@@ -122,18 +127,29 @@ try {
   assert.equal(native.code, 0, native.stdout + native.stderr);
   const payload: unknown = JSON.parse(native.stdout);
   const capturedAt = z.object({
-    claimKinds: z.object({ decision: z.literal(1) }),
+    claimKinds: z.record(z.literal(1)),
     freshnessSeal: z.object({ indexedAt: z.string() }),
     verification: z.object({ recorded: z.literal(true), report: z.object({
       verdict: z.literal("PASS"), unknowns: z.tuple([z.literal("No changes detected in the diff.")]),
     }) }),
-  }).parse(payload).freshnessSeal.indexedAt;
+  }).parse(payload);
+  assert.deepEqual(capturedAt.claimKinds, { [claimKind]: 1 });
   const nativeRows = rawRows();
   assert.equal(nativeRows[0]?.length, 10);
   const nativeState = readFileSync(state);
   const reads = [["status", "--json"], ["index-health", "--json"], ["verify", "diff", "--json"]];
   const results = reads.map(command => run(binary, command));
   assert.deepEqual(results.map(result => result.code), [0, 2, 0]);
+  const impostor = JSON.stringify({ ...JSON.parse(nativeState.toString()), verdict: "BLOCK" });
+  const cleanDb = readFileSync(db);
+  writeFileSync(state, impostor);
+  for (const command of reads) {
+    const refused = run(binary, command);
+    assert.deepEqual([refused.code, refused.stdout], [2, ""]);
+  }
+  assert.equal(readFileSync(state, "utf8"), impostor);
+  assert.deepEqual(readFileSync(db), cleanDb);
+  writeFileSync(state, nativeState);
   assert.equal(run(binary, args).code, 2);
   assert.deepEqual(readFileSync(state), nativeState);
   rmSync(state);
@@ -150,7 +166,7 @@ try {
   assert.deepEqual(readFileSync(state), nativeState);
   rmSync(state);
   const bun = run(process.execPath, ["--preload", clock, reference, ...args],
-    { SEMCTX_FIXTURE_CAPTURED_AT: capturedAt });
+    { SEMCTX_FIXTURE_CAPTURED_AT: capturedAt.freshnessSeal.indexedAt });
   assert.equal(bun.code, 0, bun.stdout + bun.stderr);
   assert.deepEqual(JSON.parse(bun.stdout), payload);
   assert.deepEqual(readFileSync(state), nativeState);
@@ -198,7 +214,7 @@ try {
   assert.equal(existsSync(db), false);
   assert.equal(existsSync(state), false);
   rmSync(join(root, "docs", "two.md"));
-  writeFileSync(document, authored.replace("type: adr", "type: adr\ncontradicts: [docs/absent.md]"));
+  writeFileSync(document, authored.replace("---\n", "---\ncontradicts: [docs/absent.md]\n"));
   commit("decision with unresolved authored reference");
   assert.equal(run(binary, args).code, 2);
   assert.equal(existsSync(db), false);
@@ -208,19 +224,22 @@ try {
   assert.match(referenceLink.stdout, /docs\/absent\.md/u);
   rmSync(db);
   writeFileSync(document, authored);
-  writeFileSync(join(root, "docs", "a b.md"), authored.replace("Ledger", "First"));
-  writeFileSync(join(root, "docs", "a-b.md"), authored.replace("Ledger", "Second"));
-  commit("ambiguous decision slug");
+  const first = invariant ? authored.replace(subject, "Ledger balances") : authored.replace("Ledger", "First");
+  const second = invariant ? authored.replace(subject, "Ledger-balances") : authored.replace("Ledger", "Second");
+  writeFileSync(join(root, "docs", "a b.md"), first);
+  writeFileSync(join(root, "docs", "a-b.md"), second);
+  commit("ambiguous authored subject slug");
   const ambiguous = run(binary, args);
   const referenceAmbiguous = run(process.execPath, [reference, ...args]);
   assert.equal(ambiguous.code, 1, ambiguous.stdout + ambiguous.stderr);
   assert.equal(referenceAmbiguous.code, 1, referenceAmbiguous.stdout + referenceAmbiguous.stderr);
   assert.equal(ambiguous.stdout, "");
-  assert.match(ambiguous.stderr, /dec:docs-a-b-md/);
-  assert.match(referenceAmbiguous.stderr, /dec:docs-a-b-md/);
+  const conflict = invariant ? /inv:ledger-balances/ : /dec:docs-a-b-md/;
+  assert.match(ambiguous.stderr, conflict);
+  assert.equal(ambiguous.stderr, referenceAmbiguous.stderr);
   assert.equal(existsSync(db), false);
   assert.equal(existsSync(state), false);
-  console.log("Authored Markdown decision: raw SQLite, verification, v3 and readback match Bun");
+  console.log(`Authored Markdown ${claimKind}: raw SQLite, verification, v3 and readback match Bun`);
 } finally {
   rmSync(scratch, { recursive: true, force: true });
 }
