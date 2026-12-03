@@ -28,11 +28,11 @@ export default function semctxNativeProviders() {
   const provider = {
     id: providerId,
     displayName: "Semctx Native Preview",
-    description: `Project-scoped Semctx resources at ${head}`,
+    description: `Installed Semctx resources at ${head}`,
     priority: 100,
   };
-  const source = (path) => ({
-    provider: providerId, providerName: provider.displayName, path, level: "project",
+  const source = (path, scope) => ({
+    provider: providerId, providerName: provider.displayName, path, level: scope, origin: "omp",
   });
   const readPayload = () => {
     measuredFile(executable, expected.mcp, 64 * 1024 * 1024);
@@ -45,30 +45,32 @@ export default function semctxNativeProviders() {
     console.error(`Semctx OMP preview: ${String(error)}`);
     return;
   }
-  const inScope = async context => {
+  const findInstallation = async context => {
     const { roots } = await listClaudePluginRoots(context.home, context.cwd);
-    return roots.some(entry =>
-      entry.origin === "omp" && entry.scope === "project" &&
+    return roots.find(entry =>
+      entry.origin === "omp" && (entry.scope === "project" || entry.scope === "user") &&
       entry.id === "semctx@semctx-stable" && entry.path === root
     );
   };
   registerProvider("mcps", {
     ...provider,
     async load(context) {
-      if (!(await inScope(context))) return { items: [] };
+      const installation = await findInstallation(context);
+      if (!installation) return { items: [] };
       readPayload();
       return { items: [{
-        name: "semctx:semctx", command: executable, transport: "stdio", _source: source(executable),
+        name: "semctx:semctx", command: executable, transport: "stdio", _source: source(executable, installation.scope),
       }] };
     },
   });
   registerProvider("skills", {
     ...provider,
     async load(context) {
-      if (!(await inScope(context))) return { items: [] };
+      const installation = await findInstallation(context);
+      if (!installation) return { items: [] };
       return { items: [{
-        name: "semctx-control", path: skill, content: readPayload(), containRoot: root, level: "project",
-        frontmatter: { description: "Semctx repository control plane" }, _source: source(skill),
+        name: "semctx-control", path: skill, content: readPayload(), containRoot: root, level: installation.scope,
+        frontmatter: { description: "Semctx repository control plane" }, _source: source(skill, installation.scope),
       }] };
     },
   });
