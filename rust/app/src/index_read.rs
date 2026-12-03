@@ -1256,16 +1256,30 @@ fn assess_sql(root: &Path, tool_version: &str) -> Result<(Value, Value), Failure
     Ok((status_report(seal)?, plane))
 }
 
-#[cfg(all(unix, feature = "unix-mcp-transition-authorization-proof"))]
-pub(crate) struct TransitionSqlObservation {
+#[cfg(all(
+    unix,
+    any(
+        feature = "unix-mcp-transition-authorization-proof",
+        feature = "unix-mcp-deletion-authorization-proof"
+    )
+))]
+pub(crate) struct ControlAttestationSqlObservation {
     pub(crate) status: Value,
     pub(crate) attestation_set_hash: Option<String>,
     pub(crate) attestation_index: Option<String>,
     pub(crate) evidence: Value,
 }
 
-#[cfg(all(unix, feature = "unix-mcp-transition-authorization-proof"))]
-pub(crate) fn observe_transition_sql(root: &Path) -> Option<TransitionSqlObservation> {
+#[cfg(all(
+    unix,
+    any(
+        feature = "unix-mcp-transition-authorization-proof",
+        feature = "unix-mcp-deletion-authorization-proof"
+    )
+))]
+pub(crate) fn observe_control_attestation_sql(
+    root: &Path,
+) -> Option<ControlAttestationSqlObservation> {
     use crate::anchored_local_read::{RetainedInput, same_snapshot};
     use rustix::fs::{AtFlags, FileType, Mode, OFlags, fstat, openat, statat};
     use std::ffi::OsStr;
@@ -1340,7 +1354,7 @@ pub(crate) fn observe_transition_sql(root: &Path) -> Option<TransitionSqlObserva
                 .ok()?;
         let (seal, _) = assess_checkpointed_index(snapshot, indexed, &expected, &git.0).ok()?;
         let status = status_report(seal).ok()?;
-        let evidence = transition_evidence(&status, &expected)?;
+        let evidence = control_attestation_evidence(&status, &expected)?;
         (status, attestation_set_hash, attestation_index, evidence)
     };
     if semctx_verification_state_native::capture_recordable_git_observation(root).ok()? != git
@@ -1360,7 +1374,7 @@ pub(crate) fn observe_transition_sql(root: &Path) -> Option<TransitionSqlObserva
     }
     semctx_index_snapshot::checkpointed_database_path(root).ok()?;
     anchor.current_workspace().ok()?;
-    Some(TransitionSqlObservation {
+    Some(ControlAttestationSqlObservation {
         status,
         attestation_set_hash,
         attestation_index,
@@ -1368,8 +1382,14 @@ pub(crate) fn observe_transition_sql(root: &Path) -> Option<TransitionSqlObserva
     })
 }
 
-#[cfg(all(unix, feature = "unix-mcp-transition-authorization-proof"))]
-fn transition_evidence(
+#[cfg(all(
+    unix,
+    any(
+        feature = "unix-mcp-transition-authorization-proof",
+        feature = "unix-mcp-deletion-authorization-proof"
+    )
+))]
+fn control_attestation_evidence(
     status: &Value,
     expected: &semctx_sql_index::PreparedIndex,
 ) -> Option<Value> {
@@ -1398,18 +1418,21 @@ fn transition_uses_evidence_only_from_the_independently_prepared_fresh_generatio
         seal,
     };
     let mut observation = json!({"verdict": "FRESH", "freshnessSeal": expected.seal});
-    assert_eq!(transition_evidence(&observation, &expected), Some(extract));
+    assert_eq!(
+        control_attestation_evidence(&observation, &expected),
+        Some(extract)
+    );
 
     let divergent_facts = json!({"evidence":[{"id":"evidence:other","sourceKind":"code"}],
         "graph":{"nodes":[],"edges":[]},"claims":[]});
     let divergent = semctx_index_publication::repository_facts_hash(&divergent_facts).unwrap();
     observation["freshnessSeal"]["repositoryGraphHash"] = json!(divergent);
     observation["freshnessSeal"]["indexedRepositoryGraphHash"] = json!(divergent);
-    assert_eq!(transition_evidence(&observation, &expected), None);
+    assert_eq!(control_attestation_evidence(&observation, &expected), None);
 
     observation["verdict"] = json!("STALE");
     assert_eq!(
-        transition_evidence(&observation, &expected),
+        control_attestation_evidence(&observation, &expected),
         Some(Value::Null)
     );
 }

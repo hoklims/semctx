@@ -7,19 +7,25 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { CONTROL_ATTESTATION_INDEX_META_KEY, indexRepository } from "@semantic-context/app-services";
-import { computeAttestationSetHash, computeCanonicalProofAttestationDigest } from "@semantic-context/control-model";
+import { ControlQueryEnvelopeV1Schema, computeAttestationSetHash, computeCanonicalProofAttestationDigest } from "@semantic-context/control-model";
 import { initWorkspace, openReader, openStore } from "@semantic-context/repository-store";
 
-const [binary, featureOff] = process.argv.slice(2);
-assert(binary && featureOff);
+const [binary, featureOff, proofMode] = process.argv.slice(2);
+assert(binary && featureOff && (proofMode === undefined || proofMode === "--deletion"));
 assert.equal(Bun.version, "1.4.3");
-const alias = "control_authorize_transition";
+const deletion = proofMode === "--deletion";
+const alias = deletion ? "control_authorize_deletion" : "control_authorize_transition";
+const obligation = deletion ? "replacement_present" : "baseline_captured";
+const transitionFields = deletion ? {} : {
+  fromState: "OBSERVED", toState: "MODELED", risk: "R0",
+  proofObligations: [obligation], changesL4Invariant: false,
+};
 const source = resolve(import.meta.dir, "../src/index.ts");
 const git = Bun.which("git");
 assert(git);
 const path = dirname(git);
 assert.equal(Bun.which("bun", { PATH: path }), null);
-const scratch = realpathSync.native(mkdtempSync(join(tmpdir(), "semctx-transition-mcp-")));
+const scratch = realpathSync.native(mkdtempSync(join(tmpdir(), "semctx-control-authorization-mcp-")));
 const gitConfig = join(scratch, "empty git config");
 writeFileSync(gitConfig, "");
 const env = { PATH: path, NO_COLOR: "1", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: gitConfig,
@@ -32,7 +38,7 @@ function checkedGit(root: string, ...args: string[]) {
   return result.stdout.toString().trim();
 }
 
-function fixture(name: string) {
+function fixture(name: string, evidenceObligation: typeof obligation = obligation) {
   const root = join(scratch, name);
   mkdirSync(root);
   writeFileSync(join(root, "schema.sql"), "-- @semctx-table account\nCREATE TABLE account (id integer);\n");
@@ -51,7 +57,7 @@ function fixture(name: string) {
   reader.close();
   assert(evidence);
   const proof = {
-    schemaVersion: 1, id: "attestation.synthetic-baseline", obligation: "baseline_captured",
+    schemaVersion: 1, id: "attestation.synthetic-code", obligation: evidenceObligation,
     subject: "change.synthetic", epistemicStatus: "statically_observed",
     references: [{ kind: "static_analysis", uri: evidence.id, nonLlm: true }],
     commit, observedAt: "2026-07-23T00:00:00.000Z", expiresAt: "2026-07-24T00:00:00.000Z",
@@ -96,12 +102,13 @@ try {
   const legacy = fixture("legacy snapshot variant");
   const mismatched = fixture("different attestation set");
   const stale = fixture("older index");
+  const unsupportedProof = deletion ? fixture("wrong proof profile", "baseline_captured") : undefined;
   rewriteFixtureBinding(legacy.root, "legacy");
   rewriteFixtureBinding(mismatched.root, "mismatched");
   checkedGit(stale.root, "commit", "--allow-empty", "-qm", "New HEAD");
   for (const mode of ["legacy", { pin: "2026-07-28" }] as const) {
     async function connect(command: string, args: string[], root: string) {
-      const client = new Client({ name: "semctx-transition-proof", version: "1" },
+      const client = new Client({ name: "semctx-control-authorization-proof", version: "1" },
         { versionNegotiation: { mode, probe: { timeoutMs: 10_000 } } });
       await client.connect(new StdioClientTransport({
         command, args, stderr: "pipe", env: { ...env, SEMCTX_ROOT: root },
@@ -110,9 +117,10 @@ try {
     }
     for (const [fixtureInputs, variants] of [
       [fresh, [
-        [{}, "ALLOW"],
-        [{ evaluatedAt: "2026-07-25T00:00:00.000Z" }, "DENY"],
-        [{ subject: "change.another" }, "DENY"],
+        [{}, deletion ? "DENY" : "ALLOW"],
+        [{ evaluatedAt: "2026-07-25T00:00:00.000Z" }, "proof_stale"],
+        [{ subject: "change.another" }, "proof_subject_mismatch"],
+        [{ attestationRequests: [] }, "proof_missing"],
         [{ planningCommit: "git:duplicate" }, "PLANNING_COMMIT_MISMATCH"],
         [{ repositoryRoot: 17 }, "INVALID_ARGUMENTS"],
         [{ repositoryRoot: "not-absolute" }, "INVALID_ARGUMENTS"],
@@ -137,39 +145,55 @@ try {
           assert.deepEqual(offered[index], reference.find(tool => tool.name === alias));
           assert.equal(offered[index + 1]?.name, "semctx_control_plan");
           assert.equal(offered.filter(tool => tool.name === alias).length, 1);
-          assert.equal(offered.some(tool => /control_authorize_(step|deletion)/.test(tool.name)), false);
+          assert.equal(offered.some(tool => tool.name === "control_authorize_step"), false);
+          if (!deletion) assert.equal(offered.some(tool => tool.name === "control_authorize_deletion"), false);
           const disabled = await connect(resolve(featureOff), ["--semctx-mcp-native-preview"], root);
           try {
             assert.equal((await disabled.listTools()).tools.some(tool => tool.name === alias), false);
-            await assert.rejects(disabled.callTool({ name: alias, arguments: {} }), /Tool control_authorize_transition not found/u);
+            await assert.rejects(disabled.callTool({ name: alias, arguments: {} }), new RegExp(`Tool ${alias} not found`, "u"));
           } finally { await disabled.close(); }
         }
+        const request = {
+          repositoryRoot: root, ...transitionFields,
+          subject: "change.synthetic", planningCommit: commit, evaluatedAt: "2026-07-23T12:00:00.000Z",
+          attestationRequests: [{ schemaVersion: 1, attestationRef }],
+        };
         if (fixtureInputs === fresh) {
-          const unsupported = await native.callTool({ name: alias, arguments: {
-            repositoryRoot: root, fromState: "OBSERVED", toState: "MODELED", risk: "R1",
-            subject: "change.synthetic", planningCommit: commit, evaluatedAt: "2026-07-23T12:00:00.000Z",
-            proofObligations: ["baseline_captured"], changesL4Invariant: false,
-            attestationRequests: [{ schemaVersion: 1, attestationRef }],
-          } });
-          assert.equal(unsupported.isError, true);
-          assert.match(JSON.stringify(unsupported), /UNSUPPORTED/u);
-          assert.deepEqual(snapshot(scratch), before);
+          const unsupportedRoot = unsupportedProof?.root ?? root;
+          const unsupportedClient: Client = unsupportedProof ? await connect(
+            resolve(binary), ["--semctx-mcp-native-preview"], unsupportedRoot,
+          ) : native;
+          try {
+            const unsupported = await unsupportedClient.callTool({ name: alias, arguments: unsupportedProof ? {
+              ...request, repositoryRoot: unsupportedRoot, planningCommit: unsupportedProof.commit,
+              attestationRequests: [{ schemaVersion: 1, attestationRef: unsupportedProof.attestationRef }],
+            } : { ...request, risk: "R1" } });
+            assert.equal(unsupported.isError, true);
+            assert.match(JSON.stringify(unsupported), /UNSUPPORTED/u);
+            assert.deepEqual(snapshot(scratch), before);
+          } finally {
+            if (unsupportedClient !== native) await unsupportedClient.close();
+          }
         }
         for (const [override, marker] of variants) {
-          const request = {
-            repositoryRoot: root, fromState: "OBSERVED", toState: "MODELED", risk: "R0",
-            subject: "change.synthetic", planningCommit: commit, evaluatedAt: "2026-07-23T12:00:00.000Z",
-            proofObligations: ["baseline_captured"], changesL4Invariant: false,
-            attestationRequests: [{ schemaVersion: 1, attestationRef }], ...override,
-          };
-          const expected = await bun.callTool({ name: alias, arguments: request });
+          const call = { ...request, ...override };
+          const expected = await bun.callTool({ name: alias, arguments: call });
           assert.match(JSON.stringify(expected), new RegExp(marker, "u"));
+          if (deletion && fixtureInputs === fresh && Object.keys(override).length === 0) {
+            assert.match(JSON.stringify(expected), /human_approval_missing/u);
+            const report = ControlQueryEnvelopeV1Schema.parse(expected.structuredContent);
+            assert.equal(report.kind, "authorize_deletion");
+            const payload = report.payload;
+            assert(payload);
+            assert.deepEqual(payload.acceptedAttestations.map(entry => entry.id), [attestationRef]);
+            assert.deepEqual(payload.proofEvaluations.filter(entry => entry.satisfied).map(entry => entry.obligation), [obligation]);
+          }
           assert.deepEqual(snapshot(scratch), before);
-          assert.deepEqual(await native.callTool({ name: alias, arguments: request }), expected);
+          assert.deepEqual(await native.callTool({ name: alias, arguments: call }), expected);
           assert.deepEqual(snapshot(scratch), before);
         }
       } finally { await bun.close(); await native.close(); }
     }
-    console.log("Private transition authorization MCP proof matched " + (mode === "legacy" ? "legacy" : "modern"));
+    console.log(`${alias} MCP proof matched ${mode === "legacy" ? "legacy" : "modern"}`);
   }
 } finally { rmSync(scratch, { recursive: true, force: true }); }
