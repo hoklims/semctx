@@ -1048,11 +1048,21 @@ pub(crate) fn check_workspace_generation(
     root: &Path,
     expected: &PreparedIndex,
 ) -> Result<Value, Box<dyn Error>> {
-    let (metadata, raw) = semctx_index_snapshot::read_immutable_checkpointed_index(
-        root,
-        semctx_index_write::read_checkpointed_generation,
-    )?;
-    validate_workspace_generation(&metadata, raw, expected)
+    check_workspace_generation_during(root, expected, || Ok(()))
+}
+
+#[cfg(all(unix, feature = "python-index-workspace-first-probe"))]
+pub(crate) fn check_workspace_generation_during(
+    root: &Path,
+    expected: &PreparedIndex,
+    during: impl FnOnce() -> Result<(), Box<dyn Error>>,
+) -> Result<Value, Box<dyn Error>> {
+    semctx_index_snapshot::read_immutable_checkpointed_index(root, |connection| {
+        let (metadata, raw) = semctx_index_write::read_checkpointed_generation(connection)?;
+        let rows = validate_workspace_generation(&metadata, raw, expected)?;
+        during()?;
+        Ok(rows)
+    })
 }
 
 #[cfg(all(unix, feature = "python-index-workspace-first-probe"))]
@@ -1780,7 +1790,7 @@ fn workspace_input(mut analyzed: Value) -> Value {
         feature = "windows-python-workspace-unflagged-preview"
     )
 ))]
-fn workspace_manifest_present(root: &Path) -> bool {
+pub(crate) fn workspace_manifest_present(root: &Path) -> bool {
     fs::symlink_metadata(root.join("pyproject.toml")).is_ok_and(|entry| entry.is_file())
 }
 
@@ -1793,12 +1803,21 @@ fn workspace_manifest_present(root: &Path) -> bool {
     )
 ))]
 pub(crate) fn profiled_workspace_anchor(root: &Path) -> Option<FirstIndexWorkspace> {
+    let anchor = profiled_python_config_anchor(root)?;
+    workspace_manifest_present(anchor.root_path()).then_some(anchor)
+}
+
+#[cfg(any(
+    all(unix, feature = "python-workspace-unflagged-preview"),
+    all(
+        windows,
+        target_arch = "x86_64",
+        feature = "windows-python-workspace-unflagged-preview"
+    )
+))]
+pub(crate) fn profiled_python_config_anchor(root: &Path) -> Option<FirstIndexWorkspace> {
     let anchor = FirstIndexWorkspace::from_root(root).ok()?;
-    let root = anchor.root_path();
-    if !workspace_manifest_present(root) || !strict_config(&python_index_config(root).ok()?) {
-        return None;
-    }
-    Some(anchor)
+    strict_config(&python_index_config(anchor.root_path()).ok()?).then_some(anchor)
 }
 
 pub(crate) fn strict_config(text: &str) -> bool {
@@ -2490,12 +2509,83 @@ mod tests {
     }
 
     #[cfg(all(unix, feature = "python-workspace-unflagged-preview"))]
+    fn assert_linked_read_rejects_late_database_change(
+        case: &str,
+        anchor: &FirstIndexWorkspace,
+        links: &semctx_verification_state_native::CleanDocLinks,
+    ) {
+        use std::os::unix::fs::MetadataExt;
+
+        assert_eq!(
+            first_workspace_record_with_docs_links(anchor, true, links),
+            0
+        );
+        let root = anchor.root_path();
+        let db = root.join(".semctx/semctx.db");
+        let v3 = root.join(".semctx/verification-state.json");
+        let before_state = fs::read(&v3).unwrap();
+        let before_db = fs::read(&db).unwrap();
+        let before_inode = fs::metadata(&db).unwrap().ino();
+        let baseline = semctx_verification_state_native::capture_baseline(root).unwrap();
+        let version = crate::index_read::tool_version().unwrap();
+        let edit = (case == "docs-link-read-edit").then(|| {
+            let incumbent = capture_index_generation(&db).unwrap();
+            let (mut replacement, _) = reconstruct_workspace_with_docs_links(
+                root,
+                &incumbent.metadata()["indexed_at"],
+                &version,
+            )
+            .unwrap();
+            replacement.rows["graph"]["nodes"][0]["name"] = json!("foreign edit");
+            replacement.rows["metadata"] = serde_json::to_value(replacement.metadata).unwrap();
+            let replacement: IndexSnapshot = serde_json::from_value(replacement.rows).unwrap();
+            (incumbent, replacement)
+        });
+        let mut mutation = None;
+        let result = crate::index_read::observe_clean_python_workspace_with(
+            anchor,
+            &version,
+            &baseline,
+            crate::index_read::PythonWorkspaceRecordTime::Indexed,
+            reconstruct_workspace_with_docs_links,
+            |observed| {
+                observed.revalidate_local(root)?;
+                links.revalidate_names()?;
+                if let Some((incumbent, replacement)) = edit {
+                    semctx_index_write::replace_index_generation(&db, &incumbent, &replacement)?;
+                    assert_eq!(fs::metadata(&db)?.ino(), before_inode);
+                    assert_ne!(fs::read(&db)?, before_db);
+                } else {
+                    let replacement = db.with_extension("replacement");
+                    fs::write(&replacement, &before_db)?;
+                    fs::rename(replacement, &db)?;
+                    assert_ne!(fs::metadata(&db)?.ino(), before_inode);
+                }
+                mutation = Some((fs::metadata(&db)?.ino(), fs::read(&db)?));
+                Ok(())
+            },
+        );
+        let (after_inode, after_bytes) = mutation.expect("database mutated at the final callback");
+        assert!(
+            result.is_err_and(|error| error.to_string().contains("immutable generation capture")),
+            "{case}"
+        );
+        assert_eq!(fs::metadata(&db).unwrap().ino(), after_inode, "{case}");
+        assert_eq!(fs::read(&db).unwrap(), after_bytes, "{case}");
+        assert_eq!(fs::read(v3).unwrap(), before_state, "{case}");
+    }
+
+    #[cfg(all(unix, feature = "python-workspace-unflagged-preview"))]
     fn assert_linked_workspace_fence(case: &str, anchor: &FirstIndexWorkspace, temporary: &Path) {
         let root = anchor.root_path();
         let workspace = root.join(".semctx");
         let database = workspace.join("semctx.db");
         let baseline = workspace.join("verification-state.json");
         let links = semctx_verification_state_native::capture_clean_doc_links(root).unwrap();
+        if case.starts_with("docs-link-read-") {
+            assert_linked_read_rejects_late_database_change(case, anchor, &links);
+            return;
+        }
         if case == "docs-link-v3-rename" {
             let payload =
                 write_with_fence(anchor, reconstruct_workspace_with_docs_links, |observed| {
@@ -2569,6 +2659,8 @@ mod tests {
             "docs-link-rename",
             "docs-link-retarget",
             "docs-link-v3-rename",
+            "docs-link-read-edit",
+            "docs-link-read-replacement",
         ]
         .into_iter()
         .filter(|_| cfg!(all(unix, feature = "python-workspace-unflagged-preview")));

@@ -74,7 +74,6 @@ pub(super) fn verify_profiled_workspace(args: &semctx_cli_args::ParsedArgs<'_>) 
         None if args.flags().iter().all(|(name, _)| *name != "root") => Path::new("."),
         _ => return None,
     };
-    let anchor = crate::index_python::profiled_workspace_anchor(root)?;
     let version = index_read::tool_version()?;
     let format = if args.flag_bool("json") {
         Format::Json
@@ -83,10 +82,10 @@ pub(super) fn verify_profiled_workspace(args: &semctx_cli_args::ParsedArgs<'_>) 
     };
     semctx_python_extract::with_workspace_extraction_reuse(|| {
         if args.flag_bool("record") {
+            let anchor = crate::index_python::profiled_workspace_anchor(root)?;
             return record_profiled_workspace(&anchor, &version, args.flag_bool("json"), || Ok(()));
         }
-        let observed =
-            index_read::observe_profiled_python_workspace_index(&anchor, &version).ok()?;
+        let observed = index_read::observe_ordinary_python_workspace_index(root, &version).ok()?;
         render(
             observed.verification.report,
             observed.verification.impacted_nodes,

@@ -235,16 +235,17 @@ pub(crate) fn run(args: &[OsString]) -> Option<(String, Option<String>, i32)> {
         .all(|(name, value)| {
             *name == "root" || *name == "json" && *value == semctx_cli_args::FlagValue::Present
         })
-        .then(|| crate::index_python::profiled_workspace_anchor(root))
-        .flatten()
-        .and_then(|anchor| {
+        .then(|| {
             #[cfg(unix)]
             return semctx_python_extract::with_workspace_extraction_reuse(|| {
-                observe_profiled_python_workspace_index(&anchor, &version).ok()
+                observe_ordinary_python_workspace_index(root, &version).ok()
             });
             #[cfg(windows)]
-            return observe_windows_profiled_python_workspace_index(&anchor, &version).ok();
-        });
+            return crate::index_python::profiled_workspace_anchor(root).and_then(|anchor| {
+                observe_windows_profiled_python_workspace_index(&anchor, &version).ok()
+            });
+        })
+        .flatten();
     #[cfg(any(
         all(unix, feature = "python-workspace-unflagged-preview"),
         all(
@@ -1583,6 +1584,39 @@ fn observe_windows_profiled_python_workspace_index(
 }
 
 #[cfg(all(unix, feature = "python-workspace-unflagged-preview"))]
+pub(crate) fn observe_ordinary_python_workspace_index(
+    root: &Path,
+    tool_version: &str,
+) -> Result<RecordedPythonWorkspace, Failure> {
+    let anchor = crate::index_python::profiled_python_config_anchor(root)
+        .ok_or("unsupported ordinary Python configuration")?;
+    let root = anchor.root_path();
+    if let Ok(links) = semctx_verification_state_native::capture_clean_doc_links(root) {
+        let baseline = semctx_verification_state_native::capture_baseline(root)?;
+        return observe_clean_python_workspace_with(
+            &anchor,
+            tool_version,
+            &baseline,
+            PythonWorkspaceRecordTime::Indexed,
+            crate::index_python::reconstruct_workspace_with_docs_links,
+            |observed| {
+                if &observed.git != links.git_state() {
+                    return Err("tracked docs link generation changed".into());
+                }
+                observed.revalidate_local(root)?;
+                links.revalidate_names()?;
+                Ok(())
+            },
+        )
+        .map(|(workspace, _)| workspace);
+    }
+    if !crate::index_python::workspace_manifest_present(root) {
+        return Err("missing ordinary Python workspace manifest".into());
+    }
+    observe_profiled_python_workspace_index(&anchor, tool_version)
+}
+
+#[cfg(all(unix, feature = "python-workspace-unflagged-preview"))]
 pub(crate) fn observe_profiled_python_workspace_index(
     anchor: &semctx_index_write::FirstIndexWorkspace,
     tool_version: &str,
@@ -1672,6 +1706,35 @@ pub(crate) fn observe_clean_python_workspace(
     baseline: &semctx_verification_state_native::PriorBaseline,
     clock: PythonWorkspaceRecordTime,
 ) -> Result<(RecordedPythonWorkspace, Value), Failure> {
+    observe_clean_python_workspace_with(
+        anchor,
+        tool_version,
+        baseline,
+        clock,
+        super::index_python::reconstruct_workspace,
+        |_| Ok(()),
+    )
+}
+
+#[cfg(all(
+    feature = "python-index-workspace-first-probe",
+    any(
+        unix,
+        all(
+            windows,
+            feature = "native-only",
+            feature = "python-index-windows-first-record-proof"
+        )
+    )
+))]
+pub(crate) fn observe_clean_python_workspace_with(
+    anchor: &semctx_index_write::FirstIndexWorkspace,
+    tool_version: &str,
+    baseline: &semctx_verification_state_native::PriorBaseline,
+    clock: PythonWorkspaceRecordTime,
+    reconstruct: ReconstructPython,
+    finish: impl FnOnce(&super::index_python::InputObservation) -> Result<(), Failure>,
+) -> Result<(RecordedPythonWorkspace, Value), Failure> {
     use semctx_verification_state_native::{
         fingerprint_verification_source, verification_state_bytes,
     };
@@ -1680,8 +1743,7 @@ pub(crate) fn observe_clean_python_workspace(
     #[cfg(unix)]
     anchor.current_workspace()?;
     let (snapshot, indexed) = read_index(root)?;
-    let (expected, observed) =
-        super::index_python::reconstruct_workspace(root, &indexed.captured_at, tool_version)?;
+    let (expected, observed) = reconstruct(root, &indexed.captured_at, tool_version)?;
     let git = &observed.git;
     let (seal, plane) = assess_checkpointed_index(snapshot, indexed, &expected, git)?;
     if seal != expected.seal {
@@ -1691,12 +1753,10 @@ pub(crate) fn observe_clean_python_workspace(
     let head = git["headCommit"].as_str().ok_or("missing committed head")?;
     let recorded_at = clock.resolve(&seal, baseline)?;
     #[cfg(all(unix, feature = "python-workspace-unflagged-preview"))]
-    let persisted = match clock {
-        PythonWorkspaceRecordTime::Indexed => None,
-        PythonWorkspaceRecordTime::Verified => Some(
-            crate::index_python::check_workspace_generation(root, &expected)?,
-        ),
-    };
+    let persisted = (matches!(clock, PythonWorkspaceRecordTime::Verified)
+        || observed.captures_docs_links())
+    .then(|| crate::index_python::check_workspace_generation(root, &expected))
+    .transpose()?;
     #[cfg(all(unix, feature = "python-workspace-unflagged-preview"))]
     let verified_rows = persisted.as_ref().unwrap_or(&expected.rows);
     #[cfg(not(all(unix, feature = "python-workspace-unflagged-preview")))]
@@ -1724,11 +1784,18 @@ pub(crate) fn observe_clean_python_workspace(
         return Err("Python workspace index changed during capture".into());
     }
     #[cfg(all(unix, feature = "python-workspace-unflagged-preview"))]
-    if let Some(persisted) = persisted
-        && crate::index_python::check_workspace_generation(root, &expected)? != persisted
-    {
-        return Err("clean Python workspace index changed during capture".into());
+    if let Some(persisted) = persisted {
+        if crate::index_python::check_workspace_generation_during(root, &expected, || {
+            finish(&observed)
+        })? != persisted
+        {
+            return Err("clean Python workspace index changed during capture".into());
+        }
+    } else {
+        finish(&observed)?;
     }
+    #[cfg(not(all(unix, feature = "python-workspace-unflagged-preview")))]
+    finish(&observed)?;
     baseline.revalidate(root)?;
     semctx_index_snapshot::checkpointed_database_path(root)
         .map_err(|error| format!("{error:?}"))?;

@@ -87,6 +87,60 @@ function readDatabase() {
   };
 }
 
+const dotenvReadCases = ([
+  [["status"], 0], [["index-health"], 2], [["verify", "diff"], 0],
+] as const).flatMap(([command, code]) => [[], ["--json"]].map((flags) => ({
+  args: [...command, ...flags], code,
+})));
+
+function workspaceReadEffects() {
+  const entries = readdirSync(workspace).sort();
+  return entries.map((entry) => {
+    const path = join(workspace, entry);
+    const stat = lstatSync(path, { bigint: true });
+    assert(stat.isFile());
+    return [entry, stat.dev, stat.ino, stat.mode, stat.mtimeNs, stat.ctimeNs, readFileSync(path)];
+  });
+}
+
+function assertDotenvReadsRefused(commands: string[][]) {
+  const before = workspaceReadEffects();
+  for (const args of commands) {
+    const refused = observeSemctx([native, ...args, "--json"], 2);
+    assert.equal(refused.stdout, "");
+    assert.match(refused.stderr, /outside native preview scope/u);
+  }
+  assert.deepEqual(workspaceReadEffects(), before);
+}
+
+function assertDotenvDriftRefused(target: string, cleanState: Buffer) {
+  unlinkSync(target);
+  symlinkSync("../CHANGELOG.md", target);
+  assertDotenvReadsRefused([["status"], ["index-health"], ["verify", "diff"]]);
+  assert.equal(readlinkSync(target), "../CHANGELOG.md");
+  unlinkSync(target);
+  symlinkSync("../README.md", target);
+
+  const v3 = z.object({ contentStateHash: z.string() }).passthrough().parse(JSON.parse(cleanState.toString()));
+  v3.contentStateHash = "sha256:" + "0".repeat(64);
+  writeFileSync(state, JSON.stringify(v3) + "\n");
+  assertDotenvReadsRefused([["verify", "diff"]]);
+  writeFileSync(state, cleanState);
+
+  const originalDatabase = readFileSync(database);
+  for (const [command, statement] of [
+    ["status", "INSERT INTO meta(key,value) VALUES ('foreign', 'changed')"],
+    ["index-health", "UPDATE nodes SET name='foreign' WHERE id = (SELECT min(id) FROM nodes)"],
+  ] as const) {
+    {
+      using connection = new Database(database);
+      connection.run(statement);
+    }
+    assertDotenvReadsRefused([[command]]);
+    writeFileSync(database, originalDatabase);
+  }
+}
+
 function proveDotenv(git: string) {
   const links = new Map([
     ["docs/changelog.md", "../CHANGELOG.md"], ["docs/contributing.md", "../CONTRIBUTING.md"],
@@ -145,14 +199,32 @@ function proveDotenv(git: string) {
   nativeRecord(record, 1);
   assert.deepEqual([readFileSync(database), readFileSync(state)], published);
   assert.deepEqual(retained(), before);
+  const publishedReads = workspaceReadEffects();
+  const nativeReads = dotenvReadCases.map(({ args, code }) => nativeRecord(args, code));
+  assert.deepEqual(workspaceReadEffects(), publishedReads);
+  assert.deepEqual(retained(), before);
+  for (const command of [["status"], ["index-health"], ["verify", "diff"]]) {
+    const explicit = nativeRecord([...command, "--json", "--python-workspace-preview"], 1);
+    assert.match(explicit.stderr, /PYTHON_INDEX_PREVIEW_REFUSED/u);
+  }
+  assert.match(nativeRecord(["verify", "diff", "--record"], 2).stderr, /outside native preview scope/u);
+  assert.deepEqual(workspaceReadEffects(), publishedReads);
   removeOutputs();
   const original = observeSemctx([process.execPath, "--preload", clock, reference, ...record], 0,
     { ...baseEnvironment, SEMCTX_FIXTURE_CAPTURED_AT: report.freshnessSeal.indexedAt });
   assert.deepEqual(actual, original);
   assert.deepEqual(readFileSync(state), nativeState);
   assert.deepEqual(readDatabase(), actualSqlite);
+  const oracleReads = dotenvReadCases.map(({ args, code }) =>
+    observeSemctx([process.execPath, "--preload", clock, reference, ...args], code,
+      { ...baseEnvironment, SEMCTX_FIXTURE_CAPTURED_AT: report.freshnessSeal.indexedAt }));
+  assert.deepEqual(nativeReads, oracleReads);
+  const afterOracleReads = workspaceReadEffects();
+  assert.deepEqual(dotenvReadCases.map(({ args, code }) => nativeRecord(args, code)), oracleReads);
+  assert.deepEqual(workspaceReadEffects(), afterOracleReads);
   assert.deepEqual(retained(), before);
   assert.deepEqual(readFileSync(configuration), configBefore);
+  assertDotenvDriftRefused(target, nativeState);
   removeOutputs();
 
   for (const [filename, canonical, body] of [
@@ -181,7 +253,7 @@ function proveDotenv(git: string) {
     }
     runGit(["reset", "--hard", fixtureCommit]);
   }
-  console.log("The installed Unix member records python-dotenv without Bun and preserves Git, SQLite and v3 boundaries");
+  console.log("The installed Unix member records and reads python-dotenv without Bun and preserves Git, SQLite and v3 boundaries");
 }
 
 function prove(originalGit: string) {
