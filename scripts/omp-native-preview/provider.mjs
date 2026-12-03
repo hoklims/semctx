@@ -1,7 +1,8 @@
-import { realpathSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { registerProvider } from "@oh-my-pi/pi-coding-agent/capability";
+import { getCapability, registerProvider } from "@oh-my-pi/pi-coding-agent/capability";
+import { listClaudePluginRoots } from "@oh-my-pi/pi-coding-agent/discovery/helpers";
 import { head, payloads } from "./native-payloads.mjs";
 import { measuredFile } from "./native-measure.mjs";
 
@@ -12,13 +13,18 @@ export default function semctxNativeProviders() {
     return;
   }
   const root = resolve(fileURLToPath(new URL("../", import.meta.url)));
-  const scope = realpathSync(process.cwd());
   const payload = resolve(root, "native", target);
   const executable = resolve(payload, "semctx-mcp");
   const skill = resolve(payload, "skills/semctx-control/SKILL.md");
   const cli = resolve(payload, "skills/semctx-control/scripts/semctx");
   const expected = payloads[target];
-  const providerId = "semctx-native-preview";
+  const providerId = `semctx-native-preview-${createHash("sha256").update(root).digest("hex")}`;
+  if (
+    getCapability("mcps")?.providers.some(item => item.id === providerId) ||
+    getCapability("skills")?.providers.some(item => item.id === providerId)
+  ) {
+    return;
+  }
   const provider = {
     id: providerId,
     displayName: "Semctx Native Preview",
@@ -39,11 +45,17 @@ export default function semctxNativeProviders() {
     console.error(`Semctx OMP preview: ${String(error)}`);
     return;
   }
-  const inScope = (context) => realpathSync(context.cwd) === scope;
+  const inScope = async context => {
+    const { roots } = await listClaudePluginRoots(context.home, context.cwd);
+    return roots.some(entry =>
+      entry.origin === "omp" && entry.scope === "project" &&
+      entry.id === "semctx@semctx-stable" && entry.path === root
+    );
+  };
   registerProvider("mcps", {
     ...provider,
     async load(context) {
-      if (!inScope(context)) return { items: [] };
+      if (!(await inScope(context))) return { items: [] };
       readPayload();
       return { items: [{
         name: "semctx:semctx", command: executable, transport: "stdio", _source: source(executable),
@@ -53,7 +65,7 @@ export default function semctxNativeProviders() {
   registerProvider("skills", {
     ...provider,
     async load(context) {
-      if (!inScope(context)) return { items: [] };
+      if (!(await inScope(context))) return { items: [] };
       return { items: [{
         name: "semctx-control", path: skill, content: readPayload(), containRoot: root, level: "project",
         frontmatter: { description: "Semctx repository control plane" }, _source: source(skill),
