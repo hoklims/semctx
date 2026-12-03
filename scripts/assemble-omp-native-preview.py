@@ -33,7 +33,7 @@ def read_archive_member(archive, name, limit=64 * 1024 * 1024):
         return source.read()
 
 
-def assemble(source, lock_dir, lock_sha, head, output):
+def assemble(source, lock_dir, lock_sha, head, output, *, include_windows_payload=False):
     if not re.fullmatch(r"[a-f0-9]{40}", head) or output.exists() or output.is_symlink():
         raise ValueError("invalid source head or occupied destination")
     with ordinary(source).open("rb") as stream:
@@ -74,7 +74,10 @@ def assemble(source, lock_dir, lock_sha, head, output):
         mcp.write_text('{"mcpServers":{}}\n')
         original_skill = plugin / "skills/semctx-control"
         payloads = {}
-        for os_name, arch in (("linux", "arm64"), ("linux", "x64"), ("darwin", "arm64"), ("darwin", "x64")):
+        targets = [("linux", "arm64"), ("linux", "x64"), ("darwin", "arm64"), ("darwin", "x64")]
+        if include_windows_payload:
+            targets.append(("win32", "x64"))
+        for os_name, arch in targets:
             target = f"{os_name}-{arch}"
             name = f"semctx-native-preview-{target}"
             filename = f"{name}-{version}.tgz"
@@ -87,9 +90,11 @@ def assemble(source, lock_dir, lock_sha, head, output):
                 integrity = "sha512-" + base64.b64encode(hashlib.file_digest(stream, "sha512").digest()).decode()
             if locked["integrity"] != integrity:
                 raise ValueError(f"payload archive digest mismatch: {target}")
+            suffix = ".exe" if os_name == "win32" else ""
+            cli_name, server_name = f"semctx{suffix}", f"semctx-mcp{suffix}"
             with tarfile.open(package_archive) as bundle:
-                cli = read_archive_member(bundle, "package/semctx")
-                server = read_archive_member(bundle, "package/semctx-mcp")
+                cli = read_archive_member(bundle, f"package/{cli_name}")
+                server = read_archive_member(bundle, f"package/{server_name}")
                 notices = {name: read_archive_member(bundle, "package/" + name, 1024 * 1024)
                            for name in ("LICENSE", "NOTICE")}
             destination = plugin / "native" / target
@@ -103,10 +108,10 @@ def assemble(source, lock_dir, lock_sha, head, output):
             previous_invocation = f"bun skill://semctx-control/{previous}"
             if previous_invocation not in instruction or f"`{previous}`" not in instruction:
                 raise ValueError("missing standard bundled skill invocation or destination")
-            native = "scripts/semctx"
+            native = f"scripts/{cli_name}"
             instruction = instruction.replace(previous_invocation, f"skill://semctx-control/{native}")
             skill_file.write_text(instruction.replace(f"`{previous}`", f"`{native}`"))
-            for path, data in ((destination / "semctx-mcp", server), (skill_root / "scripts/semctx", cli)):
+            for path, data in ((destination / server_name, server), (skill_root / native, cli)):
                 with path.open("xb") as stream:
                     stream.write(data)
                 path.chmod(0o755)
@@ -142,5 +147,7 @@ if __name__ == "__main__":
         parser.add_argument(f"--{name}", type=Path, required=True)
     parser.add_argument("--source-head", required=True)
     parser.add_argument("--lock-sha256", required=True)
+    parser.add_argument("--include-windows-payload", action="store_true")
     args = parser.parse_args()
-    assemble(args.source, args.lock_directory, args.lock_sha256, args.source_head, args.output)
+    assemble(args.source, args.lock_directory, args.lock_sha256, args.source_head, args.output,
+             include_windows_payload=args.include_windows_payload)

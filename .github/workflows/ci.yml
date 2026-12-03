@@ -1938,9 +1938,10 @@ jobs:
           retention-days: 7
 
   native-omp-windows-leaf-probe:
-    if: github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'native-preview-smoke')
+    needs: native-selector-lock
+    if: always() && !cancelled() && github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'native-preview-smoke')
     runs-on: windows-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -1981,6 +1982,43 @@ jobs:
           python scripts/omp-native-preview/windows-probe/qualify-omp-win32-installed-entry.py --omp $omp --git $git --out $receipt
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Get-Content -LiteralPath $receipt
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        if: success() && needs.native-selector-lock.result == 'success'
+        with:
+          name: native-selector-lock-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/semctx-native-selector-lock/
+      - name: Assemble held Windows payloads after installed locator proof
+        if: success() && needs.native-selector-lock.result == 'success'
+        shell: pwsh
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+          SELECTOR_LOCK_SHA256: ${{ needs.native-selector-lock.outputs.sha256 }}
+        run: |
+          $scratch = Join-Path $env:RUNNER_TEMP 'semctx-omp-win32-leaf'
+          $lock = Join-Path $env:RUNNER_TEMP 'semctx-native-selector-lock'
+          $output = Join-Path $scratch 'held-provider'
+          ./scripts/omp-native-preview/windows-probe/qualify-omp-win32-payload.ps1 -ExpectedHead $env:EXPECTED_HEAD -ExpectedLockSha256 $env:SELECTOR_LOCK_SHA256 -LockDirectory $lock -ProbeDirectory $scratch -Output $output
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        if: success() && needs.native-selector-lock.result == 'success'
+        with:
+          node-version: "22.12.0"
+          architecture: x64
+          package-manager-cache: false
+      - name: Observe measured installed Windows native binaries in the disposable OMP fixture
+        if: success() && needs.native-selector-lock.result == 'success'
+        shell: pwsh
+        env:
+          SELECTOR_LOCK_SHA256: ${{ needs.native-selector-lock.outputs.sha256 }}
+        run: |
+          $scratch = Join-Path $env:RUNNER_TEMP 'semctx-omp-win32-leaf'
+          $lock = Join-Path $env:RUNNER_TEMP 'semctx-native-selector-lock'
+          $payload = Join-Path $scratch 'held-provider/marketplace/plugins/claude-code/native/win32-x64'
+          $node = (Get-Command node.exe).Source
+          $npmCli = Join-Path (Split-Path -Parent $node) 'node_modules/npm/bin/npm-cli.js'
+          ./scripts/omp-native-preview/windows-probe/run-payload-smoke.ps1 -LockDirectory $lock -ExpectedLockSha256 $env:SELECTOR_LOCK_SHA256 -ProbeDirectory $scratch -Payload $payload -Node $node -NpmCli $npmCli
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   semctx-required:
     name: semctx-required
