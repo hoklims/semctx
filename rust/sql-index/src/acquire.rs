@@ -309,6 +309,7 @@ fn capture_with(root: &Path, mode: CaptureMode<'_>) -> Result<Value, Box<dyn std
     }
     if matches!(mode, CaptureMode::LegacyExcludedPythonEdit) {
         result["legacyExcludedPythonEdit"] = json!(true);
+        result["legacyExcludedPythonRawConfig"] = json!(captured);
     }
     Ok(result)
 }

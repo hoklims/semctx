@@ -28,6 +28,8 @@ const REMEDY: &str = "semctx index --record";
 type Failure = Box<dyn std::error::Error>;
 
 #[cfg(all(unix, feature = "native-only"))]
+pub(crate) mod excluded_python;
+#[cfg(all(unix, feature = "native-only"))]
 pub(crate) mod sql_v2;
 
 pub(crate) fn run(args: &[OsString]) -> Option<(String, Option<String>, i32)> {
@@ -202,11 +204,25 @@ pub(crate) fn run(args: &[OsString]) -> Option<(String, Option<String>, i32)> {
     } else {
         python_assessment
     };
+    #[cfg(all(unix, feature = "native-only"))]
+    let excluded_python = || {
+        if !as_json
+            || flags
+                .iter()
+                .any(|(name, _)| !matches!(*name, "json" | "root"))
+        {
+            return Err("excluded Python edit requires plain JSON output".into());
+        }
+        excluded_python::assess(root, &version)
+            .map(|observation| (observation.status, observation.plane))
+    };
     if *command == "index-health" {
         let (status, plane) = python_assessment.or_else(|| {
-            assess_index(root, &version)
-                .or_else(|_| assess_markdown_relations(root, &version))
-                .ok()
+            let observed =
+                assess_index(root, &version).or_else(|_| assess_markdown_relations(root, &version));
+            #[cfg(all(unix, feature = "native-only"))]
+            let observed = observed.or_else(|_| excluded_python());
+            observed.ok()
         })?;
         #[cfg(all(
             feature = "python-index-workspace-first-probe",
@@ -253,9 +269,11 @@ pub(crate) fn run(args: &[OsString]) -> Option<(String, Option<String>, i32)> {
         return Some((rendered, None, exit));
     }
     let status = python_assessment.map(|(status, _)| status).or_else(|| {
-        status_at(root, &version)
-            .or_else(|_| assess_markdown_relations(root, &version).map(|(status, _)| status))
-            .ok()
+        let observed = status_at(root, &version)
+            .or_else(|_| assess_markdown_relations(root, &version).map(|(status, _)| status));
+        #[cfg(all(unix, feature = "native-only"))]
+        let observed = observed.or_else(|_| excluded_python().map(|(status, _)| status));
+        observed.ok()
     })?;
     render_status(&status, as_json)
 }

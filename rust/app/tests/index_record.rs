@@ -583,7 +583,8 @@ exec /usr/bin/git "$@"
                 payload["nodeKinds"],
                 serde_json::json!({"migration": 1, "repository": 1})
             );
-            let state: Value = serde_json::from_slice(&fs::read(state_path).unwrap()).unwrap();
+            let state_bytes = fs::read(&state_path).unwrap();
+            let state: Value = serde_json::from_slice(&state_bytes).unwrap();
             assert_eq!(state["version"], 3);
             assert_eq!(state["verdict"], report["verdict"]);
             let index = semctx_index_write::capture_index_generation(&db_path).unwrap();
@@ -597,6 +598,85 @@ exec /usr/bin/git "$@"
                     && entry["selectionReasons"]
                         == serde_json::json!(["LEGACY_UNSUPPORTED_EXTENSION"])
             }));
+            let database = fs::read(&db_path).unwrap();
+            let read_cases: &[(&[&str], i32)] = &[
+                (&["status", "--json"], 0),
+                (&["index-health", "--json"], 2),
+                (&["verify", "diff", "--json"], 0),
+            ];
+            for &(args, code) in read_cases {
+                let read = cli(&root, args);
+                assert_eq!(read.status.code(), Some(code), "{args:?}: {read:?}");
+                let result: Value = serde_json::from_slice(&read.stdout).unwrap();
+                match args[0] {
+                    "status" => {
+                        assert_eq!(result["verdict"], "DIRTY_KNOWN");
+                        assert_eq!(result["canRunHighRiskControl"], true);
+                    }
+                    "index-health" => assert_eq!(result["coverage"]["status"], "partial"),
+                    _ => assert_eq!(&result, report),
+                }
+                assert_eq!(fs::read(&state_path).unwrap(), state_bytes);
+                assert_eq!(fs::read(&db_path).unwrap(), database);
+            }
+            let config_path = workspace.join("config.json");
+            let original_config = fs::read(&config_path).unwrap();
+            let tools = tempfile::tempdir().unwrap();
+            let shim = tools.path().join("git");
+            fs::write(
+                &shim,
+                r#"#!/bin/sh
+for arg in "$@"; do
+    if [ "$arg" = log ] && [ ! -f "${0%/*}/config-changed" ]; then
+        : > "${0%/*}/config-changed"
+        printf ' ' >> .semctx/config.json
+        break
+    fi
+done
+exec /usr/bin/git "$@"
+"#,
+            )
+            .unwrap();
+            fs::set_permissions(shim, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+            let read = Command::new(env!("CARGO_BIN_EXE_semctx"))
+                .current_dir(&root)
+                .env("PATH", tools.path())
+                .args(["verify", "diff", "--json"])
+                .output()
+                .unwrap();
+            let changed_config = fs::read(&config_path).unwrap();
+            assert_eq!(changed_config, [&original_config[..], b" "].concat());
+            assert_eq!(
+                serde_json::from_slice::<Value>(&original_config).unwrap(),
+                serde_json::from_slice::<Value>(&changed_config).unwrap()
+            );
+            assert_eq!(read.status.code(), Some(2), "{read:?}");
+            assert!(read.stdout.is_empty());
+            assert_eq!(fs::read(&state_path).unwrap(), state_bytes);
+            assert_eq!(fs::read(&db_path).unwrap(), database);
+            fs::write(&config_path, original_config).unwrap();
+            let mut forged = state;
+            forged["verdict"] = "BLOCK".into();
+            let forged = serde_json::to_vec(&forged).unwrap();
+            fs::write(&state_path, &forged).unwrap();
+            for &(args, _) in read_cases {
+                let read = cli(&root, args);
+                assert_eq!(read.status.code(), Some(2), "{args:?}: {read:?}");
+                assert!(read.stdout.is_empty());
+                assert_eq!(fs::read(&state_path).unwrap(), forged);
+                assert_eq!(fs::read(&db_path).unwrap(), database);
+            }
+            fs::write(&state_path, &state_bytes).unwrap();
+            let journal_path = workspace.join("semctx.db-wal");
+            fs::write(&journal_path, b"live journal").unwrap();
+            for &(args, _) in read_cases {
+                let read = cli(&root, args);
+                assert_eq!(read.status.code(), Some(2), "{args:?}: {read:?}");
+                assert!(read.stdout.is_empty());
+                assert_eq!(fs::read(&state_path).unwrap(), state_bytes);
+                assert_eq!(fs::read(&db_path).unwrap(), database);
+                assert_eq!(fs::read(&journal_path).unwrap(), b"live journal");
+            }
         } else if case.starts_with("late-") {
             assert_eq!(output.status.code(), Some(1), "{case}: {output:?}");
             let refusal = String::from_utf8_lossy(&output.stderr);

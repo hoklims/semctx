@@ -96,20 +96,25 @@ fn read_comments(path: &Path) -> Result<Vec<u8>, SealError> {
         .read_to_end(&mut bytes)
         .map_err(unsupported)?;
     let after = fs::symlink_metadata(path).map_err(unsupported)?;
-    let text = std::str::from_utf8(&bytes).map_err(unsupported)?;
     if !allowed(&after)
         || bytes.len() as u64 != before.len()
         || bytes.len() as u64 != after.len()
-        || !text.split('\n').all(|line| {
+        || !comments_only(&bytes)
+    {
+        return Err(SealError::UnsupportedEvidence);
+    }
+    Ok(bytes)
+}
+
+fn comments_only(bytes: &[u8]) -> bool {
+    std::str::from_utf8(bytes).is_ok_and(|text| {
+        text.split('\n').all(|line| {
             let line = line.trim_matches(|character: char| {
                 character == '\u{feff}' || character.is_whitespace() && character != '\u{0085}'
             });
             line.is_empty() || line.starts_with('#')
         })
-    {
-        return Err(SealError::UnsupportedEvidence);
-    }
-    Ok(bytes)
+    })
 }
 
 fn absent(path: &Path) -> Result<bool, SealError> {
@@ -153,6 +158,12 @@ fn ordinary(metadata: &Metadata) -> bool {
 fn unsupported<T>(_: T) -> SealError {
     SealError::UnsupportedEvidence
 }
+
+#[cfg(unix)]
+mod empty_at;
+
+#[cfg(unix)]
+pub use empty_at::EmptySemanticRead;
 
 #[cfg(unix)]
 mod targets {
