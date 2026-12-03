@@ -611,7 +611,7 @@ if (!sqlFirstOnly && (process.platform !== "win32" || markdownOnly)) {
       const contradictionState = readFileSync(state);
       const nativeContradictionReads = reads.map(args => native(...args));
       assert.deepEqual(nativeContradictionReads.map(result => result.exitCode), [0, 2, 0]);
-      assertOutsideNativeScope(...recordArgs);
+      const contradictionDb = readFileSync(database);
       rmSync(database);
       rmSync(state);
       assert.deepEqual(fixtureFiles(root), clean);
@@ -630,7 +630,60 @@ if (!sqlFirstOnly && (process.platform !== "win32" || markdownOnly)) {
         assert.deepEqual(oracleRead.stderr, nativeContradictionReads[index]?.stderr);
       }
 
+      writeFileSync(database, contradictionDb);
+      const task = launch(process.execPath, [originalCli, "task", "create", "--text", "Compare the opposing positions", "--json"]);
+      assert.equal(task.exitCode, 0, task.stderr.toString());
+      const { id } = JSON.parse(task.stdout.toString());
+      const pack = launch(process.execPath, [originalCli, "context", "prepare", id, "--json"]);
+      assert.equal(pack.exitCode, 0, pack.stderr.toString());
+      const incumbent = readFileSync(database);
+      const incumbentRows = readIndex(database);
+      assert.equal(incumbentRows.taskFrames.length, 1);
+      assert.equal(incumbentRows.contextPacks.length, 1);
+
+      const beforeRepeat = fixtureFiles(root);
+      const repeated = native(...recordArgs);
+      assert.equal(repeated.exitCode, 0, repeated.stderr.toString());
+      const repeatPayload = JSON.parse(repeated.stdout.toString());
+      const repeatState = readFileSync(state);
+      const repeatIndex = readIndex(database);
+      assert.equal(repeatPayload.verification.report.verdict, "PASS");
+      assert.deepEqual(repeatIndex.taskFrames, incumbentRows.taskFrames);
+      assert.deepEqual(repeatIndex.contextPacks, incumbentRows.contextPacks);
+      assert.notDeepEqual(repeatState, contradictionState);
+
+      const repeatReads = reads.map(args => native(...args));
+      assert.deepEqual(repeatReads.map(result => result.exitCode), [0, 2, 0]);
+      writeFileSync(database, incumbent);
+      writeFileSync(state, contradictionState);
+      assert.deepEqual(fixtureFiles(root), beforeRepeat);
+      const oracleRepeat = launch(process.execPath, ["--preload", clock, originalCli, ...recordArgs], {
+        SEMCTX_FIXTURE_CAPTURED_AT: repeatPayload.freshnessSeal.indexedAt,
+      });
+      assert.equal(oracleRepeat.exitCode, 0, oracleRepeat.stderr.toString());
+      assert.deepEqual(JSON.parse(oracleRepeat.stdout.toString()), repeatPayload);
+      assert.deepEqual(readIndex(database), repeatIndex);
+      assert.deepEqual(readFileSync(state), repeatState);
+
+      for (const [index, args] of reads.entries()) {
+        const oracleRead = launch(process.execPath, [originalCli, ...args]);
+        assert.equal(oracleRead.exitCode, repeatReads[index]?.exitCode);
+        assert.deepEqual(oracleRead.stdout, repeatReads[index]?.stdout);
+        assert.deepEqual(oracleRead.stderr, repeatReads[index]?.stderr);
+      }
+
+      const repeatedDatabase = readFileSync(database);
+      const tampered = new Database(database);
+      try { tampered.run("UPDATE meta SET value='999' WHERE key='node_count'"); } finally { tampered.close(); }
+      assertOutsideNativeScope(...recordArgs);
+      writeFileSync(database, repeatedDatabase);
+      const recordedBaseline = JSON.parse(repeatState.toString());
+      writeFileSync(state, JSON.stringify({ ...recordedBaseline, recordedAt: "2000-01-01T00:00:00.000Z" }));
+      assertOutsideNativeScope(...recordArgs);
+      writeFileSync(state, repeatState);
+
       writeFileSync(contradiction, contradictionSource.replace("---\n", "---  \n"));
+      assertOutsideNativeScope(...recordArgs);
       const dirtyProof = launch(process.execPath, [originalCli, "verify", "diff", "--record", "--json"]);
       assert.equal(dirtyProof.exitCode, 3, dirtyProof.stderr.toString());
       const dirtyReport = JSON.parse(dirtyProof.stdout.toString());
@@ -691,7 +744,7 @@ if (!sqlFirstOnly && (process.platform !== "win32" || markdownOnly)) {
         indexRebuilt: true, evidenceRecorded: false,
         cause: "the analyzed Markdown index metadata changed before verification state publication",
       });
-      console.log("Resolved Markdown contradiction matches Bun first record; dirty, unresolved, repeat, staged-sidecar and staged-metadata cases remain fenced");
+      console.log("Resolved Markdown contradiction matches Bun first and repeat records; dirty, unresolved, staged-sidecar and staged-metadata cases remain fenced");
     }
   } finally {
     rmSync(root, { recursive: true, force: true });

@@ -313,7 +313,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
                         if matches!(baseline, Baseline::Absent)
                             && (!record || markdown_record_scope(&capture_before, &prepared))
                             || repeat_supported
-                                && deprecated_repeat_scope(&capture_before, &prepared) =>
+                                && markdown_repeat_scope(&capture_before, &prepared) =>
                     {
                         (prepared, true)
                     }
@@ -925,16 +925,19 @@ fn markdown_record_scope(capture: &Value, prepared: &PreparedIndex) -> bool {
         && prepared.rows["unresolvedReferences"] == json!([])
 }
 
-fn deprecated_repeat_scope(capture: &Value, prepared: &PreparedIndex) -> bool {
-    markdown_record_scope(capture, prepared)
-        && deprecation_graph(&prepared.rows)
-        && prepared.rows["claims"]
-            .as_array()
-            .is_some_and(|claims| claims.len() == 1)
-        && capture["files"].as_array().is_some_and(|files| {
-            matches!(files.as_slice(), [file]
-                if file["relPath"].as_str().is_some_and(|path| path.ends_with(".mdx")))
-        })
+fn markdown_repeat_scope(capture: &Value, prepared: &PreparedIndex) -> bool {
+    if !markdown_record_scope(capture, prepared) {
+        return false;
+    }
+    resolved_contradiction_graph(&prepared.rows)
+        || (deprecation_graph(&prepared.rows)
+            && prepared.rows["claims"]
+                .as_array()
+                .is_some_and(|claims| claims.len() == 1)
+            && capture["files"].as_array().is_some_and(|files| {
+                matches!(files.as_slice(), [file]
+                    if file["relPath"].as_str().is_some_and(|path| path.ends_with(".mdx")))
+            }))
 }
 
 fn deprecation_claims(rows: &Value) -> bool {
@@ -1180,7 +1183,7 @@ fn verify_rebuilt_index(
     let markdown = markdown_record_scope(capture_before, prepared);
     let repeat = cfg!(all(unix, feature = "native-only"))
         && !matches!(baseline, Baseline::Absent)
-        && deprecated_repeat_scope(capture_before, prepared);
+        && markdown_repeat_scope(capture_before, prepared);
     #[cfg(all(unix, feature = "native-only"))]
     let markdown_check = deprecated_repeat::check_complete_generation;
     #[cfg(not(all(unix, feature = "native-only")))]
