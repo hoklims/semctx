@@ -374,13 +374,25 @@ pub fn read_bounded(
     Ok(bytes)
 }
 
-#[cfg(feature = "sql-v2-windows-first-record-proof")]
+#[cfg(any(
+    feature = "sql-v2-windows-first-record-proof",
+    all(
+        target_arch = "x86_64",
+        feature = "windows-rust-ordinary-first-record-preview"
+    )
+))]
 pub(crate) struct HeldRegular {
     capture: Capture,
     identities: Vec<(u64, [u8; 16])>,
 }
 
-#[cfg(feature = "sql-v2-windows-first-record-proof")]
+#[cfg(any(
+    feature = "sql-v2-windows-first-record-proof",
+    all(
+        target_arch = "x86_64",
+        feature = "windows-rust-ordinary-first-record-preview"
+    )
+))]
 impl HeldRegular {
     pub(crate) fn open(root: &Path, directories: &[&str], name: &str) -> Result<Self, Refusal> {
         let captured = Capture::open(&RelativeRead::new(root, directories, name)?)?;
@@ -394,6 +406,15 @@ impl HeldRegular {
         })
     }
 
+    #[cfg(all(
+        target_arch = "x86_64",
+        feature = "windows-rust-ordinary-first-record-preview"
+    ))]
+    pub(crate) fn read_bytes(&self, limit: u64) -> Result<Vec<u8>, Refusal> {
+        self.capture.bytes(limit)?.ok_or(Refusal::NotOrdinary)
+    }
+
+    #[cfg(feature = "sql-v2-windows-first-record-proof")]
     pub(crate) fn read_prefix(&self, len: usize) -> Result<Vec<u8>, Refusal> {
         let mut bytes = vec![0; len];
         self.capture

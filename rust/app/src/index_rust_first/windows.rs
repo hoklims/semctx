@@ -21,6 +21,15 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
         .iter()
         .any(|(name, _)| *name == "rust-index-preview")
     {
+        #[cfg(all(
+            target_arch = "x86_64",
+            feature = "windows-rust-ordinary-first-record-preview"
+        ))]
+        return ordinary_first_record(&parsed);
+        #[cfg(not(all(
+            target_arch = "x86_64",
+            feature = "windows-rust-ordinary-first-record-preview"
+        )))]
         return None;
     }
     let record = parsed.positionals() == ["index"] && parsed.flag_bool("record");
@@ -79,6 +88,135 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     })
 }
 
+#[cfg(all(
+    target_arch = "x86_64",
+    feature = "windows-rust-ordinary-first-record-preview"
+))]
+fn ordinary_first_record(parsed: &semctx_cli_args::ParsedArgs<'_>) -> Option<i32> {
+    use crate::index_record::Outcome;
+    use semctx_rust_markdown_observe::FirstRecordOutcome;
+
+    if parsed.positionals() != ["index"]
+        || !parsed.flag_bool("record")
+        || !parsed.duplicate_flags().is_empty()
+        || !parsed.flags().iter().all(|(name, value)| match *name {
+            "record" | "json" => *value == FlagValue::Present,
+            "root" => value
+                .as_str()
+                .is_some_and(|root| !root.is_empty() && !root.starts_with('-')),
+            _ => false,
+        })
+    {
+        return None;
+    }
+    let root = Path::new(parsed.flag_string("root").unwrap_or("."));
+    let anchor = FirstIndexWorkspace::from_root(root).ok()?;
+    let inputs = RetainedRustInputs::open(anchor.root_path()).ok()?;
+    let version = crate::index_read::tool_version()?;
+    Some(
+        match semctx_rust_markdown_observe::try_windows_first_record(
+            anchor,
+            &inputs.config_bytes,
+            |anchor| inputs.check_config(anchor),
+            |path| inputs.read_source(path),
+            &version,
+        )? {
+            Ok(FirstRecordOutcome::Recorded {
+                payload,
+                destination,
+            }) => Outcome::Recorded {
+                payload,
+                destination,
+                json: parsed.flag_bool("json"),
+            }
+            .write(),
+            Ok(FirstRecordOutcome::IndexPublishedWithoutEvidence(error)) => {
+                Outcome::Rebuilt(error.to_string()).write()
+            }
+            Err(error) => {
+                eprintln!("semctx: Rust index preview: {error}");
+                1
+            }
+        },
+    )
+}
+
+#[cfg(all(
+    target_arch = "x86_64",
+    feature = "windows-rust-ordinary-first-record-preview"
+))]
+struct RetainedRustInputs {
+    root: std::path::PathBuf,
+    config: HeldRegular,
+    config_bytes: Vec<u8>,
+    sources: std::cell::RefCell<std::collections::BTreeMap<String, (HeldRegular, String)>>,
+}
+
+#[cfg(all(
+    target_arch = "x86_64",
+    feature = "windows-rust-ordinary-first-record-preview"
+))]
+use crate::anchored_local_read::windows::HeldRegular;
+
+#[cfg(all(
+    target_arch = "x86_64",
+    feature = "windows-rust-ordinary-first-record-preview"
+))]
+impl RetainedRustInputs {
+    fn open(root: &Path) -> io::Result<Self> {
+        let config_error = |error| {
+            io::Error::other(format!(
+                "unsupported retained Rust configuration: {error:?}"
+            ))
+        };
+        let config = HeldRegular::open(root, &[".semctx"], "config.json").map_err(config_error)?;
+        let config_bytes = config.read_bytes(1024 * 1024).map_err(config_error)?;
+        Ok(Self {
+            root: root.to_path_buf(),
+            config,
+            config_bytes,
+            sources: Default::default(),
+        })
+    }
+
+    fn check_config(&self, anchor: &FirstIndexWorkspace) -> io::Result<()> {
+        self.config
+            .revalidate(anchor.root_path(), &[".semctx"], "config.json")
+            .map_err(|error| io::Error::other(format!("Rust configuration changed: {error:?}")))?;
+        for name in ["semantic", "working"] {
+            match std::fs::symlink_metadata(anchor.root_path().join(".semctx").join(name)) {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+                Err(error) => return Err(error),
+                Ok(_) => return Err(io::Error::other("expected absent Rust semantic inputs")),
+            }
+        }
+        Ok(())
+    }
+
+    fn read_source(&self, relative: &str) -> io::Result<String> {
+        let mut components = relative.split('/').collect::<Vec<_>>();
+        let name = components
+            .pop()
+            .ok_or_else(|| io::Error::other("missing source path"))?;
+        let source_error = |error| {
+            io::Error::other(format!(
+                "unsupported retained Rust source {relative}: {error:?}"
+            ))
+        };
+        let mut sources = self.sources.borrow_mut();
+        if let Some((held, contents)) = sources.get(relative) {
+            held.revalidate(&self.root, &components, name)
+                .map_err(source_error)?;
+            return Ok(contents.clone());
+        }
+        let held = HeldRegular::open(&self.root, &components, name).map_err(source_error)?;
+        let bytes = held.read_bytes(1024 * 1024).map_err(source_error)?;
+        let contents = String::from_utf8(bytes).map_err(io::Error::other)?;
+        sources.insert(relative.to_owned(), (held, contents.clone()));
+        Ok(contents)
+    }
+}
+
 fn anchored_status(root: &Path, version: &str) -> io::Result<i32> {
     if root != Path::new(".")
         && (!root.is_absolute()
@@ -104,4 +242,121 @@ fn open_database(root: &Path) -> io::Result<File> {
         ));
     }
     Ok(database)
+}
+
+#[cfg(all(
+    test,
+    target_arch = "x86_64",
+    feature = "windows-rust-ordinary-first-record-preview"
+))]
+mod tests {
+    use super::*;
+    use std::{cell::Cell, fs, process::Command};
+    use windows_sys::Win32::Storage::FileSystem::{DELETE, FILE_SHARE_DELETE, FILE_SHARE_WRITE};
+
+    #[test]
+    fn ordinary_first_record_retains_config_and_sources_at_both_publications()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().join("fixture");
+        let workspace = root.join(".semctx");
+        fs::create_dir_all(&workspace)?;
+        fs::create_dir(root.join("src"))?;
+        fs::write(root.join(".gitignore"), ".semctx/\n")?;
+        fs::write(
+            root.join("Cargo.toml"),
+            "[package]\nname = \"ledger\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        )?;
+        fs::write(root.join("src/lib.rs"), "pub fn amount() -> u64 { 1 }\n")?;
+        let config_path = workspace.join("config.json");
+        let mut config: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../packages/core/src/config-defaults-v1.json"
+        ))?;
+        config["version"] = serde_json::json!(2);
+        config["selectionMode"] = serde_json::json!("globs-v1");
+        config["languages"] = serde_json::json!({"rust": "on"});
+        config["include"] = serde_json::json!(["src/**/*.rs"]);
+        config["exclude"] = serde_json::json!(["**/target/**"]);
+        fs::write(&config_path, config.to_string())?;
+        for arguments in [
+            &["init", "-q"][..],
+            &["config", "core.autocrlf", "false"],
+            &["add", "-f", ".gitignore", "Cargo.toml", "src/lib.rs"],
+            &[
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.test",
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "maintenance.auto=false",
+                "commit",
+                "-qm",
+                "Rust",
+            ],
+        ] {
+            let output = Command::new("git")
+                .current_dir(&root)
+                .args(arguments)
+                .output()?;
+            assert!(output.status.success(), "{output:?}");
+        }
+        let anchor = FirstIndexWorkspace::from_root(&root)?;
+        let inputs = RetainedRustInputs::open(anchor.root_path())?;
+        let sqlite_stage = Cell::new(false);
+        let state_stage = Cell::new(false);
+        let check = |anchor: &FirstIndexWorkspace| -> io::Result<()> {
+            inputs.check_config(anchor)?;
+            for entry in fs::read_dir(&workspace)? {
+                let name = entry?.file_name();
+                let name = name.to_string_lossy();
+                for (prefix, seen) in [
+                    (".python-index-", &sqlite_stage),
+                    (".verification-state-", &state_stage),
+                ] {
+                    if !seen.get() && name.starts_with(prefix) {
+                        seen.set(true);
+                        for path in [&config_path, &root.join("src/lib.rs")] {
+                            let sharing = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+                            let write = OpenOptions::new()
+                                .write(true)
+                                .share_mode(sharing)
+                                .open(path)
+                                .unwrap_err();
+                            let delete = OpenOptions::new()
+                                .access_mode(DELETE)
+                                .share_mode(sharing)
+                                .open(path)
+                                .unwrap_err();
+                            assert_eq!(write.raw_os_error(), Some(32));
+                            assert_eq!(delete.raw_os_error(), Some(32));
+                        }
+                    }
+                }
+            }
+            Ok(())
+        };
+        let observed = semctx_rust_markdown_observe::try_windows_first_record(
+            anchor,
+            &inputs.config_bytes,
+            check,
+            |path| inputs.read_source(path),
+            "semctx-test",
+        )
+        .ok_or("did not select Windows Rust fixture")??;
+        match observed {
+            semctx_rust_markdown_observe::FirstRecordOutcome::Recorded { payload, .. } => {
+                assert_eq!(payload["verification"]["report"]["verdict"], "PASS");
+            }
+            semctx_rust_markdown_observe::FirstRecordOutcome::IndexPublishedWithoutEvidence(
+                error,
+            ) => {
+                return Err(error);
+            }
+        }
+        assert!(sqlite_stage.get() && state_stage.get());
+        assert_eq!(fs::read(config_path)?, inputs.config_bytes);
+        Ok(())
+    }
 }

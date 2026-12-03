@@ -8,6 +8,8 @@ mod retained;
 mod first;
 #[cfg(all(unix, feature = "sealed-first-index"))]
 pub use first::{FirstRecordOutcome, try_index_first_record};
+#[cfg(all(windows, target_arch = "x86_64", feature = "sealed-first-index"))]
+pub use first::{FirstRecordOutcome, try_windows_first_record};
 #[cfg(all(any(unix, windows), feature = "sealed-first-index"))]
 pub use first::{index_first, index_first_record};
 
@@ -98,7 +100,7 @@ fn ordinary_source_path(entry: &fs::DirEntry) -> Result<PathBuf, Failure> {
     Ok(entry.path())
 }
 
-fn collect_module_folder(entry: &fs::DirEntry, name: &str) -> Result<String, Failure> {
+fn module_source_path(entry: &fs::DirEntry, name: &str) -> Result<PathBuf, Failure> {
     if name == "bin" || !ordinary_module_name(name) {
         return Err("unsupported Rust module directory".into());
     }
@@ -107,10 +109,18 @@ fn collect_module_folder(entry: &fs::DirEntry, name: &str) -> Result<String, Fai
     if module.file_name() != "mod.rs" || entries.next().transpose()?.is_some() {
         return Err("unsupported Rust module directory".into());
     }
-    Ok(fs::read_to_string(ordinary_source_path(&module)?)?)
+    ordinary_source_path(&module)
 }
 
 fn collect(root: &Path, layout: SourceLayout) -> Result<BTreeMap<String, String>, Failure> {
+    collect_with(root, layout, |_, path| Ok(fs::read_to_string(path)?))
+}
+
+fn collect_with(
+    root: &Path,
+    layout: SourceLayout,
+    read: impl Fn(&str, &Path) -> Result<String, Failure>,
+) -> Result<BTreeMap<String, String>, Failure> {
     let mut files = BTreeMap::new();
     for &prefix in layout.directories() {
         for entry in fs::read_dir(root.join(prefix))? {
@@ -132,10 +142,9 @@ fn collect(root: &Path, layout: SourceLayout) -> Result<BTreeMap<String, String>
                 continue;
             }
             if prefix == "src" && kind.is_dir() {
-                files.insert(
-                    format!("src/{name}/mod.rs"),
-                    collect_module_folder(&entry, name)?,
-                );
+                let relative = format!("src/{name}/mod.rs");
+                let contents = read(&relative, &module_source_path(&entry, name)?)?;
+                files.insert(relative, contents);
                 continue;
             }
             let source = ordinary_source_path(&entry)?;
@@ -147,7 +156,8 @@ fn collect(root: &Path, layout: SourceLayout) -> Result<BTreeMap<String, String>
             if selected(&path).is_none() && !matches!(path.as_str(), ".gitignore" | "Cargo.toml") {
                 return Err("unsupported discovery candidate".into());
             }
-            files.insert(path, fs::read_to_string(source)?);
+            let contents = read(&path, &source)?;
+            files.insert(path, contents);
         }
     }
     Ok(files)
@@ -768,7 +778,15 @@ impl PreparedGeneration {
         root: &Path,
         revalidate_config: impl FnOnce() -> Result<(), Failure>,
     ) -> Result<(), Failure> {
-        let files = collect(root, self.layout)?;
+        self.revalidate_local_inputs(root, collect(root, self.layout)?, revalidate_config)
+    }
+
+    fn revalidate_local_inputs(
+        &self,
+        root: &Path,
+        files: BTreeMap<String, String>,
+        revalidate_config: impl FnOnce() -> Result<(), Failure>,
+    ) -> Result<(), Failure> {
         revalidate_config()?;
         if files != self.files
             || semctx_index_publication::observe_empty_model(root)
@@ -810,7 +828,26 @@ fn prepare_configured_generation(
     config: Value,
     layout: SourceLayout,
 ) -> Result<PreparedGeneration, Failure> {
-    let files = collect(root, layout)?;
+    prepare_generation_from_inputs(
+        root,
+        time,
+        version,
+        baseline,
+        config,
+        layout,
+        collect(root, layout)?,
+    )
+}
+
+fn prepare_generation_from_inputs(
+    root: &Path,
+    time: &str,
+    version: &str,
+    baseline: Baseline,
+    config: Value,
+    layout: SourceLayout,
+    files: BTreeMap<String, String>,
+) -> Result<PreparedGeneration, Failure> {
     let git = retained::observe(root, &files)?;
     let (name, edition) =
         package_identity(files.get("Cargo.toml").ok_or("missing Cargo manifest")?)?;

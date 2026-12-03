@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve, win32 } from "node:path";
 import { z } from "../../../../packages/core/node_modules/zod";
@@ -9,14 +9,17 @@ import { createGlobSelectionConfig } from "../../../../packages/core/src/index";
 import { initWorkspace } from "../../../../packages/repository-store/src/index";
 
 const [candidate, mode, ...extra] = process.argv.slice(2);
-assert(candidate && (mode === undefined || mode === "--first-index" || mode === "--status-app" || mode === "--record-app") && extra.length === 0,
-  "Pass the private observer/app .exe [--first-index | --status-app | --record-app]");
+const ordinaryRecord = mode === "--ordinary-record-app";
+const rustOnly = extra.length === 1 && extra[0] === "--rust-only";
+assert(candidate && (ordinaryRecord || mode === undefined || mode === "--first-index" || mode === "--status-app" || mode === "--record-app")
+  && (extra.length === 0 || (ordinaryRecord && rustOnly)),
+  "Pass the private observer/app .exe [--first-index | --status-app | --record-app | --ordinary-record-app [--rust-only]]");
 assert.equal(process.platform, "win32");
 assert.equal(process.arch, "x64");
 assert.equal(Bun.version, "1.4.3");
 const binary = realpathSync.native(candidate);
 const appStatus = mode === "--status-app";
-const appRecord = mode === "--record-app";
+const appRecord = mode === "--record-app" || ordinaryRecord;
 assert.equal(basename(binary), appStatus || appRecord ? "semctx.exe" : "semctx-rust-markdown-observe.exe");
 const git = Bun.which("git");
 assert(git);
@@ -56,24 +59,26 @@ function tree(directory: string): Array<[string, string, string]> {
 try {
   writeFileSync(env.GIT_CONFIG_GLOBAL, "");
   mkdirSync(join(root, "src"), { recursive: true });
-  mkdirSync(join(root, "docs"));
+  if (!rustOnly) mkdirSync(join(root, "docs"));
   writeFileSync(join(root, ".gitignore"), ".semctx/\ntarget/\n");
   writeFileSync(join(root, "Cargo.toml"), '[package]\nname = "ledger"\nversion = "0.1.0"\nedition = "2024"\n');
   writeFileSync(join(root, "src", "lib.rs"), "// café 🐙\npub struct Ledger(pub u64);\npub fn amount() -> u64 { 1 }\n");
-  writeFileSync(join(root, "docs", "use.mdx"), "# Use\n\n## Balance\n<Badge />\n");
-  writeFileSync(join(root, "docs", "policy.md"), "# Policy\n");
+  if (!rustOnly) {
+    writeFileSync(join(root, "docs", "use.mdx"), "# Use\n\n## Balance\n<Badge />\n");
+    writeFileSync(join(root, "docs", "policy.md"), "# Policy\n");
+  }
   const invokeGit = (...args: string[]) => run(git, ["-c", `core.hooksPath=${scratch}`, ...args], 0);
   invokeGit("init", "-q", "-b", "main");
   invokeGit("config", "core.autocrlf", "false");
-  invokeGit("add", "-f", ".gitignore", "Cargo.toml", "docs", "src");
+  invokeGit("add", "-f", ".gitignore", "Cargo.toml", ...(rustOnly ? [] : ["docs"]), "src");
   invokeGit("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
     "-c", "commit.gpgsign=false", "commit", "-qm", "single crate");
   assert.equal(invokeGit("status", "--porcelain").stdout, "");
   initWorkspace(root, {
     ...createGlobSelectionConfig(root),
-    include: ["src/**/*.rs", "docs/**/*.md", "docs/**/*.mdx"],
+    include: rustOnly ? ["src/**/*.rs"] : ["src/**/*.rs", "docs/**/*.md", "docs/**/*.mdx"],
     exclude: ["**/target/**"],
-    languages: { rust: "on", markdown: "on" },
+    languages: rustOnly ? { rust: "on" } : { rust: "on", markdown: "on" },
   });
 
   const workspace = join(root, ".semctx");
@@ -90,7 +95,7 @@ try {
     ];
   }
   if (appRecord) {
-    const index = ["index", "--json", "--rust-index-preview", "--record"];
+    const index = ["index", "--json", ...(ordinaryRecord ? [] : ["--rust-index-preview"]), "--record"];
     const status = ["status", "--json", "--rust-index-preview"];
     const refuse = (args: string[], code: number, message: RegExp) => {
       const before = tree(root);
@@ -106,10 +111,26 @@ try {
     }
     const alias = join(scratch, "parent-junction");
     symlinkSync(dirname(root), alias, "junction");
-    refuse([...index, "--root", join(alias, basename(root))], 1, /ordinary local path/u);
-    refuse([...index, "--record"], 2, /expected index/u);
-    refuse(index.filter(arg => arg !== "--record"), 2, /expected status/u);
-    const tracked = join(root, "docs", "use.mdx");
+    if (ordinaryRecord) {
+      refuse([...index, "--root", join(alias, basename(root))], 2, /outside native preview scope/u);
+      const config = join(workspace, "config.json");
+      const configAlias = join(scratch, "config-alias");
+      linkSync(config, configAlias);
+      refuse(index, 2, /outside native preview scope/u);
+      rmSync(configAlias);
+      const sourceAlias = join(scratch, "source-alias");
+      linkSync(join(root, "src", "lib.rs"), sourceAlias);
+      refuse(index, 1, /unsupported retained Rust source/u);
+      rmSync(sourceAlias);
+      mkdirSync(join(workspace, "working"));
+      refuse(index, 1, /expected an empty indexed workspace/u);
+      rmSync(join(workspace, "working"));
+    } else {
+      refuse([...index, "--root", join(alias, basename(root))], 1, /ordinary local path/u);
+      refuse([...index, "--record"], 2, /expected index/u);
+      refuse(index.filter(arg => arg !== "--record"), 2, /expected status/u);
+    }
+    const tracked = rustOnly ? join(root, "src", "lib.rs") : join(root, "docs", "use.mdx");
     const previous = readFileSync(tracked);
     writeFileSync(tracked, "# Changed\n");
     refuse(index, 1, /clean|changed|unsupported|tracked content differs/iu);
@@ -142,7 +163,21 @@ try {
     assert.deepEqual(rows(), nativeRows);
     assert.deepEqual(readFileSync(state), nativeState);
     assert.deepEqual(run(process.execPath, [cli, "status", "--json"], 0), nativeStatus);
-    console.log("Windows x64: exact first Rust/MDX record, SQLite, v3 and same-generation status");
+    if (ordinaryRecord) {
+      rmSync(db);
+      rmSync(state);
+      const nativeText = run(binary, ["index", "--record"], 0);
+      const textState = readFileSync(state);
+      const textRows = rows();
+      const {recordedAt} = z.object({recordedAt:z.string()}).parse(JSON.parse(textState.toString()));
+      rmSync(db);
+      rmSync(state);
+      assert.deepEqual(run(process.execPath, ["--preload", clock, cli, "index", "--record"], 0,
+        { ...env, SEMCTX_FIXTURE_CAPTURED_AT: recordedAt }), nativeText);
+      assert.deepEqual(rows(), textRows);
+      assert.deepEqual(readFileSync(state), textState);
+    }
+    console.log(`Windows x64: exact first ${rustOnly ? "Rust" : "Rust/MDX"} ${ordinaryRecord ? "ordinary" : "explicit"} record, SQLite, v3 and same-generation status`);
   } else if (mode === "--first-index") {
     const index = ["--index-first", root];
     const checkRefusal = (args: string[], expected: RegExp) => {
