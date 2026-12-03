@@ -183,3 +183,87 @@ fn anchored_first_publication_preserves_a_winner_after_staging() {
     );
     assert_eq!(fs::read_dir(workspace).unwrap().count(), 1);
 }
+
+#[test]
+#[cfg(unix)]
+fn first_publication_preserves_a_replaced_stage_on_success_or_refusal() -> std::io::Result<()> {
+    use semctx_verification_state_native::publish_first_in_workspace_with_stage_if;
+    use std::io::{Error, ErrorKind};
+    use std::os::fd::AsFd;
+    use std::os::unix::fs::MetadataExt;
+
+    let (input, expected) = input_and_output();
+    for callback_refuses in [false, true] {
+        let temp = tempfile::tempdir()?;
+        let workspace = fs::File::open(temp.path())?;
+        let displaced = temp.path().join("displaced");
+        let mut substituted = None;
+        let error = publish_first_in_workspace_with_stage_if(workspace.as_fd(), &input, |name| {
+            let named = temp.path().join(name);
+            assert_eq!(fs::read(&named)?, expected);
+            fs::rename(&named, &displaced)?;
+            fs::write(&named, expected)?;
+            assert_ne!(fs::metadata(&displaced)?.ino(), fs::metadata(&named)?.ino());
+            substituted = Some(named);
+            if callback_refuses {
+                return Err(Error::new(ErrorKind::Interrupted, "callback refused"));
+            }
+            Ok(())
+        })
+        .unwrap_err();
+        if callback_refuses {
+            assert_eq!(error.kind(), ErrorKind::Interrupted);
+            assert_eq!(error.to_string(), "callback refused");
+        } else {
+            assert_eq!(error.kind(), ErrorKind::InvalidData);
+        }
+        assert!(!temp.path().join("verification-state.json").exists());
+        assert_eq!(fs::read(substituted.unwrap())?, expected);
+        assert_eq!(fs::read(displaced)?, expected);
+    }
+    Ok(())
+}
+
+#[test]
+#[cfg(unix)]
+fn callback_refusal_cleans_the_owned_stage_and_keeps_the_original_error() -> std::io::Result<()> {
+    use semctx_verification_state_native::publish_first_in_workspace_with_stage_if;
+    use std::io::{Error, ErrorKind};
+    use std::os::fd::AsFd;
+
+    let temp = tempfile::tempdir()?;
+    let workspace = fs::File::open(temp.path())?;
+    let (input, expected) = input_and_output();
+    let error = publish_first_in_workspace_with_stage_if(workspace.as_fd(), &input, |name| {
+        assert_eq!(fs::read(temp.path().join(name))?, expected);
+        Err(Error::new(ErrorKind::Interrupted, "callback refused"))
+    })
+    .unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Interrupted);
+    assert_eq!(error.to_string(), "callback refused");
+    assert_eq!(fs::read_dir(temp.path())?.count(), 0);
+    Ok(())
+}
+
+#[test]
+#[cfg(unix)]
+fn first_publication_refuses_edited_stage_bytes_and_cleans_its_stage() -> std::io::Result<()> {
+    use semctx_verification_state_native::publish_first_in_workspace_with_stage_if;
+    use std::io::ErrorKind;
+    use std::os::fd::AsFd;
+
+    let temp = tempfile::tempdir()?;
+    let workspace = fs::File::open(temp.path())?;
+    let (input, expected) = input_and_output();
+    let error = publish_first_in_workspace_with_stage_if(workspace.as_fd(), &input, |name| {
+        let path = temp.path().join(name);
+        let mut bytes = fs::read(&path)?;
+        assert_eq!(bytes, expected);
+        bytes[0] = b'[';
+        fs::write(path, bytes)
+    })
+    .unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::InvalidData);
+    assert_eq!(fs::read_dir(temp.path())?.count(), 0);
+    Ok(())
+}

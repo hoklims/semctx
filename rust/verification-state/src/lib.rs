@@ -219,22 +219,61 @@ fn publish_first_bytes_in_workspace(
     bytes: &[u8],
     validate: impl FnOnce(&std::ffi::OsStr) -> io::Result<()>,
 ) -> io::Result<FirstPublication> {
-    use rustix::fs::{AtFlags, Mode, OFlags, linkat, openat, unlinkat};
-    use std::io::Write;
+    use rustix::fs::{AtFlags, Mode, OFlags, fstat, linkat, openat, statat, unlinkat};
+    use std::fs::{File, Metadata};
+    use std::io::{Read, Seek, Write};
+    use std::os::unix::fs::MetadataExt;
 
     let suffix = getrandom::u64().map_err(io::Error::other)?;
     let temporary = format!(".verification-state-{suffix:016x}");
-    let descriptor = openat(
+    let mut staged = File::from(openat(
         workspace,
         temporary.as_str(),
-        OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+        OFlags::RDWR | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC | OFlags::NOFOLLOW,
         Mode::RUSR | Mode::WUSR | Mode::RGRP | Mode::ROTH,
-    )?;
+    )?);
+    let changed = || {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "staged verification state changed",
+        )
+    };
+    let require_named_stage = |file: &File| -> io::Result<()> {
+        let held = fstat(file)?;
+        let named =
+            statat(workspace, temporary.as_str(), AtFlags::SYMLINK_NOFOLLOW).map_err(|error| {
+                match error {
+                    rustix::io::Errno::NOENT => changed(),
+                    _ => error.into(),
+                }
+            })?;
+        if held.st_dev != named.st_dev || held.st_ino != named.st_ino {
+            return Err(changed());
+        }
+        Ok(())
+    };
+    let snapshot = |metadata: &Metadata| {
+        (
+            metadata.len(),
+            metadata.mtime(),
+            metadata.mtime_nsec(),
+            metadata.ctime(),
+            metadata.ctime_nsec(),
+        )
+    };
     let result: io::Result<()> = (|| {
-        let mut file = std::fs::File::from(descriptor);
-        file.write_all(bytes)?;
-        drop(file);
+        staged.write_all(bytes)?;
+        let before = staged.metadata()?;
         validate(std::ffi::OsStr::new(&temporary))?;
+        let mut current = Vec::new();
+        staged.rewind()?;
+        (&mut staged)
+            .take(bytes.len() as u64 + 1)
+            .read_to_end(&mut current)?;
+        if current != bytes || snapshot(&before) != snapshot(&staged.metadata()?) {
+            return Err(changed());
+        }
+        require_named_stage(&staged)?;
         linkat(
             workspace,
             temporary.as_str(),
@@ -244,8 +283,9 @@ fn publish_first_bytes_in_workspace(
         )?;
         Ok(())
     })();
-    let cleanup =
-        unlinkat(workspace, temporary.as_str(), AtFlags::empty()).map_err(io::Error::from);
+    let cleanup = require_named_stage(&staged).and_then(|()| {
+        unlinkat(workspace, temporary.as_str(), AtFlags::empty()).map_err(io::Error::from)
+    });
     result?;
     Ok(FirstPublication { cleanup })
 }
