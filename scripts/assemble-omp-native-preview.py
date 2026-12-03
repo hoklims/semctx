@@ -99,10 +99,13 @@ def assemble(source, lock_dir, lock_sha, head, output):
                 (destination/name).write_bytes(data)
             skill_file = skill_root / "SKILL.md"
             instruction = skill_file.read_text()
-            previous = "bun skill://semctx-control/scripts/omp-cli.mjs"
-            if previous not in instruction:
-                raise ValueError("missing standard bundled skill invocation")
-            skill_file.write_text(instruction.replace(previous, "skill://semctx-control/scripts/semctx"))
+            previous = "scripts/omp-cli.mjs"
+            previous_invocation = f"bun skill://semctx-control/{previous}"
+            if previous_invocation not in instruction or f"`{previous}`" not in instruction:
+                raise ValueError("missing standard bundled skill invocation or destination")
+            native = "scripts/semctx"
+            instruction = instruction.replace(previous_invocation, f"skill://semctx-control/{native}")
+            skill_file.write_text(instruction.replace(f"`{previous}`", f"`{native}`"))
             for path, data in ((destination / "semctx-mcp", server), (skill_root / "scripts/semctx", cli)):
                 with path.open("xb") as stream:
                     stream.write(data)
