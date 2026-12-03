@@ -1352,6 +1352,9 @@ pub(crate) fn observe_profiled_python_workspace_index(
 ) -> Result<RecordedPythonWorkspace, Failure> {
     let baseline = semctx_verification_state_native::capture_baseline(anchor.root_path())?;
     observe_profiled_python_workspace_generation(anchor, tool_version, &baseline)
+        .or_else(|_| {
+            crate::index_python::observe_stale_python_workspace(anchor, tool_version, &baseline)
+        })
         .map(|(workspace, _)| workspace)
 }
 
@@ -2055,7 +2058,11 @@ fn index_health_projection(
     }
     let closed = if control_runnable {
         None
-    } else if status["verdict"] == "STALE" && status["reasons"] == json!(["HEAD_MISMATCH"]) {
+    } else if status["verdict"] == "STALE"
+        && (status["reasons"] == json!(["HEAD_MISMATCH"])
+            || workspace_python
+                && status["reasons"] == json!(["ANALYSIS_INPUT_MISMATCH", "WORKING_DIFF_MISMATCH"]))
+    {
         Some(("CURRENT_STATE_STALE", "STALE"))
     } else if status["verdict"] == "UNSEALED"
         && status["reasons"] == json!(["SEMANTIC_LIFECYCLE_INVALID"])

@@ -396,6 +396,20 @@ try {
     assert.equal(readFileSync(editedPath, "utf8"), expanded);
     writeFileSync(editedPath, edited);
     if (standaloneRecord) {
+      const assertStaleReads = (verdict: "UNSEALED" | "STALE") => {
+        const beforeReads = effects();
+        for (const [command] of commands) {
+          for (const format of [[], ["--json"]]) {
+            const expected = observeSemctx([process.execPath, reference, ...command, ...format], 3);
+            assert.deepEqual(run([...command, ...format], 3), expected);
+            assert.deepEqual(effects(), beforeReads);
+            if (command[0] === "status" && format.length > 0) {
+              assert.equal(z.object({ verdict: z.string() }).parse(JSON.parse(expected.stdout)).verdict, verdict);
+            }
+          }
+        }
+      };
+      assertStaleReads("UNSEALED");
       const stale = effects();
       for (const format of [[], ["--json"]]) {
         const standalone = ["verify", "diff", "--record", ...format];
@@ -410,6 +424,7 @@ try {
           { ...baseEnvironment, SEMCTX_FIXTURE_CAPTURED_AT: evidence.recordedAt }));
         assert.deepEqual(effects(), [...stale.slice(0, 2), blockedState]);
       }
+      assertStaleReads("STALE");
       const incumbentBlock = readFileSync(state);
       const repeatedRecord = ["verify", "diff", "--record", "--json"];
       const repeatedBlock = run(repeatedRecord, 3);

@@ -134,16 +134,15 @@ pub(crate) fn record_profiled_workspace(
     };
     let observe = || -> Result<_, Box<dyn std::error::Error>> {
         let observation = observe_profiled_python_workspace_generation(anchor, version, &prior)
+            .or_else(|_| {
+                crate::index_python::observe_stale_python_workspace(anchor, version, &prior)
+            })
             .map(|(workspace, git)| {
                 (
                     workspace.verification,
                     git,
-                    Some((workspace.status, workspace.plane)),
+                    (workspace.status, workspace.plane),
                 )
-            })
-            .or_else(|_| {
-                crate::index_python::observe_stale_python_workspace(anchor, version, &prior)
-                    .map(|(verification, git)| (verification, git, None))
             })?;
         let current = statat(
             anchor.current_workspace()?,

@@ -1176,63 +1176,78 @@ pub(crate) fn observe_stale_python_workspace(
     anchor: &FirstIndexWorkspace,
     tool_version: &str,
     prior: &semctx_verification_state_native::PriorBaseline,
-) -> Result<(semctx_verify_diff::LegacyVerification, Value), Box<dyn Error>> {
+) -> Result<(super::index_read::RecordedPythonWorkspace, Value), Box<dyn Error>> {
     let root = anchor.root_path();
     anchor.current_workspace()?;
-    let generation = semctx_index_snapshot::read_immutable_checkpointed_index(
-        root,
-        semctx_index_write::read_checkpointed_generation_for_replace,
-    )?;
-    let indexed: semctx_index_publication::IndexedInputs = serde_json::from_str(
-        generation
-            .metadata()
-            .get("control_index_snapshot_v1")
-            .ok_or("missing prior control index")?,
-    )?;
-    let (current, observed) =
-        reconstruct_workspace_replacement(root, &indexed.captured_at, tool_version)?;
-    let state: Value = serde_json::from_slice(prior.bytes())?;
-    let prior_kind = if state["verdict"] == "BLOCK" {
-        WorkspaceRebuildBaseline::CurrentBlock
-    } else {
-        WorkspaceRebuildBaseline::HistoricalPass
-    };
-    let validate = || {
-        validate_clean_preimage_for(
-            root,
-            prior,
-            &observed,
-            &generation,
-            tool_version,
-            prior_kind,
-        )
-    };
-    let rows = validate()?;
-    let stale_diagnostic;
-    let diagnostic = match prior_kind {
-        WorkspaceRebuildBaseline::HistoricalPass => super::index_read::STALE_BASELINE_UNKNOWN,
-        WorkspaceRebuildBaseline::CurrentBlock => {
-            stale_diagnostic = current_block_workspace_diagnostic(indexed, &current, &rows)?;
-            &stale_diagnostic
+    let record = semctx_index_snapshot::read_immutable_checkpointed_index(root, |database| {
+        let generation = semctx_index_write::read_checkpointed_generation_for_replace(database)?;
+        let indexed: semctx_index_publication::IndexedInputs = serde_json::from_str(
+            generation
+                .metadata()
+                .get("control_index_snapshot_v1")
+                .ok_or("missing prior control index")?,
+        )?;
+        let (current, observed) =
+            reconstruct_workspace_replacement(root, &indexed.captured_at, tool_version)?;
+        let state: Value = serde_json::from_slice(prior.bytes())?;
+        let prior_kind = if state["verdict"] == "BLOCK" {
+            WorkspaceRebuildBaseline::CurrentBlock
+        } else {
+            WorkspaceRebuildBaseline::HistoricalPass
+        };
+        let validate = || {
+            validate_clean_preimage_for(
+                root,
+                prior,
+                &observed,
+                &generation,
+                tool_version,
+                prior_kind,
+            )
+        };
+        let rows = validate()?;
+        let (status, diagnostic) = match prior_kind {
+            WorkspaceRebuildBaseline::HistoricalPass => (
+                super::index_read::stale_baseline_status(),
+                super::index_read::STALE_BASELINE_UNKNOWN.to_owned(),
+            ),
+            WorkspaceRebuildBaseline::CurrentBlock => {
+                current_block_workspace_status(indexed, &current, &rows)?
+            }
+        };
+        let plane = serde_json::from_str(
+            generation
+                .metadata()
+                .get("plane_a_index_snapshot_v1")
+                .ok_or("missing verified Python Plane A snapshot")?,
+        )?;
+        let verification = compute_workspace_stale_block(root, &observed, &rows, &diagnostic)?;
+        observed.revalidate(root)?;
+        if validate()? != rows {
+            return Err("stale Python workspace index changed during verification".into());
         }
-    };
-    let verification = compute_workspace_stale_block(root, &observed, &rows, diagnostic)?;
-    observed.revalidate(root)?;
-    if validate()? != rows {
-        return Err("stale Python workspace index changed during verification".into());
-    }
+        prior.revalidate(root)?;
+        observed.revalidate_local(root)?;
+        Ok((
+            super::index_read::RecordedPythonWorkspace {
+                status,
+                plane,
+                verification,
+            },
+            observed.git,
+        ))
+    })?;
     prior.revalidate(root)?;
-    observed.revalidate_local(root)?;
     anchor.current_workspace()?;
-    Ok((verification, observed.git))
+    Ok(record)
 }
 
 #[cfg(all(unix, feature = "python-workspace-unflagged-preview"))]
-fn current_block_workspace_diagnostic(
+fn current_block_workspace_status(
     indexed: semctx_index_publication::IndexedInputs,
     current: &PreparedIndex,
     verified_rows: &Value,
-) -> Result<String, Box<dyn Error>> {
+) -> Result<(Value, String), Box<dyn Error>> {
     use semctx_index_publication::{
         IndexedInputs, SealInput, assemble_seal, repository_facts_hash,
     };
@@ -1269,9 +1284,10 @@ fn current_block_workspace_diagnostic(
         .map(|reason| reason.as_str().ok_or("invalid stale Python reason"))
         .collect::<Result<Vec<_>, _>>()?
         .join(", ");
-    Ok(format!(
+    let diagnostic = format!(
         "Could not confirm index binding (STALE: {reasons}); impact is reported without a freshness proof."
-    ))
+    );
+    Ok((status, diagnostic))
 }
 
 #[cfg(all(unix, feature = "python-workspace-unflagged-preview"))]
