@@ -8,6 +8,7 @@ import platform
 import shutil
 import socket
 import subprocess
+import sys
 import time
 
 witness = import_module("codex-installed-native-witness")
@@ -46,6 +47,7 @@ def observe(args, closed_proxy):
         "ComSpec": str(system / "System32/cmd.exe"), "TEMP": str(temporary), "TMP": str(temporary), "TMPDIR": str(temporary),
         "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "NUL", "GIT_ALLOW_PROTOCOL": "file",
         "GIT_OPTIONAL_LOCKS": "0", "NoDefaultCurrentDirectoryInExePath": "1", "NO_COLOR": "1",
+        "RUST_LOG": "codex_rmcp_client::stdio_server_launcher=info",
         "HTTP_PROXY": closed_proxy, "HTTPS_PROXY": closed_proxy, "SEMCTX_FIXTURE_CODEX_API_KEY": "synthetic-unused-key",
     }
     assert not any(shutil.which(name, path=environment["PATH"]) for name in ("bun.exe", "semctx.exe", "semctx.cmd"))
@@ -149,10 +151,40 @@ def observe(args, closed_proxy):
             "threadId": results[3]["thread"]["id"], "server": "semctx", "tool": "semctx_control_status",
             "arguments": {"repositoryRoot": str(repository)}}}
 
+    def require_inventory(results):
+        server, = results[2]["data"]
+        assert server["name"] == "semctx" and len(server["tools"]) == 26 and server["serverInfo"], (
+            "stock Codex catalogue MCP did not initialize", results[2],
+        )
+        return {"id": 3, "method": "thread/start", "params": {"cwd": str(project), "ephemeral": True}}
+
+    def check_direct_launcher():
+        client = {"name": "cached-launcher-preflight", "version": "1"}
+        requests = [
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize",
+             "params": {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": client}},
+            {"jsonrpc": "2.0", "method": "notifications/initialized"},
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
+        ]
+        run_result = subprocess.run(
+            [node, "./dist/semctx-native-mcp.mjs"], cwd=cache, env=environment,
+            input="".join(json.dumps(message) + "\n" for message in requests).encode(),
+            capture_output=True, timeout=20,
+        )
+        assert run_result.returncode == 0 and not run_result.stderr, (
+            "cached Node launcher did not initialize and exit cleanly at EOF",
+            run_result.returncode, run_result.stdout[:4096], run_result.stderr[:4096],
+        )
+        response, inventory = [json.loads(line) for line in run_result.stdout.splitlines()]
+        assert response["id"] == 1 and response["result"]["serverInfo"]["name"] == "semctx", response
+        assert inventory["id"] == 2 and len(inventory["result"]["tools"]) == 26, inventory
+        print("Exact cached Node launcher direct stdio initialization and EOF exit succeeded", file=sys.stderr)
+
     command = [str(host), "app-server", "--stdio"]
     with absent(plugin / chosen):
+        check_direct_launcher()
         active = witness.rpc(command, project, environment, [
-            *initialize, {"id": 3, "method": "thread/start", "params": {"cwd": str(project), "ephemeral": True}},
+            *initialize, require_inventory,
             status_request(4, project), status_request(5, other),
         ], observe_process=observe_tree)
         server, = active[2]["data"]
@@ -169,7 +201,8 @@ def observe(args, closed_proxy):
             "node": "22.12.0", "nodeSha256": witness.digest(node), "sourceHead": receipt["payloadHead"],
             "lockSha256": receipt["selectorLockSha256"], "archiveSha256": receipt["archiveSha256"],
             "scope": "private-stock-mcp-manifest-only", "networkIsolation": "network-accessible-runner",
-            "processes": processes, "naturalEofShutdown": True, "toolCount": 26, "status": "UNSEALED",
+            "processes": processes, "appServerCompletedAtEof": True, "descendantsAbsentAfterAppServerExit": True,
+            "directCachedLauncherExitedAtEof": True, "toolCount": 26, "status": "UNSEALED",
             "crossedScope": "REPOSITORY_ROOT_MISMATCH", "missingCacheTools": 0, "fixtureUnchanged": True}
 
 
