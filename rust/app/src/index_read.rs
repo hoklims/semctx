@@ -1782,7 +1782,14 @@ fn index_health_projection(
         }
         for fact_kind in kinds {
             if legacy_typescript {
-                validate_legacy_typescript_health_kind(sidecar, entry, batch, profiles, fact_kind)?;
+                validate_legacy_typescript_health_kind(
+                    sidecar,
+                    entry,
+                    batch,
+                    profiles,
+                    fact_kind,
+                    control_runnable,
+                )?;
             }
             let negative_incomplete = "NEGATIVE_COMPLETENESS_MISSING";
             let mut reasons = vec![json!({"code": negative_incomplete, "details": [{
@@ -1869,48 +1876,64 @@ fn validate_legacy_typescript_health_kind(
     batch: &Value,
     profiles: &[Value],
     kind: &Value,
+    fresh: bool,
 ) -> Result<(), Failure> {
     let identity = json!({"identity":"@semantic-context/ts-analyzer","version":"0.1.0"});
     let digest = digest_canonical(&json!({
         "schemaVersion": 1, "facts": ["node", "edge"], "evidence": "source-lines-v1",
     }))?;
     let scope = &entry["scope"];
-    if scope["language"] != "typescript"
-        || scope["dialectVersion"] != "5.9.3"
-        || entry["selectedProducer"] != identity
+    let structural_markdown = scope["language"] == "markdown";
+    let resolution_semantics = if structural_markdown {
+        if !fresh
+            || scope.get("dialectVersion").is_some()
+            || !matches!(kind.as_str(), Some("belongs_to" | "document"))
+        {
+            return Err("unsupported legacy Markdown capability requirement".into());
+        }
+        "structural-source-v1"
+    } else {
+        if scope["language"] != "typescript"
+            || scope["dialectVersion"] != "5.9.3"
+            || !matches!(
+                kind.as_str(),
+                Some(
+                    "module"
+                        | "test"
+                        | "function"
+                        | "class"
+                        | "interface"
+                        | "type"
+                        | "enum"
+                        | "migration"
+                        | "capability"
+                        | "invariant"
+                        | "contract"
+                        | "risk"
+                        | "bounded_context"
+                        | "belongs_to"
+                        | "declares"
+                        | "imports"
+                        | "calls"
+                        | "tested_by"
+                        | "covers"
+                        | "implements_capability"
+                        | "constrained_by"
+                        | "related_to"
+                )
+            )
+        {
+            return Err("unsupported legacy TypeScript capability requirement".into());
+        }
+        "typescript-static-v1"
+    };
+    if entry["selectedProducer"] != identity
         || batch["producer"] != identity
         || entry["analysisOutcome"] != "analyzed"
         || entry["analysisReasons"] != json!([])
         || batch["factSchemaDigest"] != digest
         || batch["evidenceContract"] != "source-lines-v1"
         || batch["producerConfigurationDigest"] != sidecar["producerConfigurationDigest"]
-        || !matches!(
-            kind.as_str(),
-            Some(
-                "module"
-                    | "test"
-                    | "function"
-                    | "class"
-                    | "interface"
-                    | "type"
-                    | "enum"
-                    | "migration"
-                    | "capability"
-                    | "invariant"
-                    | "contract"
-                    | "risk"
-                    | "bounded_context"
-                    | "belongs_to"
-                    | "declares"
-                    | "imports"
-                    | "calls"
-                    | "tested_by"
-                    | "covers"
-                    | "implements_capability"
-                    | "constrained_by"
-                    | "related_to"
-            )
-        )
     {
         return Err("unsupported legacy TypeScript capability requirement".into());
     }
@@ -1929,7 +1952,8 @@ fn validate_legacy_typescript_health_kind(
         || profile["producerConfigurationDigest"] != sidecar["producerConfigurationDigest"]
         || profile["factSchemaDigest"] != digest
         || profile["evidenceContract"] != "source-lines-v1"
-        || profile["resolutionSemantics"] != "typescript-static-v1"
+        || profile["resolutionSemantics"] != resolution_semantics
+        || (structural_markdown && profile["label"] != "structural")
         || profile["soundnessClaim"] != "best-effort-static"
         || profile["completenessClaim"] != "producer-declared"
         || profile["negativeEvidenceEligible"] != false
