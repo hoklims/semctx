@@ -93,8 +93,8 @@ def observe(args, root, server):
         "        name: Windows locator fixture\n"
     )
 
-    def run(program, *argv):
-        result = subprocess.run([program, *argv], env=env, cwd=project, stdin=subprocess.DEVNULL,
+    def run(program, *argv, cwd=project):
+        result = subprocess.run([program, *argv], env=env, cwd=cwd, stdin=subprocess.DEVNULL,
                                 timeout=25, capture_output=True, check=True, text=True, encoding="utf-8")
         assert not result.stderr, result.stderr
         return result.stdout.strip()
@@ -104,8 +104,13 @@ def observe(args, root, server):
     assert "Installed semctx from semctx-stable" in run(
         args.omp, "plugin", "install", PLUGIN, "--scope", "project")
     subprocess.run([args.git, "init", "-q"], env=env, cwd=outside, check=True, timeout=15)
-    assert run(args.omp, "plugin", "list", "--scope", "project").endswith(" (project)")
-    assert "No plugins installed" in run(args.omp, "plugin", "list", "--scope", "user")
+    listing = json.loads(run(args.omp, "plugin", "list", "--json"))
+    scopes = [(plugin["id"], plugin["scope"]) for plugin in listing["marketplace"]]
+    assert listing["npm"] == [] and scopes == [(PLUGIN, "project")], (
+        len(listing["npm"]), repr(scopes)[:1024])
+    outside_listing = json.loads(run(args.omp, "plugin", "list", "--json", cwd=outside))
+    assert outside_listing == {"npm": [], "marketplace": []}, (
+        len(outside_listing["npm"]), len(outside_listing["marketplace"]))
     assert list(project.rglob("omp-plugins.lock.json"))
     cache_candidates = [path for container in (home, agent) for path in container.rglob(source.name) if path.is_file()]
     cached, = cache_candidates
