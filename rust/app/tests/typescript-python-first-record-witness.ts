@@ -131,6 +131,23 @@ try {
   rmSync(database);
   rmSync(state);
 
+  const text = run([native, "index", "--record"]);
+  assert.equal(text.code, 0, text.err);
+  const textRows = snapshot();
+  const textState = readFileSync(state);
+  const textTime: unknown = JSON.parse(textState.toString())?.recordedAt;
+  assert(typeof textTime === "string" && Number.isFinite(Date.parse(textTime)));
+  rmSync(database);
+  rmSync(state);
+  const textReference = run([process.execPath, "--preload", join(base, "rust/rust-extract/sealed-reader/tests/clock.mjs"),
+    join(base, "apps/cli/src/index.ts"), "index", "--record"], repository, { SEMCTX_FIXTURE_CAPTURED_AT: textTime });
+  assert.deepEqual(text, textReference);
+  assert.deepEqual(snapshot(), textRows);
+  assert.deepEqual(readFileSync(state), textState);
+  rmSync(database);
+  rmSync(state);
+  assert.deepEqual(inventory(), before);
+
   const actor = join(temporary, "alter-sqlite.ts");
   writeFileSync(actor, `import { Database } from "bun:sqlite";
 const db = new Database(process.argv[2]);
