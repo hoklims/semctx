@@ -34,6 +34,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
         return None;
     }
     let closing = *verb == "close";
+    let close_text = closing && !args.flag_bool("json");
     if !args.duplicate_flags().is_empty()
         || args.flags().iter().any(|(name, _)| {
             if closing {
@@ -42,7 +43,13 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
                 !matches!(*name, "root" | "json" | "format" | "fail-on")
             }
         })
-        || (closing && (!args.flag_bool("json") || rest.len() > 1))
+        || (closing && rest.len() > 1)
+        || (close_text
+            && (rest.len() != 1
+                || args
+                    .flags()
+                    .iter()
+                    .any(|(name, _)| *name != "root" || args.flag_string("root").is_none())))
     {
         return None;
     }
@@ -78,7 +85,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     let observed_root =
         semctx_index_publication::canonical_repository_path(anchor.root_path()).ok()?;
     #[cfg(unix)]
-    let use_clean_recording = args.flag_bool("json")
+    let use_clean_recording = (closing || args.flag_bool("json"))
         && args
             .flags()
             .iter()
@@ -96,6 +103,9 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     };
     #[cfg(windows)]
     let report = verify::report(&observed_root, &id)?;
+    if close_text && report["readinessError"].is_string() {
+        return None;
+    }
     let color = color_enabled();
     match report["readinessError"].as_str() {
         Some("INVALID_TASK_INPUT") => {
@@ -138,7 +148,12 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     if closing {
         #[cfg(unix)]
         if verdict == "VERIFIED" && report["changeId"] == id {
-            return close_verified(&root, &observed_root, &id, &report);
+            let output = if close_text {
+                CloseOutput::Text
+            } else {
+                CloseOutput::Json
+            };
+            return close_verified(&root, &observed_root, &id, &report, output);
         }
         return (verdict == "PARTIAL" && report["changeId"] == id).then(|| {
             refuse(
@@ -166,11 +181,18 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
 }
 
 #[cfg(unix)]
+enum CloseOutput {
+    Text,
+    Json,
+}
+
+#[cfg(unix)]
 fn close_verified(
     requested: &std::path::Path,
     root: &std::path::Path,
     id: &str,
     report: &Value,
+    output: CloseOutput,
 ) -> Option<i32> {
     use crate::change_open::{ClosePublication, publish_verified_close};
 
@@ -197,7 +219,19 @@ fn close_verified(
             && verify::report_with_clean_recording(root, id).as_ref() == Some(report)
     }) {
         Ok(()) => {
-            println!("{:#}", json!({"closed": id, "lifecycle": "verified"}));
+            match output {
+                CloseOutput::Json => {
+                    println!("{:#}", json!({"closed": id, "lifecycle": "verified"}))
+                }
+                CloseOutput::Text => {
+                    let color = color_enabled();
+                    println!(
+                        "{} closed change {} [verified]",
+                        paint("OK", 32, color),
+                        paint(id, 1, color)
+                    );
+                }
+            }
             Some(0)
         }
         Err(ClosePublication::Unsupported) => None,

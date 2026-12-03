@@ -170,6 +170,7 @@ fn change_verify_matches_bun_without_recording_or_changing_evidence() {
         compare("verify", &["change.account", "--fail-on", "partial"], 3);
         compare("verify", &[], 1);
         compare("close", &["Account", "--json"], 1);
+        compare("close", &["Account"], 1);
         compare("close", &["missing", "--json"], 1);
         compare("close", &["goal.account", "--json"], 1);
         compare("close", &["--json"], 1);
@@ -392,28 +393,54 @@ fn change_verify_matches_bun_without_recording_or_changing_evidence() {
             serde_json::from_slice(&compare("verify", &["change.account", "--json"], 0)).unwrap();
         assert_eq!(report["verdict"], "VERIFIED");
         assert_eq!(report["underlying"]["verdict"], "PASS");
-        let before = state();
+        let source = workspace.join("semantic/changes/change.account.sem");
+        let pointer = workspace.join("working/active-change.sem");
+        let close = |command: &mut Command, argv: &[&str]| {
+            let before = state();
+            let closed = run(command, argv);
+            assert!(closed.status.success(), "{closed:?}");
+            assert!(closed.stderr.is_empty());
+            let after = state();
+            assert_eq!(&after[..6], &before[..6]);
+            assert_eq!(after[7], before[7]);
+            assert_eq!(&after[9..], &before[9..]);
+            assert!(!pointer.exists());
+            assert_eq!(
+                fs::read_to_string(&source).unwrap(),
+                "change change.account\n  statement: Confirm the accounting change\n  status: verified\n  provenance: author\n  requires_evidence: evidence.account\n"
+            );
+            closed
+        };
+        let reset_close_fixture = || {
+            fs::write(&source, change).unwrap();
+            fs::write(&pointer, change).unwrap();
+            git(&["update-index", "--refresh"]);
+        };
+        let text_args = ["change", "close", "change.account"];
+        let expected = close(Command::new("bun").arg(&reference), &text_args);
+        reset_close_fixture();
+        let actual = close(
+            Command::new(env!("CARGO_BIN_EXE_semctx")).env("PATH", git_only),
+            &text_args,
+        );
+        assert_eq!(actual.stdout, expected.stdout);
+        assert_eq!(
+            actual.stdout,
+            b"OK closed change change.account [verified]\n"
+        );
+
+        reset_close_fixture();
         let argv = ["change", "close", "change.account", "--json"];
-        let closed = run(
+        let closed = close(
             Command::new(env!("CARGO_BIN_EXE_semctx")).env("PATH", git_only),
             &argv,
         );
-        assert!(closed.status.success(), "{closed:?}");
         assert_eq!(
             closed.stdout,
             b"{\n  \"closed\": \"change.account\",\n  \"lifecycle\": \"verified\"\n}\n"
         );
-        assert!(closed.stderr.is_empty());
         let after = state();
-        assert_eq!(&after[..6], &before[..6]);
-        assert_eq!(&after[9..], &before[9..]);
-        assert!(!workspace.join("working/active-change.sem").exists());
-        assert_eq!(
-            fs::read_to_string(workspace.join("semantic/changes/change.account.sem")).unwrap(),
-            "change change.account\n  statement: Confirm the accounting change\n  status: verified\n  provenance: author\n  requires_evidence: evidence.account\n"
-        );
         preview_refusal(&argv);
-        let source = workspace.join("semantic/changes/change.account.sem");
         use std::os::unix::fs::MetadataExt;
         let inode = fs::metadata(&source).unwrap().ino();
         let repeated = run(Command::new("bun").arg(&reference), &argv);
