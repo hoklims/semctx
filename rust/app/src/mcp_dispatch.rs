@@ -30,6 +30,8 @@ pub(crate) mod control_architecture;
 mod control_attestation_sql;
 #[cfg(all(unix, feature = "unix-mcp-deletion-authorization-proof"))]
 pub(crate) mod control_authorize_deletion;
+#[cfg(all(unix, feature = "unix-mcp-step-authorization-proof"))]
+pub(crate) mod control_authorize_step;
 #[cfg(all(unix, feature = "unix-mcp-transition-authorization-proof"))]
 pub(crate) mod control_authorize_transition;
 pub(crate) mod control_coverage;
@@ -139,6 +141,19 @@ fn serve_stdio() -> io::Result<()> {
         );
         catalogue
     };
+    #[cfg(all(unix, feature = "unix-mcp-step-authorization-proof"))]
+    let catalogue = {
+        let mut catalogue = catalogue;
+        let before_plan = catalogue
+            .iter()
+            .position(|tool| tool["name"] == "semctx_control_plan")
+            .ok_or_else(|| io::Error::other("missing native control planning catalogue entry"))?;
+        catalogue.insert(
+            before_plan,
+            serde_json::from_str(control_authorize_step::TOOL)?,
+        );
+        catalogue
+    };
     #[cfg(all(unix, feature = "unix-mcp-deletion-authorization-proof"))]
     let catalogue = {
         let mut catalogue = catalogue;
@@ -195,6 +210,14 @@ fn serve_stdio() -> io::Result<()> {
             #[cfg(all(unix, feature = "unix-mcp-deletion-authorization-proof"))]
             if name == "control_authorize_deletion" {
                 return Some(control_authorize_deletion::call(
+                    &mut resolver,
+                    &arguments,
+                    cancellation,
+                ));
+            }
+            #[cfg(all(unix, feature = "unix-mcp-step-authorization-proof"))]
+            if name == "control_authorize_step" {
+                return Some(control_authorize_step::call(
                     &mut resolver,
                     &arguments,
                     cancellation,

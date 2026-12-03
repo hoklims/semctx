@@ -90,7 +90,7 @@ pub(super) fn call(
     }
 }
 
-fn timestamp(text: &str) -> Option<i128> {
+pub(super) fn timestamp(text: &str) -> Option<i128> {
     if !text.is_ascii()
         || text.as_bytes().get(10) != Some(&b'T')
         || text.get(17..19)?.parse::<u8>().ok()? >= 60
@@ -141,6 +141,26 @@ pub(super) fn assess(
     kind: &str,
     obligation: &str,
 ) -> Option<Assessment> {
+    assess_observed(arguments, kind, obligation, || {
+        if let Some(status) = unavailable_control_status(root) {
+            Some(ControlAttestationSqlObservation {
+                status,
+                attestation_set_hash: None,
+                attestation_index: None,
+                evidence: Value::Null,
+            })
+        } else {
+            observe_control_attestation_sql(root)
+        }
+    })
+}
+
+pub(super) fn assess_observed(
+    arguments: &Value,
+    kind: &str,
+    obligation: &str,
+    observe: impl FnOnce() -> Option<ControlAttestationSqlObservation>,
+) -> Option<Assessment> {
     let planning_commit = arguments["planningCommit"]
         .as_str()
         .filter(|value| ordinary(value))?;
@@ -166,19 +186,12 @@ pub(super) fn assess(
         })
         .collect::<Option<BTreeSet<_>>>()?;
 
-    let unavailable = unavailable_control_status(root);
-    let observed = if unavailable.is_some() {
-        None
-    } else {
-        Some(observe_control_attestation_sql(root)?)
-    };
-    let (status, hash) = if let Some(observed) = &observed {
-        (&observed.status, observed.attestation_set_hash.as_deref())
-    } else {
-        (unavailable.as_ref()?, None)
-    };
-    let seal =
-        super::control_explain::query_seal_with_attestations(&status["freshnessSeal"], hash)?;
+    let observed = observe()?;
+    let status = &observed.status;
+    let seal = super::control_explain::query_seal_with_attestations(
+        &status["freshnessSeal"],
+        observed.attestation_set_hash.as_deref(),
+    )?;
     let freshness = json!({"verdict":status["verdict"],"reasons":status["reasons"],"seal":seal});
     let refusal = |reason| {
         json!({"schemaVersion":1,"kind":kind,"freshness":freshness,
@@ -194,16 +207,13 @@ pub(super) fn assess(
     if planning_commit != commit {
         return Some(Assessment::Refused(refusal("PLANNING_COMMIT_MISMATCH")));
     }
-    let observed = observed.as_ref()?;
-    let entry = canonical_singleton(observed, obligation)?;
+    let entry = bound_static_singleton(&observed, obligation, &commit)?;
     let mut accepted = Vec::new();
     let mut rejected = Vec::new();
     for reference in requests {
-        match entry.as_ref().filter(|entry| entry["id"] == reference && entry["commit"] == commit) {
-            Some(entry) if observed.evidence.as_array()?.iter().any(|evidence| {
-                evidence["id"] == entry["references"][0]["uri"] && evidence["sourceKind"] == "code"
-            }) => accepted.push(entry.clone()),
-            _ => rejected.push(json!({"schemaVersion":1,"attestationRef":reference,"reason":"ATTESTATION_UNBOUND"})),
+        match entry.as_ref().filter(|entry| entry["id"] == reference) {
+            Some(entry) => accepted.push(entry.clone()),
+            None => rejected.push(json!({"schemaVersion":1,"attestationRef":reference,"reason":"ATTESTATION_UNBOUND"})),
         }
     }
 
@@ -247,6 +257,29 @@ pub(super) fn envelope(kind: &str, freshness: Value, payload: Value, rejected: b
     };
     json!({"schemaVersion":1,"kind":kind,"freshness":freshness,
         "terminalStatus":"success","reasonCodes":codes,"payload":payload})
+}
+
+pub(super) fn bound_static_singleton(
+    observed: &ControlAttestationSqlObservation,
+    obligation: &str,
+    commit: &str,
+) -> Option<Option<Value>> {
+    let candidate = canonical_singleton(observed, obligation)?;
+    let Some(entry) = candidate else {
+        return Some(None);
+    };
+    if entry["commit"] != commit {
+        return Some(None);
+    }
+    let evidence = observed.evidence.as_array()?;
+    Some(
+        evidence
+            .iter()
+            .any(|evidence| {
+                evidence["id"] == entry["references"][0]["uri"] && evidence["sourceKind"] == "code"
+            })
+            .then_some(entry),
+    )
 }
 
 fn canonical_singleton(

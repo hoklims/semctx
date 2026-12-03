@@ -311,7 +311,7 @@ jobs:
     needs: plan
     if: github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'native-preview-smoke')
     runs-on: ${{ matrix.os }}
-    timeout-minutes: ${{ matrix.os == 'macos-15' && 90 || matrix.os == 'ubuntu-latest' && 75 || 45 }}
+    timeout-minutes: ${{ (matrix.os == 'macos-15' || matrix.os == 'ubuntu-latest') && 90 || 45 }}
     strategy:
       fail-fast: false
       matrix:
@@ -668,7 +668,7 @@ jobs:
       - name: Compare the private native MCP authorization advisory
         if: runner.os == 'Linux'
         run: cargo test --locked --manifest-path rust/app/Cargo.toml --features mcp-verify-authorization-proof --test mcp_native_preview authorization
-      - name: Compare private native MCP transition and deletion authorization reports
+      - name: Compare private native MCP transition, deletion and first-step authorization reports
         if: runner.os == 'Linux'
         run: |
           set -euo pipefail
@@ -680,6 +680,9 @@ jobs:
           cp "$GITHUB_WORKSPACE/rust/app/target/debug/semctx" "$RUNNER_TEMP/semctx-transition-only"
           cargo build --locked --manifest-path rust/app/Cargo.toml --bin semctx --features unix-mcp-transition-authorization-proof,unix-mcp-deletion-authorization-proof
           bun packages/mcp-server/test/transition-authorization-native-witness.ts "$GITHUB_WORKSPACE/rust/app/target/debug/semctx" "$RUNNER_TEMP/semctx-transition-only" --deletion
+          cargo build --locked --manifest-path rust/app/Cargo.toml --bin semctx --features unix-mcp-step-authorization-proof
+          bun packages/mcp-server/test/transition-authorization-native-witness.ts "$GITHUB_WORKSPACE/rust/app/target/debug/semctx" "$RUNNER_TEMP/semctx-transition-only" --step
+          cargo test --locked --manifest-path rust/app/Cargo.toml --features unix-mcp-step-authorization-proof --bin semctx semantic_slice::verify::authored_attestation::
       - name: Compare native continuation tools and ordinary SQL v2 without Bun on their PATH
         if: runner.os == 'Linux'
         run: |

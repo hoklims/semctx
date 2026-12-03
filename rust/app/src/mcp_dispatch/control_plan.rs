@@ -31,8 +31,16 @@ pub(crate) fn report(root: &Path, arguments: &Value) -> Option<Value> {
         return None;
     }
     let observed = crate::semantic_slice::verify::planning_observation(root)?;
+    project_observed_plan(observed, arguments["changeId"].as_str()?, target)
+}
+
+fn project_observed_plan(
+    observed: crate::semantic_slice::verify::PlanningObservation,
+    change_id: &str,
+    target: Value,
+) -> Option<Value> {
     let id = observed.change_id;
-    if arguments["changeId"] != id {
+    if change_id != id {
         return Some(json!({"readinessError":"INVALID_TASK_INPUT"}));
     }
     let mut status = observed.status;
@@ -124,6 +132,49 @@ pub(crate) fn report(root: &Path, arguments: &Value) -> Option<Value> {
         plan["outstandingObligations"] = json!(obligations);
     }
     Some(json!({"schemaVersion":1,"plan":plan,"freshnessSeal":seal,"freshnessStatus":status}))
+}
+
+#[cfg(all(unix, feature = "unix-mcp-step-authorization-proof"))]
+pub(super) fn observe_attested_plan(
+    root: &Path,
+    plan: &Value,
+) -> Option<crate::index_read::ControlAttestationSqlObservation> {
+    let target = super::control_architecture::target(&plan["target"])?;
+    if target["elements"] != json!([]) || target["relations"] != json!([]) {
+        return None;
+    }
+    let (observed, attestation) =
+        crate::semantic_slice::verify::authored_attestation::observe(root)?;
+    let commit = format!(
+        "git:{}",
+        attestation.status["freshnessSeal"]["indexedHeadCommit"].as_str()?
+    );
+    let canonical = project_observed_plan(observed, plan["changeId"].as_str()?, target)?;
+    if canonical["plan"] != *plan || canonical["plan"]["planningCommit"] != commit {
+        return None;
+    }
+    let proof = super::control_attestation_sql::bound_static_singleton(
+        &attestation,
+        "baseline_captured",
+        &commit,
+    )??;
+    if proof["subject"] != plan["changeId"] {
+        return None;
+    }
+    Some(attestation)
+}
+
+#[cfg(all(test, unix, feature = "unix-mcp-step-authorization-proof"))]
+#[test]
+fn a_plan_claim_without_an_observed_authored_repository_does_not_compose() {
+    let root = tempfile::tempdir().unwrap();
+    let plan = json!({
+        "changeId":"change.fixture", "target":{
+            "id":"target:fixture","commit":"git:fixture","capturedAt":"2026-07-23T12:00:00.000Z",
+            "elements":[],"relations":[]
+        }
+    });
+    assert!(observe_attested_plan(root.path(), &plan).is_none());
 }
 
 fn empty_delta(delta: &Value) -> bool {

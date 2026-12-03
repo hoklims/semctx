@@ -6,28 +6,32 @@ import { Database } from "bun:sqlite";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { CONTROL_ATTESTATION_INDEX_META_KEY, indexRepository } from "@semantic-context/app-services";
+import { CONTROL_ATTESTATION_INDEX_META_KEY, indexRepository, loadControlState, planControlMigration } from "@semantic-context/app-services";
 import { ControlQueryEnvelopeV1Schema, computeAttestationSetHash, computeCanonicalProofAttestationDigest } from "@semantic-context/control-model";
 import { initWorkspace, openReader, openStore } from "@semantic-context/repository-store";
 
 const [binary, featureOff, proofMode] = process.argv.slice(2);
-assert(binary && featureOff && (proofMode === undefined || proofMode === "--deletion"));
+const seedOnly = binary === "--seed-step";
+assert(binary && featureOff && (proofMode === undefined || proofMode === "--deletion" || proofMode === "--step"));
+assert(!seedOnly || (proofMode === undefined && readdirSync(featureOff).length === 0));
 assert.equal(Bun.version, "1.4.3");
 const deletion = proofMode === "--deletion";
-const alias = deletion ? "control_authorize_deletion" : "control_authorize_transition";
+const stepMode = seedOnly || proofMode === "--step";
+const alias = deletion ? "control_authorize_deletion" : stepMode ? "control_authorize_step" : "control_authorize_transition";
 const obligation = deletion ? "replacement_present" : "baseline_captured";
-const transitionFields = deletion ? {} : {
+const transitionFields = deletion || stepMode ? {} : {
   fromState: "OBSERVED", toState: "MODELED", risk: "R0",
   proofObligations: [obligation], changesL4Invariant: false,
 };
 const source = resolve(import.meta.dir, "../src/index.ts");
+const cli = resolve(import.meta.dir, "../../../apps/cli/src/index.ts");
 const git = Bun.which("git");
 assert(git);
 const path = dirname(git);
 assert.equal(Bun.which("bun", { PATH: path }), null);
-const scratch = realpathSync.native(mkdtempSync(join(tmpdir(), "semctx-control-authorization-mcp-")));
+const scratch = realpathSync.native(seedOnly ? featureOff : mkdtempSync(join(tmpdir(), "semctx-control-authorization-mcp-")));
 const gitConfig = join(scratch, "empty git config");
-writeFileSync(gitConfig, "");
+writeFileSync(gitConfig, "", { flag: "wx" });
 const env = { PATH: path, NO_COLOR: "1", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: gitConfig,
   GIT_OPTIONAL_LOCKS: "0", BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0" };
 
@@ -38,6 +42,11 @@ function checkedGit(root: string, ...args: string[]) {
   return result.stdout.toString().trim();
 }
 
+function checkedCli(root: string, ...args: string[]) {
+  const result = Bun.spawnSync([process.execPath, cli, ...args], { cwd: root, env, stdout: "pipe", stderr: "pipe" });
+  assert.equal(result.exitCode, 0, result.stderr.toString());
+}
+
 function fixture(name: string, evidenceObligation: typeof obligation = obligation) {
   const root = join(scratch, name);
   mkdirSync(root);
@@ -46,12 +55,32 @@ function fixture(name: string, evidenceObligation: typeof obligation = obligatio
   checkedGit(root, "init", "-q");
   checkedGit(root, "config", "core.autocrlf", "false");
   checkedGit(root, "config", "maintenance.auto", "false");
-  initWorkspace(root);
+  if (stepMode) {
+    checkedGit(root, "add", "-f", ".gitignore", "schema.sql");
+    checkedGit(root, "commit", "-qm", "Synthetic SQL");
+    checkedCli(root, "setup", "--json");
+    writeFileSync(join(root, ".semctx/semantic/evidence.sem"),
+      "evidence evidence.synthetic.account\n  statement: Fixture verifies identity\n  status: tested\n");
+    checkedCli(root, "change", "open", "synthetic", "--statement", "Account identity",
+      "--requires", "evidence.synthetic.account", "--json");
+    checkedGit(root, "add", "-f", ".semctx/semantic");
+  } else {
+    initWorkspace(root);
+  }
   checkedGit(root, "add", "-f", ".gitignore", ".semctx/config.json", "schema.sql");
-  checkedGit(root, "commit", "-qm", "Synthetic SQL");
+  checkedGit(root, "commit", "-qm", "Synthetic control inputs");
   const commit = "git:" + checkedGit(root, "rev-parse", "HEAD");
   const indexedAt = "2026-07-19T00:00:00.000Z";
   indexRepository(root, indexedAt);
+  const target = stepMode ? {
+    ...loadControlState(root).snapshot, id: "target:synthetic", capturedAt: "2026-07-23T12:00:00.000Z",
+  } : undefined;
+  const getPlan = () => target && planControlMigration(root, { changeId: "change.synthetic", target }).plan;
+  const plan = getPlan();
+  if (stepMode) {
+    assert.equal(plan?.status, "READY");
+    assert.equal(plan?.steps.length, 8);
+  }
   const reader = openReader(root);
   const evidence = reader.loadEvidence().find(entry => entry.sourceKind === "code");
   reader.close();
@@ -69,7 +98,8 @@ function fixture(name: string, evidenceObligation: typeof obligation = obligatio
   }));
   writer.close();
   indexRepository(root, indexedAt);
-  return { root, commit, attestationRef: proof.id };
+  assert.deepEqual(getPlan(), plan);
+  return { root, commit, attestationRef: proof.id, plan };
 }
 
 function snapshot(root: string): Array<[string, string]> {
@@ -95,6 +125,11 @@ function rewriteFixtureBinding(root: string, variant: "legacy" | "mismatched") {
     }
     store.run("UPDATE meta SET value = ? WHERE key = ?", [JSON.stringify(value), key]);
   } finally { store.close(); }
+}
+
+if (seedOnly) {
+  fixture("bound v2 index");
+  process.exit(0);
 }
 
 try {
@@ -132,7 +167,7 @@ try {
       [mismatched, [[{}, "ATTESTATION_UNBOUND"]]],
       [stale, [[{}, "INDEX_STALE"]]],
     ] as const) {
-      const { root, commit, attestationRef } = fixtureInputs;
+      const { root, commit, attestationRef, plan } = fixtureInputs;
       const before = snapshot(scratch);
       const bun = await connect(process.execPath, [source], root);
       const native = await connect(resolve(binary), ["--semctx-mcp-native-preview"], root);
@@ -143,19 +178,32 @@ try {
           const index = offered.findIndex(tool => tool.name === alias);
           assert(index >= 0);
           assert.deepEqual(offered[index], reference.find(tool => tool.name === alias));
-          assert.equal(offered[index + 1]?.name, "semctx_control_plan");
+          if (stepMode) {
+            assert.equal(offered[index - 1]?.name, "control_authorize_transition");
+            const deletionEnabled = offered.some(tool => tool.name === "control_authorize_deletion");
+            if (deletionEnabled) assert.equal(offered[index + 1]?.name, "control_authorize_deletion");
+            assert.equal(offered[index + (deletionEnabled ? 2 : 1)]?.name, "semctx_control_plan");
+          } else {
+            assert.equal(offered[index + 1]?.name, "semctx_control_plan");
+          }
           assert.equal(offered.filter(tool => tool.name === alias).length, 1);
-          assert.equal(offered.some(tool => tool.name === "control_authorize_step"), false);
-          if (!deletion) assert.equal(offered.some(tool => tool.name === "control_authorize_deletion"), false);
+          if (!stepMode) assert.equal(offered.some(tool => tool.name === "control_authorize_step"), false);
+          if (!deletion && !stepMode) assert.equal(offered.some(tool => tool.name === "control_authorize_deletion"), false);
           const disabled = await connect(resolve(featureOff), ["--semctx-mcp-native-preview"], root);
           try {
             assert.equal((await disabled.listTools()).tools.some(tool => tool.name === alias), false);
             await assert.rejects(disabled.callTool({ name: alias, arguments: {} }), new RegExp(`Tool ${alias} not found`, "u"));
           } finally { await disabled.close(); }
         }
+        const evaluatedAt = "2026-07-23T12:00:00.000Z";
+        const executionState = plan && {
+          schemaVersion: 1, planId: plan.id, planningCommit: plan.planningCommit,
+          currentState: "OBSERVED", recordedAt: evaluatedAt, completedSteps: [],
+        };
+        const firstStep = plan?.steps[0];
         const request = {
           repositoryRoot: root, ...transitionFields,
-          subject: "change.synthetic", planningCommit: commit, evaluatedAt: "2026-07-23T12:00:00.000Z",
+          evaluatedAt, ...(plan ? { plan, step: firstStep, executionState } : { subject: "change.synthetic", planningCommit: commit }),
           attestationRequests: [{ schemaVersion: 1, attestationRef }],
         };
         if (fixtureInputs === fresh) {
@@ -167,7 +215,7 @@ try {
             const unsupported = await unsupportedClient.callTool({ name: alias, arguments: unsupportedProof ? {
               ...request, repositoryRoot: unsupportedRoot, planningCommit: unsupportedProof.commit,
               attestationRequests: [{ schemaVersion: 1, attestationRef: unsupportedProof.attestationRef }],
-            } : { ...request, risk: "R1" } });
+            } : firstStep ? { ...request, step: plan?.steps[1] } : { ...request, risk: "R1" } });
             assert.equal(unsupported.isError, true);
             assert.match(JSON.stringify(unsupported), /UNSUPPORTED/u);
             assert.deepEqual(snapshot(scratch), before);
@@ -175,7 +223,25 @@ try {
             if (unsupportedClient !== native) await unsupportedClient.close();
           }
         }
-        for (const [override, marker] of variants) {
+        if (stepMode && fixtureInputs !== fresh) {
+          const unsupported = await native.callTool({ name: alias, arguments: request });
+          assert.equal(unsupported.isError, true);
+          assert.match(JSON.stringify(unsupported), /UNSUPPORTED/u);
+          assert.deepEqual(snapshot(scratch), before);
+          continue;
+        }
+        const profileCases = firstStep && plan && executionState ? [
+          [{ executionState: { ...executionState, planningCommit: "git:duplicate" } }, "PLANNING_COMMIT_MISMATCH"],
+          [{ executionState: { ...executionState, planId: "unrelated" } }, "execution_plan_mismatch"],
+          [{ executionState: { ...executionState, recordedAt: "2026-07-23T12:00:00.001Z" } }, "execution_state_stale"],
+          [{ executionState: { ...executionState, currentState: "MODELED" } }, "execution_state_invalid"],
+          [{ step: { ...firstStep, title: "Different valid title" } }, "step_invalid"],
+          [{ step: { ...firstStep, risk: "R3" } }, "INVALID_ARGUMENTS"],
+          [{ plan: { ...plan, steps: [firstStep] } }, "INVALID_ARGUMENTS"],
+        ] as const : [];
+        for (const [override, marker] of [...variants, ...profileCases]) {
+          if (stepMode && "planningCommit" in override) continue;
+          if (stepMode && "subject" in override) continue;
           const call = { ...request, ...override };
           const expected = await bun.callTool({ name: alias, arguments: call });
           assert.match(JSON.stringify(expected), new RegExp(marker, "u"));

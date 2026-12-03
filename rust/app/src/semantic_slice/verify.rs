@@ -187,38 +187,7 @@ impl AuthoredSqlBinding {
             BaselineScope::Missing if baseline_missing(root) => (),
             _ => return None,
         }
-        let git =
-            semctx_verification_state_native::capture_recordable_git_observation(root).ok()?;
-        if !git.1.is_empty() {
-            return None;
-        }
-        let head = git.0["headCommit"].as_str()?;
-        for document in versioned["changes"]
-            .as_array()?
-            .iter()
-            .chain(versioned["nodes"].as_array()?)
-        {
-            let name = document["sourceRefs"][0]["file"].as_str()?;
-            let (_, source) = inputs.versioned.iter().find(|(path, _)| path == name)?;
-            require_committed_source(root, head, name, source)?;
-        }
-
-        let capture = semctx_sql_index::capture(root).ok()?;
-        let ConfigProjection::Parsed(default) = project_config(include_str!(
-            "../../../../packages/core/src/config-defaults-v1.json"
-        )) else {
-            return None;
-        };
-        let mut config = capture["config"].clone();
-        config.as_object_mut()?.shift_remove("repositoryRoot");
-        if config != default.into_json()
-            || !capture["files"]
-                .as_array()?
-                .iter()
-                .all(|file| string(file, "relPath").ends_with(".sql"))
-        {
-            return None;
-        }
+        let (git, capture) = capture_authored_sql_inputs(root, inputs, versioned)?;
         let snapshot = semctx_index_snapshot::read_checkpointed_index_health_snapshot(root).ok()?;
         let control: Value =
             serde_json::from_str(snapshot.control_index_snapshot.as_deref()?).ok()?;
@@ -315,6 +284,48 @@ impl AuthoredSqlBinding {
             && self.baseline_still_matches(root)
     }
 }
+
+fn capture_authored_sql_inputs(
+    root: &Path,
+    inputs: &super::source_tree::ModelInputs,
+    versioned: &Value,
+) -> Option<((Value, Vec<u8>), Value)> {
+    let git = semctx_verification_state_native::capture_recordable_git_observation(root).ok()?;
+    if !git.1.is_empty() {
+        return None;
+    }
+    let head = git.0["headCommit"].as_str()?;
+    for document in versioned["changes"]
+        .as_array()?
+        .iter()
+        .chain(versioned["nodes"].as_array()?)
+    {
+        let name = document["sourceRefs"][0]["file"].as_str()?;
+        let (_, source) = inputs.versioned.iter().find(|(path, _)| path == name)?;
+        require_committed_source(root, head, name, source)?;
+    }
+
+    let capture = semctx_sql_index::capture(root).ok()?;
+    let ConfigProjection::Parsed(default) = project_config(include_str!(
+        "../../../../packages/core/src/config-defaults-v1.json"
+    )) else {
+        return None;
+    };
+    let mut config = capture["config"].clone();
+    config.as_object_mut()?.shift_remove("repositoryRoot");
+    if config != default.into_json()
+        || !capture["files"]
+            .as_array()?
+            .iter()
+            .all(|file| string(file, "relPath").ends_with(".sql"))
+    {
+        return None;
+    }
+    Some((git, capture))
+}
+
+#[cfg(all(unix, feature = "unix-mcp-step-authorization-proof"))]
+pub(crate) mod authored_attestation;
 
 fn baseline_missing(root: &Path) -> bool {
     root.join(".semctx/verification-state.json")
