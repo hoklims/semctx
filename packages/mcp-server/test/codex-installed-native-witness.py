@@ -421,7 +421,7 @@ def main(*, windows_offline_proxy=None):
     run(git, native_home, "-C", str(fixture), "add", "-f", ".gitignore", "schema.sql")
     run(git, native_home, "-C", str(fixture),
         "-c", "user.name=Semctx fixture", "-c", "user.email=fixture@example.test",
-        "commit", "-qm", "Ordinary SQL fixture")
+        "-c", "maintenance.auto=false", "commit", "-qm", "Ordinary SQL fixture")
 
     def snapshot():
         return {

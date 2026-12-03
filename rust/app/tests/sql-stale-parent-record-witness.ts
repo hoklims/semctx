@@ -68,13 +68,14 @@ try {
   copyFileSync(join(src, "rust/app-cases/status-configured-but-unindexed.in/fixture-repo/.semctx/config.json"), join(workspace, "config.json"));
   writeFileSync(ignore, ".semctx/\n");
   writeFileSync(sql, "CREATE TABLE account (id integer);\n");
-  invokeGit("init", "-qb", "main");
+  invokeGit("init", "-qb", "main", "--template=");
+  mkdirSync(join(root, ".git", "hooks"));
   invokeGit("config", "core.autocrlf", "false");
   invokeGit("config", "user.name", "Fixture");
   invokeGit("config", "user.email", "fixture@example.test");
   invokeGit("config", "commit.gpgsign", "false");
   invokeGit("add", "-f", "--", ".gitignore", "migrations/001.sql");
-  invokeGit("commit", "-qm", "fixture");
+  invokeGit("-c", "maintenance.auto=false", "commit", "-qm", "fixture");
   const old = invokeGit("rev-parse", "HEAD");
   const initialTime = environment.SEMCTX_FIXTURE_CAPTURED_AT;
   run(legacy("index", "--json"), 0);
@@ -84,7 +85,7 @@ try {
   const priorClock = z.object({ recordedAt: z.literal(environment.SEMCTX_FIXTURE_CAPTURED_AT) })
     .parse(JSON.parse(oldState.toString()));
   assert.notEqual(priorClock.recordedAt, initialTime);
-  invokeGit("commit", "--allow-empty", "-qm", "move HEAD only");
+  invokeGit("-c", "maintenance.auto=false", "commit", "--allow-empty", "-qm", "move HEAD only");
   const head = invokeGit("rev-parse", "HEAD");
   assert.notEqual(head, old);
   assert.equal(invokeGit("rev-parse", "HEAD^{tree}"), invokeGit("rev-parse", "HEAD^1^{tree}"));
@@ -127,7 +128,7 @@ try {
   writeFileSync(state, oldState);
   writeFileSync(ignore, ".semctx/\n# source tree changed\n");
   invokeGit("add", "--", ".gitignore");
-  invokeGit("commit", "-qm", "different tree parent");
+  invokeGit("-c", "maintenance.auto=false", "commit", "-qm", "different tree parent");
   writeFileSync(sql, "CREATE TABLE account (id integer, label text);\n");
   const otherTree = observedFiles(root);
   const refused = run([native, ...recovery, "--json"], 2);

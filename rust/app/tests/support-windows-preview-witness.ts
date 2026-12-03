@@ -90,7 +90,7 @@ try {
   run(git, ["config", "core.autocrlf", "false"]);
   run(git, ["add", "-f", ".gitignore", "first.sql"]);
   run(git, ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
-    "-c", "commit.gpgsign=false", "commit", "-qm", "ordinary SQL"]);
+    "-c", "commit.gpgsign=false", "-c", "maintenance.auto=false", "commit", "-qm", "ordinary SQL"]);
   run(native, ["index", "--record", "--json"]);
   compare(requested, "INDEX_COVERAGE_PARTIAL", "healthy");
   const output = join(scratch, "result.json");

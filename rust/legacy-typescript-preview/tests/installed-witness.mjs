@@ -100,7 +100,7 @@ console.log(JSON.stringify(evaluateCapturedPlaneA(sidecar, workspaceProjection, 
     for (const [file, text] of Object.entries(files)) writeFileSync(join(folder,file),text);
     run([git,"init","-q"],folder);
     run([git,"add","-f","--",...Object.keys(files)],folder);
-    run([git,"-c","user.name=Fixture","-c","user.email=fixture@example.test","commit","-qm","fixture"],folder);
+    run([git,"-c","maintenance.auto=false","-c","user.name=Fixture","-c","user.email=fixture@example.test","commit","-qm","fixture"],folder);
     assert.equal(run([git,"status","--porcelain"],folder).out,"");
     return folder;
   }
