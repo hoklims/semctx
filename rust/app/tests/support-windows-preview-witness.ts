@@ -98,7 +98,8 @@ try {
   assert.equal(positive.stderr, "");
   assert.equal(readFileSync(output, "utf8"), positive.stdout);
   const incumbent = run(native, ["support", "--output", output], 1);
-  assert.equal(incumbent.stdout, "");
+  assert.deepEqual(incumbent, run(process.execPath, [cli, "support", "--output", output], 1));
+  assert.deepEqual(JSON.parse(incumbent.stdout), { path: output });
   assert.match(incumbent.stderr, /refusing to overwrite an existing file/u);
   assert.equal(readFileSync(output, "utf8"), positive.stdout);
 
@@ -107,8 +108,10 @@ try {
   const workspaceBefore = inventory(root);
   const linkedRoot = run(native, ["support", "--root", linked], 2);
   assert.equal(linkedRoot.stdout, "");
-  const linkedOutput = run(native, ["support", "--output", join(linked, "other.json")], 1);
-  assert.equal(linkedOutput.stdout, "");
+  const linkedPath = join(linked, "other.json");
+  const linkedOutput = run(native, ["support", "--output", linkedPath], 1);
+  assert.deepEqual(linkedOutput, run(process.execPath, [cli, "support", "--output", linkedPath], 1));
+  assert.deepEqual(JSON.parse(linkedOutput.stdout), { path: linkedPath });
   assert.match(linkedOutput.stderr, /refusing to write through an existing symlink/u);
   assert.deepEqual(inventory(root), workspaceBefore);
   console.log("Windows support v2: missing, configured, corrupt, sealed SQL, new output and junction refusal");
