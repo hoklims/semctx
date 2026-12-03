@@ -182,14 +182,13 @@ mod platform {
             return Err(unsupported_path());
         }
         let parent = target.parent().ok_or_else(unsupported_path)?;
-        let name = target.file_name().ok_or_else(unsupported_path)?;
+        target.file_name().ok_or_else(unsupported_path)?;
         let mut ancestors: Vec<_> = parent.ancestors().collect();
         ancestors.reverse();
-        let anchors = ancestors
+        let _anchors = ancestors
             .into_iter()
             .map(open_directory)
             .collect::<Result<Vec<_>, _>>()?;
-        let directory = anchors.last().ok_or_else(unsupported_path)?;
         no_existing_entry(target)?;
 
         let file = tempfile::Builder::new()
@@ -215,7 +214,7 @@ mod platform {
             stage.file.write_all(contents)?;
             stage.file.as_file().sync_all()?;
             no_existing_entry(target)?;
-            rename_for_first_report(stage.file.as_file(), directory, name)?;
+            rename_for_first_report(stage.file.as_file(), target)?;
             stage.published = true;
             return Ok(());
         }
@@ -233,18 +232,14 @@ mod platform {
     }
 
     #[cfg(feature = "windows-support-preview")]
-    fn rename_for_first_report(
-        file: &File,
-        directory: &File,
-        name: &std::ffi::OsStr,
-    ) -> io::Result<()> {
+    fn rename_for_first_report(file: &File, target: &Path) -> io::Result<()> {
         use std::mem::{offset_of, size_of};
         use std::os::windows::{ffi::OsStrExt, io::AsRawHandle};
         use windows_sys::Win32::Storage::FileSystem::{
             FILE_RENAME_INFO, FileRenameInfoEx, SetFileInformationByHandle,
         };
 
-        let wide: Vec<u16> = name.encode_wide().chain([0]).collect();
+        let wide: Vec<u16> = target.as_os_str().encode_wide().chain([0]).collect();
         let name_bytes =
             u32::try_from((wide.len() - 1) * size_of::<u16>()).map_err(io::Error::other)?;
         let name_offset = offset_of!(FILE_RENAME_INFO, FileName);
@@ -253,10 +248,9 @@ mod platform {
         let mut buffer = vec![0usize; count.div_ceil(size_of::<usize>())];
         let storage = buffer.as_mut_ptr().cast::<u8>();
         let info = storage.cast::<FILE_RENAME_INFO>();
-        // FileRenameInfoEx resolves a relative leaf against RootDirectory. Zero flags forbid replacement.
         let result = unsafe {
             (*info).Anonymous.Flags = 0;
-            (*info).RootDirectory = directory.as_raw_handle();
+            (*info).RootDirectory = std::ptr::null_mut();
             (*info).FileNameLength = name_bytes;
             std::ptr::copy_nonoverlapping(
                 wide.as_ptr(),
@@ -407,7 +401,7 @@ mod platform {
         #[test]
         fn rename_from_owned_handle_refuses_an_existing_leaf() {
             use super::{open_directory, rename_for_first_report};
-            use std::{ffi::OsStr, os::windows::fs::OpenOptionsExt};
+            use std::os::windows::fs::OpenOptionsExt;
             use windows_sys::Win32::Foundation::GENERIC_WRITE;
             use windows_sys::Win32::Storage::FileSystem::DELETE;
 
@@ -422,8 +416,9 @@ mod platform {
                 .create_new(true)
                 .open(&staged)
                 .unwrap();
-            let directory = open_directory(dir).unwrap();
-            assert!(rename_for_first_report(&file, &directory, OsStr::new("report.json")).is_err());
+            let _directory = open_directory(dir).unwrap();
+            let error = rename_for_first_report(&file, &existing).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::AlreadyExists, "{error:?}");
             assert_eq!(fs::read(&existing).unwrap(), b"incumbent");
             assert!(staged.exists());
         }
