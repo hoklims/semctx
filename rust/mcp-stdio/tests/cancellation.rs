@@ -116,3 +116,119 @@ fn active_call_receives_cancellation_and_never_replies_in_either_era() {
         );
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn in_flight_cancellation_orders_the_immutable_link_in_both_eras() {
+    use std::{fs, path::PathBuf};
+
+    struct Fixture(PathBuf);
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    for modern in [false, true] {
+        for cancel_before_publish in [true, false] {
+            let path = std::env::temp_dir().join(format!(
+                "semctx-cutoff-{}-{modern}-{cancel_before_publish}",
+                std::process::id(),
+            ));
+            fs::create_dir(&path).unwrap();
+            let directory = Fixture(path);
+            let temporary = directory.0.join("temporary");
+            let destination = directory.0.join("r1.target.json");
+            fs::write(&temporary, b"immutable proposal").unwrap();
+
+            let (reached_boundary, boundary_reached) = channel();
+            let (finished, wait_finished) = channel();
+            let meta = json!({
+                "io.modelcontextprotocol/protocolVersion":"2026-07-28",
+                "io.modelcontextprotocol/clientCapabilities":{}
+            });
+            let handshake = if modern {
+                json!({"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":meta}})
+            } else {
+                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{
+                    "protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"fixture","version":"1"}
+                }})
+            };
+            let args = if modern {
+                json!({"_meta":meta})
+            } else {
+                json!({})
+            };
+            let mut call_args = args.clone();
+            call_args["name"] = json!("cancel_witness");
+            let chunks = vec![
+                chunk(handshake, None),
+                chunk(
+                    json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":call_args}),
+                    None,
+                ),
+                chunk(
+                    json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":2,"reason":"fixture"}}),
+                    Some(boundary_reached),
+                ),
+                chunk(
+                    json!({"jsonrpc":"2.0","id":3,"method":"tools/list","params":args}),
+                    Some(wait_finished),
+                ),
+            ];
+            let mut output = Vec::new();
+            serve_cancellable(
+                BufReader::new(Chunks {
+                    chunks: chunks.into_iter(),
+                    active: Cursor::default(),
+                }),
+                &mut output,
+                Vec::new(),
+                "0.4.5",
+                &[json!({"name":"cancel_witness"})],
+                |_, _, token| {
+                    let wait_for_cancellation = || {
+                        let started_at = Instant::now();
+                        while !token.is_cancelled() {
+                            assert!(
+                                started_at.elapsed() < DEADLINE,
+                                "cancellation never arrived"
+                            );
+                            std::thread::park_timeout(Duration::from_millis(1));
+                        }
+                    };
+                    if cancel_before_publish {
+                        reached_boundary.send(()).unwrap();
+                        wait_for_cancellation();
+                    }
+                    let publication =
+                        token.publish_if_active(|| fs::hard_link(&temporary, &destination));
+                    if !cancel_before_publish {
+                        reached_boundary.send(()).unwrap();
+                        wait_for_cancellation();
+                    }
+                    fs::remove_file(&temporary).unwrap();
+                    finished.send(()).unwrap();
+                    assert_eq!(
+                        publication.transpose().unwrap().is_none(),
+                        cancel_before_publish
+                    );
+                    Some(json!({"content":[{"type":"text","text":"completed"}]}))
+                },
+            )
+            .expect("stdio exchange");
+            let ids = String::from_utf8(output)
+                .unwrap()
+                .lines()
+                .map(|line| serde_json::from_str::<Value>(line).unwrap()["id"].clone())
+                .collect::<Vec<_>>();
+            assert_eq!(ids, [json!(1), json!(3)]);
+            assert!(!temporary.exists());
+            if cancel_before_publish {
+                assert!(!destination.exists());
+            } else {
+                assert_eq!(fs::read(destination).unwrap(), b"immutable proposal");
+            }
+        }
+    }
+}

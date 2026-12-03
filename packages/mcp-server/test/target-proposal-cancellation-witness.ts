@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { indexRepository, loadControlState } from "@semantic-context/app-services";
@@ -10,7 +10,10 @@ const scratch = realpathSync.native(mkdtempSync(join(tmpdir(), "semctx-target-pr
 const root = join(scratch, "repository");
 assert.equal(Bun.version, "1.4.3");
 assert.ok(["legacy", "modern"].includes(era ?? ""));
-assert.ok(boundary === "before" || boundary === "after");
+const inFlight = boundary?.startsWith("during") === true;
+assert.ok(["before", "after", "during", "during-existing", "during-wal", "during-database", "unignored-stage"].includes(boundary ?? ""));
+const candidate = process.env["SEMCTX_TARGET_NATIVE"];
+assert.ok((!inFlight && boundary !== "unignored-stage") || candidate !== undefined);
 for (const name of Object.keys(process.env)) {
   if (/^(?:GIT$|GIT_|GCM_)/iu.test(name)) delete process.env[name];
 }
@@ -35,10 +38,13 @@ function seed() {
   };
   mkdirSync(join(root, "src"), { recursive: true });
   writeFileSync(join(root, "src/schema.sql"), "CREATE TABLE account (id integer);\n");
-  writeFileSync(join(root, ".gitignore"), ".semctx/*\n!.semctx/semantic/\n!.semctx/semantic/**\n!.semctx/config.json\n/.semctx/semantic/targets/\n");
+  const ignore = ".semctx/*\n!.semctx/semantic/\n!.semctx/semantic/**\n!.semctx/config.json\n/.semctx/semantic/targets/\n";
+  writeFileSync(join(root, ".gitignore"), ignore);
   run("init", "-qb", "main");
   run("config", "core.autocrlf", "false");
+  run("config", "core.excludesFile", gitConfig);
   initWorkspace(root);
+  if (boundary === "unignored-stage") appendFileSync(join(root, ".gitignore"), "!/.semctx/.semctx-target-*.tmp\n");
   run("add", "-f", ".gitignore", ".semctx/config.json", "src");
   run("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "workspace");
   assert.equal(run("status", "--porcelain", "--untracked-files=all"), "");
@@ -65,11 +71,43 @@ function contents(directory = root, prefix = ""): Map<string, string> {
 try {
   const git = seed();
   assert.equal(loadControlState(root).freshnessStatus.verdict, "FRESH");
+  if (boundary === "unignored-stage") {
+    const ignore = Bun.spawnSync(["git", "check-ignore", "-q", "--", ".semctx/.semctx-target-test.tmp/"], { cwd: root });
+    assert.equal(ignore.exitCode, 1, ignore.stdout.toString() + readFileSync(join(root, ".gitignore"), "utf8"));
+  }
+  if (boundary === "during-existing") mkdirSync(join(root, ".semctx/semantic/targets/target.account"), { recursive: true });
   const before = contents();
   const index = readFileSync(join(root, ".git/index"));
   const head = git("rev-parse", "HEAD");
-  const child = Bun.spawn([process.execPath, join(import.meta.dir, "../src/index.ts")], {
-    cwd: root, env: { ...process.env, SEMCTX_ROOT: root }, stdin: "pipe",
+  const ready = join(scratch, "git-revalidation-ready");
+  const release = join(scratch, "git-revalidation-release");
+  const env: typeof process.env = { ...process.env, SEMCTX_ROOT: root };
+  if (candidate !== undefined) {
+    const gitExecutable = Bun.which("git");
+    assert.ok(gitExecutable);
+    const gitOnly = join(scratch, "git-only");
+    mkdirSync(gitOnly);
+    if (inFlight) {
+      Object.assign(env, { SEMCTX_REAL_GIT: realpathSync.native(gitExecutable),
+        SEMCTX_REVALIDATION_READY: ready, SEMCTX_REVALIDATION_RELEASE: release });
+      writeFileSync(join(gitOnly, "git"), `#!/bin/sh
+for file in .semctx/.semctx-target-*.tmp; do
+  if [ -e "$file" ] && [ ! -e "$SEMCTX_REVALIDATION_READY" ]; then
+    : > "$SEMCTX_REVALIDATION_READY"
+    while [ ! -e "$SEMCTX_REVALIDATION_RELEASE" ]; do /bin/sleep 0.02; done
+  fi
+done
+exec "$SEMCTX_REAL_GIT" "$@"
+`, { mode: 0o755 });
+    } else symlinkSync(realpathSync.native(gitExecutable), join(gitOnly, "git"));
+    assert.equal(Bun.which("bun", { PATH: gitOnly }), null);
+    env.PATH = gitOnly;
+  }
+  const argv = candidate === undefined
+    ? [process.execPath, join(import.meta.dir, "../src/index.ts")]
+    : [candidate, "--semctx-mcp-native-preview"];
+  const child = Bun.spawn(argv, {
+    cwd: root, env, stdin: "pipe",
     stdout: "pipe", stderr: "ignore", signal: AbortSignal.timeout(10_000),
   });
   const reader = child.stdout.pipeThrough(new TextDecoderStream()).getReader();
@@ -117,6 +155,44 @@ try {
       published = contents();
       assert.deepEqual(JSON.parse(Buffer.from(published.get(artifactPath)!, "base64").toString("utf8")), value.artifact);
       await send(cancel, barrier);
+    } else if (inFlight) {
+      await send(call);
+      const started = performance.now();
+      while (!existsSync(ready)) {
+        assert.ok(performance.now() - started < 5_000, "Git never reached the staged proposal");
+        await Bun.sleep(10);
+      }
+      assert.equal(existsSync(join(root, artifactPath)), false);
+      assert.equal(readdirSync(join(root, ".semctx")).filter(name => name.startsWith(".semctx-target-")).length, 1);
+      if (boundary === "during-wal" || boundary === "during-database") {
+        const database = join(root, ".semctx/semctx.db");
+        const sidecar = database + "-wal";
+        const replacement = join(scratch, "replacement.db");
+        if (boundary === "during-wal") writeFileSync(sidecar, "");
+        else {
+          copyFileSync(database, replacement);
+          renameSync(replacement, database);
+        }
+        writeFileSync(release, "");
+        const refusal = await next();
+        assert.equal(refusal?.id, 2);
+        const result = refusal.result as {content: Array<{text: string}>};
+        assert.equal(JSON.parse(result.content[0]!.text).code, "IO_ERROR");
+        if (boundary === "during-wal") rmSync(sidecar);
+      } else {
+        await send(cancel, barrier);
+        const acknowledged = await next();
+        assert.equal(acknowledged?.id, 3);
+        writeFileSync(release, "");
+      }
+      await child.stdin.end();
+    } else if (boundary === "unignored-stage") {
+      await send(call);
+      const refusal = await next();
+      assert.equal(refusal?.id, 2);
+      const result = refusal.result as {content: Array<{text: string}>};
+      assert.equal(JSON.parse(result.content[0]!.text).code, "UNSUPPORTED");
+      await child.stdin.end();
     } else await send(call, cancel, barrier);
     const replies = [];
     for (let response = await next(); response !== undefined; response = await next()) {
@@ -129,12 +205,16 @@ try {
     assert.deepEqual(new Map([...after].filter(([path]) => before.has(path))), before);
     assert.deepEqual(readFileSync(join(root, ".git/index")), index);
     assert.equal(git("rev-parse", "HEAD"), head);
-    assert.deepEqual(replies, [3]);
+    assert.deepEqual(replies, inFlight || boundary === "unignored-stage" ? [] : [3]);
     assert.equal(git("status", "--porcelain", "--untracked-files=all"), "");
     if (boundary === "after") {
       assert.deepEqual(additions, [".semctx/semantic/", ".semctx/semantic/targets/", ".semctx/semantic/targets/target.account/", artifactPath]);
       assert.deepEqual(after, published);
     } else assert.deepEqual(additions, []);
     console.log(JSON.stringify({era,boundary,replies,additions}));
-  } finally { child.kill(); await child.exited; }
+  } finally {
+    if (inFlight && !existsSync(release)) writeFileSync(release, "");
+    child.kill();
+    await child.exited;
+  }
 } finally { rmSync(scratch, { recursive: true, force: true }); }

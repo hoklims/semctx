@@ -1,6 +1,5 @@
 use std::collections::HashMap;
 use std::io::{self, BufRead, Write};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -11,15 +10,25 @@ use crate::{Submission, ToolCalls, serve_messages, tool_reply, write_reply};
 
 const MAX_WAITING_CALLS: usize = 4;
 
-pub struct Cancellation(AtomicBool);
+pub struct Cancellation(Mutex<bool>);
 
 impl Cancellation {
     pub fn is_cancelled(&self) -> bool {
-        self.0.load(Ordering::Acquire)
+        *self.0.lock().unwrap_or_else(|error| error.into_inner())
+    }
+
+    pub fn publish_if_active<T>(&self, publish: impl FnOnce() -> T) -> Option<T> {
+        let cancelled = self.0.lock().unwrap_or_else(|error| error.into_inner());
+        if *cancelled {
+            return None;
+        }
+        let output = publish();
+        drop(cancelled);
+        Some(output)
     }
 
     fn cancel(&self) {
-        self.0.store(true, Ordering::Release);
+        *self.0.lock().unwrap_or_else(|error| error.into_inner()) = true;
     }
 }
 
@@ -48,7 +57,7 @@ impl ToolCalls for Queue<'_> {
         if pending.contains_key(&key) {
             return Submission::Busy;
         }
-        let cancellation = Arc::new(Cancellation(AtomicBool::new(false)));
+        let cancellation = Arc::new(Cancellation(Mutex::new(false)));
         let job = Job {
             id: id.clone(),
             modern,

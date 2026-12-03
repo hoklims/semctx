@@ -31,6 +31,7 @@ semctx-mcp-stdio = { path = "../mcp-stdio" }
 semctx-verification-state-native = { path = "../verification-state" }
 semctx-verify-diff = { path = "../verify-diff" }
 semantic-dsl-native = { path = "../semantic-dsl-native" }
+serde = { version = "=1.0.229", features = ["derive"], optional = true }
 serde_json = { version = "=1.0.151", features = ["preserve_order", "raw_value"] }
 sha2 = "=0.10.9"
 time = { version = "=0.3.47", features = ["formatting", "macros"] }
@@ -75,6 +76,7 @@ reconcile-diff-preview = []
 windows-reconcile-diff-preview = []
 windows-semantic-handoff-preview = []
 unix-mcp-change-open-proof = []
+unix-mcp-target-propose-proof = ["native-only", "dep:serde"]
 windows-change-verify-preview = []
 windows-control-architecture-preview = ["native-only"]
 windows-control-plan-preview = ["native-only"]

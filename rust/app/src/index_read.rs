@@ -1,3 +1,9 @@
+#[cfg(all(
+    any(target_os = "linux", target_os = "macos"),
+    feature = "unix-mcp-target-propose-proof"
+))]
+pub(crate) mod target_sql;
+
 use semctx_canonical::{canonical_json, digest_canonical};
 use semctx_cli_args::parse_args;
 use semctx_index_health_projection::project_index_health_data;
@@ -1044,6 +1050,26 @@ fn observe_setup_read_head(root: &Path) -> Result<Value, Failure> {
     Ok(json!({"headCommit": head}))
 }
 
+#[cfg(unix)]
+fn prepare_observed_sql(
+    root: &Path,
+    observed: &Value,
+    indexed: &IndexedInputs,
+    tool_version: &str,
+    model: Option<&semctx_index_publication::TargetSemanticRead>,
+) -> Result<semctx_sql_index::PreparedIndex, Failure> {
+    match model {
+        Some(model) => semctx_sql_index::reconstruct_authored_clean_index(
+            root,
+            observed,
+            &indexed.captured_at,
+            tool_version,
+            &model.normalized_model(),
+        ),
+        None => semctx_sql_index::prepare_index(root, observed, &indexed.captured_at, tool_version),
+    }
+}
+
 fn assess_sql(root: &Path, tool_version: &str) -> Result<(Value, Value), Failure> {
     let verified = semctx_verification_state_native::capture_recordable_git_observation(root)?;
     let observed = semctx_sql_index::capture(root)?;
@@ -1053,18 +1079,13 @@ fn assess_sql(root: &Path, tool_version: &str) -> Result<(Value, Value), Failure
     #[cfg(unix)]
     let target_model = semctx_index_publication::TargetSemanticRead::observe(root).ok();
     #[cfg(unix)]
-    let expected = match &target_model {
-        Some(observed_model) => semctx_sql_index::reconstruct_authored_clean_index(
-            root,
-            &observed,
-            &indexed.captured_at,
-            tool_version,
-            &observed_model.normalized_model(),
-        )?,
-        None => {
-            semctx_sql_index::prepare_index(root, &observed, &indexed.captured_at, tool_version)?
-        }
-    };
+    let expected = prepare_observed_sql(
+        root,
+        &observed,
+        &indexed,
+        tool_version,
+        target_model.as_ref(),
+    )?;
     #[cfg(not(unix))]
     let expected =
         semctx_sql_index::prepare_index(root, &observed, &indexed.captured_at, tool_version)?;

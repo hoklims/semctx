@@ -27,6 +27,11 @@ pub(crate) mod control_impact;
 pub(crate) mod control_plan;
 pub(crate) mod control_trace;
 pub(crate) mod control_traversal;
+#[cfg(all(
+    any(target_os = "linux", target_os = "macos"),
+    feature = "unix-mcp-target-propose-proof"
+))]
+mod target_propose;
 
 use semctx_mcp_root::{RepositoryRootResolver, RootError, optional_process_root};
 use semctx_mcp_stdio::Cancellation;
@@ -88,6 +93,17 @@ fn serve_stdio() -> io::Result<()> {
         ))?);
         catalogue
     };
+    #[cfg(all(
+        any(target_os = "linux", target_os = "macos"),
+        feature = "unix-mcp-target-propose-proof"
+    ))]
+    let catalogue = {
+        let mut catalogue = catalogue;
+        catalogue.push(serde_json::from_str(include_str!(
+            "mcp_dispatch/target_propose_tool.json"
+        ))?);
+        catalogue
+    };
     let mut diagnostics = io::stderr();
     match optional_process_root(process_root.as_deref()) {
         Some(root) => writeln!(diagnostics, "semctx MCP server ready (root: {root})")?,
@@ -104,6 +120,17 @@ fn serve_stdio() -> io::Result<()> {
         env!("SEMCTX_CLI_VERSION"),
         &catalogue,
         |name, arguments, cancellation| {
+            #[cfg(all(
+                any(target_os = "linux", target_os = "macos"),
+                feature = "unix-mcp-target-propose-proof"
+            ))]
+            if name == "semctx_control_target_propose" {
+                return Some(target_propose::call(
+                    &mut resolver,
+                    &arguments,
+                    cancellation,
+                ));
+            }
             let operation = match name {
                 "semctx_control_status" => Tool::ControlStatus,
                 "semctx_control_agent_lifecycle" => Tool::AgentLifecycle,

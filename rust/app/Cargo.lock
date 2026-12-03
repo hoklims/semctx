@@ -1048,6 +1048,7 @@ dependencies = [
  "semctx-sql-index",
  "semctx-verification-state-native",
  "semctx-verify-diff",
+ "serde",
  "serde_json",
  "sha2",
  "tempfile",
