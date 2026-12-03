@@ -129,7 +129,7 @@ impl FirstIndexWorkspace {
                 &staging,
                 database_name,
                 OFlags::CREATE | OFlags::EXCL | OFlags::WRONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
-                Mode::RUSR | Mode::WUSR | Mode::RGRP | Mode::WGRP | Mode::ROTH | Mode::WOTH,
+                Mode::RUSR | Mode::WUSR | Mode::RGRP | Mode::ROTH,
             );
             let result = (|| {
                 let file = file?;
