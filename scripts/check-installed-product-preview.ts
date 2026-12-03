@@ -3,21 +3,20 @@ import { lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
-import { fileDigest, productReceiptSchema, productSource } from "./native-product-preview";
+import { fileDigest, productPreviewPlatform, productReceiptSchema, productSource, requireProductPreviewHost } from "./native-product-preview";
 import { z } from "../packages/core/node_modules/zod";
 
 const [builtPath, consumerPath, checkoutPath, ...extra] = process.argv.slice(2);
 assert(builtPath && consumerPath && checkoutPath && extra.length === 0,
   "expected <built native product preview directory> <offline npm consumer> <pinned sort-array-objects checkout>");
-assert.equal(Bun.version, "1.4.3");
-assert.equal(process.platform + "-" + process.arch, "darwin-arm64");
+const platform = productPreviewPlatform();
 const root = resolve(import.meta.dir, "..");
 const built = realpathSync(builtPath);
 const consumer = realpathSync(consumerPath);
 const checkout = realpathSync(checkoutPath);
 
 const manifestSchema = z.object({
-  name: z.literal("semctx-native-preview-darwin-arm64"),
+  name: z.literal("semctx-native-preview-" + platform),
   version: z.string().regex(/^[0-9A-Za-z.+-]+$/u),
   semctxProductPreview: productReceiptSchema,
 });
@@ -28,6 +27,7 @@ const packSchema = z.tuple([z.object({filename: z.string(), name: z.string(), ve
 const json = (path: string): unknown => JSON.parse(readFileSync(path, "utf8"));
 const builtManifest = readFileSync(join(built, "package.json"));
 const {name, version, semctxProductPreview: receipt} = manifestSchema.parse(JSON.parse(builtManifest.toString()));
+requireProductPreviewHost(receipt.target);
 const source = productSource(root);
 assert.equal(receipt.head, source.head);
 assert.equal(receipt.cargoLockSha256, source.cargoLockSha256);

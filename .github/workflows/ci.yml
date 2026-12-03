@@ -878,6 +878,117 @@ jobs:
           bun scripts/check-installed-product-preview.ts "$preview" "$consumer" "$RUNNER_TEMP/semctx-product-public-ts"
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
 
+  native-product-preview-linux-arm64:
+    name: Optional installed native product preview (Debian 12 ARM64)
+    if: github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'native-product-preview-smoke')
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    env:
+      EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.EXPECTED_HEAD }}
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.3
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22.12.0"
+          architecture: arm64
+          package-manager-cache: false
+      - name: Provision pinned inputs and replay without network on Debian 12
+        run: |
+          set -euo pipefail
+          test "$RUNNER_OS/$RUNNER_ARCH" = Linux/ARM64
+          test "$(uname -m)" = aarch64
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          state=$(mktemp -d "$RUNNER_TEMP/semctx-product-bookworm.XXXXXX")
+          image=rust@sha256:6258907abe69656e41cd992e0b705cdcfabcbbe3db374f92ed2d47121282d4a1
+          cmake_image=quay.io/pypa/manylinux2014_aarch64@sha256:d89ab181c09f5a25372e3c4afa0e2d08e17f0a9feb5d94d94194b5fd9f5dcace
+          docker pull "$image"
+          cmake_container=$(docker create "$cmake_image")
+          trap 'docker rm "$cmake_container" >/dev/null' EXIT
+          docker cp "$cmake_container:/opt/_internal/pipx/venvs/cmake/lib/python3.14/site-packages/cmake/data" "$state/cmake"
+          node_root=$(dirname "$(dirname "$(realpath "$(command -v node)")")")
+          bun_path=$(realpath "$(command -v bun)")
+          mkdir "$state/registry" "$state/cargo-git" "$state/tmp"
+          fixture="$state/sort-array-objects"
+          head=03eb2100fc59b8f6e57c7e8f205a19a0634a3708
+          tree=0d6294653ea793f5d1e047f56ed0e62ded0e80a5
+          git -c maintenance.auto=false init --quiet --template= "$fixture"
+          git -C "$fixture" config maintenance.auto false
+          GIT_ALLOW_PROTOCOL=https git -C "$fixture" -c transfer.fsckObjects=true fetch --no-tags https://github.com/SanichKotikov/sort-array-objects.git "$head"
+          git -C "$fixture" -c core.autocrlf=false checkout --quiet --detach FETCH_HEAD
+          test "$(git -C "$fixture" rev-parse HEAD)" = "$head"
+          test "$(git -C "$fixture" rev-parse 'HEAD^{tree}')" = "$tree"
+          test ! -e "$fixture/.git/objects/info/alternates"
+          test -z "$(git -C "$fixture" status --porcelain)"
+          verify=(
+            --rm --platform linux/arm64
+            --mount "type=bind,source=$GITHUB_WORKSPACE,target=/source"
+            --mount "type=bind,source=$state,target=/proof"
+            --mount "type=bind,source=$state/registry,target=/usr/local/cargo/registry"
+            --mount "type=bind,source=$state/cargo-git,target=/usr/local/cargo/git"
+            --mount "type=bind,source=$node_root,target=/opt/product-node,readonly"
+            --mount "type=bind,source=$bun_path,target=/usr/local/bin/bun,readonly"
+            --workdir /source
+            --env EXPECTED_HEAD
+            --env PATH=/opt/product-node/bin:/proof/cmake/bin:/usr/local/cargo/bin:/usr/local/bin:/usr/bin:/bin
+          )
+          docker run -i "${verify[@]}" "$image" bash -se <<'PROVISION'
+          set -euo pipefail
+          test "$(uname -m)" = aarch64
+          . /etc/os-release
+          test "$ID:$VERSION_ID" = debian:12
+          test "$(getconf GNU_LIBC_VERSION)" = 'glibc 2.36'
+          git config --global --add safe.directory /source
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          sha256sum --check <<'PINS'
+          f220994a9cd62983cdf538dc638dbc29c7e600fecd3c79828a4bd81ab34e19bf  /opt/product-node/bin/node
+          8e5f6f3429f8cdbe693cdc29904e9d5a7b127a494bd15c804bd54c7403bfcbe7  /opt/product-node/lib/node_modules/npm/bin/npm-cli.js
+          7bae5c00361a0788c66f63d478c2f7fcfd97a36ff2d8146f5c9a1a1be3f06d18  /proof/cmake/bin/cmake
+          029ece746ac9f970c76d8f48bdd1b1d0c52f3636b74d19f546f5e7c1165c0abe  /usr/local/bin/bun
+          PINS
+          test "$(node --version)" = v22.12.0
+          test "$(npm --version)" = 10.9.0
+          test "$(bun --version)" = 1.4.3
+          rustc +1.95.0 -vV | grep -Fx 'host: aarch64-unknown-linux-gnu'
+          cmake --version
+          bun install --frozen-lockfile --ignore-scripts
+          cargo +1.95.0 fetch --locked --target aarch64-unknown-linux-gnu --manifest-path rust/app/Cargo.toml
+          PROVISION
+          docker run -i --network none "${verify[@]}" "$image" bash -se <<'REPLAY'
+          set -euo pipefail
+          export CARGO_NET_OFFLINE=true TMPDIR=/proof/tmp npm_config_cache=/proof/npm-cache
+          git config --global --add safe.directory /source
+          git config --global --add safe.directory /proof/sort-array-objects
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          fixture=/proof/owned-sort-array-objects
+          git -c maintenance.auto=false clone --no-local --no-checkout --no-tags -- /proof/sort-array-objects "$fixture"
+          git -C "$fixture" config maintenance.auto false
+          git -C "$fixture" -c core.autocrlf=false checkout --quiet --detach 03eb2100fc59b8f6e57c7e8f205a19a0634a3708
+          test "$(git -C "$fixture" rev-parse 'HEAD^{tree}')" = 0d6294653ea793f5d1e047f56ed0e62ded0e80a5
+          test ! -e "$fixture/.git/objects/info/alternates"
+          test -z "$(git -C "$fixture" status --porcelain)"
+          df -Pk /proof
+          preview=/proof/product-preview
+          consumer=/proof/product-consumer
+          bun scripts/build-native-preview-package.ts "$preview" --product-preview
+          readelf -h "$preview/semctx" | grep -E 'Machine:.*AArch64'
+          mkdir "$consumer"
+          npm pack --offline --ignore-scripts --json --pack-destination "$consumer" "$preview" > "$consumer/npm-pack.json"
+          bun scripts/prepare-preview-consumer.ts native "$preview" "$consumer"
+          (cd "$consumer" && npm ci --offline --ignore-scripts --no-audit --no-fund)
+          bun scripts/check-installed-product-preview.ts "$preview" "$consumer" "$fixture"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          REPLAY
+
   native-windows-observers:
     if: github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'native-preview-smoke')
     runs-on: windows-latest

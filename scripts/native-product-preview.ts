@@ -6,7 +6,18 @@ import { z } from "../packages/core/node_modules/zod";
 
 export const productReceiptName = "semctx-product-preview.json";
 const productRust = "1.95.0";
-const productTarget = "aarch64-apple-darwin";
+const productTargets = {
+  "darwin-arm64": "aarch64-apple-darwin",
+  "linux-arm64": "aarch64-unknown-linux-gnu",
+} as const;
+
+export function productPreviewPlatform() {
+  if (process.arch === "arm64") {
+    if (process.platform === "darwin") return "darwin-arm64";
+    if (process.platform === "linux") return "linux-arm64";
+  }
+  throw new Error("product preview requires native macOS ARM64 or Debian 12 ARM64");
+}
 export const authorizationPreviewFeatures = [
   "mcp-verify-authorization-proof",
   "unix-mcp-deletion-authorization-proof",
@@ -29,15 +40,25 @@ export const productReceiptSchema = z.object({
   head: z.string().regex(/^[a-f0-9]{40}$/u),
   cargoLockSha256: sha256,
   artifactSha256: sha256,
-  target: z.literal(productTarget),
-  rustVersion: z.string().regex(/^release: 1\.95\.0$/mu).regex(/^host: aarch64-apple-darwin$/mu),
+  target: z.enum([productTargets["darwin-arm64"], productTargets["linux-arm64"]]),
+  rustVersion: z.string().regex(/^release: 1\.95\.0$/mu),
   features: z.literal("native-only," + productPreviewFeatures),
-});
+}).refine(({ target, rustVersion }) => rustVersion.split("\n").includes("host: " + target),
+  "product preview Rust host must match the receipt target");
 
-export function requireProductPreviewHost(target: string | undefined): void {
-  if (process.platform !== "darwin" || process.arch !== "arm64" || target !== productTarget || Bun.version !== "1.4.3") {
-    throw new Error("product preview requires pinned Bun 1.4.3 on native macOS ARM64");
+export function requireProductPreviewHost(target: string | undefined) {
+  const platform = productPreviewPlatform();
+  const nativeTarget = productTargets[platform];
+  if (target !== nativeTarget || Bun.version !== "1.4.3") {
+    throw new Error("product preview requires pinned Bun 1.4.3 for " + nativeTarget);
   }
+  if (platform === "linux-arm64") {
+    const os = readFileSync("/etc/os-release", "utf8");
+    if (!/^ID=debian$/mu.test(os) || !/^VERSION_ID="12"$/mu.test(os)) {
+      throw new Error("product preview requires Debian 12 on Linux ARM64");
+    }
+  }
+  return nativeTarget;
 }
 
 export async function fileDigest(path: string, algorithm: "sha256" | "sha512", encoding: "hex" | "base64"): Promise<string> {
@@ -62,11 +83,12 @@ export function productSource(root: string) {
 }
 
 export function prepareProductPreview(root: string, staging: string, features: string, target: string | undefined) {
+  const nativeTarget = requireProductPreviewHost(target);
   const source = productSource(root);
   const rustc = output(["rustup", "which", "--toolchain", productRust, "rustc"], root);
   const rustVersion = output([rustc, "-vV"], root);
-  if (!/^host: aarch64-apple-darwin$/mu.test(rustVersion) || !/^release: 1\.95\.0$/mu.test(rustVersion)) {
-    throw new Error("product preview requires native macOS ARM64 Rust 1.95.0");
+  if (!rustVersion.split("\n").includes("host: " + nativeTarget) || !/^release: 1\.95\.0$/mu.test(rustVersion)) {
+    throw new Error("product preview requires Rust 1.95.0 with native host " + nativeTarget);
   }
   const toolchain = { ...process.env, RUSTUP_TOOLCHAIN: productRust, RUSTC: rustc };
   const vendor = join(root, "packages/rust-analyzer/vendor");
@@ -84,7 +106,7 @@ export function prepareProductPreview(root: string, staging: string, features: s
     ...rustObserverNotices(root, vendor, python.packages),
   ];
   return {
-    receipt: { ...source, target: productTarget, rustVersion, features },
+    receipt: { ...source, target: nativeTarget, rustVersion, features },
     notice: notices.join("\n"),
     packageId: python.packageId,
     env: { ...toolchain,
