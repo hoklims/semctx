@@ -1114,6 +1114,103 @@ jobs:
           retention-days: 1
           compression-level: 0
 
+  native-embedded-preview-archive:
+    needs: native-selector-lock
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      sha256: ${{ steps.assemble.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: 1.4.3
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: "22.12.0"
+          package-manager-cache: false
+      - run: bun install --frozen-lockfile
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: native-selector-lock-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/semctx-native-selector-lock/
+      - name: Assemble the single private CLI archive
+        id: assemble
+        env:
+          SELECTOR_LOCK_SHA256: ${{ needs.native-selector-lock.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          test "$(bun --version)" = 1.4.3
+          test "$(node --version)" = v22.12.0
+          test "$(npm --version)" = 10.9.0
+          lock="$RUNNER_TEMP/semctx-native-selector-lock"
+          output="$RUNNER_TEMP/semctx-native-embedded-preview"
+          bun scripts/build-embedded-native-cli-preview.ts "$GITHUB_WORKSPACE" "$(git rev-parse --verify HEAD)" "$lock" "$SELECTOR_LOCK_SHA256" "$output"
+          archive_sha=$(bun -e 'console.log(JSON.parse(await Bun.file(process.argv[1]).text()).archiveSha256)' "$output/receipt.json")
+          [[ "$archive_sha" =~ ^[0-9a-f]{64}$ ]]
+          printf 'sha256=%s\n' "$archive_sha" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: native-embedded-preview-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/semctx-native-embedded-preview/
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+  native-embedded-preview-installed:
+    needs: [native-selector-lock, native-embedded-preview-archive]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, platform: linux-x64, node-arch: x64 }
+          - { os: ubuntu-24.04-arm, platform: linux-arm64, node-arch: arm64 }
+          - { os: macos-15, platform: darwin-arm64, node-arch: arm64 }
+          - { os: macos-15-intel, platform: darwin-x64, node-arch: x64 }
+          - { os: windows-latest, platform: win32-x64, node-arch: x64 }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: 1.4.3
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: "22.12.0"
+          architecture: ${{ matrix.node-arch }}
+          package-manager-cache: false
+      - run: bun install --frozen-lockfile
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: native-embedded-preview-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/semctx-native-embedded-preview/
+      - name: Verify the archived CLI through an offline npm installation
+        env:
+          SELECTOR_PLATFORM: ${{ matrix.platform }}
+          SELECTOR_LOCK_SHA256: ${{ needs.native-selector-lock.outputs.sha256 }}
+          EMBEDDED_SHA256: ${{ needs.native-embedded-preview-archive.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          set --
+          if [[ "$SELECTOR_PLATFORM" == win32-x64 ]]; then
+            npm_probe="$RUNNER_TEMP/semctx-embedded-npm"
+            mkdir "$npm_probe"
+            printf '%s\n' '{"private":true,"scripts":{"npm-cli-path":"node -p process.env.npm_execpath"}}' > "$npm_probe/package.json"
+            npm_cli=$(npm --prefix "$npm_probe" run --silent npm-cli-path)
+            set -- "$npm_cli"
+          fi
+          bun scripts/check-installed-embedded-native-cli-preview.ts "$RUNNER_TEMP/semctx-native-embedded-preview" "$(git rev-parse --verify HEAD)" "$SELECTOR_LOCK_SHA256" "$EMBEDDED_SHA256" "$SELECTOR_PLATFORM" "$@"
+
   native-selector-installed:
     needs: native-selector-lock
     runs-on: ${{ matrix.os }}
