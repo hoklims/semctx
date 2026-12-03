@@ -226,6 +226,23 @@ if (ordinary) {
  assert.equal(readFileSync(state,"utf8"),repeatedRaw);
  assert.deepEqual(databaseRows(db),repeatedFacts);
  assert.deepEqual(inventory(root).filter(([filename]) => filename !== db && filename !== state),initial);
+ const sampleDb = join(sandbox,"sample-wal.db");
+ writeFileSync(sampleDb,readFileSync(db));
+ const walSample = sampleDb+"-wal-sample";
+ const shmSample = sampleDb+"-shm-sample";
+ const sidecars = new Database(sampleDb);
+ try {
+  assert.deepEqual(sidecars.query("PRAGMA journal_mode=WAL").get(),{journal_mode:"wal"});
+  sidecars.run("UPDATE meta SET value = 'wal sample' WHERE key = 'indexed_at'");
+  const wal = readFileSync(sampleDb+"-wal");
+  const shm = readFileSync(sampleDb+"-shm");
+  assert([0x377f0682,0x377f0683].includes(wal.readUInt32BE(0)));
+  assert(shm.some(byte => byte !== 0));
+  writeFileSync(walSample,wal);
+  writeFileSync(shmSample,shm);
+ } finally {
+  sidecars.close();
+ }
  const beforeRepeatDb = readFileSync(db);
  const beforeRepeatState = readFileSync(state);
  const beforeRepeatIndex = databaseRows(db);
@@ -233,10 +250,17 @@ if (ordinary) {
   [".semctx/semctx.db-journal",false],
   [".semctx/.verification-state-*",true],
  ] as const) {
-  for (const [cause,effect] of [
+  const substitutions = [
    ["config",`/bin/cp "${config}" "${config}.copy" && /usr/bin/cmp "${config}" "${config}.copy" && /bin/mv "${config}.copy" "${config}"`],
    ["semantic","/bin/mkdir -p .semctx/working"],
-  ] as const) {
+   ["wal",`/bin/cp "${walSample}" "${db}-wal"`],
+   ["shm",`/bin/cp "${shmSample}" "${db}-shm"`],
+  ] as const;
+  const journalReplacement = [
+   "journal",
+   '/bin/cp "$item" "$item.copy" && /usr/bin/cmp "$item" "$item.copy" && /bin/mv "$item.copy" "$item"',
+  ] as const;
+  for (const [cause,effect] of published ? substitutions : [...substitutions,journalReplacement]) {
    rmSync(gitCommand);
    writeFileSync(gitCommand,`#!/bin/sh
 for item in ${pattern}; do
@@ -251,6 +275,13 @@ exec "${git}" "$@"
    assert(existsSync(marker),`repeat ${cause}: ${failed.stderr.toString()}`);
    assert.equal(failed.exitCode,1,`repeat ${cause}: ${failed.stderr.toString()}`);
    assert.deepEqual(readFileSync(state),beforeRepeatState);
+   if (cause === "wal" || cause === "shm") {
+    const expected = cause === "wal" ? walSample : shmSample;
+    assert.deepEqual(readFileSync(`${db}-${cause}`),readFileSync(expected));
+    rmSync(`${db}-${cause}`);
+   } else if (cause === "journal") {
+    assert.match(failed.stderr.toString(),/Rust replacement rollback journal changed/u);
+   }
    if (published) {
     z.object({indexRebuilt:z.literal(true),evidenceRecorded:z.literal(false)}).parse(JSON.parse(failed.stdout.toString()));
     assert.notDeepEqual(databaseRows(db)[0],beforeRepeatIndex[0]);

@@ -685,6 +685,8 @@ jobs:
             bun rust/rust-extract/sealed-reader/tests/record-composition.ts "$fixture" "$binary" > "$RUNNER_TEMP/rust-index-record-$fixture.json"
             bun rust/rust-extract/sealed-reader/tests/record-composition.ts "$fixture" "$binary" --ordinary > "$RUNNER_TEMP/rust-index-ordinary-record-$fixture.json"
           done
+          SEMCTX_PINNED_RUST_BUILD_INPUT="$GITHUB_WORKSPACE/packages/rust-analyzer/vendor" \
+            cargo test --locked --offline --manifest-path rust/rust-extract/sealed-reader/Cargo.toml --features sealed-first-index --lib refuses_same_inode_mutation_after_staged_evidence_readback
 
   native-windows-observers:
     if: github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'native-preview-smoke')

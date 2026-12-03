@@ -564,4 +564,86 @@ mod tests {
         assert!(!v3.exists());
         Ok(())
     }
+    #[cfg(unix)]
+    #[test]
+    fn refuses_same_inode_mutation_after_staged_evidence_readback() -> Result<(), Failure> {
+        use std::{cell::Cell, os::unix::fs::MetadataExt};
+
+        let directory = fixture()?;
+        let root =
+            semctx_index_publication::canonical_repository_path(&directory.path().join("fixture"))?;
+        let workspace = root.join(".semctx");
+        let database_path = workspace.join("semctx.db");
+        let state_path = workspace.join("verification-state.json");
+        index_first_record(&root, "semctx-test")?;
+        let old_state = fs::read(&state_path)?;
+        let database = fs::File::open(&database_path)?;
+        let anchor = FirstIndexWorkspace::from_root(&root)?;
+        let config = fs::read(workspace.join("config.json"))?;
+        let staged_checks = Cell::new(0);
+        let evidence_staged = || -> std::io::Result<bool> {
+            for entry in fs::read_dir(&workspace)? {
+                if entry?
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(".verification-state-")
+                {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        };
+        let check_config = || -> std::io::Result<()> {
+            if evidence_staged()? {
+                staged_checks.set(staged_checks.get() + 1);
+                if staged_checks.get() == 3 {
+                    let sqlite = rusqlite::Connection::open(&database_path)
+                        .map_err(std::io::Error::other)?;
+                    assert_eq!(
+                        sqlite
+                            .execute("UPDATE meta SET value = '999' WHERE key = 'node_count'", [])
+                            .map_err(std::io::Error::other)?,
+                        1
+                    );
+                }
+            }
+            Ok(())
+        };
+        let result = crate::try_repeat_same_head(
+            &anchor,
+            &database,
+            &config,
+            check_config,
+            "semctx-test",
+            |_| true,
+        )
+        .ok_or("repeat did not select the fixture")??;
+        let FirstRecordOutcome::IndexPublishedWithoutEvidence(error) = result else {
+            panic!("expected the SQLite commit without replacement evidence");
+        };
+        assert_eq!(staged_checks.get(), 3);
+        assert!(
+            error
+                .to_string()
+                .contains("Rust inputs or index changed before evidence replacement"),
+            "{error}"
+        );
+        assert_eq!(
+            fs::metadata(&database_path)?.ino(),
+            database.metadata()?.ino()
+        );
+        assert_eq!(fs::read(state_path)?, old_state);
+        assert!(!evidence_staged()?);
+        for sidecar in ["semctx.db-wal", "semctx.db-shm", "semctx.db-journal"] {
+            assert!(!workspace.join(sidecar).exists());
+        }
+        let sqlite = rusqlite::Connection::open(&database_path)?;
+        let count = sqlite.query_row(
+            "SELECT value FROM meta WHERE key = 'node_count'",
+            [],
+            |row| row.get::<_, String>(0),
+        )?;
+        assert_eq!(count, "999");
+        Ok(())
+    }
 }
