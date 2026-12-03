@@ -421,6 +421,16 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
     let root = first_anchor
         .as_ref()
         .map_or(root, semctx_index_write::FirstIndexWorkspace::root_path);
+    #[cfg(all(unix, feature = "native-only"))]
+    let contradiction_database = if resolved_contradiction_graph(&prepared.rows) {
+        let anchor = first_anchor.as_ref()?;
+        match deprecated_repeat::open_database(anchor) {
+            Ok(database) => Some(database),
+            Err(error) => return Some(Outcome::Rebuilt(error.to_string())),
+        }
+    } else {
+        None
+    };
     let result = verify_rebuilt_index(
         root,
         capture,
@@ -432,6 +442,21 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
             #[cfg(all(feature = "native-only", unix))]
             if let Some(anchor) = &first_anchor {
                 let workspace = anchor.current_workspace()?;
+                if let Some(database) = &contradiction_database {
+                    return semctx_verification_state_native::publish_first_in_workspace_if(
+                        workspace,
+                        input,
+                        || {
+                            revalidate_recorded_contradiction(
+                                anchor,
+                                database,
+                                &before,
+                                &capture_before,
+                                &prepared,
+                            )
+                        },
+                    );
+                }
                 if anchored_sql {
                     return semctx_verification_state_native::publish_first_in_workspace_if(
                         workspace,
@@ -654,6 +679,30 @@ fn revalidate_excluded_python_edit(
         ));
     }
     Ok(())
+}
+
+#[cfg(all(unix, feature = "native-only"))]
+fn revalidate_recorded_contradiction(
+    anchor: &semctx_index_write::FirstIndexWorkspace,
+    database: &std::os::fd::OwnedFd,
+    before: &(Value, Vec<u8>),
+    sources: &Value,
+    prepared: &PreparedIndex,
+) -> std::io::Result<()> {
+    let root = anchor.root_path();
+    if &capture_recordable_git_observation(root)? != before
+        || &capture(root).map_err(|error| std::io::Error::other(error.to_string()))? != sources
+        || !missing(&root.join(STATE_PATH))
+    {
+        return Err(std::io::Error::other(
+            "Markdown contradiction inputs changed before first verification state publication",
+        ));
+    }
+    semctx_sql_index::revalidate_markdown_relation_inputs(root, sources, prepared)
+        .and_then(|()| {
+            deprecated_repeat::check_held_generation(anchor, database, prepared).map(|_| ())
+        })
+        .map_err(|error| std::io::Error::other(error.to_string()))
 }
 
 fn require_sql_journals_absent(root: &Path) -> std::io::Result<()> {
@@ -890,7 +939,58 @@ fn deprecation_graph(rows: &Value) -> bool {
 }
 
 fn first_annotation_graph(rows: &Value) -> bool {
-    decision_graph(rows) || documented_invariant_graph(rows)
+    decision_graph(rows)
+        || documented_invariant_graph(rows)
+        || (cfg!(all(unix, feature = "native-only")) && resolved_contradiction_graph(rows))
+}
+
+fn resolved_contradiction_graph(rows: &Value) -> bool {
+    let (Some(claims), Some(nodes), Some(edges)) = (
+        rows["claims"].as_array(),
+        rows["graph"]["nodes"].as_array(),
+        rows["graph"]["edges"].as_array(),
+    ) else {
+        return false;
+    };
+    let [claim] = claims.as_slice() else {
+        return false;
+    };
+    if claim["kind"] != "assumption"
+        || claim["verificationStatus"] != "contradicted"
+        || claim["tags"] != json!(["contradiction", "documentation"])
+        || nodes.len() != 3
+        || edges.len() != 3
+    {
+        return false;
+    }
+    let Some(repository) = nodes.iter().find(|node| node["kind"] == "repository") else {
+        return false;
+    };
+    let Some(contradiction) = edges.iter().find(|edge| edge["kind"] == "contradicts") else {
+        return false;
+    };
+    let from = &contradiction["from"];
+    let to = &contradiction["to"];
+    if from == to || claim["subjectNodeIds"] != json!([from, to]) {
+        return false;
+    }
+    [from, to].iter().all(|id| {
+        let Some(document) = nodes.iter().find(|node| {
+            node["kind"] == "document"
+                && node["id"] == **id
+                && node["filePath"]
+                    .as_str()
+                    .is_some_and(|path| path.ends_with(".md"))
+        }) else {
+            return false;
+        };
+        edges.iter().any(|edge| {
+            edge["kind"] == "belongs_to"
+                && edge["from"] == document["id"]
+                && edge["to"] == repository["id"]
+                && edge["evidence"] == document["evidence"]
+        }) && (**id != *from || contradiction["evidence"] == document["evidence"])
+    })
 }
 
 fn documented_invariant_graph(rows: &Value) -> bool {
@@ -1075,7 +1175,10 @@ fn verify_rebuilt_index(
     let markdown_check = check_rebuilt_index;
     let check = if sql_v2 || capture_before["legacyExcludedPythonEdit"] == true {
         check_complete_sql_generation
-    } else if repeat {
+    } else if repeat
+        || (cfg!(all(unix, feature = "native-only"))
+            && resolved_contradiction_graph(&prepared.rows))
+    {
         markdown_check
     } else {
         check_rebuilt_index

@@ -572,6 +572,127 @@ if (!sqlFirstOnly && (process.platform !== "win32" || markdownOnly)) {
     assert.deepEqual(referenceStatus.stdout, plainStatus.stdout);
     assert.deepEqual(referenceStatus.stderr, plainStatus.stderr);
     console.log("Annotated Markdown plain indexing matches Bun. Native local recording is outside the preview scope.");
+
+    if (!windows) {
+      rmSync(database);
+      rmSync(join(root, annotated));
+      rmSync(join(root, "cash-decision.md"));
+      const contradiction = join(root, "source.md");
+      const target = join(root, "target.md");
+      const contradictionSource = "---\ncontradicts: [target.md]\n---\n# Source position\n";
+      writeFileSync(contradiction, contradictionSource);
+      writeFileSync(target, "# Target position\n");
+      const policy = JSON.parse(readFileSync(config, "utf8"));
+      const strictRule = policy.blockingRules.find((rule: { when: string }) => rule.when === "contradiction_unresolved");
+      assert(strictRule);
+      strictRule.severity = "block";
+      strictRule.tier = "strict";
+      writeFileSync(config, JSON.stringify(policy));
+      runGit("add", "--all");
+      runGit("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
+        "commit", "-qm", "Track a single resolved Markdown contradiction");
+
+      writeFileSync(contradiction, contradictionSource.replace("---\n", "---  \n"));
+      assertOutsideNativeScope(...recordArgs);
+      writeFileSync(contradiction, contradictionSource);
+      runGit("update-index", "--refresh");
+
+      const clean = fixtureFiles(root);
+      const contradictionRecord = native(...recordArgs);
+      assert.equal(contradictionRecord.exitCode, 0, contradictionRecord.stderr.toString());
+      const contradictionPayload = JSON.parse(contradictionRecord.stdout.toString());
+      assert.equal(contradictionPayload.claimKinds.assumption, 1);
+      assert.equal(contradictionPayload.verification.report.verdict, "PASS");
+      assert.deepEqual(contradictionPayload.verification.report.changedFiles, []);
+      const contradictionIndex = readIndex(database);
+      assert.equal(contradictionIndex.metadata.length, 10);
+      assert.equal(contradictionIndex.edges.length, 3);
+      assert.equal(contradictionIndex.claims.length, 1);
+      const contradictionState = readFileSync(state);
+      const nativeContradictionReads = reads.map(args => native(...args));
+      assert.deepEqual(nativeContradictionReads.map(result => result.exitCode), [0, 2, 0]);
+      assertOutsideNativeScope(...recordArgs);
+      rmSync(database);
+      rmSync(state);
+      assert.deepEqual(fixtureFiles(root), clean);
+
+      const oracleRecord = launch(process.execPath, ["--preload", clock, originalCli, ...recordArgs], {
+        SEMCTX_FIXTURE_CAPTURED_AT: contradictionPayload.freshnessSeal.indexedAt,
+      });
+      assert.equal(oracleRecord.exitCode, 0, oracleRecord.stderr.toString());
+      assert.deepEqual(JSON.parse(oracleRecord.stdout.toString()), contradictionPayload);
+      assert.deepEqual(readIndex(database), contradictionIndex);
+      assert.deepEqual(readFileSync(state), contradictionState);
+      for (const [index, args] of reads.entries()) {
+        const oracleRead = launch(process.execPath, [originalCli, ...args]);
+        assert.equal(oracleRead.exitCode, nativeContradictionReads[index]?.exitCode);
+        assert.deepEqual(oracleRead.stdout, nativeContradictionReads[index]?.stdout);
+        assert.deepEqual(oracleRead.stderr, nativeContradictionReads[index]?.stderr);
+      }
+
+      writeFileSync(contradiction, contradictionSource.replace("---\n", "---  \n"));
+      const dirtyProof = launch(process.execPath, [originalCli, "verify", "diff", "--record", "--json"]);
+      assert.equal(dirtyProof.exitCode, 3, dirtyProof.stderr.toString());
+      const dirtyReport = JSON.parse(dirtyProof.stdout.toString());
+      assert.equal(dirtyReport.verdict, "BLOCK");
+      assert.equal(dirtyReport.contradictions.length, 1);
+      assert.equal(JSON.parse(readFileSync(state, "utf8")).verdict, "BLOCK");
+      rmSync(database);
+      rmSync(state);
+
+      writeFileSync(contradiction, contradictionSource.replace("target.md]", "target.md#unknown]"));
+      runGit("add", "--", "source.md");
+      runGit("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
+        "commit", "-qm", "Leave the authored target unresolved");
+      assertOutsideNativeScope(...recordArgs);
+      writeFileSync(contradiction, contradictionSource);
+      runGit("add", "--", "source.md");
+      runGit("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
+        "commit", "-qm", "Restore the resolved target");
+
+      const shim = join(bin, "git");
+      const marker = join(bin, "contradiction-race");
+      const stagedRace = (mutation: string) => {
+        rmSync(shim);
+        writeFileSync(shim, [
+          "#!/bin/sh",
+          'if [ ! -f "$SEMC_MARKER" ]; then',
+          '  for file in .semctx/.verification-state-*; do',
+          '    if [ -f "$file" ]; then',
+          mutation,
+          '      printf "%s" ran > "$SEMC_MARKER"',
+          '    fi',
+          '  done',
+          'fi',
+          'exec "$SEMC_GIT" "$@"',
+          "",
+        ].join("\n"), { mode: 0o755 });
+        const raced = launch(binary, recordArgs, { SEMC_MARKER: marker, SEMC_GIT: git, SEMC_BUN: process.execPath });
+        assert.equal(readFileSync(marker, "utf8"), "ran");
+        assert.equal(raced.exitCode, 1, raced.stderr.toString());
+        assert.equal(existsSync(state), false);
+        assert.equal(existsSync(database), true);
+        assert(!readdirSync(join(root, ".semctx")).some(name => name.startsWith(".verification-state-")));
+        rmSync(marker);
+        return JSON.parse(raced.stdout.toString());
+      };
+      const sidecar = stagedRace('printf "%s" "late SHM" > .semctx/semctx.db-shm');
+      assert.deepEqual(sidecar, {
+        indexRebuilt: true, evidenceRecorded: false, cause: "Markdown database sidecar semctx.db-shm is present",
+      });
+      assert.equal(readFileSync(database + "-shm", "utf8"), "late SHM");
+      rmSync(database + "-shm");
+      rmSync(database);
+
+      const alterMeta = 'import { Database } from "bun:sqlite"; const db = new Database(".semctx/semctx.db"); db.run(process.argv[1]); db.close();';
+      const metadata = stagedRace('"$SEMC_BUN" -e ' + JSON.stringify(alterMeta) + " " +
+        JSON.stringify("UPDATE meta SET value='999' WHERE key='node_count'"));
+      assert.deepEqual(metadata, {
+        indexRebuilt: true, evidenceRecorded: false,
+        cause: "the analyzed Markdown index metadata changed before verification state publication",
+      });
+      console.log("Resolved Markdown contradiction matches Bun first record; dirty, unresolved, repeat, staged-sidecar and staged-metadata cases remain fenced");
+    }
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

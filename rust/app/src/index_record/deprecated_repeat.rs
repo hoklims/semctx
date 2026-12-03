@@ -122,7 +122,15 @@ pub(super) fn check_complete_generation(
 ) -> Result<Value, Box<dyn Error>> {
     let anchor = FirstIndexWorkspace::from_root(root)?;
     let database = open_database(&anchor)?;
-    check_generation(&read_generation(&anchor, &database)?, prepared)
+    check_held_generation(&anchor, &database, prepared)
+}
+
+pub(super) fn check_held_generation(
+    anchor: &FirstIndexWorkspace,
+    database: &OwnedFd,
+    prepared: &PreparedIndex,
+) -> Result<Value, Box<dyn Error>> {
+    check_generation(&read_generation(anchor, database)?, prepared)
 }
 
 fn check_generation(
@@ -149,7 +157,7 @@ fn check_generation(
     Ok(rows)
 }
 
-fn open_database(anchor: &FirstIndexWorkspace) -> io::Result<OwnedFd> {
+pub(super) fn open_database(anchor: &FirstIndexWorkspace) -> io::Result<OwnedFd> {
     let database = openat(
         anchor.current_workspace()?,
         "semctx.db",
