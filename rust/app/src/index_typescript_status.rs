@@ -13,7 +13,9 @@ use semctx_index_snapshot::{
     IndexHealthSnapshot, ReadinessError, decode_index_facts,
     read_checkpointed_index_health_snapshot,
 };
-use semctx_legacy_ts_observe::observation::{Request, observe, source_digest, verified_config};
+use semctx_legacy_ts_observe::observation::{
+    Request, observe, source_digest, verified_config, verified_config_source,
+};
 use semctx_verification_state_native::capture_clean_git_state;
 use serde_json::{Value, json};
 use std::ffi::OsString;
@@ -303,6 +305,7 @@ fn assessment_has_bound_source(
 struct ReadObservation {
     captured_at: String,
     source_digest: [u8; 32],
+    config_source: String,
     git: (Value, Vec<u8>, Vec<u8>),
     semantic_hash: String,
     baseline: Option<Vec<u8>>,
@@ -319,11 +322,10 @@ impl ReadObservation {
                 )? == *disk
                 && baseline_matches(root, self.baseline.as_deref())
                 && observe_empty_model(root).map_err(|error| format!("{error:?}"))?
-                    == self.semantic_hash,
+                    == self.semantic_hash
+                && verified_config_source(root)? == self.config_source,
             "preview state changed during read",
-        )?;
-        verified_config(root)?;
-        Ok(())
+        )
     }
 }
 
@@ -440,6 +442,7 @@ fn assess_with_baseline(
         "stored TypeScript binding invalid",
     )?;
     let git = clean_git(root)?;
+    let config_source = verified_config_source(root)?;
     let observed = observe(root, Request::SnapshotAt(&indexed.captured_at))?;
     let captured: Value = serde_json::from_str(&observed.json)?;
     expect(
@@ -502,6 +505,7 @@ fn assess_with_baseline(
     let observation = ReadObservation {
         captured_at: time,
         source_digest: observed.source_digest,
+        config_source,
         git,
         baseline: baseline.map(<[u8]>::to_vec),
         semantic_hash: status["freshnessSeal"]["semanticModelHash"]

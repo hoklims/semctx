@@ -292,11 +292,11 @@ fn json_token_bytes(source: &str) -> impl Iterator<Item = u8> + '_ {
     target_os = "linux",
     all(windows, feature = "windows-observation-witness")
 ))]
-pub(crate) fn verified_config(root: &Path) -> Result<Value, Box<dyn std::error::Error>> {
+pub(crate) fn verified_config(root: &Path) -> Result<(Value, String), Box<dyn std::error::Error>> {
     let (_, root) = open_root(root)?;
     let config = String::from_utf8(read(&root.child(".semctx")?, "config.json")?)?;
     check_config(&config)?;
-    Ok(serde_json::from_str(&config)?)
+    Ok((serde_json::from_str(&config)?, config))
 }
 
 fn check_inputs(

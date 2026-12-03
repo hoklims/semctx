@@ -7,7 +7,11 @@ use sha2::{Digest, Sha256};
 use std::path::Path;
 
 pub fn verified_config(root: &Path) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
-    capture::verified_config(root)
+    capture::verified_config(root).map(|(value, _)| value)
+}
+
+pub fn verified_config_source(root: &Path) -> Result<String, Box<dyn std::error::Error>> {
+    capture::verified_config(root).map(|(_, source)| source)
 }
 
 fn retain_sources(root: &Path, timestamp: &str) -> Result<String, Box<dyn std::error::Error>> {
