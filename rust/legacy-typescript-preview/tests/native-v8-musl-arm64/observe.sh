@@ -52,7 +52,11 @@ docker run "${build_env[@]}" "$builder" sh -ec '
 docker run "${build_env[@]}" --network=none --read-only --tmpfs /tmp \
   -e "RUSTY_V8_ARCHIVE=/work/$archive_name" -e "RUSTY_V8_SRC_BINDING_PATH=/work/$bindings_name" \
   -e 'RUSTFLAGS=-C target-feature=+crt-static' "$builder" sh -ec '
-  cargo build --locked --offline --release --target aarch64-unknown-linux-musl
+  compiler_runtime=$(cc -print-libgcc-file-name)
+  test -f "$compiler_runtime"
+  sha256sum "$compiler_runtime"
+  nm -g --defined-only "$compiler_runtime" | grep -E "[[:space:]]T[[:space:]]+__clear_cache$"
+  cargo rustc --locked --offline --release --target aarch64-unknown-linux-musl -- -C "link-arg=$compiler_runtime"
   cp target/aarch64-unknown-linux-musl/release/semctx-v8-musl-arm64-diagnostic /work/payload/v8-smoke
 '
 binary="$work/payload/v8-smoke"
