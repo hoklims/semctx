@@ -345,6 +345,15 @@ try {
       join(payload, executableName("semctx")), "--sql-first-only",
     ], { cwd: source, env: environment, stdin: "ignore", stdout: "inherit", stderr: "inherit", timeout: 180_000 });
     assert.equal(sql.exitCode, 0, "offline-installed Windows first SQL record parity");
+    const chinookFixture = process.env["SEMCTX_CHINOOK_FIXTURE"];
+    const chinookOutput = process.env["SEMCTX_CHINOOK_OUTPUT"];
+    if (chinookFixture !== undefined || chinookOutput !== undefined) {
+      assert(chinookFixture && chinookOutput && isAbsolute(chinookFixture) && isAbsolute(chinookOutput),
+        "Chinook replay requires the absolute local fixture and output paths");
+      const { checkInstalledChinookFirstRecord } = await import("./check-installed-chinook-first-record");
+      const lockSha256 = createHash("sha256").update(readFileSync(join(seed, "package-lock.json"))).digest("hex");
+      checkInstalledChinookFirstRecord(source, join(payload, executableName("semctx")), chinookFixture, chinookOutput, lockSha256);
+    }
   }
   assert.deepEqual(bytes(), before);
   if (output && head) {

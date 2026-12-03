@@ -911,6 +911,7 @@ jobs:
           - { os: macos-15, platform: darwin-arm64, node-arch: arm64 }
           - { os: macos-15-intel, platform: darwin-x64, node-arch: x64 }
           - { os: windows-latest, platform: win32-x64, node-arch: x64 }
+          - { os: windows-latest, platform: win32-x64, node-arch: x64, chinook: true }
     defaults:
       run:
         shell: bash
@@ -932,10 +933,21 @@ jobs:
         with:
           name: native-selector-lock-${{ github.run_attempt }}
           path: ${{ runner.temp }}/semctx-native-selector-lock/
+      - name: Prepare the pinned public Chinook repository
+        if: matrix.chinook
+        run: |
+          set -euo pipefail
+          fixture="$RUNNER_TEMP/semctx-chinook.git"
+          head=7f67772503d71ba90f19283c38e93923addb43fa
+          git init --bare "$fixture"
+          git -C "$fixture" -c transfer.fsckObjects=true fetch --depth=1 --no-tags https://github.com/lerocha/chinook-database.git "$head:refs/heads/fixture"
+          git -C "$fixture" symbolic-ref HEAD refs/heads/fixture
+          test "$(git -C "$fixture" rev-parse --verify HEAD)" = "$head"
       - name: Install the identical lock and compare the selected CLI and MCP without Bun
         env:
           SELECTOR_PLATFORM: ${{ matrix.platform }}
           SELECTOR_LOCK_SHA256: ${{ needs.native-selector-lock.outputs.sha256 }}
+          RUN_CHINOOK: ${{ matrix.chinook || false }}
         run: |
           set -euo pipefail
           test "$(bun -p 'process.platform + "-" + process.arch')" = "$SELECTOR_PLATFORM"
@@ -950,6 +962,10 @@ jobs:
               printf '%s\n' '{"private":true,"scripts":{"npm-cli-path":"node -p process.env.npm_execpath"}}' > "$npm_probe/package.json"
               npm_cli=$(npm --prefix "$npm_probe" run --silent npm-cli-path)
               set -- "$npm_cli"
+              if [[ "$RUN_CHINOOK" == true ]]; then
+                export SEMCTX_CHINOOK_FIXTURE="$RUNNER_TEMP/semctx-chinook.git"
+                export SEMCTX_CHINOOK_OUTPUT="$RUNNER_TEMP/semctx-chinook-evidence"
+              fi
               ;;
             darwin-x64) set -- --darwin-x64-preview ;;
           esac
@@ -960,6 +976,13 @@ jobs:
             exit 1
           fi
           bun scripts/check-installed-native-preview-selector.ts --replay-matrix "$consumer" "$@"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: matrix.chinook
+        with:
+          name: native-selector-chinook-windows-x64-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/semctx-chinook-evidence/receipt.json
+          if-no-files-found: error
+          retention-days: 7
 
   native-selector-installed-bookworm:
     needs: native-selector-lock
