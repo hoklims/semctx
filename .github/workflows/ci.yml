@@ -821,7 +821,7 @@ jobs:
           cargo build --locked --manifest-path rust/app/Cargo.toml --features windows-support-preview --target x86_64-pc-windows-msvc --target-dir "$target" --bin semctx
           bun rust/app/tests/support-windows-preview-witness.ts "$target/x86_64-pc-windows-msvc/debug/semctx.exe"
 
-      - name: Compare the private Windows control architecture CLI
+      - name: Compare the private Windows control architecture and plan CLIs
         if: matrix.preview == 'control-architecture'
         run: |
           set -euo pipefail
@@ -829,11 +829,16 @@ jobs:
           test "$(bun --version)" = 1.4.3
           rustc -Vv | grep -Fx 'host: x86_64-pc-windows-msvc'
           target="$RUNNER_TEMP/semctx-windows-control-architecture"
-          cargo test --locked --manifest-path rust/app/Cargo.toml --features windows-control-architecture-preview --target x86_64-pc-windows-msvc --target-dir "$target" --bin semctx held_target_tests
-          cargo build --locked --manifest-path rust/app/Cargo.toml --features windows-control-architecture-preview --target x86_64-pc-windows-msvc --target-dir "$target" --bin semctx
+          cargo test --locked --manifest-path rust/app/Cargo.toml --features windows-control-architecture-preview,windows-control-plan-preview --target x86_64-pc-windows-msvc --target-dir "$target" --bin semctx held_target_tests
+          cargo build --locked --manifest-path rust/app/Cargo.toml --features windows-control-architecture-preview,windows-control-plan-preview --target x86_64-pc-windows-msvc --target-dir "$target" --bin semctx
           export SEMCTX_CONTROL_ARCHITECTURE_NATIVE="$(cygpath -aw "$target/x86_64-pc-windows-msvc/debug/semctx.exe")"
           export SEMCTX_CONTROL_ARCHITECTURE_FIXTURE="$(cygpath -aw "$RUNNER_TEMP/semctx-control-architecture-fixture")"
           bun packages/mcp-server/test/control-architecture-witness.ts legacy authored-change cli
+          export SEMCTX_CONTROL_PLAN_NATIVE="$SEMCTX_CONTROL_ARCHITECTURE_NATIVE"
+          for scenario in missing-target blocked stale recorded; do
+            export SEMCTX_CONTROL_PLAN_FIXTURE="$(cygpath -aw "$RUNNER_TEMP/semctx-control-plan-$scenario")"
+            bun packages/mcp-server/test/control-plan-witness.ts legacy "$scenario" cli
+          done
 
   native-selector-archives:
     if: github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'native-preview-smoke')

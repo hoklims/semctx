@@ -3,7 +3,7 @@ import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import assert from "node:assert/strict";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 const [era, scenario, surface] = process.argv.slice(2);
 const binary = process.env.SEMCTX_CONTROL_PLAN_NATIVE;
@@ -59,6 +59,7 @@ try {
     for (const [key, value] of [
       ["core.autocrlf", "false"], ["core.eol", "lf"], ["core.fsmonitor", "false"],
       ["maintenance.auto", "false"], ["gc.auto", "0"],
+      ["core.excludesFile", join(scratch, "empty-git-config")],
     ] as const) run(git, "config", "--local", key, value);
   }
   run(git, "add", "-f", ".gitignore", "schema.sql");
@@ -84,9 +85,12 @@ try {
   if (surface === "cli") {
     assert.equal(Bun.version, "1.4.3");
     assert.ok(binary && ["missing-target", "blocked", "stale", "recorded"].includes(scenario ?? ""));
-    const gitOnly = join(scratch, "git-only");
-    mkdirSync(gitOnly);
-    symlinkSync(realpathSync.native(git), join(gitOnly, "git"));
+    const windows = process.platform === "win32";
+    const gitOnly = windows ? dirname(git) : join(scratch, "git-only");
+    if (!windows) {
+      mkdirSync(gitOnly);
+      symlinkSync(realpathSync.native(git), join(gitOnly, "git"));
+    }
     assert.equal(Bun.which("bun", { PATH: gitOnly }), null);
     assert.equal(Bun.which("node", { PATH: gitOnly }), null);
     const baseline = join(directory, ".semctx/verification-state.json");
@@ -95,14 +99,16 @@ try {
     } else {
       assert.equal(existsSync(baseline), false);
     }
-    const env = { ...fixtureEnvironment, ...gitConfiguration, NO_COLOR: "1", BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0" };
+    const originalPath = Object.entries(fixtureEnvironment).find(([name]) => name.toUpperCase() === "PATH")?.[1];
+    const withoutPath = Object.fromEntries(Object.entries(fixtureEnvironment).filter(([name]) => name.toUpperCase() !== "PATH"));
+    const env = { ...withoutPath, ...gitConfiguration, NO_COLOR: "1", BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0" };
     const compare = (parameters: string[], code: number, outsideScope = false) => {
       const args = ["control", "plan", ...parameters];
       const saved = snapshot(directory);
       const invoke = (command: string[], path: string | undefined) =>
         Bun.spawnSync([...command, ...args], { cwd: directory, stdout: "pipe", stderr: "pipe",
-          env: { ...env, PATH: path } });
-      const original = outsideScope ? undefined : invoke([process.execPath, "--preload", clock, cli], environment.PATH);
+          env: { ...env, PATH: path }, timeout: 15_000 });
+      const original = outsideScope ? undefined : invoke([process.execPath, "--preload", clock, cli], originalPath);
       if (original !== undefined) {
         assert.equal(original.exitCode, code, original.stderr.toString());
         assert.deepEqual(snapshot(directory), saved);
@@ -131,6 +137,7 @@ try {
         ? "required_evidence_unsatisfied" : "target_architecture_missing";
       assert.equal(report.plan.status, "BLOCKED");
       assert.equal(report.plan.blockedReason, reason);
+      compare(["change.fixture", "--root", directory, "--json"], 0);
       assert.equal(text, `BLOCKED ${report.plan.id}: ${reason}\n`);
       compare([], 1);
       compare(["change.absent", "--json"], 1);
@@ -138,6 +145,11 @@ try {
       compare(["change.fixture", "--target=unused.json", "--json"], 2, true);
       compare(["change.fixture", "--delta=unused.json", "--json"], 2, true);
       compare(["change.fixture", "extra", "--json"], 2, true);
+      if (windows) {
+        const linked = join(scratch, "linked-repository");
+        symlinkSync(directory, linked, "junction");
+        compare(["change.fixture", "--root", linked, "--json"], 2, true);
+      }
     }
     console.log(`control plan CLI: ${scenario}`);
   } else {
