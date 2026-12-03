@@ -26,6 +26,7 @@ export const authorizationPreviewFeatures = [
   "unix-mcp-step-authorization-proof",
 ] as const;
 const unixProductFeatures = [
+  "sql-v2-ordinary-record-preview",
   "typescript-python-ordinary-first-record-preview",
   "python-workspace-unflagged-preview",
   "sql-python-ordinary-record-preview",

@@ -144,6 +144,7 @@ function verifyUnixProduct(): void {
   const scratch = mkdtempSync(join(tmpdir(), "semctx-product-preview-"));
   try {
     witness(app + "index-record-witness.ts", [semctx, "--sql-first-only"]);
+    witness(app + "sql-v2-first-record-witness.ts", [semctx, "--ordinary-preview"]);
     witness(app + "index-record-witness.ts", [semctx, "--markdown-only"]);
     const previousMask = process.umask(0);
     try {
