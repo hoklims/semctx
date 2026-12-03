@@ -485,13 +485,23 @@ pub(crate) fn replace_current_workspace_record(
     revalidate_staged: impl FnOnce(&Path) -> Result<(), Box<dyn std::error::Error>>,
 ) -> Result<semctx_verify_diff::LegacyVerification, Box<dyn std::error::Error>> {
     let prepare = || {
-        prepare_record_with(
-            anchor,
-            before,
-            Some(seal),
-            Some(prior),
-            index_read::observe_python_workspace_index,
-        )
+        if before.1.is_empty() {
+            prepare_record_with(
+                anchor,
+                before,
+                Some(seal),
+                Some(prior),
+                index_read::observe_python_workspace_index,
+            )
+        } else {
+            prepare_prior_record_with(
+                anchor,
+                before,
+                seal,
+                prior,
+                crate::index_python::reconstruct_workspace_replacement,
+            )
+        }
     };
     let prepared = prepare()?;
     semctx_verification_state_native::replace_baseline_if(
@@ -635,6 +645,22 @@ fn prepare_prior_record(
     rebuilt_seal: &Value,
     prior: &semctx_verification_state_native::PriorBaseline,
 ) -> Result<PreparedRecord, Box<dyn std::error::Error>> {
+    let reconstruct = if before.1.is_empty() {
+        crate::index_python::reconstruct
+    } else {
+        crate::index_python::reconstruct_recovery_replacements
+    };
+    prepare_prior_record_with(anchor, before, rebuilt_seal, prior, reconstruct)
+}
+
+#[cfg(all(unix, feature = "python-index-first-record-preview"))]
+fn prepare_prior_record_with(
+    anchor: &semctx_index_write::FirstIndexWorkspace,
+    before: &(Value, Vec<u8>),
+    rebuilt_seal: &Value,
+    prior: &semctx_verification_state_native::PriorBaseline,
+    reconstruct: crate::index_python::Reconstruct,
+) -> Result<PreparedRecord, Box<dyn std::error::Error>> {
     use base64::Engine as _;
     use semctx_canonical::digest_canonical;
     let root = anchor.root_path();
@@ -642,11 +668,7 @@ fn prepare_prior_record(
     let time = rebuilt_seal["indexedAt"]
         .as_str()
         .ok_or("missing rebuilt index time")?;
-    let (expected, observed) = if before.1.is_empty() {
-        super::super::index_python::reconstruct(root, time, &version)?
-    } else {
-        super::super::index_python::reconstruct_recovery_replacements(root, time, &version)?
-    };
+    let (expected, observed) = reconstruct(root, time, &version)?;
     if observed.git != before.0
         || expected.seal != *rebuilt_seal
         || observed.replacement_patch().unwrap_or(&[]) != before.1
@@ -678,7 +700,14 @@ fn prepare_prior_record(
         )?)
     };
     let lifecycle = check_lifecycle()?;
-    let indexed = super::super::index_record::check_rebuilt_index(root, &expected)?;
+    let check_index = || {
+        #[cfg(feature = "python-index-workspace-first-probe")]
+        if observed.is_workspace() {
+            return crate::index_python::check_workspace_generation(root, &expected);
+        }
+        crate::index_record::check_rebuilt_index(root, &expected)
+    };
+    let indexed = check_index()?;
     let config = observed.configuration()?;
     let computation = if before.1.is_empty() {
         compute_verified_python_diff(&before.1, &indexed, &config, &[])?
@@ -692,12 +721,12 @@ fn prepare_prior_record(
             .ok_or("missing current HEAD")?;
         let co_changes =
             range::co_changes(root, &paths, head).ok_or("cannot observe change history")?;
-        let computed = semctx_verify_diff::compute_recovered_python_replacements(
-            &before.1,
-            &indexed,
-            &config,
-            &co_changes,
-        )?;
+        let compute = if observed.is_workspace() {
+            semctx_verify_diff::compute_verified_python_workspace_replacement
+        } else {
+            semctx_verify_diff::compute_recovered_python_replacements
+        };
+        let computed = compute(&before.1, &indexed, &config, &co_changes)?;
         if computed.report["verdict"] != "WARN" {
             return Err("unexpected rebuilt Python verification verdict".into());
         }
@@ -706,9 +735,7 @@ fn prepare_prior_record(
     observed.revalidate(root)?;
     finish_record(root, before, Some(rebuilt_seal), computation, || {
         observed.revalidate_local(root)?;
-        if check_lifecycle()? != lifecycle
-            || super::super::index_record::check_rebuilt_index(root, &expected)? != indexed
-        {
+        if check_lifecycle()? != lifecycle || check_index()? != indexed {
             return Err(
                 "the rebuilt Python index or stale lifecycle inputs changed during recovery".into(),
             );

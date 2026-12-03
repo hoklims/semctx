@@ -209,14 +209,23 @@ fn index_and_record_workspace(
     revalidate_staged: impl FnOnce(&Path) -> Result<(), Box<dyn Error>>,
 ) -> i32 {
     let root = anchor.root_path();
-    let before = match capture_clean_git_state(root) {
-        Ok(state) => (state, Vec::new()),
-        Err(error) => return refuse(&error.to_string()),
-    };
+    let clean = capture_clean_git_state(root);
     #[cfg(unix)]
     match fs::symlink_metadata(root.join(".semctx/semctx.db")) {
         Ok(_) => {
-            return match rebuild_current_workspace_record(anchor, &before) {
+            let before = match clean
+                .map(|state| (state, Vec::new()))
+                .or_else(|_| capture_dirty_git_observation(root))
+            {
+                Ok(before) => before,
+                Err(error) => return refuse(&error.to_string()),
+            };
+            let rebuilt = if before.1.is_empty() {
+                rebuild_current_workspace_record(anchor, &before)
+            } else {
+                rebuild_dirty_workspace_record(anchor, &before)
+            };
+            return match rebuilt {
                 Ok((payload, prior)) => {
                     let verified = crate::verify_clean::replace_current_workspace_record(
                         anchor,
@@ -233,6 +242,10 @@ fn index_and_record_workspace(
         Err(error) if error.kind() == ErrorKind::NotFound => {}
         Err(error) => return refuse(&error.to_string()),
     }
+    let before = match clean {
+        Ok(state) => (state, Vec::new()),
+        Err(error) => return refuse(&error.to_string()),
+    };
     let payload = match write_with(anchor, reconstruct_workspace) {
         Ok(payload) => payload,
         Err(error) => return refuse(&error.to_string()),
@@ -270,6 +283,24 @@ fn rebuild_current_workspace_record(
     if observed.git != before.0 || original.seal != bound.status["freshnessSeal"] {
         return Err("workspace changed before rebuilding its recorded index".into());
     }
+    let payload = replacement.publish(anchor, before, || prior.revalidate(root).is_ok())?;
+    Ok((payload, prior))
+}
+
+#[cfg(all(unix, feature = "python-index-workspace-first-probe"))]
+fn rebuild_dirty_workspace_record(
+    anchor: &FirstIndexWorkspace,
+    before: &(Value, Vec<u8>),
+) -> Result<(Value, semctx_verification_state_native::PriorBaseline), Box<dyn Error>> {
+    let root = anchor.root_path();
+    let prior = semctx_verification_state_native::capture_baseline(root)?;
+    let replacement = prepare_replacement_with(root, before, || {
+        prepare_index(root, reconstruct_workspace_replacement)
+    })?;
+    if replacement.observed.replacement_patch() != Some(&before.1) {
+        return Err("workspace diff changed before rebuilding its recorded index".into());
+    }
+    require_clean_preimage_index(root, &prior, &replacement)?;
     let payload = replacement.publish(anchor, before, || prior.revalidate(root).is_ok())?;
     Ok((payload, prior))
 }
@@ -626,12 +657,29 @@ fn require_clean_preimage_index(
         .replacement
         .as_ref()
         .ok_or("missing observed Python replacement")?;
-    let computed = semctx_verify_diff::compute_recovered_python_replacements(
-        &replacement.patch,
-        &candidate.observed.analyzed["rows"],
-        &candidate.observed.configuration()?,
-        &[],
-    )?;
+    let config = candidate.observed.configuration()?;
+    let rows = &candidate.observed.analyzed["rows"];
+    let computed = if candidate.observed.scope.is_workspace() {
+        let paths = semctx_verify_diff::legacy_changed_files(&replacement.patch)?;
+        let head = candidate.observed.git["headCommit"]
+            .as_str()
+            .ok_or("missing HEAD")?;
+        let co_changes = crate::verify_clean::range::co_changes(root, &paths, head)
+            .ok_or("cannot observe change history")?;
+        semctx_verify_diff::compute_verified_python_workspace_replacement(
+            &replacement.patch,
+            rows,
+            &config,
+            &co_changes,
+        )?
+    } else {
+        semctx_verify_diff::compute_recovered_python_replacements(
+            &replacement.patch,
+            rows,
+            &config,
+            &[],
+        )?
+    };
     if computed.report["verdict"] != "WARN" {
         return Err("unexpected Python replacement verification scope".into());
     }
@@ -684,7 +732,33 @@ fn validate_clean_preimage(
             Ok((path.clone(), String::from_utf8(bytes)?))
         })
         .collect::<Result<BTreeMap<_, _>, Box<dyn Error>>>()?;
-    let old_sources = reconstruct_python_index_inputs(root, &committed_sources)?;
+    let old_sources = match observed.scope {
+        InputScope::Strict => reconstruct_python_index_inputs(root, &committed_sources)?,
+        #[cfg(all(
+            feature = "python-index-workspace-first-probe",
+            any(
+                unix,
+                all(
+                    windows,
+                    feature = "native-only",
+                    feature = "python-index-windows-first-record-proof"
+                )
+            )
+        ))]
+        InputScope::Workspace => {
+            if committed_sources.len() != 1 {
+                return Err("expected one committed workspace Python source".into());
+            }
+            let (path, contents) = committed_sources
+                .first_key_value()
+                .ok_or("missing committed source")?;
+            let sources =
+                semctx_python_extract::reconstruct_python_workspace_ledger(root, path, contents)?;
+            let sources = workspace_input(sources);
+            bound_claimless_inputs(root, head, &sources, observed.scope, &[])?;
+            sources
+        }
+    };
     let indexed: semctx_index_publication::IndexedInputs = serde_json::from_str(
         generation
             .metadata()
@@ -707,6 +781,35 @@ fn validate_clean_preimage(
         &old_sources,
         None,
     )?;
+    #[cfg(all(unix, feature = "python-index-workspace-first-probe"))]
+    if observed.scope.is_workspace() {
+        let rows = validate_workspace_generation(
+            generation.metadata(),
+            generation.raw_repository_rows()?,
+            &old,
+        )?;
+        if check_workspace_generation(root, &old)? != rows {
+            return Err("clean Python workspace index changed before replacement".into());
+        }
+        let verification = semctx_verify_diff::compute_verified_python_diff(
+            &[],
+            &rows,
+            &observed.configuration()?,
+            &[],
+        )?;
+        let input = json!({
+            "before": historical, "after": historical, "analyzedSourceHash": historical["analyzedSourceHash"],
+            "verdict": verification.report["verdict"], "recordedAt": indexed.captured_at,
+        });
+        if semctx_verification_state_native::verification_state_bytes(&input.to_string())?
+            != prior.bytes()
+        {
+            return Err(
+                "prior Python workspace baseline differs from its clean verification".into(),
+            );
+        }
+        return Ok(rows);
+    }
     validate_bound_generation(generation, &old)
 }
 
@@ -718,7 +821,6 @@ fn validate_bound_generation(
     generation: &IndexGeneration,
     expected: &PreparedIndex,
 ) -> Result<Value, Box<dyn Error>> {
-    use semctx_index_snapshot::decode_index_fact_rows;
     let persisted = generation.metadata();
     for (key, expected) in &expected.metadata {
         let actual = persisted.get(key).ok_or("missing prior Python metadata")?;
@@ -731,8 +833,56 @@ fn validate_bound_generation(
             return Err(format!("prior Python metadata differs from the clean HEAD: {key}").into());
         }
     }
-    let raw = generation.raw_repository_rows()?;
-    let found = decode_index_fact_rows(raw.nodes, raw.edges, raw.evidence, raw.claims)?;
+    validate_generation_rows(generation.raw_repository_rows()?, expected)
+}
+
+#[cfg(all(unix, feature = "python-index-workspace-first-probe"))]
+pub(crate) fn check_workspace_generation(
+    root: &Path,
+    expected: &PreparedIndex,
+) -> Result<Value, Box<dyn Error>> {
+    let (metadata, raw) = semctx_index_snapshot::read_immutable_checkpointed_index(
+        root,
+        semctx_index_write::read_checkpointed_generation,
+    )?;
+    validate_workspace_generation(&metadata, raw, expected)
+}
+
+#[cfg(all(unix, feature = "python-index-workspace-first-probe"))]
+fn validate_workspace_generation(
+    metadata: &BTreeMap<String, String>,
+    raw: semctx_index_write::IndexRows,
+    prepared: &PreparedIndex,
+) -> Result<Value, Box<dyn Error>> {
+    let mut expected = prepared.metadata.clone();
+    expected.insert("schema_version".into(), SCHEMA_VERSION.into());
+    for (field, key) in [("nodes", "node_count"), ("edges", "edge_count")] {
+        let count = prepared.rows["graph"][field]
+            .as_array()
+            .ok_or("prepared Python workspace graph is missing rows")?
+            .len();
+        expected.insert(key.into(), count.to_string());
+    }
+    if expected.len() != 10 || metadata != &expected {
+        return Err("Python workspace index metadata differs from its verified generation".into());
+    }
+    validate_generation_rows(raw, prepared)
+}
+
+#[cfg(any(
+    all(unix, feature = "python-index-first-record-preview"),
+    all(windows, feature = "python-index-windows-first-record-proof")
+))]
+fn validate_generation_rows(
+    raw: semctx_index_write::IndexRows,
+    expected: &PreparedIndex,
+) -> Result<Value, Box<dyn Error>> {
+    let found = semctx_index_snapshot::decode_index_fact_rows(
+        raw.nodes,
+        raw.edges,
+        raw.evidence,
+        raw.claims,
+    )?;
     if expected.seal["repositoryGraphHash"]
         != semctx_index_publication::repository_facts_hash(&found)?
     {
@@ -823,13 +973,20 @@ fn verify_stale_clean_preimage_before_final_check(
         .as_str()
         .ok_or("missing Git HEAD")?
         .to_owned();
-    bound_claimless_inputs(root, &head, &analyzed, &replacement.paths)?;
+    bound_claimless_inputs(
+        root,
+        &head,
+        &analyzed,
+        InputScope::Strict,
+        &replacement.paths,
+    )?;
     let semantic = observe_empty_model(root).map_err(|_| "expected empty semantic inputs")?;
     let observed = InputObservation {
         git: before.0,
         status,
         analyzed,
         semantic,
+        scope: InputScope::Strict,
         replacement: Some(replacement),
     };
     let rows = validate_clean_preimage(root, &prior, &observed, &generation, version)?;
@@ -955,6 +1112,7 @@ fn bound_claimless_inputs(
     root: &Path,
     head: &str,
     input: &Value,
+    scope: InputScope,
     changed_paths: &[String],
 ) -> Result<(), Box<dyn Error>> {
     let tree = git_bytes(root, &["ls-tree", "-r", "-z", "--full-tree", head])?;
@@ -988,9 +1146,11 @@ fn bound_claimless_inputs(
         return Err("too many committed paths for bounded Python source checks".into());
     }
     let tracked = paths.keys().copied().collect::<BTreeSet<_>>();
-    let workspace = is_workspace_probe(input);
-    if workspace && !changed_paths.is_empty() {
-        return Err("Python workspace fixture requires a clean committed scope".into());
+    let workspace = scope.is_workspace();
+    if workspace
+        && (changed_paths.len() > 1 || changed_paths.iter().any(|path| !path.ends_with(".py")))
+    {
+        return Err("unsupported Python workspace replacement paths".into());
     }
     let candidates = input["sidecar"]["discoveryLedger"]
         .as_array()
@@ -1121,21 +1281,9 @@ fn bound_claimless_inputs(
     Ok(())
 }
 
-fn is_workspace_probe(input: &Value) -> bool {
-    cfg!(all(
-        feature = "python-index-workspace-first-probe",
-        any(
-            unix,
-            all(
-                windows,
-                feature = "native-only",
-                feature = "python-index-windows-first-record-proof"
-            )
-        )
-    )) && input["workspaceFirstProbe"] == true
-}
-
-fn recapture_input(root: &Path, expected: &Value) -> Result<Value, Box<dyn Error>> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InputScope {
+    Strict,
     #[cfg(all(
         feature = "python-index-workspace-first-probe",
         any(
@@ -1147,11 +1295,47 @@ fn recapture_input(root: &Path, expected: &Value) -> Result<Value, Box<dyn Error
             )
         )
     ))]
-    if is_workspace_probe(expected) {
-        return workspace_input(root);
+    Workspace,
+}
+
+impl InputScope {
+    fn is_workspace(self) -> bool {
+        match self {
+            Self::Strict => false,
+            #[cfg(all(
+                feature = "python-index-workspace-first-probe",
+                any(
+                    unix,
+                    all(
+                        windows,
+                        feature = "native-only",
+                        feature = "python-index-windows-first-record-proof"
+                    )
+                )
+            ))]
+            Self::Workspace => true,
+        }
     }
-    let _ = expected;
-    python_index_inputs(root)
+
+    fn capture(self, root: &Path) -> Result<Value, Box<dyn Error>> {
+        match self {
+            Self::Strict => python_index_inputs(root),
+            #[cfg(all(
+                feature = "python-index-workspace-first-probe",
+                any(
+                    unix,
+                    all(
+                        windows,
+                        feature = "native-only",
+                        feature = "python-index-windows-first-record-proof"
+                    )
+                )
+            ))]
+            Self::Workspace => Ok(workspace_input(
+                semctx_python_extract::workspace_ledger_probe(root)?,
+            )),
+        }
+    }
 }
 
 #[cfg(all(
@@ -1165,11 +1349,9 @@ fn recapture_input(root: &Path, expected: &Value) -> Result<Value, Box<dyn Error
         )
     )
 ))]
-fn workspace_input(root: &Path) -> Result<Value, Box<dyn Error>> {
-    let mut analyzed = semctx_python_extract::workspace_ledger_probe(root)?;
+fn workspace_input(mut analyzed: Value) -> Value {
     analyzed["sourceDigests"] = analyzed["consumed"].take();
-    analyzed["workspaceFirstProbe"] = json!(true);
-    Ok(analyzed)
+    analyzed
 }
 
 pub(crate) fn strict_config(text: &str) -> bool {
@@ -1186,6 +1368,7 @@ pub(crate) struct InputObservation {
     status: Vec<u8>,
     semantic: String,
     analyzed: Value,
+    scope: InputScope,
     replacement: Option<PythonReplacement>,
 }
 
@@ -1198,6 +1381,11 @@ struct PythonReplacement {
 }
 
 impl InputObservation {
+    #[cfg(all(unix, feature = "python-index-first-record-preview"))]
+    pub(crate) fn is_workspace(&self) -> bool {
+        self.scope.is_workspace()
+    }
+
     #[cfg(any(
         all(unix, feature = "python-index-first-record-preview"),
         all(
@@ -1258,12 +1446,12 @@ impl InputObservation {
             .replacement
             .as_ref()
             .map_or(&[][..], |replacement| replacement.paths.as_slice());
-        bound_claimless_inputs(root, head, &self.analyzed, changed_paths)?;
+        bound_claimless_inputs(root, head, &self.analyzed, self.scope, changed_paths)?;
         self.revalidate_local(root)
     }
 
     pub(crate) fn revalidate_local(&self, root: &Path) -> Result<(), Box<dyn Error>> {
-        if recapture_input(root, &self.analyzed)? != self.analyzed
+        if self.scope.capture(root)? != self.analyzed
             || observe_empty_model(root).map_err(|_| "unsupported semantic inputs")?
                 != self.semantic
         {
@@ -1278,7 +1466,7 @@ pub(crate) fn reconstruct(
     captured_at: &str,
     tool_version: &str,
 ) -> Result<(PreparedIndex, InputObservation), Box<dyn Error>> {
-    reconstruct_clean(root, captured_at, tool_version, python_index_inputs)
+    reconstruct_clean(root, captured_at, tool_version, InputScope::Strict)
 }
 
 #[cfg(all(
@@ -1297,14 +1485,14 @@ pub(crate) fn reconstruct_workspace(
     captured_at: &str,
     tool_version: &str,
 ) -> Result<(PreparedIndex, InputObservation), Box<dyn Error>> {
-    reconstruct_clean(root, captured_at, tool_version, workspace_input)
+    reconstruct_clean(root, captured_at, tool_version, InputScope::Workspace)
 }
 
 fn reconstruct_clean(
     root: &Path,
     captured_at: &str,
     tool_version: &str,
-    capture: fn(&Path) -> Result<Value, Box<dyn Error>>,
+    scope: InputScope,
 ) -> Result<(PreparedIndex, InputObservation), Box<dyn Error>> {
     let git = capture_clean_git_state(root)?;
     let status = git_status(root)?;
@@ -1312,7 +1500,7 @@ fn reconstruct_clean(
     if git["headCommit"] != head {
         return Err("Git head changed".into());
     }
-    reconstruct_sources_with(root, captured_at, tool_version, git, status, None, capture)
+    reconstruct_sources_with(root, captured_at, tool_version, git, status, None, scope)
 }
 
 #[cfg(all(
@@ -1338,7 +1526,7 @@ pub(crate) fn reconstruct_windows_dirty_recorded(
         return Err("unsupported recorded Windows Python patch scope".into());
     }
     let status = git_status(root)?;
-    reconstruct_sources(
+    reconstruct_sources_with(
         root,
         captured_at,
         tool_version,
@@ -1350,6 +1538,7 @@ pub(crate) fn reconstruct_windows_dirty_recorded(
             full_patch,
             staged_subset: None,
         }),
+        InputScope::Strict,
     )
 }
 
@@ -1364,6 +1553,22 @@ pub(crate) fn reconstruct_recovery_replacements(
         captured_at,
         tool_version,
         semctx_verify_diff::PythonReplacementScope::Recovery,
+        InputScope::Strict,
+    )
+}
+
+#[cfg(all(unix, feature = "python-index-workspace-first-probe"))]
+pub(crate) fn reconstruct_workspace_replacement(
+    root: &Path,
+    captured_at: &str,
+    tool_version: &str,
+) -> Result<(PreparedIndex, InputObservation), Box<dyn Error>> {
+    reconstruct_replacements(
+        root,
+        captured_at,
+        tool_version,
+        semctx_verify_diff::PythonReplacementScope::SingleHunk,
+        InputScope::Workspace,
     )
 }
 
@@ -1378,6 +1583,7 @@ pub(crate) fn reconstruct_verification_replacements(
         captured_at,
         tool_version,
         semctx_verify_diff::PythonReplacementScope::ReadOnly,
+        InputScope::Strict,
     )
 }
 
@@ -1387,6 +1593,7 @@ fn reconstruct_replacements(
     captured_at: &str,
     tool_version: &str,
     scope: semctx_verify_diff::PythonReplacementScope,
+    input_scope: InputScope,
 ) -> Result<(PreparedIndex, InputObservation), Box<dyn Error>> {
     let ((git, patch), mixed) = match capture_recovery_git(root) {
         Ok(observed) => (observed, false),
@@ -1407,6 +1614,12 @@ fn reconstruct_replacements(
                 "expected one or two Python replacements"
             }
         })?;
+    if input_scope.is_workspace()
+        && (scope != semctx_verify_diff::PythonReplacementScope::SingleHunk
+            || git["indexStateHash"] != git["headTreeHash"])
+    {
+        return Err("Python workspace replacement requires one unstaged hunk".into());
+    }
     let full_patch = tracked_patch(root)?;
     if semctx_verify_diff::legacy_changed_files(&full_patch)? != paths {
         return Err("different Python patch scopes".into());
@@ -1444,13 +1657,14 @@ fn reconstruct_replacements(
         full_patch,
         staged_subset,
     };
-    reconstruct_sources(
+    reconstruct_sources_with(
         root,
         captured_at,
         tool_version,
         git,
         status,
         Some(replacement),
+        input_scope,
     )
 }
 
@@ -1516,33 +1730,6 @@ fn capture_staged_subset(
     Ok(staged)
 }
 
-#[cfg(any(
-    all(unix, feature = "python-index-first-record-preview"),
-    all(
-        windows,
-        feature = "native-only",
-        feature = "python-index-windows-first-record-proof"
-    )
-))]
-fn reconstruct_sources(
-    root: &Path,
-    captured_at: &str,
-    tool_version: &str,
-    git: Value,
-    status: Vec<u8>,
-    replacement: Option<PythonReplacement>,
-) -> Result<(PreparedIndex, InputObservation), Box<dyn Error>> {
-    reconstruct_sources_with(
-        root,
-        captured_at,
-        tool_version,
-        git,
-        status,
-        replacement,
-        python_index_inputs,
-    )
-}
-
 fn reconstruct_sources_with(
     root: &Path,
     captured_at: &str,
@@ -1550,15 +1737,15 @@ fn reconstruct_sources_with(
     git: Value,
     status: Vec<u8>,
     replacement: Option<PythonReplacement>,
-    capture: fn(&Path) -> Result<Value, Box<dyn Error>>,
+    scope: InputScope,
 ) -> Result<(PreparedIndex, InputObservation), Box<dyn Error>> {
     let head = git["headCommit"].as_str().ok_or("missing committed head")?;
     let semantic = observe_empty_model(root).map_err(|_| "expected empty semantic inputs")?;
-    let analyzed = capture(root)?;
+    let analyzed = scope.capture(root)?;
     let changed_paths = replacement
         .as_ref()
         .map_or(&[][..], |replacement| replacement.paths.as_slice());
-    bound_claimless_inputs(root, head, &analyzed, changed_paths)?;
+    bound_claimless_inputs(root, head, &analyzed, scope, changed_paths)?;
     let config_file = analyzed["rawConfig"]
         .as_str()
         .ok_or("missing captured Python configuration")?;
@@ -1579,6 +1766,7 @@ fn reconstruct_sources_with(
         status,
         semantic,
         analyzed,
+        scope,
         replacement,
     };
     Ok((prepared, observed))
@@ -1791,7 +1979,7 @@ fn prepare(root: &Path) -> Result<(InputObservation, Value, IndexSnapshot), Box<
     prepare_index(root, reconstruct)
 }
 
-type Reconstruct =
+pub(crate) type Reconstruct =
     fn(&Path, &str, &str) -> Result<(PreparedIndex, InputObservation), Box<dyn Error>>;
 
 fn prepare_index(
@@ -1833,7 +2021,11 @@ mod tests {
     #[test]
     fn workspace_first_revalidates_after_staging() {
         let cases = ["manifest", "source", "excluded", "sidecar", "conflict"];
-        for case in cases.into_iter().chain(cfg!(unix).then_some("repeat")) {
+        let repeat_cases = ["repeat", "dirty-repeat", "dirty-metadata"];
+        for case in cases
+            .into_iter()
+            .chain(repeat_cases.into_iter().filter(|_| cfg!(unix)))
+        {
             let temporary = tempfile::tempdir().unwrap();
             let root = temporary.path().join("fixture");
             let workspace = root.join(".semctx");
@@ -1889,16 +2081,21 @@ mod tests {
             let anchor = FirstIndexWorkspace::from_root(&root).unwrap();
             let database = workspace.join("semctx.db");
             let baseline = workspace.join("verification-state.json");
-            let incumbent = (case == "repeat").then(|| {
-                assert_eq!(index_and_record_workspace(&anchor, |_| Ok(())), 0);
-                fs::read(&baseline).unwrap()
-            });
+            let incumbent =
+                matches!(case, "repeat" | "dirty-repeat" | "dirty-metadata").then(|| {
+                    assert_eq!(index_and_record_workspace(&anchor, |_| Ok(())), 0);
+                    if matches!(case, "dirty-repeat" | "dirty-metadata") {
+                        fs::write(&source, "def selected(value):\n    return int(value)\n")
+                            .unwrap();
+                    }
+                    fs::read(&baseline).unwrap()
+                });
             let sidecar = workspace.join("semctx.db-wal");
             let index = root.join(".git").join("index");
             let index_before = fs::read(&index).unwrap();
             let target = match case {
                 "manifest" => &manifest,
-                "source" | "repeat" => &source,
+                "source" | "repeat" | "dirty-repeat" | "dirty-metadata" => &source,
                 "excluded" => &excluded,
                 "sidecar" => &sidecar,
                 "conflict" => &baseline,
@@ -1921,6 +2118,27 @@ mod tests {
                     .expect("v3 staged before mutation");
                 let v3: Value = serde_json::from_slice(&fs::read(staging.path())?)?;
                 assert_eq!(v3["version"], 3, "{case}");
+                #[cfg(unix)]
+                if case == "dirty-metadata" {
+                    let generation = capture_index_generation(&database)?;
+                    let time = &generation.metadata()["indexed_at"];
+                    let version =
+                        crate::index_read::tool_version().ok_or("missing tool version")?;
+                    let (mut prepared, _) =
+                        reconstruct_workspace_replacement(&root, time, &version)?;
+                    prepared
+                        .metadata
+                        .insert("foreign".to_owned(), "staged metadata drift".to_owned());
+                    prepared.rows["metadata"] = serde_json::to_value(prepared.metadata)?;
+                    let snapshot: IndexSnapshot = serde_json::from_value(prepared.rows)?;
+                    semctx_index_write::replace_index_generation(
+                        &database,
+                        &generation,
+                        &snapshot,
+                    )?;
+                    committed = Some(fs::read(&database)?);
+                    return Ok(());
+                }
                 fs::write(target, &changed)?;
                 Ok(())
             });
@@ -1930,7 +2148,9 @@ mod tests {
                 committed.expect("SQLite committed"),
                 "{case}"
             );
-            assert_eq!(fs::read(target).unwrap(), changed, "{case}");
+            if case != "dirty-metadata" {
+                assert_eq!(fs::read(target).unwrap(), changed, "{case}");
+            }
             assert_eq!(fs::read(&index).unwrap(), index_before, "{case}");
             if let Some(incumbent) = incumbent {
                 assert_eq!(fs::read(&baseline).unwrap(), incumbent, "{case}");
@@ -1945,7 +2165,7 @@ mod tests {
             if matches!(case, "sidecar" | "conflict") {
                 expected.insert(target.file_name().unwrap().to_string_lossy().into_owned());
             }
-            if case == "repeat" {
+            if matches!(case, "repeat" | "dirty-repeat" | "dirty-metadata") {
                 expected.insert("verification-state.json".to_owned());
             }
             assert_eq!(files, expected, "{case}");

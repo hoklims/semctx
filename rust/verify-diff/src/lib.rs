@@ -227,7 +227,9 @@ fn sorted_nodes<'a>(nodes: impl Iterator<Item = &'a Node<'a>>) -> Vec<&'a Node<'
 
 fn touches(hunk: &DiffHunk, (start, end): (u32, u32), source: Source<'_>) -> bool {
     let coordinate = match source {
-        Source::WorkingTree | Source::PythonReplacement { .. } => hunk.old,
+        Source::WorkingTree
+        | Source::PythonReplacement { .. }
+        | Source::PythonWorkspaceReplacement => hunk.old,
         Source::AdditiveRange => hunk.new,
     };
     if coordinate.lines == 0 {
@@ -347,6 +349,7 @@ enum Source<'a> {
         retained_patch: Option<&'a [u8]>,
     },
     AdditiveRange,
+    PythonWorkspaceReplacement,
 }
 
 pub fn compute_legacy_additive_range(
@@ -482,15 +485,7 @@ fn compute_python_replacement(
     scope: PythonReplacementScope,
     retained_patch: Option<&[u8]>,
 ) -> Result<LegacyVerification, VerifyDiffError> {
-    if config["selectionMode"] != "globs-v1"
-        || config["languages"] != json!({"python": "on"})
-        || config["include"] != json!(["**/*.py"])
-        || config["exclude"] != json!([])
-        || config["semanticProvider"] != "none"
-        || config.get("analysisProfile").is_some()
-    {
-        return Err(VerifyDiffError::UnsupportedConfig);
-    }
+    require_python_replacement_config(config)?;
     compute_legacy(
         patch,
         rows,
@@ -502,6 +497,36 @@ fn compute_python_replacement(
         },
         ConfigScope::VerifiedPython,
     )
+}
+
+pub fn compute_verified_python_workspace_replacement(
+    patch: &[u8],
+    rows: &Value,
+    config: &Value,
+    co_changes: &[CoChange],
+) -> Result<LegacyVerification, VerifyDiffError> {
+    require_python_replacement_config(config)?;
+    compute_legacy(
+        patch,
+        rows,
+        config,
+        co_changes,
+        Source::PythonWorkspaceReplacement,
+        ConfigScope::VerifiedPython,
+    )
+}
+
+fn require_python_replacement_config(config: &Value) -> Result<(), VerifyDiffError> {
+    if config["selectionMode"] != "globs-v1"
+        || config["languages"] != json!({"python": "on"})
+        || config["include"] != json!(["**/*.py"])
+        || config["exclude"] != json!([])
+        || config["semanticProvider"] != "none"
+        || config.get("analysisProfile").is_some()
+    {
+        return Err(VerifyDiffError::UnsupportedConfig);
+    }
+    Ok(())
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -620,6 +645,110 @@ fn validate_python_replacement(
     Ok(())
 }
 
+fn validate_python_workspace_replacement(
+    path: &str,
+    facts: &Facts<'_>,
+    index: &Index<'_>,
+) -> Result<(), VerifyDiffError> {
+    let bad = || VerifyDiffError::UnsupportedFacts;
+    if !facts.claims.is_empty() || index.nodes.len() != facts.graph.nodes.len() {
+        return Err(bad());
+    }
+
+    let mut repo = None;
+    let mut module_paths = HashSet::new();
+    let mut owned = HashSet::new();
+    let mut symbols = HashSet::new();
+    for node in &facts.graph.nodes {
+        if node.exported.is_some() || !node.tags.is_empty() {
+            return Err(bad());
+        }
+        if node.kind == "repository" {
+            if repo.replace(node.id).is_some()
+                || !node.id.starts_with("repo:")
+                || node.file_path.is_some()
+                || !node.evidence.is_empty()
+            {
+                return Err(bad());
+            }
+            continue;
+        }
+        let file = node
+            .file_path
+            .filter(|file| file.ends_with(".py"))
+            .ok_or_else(bad)?;
+        match node.kind {
+            "module" | "test" => {
+                let prefix = if node.kind == "module" { "mod" } else { "test" };
+                if !module_paths.insert(file)
+                    || node.id != format!("{prefix}:{file}")
+                    || node.name != file.rsplit('/').next().ok_or_else(bad)?
+                    || node.range().is_some()
+                {
+                    return Err(bad());
+                }
+                owned.insert(node.id);
+            }
+            "function" | "class" => {
+                let qualified = node
+                    .id
+                    .strip_prefix(&format!("sym:{}:{file}:", node.kind))
+                    .ok_or_else(bad)?;
+                let qualified = match qualified.split_once('#') {
+                    None => qualified,
+                    Some((name, ordinal))
+                        if !ordinal.starts_with('0')
+                            && ordinal.bytes().all(|byte| byte.is_ascii_digit())
+                            && ordinal.parse::<u32>().is_ok_and(|value| value > 0) =>
+                    {
+                        name
+                    }
+                    _ => return Err(bad()),
+                };
+                if qualified.split('.').any(str::is_empty)
+                    || qualified.rsplit('.').next() != Some(node.name)
+                    || !node
+                        .range()
+                        .is_some_and(|(start, end)| start > 0 && end >= start)
+                {
+                    return Err(bad());
+                }
+                symbols.insert(node.id);
+            }
+            _ => return Err(bad()),
+        }
+    }
+    let repo = repo.ok_or_else(bad)?;
+    let changed = format!("mod:{path}");
+    if !owned.contains(changed.as_str()) {
+        return Err(bad());
+    }
+
+    let mut imports = HashSet::new();
+    for edge in &facts.graph.edges {
+        let from = index.nodes.get(edge.from).ok_or_else(bad)?;
+        match edge.kind {
+            "belongs_to" if edge.to == repo && owned.remove(edge.from) => {}
+            "declares"
+                if matches!(from.kind, "module" | "test")
+                    && symbols.remove(edge.to)
+                    && index.nodes[edge.to].file_path == from.file_path => {}
+            "imports"
+                if from.kind == "module"
+                    && index
+                        .nodes
+                        .get(edge.to)
+                        .is_some_and(|to| to.kind == "module")
+                    && imports.insert((edge.from, edge.to)) => {}
+            _ => return Err(bad()),
+        }
+    }
+    if !owned.is_empty() || !symbols.is_empty() {
+        return Err(bad());
+    }
+    Ok(())
+}
+
 fn compute_legacy(
     patch: &[u8],
     rows: &Value,
@@ -676,6 +805,14 @@ fn compute_legacy(
         } else {
             validate_python_replacement(&paths, &facts, &index)?;
         }
+    }
+    if source == Source::PythonWorkspaceReplacement {
+        let paths = python_replacement_paths(&files, PythonReplacementScope::SingleHunk)?;
+        let hunk = &files[paths[0]][0];
+        if hunk.old.lines != 1 || hunk.new.lines != 1 || hunk.old.start != hunk.new.start {
+            return Err(VerifyDiffError::UnsupportedPatch);
+        }
+        validate_python_workspace_replacement(paths[0], &facts, &index)?;
     }
     let candidates: Vec<_> = facts
         .graph

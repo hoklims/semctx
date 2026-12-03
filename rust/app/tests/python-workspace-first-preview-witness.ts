@@ -299,6 +299,59 @@ try {
     assert.deepEqual(recorded, repeated);
     assert.deepEqual(readFileSync(state), repeatedState);
     assert.deepEqual(readDatabase(), repeatedRows);
+
+    const editedPath = join(root, bundle ? "src/itsdangerous/encoding.py" : "fixture.py");
+    const previousSource = readFileSync(editedPath);
+    const edited = bundle
+      ? previousSource.toString("utf8").replace("return _bytes_to_int(bytestr.rjust(8,", "return _bytes_to_int(bytestr.rjust(9,")
+      : previousSource.toString("utf8").replace("return value", "return int(value)");
+    const previousDatabase = readFileSync(database);
+    assert.notEqual(edited, previousSource.toString("utf8"));
+    writeFileSync(editedPath, edited);
+    const forgedTime = z.record(z.unknown()).parse(JSON.parse(repeatedState.toString()));
+    writeFileSync(state, JSON.stringify({ ...forgedTime, recordedAt: "2000-01-01T00:00:00.000Z" }, null, 2) + "\n");
+    const modified = effects();
+    expectRefusal([...record, flag], /baseline differs from its clean verification/u);
+    assert.deepEqual(effects(), modified);
+    assert.equal(readFileSync(editedPath, "utf8"), edited);
+    writeFileSync(state, repeatedState);
+    {
+      using invalidCounts = new Database(database);
+      invalidCounts.run("UPDATE meta SET value = '0' WHERE key = 'node_count'");
+    }
+    const beforeInvalidCounts = effects();
+    expectRefusal([...record, flag], /index metadata differs from its verified generation/u);
+    assert.deepEqual(effects(), beforeInvalidCounts);
+    writeFileSync(database, previousDatabase);
+    const editedLine = bundle ? "return _bytes_to_int(bytestr.rjust(9," : "return int(value)";
+    const expanded = edited.replace(editedLine, "# expansion\n    " + editedLine);
+    assert.notEqual(expanded, edited);
+    writeFileSync(editedPath, expanded);
+    const beforeExpansion = effects();
+    expectRefusal([...record, flag], /patch outside ordinary legacy text diff scope/u);
+    assert.deepEqual(effects(), beforeExpansion);
+    assert.equal(readFileSync(editedPath, "utf8"), expanded);
+    writeFileSync(editedPath, edited);
+
+    const replaced = run([...record, flag], 0);
+    assert.equal(replaced.stderr, "");
+    const dirty = z.object({
+      freshnessSeal: z.object({ indexedAt: z.string() }),
+      verification: z.object({ recorded: z.literal(true), report: z.object({ verdict: z.literal("WARN") }) }),
+    }).parse(JSON.parse(replaced.stdout));
+    const replacedState = readFileSync(state);
+    const replacedRows = readDatabase();
+    assert.deepEqual(replacedRows.rows.slice(4), repeatedRows.rows.slice(4));
+    writeFileSync(database, previousDatabase);
+    writeFileSync(state, repeatedState);
+    const dirtyReference = observeSemctx([process.execPath, "--preload", clock, reference, ...record], 0,
+      { ...baseEnvironment, SEMCTX_FIXTURE_CAPTURED_AT: dirty.freshnessSeal.indexedAt });
+    assert.deepEqual(replaced, dirtyReference);
+    assert.deepEqual(readFileSync(state), replacedState);
+    assert.deepEqual(readDatabase(), replacedRows);
+    assert.equal(readFileSync(editedPath, "utf8"), edited);
+    writeFileSync(editedPath, previousSource);
+    runGit(["update-index", "--refresh"]);
   }
   assert.deepEqual(tracked(), before);
   assert.deepEqual(readFileSync(configuration), configBefore);

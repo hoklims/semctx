@@ -47,15 +47,7 @@ fn index_inputs(root: &Path, preimage: &BTreeMap<String, String>) -> Result<Valu
     let selection = Selection::PythonOnly;
     let (root, config, mut sources, raw_config) = acquire(root, selection)?;
     for (path, contents) in preimage {
-        let file = sources
-            .files
-            .iter_mut()
-            .find(|file| file.rel_path == path.as_str())
-            .ok_or("committed Python source is outside the captured selection")?;
-        if contents.len() > 1024 * 1024 || contents.contains(['\0', '\r']) {
-            return Err("unsupported committed Python source".into());
-        }
-        file.content = std::borrow::Cow::Owned(contents.to_owned());
+        substitute_committed_python_source(&mut sources, path, contents)?;
     }
     let source_digests: BTreeMap<_, _> = sources
         .files
@@ -74,6 +66,24 @@ fn index_inputs(root: &Path, preimage: &BTreeMap<String, String>) -> Result<Valu
         json!({"sidecar": sidecar, "workspace": workspace, "rows": rows,
         "analysisInputHash": analysis_input_hash, "sourceDigests": source_digests, "rawConfig": raw_config}),
     )
+}
+
+#[cfg(feature = "pinned-lezer")]
+fn substitute_committed_python_source(
+    sources: &mut Sources,
+    path: &str,
+    contents: &str,
+) -> Result<(), Failure> {
+    let file = sources
+        .files
+        .iter_mut()
+        .find(|file| file.rel_path == path)
+        .ok_or("committed Python source is outside the captured selection")?;
+    if contents.len() > 1024 * 1024 || contents.contains(['\0', '\r']) {
+        return Err("unsupported committed Python source".into());
+    }
+    file.content = Cow::Owned(contents.to_owned());
+    Ok(())
 }
 
 fn analyze_repository(root: &Path, selection: Selection) -> Result<Value, Failure> {
@@ -690,8 +700,25 @@ fn root_pyproject_name(manifest: &str) -> Result<&str, Failure> {
 
 #[cfg(all(feature = "pyproject-root-experiment", feature = "pinned-lezer"))]
 pub fn workspace_ledger_probe(root: &Path) -> Result<Value, Failure> {
+    workspace_ledger(root, None)
+}
+
+#[cfg(all(feature = "pyproject-root-experiment", feature = "pinned-lezer"))]
+pub fn reconstruct_python_workspace_ledger(
+    root: &Path,
+    path: &str,
+    contents: &str,
+) -> Result<Value, Failure> {
+    workspace_ledger(root, Some((path, contents)))
+}
+
+#[cfg(all(feature = "pyproject-root-experiment", feature = "pinned-lezer"))]
+fn workspace_ledger(root: &Path, preimage: Option<(&str, &str)>) -> Result<Value, Failure> {
     let selection = Selection::WorkspaceLedgerProbe;
-    let (canonical_root, config, sources, raw_config) = acquire(root, selection)?;
+    let (canonical_root, config, mut sources, raw_config) = acquire(root, selection)?;
+    if let Some((path, contents)) = preimage {
+        substitute_committed_python_source(&mut sources, path, contents)?;
+    }
     let raw: Value = serde_json::from_str(&raw_config)?;
     if raw
         != json!({
