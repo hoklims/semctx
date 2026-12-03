@@ -50,9 +50,9 @@ def exchange(child, pipe, request_id, request, deadline, events):
     child.stdin.flush()
     while True:
         response = json.loads(pipe.frame(deadline))
-        if response.get("id") == request_id:
-            assert response["success"] is True, response
-            return response["data"]
+        if response.get("type") == "response" and response.get("id") == request_id:
+            assert response["command"] == request["type"] and response["success"] is True, response
+            return response
         events.append(response)
 
 
@@ -90,13 +90,21 @@ def exercise(args, workspace, server):
             events = []
             deadline = time.monotonic() + 35
             state = exchange(child, pipe, "state", {"type": "get_state"}, deadline, events)
-            assert state["messageCount"] == 0
+            assert state["data"]["messageCount"] == 0, state
             ack = exchange(child, pipe, "fixture", {
                 "type": "prompt", "message": "Run the fixture command through bash.",
             }, deadline, events)
-            assert ack["agentInvoked"] is True
-            while not any(event.get("type") == "agent_end" for event in events):
-                events.append(json.loads(pipe.frame(deadline)))
+            assert "data" not in ack, ack
+            next_event = 0
+            while True:
+                if next_event == len(events):
+                    events.append(json.loads(pipe.frame(deadline)))
+                event = events[next_event]
+                next_event += 1
+                if event.get("id") == "fixture":
+                    assert event.get("success") is not False and event.get("agentInvoked") is not False, event
+                if event.get("type") == "agent_end":
+                    break
             result, = [event for event in events if event.get("type") == "tool_execution_end"]
             assert result["toolName"] == "bash" and not result["isError"] and server.request_count == 2
             assert "git version " in result["result"]["content"][0]["text"]
