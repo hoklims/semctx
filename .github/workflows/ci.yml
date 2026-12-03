@@ -775,6 +775,17 @@ jobs:
           export SEMCTX_LEGACY_TS_BUILD_INPUT="$(cygpath -aw "$input")"
           cargo build --locked --release --manifest-path rust/app/Cargo.toml --bin semctx --features native-only,legacy-typescript-windows-first-preview,legacy-typescript-windows-verify-preview --target x86_64-pc-windows-msvc --target-dir "$witness_target"
           bun rust/legacy-typescript-preview/tests/windows-first-index-witness.mjs "$witness_target/x86_64-pc-windows-msvc/release/semctx.exe" "rust/app-cases/status-configured-but-unindexed.in/fixture-repo/.semctx/config.json" --verify --prior --record-first
+      - name: Record the pinned public TypeScript Git checkout on Windows x64
+        if: ${{ !cancelled() && matrix.preview == 'legacy-typescript' }}
+        run: |
+          set -euo pipefail
+          test "$RUNNER_OS/$RUNNER_ARCH" = Windows/X64
+          fixture="$RUNNER_TEMP/semctx-public-ts-hello"
+          candidate="$RUNNER_TEMP/semctx-windows-typescript-observation-target/x86_64-pc-windows-msvc/release/semctx.exe"
+          git init -q --template= "$fixture"
+          git -C "$fixture" -c maintenance.auto=false -c transfer.fsckObjects=true fetch --no-tags https://gist.github.com/3a6a6e358962407d370e45760cc68723.git b8a501d57f4008d5f15e623e59d5b51d08a0d4a5
+          git -C "$fixture" -c maintenance.auto=false -c core.autocrlf=false checkout --quiet --detach FETCH_HEAD
+          bun rust/legacy-typescript-preview/tests/windows-pinned-first-record-witness.mjs "$candidate" "$fixture"
       - name: Compare plugin status and install dry-run JSON for absent hosts with Bun
         if: matrix.preview == 'plugin-status'
         run: cargo test --locked --manifest-path rust/app/Cargo.toml --features native-only --test plugin_status_windows_cli --test install_preview_windows_cli
