@@ -30,10 +30,9 @@ const sha256 = (bytes: string | Buffer) => createHash("sha256").update(bytes).di
 export function checkInstalledChinookFirstRecord(source: string, executable: string, fixture: string, output: string, selectorLockSha256?: string) {
   assert.equal(Bun.version, "1.4.3");
   const native = realpathSync(executable);
-  const localFixture = realpathSync(fixture);
+  const workingRoot = realpathSync(fixture);
   const out = resolve(output);
   mkdirSync(out);
-  const root = join(out, "chinook");
   const git = Bun.which("git");
   assert(git);
   const windows = process.platform === "win32";
@@ -58,15 +57,17 @@ export function checkInstalledChinookFirstRecord(source: string, executable: str
   }
   const sourceHead = gitAt(source, "rev-parse", "--verify", "HEAD");
   assert.equal(gitAt(source, "--no-optional-locks", "status", "--porcelain=v1"), "");
-  assert.equal(gitAt(localFixture, "rev-parse", "--is-bare-repository"), "true");
-  assert.equal(gitAt(localFixture, "rev-parse", `${chinookHead}:${sql}`), sqlBlob);
-  gitAt(out, "clone", "--quiet", "--no-checkout", "--no-hardlinks", localFixture, root);
-  gitAt(root, "remote", "remove", "origin");
-  gitAt(root, "config", "core.autocrlf", "false");
-  gitAt(root, "config", "core.fsmonitor", "false");
-  gitAt(root, "checkout", "--quiet", "--detach", chinookHead);
-  assert.equal(gitAt(root, "config", "--local", "--get", "core.autocrlf"), "false");
-  const workingRoot = realpathSync(root);
+  assert(lstatSync(join(workingRoot, ".git")).isDirectory());
+  assert.equal(gitAt(workingRoot, "rev-parse", "--abbrev-ref", "HEAD"), "HEAD");
+  assert.equal(gitAt(workingRoot, "remote"), "");
+  assert.equal(gitAt(workingRoot, "config", "--local", "--get", "core.autocrlf"), "false");
+  assert.equal(gitAt(workingRoot, "config", "--local", "--get", "core.fsmonitor"), "false");
+  function verifyCheckout() {
+    assert.equal(gitAt(workingRoot, "--no-optional-locks", "status", "--porcelain=v1", "--untracked-files=all"), "");
+    assert.equal(gitAt(workingRoot, "rev-parse", "--verify", "HEAD"), chinookHead);
+    assert.equal(gitAt(workingRoot, "hash-object", "--no-filters", "--", sql), sqlBlob);
+  }
+  verifyCheckout();
   const workspace = join(workingRoot, ".semctx");
   const config = join(workspace, "config.json");
   const exclude = join(workingRoot, ".git", "info", "exclude");
@@ -74,9 +75,7 @@ export function checkInstalledChinookFirstRecord(source: string, executable: str
   mkdirSync(workspace);
   copyFileSync(join(source, "rust/app-cases/status-configured-but-unindexed.in/fixture-repo/.semctx/config.json"), config);
   function untouched() {
-    assert.equal(gitAt(workingRoot, "--no-optional-locks", "status", "--porcelain=v1", "--untracked-files=all"), "");
-    assert.equal(gitAt(workingRoot, "rev-parse", "--verify", "HEAD"), chinookHead);
-    assert.equal(gitAt(workingRoot, "hash-object", "--no-filters", "--", sql), sqlBlob);
+    verifyCheckout();
     return [config, exclude, ...["index", "config", "HEAD"].map(name => join(workingRoot, ".git", name))].map(name => readFileSync(name));
   }
   const before = untouched();

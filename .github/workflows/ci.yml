@@ -948,11 +948,18 @@ jobs:
         run: |
           set -euo pipefail
           fixture="$RUNNER_TEMP/semctx-chinook.git"
+          checkout="$RUNNER_TEMP/semctx-chinook-checkout/chinook"
           head=7f67772503d71ba90f19283c38e93923addb43fa
           git init --bare "$fixture"
-          git -C "$fixture" -c transfer.fsckObjects=true fetch --depth=1 --no-tags https://github.com/lerocha/chinook-database.git "$head:refs/heads/fixture"
+          git -C "$fixture" -c transfer.fsckObjects=true fetch --depth=1 --no-tags https://github.com/lerocha/chinook-database.git "${head}:refs/heads/fixture"
           git -C "$fixture" symbolic-ref HEAD refs/heads/fixture
           test "$(git -C "$fixture" rev-parse --verify HEAD)" = "$head"
+          git init "$checkout"
+          git -C "$checkout" config core.autocrlf false
+          git -C "$checkout" config core.fsmonitor false
+          GIT_ALLOW_PROTOCOL=file git -C "$checkout" -c transfer.fsckObjects=true fetch --depth=1 --no-tags "$fixture" "$head"
+          git -C "$checkout" checkout --quiet --detach "$head"
+          test "$(git -C "$checkout" rev-parse --verify HEAD)" = "$head"
       - name: Install the identical lock and compare the selected CLI and MCP without Bun
         env:
           SELECTOR_PLATFORM: ${{ matrix.platform }}
@@ -973,7 +980,7 @@ jobs:
               npm_cli=$(npm --prefix "$npm_probe" run --silent npm-cli-path)
               set -- "$npm_cli"
               if [[ "$RUN_CHINOOK" == true ]]; then
-                export SEMCTX_CHINOOK_FIXTURE="$RUNNER_TEMP/semctx-chinook.git"
+                export SEMCTX_CHINOOK_FIXTURE="$RUNNER_TEMP/semctx-chinook-checkout/chinook"
                 export SEMCTX_CHINOOK_OUTPUT="$RUNNER_TEMP/semctx-chinook-evidence"
               fi
               ;;
