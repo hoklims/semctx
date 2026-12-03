@@ -11,6 +11,8 @@ const unixTraversalCases = process.platform === "win32" ? [] : [
 ];
 
 const installedWitnesses = [
+  ["inspect-markdown", "INSPECT_MARKDOWN", "INSPECT_MARKDOWN",
+    process.platform === "win32" ? [] : ["relation", "unknown", "unindexed"], []],
   ["control-traversal", "COVERAGE", "TRAVERSAL", ["fresh", "seal-mismatch-outside-hop", ...unixTraversalCases], ["coverage"]],
   ["control-traversal", "TRAVERSAL", "TRAVERSAL", unixTraversalCases, []],
   ...["graph", "resume"].map(surface =>

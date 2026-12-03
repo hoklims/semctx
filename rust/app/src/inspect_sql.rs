@@ -1,15 +1,13 @@
 use crate::index_read::{color_enabled, paint};
 use semctx_cli_args::parse_args;
+#[cfg(feature = "native-only")]
+use semctx_index_snapshot::decode_index_inspection_facts as decode_inspection_facts;
 use semctx_index_snapshot::{
     IndexHealthSnapshot, ReadinessError, read_checkpointed_index_health_snapshot,
 };
-#[cfg(feature = "native-only")]
-use semctx_index_snapshot::{
-    decode_index_facts as decode_facts, decode_index_inspection_facts as decode_inspection_facts,
-};
 #[cfg(not(feature = "native-only"))]
 use semctx_index_snapshot::{
-    decode_sql_facts as decode_facts, decode_sql_inspection_facts as decode_inspection_facts,
+    decode_sql_facts, decode_sql_inspection_facts as decode_inspection_facts,
 };
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -188,7 +186,11 @@ pub(crate) fn inspect_with_readiness(
     kind: &str,
     query: &str,
 ) -> Result<Option<Value>, ReadinessError> {
-    inspect_snapshot(root, kind, query, |snapshot| decode_facts(snapshot).ok())
+    #[cfg(feature = "native-only")]
+    let decode = decode_inspection_facts;
+    #[cfg(not(feature = "native-only"))]
+    let decode = decode_sql_facts;
+    inspect_snapshot(root, kind, query, |snapshot| decode(snapshot).ok())
 }
 
 fn inspect_snapshot(
