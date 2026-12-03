@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::Path;
 
-pub use acquire::{capture, capture_markdown_relations_for_verify};
+pub use acquire::{capture, capture_markdown_relations_for_verify, capture_sql_v2_first};
 pub use prototype::run_prototype;
 pub use semctx_index_publication::repository_facts_hash;
 pub use semctx_markdown_index::DocumentProjectionError;

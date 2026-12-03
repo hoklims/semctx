@@ -29,6 +29,7 @@ pub(crate) struct SourceInput {
     pub(crate) content: String,
 }
 
+#[derive(Clone)]
 struct Identities {
     root: String,
     repository: String,
@@ -257,27 +258,37 @@ pub(crate) fn build(capture: Capture) -> Result<Value, Failure> {
         .file_name()
         .and_then(|part| part.to_str())
         .ok_or("invalid repository root")?;
-    if capture.config["version"] != 1
+    let v2 = capture.config["version"] == 2;
+    if !(capture.config["version"] == 1 || v2)
         || text(&capture.producer, "identity")? != "@semantic-context/ts-analyzer"
         || text(&capture.producer, "version")?.is_empty()
         || capture.dialect_version.is_empty()
     {
         return Err("outside bounded legacy SQL capture".into());
     }
+    let legacy_schema =
+        json!({"schemaVersion":1,"facts":["node","edge"],"evidence":"source-lines-v1"});
     let ids = Identities {
         root: root.clone(),
         repository: format!("repo:{}", slugify(name)),
         producer: capture.producer,
         configuration_digest: digest_canonical(&capture.config)?,
-        schema_digest: digest_canonical(
-            &json!({ "schemaVersion": 1, "facts": ["node", "edge"], "evidence": "source-lines-v1" }),
-        )?,
+        schema_digest: digest_canonical(&if v2 {
+            json!({ "schemaVersion": 1, "facts": ["node", "edge"], "evidence": "source-lines-v1",
+                    "languages": ["typescript", "python", "rust", "markdown", "sql"] })
+        } else {
+            legacy_schema.clone()
+        })?,
     };
     let mut sources = BTreeMap::new();
     for file in capture.files {
         if selected_language(&file.rel_path)
             .is_none_or(|language| file.role != language.file_role())
-            || file.language.is_some()
+            || (if v2 {
+                file.language.as_deref() != Some("sql")
+            } else {
+                file.language.is_some()
+            })
         {
             return Err("unsupported source input".into());
         }
@@ -300,9 +311,13 @@ pub(crate) fn build(capture: Capture) -> Result<Value, Failure> {
     let empty_source_digest = digest_canonical(&json!([]))?;
     let repository_scope = scope(&ids, "repository", &[], &empty_source_digest)?;
     let mut batches = Batches::default();
+    let repository_ids = Identities {
+        schema_digest: digest_canonical(&legacy_schema)?,
+        ..ids.clone()
+    };
     add_batch(
         &mut batches,
-        &ids,
+        &repository_ids,
         repository_scope,
         vec![json!({
             "factType": "node", "ordinal": 0, "id": ids.repository, "kind": "repository",
@@ -410,6 +425,19 @@ pub(crate) fn build(capture: Capture) -> Result<Value, Failure> {
                     "python" => candidate_scope["dialectVersion"] = json!("<=3.12"),
                     _ => {}
                 }
+                batches.ledger.push(json!({
+                    "candidateIdentity": candidate_identity, "scope": candidate_scope,
+                    "selectionDecision": "excluded", "analysisOutcome": "not_applicable",
+                    "selectionReasons": [reason], "analysisReasons": [reason]
+                }));
+            }
+            ("markdown", "excluded", "INCLUDE_MISS" | "EXCLUDE_MATCH")
+                if v2
+                    && candidate["analysisOutcome"] == "not_applicable"
+                    && !sources.contains_key(path) =>
+            {
+                let candidate_scope =
+                    scope(&ids, language, &[path], &digest_canonical(&candidate)?)?;
                 batches.ledger.push(json!({
                     "candidateIdentity": candidate_identity, "scope": candidate_scope,
                     "selectionDecision": "excluded", "analysisOutcome": "not_applicable",

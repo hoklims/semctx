@@ -95,6 +95,7 @@ fn language(path: &str) -> &str {
 
 enum CaptureMode<'a> {
     Ordinary,
+    SqlV2First,
     MarkdownRelationsRead,
     SetupBefore(&'a str),
     SetupAfter,
@@ -102,6 +103,10 @@ enum CaptureMode<'a> {
 
 pub fn capture(root: &Path) -> Result<Value, Box<dyn std::error::Error>> {
     capture_with(root, CaptureMode::Ordinary)
+}
+
+pub fn capture_sql_v2_first(root: &Path) -> Result<Value, Box<dyn std::error::Error>> {
+    capture_with(root, CaptureMode::SqlV2First)
 }
 
 pub fn capture_markdown_relations_for_verify(
@@ -175,7 +180,12 @@ fn capture_with(root: &Path, mode: CaptureMode<'_>) -> Result<Value, Box<dyn std
         }
         _ => read(root, ".semctx/config.json")?,
     };
-    let config = project_workspace_config(root, &captured)?;
+    let sql_v2 = matches!(mode, CaptureMode::SqlV2First);
+    let config = if sql_v2 {
+        project_sql_v2_config(root, &captured)?
+    } else {
+        project_workspace_config(root, &captured)?
+    };
     let git_status = git(root, STATUS)?;
     let tracked_patch = git(root, DIFF)?;
     match mode {
@@ -191,7 +201,7 @@ fn capture_with(root: &Path, mode: CaptureMode<'_>) -> Result<Value, Box<dyn std
             )
             .map_err(|_| "unsupported Git observation")?;
         }
-        CaptureMode::SetupBefore(_) => {
+        CaptureMode::SqlV2First | CaptureMode::SetupBefore(_) => {
             if !tracked_patch.is_empty()
                 || semctx_index_publication::observe_clean_status(&git_status).is_err()
             {
@@ -207,7 +217,22 @@ fn capture_with(root: &Path, mode: CaptureMode<'_>) -> Result<Value, Box<dyn std
             .map_err(|_| "unsupported generated setup changes")?;
         }
     }
-    let (files, candidates) = observe_files(root)?;
+    let (files, candidates, sql_head) = if sql_v2 {
+        let head = git(root, &["rev-parse", "--verify", "HEAD"])?;
+        let head = std::str::from_utf8(&head)?.trim_end_matches(['\r', '\n']);
+        if !matches!(head.len(), 40 | 64)
+            || !head
+                .bytes()
+                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+        {
+            return Err("unsupported SQL HEAD".into());
+        }
+        let (files, candidates) = observe_sql_v2_files(root, &config, head)?;
+        (files, candidates, Some(head.to_owned()))
+    } else {
+        let (files, candidates) = observe_files(root)?;
+        (files, candidates, None)
+    };
     require_no_replacement_refs(root)?;
     if git(root, STATUS)? != git_status || git(root, DIFF)? != tracked_patch {
         return Err("observation changed during capture".into());
@@ -228,12 +253,17 @@ fn capture_with(root: &Path, mode: CaptureMode<'_>) -> Result<Value, Box<dyn std
         .file_name()
         .and_then(|name| name.to_str())
         .ok_or("unsupported root name")?;
-    Ok(json!({
+    let mut result = json!({
         "config":config,"files":files,"candidates":candidates,
         "producer":{"identity":analyzer["name"],"version":analyzer["version"]},
         "dialectVersion":analyzer["dependencies"]["typescript"],
         "gitStatus":git_status,"trackedPatch":tracked_patch,"repositoryIdentity":format!("repo:{repository_name}")
-    }))
+    });
+    if let Some(head) = sql_head {
+        result["sqlV2Head"] = json!(head);
+        result["sqlV2RawConfig"] = json!(captured);
+    }
+    Ok(result)
 }
 
 fn project_workspace_config(
@@ -316,6 +346,189 @@ pub(crate) fn observe_files(root: &Path) -> io::Result<(Vec<Value>, Vec<Value>)>
             candidates.push(json!({"relPath":path,"language":language(path),
                 "selectionDecision":"excluded","analysisOutcome":"not_applicable","reason":"LEGACY_UNSUPPORTED_EXTENSION"}));
         }
+    }
+    Ok((files, candidates))
+}
+
+fn project_sql_v2_config(root: &Path, captured: &str) -> Result<Value, Box<dyn std::error::Error>> {
+    let ConfigProjection::Parsed(projected) = project_config(captured) else {
+        return Err("unsupported v2 SQL configuration".into());
+    };
+    let mut projected = projected.into_json();
+    let mut expected: Value = serde_json::from_str(include_str!(
+        "../../../packages/core/src/config-defaults-v1.json"
+    ))?;
+    expected["version"] = json!(2);
+    expected["selectionMode"] = json!("globs-v1");
+    expected["include"] = projected["include"].clone();
+    expected["docsDirs"] = json!([]);
+    expected["exclude"] = projected["exclude"].clone();
+    expected["languages"] = json!({"typescript":"off","python":"off","markdown":"off","sql":"on"});
+
+    let includes = projected["include"]
+        .as_array()
+        .ok_or("unsupported SQL include")?;
+    let excludes = projected["exclude"]
+        .as_array()
+        .ok_or("unsupported SQL exclude")?;
+    if projected != expected
+        || serde_json::from_str::<Value>(captured)? != projected
+        || includes.is_empty()
+        || includes.len() > 16
+        || excludes.len() > 16
+        || !includes.iter().all(|pattern| {
+            pattern.as_str().is_some_and(|pattern| {
+                matches!(pattern, "migrations/**/*.sql" | "**/*.sql")
+                    || (pattern.starts_with("migrations/")
+                        && pattern.ends_with(".sql")
+                        && safe_sql_v2_path(pattern))
+            })
+        })
+        || !excludes
+            .iter()
+            .all(|pattern| pattern.as_str().is_some_and(safe_sql_v2_path))
+    {
+        return Err("unsupported v2 SQL configuration".into());
+    }
+    projected["repositoryRoot"] = json!(root.to_str().ok_or("repository root is not UTF-8")?);
+    Ok(projected)
+}
+
+fn safe_sql_v2_path(path: &str) -> bool {
+    path.split('/').all(|segment| {
+        !matches!(segment, "" | "." | "..")
+            && segment
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+    })
+}
+
+fn sql_v2_listing(
+    root: &Path,
+    dir: &Path,
+    listing: &mut Vec<String>,
+    depth: usize,
+) -> io::Result<()> {
+    if depth > 12 {
+        return Err(io::Error::other("SQL discovery depth exceeded"));
+    }
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        let kind = entry.file_type()?;
+        let relative = path.strip_prefix(root).map_err(io::Error::other)?;
+        let text = relative
+            .to_str()
+            .ok_or_else(|| io::Error::other("SQL path is not UTF-8"))?;
+        if depth == 0 && kind.is_dir() && matches!(text, ".git" | ".semctx") {
+            continue;
+        }
+        if !safe_sql_v2_path(text)
+            || text.split('/').any(|component| {
+                component.starts_with('.')
+                    || matches!(component, "node_modules" | "dist" | "build" | "coverage")
+            })
+        {
+            return Err(io::Error::other("unsupported SQL source path"));
+        }
+        if kind.is_dir() {
+            sql_v2_listing(root, &path, listing, depth + 1)?;
+        } else if kind.is_file() {
+            listing.push(text.to_owned());
+            if listing.len() > 24 {
+                return Err(io::Error::other("SQL discovery path count exceeded"));
+            }
+        } else {
+            return Err(io::Error::other("SQL discovery expected regular files"));
+        }
+    }
+    Ok(())
+}
+
+fn observe_sql_v2_files(
+    root: &Path,
+    config: &Value,
+    head: &str,
+) -> io::Result<(Vec<Value>, Vec<Value>)> {
+    let tree = git(root, &["ls-tree", "-r", "-z", "--full-tree", head, "--"])?;
+    let tree = std::str::from_utf8(&tree).map_err(io::Error::other)?;
+    let mut blobs = std::collections::BTreeMap::new();
+    for entry in tree.trim_end_matches('\0').split('\0') {
+        let Some((info, path)) = entry.split_once('\t') else {
+            return Err(io::Error::other("invalid SQL tree entry"));
+        };
+        let Some(object) = info
+            .strip_prefix("100644 blob ")
+            .or_else(|| info.strip_prefix("100755 blob "))
+        else {
+            return Err(io::Error::other("unsupported SQL tree entry"));
+        };
+        if !safe_sql_v2_path(path) || blobs.insert(path, object).is_some() {
+            return Err(io::Error::other("unsupported SQL tree paths"));
+        }
+    }
+    let paths = git(root, &["ls-files", "-z", "--cached"])?;
+    let paths = std::str::from_utf8(&paths).map_err(io::Error::other)?;
+    let mut tracked = paths.trim_end_matches('\0').split('\0').collect::<Vec<_>>();
+    tracked.sort_unstable();
+    let mut listing = Vec::new();
+    sql_v2_listing(root, root, &mut listing, 0)?;
+    listing.sort_unstable();
+    if listing.iter().map(String::as_str).ne(tracked)
+        || listing.iter().map(String::as_str).ne(blobs.keys().copied())
+    {
+        return Err(io::Error::other(
+            "SQL discovery paths must match the tracked inventory",
+        ));
+    }
+    let include: Vec<String> =
+        serde_json::from_value(config["include"].clone()).map_err(io::Error::other)?;
+    let exclude: Vec<String> =
+        serde_json::from_value(config["exclude"].clone()).map_err(io::Error::other)?;
+    let mut files = Vec::new();
+    let mut candidates = Vec::new();
+    for path in listing {
+        let matches = |pattern: &str| match pattern {
+            "**/*.sql" => path.ends_with(".sql"),
+            "migrations/**/*.sql" => path.starts_with("migrations/") && path.ends_with(".sql"),
+            _ => path == pattern,
+        };
+        let included = include.iter().any(|pattern| matches(pattern));
+        let excluded = exclude.iter().any(|pattern| matches(pattern));
+        match IndexedLanguage::for_path(&path) {
+            Some(IndexedLanguage::Sql)
+                if included && !excluded && path.starts_with("migrations/") =>
+            {
+                let checkout = read(root, &path)?;
+                let blob = semctx_git_observation::read_local_git_blob(
+                    root,
+                    blobs[path.as_str()],
+                    LIMIT as usize + 1,
+                )?;
+                if blob.len() > LIMIT as usize || blob != checkout.as_bytes() {
+                    return Err(io::Error::other(
+                        "SQL source disagrees with immutable Git blob",
+                    ));
+                }
+                let content = String::from_utf8(blob).map_err(io::Error::other)?;
+                files.push(
+                    json!({"relPath":path,"language":"sql","role":"migration","content":content}),
+                );
+                candidates.push(json!({"relPath":path,"language":"sql","selectionDecision":"selected","reason":"SELECTED"}));
+            }
+            Some(IndexedLanguage::Markdown) if !included || excluded => {
+                let reason = if excluded {
+                    "EXCLUDE_MATCH"
+                } else {
+                    "INCLUDE_MISS"
+                };
+                candidates.push(json!({"relPath":path,"language":"markdown","selectionDecision":"excluded","analysisOutcome":"not_applicable","reason":reason}));
+            }
+            _ => return Err(io::Error::other("unsupported SQL discovery candidate")),
+        }
+    }
+    if files.is_empty() {
+        return Err(io::Error::other("no selected SQL migrations"));
     }
     Ok((files, candidates))
 }

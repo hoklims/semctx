@@ -173,13 +173,29 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
     let parsed = semctx_cli_args::parse_args(&args);
     if parsed.positionals() != ["index"]
         || !parsed.duplicate_flags().is_empty()
-        || parsed
-            .flags()
-            .iter()
-            .any(|(name, _)| !matches!(*name, "record" | "root" | "json" | "workers"))
+        || parsed.flags().iter().any(|(name, _)| {
+            !matches!(
+                *name,
+                "record" | "root" | "json" | "workers" | "sql-v2-first-record-preview"
+            )
+        })
     {
         return None;
     }
+    let sql_v2 = parsed.flag_bool("sql-v2-first-record-preview");
+    if parsed
+        .flags()
+        .iter()
+        .any(|(name, _)| *name == "sql-v2-first-record-preview")
+        && (!sql_v2 || !parsed.flag_bool("record") || !cfg!(all(feature = "native-only", unix)))
+    {
+        return None;
+    }
+    let capture = if sql_v2 {
+        semctx_sql_index::capture_sql_v2_first
+    } else {
+        capture
+    };
     #[cfg(all(feature = "native-only", any(unix, windows)))]
     let candidate_anchor = if parsed.flag_bool("record") {
         let caller_root = parsed
@@ -211,6 +227,13 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
     let record = parsed.flag_bool("record");
     let json = parsed.flag_bool("json");
     let baseline = Baseline::capture(root)?;
+    if sql_v2
+        && (!matches!(baseline, Baseline::Absent)
+            || !missing(&root.join(DATABASE_PATH))
+            || require_sql_v2_journals_absent(root).is_err())
+    {
+        return None;
+    }
     let default_base = if record || json {
         String::new()
     } else {
@@ -240,11 +263,14 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
         Err(_) => return None,
     };
     let capture_before = capture(root).ok()?;
+    if sql_v2 && (capture_before["sqlV2Head"] != before.0["headCommit"] || !before.1.is_empty()) {
+        return None;
+    }
     validate_change_scope(&before.1, &capture_before).ok()?;
     let (prepared, markdown_relations) =
         match prepare_index(root, &capture_before, &recorded_at, &version) {
             Ok(prepared) => (prepared, false),
-            Err(_) if before.1.is_empty() && matches!(baseline, Baseline::Absent) => {
+            Err(_) if !sql_v2 && before.1.is_empty() && matches!(baseline, Baseline::Absent) => {
                 match prepare_clean_markdown_relations(
                     root,
                     &capture_before,
@@ -270,9 +296,9 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
         };
     let mut payload = index_payload(&prepared, workers).ok()?;
     let database = root.join(DATABASE_PATH);
-    let first_annotation = record && first_annotation_graph(&prepared.rows);
+    let anchored_first = sql_v2 || (record && first_annotation_graph(&prepared.rows));
     #[cfg(all(feature = "native-only", any(unix, windows)))]
-    let annotation_anchor = if first_annotation {
+    let first_anchor = if anchored_first {
         if !missing(&database) {
             return None;
         }
@@ -282,7 +308,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
         None
     };
     #[cfg(not(all(feature = "native-only", any(unix, windows))))]
-    if first_annotation {
+    if anchored_first {
         return None;
     }
     let prior = capture_index_generation(&database).ok();
@@ -309,10 +335,10 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
             return None;
         }
     }
-    if first_annotation {
+    if anchored_first {
         #[cfg(all(feature = "native-only", any(unix, windows)))]
         {
-            let anchor = annotation_anchor.as_ref()?;
+            let anchor = first_anchor.as_ref()?;
             anchor
                 .publish_first_if(&snapshot, |_| {
                     let bound = anchor.root_path();
@@ -321,6 +347,9 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
                         || !baseline.still_matches(bound)
                     {
                         return Err("decision index inputs changed before first publication".into());
+                    }
+                    if sql_v2 {
+                        return require_sql_v2_journals_absent(bound).map_err(Into::into);
                     }
                     semctx_sql_index::revalidate_markdown_relation_inputs(
                         bound,
@@ -344,11 +373,12 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
         });
     }
     #[cfg(all(feature = "native-only", any(unix, windows)))]
-    let root = annotation_anchor
+    let root = first_anchor
         .as_ref()
         .map_or(root, semctx_index_write::FirstIndexWorkspace::root_path);
     let result = verify_rebuilt_index(
         root,
+        capture,
         &prepared,
         &before,
         &capture_before,
@@ -356,8 +386,20 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
         &baseline,
         |input| {
             #[cfg(all(feature = "native-only", unix))]
-            if let Some(anchor) = &annotation_anchor {
+            if let Some(anchor) = &first_anchor {
                 let workspace = anchor.current_workspace()?;
+                if sql_v2 {
+                    return semctx_verification_state_native::publish_first_in_workspace_if(
+                        workspace,
+                        input,
+                        || {
+                            anchor.current_workspace()?;
+                            check_sql_v2_generation(root, &prepared)
+                                .map_err(|error| std::io::Error::other(error.to_string()))?;
+                            Ok(())
+                        },
+                    );
+                }
                 return semctx_verification_state_native::publish_first_in_workspace(
                     workspace, input,
                 );
@@ -527,6 +569,14 @@ pub(crate) fn default_branch_base(root: &Path) -> Option<String> {
     Some(branch.to_owned())
 }
 
+fn require_sql_v2_journals_absent(root: &Path) -> std::io::Result<()> {
+    ["semctx.db-wal", "semctx.db-shm", "semctx.db-journal"]
+        .iter()
+        .all(|name| missing(&root.join(".semctx").join(name)))
+        .then_some(())
+        .ok_or_else(|| std::io::Error::other("SQL journal sidecar is present"))
+}
+
 fn missing(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_err_and(|error| error.kind() == ErrorKind::NotFound)
 }
@@ -570,6 +620,41 @@ pub(crate) fn check_rebuilt_index(
     {
         return Err("the analyzed index changed while recovery verification was running".into());
     }
+    Ok(rows)
+}
+
+fn check_sql_v2_generation(root: &Path, prepared: &PreparedIndex) -> Result<Value, Box<dyn Error>> {
+    require_sql_v2_journals_absent(root)?;
+    let generation = capture_index_generation(&root.join(DATABASE_PATH))?;
+    let mut expected = prepared.metadata.clone();
+    expected.insert("schema_version".into(), SCHEMA_VERSION.into());
+    for (field, key) in [("nodes", "node_count"), ("edges", "edge_count")] {
+        let count = prepared.rows["graph"][field]
+            .as_array()
+            .ok_or("prepared SQL graph is missing rows")?
+            .len();
+        expected.insert(key.into(), count.to_string());
+    }
+    if expected.len() != 10 || generation.metadata() != &expected {
+        return Err(
+            "the analyzed SQL index metadata changed before verification state publication".into(),
+        );
+    }
+    let raw = generation.raw_repository_rows()?;
+    let rows = semctx_index_snapshot::decode_sql_fact_rows(
+        raw.nodes,
+        raw.edges,
+        raw.evidence,
+        raw.claims,
+    )?;
+    if semctx_index_publication::repository_facts_hash(&rows)?
+        != prepared.seal["repositoryGraphHash"]
+    {
+        return Err(
+            "the analyzed SQL index facts changed before verification state publication".into(),
+        );
+    }
+    require_sql_v2_journals_absent(root)?;
     Ok(rows)
 }
 
@@ -821,6 +906,7 @@ fn recording_input(
 
 fn verify_rebuilt_index(
     root: &Path,
+    capture: impl Fn(&Path) -> Result<Value, Box<dyn Error>>,
     prepared: &PreparedIndex,
     before: &(Value, Vec<u8>),
     capture_before: &Value,
@@ -828,7 +914,13 @@ fn verify_rebuilt_index(
     baseline: &Baseline,
     publish: impl FnOnce(&str) -> std::io::Result<()>,
 ) -> Result<Value, Box<dyn Error>> {
-    let rows = check_rebuilt_index(root, prepared)?;
+    let sql_v2 = capture_before["config"]["version"] == 2;
+    let check = if sql_v2 {
+        check_sql_v2_generation
+    } else {
+        check_rebuilt_index
+    };
+    let rows = check(root, prepared)?;
     let analyzed = capture_recordable_git_observation(root)?;
     let current_capture = capture(root)?;
     if &analyzed != before
@@ -859,7 +951,15 @@ fn verify_rebuilt_index(
     if current.seal != prepared.seal || current.metadata != prepared.metadata {
         return Err("semantic or evidence inputs changed during recovery verification".into());
     }
-    let report = verify_worktree(root, &analyzed, &current_capture, &rows)?.report;
+    let report = if sql_v2 {
+        semctx_verify_diff::compute_globs_v2_clean_diff(
+            &analyzed.1,
+            &rows,
+            &current_capture["config"],
+        )?
+    } else {
+        verify_worktree(root, &analyzed, &current_capture, &rows)?.report
+    };
     let after = capture_recordable_git_observation(root)?;
     let capture_after = capture(root)?;
     let final_index = prepare(
@@ -881,7 +981,7 @@ fn verify_rebuilt_index(
     if markdown {
         semctx_sql_index::revalidate_markdown_relation_inputs(root, &capture_after, prepared)?;
     }
-    check_rebuilt_index(root, prepared)?;
+    check(root, prepared)?;
     publish(&recording_input(
         &before.0,
         &after.0,
@@ -924,6 +1024,173 @@ pub(crate) fn index_payload(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(all(feature = "native-only", unix))]
+    #[test]
+    fn sql_v2_refuses_generation_drift_after_first_index_publication() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let workspace = root.join(".semctx");
+        fs::create_dir(&workspace).unwrap();
+        fs::create_dir(root.join("migrations")).unwrap();
+        fs::write(
+            root.join("migrations/001.sql"),
+            "CREATE TABLE account (id INTEGER);\n",
+        )
+        .unwrap();
+        let mut policy: Value = serde_json::from_str(include_str!(
+            "../../../packages/core/src/config-defaults-v1.json"
+        ))
+        .unwrap();
+        policy["version"] = json!(2);
+        policy["selectionMode"] = json!("globs-v1");
+        policy["include"] = json!(["migrations/001.sql"]);
+        policy["docsDirs"] = json!([]);
+        policy["languages"] =
+            json!({"typescript":"off","python":"off","markdown":"off","sql":"on"});
+        fs::write(workspace.join("config.json"), policy.to_string()).unwrap();
+        for args in [
+            &["init", "-q"][..],
+            &["config", "core.autocrlf", "false"],
+            &["add", "--", "migrations/001.sql"],
+            &[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.test",
+                "commit",
+                "-qm",
+                "schema",
+            ],
+        ] {
+            assert!(
+                Command::new("git")
+                    .current_dir(root)
+                    .args(args)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        let capture = semctx_sql_index::capture_sql_v2_first;
+        fs::write(root.join(".git/info/exclude"), "/.semctx/\n").unwrap();
+        let evidence = capture_recordable_git_observation(root).unwrap();
+        let inputs = capture(root).unwrap();
+        let time = "2026-01-01T00:00:00.000Z";
+        let prepared = prepare_index(root, &inputs, time, "semctx-test").unwrap();
+        let mut snapshot = prepared.rows.clone();
+        snapshot["metadata"] = json!(prepared.metadata);
+        let database = root.join(DATABASE_PATH);
+        let anchor = semctx_index_write::FirstIndexWorkspace::from_root(root).unwrap();
+
+        for key in [
+            "edge_count",
+            "indexed_at",
+            "indexed_commit",
+            "indexed_repository_graph_hash",
+            "node_count",
+            "unrelated_extra",
+        ] {
+            for phase in ["before verification", "after report", "staged v3"] {
+                anchor
+                    .publish_first_if(&serde_json::from_value(snapshot.clone()).unwrap(), |_| {
+                        Ok(())
+                    })
+                    .unwrap();
+                check_sql_v2_generation(root, &prepared).unwrap();
+                let mut changed = snapshot.clone();
+                changed["metadata"][key] = json!("changed");
+                let changed = serde_json::from_value(changed).unwrap();
+                let mutate = || -> Result<Vec<u8>, Box<dyn Error>> {
+                    let before = capture_index_generation(&database)?;
+                    replace_index_generation(&database, &before, &changed)?;
+                    Ok(fs::read(&database)?)
+                };
+                let bytes = std::cell::RefCell::new(None);
+                if phase == "before verification" {
+                    bytes.replace(Some(mutate().unwrap()));
+                }
+                let observations = std::cell::Cell::new(0);
+                let capture_and_drift = |root: &Path| {
+                    let calls = observations.get() + 1;
+                    observations.set(calls);
+                    if phase == "after report" && calls == 2 {
+                        bytes.replace(Some(mutate()?));
+                    }
+                    capture(root)
+                };
+                let result = verify_rebuilt_index(
+                    root,
+                    capture_and_drift,
+                    &prepared,
+                    &evidence,
+                    &inputs,
+                    time,
+                    &Baseline::Absent,
+                    |input| {
+                        assert_eq!(phase, "staged v3", "unexpected v3 publication for {key}");
+                        semctx_verification_state_native::publish_first_in_workspace_with_stage_if(
+                            anchor.current_workspace()?,
+                            input,
+                            |stage| {
+                                assert!(workspace.join(stage).is_file());
+                                bytes.replace(Some(
+                                    mutate().map_err(|error| {
+                                        std::io::Error::other(error.to_string())
+                                    })?,
+                                ));
+                                check_sql_v2_generation(root, &prepared)
+                                    .map_err(|error| std::io::Error::other(error.to_string()))?;
+                                Ok(())
+                            },
+                        )
+                    },
+                );
+                assert!(
+                    result
+                        .unwrap_err()
+                        .to_string()
+                        .contains("SQL index metadata changed"),
+                    "{key} {phase}"
+                );
+                assert_eq!(fs::read(&database).unwrap(), bytes.into_inner().unwrap());
+                assert!(missing(&root.join(STATE_PATH)));
+                assert_eq!(fs::read_dir(&workspace).unwrap().count(), 2);
+                assert_eq!(capture_recordable_git_observation(root).unwrap(), evidence);
+                fs::remove_file(&database).unwrap();
+            }
+        }
+    }
+
+    #[cfg(all(feature = "native-only", unix))]
+    #[test]
+    fn sql_v2_staged_first_index_refuses_late_wal_entry() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let workspace = root.join(".semctx");
+        std::fs::create_dir(&workspace).unwrap();
+        let anchor = semctx_index_write::FirstIndexWorkspace::from_root(root).unwrap();
+        let snapshot = serde_json::from_value(json!({
+            "graph":{"nodes":[],"edges":[]},"evidence":[],"claims":[],"metadata":{}
+        }))
+        .unwrap();
+        let wal = workspace.join("semctx.db-wal");
+        let failure = anchor
+            .publish_first_if(&snapshot, |stage| {
+                assert!(stage.join("semctx.db").is_file());
+                assert!(missing(&workspace.join("semctx.db")));
+                std::fs::write(&wal, b"incumbent journal entry")?;
+                require_sql_v2_journals_absent(root)?;
+                Ok(())
+            })
+            .unwrap_err();
+        assert_eq!(failure.to_string(), "SQL journal sidecar is present");
+        assert_eq!(std::fs::read(&wal).unwrap(), b"incumbent journal entry");
+        assert!(missing(&workspace.join("semctx.db")));
+        assert!(missing(&root.join(STATE_PATH)));
+        assert_eq!(std::fs::read_dir(&workspace).unwrap().count(), 1);
+    }
+
     use std::{fs, process::Command};
 
     #[test]
@@ -975,6 +1242,7 @@ mod tests {
         write_initial_index(&database, &serde_json::from_value(tampered).unwrap()).unwrap();
         let error = verify_rebuilt_index(
             &root,
+            capture,
             &prepared,
             &evidence,
             &inputs,
@@ -1000,6 +1268,7 @@ mod tests {
         assert!(
             verify_rebuilt_index(
                 &root,
+                capture,
                 &prepared,
                 &evidence,
                 &inputs,
