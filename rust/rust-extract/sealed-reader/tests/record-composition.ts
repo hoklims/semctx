@@ -154,6 +154,39 @@ for (const [effect, kind] of races) {
  symlinkSync(git,gitCommand);
  assert.deepEqual(inventory(root),initial);
 }
+if (ordinary) {
+ for (const [pattern, published] of [
+  [".semctx/.python-index-*/semctx.db", false],
+  [".semctx/.verification-state-*", true],
+ ] as const) {
+  rmSync(gitCommand);
+  writeFileSync(gitCommand, `#!/bin/sh
+for item in ${pattern}; do
+ if [ -f "$item" ] && [ ! -e "${marker}" ]; then
+  ( /bin/cp "${config}" "${config}.copy" && /usr/bin/cmp "${config}" "${config}.copy" && /bin/mv "${config}.copy" "${config}" ) || exit 1
+  : > "${marker}"
+ fi
+done
+exec "${git}" "$@"
+`,{mode:0o755});
+  const result = native();
+  assert(existsSync(marker), result.stderr.toString());
+  assert.equal(result.exitCode,1,result.stderr.toString());
+  assert.match(result.stderr.toString(),/Rust configuration changed during observation/u);
+  assert.equal(existsSync(db),published);
+  assert(!existsSync(state));
+  if (published) {
+   z.object({indexRebuilt:z.literal(true),evidenceRecorded:z.literal(false)}).parse(JSON.parse(result.stdout.toString()));
+   rmSync(db);
+  } else {
+   assert.equal(result.stdout.toString(),"");
+  }
+  rmSync(marker);
+  rmSync(gitCommand);
+  symlinkSync(git,gitCommand);
+  assert.deepEqual(inventory(root),initial);
+ }
+}
 const result = native();
 assert.equal(result.exitCode,0,result.stderr.toString());
 assert.equal(result.stderr.toString(),"");

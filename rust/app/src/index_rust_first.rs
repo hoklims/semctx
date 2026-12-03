@@ -86,12 +86,20 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     if command == "index-health" {
         return Some(health(root, &version, as_json, parsed.flag_bool("summary")));
     }
+    #[cfg(feature = "rust-ordinary-record-preview")]
     if ordinary {
         use crate::index_record::Outcome;
         use semctx_rust_markdown_observe::FirstRecordOutcome;
 
+        let anchor = semctx_index_write::FirstIndexWorkspace::from_root(root).ok()?;
+        let config = open_rust_config(&anchor).ok()?;
         return Some(
-            match semctx_rust_markdown_observe::try_index_first_record(root, &version)? {
+            match semctx_rust_markdown_observe::try_index_first_record(
+                anchor,
+                &config.bytes,
+                |anchor| verify_rust_config(anchor, &config),
+                &version,
+            )? {
                 Ok(FirstRecordOutcome::Recorded {
                     payload,
                     destination,
@@ -133,6 +141,29 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
 }
 
 #[cfg(all(unix, feature = "rust-ordinary-record-preview"))]
+fn open_rust_config(
+    anchor: &semctx_index_write::FirstIndexWorkspace,
+) -> std::io::Result<crate::anchored_local_read::RetainedInput> {
+    crate::anchored_local_read::RetainedInput::open(
+        anchor.current_workspace()?,
+        std::ffi::OsStr::new("config.json"),
+    )
+}
+
+#[cfg(all(unix, feature = "rust-ordinary-record-preview"))]
+fn verify_rust_config(
+    anchor: &semctx_index_write::FirstIndexWorkspace,
+    retained: &crate::anchored_local_read::RetainedInput,
+) -> std::io::Result<()> {
+    if !retained.matches(open_rust_config(anchor)?)? {
+        return Err(std::io::Error::other(
+            "Rust configuration changed during observation",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(all(unix, feature = "rust-ordinary-record-preview"))]
 fn ordinary_recorded_read(parsed: &semctx_cli_args::ParsedArgs<'_>) -> Option<i32> {
     let (command, strict) = match parsed.positionals() {
         ["status"] => ("status", false),
@@ -156,24 +187,11 @@ fn ordinary_recorded_read(parsed: &semctx_cli_args::ParsedArgs<'_>) -> Option<i3
     let version = index_read::tool_version()?;
     let as_json = parsed.flag_bool("json");
     let anchor = semctx_index_write::FirstIndexWorkspace::from_root(root).ok()?;
-    let name = std::ffi::OsStr::new("config.json");
-    let retained =
-        crate::anchored_local_read::RetainedInput::open(anchor.current_workspace().ok()?, name)
-            .ok()?;
-    let revalidate = || -> std::io::Result<()> {
-        let current =
-            crate::anchored_local_read::RetainedInput::open(anchor.current_workspace()?, name)?;
-        if !retained.matches(current)? {
-            return Err(std::io::Error::other(
-                "Rust configuration changed during reading",
-            ));
-        }
-        Ok(())
-    };
+    let retained = open_rust_config(&anchor).ok()?;
     let observed = semctx_rust_markdown_observe::observe_recorded_first_reads(
         &anchor,
         &retained.bytes,
-        revalidate,
+        || verify_rust_config(&anchor, &retained),
         &version,
         index_read::canonical_recorded_time,
     )

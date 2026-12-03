@@ -1,4 +1,7 @@
-use super::{Failure, PreparedGeneration, capture_empty_recovery_inputs, prepare_generation};
+use super::{
+    Baseline, Failure, PreparedGeneration, SourceLayout, capture_empty_recovery_inputs,
+    prepare_configured_generation, prepare_generation,
+};
 use semctx_index_write::{FirstIndexWorkspace, IndexSnapshot, SCHEMA_VERSION};
 use serde_json::{Map, Value, json};
 use std::fs;
@@ -49,14 +52,45 @@ struct FirstIndex {
     payload: Value,
 }
 
+type ConfigCheck<'a> = Option<&'a dyn Fn(&FirstIndexWorkspace) -> std::io::Result<()>>;
+
+fn revalidate_local(
+    generation: &PreparedGeneration,
+    anchor: &FirstIndexWorkspace,
+    root: &Path,
+    check_config: ConfigCheck<'_>,
+) -> Result<(), Failure> {
+    match check_config {
+        Some(check) => generation.revalidate_local_with_config(root, || Ok(check(anchor)?)),
+        None => generation.revalidate_local(root),
+    }
+}
+
+fn revalidate_generation(
+    generation: &PreparedGeneration,
+    anchor: &FirstIndexWorkspace,
+    root: &Path,
+    check_config: ConfigCheck<'_>,
+) -> Result<(), Failure> {
+    if check_config.is_none() {
+        generation.revalidate(root)?;
+    } else {
+        generation.baseline.revalidate(root)?;
+        generation.revalidate_git(root)?;
+        revalidate_local(generation, anchor, root, check_config)?;
+    }
+    Ok(())
+}
+
 fn publish_index(root: &Path, version: &str) -> Result<FirstIndex, Failure> {
-    publish_index_at(FirstIndexWorkspace::from_root(root)?, version, None)
+    publish_index_at(FirstIndexWorkspace::from_root(root)?, version, None, None)
 }
 
 fn publish_index_at(
     anchor: FirstIndexWorkspace,
     version: &str,
-    selected_config: Option<&Value>,
+    selected_config: Option<(Value, SourceLayout)>,
+    check_config: ConfigCheck<'_>,
 ) -> Result<FirstIndex, Failure> {
     if SCHEMA_VERSION != "1" {
         return Err("unsupported SQLite store schema".into());
@@ -71,18 +105,26 @@ fn publish_index_at(
     let timestamp = OffsetDateTime::now_utc().format(time::macros::format_description!(
         "[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond digits:3]Z"
     ))?;
-    let generation = prepare_generation(root, &timestamp, version)?;
-    if selected_config.is_some_and(|config| config != &generation.config) {
-        return Err("Rust configuration changed after selecting the native profile".into());
-    }
+    let generation = match selected_config {
+        Some((config, layout)) => {
+            let baseline = Baseline::Absent;
+            baseline.revalidate(root)?;
+            prepare_configured_generation(root, &timestamp, version, baseline, config, layout)?
+        }
+        None => prepare_generation(root, &timestamp, version)?,
+    };
     let rows = &generation.projected["rows"];
     let payload = report(rows, &generation.projected["seal"])?;
     let mut snapshot = rows.clone();
     snapshot["metadata"] = generation.projected["metadata"].clone();
     let snapshot: IndexSnapshot = serde_json::from_value(snapshot)?;
     anchor.publish_first_if(&snapshot, |staging| {
-        generation.revalidate(root)?;
-        layout(anchor.root_path(), &[staging])
+        revalidate_generation(&generation, &anchor, root, check_config)?;
+        layout(anchor.root_path(), &[staging])?;
+        if let Some(check) = check_config {
+            check(&anchor)?;
+        }
+        Ok(())
     })?;
     Ok(FirstIndex {
         anchor,
@@ -97,7 +139,7 @@ pub fn index_first(root: &Path, version: &str) -> Result<Value, Failure> {
 }
 
 pub fn index_first_record(root: &Path, version: &str) -> Result<Value, Failure> {
-    match record_index(publish_index(root, version)?) {
+    match record_index(publish_index(root, version)?, None) {
         FirstRecordOutcome::Recorded { payload, .. } => Ok(payload),
         FirstRecordOutcome::IndexPublishedWithoutEvidence(error) => {
             Err(format!("index rebuilt but evidence was not recorded: {error}").into())
@@ -115,20 +157,20 @@ pub enum FirstRecordOutcome {
 
 #[cfg(unix)]
 pub fn try_index_first_record(
-    root: &Path,
+    anchor: FirstIndexWorkspace,
+    config_bytes: &[u8],
+    check_config: impl Fn(&FirstIndexWorkspace) -> std::io::Result<()>,
     version: &str,
 ) -> Option<Result<FirstRecordOutcome, Failure>> {
-    let anchor = FirstIndexWorkspace::from_root(root).ok()?;
-    let metadata = fs::symlink_metadata(anchor.root_path().join(".semctx/config.json")).ok()?;
-    if !metadata.is_file() || metadata.len() > 1024 * 1024 {
-        return None;
-    }
-    let (selected_config, _) = super::config(anchor.root_path()).ok()?;
-    Some(publish_index_at(anchor, version, Some(&selected_config)).map(record_index))
+    let selected_config = super::config_from_bytes(anchor.root_path(), config_bytes).ok()?;
+    Some(
+        publish_index_at(anchor, version, Some(selected_config), Some(&check_config))
+            .map(|index| record_index(index, Some(&check_config))),
+    )
 }
 
-fn record_index(mut index: FirstIndex) -> FirstRecordOutcome {
-    match verify_and_record(&index) {
+fn record_index(mut index: FirstIndex, check_config: ConfigCheck<'_>) -> FirstRecordOutcome {
+    match verify_and_record(&index, check_config) {
         Ok(report) => {
             index.payload["verification"] = json!({"recorded":true,"report":report});
             FirstRecordOutcome::Recorded {
@@ -143,7 +185,7 @@ fn record_index(mut index: FirstIndex) -> FirstRecordOutcome {
     }
 }
 
-fn verify_and_record(index: &FirstIndex) -> Result<Value, Failure> {
+fn verify_and_record(index: &FirstIndex, check_config: ConfigCheck<'_>) -> Result<Value, Failure> {
     let anchor_root = index.anchor.root_path();
     #[cfg(windows)]
     let canonical_root = semctx_index_publication::canonical_repository_path(anchor_root)?;
@@ -155,7 +197,7 @@ fn verify_and_record(index: &FirstIndex) -> Result<Value, Failure> {
     let database = anchor_root.join(".semctx/semctx.db");
     #[cfg(windows)]
     let _database_guard = open_checkpointed_database(&database)?;
-    generation.revalidate(root)?;
+    revalidate_generation(generation, &index.anchor, root, check_config)?;
     layout(anchor_root, &[&database])?;
     let rows = bound_checkpointed_generation(root, &generation.projected)?;
     let source_before = generation.git.state();
@@ -195,7 +237,7 @@ fn verify_and_record(index: &FirstIndex) -> Result<Value, Failure> {
         &generation.config,
     )?;
     let after = semctx_verification_state_native::capture_clean_git_state(root)?;
-    generation.revalidate(root)?;
+    revalidate_generation(generation, &index.anchor, root, check_config)?;
     if capture_empty_recovery_inputs(root)? != lifecycle {
         return Err("semantic inputs changed during verification".into());
     }
@@ -206,12 +248,15 @@ fn verify_and_record(index: &FirstIndex) -> Result<Value, Failure> {
         "verdict":report["verdict"]
     });
     let revalidate = |staging: &Path| -> Result<(), Failure> {
-        generation.revalidate(root)?;
+        revalidate_generation(generation, &index.anchor, root, check_config)?;
         layout(anchor_root, &[&database, staging])?;
         bound_checkpointed_generation(root, &generation.projected)?;
-        generation.revalidate_local(root)?;
+        revalidate_local(generation, &index.anchor, root, check_config)?;
         if capture_empty_recovery_inputs(root)? != lifecycle {
             return Err("semantic inputs changed during verification state publication".into());
+        }
+        if let Some(check) = check_config {
+            check(&index.anchor)?;
         }
         Ok(())
     };
@@ -388,7 +433,7 @@ mod tests {
         let db = root.join(".semctx/semctx.db");
         let index = publish_index(&root, "semctx-test")?;
         let checkpoint = fs::read(&db)?;
-        let report = verify_and_record(&index)?;
+        let report = verify_and_record(&index, None)?;
         let state: Value =
             serde_json::from_slice(&fs::read(root.join(".semctx/verification-state.json"))?)?;
         assert_eq!(report["verdict"], "PASS");
@@ -418,7 +463,7 @@ mod tests {
             assert_eq!(changed, 1);
         }
         let changed = fs::read(&db)?;
-        let error = verify_and_record(&index).unwrap_err();
+        let error = verify_and_record(&index, None).unwrap_err();
         assert!(
             error.to_string().contains("persisted index metadata"),
             "{error}"
@@ -440,7 +485,7 @@ mod tests {
         {
             let bytes = fs::read(&db)?;
             let writer = fs::OpenOptions::new().write(true).open(&db)?;
-            let error = verify_and_record(&index).unwrap_err();
+            let error = verify_and_record(&index, None).unwrap_err();
             assert_eq!(
                 error
                     .downcast_ref::<std::io::Error>()
@@ -459,7 +504,7 @@ mod tests {
             )?;
         }
         let changed = fs::read(&db)?;
-        let error = verify_and_record(&index).unwrap_err();
+        let error = verify_and_record(&index, None).unwrap_err();
         assert!(
             error.to_string().contains("persisted repository graph"),
             "{error}"
