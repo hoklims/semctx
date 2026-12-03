@@ -16,7 +16,7 @@ Le SDK direct embarqué dans OMP 18.1.11 présente un écart sur macOS ARM64. `c
 
 Le fournisseur vérifie auprès d’OMP que chaque session correspond à une installation de projet ou d’utilisateur de Semctx dans le cache mesuré. Avec deux installations de projet et la composition SDK explicite, deux projets dans le même processus exposent chacun 26 outils et refusent les appels croisés. Un troisième projet sans installation reste sans outil ni skill Semctx. Deux caches physiques reçoivent des identifiants distincts dans le registre.
 
-Sur macOS ARM64, une installation utilisateur expose le skill et 26 outils natifs dans les trois dépôts du témoin. Une désinstallation utilisateur suivie d’un redémarrage retire ces outils des trois dépôts. Windows et le rechargement à chaud restent à qualifier.
+Sur macOS ARM64 et Debian 12 ARM64, une installation utilisateur expose le skill et 26 outils natifs dans les trois dépôts du témoin. Une désinstallation utilisateur suivie d’un redémarrage retire ces outils des trois dépôts. Windows et le rechargement à chaud restent à qualifier.
 
 Sur macOS ARM64, deux installations de projet partageant le même HOME lancent deux serveurs MCP distincts. Après le premier appel dans leur dépôt, chaque serveur refuse une demande visant l’autre dépôt. Sur OMP 18.1.11, désinstaller le plugin dans un projet retire le cache de la version commune, même si le second projet reste inscrit. Le plugin Bun et le candidat natif reproduisent ce comportement. Une réinstallation dans le premier projet rétablit le cache et le second retrouve ses outils au démarrage.
 
