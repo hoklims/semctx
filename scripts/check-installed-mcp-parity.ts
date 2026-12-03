@@ -6,8 +6,13 @@ import { dirname, join } from "node:path";
 
 const [binaryPath, mode, ...extra] = process.argv.slice(2);
 
+const unixTraversalCases = process.platform === "win32" ? [] : [
+  "same-level-lower", "same-level-lift", "same-level-low", "wrong-direction", "wrong-direction-range",
+];
+
 const installedWitnesses = [
-  ["control-traversal", "COVERAGE", "TRAVERSAL", ["fresh", "seal-mismatch-outside-hop"], ["coverage"]],
+  ["control-traversal", "COVERAGE", "TRAVERSAL", ["fresh", "seal-mismatch-outside-hop", ...unixTraversalCases], ["coverage"]],
+  ["control-traversal", "TRAVERSAL", "TRAVERSAL", unixTraversalCases, []],
   ["control-architecture", "ARCHITECTURE", "ARCHITECTURE", ["authored-change"], []],
   ["control-impact", "IMPACT", "IMPACT", ["mixed"], []],
   ["control-explorer-native", "EXPLORER", "EXPLORER", ["edge-limit"], []],

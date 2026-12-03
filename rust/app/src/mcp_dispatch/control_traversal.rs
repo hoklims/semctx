@@ -60,7 +60,70 @@ pub(super) fn project_observation(
         ));
     }
 
-    let relation = observation.relation;
+    let relation = &observation.relation;
+    let node_id = source.strip_prefix("semantic:")?;
+    let source_level = if relation["source"]["nodeId"].as_str() == Some(node_id) {
+        observation.high_level
+    } else if relation["target"]["nodeId"].as_str() == Some(node_id) {
+        observation.low_level
+    } else {
+        return None;
+    };
+    let direction_matches = match direction {
+        "lower" => target <= source_level,
+        "lift" => target >= source_level,
+        _ => return None,
+    };
+    let (visited, paths, terminal, reason, consumed) = if target == source_level {
+        (
+            vec![source.to_owned()],
+            json!([{"coordinates":[source],"steps":[]}]),
+            "success",
+            None,
+            0,
+        )
+    } else if !direction_matches {
+        (
+            vec![source.to_owned()],
+            json!([]),
+            "empty",
+            Some("REFINEMENT_DISCONNECTED"),
+            0,
+        )
+    } else {
+        adjacent_projection(&observation, source, target, direction, arguments)?
+    };
+    let mut payload = json!({
+        "schemaVersion":2,"direction":direction,"sourceId":source,"targetLevel":target,
+        "visitedCoordinateIds":visited,"paths":paths,"governingConstraints":[],
+        "proofs":[],"advisoryRelations":[],"terminalStatus":terminal,
+    });
+    if let Some(reason) = reason {
+        payload["reasonCode"] = json!(reason);
+    }
+    payload["budget"] = json!({"limit":10_000,"consumed":consumed,"remaining":10_000-consumed,"truncated":terminal == "budget_exhausted"});
+    payload["compatibilityNormalization"] = json!([]);
+    Some((
+        json!({
+            "schemaVersion":1,"kind":"traversal",
+            "freshness":{"verdict":"FRESH","reasons":[],"seal":query_seal(&observation.seal)?},
+            "terminalStatus":terminal,"reasonCodes":reason.into_iter().collect::<Vec<_>>(),
+            "payload":payload,
+        }),
+        Some(source_level),
+    ))
+}
+
+type PathProjection = (Vec<String>, Value, &'static str, Option<&'static str>, u64);
+
+fn adjacent_projection(
+    observation: &crate::semantic_slice::refinement::Observation,
+    source: &str,
+    target: u64,
+    direction: &str,
+    arguments: &Value,
+) -> Option<PathProjection> {
+    let relation = &observation.relation;
     let (from, to, from_level, to_level) = match direction {
         "lower" => (
             &relation["source"],
@@ -79,41 +142,19 @@ pub(super) fn project_observation(
     if source.strip_prefix("semantic:")? != from["nodeId"].as_str()? || target != to_level {
         return None;
     }
-    let destination = format!("semantic:{}", to["nodeId"].as_str()?);
-    let bounded = arguments["maxDepth"].as_f64() == Some(0.0);
-    let terminal = if bounded {
-        "budget_exhausted"
-    } else {
-        "success"
-    };
-    let (visited, paths) = if bounded {
-        (vec![source], json!([]))
-    } else {
-        let mut visited = vec![source, destination.as_str()];
-        visited.sort_by(|left, right| left.encode_utf16().cmp(right.encode_utf16()));
-        (
-            visited,
-            json!([{"coordinates":[source,destination],
-            "steps":[{"relation":relation,"from":from,"to":to,"fromLevel":from_level,"toLevel":to_level}]}]),
-        )
-    };
-    let mut payload = json!({
-        "schemaVersion":2,"direction":direction,"sourceId":source,"targetLevel":target,
-        "visitedCoordinateIds":visited,"paths":paths,"governingConstraints":[],
-        "proofs":[],"advisoryRelations":[],"terminalStatus":terminal,
-    });
-    if bounded {
-        payload["reasonCode"] = json!("BUDGET_EXHAUSTED");
+    if arguments["maxDepth"].as_f64() == Some(0.0) {
+        return Some((
+            vec![source.to_owned()],
+            json!([]),
+            "budget_exhausted",
+            Some("BUDGET_EXHAUSTED"),
+            1,
+        ));
     }
-    payload["budget"] = json!({"limit":10_000,"consumed":1,"remaining":9_999,"truncated":bounded});
-    payload["compatibilityNormalization"] = json!([]);
-    Some((
-        json!({
-            "schemaVersion":1,"kind":"traversal",
-            "freshness":{"verdict":"FRESH","reasons":[],"seal":query_seal(&observation.seal)?},
-            "terminalStatus":terminal,"reasonCodes":if bounded { vec!["BUDGET_EXHAUSTED"] } else { vec![] },
-            "payload":payload,
-        }),
-        Some(from_level),
-    ))
+    let destination = format!("semantic:{}", to["nodeId"].as_str()?);
+    let mut visited = vec![source.to_owned(), destination.clone()];
+    visited.sort_by(|left, right| left.encode_utf16().cmp(right.encode_utf16()));
+    let paths = json!([{"coordinates":[source,destination],
+        "steps":[{"relation":relation,"from":from,"to":to,"fromLevel":from_level,"toLevel":to_level}]}]);
+    Some((visited, paths, "success", None, 1))
 }

@@ -46,22 +46,17 @@ pub(crate) fn report(root: &Path, arguments: &Value) -> Option<Value> {
     let traversal = &envelope["payload"];
     let source_level = source_level?;
     let target_level = traversal["targetLevel"].as_u64()?;
-    let levels = vec![
-        source_level.min(target_level),
-        source_level.max(target_level),
-    ];
+    let levels =
+        (source_level.min(target_level)..=source_level.max(target_level)).collect::<Vec<_>>();
     let (steps, evidence, covered, missing) = match traversal["paths"].as_array()?.as_slice() {
         [] => (json!([]), json!([]), Vec::new(), levels),
         [path] => {
-            let [step] = path["steps"].as_array()?.as_slice() else {
-                return None;
+            let evidence = match path["steps"].as_array()?.as_slice() {
+                [] if source_level == target_level => json!([]),
+                [step] => step["relation"]["evidenceRefs"].clone(),
+                _ => return None,
             };
-            (
-                path["steps"].clone(),
-                step["relation"]["evidenceRefs"].clone(),
-                levels,
-                Vec::new(),
-            )
+            (path["steps"].clone(), evidence, levels, Vec::new())
         }
         _ => return None,
     };

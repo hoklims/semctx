@@ -21,6 +21,15 @@ const git = Bun.which("git");
 const cli = join(import.meta.dir, "../../../apps/cli/src/index.ts");
 const database = join(directory, ".semctx/semctx.db");
 const tool = coverage ? "semctx_control_refinement_coverage" : "semctx_control_traversal";
+const sameLevel = ["same-level-lower", "same-level-lift", "same-level-low"].includes(scenario ?? "");
+const wrongDirection = ["wrong-direction", "wrong-direction-range"].includes(scenario ?? "");
+const sourceId = ["lift", "same-level-low"].includes(scenario ?? "")
+  ? "semantic:goal.fixture.low" : "semantic:goal.fixture.high";
+const direction = scenario === "lift" || scenario === "same-level-lift" || wrongDirection ? "lift" : "lower";
+const targetLevel = ["seal-mismatch-outside-hop", "wrong-direction-range"].includes(scenario ?? "") ? 0
+  : ["lift", "same-level-lift", "same-level-lower"].includes(scenario ?? "") ? 2 : 1;
+const maxDepth = scenario === "bounded" || scenario === "same-level-lower" ? 0 : 1;
+
 const fixtureEnvironment = cliMode
   ? Object.fromEntries(Object.entries(process.env)
     .filter(([name]) => !/^(?:GIT$|GIT_|GCM_|NO_COLOR$|FORCE_COLOR$)/iu.test(name)))
@@ -105,6 +114,7 @@ try {
     if (scenario === "unindexed") rmSync(database);
   }
   const before = snapshot(directory);
+  const gitIndex = readFileSync(join(directory, ".git/index"));
   const environment = Object.fromEntries(Object.entries(process.env).filter(
     (entry): entry is [string, string] => entry[1] !== undefined,
   ));
@@ -114,7 +124,7 @@ try {
     const supportedScenarios = coverage
       ? ["lower", "lift", "bounded", "stale", "seal-mismatch-outside-hop", "index-seal-mismatch"]
       : ["lower", "lift", "bounded", "stale", "untracked-proof", "proof-drift", "tampered-index"];
-    assert.ok(scenario && supportedScenarios.includes(scenario));
+    assert.ok(scenario && (sameLevel || wrongDirection || supportedScenarios.includes(scenario)));
     const subcommand = coverage ? "coverage" : "traversal";
     const windows = process.platform === "win32";
     const nativePath = windows ? dirname(git) : join(scratch, "git-only");
@@ -156,12 +166,10 @@ try {
       assert.deepEqual(state(), saved);
       return port.stdout.toString();
     };
-    const lift = scenario === "lift";
     const sourceSealMismatch = coverage && scenario === "seal-mismatch-outside-hop";
     const indexSealMismatch = coverage && scenario === "index-seal-mismatch";
-    const flags = [lift ? "semantic:goal.fixture.low" : "semantic:goal.fixture.high",
-      "--direction", lift ? "lift" : "lower", "--to", sourceSealMismatch ? "0" : lift ? "2" : "1",
-      "--max-depth", scenario === "bounded" ? "0" : "1", "--max-results", "1"];
+    const flags = [sourceId, "--direction", direction, "--to", String(targetLevel),
+      "--max-depth", String(maxDepth), "--max-results", "1"];
     if (sourceSealMismatch || indexSealMismatch) {
       flags.push(sourceSealMismatch ? "--source-seal" : "--index-seal", `sha256:${"0".repeat(64)}`);
     }
@@ -170,10 +178,11 @@ try {
     const serialized = compare([...flags, "--json"], 0, outsideScope);
     if (!outsideScope) {
       const sealedRefusal = scenario === "stale" || sourceSealMismatch || indexSealMismatch;
-      const expectedStatus = sealedRefusal ? "refused" : scenario === "bounded" ? "budget_exhausted" : "success";
+      const expectedStatus = sealedRefusal ? "refused"
+        : wrongDirection ? "empty" : scenario === "bounded" ? "budget_exhausted" : "success";
       const report = JSON.parse(serialized);
       assert.equal(report.terminalStatus, expectedStatus);
-      const count = expectedStatus === "success" ? (coverage ? 2 : 1) : 0;
+      const count = expectedStatus === "success" ? (coverage && !sameLevel ? 2 : 1) : 0;
       assert.equal(text, `${expectedStatus}: ${count} ${coverage ? "level(s) covered" : "path(s)"}\n`);
       if (coverage) {
         assert.equal(report.payload?.coveredLevels.length ?? 0, count);
@@ -206,6 +215,13 @@ try {
     const mode = era === "modern" ? { pin: "2026-07-28" as const } : "legacy" as const;
     const client = new Client({ name: "semctx-control-traversal-witness", version: "0.1.0" },
       { versionNegotiation: { mode, probe: { timeoutMs: 10_000 } } });
+    if (binary !== undefined && process.platform !== "win32") {
+      const candidatePath = join(scratch, "mcp-git-only");
+      mkdirSync(candidatePath);
+      symlinkSync(realpathSync.native(git), join(candidatePath, "git"));
+      assert.equal(Bun.which("bun", { PATH: candidatePath }), null);
+      environment.PATH = candidatePath;
+    }
     try {
       await client.connect(new StdioClientTransport({
         command: binary ?? process.execPath,
@@ -215,11 +231,7 @@ try {
       if (scenario === "catalogue") {
         console.log(JSON.stringify((await client.listTools()).tools.filter(({ name }) => name === tool)));
       } else {
-        const coordinates = {
-          repositoryRoot: directory, sourceId: scenario === "lift" ? "semantic:goal.fixture.low" : "semantic:goal.fixture.high",
-          direction: scenario === "lift" ? "lift" : "lower",
-          targetLevel: scenario === "seal-mismatch-outside-hop" ? 0 : scenario === "lift" ? 2 : 1, maxDepth: scenario === "bounded" ? 0 : 1, maxResults: 1,
-        };
+        const coordinates = { repositoryRoot: directory, sourceId, direction, targetLevel, maxDepth, maxResults: 1 };
         let sealArguments = {};
         if (coverage && scenario === "seal-match") {
           const observed = await client.callTool({ name: "semctx_control_traversal", arguments: coordinates });
@@ -242,4 +254,5 @@ try {
     } finally { await client.close(); }
   }
   assert.deepEqual(snapshot(directory), before);
+  assert.deepEqual(readFileSync(join(directory, ".git/index")), gitIndex);
 } finally { rmSync(scratch, { recursive: true, force: true }); }
