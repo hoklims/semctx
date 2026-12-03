@@ -79,6 +79,25 @@ try {
     assert.deepEqual(result, { code: 2, out: "", err: "semctx: command or repository outside native preview scope\n" });
     assert.deepEqual(snapshot(root), before);
   };
+  const firstRecord = JSON.parse(actual.out).record;
+  const compareExisting = (args: string[], code: number) => {
+    const before = snapshot(nativeRoot);
+    const expected = run(reference, nativeRoot, args);
+    assert.equal(expected.code, code, expected.err);
+    assert.deepEqual(run([native], nativeRoot, [...args, preview]), expected);
+    if (code === 0) assert.deepEqual(JSON.parse(expected.out), { status: "unchanged", record: firstRecord });
+    else assert.equal(expected.out, "");
+    assert.deepEqual(snapshot(nativeRoot), before);
+  };
+  const conflicting = flags.map((value) => value === "suspected-error" ? "useful" : value);
+  for (const withLock of [false, true]) {
+    if (withLock) writeFileSync(join(nativeRoot, store + ".lock"), '{"schemaVersion":1,"pid":999999,"startedAt":"2026-04-04T07:15:00.123Z"}\n');
+    compareExisting(flags, 0);
+    compareExisting(conflicting, 3);
+  }
+  writeFileSync(join(nativeRoot, "verify.json"), JSON.stringify({
+    ...payload, findings: [{ ...payload.findings[0], message: "DIFFERENT SYNTHETIC INPUT" }],
+  }));
   refused(nativeRoot, [...flags, preview]);
   const locked = fixture("protected lock");
   const lock = join(locked, store + ".lock");

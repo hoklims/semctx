@@ -211,6 +211,15 @@ fn locate_current_dir(
 #[cfg(unix)]
 fn read_records(root: &Path, cwd: Option<&OwnedFd>) -> Result<Vec<Value>, StoreError> {
     let anchor = StoreAnchor::capture(root, cwd)?;
+    read_anchored_records(&anchor, root, cwd)
+}
+
+#[cfg(unix)]
+fn read_anchored_records(
+    anchor: &StoreAnchor,
+    root: &Path,
+    cwd: Option<&OwnedFd>,
+) -> Result<Vec<Value>, StoreError> {
     let Some(opened) = anchor.entry else {
         anchor.require_current(root, cwd, None)?;
         return Ok(Vec::new());
