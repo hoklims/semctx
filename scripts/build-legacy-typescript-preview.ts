@@ -52,7 +52,7 @@ const sources = [
   ["createPlaneAIndexSnapshot, evaluateCapturedPlaneA", "packages/app-services/src/index-health.ts"],
   ["createUnresolvedReferenceIndex", "packages/app-services/src/unresolved-references.ts"],
   ["buildClaims, GraphIndex", "packages/context-engine/src/index.ts"],
-  ["verifyRetainedDirectTypeClaims", "scripts/legacy-typescript-direct-claims.ts"],
+  ["verifyRetainedDirectTypeClaims, verifyRetainedDirectTypeAndRootAdrClaims", "scripts/legacy-typescript-direct-claims.ts"],
 ] as const;
 const entry = `const input = globalThis.fixtureInput;
 const config = loadConfig(input.root);
@@ -64,9 +64,12 @@ if (globalThis.capturedEvaluation) {
   ));
 } else {
 const claims = buildClaims(new GraphIndex(indexed.analysis.graph));
-const claimVerdict = globalThis.publicationRows && process.platform !== "win32"
+const typeClaims = globalThis.publicationRows && process.platform !== "win32"
   ? verifyRetainedDirectTypeClaims(input.files, discovery.files, indexed.analysis.graph, indexed.analysis.evidence, claims)
   : undefined;
+const claimVerdict = globalThis.publicationRootAdr && typeClaims === "refused"
+  ? verifyRetainedDirectTypeAndRootAdrClaims(input.files, input.fixtureReads, discovery.files, indexed.analysis.graph, indexed.analysis.evidence, claims)
+  : typeClaims;
 const repositoryGraphHash = fingerprintRepositoryFacts({...indexed.analysis, claims});
 const references = createUnresolvedReferenceIndex(indexed.analysis.unresolvedReferences);
 const snapshot = createPlaneAIndexSnapshot({

@@ -48,6 +48,21 @@ pub fn decode_index_fact_rows(
     decode_facts(&nodes, &edges, &evidence, &claims, FactScope::Index)
 }
 
+pub fn decode_typescript_root_adr_rows(
+    nodes: Vec<Row>,
+    edges: Vec<Row>,
+    evidence: Vec<Row>,
+    claims: Vec<Row>,
+) -> Result<Value, InvalidRow> {
+    decode_facts(
+        &nodes,
+        &edges,
+        &evidence,
+        &claims,
+        FactScope::TypeScriptRootAdr,
+    )
+}
+
 pub fn decode_markdown_relation_facts(snapshot: IndexHealthSnapshot) -> Result<Value, InvalidRow> {
     decode_markdown_relation_rows(
         snapshot.nodes,
@@ -102,6 +117,7 @@ fn decode_snapshot(snapshot: &IndexHealthSnapshot, scope: FactScope) -> Result<V
 enum FactScope {
     Sql,
     Index,
+    TypeScriptRootAdr,
     MarkdownRelations,
 }
 
@@ -110,6 +126,7 @@ impl FactScope {
         let scope = match self {
             Self::Sql => "SQL",
             Self::Index => "indexed",
+            Self::TypeScriptRootAdr => "TypeScript root ADR",
             Self::MarkdownRelations => "Markdown relation",
         };
         format!("unsupported {scope} {field}").into()
@@ -118,9 +135,13 @@ impl FactScope {
     fn supports_source(self, kind: &str) -> bool {
         match self {
             Self::Sql => kind == "code",
-            Self::Index => matches!(kind, "code" | "test" | "document"),
+            Self::Index | Self::TypeScriptRootAdr => matches!(kind, "code" | "test" | "document"),
             Self::MarkdownRelations => matches!(kind, "code" | "document"),
         }
+    }
+
+    fn index_like(self) -> bool {
+        matches!(self, Self::Index | Self::TypeScriptRootAdr)
     }
 
     fn supports_node(self, kind: &str) -> bool {
@@ -136,8 +157,9 @@ impl FactScope {
                     | "bounded_context"
             );
         }
-        matches!(kind, "repository" | "migration" | "invariant")
-            || self == Self::Index
+        (self == Self::TypeScriptRootAdr && kind == "decision")
+            || matches!(kind, "repository" | "migration" | "invariant")
+            || self.index_like()
                 && matches!(
                     kind,
                     "module"
@@ -158,8 +180,9 @@ impl FactScope {
                 "belongs_to" | "documents" | "decides" | "contradicts" | "related_to"
             );
         }
-        matches!(kind, "belongs_to" | "related_to")
-            || self == Self::Index
+        (self == Self::TypeScriptRootAdr && kind == "decides")
+            || matches!(kind, "belongs_to" | "related_to")
+            || self.index_like()
                 && matches!(
                     kind,
                     "imports"
@@ -186,8 +209,9 @@ impl FactScope {
                     | ("assumption", "contradicted")
             );
         }
-        (kind, status) == ("invariant", "inferred")
-            || self == Self::Index
+        (self == Self::TypeScriptRootAdr && (kind, status) == ("decision", "documented"))
+            || (kind, status) == ("invariant", "inferred")
+            || self.index_like()
                 && matches!(
                     (kind, status),
                     ("behavior", "tested") | ("contract", "statically_verified")

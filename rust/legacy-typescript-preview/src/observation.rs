@@ -128,6 +128,8 @@ pub enum Request<'a> {
     PublicationAt(&'a str),
     #[cfg(unix)]
     OrdinaryPublicationAt(&'a str),
+    #[cfg(unix)]
+    OrdinaryFirstRecordAt(&'a str),
     CompilerSystemAt(&'a str),
     CapturedEvaluation,
 }
@@ -142,6 +144,10 @@ pub fn observe(
     root: &Path,
     request: Request<'_>,
 ) -> Result<Observation, Box<dyn std::error::Error>> {
+    #[cfg(unix)]
+    let publication_root_adr = matches!(request, Request::OrdinaryFirstRecordAt(_));
+    #[cfg(not(unix))]
+    let publication_root_adr = false;
     let (timestamp, system_witness, captured_evaluation, publication_rows) = match request {
         Request::SnapshotAt(time) => (time, false, false, false),
         #[cfg(all(unix, feature = "dirty-worktree-witness"))]
@@ -150,7 +156,9 @@ pub fn observe(
         Request::OrdinarySnapshotAt(time) => (time, false, false, false),
         Request::PublicationAt(time) => (time, false, false, true),
         #[cfg(unix)]
-        Request::OrdinaryPublicationAt(time) => (time, false, false, true),
+        Request::OrdinaryPublicationAt(time) | Request::OrdinaryFirstRecordAt(time) => {
+            (time, false, false, true)
+        }
         Request::CompilerSystemAt(time) => (time, true, false, false),
         Request::CapturedEvaluation => ("", false, true, false),
     };
@@ -169,7 +177,10 @@ pub fn observe(
         _ => captured_input(root, timestamp)?,
     };
     #[cfg(unix)]
-    if matches!(request, Request::OrdinaryPublicationAt(_)) && !ordinary_record_input(root, &input)
+    if matches!(
+        request,
+        Request::OrdinaryPublicationAt(_) | Request::OrdinaryFirstRecordAt(_)
+    ) && !ordinary_record_input(root, &input)
     {
         return Err("tracked TypeScript publication inputs changed after route selection".into());
     }
@@ -222,6 +233,7 @@ pub fn observe(
         ctx.globals().set("fixtureText",capture)?;
         ctx.globals().set("capturedEvaluation",captured_evaluation)?;
         ctx.globals().set("publicationRows",publication_rows)?;
+        ctx.globals().set("publicationRootAdr",publication_root_adr)?;
         ctx.globals().set("hostPlatform",platform)?;
         ctx.globals().set("hostBuiltinModules",include_str!("../assets/builtin-modules.json"))?;
         ctx.globals().set("hostSha", Function::new(ctx.clone(), |text: String| format!("{:x}", Sha256::digest(text.as_bytes())))?)?;

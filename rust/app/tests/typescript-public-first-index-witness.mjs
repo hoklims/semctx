@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawnSync, which } from "bun";
 import { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
-import { copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fingerprintPlaneAIndexSnapshot } from "../../../packages/app-services/src/freshness.ts";
@@ -99,7 +99,7 @@ function sqlite(seal) {
   } finally { reader.close(); }
 }
 
-function index(argv, record, replacing = false, text = false) {
+function index(argv, record, replacing = false, text = false, counts = [6,6,9,1]) {
   const before = inventory(fixture);
   const result = run(argv);
   const after = inventory(fixture);
@@ -115,7 +115,7 @@ function index(argv, record, replacing = false, text = false) {
   let seal;
   if (report) {
     seal = report.freshnessSeal;
-    assert.deepEqual([report.nodes,report.edges,report.evidence,report.claims], [6,6,9,1]);
+    assert.deepEqual([report.nodes,report.edges,report.evidence,report.claims], counts);
   } else {
     const status = run([...bun,"status","--json"]);
     assert.equal(status.code,0,status.err);
@@ -129,7 +129,7 @@ function index(argv, record, replacing = false, text = false) {
   if (state !== undefined) {
     const parsed = JSON.parse(state);
     assert.equal(parsed.version,3);
-    assert.equal(parsed.headCommit,head);
+    assert.equal(parsed.headCommit,gitOutput(fixture,"rev-parse","HEAD").toString().trim());
     assert.equal(parsed.recordedAt,seal.indexedAt);
     assert.equal(parsed.verdict,"PASS");
     if (report) {
@@ -271,6 +271,80 @@ exec ${shellQuote(git)} "$@"
     assert.equal(gitOutput(fixture,"rev-parse","HEAD").toString().trim(),declarations);
     assert.deepEqual(inventory(workspace),workspaceBefore);
     gitOutput(fixture,"checkout","-q","--detach",head);
+
+    const readme = join(fixture,"README.md");
+    const plainReadme = readFileSync(readme,"utf8");
+    const adr = "---\ntype: adr\ndecision: Keep sorting order explicit\n---\n# Sort order\n";
+    writeFileSync(readme,adr + "\n" + plainReadme);
+    gitOutput(fixture,"add","-f","--","README.md");
+    commit("Record an explicit Markdown decision alongside the TypeScript contract");
+    const adrArgs = ["index","--record","--json"];
+    const counts = [7,7,9,2];
+    const expectedAdr = index([...bun,...adrArgs],true,false,false,counts);
+    assert.deepEqual(expectedAdr.rows.claims.map(claim=>[claim.kind, claim.verification_status]),
+      [["contract","statically_verified"],["decision","documented"]]);
+    rmSync(database);
+    rmSync(verificationState);
+    const beforeAdr = inventory(fixture);
+    for (const args of [["index","--json"],[...adrArgs,preview,"--legacy-typescript-record-preview"]]) {
+      assert.deepEqual(run([native,...args]), {
+        code:1,out:"",err:"semctx: [LEGACY_TYPESCRIPT_INDEX_PREVIEW_REFUSED] unsupported legacy TypeScript first-index facts\n",
+      });
+      assert.deepEqual(inventory(fixture),beforeAdr);
+    }
+
+    const stageMarker = join(root,"root-adr-mutated");
+    const mutateScript = join(root,"mutate-root-adr.ts");
+    writeFileSync(mutateScript,[
+      'import { Database } from "bun:sqlite";',
+      'import { statSync, writeFileSync } from "node:fs";',
+      'const [file, marker] = process.argv.slice(2);',
+      'const before = statSync(file, { bigint: true });',
+      'const db = new Database(file);',
+      `const changes = db.run("UPDATE claims SET statement = 'forged' WHERE kind = 'decision'").changes;`,
+      'db.close();',
+      'const after = statSync(file, { bigint: true });',
+      'if (changes !== 1 || before.dev !== after.dev || before.ino !== after.ino) process.exit(91);',
+      'writeFileSync(marker, "same inode ADR claim altered");',
+      "",
+    ].join("\n"));
+    rmSync(gitEntry);
+    writeFileSync(gitEntry, `#!/bin/sh
+for staged in .semctx/.python-index-*/semctx.db; do
+  if test -f "$staged" && ! test -f ${shellQuote(stageMarker)}; then
+    ${shellQuote(process.execPath)} ${shellQuote(mutateScript)} "$staged" ${shellQuote(stageMarker)} || exit 78
+  fi
+done
+exec ${shellQuote(git)} "$@"
+`, {mode:0o755});
+    const alteredStage = run([native,...adrArgs]);
+    rmSync(gitEntry);
+    symlinkSync(git,gitEntry);
+    assert.equal(readFileSync(stageMarker,"utf8"),"same inode ADR claim altered");
+    assert.equal(alteredStage.code,1,alteredStage.err);
+    assert.equal(alteredStage.out,"");
+    assert.match(alteredStage.err,/rebuilt index facts differ from the published generation/u);
+    assert(!existsSync(database) && !existsSync(verificationState));
+    assert.deepEqual(readdirSync(workspace).sort(),["config.json"]);
+    assert.deepEqual(withoutPublicationEffects(inventory(fixture)),withoutPublicationEffects(beforeAdr));
+
+    const actualAdr = index([native,...adrArgs],true,false,false,counts);
+    compare(actualAdr,expectedAdr);
+    const afterAdr = inventory(fixture);
+    assert.notEqual(run([native,...adrArgs]).code,0);
+    assert.deepEqual(inventory(fixture),afterAdr);
+    rmSync(database);
+    rmSync(verificationState);
+    writeFileSync(readme,adr.replace("decision: Keep sorting order explicit\n",""));
+    gitOutput(fixture,"add","-f","--","README.md");
+    commit("Keep heading-only ADR outside the first record profile");
+    const headingBefore = inventory(fixture);
+    assert.deepEqual(run([native,...adrArgs]), {
+      code:1,out:"",err:"semctx: [LEGACY_TYPESCRIPT_INDEX_PREVIEW_REFUSED] unsupported legacy TypeScript first-index facts\n",
+    });
+    assert.deepEqual(inventory(fixture),headingBefore);
+    gitOutput(fixture,"checkout","-q","--detach",head);
+    console.log("Explicit README ADR and TypeScript contract agree with Bun on first ordinary record");
   }
   for (const record of [false,true]) {
     const mode = record ? "record" : "plain";

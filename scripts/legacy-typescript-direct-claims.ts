@@ -1,9 +1,11 @@
 import ts from "typescript";
-import { evidenceId, symbolId } from "../packages/core/src/ids";
+import { compareIds, decisionId, documentId, edgeId, evidenceId, slugify, symbolId } from "../packages/core/src/ids";
 import type { Claim, EvidenceRecord, RepositoryGraph, RepositoryNode } from "../packages/core/src/index";
 import { serializeControlReport } from "../packages/control-model/src/canonical";
 import { buildClaims } from "../packages/context-engine/src/claim-builder";
 import { GraphIndex } from "../packages/context-engine/src/graph-index";
+import { extractDoc } from "../packages/ts-analyzer/src/docs";
+import type { DiscoveredFile } from "../packages/ts-analyzer/src/discovery";
 
 interface TypeScriptText {
   relPath: string;
@@ -68,4 +70,61 @@ export function verifyRetainedDirectTypeClaims(
     if (!equal(byEvidence.get(id) ?? null, { id, ...ref })) return "refused";
   }
   return equal(buildClaims(new GraphIndex({ nodes: actualTypes, edges: [] })), claims) ? "direct-types" : "refused";
+}
+
+
+export function verifyRetainedDirectTypeAndRootAdrClaims(
+  retained: readonly TypeScriptText[],
+  fixtureReads: Readonly<Record<string, string>>,
+  discovered: readonly DiscoveredFile[],
+  graph: RepositoryGraph,
+  evidence: readonly EvidenceRecord[],
+  claims: readonly Claim[],
+): "direct-types-and-root-adr" | "refused" {
+  const documents = discovered.filter(file => file.role === "document");
+  const [file] = documents;
+  if (documents.length !== 1 || file?.relPath !== "README.md") return "refused";
+  const content = fixtureReads[file.absPath];
+  if (content !== file.content) return "refused";
+  const doc = extractDoc(file.relPath, content);
+  if (doc.type !== "adr" || doc.decision === undefined || doc.decision.trim() === "" ||
+      doc.boundedContext !== undefined || doc.status !== undefined || doc.deprecated ||
+      doc.capabilities.length || doc.invariants.length || doc.contradicts.length) return "refused";
+
+  const repositories = graph.nodes.filter(node => node.kind === "repository");
+  const [repository] = repositories;
+  if (repositories.length !== 1 || repository === undefined) return "refused";
+  const document = documentId(doc.relPath);
+  const decision = decisionId(slugify(doc.relPath));
+  const ref = { filePath: doc.relPath, startLine: 1, sourceKind: "document" as const };
+  const expectedDecision: RepositoryNode = {
+    id: decision, kind: "decision", name: doc.title, filePath: doc.relPath, evidence: [ref], tags: [],
+    metadata: { statement: doc.decision },
+  };
+  const expectedDocument: RepositoryNode = {
+    id: document, kind: "document", name: doc.title, filePath: doc.relPath, evidence: [ref], tags: [],
+    metadata: { type: doc.type, deprecated: false },
+  };
+  const expectedEdges = [
+    { id: edgeId("belongs_to", document, repository.id), kind: "belongs_to", from: document, to: repository.id, evidence: [ref], metadata: {} },
+    { id: edgeId("decides", document, decision), kind: "decides", from: document, to: decision, evidence: [ref], metadata: {} },
+  ];
+  const byId = (left: { id: string }, right: { id: string }) => compareIds(left.id, right.id);
+  const subjects = new Set([document, decision]);
+  const actualNodes = graph.nodes.filter(node => subjects.has(node.id));
+  const actualEdges = graph.edges.filter(edge => subjects.has(edge.from) || subjects.has(edge.to));
+  const actualEvidence = evidence.filter(row => row.filePath === doc.relPath);
+  if (!equal(actualNodes.sort(byId), [expectedDocument, expectedDecision].sort(byId)) ||
+      !equal(actualEdges.sort(byId), expectedEdges.sort(byId)) ||
+      !equal(actualEvidence, [{ id: evidenceId(ref.sourceKind, ref.filePath, ref.startLine), ...ref }])) return "refused";
+
+  const decisionClaims = claims.filter(claim => claim.kind === "decision");
+  if (!equal(decisionClaims, buildClaims(new GraphIndex({ nodes: [expectedDecision], edges: [] })))) return "refused";
+  const remainingGraph = {
+    nodes: graph.nodes.filter(node => node.id !== decision),
+    edges: graph.edges.filter(edge => edge.from !== decision && edge.to !== decision),
+  };
+  return verifyRetainedDirectTypeClaims(
+    retained, discovered, remainingGraph, evidence, claims.filter(claim => claim.kind !== "decision"),
+  ) === "direct-types" ? "direct-types-and-root-adr" : "refused";
 }
