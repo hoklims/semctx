@@ -8,13 +8,15 @@ import { z } from "../../../packages/core/node_modules/zod";
 const [candidate, option, bundle, ...extra] = process.argv.slice(2);
 assert(candidate && isAbsolute(candidate) && extra.length === 0
   && ((option === undefined && bundle === undefined)
-    || ((option === "--itsdangerous-bundle" || option === "--dotenv-bundle") && bundle && isAbsolute(bundle))),
-"expected <absolute npm-installed semctx> [--itsdangerous-bundle|--dotenv-bundle <absolute local git bundle>]");
+    || ((option === "--itsdangerous-bundle" || option === "--dotenv-bundle" || option === "--markupsafe-bundle") && bundle && isAbsolute(bundle))),
+"expected <absolute npm-installed semctx> [--itsdangerous-bundle|--dotenv-bundle|--markupsafe-bundle <absolute local git bundle>]");
 const dotenv = option === "--dotenv-bundle";
+const markupsafe = option === "--markupsafe-bundle";
 assert.equal(Bun.version, "1.4.3");
 const windows = process.platform === "win32";
 assert(process.platform === "darwin" || process.platform === "linux" || (windows && process.arch === "x64"));
 assert(!dotenv || !windows && process.env.SEMCTX_WITNESS_PYTHON_UNFLAGGED === "1");
+assert(!markupsafe || windows && process.env.SEMCTX_WITNESS_PYTHON_UNFLAGGED === "1");
 const executable = windows ? "semctx.exe" : "semctx";
 
 const native = realpathSync(candidate);
@@ -43,8 +45,16 @@ const config = {
   include: ["**/*.py"], exclude: [], docsDirs: [], migrationsDirs: [], testGlobs: [],
   semanticProvider: "none", blockingRules: [],
 };
-const fixtureCommit = dotenv ? "d6c0b9638349a7dd605d60ee555ff60421c1a594" : "096c8d42545d3b68ea21a4f890fb2b2d8979c0bd";
-const fixtureTree = dotenv ? "e227f8ba03371ac38e9b4bd14198a633a9643609" : "3ff0edaf2d039896397fe8d91d558935a038f823";
+const fixture = markupsafe ? {
+  name: "MarkupSafe", head: "28ace20b140d15c083e1cbc163ee6b7778ba098c",
+  tree: "025b21672b5c7924b656ba747409a215d928990c", files: 53,
+} : dotenv ? {
+  name: "python-dotenv", head: "d6c0b9638349a7dd605d60ee555ff60421c1a594",
+  tree: "e227f8ba03371ac38e9b4bd14198a633a9643609", files: 39,
+} : {
+  name: "ItsDangerous", head: "096c8d42545d3b68ea21a4f890fb2b2d8979c0bd",
+  tree: "3ff0edaf2d039896397fe8d91d558935a038f823", files: 60,
+};
 const source = resolve(import.meta.dir, "../../..");
 const reference = join(source, "apps/cli/src/index.ts");
 const clock = join(source, "rust/rust-extract/sealed-reader/tests/clock.mjs");
@@ -306,7 +316,7 @@ function proveDotenv(git: string) {
       assert(originalWorkspace.workspace.nodes.some(({ identity }) => identity === "linked-alias-fixture"));
       removeOutputs();
     }
-    runGit(["reset", "--hard", fixtureCommit]);
+    runGit(["reset", "--hard", fixture.head]);
   }
   console.log("The installed Unix member records and reads python-dotenv without Bun and preserves Git, SQLite and v3 boundaries");
 }
@@ -331,10 +341,10 @@ function prove(originalGit: string) {
     observe([originalGit, "clone", "--no-checkout", "--quiet",
       "--config", "core.autocrlf=false", "--config", "core.eol=lf", "--config", "core.fsmonitor=false",
       bundle, root], 0, setupEnvironment, temporary);
-    observe([originalGit, "-c", `core.hooksPath=${temporary}`, "checkout", "--detach", "--quiet", fixtureCommit], 0,
+    observe([originalGit, "-c", `core.hooksPath=${temporary}`, "checkout", "--detach", "--quiet", fixture.head], 0,
       setupEnvironment);
-    assert.equal(runGit(["rev-parse", "HEAD"]), fixtureCommit);
-    assert.equal(runGit(["rev-parse", "HEAD^{tree}"]), fixtureTree);
+    assert.equal(runGit(["rev-parse", "HEAD"]), fixture.head);
+    assert.equal(runGit(["rev-parse", "HEAD^{tree}"]), fixture.tree);
     writeFileSync(join(root, ".git/info/exclude"), "/.semctx/\n", { flag: "a" });
   } else {
     mkdirSync(root, { recursive: true });
@@ -366,7 +376,7 @@ function prove(originalGit: string) {
   const refs = runGit(["for-each-ref", "--format=%(refname) %(objectname)"]);
   const gitConfig = readFileSync(join(root, ".git/config"));
   const paths = runGit(["ls-tree", "-r", "-z", "--name-only", "HEAD"]).split("\0").filter(Boolean);
-  if (bundle) assert.equal(paths.length, 60);
+  if (bundle) assert.equal(paths.length, fixture.files);
   const tracked = () => paths.map((path) => readFileSync(join(root, path)));
   const before = tracked();
   if (bundle) {
@@ -387,7 +397,7 @@ function prove(originalGit: string) {
   const flag = "--python-workspace-preview";
   const unflagged = process.env.SEMCTX_WITNESS_PYTHON_UNFLAGGED === "1";
   const nativeRecord = unflagged ? record : [...record, flag];
-  const windowsOrdinaryHealth = windows && unflagged;
+  const windowsOrdinaryReads = windows && unflagged;
   const unflaggedReaders = process.env.SEMCTX_WITNESS_PYTHON_UNFLAGGED_READERS === "1";
   assert(!unflaggedReaders || unflagged && !windows);
   const standaloneRecord = process.env.SEMCTX_WITNESS_PYTHON_UNFLAGGED_VERIFY_RECORD === "1";
@@ -408,8 +418,8 @@ function prove(originalGit: string) {
     assert.equal(runGit(["for-each-ref", "--format=%(refname) %(objectname)"]), refs);
     observeSemctx([process.execPath, reference, ...record], 0);
     const seeded = [configuration, database, state].map((path) => readFileSync(path));
-    for (const command of ["status", "index-health"]) {
-      const refused = run([command, "--json"], 2);
+    for (const command of [["status"], ["index-health"], ["verify", "diff"]]) {
+      const refused = run([...command, "--json"], 2);
       assert.equal(refused.stdout, "");
       assert.match(refused.stderr, /outside native preview scope/u);
       assert.deepEqual([configuration, database, state].map((path) => readFileSync(path)), seeded);
@@ -525,15 +535,15 @@ function prove(originalGit: string) {
     return implicit;
   });
   const nativeReadText = unflaggedReaders ? commands.map(([command, code]) => run([...command], code)) : undefined;
-  const windowsHealthReads = [];
-  if (windowsOrdinaryHealth) {
+  const windowsProfiledReads = [];
+  if (windowsOrdinaryReads) {
     const identity = () => [database, state].map((path) => {
       const stat = lstatSync(path, { bigint: true });
       assert(stat.isFile() && stat.ino > 0n);
       return [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs];
     });
     const retained = identity();
-    for (const [command, code] of commands.slice(0, 2)) {
+    for (const [command, code] of commands) {
       for (const format of [[], ["--json"]]) {
         const arguments_ = [...command, ...format];
         const actual = run(arguments_, code);
@@ -541,9 +551,14 @@ function prove(originalGit: string) {
         assert.deepEqual(effects(), installed);
         assert.deepEqual(identity(), retained);
         assert.deepEqual(readdirSync(workspace).sort(), expectedFiles);
-        windowsHealthReads.push({ arguments_, code, actual });
+        windowsProfiledReads.push({ arguments_, code, actual });
       }
     }
+  }
+  if (windowsOrdinaryReads) {
+    const refused = run(["verify", "diff", "--record", "--json"], 2);
+    assert.equal(refused.stdout, "");
+    assert.match(refused.stderr, /outside native preview scope/u);
   }
   assert.deepEqual(effects(), installed);
   expectRefusal(["verify", "diff", "--json", "--record", flag], /expected read-only verify diff --json/u);
@@ -555,7 +570,7 @@ function prove(originalGit: string) {
       assert.equal(refused.stdout, "");
       assert.match(refused.stderr, /\[PYTHON_INDEX_PREVIEW_REFUSED\]/u);
       assert.match(refused.stderr, reason);
-      if (windowsOrdinaryHealth && command[0] !== "verify") {
+      if (windowsOrdinaryReads) {
         const ordinary = run([...command, "--json"], 2);
         assert.equal(ordinary.stdout, "");
         assert.match(ordinary.stderr, /outside native preview scope/u);
@@ -574,6 +589,35 @@ function prove(originalGit: string) {
   assertReadRefusals();
   assert.equal(lstatSync(wal).size, 0);
   rmSync(wal);
+  if (windowsOrdinaryReads) {
+    const unchanged = readFileSync(database);
+    {
+      using changed = new Database(database);
+      changed.run("UPDATE nodes SET name='foreign fact' WHERE id = (SELECT min(id) FROM nodes)");
+    }
+    assert.notDeepEqual(readFileSync(database), unchanged);
+    assertReadRefusals();
+    writeFileSync(database, unchanged);
+  }
+  if (windowsOrdinaryReads) {
+    const unchanged = readFileSync(database);
+    for (const statement of [
+      "UPDATE meta SET value='0' WHERE key='node_count'",
+      "INSERT INTO meta(key,value) VALUES ('foreign', 'changed')",
+    ]) {
+      {
+        using changed = new Database(database);
+        changed.run(statement);
+      }
+      assert.notDeepEqual(readFileSync(database), unchanged);
+      const before = effects();
+      const refused = run(["verify", "diff", "--json"], 2);
+      assert.equal(refused.stdout, "");
+      assert.match(refused.stderr, /outside native preview scope/u);
+      assert.deepEqual(effects(), before);
+      writeFileSync(database, unchanged);
+    }
+  }
   const baseline = z.record(z.unknown()).parse(JSON.parse(nativeState.toString()));
   assert.equal(baseline["verdict"], "PASS");
   const forgedState = Buffer.from(JSON.stringify({ ...baseline, verdict: "WARN" }, null, 2) + "\n");
@@ -604,7 +648,7 @@ function prove(originalGit: string) {
     }
     assert.deepEqual(effects(), referenceEffects);
   }
-  for (const { arguments_, code, actual } of windowsHealthReads) {
+  for (const { arguments_, code, actual } of windowsProfiledReads) {
     assert.deepEqual(actual, observeSemctx([process.execPath, reference, ...arguments_], code));
     assert.deepEqual(effects(), referenceEffects);
   }
@@ -792,7 +836,7 @@ function prove(originalGit: string) {
   assert.equal(runGit(["rev-parse", "HEAD"]), head);
   assert.equal(runGit(["for-each-ref", "--format=%(refname) %(objectname)"]), refs);
   assert.deepEqual(readFileSync(join(root, ".git/config")), gitConfig);
-  console.log(JSON.stringify({ fixture: bundle ? "ItsDangerous" : "synthetic", head,
+  console.log(JSON.stringify({ fixture: bundle ? fixture.name : "synthetic", head,
     metadata: nativeRows.metadata.length, verdict: "PASS", packagedExecutable: native }));
 }
 

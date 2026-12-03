@@ -225,6 +225,14 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
     {
         return Some(python::verify_recorded_workspace(&args));
     }
+    #[cfg(all(
+        windows,
+        target_arch = "x86_64",
+        feature = "windows-python-workspace-unflagged-preview"
+    ))]
+    if let Some(outcome) = python::verify_windows_profiled_workspace(&args) {
+        return Some(outcome);
+    }
     #[cfg(all(unix, feature = "python-workspace-unflagged-preview"))]
     if let Some(outcome) = python::verify_profiled_workspace(&args) {
         return Some(outcome);

@@ -1154,7 +1154,30 @@ pub(crate) fn check_workspace_generation_during(
     })
 }
 
-#[cfg(all(unix, feature = "python-index-workspace-first-probe"))]
+#[cfg(all(
+    windows,
+    target_arch = "x86_64",
+    feature = "windows-python-workspace-unflagged-preview"
+))]
+pub(crate) fn check_held_windows_workspace_generation(
+    root: &Path,
+    expected: &PreparedIndex,
+) -> Result<Value, Box<dyn Error>> {
+    let (metadata, raw) = semctx_index_snapshot::read_held_immutable_index(
+        root,
+        semctx_index_write::read_checkpointed_generation,
+    )?;
+    validate_workspace_generation(&metadata, raw, expected)
+}
+
+#[cfg(any(
+    all(unix, feature = "python-index-workspace-first-probe"),
+    all(
+        windows,
+        target_arch = "x86_64",
+        feature = "windows-python-workspace-unflagged-preview"
+    )
+))]
 fn validate_workspace_generation(
     metadata: &BTreeMap<String, String>,
     raw: semctx_index_write::IndexRows,

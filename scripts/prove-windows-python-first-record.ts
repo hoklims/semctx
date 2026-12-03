@@ -12,13 +12,20 @@ assert.equal(process.platform, "win32", "expected a native Windows host");
 const args = process.argv.slice(2);
 const workspaceUnflagged = args[0] === "--workspace-unflagged";
 const workspaceMode = args[0] === "--workspace" || workspaceUnflagged;
-const [mode, npmCli, fixtureOption, bundle, ...extra] = workspaceMode ? args.slice(1) : args;
+const [mode, npmCli, ...fixtureArgs] = workspaceMode ? args.slice(1) : args;
 assert((!workspaceMode && mode === undefined)
-  || (mode === "--npm-installed" && npmCli !== undefined && isAbsolute(npmCli) && extra.length === 0
-    && (fixtureOption === undefined || (workspaceMode && fixtureOption === "--itsdangerous-bundle"
-      && bundle !== undefined && isAbsolute(bundle)))),
-"usage: bun scripts/prove-windows-python-first-record.ts [--npm-installed <absolute npm-cli.js>] or --workspace|--workspace-unflagged --npm-installed <absolute npm-cli.js> [--itsdangerous-bundle <absolute local git bundle>]");
-if (bundle) assert(lstatSync(bundle).isFile());
+  || (mode === "--npm-installed" && npmCli !== undefined && isAbsolute(npmCli)
+    && (workspaceMode || fixtureArgs.length === 0)),
+"usage: bun scripts/prove-windows-python-first-record.ts [--npm-installed <absolute npm-cli.js>] or --workspace|--workspace-unflagged --npm-installed <absolute npm-cli.js> [--itsdangerous-bundle <absolute local git bundle>] [--markupsafe-bundle <absolute local git bundle>]");
+const fixtureBundles = new Map<string, string>();
+for (let offset = 0; offset < fixtureArgs.length; offset += 2) {
+  const name = fixtureArgs[offset];
+  const bundle = fixtureArgs[offset + 1];
+  assert(name === "--itsdangerous-bundle" || workspaceUnflagged && name === "--markupsafe-bundle");
+  assert(bundle !== undefined && isAbsolute(bundle) && lstatSync(bundle).isFile());
+  assert(!fixtureBundles.has(name));
+  fixtureBundles.set(name, bundle);
+}
 const source = resolve(import.meta.dir, "..");
 const host = "x86_64-pc-windows-msvc";
 assert.match(runPinnedPythonBuild(["rustc", "-vV"], source), /^host: x86_64-pc-windows-msvc$/mu);
@@ -152,8 +159,8 @@ function prove() {
     runWorkspaceWitness();
     runLateRefusals("workspace_first_revalidates_after_staging");
     verifyInstallation();
-    if (bundle) {
-      runWorkspaceWitness(["--itsdangerous-bundle", bundle]);
+    for (const [option, bundle] of fixtureBundles) {
+      runWorkspaceWitness([option, bundle]);
       verifyInstallation();
     }
     return;

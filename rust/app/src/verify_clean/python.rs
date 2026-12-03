@@ -57,6 +57,46 @@ pub(super) fn verify_recorded_workspace(args: &semctx_cli_args::ParsedArgs<'_>) 
     ))
 }
 
+#[cfg(all(
+    windows,
+    target_arch = "x86_64",
+    feature = "windows-python-workspace-unflagged-preview"
+))]
+pub(super) fn verify_windows_profiled_workspace(
+    args: &semctx_cli_args::ParsedArgs<'_>,
+) -> Option<Outcome> {
+    if args.positionals() != ["verify", "diff"]
+        || !args.duplicate_flags().is_empty()
+        || args.flags().iter().any(|(name, value)| {
+            *name != "root" && (*name != "json" || *value != semctx_cli_args::FlagValue::Present)
+        })
+    {
+        return None;
+    }
+    let root = match args.flag_string("root") {
+        Some(root) if !root.is_empty() && !root.starts_with('-') => Path::new(root),
+        None if args.flags().iter().all(|(name, _)| *name != "root") => Path::new("."),
+        _ => return None,
+    };
+    let anchor = crate::index_python::profiled_workspace_anchor(root)?;
+    let version = index_read::tool_version()?;
+    let observed =
+        index_read::observe_windows_python_workspace_for_verification(&anchor, &version).ok()?;
+    let format = if args.flag_bool("json") {
+        Format::Json
+    } else {
+        Format::Text
+    };
+    render(
+        observed.verification.report,
+        observed.verification.impacted_nodes,
+        format,
+        "block",
+        None,
+        "working tree",
+    )
+}
+
 #[cfg(all(unix, feature = "python-workspace-unflagged-preview"))]
 pub(super) fn verify_profiled_workspace(args: &semctx_cli_args::ParsedArgs<'_>) -> Option<Outcome> {
     if args.positionals() != ["verify", "diff"]

@@ -1110,10 +1110,27 @@ jobs:
           test "$(git -C "$fixture" rev-parse --verify HEAD)" = "$head"
           git -C "$fixture" bundle create "$bundle" HEAD refs/heads/fixture
           printf '%s\n' 'ready=true' >> "$GITHUB_OUTPUT"
+      - name: Prepare the pinned public MarkupSafe repository
+        if: ${{ !cancelled() && matrix.preview == 'python-workspace' }}
+        id: markupsafe
+        run: |
+          set -euo pipefail
+          fixture="$RUNNER_TEMP/semctx-markupsafe.git"
+          bundle="$RUNNER_TEMP/semctx-markupsafe.bundle"
+          head=28ace20b140d15c083e1cbc163ee6b7778ba098c
+          tree=025b21672b5c7924b656ba747409a215d928990c
+          git init --bare "$fixture"
+          git -C "$fixture" -c transfer.fsckObjects=true fetch --no-tags https://github.com/pallets/markupsafe.git "${head}:refs/heads/fixture"
+          git -C "$fixture" symbolic-ref HEAD refs/heads/fixture
+          test "$(git -C "$fixture" rev-parse --verify HEAD)" = "$head"
+          test "$(git -C "$fixture" rev-parse --verify 'HEAD^{tree}')" = "$tree"
+          git -C "$fixture" bundle create "$bundle" HEAD refs/heads/fixture
+          printf '%s\n' 'ready=true' >> "$GITHUB_OUTPUT"
       - name: Compare the installed private Python workspace recording on Windows
         if: ${{ !cancelled() && matrix.preview == 'python-workspace' }}
         env:
           RUN_ITSDANGEROUS: ${{ steps.itsdangerous.outputs.ready }}
+          RUN_MARKUPSAFE: ${{ steps.markupsafe.outputs.ready }}
         run: |
           set -euo pipefail
           test "$RUNNER_OS/$RUNNER_ARCH" = Windows/X64
@@ -1124,6 +1141,9 @@ jobs:
           set --
           if [ "$RUN_ITSDANGEROUS" = true ]; then
             set -- --itsdangerous-bundle "$(cygpath -aw "$RUNNER_TEMP/semctx-itsdangerous.bundle")"
+          fi
+          if [ "$RUN_MARKUPSAFE" = true ]; then
+            set -- "$@" --markupsafe-bundle "$(cygpath -aw "$RUNNER_TEMP/semctx-markupsafe.bundle")"
           fi
           bun scripts/prove-windows-python-first-record.ts --workspace-unflagged --npm-installed "$npm_cli" "$@"
       - name: Compare the private Windows first SQL v2 record with Bun

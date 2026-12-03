@@ -1588,13 +1588,50 @@ fn observe_windows_profiled_python_workspace_index(
     anchor: &semctx_index_write::FirstIndexWorkspace,
     tool_version: &str,
 ) -> Result<RecordedPythonWorkspace, Failure> {
+    observe_with_held_windows_python_database(anchor.root_path(), || {
+        observe_recorded_python_workspace_index(anchor, tool_version)
+    })
+}
+
+#[cfg(all(
+    windows,
+    target_arch = "x86_64",
+    feature = "windows-python-workspace-unflagged-preview"
+))]
+pub(crate) fn observe_windows_python_workspace_for_verification(
+    anchor: &semctx_index_write::FirstIndexWorkspace,
+    tool_version: &str,
+) -> Result<RecordedPythonWorkspace, Failure> {
+    let root = anchor.root_path();
+    observe_with_held_windows_python_database(root, || {
+        let baseline = semctx_verification_state_native::capture_baseline(root)?;
+        observe_clean_python_workspace_with(
+            anchor,
+            tool_version,
+            &baseline,
+            PythonWorkspaceRecordTime::IndexedWindowsVerification,
+            super::index_python::reconstruct_workspace,
+            |observed| observed.revalidate(root),
+        )
+        .map(|(workspace, _)| workspace)
+    })
+}
+
+#[cfg(all(
+    windows,
+    target_arch = "x86_64",
+    feature = "windows-python-workspace-unflagged-preview"
+))]
+fn observe_with_held_windows_python_database(
+    root: &Path,
+    observe: impl FnOnce() -> Result<RecordedPythonWorkspace, Failure>,
+) -> Result<RecordedPythonWorkspace, Failure> {
     use std::fs::OpenOptions;
     use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
     };
 
-    let root = anchor.root_path();
     let path = semctx_index_snapshot::checkpointed_database_path(root)
         .map_err(|error| format!("{error:?}"))?;
     let database = OpenOptions::new()
@@ -1606,7 +1643,7 @@ fn observe_windows_profiled_python_workspace_index(
     if !attributes.is_file() || attributes.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
         return Err("unsupported Windows Python workspace database".into());
     }
-    let observation = observe_recorded_python_workspace_index(anchor, tool_version)?;
+    let observation = observe()?;
     let confirmed_path = semctx_index_snapshot::checkpointed_database_path(root)
         .map_err(|error| format!("{error:?}"))?;
     if confirmed_path != path {
@@ -1703,6 +1740,12 @@ pub(crate) fn observe_profiled_python_workspace_generation(
 #[derive(Clone, Copy)]
 pub(crate) enum PythonWorkspaceRecordTime {
     Indexed,
+    #[cfg(all(
+        windows,
+        target_arch = "x86_64",
+        feature = "windows-python-workspace-unflagged-preview"
+    ))]
+    IndexedWindowsVerification,
     #[cfg(all(unix, feature = "python-workspace-unflagged-preview"))]
     Verified,
     #[cfg(all(unix, feature = "python-workspace-unflagged-preview"))]
@@ -1731,6 +1774,12 @@ impl PythonWorkspaceRecordTime {
                 .as_str()
                 .ok_or("missing index time")?
                 .to_owned(),
+            #[cfg(all(
+                windows,
+                target_arch = "x86_64",
+                feature = "windows-python-workspace-unflagged-preview"
+            ))]
+            Self::IndexedWindowsVerification => Self::Indexed.resolve(seal, _baseline)?,
             #[cfg(all(unix, feature = "python-workspace-unflagged-preview"))]
             Self::Verified => valid_baseline(_baseline.bytes())?["recordedAt"]
                 .as_str()
@@ -1829,7 +1878,28 @@ pub(crate) fn observe_clean_python_workspace_with(
     .transpose()?;
     #[cfg(all(unix, feature = "python-workspace-unflagged-preview"))]
     let verified_rows = persisted.as_ref().unwrap_or(&expected.rows);
-    #[cfg(not(all(unix, feature = "python-workspace-unflagged-preview")))]
+    #[cfg(all(
+        windows,
+        target_arch = "x86_64",
+        feature = "windows-python-workspace-unflagged-preview"
+    ))]
+    let persisted = matches!(clock, PythonWorkspaceRecordTime::IndexedWindowsVerification)
+        .then(|| crate::index_python::check_held_windows_workspace_generation(root, &expected))
+        .transpose()?;
+    #[cfg(all(
+        windows,
+        target_arch = "x86_64",
+        feature = "windows-python-workspace-unflagged-preview"
+    ))]
+    let verified_rows = persisted.as_ref().unwrap_or(&expected.rows);
+    #[cfg(not(any(
+        all(unix, feature = "python-workspace-unflagged-preview"),
+        all(
+            windows,
+            target_arch = "x86_64",
+            feature = "windows-python-workspace-unflagged-preview"
+        )
+    )))]
     let verified_rows = &expected.rows;
     let verification = semctx_verify_diff::compute_verified_python_diff(
         &[],
@@ -1863,6 +1933,17 @@ pub(crate) fn observe_clean_python_workspace_with(
         }
     } else {
         finish(&observed)?;
+    }
+    #[cfg(all(
+        windows,
+        target_arch = "x86_64",
+        feature = "windows-python-workspace-unflagged-preview"
+    ))]
+    if let Some(persisted) = persisted
+        && crate::index_python::check_held_windows_workspace_generation(root, &expected)?
+            != persisted
+    {
+        return Err("clean Windows Python workspace index changed during verification".into());
     }
     #[cfg(not(all(unix, feature = "python-workspace-unflagged-preview")))]
     finish(&observed)?;
