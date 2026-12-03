@@ -67,6 +67,8 @@ enum StoreError {
 }
 
 #[cfg(all(unix, feature = "native-only"))]
+mod export;
+#[cfg(all(unix, feature = "native-only"))]
 mod first_record;
 
 pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
@@ -89,6 +91,9 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
     {
         return None;
     }
+    let export = cfg!(all(unix, feature = "native-only"))
+        && parsed.positionals() == ["feedback", "export"]
+        && parsed.flag_string("output").is_none();
     let remove_preview = cfg!(all(unix, feature = "native-only"))
         && matches!(parsed.positionals(), ["feedback", "remove", ..])
         && parsed.flag_bool("unix-feedback-remove-preview")
@@ -101,6 +106,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
         || parsed.flags().iter().any(|(name, _)| {
             !(matches!(*name, "json" | "root")
                 || cfg!(windows) && *name == "windows-feedback-preview"
+                || export && *name == "output"
                 || remove_preview && *name == "unix-feedback-remove-preview"
                 || update_preview
                     && matches!(
@@ -135,6 +141,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
     };
     let (id, remove) = match parsed.positionals() {
         ["feedback", "list"] => (None, false),
+        ["feedback", "export"] if export => (None, false),
         ["feedback", "show", id] => (Some(*id), false),
         ["feedback", "update", id] if update_preview => (Some(*id), false),
         ["feedback", "remove", id] if json_output => (Some(*id), true),
@@ -205,6 +212,17 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
     };
     #[cfg(unix)]
     let (records, _raw, _anchor) = records;
+    #[cfg(all(unix, feature = "native-only"))]
+    if export {
+        if parsed.flags().iter().any(|(name, _)| *name == "output") {
+            return Some(Outcome::failure(
+                "[INVALID_TASK_INPUT] --output requires a new local file path",
+                None,
+            ));
+        }
+        let aggregate = export::aggregate(&records, time::OffsetDateTime::now_utc())?;
+        return Some(Outcome::success(format!("{aggregate:#}")));
+    }
     let stdout = if let Some(id) = id {
         let Some(index) = records.iter().position(|record| record["recordId"] == id) else {
             return Some(Outcome::failure(

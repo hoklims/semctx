@@ -446,6 +446,7 @@ jobs:
             done
             bun rust/app/tests/change-open-first-witness.ts "$native_cli"
             bun rust/app/tests/feedback-first-record-witness.ts "$native_cli"
+            bun rust/app/tests/feedback-export-witness.ts "$native_cli"
             bun rust/app/tests/semantic-handoff-first-witness.ts "$native_cli"
             set -x
             bun rust/app/tests/python-index-preview-witness.ts "$native_cli" --first-record-enabled

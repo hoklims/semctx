@@ -136,24 +136,27 @@ fn one_of(value: &Value, options: &[&str]) -> Option<Value> {
     options.contains(&value).then(|| value.into())
 }
 
+pub fn blocking_condition(value: &str) -> Option<&'static str> {
+    [
+        "invariant_touched_without_test",
+        "critical_contract_changed_without_test",
+        "contract_changed_without_test",
+        "contradiction_unresolved",
+        "security_surface_without_verification",
+        "analysis_scope_incomplete",
+        "index_binding_stale",
+    ]
+    .into_iter()
+    .find(|condition| *condition == value)
+}
+
 fn rule(value: &Value) -> Option<Value> {
     let input = value.as_object()?;
     let mut output = Map::new();
     required(input, &mut output, "id", string)?;
     required(input, &mut output, "description", string)?;
     required(input, &mut output, "when", |value| {
-        one_of(
-            value,
-            &[
-                "invariant_touched_without_test",
-                "critical_contract_changed_without_test",
-                "contract_changed_without_test",
-                "contradiction_unresolved",
-                "security_surface_without_verification",
-                "analysis_scope_incomplete",
-                "index_binding_stale",
-            ],
-        )
+        blocking_condition(value.as_str()?).map(|condition| Value::String(condition.into()))
     })?;
     required(input, &mut output, "severity", |value| {
         one_of(value, SEVERITY)
