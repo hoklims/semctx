@@ -3,7 +3,7 @@ import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import assert from "node:assert/strict";
 import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { captureControlHandoffV2, indexRepository } from "@semantic-context/app-services";
 import type { TaskFrame } from "@semantic-context/core";
 import { initWorkspace, openStore } from "@semantic-context/repository-store";
@@ -171,7 +171,7 @@ exec "$SEMCTX_RESUME_REAL_GIT" "$@"
       command: binary ?? process.execPath,
       args: binary === undefined
         ? [...(lateSource || lateIndex ? ["--preload", preload] : []), join(import.meta.dir, "../src/index.ts")]
-        : ["--semctx-mcp-native-preview"],
+        : basename(binary) === "semctx-mcp" ? [] : ["--semctx-mcp-native-preview"],
       cwd: root, stderr: "pipe", env: environment,
     }));
     if (scenario === "catalogue") {
