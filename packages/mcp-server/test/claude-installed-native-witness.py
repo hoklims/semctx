@@ -12,6 +12,7 @@ from pathlib import Path
 PLUGIN = "semctx@semctx-stable"
 PLUGIN_ROOT = Path("plugins/claude-code")
 MARKETPLACE = Path(".claude-plugin/marketplace.json")
+MIRROR_URL = "https://semctx-marketplace.invalid/fixture.git"
 PATH = "/usr/bin:/bin"
 
 
@@ -35,6 +36,7 @@ def main():
     parser = argparse.ArgumentParser()
     for name in ("claude", "node", "reference-bun", "installed-native-package", "out"):
         parser.add_argument(f"--{name}", type=Path, required=True)
+    parser.add_argument("--git-mirror", action="store_true")
     parser.add_argument("--windows-git", type=Path)
     parser.add_argument("--windows-mode", choices=("github-runner", "offline-guest"))
     source = parser.add_mutually_exclusive_group(required=True)
@@ -44,6 +46,7 @@ def main():
     options = parser.parse_args()
     host_platform = platform.system()
     linux = host_platform == "Linux"
+    assert not options.git_mirror or linux, "Git mirror witness requires offline Linux ARM64"
     windows = host_platform == "Windows"
     if windows:
         assert platform.machine().lower() in {"amd64", "x86_64"}
@@ -229,14 +232,40 @@ def main():
         assert run(host, "--version") == f"{version} (Claude Code)\n"
         if label == "legacy":
             assert run(legacy_bun, "--version") == "1.4.3\n"
+        mirrored = options.git_mirror and label == "native"
+        marketplace_source = str(marketplace)
         if label == "native":
             tool_versions["nodeVersion"] = run(node, "--version").strip()
             tool_versions["gitVersion"] = run(git, "--version").strip()
-            fragment = run(node, str(installed / "semctx-mcp-config.mjs"), "claude")
-            assert json.loads(fragment)["mcpServers"]["semctx"]["command"] == str(native)
-            (marketplace / PLUGIN_ROOT / ".mcp.json").write_text(fragment)
+            manifest = marketplace / PLUGIN_ROOT / ".mcp.json"
+            if mirrored:
+                config = json.loads(manifest.read_text())
+                config["mcpServers"]["semctx"].update(command="${CLAUDE_PLUGIN_ROOT}/dist/semctx-mcp", args=[])
+                manifest.write_text(json.dumps(config) + "\n")
+                shutil.copy2(native, manifest.parent / "dist/semctx-mcp")
+            else:
+                fragment = run(node, str(installed / "semctx-mcp-config.mjs"), "claude")
+                assert json.loads(fragment)["mcpServers"]["semctx"]["command"] == str(native)
+                manifest.write_text(fragment)
+        if mirrored:
+            marketplace_source = MIRROR_URL
+            isolated.update({"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": str(profile / ".gitconfig"),
+                             "GIT_ALLOW_PROTOCOL": "file", "GIT_TERMINAL_PROMPT": "0"})
+            subprocess.run([str(git), "config", "--global", f"url.{marketplace.as_uri()}.insteadOf", marketplace_source],
+                           env=isolated, check=True, timeout=30)
+            fixture_env = {**isolated, "GIT_AUTHOR_DATE": "2026-01-01T00:00:00Z",
+                           "GIT_COMMITTER_DATE": "2026-01-01T00:00:00Z"}
+            for args in (["init","-qb","main"], ["add","-f","."],
+                         ["-c","user.name=Fixture","-c","user.email=fixture@example.test",
+                          "commit","-qm","Pinned native marketplace fixture"]):
+                subprocess.run([str(git), *args], cwd=marketplace, env=fixture_env, check=True, timeout=30)
+            fixture_commit = subprocess.check_output([str(git),"rev-parse","HEAD"], cwd=marketplace,
+                                                        env=fixture_env, text=True, timeout=30).strip()
+            mapped = subprocess.check_output([str(git),"ls-remote",marketplace_source,"HEAD"], cwd=profile,
+                                               env=isolated, text=True, timeout=30).split()[0]
+            assert mapped == fixture_commit
         assert "Successfully added marketplace: semctx-stable" in run(
-            host, "plugin", "marketplace", "add", str(marketplace), "--scope", "user"
+            host, "plugin", "marketplace", "add", marketplace_source, "--scope", "user"
         )
         assert f"Successfully installed plugin: {PLUGIN}" in run(
             host, "plugin", "install", PLUGIN, "--scope", "user"
@@ -257,7 +286,62 @@ def main():
         assert transport["env"] == {"SEMCTX_ROOT": "${CLAUDE_PROJECT_DIR}"}
 
         without_bun = run(host, "mcp", "list")
-        if label == "native":
+        if mirrored:
+            assert transport["command"] == "${CLAUDE_PLUGIN_ROOT}/dist/semctx-mcp" and not transport["args"], transport
+            package_binary = marketplace / PLUGIN_ROOT / "dist/semctx-mcp"
+            cache_binary = location / "dist/semctx-mcp"
+            mirrors = list(profile.glob("plugins/marketplaces/*/" + str(PLUGIN_ROOT) + "/dist/semctx-mcp"))
+            assert len(mirrors) == 1, (mirrors, without_bun, list(profile.rglob(".git")))
+            mirror_binary = mirrors[0]
+            plugin_mirror = mirror_binary.parent.parent
+            assert digest(package_binary) == digest(mirror_binary) == digest(cache_binary) == native_hash
+            assert len({binary.stat().st_ino for binary in (package_binary, mirror_binary, cache_binary)}) == 3
+            mirror_head = subprocess.check_output([str(git),"rev-parse","HEAD"], cwd=plugin_mirror,
+                                                  env=isolated, text=True, timeout=30).strip()
+            assert mirror_head == fixture_commit
+            assert (location / ".mcp.json").read_bytes() == (marketplace / PLUGIN_ROOT / ".mcp.json").read_bytes()
+            endpoint = f"plugin:semctx:semctx: {cache_binary}"
+            assert f"{endpoint}  - ✔ Connected\n" in without_bun, without_bun
+            assert not (project / ".mcp.json").exists()
+            for settings in (profile / ".claude.json", profile / "settings.json"):
+                if settings.is_file():
+                    assert not json.loads(settings.read_text()).get("mcpServers")
+            def without(executable):
+                old = executable.stat().st_mode
+                executable.chmod(old & ~0o111)
+                try:
+                    return run(host, "mcp", "list")
+                finally:
+                    executable.chmod(old)
+            without_source = without(package_binary)
+            without_mirror = without(mirror_binary)
+            without_cache = without(cache_binary)
+            assert without_source == without_mirror == without_bun
+            assert f"posix_spawn '{cache_binary}'" in without_cache and "EACCES" in without_cache
+            env = {"PATH": path, "HOME": str(profile), "SEMCTX_ROOT": str(project)}
+            messages = [
+                {"jsonrpc": "2.0", "id": 1, "method": "initialize",
+                 "params": {"protocolVersion": "2025-11-25", "capabilities": {},
+                            "clientInfo": {"name": "cache-witness", "version": "1"}}},
+                {"jsonrpc": "2.0", "method": "notifications/initialized"},
+                {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
+            ]
+            response = subprocess.run(
+                [str(cache_binary)], env=env, cwd=project, check=True, timeout=10,
+                input="".join(json.dumps(message) + "\n" for message in messages),
+                capture_output=True, text=True, encoding="utf-8",
+            )
+            info, listed = [json.loads(line) for line in response.stdout.splitlines()]
+            assert info["id"] == 1 and info["result"]["serverInfo"]["name"] == "semctx"
+            assert listed["id"] == 2
+            tools = sorted(tool["name"] for tool in listed["result"]["tools"])
+            assert len(tools) == 26 and "semctx_control_status" in tools
+            second = {"transport": transport, "cacheSha256": digest(cache_binary),
+                      "sourceUrl": marketplace_source, "fixtureCommit": fixture_commit, "mirrorCommit": mirror_head,
+                      "withoutMirrorExecutable": without_mirror,
+                      "withoutSourceExecutable": without_source, "withoutCacheExecutable": without_cache,
+                      "toolsListDirectFromCache": tools}
+        elif label == "native":
             assert transport["command"] == str(native) and not transport["args"]
             if windows:
                 assert windows_semctx_endpoint(without_bun).endswith(" - √ Connected"), without_bun
@@ -296,7 +380,9 @@ def main():
     receipt = {
         **tool_versions,
         "host": f"Claude Code {version}", "hostSha256": digest(host), "platform": platform_name,
-        "marketplaceSourceCommit": commit, "marketplaceMode": "local-installed-preview-config-override",
+        "marketplaceSourceCommit": commit,
+        "marketplaceMode": ("embedded-native-private-git-mirror" if options.git_mirror
+                            else "local-installed-preview-config-override"),
         "nativeMcpSha256": native_hash, "installed": native_installation[0], "cache": native_installation[1],
         "legacyHealth": legacy[2], "nativeHealth": native_installation[2],
     }

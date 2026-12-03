@@ -1335,6 +1335,10 @@ jobs:
             --claude "$scratch/claude/package/claude" --reference-bun "$scratch/reference/package/bin/bun" \
             "${common[@]}" --out "$scratch/claude-proof"
           cp "$scratch/claude-proof/receipt.json" /output/claude.json
+          python3 /input/claude-installed-native-witness.py \
+            --claude "$scratch/claude/package/claude" --reference-bun "$scratch/reference/package/bin/bun" \
+            "${common[@]}" --git-mirror --out "$scratch/claude-mirror-proof"
+          cp "$scratch/claude-mirror-proof/receipt.json" /output/claude-mirror.json
           python3 -I /input/omp-installed-native-witness.py \
             --omp /input/omp --reference-bun "$scratch/reference/package/bin/bun" \
             --installed-native-package "$package" --lock-directory /lock --lock-sha256 "$(cat /input/lock-sha256)" \
