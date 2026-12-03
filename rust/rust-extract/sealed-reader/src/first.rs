@@ -226,7 +226,8 @@ fn record_index(mut index: FirstIndex, checks: CaptureChecks<'_>) -> FirstRecord
                 destination: index
                     .anchor
                     .root_path()
-                    .join(".semctx/verification-state.json"),
+                    .join(".semctx")
+                    .join("verification-state.json"),
             }
         }
         Err(error) => FirstRecordOutcome::IndexPublishedWithoutEvidence(error),
