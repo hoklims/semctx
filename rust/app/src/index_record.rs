@@ -296,9 +296,14 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
         Err(_)
             if !sql_v2
                 && record
-                && (first_generation || !matches!(baseline, Baseline::Absent))
                 && before.1.is_empty()
-                && cfg!(all(unix, feature = "sql-v2-ordinary-record-preview")) =>
+                && ((cfg!(all(unix, feature = "sql-v2-ordinary-record-preview"))
+                    && (first_generation || !matches!(baseline, Baseline::Absent)))
+                    || (cfg!(all(
+                        windows,
+                        target_arch = "x86_64",
+                        feature = "sql-v2-windows-ordinary-first-record-preview"
+                    )) && first_generation)) =>
         {
             capture = semctx_sql_index::capture_sql_v2_first;
             let observed = capture(root).ok()?;

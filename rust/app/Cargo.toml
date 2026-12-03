@@ -72,6 +72,7 @@ legacy-typescript-ordinary-record-preview = ["native-only", "legacy-typescript-i
 legacy-typescript-dirty-worktree-preview = ["native-only", "legacy-typescript-index-preview", "semctx-legacy-ts-observe/dirty-worktree-witness"]
 sql-v2-ordinary-record-preview = ["native-only"]
 sql-v2-windows-first-record-proof = ["native-only"]
+sql-v2-windows-ordinary-first-record-preview = ["sql-v2-windows-first-record-proof"]
 legacy-typescript-windows-first-preview = ["dep:semctx-legacy-ts-observe"]
 legacy-typescript-windows-status-preview = ["dep:semctx-legacy-ts-observe"]
 legacy-typescript-windows-verify-preview = ["legacy-typescript-windows-status-preview"]

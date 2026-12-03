@@ -892,6 +892,7 @@ jobs:
           test "$(bun --version)" = 1.4.3
           rustc -Vv | grep -Fx 'host: x86_64-pc-windows-msvc'
           cargo test --locked --manifest-path rust/app/Cargo.toml --features sql-v2-windows-first-record-proof --target x86_64-pc-windows-msvc --bin semctx --test windows_sql_v2_first_record windows_sql_v2 -- --nocapture
+          cargo test --locked --manifest-path rust/app/Cargo.toml --features sql-v2-windows-ordinary-first-record-preview --target x86_64-pc-windows-msvc --test windows_sql_v2_first_record windows_sql_v2_ordinary_first_record_matches_bun -- --nocapture
 
       - name: Compare the private Windows feedback reader
         if: matrix.preview == 'feedback-read'

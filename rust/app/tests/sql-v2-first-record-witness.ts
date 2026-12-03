@@ -7,9 +7,10 @@ import { recoverIndexEvidenceAsync } from "../../../packages/app-services/src/in
 import defaultConfig from "../../../packages/core/src/config-defaults-v1.json";
 
 const [binary, mode, ...extra] = process.argv.slice(2);
-assert(binary && extra.length === 0 && (mode === undefined || mode === "--read-preview" || mode === "--ordinary-preview" || mode === "--windows-first-proof"), "expected path to the native-only semctx binary and optional read preview");
+assert(binary && extra.length === 0 && (mode === undefined || mode === "--read-preview" || mode === "--ordinary-preview" || mode === "--windows-first-proof" || mode === "--windows-ordinary-first-proof"), "expected path to the native-only semctx binary and optional read preview");
 const windows = process.platform === "win32";
-assert.equal(windows, mode === "--windows-first-proof");
+const windowsOrdinary = mode === "--windows-ordinary-first-proof";
+assert.equal(windows, mode === "--windows-first-proof" || windowsOrdinary);
 if (windows) assert.equal(process.arch, "x64");
 assert.equal(Bun.version, "1.4.3");
 const git = Bun.which("git");
@@ -87,7 +88,7 @@ try {
   const ordinary = mode === "--ordinary-preview";
   const record = () => Bun.spawnSync([
     resolve(binary), "index", "--record", "--json", "--root", root,
-    ...(ordinary ? [] : ["--sql-v2-first-record-preview"]),
+    ...(ordinary || windowsOrdinary ? [] : ["--sql-v2-first-record-preview"]),
   ], { cwd: temporary, env: { ...process.env, PATH: gitOnly }, stdout: "pipe", stderr: "pipe", timeout: 30_000 });
   if (ordinary || windows) {
     const mixed = JSON.stringify({
@@ -115,6 +116,22 @@ try {
       assert.equal(readFileSync(journal, "utf8"), "incumbent journal");
       rmSync(journal);
     }
+  }
+
+  if (windowsOrdinary) {
+    const source = join(root, migration);
+    const original = readFileSync(source);
+    const edited = Buffer.concat([original, Buffer.from("-- tracked edit\n")]);
+    const gitIndex = readFileSync(join(root, ".git", "index"));
+    writeFileSync(source, edited);
+    const refused = record();
+    assert.equal(refused.exitCode, 2, refused.stderr.toString());
+    assert.equal(refused.stdout.toString(), "");
+    assert.match(refused.stderr.toString(), /outside native preview scope/);
+    assert.deepEqual(readdirSync(workspace), ["config.json"]);
+    assert.deepEqual(readFileSync(source), edited);
+    assert.deepEqual(readFileSync(join(root, ".git", "index")), gitIndex);
+    writeFileSync(source, original);
   }
 
   const start = Date.now();
