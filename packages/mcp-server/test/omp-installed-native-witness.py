@@ -4,6 +4,7 @@ import json
 import os
 import platform
 import selectors
+import shlex
 import shutil
 import signal
 import subprocess
@@ -24,8 +25,8 @@ def digest(path):
         return hashlib.file_digest(source, "sha256").hexdigest()
 
 
-def read_state(process, deadline, request_id, pending):
-    process.stdin.write(json.dumps({"id": request_id, "type": "get_state"}).encode() + b"\n")
+def rpc(process, deadline, request_id, pending, kind, **payload):
+    process.stdin.write(json.dumps({"id": request_id, "type": kind, **payload}).encode() + b"\n")
     process.stdin.flush()
     with selectors.DefaultSelector() as selector:
         selector.register(process.stdout, selectors.EVENT_READ)
@@ -41,22 +42,21 @@ def read_state(process, deadline, request_id, pending):
             assert len(pending) <= 4 * 1024 * 1024, "OMP RPC frame exceeds fixture budget"
             timeout = deadline - time.monotonic()
             if timeout <= 0 or not selector.select(timeout):
-                raise TimeoutError("OMP inventory deadline exceeded")
+                raise TimeoutError("OMP RPC deadline exceeded")
             chunk = os.read(process.stdout.fileno(), 65536)
             assert chunk, "OMP closed RPC stdout"
             pending.extend(chunk)
 
 
-def observe_inventory(child, label):
+def observe_inventory(child, label, pending):
     deadline = time.monotonic() + 30
     expected = {"legacy": 39, "native": 26, "absolute-refusal": 0}
     ordinal = 0
     counts = None
-    pending = bytearray()
     while time.monotonic() < deadline:
         request_id = f"inventory-{ordinal}"
         try:
-            state = read_state(child, deadline, request_id, pending)
+            state = rpc(child, deadline, request_id, pending, "get_state")
         except TimeoutError as error:
             raise TimeoutError(f"{label}: last tool counts {counts}") from error
         prompt = state["systemPrompt"]
@@ -84,7 +84,35 @@ def observe_inventory(child, label):
     raise TimeoutError(f"{label}: inventory not ready; last tool counts {counts}")
 
 
-def observe(label, host, reference_bin, native, native_hash, archive, out, commit, version):
+def fixture_bytes(path):
+    return {entry.relative_to(path): digest(entry) if entry.is_file() else None for entry in path.rglob("*")}
+
+
+def observe_filesystem_cli(child, pending, project, market, env, executable, interpreter=None):
+    fixture = project / "repo with spaces"
+    (fixture / ".semctx").mkdir(parents=True)
+    shutil.copyfile(market / "packages/core/src/config-defaults-v1.json", fixture / ".semctx/config.json")
+    subprocess.run(["/usr/bin/git", "init", "-q", str(fixture)], env=env, check=True, timeout=30)
+    relative = shlex.quote(os.path.relpath(executable, project))
+    command = f"{interpreter} {relative}" if interpreter else relative
+    observations = {}
+    before = fixture_bytes(fixture)
+    for case, arguments, code in (
+        ("version", "--version", 0),
+        ("unindexed", "status --json --root " + shlex.quote(str(fixture)), 3),
+    ):
+        result = rpc(child, time.monotonic() + 10, f"cli-{case}", pending, "bash", command=f"{command} {arguments}")
+        assert result["exitCode"] == code and not result["cancelled"] and not result["truncated"], result
+        assert fixture_bytes(fixture) == before, case
+        observations[case] = {"exitCode": code, "output": result["output"]}
+    status = json.loads(observations["unindexed"]["output"])
+    assert status["verdict"] == "UNSEALED" and status["reasons"] == ["REPOSITORY_NOT_INDEXED"]
+    assert not (fixture / ".semctx/semctx.db").exists()
+    assert not (fixture / ".semctx/verification-state.json").exists()
+    return observations
+
+
+def observe(label, host, reference_bin, native, native_hash, cli_hash, archive, out, commit, version):
     lane = out / label
     home, agent, project, market = (lane / name for name in ("home", "agent", "project", "market"))
     for directory in (home, agent, project, market):
@@ -125,6 +153,8 @@ def observe(label, host, reference_bin, native, native_hash, archive, out, commi
     }}
     if label != "legacy":
         shutil.copy2(native, mcp.parent / "semctx-mcp")
+        if label == "native":
+            shutil.copy2(native.with_name("semctx"), mcp.parent / "skills/semctx-control/scripts/semctx")
         accepted = {"type": "stdio", "command": "./semctx-mcp", "args": []}
         if label == "native":
             manifest["mcpServers"]["semctx"] = accepted
@@ -159,7 +189,8 @@ def observe(label, host, reference_bin, native, native_hash, archive, out, commi
             stderr=error_log, start_new_session=True,
         )
         try:
-            tools, readiness = observe_inventory(child, label)
+            pending = bytearray()
+            tools, readiness = observe_inventory(child, label, pending)
             children = Path(f"/proc/{child.pid}/task/{child.pid}/children").read_text().split()
             commands, executables = [], []
             for pid in children:
@@ -179,17 +210,24 @@ def observe(label, host, reference_bin, native, native_hash, archive, out, commi
             else:
                 assert not mcp_processes
             legacy_processes = [executable for executable in executables if executable.name == "bun"]
+            cli = {}
             if label == "legacy":
                 assert legacy_processes == [reference_bin / "bun"], commands
                 argv = commands[executables.index(legacy_processes[0])]
                 assert argv[1] == "--cwd"
                 assert Path(argv[2]).is_relative_to(home)
                 assert Path(argv[3]) == Path(argv[2]) / "dist/semctx-mcp.js"
+                shim = Path(argv[2]) / "skills/semctx-control/scripts/omp-cli.mjs"
+                cli = observe_filesystem_cli(child, pending, project, market, env, shim, "bun")
             else:
                 assert not legacy_processes, commands
+                if label == "native":
+                    executable = mcp_processes[0].parent / "skills/semctx-control/scripts/semctx"
+                    assert digest(executable) == cli_hash
+                    cli = observe_filesystem_cli(child, pending, project, market, env, executable)
             return {"marketplaceSourceCommit": commit, "messageCount": 0, "tools": tools,
                     "mcpSha256": native_hash if label == "native" else None,
-                    "readiness": readiness}
+                    "readiness": readiness, **({"cliFilesystem": cli} if cli else {})}
         except Exception as error:
             with (lane / "rpc.stderr").open("rb") as stderr:
                 details = stderr.read(4096).decode(errors="replace")
@@ -242,7 +280,12 @@ def main():
         assert actual is not None
         with actual:
             native_hash = hashlib.file_digest(actual, "sha256").hexdigest()
+        actual_cli = retained.extractfile("package/semctx")
+        assert actual_cli is not None
+        with actual_cli:
+            cli_hash = hashlib.file_digest(actual_cli, "sha256").hexdigest()
     assert digest(payload) == native_hash
+    assert digest(payload.with_name("semctx")) == cli_hash
     args.out.mkdir(exist_ok=False)
     with tempfile.TemporaryDirectory(prefix="semctx-omp-") as temporary:
         root = Path(temporary)
@@ -250,11 +293,13 @@ def main():
         reference_bin.mkdir()
         shutil.copy2(args.reference_bun, reference_bin / "bun")
         reports = {
-            label: observe(label, args.omp, reference_bin, payload, native_hash, args.marketplace_archive,
+            label: observe(label, args.omp, reference_bin, payload, native_hash, cli_hash, args.marketplace_archive,
                            root, args.source_commit, version)
             for label in ("legacy", "native", "absolute-refusal")
         }
         assert set(reports["native"]["tools"]) <= set(reports["legacy"]["tools"])
+        assert reports["native"]["cliFilesystem"] == reports["legacy"]["cliFilesystem"]
+        assert reports["native"]["cliFilesystem"]["version"]["output"] == version + "\n"
         native_tools = reports["native"]["tools"]
         assert all(name.startswith("semctx_") for name in native_tools), native_tools
         assert reports["absolute-refusal"]["readiness"] == [name.removeprefix("semctx_") for name in native_tools]
