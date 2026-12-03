@@ -1,4 +1,7 @@
-param([Parameter(Mandatory=$true)][string]$Work)
+param(
+    [Parameter(Mandatory=$true)][string]$Work,
+    [Parameter(Mandatory=$true)][string]$ProducerPins
+)
 $ErrorActionPreference = 'Stop'
 if ($env:RUNNER_OS -ne 'Windows' -or $env:RUNNER_ARCH -ne 'X64') { throw 'Expected native Windows x64 hosted runner' }
 $Pin = Get-Content -Raw (Join-Path $PSScriptRoot 'release-pin.json') | ConvertFrom-Json
@@ -12,6 +15,7 @@ $env:RUSTY_V8_ARCHIVE = Join-Path $Work $Pin.asset.name
 $FullDriver = Join-Path $Work 'driver'
 Copy-Item -Recurse (Join-Path $PSScriptRoot 'driver') $FullDriver
 $Manifest = Join-Path $FullDriver 'Cargo.toml'
+Copy-Item -LiteralPath $ProducerPins -Destination (Join-Path $FullDriver 'producer-inputs')
 Move-Item -LiteralPath (Join-Path $FullDriver 'Cargo.toml.fixture') -Destination $Manifest
 & curl.exe --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-filesize 45211063 --output $env:RUSTY_V8_ARCHIVE $Pin.asset.browser_download_url
 if ($LASTEXITCODE -ne 0) { throw 'Pinned rusty_v8 artifact unavailable' }

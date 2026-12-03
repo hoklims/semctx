@@ -45,7 +45,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Pinned dependency inventory unavailable' }
 if ($LASTEXITCODE -ne 0) { throw 'Cannot construct closed host assets' }
 $Compiler = (& $Bun -e 'console.log(Bun.resolveSync("typescript", process.argv.at(-1)))' (Join-Path $Checkout 'packages/ts-analyzer/src'))
 if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $Compiler -PathType Leaf)) { throw 'Cannot resolve pinned Bun reference compiler' }
-& (Join-Path $Probe 'prepare-windows.ps1') -Work $DriverWork
+& (Join-Path $Probe 'prepare-windows.ps1') -Work $DriverWork -ProducerPins (Join-Path $Producer 'producer-inputs')
 $Candidate = Join-Path $DriverWork 'target/release/semctx-v8-diagnostic.exe'
 if (!(Test-Path -LiteralPath $Candidate -PathType Leaf)) { throw 'PE unavailable' }
 $VsWhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'

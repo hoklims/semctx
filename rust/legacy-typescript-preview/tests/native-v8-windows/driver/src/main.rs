@@ -257,10 +257,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "typescript.js",
         "3ae902c92cc44dace175c0e69e13a4b0899f6983c6121d76b9ab8dd5795e7675",
     )?;
-    let analyzer = pinned(
-        "analyzer.js",
-        "c14b03e425121a6b237b270720a589161d3b7cbe01783e12aa0ad5a9a8f0477d",
-    )?;
+    let analyzer_pin = include_str!("../producer-inputs")
+        .lines()
+        .find_map(|line| line.strip_suffix(" analyzer.js"))
+        .ok_or("missing analyzer producer pin")?;
+    let analyzer = pinned("analyzer.js", analyzer_pin)?;
     let modules=[
         ("node:path",asset("win32.js")?),("./posix.js",asset("posix.js")?),("node:fs",asset("fs.js")?),("node:crypto",asset("crypto.js")?),("typescript",asset("compiler.js")?),
         ("node:fs/promises","const deny=()=>refuseHost('node:fs/promises'); export {deny as lstat,deny as readFile,deny as readdir};".into()),
@@ -316,7 +317,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     evaluate(
         scope,
-        "globalThis.capturedEvaluation=false;globalThis.publicationRows=false;",
+        "globalThis.capturedEvaluation=false;globalThis.publicationRows=false;globalThis.publicationRootAdr=false;",
     )?;
     evaluate(scope, &asset("runtime-setup.js")?)?;
     evaluate(scope, &asset("globals.js")?)?;

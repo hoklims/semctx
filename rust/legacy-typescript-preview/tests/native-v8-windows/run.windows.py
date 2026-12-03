@@ -45,7 +45,10 @@ def snapshot(root):
 expected_compiler='3ae902c92cc44dace175c0e69e13a4b0899f6983c6121d76b9ab8dd5795e7675'
 assert digest(compiler.read_bytes())==expected_compiler
 assert digest((frozen/'typescript.js').read_bytes())==expected_compiler
-assert digest((frozen/'analyzer.js').read_bytes())=='c14b03e425121a6b237b270720a589161d3b7cbe01783e12aa0ad5a9a8f0477d'
+producer_rows = (checkout/'rust/legacy-typescript-preview/producer-inputs').read_text(encoding='ascii').splitlines()
+producer_pins = {name: checksum for checksum, name in (row.split(' ') for row in producer_rows)}
+assert len(producer_rows) == 3 and set(producer_pins) == {'analyzer.js', 'sdk.json', 'typescript.js'}
+assert digest((frozen/'analyzer.js').read_bytes()) == producer_pins['analyzer.js']
 assert digest((frozen/'sdk.json').read_bytes())=='93ed51ef63177ec3469656890b6d8788280dd5022473db4a86c53d95e3d21fdc'
 payload=exe.read_bytes()
 assert payload[:2]==b'MZ'
