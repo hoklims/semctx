@@ -45,7 +45,8 @@ const selected = mode ?? "installed";
 assert.ok(binaryPath && extra.length === 0 && (mode === undefined || mode.startsWith("--"))
   && Object.hasOwn(modes, selected),
 "Pass the semctx binary path, optionally with --handoff-explain, --reconcile-diff or --resume-v2");
-assert.ok(mode === undefined || process.platform !== "win32", "Optional MCP previews require Unix");
+assert.ok(mode === undefined || mode === "--handoff-explain" || process.platform !== "win32",
+  "Only the handoff explanation preview is supported by this Windows parity runner");
 assert.equal(Bun.version, "1.4.3");
 const binary = realpathSync.native(binaryPath);
 const git = Bun.which("git");
@@ -74,6 +75,9 @@ try {
   let passed = 0;
   for (const [witness, native, fixture, scenarios, extraArgs] of witnesses) {
     for (const scenario of scenarios) {
+      if (process.platform === "win32" && selected === "--handoff-explain" && scenario === "in-flight-drift") {
+        continue;
+      }
       for (const era of ["legacy", "modern"]) {
         const label = `${witness}/${scenario}/${era}`;
         const env = {

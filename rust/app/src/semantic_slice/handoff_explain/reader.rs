@@ -1,27 +1,14 @@
-#![cfg(unix)]
 #![forbid(unsafe_code)]
 
-use std::fs::File;
-use std::io::Read;
-use std::os::fd::OwnedFd;
 use std::path::Path;
 
-use rustix::fs::{AtFlags, FileType, Mode, OFlags, Stat, fstat, openat, statat};
-use rustix::io::Errno;
 use serde_json::Value;
-
-use crate::anchored_local_read::{open_nofollow_directory_chain, same_node, same_snapshot};
 
 const DIRECTORIES: &[&str] = &[".semctx", "working", "handoffs", "v2"];
 const READ_LIMIT: u64 = 1024 * 1024;
-const DIRECTORY: OFlags = OFlags::RDONLY
-    .union(OFlags::DIRECTORY)
-    .union(OFlags::CLOEXEC)
-    .union(OFlags::NOFOLLOW);
-const RECORD: OFlags = OFlags::RDONLY
-    .union(OFlags::CLOEXEC)
-    .union(OFlags::NOFOLLOW)
-    .union(OFlags::NONBLOCK);
+
+#[cfg(unix)]
+mod unix;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReadRefusal {
@@ -71,38 +58,7 @@ pub(in crate::semantic_slice) fn read_stored_handoff_address(
         })
         .ok_or(ReadRefusal::Invalid)?;
     let name = format!("{digest}.json");
-    let (parent, anchor) = open_parent(root)?;
-    let before = lookup_file(&parent, &name)?;
-    let file =
-        openat(&parent, name.as_str(), RECORD, Mode::empty()).map_err(|_| ReadRefusal::Invalid)?;
-    let opened = fstat(&file).map_err(|_| ReadRefusal::Invalid)?;
-    if !same_node(&before, &opened)
-        || FileType::from_raw_mode(opened.st_mode) != FileType::RegularFile
-    {
-        return Err(ReadRefusal::Invalid);
-    }
-    let file = File::from(file);
-    let mut bytes = Vec::new();
-    (&file)
-        .take(READ_LIMIT + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|_| ReadRefusal::Invalid)?;
-    if bytes.len() as u64 > READ_LIMIT {
-        return Err(ReadRefusal::Invalid);
-    }
-    let (current_parent, current_anchor) = open_parent(root).map_err(|_| ReadRefusal::Invalid)?;
-    let current_file = lookup_file(&current_parent, &name).map_err(|_| ReadRefusal::Invalid)?;
-    let after = fstat(&file).map_err(|_| ReadRefusal::Invalid)?;
-    if !anchor
-        .iter()
-        .zip(&current_anchor)
-        .all(|(left, right)| same_node(left, right))
-        || !same_snapshot(&before, &after)
-        || !same_snapshot(&before, &current_file)
-    {
-        return Err(ReadRefusal::Invalid);
-    }
-
+    let bytes = read_bytes(root, &name)?;
     let text = std::str::from_utf8(&bytes).map_err(|_| ReadRefusal::Invalid)?;
     let record: Value = serde_json::from_str(text).map_err(|_| ReadRefusal::Invalid)?;
     if record
@@ -121,57 +77,50 @@ pub(in crate::semantic_slice) fn read_stored_handoff_address(
     Ok(record)
 }
 
-type DirectoryChain = Vec<Stat>;
+#[cfg(unix)]
+use unix::read_bytes;
 
-fn open_parent(root: &Path) -> Result<(OwnedFd, DirectoryChain), ReadRefusal> {
-    let mut parent = open_root(root)?;
-    let mut chain = Vec::with_capacity(DIRECTORIES.len() + 1);
-    chain.push(fstat(&parent).map_err(|_| ReadRefusal::Invalid)?);
-    for &component in DIRECTORIES {
-        let entry =
-            statat(&parent, component, AtFlags::SYMLINK_NOFOLLOW).map_err(lookup_refusal)?;
-        match FileType::from_raw_mode(entry.st_mode) {
-            FileType::Directory => {}
-            FileType::Symlink => return Err(ReadRefusal::UnsafePath),
-            _ => return Err(ReadRefusal::Invalid),
-        }
-        let next = openat(&parent, component, DIRECTORY, Mode::empty())
-            .map_err(|_| ReadRefusal::Invalid)?;
-        if !same_node(&entry, &fstat(&next).map_err(|_| ReadRefusal::Invalid)?) {
-            return Err(ReadRefusal::Invalid);
-        }
-        parent = next;
-        chain.push(fstat(&parent).map_err(|_| ReadRefusal::Invalid)?);
-    }
-    Ok((parent, chain))
-}
-
-fn open_root(root: &Path) -> Result<OwnedFd, ReadRefusal> {
-    open_nofollow_directory_chain(root)
-        .map_err(|error| {
-            if error.kind() == std::io::ErrorKind::InvalidInput {
-                ReadRefusal::Invalid
-            } else {
-                ReadRefusal::UnsafePath
-            }
+#[cfg(windows)]
+fn read_bytes(root: &Path, name: &str) -> Result<Vec<u8>, ReadRefusal> {
+    use crate::anchored_local_read::windows::{Refusal, read_bounded};
+    read_bounded(root, DIRECTORIES, name, READ_LIMIT)
+        .map_err(|error| match error {
+            Refusal::Reparse => ReadRefusal::UnsafePath,
+            _ => ReadRefusal::Invalid,
         })?
-        .pop()
-        .ok_or(ReadRefusal::Invalid)
+        .ok_or(ReadRefusal::Missing)
 }
 
-fn lookup_file(parent: &OwnedFd, name: &str) -> Result<Stat, ReadRefusal> {
-    let entry = statat(parent, name, AtFlags::SYMLINK_NOFOLLOW).map_err(lookup_refusal)?;
-    match FileType::from_raw_mode(entry.st_mode) {
-        FileType::RegularFile => Ok(entry),
-        FileType::Symlink => Err(ReadRefusal::UnsafePath),
-        _ => Err(ReadRefusal::Invalid),
-    }
-}
+#[cfg(all(test, windows))]
+mod tests {
+    use std::{fs, os::windows::fs::symlink_file};
 
-fn lookup_refusal(error: Errno) -> ReadRefusal {
-    if error == Errno::NOENT {
-        ReadRefusal::Missing
-    } else {
-        ReadRefusal::Invalid
+    use super::{ReadRefusal, read_stored_handoff_address};
+
+    #[test]
+    fn handoff_address_distinguishes_ordinary_absence_from_file_links() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path();
+        let digest = "0".repeat(64);
+        let address = format!("sha256:{digest}");
+        let read = || read_stored_handoff_address(root, &address, |_| true);
+        assert!(matches!(read(), Err(ReadRefusal::Missing)));
+
+        let parent = root
+            .join(".semctx")
+            .join("working")
+            .join("handoffs")
+            .join("v2");
+        fs::create_dir_all(&parent).unwrap();
+        let outside = root.join("version.json");
+        fs::write(&outside, br#"{"schemaVersion":3}"#).unwrap();
+        let name = parent.join(format!("{digest}.json"));
+        symlink_file(&outside, &name)
+            .expect("Windows preview runner must permit creating a file symbolic link");
+        assert!(matches!(read(), Err(ReadRefusal::UnsafePath)));
+
+        fs::remove_file(outside).unwrap();
+        assert!(matches!(read(), Err(ReadRefusal::UnsafePath)));
+        assert!(fs::symlink_metadata(name).unwrap().file_type().is_symlink());
     }
 }

@@ -65,7 +65,11 @@ fn serve_stdio() -> io::Result<()> {
             "mcp_dispatch/reconcile_diff_tool.json"
         ))?);
     }
-    #[cfg(all(unix, feature = "native-only", feature = "handoff-explain-preview"))]
+    #[cfg(all(
+        feature = "native-only",
+        feature = "handoff-explain-preview",
+        any(unix, all(windows, feature = "windows-handoff-explain-preview"))
+    ))]
     {
         catalogue.push(serde_json::from_str(include_str!(
             "mcp_dispatch/handoff_explain_tool.json"
@@ -107,7 +111,11 @@ fn serve_stdio() -> io::Result<()> {
                 "semctx_control_explain_why" => Tool::ControlExplain,
                 "semctx_control_trace" => Tool::ControlTrace,
                 "semctx_control_graph" => Tool::ControlGraph,
-                #[cfg(all(unix, feature = "native-only", feature = "handoff-explain-preview"))]
+                #[cfg(all(
+                    feature = "native-only",
+                    feature = "handoff-explain-preview",
+                    any(unix, all(windows, feature = "windows-handoff-explain-preview"))
+                ))]
                 "semctx_control_handoff_explain" => Tool::HandoffExplain,
                 #[cfg(all(
                     unix,
@@ -159,7 +167,11 @@ enum Tool {
     ControlGraph,
     ControlBindScope,
     ControlPlanChange,
-    #[cfg(all(unix, feature = "native-only", feature = "handoff-explain-preview"))]
+    #[cfg(all(
+        feature = "native-only",
+        feature = "handoff-explain-preview",
+        any(unix, all(windows, feature = "windows-handoff-explain-preview"))
+    ))]
     HandoffExplain,
     #[cfg(all(
         unix,
@@ -242,7 +254,11 @@ fn call(
     {
         return invalid_arguments();
     }
-    #[cfg(all(unix, feature = "native-only", feature = "handoff-explain-preview"))]
+    #[cfg(all(
+        feature = "native-only",
+        feature = "handoff-explain-preview",
+        any(unix, all(windows, feature = "windows-handoff-explain-preview"))
+    ))]
     if tool == Tool::HandoffExplain
         && !crate::semantic_slice::handoff_explain::valid_arguments(arguments)
     {
@@ -403,7 +419,11 @@ fn call(
             Err(_) => internal_error(),
         };
     }
-    #[cfg(all(unix, feature = "native-only", feature = "handoff-explain-preview"))]
+    #[cfg(all(
+        feature = "native-only",
+        feature = "handoff-explain-preview",
+        any(unix, all(windows, feature = "windows-handoff-explain-preview"))
+    ))]
     if tool == Tool::HandoffExplain {
         return match bounded_report(
             "preview_control_handoff_explain",

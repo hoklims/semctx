@@ -665,8 +665,7 @@ jobs:
           node-version: "22.12.0"
           architecture: x64
           package-manager-cache: false
-      - if: matrix.preview != 'mcp-handoff-boundary'
-        run: rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy
+      - run: rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy
       - run: bun install --frozen-lockfile
       - name: Compare the installed private Rust and Markdown observer
         if: matrix.preview == 'rust-markdown'
@@ -779,6 +778,24 @@ jobs:
         if: matrix.preview == 'mcp-handoff-boundary'
         shell: pwsh
         run: ./scripts/prove-windows-control-handoff-boundary.ps1
+
+      - name: Compare the private Windows MCP handoff explanation
+        if: matrix.preview == 'mcp-handoff-boundary'
+        shell: pwsh
+        run: |
+          cargo test --locked --manifest-path rust/app/Cargo.toml --features windows-handoff-explain-preview --bin semctx handoff_address_distinguishes_ordinary_absence_from_file_links
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo build --locked --manifest-path rust/app/Cargo.toml --features windows-handoff-explain-preview --bin semctx
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $native = (Resolve-Path 'rust/app/target/debug/semctx.exe').Path
+          bun scripts/check-installed-mcp-parity.ts $native --handoff-explain
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:SEMCTX_HANDOFF_EXPLAIN_NATIVE = $native
+          foreach ($era in @('legacy', 'modern')) {
+            bun packages/mcp-server/test/control-handoff-explain-preview-witness.ts $era live-wal
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
       - name: Prepare the pinned public ItsDangerous repository
         if: matrix.preview == 'python-workspace'
         id: itsdangerous

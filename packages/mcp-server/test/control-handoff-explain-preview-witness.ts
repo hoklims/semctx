@@ -1,9 +1,10 @@
 import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import assert from "node:assert/strict";
+import { Database } from "bun:sqlite";
 import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { captureControlHandoffV2, indexRepository } from "@semantic-context/app-services";
 import type { TaskFrame } from "@semantic-context/core";
 import { initWorkspace, openStore } from "@semantic-context/repository-store";
@@ -26,12 +27,13 @@ process.env.GIT_CONFIG_NOSYSTEM = "1";
 const path = "src/value.sql";
 const tool = "semctx_control_handoff_explain";
 
-function snapshot(directory: string): unknown[] {
+function snapshot(directory: string, exclude?: ReadonlySet<string>): unknown[] {
   return readdirSync(directory).sort().flatMap((name): unknown[] => {
     const child = join(directory, name);
+    if (exclude?.has(child)) return [];
     if (name === ".git") return [[name, readFileSync(join(child, "index")).toString("base64")]];
     const stat = lstatSync(child);
-    if (stat.isDirectory()) return [[name, snapshot(child)]];
+    if (stat.isDirectory()) return [[name, snapshot(child, exclude)]];
     return [[name, stat.isFile() ? readFileSync(child).toString("base64") : stat.mode]];
   });
 }
@@ -50,6 +52,7 @@ function capsule(): string {
   writeFileSync(join(root, path), "CREATE TABLE account (id integer);\n");
   writeFileSync(join(root, ".gitignore"), ".semctx/\n");
   run("init", "-q");
+  if (process.platform === "win32") run("config", "core.autocrlf", "false");
   initWorkspace(root);
   writeChangeFile(root, newChangeContract({
     id: "change.fixture", statement: "Adjust SQL identity", lifecycle: "draft",
@@ -88,6 +91,7 @@ function capsule(): string {
   return result.capsule.capsuleHash;
 }
 
+let walWriter: Database | undefined;
 try {
   const hash = capsule();
   const request = { schemaVersion: 1, capsuleHash: scenario === "missing" ? "sha256:" + "0".repeat(64) : hash };
@@ -109,14 +113,21 @@ try {
     const name = hash.slice(7) + ".json";
     writeFileSync(join(first, relative, name), readFileSync(join(root, relative, name)));
   }
-  const candidatePath = join(scratch, "bin");
+  const windows = process.platform === "win32";
+  const git = Bun.which("git");
+  assert.ok(git);
+  const candidatePath = windows ? dirname(git) : join(scratch, "bin");
   const environment: Record<string, string> = binary === undefined
     ? Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined))
     : { PATH: candidatePath, GIT_CONFIG_GLOBAL: gitConfig, GIT_CONFIG_NOSYSTEM: "1" };
+  if (windows) {
+    for (const [key, value] of Object.entries(process.env)) {
+      if (key.toUpperCase() === "SYSTEMROOT" && value !== undefined) environment.SystemRoot = value;
+    }
+    environment.GIT_OPTIONAL_LOCKS = "0";
+  }
   delete environment.SEMCTX_ROOT;
-  if (binary !== undefined) {
-    const git = Bun.which("git");
-    assert.ok(git);
+  if (binary !== undefined && !windows) {
     mkdirSync(candidatePath);
     if (scenario !== "in-flight-drift") symlinkSync(realpathSync.native(git), join(candidatePath, "git"));
   }
@@ -155,10 +166,39 @@ exec "$SEMCTX_DRIFT_REAL_GIT" "$@"
     }
   }
   if (binary !== undefined) {
-    assert.deepEqual(readdirSync(candidatePath), ["git"]);
+    if (!windows) assert.deepEqual(readdirSync(candidatePath), ["git"]);
     assert.equal(Bun.which("bun", { PATH: candidatePath }), null);
   }
-  const snapshots = () => [snapshot(first), snapshot(root)];
+  const database = join(root, ".semctx", "semctx.db");
+  const sqlitePaths = [database, database + "-wal", database + "-shm"];
+  const durableSnapshot = () => [snapshot(first), snapshot(root, new Set(sqlitePaths.slice(1)))];
+  let durableBefore: unknown[] | undefined;
+  if (scenario === "live-wal") {
+    assert.ok(binary, "Live WAL refusal is a native checkpointed-reader check");
+    const configure = new Database(database);
+    try { configure.exec("PRAGMA journal_mode = WAL;"); } finally { configure.close(); }
+    durableBefore = durableSnapshot();
+    walWriter = new Database(database);
+    walWriter.exec("BEGIN IMMEDIATE; UPDATE meta SET value = 'temporary' WHERE key = 'indexed_at';");
+    assert.ok(walWriter.inTransaction);
+    for (const suffix of ["-wal", "-shm"]) {
+      assert.ok(lstatSync(join(root, ".semctx", `semctx.db${suffix}`)).isFile());
+    }
+  }
+  const snapshots = () => {
+    if (!walWriter) return [snapshot(first), snapshot(root)];
+    const entries = sqlitePaths.map((path) => {
+      const entry = lstatSync(path, { bigint: true });
+      assert.ok(entry.isFile());
+      return [entry.dev, entry.ino, entry.mode, entry.size, entry.mtimeMs];
+    });
+    return {
+      transactionOpen: walWriter.inTransaction,
+      database: walWriter.serialize(),
+      entries,
+      otherFiles: [snapshot(first), snapshot(root, new Set(sqlitePaths))],
+    };
+  };
   const before = snapshots();
   const mode = era === "modern" ? { pin: "2026-07-28" as const } : "legacy" as const;
   const client = new Client({ name: "target-fixture", version: "0.1.0" },
@@ -184,7 +224,15 @@ exec "$SEMCTX_DRIFT_REAL_GIT" "$@"
       const result = await client.callTool({ name: tool, arguments: {
         repositoryRoot: scenario === "wrong-repository" ? first : root, request,
       } });
-      if (scenario === "unsupported-artifact" && binary !== undefined) {
+      if (scenario === "live-wal") {
+        assert.equal(result.isError, true);
+        assert.equal(result.structuredContent, undefined);
+        assert.deepEqual(result.content, [{ type: "text", text: JSON.stringify({
+          code: "UNSUPPORTED", error: "Operation is unsupported",
+        }) }]);
+        assert.ok(walWriter?.inTransaction);
+        console.log(JSON.stringify(result));
+      } else if (scenario === "unsupported-artifact" && binary !== undefined) {
         assert.match(JSON.stringify(result), /UNSUPPORTED/);
         console.log(JSON.stringify(result));
       } else {
@@ -209,4 +257,12 @@ exec "$SEMCTX_DRIFT_REAL_GIT" "$@"
     writeFileSync(source, original);
   }
   assert.deepEqual(snapshots(), before);
-} finally { rmSync(scratch, { recursive: true, force: true }); }
+  if (walWriter) {
+    walWriter.exec("ROLLBACK");
+    walWriter.close();
+    walWriter = undefined;
+    assert.deepEqual(durableSnapshot(), durableBefore);
+  }
+} finally {
+  try { walWriter?.close(); } finally { rmSync(scratch, { recursive: true, force: true }); }
+}

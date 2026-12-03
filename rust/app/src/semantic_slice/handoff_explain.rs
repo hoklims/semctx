@@ -54,6 +54,8 @@ pub(crate) fn report(root: &Path, request: &Value) -> Option<Value> {
             return Some(refusal(error.code()));
         }
     };
+    #[cfg(windows)]
+    let _workspace = semctx_index_write::FirstIndexWorkspace::from_root(root).ok()?;
     let bytes = canonical_json(&record).ok()?;
     if receipt::verify_handoff_v2_hashes(bytes.as_bytes(), hash).is_err() {
         return Some(refusal("ARTIFACT_INVALID"));
@@ -119,6 +121,15 @@ fn supported(bundle: &Value, capsule: &Value) -> bool {
 pub(super) fn ordinary_git_identity(root: &Path) -> Option<String> {
     let git = root.join(".git");
     let metadata = git.symlink_metadata().ok()?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return None;
+        }
+    }
+
     if !metadata.is_dir()
         || metadata.file_type().is_symlink()
         || git.join("commondir").symlink_metadata().is_ok()

@@ -16,7 +16,11 @@ pub(crate) mod change_inspect;
 pub(crate) mod change_verify_cli;
 #[cfg(all(any(unix, windows), feature = "native-only"))]
 pub(crate) mod format_cli;
-#[cfg(all(unix, feature = "native-only", feature = "handoff-explain-preview"))]
+#[cfg(all(
+    feature = "native-only",
+    feature = "handoff-explain-preview",
+    any(unix, all(windows, feature = "windows-handoff-explain-preview"))
+))]
 pub(crate) mod handoff_explain;
 #[cfg(all(any(unix, windows), feature = "native-only"))]
 pub(crate) mod init_cli;
