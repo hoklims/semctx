@@ -9,8 +9,19 @@ import tarfile
 import tempfile
 
 TARGETS = ("darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64", "win32-x64")
-PLUGIN = "plugins/semctx-control"
-MCP = {"command": "bun", "args": ["./dist/semctx-mcp.js"], "cwd": ".", "default_tools_approval_mode": "writes"}
+HOSTS = {
+    "codex": (
+        "plugins/semctx-control", ".agents/plugins/marketplace.json", ".codex-plugin/plugin.json",
+        {"command": "bun", "args": ["./dist/semctx-mcp.js"], "cwd": ".", "default_tools_approval_mode": "writes"},
+        "./dist/semctx-native-mcp.mjs",
+    ),
+    "claude": (
+        "plugins/claude-code", ".claude-plugin/marketplace.json", ".claude-plugin/plugin.json",
+        {"command": "bun", "args": ["--cwd", "${CLAUDE_PLUGIN_ROOT}", "${CLAUDE_PLUGIN_ROOT}/dist/semctx-mcp.js"],
+         "env": {"SEMCTX_ROOT": "${CLAUDE_PROJECT_DIR}"}},
+        "${CLAUDE_PLUGIN_ROOT}/dist/semctx-native-mcp.mjs",
+    ),
+}
 
 
 def digest(path):
@@ -32,6 +43,7 @@ def run_git(checkout, *argv, **kwargs):
 
 
 def assemble(args):
+    plugin_path, catalogue, manifest_path, legacy_mcp, script_path = HOSTS[args.host]
     digest(args.receipt)
     receipt = json.loads(args.receipt.read_text(encoding="utf-8"))
     if not all(re.fullmatch(r"[a-f0-9]{64}", digest_value)
@@ -53,8 +65,8 @@ def assemble(args):
         stage = Path(temp)
         source = stage / "source.tar"
         run_git(args.checkout, "archive", "--format=tar", f"--output={source}", args.head, "--",
-                ".agents/plugins/marketplace.json", "compatibility.json",
-                PLUGIN, "packages/core/src/config-defaults-v1.json")
+                catalogue, "compatibility.json",
+                plugin_path, "packages/core/src/config-defaults-v1.json")
         with source.open("rb") as stream:
             observed = run_git(args.checkout, "get-tar-commit-id", stdin=stream, stdout=subprocess.PIPE, text=True)
         if observed.stdout.strip() != args.head:
@@ -67,7 +79,7 @@ def assemble(args):
         if len(receipt["payloads"]) != len(TARGETS) or set(targets) != set(TARGETS):
             raise ValueError("incomplete or duplicate embedded targets")
         runtime = {}
-        plugin = market / PLUGIN
+        plugin = market / plugin_path
         dist = plugin / "dist"
         with tarfile.open(args.package, "r:gz") as archive:
             meta = json.loads(member(archive, "package.json", 128 * 1024))
@@ -96,13 +108,13 @@ def assemble(args):
                     output.write(data)
                 original.chmod(0o755)
                 runtime[target] = {"path": path, "sha256": expected["sha256"]}
-        if json.loads((plugin / ".codex-plugin/plugin.json").read_text(encoding="utf-8"))["version"] != meta["version"]:
+        if json.loads((plugin / manifest_path).read_text(encoding="utf-8"))["version"] != meta["version"]:
             raise ValueError("plugin/package version mismatch")
         manifest = plugin / ".mcp.json"
-        if json.loads(manifest.read_text(encoding="utf-8")) != {"mcpServers": {"semctx": MCP}}:
+        if json.loads(manifest.read_text(encoding="utf-8")) != {"mcpServers": {"semctx": legacy_mcp}}:
             raise ValueError("unexpected existing MCP manifest")
-        manifest.write_text(json.dumps({"mcpServers": {"semctx": {**MCP, "command": "node",
-                            "args": ["./dist/semctx-native-mcp.mjs"]}}}, indent=2) + "\n", encoding="utf-8")
+        manifest.write_text(json.dumps({"mcpServers": {"semctx": {**legacy_mcp, "command": "node",
+                            "args": [script_path]}}}, indent=2) + "\n", encoding="utf-8")
         wrapper = run_git(args.checkout, "show", f"{args.head}:scripts/embedded-native-plugin-mcp.mjs",
                           stdout=subprocess.PIPE).stdout
         for name, data in (("launch.mjs", launch), ("semctx-native-mcp.mjs", wrapper),
@@ -123,4 +135,5 @@ if __name__ == "__main__":
         parser.add_argument("--" + path, type=Path, required=True)
     for value in ("head", "lock-sha256", "archive-sha256"):
         parser.add_argument("--" + value, required=True)
+    parser.add_argument("--host", choices=HOSTS, default="codex")
     assemble(parser.parse_args())
