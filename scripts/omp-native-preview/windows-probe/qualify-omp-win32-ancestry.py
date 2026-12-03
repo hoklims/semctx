@@ -70,6 +70,12 @@ def exercise(args, workspace, server):
         directory.mkdir()
     for directory in (ordinary, alternate):
         (directory / "payload").write_bytes(contents)
+    cache = files / "native" / "win32-x64"
+    skill = cache / "skills" / "semctx-control"
+    (skill / "scripts").mkdir(parents=True)
+    payloads = (cache / "semctx-mcp.exe", skill / "scripts" / "semctx.exe", skill / "SKILL.md")
+    for path in payloads:
+        path.write_bytes(contents)
     (ordinary / "live").symlink_to(ordinary / "payload")
     (ordinary / "dangling").symlink_to(ordinary / "absent")
     assert (ordinary / "live").is_symlink() and (ordinary / "dangling").is_symlink()
@@ -134,13 +140,14 @@ def exercise(args, workspace, server):
     measured, = records
     assert measured["arch"] == "x64" and measured["sha256"] == env["SEMCTX_OMP_WIN32_SHA256"]
     assert all(measured[key] is True for key in (
-        "ancestryReobserved", "heldRenameRefused", "distinctAncestorRefused", "distinctAbsencesObserved",
+        "cachePayloadsMeasured", "ancestryReobserved", "heldRenameRefused", "distinctAncestorRefused", "distinctAbsencesObserved",
         "liveJunctionRefused", "danglingJunctionRefused", "liveLeafRefused", "danglingLeafRefused", "bounded",
     ))
     assert (ordinary / "payload").read_bytes() == (alternate / "payload").read_bytes() == contents
     assert (files / "junction-live").is_junction() and (files / "junction-dangling").is_junction()
     assert (ordinary / "live").is_symlink() and (ordinary / "dangling").is_symlink()
     assert not (ordinary / "absent").exists() and not (files / "renamed").exists()
+    assert all(path.read_bytes() == contents for path in payloads)
     return {"host": "omp/18.1.11", "assetSha256": OMP_SHA256, "ancestry": measured,
             "loopbackRequests": server.request_count, "bashGitObserved": True}
 
