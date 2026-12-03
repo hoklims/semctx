@@ -1,0 +1,184 @@
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+
+POLICY = b".semctx/*\n!.semctx/semantic/\n!.semctx/semantic/**\n!.semctx/config.json\n"
+CONTRACT = ".semctx/semantic/changes/change.account.sem"
+ACTIVE = ".semctx/working/active-change.sem"
+CONFIG = ".semctx/config.json"
+V3 = ".semctx/verification-state.json"
+DATABASE = ".semctx/semctx.db"
+DURABLE = [".git/index", ".gitignore", CONFIG, V3, DATABASE]
+MARKER = "Account identity: café"
+TIMEOUT = 25
+
+parser = argparse.ArgumentParser()
+parser.add_argument("--bun", type=Path, required=True)
+parser.add_argument("--repository", type=Path, required=True)
+parser.add_argument("--out", type=Path, required=True)
+parser.add_argument("--native", type=Path)
+options = parser.parse_args()
+bun = str(options.bun.resolve(strict=True))
+cli = str((options.repository / "apps/cli/src/index.ts").resolve(strict=True))
+assert not options.out.exists(), options.out
+git = shutil.which("git")
+assert git is not None
+environment = {k: v for k, v in os.environ.items() if not k.upper().startswith(("GIT_", "SEMCTX_", "GCM_"))}
+environment.update(NO_COLOR="1")
+windows = os.name == "nt"
+
+native_environment = {k: v for k, v in environment.items() if k.upper() != "PATH"}
+native_environment["PATH"] = str(Path(git).parent)
+assert shutil.which("bun", path=native_environment["PATH"]) is None
+
+def run(args, cwd, ok=True, env=environment):
+    output = subprocess.run(args, cwd=cwd, env=env, capture_output=True, timeout=TIMEOUT)
+    if ok:
+        assert output.returncode == 0, (args, output.stdout, output.stderr)
+    return output
+
+def snap(root):
+    return {
+        leaf.relative_to(root).as_posix(): hashlib.sha256(leaf.read_bytes()).hexdigest()
+        for leaf in sorted(root.rglob("*"))
+        if leaf.is_file()
+    }
+
+def contract_bytes(statement=MARKER, lifecycle="active"):
+    return f"change change.account\n  statement: {statement}\n  status: {lifecycle}\n  provenance: author\n".encode()
+
+def fixture(root, work):
+    root.mkdir()
+    def g(*args):
+        return run([git, *args], root).stdout
+    empty = work / "empty-git-config"
+    empty.touch()
+    g("init", "-qb", "main")
+    for key, value in {
+        "core.autocrlf": "false", "core.excludesFile": str(empty), "core.hooksPath": str(work),
+        "user.name": "Fixture", "user.email": "fixture@example.test", "commit.gpgsign": "false",
+        "gc.auto": "0", "maintenance.auto": "false",
+    }.items():
+        g("config", "--local", key, value)
+    (root / ".gitignore").write_bytes(POLICY)
+    (root / "schema.sql").write_bytes(b"CREATE TABLE account (id integer primary key);\n")
+    g("add", "-f", ".gitignore", "schema.sql")
+    g("commit", "-qm", "seed")
+    run([bun, cli, "setup", "--json"], root)
+    (root / ".gitignore").write_bytes(POLICY)
+    g("add", "-f", ".gitignore", CONFIG, ".semctx/semantic")
+    g("commit", "-qm", "scaffold")
+    run([bun, cli, "index", "--record", "--json"], root)
+    assert not g("status", "--porcelain", "--untracked-files=all")
+    assert all((root / p).is_file() for p in DURABLE)
+    assert json.loads((root / V3).read_bytes())["version"] == 3
+    assert (root / ACTIVE).parent.is_dir()
+    assert not (root / CONTRACT).exists() and not (root / ACTIVE).exists()
+
+def protect(directory, enabled):
+    if not windows:
+        directory.chmod(0o555 if enabled else 0o755)
+        return
+    system = Path(os.environ["SystemRoot"]) / "System32"
+    sid_script = "[System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value"
+    powershell = system / "WindowsPowerShell/v1.0/powershell.exe"
+    sid = run([str(powershell), "-NoProfile", "-NonInteractive", "-Command", sid_script], directory.parent).stdout.decode("ascii").strip()
+    assert sid.startswith("S-1-"), sid
+    args = ["/deny", f"*{sid}:(WD)"] if enabled else ["/remove:d", f"*{sid}"]
+    run([str(system / "icacls.exe"), str(directory), *args], directory.parent)
+
+cases = ["active", "draft", "incumbent", "config-drift", "second-file-denied"]
+report = {}
+with tempfile.TemporaryDirectory(prefix="semctx-change-open-oracle-") as directory:
+    work = Path(directory).resolve()
+    assert run([bun, "--version"], work).stdout.strip() == b"1.4.3"
+    for case in cases:
+        root = work / case
+        fixture(root, work)
+        if case == "incumbent":
+            run([bun, cli, "change", "open", "account", "--statement", "Prior statement", "--json"], root)
+            assert (root / CONTRACT).read_bytes() == contract_bytes("Prior statement")
+            assert (root / ACTIVE).read_bytes() == contract_bytes("Prior statement")
+        before = snap(root)
+        old_config = (root / CONFIG).read_bytes()
+        args = [bun]
+        if case == "config-drift":
+            args += ["--preload", str(Path(__file__).with_name("config-drift.ts").resolve(strict=True))]
+        args += [cli, "change", "open", "account", "--statement", MARKER, "--json"]
+        if case == "draft":
+            args.append("--draft")
+        if case == "second-file-denied":
+            if not windows:
+                assert os.geteuid() != 0, "POSIX read-only-directory control needs an ordinary account"
+            protect((root / ACTIVE).parent, True)
+            try:
+                output = run(args, root, ok=False)
+            finally:
+                protect((root / ACTIVE).parent, False)
+        else:
+            output = run(args, root, ok=False)
+        after = snap(root)
+        changed = sorted(name for name in before.keys() | after.keys() if before.get(name) != after.get(name))
+        expected = [CONTRACT] if case == "second-file-denied" else [CONTRACT, ACTIVE]
+        if case == "config-drift":
+            expected.append(CONFIG)
+            assert (root / CONFIG).read_bytes() == old_config + b"\n"
+        assert changed == sorted(expected), (case, changed)
+        lifecycle = "draft" if case == "draft" else "active"
+        assert (root / CONTRACT).read_bytes() == contract_bytes(lifecycle=lifecycle)
+        if case == "second-file-denied":
+            assert output.returncode == 1 and not output.stdout and not (root / ACTIVE).exists()
+            assert b"active-change.sem" in output.stderr, output.stderr
+        else:
+            assert output.returncode == 0 and not output.stderr, (output.returncode, output.stdout, output.stderr)
+            assert (root / ACTIVE).read_bytes() == (root / CONTRACT).read_bytes()
+            response = json.loads(output.stdout)
+            assert response["opened"] == "change.account" and response["lifecycle"] == lifecycle
+            assert Path(response["file"]).samefile(root / CONTRACT)
+            assert response["contract"]["provenance"] == "author"
+        report[case] = {"exitCode": output.returncode, "stdout": output.stdout.decode(),
+                        "stderr": output.stderr.decode(), "changed": changed,
+                        "before": before, "after": after}
+        if options.native is None or case == "config-drift":
+            continue
+        native_root = work / f"{case}-native"
+        fixture(native_root, work)
+        if case == "incumbent":
+            run([bun, cli, "change", "open", "account", "--statement", "Prior statement", "--json"], native_root)
+        native_before = snap(native_root)
+        command = [str(options.native.resolve(strict=True)), "change", "open", "account", "--statement", MARKER, "--json"]
+        if case == "draft":
+            command.insert(-1, "--draft")
+        if case == "second-file-denied":
+            protect((native_root / ACTIVE).parent, True)
+            try:
+                candidate = run(command, native_root, ok=False, env=native_environment)
+            finally:
+                protect((native_root / ACTIVE).parent, False)
+        else:
+            candidate = run(command, native_root, ok=False, env=native_environment)
+        native_after = snap(native_root)
+        native_changed = sorted(name for name in native_before.keys() | native_after.keys()
+                                if native_before.get(name) != native_after.get(name))
+        if case == "incumbent":
+            assert candidate.returncode == 2 and not candidate.stdout and not native_changed, (candidate, native_changed)
+        elif case == "second-file-denied":
+            assert candidate.returncode == 1 and not candidate.stdout and candidate.stderr, candidate
+            assert native_changed == [CONTRACT] and not (native_root / ACTIVE).exists(), native_changed
+            assert (native_root / CONTRACT).read_bytes() == (root / CONTRACT).read_bytes()
+        else:
+            assert candidate.returncode == 0 and not candidate.stderr, candidate
+            assert native_changed == changed and all(native_after[name] == after[name] for name in changed), native_changed
+            actual = json.loads(candidate.stdout)
+            assert Path(actual.pop("file")).samefile(native_root / CONTRACT)
+            del response["file"]
+            assert actual == response, (actual, response)
+        report[case]["native"] = {"exitCode": candidate.returncode, "stdout": candidate.stdout.decode(),
+                                  "stderr": candidate.stderr.decode(), "changed": native_changed,
+                                  "before": native_before, "after": native_after}
+options.out.write_text(json.dumps({"platform": os.name, "cases": report}, indent=2, ensure_ascii=False) + "\n", encoding="utf8")

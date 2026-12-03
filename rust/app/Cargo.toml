@@ -79,6 +79,7 @@ windows-change-verify-preview = []
 windows-control-architecture-preview = ["native-only"]
 windows-control-plan-preview = ["native-only"]
 windows-support-preview = ["native-only"]
+windows-change-open-preview = ["native-only"]
 handoff-explain-preview = ["dep:semctx-observed-diff"]
 resume-v2-preview = []
 

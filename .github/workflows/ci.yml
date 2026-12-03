@@ -825,9 +825,25 @@ jobs:
           test "$(bun --version)" = 1.4.3
           rustc -Vv | grep -Fx 'host: x86_64-pc-windows-msvc'
           target="$RUNNER_TEMP/semctx-windows-support-proof"
-          cargo test --locked --manifest-path rust/app/Cargo.toml --features windows-support-preview --target x86_64-pc-windows-msvc --target-dir "$target" --bin semctx report_output::platform::create_tests::
-          cargo build --locked --manifest-path rust/app/Cargo.toml --features windows-support-preview --target x86_64-pc-windows-msvc --target-dir "$target" --bin semctx
+          features=windows-support-preview,windows-change-open-preview
+          cargo test --locked --manifest-path rust/app/Cargo.toml --features "$features" --target x86_64-pc-windows-msvc --target-dir "$target" --bin semctx report_output::platform::create_tests::
+          cargo build --locked --manifest-path rust/app/Cargo.toml --features "$features" --target x86_64-pc-windows-msvc --target-dir "$target" --bin semctx
           bun rust/app/tests/support-windows-preview-witness.ts "$target/x86_64-pc-windows-msvc/debug/semctx.exe"
+
+      - name: Compare the private Windows first change publication
+        if: ${{ !cancelled() && matrix.preview == 'support-report' }}
+        run: |
+          set -euo pipefail
+          target="$RUNNER_TEMP/semctx-windows-support-proof"
+          features=windows-support-preview,windows-change-open-preview
+          native="$target/x86_64-pc-windows-msvc/debug/semctx.exe"
+          test -f "$native"
+          cargo test --locked --manifest-path rust/app/Cargo.toml --features "$features" --target x86_64-pc-windows-msvc --target-dir "$target" --bin semctx published_declaration_identity_and_bytes_bind_pointer
+          python rust/app/tests/change-open-windows-witness.py \
+            --bun "$(bun -e 'console.log(process.execPath)')" \
+            --repository "$(cygpath -aw "$GITHUB_WORKSPACE")" \
+            --native "$(cygpath -aw "$native")" \
+            --out "$(cygpath -aw "$RUNNER_TEMP/semctx-windows-change-open.json")"
 
       - name: Compare the private Windows control architecture and plan CLIs
         if: matrix.preview == 'control-architecture'

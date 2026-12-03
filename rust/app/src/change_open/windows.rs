@@ -1,0 +1,291 @@
+use std::fs;
+use std::io::{self, Read};
+use std::os::windows::fs::MetadataExt;
+use std::path::Path;
+
+use semctx_config_projection::{ConfigProjection, ConfigVersion, project_config};
+use serde_json::{Value, json};
+use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+
+use crate::anchored_local_read::windows::read_bounded;
+use crate::control_explain_cli::control_error;
+use crate::report_output::{OutputError, OutputIdentity, OutputParent, hold_published};
+
+#[path = "cli.rs"]
+mod cli;
+pub(crate) use cli::run;
+
+const POLICY: &[u8] =
+    b".semctx/*\n!.semctx/semantic/\n!.semctx/semantic/**\n!.semctx/config.json\n";
+
+enum PreflightError {
+    Unsupported,
+    Named { message: String, details: Value },
+    Publication(io::Error),
+}
+
+fn refuse(code: &str, message: &str, details: Option<&Value>) -> i32 {
+    control_error(code, message, details, 1)
+}
+
+fn publish_first(root: &Path, name: &str, source: &str) -> Result<(), PreflightError> {
+    use PreflightError::Unsupported;
+    check_entry(&root.join(".gitignore"), "file", true)?;
+    for directory in [
+        ".semctx",
+        ".semctx/semantic",
+        ".semctx/semantic/changes",
+        ".semctx/working",
+        ".semctx/semantic/targets",
+    ] {
+        check_entry(&root.join(directory), "directory", false)?;
+    }
+    for file in ["active-change.sem", "handoff.json", "handoff.md"] {
+        check_entry(&root.join(".semctx/working").join(file), "file", false)?;
+    }
+    let root_anchor =
+        semctx_index_write::FirstIndexWorkspace::from_current_dir().map_err(|_| Unsupported)?;
+    if root_anchor.root_path() != root {
+        return Err(Unsupported);
+    }
+    let workspace = root.join(".semctx");
+    let declaration_parent = workspace.join("semantic").join("changes");
+    let working_parent = workspace.join("working");
+    let changes = OutputParent::open(&declaration_parent).map_err(|_| Unsupported)?;
+    let working = OutputParent::open(&working_parent).map_err(|_| Unsupported)?;
+    let read = |directories: &[&str], name, limit| {
+        read_bounded(root, directories, name, limit).ok().flatten()
+    };
+    let config = read(&[".semctx"], "config.json", 1024 * 1024).ok_or(Unsupported)?;
+    if !matches!(
+        project_config(std::str::from_utf8(&config).map_err(|_| Unsupported)?),
+        ConfigProjection::Parsed(parsed) if parsed.version() == ConfigVersion::V1
+    ) {
+        return Err(Unsupported);
+    }
+    let preflight = || {
+        if read(&[], ".gitignore", POLICY.len() as u64).as_deref() != Some(POLICY)
+            || read(&[".semctx"], "config.json", 1024 * 1024).as_deref() != Some(&config)
+        {
+            return Err(Unsupported);
+        }
+        semctx_index_publication::observe_empty_model(root).map_err(|_| Unsupported)
+    };
+    let git = |args: &[&str]| {
+        semctx_git_observation::git_object_output(root, args, 4096).map_err(|_| Unsupported)
+    };
+    let tracked = git(&[
+        "ls-files",
+        "--error-unmatch",
+        "--",
+        ".gitignore",
+        ".semctx/config.json",
+    ])?;
+    if !tracked.status.success() || !tracked.stderr.is_empty() {
+        return Err(Unsupported);
+    }
+    let declaration = format!(".semctx/semantic/changes/{name}");
+    for (relative, expected) in [
+        (declaration.as_str(), 1),
+        (".semctx/working/active-change.sem", 0),
+    ] {
+        let output = git(&["check-ignore", "--no-index", "-q", "--", relative])?;
+        if output.status.code() != Some(expected)
+            || !output.stderr.is_empty()
+            || !output.stdout.is_empty()
+        {
+            return Err(Unsupported);
+        }
+    }
+    let first =
+        semctx_verification_state_native::capture_clean_git_state(root).map_err(|_| Unsupported)?;
+    preflight()?;
+    if semctx_verification_state_native::capture_clean_git_state(root).map_err(|_| Unsupported)?
+        != first
+    {
+        return Err(Unsupported);
+    }
+    preflight()?;
+
+    let validate = || {
+        changes.revalidate()?;
+        working.revalidate()?;
+        if read(&[".semctx"], "config.json", 1024 * 1024).as_deref() != Some(&config)
+            || read(&[], ".gitignore", POLICY.len() as u64).as_deref() != Some(POLICY)
+        {
+            return Err(io::Error::other("semantic workspace changed before publication").into());
+        }
+        Ok(())
+    };
+    let active = working_parent.join("active-change.sem");
+    let declaration = declaration_parent.join(name);
+    let identity = changes
+        .publish_identified(&declaration, source.as_bytes(), || {
+            validate()?;
+            match fs::symlink_metadata(&active) {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+                Ok(_) => Err(io::Error::from(io::ErrorKind::AlreadyExists).into()),
+                Err(error) => Err(error.into()),
+            }
+        })
+        .map_err(publication_error)?;
+    publish_pointer(
+        &working,
+        &active,
+        &declaration,
+        identity,
+        source.as_bytes(),
+        validate,
+    )
+    .map_err(publication_error)
+}
+
+fn publish_pointer(
+    working: &OutputParent,
+    active: &Path,
+    declaration: &Path,
+    identity: OutputIdentity,
+    source: &[u8],
+    validate: impl Fn() -> Result<(), OutputError>,
+) -> Result<(), OutputError> {
+    validate()?;
+    let held = hold_published(declaration, identity)?;
+    let verify_declaration = || {
+        let named = hold_published(declaration, identity)?;
+        let mut bytes = Vec::new();
+        named
+            .take(source.len() as u64 + 1)
+            .read_to_end(&mut bytes)?;
+        if bytes != source {
+            return Err(io::Error::other("published declaration changed").into());
+        }
+        Ok(())
+    };
+    verify_declaration()?;
+    let result = working.publish(active, source, || {
+        validate()?;
+        verify_declaration()
+    });
+    drop(held);
+    result
+}
+
+fn publication_error(error: OutputError) -> PreflightError {
+    match error {
+        OutputError::Io(error) => PreflightError::Publication(error),
+        OutputError::Linked(path) => PreflightError::Publication(io::Error::other(format!(
+            "linked semantic entry: {}",
+            path.display()
+        ))),
+    }
+}
+
+fn check_entry(path: &Path, expected: &str, gitignore: bool) -> Result<(), PreflightError> {
+    let entry = match fs::symlink_metadata(path) {
+        Ok(entry) => entry,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(_) => return Err(PreflightError::Unsupported),
+    };
+    let (message, details) = if entry.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        (
+            if gitignore {
+                "a linked .gitignore is unsupported"
+            } else {
+                "semantic model symlinks are unsupported"
+            }
+            .to_owned(),
+            json!({"path":path}),
+        )
+    } else if (expected == "directory" && entry.is_dir()) || (expected == "file" && entry.is_file())
+    {
+        return Ok(());
+    } else if gitignore {
+        (
+            ".gitignore must be a regular file".to_owned(),
+            json!({"path":path}),
+        )
+    } else {
+        (
+            format!("semantic model entry must be a {expected}"),
+            json!({"path":path, "expected":expected}),
+        )
+    };
+    Err(PreflightError::Named { message, details })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{OutputError, OutputParent, fs, publish_pointer};
+
+    enum DeclarationChange {
+        Unchanged,
+        Edited,
+        Replaced,
+    }
+
+    #[test]
+    fn published_declaration_identity_and_bytes_bind_pointer() {
+        for change in [
+            DeclarationChange::Unchanged,
+            DeclarationChange::Edited,
+            DeclarationChange::Replaced,
+        ] {
+            let fixture = tempfile::tempdir().unwrap();
+            let root = fixture.path();
+            let changes = root.join("changes");
+            let working = root.join("working");
+            fs::create_dir(&changes).unwrap();
+            fs::create_dir(&working).unwrap();
+            let changes_parent = OutputParent::open(&changes).unwrap();
+            let working_parent = OutputParent::open(&working).unwrap();
+            let declaration = changes.join("change.account.sem");
+            let active = working.join("active-change.sem");
+            let model = b"published declaration\n";
+            let identity = changes_parent
+                .publish_identified(&declaration, model, || Ok(()))
+                .unwrap();
+            assert_eq!(fs::read(&declaration).unwrap(), model);
+            let held_original = changes.join("earlier.sem");
+            let current = match change {
+                DeclarationChange::Unchanged => model.as_slice(),
+                DeclarationChange::Edited => {
+                    let edited = b"ordinary editor update\n";
+                    fs::write(&declaration, edited).unwrap();
+                    edited.as_slice()
+                }
+                DeclarationChange::Replaced => {
+                    fs::rename(&declaration, &held_original).unwrap();
+                    fs::write(&declaration, model).unwrap();
+                    model.as_slice()
+                }
+            };
+
+            let result = publish_pointer(
+                &working_parent,
+                &active,
+                &declaration,
+                identity,
+                model,
+                || Ok(()),
+            );
+            match change {
+                DeclarationChange::Unchanged => {
+                    result.unwrap();
+                    assert_eq!(fs::read(&active).unwrap(), model);
+                    assert_eq!(working.read_dir().unwrap().count(), 1);
+                }
+                DeclarationChange::Edited | DeclarationChange::Replaced => {
+                    let OutputError::Io(error) = result.unwrap_err() else {
+                        panic!("expected declaration identity or byte refusal");
+                    };
+                    assert_eq!(error.to_string(), "published declaration changed");
+                    assert!(working.read_dir().unwrap().next().is_none());
+                }
+            }
+            assert_eq!(fs::read(&declaration).unwrap(), current);
+            if matches!(change, DeclarationChange::Replaced) {
+                assert_eq!(fs::read(held_original).unwrap(), model);
+            }
+        }
+    }
+}

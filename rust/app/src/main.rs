@@ -5,6 +5,9 @@ compile_error!("PYTHON_INDEX_PREVIEW_UNSUPPORTED_PLATFORM: requires anchored SQL
 mod anchored_local_read;
 #[cfg(all(unix, feature = "native-only"))]
 mod change_open;
+#[cfg(all(windows, feature = "windows-change-open-preview"))]
+#[path = "change_open/windows.rs"]
+mod change_open;
 mod cli_prelude;
 mod cli_readiness_refusal;
 #[cfg(all(unix, feature = "native-only"))]
@@ -369,7 +372,10 @@ fn main() {
         process::exit(code);
     }
 
-    #[cfg(all(unix, feature = "native-only"))]
+    #[cfg(any(
+        all(unix, feature = "native-only"),
+        all(windows, feature = "windows-change-open-preview")
+    ))]
     if let Some(code) = change_open::run(&args) {
         process::exit(code);
     }

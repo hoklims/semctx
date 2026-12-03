@@ -52,6 +52,11 @@ pub(crate) fn create(destination: &Path, contents: &[u8]) -> Result<(), OutputEr
     platform::create(destination, contents)
 }
 
+#[cfg(all(windows, feature = "windows-change-open-preview"))]
+pub(crate) use platform::OutputParent;
+#[cfg(all(windows, feature = "windows-change-open-preview"))]
+pub(crate) use platform::{OutputIdentity, hold_published};
+
 #[cfg(unix)]
 mod platform {
     use super::{OutputError, Path, unsupported_path};
@@ -175,53 +180,172 @@ mod platform {
 
     #[cfg(feature = "windows-support-preview")]
     pub(super) fn create(target: &Path, contents: &[u8]) -> Result<(), OutputError> {
-        use windows_sys::Win32::Foundation::GENERIC_WRITE;
-        use windows_sys::Win32::Storage::FileSystem::DELETE;
-
-        if !ordinary(target) {
+        if !ordinary(target) || target.file_name().is_none() {
             return Err(unsupported_path());
         }
-        let parent = target.parent().ok_or_else(unsupported_path)?;
-        target.file_name().ok_or_else(unsupported_path)?;
-        let mut ancestors: Vec<_> = parent.ancestors().collect();
-        ancestors.reverse();
-        let _anchors = ancestors
-            .into_iter()
-            .map(open_directory)
-            .collect::<Result<Vec<_>, _>>()?;
-        no_existing_entry(target)?;
-
-        let file = tempfile::Builder::new()
-            .prefix(".semctx-report-")
-            .rand_bytes(18)
-            .suffix(".tmp")
-            .disable_cleanup(true)
-            .make_in(parent, |path| {
-                OpenOptions::new()
-                    .write(true)
-                    .access_mode(GENERIC_WRITE | DELETE)
-                    .share_mode(FILE_SHARE_READ)
-                    .create_new(true)
-                    .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-                    .open(path)
-            })?;
-        let mut stage = CreationStage {
-            file,
-            published: false,
-        };
-        let metadata = stage.file.as_file().metadata()?;
-        if metadata.is_file() && !reparse(&metadata) {
-            stage.file.write_all(contents)?;
-            stage.file.as_file().sync_all()?;
-            no_existing_entry(target)?;
-            rename_for_first_report(stage.file.as_file(), target)?;
-            stage.published = true;
-            return Ok(());
-        }
-        Err(unsupported_path())
+        let parent = OutputParent::open(target.parent().ok_or_else(unsupported_path)?)?;
+        parent.publish(target, contents, || Ok(()))
     }
 
-    #[cfg(feature = "windows-support-preview")]
+    #[cfg(any(
+        feature = "windows-support-preview",
+        feature = "windows-change-open-preview"
+    ))]
+    pub(crate) struct OutputParent {
+        path: std::path::PathBuf,
+        ancestors: Vec<File>,
+    }
+
+    #[cfg(any(
+        feature = "windows-support-preview",
+        feature = "windows-change-open-preview"
+    ))]
+    impl OutputParent {
+        pub(crate) fn open(path: &Path) -> Result<Self, OutputError> {
+            if !ordinary(path) {
+                return Err(unsupported_path());
+            }
+            let mut ancestors: Vec<_> = path.ancestors().collect();
+            ancestors.reverse();
+            let ancestors = ancestors
+                .into_iter()
+                .map(open_directory)
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(Self {
+                path: path.to_owned(),
+                ancestors,
+            })
+        }
+
+        pub(crate) fn revalidate(&self) -> Result<(), OutputError> {
+            let current = Self::open(&self.path)?;
+            for (original, observed) in self.ancestors.iter().zip(&current.ancestors) {
+                if file_identity(original)? != file_identity(observed)? {
+                    return Err(io::Error::other("publication parent changed").into());
+                }
+            }
+            Ok(())
+        }
+
+        pub(crate) fn publish(
+            &self,
+            target: &Path,
+            contents: &[u8],
+            validate: impl FnOnce() -> Result<(), OutputError>,
+        ) -> Result<(), OutputError> {
+            self.publish_inspecting(target, contents, validate, |_| Ok(()))
+        }
+
+        #[cfg(feature = "windows-change-open-preview")]
+        pub(crate) fn publish_identified(
+            &self,
+            target: &Path,
+            contents: &[u8],
+            validate: impl FnOnce() -> Result<(), OutputError>,
+        ) -> Result<OutputIdentity, OutputError> {
+            self.publish_inspecting(target, contents, validate, |file| Ok(file_identity(file)?))
+        }
+
+        fn publish_inspecting<T>(
+            &self,
+            target: &Path,
+            contents: &[u8],
+            validate: impl FnOnce() -> Result<(), OutputError>,
+            inspect: impl FnOnce(&File) -> Result<T, OutputError>,
+        ) -> Result<T, OutputError> {
+            use windows_sys::Win32::Foundation::GENERIC_WRITE;
+            use windows_sys::Win32::Storage::FileSystem::DELETE;
+
+            if !ordinary(target) || target.parent() != Some(self.path.as_path()) {
+                return Err(unsupported_path());
+            }
+            target.file_name().ok_or_else(unsupported_path)?;
+            self.revalidate()?;
+            no_existing_entry(target)?;
+
+            let file = tempfile::Builder::new()
+                .prefix(".semctx-report-")
+                .rand_bytes(18)
+                .suffix(".tmp")
+                .disable_cleanup(true)
+                .make_in(&self.path, |path| {
+                    OpenOptions::new()
+                        .write(true)
+                        .access_mode(GENERIC_WRITE | DELETE)
+                        .share_mode(FILE_SHARE_READ)
+                        .create_new(true)
+                        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+                        .open(path)
+                })?;
+            let mut stage = CreationStage {
+                file,
+                published: false,
+            };
+            let metadata = stage.file.as_file().metadata()?;
+            if metadata.is_file() && !reparse(&metadata) {
+                let observed = inspect(stage.file.as_file())?;
+                stage.file.write_all(contents)?;
+                stage.file.as_file().sync_all()?;
+                validate()?;
+                self.revalidate()?;
+                no_existing_entry(target)?;
+                rename_for_first_report(stage.file.as_file(), target)?;
+                stage.published = true;
+                return Ok(observed);
+            }
+            Err(unsupported_path())
+        }
+    }
+
+    #[cfg(any(
+        feature = "windows-support-preview",
+        feature = "windows-change-open-preview"
+    ))]
+    pub(crate) type OutputIdentity = (u64, [u8; 16]);
+
+    #[cfg(any(
+        feature = "windows-support-preview",
+        feature = "windows-change-open-preview"
+    ))]
+    pub(crate) fn file_identity(file: &File) -> io::Result<OutputIdentity> {
+        use std::{mem::size_of, os::windows::io::AsRawHandle};
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_ID_INFO, FileIdInfo, GetFileInformationByHandleEx,
+        };
+
+        let mut id = FILE_ID_INFO::default();
+        if unsafe {
+            GetFileInformationByHandleEx(
+                file.as_raw_handle(),
+                FileIdInfo,
+                std::ptr::from_mut(&mut id).cast(),
+                size_of::<FILE_ID_INFO>() as u32,
+            )
+        } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Ok((id.VolumeSerialNumber, id.FileId.Identifier))
+    }
+
+    #[cfg(feature = "windows-change-open-preview")]
+    pub(crate) fn hold_published(path: &Path, expected: OutputIdentity) -> io::Result<File> {
+        let handle = OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)?;
+        let metadata = handle.metadata()?;
+        if !metadata.is_file() || reparse(&metadata) || file_identity(&handle)? != expected {
+            return Err(io::Error::other("published declaration changed"));
+        }
+        Ok(handle)
+    }
+
+    #[cfg(any(
+        feature = "windows-support-preview",
+        feature = "windows-change-open-preview"
+    ))]
     fn no_existing_entry(path: &Path) -> Result<(), OutputError> {
         match fs::symlink_metadata(path) {
             Ok(entry) if reparse(&entry) => Err(OutputError::Linked(path.to_owned())),
@@ -231,7 +355,10 @@ mod platform {
         }
     }
 
-    #[cfg(feature = "windows-support-preview")]
+    #[cfg(any(
+        feature = "windows-support-preview",
+        feature = "windows-change-open-preview"
+    ))]
     fn rename_for_first_report(file: &File, target: &Path) -> io::Result<()> {
         use std::mem::{offset_of, size_of};
         use std::os::windows::{ffi::OsStrExt, io::AsRawHandle};
@@ -271,13 +398,19 @@ mod platform {
         }
     }
 
-    #[cfg(feature = "windows-support-preview")]
+    #[cfg(any(
+        feature = "windows-support-preview",
+        feature = "windows-change-open-preview"
+    ))]
     struct CreationStage {
         file: tempfile::NamedTempFile,
         published: bool,
     }
 
-    #[cfg(feature = "windows-support-preview")]
+    #[cfg(any(
+        feature = "windows-support-preview",
+        feature = "windows-change-open-preview"
+    ))]
     impl Drop for CreationStage {
         fn drop(&mut self) {
             use std::{mem::size_of, os::windows::io::AsRawHandle};
