@@ -415,9 +415,27 @@ try {
   trackBuildOptions(buildOptions);
   compareFirstIndex(join(root,"reference-inert-build-options.db"));
   renameSync(dbPath,join(root,"inert-build-options-index.db"));
+
+  writeFileSync(cartPath,directCart.replace('"./math"','"@witness/math"'));
+  succeeds([git,"add","--","src/cart.ts"],fixture);
+  const mappedBuildOptions={...buildOptions,baseUrl:".",paths:{"@witness/math":["src/math.ts"]}};
+  trackBuildOptions({...mappedBuildOptions,suppressImplicitAnyIndexErrors:true});
+  const withHistoricalFlag=compareFirstIndex(join(root,"reference-inert-flag-with-mapping.db"));
+  assert(readDatabase(dbPath).rows.edges.some(edge=>edge.kind==="imports"&&
+    edge.from_id==="mod:src/cart.ts"&&edge.to_id==="mod:src/math.ts"));
+  renameSync(dbPath,join(root,"inert-flag-with-mapping-index.db"));
+
+  trackBuildOptions(mappedBuildOptions);
+  const withoutHistoricalFlag=compareFirstIndex(join(root,"reference-mapping-without-inert-flag.db"));
+  assert.equal(withHistoricalFlag.freshnessSeal.repositoryGraphHash,withoutHistoricalFlag.freshnessSeal.repositoryGraphHash);
+  assert.notEqual(withHistoricalFlag.freshnessSeal.analysisInputHash,withoutHistoricalFlag.freshnessSeal.analysisInputHash);
+  renameSync(dbPath,join(root,"mapping-without-inert-flag-index.db"));
+  writeFileSync(cartPath,directCart);
+  succeeds([git,"add","--","src/cart.ts"],fixture);
   for (const change of [
     {lib:["nonexistent-lib"]},{moduleResolution:"nodenext"},{outDir:"unbound-output"},
-    {allowJs:true},{types:["node"]},{suppressImplicitAnyIndexErrors:true},
+    {allowJs:true},{types:["node"]},
+    {suppressImplicitAnyIndexErrors:false},{suppressImplicitAnyIndexErrors:"true"},
   ]) {
     trackBuildOptions({...buildOptions,...change});
     refusesAuxiliary(/unobserved TypeScript compiler option|only Bundler module resolution is observed/u);

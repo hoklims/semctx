@@ -327,6 +327,7 @@ fn observed_build_option(key: &str, value: &Value, output: &str) -> bool {
         "module" => matches!(value.as_str(), Some("commonjs" | "es6")),
         "moduleResolution" => value == "node",
         "lib" => value == &json!(["es6"]),
+        "suppressImplicitAnyIndexErrors" => value == &Value::Bool(true),
         "rootDir" => closed_build_directory(value),
         "outDir" | "declarationDir" => {
             closed_build_directory(value)
@@ -891,6 +892,7 @@ mod tests {
             "moduleResolution": "node", "lib": ["es6"], "outDir": "output",
             "declaration": true, "sourceMap": true, "strict": true,
             "noUnusedParameters": false, "baseUrl": ".",
+            "suppressImplicitAnyIndexErrors": true,
             "paths": {"@local/*": ["src/*"]},
         });
         let mut files = BTreeMap::from([
@@ -913,7 +915,8 @@ mod tests {
             ("outDir", json!("../dist")),
             ("rootDir", json!("/source")),
             ("paths", json!({"@escape/*": ["../scope/*"]})),
-            ("suppressImplicitAnyIndexErrors", json!(true)),
+            ("suppressImplicitAnyIndexErrors", json!(false)),
+            ("suppressImplicitAnyIndexErrors", json!("true")),
         ] {
             let mut rejected = build_options.clone();
             rejected[field] = value;
@@ -932,12 +935,29 @@ mod tests {
             config_content(build_options.clone(), Some("./tsconfig.base.json")),
         );
         assert!(check_inputs(&files, config).is_err());
-        files.insert("tsconfig.json".into(), config_content(build_options, None));
+        let removed_option = json!({"suppressImplicitAnyIndexErrors":true});
+        files.insert(
+            "tsconfig.base.json".into(),
+            CapturedFile::Text(json!({"compilerOptions":removed_option}).to_string()),
+        );
+        files.insert(
+            "tsconfig.json".into(),
+            config_content(json!({}), Some("./tsconfig.base.json")),
+        );
+        assert_eq!(
+            check_inputs(&files, config).unwrap_err().to_string(),
+            "unobserved TypeScript compiler option"
+        );
+
+        files.insert("tsconfig.json".into(), config_content(removed_option, None));
         files.insert(
             "package.json".into(),
             CapturedFile::Text(json!({"name":"ordinary-fixture"}).to_string()),
         );
-        assert!(check_inputs(&files, config).is_err());
+        assert_eq!(
+            check_inputs(&files, config).unwrap_err().to_string(),
+            "unobserved TypeScript compiler option"
+        );
     }
 
     #[test]
