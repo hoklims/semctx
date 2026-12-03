@@ -141,6 +141,59 @@ function assertDotenvDriftRefused(target: string, cleanState: Buffer) {
   }
 }
 
+function assertDotenvRepeatRecord() {
+  const record = ["index", "--record", "--json"];
+  const beforeV3 = readFileSync(state);
+  {
+    using db = new Database(database);
+    db.run("INSERT INTO task_frames VALUES (?1, ?2, ?3, ?4)",
+      ["linked-retained-frame", "retained task", "{}", "2026-01-03T04:05:06.789Z"]);
+    db.run("INSERT INTO context_packs VALUES (?1, ?2, ?3, ?4)",
+      ["linked-retained-pack", "linked-retained-frame", "{}", "2026-01-03T04:05:06.789Z"]);
+  }
+  const originalRows = readDatabase();
+  const originalDb = readFileSync(database);
+  const old = z.object({ recordedAt: z.string(), contentStateHash: z.string() }).passthrough()
+    .parse(JSON.parse(beforeV3.toString()));
+  for (const [invalid, reason] of [
+    [beforeV3.toString().replace(old.recordedAt, "9999-12-31T23:59:59.999Z"), /unsupported future linked Python verification time/u],
+    [beforeV3.toString().replace(old.contentStateHash, "sha256:" + "0".repeat(64)), /baseline differs from its clean verification/u],
+  ] as const) {
+    writeFileSync(state, invalid);
+    const before = workspaceReadEffects();
+    assert.match(observeSemctx([native, ...record], 1).stderr, reason);
+    assert.deepEqual(workspaceReadEffects(), before);
+  }
+  writeFileSync(state, beforeV3);
+
+  function compareRepeat(beforeDb: Buffer, prior: Buffer) {
+    const actual = observeSemctx([native, ...record], 0);
+    const indexedAt = z.object({
+      freshnessSeal: z.object({ indexedAt: z.string() }),
+      verification: z.object({ recorded: z.literal(true), report: z.object({ verdict: z.literal("PASS") }) }),
+    }).parse(JSON.parse(actual.stdout)).freshnessSeal.indexedAt;
+    const updated = readDatabase();
+    assert.deepEqual(updated.rows, originalRows.rows);
+    const afterV3 = readFileSync(state);
+    const evidence = z.object({ recordedAt: z.string() }).passthrough().parse(JSON.parse(afterV3.toString()));
+    assert.deepEqual(evidence, { ...old, recordedAt: indexedAt });
+    writeFileSync(database, beforeDb);
+    writeFileSync(state, prior);
+    assert.deepEqual(actual, observeSemctx([process.execPath, "--preload", clock, reference, ...record], 0,
+      { ...baseEnvironment, SEMCTX_FIXTURE_CAPTURED_AT: indexedAt }));
+    assert.deepEqual(readDatabase(), updated);
+    assert.deepEqual(readFileSync(state), afterV3);
+  }
+
+  compareRepeat(originalDb, beforeV3);
+  const repeatDb = readFileSync(database);
+  assert.notDeepEqual(repeatDb, originalDb);
+  assert.notDeepEqual(readFileSync(state), beforeV3);
+  writeFileSync(state, beforeV3);
+  assertDotenvReadsRefused([["status"], ["index-health"], ["verify", "diff"]]);
+  compareRepeat(repeatDb, beforeV3);
+}
+
 function proveDotenv(git: string) {
   const links = new Map([
     ["docs/changelog.md", "../CHANGELOG.md"], ["docs/contributing.md", "../CONTRIBUTING.md"],
@@ -151,8 +204,8 @@ function proveDotenv(git: string) {
   const runGit = (args: string[]) => observe([git, ...args], 0).stdout.trimEnd();
   const tracked = () => runGit(["ls-files", "-z"]).split("\0").filter(Boolean).map((path) => {
     const file = join(root, path);
-    const stat = lstatSync(file);
-    return [path, stat.mode, stat.isSymbolicLink() ? readlinkSync(file) : readFileSync(file)];
+    const stat = lstatSync(file, { bigint: true });
+    return [path, stat.dev, stat.ino, stat.mode, stat.isSymbolicLink() ? readlinkSync(file) : readFileSync(file)];
   });
   const retained = () => [runGit(["for-each-ref"]), readFileSync(join(root, ".git/config")), tracked()];
   const configBefore = readFileSync(configuration);
@@ -195,9 +248,6 @@ function proveDotenv(git: string) {
   }).parse(JSON.parse(summary.value));
   assert.deepEqual(plane.workspace.nodes, []);
   assert(plane.sidecar.discoveryLedger.every(({ scope }) => scope.selectedPaths.every((path) => !links.has(path))));
-  const published = [readFileSync(database), nativeState];
-  nativeRecord(record, 1);
-  assert.deepEqual([readFileSync(database), readFileSync(state)], published);
   assert.deepEqual(retained(), before);
   const publishedReads = workspaceReadEffects();
   const nativeReads = dotenvReadCases.map(({ args, code }) => nativeRecord(args, code));
@@ -225,6 +275,11 @@ function proveDotenv(git: string) {
   assert.deepEqual(retained(), before);
   assert.deepEqual(readFileSync(configuration), configBefore);
   assertDotenvDriftRefused(target, nativeState);
+  runGit(["update-index", "--refresh"]);
+  const repeatBefore = retained();
+  assertDotenvRepeatRecord();
+  assert.deepEqual(retained(), repeatBefore);
+  assert.deepEqual(readFileSync(configuration), configBefore);
   removeOutputs();
 
   for (const [filename, canonical, body] of [

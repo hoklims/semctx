@@ -1602,20 +1602,12 @@ pub(crate) fn observe_ordinary_python_workspace_index(
     let root = anchor.root_path();
     if let Ok(links) = semctx_verification_state_native::capture_clean_doc_links(root) {
         let baseline = semctx_verification_state_native::capture_baseline(root)?;
-        return observe_clean_python_workspace_with(
+        return observe_linked_python_workspace(
             &anchor,
             tool_version,
             &baseline,
             PythonWorkspaceRecordTime::Indexed,
-            crate::index_python::reconstruct_workspace_with_docs_links,
-            |observed| {
-                if &observed.git != links.git_state() {
-                    return Err("tracked docs link generation changed".into());
-                }
-                observed.revalidate_local(root)?;
-                links.revalidate_names()?;
-                Ok(())
-            },
+            &links,
         )
         .map(|(workspace, _)| workspace);
     }
@@ -1623,6 +1615,31 @@ pub(crate) fn observe_ordinary_python_workspace_index(
         return Err("missing ordinary Python workspace manifest".into());
     }
     observe_profiled_python_workspace_index(&anchor, tool_version)
+}
+
+#[cfg(all(unix, feature = "python-workspace-unflagged-preview"))]
+pub(crate) fn observe_linked_python_workspace(
+    anchor: &semctx_index_write::FirstIndexWorkspace,
+    tool_version: &str,
+    baseline: &semctx_verification_state_native::PriorBaseline,
+    clock: PythonWorkspaceRecordTime,
+    links: &semctx_verification_state_native::CleanDocLinks,
+) -> Result<(RecordedPythonWorkspace, Value), Failure> {
+    observe_clean_python_workspace_with(
+        anchor,
+        tool_version,
+        baseline,
+        clock,
+        crate::index_python::reconstruct_workspace_with_docs_links,
+        |observed| {
+            if &observed.git != links.git_state() {
+                return Err("tracked docs link generation changed".into());
+            }
+            observed.revalidate_local(anchor.root_path())?;
+            links.revalidate_names()?;
+            Ok(())
+        },
+    )
 }
 
 #[cfg(all(unix, feature = "python-workspace-unflagged-preview"))]
@@ -1665,6 +1682,8 @@ pub(crate) enum PythonWorkspaceRecordTime {
     Indexed,
     #[cfg(all(unix, feature = "python-workspace-unflagged-preview"))]
     Verified,
+    #[cfg(all(unix, feature = "python-workspace-unflagged-preview"))]
+    LinkedRepeat,
 }
 
 #[cfg(all(
@@ -1694,6 +1713,25 @@ impl PythonWorkspaceRecordTime {
                 .as_str()
                 .ok_or("missing verification time")?
                 .to_owned(),
+            #[cfg(all(unix, feature = "python-workspace-unflagged-preview"))]
+            Self::LinkedRepeat => {
+                let state = valid_baseline(_baseline.bytes())?;
+                let recorded = state["recordedAt"]
+                    .as_str()
+                    .ok_or("missing verification time")?;
+                let indexed = seal["indexedAt"]
+                    .as_str()
+                    .filter(|value| canonical_recorded_time(value))
+                    .ok_or("invalid linked workspace index time")?;
+                let instant = time::OffsetDateTime::parse(
+                    indexed,
+                    &time::format_description::well_known::Rfc3339,
+                )?;
+                if recorded > indexed || instant > time::OffsetDateTime::now_utc() {
+                    return Err("unsupported future linked Python verification time".into());
+                }
+                recorded.to_owned()
+            }
         })
     }
 }

@@ -716,6 +716,62 @@ pub(crate) fn replace_current_workspace_record(
     Ok(prepared.verification)
 }
 
+#[cfg(all(unix, feature = "python-workspace-unflagged-preview"))]
+pub(crate) fn replace_workspace_with_docs_links(
+    anchor: &semctx_index_write::FirstIndexWorkspace,
+    before: &(Value, Vec<u8>),
+    seal: &Value,
+    prior: &semctx_verification_state_native::PriorBaseline,
+    links: &semctx_verification_state_native::CleanDocLinks,
+    revalidate_staged: impl FnOnce(&Path) -> Result<(), Box<dyn std::error::Error>>,
+) -> Result<semctx_verify_diff::LegacyVerification, Box<dyn std::error::Error>> {
+    let root = anchor.root_path();
+    let version = index_read::tool_version().ok_or("missing application version")?;
+    let time = seal["indexedAt"]
+        .as_str()
+        .ok_or("missing linked workspace index time")?;
+    let (expected, observed) =
+        crate::index_python::reconstruct_workspace_with_docs_links(root, time, &version)?;
+    if !before.1.is_empty()
+        || &expected.seal != seal
+        || &observed.git != links.git_state()
+        || &before.0 != links.git_state()
+    {
+        return Err("unsupported rebuilt linked Python workspace generation".into());
+    }
+    let prepare = || {
+        prepare_record_with(
+            anchor,
+            before,
+            Some(seal),
+            Some(prior),
+            index_read::observe_python_workspace_index_with_docs_links,
+        )
+    };
+    let prepared = prepare()?;
+    semctx_verification_state_native::replace_baseline_if(root, prior, &prepared.input, || {
+        let validate = || -> Result<(), Box<dyn std::error::Error>> {
+            crate::index_python::check_workspace_generation_during(root, &expected, || {
+                revalidate_staged(root)?;
+                let final_record = prepare()?;
+                if final_record.input != prepared.input
+                    || final_record.verification.report != prepared.verification.report
+                {
+                    return Err(
+                        "linked Python workspace verification changed before recording".into(),
+                    );
+                }
+                anchor.current_workspace()?;
+                links.revalidate_names()?;
+                Ok(())
+            })?;
+            Ok(())
+        };
+        validate().map_err(|error| std::io::Error::other(error.to_string()))
+    })?;
+    Ok(prepared.verification)
+}
+
 #[cfg(all(windows, feature = "python-index-windows-first-record-proof"))]
 pub(crate) fn require_current_record(
     anchor: &semctx_index_write::FirstIndexWorkspace,

@@ -123,7 +123,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
             let json = parsed.flag_bool("json");
             if let Ok(links) = semctx_verification_state_native::capture_clean_doc_links(root) {
                 return Some(semctx_python_extract::with_workspace_extraction_reuse(
-                    || first_workspace_record_with_docs_links(&anchor, json, &links),
+                    || index_and_record_workspace_with_docs_links(&anchor, json, &links),
                 ));
             }
             if workspace_manifest_present(root) {
@@ -317,6 +317,51 @@ fn index_and_record_workspace(
 }
 
 #[cfg(all(unix, feature = "python-workspace-unflagged-preview"))]
+fn index_and_record_workspace_with_docs_links(
+    anchor: &FirstIndexWorkspace,
+    json: bool,
+    links: &semctx_verification_state_native::CleanDocLinks,
+) -> i32 {
+    let root = anchor.root_path();
+    match fs::symlink_metadata(root.join(".semctx/semctx.db")) {
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            return first_workspace_record_with_docs_links(anchor, json, links);
+        }
+        Err(error) => return refuse(&error.to_string()),
+        Ok(_) => {}
+    }
+    let before = (links.git_state().clone(), Vec::new());
+    let rebuilt = rebuild_current_workspace_record_with(
+        anchor,
+        &before,
+        reconstruct_workspace_with_docs_links,
+        |version, prior| {
+            crate::index_read::observe_linked_python_workspace(
+                anchor,
+                version,
+                prior,
+                crate::index_read::PythonWorkspaceRecordTime::LinkedRepeat,
+                links,
+            )
+        },
+        || Ok(links.revalidate_names()?),
+    );
+    let (payload, prior) = match rebuilt {
+        Ok(rebuilt) => rebuilt,
+        Err(error) => return refuse(&error.to_string()),
+    };
+    let computed = super::verify_clean::replace_python_workspace_with_docs_links(
+        anchor,
+        &before,
+        &payload["freshnessSeal"],
+        &prior,
+        links,
+        |_| Ok(()),
+    );
+    finish_recovery(root, payload, computed, json)
+}
+
+#[cfg(all(unix, feature = "python-workspace-unflagged-preview"))]
 fn first_workspace_record_with_docs_links(
     anchor: &FirstIndexWorkspace,
     json: bool,
@@ -359,14 +404,37 @@ fn rebuild_current_workspace_record(
     before: &(Value, Vec<u8>),
     clock: crate::index_read::PythonWorkspaceRecordTime,
 ) -> Result<(Value, semctx_verification_state_native::PriorBaseline), Box<dyn Error>> {
+    rebuild_current_workspace_record_with(
+        anchor,
+        before,
+        reconstruct_workspace,
+        |version, prior| {
+            crate::index_read::observe_clean_python_workspace(anchor, version, prior, clock)
+        },
+        || Ok(()),
+    )
+}
+
+#[cfg(all(unix, feature = "python-index-workspace-first-probe"))]
+fn rebuild_current_workspace_record_with(
+    anchor: &FirstIndexWorkspace,
+    before: &(Value, Vec<u8>),
+    reconstruct: Reconstruct,
+    observe_incumbent: impl FnOnce(
+        &str,
+        &semctx_verification_state_native::PriorBaseline,
+    ) -> Result<
+        (crate::index_read::RecordedPythonWorkspace, Value),
+        Box<dyn Error>,
+    >,
+    fence: impl FnOnce() -> Result<(), Box<dyn Error>>,
+) -> Result<(Value, semctx_verification_state_native::PriorBaseline), Box<dyn Error>> {
     let root = anchor.root_path();
     let version = crate::index_read::tool_version().ok_or("missing tool version")?;
     let prior = semctx_verification_state_native::capture_baseline(root)?;
-    let (bound, verified_git) =
-        crate::index_read::observe_clean_python_workspace(anchor, &version, &prior, clock)?;
+    let (bound, verified_git) = observe_incumbent(&version, &prior)?;
     prior.revalidate(root)?;
-    let replacement =
-        prepare_replacement_with(root, before, || prepare_index(root, reconstruct_workspace))?;
+    let replacement = prepare_replacement_with(root, before, || prepare_index(root, reconstruct))?;
     let indexed: semctx_index_publication::IndexedInputs = serde_json::from_str(
         replacement
             .prior
@@ -374,15 +442,36 @@ fn rebuild_current_workspace_record(
             .get("control_index_snapshot_v1")
             .ok_or("missing prior control index")?,
     )?;
-    let (original, observed) = reconstruct_workspace(root, &indexed.captured_at, &version)?;
-    validate_bound_generation(&replacement.prior, &original)?;
+    let (original, observed) = reconstruct(root, &indexed.captured_at, &version)?;
+    #[cfg(all(unix, feature = "python-workspace-unflagged-preview"))]
+    if observed.captures_docs_links()
+        && replacement.report["freshnessSeal"]["indexedAt"]
+            .as_str()
+            .is_none_or(|value| value < indexed.captured_at.as_str())
+    {
+        return Err("linked Python workspace index time moved backwards".into());
+    }
+    if observed.scope.has_docs_links() {
+        validate_workspace_generation(
+            replacement.prior.metadata(),
+            replacement.prior.raw_repository_rows()?,
+            &original,
+        )?;
+    } else {
+        validate_bound_generation(&replacement.prior, &original)?;
+    }
     if observed.git != before.0
         || verified_git != before.0
         || original.seal != bound.status["freshnessSeal"]
     {
         return Err("workspace changed before rebuilding its recorded index".into());
     }
-    let payload = replacement.publish(anchor, before, || prior.revalidate(root).is_ok())?;
+    let payload = replacement.publish_checked(anchor, before, || {
+        if prior.revalidate(root).is_err() {
+            return Err("verification baseline changed before Python index replacement".into());
+        }
+        fence()
+    })?;
     Ok((payload, prior))
 }
 
@@ -2376,11 +2465,35 @@ impl IndexReplacement {
         before: &(Value, Vec<u8>),
         baseline_matches: impl FnOnce() -> bool,
     ) -> Result<Value, Box<dyn Error>> {
+        self.publish_checked(anchor, before, || {
+            if !baseline_matches() {
+                return Err("verification baseline changed before Python index replacement".into());
+            }
+            Ok(())
+        })
+    }
+
+    fn publish_checked(
+        self,
+        anchor: &FirstIndexWorkspace,
+        before: &(Value, Vec<u8>),
+        fence: impl FnOnce() -> Result<(), Box<dyn Error>>,
+    ) -> Result<Value, Box<dyn Error>> {
         let root = anchor.root_path();
         anchor.replace_existing_if(&self.prior, &self.snapshot, || {
             self.observed.revalidate(root)?;
             #[cfg(all(unix, feature = "python-index-first-record-preview"))]
-            let current = capture_recovery_git(root)?;
+            let current = {
+                #[cfg(all(unix, feature = "python-workspace-unflagged-preview"))]
+                if self.observed.captures_docs_links() {
+                    let mapped = semctx_verification_state_native::capture_clean_doc_links(root)?;
+                    (mapped.git_state().clone(), Vec::new())
+                } else {
+                    capture_recovery_git(root)?
+                }
+                #[cfg(not(all(unix, feature = "python-workspace-unflagged-preview")))]
+                capture_recovery_git(root)?
+            };
             #[cfg(all(
                 windows,
                 feature = "native-only",
@@ -2405,10 +2518,7 @@ impl IndexReplacement {
                 return Err("Git changed before Python index replacement".into());
             }
             self.observed.revalidate_local(root)?;
-            if !baseline_matches() {
-                return Err("verification baseline changed before Python index replacement".into());
-            }
-            Ok(())
+            fence()
         })?;
         Ok(self.report)
     }
@@ -2576,12 +2686,110 @@ mod tests {
     }
 
     #[cfg(all(unix, feature = "python-workspace-unflagged-preview"))]
+    fn assert_linked_repeat_fence(
+        case: &str,
+        anchor: &FirstIndexWorkspace,
+        links: &semctx_verification_state_native::CleanDocLinks,
+        temporary: &Path,
+    ) {
+        use std::os::unix::fs::MetadataExt;
+
+        assert_eq!(
+            first_workspace_record_with_docs_links(anchor, true, links),
+            0
+        );
+        let root = anchor.root_path();
+        let db = root.join(".semctx/semctx.db");
+        let v3 = root.join(".semctx/verification-state.json");
+        let before_state = fs::read(&v3).unwrap();
+        let before_db = fs::read(&db).unwrap();
+        let before = (links.git_state().clone(), Vec::new());
+        let mut sql_fence = false;
+        let rebuilt = rebuild_current_workspace_record_with(
+            anchor,
+            &before,
+            reconstruct_workspace_with_docs_links,
+            |version, prior| {
+                crate::index_read::observe_linked_python_workspace(
+                    anchor,
+                    version,
+                    prior,
+                    crate::index_read::PythonWorkspaceRecordTime::LinkedRepeat,
+                    links,
+                )
+            },
+            || {
+                sql_fence = true;
+                if case == "docs-link-repeat-sql" {
+                    replace_docs_directory(root, temporary)?;
+                }
+                Ok(links.revalidate_names()?)
+            },
+        );
+        assert!(sql_fence, "{case}");
+        if case == "docs-link-repeat-sql" {
+            assert!(
+                rebuilt.is_err_and(|error| error.to_string().contains("docs link")),
+                "{case}"
+            );
+            assert_eq!(fs::read(&db).unwrap(), before_db, "{case}");
+            assert_eq!(fs::read(&v3).unwrap(), before_state, "{case}");
+            return;
+        }
+        let (payload, prior) = rebuilt.unwrap();
+        let committed_db = fs::read(&db).unwrap();
+        assert_ne!(committed_db, before_db, "{case}");
+        let committed_inode = fs::metadata(&db).unwrap().ino();
+        let mut injected_inode = None;
+        let result = crate::verify_clean::replace_python_workspace_with_docs_links(
+            anchor,
+            &before,
+            &payload["freshnessSeal"],
+            &prior,
+            links,
+            |_| {
+                let staged = fs::read_dir(root.join(".semctx"))?
+                    .filter_map(Result::ok)
+                    .any(|entry| {
+                        entry
+                            .file_name()
+                            .to_string_lossy()
+                            .starts_with(".verification-state-")
+                    });
+                assert!(staged);
+                let replacement = db.with_extension("replacement");
+                fs::write(&replacement, &committed_db)?;
+                fs::rename(replacement, &db)?;
+                let inode = fs::metadata(&db)?.ino();
+                assert_ne!(inode, committed_inode);
+                injected_inode = Some(inode);
+                Ok(())
+            },
+        );
+        assert!(
+            result.is_err_and(|error| error.to_string().contains("immutable generation capture")),
+            "{case}"
+        );
+        assert_eq!(
+            fs::metadata(&db).unwrap().ino(),
+            injected_inode.unwrap(),
+            "{case}"
+        );
+        assert_eq!(fs::read(&db).unwrap(), committed_db, "{case}");
+        assert_eq!(fs::read(&v3).unwrap(), before_state, "{case}");
+    }
+
+    #[cfg(all(unix, feature = "python-workspace-unflagged-preview"))]
     fn assert_linked_workspace_fence(case: &str, anchor: &FirstIndexWorkspace, temporary: &Path) {
         let root = anchor.root_path();
         let workspace = root.join(".semctx");
         let database = workspace.join("semctx.db");
         let baseline = workspace.join("verification-state.json");
         let links = semctx_verification_state_native::capture_clean_doc_links(root).unwrap();
+        if case.starts_with("docs-link-repeat-") {
+            assert_linked_repeat_fence(case, anchor, &links, temporary);
+            return;
+        }
         if case.starts_with("docs-link-read-") {
             assert_linked_read_rejects_late_database_change(case, anchor, &links);
             return;
@@ -2661,6 +2869,8 @@ mod tests {
             "docs-link-v3-rename",
             "docs-link-read-edit",
             "docs-link-read-replacement",
+            "docs-link-repeat-sql",
+            "docs-link-repeat-v3",
         ]
         .into_iter()
         .filter(|_| cfg!(all(unix, feature = "python-workspace-unflagged-preview")));
