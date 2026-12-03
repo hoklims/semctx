@@ -216,6 +216,8 @@ def protected_working(directory):
 
 
 cases = ["active", "draft", "incumbent", "config-drift", "second-file-denied"]
+if windows:
+    cases += ["text", "text-draft", "default-text", "default-text-draft", "default-json", "default-json-draft"]
 report = {}
 with tempfile.TemporaryDirectory(prefix="semctx-change-open-oracle-") as directory:
     work = Path(directory).resolve()
@@ -232,9 +234,18 @@ with tempfile.TemporaryDirectory(prefix="semctx-change-open-oracle-") as directo
         args = [bun]
         if case == "config-drift":
             args += ["--preload", str(Path(__file__).with_name("config-drift.ts").resolve(strict=True))]
-        args += [cli, "change", "open", "account", "--statement", MARKER, "--json"]
-        if case == "draft":
-            args.append("--draft")
+        draft = case == "draft" or case.endswith("-draft")
+        explicit_statement = not case.startswith("default-")
+        as_json = "text" not in case
+        statement = MARKER if explicit_statement else "TODO: describe the change"
+        arguments = ["change", "open", "account"]
+        if explicit_statement:
+            arguments += ["--statement", statement]
+        if draft:
+            arguments.append("--draft")
+        if as_json:
+            arguments.append("--json")
+        args += [cli, *arguments]
         permission_probe = None
         if case == "second-file-denied":
             if not windows:
@@ -250,18 +261,19 @@ with tempfile.TemporaryDirectory(prefix="semctx-change-open-oracle-") as directo
             expected.append(CONFIG)
             assert (root / CONFIG).read_bytes() == old_config + b"\n"
         assert changed == sorted(expected), (case, changed)
-        lifecycle = "draft" if case == "draft" else "active"
-        assert (root / CONTRACT).read_bytes() == contract_bytes(lifecycle=lifecycle)
+        lifecycle = "draft" if draft else "active"
+        assert (root / CONTRACT).read_bytes() == contract_bytes(statement, lifecycle)
         if case == "second-file-denied":
             assert output.returncode == 1 and not output.stdout and not (root / ACTIVE).exists()
             assert b"active-change.sem" in output.stderr, output.stderr
         else:
             assert output.returncode == 0 and not output.stderr, (output.returncode, output.stdout, output.stderr)
             assert (root / ACTIVE).read_bytes() == (root / CONTRACT).read_bytes()
-            response = json.loads(output.stdout)
-            assert response["opened"] == "change.account" and response["lifecycle"] == lifecycle
-            assert Path(response["file"]).samefile(root / CONTRACT)
-            assert response["contract"]["provenance"] == "author"
+            if as_json:
+                response = json.loads(output.stdout)
+                assert response["opened"] == "change.account" and response["lifecycle"] == lifecycle
+                assert Path(response["file"]).samefile(root / CONTRACT)
+                assert response["contract"]["provenance"] == "author"
         report[case] = {"exitCode": output.returncode, "stdout": output.stdout.decode(),
                         "stderr": output.stderr.decode(), "changed": changed,
                         "before": before, "after": after}
@@ -274,9 +286,7 @@ with tempfile.TemporaryDirectory(prefix="semctx-change-open-oracle-") as directo
         if case == "incumbent":
             run([bun, cli, "change", "open", "account", "--statement", "Prior statement", "--json"], native_root)
         native_before = snap(native_root)
-        command = [str(options.native.resolve(strict=True)), "change", "open", "account", "--statement", MARKER, "--json"]
-        if case == "draft":
-            command.insert(-1, "--draft")
+        command = [str(options.native.resolve(strict=True)), *arguments]
         if case == "second-file-denied":
             traced_native_env = native_environment
             if options.diagnose_admission:
@@ -330,10 +340,13 @@ print(json.dumps(result))
         else:
             assert candidate.returncode == 0 and not candidate.stderr, candidate
             assert native_changed == changed and all(native_after[name] == after[name] for name in changed), native_changed
-            actual = json.loads(candidate.stdout)
-            assert Path(actual.pop("file")).samefile(native_root / CONTRACT)
-            del response["file"]
-            assert actual == response, (actual, response)
+            if as_json:
+                actual = json.loads(candidate.stdout)
+                assert Path(actual.pop("file")).samefile(native_root / CONTRACT)
+                del response["file"]
+                assert actual == response, (actual, response)
+            else:
+                assert candidate.stdout == output.stdout and candidate.stderr == output.stderr, (output, candidate)
         report[case]["native"] = {"exitCode": candidate.returncode, "stdout": candidate.stdout.decode(),
                                   "stderr": candidate.stderr.decode(), "changed": native_changed,
                                   "before": native_before, "after": native_after}

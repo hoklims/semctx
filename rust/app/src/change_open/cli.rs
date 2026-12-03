@@ -6,15 +6,22 @@ use super::{PreflightError, publish_first, refuse};
 use crate::index_read::{color_enabled, paint};
 
 pub(crate) fn run(args: &[OsString]) -> Option<i32> {
-    let [change, open, id, flag, statement, rest @ ..] = args else {
+    let [change, open, id, rest @ ..] = args else {
         return None;
     };
-    if change != "change" || open != "open" || flag != "--statement" {
+    if change != "change" || open != "open" {
         return None;
     }
-    let lifecycle = match rest {
-        [output] if output == "--json" => "active",
-        [draft, output] if draft == "--draft" && output == "--json" => "draft",
+    let (statement, rest) = match rest {
+        [flag, statement, rest @ ..] if flag == "--statement" => (Some(statement), rest),
+        _ if cfg!(windows) => (None, rest),
+        _ => return None,
+    };
+    let (lifecycle, json_output) = match rest {
+        [output] if output == "--json" => ("active", true),
+        [draft, output] if draft == "--draft" && output == "--json" => ("draft", true),
+        [] if cfg!(windows) => ("active", false),
+        [draft] if cfg!(windows) && draft == "--draft" => ("draft", false),
         _ => return None,
     };
     let id = id.to_str()?;
@@ -37,7 +44,10 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
         ));
     }
     let slug = slug(id)?;
-    let statement = statement.to_str()?;
+    let statement = match statement {
+        Some(statement) => statement.to_str()?,
+        None => "TODO: describe the change",
+    };
     if !ordinary_statement(statement) {
         return None;
     }
@@ -66,7 +76,25 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     );
     match publish_first(&root, &filename, &text) {
         Ok(()) => {
-            println!("{response:#}");
+            if json_output {
+                println!("{response:#}");
+            } else {
+                let color = color_enabled();
+                println!(
+                    "{} opened change {} [{lifecycle}]",
+                    paint("OK", 32, color),
+                    paint(&id, 1, color)
+                );
+                println!("Δ {id}  [{lifecycle}]\n  statement: {statement}");
+                println!(
+                    "{}",
+                    paint(
+                        &format!("\nNext: semctx semantic slice --change {id} --format agent"),
+                        2,
+                        color
+                    ),
+                );
+            }
             Some(0)
         }
         Err(PreflightError::Unsupported) => None,
