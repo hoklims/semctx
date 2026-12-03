@@ -1,5 +1,8 @@
+use std::ffi::OsStr;
+use std::fs;
 use std::io;
 use std::os::fd::{AsFd, OwnedFd};
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
 
 use rustix::fs::{AtFlags, FileType, Mode, OFlags, Stat, fstat, openat, statat};
@@ -123,6 +126,62 @@ impl Destination {
             && self.parent.current()
     }
 
+    fn require_external_to_git(&self) -> io::Result<()> {
+        let parent = fstat(self.parent.descriptor())?;
+        let name = self.path.file_name().ok_or_else(ambiguous_git_input)?;
+        let git_dir = git_directory(&self.root.path, &["rev-parse", "--absolute-git-dir"])?;
+        let common = git_directory(
+            &self.root.path,
+            &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+        )?;
+        let objects = common.join("objects");
+        match fs::symlink_metadata(objects.join("info/alternates")) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+            _ => return Err(ambiguous_git_input()),
+        }
+        for directory in [git_dir, common, objects] {
+            let directory = rustix::fs::stat(directory)?;
+            for ancestor in &self.parent.chain {
+                if same_node(&directory, &fstat(ancestor)?) {
+                    return Err(protected_git_input());
+                }
+            }
+        }
+        for path in implicit_git_paths(&self.root.path)? {
+            if git_path_references(&path, &parent, name)? {
+                return Err(protected_git_input());
+            }
+        }
+
+        let raw = git_paths(&self.root.path, false)?;
+        let paths = git_paths(&self.root.path, true)?;
+        if raw.len() != paths.len() {
+            return Err(ambiguous_git_input());
+        }
+        for ((origin, key, _), (expanded_origin, expanded_key, path)) in raw.into_iter().zip(paths)
+        {
+            if origin != expanded_origin || key != expanded_key {
+                return Err(ambiguous_git_input());
+            }
+            let path = if path.is_absolute() {
+                path
+            } else if key == b"include.path" || key.starts_with(b"includeif.") {
+                self.root
+                    .path
+                    .join(origin)
+                    .parent()
+                    .ok_or_else(ambiguous_git_input)?
+                    .join(path)
+            } else {
+                self.root.path.join(path)
+            };
+            if git_path_references(&path, &parent, name)? {
+                return Err(protected_git_input());
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn publish(
         self,
         observed: &VerificationInputs,
@@ -147,12 +206,19 @@ impl Destination {
                 destination: self.path,
             });
         }
+        if let Err(error) = self.require_external_to_git() {
+            return Some(Outcome::OutputError {
+                destination: self.path,
+                error: ObservedPublicationError::BeforePublication(error.into()),
+            });
+        }
         let bytes = format!("{report}\n");
         match report_output::publish_fresh_observed(
             self.parent.descriptor(),
             &self.path,
             bytes.as_bytes(),
             || {
+                self.require_external_to_git()?;
                 let matches = additional_git_check(&self.root.path)
                     && VerificationInputs::observe_with_index(&self.root.path).is_some_and(
                         |(current, prepared)| {
@@ -182,6 +248,182 @@ impl Destination {
             }),
         }
     }
+}
+
+fn git_directory(root: &Path, args: &[&str]) -> io::Result<PathBuf> {
+    let output = semctx_git_observation::git_object_output(root, args, 4096)?;
+    let [path]: [PathBuf; 1] = git_path_lines(output)?
+        .try_into()
+        .map_err(|_| ambiguous_git_input())?;
+    path.is_absolute()
+        .then_some(path)
+        .ok_or_else(ambiguous_git_input)
+}
+
+fn git_path_lines(output: std::process::Output) -> io::Result<Vec<PathBuf>> {
+    if !output.status.success() || !output.stderr.is_empty() {
+        return Err(ambiguous_git_input());
+    }
+    let bytes = output
+        .stdout
+        .strip_suffix(b"\n")
+        .ok_or_else(ambiguous_git_input)?;
+    bytes
+        .split(|byte| *byte == b'\n')
+        .map(|line| {
+            let path = PathBuf::from(OsStr::from_bytes(line));
+            (!path.as_os_str().is_empty())
+                .then_some(path)
+                .ok_or_else(ambiguous_git_input)
+        })
+        .collect()
+}
+
+fn implicit_git_paths(root: &Path) -> io::Result<Vec<PathBuf>> {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let xdg = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| home.as_ref().map(|home| home.join(".config")));
+    let mut paths = Vec::new();
+    if let Some(home) = &home {
+        paths.push(home.join(".gitconfig"));
+    }
+    if let Some(xdg) = &xdg {
+        paths.extend(["git/config", "git/attributes", "git/ignore"].map(|name| xdg.join(name)));
+    }
+    for (variable, fallback) in [
+        ("GIT_CONFIG_GLOBAL", None),
+        ("GIT_CONFIG_SYSTEM", Some("/etc/gitconfig")),
+        ("GIT_ATTR_GLOBAL", None),
+        ("GIT_ATTR_SYSTEM", Some("/etc/gitattributes")),
+    ] {
+        let output =
+            semctx_git_observation::git_object_output(root, &["var", variable], 16 * 1024)?;
+        match output.status.code() {
+            Some(129)
+                if output.stdout.is_empty()
+                    && output.stderr == b"usage: git var (-l | <variable>)\n" =>
+            {
+                paths.extend(fallback.map(PathBuf::from));
+            }
+            Some(1) if output.stdout.is_empty() && output.stderr.is_empty() => (),
+            _ => {
+                let declared = git_path_lines(output)?;
+                if variable == "GIT_ATTR_GLOBAL" {
+                    let [path]: [PathBuf; 1] =
+                        declared.try_into().map_err(|_| ambiguous_git_input())?;
+                    paths.push(root.join(path));
+                } else {
+                    paths.extend(declared);
+                }
+            }
+        }
+    }
+    if paths.iter().any(|path| !path.is_absolute()) {
+        return Err(ambiguous_git_input());
+    }
+    Ok(paths)
+}
+
+type GitPath = (PathBuf, Vec<u8>, PathBuf);
+
+fn git_paths(root: &Path, expand: bool) -> io::Result<Vec<GitPath>> {
+    let mut args = vec!["config", "--show-origin", "-z", "--includes"];
+    if expand {
+        args.push("--type=path");
+    }
+    args.extend([
+        "--get-regexp",
+        r"^(include(if\..*)?\.path|core\.(attributesfile|excludesfile))$",
+    ]);
+    let output = semctx_git_observation::git_object_output(root, &args, 128 * 1024)?;
+    if output.status.code() == Some(1) && output.stdout.is_empty() && output.stderr.is_empty() {
+        return Ok(Vec::new());
+    }
+    if !output.status.success() || !output.stderr.is_empty() {
+        return Err(ambiguous_git_input());
+    }
+    let bytes = output
+        .stdout
+        .strip_suffix(b"\0")
+        .ok_or_else(ambiguous_git_input)?;
+    let mut fields = bytes.split(|byte| *byte == 0);
+    let mut paths = Vec::new();
+    while let Some(origin) = fields.next() {
+        let origin = origin
+            .strip_prefix(b"file:")
+            .filter(|origin| !origin.is_empty())
+            .ok_or_else(ambiguous_git_input)?;
+        let mut parts = fields
+            .next()
+            .ok_or_else(ambiguous_git_input)?
+            .splitn(2, |byte| *byte == b'\n');
+        let key = parts
+            .next()
+            .filter(|key| !key.iter().any(u8::is_ascii_control))
+            .ok_or_else(ambiguous_git_input)?;
+        let value = parts
+            .next()
+            .filter(|value| !value.is_empty())
+            .ok_or_else(ambiguous_git_input)?;
+        paths.push((
+            PathBuf::from(OsStr::from_bytes(origin)),
+            key.to_vec(),
+            PathBuf::from(OsStr::from_bytes(value)),
+        ));
+    }
+    Ok(paths)
+}
+
+fn git_path_references(path: &Path, parent: &Stat, name: &OsStr) -> io::Result<bool> {
+    let mut pending = path.to_owned();
+    for _ in 0..40 {
+        let mut redirected = None;
+        for ancestor in pending.ancestors() {
+            let (Some(directory), Some(leaf)) = (ancestor.parent(), ancestor.file_name()) else {
+                continue;
+            };
+            if !leaf.as_bytes().is_ascii() || leaf.as_bytes().eq_ignore_ascii_case(name.as_bytes())
+            {
+                match rustix::fs::stat(directory) {
+                    Ok(directory) if same_node(&directory, parent) => return Ok(true),
+                    Ok(_) => (),
+                    Err(Errno::NOENT) => (),
+                    Err(error) => return Err(error.into()),
+                }
+            }
+            match fs::symlink_metadata(ancestor) {
+                Ok(metadata) if metadata.is_symlink() => {
+                    let target = fs::read_link(ancestor)?;
+                    let remainder = pending.strip_prefix(ancestor).map_err(io::Error::other)?;
+                    let target = directory.join(target);
+                    redirected = Some(if remainder.as_os_str().is_empty() {
+                        target
+                    } else {
+                        target.join(remainder)
+                    });
+                    break;
+                }
+                Ok(_) => (),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+                Err(error) => return Err(error),
+            }
+        }
+        match redirected {
+            Some(path) => pending = path,
+            None => return Ok(false),
+        }
+    }
+    Err(ambiguous_git_input())
+}
+
+fn ambiguous_git_input() -> io::Error {
+    io::Error::other("cannot establish verification report Git input boundary")
+}
+
+fn protected_git_input() -> io::Error {
+    io::Error::other("verification report would change a Git input")
 }
 
 pub(super) fn write_error(destination: &Path, error: ObservedPublicationError) -> i32 {
@@ -305,6 +547,7 @@ fn local_sql_inputs_match(root: &Path, capture: &Value) -> bool {
 mod tests {
     use super::*;
     use std::fs;
+    use std::os::unix::fs::MetadataExt;
 
     fn fixture() -> (tempfile::TempDir, PathBuf, PathBuf) {
         let temporary = tempfile::tempdir().unwrap();
@@ -328,7 +571,6 @@ mod tests {
         let real = root.join(".semctx/config.json");
         let alias = root.join(".SEMCTX/config.json");
         if let Ok(alias_inode) = alias.metadata() {
-            use std::os::unix::fs::MetadataExt;
             assert_eq!(alias_inode.ino(), real.metadata().unwrap().ino());
         }
         assert!(Destination::observe(&root, &alias).is_none());

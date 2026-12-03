@@ -215,6 +215,60 @@ for (const initialized of markdownOnly ? [] : sqlFirstOnly ? [false] : [false, t
         }
         assert.deepEqual(readdirSync(reportDirectory), []);
       }
+
+      const target = join(reportDirectory, "git-controlled.json");
+      const alias = join(reportDirectory, "dangling-config");
+      const guard = (destination: string, diagnostic = /verification report would change a Git input/u, exit = 1) => {
+        const repository = fixtureFiles(root);
+        const reports = fixtureFiles(reportDirectory);
+        const attempt = launchVerify([binary], destination, []);
+        assert.equal(attempt.exitCode, exit, `${destination} (${diagnostic.source}): ${attempt.stderr.toString()}`);
+        assert.equal(attempt.stdout.toString(), "");
+        assert.match(attempt.stderr.toString(), diagnostic);
+        assert.deepEqual(fixtureFiles(root), repository);
+        assert.deepEqual(fixtureFiles(reportDirectory), reports);
+      };
+      for (const [key, configured] of [
+        ["include.path", "../../report destination/git-controlled.json"],
+        ["includeIf.gitdir:/does-not-match/.path", target],
+        ["core.attributesFile", target],
+        ["core.excludesFile", target],
+      ] as const) {
+        runGit("config", "--local", "--add", key, configured);
+        guard(target);
+        runGit("config", "--local", "--unset-all", key);
+      }
+      symlinkSync(target, alias);
+      runGit("config", "--local", "--add", "include.path", alias);
+      guard(target);
+      const unrelated = join(reportDirectory, "unrelated.json");
+      const ordinary = launchVerify([binary], unrelated, []);
+      assert.equal(ordinary.exitCode, 0, ordinary.stderr.toString());
+      assert.deepEqual(readFileSync(unrelated), ordinary.stdout);
+      rmSync(unrelated);
+      runGit("config", "--local", "--unset-all", "include.path");
+      rmSync(alias);
+
+      const gitEntry = join(root, ".git");
+      const alternate = join(reportDirectory, "alternate objects");
+      mkdirSync(alternate);
+      const alternates = join(gitEntry, "objects", "info", "alternates");
+      writeFileSync(alternates, `${alternate}\n`);
+      try {
+        guard(target, /cannot establish verification report Git input boundary/u);
+      } finally {
+        rmSync(alternates);
+        rmSync(alternate, { recursive: true });
+      }
+      const gitDirectory = join(reportDirectory, "git metadata");
+      renameSync(gitEntry, gitDirectory);
+      writeFileSync(gitEntry, `gitdir: ${gitDirectory}\n`);
+      try {
+        guard(join(gitDirectory, "outside report.json"), /outside native preview scope/u, 2);
+      } finally {
+        rmSync(gitEntry);
+        renameSync(gitDirectory, gitEntry);
+      }
     }
     if (process.platform !== "win32" && !sqlFirstOnly) {
       const previousIndex = join(temporary, "previous.db");
