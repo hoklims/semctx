@@ -12,7 +12,6 @@ assert(candidate && isAbsolute(candidate) && extra.length === 0
 assert.equal(Bun.version, "1.4.3");
 const windows = process.platform === "win32";
 assert(process.platform === "darwin" || process.platform === "linux" || (windows && process.arch === "x64"));
-assert(!windows || bundle === undefined, "the retained repository bundle is exercised by the Unix witness");
 const executable = windows ? "semctx.exe" : "semctx";
 
 const native = realpathSync(candidate);
@@ -98,8 +97,15 @@ try {
   const runGit = (args: string[]) => observe([git, ...args], 0).stdout.trimEnd();
   if (bundle) {
     assert(lstatSync(bundle).isFile());
-    observe([git, "clone", "--no-checkout", "--quiet", bundle, root], 0, baseEnvironment, temporary);
-    runGit(["-c", "core.hooksPath=/dev/null", "checkout", "--detach", "--quiet", fixtureCommit]);
+    const setupPath = process.env.PATH ?? process.env.Path;
+    assert(setupPath);
+    const setupEnvironment = { ...baseEnvironment, PATH: setupPath };
+    mkdirSync(dirname(root), { recursive: true });
+    observe([originalGit, "clone", "--no-checkout", "--quiet",
+      "--config", "core.autocrlf=false", "--config", "core.eol=lf", "--config", "core.fsmonitor=false",
+      bundle, root], 0, setupEnvironment, temporary);
+    observe([originalGit, "-c", `core.hooksPath=${temporary}`, "checkout", "--detach", "--quiet", fixtureCommit], 0,
+      setupEnvironment);
     assert.equal(runGit(["rev-parse", "HEAD"]), fixtureCommit);
     assert.equal(runGit(["rev-parse", "HEAD^{tree}"]), fixtureTree);
     writeFileSync(join(root, ".git/info/exclude"), "/.semctx/\n", { flag: "a" });
@@ -130,6 +136,13 @@ try {
   if (bundle) assert.equal(paths.length, 60);
   const tracked = () => paths.map((path) => readFileSync(join(root, path)));
   const before = tracked();
+  if (bundle) {
+    for (const [index, path] of paths.entries()) {
+      if (path === "pyproject.toml" || path.endsWith(".py")) {
+        assert.equal(before[index]?.includes("\r\n"), false, `non-LF Python fixture entry: ${path}`);
+      }
+    }
+  }
   const configBefore = readFileSync(configuration);
   const assertFreshWorkspace = () => {
     assert.deepEqual(readdirSync(workspace), ["config.json"]);

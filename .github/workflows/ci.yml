@@ -750,8 +750,24 @@ jobs:
         if: matrix.preview == 'mcp-handoff-boundary'
         shell: pwsh
         run: ./scripts/prove-windows-control-handoff-boundary.ps1
-      - name: Compare the installed private Python workspace recording on Windows
+      - name: Prepare the pinned public ItsDangerous repository
         if: matrix.preview == 'python-workspace'
+        id: itsdangerous
+        run: |
+          set -euo pipefail
+          fixture="$RUNNER_TEMP/semctx-itsdangerous.git"
+          bundle="$RUNNER_TEMP/semctx-itsdangerous.bundle"
+          head=096c8d42545d3b68ea21a4f890fb2b2d8979c0bd
+          git init --bare "$fixture"
+          git -C "$fixture" -c transfer.fsckObjects=true fetch --no-tags https://github.com/pallets/itsdangerous.git "${head}:refs/heads/fixture"
+          git -C "$fixture" symbolic-ref HEAD refs/heads/fixture
+          test "$(git -C "$fixture" rev-parse --verify HEAD)" = "$head"
+          git -C "$fixture" bundle create "$bundle" HEAD refs/heads/fixture
+          printf '%s\n' 'ready=true' >> "$GITHUB_OUTPUT"
+      - name: Compare the installed private Python workspace recording on Windows
+        if: ${{ !cancelled() && matrix.preview == 'python-workspace' }}
+        env:
+          RUN_ITSDANGEROUS: ${{ steps.itsdangerous.outputs.ready }}
         run: |
           set -euo pipefail
           test "$RUNNER_OS/$RUNNER_ARCH" = Windows/X64
@@ -759,7 +775,11 @@ jobs:
           mkdir "$npm_probe"
           printf '%s\n' '{"private":true,"scripts":{"npm-cli-path":"node -p process.env.npm_execpath"}}' > "$npm_probe/package.json"
           npm_cli=$(npm --prefix "$npm_probe" run --silent npm-cli-path)
-          bun scripts/prove-windows-python-first-record.ts --workspace --npm-installed "$npm_cli"
+          set --
+          if [ "$RUN_ITSDANGEROUS" = true ]; then
+            set -- --itsdangerous-bundle "$(cygpath -aw "$RUNNER_TEMP/semctx-itsdangerous.bundle")"
+          fi
+          bun scripts/prove-windows-python-first-record.ts --workspace --npm-installed "$npm_cli" "$@"
       - name: Compare the private Windows feedback reader
         if: matrix.preview == 'feedback-read'
         run: |

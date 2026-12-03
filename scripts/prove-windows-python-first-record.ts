@@ -11,10 +11,13 @@ import { cargoExecutable, preparePinnedPythonAssets, runPinnedPythonBuild } from
 assert.equal(process.platform, "win32", "expected a native Windows host");
 const args = process.argv.slice(2);
 const workspaceMode = args[0] === "--workspace";
-const [mode, npmCli, ...extra] = workspaceMode ? args.slice(1) : args;
+const [mode, npmCli, fixtureOption, bundle, ...extra] = workspaceMode ? args.slice(1) : args;
 assert((!workspaceMode && mode === undefined)
-  || (mode === "--npm-installed" && npmCli !== undefined && isAbsolute(npmCli) && extra.length === 0),
-"usage: bun scripts/prove-windows-python-first-record.ts [--npm-installed <absolute npm-cli.js>] or --workspace --npm-installed <absolute npm-cli.js>");
+  || (mode === "--npm-installed" && npmCli !== undefined && isAbsolute(npmCli) && extra.length === 0
+    && (fixtureOption === undefined || (workspaceMode && fixtureOption === "--itsdangerous-bundle"
+      && bundle !== undefined && isAbsolute(bundle)))),
+"usage: bun scripts/prove-windows-python-first-record.ts [--npm-installed <absolute npm-cli.js>] or --workspace --npm-installed <absolute npm-cli.js> [--itsdangerous-bundle <absolute local git bundle>]");
+if (bundle) assert(lstatSync(bundle).isFile());
 const source = resolve(import.meta.dir, "..");
 const host = "x86_64-pc-windows-msvc";
 assert.match(runPinnedPythonBuild(["rustc", "-vV"], source), /^host: x86_64-pc-windows-msvc$/mu);
@@ -133,11 +136,15 @@ function prove() {
 
   if (workspaceMode) {
     assert(installation);
-    const witness = runPinnedPythonBuild([process.execPath,
-      join(source, "rust/app/tests/python-workspace-first-preview-witness.ts"), installation.installed], source);
-    console.log(witness.trimEnd());
+    const witness = [process.execPath, join(source, "rust/app/tests/python-workspace-first-preview-witness.ts"),
+      installation.installed];
+    console.log(runPinnedPythonBuild(witness, source).trimEnd());
     runLateRefusals("workspace_first_revalidates_after_staging");
     verifyInstallation();
+    if (bundle) {
+      console.log(runPinnedPythonBuild([...witness, "--itsdangerous-bundle", bundle], source).trimEnd());
+      verifyInstallation();
+    }
     return;
   }
 
