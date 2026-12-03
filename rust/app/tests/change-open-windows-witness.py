@@ -113,17 +113,38 @@ def protected_working(directory):
         return
 
     system = Path(os.environ["SystemRoot"]) / "System32"
-    sid_script = "[System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value"
     powershell = system / "WindowsPowerShell/v1.0/powershell.exe"
-    sid = run([str(powershell), "-NoProfile", "-NonInteractive", "-Command", sid_script], directory.parent).stdout.decode("ascii").strip()
-    assert sid.startswith("S-1-"), sid
-    icacls = str(system / "icacls.exe")
+    acl_env = {**environment, "SEMCTX_ACL_WORKING": str(directory)}
+    read_acl = "(Get-Acl -LiteralPath $env:SEMCTX_ACL_WORKING).Sddl"
+    set_read_only = """
+      $path = $env:SEMCTX_ACL_WORKING
+      $security = Get-Acl -LiteralPath $path
+      $security.SetAccessRuleProtection($true, $false)
+      $sidType = [System.Security.Principal.SecurityIdentifier]
+      foreach ($ace in $security.GetAccessRules($true, $true, $sidType)) {
+        $security.RemoveAccessRuleSpecific($ace)
+      }
+      $everyone = $sidType::new('S-1-1-0')
+      $rule = [System.Security.AccessControl.FileSystemAccessRule]::new(
+        $everyone, 'ReadAndExecute', 'ContainerInherit, ObjectInherit', 'None', 'Allow')
+      $security.AddAccessRule($rule)
+      Set-Acl -LiteralPath $path -AclObject $security
+    """
+    restore_acl = """
+      $path = $env:SEMCTX_ACL_WORKING
+      $security = Get-Acl -LiteralPath $path
+      $security.SetSecurityDescriptorSddlForm($env:SEMCTX_ACL_SDDL,
+        [System.Security.AccessControl.AccessControlSections]::Access)
+      Set-Acl -LiteralPath $path -AclObject $security
+    """
 
-    def change(*args):
-        return run([icacls, str(directory), *args], directory.parent).stdout.decode(errors="replace").strip()
+    def change(script):
+        command = [str(powershell), "-NoProfile", "-NonInteractive", "-Command",
+                   "$ErrorActionPreference = 'Stop'; " + script]
+        return run(command, directory.parent, env=acl_env).stdout.decode(errors="replace").strip()
 
-    mask = "(WD,AD,WEA,WA)"
-    before = change()
+    before = change(read_acl)
+    acl_env["SEMCTX_ACL_SDDL"] = before
     probes = [
         directory / "acl-create-probe.tmp",
         directory.parent / "acl-rename-probe.tmp",
@@ -141,10 +162,10 @@ def protected_working(directory):
     finally:
         clean_probes()
 
-    applied = change("/deny", f"*{sid}:{mask}")
     try:
-        shown = change()
-        acl = {"mask": mask, "before": before, "apply": applied, "restricted": shown}
+        change(set_read_only)
+        shown = change(read_acl)
+        acl = {"before": before, "restricted": shown}
         assert shown != before, acl
         observed = probe_windows_directory(directory)
         denial = {"EACCES", "EPERM"}
@@ -154,7 +175,7 @@ def protected_working(directory):
         probes[1].unlink()
         yield observed
     finally:
-        change("/remove:d", f"*{sid}")
+        change(restore_acl)
         clean_probes()
 
 
