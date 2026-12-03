@@ -1611,7 +1611,7 @@ jobs:
           head=$(git rev-parse --verify HEAD)
           test "$head" = "$PREVIEW_HEAD"
           curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
-            --connect-timeout 15 --max-time 120 --output "$input/omp" \
+            --connect-timeout 15 --max-time 300 --output "$input/omp" \
             "https://github.com/can1357/oh-my-pi/releases/download/v18.1.11/omp-$SELECTOR_PLATFORM"
           printf '%s  %s\n' "$OMP_SHA256" "$input/omp" | shasum -a 256 --check
           chmod 755 "$input/omp"
