@@ -311,7 +311,7 @@ jobs:
     needs: plan
     if: github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'native-preview-smoke')
     runs-on: ${{ matrix.os }}
-    timeout-minutes: ${{ (matrix.os == 'ubuntu-latest' || matrix.os == 'macos-15') && 75 || 45 }}
+    timeout-minutes: ${{ matrix.os == 'macos-15' && 90 || matrix.os == 'ubuntu-latest' && 75 || 45 }}
     strategy:
       fail-fast: false
       matrix:
