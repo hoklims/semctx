@@ -8,7 +8,7 @@ import { indexRepository } from "@semantic-context/app-services";
 import type { TaskFrame } from "@semantic-context/core";
 import { initWorkspace, openStore } from "@semantic-context/repository-store";
 import { newChangeContract, writeChangeFile, writeKindFile } from "@semantic-context/semantic-engine";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 
 const [era, scenario] = process.argv.slice(2);
 const binary = process.env.SEMCTX_CONTROL_RECONCILE_DIFF_NATIVE;
@@ -88,12 +88,13 @@ try {
   environment.PATH = gitOnly;
   if (scenario === "process-bound") environment.SEMCTX_ROOT = root;
 
+  const nativeAlias = binary !== undefined && basename(binary) === (windows ? "semctx-mcp.exe" : "semctx-mcp");
   const client = new Client({ name: "reconcile-fixture", version: "0.1.0" },
     { versionNegotiation: { mode, probe: { timeoutMs: 10_000 } } });
   try {
     await client.connect(new StdioClientTransport({
       command: binary ?? process.execPath,
-      args: binary === undefined ? [join(import.meta.dir, "../src/index.ts")] : ["--semctx-mcp-native-preview"],
+      args: binary === undefined ? [join(import.meta.dir, "../src/index.ts")] : nativeAlias ? [] : ["--semctx-mcp-native-preview"],
       cwd: root, stderr: "pipe", env: environment,
     }));
     if (scenario === "reconcile-catalogue") {

@@ -22,8 +22,12 @@ const manifest = {
   bin: { semctx: cliName, "semctx-mcp": nativeMcpName },
 };
 
-async function packagePreview(output: string, rustTarget: string, options: { typescriptSdk?: string; pythonPreview: string | undefined }): Promise<void> {
-  if (options.pythonPreview !== undefined && options.pythonPreview !== "--python-index-preview" && process.platform === "win32") {
+type PreviewOption = "--python-index-preview" | "--python-index-first-record-preview"
+  | "--python-index-workspace-first-probe" | "--reconcile-diff-preview";
+
+async function packagePreview(output: string, rustTarget: string, options: { typescriptSdk?: string; preview?: PreviewOption }): Promise<void> {
+  if ((options.preview === "--python-index-first-record-preview" || options.preview === "--python-index-workspace-first-probe")
+    && process.platform === "win32") {
     throw new Error("PYTHON_INDEX_PREVIEW_UNSUPPORTED_PLATFORM");
   }
   if (existsSync(output)) throw new Error("output already exists");
@@ -38,7 +42,7 @@ async function packagePreview(output: string, rustTarget: string, options: { typ
     }
     const built = Bun.spawnSync([
       process.execPath, join(source, "scripts/build-native-mcp-preview.ts"), "--native", packageDirectory, "--target", rustTarget,
-      ...(options.pythonPreview ? [options.pythonPreview] : []),
+      ...(options.preview ? [options.preview] : []),
     ], { cwd: source, stdout: "inherit", stderr: "inherit" });
     if (built.exitCode !== 0) throw new Error("native preview build failed");
     const config = await Bun.build({ entrypoints: [join(source, "scripts", MCP_CONFIG_NAME)], target: "node" });
@@ -74,18 +78,19 @@ async function packagePreview(output: string, rustTarget: string, options: { typ
 if (import.meta.main) {
   const args = process.argv.slice(2);
   const finalOption = args.at(-1);
-  const pythonPreview = finalOption === "--python-index-preview"
+  const preview = finalOption === "--python-index-preview"
     || finalOption === "--python-index-first-record-preview" || finalOption === "--python-index-workspace-first-probe"
+    || finalOption === "--reconcile-diff-preview"
     ? finalOption : undefined;
-  const packageArgs = pythonPreview ? args.slice(0, -1) : args;
+  const packageArgs = preview ? args.slice(0, -1) : args;
   const [output, sdk, descriptor] = packageArgs;
   if (packageArgs.length === 1 && output && !output.startsWith("-")) {
-    await packagePreview(resolve(output), nativePreviewTarget, { pythonPreview });
-  } else if (packageArgs.length === 3 && output && !output.startsWith("-") && sdk === "--typescript-sdk" && descriptor) {
-    await packagePreview(resolve(output), nativePreviewTarget, { pythonPreview, typescriptSdk: resolve(descriptor) });
-  } else if (!pythonPreview && args.length === 3 && args[0] === "--mcp-config" && (args[1] === "claude" || args[1] === "codex") && args[2]) {
+    await packagePreview(resolve(output), nativePreviewTarget, preview ? { preview } : {});
+  } else if (preview !== "--reconcile-diff-preview" && packageArgs.length === 3 && output && !output.startsWith("-") && sdk === "--typescript-sdk" && descriptor) {
+    await packagePreview(resolve(output), nativePreviewTarget, { ...(preview ? { preview } : {}), typescriptSdk: resolve(descriptor) });
+  } else if (!preview && args.length === 3 && args[0] === "--mcp-config" && (args[1] === "claude" || args[1] === "codex") && args[2]) {
     console.log(JSON.stringify(installedMcpConfig(args[1], resolve(args[2])), null, 2));
   } else {
-    throw new Error("usage: bun scripts/build-native-preview-package.ts <new-directory> [--typescript-sdk <pinned-descriptor>] [--python-index-preview | --python-index-first-record-preview | --python-index-workspace-first-probe] | --mcp-config <claude|codex> <installed-package>");
+    throw new Error("usage: bun scripts/build-native-preview-package.ts <new-directory> [--typescript-sdk <pinned-descriptor>] [--python-index-preview | --python-index-first-record-preview | --python-index-workspace-first-probe] | <new-directory> --reconcile-diff-preview | --mcp-config <claude|codex> <installed-package>");
   }
 }
