@@ -208,7 +208,7 @@ exec "$SEMCTX_DRIFT_REAL_GIT" "$@"
       command: binary ?? process.execPath,
       args: binary === undefined
         ? [...(scenario === "in-flight-drift" ? ["--preload", preload] : []), join(import.meta.dir, "../src/index.ts")]
-        : basename(binary) === "semctx-mcp" ? [] : ["--semctx-mcp-native-preview"],
+        : basename(binary) === (process.platform === "win32" ? "semctx-mcp.exe" : "semctx-mcp") ? [] : ["--semctx-mcp-native-preview"],
       cwd: root, stderr: "pipe", env: environment,
     }));
     if (scenario === "catalogue") {

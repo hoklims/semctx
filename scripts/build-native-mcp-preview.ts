@@ -30,7 +30,11 @@ if (!requestedOutput || (targetArgs.length > 0 && !nativeTarget.test(target ?? "
   throw new Error("usage: bun scripts/build-native-mcp-preview.ts [--hybrid-cli | --native-cli | --native] <new-directory> [--target rust-triple with --native] [--python-index-preview | --python-index-first-record-preview | --python-index-workspace-first-probe | --python-workspace-unflagged-preview | --reconcile-diff-preview | --continuation-preview with --native]");
 }
 const windowsBuild = process.platform === "win32" || target?.endsWith("-windows-msvc");
-if (continuationPreview && windowsBuild) throw new Error("CONTINUATION_PREVIEW_UNSUPPORTED_PLATFORM");
+const windowsX64 = target === "x86_64-pc-windows-msvc"
+  || (target === undefined && process.platform === "win32" && process.arch === "x64");
+if (continuationPreview && windowsBuild && !windowsX64) {
+  throw new Error("CONTINUATION_PREVIEW_UNSUPPORTED_PLATFORM");
+}
 const windowsPlainPython = pythonFeature === "python-index-preview" && process.platform === "win32"
   && process.arch === "x64" && (target === undefined || target === "x86_64-pc-windows-msvc");
 if (pinnedPython && windowsBuild && !windowsPlainPython) {
@@ -45,7 +49,10 @@ const cargoTarget = join(staging, "target");
 const reconcileFeature = reconcilePreview
   ? windowsBuild ? "windows-reconcile-diff-preview" : "reconcile-diff-preview"
   : undefined;
-const continuationFeatures = continuationPreview ? "handoff-explain-preview,reconcile-diff-preview,resume-v2-preview" : undefined;
+const continuationFeatures = continuationPreview
+  ? windowsBuild ? "windows-handoff-explain-preview,windows-reconcile-diff-preview"
+    : "handoff-explain-preview,reconcile-diff-preview,resume-v2-preview"
+  : undefined;
 const feature = pythonFeature ?? reconcileFeature ?? continuationFeatures;
 const nativeFeatures = feature ? `native-only,${feature}` : "native-only";
 const cargoFeatures = native ? ["--features", nativeFeatures] : hybridCli ? ["--features", "packaged-fallback"] : [];

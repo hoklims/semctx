@@ -31,9 +31,6 @@ async function packagePreview(output: string, rustTarget: string, options: { typ
     && process.platform === "win32") {
     throw new Error("PYTHON_INDEX_PREVIEW_UNSUPPORTED_PLATFORM");
   }
-  if (options.preview === "--continuation-preview" && process.platform === "win32") {
-    throw new Error("CONTINUATION_PREVIEW_UNSUPPORTED_PLATFORM");
-  }
   if (existsSync(output)) throw new Error("output already exists");
   const staging = mkdtempSync(join(dirname(output), ".semctx-native-package-"));
   const packageDirectory = join(staging, "package");
