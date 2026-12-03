@@ -104,7 +104,7 @@ try {
     const tools = listed?.result?.tools;
     const descriptors = tools?.filter(tool => tool.name === name);
     assert.equal(descriptors?.length, 1);
-    if (binary !== undefined) assert.equal(tools?.length, profile === "product" ? 34 : profile === "continuation" ? 30 : 27);
+    if (binary !== undefined) assert.equal(tools?.length, profile === "product" ? 35 : profile === "continuation" ? 30 : 27);
     let response: Awaited<ReturnType<typeof next>>;
     if (scenario !== "cancelled") {
       await send(call);

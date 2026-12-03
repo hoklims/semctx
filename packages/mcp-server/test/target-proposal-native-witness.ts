@@ -3,7 +3,7 @@ import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import assert from "node:assert/strict";
 import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { indexRepository, loadControlState, proposeTargetArchitecture } from "@semantic-context/app-services";
 import { serializeControlReport } from "@semantic-context/control-model";
 import { initWorkspace } from "@semantic-context/repository-store";
@@ -124,7 +124,8 @@ try {
     }
     await client.connect(new StdioClientTransport({
       command: candidate ?? process.execPath,
-      args: candidate === undefined ? [join(import.meta.dir, "../src/index.ts")] : ["--semctx-mcp-native-preview"],
+      args: candidate === undefined ? [join(import.meta.dir, "../src/index.ts")]
+        : basename(candidate) === "semctx-mcp" ? [] : ["--semctx-mcp-native-preview"],
       cwd: root, stderr: "pipe", env,
     }));
     const response = await client.callTool({ name: "semctx_control_target_propose",

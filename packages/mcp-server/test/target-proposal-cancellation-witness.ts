@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { indexRepository, loadControlState } from "@semantic-context/app-services";
 import { initWorkspace } from "@semantic-context/repository-store";
 
@@ -105,7 +105,7 @@ exec "$SEMCTX_REAL_GIT" "$@"
   }
   const argv = candidate === undefined
     ? [process.execPath, join(import.meta.dir, "../src/index.ts")]
-    : [candidate, "--semctx-mcp-native-preview"];
+    : basename(candidate) === "semctx-mcp" ? [candidate] : [candidate, "--semctx-mcp-native-preview"];
   const child = Bun.spawn(argv, {
     cwd: root, env, stdin: "pipe",
     stdout: "pipe", stderr: "ignore", signal: AbortSignal.timeout(10_000),

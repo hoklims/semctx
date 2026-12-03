@@ -33,6 +33,7 @@ export const productPreviewFeatures = [
   "resume-v2-preview",
   "unix-mcp-change-open-proof",
   ...authorizationPreviewFeatures,
+  "unix-mcp-target-propose-proof",
 ].join(",");
 
 const sha256 = z.string().regex(/^[a-f0-9]{64}$/u);

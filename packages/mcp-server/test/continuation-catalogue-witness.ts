@@ -26,6 +26,7 @@ if (process.platform !== "win32") continuationAdditions.push("semctx_control_res
 const additions = [
   ...(authorization ? authorizationAdditions : []),
   ...(!authorization || product ? continuationAdditions : []),
+  ...(product ? ["semctx_control_target_propose"] : []),
 ];
 
 const emptyWorkspace = authorization ? mkdtempSync(join(tmpdir(), "semctx-authorization-preview-")) : undefined;

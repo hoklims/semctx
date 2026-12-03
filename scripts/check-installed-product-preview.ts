@@ -103,8 +103,13 @@ try {
     witness(mcpWitness + "transition-authorization-native-witness.ts", [mcp, "--product", ...scenario]);
   }
   witness("scripts/check-installed-mcp-parity.ts", [mcp]);
-  for (const mode of ["--handoff-explain", "--reconcile-diff", "--resume-v2", "--product-change-open"]) {
+  for (const mode of ["--handoff-explain", "--reconcile-diff", "--resume-v2", "--product-change-open", "--target-propose"]) {
     witness("scripts/check-installed-mcp-parity.ts", [mcp, mode]);
+  }
+  for (const era of ["legacy", "modern"]) {
+    witness(mcpWitness + "target-proposal-cancellation-witness.ts", [era, "during"], {
+      ...process.env, SEMCTX_TARGET_NATIVE: mcp,
+    });
   }
 } finally {
   rmSync(scratch, { recursive: true, force: true });
