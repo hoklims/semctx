@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use std::ffi::OsString;
 use std::path::Path;
 
-use super::index_typescript_status::{VerifiedIndex, assess, assess_prior};
+use super::index_typescript_status::{ReadProfile, VerifiedIndex, assess_prior, assess_read};
 use super::verify_clean::{range, render_github, render_text};
 
 pub(crate) fn run(args: &[OsString]) -> Option<i32> {
@@ -17,8 +17,16 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
         .map(|arg| arg.to_str())
         .collect::<Option<Vec<_>>>()?;
     let parsed = parse_args(&tokens);
-    if parsed.positionals() != ["verify", "diff"]
-        || !parsed.flag_bool("legacy-typescript-index-preview")
+    if parsed.positionals() != ["verify", "diff"] {
+        return None;
+    }
+    let profile = ReadProfile::from_args(&parsed)?;
+    let early_refusal = |message| (profile == ReadProfile::Explicit).then(|| refuse(message));
+    if profile == ReadProfile::Ordinary
+        && parsed
+            .flags()
+            .iter()
+            .any(|(name, _)| matches!(*name, "base" | "head"))
     {
         return None;
     }
@@ -37,13 +45,13 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
             )
         })
     {
-        return Some(refuse("requires clean working-tree verification"));
+        return early_refusal("requires clean working-tree verification");
     }
     let format = match parsed.flag_string("format") {
         Some(format @ ("text" | "json" | "github")) => format,
         None if parsed.flag_bool("json") => "json",
         None => "text",
-        _ => return Some(refuse("unsupported verification format")),
+        _ => return early_refusal("unsupported verification format"),
     };
     let fail_on = if parsed.flag_bool("strict") {
         "warn"
@@ -51,7 +59,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
         parsed.flag_string("fail-on").unwrap_or("block")
     };
     if !matches!(fail_on, "block" | "warn" | "none") {
-        return Some(refuse("unsupported verification failure policy"));
+        return early_refusal("unsupported verification failure policy");
     }
     let endpoints = match (parsed.flag_string("base"), parsed.flag_string("head")) {
         (Some(base), head) if format == "json" => Some((base, head.unwrap_or("HEAD"))),
@@ -72,13 +80,18 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     let display_root = match parsed.flag_string("root") {
         Some(path) if !path.is_empty() && !path.starts_with('-') => path,
         None if !parsed.flags().iter().any(|(name, _)| *name == "root") => ".",
-        _ => return Some(refuse("invalid root")),
+        _ => return early_refusal("invalid root"),
     };
     let Ok(root) = canonical_repository_path(Path::new(display_root)) else {
-        return Some(refuse("unsupported repository root"));
+        return early_refusal("unsupported repository root");
     };
-    let assessment = assess(&root).or_else(|_| {
-        assess_prior(&root).map(|(status, verified)| {
+    if profile == ReadProfile::Ordinary
+        && !super::index_typescript_status::ordinary_index_candidate(&root)
+    {
+        return None;
+    }
+    let assessment = assess_read(&root, profile).or_else(|_| {
+        assess_prior(&root, profile).map(|(status, verified)| {
             let verified = (status["verdict"] == "FRESH"
                 && status["canRunHighRiskControl"] == true)
                 .then_some(verified);
@@ -86,9 +99,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
         })
     });
     let Ok((status, verified)) = assessment else {
-        return Some(refuse(
-            "requires a verified clean legacy v1 TypeScript index",
-        ));
+        return early_refusal("requires a verified clean legacy v1 TypeScript index");
     };
     let Some(verified) = verified else {
         if endpoints.is_none() && status["reasons"] == json!(["REPOSITORY_NOT_INDEXED"]) {

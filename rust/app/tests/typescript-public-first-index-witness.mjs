@@ -159,16 +159,21 @@ function compare(actual, expected) {
   }
 }
 
+function compareRead(args, code) {
+  const before = inventory(fixture);
+  const reference = run([...bun,...args]);
+  assert.equal(reference.code,code,reference.err);
+  assert.deepEqual(inventory(fixture),before);
+  assert.deepEqual(run([native,...args,...(ordinary ? [] : [preview])]),reference);
+  assert.deepEqual(inventory(fixture),before);
+  return reference;
+}
+
 function reads(current) {
-  for (const [args,code] of [[ ["status","--json"],0 ],[ ["verify","diff","--format","json","--fail-on","none"],0 ],[ ["index-health","--json"],2 ]]) {
-    const before = inventory(fixture);
-    const reference = run([...bun,...args]);
-    assert.equal(reference.code,code,reference.err);
-    assert.deepEqual(inventory(fixture),before);
-    assert.deepEqual(run([native,...args,preview]),reference);
-    assert.deepEqual(inventory(fixture),before);
-    if (current.verification && args[0]==="verify") assert.deepEqual(JSON.parse(reference.out),current.verification);
-  }
+  compareRead(["status","--json"],0);
+  const verification = compareRead(["verify","diff","--format","json","--fail-on","none"],0);
+  compareRead(["index-health","--json"],2);
+  if (current.verification) assert.deepEqual(JSON.parse(verification.out),current.verification);
 }
 
 function context(record) {
@@ -343,6 +348,21 @@ exec ${shellQuote(git)} "$@"
     const actual = index([native,"index","--record"],true,false,true);
     compare(actual,expected);
     reads(actual);
+    compareRead(["status"],0);
+    compareRead(["index-health"],2);
+    compareRead(["index-health","--summary","--json"],2);
+    compareRead(["verify","diff","--strict"],0);
+
+    const recorded = readFileSync(verificationState);
+    writeFileSync(verificationState,"{");
+    const before = inventory(fixture);
+    for (const args of [["status","--json"],["index-health","--json"],["verify","diff","--json"]]) {
+      assert.deepEqual(run([native,...args]),{
+        code:2,out:"",err:"semctx: command or repository outside native preview scope\n",
+      });
+      assert.deepEqual(inventory(fixture),before);
+    }
+    writeFileSync(verificationState,recorded);
   }
   assert.equal(gitOutput(fixture,"status","--porcelain").toString(), "");
   for (const path of workspaces) assert.deepEqual(readdirSync(path), [], path);

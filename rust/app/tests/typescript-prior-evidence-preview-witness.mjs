@@ -5,8 +5,10 @@ import { copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirS
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
-const [binary] = process.argv.slice(2);
-assert(binary, "expected installed semctx binary path");
+const [binary, mode, ...extra] = process.argv.slice(2);
+const ordinary = mode === "--ordinary-read";
+assert(binary && extra.length === 0 && (ordinary || mode === undefined),
+  "expected installed semctx binary path [--ordinary-read]");
 const native = resolve(binary);
 const checkout = resolve(import.meta.dir, "../../..");
 const root = realpathSync(mkdtempSync(join(tmpdir(), "semctx-typescript-status-")));
@@ -100,7 +102,11 @@ try {
       assert.equal(reported.explanation[0].code,reason);
     }
     const defaultRoute=run([native,"status","--json","--root",fixture],root,{PATH:gitPath});
-    assert.notEqual(defaultRoute.code,0);
+    if (ordinary && reason !== "EVIDENCE_BASELINE_INVALID") {
+      assert.deepEqual(defaultRoute,status);
+    } else {
+      assert.notEqual(defaultRoute.code,0);
+    }
     assert.deepEqual(inventory(),before);
   }
 
@@ -126,7 +132,9 @@ try {
     assert.deepEqual(verify(...flags),expected,JSON.stringify(flags));
     assert.deepEqual(inventory(),before);
   }
-  assert.notEqual(run([native,"verify","diff","--json","--root",fixture],root,{PATH:gitPath}).code,0);
+  const defaultVerify=run([native,"verify","diff","--json","--root",fixture],root,{PATH:gitPath});
+  if (ordinary) assert.deepEqual(defaultVerify,reference("verify","diff","--json"));
+  else assert.notEqual(defaultVerify.code,0);
   const beforeRange=inventory();
   const expectedRange=reference("verify","diff","--json",...range);
   assert.equal(expectedRange.code,0,expectedRange.err);
@@ -161,6 +169,12 @@ try {
   const driftPath=mkdirSync(join(root,"Git with late baseline edit"),{recursive:true});
   const marker=join(driftPath,"observed-status-count");
   const shell=value=>"'"+value.replaceAll("'", `'"'"'`)+"'";
+  const replacement=join(fixture,".semctx/replacement-state");
+  const baselineInode=lstatSync(baseline,{bigint:true}).ino;
+  const lateChange=ordinary
+    ? `printf '%s' ${shell(genuine)} > ${shell(replacement)}
+       /bin/mv ${shell(replacement)} ${shell(baseline)}`
+    : `printf '%s' ${shell(changedBaseline)} > ${shell(baseline)}`;
   writeFileSync(join(driftPath,"git"),`#!/bin/sh
 for argument do
   if [ "$argument" = --porcelain=v2 ]; then
@@ -169,21 +183,25 @@ for argument do
     if [ -f ${shell(marker)} ]; then read -r count < ${shell(marker)}; fi
     count=$((count + 1))
     printf '%s\\n' "$count" > ${shell(marker)}
-    if [ "$count" -eq 4 ]; then printf '%s' ${shell(changedBaseline)} > ${shell(baseline)}; fi
+    if [ "$count" -eq 4 ]; then ${lateChange}; fi
     exit 0
   fi
 done
 exec ${shell(git)} "$@"
 `,{mode:0o700});
-  const unaffected=()=>inventory().filter(([path])=>path!==".semctx/verification-state.json");
+  const unaffected=()=>inventory().filter(([path])=>
+    path!==".semctx/verification-state.json" && (!ordinary || path!==".semctx"));
   const beforeLate=unaffected();
-  const late=run([native,"verify","diff","--legacy-typescript-index-preview","--json","--root",fixture],root,{PATH:driftPath});
+  const late=run([native,"verify","diff",...(ordinary ? [] : ["--legacy-typescript-index-preview"]),
+    "--json","--root",fixture],root,{PATH:driftPath});
   assert.equal(late.code,1,late.err);
   assert.equal(late.out,"");
   assert.match(late.err,/verified index inputs changed during evaluation/);
   assert.equal(readFileSync(marker,"utf8"),"4\n");
-  assert.equal(readFileSync(baseline,"utf8"),changedBaseline);
+  assert.equal(readFileSync(baseline,"utf8"),ordinary ? genuine : changedBaseline);
+  if (ordinary) assert.notEqual(lstatSync(baseline,{bigint:true}).ino,baselineInode);
   assert.deepEqual(unaffected(),beforeLate);
+  if (ordinary) writeFileSync(baseline,changedBaseline);
   const beforeAltered=inventory();
   const refused=preview("status");
   assert.equal(refused.code,2);
@@ -227,8 +245,10 @@ exec ${shell(git)} "$@"
   comparePrior("UNSEALED","EVIDENCE_BASELINE_INVALID");
   refusesVerify();
   refusesUnverifiedRange();
-  console.log("private verify: exact Bun JSON/text/strict and additive committed range with genuine immutable current v3; invalid range ref matched; late drift, default, replaced, foreign, stale, malformed and recording refused unchanged");
-  console.log("private explicit prior evidence: exact Bun current/stale/malformed status and index-health, altered verdict refused, ordinary default remains unavailable; no writes");
+  console.log("private verify: exact Bun JSON/text/strict and additive range; late drift, foreign, stale, malformed and recording refusals preserved");
+  console.log(ordinary
+    ? "ordinary prior evidence: exact current Bun status and verify; late same-byte v3 replacement refused without semctx writes"
+    : "private explicit prior evidence: exact Bun current/stale/malformed status and index-health; ordinary default remains unavailable");
 } finally {
   rmSync(root,{recursive:true,force:true});
 }

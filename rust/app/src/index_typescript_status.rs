@@ -22,13 +22,35 @@ use std::ffi::OsString;
 use std::io::ErrorKind;
 use std::path::Path;
 
-#[cfg(not(windows))]
-use super::index_read::legacy_typescript_index_health;
 use super::index_read::{
     canonical_recorded_time, render_status_text, status_report, status_warning, tool_version,
 };
+#[cfg(not(windows))]
+use super::index_read::{color_enabled, legacy_typescript_index_health, render_health_text};
 
 type Failure = Box<dyn std::error::Error>;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReadProfile {
+    Explicit,
+    Ordinary,
+}
+
+impl ReadProfile {
+    pub(crate) fn from_args(parsed: &semctx_cli_args::ParsedArgs<'_>) -> Option<Self> {
+        if parsed.flag_bool("legacy-typescript-index-preview") {
+            return Some(Self::Explicit);
+        }
+        (cfg!(all(
+            unix,
+            feature = "legacy-typescript-ordinary-record-preview"
+        )) && !parsed
+            .flags()
+            .iter()
+            .any(|(name, _)| *name == "legacy-typescript-index-preview"))
+        .then_some(Self::Ordinary)
+    }
+}
 
 pub(crate) fn run(args: &[OsString]) -> Option<(String, Option<String>, i32)> {
     let utf8 = args
@@ -47,9 +69,9 @@ pub(crate) fn run(args: &[OsString]) -> Option<(String, Option<String>, i32)> {
     if parsed.flag_bool("legacy-typescript-prior-preview") {
         return windows_prior_status(&parsed);
     }
+    let profile = ReadProfile::from_args(&parsed)?;
     let health_requested = *command == "index-health";
-    if !parsed.flag_bool("legacy-typescript-index-preview")
-        || !parsed.duplicate_flags().is_empty()
+    if !parsed.duplicate_flags().is_empty()
         || parsed.flags().iter().any(|(name, _)| match *name {
             "json" | "root" | "legacy-typescript-index-preview" => false,
             "summary" => !health_requested || !parsed.flag_bool("summary"),
@@ -58,8 +80,11 @@ pub(crate) fn run(args: &[OsString]) -> Option<(String, Option<String>, i32)> {
     {
         return None;
     }
-    if (health_requested && !parsed.flag_bool("json"))
-        || (cfg!(windows) && (health_requested || !parsed.flag_bool("json")))
+    let json = parsed.flag_bool("json");
+    if (health_requested
+        && !json
+        && (profile == ReadProfile::Explicit || parsed.flag_bool("summary")))
+        || (cfg!(windows) && (health_requested || !json))
     {
         return None;
     }
@@ -76,14 +101,20 @@ pub(crate) fn run(args: &[OsString]) -> Option<(String, Option<String>, i32)> {
     let anchor = semctx_legacy_ts_observe::WindowsStatusRoot::open(Path::new(root)).ok()?;
     #[cfg(windows)]
     let root = anchor.path().to_path_buf();
+    #[cfg(unix)]
+    if profile == ReadProfile::Ordinary && !ordinary_index_candidate(&root) {
+        return None;
+    }
     #[cfg(all(not(windows), feature = "native-only"))]
     let assessment = if missing_baseline(&root) {
-        assess(&root)
+        assess_read(&root, profile)
     } else {
-        assess_prior(&root).map(|(report, verified)| (report, Some(verified)))
+        assess_prior(&root, profile).map(|(report, verified)| (report, Some(verified)))
     };
-    #[cfg(any(windows, not(feature = "native-only")))]
+    #[cfg(windows)]
     let assessment = assess(&root);
+    #[cfg(all(not(windows), not(feature = "native-only")))]
+    let assessment = assess_read(&root, profile);
     let assessed = assessment.ok()?;
     #[cfg(windows)]
     let (report, _) = assessed;
@@ -104,8 +135,10 @@ pub(crate) fn run(args: &[OsString]) -> Option<(String, Option<String>, i32)> {
         let output = if parsed.flag_bool("summary") {
             let projected = project_index_health_data(health, json!({})).ok()?;
             canonical_json(projected.get("report")?).ok()?
-        } else {
+        } else if json {
             serde_json::to_string_pretty(&health).ok()?
+        } else {
+            render_health_text(&health, color_enabled())?
         };
         return Some((output, None, exit));
     }
@@ -114,7 +147,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<(String, Option<String>, i32)> {
     } else {
         3
     };
-    let output = if parsed.flag_bool("json") {
+    let output = if json {
         canonical_json(&report).ok()?
     } else {
         render_status_text(&report)?
@@ -137,6 +170,7 @@ fn missing_baseline(root: &Path) -> bool {
         .is_err_and(|error| error.kind() == ErrorKind::NotFound)
 }
 
+#[cfg(feature = "native-only")]
 fn baseline_matches(root: &Path, baseline: Option<&[u8]>) -> bool {
     match baseline {
         None => missing_baseline(root),
@@ -229,6 +263,170 @@ fn disk_capture(snapshot: IndexHealthSnapshot) -> Result<DiskCapture, Failure> {
     })
 }
 
+#[cfg(unix)]
+pub(crate) fn ordinary_index_candidate(root: &Path) -> bool {
+    if verified_config(root).is_err() {
+        return false;
+    }
+    semctx_index_snapshot::read_immutable_checkpointed_index(root, |index| {
+        let plane: String = index.query_row(
+            "SELECT value FROM meta WHERE key = 'plane_a_index_snapshot_v1'",
+            [],
+            |row| row.get(0),
+        )?;
+        Ok(has_selected_typescript(&serde_json::from_str(&plane)?))
+    })
+    .unwrap_or(false)
+}
+
+fn has_selected_typescript(plane: &Value) -> bool {
+    plane["sidecar"]["discoveryLedger"]
+        .as_array()
+        .is_some_and(|entries| {
+            entries.iter().any(|entry| {
+                entry["selectionDecision"] == "selected"
+                    && entry["scope"]["language"] == "typescript"
+            })
+        })
+}
+
+#[cfg(unix)]
+struct OrdinaryGeneration {
+    database: std::fs::File,
+    metadata: std::collections::BTreeMap<String, String>,
+    facts: String,
+}
+
+#[cfg(unix)]
+impl OrdinaryGeneration {
+    fn capture(root: &Path) -> Result<(Self, DiskCapture), Failure> {
+        use rustix::fs::{Mode, OFlags, open};
+        let database = std::fs::File::from(open(
+            root.join(".semctx/semctx.db"),
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            Mode::empty(),
+        )?);
+        let (metadata, raw) = Self::read(root, &database)?;
+        expect(
+            metadata.len() == 10,
+            "requires ten TypeScript index metadata values",
+        )?;
+        let facts = Self::facts(&raw)?;
+        let disk = disk_from_generation(&metadata, raw)?;
+        Ok((
+            Self {
+                database,
+                metadata,
+                facts,
+            },
+            disk,
+        ))
+    }
+
+    fn read(
+        root: &Path,
+        database: &std::fs::File,
+    ) -> Result<
+        (
+            std::collections::BTreeMap<String, String>,
+            semctx_index_write::IndexRows,
+        ),
+        Failure,
+    > {
+        use std::os::unix::fs::MetadataExt;
+        let path = root.join(".semctx/semctx.db");
+        let matches = || -> Result<(), Failure> {
+            let held = database.metadata()?;
+            let entry = std::fs::symlink_metadata(&path)?;
+            expect(
+                held.is_file()
+                    && entry.is_file()
+                    && (held.dev(), held.ino()) == (entry.dev(), entry.ino()),
+                "the verified TypeScript database was replaced",
+            )
+        };
+        matches()?;
+        let snapshot = semctx_index_snapshot::read_immutable_checkpointed_index(
+            root,
+            semctx_index_write::read_checkpointed_generation,
+        )?;
+        matches()?;
+        Ok(snapshot)
+    }
+
+    fn facts(raw: &semctx_index_write::IndexRows) -> Result<String, Failure> {
+        Ok(digest_canonical(&json!([
+            raw.nodes,
+            raw.edges,
+            raw.evidence,
+            raw.claims
+        ]))?)
+    }
+
+    fn revalidate(&self, root: &Path) -> Result<(), Failure> {
+        let (metadata, raw) = Self::read(root, &self.database)?;
+        expect(
+            metadata == self.metadata && Self::facts(&raw)? == self.facts,
+            "the verified TypeScript generation changed during the read",
+        )
+    }
+
+    fn validate_meta(&self, disk: &DiskCapture, indexed: &IndexedInputs) -> Result<(), Failure> {
+        let values = [
+            ("indexed_at", indexed.captured_at.clone()),
+            ("indexed_commit", indexed.inputs.head_commit.clone()),
+            ("indexed_repository_graph_hash", disk.graph_hash.clone()),
+            (
+                "schema_version",
+                semctx_index_write::SCHEMA_VERSION.to_owned(),
+            ),
+            (
+                "node_count",
+                disk.rows["graph"]["nodes"]
+                    .as_array()
+                    .ok_or("missing nodes")?
+                    .len()
+                    .to_string(),
+            ),
+            (
+                "edge_count",
+                disk.rows["graph"]["edges"]
+                    .as_array()
+                    .ok_or("missing edges")?
+                    .len()
+                    .to_string(),
+            ),
+        ];
+        expect(
+            values
+                .iter()
+                .all(|(key, value)| self.metadata.get(*key) == Some(value)),
+            "TypeScript metadata differs from the verified generation",
+        )
+    }
+}
+
+#[cfg(unix)]
+fn disk_from_generation(
+    metadata: &std::collections::BTreeMap<String, String>,
+    raw: semctx_index_write::IndexRows,
+) -> Result<DiskCapture, Failure> {
+    disk_capture(IndexHealthSnapshot {
+        plane_a_index_snapshot: metadata.get("plane_a_index_snapshot_v1").cloned(),
+        control_index_snapshot: metadata.get("control_index_snapshot_v1").cloned(),
+        unresolved_reference_index: metadata
+            .get("plane_a_unresolved_reference_index_v1")
+            .cloned(),
+        observed_hunk_index: metadata.get("control_observed_hunks_v1").cloned(),
+        attestation_index: metadata.get("control_attestation_index_v1").cloned(),
+        schema_version: metadata.get("schema_version").cloned(),
+        nodes: raw.nodes,
+        edges: raw.edges,
+        evidence: raw.evidence,
+        claims: raw.claims,
+    })
+}
+
 fn clean_git(root: &Path) -> Result<(Value, Vec<u8>, Vec<u8>), Failure> {
     let git = capture_clean_git_state(root)?;
     let observe = |args: &[&str]| -> Result<Vec<u8>, Failure> {
@@ -302,17 +500,65 @@ fn assessment_has_bound_source(
     }
 }
 
+enum ReadBaseline {
+    Absent,
+    #[cfg(feature = "native-only")]
+    LegacyBytes(Vec<u8>),
+    #[cfg(all(unix, feature = "native-only"))]
+    Held(semctx_verification_state_native::PriorBaseline),
+}
+
+impl ReadBaseline {
+    fn matches(&self, root: &Path) -> bool {
+        match self {
+            Self::Absent => missing_baseline(root),
+            #[cfg(feature = "native-only")]
+            Self::LegacyBytes(bytes) => baseline_matches(root, Some(bytes)),
+            #[cfg(all(unix, feature = "native-only"))]
+            Self::Held(prior) => prior.revalidate(root).is_ok(),
+        }
+    }
+
+    #[cfg(all(not(windows), feature = "native-only"))]
+    fn bytes(&self) -> Option<&[u8]> {
+        match self {
+            Self::Absent => None,
+            Self::LegacyBytes(bytes) => Some(bytes),
+            #[cfg(unix)]
+            Self::Held(prior) => Some(prior.bytes()),
+        }
+    }
+}
+
 struct ReadObservation {
     captured_at: String,
     source_digest: [u8; 32],
     config_source: String,
     git: (Value, Vec<u8>, Vec<u8>),
     semantic_hash: String,
-    baseline: Option<Vec<u8>>,
+    baseline: ReadBaseline,
+    #[cfg(unix)]
+    ordinary_generation: Option<OrdinaryGeneration>,
 }
 
 impl ReadObservation {
     fn revalidate(&self, root: &Path, disk: Option<&DiskCapture>) -> Result<(), Failure> {
+        #[cfg(unix)]
+        if let Some(generation) = &self.ordinary_generation {
+            expect(
+                source_digest(root, &self.captured_at)? == self.source_digest
+                    && clean_git(root)? == self.git
+                    && observe_empty_model(root).map_err(|error| format!("{error:?}"))?
+                        == self.semantic_hash
+                    && verified_config_source(root)? == self.config_source,
+                "preview state changed during read",
+            )?;
+            generation.revalidate(root)?;
+            return expect(
+                self.baseline.matches(root),
+                "recorded checkpoint changed during read",
+            );
+        }
         expect(
             source_digest(root, &self.captured_at)? == self.source_digest
                 && clean_git(root)? == self.git
@@ -325,7 +571,7 @@ impl ReadObservation {
                     }
                     None => true,
                 }
-                && baseline_matches(root, self.baseline.as_deref())
+                && self.baseline.matches(root)
                 && observe_empty_model(root).map_err(|error| format!("{error:?}"))?
                     == self.semantic_hash
                 && verified_config_source(root)? == self.config_source,
@@ -371,39 +617,34 @@ impl VerifiedIndex {
     }
 }
 
+#[cfg(windows)]
 pub(crate) fn assess(root: &Path) -> Result<(Value, Option<VerifiedIndex>), Failure> {
-    assess_with_baseline(root, None)
+    assess_read(root, ReadProfile::Explicit)
 }
 
-fn assess_with_baseline(
+pub(crate) fn assess_read(
     root: &Path,
-    baseline: Option<&[u8]>,
+    profile: ReadProfile,
 ) -> Result<(Value, Option<VerifiedIndex>), Failure> {
-    expect(
-        baseline_matches(root, baseline),
-        "verification baseline outside preview scope",
-    )?;
+    assess_with_baseline(root, ReadBaseline::Absent, profile)
+}
+
+fn read_explicit_disk(root: &Path) -> Result<Result<DiskCapture, Value>, Failure> {
     let snapshot = match read_checkpointed_index_health_snapshot(root) {
         Ok(snapshot) => snapshot,
         Err(ReadinessError::RepoNotIndexed) => {
-            return Ok((
-                unsealed(
-                    "REPOSITORY_NOT_INDEXED",
-                    "the repository has a configuration but no index",
-                    "semctx index --record",
-                ),
-                None,
-            ));
+            return Ok(Err(unsealed(
+                "REPOSITORY_NOT_INDEXED",
+                "the repository has a configuration but no index",
+                "semctx index --record",
+            )));
         }
         Err(ReadinessError::ConfigNotFound) => {
-            return Ok((
-                unsealed(
-                    "REPOSITORY_NOT_INITIALIZED",
-                    "no .semctx/config.json: the repository was never set up",
-                    "semctx setup",
-                ),
-                None,
-            ));
+            return Ok(Err(unsealed(
+                "REPOSITORY_NOT_INITIALIZED",
+                "no .semctx/config.json: the repository was never set up",
+                "semctx setup",
+            )));
         }
         Err(error) => return Err(format!("{error:?}").into()),
     };
@@ -412,9 +653,42 @@ fn assess_with_baseline(
         .as_ref()
         .is_some_and(|raw| serde_json::from_str::<Value>(raw).is_err())
     {
-        return Ok((invalid_snapshot(), None));
+        return Ok(Err(invalid_snapshot()));
     }
-    let disk = disk_capture(snapshot)?;
+    Ok(Ok(disk_capture(snapshot)?))
+}
+
+fn assess_with_baseline(
+    root: &Path,
+    baseline: ReadBaseline,
+    profile: ReadProfile,
+) -> Result<(Value, Option<VerifiedIndex>), Failure> {
+    expect(
+        baseline.matches(root),
+        "verification baseline outside preview scope",
+    )?;
+    #[cfg(unix)]
+    let (disk, ordinary_generation) = match profile {
+        ReadProfile::Ordinary => {
+            let (generation, disk) = OrdinaryGeneration::capture(root)?;
+            (disk, Some(generation))
+        }
+        ReadProfile::Explicit => match read_explicit_disk(root)? {
+            Ok(disk) => (disk, None),
+            Err(status) => return Ok((status, None)),
+        },
+    };
+    #[cfg(windows)]
+    let disk = match read_explicit_disk(root)? {
+        Ok(disk) => disk,
+        Err(status) => return Ok((status, None)),
+    };
+    if profile == ReadProfile::Ordinary {
+        expect(
+            has_selected_typescript(&disk.plane),
+            "missing selected TypeScript in the indexed generation",
+        )?;
+    }
     let indexed: IndexedInputs = serde_json::from_value(disk.control.clone())?;
     expect(
         indexed.schema_version == 2
@@ -423,6 +697,10 @@ fn assess_with_baseline(
             && disk.schema == indexed.inputs.store_schema_version,
         "unsupported indexed metadata",
     )?;
+    #[cfg(unix)]
+    if let Some(generation) = &ordinary_generation {
+        generation.validate_meta(&disk, &indexed)?;
+    }
     let root_text = root.to_str().ok_or("non-UTF8 root")?;
     #[cfg(windows)]
     let root_text = root_text.replace('\\', "/");
@@ -448,7 +726,14 @@ fn assess_with_baseline(
     )?;
     let git = clean_git(root)?;
     let config_source = verified_config_source(root)?;
-    let observed = observe(root, Request::SnapshotAt(&indexed.captured_at))?;
+    #[cfg(unix)]
+    let request = match profile {
+        ReadProfile::Explicit => Request::SnapshotAt(&indexed.captured_at),
+        ReadProfile::Ordinary => Request::OrdinarySnapshotAt(&indexed.captured_at),
+    };
+    #[cfg(windows)]
+    let request = Request::SnapshotAt(&indexed.captured_at);
+    let observed = observe(root, request)?;
     let captured: Value = serde_json::from_str(&observed.json)?;
     expect(
         captured["toolVersion"] == version
@@ -506,13 +791,27 @@ fn assess_with_baseline(
     })
     .map_err(|error| format!("{error:?}"))?;
     let status = status_report(seal)?;
+    if profile == ReadProfile::Ordinary {
+        expect(
+            status["verdict"] == "FRESH",
+            "ordinary TypeScript read requires the current indexed generation",
+        )?;
+    }
     assessment_has_bound_source(&disk, &status, &captured)?;
+    if profile == ReadProfile::Ordinary {
+        expect(
+            status["verdict"] == "FRESH",
+            "ordinary TypeScript read requires the current indexed generation",
+        )?;
+    }
     let observation = ReadObservation {
         captured_at: time,
         source_digest: observed.source_digest,
         config_source,
         git,
-        baseline: baseline.map(<[u8]>::to_vec),
+        baseline,
+        #[cfg(unix)]
+        ordinary_generation,
         semantic_hash: status["freshnessSeal"]["semanticModelHash"]
             .as_str()
             .ok_or("semantic model hash absent")?
@@ -566,7 +865,12 @@ fn windows_prior_status(
     }
     let root = anchor.path();
     let prior = semctx_verification_state_native::capture_baseline(root).ok()?;
-    let (fresh, verified) = assess_with_baseline(root, Some(prior.bytes())).ok()?;
+    let (fresh, verified) = assess_with_baseline(
+        root,
+        ReadBaseline::LegacyBytes(prior.bytes().to_vec()),
+        ReadProfile::Explicit,
+    )
+    .ok()?;
     let verified = verified.filter(|_| fresh["canRunHighRiskControl"] == true)?;
     require_current_prior(root, &fresh, &verified, prior.bytes()).ok()?;
     let output = canonical_json(&fresh).ok()?;
@@ -628,7 +932,11 @@ pub(crate) fn assess_replacement(
     prior: &semctx_verification_state_native::PriorBaseline,
     generation: &semctx_index_write::IndexGeneration,
 ) -> Result<VerifiedIndex, Failure> {
-    let (fresh, verified) = assess_with_baseline(root, Some(prior.bytes()))?;
+    let (fresh, verified) = assess_with_baseline(
+        root,
+        ReadBaseline::LegacyBytes(prior.bytes().to_vec()),
+        ReadProfile::Explicit,
+    )?;
     let verified = verified
         .filter(|_| fresh["canRunHighRiskControl"] == true)
         .ok_or("requires a fresh independently verified legacy TypeScript index")?;
@@ -644,20 +952,7 @@ pub(crate) fn assess_replacement(
             && scalar("indexed_repository_graph_hash") == seal["repositoryGraphHash"].as_str()
             && scalar("node_count") == Some(raw.nodes.len().to_string().as_str())
             && scalar("edge_count") == Some(raw.edges.len().to_string().as_str())
-            && disk_capture(IndexHealthSnapshot {
-                plane_a_index_snapshot: metadata.get("plane_a_index_snapshot_v1").cloned(),
-                control_index_snapshot: metadata.get("control_index_snapshot_v1").cloned(),
-                unresolved_reference_index: metadata
-                    .get("plane_a_unresolved_reference_index_v1")
-                    .cloned(),
-                observed_hunk_index: metadata.get("control_observed_hunks_v1").cloned(),
-                attestation_index: metadata.get("control_attestation_index_v1").cloned(),
-                schema_version: metadata.get("schema_version").cloned(),
-                nodes: raw.nodes,
-                edges: raw.edges,
-                evidence: raw.evidence,
-                claims: raw.claims,
-            })? == verified.disk,
+            && disk_from_generation(metadata, raw)? == verified.disk,
         "replacement generation differs from verified legacy TypeScript index",
     )?;
     verified.revalidate(root)?;
@@ -666,34 +961,46 @@ pub(crate) fn assess_replacement(
 }
 
 #[cfg(all(not(windows), feature = "native-only"))]
-pub(crate) fn assess_prior(root: &Path) -> Result<(Value, VerifiedIndex), Failure> {
+pub(crate) fn assess_prior(
+    root: &Path,
+    profile: ReadProfile,
+) -> Result<(Value, VerifiedIndex), Failure> {
     use semctx_verification_state_native::capture_baseline;
 
-    let bytes = match capture_baseline(root) {
-        Ok(prior) => prior.bytes().to_vec(),
-        Err(_) if reads_truncated_baseline(root)? => b"{".to_vec(),
+    let baseline = match capture_baseline(root) {
+        #[cfg(unix)]
+        Ok(prior) if profile == ReadProfile::Ordinary => ReadBaseline::Held(prior),
+        Ok(prior) => ReadBaseline::LegacyBytes(prior.bytes().to_vec()),
+        Err(_) if profile == ReadProfile::Explicit && reads_truncated_baseline(root)? => {
+            ReadBaseline::LegacyBytes(b"{".to_vec())
+        }
         Err(error) => return Err(error.into()),
     };
-    let (fresh, verified) = assess_with_baseline(root, Some(&bytes))?;
+    let (fresh, verified) = assess_with_baseline(root, baseline, profile)?;
     let verified =
         verified.ok_or("requires a fresh independently verified legacy TypeScript index")?;
+    let bytes = verified
+        .observation
+        .baseline
+        .bytes()
+        .ok_or("missing recorded checkpoint")?;
     let (git, _, _) = &verified.observation.git;
     let status = if bytes == b"{" {
         invalid_baseline_status()
     } else {
-        let baseline: Value = serde_json::from_slice(&bytes)?;
+        let baseline: Value = serde_json::from_slice(bytes)?;
         if baseline["contentStateHash"] != git["contentStateHash"]
             || baseline["repositoryStateHash"] != git["repositoryStateHash"]
         {
             super::index_read::stale_baseline_status()
         } else {
-            require_current_prior(root, &fresh, &verified, &bytes)?;
+            require_current_prior(root, &fresh, &verified, bytes)?;
             fresh
         }
     };
     verified.revalidate(root)?;
     expect(
-        baseline_matches(root, Some(&bytes)),
+        verified.observation.baseline.matches(root),
         "prior evidence changed before reporting",
     )?;
     Ok((status, verified))

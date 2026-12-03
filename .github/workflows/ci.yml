@@ -603,7 +603,7 @@ jobs:
           bun rust/app/tests/typescript-first-record-witness.mjs "$native" --minified-config
           bun rust/app/tests/typescript-verify-preview-witness.mjs "$native"
           bun rust/app/tests/typescript-verify-range-preview-witness.mjs "$native"
-          bun rust/app/tests/typescript-prior-evidence-preview-witness.mjs "$native"
+          bun rust/app/tests/typescript-prior-evidence-preview-witness.mjs "$native" --ordinary-read
           fixture="$RUNNER_TEMP/semctx-public-sort-array-objects"
           head=03eb2100fc59b8f6e57c7e8f205a19a0634a3708
           tree=0d6294653ea793f5d1e047f56ed0e62ded0e80a5

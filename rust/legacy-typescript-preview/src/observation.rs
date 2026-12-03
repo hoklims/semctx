@@ -72,6 +72,8 @@ pub fn source_digest(root: &Path, timestamp: &str) -> Result<[u8; 32], Box<dyn s
 
 pub enum Request<'a> {
     SnapshotAt(&'a str),
+    #[cfg(unix)]
+    OrdinarySnapshotAt(&'a str),
     PublicationAt(&'a str),
     #[cfg(unix)]
     OrdinaryPublicationAt(&'a str),
@@ -91,6 +93,8 @@ pub fn observe(
 ) -> Result<Observation, Box<dyn std::error::Error>> {
     let (timestamp, system_witness, captured_evaluation, publication_rows) = match request {
         Request::SnapshotAt(time) => (time, false, false, false),
+        #[cfg(unix)]
+        Request::OrdinarySnapshotAt(time) => (time, false, false, false),
         Request::PublicationAt(time) => (time, false, false, true),
         #[cfg(unix)]
         Request::OrdinaryPublicationAt(time) => (time, false, false, true),
@@ -102,6 +106,10 @@ pub fn observe(
     if matches!(request, Request::OrdinaryPublicationAt(_)) && !ordinary_record_input(root, &input)
     {
         return Err("tracked TypeScript publication inputs changed after route selection".into());
+    }
+    #[cfg(unix)]
+    if matches!(request, Request::OrdinarySnapshotAt(_)) && !ordinary_record_input(root, &input) {
+        return Err("unsupported ordinary TypeScript read inputs".into());
     }
     let capture = serde_json::to_string(&input)?;
     let source_digest = Sha256::digest(capture.as_bytes()).into();
