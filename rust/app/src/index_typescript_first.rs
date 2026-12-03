@@ -35,9 +35,12 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     if parsed.positionals() != ["index"] || !parsed.flag_bool("legacy-typescript-index-preview") {
         return None;
     }
-    let record = cfg!(all(
-        windows,
-        feature = "legacy-typescript-windows-verify-preview"
+    let record = cfg!(any(
+        unix,
+        all(
+            windows,
+            feature = "legacy-typescript-windows-verify-preview"
+        )
     )) && parsed.flag_bool("legacy-typescript-record-preview")
         && parsed.flag_bool("record");
     let valid_options = parsed.flag_bool("json")
@@ -82,7 +85,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
         return Some(refuse("requires an ordinary initialized workspace"));
     };
     #[cfg(unix)]
-    let result = publish(&anchor, anchor.root_path(), requested_root);
+    let result = publish(&anchor, anchor.root_path(), requested_root, record);
     #[cfg(windows)]
     let result = publish(&anchor, configuration.path(), record);
     match result {
@@ -90,7 +93,10 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
             println!("{report}");
             Some(exit)
         }
-        #[cfg(all(windows, feature = "legacy-typescript-windows-verify-preview"))]
+        #[cfg(any(
+            unix,
+            all(windows, feature = "legacy-typescript-windows-verify-preview")
+        ))]
         Ok(PublicationOutcome::Rebuilt(message)) => {
             Some(super::index_record::Outcome::Rebuilt(message).write())
         }
@@ -111,7 +117,10 @@ fn refuse(message: &str) -> i32 {
 
 enum PublicationOutcome {
     Indexed(String, i32),
-    #[cfg(all(windows, feature = "legacy-typescript-windows-verify-preview"))]
+    #[cfg(any(
+        unix,
+        all(windows, feature = "legacy-typescript-windows-verify-preview")
+    ))]
     Rebuilt(String),
     #[cfg(unix)]
     TruncatedConfig(String),
@@ -196,7 +205,7 @@ fn publish(
     anchor: &FirstIndexWorkspace,
     root: &Path,
     #[cfg(unix)] requested_root: Option<&Path>,
-    #[cfg(windows)] _record: bool,
+    _record: bool,
 ) -> Result<PublicationOutcome, Box<dyn Error>> {
     layout(root, None, false)?;
     #[cfg(unix)]
@@ -227,10 +236,22 @@ fn publish(
         }
         layout(root, Some(staging), false)
     })?;
-    #[cfg(all(windows, feature = "legacy-typescript-windows-verify-preview"))]
+    #[cfg(any(
+        unix,
+        all(windows, feature = "legacy-typescript-windows-verify-preview")
+    ))]
     if _record {
         return Ok(
-            match record(&snapshot, root, &before, observed.1, &at, report) {
+            match record(
+                #[cfg(unix)]
+                anchor,
+                &snapshot,
+                root,
+                &before,
+                observed.1,
+                &at,
+                report,
+            ) {
                 Ok((output, exit)) => PublicationOutcome::Indexed(output, exit),
                 Err(error) => PublicationOutcome::Rebuilt(error.to_string()),
             },
@@ -239,8 +260,12 @@ fn publish(
     Ok(PublicationOutcome::Indexed(output, 0))
 }
 
-#[cfg(all(windows, feature = "legacy-typescript-windows-verify-preview"))]
+#[cfg(any(
+    unix,
+    all(windows, feature = "legacy-typescript-windows-verify-preview")
+))]
 fn record(
+    #[cfg(unix)] workspace: &FirstIndexWorkspace,
     snapshot: &IndexSnapshot,
     root: &Path,
     before: &(Value, Vec<u8>),
@@ -248,19 +273,24 @@ fn record(
     at: &str,
     mut report: Value,
 ) -> Result<(String, i32), Box<dyn Error>> {
-    use semctx_legacy_ts_observe::{
-        WindowsStatusRoot,
-        observation::{source_digest, verified_config},
-    };
+    #[cfg(windows)]
+    use semctx_legacy_ts_observe::WindowsStatusRoot;
+    use semctx_legacy_ts_observe::observation::{source_digest, verified_config};
+
+    #[cfg(unix)]
+    workspace.current_workspace()?;
 
     let git = capture_clean_git(root)?;
     if &git != before {
         return Err("the rebuilt index inputs changed during recovery verification".into());
     }
+    #[cfg(windows)]
     let anchor = WindowsStatusRoot::open(root)?;
+    #[cfg(windows)]
     if !anchor.has_database() {
         return Err("the rebuilt index is no longer available".into());
     }
+    #[cfg(windows)]
     let root = anchor.path();
     layout(root, None, true)?;
     if source_digest(root, at)? != source {
@@ -297,7 +327,7 @@ fn record(
     });
     report["verification"] = json!({ "recorded": true, "report": verification });
     let output = serde_json::to_string_pretty(&report)?;
-    semctx_verification_state_native::publish_first_if(root, &input.to_string(), |staging| {
+    let validate_publication = |staging: &Path| {
         let validate = || -> Result<(), Box<dyn Error>> {
             if capture_clean_git(root)? != git || source_digest(root, at)? != source {
                 return Err("the rebuilt index inputs changed during recovery verification".into());
@@ -308,14 +338,32 @@ fn record(
             {
                 return Err("the analyzed index changed during recovery verification".into());
             }
-            layout(root, Some(staging), true)
+            layout(root, Some(staging), true)?;
+            #[cfg(unix)]
+            workspace.current_workspace()?;
+            Ok(())
         };
         validate().map_err(|error| std::io::Error::other(error.to_string()))
-    })?;
+    };
+    #[cfg(unix)]
+    semctx_verification_state_native::publish_first_in_workspace_with_stage_if(
+        workspace.current_workspace()?,
+        &input.to_string(),
+        |staging| validate_publication(Path::new(staging)),
+    )?;
+    #[cfg(windows)]
+    semctx_verification_state_native::publish_first_if(
+        root,
+        &input.to_string(),
+        validate_publication,
+    )?;
     Ok((output, exit))
 }
 
-#[cfg(all(windows, feature = "legacy-typescript-windows-verify-preview"))]
+#[cfg(any(
+    unix,
+    all(windows, feature = "legacy-typescript-windows-verify-preview")
+))]
 fn persisted_record_rows(
     root: &Path,
     expected_metadata: &std::collections::BTreeMap<String, String>,

@@ -556,6 +556,7 @@ jobs:
           (cd "$installed" && npm ci --offline --ignore-scripts --no-audit --no-fund)
           bun rust/app/tests/typescript-status-preview-witness.mjs "$installed/node_modules/semctx-private-legacy-typescript-status/semctx"
           bun rust/app/tests/typescript-first-index-witness.mjs "$installed/node_modules/semctx-private-legacy-typescript-status/semctx"
+          bun rust/app/tests/typescript-first-record-witness.mjs "$installed/node_modules/semctx-private-legacy-typescript-status/semctx"
           bun rust/app/tests/typescript-verify-preview-witness.mjs "$installed/node_modules/semctx-private-legacy-typescript-status/semctx"
           bun rust/app/tests/typescript-verify-range-preview-witness.mjs "$installed/node_modules/semctx-private-legacy-typescript-status/semctx"
           bun rust/app/tests/typescript-prior-evidence-preview-witness.mjs "$installed/node_modules/semctx-private-legacy-typescript-status/semctx"

@@ -174,7 +174,7 @@ pub fn publish_first(root: &std::path::Path, input: &str) -> io::Result<()> {
     let directory = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW;
     let root = open(root, directory, Mode::empty())?;
     let workspace = openat(&root, ".semctx", directory, Mode::empty())?;
-    publish_first_bytes_in_workspace(workspace.as_fd(), &bytes, || Ok(()))?.cleanup
+    publish_first_bytes_in_workspace(workspace.as_fd(), &bytes, |_| Ok(()))?.cleanup
 }
 
 #[cfg(unix)]
@@ -190,6 +190,15 @@ pub fn publish_first_in_workspace_if(
     workspace: std::os::fd::BorrowedFd<'_>,
     input: &str,
     validate: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
+    publish_first_in_workspace_with_stage_if(workspace, input, |_| validate())
+}
+
+#[cfg(unix)]
+pub fn publish_first_in_workspace_with_stage_if(
+    workspace: std::os::fd::BorrowedFd<'_>,
+    input: &str,
+    validate: impl FnOnce(&std::ffi::OsStr) -> io::Result<()>,
 ) -> io::Result<()> {
     let bytes = verification_state_bytes(input)?;
     let published = publish_first_bytes_in_workspace(workspace, &bytes, validate)?;
@@ -208,7 +217,7 @@ struct FirstPublication {
 fn publish_first_bytes_in_workspace(
     workspace: std::os::fd::BorrowedFd<'_>,
     bytes: &[u8],
-    validate: impl FnOnce() -> io::Result<()>,
+    validate: impl FnOnce(&std::ffi::OsStr) -> io::Result<()>,
 ) -> io::Result<FirstPublication> {
     use rustix::fs::{AtFlags, Mode, OFlags, linkat, openat, unlinkat};
     use std::io::Write;
@@ -225,7 +234,7 @@ fn publish_first_bytes_in_workspace(
         let mut file = std::fs::File::from(descriptor);
         file.write_all(bytes)?;
         drop(file);
-        validate()?;
+        validate(std::ffi::OsStr::new(&temporary))?;
         linkat(
             workspace,
             temporary.as_str(),
