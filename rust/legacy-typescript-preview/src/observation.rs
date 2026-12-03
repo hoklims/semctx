@@ -14,12 +14,56 @@ pub fn verified_config_source(root: &Path) -> Result<String, Box<dyn std::error:
     capture::verified_config(root).map(|(_, source)| source)
 }
 
-fn retain_sources(root: &Path, timestamp: &str) -> Result<String, Box<dyn std::error::Error>> {
+fn captured_input(
+    root: &Path,
+    timestamp: &str,
+) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     capture::observe(
         root,
         timestamp,
         include_bytes!(concat!(env!("OUT_DIR"), "/sdk.json")),
     )
+}
+
+fn retain_sources(root: &Path, timestamp: &str) -> Result<String, Box<dyn std::error::Error>> {
+    Ok(serde_json::to_string(&captured_input(root, timestamp)?)?)
+}
+
+#[cfg(unix)]
+pub fn matches_ordinary_record(root: &Path) -> bool {
+    captured_input(root, "").is_ok_and(|input| ordinary_record_input(root, &input))
+}
+
+#[cfg(unix)]
+fn ordinary_record_input(root: &Path, input: &serde_json::Value) -> bool {
+    let config_path = root.join(".semctx/config.json");
+    let Some(config) = config_path
+        .to_str()
+        .and_then(|path| input["fixtureReads"][path].as_str())
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok())
+    else {
+        return false;
+    };
+    let Some(excludes) = config["exclude"].as_array() else {
+        return false;
+    };
+    input["files"].as_array().is_some_and(|files| {
+        files
+            .iter()
+            .filter_map(|file| file["relPath"].as_str())
+            .any(|path| {
+                path.strip_prefix("src/").is_some_and(|name| {
+                    name.ends_with(".ts")
+                        && !name.ends_with(".d.ts")
+                        && !name.contains('/')
+                        && excludes.iter().all(|pattern| {
+                            pattern
+                                .as_str()
+                                .is_some_and(|pattern| !path.contains(pattern))
+                        })
+                })
+            })
+    })
 }
 
 pub fn source_digest(root: &Path, timestamp: &str) -> Result<[u8; 32], Box<dyn std::error::Error>> {
@@ -29,6 +73,8 @@ pub fn source_digest(root: &Path, timestamp: &str) -> Result<[u8; 32], Box<dyn s
 pub enum Request<'a> {
     SnapshotAt(&'a str),
     PublicationAt(&'a str),
+    #[cfg(unix)]
+    OrdinaryPublicationAt(&'a str),
     CompilerSystemAt(&'a str),
     CapturedEvaluation,
 }
@@ -46,10 +92,18 @@ pub fn observe(
     let (timestamp, system_witness, captured_evaluation, publication_rows) = match request {
         Request::SnapshotAt(time) => (time, false, false, false),
         Request::PublicationAt(time) => (time, false, false, true),
+        #[cfg(unix)]
+        Request::OrdinaryPublicationAt(time) => (time, false, false, true),
         Request::CompilerSystemAt(time) => (time, true, false, false),
         Request::CapturedEvaluation => ("", false, true, false),
     };
-    let capture = retain_sources(root, timestamp)?;
+    let input = captured_input(root, timestamp)?;
+    #[cfg(unix)]
+    if matches!(request, Request::OrdinaryPublicationAt(_)) && !ordinary_record_input(root, &input)
+    {
+        return Err("tracked TypeScript publication inputs changed after route selection".into());
+    }
+    let capture = serde_json::to_string(&input)?;
     let source_digest = Sha256::digest(capture.as_bytes()).into();
     let runtime = Runtime::new()?;
     runtime.set_memory_limit(192 * 1024 * 1024);

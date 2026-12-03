@@ -590,19 +590,20 @@ jobs:
           cargo fetch --locked --target "$(rustc -Vv | sed -n 's/^host: //p')" --manifest-path rust/app/Cargo.toml
           preview="$RUNNER_TEMP/semctx-legacy-typescript-preview"
           installed="$RUNNER_TEMP/semctx-legacy-typescript-installed"
-          bun scripts/build-legacy-typescript-preview.ts "$GITHUB_WORKSPACE" "$preview" --status-app-preview
+          bun scripts/build-legacy-typescript-preview.ts "$GITHUB_WORKSPACE" "$preview" --ordinary-record-app-preview
           mkdir "$installed"
           npm pack --offline --ignore-scripts --json --pack-destination "$installed" "$preview" > "$installed/npm-pack.json"
-          bun scripts/prepare-preview-consumer.ts legacy-typescript "$preview" "$installed"
+          bun scripts/prepare-preview-consumer.ts legacy-typescript-record "$preview" "$installed"
           (cd "$installed" && npm ci --offline --ignore-scripts --no-audit --no-fund)
-          bun rust/app/tests/typescript-status-preview-witness.mjs "$installed/node_modules/semctx-private-legacy-typescript-status/semctx"
-          bun rust/app/tests/typescript-markdown-health-witness.mjs "$installed/node_modules/semctx-private-legacy-typescript-status/semctx"
-          bun rust/app/tests/typescript-first-index-witness.mjs "$installed/node_modules/semctx-private-legacy-typescript-status/semctx"
-          bun rust/app/tests/typescript-first-record-witness.mjs "$installed/node_modules/semctx-private-legacy-typescript-status/semctx"
-          bun rust/app/tests/typescript-first-record-witness.mjs "$installed/node_modules/semctx-private-legacy-typescript-status/semctx" --minified-config
-          bun rust/app/tests/typescript-verify-preview-witness.mjs "$installed/node_modules/semctx-private-legacy-typescript-status/semctx"
-          bun rust/app/tests/typescript-verify-range-preview-witness.mjs "$installed/node_modules/semctx-private-legacy-typescript-status/semctx"
-          bun rust/app/tests/typescript-prior-evidence-preview-witness.mjs "$installed/node_modules/semctx-private-legacy-typescript-status/semctx"
+          native="$installed/node_modules/semctx-private-legacy-typescript-record/semctx"
+          bun rust/app/tests/typescript-status-preview-witness.mjs "$native"
+          bun rust/app/tests/typescript-markdown-health-witness.mjs "$native"
+          bun rust/app/tests/typescript-first-index-witness.mjs "$native"
+          bun rust/app/tests/typescript-first-record-witness.mjs "$native"
+          bun rust/app/tests/typescript-first-record-witness.mjs "$native" --minified-config
+          bun rust/app/tests/typescript-verify-preview-witness.mjs "$native"
+          bun rust/app/tests/typescript-verify-range-preview-witness.mjs "$native"
+          bun rust/app/tests/typescript-prior-evidence-preview-witness.mjs "$native"
           fixture="$RUNNER_TEMP/semctx-public-sort-array-objects"
           head=03eb2100fc59b8f6e57c7e8f205a19a0634a3708
           tree=0d6294653ea793f5d1e047f56ed0e62ded0e80a5
@@ -611,7 +612,7 @@ jobs:
           git -C "$fixture" -c maintenance.auto=false -c core.autocrlf=false checkout --quiet --detach FETCH_HEAD
           test "$(git -C "$fixture" rev-parse HEAD)" = "$head"
           test "$(git -C "$fixture" rev-parse 'HEAD^{tree}')" = "$tree"
-          bun rust/app/tests/typescript-public-first-index-witness.mjs "$installed/node_modules/semctx-private-legacy-typescript-status/semctx" "$fixture"
+          bun rust/app/tests/typescript-public-first-index-witness.mjs "$native" "$fixture" --ordinary-record
       - name: Compare retained TypeScript compiler inputs on Windows
         if: ${{ !cancelled() && runner.os == 'Windows' }}
         run: |

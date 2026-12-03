@@ -81,14 +81,18 @@ globalThis.analysis = JSON.stringify({snapshot, references, analysisInputHash: f
 
 const [requestedReference, requestedOutput, mode, ...extra] = process.argv.slice(2);
 const inputsOnly = mode === "--prepare-inputs";
+const ordinaryRecordApp = mode === "--ordinary-record-app-preview";
 const statusApp = mode === "--status-app-preview";
-if (!requestedReference || !requestedOutput || extra.length || (mode !== undefined && !statusApp && !inputsOnly)) {
-  throw new Error("expected <locked reference checkout> <new output directory> [--status-app-preview | --prepare-inputs]");
+const app = ordinaryRecordApp || statusApp;
+if (!requestedReference || !requestedOutput || extra.length || (mode !== undefined && !app && !inputsOnly)) {
+  throw new Error("expected <locked reference checkout> <new output directory> [--ordinary-record-app-preview | --status-app-preview | --prepare-inputs]");
 }
-const binary = statusApp ? "semctx" : "semctx-legacy-ts-observe";
-const feature = statusApp ? "native-only,legacy-typescript-index-preview" : "embedded-legacy-typescript";
-const manifest = join(statusApp ? join(root, "rust/app") : crate, "Cargo.toml");
-const packageName = statusApp ? "semctx-private-legacy-typescript-status" : "semctx-private-legacy-typescript-observer";
+const binary = app ? "semctx" : "semctx-legacy-ts-observe";
+const feature = ordinaryRecordApp ? "legacy-typescript-ordinary-record-preview"
+  : statusApp ? "native-only,legacy-typescript-index-preview" : "embedded-legacy-typescript";
+const manifest = join(app ? join(root, "rust/app") : crate, "Cargo.toml");
+const packageName = ordinaryRecordApp ? "semctx-private-legacy-typescript-record"
+  : statusApp ? "semctx-private-legacy-typescript-status" : "semctx-private-legacy-typescript-observer";
 const windowsInputHost = inputsOnly && process.platform === "win32" && process.arch === "x64";
 if (Bun.version !== "1.4.3" || (target === undefined && !windowsInputHost)) {
   throw new Error("expected Bun 1.4.3 on macOS ARM64, Linux x64, or Windows x64 for input preparation");

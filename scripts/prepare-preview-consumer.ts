@@ -32,13 +32,14 @@ const packReceipt = z.tuple([z.object({
 })]);
 
 const [kind, packageDirectory, consumerDirectory, ...extra] = process.argv.slice(2);
-assert((kind === "native" || kind === "python" || kind === "legacy-typescript" || kind === "rust-markdown" || kind === "rust-index-app") && packageDirectory && consumerDirectory && extra.length === 0,
-  "usage: bun scripts/prepare-preview-consumer.ts <native|python|legacy-typescript|rust-markdown|rust-index-app> <built-package> <consumer>");
+assert((kind === "native" || kind === "python" || kind === "legacy-typescript" || kind === "legacy-typescript-record" || kind === "rust-markdown" || kind === "rust-index-app") && packageDirectory && consumerDirectory && extra.length === 0,
+  "usage: bun scripts/prepare-preview-consumer.ts <native|python|legacy-typescript|legacy-typescript-record|rust-markdown|rust-index-app> <built-package> <consumer>");
 
 const expectedName = {
   native: `semctx-native-preview-${process.platform}-${process.arch}`,
   python: "semctx-private-python-producer",
   "legacy-typescript": "semctx-private-legacy-typescript-status",
+  "legacy-typescript-record": "semctx-private-legacy-typescript-record",
   "rust-markdown": "semctx-private-rust-markdown-observer",
   "rust-index-app": "semctx-private-rust-index-app",
 }[kind];

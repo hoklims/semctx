@@ -8,8 +8,10 @@ import { join, resolve } from "node:path";
 import { fingerprintPlaneAIndexSnapshot } from "../../../packages/app-services/src/freshness.ts";
 import { serializeControlReport } from "../../../packages/control-model/src/canonical.ts";
 
-const [binary, checkout, ...extra] = process.argv.slice(2);
-assert(binary && checkout && extra.length === 0, "expected <installed semctx> <sort-array-objects checkout>");
+const [binary, checkout, mode, ...extra] = process.argv.slice(2);
+const ordinary = mode === "--ordinary-record";
+assert(binary && checkout && extra.length === 0 && (ordinary || mode === undefined),
+  "expected <installed semctx> <sort-array-objects checkout> [--ordinary-record]");
 const native = realpathSync(binary);
 const upstream = realpathSync(checkout);
 const git = which("git");
@@ -30,6 +32,8 @@ const preview = "--legacy-typescript-index-preview";
 const database = join(fixture, ".semctx/semctx.db");
 const verificationState = join(fixture, ".semctx/verification-state.json");
 const hash = bytes => createHash("sha256").update(bytes).digest("hex");
+
+const shellQuote = value => "'" + value.replaceAll("'", "'\\''") + "'";
 
 function run(argv, cwd = fixture) {
   const result = spawnSync(argv, { cwd, env });
@@ -95,7 +99,7 @@ function sqlite(seal) {
   } finally { reader.close(); }
 }
 
-function index(argv, record, replacing = false) {
+function index(argv, record, replacing = false, text = false) {
   const before = inventory(fixture);
   const result = run(argv);
   const after = inventory(fixture);
@@ -107,20 +111,33 @@ function index(argv, record, replacing = false) {
   if (record) expectedFiles.push("verification-state.json");
   if (replacing) expectedFiles.push("context-packs");
   assert.deepEqual(readdirSync(join(fixture,".semctx")).sort(), expectedFiles.sort());
-  const report = JSON.parse(result.out);
-  assert.deepEqual([report.nodes,report.edges,report.evidence,report.claims], [6,6,9,1]);
+  const report = text ? undefined : JSON.parse(result.out);
+  let seal;
+  if (report) {
+    seal = report.freshnessSeal;
+    assert.deepEqual([report.nodes,report.edges,report.evidence,report.claims], [6,6,9,1]);
+  } else {
+    const status = run([...bun,"status","--json"]);
+    assert.equal(status.code,0,status.err);
+    assert.deepEqual(inventory(fixture),after);
+    seal = JSON.parse(status.out).freshnessSeal;
+    assert(result.out.split("\n").includes(`seal ${seal.sealHash}`));
+    assert.match(result.out,/Recovery verification/u);
+  }
   const state = record ? readFileSync(verificationState,"utf8") : undefined;
   if (state !== undefined) {
     const parsed = JSON.parse(state);
     assert.equal(parsed.version,3);
     assert.equal(parsed.headCommit,head);
-    assert.equal(parsed.recordedAt,report.freshnessSeal.indexedAt);
+    assert.equal(parsed.recordedAt,seal.indexedAt);
     assert.equal(parsed.verdict,"PASS");
-    assert.equal(report.verification.recorded,true);
-    assert.equal(report.verification.report.verdict,parsed.verdict);
+    if (report) {
+      assert.equal(report.verification.recorded,true);
+      assert.equal(report.verification.report.verdict,parsed.verdict);
+    }
   }
-  return { out:result.out, mode:lstatSync(database).mode, seal:report.freshnessSeal, rows:sqlite(report.freshnessSeal),
-    verification:report.verification?.report, state, stateMode:record ? lstatSync(verificationState).mode : undefined };
+  return { out:result.out, mode:lstatSync(database).mode, seal, rows:sqlite(seal),
+    verification:report?.verification?.report, state, stateMode:record ? lstatSync(verificationState).mode : undefined };
 }
 
 function compare(actual, expected) {
@@ -192,6 +209,61 @@ try {
   mkdirSync(join(fixture,".git/info"),{recursive:true});
   writeFileSync(join(fixture,".git/info/exclude"),".semctx/\n");
   assert.equal(gitOutput(fixture,"status","--porcelain").toString(), "");
+  if (ordinary) {
+    const source = join(fixture,"src/index.ts");
+    const bytes = readFileSync(source);
+    const assertUnselected = () => {
+      const before = inventory(fixture);
+      assert.deepEqual(run([native,"index","--record","--json"]),{
+        code:2,out:"",err:"semctx: command or repository outside native preview scope\n",
+      });
+      assert.deepEqual(inventory(fixture),before);
+    };
+    writeFileSync(source,Buffer.concat([bytes,Buffer.from("\n")]));
+    assertUnselected();
+    rmSync(source);
+    assertUnselected();
+    writeFileSync(source,bytes);
+
+    const commit = message => gitOutput(fixture,"-c","user.name=Fixture","-c","user.email=fixture@example.invalid","commit","-qm",message);
+    mkdirSync(join(fixture,"migrations"));
+    writeFileSync(join(fixture,"migrations/001.sql"),"CREATE TABLE account (id integer);\n");
+    gitOutput(fixture,"add","-f","--","migrations/001.sql");
+    commit("mixed TypeScript and SQL");
+    assertUnselected();
+    gitOutput(fixture,"checkout","-q","--detach",head);
+
+    gitOutput(fixture,"mv","--","src/index.ts","src/index.d.ts");
+    commit("declarations only");
+    assertUnselected();
+    const declarations = gitOutput(fixture,"rev-parse","HEAD").toString().trim();
+    gitOutput(fixture,"checkout","-q","--detach",head);
+    const workspaceBefore = inventory(workspace);
+    const gitEntry = join(gitOnly,"git");
+    const switched = join(root,"switched-profile");
+    rmSync(gitEntry);
+    writeFileSync(gitEntry, `#!/bin/sh
+case " $* " in
+  *" rev-parse --verify HEAD "*)
+    if ! test -f ${shellQuote(switched)}; then
+      ${shellQuote(git)} checkout -q --detach ${shellQuote(declarations)} || exit 78
+      printf %s switched > ${shellQuote(switched)}
+    fi
+    ;;
+esac
+exec ${shellQuote(git)} "$@"
+`, {mode:0o755});
+    const result = run([native,"index","--record","--json"]);
+    rmSync(gitEntry);
+    symlinkSync(git,gitEntry);
+    assert.deepEqual(result,{
+      code:1,out:"",err:"semctx: [LEGACY_TYPESCRIPT_INDEX_PREVIEW_REFUSED] tracked TypeScript publication inputs changed after route selection\n",
+    });
+    assert.equal(readFileSync(switched,"utf8"),"switched");
+    assert.equal(gitOutput(fixture,"rev-parse","HEAD").toString().trim(),declarations);
+    assert.deepEqual(inventory(workspace),workspaceBefore);
+    gitOutput(fixture,"checkout","-q","--detach",head);
+  }
   for (const record of [false,true]) {
     const mode = record ? "record" : "plain";
     const recordArgs = record ? ["--record"] : [];
@@ -200,8 +272,9 @@ try {
     renameSync(database,join(root,`reference-${mode}.db`));
     renameSync(join(workspace,"context-packs"),join(root,`reference-${mode}-packs`));
     if (record) renameSync(verificationState,join(root,"reference-v3.json"));
-    const nativeRecordArgs = record ? [...recordArgs,"--legacy-typescript-record-preview"] : [];
-    const actual = index([native,"index","--json",preview,...nativeRecordArgs],record);
+    const nativeRecordArgs = record && !ordinary ? [...recordArgs,"--legacy-typescript-record-preview"] : recordArgs;
+    const nativeIndexArgs = record && ordinary ? nativeRecordArgs : [preview,...nativeRecordArgs];
+    const actual = index([native,"index","--json",...nativeIndexArgs],record);
     compare(actual,expected);
     reads(actual);
     assert.deepEqual(context(record),expectedPack);
@@ -214,18 +287,17 @@ try {
       const priorState = readFileSync(verificationState,"utf8");
       const refuseWithoutEffects = (args, reason) => {
         const before = inventory(fixture);
-        const result = run([native,"index","--json",preview,...args]);
+        const result = run([native,"index","--json",...args]);
         assert.equal(result.code,1);
         assert.equal(result.out,"");
         assert.match(result.err,reason);
         assert.deepEqual(inventory(fixture),before);
       };
-      refuseWithoutEffects([],/first index requires/u);
+      refuseWithoutEffects([preview],/first index requires/u);
       writeFileSync(verificationState,priorState.replace(actual.seal.indexedAt,"2020-01-01T00:00:00.000Z"));
-      refuseWithoutEffects(nativeRecordArgs,/prior timestamp does not bind/u);
+      refuseWithoutEffects(nativeIndexArgs,/prior timestamp does not bind/u);
       writeFileSync(verificationState,priorState);
       const gitEntry = join(gitOnly,"git");
-      const shellQuote = value => "'" + value.replaceAll("'", "'\\''") + "'";
       for (const suffix of ["-wal","-shm","-journal"]) {
         const sidecar = database + suffix;
         const marker = `staged v3 witness ${suffix}`;
@@ -239,7 +311,7 @@ done
 exec ${shellQuote(git)} "$@"
 `, {mode:0o755});
         const before = inventory(fixture);
-        const result = run([native,"index","--json",preview,...nativeRecordArgs]);
+        const result = run([native,"index","--json",...nativeIndexArgs]);
         rmSync(gitEntry);
         symlinkSync(git,gitEntry);
         assert.equal(result.code,1);
@@ -254,7 +326,7 @@ exec ${shellQuote(git)} "$@"
       const expectedReplacement = index([...bun,"index","--json",...recordArgs],true,true);
       copyFileSync(originalDatabase,database);
       writeFileSync(verificationState,priorState);
-      const actualReplacement = index([native,"index","--json",preview,...nativeRecordArgs],true,true);
+      const actualReplacement = index([native,"index","--json",...nativeIndexArgs],true,true);
       assert(actualReplacement.seal.indexedAt > actual.seal.indexedAt);
       compare(actualReplacement,expectedReplacement);
       for (const table of ["task_frames","context_packs"]) assert.deepEqual(actualReplacement.rows[table],incumbent[table]);
@@ -263,6 +335,14 @@ exec ${shellQuote(git)} "$@"
     renameSync(database,join(root,`native-${mode}.db`));
     renameSync(join(workspace,"context-packs"),join(root,`native-${mode}-packs`));
     if (record) renameSync(verificationState,join(root,"native-v3.json"));
+  }
+  if (ordinary) {
+    const expected = index([...bun,"index","--record"],true,false,true);
+    renameSync(database,join(root,"reference-text.db"));
+    renameSync(verificationState,join(root,"reference-text-v3.json"));
+    const actual = index([native,"index","--record"],true,false,true);
+    compare(actual,expected);
+    reads(actual);
   }
   assert.equal(gitOutput(fixture,"status","--porcelain").toString(), "");
   for (const path of workspaces) assert.deepEqual(readdirSync(path), [], path);

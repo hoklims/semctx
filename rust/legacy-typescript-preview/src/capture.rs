@@ -581,7 +581,7 @@ pub fn observe(
     root: &Path,
     captured_at: &str,
     sdk_json: &[u8],
-) -> Result<String, Box<dyn std::error::Error>> {
+) -> Result<Value, Box<dyn std::error::Error>> {
     let (root_path, root_guard) = open_root(root)?;
     let root = root_path.as_path();
     let root_text = root.to_str().ok_or("non-UTF8 fixture root")?;
@@ -763,7 +763,7 @@ pub fn observe(
     if inert_build_manifest {
         fixture["compilerRefusedManifest"] = json!(coordinate("package.json"));
     }
-    Ok(serde_json::to_string(&fixture)?)
+    Ok(fixture)
 }
 
 #[cfg(all(test, unix))]
