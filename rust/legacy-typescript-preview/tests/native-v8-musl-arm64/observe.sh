@@ -1,0 +1,80 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+[[ "${RUNNER_OS:-}/${RUNNER_ARCH:-}" == Linux/ARM64 && "$(uname -m)" == aarch64 ]]
+source_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
+attempt="$1"
+mkdir -- "$attempt"
+evidence="$attempt/evidence"
+work="$attempt/work"
+mkdir -- "$evidence" "$work" "$work/cache" "$work/payload"
+cp -R -- "$source_dir/driver" "$work/driver"
+mv -- "$work/driver/Cargo.toml.fixture" "$work/driver/Cargo.toml"
+exec > >(tee "$evidence/run.log") 2>&1
+git rev-parse --verify HEAD > "$evidence/source-head.txt"
+
+archive_name=librusty_v8_release_aarch64-unknown-linux-musl.a.gz
+bindings_name=src_binding_release_aarch64-unknown-linux-musl.rs
+release=https://github.com/denoland/rusty_v8/releases/download/v158.0.0
+icu_commit=2a51536dfb3b448bdf3dae70c782ea2879c90904
+builder=docker.io/library/rust@sha256:594694ee6b07747b63b5c265be2616b62e814180b66227e2c18c6ee85e4136be
+old_userspace=quay.io/pypa/manylinux2014_aarch64@sha256:d89ab181c09f5a25372e3c4afa0e2d08e17f0a9feb5d94d94194b5fd9f5dcace
+download=(curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 120)
+
+"${download[@]}" --max-filesize 39991615 --output "$work/$archive_name" "$release/$archive_name"
+"${download[@]}" --max-filesize 40239 --output "$work/$bindings_name" "$release/$bindings_name"
+[[ "$(stat -c %s "$work/$archive_name")" == 39991615 ]]
+[[ "$(stat -c %s "$work/$bindings_name")" == 40239 ]]
+(
+  cd -- "$work"
+  sha256sum --check <<'PINS'
+620108c725df43cbe9b7c400ffeb1b61478be3c4ea88732f90a29bf925e0eaf4  librusty_v8_release_aarch64-unknown-linux-musl.a.gz
+2fbe95aeae129a215b01f5934443be1091f12bd8fc7d3e5a599e8e1c52f41403  src_binding_release_aarch64-unknown-linux-musl.rs
+PINS
+)
+"${download[@]}" --max-filesize 8388608 --output "$work/icu.b64" \
+  "https://chromium.googlesource.com/chromium/deps/icu/+/$icu_commit/flutter_desktop/icudtl.dat?format=TEXT"
+base64 --decode "$work/icu.b64" > "$work/driver/icu78.dat"
+[[ "$(git hash-object "$work/driver/icu78.dat")" == 541cb70ca5dd8fb579911e83ad244188b476d052 ]]
+sha256sum "$work/$archive_name" "$work/$bindings_name" "$work/driver/icu78.dat" "$work/driver/Cargo.lock" "$work/driver/src/main.rs" > "$evidence/inputs.sha256"
+
+docker pull --platform linux/arm64 "$builder"
+docker pull --platform linux/arm64 "$old_userspace"
+build_env=(--rm --pull=never --platform linux/arm64 --mount "type=bind,src=$work,dst=/work" --workdir /work/driver -e CARGO_HOME=/work/cache)
+docker run "${build_env[@]}" "$builder" sh -ec '
+  test "$(uname -m)" = aarch64
+  test "$(rustc -V | cut -d " " -f2)" = 1.95.0
+  rustc -Vv
+  rustup target list --installed | grep -Fx aarch64-unknown-linux-musl
+  cc --version
+  cargo fetch --locked --target aarch64-unknown-linux-musl
+'
+docker run "${build_env[@]}" --network=none --read-only --tmpfs /tmp \
+  -e "RUSTY_V8_ARCHIVE=/work/$archive_name" -e "RUSTY_V8_SRC_BINDING_PATH=/work/$bindings_name" \
+  -e 'RUSTFLAGS=-C target-feature=+crt-static' "$builder" sh -ec '
+  cargo build --locked --offline --release --target aarch64-unknown-linux-musl
+  cp target/aarch64-unknown-linux-musl/release/semctx-v8-musl-arm64-diagnostic /work/payload/v8-smoke
+'
+binary="$work/payload/v8-smoke"
+readelf -h -l -d -V "$binary" > "$evidence/elf.txt"
+grep -Eq 'Machine:[[:space:]]+AArch64' "$evidence/elf.txt"
+if grep -Eq '(^[[:space:]]+INTERP|\(NEEDED\)|GLIBC_)' "$evidence/elf.txt"; then
+  echo 'Unexpected dynamic loader dependency' >&2
+  exit 1
+fi
+sha256sum "$binary" > "$evidence/elf.sha256"
+printf 'builder=%s\nold-userspace=%s\n' "$builder" "$old_userspace" > "$evidence/images.txt"
+docker run --rm --pull=never --platform linux/arm64 --network=none --read-only \
+  --mount "type=bind,src=$work/payload,dst=/payload,readonly" "$old_userspace" sh -ec '
+  uname -srm
+  getconf GNU_LIBC_VERSION
+  test "$(getconf GNU_LIBC_VERSION)" = "glibc 2.17"
+  positive=$(env -i PATH= LC_ALL=C TZ=UTC /payload/v8-smoke 2>&1)
+  printf "%s\n" "$positive"
+  test "$positive" = "v8=15.8.62.23 intl=sv:-1"
+  status=0
+  negative=$(env -i PATH= LC_ALL=C TZ=UTC /payload/v8-smoke --invalid-icu 2>&1) || status=$?
+  printf "%s\n" "$negative"
+  test "$status" = 1
+  test "$negative" = "ICU data rejected"
+' | tee "$evidence/observation.txt"

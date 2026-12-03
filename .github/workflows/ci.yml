@@ -1201,6 +1201,27 @@ jobs:
           retention-days: 1
           compression-level: 0
 
+  native-v8-musl-arm64-diagnostic:
+    if: github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'native-v8-musl-diagnostic')
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Observe the isolated musl V8 worker
+        shell: bash
+        run: |
+          bash rust/legacy-typescript-preview/tests/native-v8-musl-arm64/observe.sh "$RUNNER_TEMP/semctx-v8-musl-arm64"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: ${{ !cancelled() }}
+        with:
+          name: native-v8-musl-arm64-diagnostic-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/semctx-v8-musl-arm64/evidence/
+          if-no-files-found: warn
+          retention-days: 1
+
   native-selector-linux-archives:
     if: github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'native-preview-smoke')
     runs-on: ${{ matrix.os }}
