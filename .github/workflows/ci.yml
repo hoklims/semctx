@@ -533,6 +533,9 @@ jobs:
             --claude "$probe/package/claude" --node "$(command -v node)" --reference-bun "$(command -v bun)" \
             --installed-native-package "$package" --repository "$GITHUB_WORKSPACE" \
             --source-commit "$source_commit" --out "$probe/claude-proof"
+      - name: Compare the private native support report and its local output
+        if: runner.os != 'Windows' && !matrix.intelSelectorOnly
+        run: cargo test --locked --manifest-path rust/app/Cargo.toml --features native-only --test support_native
       - name: Compare native MCP handoff reconciliation and resume without Bun on their PATH
         if: runner.os == 'Linux'
         run: |

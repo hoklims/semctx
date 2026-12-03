@@ -90,6 +90,8 @@ mod semantic_resume;
 mod semantic_slice;
 mod setup_native;
 mod status_budget;
+#[cfg(all(unix, feature = "native-only"))]
+mod support_native;
 mod task_create;
 mod verify_clean;
 mod verify_preflight;
@@ -233,6 +235,10 @@ fn main() {
         process::exit(code);
     }
 
+    #[cfg(all(unix, feature = "native-only"))]
+    if let Some(code) = support_native::run(&args) {
+        process::exit(code);
+    }
     if let Some(report) = readiness::unavailable_report(&args) {
         println!("{report}");
         process::exit(3);

@@ -26,6 +26,28 @@ pub enum ReadinessError {
     Sqlite(rusqlite::Error),
 }
 
+impl ReadinessError {
+    pub fn index_health_is_unavailable(&self, root: &Path) -> bool {
+        let Self::Sqlite(rusqlite::Error::SqliteFailure(error, _)) = self else {
+            return false;
+        };
+        match error.code {
+            rusqlite::ErrorCode::NotADatabase | rusqlite::ErrorCode::DatabaseCorrupt => true,
+            rusqlite::ErrorCode::Unknown => open_immutable_index(root)
+                .ok()
+                .and_then(|connection| {
+                    connection.query_row(
+                        "SELECT NOT EXISTS(SELECT 1 FROM sqlite_schema WHERE name = 'nodes' COLLATE NOCASE AND type IN ('table', 'view'))",
+                        [],
+                        |row| row.get::<_, bool>(0),
+                    ).ok()
+                })
+                == Some(true),
+            _ => false,
+        }
+    }
+}
+
 pub struct IndexHealthSnapshot {
     pub plane_a_index_snapshot: Option<String>,
     pub control_index_snapshot: Option<String>,
@@ -107,16 +129,20 @@ pub fn check_checkpointed_index_ready(root: &Path) -> Result<(), ReadinessError>
     open_checkpointed_index(root).map(drop)
 }
 
-fn open_checkpointed_index(root: &Path) -> Result<Connection, ReadinessError> {
+fn open_immutable_index(root: &Path) -> Result<Connection, ReadinessError> {
     let absolute =
         std::path::absolute(checkpointed_database_path(root)?).map_err(ReadinessError::Inspect)?;
     let mut uri = Url::from_file_path(absolute).map_err(|()| ReadinessError::InvalidDatabaseUri)?;
     uri.set_query(Some("immutable=1"));
-    let connection = Connection::open_with_flags(
+    Connection::open_with_flags(
         uri.as_str(),
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI,
     )
-    .map_err(ReadinessError::Sqlite)?;
+    .map_err(ReadinessError::Sqlite)
+}
+
+fn open_checkpointed_index(root: &Path) -> Result<Connection, ReadinessError> {
+    let connection = open_immutable_index(root)?;
     let has_nodes: bool = connection
         .query_row("SELECT EXISTS(SELECT 1 FROM nodes)", [], |row| row.get(0))
         .map_err(ReadinessError::Sqlite)?;

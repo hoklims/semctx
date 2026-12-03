@@ -44,6 +44,11 @@ pub(crate) fn replace(root: &Path, destination: &Path, contents: &[u8]) -> Resul
     platform::replace(&absolute(root)?, destination, contents)
 }
 
+#[cfg(all(unix, feature = "native-only"))]
+pub(crate) fn create(destination: &Path, contents: &[u8]) -> Result<(), OutputError> {
+    platform::create(destination, contents)
+}
+
 #[cfg(unix)]
 mod platform {
     use super::{OutputError, Path, unsupported_path};
@@ -101,6 +106,43 @@ mod platform {
             let _ = unlinkat(&directory, temporary.as_str(), AtFlags::empty());
         }
         result
+    }
+
+    #[cfg(feature = "native-only")]
+    pub(super) fn create(target: &Path, contents: &[u8]) -> Result<(), OutputError> {
+        let parent = target.parent().ok_or_else(unsupported_path)?;
+        let name = target.file_name().ok_or_else(unsupported_path)?;
+        let mut components = parent.components();
+        if components.next() != Some(std::path::Component::RootDir) {
+            return Err(unsupported_path());
+        }
+        let nofollow = DIRECTORY | OFlags::NOFOLLOW;
+        let mut directory = open("/", nofollow, Mode::empty())?;
+        let mut resolved = std::path::PathBuf::from("/");
+        for component in components {
+            let std::path::Component::Normal(entry) = component else {
+                return Err(unsupported_path());
+            };
+            resolved.push(entry);
+            no_link(&directory, entry, &resolved)?;
+            directory = openat(&directory, entry, nofollow, Mode::empty())?;
+        }
+        no_link(&directory, name, target)?;
+        let descriptor = match openat(
+            &directory,
+            name,
+            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::from_bits_truncate(0o666),
+        ) {
+            Ok(descriptor) => descriptor,
+            Err(error @ Errno::EXIST) => {
+                no_link(&directory, name, target)?;
+                return Err(error.into());
+            }
+            Err(error) => return Err(error.into()),
+        };
+        File::from(descriptor).write_all(contents)?;
+        Ok(())
     }
 
     fn no_link(directory: &OwnedFd, entry: &OsStr, path: &Path) -> Result<(), OutputError> {
