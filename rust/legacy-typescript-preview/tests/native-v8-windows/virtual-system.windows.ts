@@ -8,7 +8,7 @@ const compilerPath = process.env.SEMCTX_REFERENCE_COMPILER;
 assert(compilerPath);
 const pinned = createHash("sha256").update(readFileSync(compilerPath)).digest("hex");
 assert.equal(pinned, "3ae902c92cc44dace175c0e69e13a4b0899f6983c6121d76b9ab8dd5795e7675");
-const ts = (await import(pathToFileURL(compilerPath).href)).default;
+const ts: typeof import("typescript") = (await import(pathToFileURL(compilerPath).href)).default;
 
 assert.equal(Bun.version, "1.4.3");
 assert.equal(process.platform, "win32");
@@ -37,15 +37,17 @@ const physicalRealpath = realpathSync.native;
 const overlaysSeenByNode = new Set<string>();
 if (process.env.SEMCTX_TS_OVERLAY_REALPATH === "1") {
   realpathSync.native = ((path, options) => {
+    const encoding = typeof options === "object" ? options?.encoding : options;
     if (typeof path === "string") {
       const key = pathKey(path);
       if (vendor(key) && (files.has(key) || directories.has(key))) {
         overlaysSeenByNode.add(key);
         const identity = resolve(root, key);
-        return (options === "buffer" || typeof options === "object" && options?.encoding === "buffer") ? Buffer.from(identity) : identity;
+        return encoding === "buffer" ? Buffer.from(identity) : identity;
       }
     }
-    return physicalRealpath(path, options);
+    if (encoding === "buffer") return physicalRealpath(path, "buffer");
+    return physicalRealpath(path, encoding);
   }) as typeof realpathSync.native;
 }
 const operations = new Set<string>();
@@ -124,7 +126,7 @@ ts.sys.getDirectories = path => getEntries(path).directories.slice();
 const matchFiles = (ts as unknown as {matchFiles(...args: unknown[]): string[]}).matchFiles.bind(ts);
 assert.equal(typeof matchFiles, "function");
 ts.sys.readDirectory = (path, extensions, excludes, includes, depth) =>
-  matchFiles(path, extensions, excludes, includes, ts.sys.useCaseSensitiveFileNames, root, depth, getEntries, ts.sys.realpath);
+  matchFiles(path, extensions, excludes, includes, ts.sys.useCaseSensitiveFileNames, root, depth, getEntries, (entry: string) => ts.sys.realpath!(entry));
 
 process.on("exit", () => {
   console.error(JSON.stringify({
