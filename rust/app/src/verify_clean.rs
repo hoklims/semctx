@@ -53,6 +53,10 @@ pub(crate) use python::{
     require_current_record as require_current_python_index_verification,
 };
 
+#[cfg(all(unix, feature = "native-only"))]
+#[path = "verify_clean/output.rs"]
+mod output;
+
 use crate::{index_read, index_record};
 use semctx_cli_args::parse_args;
 use semctx_verification_state_native::capture_recordable_git_observation;
@@ -71,6 +75,11 @@ pub(crate) enum Outcome {
         stderr: Option<String>,
         recorded_line: Option<String>,
         exit: i32,
+    },
+    #[cfg(all(unix, feature = "native-only"))]
+    OutputError {
+        destination: PathBuf,
+        error: crate::report_output::ObservedPublicationError,
     },
     WriteFailed(io::Error),
     #[cfg(all(
@@ -120,6 +129,8 @@ impl Outcome {
                 eprintln!("semctx: [PYTHON_INDEX_PREVIEW_REFUSED] {message}");
                 1
             }
+            #[cfg(all(unix, feature = "native-only"))]
+            Self::OutputError { destination, error } => output::write_error(&destination, error),
             Self::WriteFailed(error) => {
                 let label = if io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none()
                 {
@@ -140,6 +151,18 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
         .map(|arg| arg.to_str())
         .collect::<Option<Vec<_>>>()?;
     let args = parse_args(&utf8);
+    let has_output = args.flags().iter().any(|(name, _)| *name == "output");
+    if has_output
+        && (!cfg!(all(unix, feature = "native-only"))
+            || args.flag_string("format") != Some("json")
+            || args.flag_string("output").is_none_or(str::is_empty)
+            || args.flags().iter().any(|(name, _)| {
+                !matches!(*name, "format" | "root" | "output")
+                    || (*name == "root" && args.flag_string("root").is_none())
+            }))
+    {
+        return None;
+    }
     #[cfg(all(unix, feature = "native-only"))]
     if args.positionals() == ["verify", "diff"] {
         let flags = args.flags();
@@ -234,7 +257,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
         return Some(outcome);
     }
     #[cfg(all(unix, feature = "python-workspace-unflagged-preview"))]
-    if let Some(outcome) = python::verify_profiled_workspace(&args) {
+    if !has_output && let Some(outcome) = python::verify_profiled_workspace(&args) {
         return Some(outcome);
     }
     if args.positionals() != ["verify", "diff"]
@@ -258,6 +281,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
                     | "base"
                     | "head"
                     | "staged"
+                    | "output"
             )
         })
     {
@@ -378,8 +402,9 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
         return python::verify_current_recorded(root, format, fail_on);
     }
     #[cfg(all(unix, feature = "python-index-preview"))]
-    if semctx_python_extract::python_index_config(root)
-        .is_ok_and(|config| super::index_python::strict_config(&config))
+    if !has_output
+        && semctx_python_extract::python_index_config(root)
+            .is_ok_and(|config| super::index_python::strict_config(&config))
     {
         if args.flags().iter().any(|(name, _)| *name == "record") {
             return None;
@@ -421,6 +446,11 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
     {
         return None;
     }
+    #[cfg(all(unix, feature = "native-only"))]
+    let output_destination = match args.flag_string("output") {
+        Some(destination) => Some(output::Destination::observe(root, Path::new(destination))?),
+        None => None,
+    };
     let baseline = if args.flag_bool("record") {
         Some(index_record::Baseline::capture(root)?)
     } else {
@@ -481,6 +511,10 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
         });
     }
     let before = before?;
+    #[cfg(all(unix, feature = "native-only"))]
+    if has_output && !output::ordinary_clean_sql(&before) {
+        return None;
+    }
     let verification =
         index_record::verify_worktree(root, &before.git, &before.capture, &before.rows).ok()?;
     let mut report = verification.report;
@@ -519,6 +553,11 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
             .is_some_and(|baseline| !baseline.still_matches(root))
     {
         return None;
+    }
+    #[cfg(all(unix, feature = "native-only"))]
+    if let Some(destination) = output_destination {
+        let exit = if verdict == "BLOCK" { 3 } else { 0 };
+        return destination.publish(&before, stdout, exit);
     }
     if let Some(baseline) = baseline {
         let recorded_at = time::OffsetDateTime::now_utc()
@@ -661,17 +700,24 @@ impl Binding {
 
 impl VerificationInputs {
     fn observe(root: &Path) -> Option<Self> {
+        Self::observe_with_index(root).map(|(inputs, _)| inputs)
+    }
+
+    fn observe_with_index(root: &Path) -> Option<(Self, Option<semctx_sql_index::PreparedIndex>)> {
         let git = capture_recordable_git_observation(root).ok()?;
         let capture = semctx_sql_index::capture(root).ok()?;
         index_record::validate_change_scope(&git.1, &capture).ok()?;
         let version = index_read::tool_version()?;
         if let Ok(stale) = index_read::read_stale_sql_index(root, &git.0, &capture, &version) {
-            return Some(Self {
-                git,
-                capture,
-                rows: stale.rows,
-                binding: Binding::Stale(stale.binding),
-            });
+            return Some((
+                Self {
+                    git,
+                    capture,
+                    rows: stale.rows,
+                    binding: Binding::Stale(stale.binding),
+                },
+                None,
+            ));
         }
         let report = index_read::mcp_status(root)?;
         if report["canRunHighRiskControl"] != true {
@@ -686,12 +732,15 @@ impl VerificationInputs {
             return None;
         }
         let rows = index_record::check_rebuilt_index(root, &prepared).ok()?;
-        Some(Self {
-            git,
-            capture,
-            rows,
-            binding: Binding::Current(seal),
-        })
+        Some((
+            Self {
+                git,
+                capture,
+                rows,
+                binding: Binding::Current(seal),
+            },
+            Some(prepared),
+        ))
     }
 }
 

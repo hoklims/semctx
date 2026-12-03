@@ -57,6 +57,16 @@ pub(crate) use platform::OutputParent;
 #[cfg(all(windows, feature = "windows-change-open-preview"))]
 pub(crate) use platform::{OutputIdentity, hold_published};
 
+#[cfg(all(unix, feature = "native-only"))]
+pub(crate) use platform::publish_fresh_observed;
+
+#[cfg(all(unix, feature = "native-only"))]
+#[derive(Debug)]
+pub(crate) enum ObservedPublicationError {
+    BeforePublication(OutputError),
+    PublishedCleanup(io::Error),
+}
+
 #[cfg(unix)]
 mod platform {
     use super::{OutputError, Path, unsupported_path};
@@ -96,14 +106,7 @@ mod platform {
             open(parent, DIRECTORY, Mode::empty())?
         };
         no_link(&directory, name, target)?;
-        let nonce = getrandom::u64().map_err(io::Error::other)?;
-        let temporary = format!(".semctx-report-{nonce:016x}.tmp");
-        let descriptor = openat(
-            &directory,
-            temporary.as_str(),
-            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-            Mode::from_bits_truncate(0o644),
-        )?;
+        let (temporary, descriptor) = open_report_stage(&directory)?;
         let result = (|| {
             File::from(descriptor).write_all(contents)?;
             no_link(&directory, name, target)?;
@@ -114,6 +117,142 @@ mod platform {
             let _ = unlinkat(&directory, temporary.as_str(), AtFlags::empty());
         }
         result
+    }
+
+    fn open_report_stage(directory: &OwnedFd) -> Result<(String, OwnedFd), OutputError> {
+        let nonce = getrandom::u64().map_err(io::Error::other)?;
+        let temporary = format!(".semctx-report-{nonce:016x}.tmp");
+        let descriptor = openat(
+            directory,
+            temporary.as_str(),
+            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::from_bits_truncate(0o644),
+        )?;
+        Ok((temporary, descriptor))
+    }
+
+    #[cfg(feature = "native-only")]
+    pub(crate) fn publish_fresh_observed(
+        directory: &OwnedFd,
+        target: &Path,
+        contents: &[u8],
+        revalidate: impl FnOnce() -> io::Result<()>,
+    ) -> Result<(), super::ObservedPublicationError> {
+        publish_fresh_with_cleanup(
+            directory,
+            target,
+            contents,
+            revalidate,
+            cleanup_observed_stage,
+        )
+    }
+
+    #[cfg(feature = "native-only")]
+    fn cleanup_observed_stage(
+        directory: &OwnedFd,
+        temporary: &str,
+        staged: &rustix::fs::Stat,
+    ) -> io::Result<()> {
+        use crate::anchored_local_read::same_node;
+        match statat(directory, temporary, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(current) if same_node(staged, &current) => {
+                unlinkat(directory, temporary, AtFlags::empty()).map_err(Into::into)
+            }
+            Err(Errno::NOENT) => Ok(()),
+            Ok(_) => Err(io::Error::other(
+                "staged report entry changed and was retained",
+            )),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    #[cfg(feature = "native-only")]
+    fn publish_fresh_with_cleanup(
+        directory: &OwnedFd,
+        target: &Path,
+        contents: &[u8],
+        revalidate: impl FnOnce() -> io::Result<()>,
+        cleanup: impl FnOnce(&OwnedFd, &str, &rustix::fs::Stat) -> io::Result<()>,
+    ) -> Result<(), super::ObservedPublicationError> {
+        use super::ObservedPublicationError::{BeforePublication, PublishedCleanup};
+        use crate::anchored_local_read::same_snapshot;
+        use rustix::fs::{fstat, linkat};
+
+        let name = target
+            .file_name()
+            .ok_or_else(unsupported_path)
+            .map_err(BeforePublication)?;
+        let (temporary, descriptor) = open_report_stage(directory).map_err(BeforePublication)?;
+        let mut stage = File::from(descriptor);
+        let stage_node = fstat(&stage).map_err(|error| {
+            BeforePublication(
+                io::Error::other(format!(
+                    "could not identify report stage {temporary}: {error}"
+                ))
+                .into(),
+            )
+        })?;
+        let published: Result<(), OutputError> = (|| {
+            stage.write_all(contents)?;
+            let staged = fstat(&stage)?;
+            revalidate()?;
+            let current_stage = statat(directory, temporary.as_str(), AtFlags::SYMLINK_NOFOLLOW)?;
+            if !same_snapshot(&staged, &current_stage) {
+                return Err(io::Error::other("staged report changed before publication").into());
+            }
+            match statat(directory, name, AtFlags::SYMLINK_NOFOLLOW) {
+                Err(Errno::NOENT) => linkat(
+                    directory,
+                    temporary.as_str(),
+                    directory,
+                    name,
+                    AtFlags::empty(),
+                )?,
+                Ok(current) if FileType::from_raw_mode(current.st_mode) == FileType::Symlink => {
+                    return Err(OutputError::Linked(target.to_owned()));
+                }
+                _ => {
+                    return Err(
+                        io::Error::other("report destination changed before publication").into(),
+                    );
+                }
+            }
+            Ok(())
+        })();
+        match (published, cleanup(directory, &temporary, &stage_node)) {
+            (Ok(()), Ok(())) => Ok(()),
+            (Err(error), Ok(())) => Err(BeforePublication(error)),
+            (Ok(()), Err(error)) => Err(PublishedCleanup(error)),
+            (Err(error), Err(cleanup)) => Err(BeforePublication(
+                io::Error::other(format!("{error:?}; report stage cleanup failed: {cleanup}"))
+                    .into(),
+            )),
+        }
+    }
+
+    #[cfg(all(test, feature = "native-only"))]
+    #[test]
+    fn distinguishes_cleanup_failure_after_report_publication() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let target = temp.path().join("report.json");
+        let directory = open(temp.path(), DIRECTORY | OFlags::NOFOLLOW, Mode::empty())?;
+        let result = publish_fresh_with_cleanup(
+            &directory,
+            &target,
+            b"report",
+            || Ok(()),
+            |_, _, _| {
+                assert_eq!(std::fs::read(&target)?, b"report");
+                Err(io::ErrorKind::PermissionDenied.into())
+            },
+        );
+        assert!(
+            matches!(result, Err(super::ObservedPublicationError::PublishedCleanup(error))
+            if error.kind() == io::ErrorKind::PermissionDenied)
+        );
+        assert_eq!(std::fs::read(target)?, b"report");
+        assert_eq!(std::fs::read_dir(temp.path())?.count(), 2);
+        Ok(())
     }
 
     #[cfg(feature = "native-only")]

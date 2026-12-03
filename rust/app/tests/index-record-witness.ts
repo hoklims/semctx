@@ -178,6 +178,44 @@ for (const initialized of markdownOnly ? [] : sqlFirstOnly ? [false] : [false, t
     });
     assert.deepEqual(readIndex(database), nativeIndex);
     assert.equal(readFileSync(state, "utf8"), nativeState);
+    if (process.platform !== "win32" && !initialized) {
+      const reportDirectory = join(temporary, "report destination");
+      mkdirSync(reportDirectory);
+      const before = fixtureFiles(root);
+      const launchVerify = (command: string[], output: string, extra: string[]) =>
+        Bun.spawnSync([...command, "verify", "diff", "--root", root, "--format", "json", "--output", output, ...extra], {
+          cwd: reportDirectory, env: { ...env, PATH: executableDirectory, NO_COLOR: "1" },
+          stdout: "pipe", stderr: "pipe", timeout: 30_000,
+        });
+      for (const [output, extra, expectedExit] of [
+        [join(reportDirectory, "absolute report.json"), [], 0],
+        ["relative report.json", [], 0],
+        ["refused report.json", ["--record"], 1],
+      ] as const) {
+        const path = resolve(reportDirectory, output);
+        const bun = launchVerify([process.execPath, originalCli], output, [...extra]);
+        assert.equal(bun.exitCode, expectedExit, bun.stderr.toString());
+        assert.deepEqual(fixtureFiles(root), before);
+        const reference = expectedExit === 0 ? readFileSync(path) : undefined;
+        if (reference) {
+          assert.deepEqual(reference, bun.stdout);
+          assert.equal(statSync(path).mode & 0o777, 0o644 & ~process.umask());
+          rmSync(path);
+        }
+        assert.deepEqual(readdirSync(reportDirectory), []);
+        const rust = launchVerify([binary], output, [...extra]);
+        assert.equal(rust.exitCode, expectedExit, rust.stderr.toString());
+        assert.deepEqual(rust.stdout, bun.stdout);
+        assert.deepEqual(rust.stderr, bun.stderr);
+        assert.deepEqual(fixtureFiles(root), before);
+        if (reference) {
+          assert.deepEqual(readFileSync(path), reference);
+          assert.equal(statSync(path).mode & 0o777, 0o644 & ~process.umask());
+          rmSync(path);
+        }
+        assert.deepEqual(readdirSync(reportDirectory), []);
+      }
+    }
     if (process.platform !== "win32" && !sqlFirstOnly) {
       const previousIndex = join(temporary, "previous.db");
       copyFileSync(database, previousIndex);
