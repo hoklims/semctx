@@ -2,13 +2,15 @@ import assert from "node:assert/strict";
 import { Database } from "bun:sqlite";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { recoverIndexEvidenceAsync } from "../../../packages/app-services/src/index-recovery";
 import defaultConfig from "../../../packages/core/src/config-defaults-v1.json";
 
 const [binary, mode, ...extra] = process.argv.slice(2);
-assert(binary && extra.length === 0 && (mode === undefined || mode === "--read-preview" || mode === "--ordinary-preview"), "expected path to the native-only semctx binary and optional read preview");
-assert.notEqual(process.platform, "win32");
+assert(binary && extra.length === 0 && (mode === undefined || mode === "--read-preview" || mode === "--ordinary-preview" || mode === "--windows-first-proof"), "expected path to the native-only semctx binary and optional read preview");
+const windows = process.platform === "win32";
+assert.equal(windows, mode === "--windows-first-proof");
+if (windows) assert.equal(process.arch, "x64");
 assert.equal(Bun.version, "1.4.3");
 const git = Bun.which("git");
 assert(git, "Git is required for the fixture");
@@ -18,7 +20,7 @@ const root = join(temporary, "sql fixture");
 const workspace = join(root, ".semctx");
 const database = join(workspace, "semctx.db");
 const state = join(workspace, "verification-state.json");
-const gitOnly = join(temporary, "bin");
+const gitOnly = windows ? dirname(git) : join(temporary, "bin");
 
 function readIndex(path: string) {
   const db = new Database(path, { readonly: true });
@@ -61,9 +63,11 @@ try {
   mkdirSync(join(root, "migrations"), { recursive: true });
   mkdirSync(join(root, "docs"));
   mkdirSync(workspace);
-  mkdirSync(gitOnly);
-  symlinkSync(git, join(gitOnly, "git"));
-  assert.deepEqual(readdirSync(gitOnly), ["git"]);
+  if (!windows) {
+    mkdirSync(gitOnly);
+    symlinkSync(git, join(gitOnly, "git"));
+    assert.deepEqual(readdirSync(gitOnly), ["git"]);
+  }
   assert.equal(Bun.which("bun", { PATH: gitOnly }), null);
   const migration = "migrations/schema.sql";
   writeFileSync(join(root, migration), "CREATE TABLE account (id integer);\n-- @constraint account-unique: Each café account is unique.\n");
@@ -85,7 +89,7 @@ try {
     resolve(binary), "index", "--record", "--json", "--root", root,
     ...(ordinary ? [] : ["--sql-v2-first-record-preview"]),
   ], { cwd: temporary, env: { ...process.env, PATH: gitOnly }, stdout: "pipe", stderr: "pipe", timeout: 30_000 });
-  if (ordinary) {
+  if (ordinary || windows) {
     const mixed = JSON.stringify({
       ...policy, include: [migration, "docs/guide.md"], docsDirs: ["docs"], languages: { ...policy.languages, markdown: "on" },
     });
@@ -100,6 +104,18 @@ try {
   writeFileSync(configuration, JSON.stringify(policy));
   assert.equal(runGit("--no-optional-locks", "status", "--porcelain"), "");
   assert(!existsSync(database) && !existsSync(state));
+  if (windows) {
+    for (const suffix of ["-wal", "-shm", "-journal"]) {
+      const journal = database + suffix;
+      writeFileSync(journal, "incumbent journal");
+      const refused = record();
+      assert.equal(refused.exitCode, 2, refused.stderr.toString());
+      assert.equal(refused.stdout.toString(), "");
+      assert(!existsSync(database) && !existsSync(state));
+      assert.equal(readFileSync(journal, "utf8"), "incumbent journal");
+      rmSync(journal);
+    }
+  }
 
   const start = Date.now();
   const native = record();
@@ -115,7 +131,7 @@ try {
   assert.equal(JSON.parse(nativeState).verdict, "PASS");
   const nativeIndex = readIndex(database);
   assert.equal(nativeIndex.metadata.length, 10);
-  if (ordinary) {
+  if (ordinary || windows) {
     const databaseBytes = readFileSync(database);
     const refused = record();
     assert.equal(refused.exitCode, 2, refused.stderr.toString());

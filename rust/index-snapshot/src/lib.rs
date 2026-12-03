@@ -205,6 +205,25 @@ pub fn read_immutable_checkpointed_index<T>(
     Ok(observed)
 }
 
+#[cfg(windows)]
+pub fn read_held_immutable_index<T>(
+    root: &Path,
+    read: impl FnOnce(&Connection) -> Result<T, Box<dyn std::error::Error>>,
+) -> Result<T, Box<dyn std::error::Error>> {
+    let path =
+        checkpointed_database_path(root).map_err(|error| io::Error::other(format!("{error:?}")))?;
+    let connection = open_immutable_index_path(&path, OpenFlags::SQLITE_OPEN_NOFOLLOW)
+        .map_err(|error| io::Error::other(format!("{error:?}")))?;
+    let observed = read(&connection)?;
+    drop(connection);
+    if checkpointed_database_path(root).map_err(|error| io::Error::other(format!("{error:?}")))?
+        != path
+    {
+        return Err(io::Error::other("held index path changed during readback").into());
+    }
+    Ok(observed)
+}
+
 fn open_immutable_index(root: &Path) -> Result<Connection, ReadinessError> {
     open_immutable_index_path(&checkpointed_database_path(root)?, OpenFlags::empty())
 }

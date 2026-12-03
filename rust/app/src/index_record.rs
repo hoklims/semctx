@@ -18,6 +18,10 @@ use std::ffi::OsString;
 use std::io::{ErrorKind, IsTerminal};
 use std::path::{Path, PathBuf};
 
+#[cfg(all(windows, feature = "sql-v2-windows-first-record-proof"))]
+#[path = "index_record/windows_sql_v2.rs"]
+mod windows_sql_v2;
+
 const APP_SERVICES: &str = include_str!("../../../packages/app-services/package.json");
 const STATE_PATH: &str = ".semctx/verification-state.json";
 const DATABASE_PATH: &str = ".semctx/semctx.db";
@@ -205,7 +209,12 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
         .flags()
         .iter()
         .any(|(name, _)| *name == "sql-v2-first-record-preview")
-        && (!sql_v2 || !parsed.flag_bool("record") || !cfg!(all(feature = "native-only", unix)))
+        && (!sql_v2
+            || !parsed.flag_bool("record")
+            || !cfg!(any(
+                all(unix, feature = "native-only"),
+                all(windows, feature = "sql-v2-windows-first-record-proof")
+            )))
     {
         return None;
     }
@@ -458,6 +467,15 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
     } else {
         None
     };
+    #[cfg(all(windows, feature = "sql-v2-windows-first-record-proof"))]
+    let windows_sql = if sql_v2 {
+        match windows_sql_v2::PublishedFirst::hold(root, &capture_before) {
+            Ok(held) => Some(held),
+            Err(error) => return Some(Outcome::Rebuilt(error.to_string())),
+        }
+    } else {
+        None
+    };
     let result = verify_rebuilt_index(
         root,
         capture,
@@ -505,6 +523,25 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
                 return semctx_verification_state_native::publish_first_in_workspace(
                     workspace, input,
                 );
+            }
+            #[cfg(all(windows, feature = "sql-v2-windows-first-record-proof"))]
+            if let Some(held) = &windows_sql {
+                return semctx_verification_state_native::publish_first_if(root, input, |_| {
+                    let validate = || -> Result<(), Box<dyn Error>> {
+                        if capture_recordable_git_observation(root)? != before
+                            || capture(root)? != capture_before
+                        {
+                            return Err("SQL v2 sources changed before first Windows verification state publication".into());
+                        }
+                        held.generation(root, &prepared)?;
+                        held.revalidate_local(root, &capture_before, &prepared)?;
+                        if !baseline.still_matches(root) {
+                            return Err("SQL v2 verification state is no longer absent".into());
+                        }
+                        Ok(())
+                    };
+                    validate().map_err(|error| std::io::Error::other(error.to_string()))
+                });
             }
             baseline.write(root, input)
         },

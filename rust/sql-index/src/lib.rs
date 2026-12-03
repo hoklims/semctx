@@ -15,6 +15,8 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::Path;
 
+#[cfg(windows)]
+pub use acquire::revalidate_sql_v2_local_inventory;
 pub use acquire::{
     capture, capture_legacy_excluded_python_edit, capture_markdown_relations_for_verify,
     capture_sql_v2_first, project_sql_v2_config, reconstruct_sql_v2_preimage,

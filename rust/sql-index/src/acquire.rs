@@ -467,14 +467,30 @@ fn sql_v2_listing(
         let entry = entry?;
         let path = entry.path();
         let kind = entry.file_type()?;
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            const REPARSE_POINT_ATTRIBUTE: u32 = 0x400;
+            if entry.metadata()?.file_attributes() & REPARSE_POINT_ATTRIBUTE != 0 {
+                return Err(io::Error::other(
+                    "SQL discovery refuses Windows reparse points",
+                ));
+            }
+        }
         let relative = path.strip_prefix(root).map_err(io::Error::other)?;
-        let text = relative
-            .to_str()
-            .ok_or_else(|| io::Error::other("SQL path is not UTF-8"))?;
-        if depth == 0 && kind.is_dir() && matches!(text, ".git" | ".semctx") {
+        let parts = relative
+            .components()
+            .map(|component| match component {
+                std::path::Component::Normal(name) => name.to_str(),
+                _ => None,
+            })
+            .collect::<Option<Vec<_>>>()
+            .ok_or_else(|| io::Error::other("unsupported SQL path"))?;
+        let text = parts.join("/");
+        if depth == 0 && kind.is_dir() && matches!(text.as_str(), ".git" | ".semctx") {
             continue;
         }
-        if !safe_sql_v2_path(text)
+        if !safe_sql_v2_path(&text)
             || text.split('/').any(|component| {
                 component.starts_with('.')
                     || matches!(component, "node_modules" | "dist" | "build" | "coverage")
@@ -485,13 +501,32 @@ fn sql_v2_listing(
         if kind.is_dir() {
             sql_v2_listing(root, &path, listing, depth + 1)?;
         } else if kind.is_file() {
-            listing.push(text.to_owned());
+            listing.push(text);
             if listing.len() > 24 {
                 return Err(io::Error::other("SQL discovery path count exceeded"));
             }
         } else {
             return Err(io::Error::other("SQL discovery expected regular files"));
         }
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+pub fn revalidate_sql_v2_local_inventory(root: &Path, observed: &Value) -> io::Result<()> {
+    let mut listing = Vec::new();
+    sql_v2_listing(root, root, &mut listing, 0)?;
+    listing.sort_unstable();
+    let mut observed = observed["candidates"]
+        .as_array()
+        .ok_or_else(|| io::Error::other("missing SQL v2 discovery inventory"))?
+        .iter()
+        .map(|candidate| candidate["relPath"].as_str())
+        .collect::<Option<Vec<_>>>()
+        .ok_or_else(|| io::Error::other("invalid SQL v2 discovery inventory"))?;
+    observed.sort_unstable();
+    if listing.iter().map(String::as_str).ne(observed) {
+        return Err(io::Error::other("Windows SQL v2 local inventory changed"));
     }
     Ok(())
 }

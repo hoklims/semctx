@@ -334,6 +334,51 @@ pub fn read_bounded(
     Ok(bytes)
 }
 
+#[cfg(feature = "sql-v2-windows-first-record-proof")]
+pub(crate) struct HeldRegular {
+    capture: Capture,
+    identities: Vec<(u64, [u8; 16])>,
+}
+
+#[cfg(feature = "sql-v2-windows-first-record-proof")]
+impl HeldRegular {
+    pub(crate) fn open(root: &Path, directories: &[&str], name: &str) -> Result<Self, Refusal> {
+        let captured = Capture::open(&RelativeRead::new(root, directories, name)?)?;
+        if captured.file.is_none() {
+            return Err(Refusal::NotOrdinary);
+        }
+        let identities = captured.identities()?;
+        Ok(Self {
+            capture: captured,
+            identities,
+        })
+    }
+
+    pub(crate) fn read_prefix(&self, len: usize) -> Result<Vec<u8>, Refusal> {
+        let mut bytes = vec![0; len];
+        self.capture
+            .file
+            .as_ref()
+            .ok_or(Refusal::NotOrdinary)?
+            .read_exact(&mut bytes)
+            .map_err(|_| Refusal::Unavailable)?;
+        Ok(bytes)
+    }
+
+    pub(crate) fn revalidate(
+        &self,
+        root: &Path,
+        directories: &[&str],
+        name: &str,
+    ) -> Result<(), Refusal> {
+        let current = Self::open(root, directories, name)?;
+        if current.identities != self.identities || self.capture.identities()? != self.identities {
+            return Err(Refusal::Changed);
+        }
+        Ok(())
+    }
+}
+
 #[cfg(feature = "windows-control-architecture-preview")]
 pub(crate) struct HeldTarget {
     capture: Capture,

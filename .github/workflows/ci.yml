@@ -684,7 +684,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        preview: [rust-markdown, legacy-typescript, plugin-status, mcp-reconcile, mcp-handoff-boundary, python-workspace, feedback-read, support-report, control-architecture]
+        preview: [rust-markdown, legacy-typescript, plugin-status, mcp-reconcile, mcp-handoff-boundary, python-workspace, feedback-read, support-report, control-architecture, sql-v2-first-record]
     defaults:
       run:
         shell: bash
@@ -878,6 +878,15 @@ jobs:
             set -- --itsdangerous-bundle "$(cygpath -aw "$RUNNER_TEMP/semctx-itsdangerous.bundle")"
           fi
           bun scripts/prove-windows-python-first-record.ts --workspace --npm-installed "$npm_cli" "$@"
+      - name: Compare the private Windows first SQL v2 record with Bun
+        if: matrix.preview == 'sql-v2-first-record'
+        run: |
+          set -euo pipefail
+          test "$RUNNER_OS/$RUNNER_ARCH" = Windows/X64
+          test "$(bun --version)" = 1.4.3
+          rustc -Vv | grep -Fx 'host: x86_64-pc-windows-msvc'
+          cargo test --locked --manifest-path rust/app/Cargo.toml --features sql-v2-windows-first-record-proof --target x86_64-pc-windows-msvc --bin semctx --test windows_sql_v2_first_record windows_sql_v2 -- --nocapture
+
       - name: Compare the private Windows feedback reader
         if: matrix.preview == 'feedback-read'
         run: |
