@@ -1,0 +1,283 @@
+{
+  "recordVersion": 1,
+  "sourceHead": "f57bab9d4c06bd3c05924c77967a8a03ba4af690",
+  "scope": "New bounded public property review of ten obligations. This does not reconstruct the historical 178-obligation review.",
+  "campaignReceipt": "local-campaigns-f57bab9d.json",
+  "custody": "Evidence paths resolve against git rev-parse --absolute-git-dir. The bytes are locally held, are not tracked or published, and must be available and hash-verified to audit this record.",
+  "environment": "Retained public macOS ARM64 and Debian 12 ARM64 campaign outputs. Additional bounded DEV evidence on macOS ARM64 only.",
+  "reviewedObligations": 10,
+  "reviewedProperties": 17,
+  "closedObligations": 0,
+  "qualificationCredit": 0,
+  "r0Decision": null,
+  "limits": "No added cases, changed freeze or retroactive change of any campaign result. The 297 RED changes only a local comparison input to test oracle sensitivity; it is not a producer mutation or a campaign verdict.",
+  "groups": [
+    {
+      "family": "outline-module-links",
+      "evidence": [
+        {
+          "role": "review",
+          "gitDirRelativePath": "semctx-evidence/pending-after-4f6bef57/r0-property-review/outline-module-links/review.md",
+          "sha256": "ef77bd2c217861167603fab1cb00ce392a08de8b1531c7f81a00efaa20b0aa3e"
+        },
+        {
+          "role": "cross-platform and Bun projections",
+          "gitDirRelativePath": "semctx-evidence/pending-after-4f6bef57/r0-property-review/outline-module-links/results.json",
+          "sha256": "37edb434b1294ed108d65765c183f8823b9c0ef629b0a47c4867ba235c1dd449"
+        }
+      ],
+      "obligations": [
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-top-level-outline-ts-outlinemodulelinks-5155a7c1a3",
+          "frozenUnitIds": [
+            "P10-complete-outline-links::base"
+          ],
+          "properties": [
+            {
+              "canonical": "complete ordered literal/nonliteral link list",
+              "reviewState": "Observed bounded",
+              "observation": "P10 compares exactly seven ordered recursive projections; local export omitted, literal and computed dynamic imports present."
+            },
+            {
+              "canonical": "unknown specifier null",
+              "reviewState": "Observed bounded",
+              "observation": "P10 contrasts \"./lazy\" with an explicitly null specifier; omission or unexpected string fails."
+            },
+            {
+              "canonical": "whole exactly namespace/star/import()/require()",
+              "reviewState": "Observed bounded",
+              "observation": "P10 and OL-M06/13/21/23 assert whole=true where selected; named and type-only controls require key absence."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-top-level-outline-ts-outlinemodulelinks-literal-f51edb1766",
+          "frozenUnitIds": [
+            "P10-complete-outline-links::base"
+          ],
+          "properties": [
+            {
+              "canonical": "literal strings and nonliteral null",
+              "reviewState": "Observed bounded",
+              "observation": "P10 distinguishes literal strings and computed dynamic null; not all string-literal-like AST forms."
+            },
+            {
+              "canonical": "missing argument null",
+              "reviewState": "Association GAP",
+              "observation": "Supplemental ORD-LINK-NO-ARG independently emits require with null specifier and whole=true; no frozen association for this obligation."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-top-level-outline-ts-outlinemodulelinks-visit-53d381b308",
+          "frozenUnitIds": [
+            "P10-complete-outline-links::base"
+          ],
+          "properties": [
+            {
+              "canonical": "source-order import/reexport/dynamic/require",
+              "reviewState": "Observed bounded",
+              "observation": "P10 exact array order covers import, re-export, dynamic import and require."
+            },
+            {
+              "canonical": "type-only namespace/star/import-equals does not get whole",
+              "reviewState": "Observed bounded",
+              "observation": "OL-M07/14/24/25 type-only controls require whole absent, rejecting any present boolean or null."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "family": "ordinary-runtime-bindings",
+      "evidence": [
+        {
+          "role": "review",
+          "gitDirRelativePath": "semctx-evidence/pending-after-4f6bef57/r0-property-review/ordinary-runtime-bindings/review.md",
+          "sha256": "e95efb9bc85c604af264f09e01466e7891720e93e368c51d197ace47c8db0e50"
+        },
+        {
+          "role": "raw projection hashes",
+          "gitDirRelativePath": "semctx-evidence/pending-after-4f6bef57/r0-property-review/ordinary-runtime-bindings/raw-cross-platform-projections.json",
+          "sha256": "00ca42ef322b5918307144dadb5d831fd7375c323989a16e13c0d7f52cb45102"
+        },
+        {
+          "role": "297 frozen recipe projection",
+          "gitDirRelativePath": "semctx-evidence/pending-after-4f6bef57/r0-property-review/ordinary-runtime-bindings/297-recipe.json",
+          "sha256": "51caebd2a841840492c2e4b185cbae99a2dc0862f59ae66f60f67c1f6bb881db"
+        },
+        {
+          "role": "297 raw observation",
+          "gitDirRelativePath": "semctx-evidence/pending-after-4f6bef57/r0-property-review/ordinary-runtime-bindings/297-observed.json",
+          "sha256": "6354c860f71c0f8904960b153b3aef2a7b60a1584b434cb10ccf59f38fde5bc7"
+        },
+        {
+          "role": "297 RED receipt",
+          "gitDirRelativePath": "semctx-evidence/pending-after-4f6bef57/r0-property-review/ordinary-runtime-bindings/f57-297-surviving-mutant.log",
+          "sha256": "68fe588cbe633eeb5a52f5104672fd50ff20219a7fe6eb403f05d3b7c2be5808"
+        },
+        {
+          "role": "297 mutation and limits",
+          "gitDirRelativePath": "semctx-evidence/pending-after-4f6bef57/r0-property-review/ordinary-runtime-bindings/f57-297-surviving-mutant.md",
+          "sha256": "1ee0b786ad358d23c57a3b88e406ccd6266b4c32863a69fd9e8afa8b28ac975e"
+        },
+        {
+          "role": "297 test-only patch",
+          "gitDirRelativePath": "semctx-evidence/pending-after-4f6bef57/r0-property-review/ordinary-runtime-bindings/f57-297-test-only.diff",
+          "sha256": "fd93ef105cd849524aa953970e7b94e73c3c72fdcb22b55af46f593d881f72f1"
+        },
+        {
+          "role": "test replay source",
+          "gitDirRelativePath": "semctx-evidence/pending-after-4f6bef57/r0-property-review/ordinary-runtime-bindings/replay-reference.rs",
+          "sha256": "c3fdba3d060b4744b17ae1097c0c646d9835a29ee1f25b60b657d2c61940543a"
+        }
+      ],
+      "obligations": [
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-ts-symbols-ts-importednames-bd2e680f90",
+          "frozenUnitIds": [
+            "ORD-IMPORT-NAME-PROJECTIONS::historical-OL-M05",
+            "ORD-IMPORT-NAME-PROJECTIONS::retained-OL-M01",
+            "ORD-IMPORT-NAME-PROJECTIONS::retained-OL-M02",
+            "ORD-IMPORT-NAME-PROJECTIONS::retained-OL-M03",
+            "ORD-IMPORT-NAME-PROJECTIONS::retained-OL-M05",
+            "ORD-IMPORT-NAME-PROJECTIONS::retained-OL-M06"
+          ],
+          "properties": [
+            {
+              "canonical": "canonical default/original names and erased type-only names",
+              "reviewState": "Observed bounded",
+              "observation": "Units 291–296 compare exact import names: [], [], [value], [default], [ns], [Default]; covers alias, erased types and legacy default spelling."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-ts-symbols-ts-runtimereferencesymbols-visit-c4c01cfc9d",
+          "frozenUnitIds": [
+            "ORD-RUNTIME-NAMED-VALUE::base"
+          ],
+          "properties": [
+            {
+              "canonical": "named value runtime reference detected; runtimeUsed field absent",
+              "reviewState": "Oracle GAP",
+              "observation": "Actual 297 emits one named FLAG binding with runtimeUsed absent. The RED shows the two separate checks still pass a decoy at index 0 and runtimeUsed=false on real FLAG at index 1."
+            },
+            {
+              "canonical": "runtimeUsed false",
+              "reviewState": "Observed shadow control",
+              "observation": "Unit 022 asserts runtimeUsed=false on the real FLAG coordinate for a shadowed local parameter."
+            },
+            {
+              "canonical": "unused/type-erased/shadowed three false variants",
+              "reviewState": "Coverage GAP",
+              "observation": "Native 022 exercises shadowing; unused and type-erased ordinary bindings have historical Bun controls only."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-ts-symbols-ts-valueimportbindings-541861f16d",
+          "frozenUnitIds": [
+            "ORD-IMPORT-NAME-PROJECTIONS::historical-OL-M05",
+            "ORD-IMPORT-NAME-PROJECTIONS::retained-OL-M01",
+            "ORD-IMPORT-NAME-PROJECTIONS::retained-OL-M02",
+            "ORD-IMPORT-NAME-PROJECTIONS::retained-OL-M03",
+            "ORD-IMPORT-NAME-PROJECTIONS::retained-OL-M05",
+            "ORD-IMPORT-NAME-PROJECTIONS::retained-OL-M06",
+            "ORD-RUNTIME-NAMED-VALUE::base"
+          ],
+          "properties": [
+            {
+              "canonical": "type-only filtering and default/named vs namespace structural distinction",
+              "reviewState": "Association and coverage GAP",
+              "observation": "291–296 assert a structural import-names DTO without resolving ./mod. Public 011/003 exercise namespace ownership but are not associated frozen units for this obligation."
+            },
+            {
+              "canonical": "actual named binding runtime reference detected; runtimeUsed field absent",
+              "reviewState": "Oracle GAP",
+              "observation": "Actual 297 emits the named coordinate, with the same uncoupled absence assertion and surviving decoy as c4c01cfc9d."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "family": "parallel-preflight",
+      "evidence": [
+        {
+          "role": "review and raw campaign outcome hashes",
+          "gitDirRelativePath": "semctx-evidence/pending-after-4f6bef57/r0-property-review/parallel-preflight/parallel-obligation-review.md",
+          "sha256": "9b5b8f4d32f92795654b6c083447c6e428a8bdc0e34e1ae7bc9f6aa4aaa838f0"
+        },
+        {
+          "role": "Bun exact-path test results",
+          "gitDirRelativePath": "semctx-evidence/pending-after-4f6bef57/r0-property-review/parallel-preflight/bun-parallel-exact.log",
+          "sha256": "291632a296e8e71c20a05a6675560732545c48a4f7c76aa7ee458f5dfb6ba65a"
+        },
+        {
+          "role": "Rust sequential partition tests",
+          "gitDirRelativePath": "semctx-evidence/pending-after-4f6bef57/r0-property-review/parallel-preflight/rust-components-sequential.log",
+          "sha256": "6ea9dad4d575df7bded13a330a03958cafaa55443435f289a0e5dddd38727b31"
+        },
+        {
+          "role": "Rust native worker tests",
+          "gitDirRelativePath": "semctx-evidence/pending-after-4f6bef57/r0-property-review/parallel-preflight/rust-native-parallel.log",
+          "sha256": "7fa7aeefe2d5bb0c7527ffd9e2da7e37d1f19968d378ec2f3ed0c61c91bbbe36"
+        }
+      ],
+      "obligations": [
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-ts-symbols-ts-rootmodulecomponents-574d894c20",
+          "frozenUnitIds": [
+            "V2-E02-cyclic-barrels-unique-leaf::base"
+          ],
+          "properties": [
+            {
+              "canonical": "owning consumer observable rule(s) in canonical family/call-path contract",
+              "reviewState": "Frozen projection GAP; DEV control",
+              "observation": "Ordinary DEV tests join selected roots through a loaded unselected intermediary; the connected worker control uses one worker and no jobs. Retained V2-E02 does not execute partitionObservation."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-ts-symbols-ts-rootmodulecomponents-callback-779-0856ce2426",
+          "frozenUnitIds": [
+            "V2-E02-cyclic-barrels-unique-leaf::base"
+          ],
+          "properties": [
+            {
+              "canonical": "owning consumer observable rule(s) in canonical family/call-path contract",
+              "reviewState": "Projection GAP",
+              "observation": "DEV workers both read globals.d.ts and extraction modules omit it. No assertion isolates declaration exclusion from selectedRoots/components while retaining it as loaded."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-ts-symbols-ts-rootmodulecomponents-callback-780-852b2c92e5",
+          "frozenUnitIds": [
+            "V2-E02-cyclic-barrels-unique-leaf::base"
+          ],
+          "properties": [
+            {
+              "canonical": "owning consumer observable rule(s) in canonical family/call-path contract",
+              "reviewState": "Paired native coverage GAP",
+              "observation": "Bun reverses inputs and discriminates mixed-case splitting. Native DEV checks simple selected paths and a distinct duplicate-refusal contract; no native paired canonical spelling/case projection."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-ts-symbols-ts-rootmodulecomponents-callback-784-ab3344a529",
+          "frozenUnitIds": [
+            "V2-E02-cyclic-barrels-unique-leaf::base"
+          ],
+          "properties": [
+            {
+              "canonical": "owning consumer observable rule(s) in canonical family/call-path contract",
+              "reviewState": "Frozen projection GAP; DEV control",
+              "observation": "DEV checks include loaded intermediaries, exclude supplied-but-unloaded files and prove a read external package does not merge components. Retained V2-E02 does not execute partitionObservation."
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -744,3 +744,5 @@ Its byte identities and owner-local execution paths are recorded separately from
 the historical extraction campaigns; no new obligation or R0 credit is claimed.
 
 The [local campaign receipt for `f57bab9d`](local-campaigns-f57bab9d.json) records the macOS and Linux ARM64 replays, the separate ES2015 DEV observation and the limits of local raw evidence custody. Qualification credit remains 0/240.
+
+The [public property review for `f57bab9d`](public-property-review-f57bab9d.json) records ten obligations across three families, including the unit 297 comparator gap. No obligation was closed.
