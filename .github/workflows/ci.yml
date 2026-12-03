@@ -864,6 +864,128 @@ jobs:
           retention-days: 1
           compression-level: 0
 
+  native-selector-gnu217:
+    if: github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'native-preview-smoke')
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04-arm
+            platform: linux-arm64
+            runner-arch: ARM64
+            node-arch: arm64
+            docker-platform: linux/arm64
+            machine: aarch64
+            rust-target: aarch64-unknown-linux-gnu
+            image: quay.io/pypa/manylinux2014_aarch64@sha256:d89ab181c09f5a25372e3c4afa0e2d08e17f0a9feb5d94d94194b5fd9f5dcace
+          - os: ubuntu-latest
+            platform: linux-x64
+            runner-arch: X64
+            node-arch: x64
+            docker-platform: linux/amd64
+            machine: x86_64
+            rust-target: x86_64-unknown-linux-gnu
+            image: quay.io/pypa/manylinux2014_x86_64@sha256:e41a4e96b1e908740d0664bcaba34455a81c7219f0c0b3e093abdc058a52f551
+    env:
+      EXPECTED_RUNNER_ARCH: ${{ matrix.runner-arch }}
+      SELECTOR_PLATFORM: ${{ matrix.platform }}
+      RUST_TARGET: ${{ matrix.rust-target }}
+      GNU217_IMAGE: ${{ matrix.image }}
+      GNU217_PLATFORM: ${{ matrix.docker-platform }}
+      GNU217_MACHINE: ${{ matrix.machine }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: 1.4.3
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: "22.12.0"
+          architecture: ${{ matrix.node-arch }}
+          package-manager-cache: false
+      - name: Fetch locked build dependencies on the supported host
+        run: |
+          set -euo pipefail
+          test "$RUNNER_OS/$RUNNER_ARCH" = "Linux/$EXPECTED_RUNNER_ARCH"
+          rustup toolchain install 1.95.0 --profile minimal
+          CARGO_HOME="$RUNNER_TEMP/semctx-gnu217-cargo" cargo +1.95.0 fetch --locked --target "$RUST_TARGET" --manifest-path rust/app/Cargo.toml
+          bun install --frozen-lockfile
+      - name: Build, install and replay the same Linux package
+        run: |
+          set -euo pipefail
+          proof="$RUNNER_TEMP/semctx-gnu217"
+          toolchain="$(dirname "$(dirname "$(rustup which --toolchain 1.95.0 rustc)")")"
+          bun_executable="$(realpath "$(command -v bun)")"
+          test "$(bun --version)" = 1.4.3
+          test "$(node --version)" = v22.12.0
+          test "$(npm --version)" = 10.9.0
+          mkdir "$proof" "$proof/summary"
+          docker pull --platform "$GNU217_PLATFORM" "$GNU217_IMAGE"
+          old_runtime() {
+            docker run --rm -i --pull=never --platform "$GNU217_PLATFORM" --network none \
+              -e GNU217_MACHINE="$GNU217_MACHINE" \
+              -v "$GITHUB_WORKSPACE:/checkout:ro" -v "$proof:/proof" \
+              -v "$toolchain:/toolchain:ro" -v "$bun_executable:/usr/local/bin/bun:ro" \
+              -v "$RUNNER_TEMP/semctx-gnu217-cargo:/cargo-fetch:ro" "$GNU217_IMAGE" bash -se
+          }
+          old_runtime <<'BUILD'
+          set -euo pipefail
+          test "$(ls /sys/class/net)" = lo
+          test "$(uname -m)" = "$GNU217_MACHINE"
+          test "$(getconf GNU_LIBC_VERSION)" = 'glibc 2.17'
+          test -z "$(command -v node || true)"
+          mkdir -p /scratch/source /scratch/home /scratch/cargo
+          cp -a /checkout/. /scratch/source/
+          cp -a /cargo-fetch/. /scratch/cargo/
+          export PATH="/toolchain/bin:$PATH" HOME=/scratch/home CARGO_HOME=/scratch/cargo CARGO_NET_OFFLINE=true
+          git config --global --add safe.directory /scratch/source
+          cd /scratch/source
+          bun scripts/native-preview-gnu217-handoff.ts /proof/handoff
+          BUILD
+          head="$(git rev-parse --verify HEAD)"
+          bun scripts/check-installed-native-preview-selector.ts --retain-prebuilt-plain "$proof/retained" "$proof/handoff"
+          bun scripts/check-installed-native-preview-selector.ts --verify-receipt "$proof/retained" "$head" "$SELECTOR_PLATFORM"
+          old_runtime <<'REPLAY'
+          set -euo pipefail
+          test "$(ls /sys/class/net)" = lo
+          test "$(uname -m)" = "$GNU217_MACHINE"
+          test "$(getconf GNU_LIBC_VERSION)" = 'glibc 2.17'
+          test -z "$(command -v node || true)"
+          mkdir -p /scratch/source /scratch/home /scratch/payload /scratch/git-only
+          cp -a /checkout/. /scratch/source/
+          export HOME=/scratch/home
+          git --version
+          ln -s "$(command -v git)" /scratch/git-only/git
+          tar -xf /proof/retained/*.tgz -C /scratch/payload --strip-components=1
+          for executable in semctx semctx-mcp; do
+            binary="/scratch/payload/$executable"
+            cmp "$binary" "/proof/handoff/package/$executable"
+            symbols="$(readelf --version-info --wide "$binary" | awk '/Name: GLIBC_[0-9]/ {print $3}' | sort -Vu | tail -1)"
+            test -n "$symbols"
+            test "$(printf '%s\n' GLIBC_2.17 "$symbols" | sort -V | tail -1)" = GLIBC_2.17
+            sha256sum "$binary"
+          done
+          env -i PATH=/scratch/git-only /scratch/payload/semctx --version
+          cd /scratch/source
+          bun rust/app/tests/index-record-witness.ts /scratch/payload/semctx --sql-first-only > /proof/summary/sql.json
+          printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"gnu217","version":"1"}}}' |
+            env -i PATH=/scratch/git-only /scratch/payload/semctx-mcp > /proof/summary/mcp.json
+          bun -e 'const r = require("/proof/summary/mcp.json"); if (r.id !== 1 || r.result?.serverInfo?.name !== "semctx") process.exit(1)'
+          REPLAY
+          cp "$proof/handoff/producer.json" "$proof/retained/receipt.json" "$proof/summary/"
+          (cd "$proof/retained" && sha256sum ./*.tgz) > "$proof/summary/archive.sha256"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: native-selector-gnu217-${{ matrix.platform }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/semctx-gnu217/summary/
+          if-no-files-found: error
+          retention-days: 1
+
   native-selector-lock:
     needs: [native-selector-archives, native-selector-linux-archives]
     runs-on: ubuntu-latest

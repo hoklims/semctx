@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { z } from "../packages/core/node_modules/zod";
 import { buildNativePreviewSelector, selectorName } from "./build-native-preview-selector";
+import { copyGnu217Preview } from "./native-preview-gnu217-handoff";
 import { MCP_CONFIG_NAME, nativePreviewHost, nativePreviewPackageName, nativePreviewTarget } from "./semctx-mcp-config.mjs";
 
 const plainProfile = "cargo-release-locked-native-only";
@@ -45,9 +46,13 @@ if (mode === "--verify-receipt") {
   process.exit(0);
 }
 const replay = mode === "--replay-matrix";
-const retained = mode === "--retain-plain";
+const prebuilt = mode === "--retain-prebuilt-plain";
+const retained = mode === "--retain-plain" || prebuilt;
+const handoff = prebuilt ? args[0] : undefined;
+assert(!prebuilt || (process.platform === "linux" && handoff && args.length === 1),
+  "usage: --retain-prebuilt-plain <new-receipt-directory> <gnu217-handoff-directory>");
 const output = retained ? directory : undefined;
-const [input, option, ...extra] = retained || replay ? [directory, ...args] : [mode, directory, ...args];
+const [input, option, ...extra] = retained || replay ? [directory, ...(prebuilt ? [] : args)] : [mode, directory, ...args];
 const windows = process.platform === "win32";
 const darwinIntel = process.platform === "darwin" && process.arch === "x64";
 const expectedOption = windows ? option && isAbsolute(option)
@@ -236,11 +241,15 @@ try {
     assert(!existsSync(output), "receipt output already exists");
     assert.equal(Bun.version, "1.4.3");
     assert.equal(pass([node, "-p", "process.platform + '-' + process.arch"], source), nativePreviewHost);
-    const rust = pass(["rustc", "-Vv"], source).split(/\r?\n/u);
-    assert(rust.includes("release: 1.95.0") && rust.includes(`host: ${nativePreviewTarget}`));
-    const build = Bun.spawnSync([process.execPath, join(import.meta.dir, "build-native-preview-package.ts"), packageInput],
-      { cwd: source, env: environment, stdin: "ignore", stdout: "inherit", stderr: "inherit", timeout: 1_800_000 });
-    assert.equal(build.exitCode, 0, "plain native package build");
+    if (handoff && head) {
+      copyGnu217Preview(resolve(handoff), packageInput, head);
+    } else {
+      const rust = pass(["rustc", "-Vv"], source).split(/\r?\n/u);
+      assert(rust.includes("release: 1.95.0") && rust.includes(`host: ${nativePreviewTarget}`));
+      const build = Bun.spawnSync([process.execPath, join(import.meta.dir, "build-native-preview-package.ts"), packageInput],
+        { cwd: source, env: environment, stdin: "ignore", stdout: "inherit", stderr: "inherit", timeout: 1_800_000 });
+      assert.equal(build.exitCode, 0, "plain native package build");
+    }
   }
   mkdirSync(seed);
   const preview = replay ? await prepareMatrix(input) : prepareSingle();
