@@ -4,14 +4,10 @@ import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = realpathSync(dirname(fileURLToPath(import.meta.url)));
-const selector = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
-const supported = new Set(["linux-arm64", "linux-x64", "darwin-arm64", "darwin-x64", "win32-x64"]);
+export const nativePreviewPlatforms = Object.freeze(["linux-arm64", "linux-x64", "darwin-arm64", "darwin-x64", "win32-x64"]);
 const host = `${process.platform}-${process.arch}`;
 
-function resolveExecutable(tool) {
-  if (!supported.has(host) || (process.platform === "linux" && !process.report.getReport().header.glibcVersionRuntime)) {
-    throw new Error(`native preview has no package target for ${host}`);
-  }
+function resolveExecutable(tool, selector) {
   const name = `semctx-native-preview-${host}`;
   if (selector.optionalDependencies[name] !== selector.version) throw new Error(`missing exact platform dependency ${name}`);
   const npmModules = dirname(root);
@@ -34,12 +30,31 @@ function resolveExecutable(tool) {
   ) {
     throw new Error(`platform package does not match ${name}@${selector.version}`);
   }
-  const executable = join(installed, file);
+  return ordinaryExecutable(installed, file);
+}
+
+function ordinaryExecutable(directory, file) {
+  const executable = join(directory, file);
   if (!lstatSync(executable, { throwIfNoEntry: false })?.isFile()) throw new Error(`missing ordinary platform executable ${file}`);
   return executable;
 }
 
 export function launch(tool) {
+  const selector = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
+  launchResolved(() => resolveExecutable(tool, selector));
+}
+
+export function launchEmbeddedCli() {
+  launchResolved(() => {
+    const directory = join(root, "native", host);
+    if (!lstatSync(directory, { throwIfNoEntry: false })?.isDirectory() || realpathSync(directory) !== directory) {
+      throw new Error(`native preview payload for ${host} is absent or not an ordinary directory`);
+    }
+    return ordinaryExecutable(directory, process.platform === "win32" ? "semctx.exe" : "semctx");
+  });
+}
+
+function launchResolved(resolve) {
   let child;
   const forwardTerminate = () => child?.kill("SIGTERM");
   const forwardInterrupt = () => child?.kill("SIGINT");
@@ -48,7 +63,10 @@ export function launch(tool) {
     process.off("SIGINT", forwardInterrupt);
   };
   try {
-    const executable = resolveExecutable(tool);
+    if (!nativePreviewPlatforms.includes(host) || (process.platform === "linux" && !process.report.getReport().header.glibcVersionRuntime)) {
+      throw new Error(`native preview has no package target for ${host}`);
+    }
+    const executable = resolve();
     if (process.platform !== "win32") {
       process.on("SIGTERM", forwardTerminate);
       process.on("SIGINT", forwardInterrupt);
