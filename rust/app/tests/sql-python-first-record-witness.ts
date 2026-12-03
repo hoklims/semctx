@@ -6,8 +6,8 @@ import { join, resolve } from "node:path";
 import defaults from "../../../packages/core/src/config-defaults-v1.json";
 import { canonicalJson, digestCanonical } from "../../../packages/plane-a-internal/src/index";
 
-const binary = process.argv[2];
-assert(binary);
+const [binary, mode, ...extra] = process.argv.slice(2);
+assert(binary && extra.length === 0 && (mode === undefined || mode === "--ordinary-preview" || mode === "--ordinary-disabled"));
 const native = resolve(binary);
 const cli = resolve(import.meta.dir, "../../../apps/cli/src/index.ts");
 const env = Object.fromEntries(Object.entries(process.env)
@@ -47,7 +47,7 @@ function fixture() {
   writeFileSync(join(root, "migrations/schema.sql"), sql);
   symlinkSync(gitBinary, join(gitOnly, "git"));
   function runGit(...gitArgs: string[]) {
-    const result = Bun.spawnSync([gitBinary, ...gitArgs], { cwd: root, env });
+    const result = Bun.spawnSync([gitBinary, "-c", "maintenance.auto=false", ...gitArgs], { cwd: root, env });
     assert.equal(result.exitCode, 0, result.stderr.toString());
   }
   runGit("init", "--template=", "-q", "-b", "main");
@@ -59,10 +59,10 @@ function fixture() {
   runGit("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-qm", "mixed");
 }
 
-function record(reference = false) {
+function record(reference = false, ordinary = false) {
   const cmd = reference
     ? [process.execPath, cli, ...args]
-    : [native, ...args, "--sql-python-first-record-preview"];
+    : [native, ...args, ...(ordinary ? [] : ["--sql-python-first-record-preview"])];
   return Bun.spawnSync(cmd, { cwd: root, env: { ...env, PATH: gitOnly } });
 }
 
@@ -75,9 +75,27 @@ function read(reference: boolean, command: readonly string[], json: boolean) {
   });
 }
 
-function observed(reference: boolean) {
+function observed(reference: boolean, repeat = false) {
   fixture();
-  const result = record(reference);
+  let seededAt: string | undefined;
+  if (repeat) {
+    const first = record(reference, true);
+    assert.equal(first.exitCode, 0, first.stderr.toString());
+    seededAt = JSON.parse(first.stdout.toString()).freshnessSeal.indexedAt;
+    const store = new Database(database, { readwrite: true });
+    try {
+      store.query("INSERT INTO task_frames VALUES (?, ?, ?, ?)").run("task-repeat", "Inspect migration", "{}", "2026-01-01T00:00:00Z");
+      store.query("INSERT INTO context_packs VALUES (?, ?, ?, ?)").run("pack-repeat", "task-repeat", "{}", "2026-01-01T00:00:00Z");
+    } finally {
+      store.close();
+    }
+    const before = [configuration, database, state].map(path => readFileSync(path));
+    const refused = record();
+    assert.equal(refused.exitCode, 2, refused.stderr.toString());
+    assert.match(refused.stderr.toString(), /requires an absent generation and verification state/u);
+    assert.deepEqual([configuration, database, state].map(path => readFileSync(path)), before);
+  }
+  const result = record(reference, repeat);
   assert.equal(result.exitCode, 0, result.stderr.toString());
   assert.equal(result.stderr.toString(), "");
   assert.deepEqual(readdirSync(workspace).sort(), ["config.json", "semctx.db", "verification-state.json"]);
@@ -87,6 +105,7 @@ function observed(reference: boolean) {
   assert.equal(verification.version, 3);
   assert.equal(verification.verdict, "PASS");
   assert.equal(verification.recordedAt, seal.indexedAt);
+  if (seededAt !== undefined) assert(Date.parse(seededAt) < Date.parse(seal.indexedAt));
   const db = new Database(database, { readonly: true });
   try {
     const meta = Object.fromEntries(db.query<{ key: string, value: string }, []>("SELECT * FROM meta").all()
@@ -110,6 +129,14 @@ function observed(reference: boolean) {
     assert.equal(rows.nodes?.length, 4);
     assert.equal(rows.edges?.length, 3);
     assert.equal(rows.evidence?.length, 3);
+    if (repeat) {
+      assert.deepEqual(db.query("SELECT * FROM task_frames").all(), [
+        { id: "task-repeat", raw_task: "Inspect migration", payload: "{}", created_at: "2026-01-01T00:00:00Z" },
+      ]);
+      assert.deepEqual(db.query("SELECT * FROM context_packs").all(), [
+        { id: "pack-repeat", task_id: "task-repeat", payload: "{}", generated_at: "2026-01-01T00:00:00Z" },
+      ]);
+    }
     const originals = [configuration, database, state].map(path => readFileSync(path));
     const observations = reads.flatMap(command => [true, false].map(json => {
       const result = read(reference, command, json);
@@ -159,6 +186,14 @@ exec "${gitBinary}" "$@"
 const marker = join(gitOnly, "mutated");
 try {
   assert.equal(observed(true), observed(false));
+  if (mode === "--ordinary-preview") assert.equal(observed(true, true), observed(false, true));
+  if (mode === "--ordinary-disabled") {
+    fixture();
+    const refused = record(false, true);
+    assert.equal(refused.exitCode, 2, refused.stderr.toString());
+    assert.match(refused.stderr.toString(), /outside native preview scope/u);
+    assert(!existsSync(database) && !existsSync(state));
+  }
   for (const change of ["forged-state", "tampered-metadata", "tampered-facts", "active-wal", "dirty-source"]) {
     fixture();
     assert.equal(record().exitCode, 0);

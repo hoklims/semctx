@@ -111,6 +111,10 @@ use semctx_verification_state_native::{capture_clean_git_state, publish_first_in
 use std::ffi::{OsStr, OsString};
 use std::os::fd::{AsFd, BorrowedFd};
 
+#[cfg(feature = "sql-python-ordinary-record-preview")]
+#[path = "mixed_repeat.rs"]
+mod repeat;
+
 pub(super) fn run(args: &[OsString]) -> Option<Outcome> {
     let utf8 = args
         .iter()
@@ -122,6 +126,23 @@ pub(super) fn run(args: &[OsString]) -> Option<Outcome> {
         .iter()
         .any(|(name, _)| *name == "sql-python-first-record-preview")
     {
+        #[cfg(feature = "sql-python-ordinary-record-preview")]
+        if parsed.positionals() == ["index"]
+            && parsed.duplicate_flags().is_empty()
+            && parsed.flag_bool("record")
+            && parsed
+                .flags()
+                .iter()
+                .all(|(name, _)| matches!(*name, "record" | "json") && parsed.flag_bool(name))
+        {
+            let anchor = FirstIndexWorkspace::from_current_dir().ok()?;
+            let root = anchor.root_path();
+            let as_json = parsed.flag_bool("json");
+            if missing(&root.join(STATE_PATH)) && missing(&root.join(DATABASE_PATH)) {
+                return record_first(&anchor, as_json).ok();
+            }
+            return repeat::record(&anchor, as_json).ok();
+        }
         return None;
     }
     let record = || -> Result<Outcome, Failure> {
@@ -135,7 +156,7 @@ pub(super) fn run(args: &[OsString]) -> Option<Outcome> {
             return Err("unsupported mixed SQL and Python preview arguments".into());
         }
         let anchor = FirstIndexWorkspace::from_current_dir()?;
-        record_first(&anchor)
+        record_first(&anchor, true)
     };
     Some(record().unwrap_or_else(|error| Outcome::MixedRefused(error.to_string())))
 }
@@ -443,7 +464,7 @@ fn prepare_bound(
     })
 }
 
-fn record_first(anchor: &FirstIndexWorkspace) -> Result<Outcome, Failure> {
+fn record_first(anchor: &FirstIndexWorkspace, as_json: bool) -> Result<Outcome, Failure> {
     let root = anchor.root_path();
     let destination = root.join(STATE_PATH);
     if !missing(&destination) || !missing(&root.join(DATABASE_PATH)) {
@@ -505,5 +526,10 @@ fn record_first(anchor: &FirstIndexWorkspace) -> Result<Outcome, Failure> {
         })?;
         Ok(report)
     };
-    Ok(recorded_outcome(verification(), payload, destination, true))
+    Ok(recorded_outcome(
+        verification(),
+        payload,
+        destination,
+        as_json,
+    ))
 }

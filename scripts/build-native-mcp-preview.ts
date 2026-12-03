@@ -57,7 +57,7 @@ const continuationFeatures = continuationPreview
   : undefined;
 const changeOpenFeature = changeOpenPreview ? "unix-mcp-change-open-proof" : undefined;
 const feature = pythonFeature === "python-workspace-unflagged-preview"
-  ? `${pythonFeature},sql-python-first-record-preview`
+  ? `${pythonFeature},sql-python-ordinary-record-preview`
   : pythonFeature ?? reconcileFeature ?? continuationFeatures ?? changeOpenFeature;
 const nativeFeatures = feature ? `native-only,${feature}` : "native-only";
 const cargoFeatures = native ? ["--features", nativeFeatures] : hybridCli ? ["--features", "packaged-fallback"] : [];

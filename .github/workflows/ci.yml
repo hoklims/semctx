@@ -509,15 +509,18 @@ jobs:
           SEMCTX_WITNESS_PYTHON_UNFLAGGED=1 SEMCTX_WITNESS_PYTHON_UNFLAGGED_READERS=1 \
             SEMCTX_WITNESS_PYTHON_UNFLAGGED_VERIFY_RECORD=1 bun rust/app/tests/python-workspace-first-preview-witness.ts "${packages[0]}/semctx"
           bun rust/app/tests/sql-python-first-record-witness.ts "${packages[0]}/semctx"
+          bun rust/app/tests/sql-python-first-record-witness.ts "${packages[0]}/semctx" --ordinary-preview
           proof="$RUNNER_TEMP/semctx-python-workspace-publication"
           mkdir "$proof"
           inputs=$(bun -e '
             import { preparePinnedPythonAssets } from "./scripts/native-python-assets.ts";
             console.log(preparePinnedPythonAssets(process.cwd(), process.argv[1],
-              "rust/app/Cargo.toml", "native-only,python-workspace-unflagged-preview").input);
+              "rust/app/Cargo.toml", "native-only,python-workspace-unflagged-preview,sql-python-ordinary-record-preview").input);
           ' -- "$proof")
           SEMCTX_PINNED_LEZER_BUILD_INPUT="$inputs" cargo test --locked --manifest-path rust/app/Cargo.toml \
-            --features native-only,python-workspace-unflagged-preview --bin semctx workspace_first_revalidates_after_staging
+            --features native-only,python-workspace-unflagged-preview,sql-python-ordinary-record-preview --bin semctx workspace_first_revalidates_after_staging
+          SEMCTX_PINNED_LEZER_BUILD_INPUT="$inputs" cargo test --locked --manifest-path rust/app/Cargo.toml \
+            --features native-only,python-workspace-unflagged-preview,sql-python-ordinary-record-preview --bin semctx mixed_repeat_refuses_late_config_semantic_and_database_drift
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         if: runner.os == 'macOS' && runner.arch == 'ARM64'
         with:
