@@ -19,26 +19,36 @@ export function measureEmbeddedPluginExecutable() {
   const expectedPath = "native/" + target + "/" + (process.platform === "win32" ? "semctx.exe" : "semctx");
   if (path !== expectedPath || !/^[a-f0-9]{64}$/u.test(sha256)) throw new Error("invalid native plugin target metadata");
   const binary = join(dist, expectedPath);
-  const invalid = "invalid native plugin payload for " + target;
-  const before = lstatSync(binary);
-  if (!before.isFile() || before.size < 1 || before.size > 64 * 1024 * 1024 || realpathSync(binary) !== binary) {
-    throw new Error(invalid);
+  const invalid = (reason) => new Error(`invalid native plugin payload for ${target}: ${reason}`);
+  const before = lstatSync(binary, { bigint: true });
+  if (!before.isFile()) throw invalid("not an ordinary file");
+  if (before.size < 1n || before.size > 64n * 1024n * 1024n) throw invalid("file size outside the measurement bounds");
+  const physical = realpathSync(binary);
+  if (physical !== binary) {
+    throw invalid(`physical path differs (case-only equivalent: ${physical.toLowerCase() === binary.toLowerCase()})`);
   }
   const fd = openSync(binary, "r");
   try {
-    const opened = fstatSync(fd);
-    if (!opened.isFile() || opened.ino !== before.ino || opened.dev !== before.dev || opened.size !== before.size) {
-      throw new Error(invalid);
+    const opened = fstatSync(fd, { bigint: true });
+    if (!opened.isFile()) throw invalid("opened handle is not an ordinary file");
+    if (opened.ino !== before.ino || opened.dev !== before.dev) {
+      const windowsVolume = process.platform === "win32"
+        ? `, low-32 volume serial matches: ${BigInt.asUintN(32, opened.dev) === BigInt.asUintN(32, before.dev)}`
+        : "";
+      throw invalid(`opened handle identity differs (inode matches: ${opened.ino === before.ino}, device matches: ${opened.dev === before.dev}${windowsVolume})`);
     }
-    const bytes = Buffer.alloc(before.size + 1);
+    if (opened.size !== before.size) throw invalid("opened handle size differs");
+    const size = Number(before.size);
+    const bytes = Buffer.alloc(size + 1);
     let offset = 0;
     while (offset < bytes.length) {
       const count = readSync(fd, bytes, offset, bytes.length - offset, null);
       if (count === 0) break;
       offset += count;
     }
-    if (offset !== before.size || createHash("sha256").update(bytes.subarray(0, offset)).digest("hex") !== sha256) {
-      throw new Error(invalid);
+    if (offset !== size) throw invalid("read length differs from the measured size");
+    if (createHash("sha256").update(bytes.subarray(0, offset)).digest("hex") !== sha256) {
+      throw invalid("payload digest differs");
     }
   } finally {
     closeSync(fd);
