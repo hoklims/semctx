@@ -73,9 +73,14 @@ docker run --rm --pull=never --platform linux/arm64 --network=none --read-only \
   uname -srm
   getconf GNU_LIBC_VERSION
   test "$(getconf GNU_LIBC_VERSION)" = "glibc 2.17"
-  positive=$(env -i PATH= LC_ALL=C TZ=UTC /payload/v8-smoke 2>&1)
+  positive_status=0
+  positive=$(env -i PATH= LC_ALL=C TZ=UTC /payload/v8-smoke 2>&1) || positive_status=$?
   printf "%s\n" "$positive"
-  test "$positive" = "v8=15.8.62.23 intl=sv:-1"
+  if test "$positive_status" -ne 0; then
+    printf "V8 probe exited %s\n" "$positive_status"
+    exit "$positive_status"
+  fi
+  test "$positive" = "v8=15.8.62.23-rusty intl=sv:-1"
   status=0
   negative=$(env -i PATH= LC_ALL=C TZ=UTC /payload/v8-smoke --invalid-icu 2>&1) || status=$?
   printf "%s\n" "$negative"

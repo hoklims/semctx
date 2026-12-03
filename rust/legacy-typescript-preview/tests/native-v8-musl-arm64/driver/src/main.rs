@@ -26,7 +26,7 @@ fn main() -> ExitCode {
     let platform = v8::new_default_platform(0, false).make_shared();
     v8::V8::initialize_platform(platform);
     v8::V8::initialize();
-    assert_eq!(v8::V8::get_version(), "15.8.62.23");
+    assert_eq!(v8::V8::get_version(), "15.8.62.23-rusty");
     {
         let isolate = &mut v8::Isolate::new(v8::CreateParams::default());
         v8::scope!(let handle_scope, isolate);
