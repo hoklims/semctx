@@ -620,7 +620,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        preview: [rust-markdown, legacy-typescript, plugin-status, mcp-reconcile, mcp-handoff-boundary]
+        preview: [rust-markdown, legacy-typescript, plugin-status, mcp-reconcile, mcp-handoff-boundary, python-workspace]
     defaults:
       run:
         shell: bash
@@ -732,6 +732,16 @@ jobs:
         if: matrix.preview == 'mcp-handoff-boundary'
         shell: pwsh
         run: ./scripts/prove-windows-control-handoff-boundary.ps1
+      - name: Compare the installed private Python workspace recording on Windows
+        if: matrix.preview == 'python-workspace'
+        run: |
+          set -euo pipefail
+          test "$RUNNER_OS/$RUNNER_ARCH" = Windows/X64
+          npm_probe="$RUNNER_TEMP/semctx-python-workspace-npm"
+          mkdir "$npm_probe"
+          printf '%s\n' '{"private":true,"scripts":{"npm-cli-path":"node -p process.env.npm_execpath"}}' > "$npm_probe/package.json"
+          npm_cli=$(npm --prefix "$npm_probe" run --silent npm-cli-path)
+          bun scripts/prove-windows-python-first-record.ts --workspace --npm-installed "$npm_cli"
 
   native-selector-archives:
     if: github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'native-preview-smoke')

@@ -9,9 +9,12 @@ import { digestCanonical } from "../packages/plane-a-internal/src/index";
 import { cargoExecutable, preparePinnedPythonAssets, runPinnedPythonBuild } from "./native-python-assets";
 
 assert.equal(process.platform, "win32", "expected a native Windows host");
-const [mode, npmCli, ...extra] = process.argv.slice(2);
-assert(mode === undefined || (mode === "--npm-installed" && npmCli !== undefined && isAbsolute(npmCli) && extra.length === 0),
-  "usage: bun scripts/prove-windows-python-first-record.ts [--npm-installed <absolute npm-cli.js>]");
+const args = process.argv.slice(2);
+const workspaceMode = args[0] === "--workspace";
+const [mode, npmCli, ...extra] = workspaceMode ? args.slice(1) : args;
+assert((!workspaceMode && mode === undefined)
+  || (mode === "--npm-installed" && npmCli !== undefined && isAbsolute(npmCli) && extra.length === 0),
+"usage: bun scripts/prove-windows-python-first-record.ts [--npm-installed <absolute npm-cli.js>] or --workspace --npm-installed <absolute npm-cli.js>");
 const source = resolve(import.meta.dir, "..");
 const host = "x86_64-pc-windows-msvc";
 assert.match(runPinnedPythonBuild(["rustc", "-vV"], source), /^host: x86_64-pc-windows-msvc$/mu);
@@ -22,7 +25,9 @@ const workspace = join(root, ".semctx");
 const database = join(workspace, "semctx.db");
 const statePath = join(workspace, "verification-state.json");
 const manifest = "rust/app/Cargo.toml";
-const features = "native-only,python-index-windows-first-record-proof";
+const features = workspaceMode
+  ? "native-only,python-index-windows-first-record-proof,python-index-workspace-first-probe"
+  : "native-only,python-index-windows-first-record-proof";
 const expectedFiles = ["config.json", "semctx.db", "verification-state.json"];
 
 function installProofBinary(binary: string, notice: string, npm: string) {
@@ -72,7 +77,7 @@ function stored() {
   } finally { index.close(); }
 }
 
-try {
+function prove() {
   const producer = preparePinnedPythonAssets(source, scratch, manifest, features, host);
   const targetDirectory = join(scratch, "target");
   const buildEnvironment = { ...process.env, SEMCTX_PINNED_LEZER_BUILD_INPUT: producer.input };
@@ -107,6 +112,33 @@ try {
   }
   function reference(args: string[], code = 0) {
     return run([process.execPath, join(source, "apps/cli/src/index.ts"), ...args], code);
+  }
+
+  function verifyInstallation() {
+    if (installation) {
+      assert.equal(createHash("sha512").update(readFileSync(installation.archive)).digest("hex"), installation.archiveHash);
+      assert.deepEqual(readFileSync(installation.installed), readFileSync(binary));
+      console.log("Windows Python private npm evidence preserved exact archive and executable bytes");
+    }
+  }
+
+  function runLateRefusals(test: string) {
+    const lateRefusals = runPinnedPythonBuild([
+      "cargo", "test", "--locked", "--release", "--manifest-path", manifest,
+      "--features", features, "--target", host, "--target-dir", targetDirectory, "--bin", "semctx",
+      test,
+    ], source, buildEnvironment);
+    assert.match(lateRefusals, /test result: ok\. 1 passed;/u);
+  }
+
+  if (workspaceMode) {
+    assert(installation);
+    const witness = runPinnedPythonBuild([process.execPath,
+      join(source, "rust/app/tests/python-workspace-first-preview-witness.ts"), installation.installed], source);
+    console.log(witness.trimEnd());
+    runLateRefusals("workspace_first_revalidates_after_staging");
+    verifyInstallation();
+    return;
   }
 
   mkdirSync(workspace, { recursive: true });
@@ -405,18 +437,12 @@ try {
   assertDirtyRefusal("outside strict Python selection");
   writeFileSync(configPath, originalConfig);
   console.log("Windows Python verified-read parity and immutable refusals passed");
-  const lateRefusals = runPinnedPythonBuild([
-    "cargo", "test", "--locked", "--release", "--manifest-path", manifest,
-    "--features", features, "--target", host, "--target-dir", targetDirectory, "--bin", "semctx",
-    "stale_read_refuses_late_postimage_and_checkpoint_sidecar_changes",
-  ], source, buildEnvironment);
-  assert.match(lateRefusals, /test result: ok\. 1 passed;/u);
+  runLateRefusals("stale_read_refuses_late_postimage_and_checkpoint_sidecar_changes");
+  verifyInstallation();
+}
 
-  if (installation) {
-    assert.equal(createHash("sha512").update(readFileSync(installation.archive)).digest("hex"), installation.archiveHash);
-    assert.deepEqual(readFileSync(installation.installed), readFileSync(binary));
-    console.log("Windows Python private npm evidence preserved exact archive and executable bytes");
-  }
+try {
+  prove();
 } finally {
   rmSync(scratch, { recursive: true, force: true });
 }

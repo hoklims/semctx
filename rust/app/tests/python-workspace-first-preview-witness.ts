@@ -10,22 +10,27 @@ assert(candidate && isAbsolute(candidate) && extra.length === 0
   && ((option === undefined && bundle === undefined) || (option === "--itsdangerous-bundle" && bundle && isAbsolute(bundle))),
 "expected <absolute npm-installed semctx> [--itsdangerous-bundle <absolute local git bundle>]");
 assert.equal(Bun.version, "1.4.3");
-assert(process.platform === "darwin" || process.platform === "linux");
+const windows = process.platform === "win32";
+assert(process.platform === "darwin" || process.platform === "linux" || (windows && process.arch === "x64"));
+assert(!windows || bundle === undefined, "the retained repository bundle is exercised by the Unix witness");
+const executable = windows ? "semctx.exe" : "semctx";
 
 const native = realpathSync(candidate);
 assert.equal(native, candidate);
 assert(lstatSync(native).isFile());
 const packageDirectory = dirname(native);
-assert.equal(basename(native), "semctx");
+assert.equal(basename(native), executable);
 assert.equal(basename(dirname(packageDirectory)), "node_modules");
 const packageName = `semctx-native-preview-${process.platform}-${process.arch}`;
 assert.equal(basename(packageDirectory), packageName);
-z.object({ name: z.literal(packageName), private: z.literal(true), bin: z.object({ semctx: z.literal("semctx") }) })
+z.object({ name: z.literal(packageName), private: z.literal(true), bin: z.object({ semctx: z.literal(executable) }) })
   .parse(JSON.parse(readFileSync(join(packageDirectory, "package.json"), "utf8")));
 
+const originalGit = Bun.which("git");
+assert(originalGit);
 const temporary = realpathSync(mkdtempSync(join(tmpdir(), "semctx-workspace-first-")));
-const root = join(temporary, "fixture");
-const gitOnlyPath = join(temporary, "bin");
+const root = windows ? join(temporary, "fixture parent", "fixture") : join(temporary, "fixture");
+const gitOnlyPath = windows ? dirname(originalGit) : join(temporary, "bin");
 const workspace = join(root, ".semctx");
 const configuration = join(workspace, "config.json");
 const database = join(workspace, "semctx.db");
@@ -41,7 +46,12 @@ const fixtureTree = "3ff0edaf2d039896397fe8d91d558935a038f823";
 const source = resolve(import.meta.dir, "../../..");
 const reference = join(source, "apps/cli/src/index.ts");
 const clock = join(source, "rust/rust-extract/sealed-reader/tests/clock.mjs");
-const baseEnvironment = {
+const windowsEnvironment = windows ? Object.fromEntries(Object.entries(process.env)
+  .flatMap(([name, value]) => value !== undefined && /^(?:SystemRoot|SystemDrive|WINDIR|ComSpec|PATHEXT)$/iu.test(name)
+    ? [[name, value] as const] : [])) : {};
+const baseEnvironment: Record<string, string> = {
+  ...windowsEnvironment,
+  ...(windows ? { USERPROFILE: temporary, TEMP: temporary, TMP: temporary } : {}),
   PATH: gitOnlyPath, HOME: temporary, GIT_CONFIG_GLOBAL: join(temporary, "gitconfig"),
   GIT_CONFIG_NOSYSTEM: "1", GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "file", GIT_OPTIONAL_LOCKS: "0", NO_COLOR: "1",
 };
@@ -53,11 +63,11 @@ function observe(argv: string[], code: number, env: Record<string, string> = bas
   return reply;
 }
 
-function observeSemctx(argv: string[], code: number, env: Record<string, string> = baseEnvironment) {
+function observeSemctx(argv: string[], code: number, env = baseEnvironment, cwd = root) {
   const index = join(root, ".git/index");
   const before = readFileSync(index);
   try {
-    return observe(argv, code, env);
+    return observe(argv, code, env, cwd);
   } finally {
     assert.deepEqual(readFileSync(index), before, `Git index changed during ${argv.join(" ")}`);
   }
@@ -76,12 +86,13 @@ function readDatabase() {
 }
 
 try {
-  const originalGit = Bun.which("git");
-  assert(originalGit);
-  mkdirSync(gitOnlyPath);
-  const git = join(gitOnlyPath, "git");
-  symlinkSync(originalGit, git);
-  assert.deepEqual(readdirSync(gitOnlyPath), ["git"]);
+  const git = windows ? originalGit : join(gitOnlyPath, "git");
+  if (!windows) {
+    mkdirSync(gitOnlyPath);
+    symlinkSync(originalGit, git);
+    assert.deepEqual(readdirSync(gitOnlyPath), ["git"]);
+  }
+  assert(Bun.which("git", { PATH: gitOnlyPath }));
   assert.equal(Bun.which("bun", { PATH: gitOnlyPath }), null);
   assert.equal(Bun.which("node", { PATH: gitOnlyPath }), null);
   const runGit = (args: string[]) => observe([git, ...args], 0).stdout.trimEnd();
@@ -93,15 +104,23 @@ try {
     assert.equal(runGit(["rev-parse", "HEAD^{tree}"]), fixtureTree);
     writeFileSync(join(root, ".git/info/exclude"), "/.semctx/\n", { flag: "a" });
   } else {
-    mkdirSync(root);
+    mkdirSync(root, { recursive: true });
     runGit(["init", "-qb", "main"]);
-    writeFileSync(join(root, ".gitignore"), "/.semctx/\n");
-    writeFileSync(manifest, "[project]\nname = \"workspace-fixture\"\n");
-    writeFileSync(join(root, "fixture.py"), "def selected(value):\n    return value\n");
-    runGit(["add", "--force", ".gitignore", "pyproject.toml", "fixture.py"]);
+    runGit(["config", "core.autocrlf", "false"]);
+    const fixture = {
+      ".gitignore": "/.semctx/\n",
+      "pyproject.toml": '[project]\nname = "workspace-fixture"\n',
+      "fixture.py": "def selected(value):\n    return value\n",
+      "tests/test_fixture.py": "def test_selected():\n    assert True\n",
+      "README.md": "# Excluded documentation\n",
+      "settings.ini": "[excluded]\nfixture = true\n",
+    };
+    mkdirSync(join(root, "tests"));
+    for (const [path, content] of Object.entries(fixture)) writeFileSync(join(root, path), content);
+    runGit(["add", "--force", "--", ...Object.keys(fixture)]);
     const commitDate = "2026-01-03T04:05:06Z";
     observe([git, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
-      "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", "commit", "-qm", "workspace fixture"], 0,
+      "-c", `core.hooksPath=${temporary}`, "-c", "commit.gpgsign=false", "commit", "-qm", "workspace fixture"], 0,
     { ...baseEnvironment, GIT_AUTHOR_DATE: commitDate, GIT_COMMITTER_DATE: commitDate });
   }
   mkdirSync(workspace);
@@ -137,7 +156,7 @@ try {
   runGit(["update-index", "--refresh"]);
 
   const started = Date.now();
-  const actual = run([...record, flag], 0);
+  const actual = observeSemctx([native, ...record, flag, "--root", root], 0, baseEnvironment, temporary);
   const finished = Date.now();
   assert.equal(actual.stderr, "");
   const oracle = z.object({
@@ -152,24 +171,58 @@ try {
     headCommit: z.literal(head), recordedAt: z.literal(capturedAt),
   }).parse(JSON.parse(nativeState.toString()));
   const nativeRows = readDatabase();
-  assert.deepEqual(readdirSync(workspace).sort(), ["config.json", "semctx.db", "verification-state.json"]);
+  if (!bundle) {
+    const metadata = z.array(z.object({ key: z.string(), value: z.string() })).parse(nativeRows.metadata);
+    const plane = metadata.find(({ key }) => key === "plane_a_index_snapshot_v1");
+    assert(plane);
+    const shape = z.object({ sidecar: z.object({
+      discoveryLedger: z.array(z.object({ candidateIdentity: z.string() })),
+    }) }).parse(JSON.parse(plane.value));
+    assert.deepEqual(shape.sidecar.discoveryLedger.map(({ candidateIdentity }) => candidateIdentity).sort(), [
+      "markdown:README.md", "python:fixture.py", "python:tests/test_fixture.py",
+      "unknown:.gitignore", "unknown:pyproject.toml", "unknown:settings.ini",
+    ]);
+    const nodes = z.array(z.object({ kind: z.string() })).parse(nativeRows.rows[0]);
+    assert.equal(nodes.filter(({ kind }) => kind === "test").length, 1);
+    assert.deepEqual(nativeRows.rows[3], []);
+  }
+  const expectedFiles = ["config.json", "semctx.db", "verification-state.json"];
+  assert.deepEqual(readdirSync(workspace).sort(), expectedFiles);
   const effects = () => [configuration, database, state].map((path) => readFileSync(path));
   const installed = effects();
   expectRefusal([...record, flag], /first Python index requires workspace containing only config/u);
   assert.deepEqual(effects(), installed);
 
   const commands = [["status", 0], ["index-health", 2]] as const;
-  const nativeReads = commands.map(([command, code]) => run([command, "--json", flag], code));
+  const nativeReads = commands.map(([command, code]) => {
+    const implicit = run([command, "--json", flag], code);
+    const explicit = observeSemctx(
+      [native, command, "--json", flag, "--root", root], code, baseEnvironment, temporary,
+    );
+    assert.deepEqual(explicit, implicit);
+    return implicit;
+  });
   assert.deepEqual(effects(), installed);
-  writeFileSync(manifest, Buffer.concat([originalManifest, Buffer.from("\n# drift fixture\n")]));
-  for (const [command] of commands) {
-    const refused = run([command, "--json", flag], 1);
-    assert.equal(refused.stdout, "");
-    assert.match(refused.stderr, /\[PYTHON_INDEX_PREVIEW_REFUSED\] expected a clean, recorded Python workspace/u);
-  }
-  assert.deepEqual(effects(), installed);
+  const assertReadRefusals = () => {
+    for (const [command] of commands) {
+      const refused = run([command, "--json", flag], 1);
+      assert.equal(refused.stdout, "");
+      assert.match(refused.stderr, /\[PYTHON_INDEX_PREVIEW_REFUSED\] expected a clean, recorded Python workspace/u);
+    }
+    assert.deepEqual(effects(), installed);
+  };
+  const alteredManifest = Buffer.concat([originalManifest, Buffer.from("\n# drift fixture\n")]);
+  writeFileSync(manifest, alteredManifest);
+  assertReadRefusals();
+  assert.deepEqual(readFileSync(manifest), alteredManifest);
   writeFileSync(manifest, originalManifest);
   runGit(["update-index", "--refresh"]);
+  const wal = database + "-wal";
+  writeFileSync(wal, "");
+  assertReadRefusals();
+  assert.equal(lstatSync(wal).size, 0);
+  rmSync(wal);
+  assert.deepEqual(readdirSync(workspace).sort(), expectedFiles);
 
   rmSync(state);
   rmSync(database);
@@ -183,6 +236,7 @@ try {
   }
   assert.deepEqual(tracked(), before);
   assert.deepEqual(readFileSync(configuration), configBefore);
+  assert.deepEqual(readdirSync(workspace).sort(), expectedFiles);
   assert.equal(runGit(["status", "--porcelain=v1"]), "");
   console.log(JSON.stringify({ fixture: bundle ? "ItsDangerous" : "synthetic", head,
     metadata: nativeRows.metadata.length, verdict: "PASS", packagedExecutable: native }));
