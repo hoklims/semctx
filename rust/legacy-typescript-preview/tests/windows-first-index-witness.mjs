@@ -6,8 +6,8 @@ import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpa
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
-const [binaryArg, configArg, ...extra] = process.argv.slice(2);
-assert(binaryArg && configArg && extra.length === 0);
+const [binaryArg, configArg, verifyArg, ...extra] = process.argv.slice(2);
+assert(binaryArg && configArg && extra.length === 0 && (verifyArg === undefined || verifyArg === "--verify"));
 assert.equal(process.platform, "win32");
 assert.equal(process.arch, "x64");
 assert.equal(version, "1.4.3");
@@ -73,12 +73,15 @@ try {
     const result = spawnSync([exe, ...flags], { cwd, env, timeout: 30_000 });
     return { code: result.exitCode, out: result.stdout.toString(), err: result.stderr.toString() };
   };
+  const verifyFlags = ["verify", "diff", "--format", "json", "--legacy-typescript-index-preview"];
   const refuse = (flags, cwd = root) => {
     const before = snapshot(root);
     const result = output(binary, flags, cwd);
     assert.equal(result.code, 1, result.err);
     assert.equal(result.out, "");
-    assert.match(result.err, /LEGACY_TYPESCRIPT_INDEX_PREVIEW_REFUSED/u);
+    assert.match(result.err, flags[0] === "verify"
+      ? /LEGACY_TYPESCRIPT_VERIFY_PREVIEW_REFUSED/u
+      : /LEGACY_TYPESCRIPT_INDEX_PREVIEW_REFUSED/u);
     assert.deepEqual(snapshot(root), before);
   };
   const workspace = join(root, ".semctx");
@@ -105,20 +108,23 @@ try {
 
   const shell = process.env.ComSpec ?? process.env.COMSPEC;
   assert(shell);
-  const aliases = mkdtempSync(join(tmpdir(), "semctx-ts-first-alias-"));
-  try {
-    for (const [name, target, suffix] of [["leaf junction", root, ""], ["ancestor junction", temp, "repository"]]) {
-      const alias = join(aliases, name);
-      run(shell, ["/d", "/c", "mklink", "/J", alias, target], temp);
-      try {
-        refuse([...firstFlags, "--root", join(alias, suffix)], temp);
-      } finally {
-        run(shell, ["/d", "/c", "rmdir", alias], temp);
+  const refuseJunctions = flags => {
+    const aliases = mkdtempSync(join(tmpdir(), "semctx-ts-first-alias-"));
+    try {
+      for (const [name, target, suffix] of [["leaf junction", root, ""], ["ancestor junction", temp, "repository"]]) {
+        const alias = join(aliases, name);
+        run(shell, ["/d", "/c", "mklink", "/J", alias, target], temp);
+        try {
+          refuse([...flags, "--root", join(alias, suffix)], temp);
+        } finally {
+          run(shell, ["/d", "/c", "rmdir", alias], temp);
+        }
       }
+    } finally {
+      rmSync(aliases, { recursive: true, force: true });
     }
-  } finally {
-    rmSync(aliases, { recursive: true, force: true });
-  }
+  };
+  refuseJunctions(firstFlags);
   writeFileSync(join(root, "src", "math.ts"), "export function total(): number { return 73; }\n");
   refuse(firstFlags);
   const cleanSource = join(root, "src", "math.ts");
@@ -179,8 +185,37 @@ try {
   assert.deepEqual(status, output(process.execPath, [cli, "status", "--json"]));
   assert.deepEqual(snapshot(root), written);
   refuse(firstFlags);
+  if (verifyArg) {
+    const implicit = output(binary, verifyFlags);
+    assert.deepEqual(snapshot(root), written);
+    const explicit = output(binary, [...verifyFlags, "--root", root], temp);
+    assert.deepEqual(snapshot(root), written);
+    const referenceVerify = output(process.execPath, [cli, "verify", "diff", "--format", "json"]);
+    assert.equal(referenceVerify.code, 0, referenceVerify.err);
+    const report = JSON.parse(referenceVerify.out);
+    assert.equal(report.verdict, "PASS");
+    assert.deepEqual(report.unknowns, ["No changes detected in the diff."]);
+    assert.deepEqual(implicit, referenceVerify);
+    assert.deepEqual(explicit, referenceVerify);
+    refuse([...verifyFlags, "--record"]);
+    refuse([...verifyFlags, "--base", "HEAD"]);
+    refuseJunctions(verifyFlags);
+    for (const name of ["semctx.db-wal", "semctx.db-shm", "semctx.db-journal"]) {
+      const sidecar = join(workspace, name);
+      writeFileSync(sidecar, "already owned");
+      refuse(verifyFlags);
+      rmSync(sidecar);
+    }
+    writeFileSync(cleanSource, "export function total(): number { return 73; }\n");
+    refuse(verifyFlags);
+    writeFileSync(cleanSource, fixtures.get("src/math.ts"));
+  }
   assert.equal(output(process.execPath, [cli, "index", "--record", "--json"]).code, 0);
   assert.equal(JSON.parse(readFileSync(join(workspace, "verification-state.json"), "utf8")).version, 3);
+  if (verifyArg) {
+    refuse(verifyFlags);
+    console.log("Windows x64 TypeScript v1: exact Bun clean verify diff JSON over first Rust index, without writes; junction, sidecar, dirty-source, range, record and genuine v3 refusals");
+  }
   renameSync(database, join(temp, "recorded.db"));
   refuse(firstFlags);
   console.log("Windows x64 TypeScript v1 first index: exact Bun JSON and SQLite with the capture clock normalized, FRESH status, no-clobber, junction, dirty-source, sidecar and genuine v3 refusals");

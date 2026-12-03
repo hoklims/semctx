@@ -320,18 +320,25 @@ impl ReadObservation {
 }
 
 pub(crate) struct VerifiedIndex {
-    #[cfg(not(windows))]
+    #[cfg(any(not(windows), feature = "legacy-typescript-windows-verify-preview"))]
     disk: DiskCapture,
-    #[cfg(all(not(windows), feature = "native-only"))]
+    #[cfg(all(
+        feature = "native-only",
+        any(not(windows), feature = "legacy-typescript-windows-verify-preview")
+    ))]
     observation: ReadObservation,
 }
 
-#[cfg(all(not(windows), feature = "native-only"))]
+#[cfg(all(
+    feature = "native-only",
+    any(not(windows), feature = "legacy-typescript-windows-verify-preview")
+))]
 impl VerifiedIndex {
     pub(crate) fn rows(&self) -> &Value {
         &self.disk.rows
     }
 
+    #[cfg(not(windows))]
     pub(crate) fn contains_selected_typescript_path(&self, path: &str) -> bool {
         self.disk.plane["sidecar"]["discoveryLedger"]
             .as_array()
@@ -496,9 +503,12 @@ fn assess_with_baseline(
     };
     observation.revalidate(root, &disk)?;
     let verified = (status["verdict"] == "FRESH").then_some(VerifiedIndex {
-        #[cfg(not(windows))]
+        #[cfg(any(not(windows), feature = "legacy-typescript-windows-verify-preview"))]
         disk,
-        #[cfg(all(not(windows), feature = "native-only"))]
+        #[cfg(all(
+            feature = "native-only",
+            any(not(windows), feature = "legacy-typescript-windows-verify-preview")
+        ))]
         observation,
     });
     Ok((status, verified))

@@ -684,8 +684,8 @@ jobs:
           input="$RUNNER_TEMP/semctx-windows-typescript-observation-input"
           witness_target="$RUNNER_TEMP/semctx-windows-typescript-observation-target"
           export SEMCTX_LEGACY_TS_BUILD_INPUT="$(cygpath -aw "$input")"
-          cargo build --locked --release --manifest-path rust/app/Cargo.toml --bin semctx --features native-only,legacy-typescript-windows-first-preview,legacy-typescript-windows-status-preview --target x86_64-pc-windows-msvc --target-dir "$witness_target"
-          bun rust/legacy-typescript-preview/tests/windows-first-index-witness.mjs "$witness_target/x86_64-pc-windows-msvc/release/semctx.exe" "rust/app-cases/status-configured-but-unindexed.in/fixture-repo/.semctx/config.json"
+          cargo build --locked --release --manifest-path rust/app/Cargo.toml --bin semctx --features native-only,legacy-typescript-windows-first-preview,legacy-typescript-windows-verify-preview --target x86_64-pc-windows-msvc --target-dir "$witness_target"
+          bun rust/legacy-typescript-preview/tests/windows-first-index-witness.mjs "$witness_target/x86_64-pc-windows-msvc/release/semctx.exe" "rust/app-cases/status-configured-but-unindexed.in/fixture-repo/.semctx/config.json" --verify
       - name: Compare plugin status and install dry-run JSON for absent hosts with Bun
         if: matrix.preview == 'plugin-status'
         run: cargo test --locked --manifest-path rust/app/Cargo.toml --features native-only --test plugin_status_windows_cli --test install_preview_windows_cli
