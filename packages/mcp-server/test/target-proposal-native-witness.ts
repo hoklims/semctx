@@ -5,6 +5,7 @@ import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathS
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { indexRepository, loadControlState, proposeTargetArchitecture } from "@semantic-context/app-services";
+import { serializeControlReport } from "@semantic-context/control-model";
 import { initWorkspace } from "@semantic-context/repository-store";
 
 const [era, scenario] = process.argv.slice(2);
@@ -157,7 +158,7 @@ try {
       assert.equal(status, "");
       assert.deepEqual(addedGitEntries, []);
       if (scenario === "collision") assert.ok(before.get(artifactPath));
-      console.log(JSON.stringify({ response, descriptor, firstValid, freshness, status, addedGitEntries, unchanged: true, ...(scenario === "collision" ? { artifactBytes: before.get(artifactPath) } : {}) }));
+      console.log(serializeControlReport({ response, descriptor, firstValid, freshness, status, addedGitEntries, unchanged: true, ...(scenario === "collision" ? { artifactBytes: before.get(artifactPath) } : {}) }));
     } else {
       assert.equal(response.isError, undefined);
       assert.equal(report.relativePath, artifactPath);
@@ -173,7 +174,7 @@ try {
       assert.equal(status, "");
       assert.deepEqual(addedGitEntries, [`!! ${artifactPath}`]);
       const modes = additions.map((path) => lstatSync(join(root, path)).mode & 0o777);
-      console.log(JSON.stringify({ response, descriptor, freshness, status, addedGitEntries, additions, modes, artifactBytes: after.get(artifactPath) }));
+      console.log(serializeControlReport({ response, descriptor, freshness, status, addedGitEntries, additions, modes, artifactBytes: after.get(artifactPath) }));
     }
   } finally { await client.close(); }
 } finally { rmSync(scratch, { recursive: true, force: true }); }

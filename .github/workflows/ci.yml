@@ -557,10 +557,20 @@ jobs:
       - name: Compare native MCP handoff reconciliation and resume without Bun on their PATH
         if: runner.os == 'Linux'
         run: |
-          cargo build --locked --manifest-path rust/app/Cargo.toml --bin semctx --features native-only,handoff-explain-preview,reconcile-diff-preview,resume-v2-preview
+          cargo build --locked --manifest-path rust/app/Cargo.toml --bin semctx --features native-only,handoff-explain-preview,reconcile-diff-preview,resume-v2-preview,unix-mcp-target-propose-proof
           bun scripts/check-installed-mcp-parity.ts "$GITHUB_WORKSPACE/rust/app/target/debug/semctx" --handoff-explain
           bun scripts/check-installed-mcp-parity.ts "$GITHUB_WORKSPACE/rust/app/target/debug/semctx" --reconcile-diff
           bun scripts/check-installed-mcp-parity.ts "$GITHUB_WORKSPACE/rust/app/target/debug/semctx" --resume-v2
+      - name: Compare native MCP target proposals and publication cancellation
+        if: runner.os == 'Linux'
+        run: |
+          native="$GITHUB_WORKSPACE/rust/app/target/debug/semctx"
+          bun scripts/check-installed-mcp-parity.ts "$native" --target-propose
+          for era in legacy modern; do
+            for scenario in during during-existing during-wal during-database unignored-stage; do
+              SEMCTX_TARGET_NATIVE="$native" bun packages/mcp-server/test/target-proposal-cancellation-witness.ts "$era" "$scenario"
+            done
+          done
       - name: Compare the installed private legacy TypeScript preview
         if: runner.os == 'Linux'
         run: |
