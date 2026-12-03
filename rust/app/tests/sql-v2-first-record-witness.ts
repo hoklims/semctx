@@ -7,7 +7,7 @@ import { recoverIndexEvidenceAsync } from "../../../packages/app-services/src/in
 import defaultConfig from "../../../packages/core/src/config-defaults-v1.json";
 
 const [binary, mode, ...extra] = process.argv.slice(2);
-assert(binary && extra.length === 0 && (mode === undefined || mode === "--read-preview"), "expected path to the native-only semctx binary and optional read preview");
+assert(binary && extra.length === 0 && (mode === undefined || mode === "--read-preview" || mode === "--ordinary-preview"), "expected path to the native-only semctx binary and optional read preview");
 assert.notEqual(process.platform, "win32");
 assert.equal(Bun.version, "1.4.3");
 const git = Bun.which("git");
@@ -75,17 +75,34 @@ try {
   writeFileSync(join(root, ".git", "info", "exclude"), "/.semctx/\n");
   runGit("add", "--", migration, "docs/guide.md");
   runGit("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-qm", "schema");
-  writeFileSync(join(workspace, "config.json"), JSON.stringify({
+  const configuration = join(workspace, "config.json");
+  const policy = {
     ...defaultConfig, version: 2, selectionMode: "globs-v1", include: [migration], docsDirs: [],
     languages: { typescript: "off", python: "off", markdown: "off", sql: "on" },
-  }));
+  };
+  const ordinary = mode === "--ordinary-preview";
+  const record = () => Bun.spawnSync([
+    resolve(binary), "index", "--record", "--json", "--root", root,
+    ...(ordinary ? [] : ["--sql-v2-first-record-preview"]),
+  ], { cwd: temporary, env: { ...process.env, PATH: gitOnly }, stdout: "pipe", stderr: "pipe", timeout: 30_000 });
+  if (ordinary) {
+    const mixed = JSON.stringify({
+      ...policy, include: [migration, "docs/guide.md"], docsDirs: ["docs"], languages: { ...policy.languages, markdown: "on" },
+    });
+    writeFileSync(configuration, mixed);
+    const refused = record();
+    assert.equal(refused.exitCode, 2, refused.stderr.toString());
+    assert.equal(refused.stdout.toString(), "");
+    assert.match(refused.stderr.toString(), /outside native preview scope/);
+    assert.deepEqual(readdirSync(workspace), ["config.json"]);
+    assert.equal(readFileSync(configuration, "utf8"), mixed);
+  }
+  writeFileSync(configuration, JSON.stringify(policy));
   assert.equal(runGit("--no-optional-locks", "status", "--porcelain"), "");
   assert(!existsSync(database) && !existsSync(state));
 
   const start = Date.now();
-  const native = Bun.spawnSync([resolve(binary), "index", "--record", "--json", "--root", root, "--sql-v2-first-record-preview"], {
-    cwd: temporary, env: { ...process.env, PATH: gitOnly }, stdout: "pipe", stderr: "pipe", timeout: 30_000,
-  });
+  const native = record();
   const end = Date.now();
   assert.equal(native.exitCode, 0, native.stderr.toString());
   assert.equal(native.stderr.toString(), "");
@@ -98,6 +115,15 @@ try {
   assert.equal(JSON.parse(nativeState).verdict, "PASS");
   const nativeIndex = readIndex(database);
   assert.equal(nativeIndex.metadata.length, 10);
+  if (ordinary) {
+    const databaseBytes = readFileSync(database);
+    const refused = record();
+    assert.equal(refused.exitCode, 2, refused.stderr.toString());
+    assert.equal(refused.stdout.toString(), "");
+    assert.match(refused.stderr.toString(), /outside native preview scope/);
+    assert.deepEqual(readFileSync(database), databaseBytes);
+    assert.equal(readFileSync(state, "utf8"), nativeState);
+  }
   renameSync(database, join(temporary, "native.db"));
   renameSync(state, join(temporary, "native-state.json"));
 

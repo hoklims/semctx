@@ -185,7 +185,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
     {
         return None;
     }
-    let sql_v2 = parsed.flag_bool("sql-v2-first-record-preview");
+    let mut sql_v2 = parsed.flag_bool("sql-v2-first-record-preview");
     if parsed
         .flags()
         .iter()
@@ -266,6 +266,18 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
     };
     let capture_before = match capture(root) {
         Ok(observed) => observed,
+        Err(_)
+            if !sql_v2
+                && record
+                && first_generation
+                && before.1.is_empty()
+                && cfg!(all(unix, feature = "sql-v2-ordinary-record-preview")) =>
+        {
+            capture = semctx_sql_index::capture_sql_v2_first;
+            let observed = capture(root).ok()?;
+            sql_v2 = true;
+            observed
+        }
         Err(_)
             if !sql_v2
                 && record

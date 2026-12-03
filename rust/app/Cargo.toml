@@ -68,6 +68,7 @@ semctx-legacy-ts-observe = { path = "../legacy-typescript-preview", optional = t
 rust-index-preview = ["dep:semctx-rust-markdown-observe"]
 legacy-typescript-index-preview = ["dep:semctx-legacy-ts-observe"]
 legacy-typescript-ordinary-record-preview = ["native-only", "legacy-typescript-index-preview"]
+sql-v2-ordinary-record-preview = ["native-only"]
 legacy-typescript-windows-first-preview = ["dep:semctx-legacy-ts-observe"]
 legacy-typescript-windows-status-preview = ["dep:semctx-legacy-ts-observe"]
 legacy-typescript-windows-verify-preview = ["legacy-typescript-windows-status-preview"]
