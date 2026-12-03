@@ -1,18 +1,27 @@
+#[cfg(feature = "handoff-explain-preview")]
 use std::path::Path;
+#[cfg(feature = "handoff-explain-preview")]
 use std::sync::OnceLock;
 
+#[cfg(feature = "handoff-explain-preview")]
 use semctx_canonical::{canonical_json, digest_canonical};
+#[cfg(feature = "handoff-explain-preview")]
 use serde_json::{Value, json};
 
 pub(super) mod contract;
 mod coordinates;
+#[cfg(feature = "handoff-explain-preview")]
 pub(super) mod dirty;
 mod planning_bundle;
+#[cfg(feature = "handoff-explain-preview")]
 mod project;
+#[cfg(feature = "handoff-explain-preview")]
 pub(super) mod reader;
 pub(super) mod receipt;
+#[cfg(feature = "handoff-explain-preview")]
 use crate::mcp_dispatch::schema_shape::SchemaShape;
 
+#[cfg(feature = "handoff-explain-preview")]
 pub(crate) fn valid_arguments(arguments: &Value) -> bool {
     let request = &arguments["request"];
     arguments
@@ -32,6 +41,7 @@ pub(super) fn valid_hash(hash: &str) -> bool {
     })
 }
 
+#[cfg(feature = "handoff-explain-preview")]
 pub(crate) fn report(root: &Path, request: &Value) -> Option<Value> {
     static SHAPE: OnceLock<Option<SchemaShape>> = OnceLock::new();
     let schema = SHAPE
@@ -97,6 +107,7 @@ pub(crate) fn report(root: &Path, request: &Value) -> Option<Value> {
     project::explain_clean_record(bytes.as_bytes(), hash, &current, &now)
 }
 
+#[cfg(feature = "handoff-explain-preview")]
 fn supported(bundle: &Value, capsule: &Value) -> bool {
     let envelope = &bundle["taskEnvelope"];
     let change_set = &bundle["semanticChangeSet"];
@@ -118,6 +129,7 @@ fn supported(bundle: &Value, capsule: &Value) -> bool {
         && capsule["reconciliationReasonCodes"] == json!(["MISSING_PLANNED_EDIT"])
 }
 
+#[cfg(feature = "handoff-explain-preview")]
 pub(super) fn ordinary_git_identity(root: &Path) -> Option<String> {
     let git = root.join(".git");
     let metadata = git.symlink_metadata().ok()?;
@@ -139,6 +151,7 @@ pub(super) fn ordinary_git_identity(root: &Path) -> Option<String> {
     Some(format!("repo:{}", root.file_name()?.to_str()?))
 }
 
+#[cfg(feature = "handoff-explain-preview")]
 fn clean(root: &Path) -> Option<Value> {
     let identity = ordinary_git_identity(root)?;
     let observed = super::verify::reconciliation::capture(root)?;
@@ -157,6 +170,7 @@ fn clean(root: &Path) -> Option<Value> {
     }))
 }
 
+#[cfg(feature = "handoff-explain-preview")]
 fn refusal(reason: &str) -> Value {
     json!({
         "schemaVersion":1,"kind":"control_continuation_result","operation":"explain",

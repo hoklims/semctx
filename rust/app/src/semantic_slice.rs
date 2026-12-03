@@ -21,8 +21,13 @@ pub(crate) mod format_cli;
 
 #[cfg(all(
     feature = "native-only",
-    feature = "handoff-explain-preview",
-    any(unix, all(windows, feature = "windows-handoff-explain-preview"))
+    any(
+        all(unix, feature = "control-handoff-capture-cli-preview"),
+        all(
+            feature = "handoff-explain-preview",
+            any(unix, all(windows, feature = "windows-handoff-explain-preview"))
+        )
+    )
 ))]
 pub(crate) mod handoff_explain;
 #[cfg(all(any(unix, windows), feature = "native-only"))]
@@ -655,7 +660,9 @@ mod tests {
 #[cfg(all(
     unix,
     feature = "native-only",
-    feature = "handoff-explain-preview",
-    feature = "resume-v2-preview"
+    any(
+        feature = "control-handoff-capture-cli-preview",
+        all(feature = "handoff-explain-preview", feature = "resume-v2-preview")
+    )
 ))]
 pub(crate) mod resume_v2;

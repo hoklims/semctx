@@ -7,10 +7,13 @@ use sha2::{Digest, Sha256};
 
 use crate::mcp_dispatch::schema_shape::SchemaShape;
 
-use super::handoff_explain::{contract, reader, receipt};
+#[cfg(all(feature = "handoff-explain-preview", feature = "resume-v2-preview"))]
+use super::handoff_explain::reader;
+use super::handoff_explain::{contract, receipt};
 mod analysis;
 mod state_token;
 
+#[cfg(all(feature = "handoff-explain-preview", feature = "resume-v2-preview"))]
 pub(crate) fn valid_arguments(arguments: &Value) -> bool {
     let request = &arguments["request"];
     arguments
@@ -23,6 +26,7 @@ pub(crate) fn valid_arguments(arguments: &Value) -> bool {
             .is_some_and(super::handoff_explain::valid_hash)
 }
 
+#[cfg(all(feature = "handoff-explain-preview", feature = "resume-v2-preview"))]
 pub(crate) fn report(root: &Path, request: &Value) -> Option<Value> {
     use reader::ReadRefusal;
     let marker = root.join(".semctx");
@@ -38,15 +42,7 @@ pub(crate) fn report(root: &Path, request: &Value) -> Option<Value> {
         return Some(refusal("REFUSED", "SEMCTX_REPOSITORY_UNREADY"));
     }
     let requested = request["capsuleHash"].as_str()?;
-    static SHAPE: OnceLock<Option<SchemaShape>> = OnceLock::new();
-    let schema = SHAPE
-        .get_or_init(|| {
-            SchemaShape::from_schema(
-                serde_json::from_str(include_str!("handoff_explain/schema.json")).ok()?,
-            )
-            .ok()
-        })
-        .as_ref()?;
+    let schema = record_shape()?;
     let read = || {
         reader::read_stored_handoff_address(root, requested, |record| {
             schema.validate(record, "").is_ok()
@@ -134,6 +130,29 @@ pub(crate) fn report(root: &Path, request: &Value) -> Option<Value> {
             return Some(refusal("REFUSED", "HANDOFF_DIFF_STALE"));
         }
     };
+    let (rebuilt, _) = rebuild_not_started(root, bundle, pointer["currentCoordinateId"].as_str()?)?;
+    if rebuilt["progress"]["currentCoordinateId"] != pointer["currentCoordinateId"]
+        || rebuilt != *stored
+    {
+        return None;
+    }
+    if state_token::observe(root).as_ref() != Some(&expected_token) {
+        return Some(refusal("REFUSED", "CAPTURE_STATE_CHANGED"));
+    }
+    if read().ok().as_ref() != Some(&record) {
+        return None;
+    }
+    Some(json!({
+        "schemaVersion":2,"kind":"control_handoff_result","operation":"resume","status":"RESUMED",
+        "reasonCodes":[],"capsule":rebuilt,"planningBundle":bundle,
+    }))
+}
+
+fn rebuild_not_started(
+    root: &Path,
+    bundle: &Value,
+    requested_coordinate: &str,
+) -> Option<(Value, bool)> {
     let analysis = analysis::observe(root, bundle)?;
     let capture = super::verify::reconciliation::capture(root)?;
     let change_set = &bundle["semanticChangeSet"];
@@ -147,13 +166,11 @@ pub(crate) fn report(root: &Path, request: &Value) -> Option<Value> {
         return None;
     };
     let goal_id = format!("semantic:{}", expectation["subjectId"].as_str()?);
-    if pointer["currentCoordinateId"] != goal_id || capture["baseline"] != bundle["baseline"] {
+    if capture["baseline"] != bundle["baseline"] {
         return None;
     }
-    let goal = capture["graph"]["nodes"]
-        .as_array()?
-        .iter()
-        .find(|node| node["id"] == goal_id)?;
+    let nodes = capture["graph"]["nodes"].as_array()?;
+    let goal = nodes.iter().find(|node| node["id"] == goal_id)?;
     let edit_id = edit["editId"].as_str()?;
     let expectation_id = expectation["expectationId"].as_str()?;
     let mut subjects = [edit_id, expectation_id];
@@ -221,19 +238,20 @@ pub(crate) fn report(root: &Path, request: &Value) -> Option<Value> {
         "SEMCTX_CONTROL_HANDOFF_CAPSULE_V2\0",
         &rebuilt
     )?);
-    if rebuilt != *stored {
-        return None;
-    }
-    if state_token::observe(root).as_ref() != Some(&expected_token) {
-        return Some(refusal("REFUSED", "CAPTURE_STATE_CHANGED"));
-    }
-    if read().ok().as_ref() != Some(&record) {
-        return None;
-    }
-    Some(json!({
-        "schemaVersion":2,"kind":"control_handoff_result","operation":"resume","status":"RESUMED",
-        "reasonCodes":[],"capsule":rebuilt,"planningBundle":bundle,
-    }))
+    let coordinate_exists = nodes.iter().any(|node| node["id"] == requested_coordinate);
+    Some((rebuilt, coordinate_exists))
+}
+
+fn record_shape() -> Option<&'static SchemaShape> {
+    static SHAPE: OnceLock<Option<SchemaShape>> = OnceLock::new();
+    SHAPE
+        .get_or_init(|| {
+            SchemaShape::from_schema(
+                serde_json::from_str(include_str!("handoff_explain/schema.json")).ok()?,
+            )
+            .ok()
+        })
+        .as_ref()
 }
 
 fn direct_hash(domain: &str, value: &Value) -> Option<String> {
@@ -253,9 +271,99 @@ fn ordinary(path: &Path, directory: bool) -> Option<bool> {
     }
 }
 
+#[cfg(all(feature = "handoff-explain-preview", feature = "resume-v2-preview"))]
 fn refusal(status: &str, reason: &str) -> Value {
     json!({
         "schemaVersion":2,"kind":"control_handoff_result","operation":"resume","status":status,
         "reasonCodes":[reason],"capsule":null,"planningBundle":null,
+    })
+}
+
+#[cfg(feature = "control-handoff-capture-cli-preview")]
+mod capture_writer;
+
+#[cfg(feature = "control-handoff-capture-cli-preview")]
+pub(crate) enum CaptureError {
+    AfterPublication,
+}
+
+#[cfg(feature = "control-handoff-capture-cli-preview")]
+pub(crate) fn capture(
+    root: &Path,
+    root_anchor: &[rustix::fd::OwnedFd],
+    request: &Value,
+) -> Option<Result<Value, CaptureError>> {
+    let shape = record_shape()?;
+    if shape.validate(request, "/properties/request").is_err()
+        || request["progress"]["state"] != "not_started"
+        || !contract::valid_capture_plan(&request["planningBundle"])
+    {
+        return None;
+    }
+    let marker = root.join(".semctx");
+    if !ordinary(&marker, true)? {
+        return Some(Ok(capture_result(
+            "NO_OP",
+            Some("NON_SEMCTX_REPOSITORY"),
+            Value::Null,
+        )));
+    }
+    let has_config = ordinary(&marker.join("config.json"), false)?;
+    let has_semantic = ordinary(&marker.join("semantic"), true)?;
+    if !has_config && !has_semantic {
+        return Some(Ok(capture_result(
+            "NO_OP",
+            Some("NON_SEMCTX_REPOSITORY"),
+            Value::Null,
+        )));
+    }
+    if !has_config || !ordinary(&marker.join("semctx.db"), false)? {
+        return Some(Ok(capture_result(
+            "REFUSED",
+            Some("SEMCTX_REPOSITORY_UNREADY"),
+            Value::Null,
+        )));
+    }
+    let coordinate = request["progress"]["currentCoordinateId"].as_str()?;
+    let token = state_token::observe(root)?;
+    let (capsule, exists) = rebuild_not_started(root, &request["planningBundle"], coordinate)?;
+    if state_token::observe(root).as_ref() != Some(&token) {
+        return Some(Ok(capture_result(
+            "REFUSED",
+            Some("CAPTURE_STATE_CHANGED"),
+            Value::Null,
+        )));
+    }
+    if !exists {
+        return Some(Ok(capture_result(
+            "REFUSED",
+            Some("PROGRESS_COORDINATE_UNKNOWN"),
+            Value::Null,
+        )));
+    }
+    if capsule["progress"]["currentCoordinateId"] != coordinate {
+        return None;
+    }
+    let record = json!({"schemaVersion":2,"kind":"control_handoff_record","request":request,"capsule":capsule});
+    let hash = capsule["capsuleHash"].as_str()?;
+    let bytes = canonical_json(&record).ok()?;
+    Some(
+        match capture_writer::publish(root, root_anchor, &bytes, hash, &token, shape) {
+            Ok(()) => Ok(capture_result("CAPTURED", None, capsule)),
+            Err(capture_writer::PublishError::Refused(reason)) => {
+                Ok(capture_result("REFUSED", Some(reason), Value::Null))
+            }
+            Err(capture_writer::PublishError::AfterPublication) => {
+                Err(CaptureError::AfterPublication)
+            }
+        },
+    )
+}
+
+#[cfg(feature = "control-handoff-capture-cli-preview")]
+fn capture_result(status: &str, reason: Option<&str>, capsule: Value) -> Value {
+    json!({
+        "schemaVersion":2,"kind":"control_handoff_result","operation":"capture","status":status,
+        "reasonCodes":reason.into_iter().collect::<Vec<_>>(),"capsule":capsule,
     })
 }

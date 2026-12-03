@@ -105,6 +105,7 @@ windows-change-open-admission-witness = ["windows-change-open-preview"]
 handoff-explain-preview = ["dep:semctx-observed-diff"]
 windows-handoff-explain-preview = ["native-only", "handoff-explain-preview"]
 resume-v2-preview = []
+control-handoff-capture-cli-preview = ["native-only"]
 
 sql-python-first-record-preview = ["native-only", "dep:semctx-python-extract"]
 sql-python-ordinary-record-preview = ["sql-python-first-record-preview"]

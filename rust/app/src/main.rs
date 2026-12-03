@@ -26,6 +26,8 @@ mod control_authority_cli;
 mod control_coverage_cli;
 mod control_explain_cli;
 mod control_graph_cli;
+#[cfg(all(unix, feature = "control-handoff-capture-cli-preview"))]
+mod control_handoff_capture_cli;
 mod control_impact_cli;
 #[cfg(all(
     feature = "native-only",
@@ -301,6 +303,10 @@ fn main() {
         feature = "native-only",
         any(unix, all(windows, feature = "windows-control-plan-preview"))
     ))]
+    #[cfg(all(unix, feature = "control-handoff-capture-cli-preview"))]
+    if let Some(code) = control_handoff_capture_cli::run(&args) {
+        process::exit(code);
+    }
     if let Some(code) = control_plan_cli::run(&args) {
         process::exit(code);
     }

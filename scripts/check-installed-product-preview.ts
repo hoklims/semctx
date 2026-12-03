@@ -160,6 +160,7 @@ function verifyUnixProduct(): void {
       SEMCTX_WITNESS_PYTHON_UNFLAGGED_VERIFY_RECORD: "1",
     });
     witness(app + "sql-python-first-record-witness.ts", [semctx, "--ordinary-preview"]);
+    witness(app + "control-handoff-capture-cli-witness.ts", [semctx]);
     for (const variant of ["rust-only", "direct"]) {
       witness("rust/rust-extract/sealed-reader/tests/record-composition.ts", [variant, semctx, "--ordinary"], {
         ...process.env, SEMCTX_ORIGINAL_CHECKOUT: root, SEMCTX_WITNESS_FIXTURE_ROOT: scratch,

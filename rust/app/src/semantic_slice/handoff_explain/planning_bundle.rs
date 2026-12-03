@@ -14,13 +14,11 @@ pub enum PlanningBindingError {
     CapsuleBinding,
 }
 
-pub fn verify_persisted_planning_bindings(record: &Value) -> Result<(), PlanningBindingError> {
+pub(super) fn verify_capture_planning_bindings(bundle: &Value) -> Result<(), PlanningBindingError> {
     use PlanningBindingError::*;
-    let bundle = &record["request"]["planningBundle"];
     let envelope = &bundle["taskEnvelope"];
     let change_set = &bundle["semanticChangeSet"];
     let baseline = &bundle["baseline"];
-    let capsule = &record["capsule"];
     let keys = bundle.as_object().ok_or(BundleShape)?;
     if ![
         "schemaVersion",
@@ -105,6 +103,15 @@ pub fn verify_persisted_planning_bindings(record: &Value) -> Result<(), Planning
     {
         return Err(TargetBinding);
     }
+    Ok(())
+}
+
+pub fn verify_persisted_planning_bindings(record: &Value) -> Result<(), PlanningBindingError> {
+    let bundle = &record["request"]["planningBundle"];
+    verify_capture_planning_bindings(bundle)?;
+    let capsule = &record["capsule"];
+    let envelope = &bundle["taskEnvelope"];
+    let change_set = &bundle["semanticChangeSet"];
     if [
         (capsule, "planningBundleId", bundle, "bundleId"),
         (capsule, "planningBundleHash", bundle, "bundleHash"),
@@ -130,7 +137,7 @@ pub fn verify_persisted_planning_bindings(record: &Value) -> Result<(), Planning
     .iter()
     .any(|(lhs, left, rhs, right)| !same_text(lhs, left, rhs, right))
     {
-        return Err(CapsuleBinding);
+        return Err(PlanningBindingError::CapsuleBinding);
     }
     Ok(())
 }
