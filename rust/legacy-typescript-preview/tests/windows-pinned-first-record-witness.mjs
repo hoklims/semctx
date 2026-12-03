@@ -19,7 +19,8 @@ const native = realpathSync.native(binary);
 const upstream = realpathSync.native(checkout);
 const repo = resolve(import.meta.dir, "../../..");
 const git = which("git");
-assert(git);
+const hostPath = Object.entries(process.env).find(([name]) => name.toUpperCase() === "PATH")?.[1];
+assert(git && hostPath);
 const scratch = realpathSync.native(mkdtempSync(join(tmpdir(), "semctx-ts-pinned-record-")));
 const fixture = join(scratch, "hello-typescript");
 const workspace = join(fixture, ".semctx");
@@ -32,14 +33,15 @@ const env = Object.fromEntries(Object.entries(process.env)
 Object.assign(env, { PATH: gitPath, GIT_CONFIG_GLOBAL: gitConfig, GIT_CONFIG_NOSYSTEM: "1",
   GIT_OPTIONAL_LOCKS: "0", NO_COLOR: "1", BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0" });
 
-function run(argv, cwd = fixture) {
-  const result = spawnSync(argv, { cwd, env, timeout: 45_000 });
+function run(argv, cwd = fixture, environment = env) {
+  const result = spawnSync(argv, { cwd, env: environment, timeout: 45_000 });
   return { code: result.exitCode, out: result.stdout.toString(), err: result.stderr.toString() };
 }
 
 function invokeGit(cwd, ...args) {
-  const result = run([git, "-c", "core.autocrlf=false", "-c", "maintenance.auto=false", ...args], cwd);
-  assert.equal(result.code, 0, result.err);
+  const result = run([git, "-c", "core.autocrlf=false", "-c", "maintenance.auto=false", ...args],
+    cwd, { ...env, PATH: hostPath });
+  assert.equal(result.code, 0, `fixture git ${args[0]} exited ${result.code}: ${result.err || result.out || "no output"}`);
   return result.out;
 }
 
