@@ -206,10 +206,73 @@ assert.equal(read.stdout.toString(),referenceStatus);
 assert.equal(z.object({verdict:z.string()}).parse(JSON.parse(referenceStatus)).verdict,"FRESH");
 assert.deepEqual(inventory(root),beforeRead);
 const complete = inventory(root);
+const originalDbIdentity = lstatSync(db).ino;
+const originalStateIdentity = lstatSync(state).ino;
 const repeated = native();
-assert.equal(repeated.exitCode,1,repeated.stderr.toString());
-assert.equal(repeated.stdout.toString(),"");
-assert.deepEqual(inventory(root),complete);
+if (ordinary) {
+ assert.equal(repeated.exitCode,0,repeated.stderr.toString());
+ assert.equal(lstatSync(db).ino,originalDbIdentity);
+ assert.notEqual(lstatSync(state).ino,originalStateIdentity);
+ const repeatedRaw = readFileSync(state,"utf8");
+ const repeatedFacts = databaseRows(db);
+ assert.deepEqual(repeatedFacts.slice(1),nativeRows.slice(1));
+ const repeatedPayload: unknown = JSON.parse(repeated.stdout.toString());
+ const repeatedTime = z.object({recordedAt:z.string()}).parse(JSON.parse(repeatedRaw)).recordedAt;
+ const referenceRepeat = Bun.spawnSync([process.execPath, "--preload", join(import.meta.dir,"clock.mjs"), cli, "index", "--record", "--json"], {
+  cwd:root,env:{...process.env,SEMCTX_FIXTURE_CAPTURED_AT:repeatedTime,NO_COLOR:"1"},stdout:"pipe",stderr:"pipe",
+ });
+ assert.equal(referenceRepeat.exitCode,0,referenceRepeat.stderr.toString());
+ assert.deepEqual(repeatedPayload,JSON.parse(referenceRepeat.stdout.toString()));
+ assert.equal(readFileSync(state,"utf8"),repeatedRaw);
+ assert.deepEqual(databaseRows(db),repeatedFacts);
+ assert.deepEqual(inventory(root).filter(([filename]) => filename !== db && filename !== state),initial);
+ const beforeRepeatDb = readFileSync(db);
+ const beforeRepeatState = readFileSync(state);
+ const beforeRepeatIndex = databaseRows(db);
+ for (const [pattern,published] of [
+  [".semctx/semctx.db-journal",false],
+  [".semctx/.verification-state-*",true],
+ ] as const) {
+  for (const [cause,effect] of [
+   ["config",`/bin/cp "${config}" "${config}.copy" && /usr/bin/cmp "${config}" "${config}.copy" && /bin/mv "${config}.copy" "${config}"`],
+   ["semantic","/bin/mkdir -p .semctx/working"],
+  ] as const) {
+   rmSync(gitCommand);
+   writeFileSync(gitCommand,`#!/bin/sh
+for item in ${pattern}; do
+ if [ -f "$item" ] && [ ! -e "${marker}" ]; then
+  ( ${effect} ) || exit 1
+  : > "${marker}"
+ fi
+done
+exec "${git}" "$@"
+`,{mode:0o755});
+   const failed = native();
+   assert(existsSync(marker),`repeat ${cause}: ${failed.stderr.toString()}`);
+   assert.equal(failed.exitCode,1,`repeat ${cause}: ${failed.stderr.toString()}`);
+   assert.deepEqual(readFileSync(state),beforeRepeatState);
+   if (published) {
+    z.object({indexRebuilt:z.literal(true),evidenceRecorded:z.literal(false)}).parse(JSON.parse(failed.stdout.toString()));
+    assert.notDeepEqual(databaseRows(db)[0],beforeRepeatIndex[0]);
+    assert.deepEqual(databaseRows(db).slice(1),beforeRepeatIndex.slice(1));
+    writeFileSync(db,beforeRepeatDb);
+   } else {
+    assert.equal(failed.stdout.toString(),"");
+    assert.deepEqual(databaseRows(db),beforeRepeatIndex);
+   }
+   if (cause === "semantic") rmSync(join(root,".semctx/working"),{recursive:true});
+   assert.deepEqual(readFileSync(config),originalConfig);
+   assert.deepEqual(readdirSync(join(root,".semctx")).sort(),["config.json","context-packs","semctx.db","verification-state.json"]);
+   rmSync(marker);
+   rmSync(gitCommand);
+   symlinkSync(git,gitCommand);
+  }
+ }
+} else {
+ assert.equal(repeated.exitCode,1,repeated.stderr.toString());
+ assert.equal(repeated.stdout.toString(),"");
+ assert.deepEqual(inventory(root),complete);
+}
 rmSync(state);
 rmSync(db);
 const bun = Bun.spawnSync([process.execPath, "--preload", join(import.meta.dir,"clock.mjs"), cli, "index", "--record", "--json"], {

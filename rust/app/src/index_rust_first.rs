@@ -93,31 +93,44 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
 
         let anchor = semctx_index_write::FirstIndexWorkspace::from_root(root).ok()?;
         let config = open_rust_config(&anchor).ok()?;
-        return Some(
-            match semctx_rust_markdown_observe::try_index_first_record(
+        let repeated = open_rust_repeat_database(&anchor).and_then(|database| {
+            semctx_rust_markdown_observe::try_repeat_same_head(
+                &anchor,
+                &database,
+                &config.bytes,
+                || verify_rust_config(&anchor, &config),
+                &version,
+                index_read::canonical_recorded_time,
+            )
+        });
+        let result = if let Some(repeated) = repeated {
+            repeated
+        } else {
+            semctx_rust_markdown_observe::try_index_first_record(
                 anchor,
                 &config.bytes,
                 |anchor| verify_rust_config(anchor, &config),
                 &version,
-            )? {
-                Ok(FirstRecordOutcome::Recorded {
-                    payload,
-                    destination,
-                }) => Outcome::Recorded {
-                    payload,
-                    destination,
-                    json: as_json,
-                }
-                .write(),
-                Ok(FirstRecordOutcome::IndexPublishedWithoutEvidence(error)) => {
-                    Outcome::Rebuilt(error.to_string()).write()
-                }
-                Err(error) => {
-                    eprintln!("semctx: Rust index preview: {error}");
-                    1
-                }
-            },
-        );
+            )?
+        };
+        return Some(match result {
+            Ok(FirstRecordOutcome::Recorded {
+                payload,
+                destination,
+            }) => Outcome::Recorded {
+                payload,
+                destination,
+                json: as_json,
+            }
+            .write(),
+            Ok(FirstRecordOutcome::IndexPublishedWithoutEvidence(error)) => {
+                Outcome::Rebuilt(error.to_string()).write()
+            }
+            Err(error) => {
+                eprintln!("semctx: Rust index preview: {error}");
+                1
+            }
+        });
     }
     let result = if parsed.flag_bool("record") {
         semctx_rust_markdown_observe::index_first_record(root, &version)
@@ -138,6 +151,29 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
             1
         }
     })
+}
+
+#[cfg(all(unix, feature = "rust-ordinary-record-preview"))]
+fn open_rust_repeat_database(
+    anchor: &semctx_index_write::FirstIndexWorkspace,
+) -> Option<std::fs::File> {
+    use rustix::fs::{AtFlags, Mode, OFlags, openat, statat};
+
+    let workspace = anchor.current_workspace().ok()?;
+    statat(
+        workspace,
+        "verification-state.json",
+        AtFlags::SYMLINK_NOFOLLOW,
+    )
+    .ok()?;
+    openat(
+        workspace,
+        "semctx.db",
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .ok()
+    .map(std::fs::File::from)
 }
 
 #[cfg(all(unix, feature = "rust-ordinary-record-preview"))]

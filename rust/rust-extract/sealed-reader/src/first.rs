@@ -16,7 +16,7 @@ fn ordinary(entry: &fs::DirEntry) -> std::io::Result<bool> {
     Ok(entry.metadata()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0)
 }
 
-fn layout(root: &Path, owned: &[&Path]) -> Result<(), Failure> {
+pub(super) fn layout(root: &Path, owned: &[&Path]) -> Result<(), Failure> {
     let workspace = root.join(".semctx");
     if !fs::symlink_metadata(workspace.join("config.json"))?.is_file() {
         return Err("first index requires an ordinary config.json".into());
@@ -363,7 +363,7 @@ fn count_by_kind(entries: &[Value]) -> Result<Map<String, Value>, Failure> {
     Ok(counts)
 }
 
-fn report(rows: &Value, seal: &Value) -> Result<Value, Failure> {
+pub(super) fn report(rows: &Value, seal: &Value) -> Result<Value, Failure> {
     let nodes = rows["graph"]["nodes"].as_array().ok_or("missing nodes")?;
     let edges = rows["graph"]["edges"].as_array().ok_or("missing edges")?;
     let evidence = rows["evidence"].as_array().ok_or("missing evidence")?;
