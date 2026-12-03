@@ -93,18 +93,49 @@ fn read_bytes(root: &Path, name: &str) -> Result<Vec<u8>, ReadRefusal> {
 
 #[cfg(all(test, windows))]
 mod tests {
-    use std::{fs, os::windows::fs::symlink_file};
+    use std::{
+        fs, io,
+        os::windows::fs::symlink_file,
+        path::{Component, Prefix},
+    };
 
-    use super::{ReadRefusal, read_stored_handoff_address};
+    use semctx_mcp_root::RepositoryRootResolver;
+
+    use crate::anchored_local_read::windows::read_bounded;
+
+    use super::{DIRECTORIES, READ_LIMIT, ReadRefusal, read_stored_handoff_address};
 
     #[test]
     fn handoff_address_distinguishes_ordinary_absence_from_file_links() {
-        let fixture = tempfile::tempdir().unwrap();
-        let root = fixture.path();
+        let fixture = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+        let raw_root = fixture.path();
+        let mut resolver = RepositoryRootResolver::new(None).unwrap();
+        let root = resolver.resolve(raw_root.to_str().unwrap()).unwrap();
+        assert!(
+            matches!(
+                root.components().next(),
+                Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::Disk(_))
+            ),
+            "expected ordinary worker root: raw {raw_root:?}, resolved {root:?}"
+        );
         let digest = "0".repeat(64);
         let address = format!("sha256:{digest}");
+        let leaf = format!("{digest}.json");
         let read = || read_stored_handoff_address(root, &address, |_| true);
-        assert!(matches!(read(), Err(ReadRefusal::Missing)));
+        let assert_missing = |entry| {
+            assert_eq!(entry, io::ErrorKind::NotFound);
+            let backend = read_bounded(root, DIRECTORIES, &leaf, READ_LIMIT);
+            assert!(
+                matches!(backend, Ok(None)),
+                "expected ordinary absence: raw {raw_root:?}, resolved {root:?}, backend {backend:?}"
+            );
+            assert_eq!(read(), Err(ReadRefusal::Missing));
+        };
+        assert_missing(
+            fs::symlink_metadata(root.join(".semctx"))
+                .unwrap_err()
+                .kind(),
+        );
 
         let parent = root
             .join(".semctx")
@@ -114,13 +145,14 @@ mod tests {
         fs::create_dir_all(&parent).unwrap();
         let outside = root.join("version.json");
         fs::write(&outside, br#"{"schemaVersion":3}"#).unwrap();
-        let name = parent.join(format!("{digest}.json"));
+        let name = parent.join(&leaf);
+        assert_missing(fs::symlink_metadata(&name).unwrap_err().kind());
         symlink_file(&outside, &name)
             .expect("Windows preview runner must permit creating a file symbolic link");
-        assert!(matches!(read(), Err(ReadRefusal::UnsafePath)));
+        assert_eq!(read(), Err(ReadRefusal::UnsafePath));
 
         fs::remove_file(outside).unwrap();
-        assert!(matches!(read(), Err(ReadRefusal::UnsafePath)));
+        assert_eq!(read(), Err(ReadRefusal::UnsafePath));
         assert!(fs::symlink_metadata(name).unwrap().file_type().is_symlink());
     }
 }
