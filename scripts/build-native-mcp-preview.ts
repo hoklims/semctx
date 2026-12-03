@@ -45,7 +45,7 @@ const cargoTarget = join(staging, "target");
 const reconcileFeature = reconcilePreview
   ? windowsBuild ? "windows-reconcile-diff-preview" : "reconcile-diff-preview"
   : undefined;
-const continuationFeatures = continuationPreview ? "handoff-explain-preview,resume-v2-preview" : undefined;
+const continuationFeatures = continuationPreview ? "handoff-explain-preview,reconcile-diff-preview,resume-v2-preview" : undefined;
 const feature = pythonFeature ?? reconcileFeature ?? continuationFeatures;
 const nativeFeatures = feature ? `native-only,${feature}` : "native-only";
 const cargoFeatures = native ? ["--features", nativeFeatures] : hybridCli ? ["--features", "packaged-fallback"] : [];
