@@ -25,6 +25,73 @@ use windows_sys::Win32::Storage::FileSystem::{
 use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 use windows_sys::Win32::System::WindowsProgramming::DRIVE_FIXED;
 
+#[cfg(feature = "windows-change-open-admission-witness")]
+fn query_drive_link(drive: u16, target: &mut [u16]) -> Result<(), Refusal> {
+    use std::os::windows::io::OwnedHandle;
+    use windows_sys::Wdk::Storage::FileSystem::{
+        NtOpenSymbolicLinkObject, NtQuerySymbolicLinkObject,
+    };
+
+    const SYMBOLIC_LINK_QUERY: u32 = 1;
+    let mut name = [
+        b'\\' as u16,
+        b'?' as u16,
+        b'?' as u16,
+        b'\\' as u16,
+        drive,
+        b':' as u16,
+    ];
+    let length = size_of_val(&name) as u16;
+    let name = UNICODE_STRING {
+        Length: length,
+        MaximumLength: length,
+        Buffer: name.as_mut_ptr(),
+    };
+    let attributes = OBJECT_ATTRIBUTES {
+        Length: size_of::<OBJECT_ATTRIBUTES>() as u32,
+        RootDirectory: null_mut(),
+        ObjectName: &name,
+        Attributes: OBJ_CASE_INSENSITIVE,
+        SecurityDescriptor: null(),
+        SecurityQualityOfService: null(),
+    };
+    let mut raw = null_mut();
+    let result = unsafe { NtOpenSymbolicLinkObject(&mut raw, SYMBOLIC_LINK_QUERY, &attributes) };
+    if result < 0 || raw.is_null() || raw == INVALID_HANDLE_VALUE {
+        return Err(unavailable(
+            "NtOpenSymbolicLinkObject",
+            "drive",
+            Some(result as u32),
+        ));
+    }
+    let handle = unsafe { OwnedHandle::from_raw_handle(raw) };
+    let mut link = UNICODE_STRING {
+        Length: 0,
+        MaximumLength: (size_of_val(target) - size_of::<u16>()) as u16,
+        Buffer: target.as_mut_ptr(),
+    };
+    let result =
+        unsafe { NtQuerySymbolicLinkObject(handle.as_raw_handle(), &mut link, null_mut()) };
+    if result < 0 {
+        return Err(unavailable(
+            "NtQuerySymbolicLinkObject",
+            "drive",
+            Some(result as u32),
+        ));
+    }
+    let bytes = usize::from(link.Length);
+    let units = bytes / size_of::<u16>();
+    if bytes == 0
+        || bytes % size_of::<u16>() != 0
+        || units >= target.len()
+        || target[..units].contains(&0)
+    {
+        return Err(Refusal::NotOrdinary);
+    }
+    target[units] = 0;
+    Ok(())
+}
+
 struct Directory(File);
 
 #[derive(Debug)]
@@ -78,7 +145,20 @@ impl Directory {
         if unsafe { QueryDosDeviceW(device.as_ptr(), target.as_mut_ptr(), target.len() as u32) }
             == 0
         {
-            return Err(unavailable("QueryDosDeviceW", "drive", last_os_code()));
+            let code = last_os_code();
+            #[cfg(feature = "windows-change-open-admission-witness")]
+            if code == Some(5)
+                && matches!(
+                    std::env::var("SEMCTX_CHANGE_OPEN_PROOF_TRACE").as_deref(),
+                    Ok("1")
+                )
+            {
+                query_drive_link(drive, &mut target)?;
+            } else {
+                return Err(unavailable("QueryDosDeviceW", "drive", code));
+            }
+            #[cfg(not(feature = "windows-change-open-admission-witness"))]
+            return Err(unavailable("QueryDosDeviceW", "drive", code));
         }
         let end = target
             .iter()
