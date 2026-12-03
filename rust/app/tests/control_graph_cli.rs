@@ -62,6 +62,24 @@ fn control_reads_match_indexed_and_refused_bun_envelopes_without_writes() {
         assert!(before == bytes(), "control read wrote to the workspace");
         actual.stdout
     };
+    let compare_authority = |autonomous: bool| {
+        let expected = if autonomous { 0 } else { 3 };
+        compare(&["control", "authority"], expected);
+        let authority: Value =
+            serde_json::from_slice(&compare(&["control", "authority", "--json"], expected))
+                .unwrap();
+        assert_eq!(authority["executionAuthority"], "none");
+        assert_eq!(authority["allowsAutonomousWrite"], autonomous);
+        let reviewed: Value = serde_json::from_slice(&compare(
+            &["control", "authority", "--altitude=3", "--json"],
+            3,
+        ))
+        .unwrap();
+        assert_eq!(reviewed["regime"], "reviewed_plan");
+        assert_eq!(reviewed["allowsAutonomousWrite"], false);
+        compare(&["control", "authority", "--altitude=6"], 3);
+        compare(&["control", "authority", "--altitude=0x9"], 1);
+    };
     let coordinate = "repo:mig:001.sql";
     let compare_reports = |graph_status: &str, explanation_status: &str, reason: Option<&str>| {
         compare(&["control", "graph"], 0);
@@ -91,6 +109,7 @@ fn control_reads_match_indexed_and_refused_bun_envelopes_without_writes() {
         }
     };
     compare_reports("refused", "refused", Some("REPOSITORY_NOT_INITIALIZED"));
+    compare_authority(false);
     compare(&["control", "trace", coordinate, "--json"], 1);
     compare(&["control", "trace", "--max-depth=101", "--json"], 1);
     compare(
@@ -190,6 +209,7 @@ fn control_reads_match_indexed_and_refused_bun_envelopes_without_writes() {
     let indexed = reference(&["index", "--record", "--json"]);
     assert!(indexed.status.success(), "{indexed:?}");
     compare_reports("success", "empty", None);
+    compare_authority(true);
     compare(&["control", "trace", coordinate], 0);
     compare(&["control", "trace", coordinate, "--json"], 0);
     let lower: Value = serde_json::from_slice(&compare(

@@ -21,6 +21,7 @@ mod context_prepare;
     any(unix, all(windows, feature = "windows-control-architecture-preview"))
 ))]
 mod control_architecture_cli;
+mod control_authority_cli;
 #[cfg(all(any(unix, windows), feature = "native-only"))]
 mod control_coverage_cli;
 mod control_explain_cli;
@@ -301,6 +302,9 @@ fn main() {
         any(unix, all(windows, feature = "windows-control-plan-preview"))
     ))]
     if let Some(code) = control_plan_cli::run(&args) {
+        process::exit(code);
+    }
+    if let Some(code) = control_authority_cli::run(&args) {
         process::exit(code);
     }
     if let Some(report) = control_graph_cli::run(&args) {

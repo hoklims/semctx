@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 mod agent_lifecycle;
 
 #[path = "mcp_altitude_authority.rs"]
-mod altitude_authority;
+pub(crate) mod altitude_authority;
 
 mod binding_input;
 #[path = "mcp_cli_compatibility.rs"]
