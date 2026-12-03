@@ -140,7 +140,7 @@ try {
   assert.deepEqual(readIndex(database), nativeIndex);
   assert.equal(readFileSync(state, "utf8"), nativeState);
   assert.equal(runGit("--no-optional-locks", "status", "--porcelain"), "");
-  if (mode === "--read-preview") {
+  if (mode === "--read-preview" || ordinary) {
     rmSync(database);
     rmSync(state);
     renameSync(join(temporary, "native.db"), database);
@@ -150,7 +150,7 @@ try {
     const commands = [["status"], ["index-health"], ["verify", "diff"]] as const;
     const stableFiles = () => readdirSync(workspace).sort().map(name => [name, readFileSync(join(workspace, name))]);
     const readNative = (command: (typeof commands)[number], ...flags: string[]) =>
-      Bun.spawnSync([resolve(binary), ...command, "--json", "--root", root, "--sql-v2-first-record-preview", ...flags], {
+      Bun.spawnSync([resolve(binary), ...command, "--json", "--root", root, ...(ordinary ? [] : ["--sql-v2-first-record-preview"]), ...flags], {
         cwd: temporary, env: { ...process.env, PATH: gitOnly }, stdout: "pipe", stderr: "pipe", timeout: 30_000,
       });
     const first = stableFiles();
@@ -171,6 +171,17 @@ try {
         assert.deepEqual(readback.stdout, expected.stdout);
       }
       assert.deepEqual(stableFiles(), first);
+      if (ordinary) {
+        const env = { ...process.env, PATH: gitOnly };
+        const opts = { cwd: temporary, env, stdout: "pipe", stderr: "pipe", timeout: 30_000 } as const;
+        const expectedText = Bun.spawnSync([process.execPath, originalCli.pathname, ...command, "--root", root], opts);
+        const nativeText = Bun.spawnSync([resolve(binary), ...command, "--root", root], opts);
+        assert.equal(nativeText.exitCode, expected.exitCode);
+        assert.equal(expectedText.exitCode, expected.exitCode, expectedText.stderr.toString());
+        assert.deepEqual(nativeText.stdout, expectedText.stdout);
+        assert.deepEqual(nativeText.stderr, expectedText.stderr);
+        assert.deepEqual(stableFiles(), first);
+      }
     }
 
     for (const flags of [["--record"], ["--staged"], ["--base", "HEAD"]]) {
@@ -193,6 +204,15 @@ try {
         assert.equal(runGit("--no-optional-locks", "status", "--porcelain"), gitBefore);
       }
     }
+    if (ordinary) {
+      const originalConfig = readFileSync(configuration);
+      writeFileSync(configuration, JSON.stringify({
+        ...policy, include: [migration, "docs/guide.md"], docsDirs: ["docs"], languages: { ...policy.languages, markdown: "on" },
+      }));
+      assertReadRefused();
+      writeFileSync(configuration, originalConfig);
+    }
+
     const originalState = readFileSync(state);
     writeFileSync(state, JSON.stringify({ ...JSON.parse(originalState.toString()), headCommit: "0".repeat(40) }));
     assertReadRefused();

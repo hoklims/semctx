@@ -133,43 +133,63 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
         .collect::<Option<Vec<_>>>()?;
     let args = parse_args(&utf8);
     #[cfg(all(unix, feature = "native-only"))]
-    if args.positionals() == ["verify", "diff"]
-        && args
-            .flags()
+    if args.positionals() == ["verify", "diff"] {
+        let flags = args.flags();
+        let explicit = flags
             .iter()
-            .any(|(name, _)| *name == "sql-v2-first-record-preview")
-    {
-        if !args.duplicate_flags().is_empty()
-            || !args.flag_bool("sql-v2-first-record-preview")
-            || !args.flag_bool("json")
-            || args
-                .flags()
+            .any(|(name, _)| *name == "sql-v2-first-record-preview");
+        let as_json = args.flag_bool("json");
+        let ordinary = cfg!(feature = "sql-v2-ordinary-record-preview")
+            && flags
                 .iter()
-                .any(|(name, _)| !matches!(*name, "json" | "root" | "sql-v2-first-record-preview"))
-        {
-            return None;
+                .all(|(name, _)| matches!(*name, "json" | "root"));
+        if explicit || ordinary {
+            if !args.duplicate_flags().is_empty()
+                || (explicit && (!args.flag_bool("sql-v2-first-record-preview") || !as_json))
+                || flags.iter().any(|(name, _)| {
+                    !matches!(*name, "json" | "root" | "sql-v2-first-record-preview")
+                })
+            {
+                return None;
+            }
+            let root = match args.flag_string("root") {
+                Some(root) if !root.is_empty() && !root.starts_with('-') => Path::new(root),
+                None if !flags.iter().any(|(name, _)| *name == "root") => Path::new("."),
+                _ => return None,
+            };
+            let version = index_read::tool_version()?;
+            let report = index_read::sql_v2::assess(root, &version)
+                .map(|observed| observed.report)
+                .or_else(|error| {
+                    if as_json {
+                        sql_v2::observe_tracked_edit(root, &version)
+                    } else {
+                        Err(error)
+                    }
+                });
+            match report {
+                Ok(report) => {
+                    let exit = match report["verdict"].as_str()? {
+                        "PASS" => 0,
+                        "BLOCK" => 3,
+                        _ => return None,
+                    };
+                    let (stdout, stderr) = if as_json {
+                        (serde_json::to_string_pretty(&report).ok()?, None)
+                    } else {
+                        render_text(&report, 0, index_read::color_enabled())?
+                    };
+                    return Some(Outcome::Report {
+                        stdout,
+                        stderr,
+                        recorded_line: None,
+                        exit,
+                    });
+                }
+                Err(_) if explicit => return None,
+                Err(_) => {}
+            }
         }
-        let root = match args.flag_string("root") {
-            Some(root) if !root.is_empty() && !root.starts_with('-') => Path::new(root),
-            None if !args.flags().iter().any(|(name, _)| *name == "root") => Path::new("."),
-            _ => return None,
-        };
-        let version = index_read::tool_version()?;
-        let report = index_read::sql_v2::assess(root, &version)
-            .map(|observed| observed.report)
-            .or_else(|_| sql_v2::observe_tracked_edit(root, &version))
-            .ok()?;
-        let exit = match report["verdict"].as_str()? {
-            "PASS" => 0,
-            "BLOCK" => 3,
-            _ => return None,
-        };
-        return Some(Outcome::Report {
-            stdout: serde_json::to_string_pretty(&report).ok()?,
-            stderr: None,
-            recorded_line: None,
-            exit,
-        });
     }
     #[cfg(all(
         feature = "python-index-workspace-first-probe",

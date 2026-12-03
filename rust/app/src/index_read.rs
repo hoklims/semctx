@@ -107,26 +107,44 @@ pub(crate) fn run(args: &[OsString]) -> Option<(String, Option<String>, i32)> {
     }
     let version = tool_version()?;
     #[cfg(all(unix, feature = "native-only"))]
-    if has("sql-v2-first-record-preview") {
-        if !as_json
-            || !args.flag_bool("sql-v2-first-record-preview")
-            || flags
+    {
+        let explicit = has("sql-v2-first-record-preview");
+        let ordinary = cfg!(feature = "sql-v2-ordinary-record-preview")
+            && flags
                 .iter()
-                .any(|(name, _)| !matches!(*name, "json" | "root" | "sql-v2-first-record-preview"))
+                .all(|(name, _)| matches!(*name, "json" | "root"));
+        if explicit
+            && (!as_json
+                || !args.flag_bool("sql-v2-first-record-preview")
+                || flags.iter().any(|(name, _)| {
+                    !matches!(*name, "json" | "root" | "sql-v2-first-record-preview")
+                }))
         {
             return None;
         }
-        let sql_v2::Assessment { status, plane, .. } = sql_v2::assess(root, &version).ok()?;
-        if *command == "status" {
-            return render_status(&status, true);
+        if explicit || ordinary {
+            match sql_v2::assess(root, &version) {
+                Ok(sql_v2::Assessment { status, plane, .. }) => {
+                    if *command == "status" {
+                        return render_status(&status, as_json);
+                    }
+                    let health = index_health(&status, &plane).ok()?;
+                    let exit = match health["coverage"]["status"].as_str()? {
+                        "complete" => 0,
+                        "partial" => 2,
+                        _ => 3,
+                    };
+                    let output = if as_json {
+                        serde_json::to_string_pretty(&health).ok()?
+                    } else {
+                        render_health_text(&health, color_enabled())?
+                    };
+                    return Some((output, None, exit));
+                }
+                Err(_) if explicit => return None,
+                Err(_) => {}
+            }
         }
-        let health = index_health(&status, &plane).ok()?;
-        let exit = match health["coverage"]["status"].as_str()? {
-            "complete" => 0,
-            "partial" => 2,
-            _ => 3,
-        };
-        return Some((serde_json::to_string_pretty(&health).ok()?, None, exit));
     }
     #[cfg(all(
         windows,

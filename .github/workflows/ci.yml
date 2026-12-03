@@ -557,10 +557,12 @@ jobs:
         run: |
           cargo test --locked --manifest-path rust/app/Cargo.toml --features native-only,unix-mcp-change-open-proof --test mcp_change_open
           cargo test --locked --manifest-path rust/app/Cargo.toml --features native-only,unix-mcp-change-open-proof --bin semctx cancellation_cutoff_is_after_staging_and_before_first_link
-      - name: Compare native MCP handoff reconciliation and resume without Bun on their PATH
+      - name: Compare native continuation tools and ordinary SQL v2 without Bun on their PATH
         if: runner.os == 'Linux'
         run: |
-          cargo build --locked --manifest-path rust/app/Cargo.toml --bin semctx --features native-only,handoff-explain-preview,reconcile-diff-preview,resume-v2-preview,unix-mcp-target-propose-proof,unix-change-update-proof
+          cargo build --locked --manifest-path rust/app/Cargo.toml --bin semctx --features native-only,handoff-explain-preview,reconcile-diff-preview,resume-v2-preview,unix-mcp-target-propose-proof,unix-change-update-proof,sql-v2-ordinary-record-preview
+          bun rust/app/tests/sql-v2-first-record-witness.ts "$GITHUB_WORKSPACE/rust/app/target/debug/semctx" --ordinary-preview
+          cargo test --locked --manifest-path rust/app/Cargo.toml --bin semctx --features native-only,handoff-explain-preview,reconcile-diff-preview,resume-v2-preview,unix-mcp-target-propose-proof,unix-change-update-proof,sql-v2-ordinary-record-preview verify_clean::sql_v2::tests::local_inputs_are_checked_after_final_git_before_readback
           bun scripts/check-installed-mcp-parity.ts "$GITHUB_WORKSPACE/rust/app/target/debug/semctx" --handoff-explain
           bun scripts/check-installed-mcp-parity.ts "$GITHUB_WORKSPACE/rust/app/target/debug/semctx" --reconcile-diff
           bun scripts/check-installed-mcp-parity.ts "$GITHUB_WORKSPACE/rust/app/target/debug/semctx" --resume-v2

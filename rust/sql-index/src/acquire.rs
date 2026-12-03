@@ -398,7 +398,10 @@ pub(crate) fn observe_files(root: &Path) -> io::Result<(Vec<Value>, Vec<Value>)>
     Ok((files, candidates))
 }
 
-fn project_sql_v2_config(root: &Path, captured: &str) -> Result<Value, Box<dyn std::error::Error>> {
+pub fn project_sql_v2_config(
+    root: &Path,
+    captured: &str,
+) -> Result<Value, Box<dyn std::error::Error>> {
     let ConfigProjection::Parsed(projected) = project_config(captured) else {
         return Err("unsupported v2 SQL configuration".into());
     };

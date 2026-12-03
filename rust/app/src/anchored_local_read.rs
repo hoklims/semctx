@@ -58,5 +58,51 @@ pub(crate) fn same_snapshot(left: &Stat, right: &Stat) -> bool {
         && left.st_ctime_nsec == right.st_ctime_nsec
 }
 
+#[cfg(all(unix, feature = "native-only"))]
+pub(crate) struct RetainedInput {
+    file: std::fs::File,
+    pub(crate) bytes: Vec<u8>,
+}
+
+#[cfg(all(unix, feature = "native-only"))]
+impl RetainedInput {
+    pub(crate) fn open(
+        parent: std::os::fd::BorrowedFd<'_>,
+        name: &std::ffi::OsStr,
+    ) -> io::Result<Self> {
+        use rustix::fs::FileType;
+        use std::io::Read;
+
+        const LIMIT: u64 = 1024 * 1024;
+        let file = std::fs::File::from(openat(
+            parent,
+            name,
+            OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )?);
+        let before = fstat(&file)?;
+        if FileType::from_raw_mode(before.st_mode) != FileType::RegularFile
+            || before.st_nlink != 1
+            || u64::try_from(before.st_size).map_or(true, |length| length > LIMIT)
+        {
+            return Err(io::Error::other("expected bounded ordinary input"));
+        }
+        let mut bytes = Vec::new();
+        (&file).take(LIMIT + 1).read_to_end(&mut bytes)?;
+        if i64::try_from(bytes.len()) != Ok(before.st_size)
+            || !same_snapshot(&before, &fstat(&file)?)
+            || !same_snapshot(&before, &statat(parent, name, AtFlags::SYMLINK_NOFOLLOW)?)
+        {
+            return Err(io::Error::other("input changed while reading"));
+        }
+        Ok(Self { file, bytes })
+    }
+
+    pub(crate) fn matches(&self, current: Self) -> io::Result<bool> {
+        Ok(same_snapshot(&fstat(&self.file)?, &fstat(&current.file)?)
+            && self.bytes == current.bytes)
+    }
+}
+
 #[cfg(windows)]
 pub(crate) mod windows;

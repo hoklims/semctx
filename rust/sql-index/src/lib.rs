@@ -17,7 +17,7 @@ use std::path::Path;
 
 pub use acquire::{
     capture, capture_legacy_excluded_python_edit, capture_markdown_relations_for_verify,
-    capture_sql_v2_first, reconstruct_sql_v2_preimage,
+    capture_sql_v2_first, project_sql_v2_config, reconstruct_sql_v2_preimage,
 };
 pub use prototype::run_prototype;
 pub use semctx_index_publication::repository_facts_hash;

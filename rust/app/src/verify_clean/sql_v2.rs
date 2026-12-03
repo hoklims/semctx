@@ -1,5 +1,6 @@
 use crate::index_read::{STALE_BASELINE_UNKNOWN, canonical_recorded_time};
 use crate::index_record::{recording_input, validate_sql_v2_generation, worktree_co_changes};
+use semctx_index_publication::EmptySemanticRead;
 use semctx_index_snapshot::read_immutable_checkpointed_index;
 use semctx_index_write::{FirstIndexWorkspace, read_checkpointed_generation};
 use semctx_sql_index::{prepare_index, reconstruct_sql_v2_preimage};
@@ -12,67 +13,16 @@ use semctx_verify_diff::{
 };
 use serde_json::Value;
 use std::error::Error;
-use std::fs::{File, Metadata};
-use std::io::{self, Read};
-use std::os::fd::BorrowedFd;
-use std::os::unix::fs::MetadataExt;
+use std::io;
 use std::path::{Component, Path};
 
+use crate::anchored_local_read::RetainedInput;
 use rustix::fs::{Mode, OFlags, open, openat};
 
-const INPUT_LIMIT: u64 = 1024 * 1024;
 const DIRECTORY: OFlags = OFlags::RDONLY
     .union(OFlags::DIRECTORY)
     .union(OFlags::NOFOLLOW)
     .union(OFlags::CLOEXEC);
-
-struct RetainedInput {
-    file: File,
-    bytes: Vec<u8>,
-}
-impl RetainedInput {
-    fn open(parent: BorrowedFd<'_>, name: &std::ffi::OsStr) -> io::Result<Self> {
-        let file = File::from(openat(
-            parent,
-            name,
-            OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-            Mode::empty(),
-        )?);
-        let before = file.metadata()?;
-        if !before.is_file() || before.nlink() != 1 || before.len() > INPUT_LIMIT {
-            return Err(io::Error::other("expected bounded regular SQL v2 input"));
-        }
-        let mut bytes = Vec::new();
-        (&file).take(INPUT_LIMIT + 1).read_to_end(&mut bytes)?;
-        if bytes.len() as u64 != before.len()
-            || input_stamp(&before) != input_stamp(&file.metadata()?)
-        {
-            return Err(io::Error::other("SQL v2 input changed while reading"));
-        }
-        Ok(Self { file, bytes })
-    }
-
-    fn matches(&self, current: Self) -> io::Result<bool> {
-        Ok(
-            input_stamp(&self.file.metadata()?) == input_stamp(&current.file.metadata()?)
-                && self.bytes == current.bytes,
-        )
-    }
-}
-
-fn input_stamp(metadata: &Metadata) -> (u64, u64, u64, u64, u32, i64, i64, i64, i64) {
-    (
-        metadata.dev(),
-        metadata.ino(),
-        metadata.len(),
-        metadata.nlink(),
-        metadata.mode(),
-        metadata.mtime(),
-        metadata.mtime_nsec(),
-        metadata.ctime(),
-        metadata.ctime_nsec(),
-    )
-}
 
 fn open_migration(root: &Path, path: &Path) -> io::Result<RetainedInput> {
     use std::os::fd::AsFd;
@@ -102,6 +52,9 @@ fn observe_tracked_edit_before_readback(
     let root = anchor.root_path();
     let config_name = std::ffi::OsStr::new("config.json");
     let retained_config = RetainedInput::open(anchor.current_workspace()?, config_name)?;
+    semctx_sql_index::project_sql_v2_config(root, std::str::from_utf8(&retained_config.bytes)?)?;
+    let semantic = EmptySemanticRead::observe_at(anchor.current_workspace()?)
+        .map_err(|_| "unsupported SQL v2 semantic inputs")?;
     let baseline = capture_baseline(root)?;
     let git = capture_recordable_git_observation(root)?;
     let changed = legacy_changed_files(&git.1)?;
@@ -172,10 +125,11 @@ fn observe_tracked_edit_before_readback(
         return Err("SQL v2 Git observation changed before final index readback".into());
     }
     before_readback()?;
-    if !retained_config.matches(RetainedInput::open(
-        anchor.current_workspace()?,
-        config_name,
-    )?)? {
+    let workspace = anchor.current_workspace()?;
+    if !semantic.still_matches_at(workspace) {
+        return Err("SQL v2 semantic inputs changed before final index readback".into());
+    }
+    if !retained_config.matches(RetainedInput::open(workspace, config_name)?)? {
         return Err("SQL v2 configuration changed before final index readback".into());
     }
     if !retained_migration.matches(open_migration(root, migration)?)? {
@@ -267,6 +221,7 @@ mod tests {
             "changed config bytes",
             "same config bytes new inode",
             "changed SQL bytes",
+            "changed semantic model",
         ] {
             let result = observe_tracked_edit_before_readback(root, &version, || match phase {
                 "changed config bytes" => fs::write(&config, format!("{policy}\n")),
@@ -276,12 +231,17 @@ mod tests {
                     fs::rename(&replacement, &config)
                 }
                 "changed SQL bytes" => fs::write(&migration, "CREATE TABLE account (id text);\n"),
+                "changed semantic model" => {
+                    let semantic = workspace.join("semantic");
+                    fs::create_dir(&semantic)?;
+                    fs::write(semantic.join("goals.sem"), "# Model appeared after Git\n")
+                }
                 _ => unreachable!(),
             });
-            let expected = if phase == "changed SQL bytes" {
-                "migration changed"
-            } else {
-                "configuration changed"
+            let expected = match phase {
+                "changed SQL bytes" => "migration changed",
+                "changed semantic model" => "semantic inputs changed",
+                _ => "configuration changed",
             };
             assert!(
                 result.unwrap_err().to_string().contains(expected),
