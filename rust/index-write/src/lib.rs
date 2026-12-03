@@ -250,14 +250,27 @@ impl IndexGeneration {
     }
 
     pub fn raw_repository_rows(&self) -> io::Result<IndexRows> {
-        let contents = &self.contents;
-        Ok(IndexRows {
-            nodes: project_rows(&contents.nodes)?,
-            edges: project_rows(&contents.edges)?,
-            evidence: project_rows(&contents.evidence)?,
-            claims: project_rows(&contents.claims)?,
-        })
+        project_generation_rows(&self.contents)
     }
+}
+
+pub fn read_checkpointed_generation(
+    db: &Connection,
+) -> Result<(BTreeMap<String, String>, IndexRows), Box<dyn Error>> {
+    let tx = db.unchecked_transaction()?;
+    require_checkpointed_schema(&tx)?;
+    let contents = generation_contents(&tx)?;
+    let rows = project_generation_rows(&contents)?;
+    Ok((contents.metadata, rows))
+}
+
+fn project_generation_rows(contents: &GenerationContents) -> io::Result<IndexRows> {
+    Ok(IndexRows {
+        nodes: project_rows(&contents.nodes)?,
+        edges: project_rows(&contents.edges)?,
+        evidence: project_rows(&contents.evidence)?,
+        claims: project_rows(&contents.claims)?,
+    })
 }
 
 #[derive(PartialEq)]

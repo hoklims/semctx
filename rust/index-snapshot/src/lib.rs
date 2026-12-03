@@ -151,14 +151,71 @@ pub fn check_checkpointed_index_ready(root: &Path) -> Result<(), ReadinessError>
     open_checkpointed_index(root).map(drop)
 }
 
+#[cfg(unix)]
+pub fn read_immutable_checkpointed_index<T>(
+    root: &Path,
+    read: impl FnOnce(&Connection) -> Result<T, Box<dyn std::error::Error>>,
+) -> Result<T, Box<dyn std::error::Error>> {
+    use std::io::Read;
+    use std::os::unix::fs::MetadataExt;
+
+    let path =
+        checkpointed_database_path(root).map_err(|error| io::Error::other(format!("{error:?}")))?;
+    let mut held = fs::File::open(&path)?;
+    let stamp = |metadata: &fs::Metadata| {
+        (
+            metadata.dev(),
+            metadata.ino(),
+            metadata.len(),
+            metadata.mtime(),
+            metadata.mtime_nsec(),
+            metadata.ctime(),
+            metadata.ctime_nsec(),
+        )
+    };
+    let initial = held.metadata()?;
+    let entry = fs::symlink_metadata(&path)?;
+    if !initial.is_file() || !entry.is_file() || stamp(&initial) != stamp(&entry) {
+        return Err(
+            io::Error::other("index entry changed before immutable generation capture").into(),
+        );
+    }
+    let mut header = [0; 20];
+    held.read_exact(&mut header)?;
+    if &header[..16] != b"SQLite format 3\0" || header[18..] != [1, 1] {
+        return Err(io::Error::other("index header is not checkpointed").into());
+    }
+
+    let connection = open_immutable_index_path(&path, OpenFlags::SQLITE_OPEN_NOFOLLOW)
+        .map_err(|error| io::Error::other(format!("{error:?}")))?;
+    let observed = read(&connection)?;
+    drop(connection);
+    let after_path =
+        checkpointed_database_path(root).map_err(|error| io::Error::other(format!("{error:?}")))?;
+    let after = fs::symlink_metadata(&path)?;
+    if after_path != path
+        || !after.is_file()
+        || stamp(&initial) != stamp(&held.metadata()?)
+        || stamp(&initial) != stamp(&after)
+    {
+        return Err(
+            io::Error::other("index entry changed during immutable generation capture").into(),
+        );
+    }
+    Ok(observed)
+}
+
 fn open_immutable_index(root: &Path) -> Result<Connection, ReadinessError> {
-    let absolute =
-        std::path::absolute(checkpointed_database_path(root)?).map_err(ReadinessError::Inspect)?;
+    open_immutable_index_path(&checkpointed_database_path(root)?, OpenFlags::empty())
+}
+
+fn open_immutable_index_path(path: &Path, flags: OpenFlags) -> Result<Connection, ReadinessError> {
+    let absolute = std::path::absolute(path).map_err(ReadinessError::Inspect)?;
     let mut uri = Url::from_file_path(absolute).map_err(|()| ReadinessError::InvalidDatabaseUri)?;
     uri.set_query(Some("immutable=1"));
     Connection::open_with_flags(
         uri.as_str(),
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI | flags,
     )
     .map_err(ReadinessError::Sqlite)
 }

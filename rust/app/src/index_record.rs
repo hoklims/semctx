@@ -625,6 +625,20 @@ pub(crate) fn check_rebuilt_index(
 fn check_sql_v2_generation(root: &Path, prepared: &PreparedIndex) -> Result<Value, Box<dyn Error>> {
     require_sql_v2_journals_absent(root)?;
     let generation = capture_index_generation(&root.join(DATABASE_PATH))?;
+    let rows = validate_sql_v2_generation(
+        generation.metadata(),
+        generation.raw_repository_rows()?,
+        prepared,
+    )?;
+    require_sql_v2_journals_absent(root)?;
+    Ok(rows)
+}
+
+pub(crate) fn validate_sql_v2_generation(
+    metadata: &std::collections::BTreeMap<String, String>,
+    raw: semctx_index_write::IndexRows,
+    prepared: &PreparedIndex,
+) -> Result<Value, Box<dyn Error>> {
     let mut expected = prepared.metadata.clone();
     expected.insert("schema_version".into(), SCHEMA_VERSION.into());
     for (field, key) in [("nodes", "node_count"), ("edges", "edge_count")] {
@@ -634,12 +648,11 @@ fn check_sql_v2_generation(root: &Path, prepared: &PreparedIndex) -> Result<Valu
             .len();
         expected.insert(key.into(), count.to_string());
     }
-    if expected.len() != 10 || generation.metadata() != &expected {
+    if expected.len() != 10 || metadata != &expected {
         return Err(
             "the analyzed SQL index metadata changed before verification state publication".into(),
         );
     }
-    let raw = generation.raw_repository_rows()?;
     let rows = semctx_index_snapshot::decode_sql_fact_rows(
         raw.nodes,
         raw.edges,
@@ -653,7 +666,6 @@ fn check_sql_v2_generation(root: &Path, prepared: &PreparedIndex) -> Result<Valu
             "the analyzed SQL index facts changed before verification state publication".into(),
         );
     }
-    require_sql_v2_journals_absent(root)?;
     Ok(rows)
 }
 
@@ -889,7 +901,7 @@ pub(crate) fn validate_markdown_record_baseline(
     Ok(())
 }
 
-fn recording_input(
+pub(crate) fn recording_input(
     before: &Value,
     after: &Value,
     analyzed: &Value,

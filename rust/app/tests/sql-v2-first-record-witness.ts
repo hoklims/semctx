@@ -6,8 +6,8 @@ import { join, resolve } from "node:path";
 import { recoverIndexEvidenceAsync } from "../../../packages/app-services/src/index-recovery";
 import defaultConfig from "../../../packages/core/src/config-defaults-v1.json";
 
-const [binary, ...extra] = process.argv.slice(2);
-assert(binary && extra.length === 0, "expected path to the native-only semctx binary");
+const [binary, mode, ...extra] = process.argv.slice(2);
+assert(binary && extra.length === 0 && (mode === undefined || mode === "--read-preview"), "expected path to the native-only semctx binary and optional read preview");
 assert.notEqual(process.platform, "win32");
 assert.equal(Bun.version, "1.4.3");
 const git = Bun.which("git");
@@ -114,6 +114,85 @@ try {
   assert.deepEqual(readIndex(database), nativeIndex);
   assert.equal(readFileSync(state, "utf8"), nativeState);
   assert.equal(runGit("--no-optional-locks", "status", "--porcelain"), "");
+  if (mode === "--read-preview") {
+    rmSync(database);
+    rmSync(state);
+    renameSync(join(temporary, "native.db"), database);
+    renameSync(join(temporary, "native-state.json"), state);
+
+    const originalCli = new URL("../../../apps/cli/src/index.ts", import.meta.url);
+    const commands = ["status", "index-health"] as const;
+    const stableFiles = () => readdirSync(workspace).sort().map(name => [name, readFileSync(join(workspace, name))]);
+    const readNative = (command: (typeof commands)[number]) =>
+      Bun.spawnSync([resolve(binary), command, "--json", "--root", root, "--sql-v2-first-record-preview"], {
+        cwd: temporary, env: { ...process.env, PATH: gitOnly }, stdout: "pipe", stderr: "pipe", timeout: 30_000,
+      });
+    const first = stableFiles();
+    for (const command of commands) {
+      const expected = Bun.spawnSync([process.execPath, originalCli.pathname, command, "--json", "--root", root], {
+        cwd: temporary, env: { ...process.env, PATH: gitOnly }, stdout: "pipe", stderr: "pipe", timeout: 30_000,
+      });
+      const readback = readNative(command);
+      assert.equal(expected.exitCode, command === "status" ? 0 : 2, expected.stderr.toString());
+      assert.equal(readback.exitCode, expected.exitCode, readback.stderr.toString());
+      assert.equal(readback.stderr.toString(), expected.stderr.toString());
+      const report = JSON.parse(readback.stdout.toString());
+      assert.deepEqual(report, JSON.parse(expected.stdout.toString()));
+      if (command === "status") assert.equal(report.verdict, "FRESH");
+      else assert.equal(report.coverage.status, "partial");
+      assert.deepEqual(stableFiles(), first);
+    }
+
+    function assertReadRefused() {
+      const before = stableFiles();
+      const gitBefore = runGit("--no-optional-locks", "status", "--porcelain");
+      for (const command of commands) {
+        const refused = readNative(command);
+        assert.equal(refused.exitCode, 2, refused.stderr.toString());
+        assert.equal(refused.stdout.toString(), "");
+        assert.match(refused.stderr.toString(), /outside native preview scope/);
+        assert.deepEqual(stableFiles(), before);
+        assert.equal(runGit("--no-optional-locks", "status", "--porcelain"), gitBefore);
+      }
+    }
+    const originalState = readFileSync(state);
+    writeFileSync(state, JSON.stringify({ ...JSON.parse(originalState.toString()), headCommit: "0".repeat(40) }));
+    assertReadRefused();
+    writeFileSync(state, originalState);
+
+    const sql = join(root, migration);
+    const originalSql = readFileSync(sql);
+    writeFileSync(sql, originalSql.toString() + "-- worktree change\n");
+    assertReadRefused();
+    writeFileSync(sql, originalSql);
+
+    const checkpointed = readFileSync(database);
+    const wal = database + "-wal";
+    const shm = database + "-shm";
+    const writer = new Database(database, { readwrite: true });
+    try {
+      assert.deepEqual(writer.query("PRAGMA journal_mode=WAL").get(), { journal_mode: "wal" });
+      writer.exec("PRAGMA wal_autocheckpoint=0; INSERT INTO meta VALUES('sql_v2_writer_witness','held'); BEGIN IMMEDIATE");
+      assert(readFileSync(wal).length > 32);
+      assert(existsSync(shm));
+      assertReadRefused();
+    } finally {
+      writer.exec("ROLLBACK");
+      try {
+        assert.equal(writer.query<{ busy: number }, []>("PRAGMA wal_checkpoint(TRUNCATE)").get()?.busy, 0);
+      } finally {
+        writer.close();
+      }
+    }
+    for (const [file, name] of [[wal, "witness.wal"], [shm, "witness.shm"]] as const) {
+      if (existsSync(file)) renameSync(file, join(temporary, name));
+    }
+    assert.deepEqual(readFileSync(database).subarray(18, 20), Buffer.from([2, 2]));
+    assertReadRefused();
+    writeFileSync(database, checkpointed);
+    assert.deepEqual(stableFiles(), first);
+    assert.equal(runGit("--no-optional-locks", "status", "--porcelain"), "");
+  }
   console.log(JSON.stringify({ verdict: verification.report.verdict, metadata: nativeIndex.metadata.length }));
 } finally {
   rmSync(temporary, { recursive: true, force: true });

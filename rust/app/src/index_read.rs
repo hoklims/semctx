@@ -27,6 +27,9 @@ const REMEDY: &str = "semctx index --record";
 
 type Failure = Box<dyn std::error::Error>;
 
+#[cfg(all(unix, feature = "native-only"))]
+mod sql_v2;
+
 pub(crate) fn run(args: &[OsString]) -> Option<(String, Option<String>, i32)> {
     let utf8 = args
         .iter()
@@ -44,6 +47,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<(String, Option<String>, i32)> {
     let has = |name| flags.iter().any(|(key, _)| *key == name);
     if flags.iter().any(|(flag, _)| match *flag {
         "json" | "root" => false,
+        "sql-v2-first-record-preview" => !cfg!(all(unix, feature = "native-only")),
         "python-index-preview" => !cfg!(all(
             windows,
             feature = "native-only",
@@ -100,6 +104,28 @@ pub(crate) fn run(args: &[OsString]) -> Option<(String, Option<String>, i32)> {
         return None;
     }
     let version = tool_version()?;
+    #[cfg(all(unix, feature = "native-only"))]
+    if has("sql-v2-first-record-preview") {
+        if !as_json
+            || !args.flag_bool("sql-v2-first-record-preview")
+            || flags
+                .iter()
+                .any(|(name, _)| !matches!(*name, "json" | "root" | "sql-v2-first-record-preview"))
+        {
+            return None;
+        }
+        let (status, plane) = sql_v2::assess(root, &version).ok()?;
+        if *command == "status" {
+            return render_status(&status, true);
+        }
+        let health = index_health(&status, &plane).ok()?;
+        let exit = match health["coverage"]["status"].as_str()? {
+            "complete" => 0,
+            "partial" => 2,
+            _ => 3,
+        };
+        return Some((serde_json::to_string_pretty(&health).ok()?, None, exit));
+    }
     #[cfg(all(
         windows,
         feature = "native-only",

@@ -63,6 +63,7 @@ fn refuses_changed_bytes_or_a_same_bytes_replacement_inode() -> io::Result<()> {
     publish_first(root, INITIAL)?;
     let original = fs::read(&path)?;
     let prior = capture_baseline(root)?;
+    prior.revalidate(root)?;
     let mut rewritten = original.clone();
     rewritten.push(b'\n');
     fs::write(&path, &rewritten)?;
@@ -71,6 +72,8 @@ fn refuses_changed_bytes_or_a_same_bytes_replacement_inode() -> io::Result<()> {
     let replacement = workspace.join("replacement");
     fs::write(&replacement, &original)?;
     fs::rename(&replacement, &path)?;
+    assert_eq!(capture_baseline(root)?.bytes(), prior.bytes());
+    assert!(prior.revalidate(root).is_err());
     assert!(replace_baseline(root, &prior, NEXT).is_err());
     assert_eq!(fs::read(&path)?, original);
     assert_eq!(workspace.read_dir()?.count(), 1);
