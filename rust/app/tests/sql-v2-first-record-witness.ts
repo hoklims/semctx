@@ -175,7 +175,7 @@ try {
         const env = { ...process.env, PATH: gitOnly };
         const opts = { cwd: temporary, env, stdout: "pipe", stderr: "pipe", timeout: 30_000 } as const;
         const expectedText = Bun.spawnSync([process.execPath, originalCli.pathname, ...command, "--root", root], opts);
-        const nativeText = Bun.spawnSync([resolve(binary), ...command, "--root", root], opts);
+        const nativeText: typeof expectedText = Bun.spawnSync([resolve(binary), ...command, "--root", root], opts);
         assert.equal(nativeText.exitCode, expected.exitCode);
         assert.equal(expectedText.exitCode, expected.exitCode, expectedText.stderr.toString());
         assert.deepEqual(nativeText.stdout, expectedText.stdout);
