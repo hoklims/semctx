@@ -48,6 +48,9 @@ getrandom = "=0.4.3"
 rustix = { version = "=1.1.6", features = ["fs"] }
 tempfile = "=3.27.0"
 
+[target.'cfg(target_os = "macos")'.dependencies]
+toml = { version = "=1.2.3", optional = true }
+
 [target.'cfg(windows)'.dependencies]
 semctx-rust-markdown-observe = { path = "../rust-extract/sealed-reader", optional = true, features = ["sealed-first-index"] }
 semctx-legacy-ts-observe = { path = "../legacy-typescript-preview", optional = true, features = ["windows-observation-witness"] }
@@ -81,6 +84,7 @@ legacy-typescript-windows-verify-preview = ["legacy-typescript-windows-status-pr
 legacy-typescript-windows-ordinary-first-record-preview = ["native-only", "legacy-typescript-windows-first-preview", "legacy-typescript-windows-verify-preview"]
 packaged-fallback = []
 native-only = ["semctx-index-write/anchored-first", "dep:windows-sys"]
+codex-first-install-proof = ["native-only", "dep:toml"]
 reconcile-diff-preview = []
 windows-reconcile-diff-preview = []
 windows-semantic-handoff-preview = []

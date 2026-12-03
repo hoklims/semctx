@@ -1,3 +1,10 @@
+#[cfg(all(target_os = "macos", feature = "codex-first-install-proof"))]
+mod codex_first;
+#[cfg(all(target_os = "macos", feature = "codex-first-install-proof"))]
+mod codex_first_cli;
+#[cfg(all(target_os = "macos", feature = "codex-first-install-proof"))]
+mod codex_first_observation;
+
 #[cfg(unix)]
 use crate::readiness;
 #[cfg(unix)]
@@ -74,6 +81,10 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
         } else {
             workspace_report(&root, &paths)?
         };
+        #[cfg(all(target_os = "macos", feature = "codex-first-install-proof"))]
+        if selection == "codex" && skip_setup && !absent_on_path(&paths, "codex")? {
+            return codex_first_cli::run(&root, &paths, workspace, version, dry_run);
+        }
         if workspace["status"] != "failed" {
             for ((host, _), requested) in HOSTS.into_iter().zip(requested) {
                 if requested && !absent_on_path(&paths, host)? {

@@ -528,6 +528,7 @@ jobs:
           architecture: arm64
           package-manager-cache: false
       - name: Exercise installed native Codex and Claude plugins offline
+        id: macos-hosts
         if: runner.os == 'macOS' && runner.arch == 'ARM64'
         run: |
           test "$(node --version)" = v22.12.0
@@ -554,6 +555,57 @@ jobs:
             --claude "$probe/package/claude" --node "$(command -v node)" --reference-bun "$(command -v bun)" \
             --installed-native-package "$package" --repository "$GITHUB_WORKSPACE" \
             --source-commit "$source_commit" --out "$probe/claude-proof"
+          printf 'probe=%s\n' "$probe" >> "$GITHUB_OUTPUT"
+      - name: Replay private first Codex installation
+        if: runner.os == 'macOS' && runner.arch == 'ARM64'
+        env:
+          CODEX_PROBE: ${{ steps.macos-hosts.outputs.probe }}
+        run: |
+          set -euo pipefail
+          proof="$RUNNER_TEMP/semctx-codex-first-install"
+          evidence="$proof/evidence"
+          mkdir -p "$evidence"
+          stable=35e6c4198851efa5288a25452c78bbfb7f1da1c0
+          version=$(node -p 'require("./compatibility.json").hosts.codex.version')
+          test "$version" = 0.147.0
+          codex="$CODEX_PROBE/package/vendor/aarch64-apple-darwin/bin/codex"
+          printf '%s  %s\n' 493de2d788c6ff01de222307c767231c1e6c802d5dd808523550fad6d972f4d3 "$CODEX_PROBE/openai-codex-$version-darwin-arm64.tgz" | shasum -a 256 -c
+          codex_sha=19c4f144c5226a9f17c58e6f0fa854843b0f77a6eb420f40e2745a12f10f5d37
+          printf '%s  %s\n' "$codex_sha" "$codex" | shasum -a 256 -c
+          preview="$RUNNER_TEMP/semctx-native-preview"
+          consumer="$RUNNER_TEMP/semctx-native-preview-install"
+          installed="$consumer/node_modules/semctx-native-preview-darwin-arm64"
+          archives=("$consumer"/semctx-native-preview-darwin-arm64-*.tgz)
+          [[ ${#archives[@]} == 1 && -f "${archives[0]}" ]]
+          tar -xOf "${archives[0]}" package/semctx-mcp > "$proof/packed-mcp"
+          cmp "$preview/semctx-mcp" "$proof/packed-mcp"
+          cmp "$proof/packed-mcp" "$installed/semctx-mcp"
+          git init -q --bare "$proof/stable.git"
+          GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_ALLOW_PROTOCOL=https \
+            git -C "$proof/stable.git" -c transfer.fsckObjects=true fetch -q --no-tags --depth=1 \
+              https://github.com/hoklims/semctx.git "${stable}:refs/heads/stable"
+          test "$(git -C "$proof/stable.git" rev-parse refs/heads/stable)" = "$stable"
+          cargo fetch --locked --target aarch64-apple-darwin --manifest-path rust/app/Cargo.toml
+          cargo build --locked --offline --manifest-path rust/app/Cargo.toml --features codex-first-install-proof --bin semctx
+          candidate="$GITHUB_WORKSPACE/rust/app/target/debug/semctx"
+          bun=$(command -v bun)
+          test "$("$bun" --version)" = 1.4.3
+          sha() { shasum -a 256 "$1" | cut -d' ' -f1; }
+          python3 packages/mcp-server/test/codex-install-first-replay.py compare all \
+            --bun "$bun" --bun-sha "$(sha "$bun")" --codex "$codex" --codex-sha "$codex_sha" \
+            --candidate "$candidate" --candidate-sha "$(sha "$candidate")" \
+            --stable "$proof/stable.git" --native-payload "$installed/semctx-mcp" \
+            --payload-sha "$(sha "$proof/packed-mcp")" > "$evidence/install.json"
+          printf 'head=%s\nstable=%s\ncandidateSha256=%s\npayloadSha256=%s\nbunSha256=%s\ncodexSha256=%s\n' \
+            "$(git rev-parse --verify HEAD)" "$stable" "$(sha "$candidate")" "$(sha "$proof/packed-mcp")" \
+            "$(sha "$bun")" "$codex_sha" > "$evidence/inputs.txt"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: runner.os == 'macOS' && runner.arch == 'ARM64'
+        with:
+          name: native-codex-install-proof-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/semctx-codex-first-install/evidence/
+          if-no-files-found: error
+          retention-days: 1
       - name: Compare the private native support report and its local output
         if: runner.os != 'Windows' && !matrix.intelSelectorOnly
         run: cargo test --locked --manifest-path rust/app/Cargo.toml --features native-only --test support_native
