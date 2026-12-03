@@ -8,6 +8,7 @@
 import { z } from "zod";
 
 export const SUPPORT_REPORT_SCHEMA_VERSION = 1 as const;
+export const SUPPORT_REPORT_V2_SCHEMA_VERSION = 2 as const;
 
 const SemverSchema = z.string().max(64).regex(
   /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*))?(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/,
@@ -53,3 +54,11 @@ export const SupportReportSchema = z
   })
   .strict();
 export type SupportReportV1 = z.infer<typeof SupportReportSchema>;
+
+export const SupportReportV2Schema = SupportReportSchema
+  .omit({ bunVersion: true })
+  .extend({
+    schemaVersion: z.literal(SUPPORT_REPORT_V2_SCHEMA_VERSION),
+    runtime: z.literal("native"),
+  });
+export type SupportReportV2 = z.infer<typeof SupportReportV2Schema>;

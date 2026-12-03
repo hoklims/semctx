@@ -13,7 +13,7 @@ is uploaded, no issue is opened, and no policy, threshold, instruction or permis
 
 ## Layering and contracts
 
-Add separate version-1 report schemas without changing existing VerifyReport, doctor JSON or MCP
+Keep separate versioned report schemas without changing existing VerifyReport, doctor JSON or MCP
 tools. Pure validation/projection is reusable; app-services coordinates existing health/report
 services and the local feedback store; CLI validates arguments and renders the complete service
 result. Store operations follow repository-store ownership. Do not place orchestration in the CLI
@@ -43,8 +43,10 @@ a syntactically valid but inconsistent ID makes the store corrupted, not a secon
 
 ## Support and export privacy
 
-The support report contains only schema/version, observed timestamp, Semctx/Bun versions,
+The support report contains only schema/version, observed timestamp, Semctx version,
 platform/architecture and an allowlisted projection of existing workspace/config/index health.
+The Bun CLI emits schema version 1 with `bunVersion`. The native CLI emits schema version 2 with
+`runtime: "native"` in place of `bunVersion`. Each schema rejects fields from the other runtime.
 Health status and fixed reason codes are useful; raw check detail/error messages are not safe.
 Keep unavailable diagnostics UNKNOWN rather than replacing them with a healthy default.
 Default exports omit source, prompts, environment, usernames, paths (including relative paths),
