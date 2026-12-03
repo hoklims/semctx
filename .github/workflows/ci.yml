@@ -1928,6 +1928,16 @@ jobs:
           ./scripts/omp-native-preview/windows-probe/qualify-omp-win32-leaf.ps1 -Scratch $scratch
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Get-Content -LiteralPath (Join-Path $scratch 'receipt.json')
+      - name: Observe fixed-drive directory ancestry in the same OMP host
+        shell: pwsh
+        run: |
+          $scratch = Join-Path $env:RUNNER_TEMP 'semctx-omp-win32-leaf'
+          $omp = Join-Path $scratch 'omp-windows-x64.exe'
+          $git = (Get-Command 'git.exe' -CommandType Application | Select-Object -First 1).Path
+          $receipt = Join-Path $scratch 'ancestry-receipt.json'
+          python scripts/omp-native-preview/windows-probe/qualify-omp-win32-ancestry.py --omp $omp --git $git --out $receipt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-Content -LiteralPath $receipt
 
   semctx-required:
     name: semctx-required
