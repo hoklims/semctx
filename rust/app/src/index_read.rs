@@ -222,7 +222,14 @@ pub(crate) fn run(args: &[OsString]) -> Option<(String, Option<String>, i32)> {
     } else {
         python_assessment
     };
-    #[cfg(all(unix, feature = "python-workspace-unflagged-preview"))]
+    #[cfg(any(
+        all(unix, feature = "python-workspace-unflagged-preview"),
+        all(
+            windows,
+            target_arch = "x86_64",
+            feature = "windows-python-workspace-unflagged-preview"
+        )
+    ))]
     let profiled_workspace = flags
         .iter()
         .all(|(name, value)| {
@@ -231,13 +238,30 @@ pub(crate) fn run(args: &[OsString]) -> Option<(String, Option<String>, i32)> {
         .then(|| crate::index_python::profiled_workspace_anchor(root))
         .flatten()
         .and_then(|anchor| {
-            semctx_python_extract::with_workspace_extraction_reuse(|| {
+            #[cfg(unix)]
+            return semctx_python_extract::with_workspace_extraction_reuse(|| {
                 observe_profiled_python_workspace_index(&anchor, &version).ok()
-            })
+            });
+            #[cfg(windows)]
+            return observe_windows_profiled_python_workspace_index(&anchor, &version).ok();
         });
-    #[cfg(all(unix, feature = "python-workspace-unflagged-preview"))]
+    #[cfg(any(
+        all(unix, feature = "python-workspace-unflagged-preview"),
+        all(
+            windows,
+            target_arch = "x86_64",
+            feature = "windows-python-workspace-unflagged-preview"
+        )
+    ))]
     let workspace_profile_matched = profiled_workspace.is_some();
-    #[cfg(all(unix, feature = "python-workspace-unflagged-preview"))]
+    #[cfg(any(
+        all(unix, feature = "python-workspace-unflagged-preview"),
+        all(
+            windows,
+            target_arch = "x86_64",
+            feature = "windows-python-workspace-unflagged-preview"
+        )
+    ))]
     let python_assessment = python_assessment
         .or_else(|| profiled_workspace.map(|observation| (observation.status, observation.plane)));
     #[cfg(all(unix, feature = "native-only"))]
@@ -283,7 +307,14 @@ pub(crate) fn run(args: &[OsString]) -> Option<(String, Option<String>, i32)> {
             )
         ))]
         let producer = {
-            #[cfg(not(all(unix, feature = "python-workspace-unflagged-preview")))]
+            #[cfg(not(any(
+                all(unix, feature = "python-workspace-unflagged-preview"),
+                all(
+                    windows,
+                    target_arch = "x86_64",
+                    feature = "windows-python-workspace-unflagged-preview"
+                )
+            )))]
             let workspace_profile_matched = false;
             if has("python-workspace-preview") || workspace_profile_matched {
                 HealthProducer::PythonWorkspace
@@ -1343,6 +1374,42 @@ pub(crate) fn observe_recorded_python_workspace_index(
         PythonWorkspaceRecordTime::Indexed,
     )
     .map(|(workspace, _)| workspace)
+}
+
+#[cfg(all(
+    windows,
+    target_arch = "x86_64",
+    feature = "windows-python-workspace-unflagged-preview"
+))]
+fn observe_windows_profiled_python_workspace_index(
+    anchor: &semctx_index_write::FirstIndexWorkspace,
+    tool_version: &str,
+) -> Result<RecordedPythonWorkspace, Failure> {
+    use std::fs::OpenOptions;
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
+    };
+
+    let root = anchor.root_path();
+    let path = semctx_index_snapshot::checkpointed_database_path(root)
+        .map_err(|error| format!("{error:?}"))?;
+    let database = OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(&path)?;
+    let attributes = database.metadata()?;
+    if !attributes.is_file() || attributes.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err("unsupported Windows Python workspace database".into());
+    }
+    let observation = observe_recorded_python_workspace_index(anchor, tool_version)?;
+    let confirmed_path = semctx_index_snapshot::checkpointed_database_path(root)
+        .map_err(|error| format!("{error:?}"))?;
+    if confirmed_path != path {
+        return Err("Windows Python workspace database changed during capture".into());
+    }
+    Ok(observation)
 }
 
 #[cfg(all(unix, feature = "python-workspace-unflagged-preview"))]

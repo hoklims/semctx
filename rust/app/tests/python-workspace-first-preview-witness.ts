@@ -156,6 +156,7 @@ function prove(originalGit: string) {
   const flag = "--python-workspace-preview";
   const unflagged = process.env.SEMCTX_WITNESS_PYTHON_UNFLAGGED === "1";
   const nativeRecord = unflagged ? record : [...record, flag];
+  const windowsOrdinaryHealth = windows && unflagged;
   const unflaggedReaders = process.env.SEMCTX_WITNESS_PYTHON_UNFLAGGED_READERS === "1";
   assert(!unflaggedReaders || unflagged && !windows);
   const standaloneRecord = process.env.SEMCTX_WITNESS_PYTHON_UNFLAGGED_VERIFY_RECORD === "1";
@@ -174,7 +175,18 @@ function prove(originalGit: string) {
     assert.deepEqual(tracked(), before);
     assert.deepEqual(readFileSync(join(root, ".git/config")), gitConfig);
     assert.equal(runGit(["for-each-ref", "--format=%(refname) %(objectname)"]), refs);
-    console.log("The installed Windows member refuses an ordinary first Python workspace recording without the profile");
+    observeSemctx([process.execPath, reference, ...record], 0);
+    const seeded = [configuration, database, state].map((path) => readFileSync(path));
+    for (const command of ["status", "index-health"]) {
+      const refused = run([command, "--json"], 2);
+      assert.equal(refused.stdout, "");
+      assert.match(refused.stderr, /outside native preview scope/u);
+      assert.deepEqual([configuration, database, state].map((path) => readFileSync(path)), seeded);
+    }
+    assert.deepEqual(tracked(), before);
+    assert.deepEqual(readFileSync(join(root, ".git/config")), gitConfig);
+    assert.equal(runGit(["for-each-ref", "--format=%(refname) %(objectname)"]), refs);
+    console.log("The installed Windows member refuses ordinary Python workspace recording and health reads without the profile");
     return;
   }
   if (unflagged) {
@@ -282,6 +294,26 @@ function prove(originalGit: string) {
     return implicit;
   });
   const nativeReadText = unflaggedReaders ? commands.map(([command, code]) => run([...command], code)) : undefined;
+  const windowsHealthReads = [];
+  if (windowsOrdinaryHealth) {
+    const identity = () => [database, state].map((path) => {
+      const stat = lstatSync(path, { bigint: true });
+      assert(stat.isFile() && stat.ino > 0n);
+      return [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs];
+    });
+    const retained = identity();
+    for (const [command, code] of commands.slice(0, 2)) {
+      for (const format of [[], ["--json"]]) {
+        const arguments_ = [...command, ...format];
+        const actual = run(arguments_, code);
+        assert.deepEqual(observeSemctx([native, ...arguments_, "--root", root], code, baseEnvironment, temporary), actual);
+        assert.deepEqual(effects(), installed);
+        assert.deepEqual(identity(), retained);
+        assert.deepEqual(readdirSync(workspace).sort(), expectedFiles);
+        windowsHealthReads.push({ arguments_, code, actual });
+      }
+    }
+  }
   assert.deepEqual(effects(), installed);
   expectRefusal(["verify", "diff", "--json", "--record", flag], /expected read-only verify diff --json/u);
   assert.deepEqual(effects(), installed);
@@ -292,6 +324,11 @@ function prove(originalGit: string) {
       assert.equal(refused.stdout, "");
       assert.match(refused.stderr, /\[PYTHON_INDEX_PREVIEW_REFUSED\]/u);
       assert.match(refused.stderr, reason);
+      if (windowsOrdinaryHealth && command[0] !== "verify") {
+        const ordinary = run([...command, "--json"], 2);
+        assert.equal(ordinary.stdout, "");
+        assert.match(ordinary.stderr, /outside native preview scope/u);
+      }
       assert.deepEqual(effects(), beforeRefusals);
     }
   };
@@ -334,6 +371,10 @@ function prove(originalGit: string) {
     if (nativeReadText) {
       assert.deepEqual(nativeReadText[index], observeSemctx([process.execPath, reference, ...command], code));
     }
+    assert.deepEqual(effects(), referenceEffects);
+  }
+  for (const { arguments_, code, actual } of windowsHealthReads) {
+    assert.deepEqual(actual, observeSemctx([process.execPath, reference, ...arguments_], code));
     assert.deepEqual(effects(), referenceEffects);
   }
   if (!windows) {

@@ -1669,7 +1669,14 @@ fn workspace_manifest_present(root: &Path) -> bool {
     fs::symlink_metadata(root.join("pyproject.toml")).is_ok_and(|entry| entry.is_file())
 }
 
-#[cfg(all(unix, feature = "python-workspace-unflagged-preview"))]
+#[cfg(any(
+    all(unix, feature = "python-workspace-unflagged-preview"),
+    all(
+        windows,
+        target_arch = "x86_64",
+        feature = "windows-python-workspace-unflagged-preview"
+    )
+))]
 pub(crate) fn profiled_workspace_anchor(root: &Path) -> Option<FirstIndexWorkspace> {
     let anchor = FirstIndexWorkspace::from_root(root).ok()?;
     let root = anchor.root_path();
