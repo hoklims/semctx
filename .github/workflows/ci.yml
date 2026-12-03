@@ -805,68 +805,6 @@ jobs:
   native-selector-linux-archives:
     if: github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'native-preview-smoke')
     runs-on: ${{ matrix.os }}
-    container:
-      image: rust@sha256:6258907abe69656e41cd992e0b705cdcfabcbbe3db374f92ed2d47121282d4a1
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix: &native-selector-linux-platforms
-        include:
-          - { os: ubuntu-latest, platform: linux-x64, node-arch: x64, rust-target: x86_64-unknown-linux-gnu }
-          - { os: ubuntu-24.04-arm, platform: linux-arm64, node-arch: arm64, rust-target: aarch64-unknown-linux-gnu }
-    defaults:
-      run:
-        shell: bash
-    env:
-      RUSTUP_TOOLCHAIN: 1.95.0-${{ matrix.rust-target }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          ref: ${{ github.event.pull_request.head.sha }}
-          persist-credentials: false
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
-        with:
-          bun-version: 1.4.3
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
-        with:
-          node-version: "22.12.0"
-          architecture: ${{ matrix.node-arch }}
-          package-manager-cache: false
-      - run: bun install --frozen-lockfile
-      - name: Retain the Debian-built plain archive after its installed selector succeeds
-        env:
-          SELECTOR_PLATFORM: ${{ matrix.platform }}
-          RUST_TARGET: ${{ matrix.rust-target }}
-        run: |
-          set -euo pipefail
-          git config --global --add safe.directory "$GITHUB_WORKSPACE"
-          test "$(bun --version)" = 1.4.3
-          test "$(bun -p 'process.platform + "-" + process.arch')" = "$SELECTOR_PLATFORM"
-          test "$(node --version)" = v22.12.0
-          test "$(node -p 'process.platform + "-" + process.arch')" = "$SELECTOR_PLATFORM"
-          test "$(npm --version)" = 10.9.0
-          rustc -Vv | grep -Fx "host: $RUST_TARGET"
-          rustc -Vv | grep -Fx 'release: 1.95.0'
-          receipt="$RUNNER_TEMP/semctx-native-selector-archive"
-          bun scripts/check-installed-native-preview-selector.ts --retain-plain "$receipt"
-          bun scripts/check-installed-native-preview-selector.ts --verify-receipt "$receipt" "$(git rev-parse --verify HEAD)" "$SELECTOR_PLATFORM"
-          for executable in semctx semctx-mcp; do
-            binary="$RUNNER_TEMP/selector-symbols-$executable"
-            tar -xOf "$receipt/"*.tgz "package/$executable" > "$binary"
-            sha256sum "$binary"
-            readelf --version-info --wide "$binary" | awk '/Name: GLIBC_[0-9]/ {print $3}' | sort -Vu | tail -1
-          done
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: native-selector-input-${{ github.run_attempt }}-${{ matrix.platform }}
-          path: ${{ runner.temp }}/semctx-native-selector-archive/
-          if-no-files-found: error
-          retention-days: 1
-          compression-level: 0
-
-  native-selector-gnu217:
-    if: github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'native-preview-smoke')
-    runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -985,6 +923,14 @@ jobs:
           path: ${{ runner.temp }}/semctx-gnu217/summary/
           if-no-files-found: error
           retention-days: 1
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: native-selector-input-${{ github.run_attempt }}-${{ matrix.platform }}
+          path: ${{ runner.temp }}/semctx-gnu217/retained/
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
 
   native-selector-lock:
     needs: [native-selector-archives, native-selector-linux-archives]
@@ -1131,7 +1077,10 @@ jobs:
     timeout-minutes: 15
     strategy:
       fail-fast: false
-      matrix: *native-selector-linux-platforms
+      matrix:
+        include:
+          - { os: ubuntu-latest, platform: linux-x64, node-arch: x64, rust-target: x86_64-unknown-linux-gnu }
+          - { os: ubuntu-24.04-arm, platform: linux-arm64, node-arch: arm64, rust-target: aarch64-unknown-linux-gnu }
     defaults:
       run:
         shell: bash
