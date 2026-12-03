@@ -30,7 +30,7 @@ use std::path::{Path, PathBuf};
 
 #[cfg(all(windows, feature = "sql-v2-windows-first-record-proof"))]
 #[path = "index_record/windows_sql_v2.rs"]
-mod windows_sql_v2;
+pub(crate) mod windows_sql_v2;
 
 const APP_SERVICES: &str = include_str!("../../../packages/app-services/package.json");
 const STATE_PATH: &str = ".semctx/verification-state.json";

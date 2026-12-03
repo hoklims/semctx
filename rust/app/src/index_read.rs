@@ -31,6 +31,12 @@ type Failure = Box<dyn std::error::Error>;
 pub(crate) mod excluded_python;
 #[cfg(all(unix, feature = "native-only"))]
 pub(crate) mod sql_v2;
+#[cfg(all(
+    windows,
+    target_arch = "x86_64",
+    feature = "sql-v2-windows-ordinary-first-record-preview"
+))]
+mod windows_sql_v2;
 
 pub(crate) fn run(args: &[OsString]) -> Option<(String, Option<String>, i32)> {
     let utf8 = args
@@ -106,6 +112,26 @@ pub(crate) fn run(args: &[OsString]) -> Option<(String, Option<String>, i32)> {
         return None;
     }
     let version = tool_version()?;
+    #[cfg(all(
+        windows,
+        target_arch = "x86_64",
+        feature = "sql-v2-windows-ordinary-first-record-preview"
+    ))]
+    if *command == "status"
+        && as_json
+        && flags.iter().all(|(name, value)| match *name {
+            "json" => *value == semctx_cli_args::FlagValue::Present,
+            "root" => true,
+            _ => false,
+        })
+    {
+        match windows_sql_v2::assess(root, &version) {
+            Ok(Some(output)) => return Some(output),
+            Ok(None) => (),
+            Err(_) => return None,
+        }
+    }
+
     #[cfg(all(unix, feature = "native-only"))]
     {
         let explicit = has("sql-v2-first-record-preview");

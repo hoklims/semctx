@@ -1,6 +1,6 @@
 use crate::anchored_local_read::windows::{HeldRegular, read_bounded};
 use semctx_index_snapshot::read_held_immutable_index;
-use semctx_index_write::read_checkpointed_generation;
+use semctx_index_write::{IndexRows, read_checkpointed_generation};
 use semctx_sql_index::PreparedIndex;
 use serde_json::Value;
 use std::error::Error;
@@ -14,14 +14,14 @@ const DATABASE: &str = "semctx.db";
 const CONFIG: &str = "config.json";
 const CONFIG_LIMIT: u64 = 1024 * 1024;
 
-pub(super) struct PublishedFirst {
+pub(crate) struct PublishedFirst {
     database: HeldRegular,
     config: HeldRegular,
     sources: Vec<(Vec<String>, HeldRegular)>,
 }
 
 impl PublishedFirst {
-    pub(super) fn hold(root: &Path, expected: &Value) -> Result<Self, Box<dyn Error>> {
+    pub(crate) fn hold(root: &Path, expected: &Value) -> Result<Self, Box<dyn Error>> {
         require_sql_journals_absent(root)?;
         let database = HeldRegular::open(root, WORKSPACE, DATABASE).map_err(refusal)?;
         let config = HeldRegular::open(root, WORKSPACE, CONFIG).map_err(refusal)?;
@@ -67,17 +67,26 @@ impl PublishedFirst {
         root: &Path,
         prepared: &PreparedIndex,
     ) -> Result<(), Box<dyn Error>> {
-        require_sql_journals_absent(root)?;
-        self.database
-            .revalidate(root, WORKSPACE, DATABASE)
-            .map_err(refusal)?;
-        let (metadata, raw) = read_held_immutable_index(root, read_checkpointed_generation)?;
+        let (metadata, raw) = self.readback(root)?;
         validate_sql_v2_generation(&metadata, raw, prepared)?;
         require_sql_journals_absent(root)?;
         Ok(())
     }
 
-    pub(super) fn revalidate_local(
+    pub(crate) fn readback(
+        &self,
+        root: &Path,
+    ) -> Result<(std::collections::BTreeMap<String, String>, IndexRows), Box<dyn Error>> {
+        require_sql_journals_absent(root)?;
+        self.database
+            .revalidate(root, WORKSPACE, DATABASE)
+            .map_err(refusal)?;
+        let generation = read_held_immutable_index(root, read_checkpointed_generation)?;
+        require_sql_journals_absent(root)?;
+        Ok(generation)
+    }
+
+    pub(crate) fn revalidate_local(
         &self,
         root: &Path,
         expected: &Value,

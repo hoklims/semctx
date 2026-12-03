@@ -162,6 +162,61 @@ try {
     assert.deepEqual(readFileSync(database), databaseBytes);
     assert.equal(readFileSync(state, "utf8"), nativeState);
   }
+  if (windows) {
+    const status = (exe = resolve(binary), requestedRoot = root) =>
+      Bun.spawnSync([exe, "status", "--json", "--root", requestedRoot], options);
+    const tracked = [configuration, database, state, join(root, migration), join(root, "docs", "guide.md"), join(root, ".git", "index")];
+    const snapshot = () => ({
+      workspace: readdirSync(workspace).sort(),
+      bytes: tracked.map(path => readFileSync(path)),
+    });
+    const checkRefusal = (requestedRoot = root) => {
+      const before = snapshot();
+      const refused = status(resolve(binary), requestedRoot);
+      assert.equal(refused.exitCode, 2, refused.stderr.toString());
+      assert.equal(refused.stdout.toString(), "");
+      assert.match(refused.stderr.toString(), /outside native preview scope/);
+      assert.deepEqual(snapshot(), before);
+    };
+    if (windowsOrdinary) {
+      const initial = snapshot();
+      const actual = status();
+      assert.equal(actual.exitCode, 0, actual.stderr.toString());
+      assert.deepEqual(snapshot(), initial);
+      assert.equal(JSON.parse(actual.stdout.toString()).verdict, "FRESH");
+      const cli = fileURLToPath(new URL("../../../apps/cli/src/index.ts", import.meta.url));
+      const reference = Bun.spawnSync([process.execPath, cli, "status", "--json", "--root", root], options);
+      assert.equal(actual.exitCode, reference.exitCode, reference.stderr.toString());
+      assert.deepEqual(actual.stdout, reference.stdout);
+      assert.deepEqual(actual.stderr, reference.stderr);
+      for (const suffix of ["-wal", "-shm", "-journal"]) {
+        const sidecar = database + suffix;
+        writeFileSync(sidecar, "incumbent journal");
+        checkRefusal();
+        assert.equal(readFileSync(sidecar, "utf8"), "incumbent journal");
+        rmSync(sidecar);
+      }
+      const baseline = readFileSync(state, "utf8");
+      writeFileSync(state, baseline.replace('"PASS"', '"WARN"'));
+      checkRefusal();
+      writeFileSync(state, baseline);
+      const excluded = join(root, "docs", "guide.md");
+      const original = readFileSync(excluded);
+      writeFileSync(excluded, Buffer.concat([original, Buffer.from("Excluded edit\n")]));
+      checkRefusal();
+      writeFileSync(excluded, original);
+      const semantic = join(workspace, "semantic");
+      mkdirSync(semantic);
+      checkRefusal();
+      rmSync(semantic, { recursive: true });
+      const alias = join(temporary, "status-parent-junction");
+      symlinkSync(temporary, alias, "junction");
+      try { checkRefusal(join(alias, "sql fixture")); } finally { rmSync(alias); }
+      console.log("Windows x64: exact ordinary SQL v2 post-record FRESH status and effect-free refusals of v3, excluded edits, semantic inputs and SQLite sidecars");
+    } else {
+      checkRefusal();
+    }
+  }
   renameSync(database, join(temporary, "native.db"));
   renameSync(state, join(temporary, "native-state.json"));
 
