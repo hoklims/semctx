@@ -52,7 +52,7 @@ const windowsPlainPython = pythonFeature === "python-index-preview" && process.p
 if (pinnedPython && windowsBuild && !windowsPlainPython) {
   throw new Error("PYTHON_INDEX_PREVIEW_UNSUPPORTED_PLATFORM");
 }
-if (productPreview) requireProductPreviewHost(target);
+const productTarget = productPreview ? requireProductPreviewHost(target) : undefined;
 const output = resolve(requestedOutput);
 if (existsSync(output)) throw new Error("output already exists");
 
@@ -67,11 +67,11 @@ const continuationFeatures = continuationPreview
     : "handoff-explain-preview,reconcile-diff-preview,resume-v2-preview,unix-mcp-change-open-proof"
   : undefined;
 const changeOpenFeature = changeOpenPreview ? "unix-mcp-change-open-proof" : undefined;
-const feature = productPreview ? productPreviewFeatures : pythonFeature === "python-workspace-unflagged-preview"
+const feature = productTarget ? productPreviewFeatures(productTarget) : pythonFeature === "python-workspace-unflagged-preview"
   ? `${pythonFeature},sql-python-ordinary-record-preview`
   : pythonFeature ?? reconcileFeature ?? continuationFeatures ?? changeOpenFeature;
 const nativeFeatures = [
-  "native-only", windowsX64 ? "windows-support-preview" : undefined, feature,
+  "native-only", windowsX64 && !productPreview ? "windows-support-preview" : undefined, feature,
   ...(authorizationPreview ? authorizationPreviewFeatures : []),
   windowsSqlV2Preview ? "sql-v2-windows-ordinary-first-record-preview" : undefined,
 ]
@@ -104,7 +104,7 @@ try {
     ? cargoExecutable(built.stdout?.toString() ?? "", expectedPackage.packageId, "semctx", "bin")
     : join(target ? join(cargoTarget, target) : cargoTarget, "release", compiled);
   if (basename(executable) !== compiled) throw new Error("unexpected native preview name from Cargo");
-  if (product && realpathSync(executable) !== realpathSync(join(cargoTarget, product.receipt.target, "release", compiled))) {
+  if (product && realpathSync.native(executable) !== realpathSync.native(join(cargoTarget, product.receipt.target, "release", compiled))) {
     throw new Error("Cargo did not emit the exact expected product preview binary");
   }
   if (product) {

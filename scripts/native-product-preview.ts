@@ -9,6 +9,7 @@ const productRust = "1.95.0";
 const productTargets = {
   "darwin-arm64": "aarch64-apple-darwin",
   "linux-arm64": "aarch64-unknown-linux-gnu",
+  "win32-x64": "x86_64-pc-windows-msvc",
 } as const;
 
 export function productPreviewPlatform() {
@@ -16,14 +17,15 @@ export function productPreviewPlatform() {
     if (process.platform === "darwin") return "darwin-arm64";
     if (process.platform === "linux") return "linux-arm64";
   }
-  throw new Error("product preview requires native macOS ARM64 or Debian 12 ARM64");
+  if (process.platform === "win32" && process.arch === "x64") return "win32-x64";
+  throw new Error("product preview requires native macOS ARM64, Debian 12 ARM64, or Windows x64");
 }
 export const authorizationPreviewFeatures = [
   "mcp-verify-authorization-proof",
   "unix-mcp-deletion-authorization-proof",
   "unix-mcp-step-authorization-proof",
 ] as const;
-export const productPreviewFeatures = [
+const unixProductFeatures = [
   "typescript-python-ordinary-first-record-preview",
   "python-workspace-unflagged-preview",
   "sql-python-ordinary-record-preview",
@@ -36,16 +38,31 @@ export const productPreviewFeatures = [
   "unix-mcp-target-propose-proof",
 ].join(",");
 
+const windowsProductFeatures = [
+  "windows-support-preview",
+  "sql-v2-windows-ordinary-first-record-preview",
+  "windows-python-workspace-unflagged-preview",
+  "legacy-typescript-windows-ordinary-first-record-preview",
+  "windows-rust-ordinary-status-preview",
+  "windows-handoff-explain-preview",
+  "windows-reconcile-diff-preview",
+].join(",");
+
+export function productPreviewFeatures(target: string) {
+  return target === productTargets["win32-x64"] ? windowsProductFeatures : unixProductFeatures;
+}
+
 const sha256 = z.string().regex(/^[a-f0-9]{64}$/u);
 export const productReceiptSchema = z.object({
   head: z.string().regex(/^[a-f0-9]{40}$/u),
   cargoLockSha256: sha256,
   artifactSha256: sha256,
-  target: z.enum([productTargets["darwin-arm64"], productTargets["linux-arm64"]]),
+  target: z.enum([productTargets["darwin-arm64"], productTargets["linux-arm64"], productTargets["win32-x64"]]),
   rustVersion: z.string().regex(/^release: 1\.95\.0$/mu),
-  features: z.literal("native-only," + productPreviewFeatures),
-}).refine(({ target, rustVersion }) => rustVersion.split("\n").includes("host: " + target),
-  "product preview Rust host must match the receipt target");
+  features: z.string(),
+}).refine(({ target, rustVersion, features }) =>
+  rustVersion.split(/\r?\n/u).includes("host: " + target) && features === "native-only," + productPreviewFeatures(target),
+  "product preview Rust host and features must match the receipt target");
 
 export function requireProductPreviewHost(target: string | undefined) {
   const platform = productPreviewPlatform();
@@ -88,7 +105,7 @@ export function prepareProductPreview(root: string, staging: string, features: s
   const source = productSource(root);
   const rustc = output(["rustup", "which", "--toolchain", productRust, "rustc"], root);
   const rustVersion = output([rustc, "-vV"], root);
-  if (!rustVersion.split("\n").includes("host: " + nativeTarget) || !/^release: 1\.95\.0$/mu.test(rustVersion)) {
+  if (!rustVersion.split(/\r?\n/u).includes("host: " + nativeTarget) || !/^release: 1\.95\.0$/mu.test(rustVersion)) {
     throw new Error("product preview requires Rust 1.95.0 with native host " + nativeTarget);
   }
   const toolchain = { ...process.env, RUSTUP_TOOLCHAIN: productRust, RUSTC: rustc };

@@ -1,15 +1,16 @@
 import assert from "node:assert/strict";
 import { lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 
 import { fileDigest, productPreviewPlatform, productReceiptSchema, productSource, requireProductPreviewHost } from "./native-product-preview";
 import { z } from "../packages/core/node_modules/zod";
 
-const [builtPath, consumerPath, checkoutPath, ...extra] = process.argv.slice(2);
-assert(builtPath && consumerPath && checkoutPath && extra.length === 0,
-  "expected <built native product preview directory> <offline npm consumer> <pinned sort-array-objects checkout>");
+const [builtPath, consumerPath, checkoutPath, featureOffPath, ...extra] = process.argv.slice(2);
 const platform = productPreviewPlatform();
+const windows = platform === "win32-x64";
+assert(builtPath && consumerPath && checkoutPath && extra.length === 0 && (windows ? featureOffPath : !featureOffPath),
+  "expected <built native product preview directory> <offline npm consumer> <pinned TypeScript checkout> [Windows TypeScript feature-off binary]");
 const root = resolve(import.meta.dir, "..");
 const built = realpathSync(builtPath);
 const consumer = realpathSync(consumerPath);
@@ -52,17 +53,25 @@ assert.deepEqual(packedManifest.stdout, builtManifest);
 const pkg = join(consumer, coordinate);
 assert.deepEqual(readFileSync(join(pkg, "package.json")), builtManifest);
 const bin = join(consumer, "node_modules", ".bin");
-const semctx = join(bin, "semctx");
-const mcp = join(bin, "semctx-mcp");
+const suffix = windows ? ".exe" : "";
+const memberPath = (name: string) => join(windows ? pkg : bin, name + suffix);
+const semctx = memberPath("semctx");
+const mcp = memberPath("semctx-mcp");
 for (const name of ["semctx", "semctx-mcp"]) {
-  const relative = "package/" + name;
+  const relative = "package/" + name + suffix;
   const tar = Bun.spawn(["tar", "-xOf", archive, relative], {stdout: "pipe", stderr: "inherit"});
   const archived = new Bun.CryptoHasher("sha256");
   for await (const chunk of tar.stdout) archived.update(chunk);
   assert.equal(await tar.exited, 0, relative);
   assert.equal(archived.digest("hex"), receipt.artifactSha256, relative);
-  assert.equal(realpathSync(join(bin, name)), join(pkg, name));
-  assert.equal(await fileDigest(join(bin, name), "sha256", "hex"), receipt.artifactSha256, name);
+  assert.equal(await fileDigest(join(built, name + suffix), "sha256", "hex"), receipt.artifactSha256, name);
+  if (windows) {
+    assert(lstatSync(memberPath(name)).isFile());
+    assert(lstatSync(join(bin, name + ".cmd")).isFile());
+  } else {
+    assert.equal(realpathSync(memberPath(name)), join(pkg, name));
+  }
+  assert.equal(await fileDigest(memberPath(name), "sha256", "hex"), receipt.artifactSha256, name);
 }
 
 function witness(path: string, args: string[], env = process.env): void {
@@ -71,48 +80,109 @@ function witness(path: string, args: string[], env = process.env): void {
   assert.equal(result.exitCode, 0, path + " " + args.join(" "));
 }
 
+function compareWindowsAliases(): void {
+  const node = Bun.which("node");
+  const git = Bun.which("git");
+  const systemRoot = process.env.SystemRoot;
+  assert(node && git && systemRoot, "Windows alias check requires resolved Node, Git, and SystemRoot");
+  const cmd = join(systemRoot, "System32", "cmd.exe");
+  assert(lstatSync(cmd).isFile());
+  const path = dirname(git);
+  assert.equal(Bun.which("bun", { PATH: path }), null);
+  assert.equal(Bun.which("node", { PATH: path }), null);
+  const env = {
+    ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(?:PATH|SEMCTX_ROOT)$/iu.test(key))),
+    PATH: path,
+  };
+  const helper = join(import.meta.dir, "check-native-selector-windows-alias.mjs");
+  const initialize = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {
+    protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "installed-product-alias", version: "1" },
+  } }) + "\n";
+  const observe = (command: string[], stdin?: string) => {
+    const result = Bun.spawnSync(command, { cwd: checkout, env, stdin: stdin === undefined ? "ignore" : Buffer.from(stdin), timeout: 10_000 });
+    assert.equal(result.exitCode, 0, result.stderr.toString());
+    assert.equal(result.stderr.toString(), "");
+    return result.stdout.toString();
+  };
+  const version = observe([semctx, "--version"]);
+  assert.match(version, /\d+\.\d+\.\d+/u);
+  assert.equal(observe([node, helper, cmd, join(bin, "semctx.cmd"), "--version"]), version);
+  const mcpReply = observe([node, helper, cmd, join(bin, "semctx-mcp.cmd")], initialize);
+  assert.equal(mcpReply, observe([mcp], initialize));
+  z.object({result: z.object({protocolVersion: z.literal("2025-11-25")})}).parse(JSON.parse(mcpReply));
+}
+
 const app = "rust/app/tests/";
-const scratch = mkdtempSync(join(tmpdir(), "semctx-product-preview-"));
-try {
-  witness(app + "index-record-witness.ts", [semctx, "--sql-first-only"]);
-  witness(app + "index-record-witness.ts", [semctx, "--markdown-only"]);
-  const previousMask = process.umask(0);
-  try {
-    witness(app + "typescript-public-first-index-witness.mjs", [semctx, checkout, "--ordinary-record"]);
-  } finally {
-    process.umask(previousMask);
-  }
-  witness(app + "typescript-python-first-record-witness.ts", [semctx, checkout]);
-  witness(app + "python-workspace-first-preview-witness.ts", [join(pkg, "semctx")], {
+if (windows) {
+  assert(featureOffPath);
+  compareWindowsAliases();
+  witness(app + "sql-v2-first-record-witness.ts", [semctx, "--windows-ordinary-first-proof"]);
+  witness(app + "python-workspace-first-preview-witness.ts", [realpathSync(semctx)], {
     ...process.env,
     SEMCTX_WITNESS_PYTHON_UNFLAGGED: "1",
-    SEMCTX_WITNESS_PYTHON_UNFLAGGED_READERS: "1",
-    SEMCTX_WITNESS_PYTHON_UNFLAGGED_VERIFY_RECORD: "1",
+    SEMCTX_WITNESS_PYTHON_UNFLAGGED_READERS: "0",
+    SEMCTX_WITNESS_PYTHON_UNFLAGGED_VERIFY_RECORD: "0",
   });
-  witness(app + "sql-python-first-record-witness.ts", [semctx, "--ordinary-preview"]);
-  for (const variant of ["rust-only", "direct"]) {
-    witness("rust/rust-extract/sealed-reader/tests/record-composition.ts", [variant, semctx, "--ordinary"], {
-      ...process.env, SEMCTX_ORIGINAL_CHECKOUT: root, SEMCTX_WITNESS_FIXTURE_ROOT: scratch,
-    });
-  }
-  witness("scripts/smoke-native-preview.ts", [pkg, "--npm-installed"]);
-  const mcpWitness = "packages/mcp-server/test/";
-  witness(mcpWitness + "continuation-catalogue-witness.ts", [mcp, "--product"]);
-  witness("scripts/check-installed-authorization-wire.ts", [mcp]);
-  for (const scenario of [[], ["--deletion"], ["--step"]]) {
-    witness(mcpWitness + "transition-authorization-native-witness.ts", [mcp, "--product", ...scenario]);
-  }
+  witness("rust/legacy-typescript-preview/tests/windows-pinned-first-record-witness.mjs",
+    [semctx, checkout, "--ordinary", realpathSync.native(featureOffPath)]);
+  const rust = "rust/rust-extract/sealed-reader/tests/windows-private-reader-witness.ts";
+  witness(rust, [semctx, "--ordinary-record-app", "--rust-only"]);
+  witness(rust, [semctx, "--ordinary-record-app"]);
+  witness(app + "support-windows-preview-witness.ts", [semctx]);
+  witness("packages/mcp-server/test/continuation-catalogue-witness.ts", [mcp]);
   witness("scripts/check-installed-mcp-parity.ts", [mcp]);
-  for (const mode of ["--handoff-explain", "--reconcile-diff", "--resume-v2", "--product-change-open", "--target-propose"]) {
-    witness("scripts/check-installed-mcp-parity.ts", [mcp, mode]);
-  }
-  for (const era of ["legacy", "modern"]) {
-    witness(mcpWitness + "target-proposal-cancellation-witness.ts", [era, "during"], {
-      ...process.env, SEMCTX_TARGET_NATIVE: mcp,
+  witness("scripts/check-installed-mcp-parity.ts", [mcp, "--handoff-explain"]);
+  const reconcile = Bun.spawnSync(["pwsh", "-NoProfile", "-NonInteractive", "-File",
+    join(root, "scripts/prove-windows-control-reconcile.ps1"), "-Binary", mcp],
+  { cwd: root, stdout: "inherit", stderr: "inherit" });
+  assert.equal(reconcile.exitCode, 0, "installed Windows MCP reconcile parity");
+} else {
+  verifyUnixProduct();
+}
+
+function verifyUnixProduct(): void {
+  const scratch = mkdtempSync(join(tmpdir(), "semctx-product-preview-"));
+  try {
+    witness(app + "index-record-witness.ts", [semctx, "--sql-first-only"]);
+    witness(app + "index-record-witness.ts", [semctx, "--markdown-only"]);
+    const previousMask = process.umask(0);
+    try {
+      witness(app + "typescript-public-first-index-witness.mjs", [semctx, checkout, "--ordinary-record"]);
+    } finally {
+      process.umask(previousMask);
+    }
+    witness(app + "typescript-python-first-record-witness.ts", [semctx, checkout]);
+    witness(app + "python-workspace-first-preview-witness.ts", [join(pkg, "semctx")], {
+      ...process.env,
+      SEMCTX_WITNESS_PYTHON_UNFLAGGED: "1",
+      SEMCTX_WITNESS_PYTHON_UNFLAGGED_READERS: "1",
+      SEMCTX_WITNESS_PYTHON_UNFLAGGED_VERIFY_RECORD: "1",
     });
+    witness(app + "sql-python-first-record-witness.ts", [semctx, "--ordinary-preview"]);
+    for (const variant of ["rust-only", "direct"]) {
+      witness("rust/rust-extract/sealed-reader/tests/record-composition.ts", [variant, semctx, "--ordinary"], {
+        ...process.env, SEMCTX_ORIGINAL_CHECKOUT: root, SEMCTX_WITNESS_FIXTURE_ROOT: scratch,
+      });
+    }
+    witness("scripts/smoke-native-preview.ts", [pkg, "--npm-installed"]);
+    const mcpWitness = "packages/mcp-server/test/";
+    witness(mcpWitness + "continuation-catalogue-witness.ts", [mcp, "--product"]);
+    witness("scripts/check-installed-authorization-wire.ts", [mcp]);
+    for (const scenario of [[], ["--deletion"], ["--step"]]) {
+      witness(mcpWitness + "transition-authorization-native-witness.ts", [mcp, "--product", ...scenario]);
+    }
+    witness("scripts/check-installed-mcp-parity.ts", [mcp]);
+    for (const mode of ["--handoff-explain", "--reconcile-diff", "--resume-v2", "--product-change-open", "--target-propose"]) {
+      witness("scripts/check-installed-mcp-parity.ts", [mcp, mode]);
+    }
+    for (const era of ["legacy", "modern"]) {
+      witness(mcpWitness + "target-proposal-cancellation-witness.ts", [era, "during"], {
+        ...process.env, SEMCTX_TARGET_NATIVE: mcp,
+      });
+    }
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
   }
-} finally {
-  rmSync(scratch, { recursive: true, force: true });
 }
 
 assert.deepEqual(productSource(root), source);
