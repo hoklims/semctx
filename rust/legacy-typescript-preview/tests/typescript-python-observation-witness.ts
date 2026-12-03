@@ -113,10 +113,53 @@ try {
   assert.deepEqual(inventory(), before);
   assert(!existsSync(index) && !existsSync(state));
 
+  const pythonBlob = gitOutput("rev-parse", `HEAD:${pythonPath}`);
+  const gitEntry = join(gitOnly, "git");
+  const shellQuote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
+  for (const [target, leaf] of [
+    [configuration, "config.json"], [join(repository, "tsconfig.json"), "tsconfig.json"],
+    [source, "increment.py"], [join(repository, "src/index.ts"), "index.ts"],
+  ] as const) {
+    const marker = join(temporary, "mixed-retained-swap");
+    const replacement = join(temporary, "mixed-retained-replacement");
+    const bytes = readFileSync(target);
+    const beforeSwap = inventory();
+    rmSync(gitEntry);
+    writeFileSync(gitEntry, `#!/bin/sh
+case " $* " in
+  *" cat-file blob ${pythonBlob} "*)
+    if ! test -f ${shellQuote(marker)}; then
+      /bin/cp ${shellQuote(target)} ${shellQuote(replacement)} || exit 78
+      /bin/mv ${shellQuote(replacement)} ${shellQuote(target)} || exit 79
+      printf %s replaced > ${shellQuote(marker)}
+    fi
+    ;;
+esac
+exec ${shellQuote(realpathSync.native(git))} "$@"
+`, { mode: 0o755 });
+    const replaced = run([observer, "--typescript-python-v2-observation", repository, timestamp]);
+    rmSync(gitEntry);
+    symlinkSync(realpathSync.native(git), gitEntry);
+    assert.equal(readFileSync(marker, "utf8"), "replaced");
+    rmSync(marker);
+    assert.notEqual(replaced.code, 0, replaced.out);
+    assert.equal(replaced.out, "");
+    assert(replaced.err.includes(`retained mixed v2 input changed: ${leaf}`), replaced.err);
+    assert.deepEqual(readFileSync(target), bytes);
+    const parentDir = target.slice(0, target.lastIndexOf("/"));
+    const unaffected = (rows: ReturnType<typeof inventory>) => rows.filter(([path]) => {
+      const absolute = join(repository, String(path));
+      return absolute !== target && absolute !== parentDir;
+    });
+    assert.deepEqual(unaffected(inventory()), unaffected(beforeSwap));
+    assert(!existsSync(index) && !existsSync(state));
+  }
+  const afterSwaps = inventory();
+
   const legacy = run([observer, repository, timestamp]);
   assert.notEqual(legacy.code, 0);
   assert.match(legacy.err, /repository paths or modes outside bounded TypeScript scope/u);
-  assert.deepEqual(inventory(), before);
+  assert.deepEqual(inventory(), afterSwaps);
 
   writeFileSync(configuration, JSON.stringify({ ...config, include: ["src/*.ts", "helpers/**/increment.py"] }));
   const unsupported = inventory();

@@ -1,0 +1,206 @@
+import assert from "node:assert/strict";
+import { Database } from "bun:sqlite";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import defaults from "../../../packages/core/src/config-defaults-v1.json";
+
+const [nativePath, upstreamPath, ...extra] = process.argv.slice(2);
+assert(nativePath && upstreamPath && extra.length === 0);
+assert.equal(Bun.version, "1.4.3");
+const native = resolve(nativePath);
+const upstream = resolve(upstreamPath);
+const base = resolve(import.meta.dir, "../../..");
+const temporary = realpathSync.native(mkdtempSync(join(tmpdir(), "semctx-ts-python-record-")));
+const repository = join(temporary, "sort-array-objects");
+const workspace = join(repository, ".semctx");
+const configuration = join(workspace, "config.json");
+const database = join(workspace, "semctx.db");
+const state = join(workspace, "verification-state.json");
+const args = ["index", "--record", "--json"];
+const gitOnly = join(temporary, "bin");
+const originGit = Bun.which("git");
+assert(originGit);
+const git = realpathSync.native(originGit);
+const gitEntry = join(gitOnly, "git");
+mkdirSync(gitOnly);
+symlinkSync(git, gitEntry);
+assert.equal(Bun.which("bun", { PATH: gitOnly }), null);
+assert.equal(Bun.which("node", { PATH: gitOnly }), null);
+const stamp = "2024-06-02T10:00:00.000Z";
+const env = { PATH: gitOnly, NO_COLOR: "1", LC_ALL: "C", GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1",
+  GIT_OPTIONAL_LOCKS: "0", GIT_AUTHOR_DATE: stamp, GIT_COMMITTER_DATE: stamp, BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0" };
+
+function run(argv: string[], cwd = repository, extra = {}) {
+  const result = Bun.spawnSync(argv, { cwd, env: { ...env, ...extra }, stdout: "pipe", stderr: "pipe", timeout: 60_000 });
+  return { code: result.exitCode, out: result.stdout.toString(), err: result.stderr.toString() };
+}
+
+function gitOutput(...args: string[]) {
+  const result = run([git, "-c", "maintenance.auto=false", ...args]);
+  assert.equal(result.code, 0, result.err);
+  return result.out.trim();
+}
+
+function inventory() {
+  return readdirSync(repository, { recursive: true }).map(String).sort()
+    .filter(path => path !== ".semctx" && !path.startsWith(".semctx/"))
+    .map(path => {
+      const file = join(repository, path);
+      const stat = lstatSync(file, { bigint: true });
+      return [path, stat.mode, stat.ino, stat.mtimeNs, stat.ctimeNs, stat.isFile() ? readFileSync(file).toString("base64") : null];
+    });
+}
+
+function snapshot() {
+  using db = new Database(database, { readonly: true });
+  assert.equal(db.query<{ integrity_check: string }, []>("PRAGMA integrity_check").get()?.integrity_check, "ok");
+  assert.equal(db.query<{ journal_mode: string }, []>("PRAGMA journal_mode").get()?.journal_mode, "delete");
+  return Object.fromEntries(["sqlite_schema", "meta", "nodes", "edges", "evidence", "claims", "task_frames", "context_packs"]
+    .map(table => [table, db.query("SELECT * FROM " + table + " ORDER BY 1, 2").all()]));
+}
+
+const shellQuote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
+
+function withStageActor(stage: string, operation: string) {
+  const marker = join(temporary, "actor-observed");
+  rmSync(gitEntry);
+  writeFileSync(gitEntry, `#!/bin/sh
+for stage in ${stage}; do
+  if test -f "$stage" && ! test -f ${shellQuote(marker)}; then
+    ${operation} || exit 78
+    printf %s mutated > ${shellQuote(marker)}
+  fi
+done
+exec ${shellQuote(git)} "$@"
+`, { mode: 0o755 });
+  const result = run([native, ...args]);
+  rmSync(gitEntry);
+  symlinkSync(git, gitEntry);
+  assert.equal(readFileSync(marker, "utf8"), "mutated");
+  rmSync(marker);
+  return result;
+}
+
+try {
+  assert.equal(run([git, "clone", "-q", "--template=", "--no-local", "--no-tags",
+    "--no-checkout", "--", upstream, repository], temporary).code, 0);
+  gitOutput("checkout", "-q", "--detach", "03eb2100fc59b8f6e57c7e8f205a19a0634a3708");
+  assert.equal(gitOutput("rev-parse", "HEAD^{tree}"), "0d6294653ea793f5d1e047f56ed0e62ded0e80a5");
+  mkdirSync(join(repository, ".git/info"), { recursive: true });
+  writeFileSync(join(repository, ".git/info/exclude"), ".semctx/\n");
+  mkdirSync(workspace);
+  mkdirSync(join(repository, "helpers"));
+  const python = join(repository, "helpers/increment.py");
+  writeFileSync(python, "def step(value: int) -> int:\n    return value + 1\n");
+  gitOutput("add", "-f", "--", "helpers/increment.py");
+  gitOutput("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "One nested Python source");
+  writeFileSync(configuration, JSON.stringify({
+    ...defaults, version: 2, selectionMode: "globs-v1", docsDirs: [], include: ["src/*.ts", "**/*.py"],
+    languages: { typescript: "on", python: "on", markdown: "off", sql: "off" },
+  }));
+
+  const before = inventory();
+  const nativeResult = run([native, ...args]);
+  assert.equal(nativeResult.code, 0, nativeResult.err);
+  const output = JSON.parse(nativeResult.out);
+  assert.equal(output.verification.report.verdict, "PASS");
+  const actual = snapshot();
+  const actualState = readFileSync(state);
+  assert.equal(actual.meta?.length, 10);
+  assert.equal(actual.nodes?.length, 7);
+  assert.equal(actual.edges?.length, 7);
+  assert.equal(actual.evidence?.length, 10);
+  assert.equal(actual.claims?.length, 1);
+  assert.deepEqual(readdirSync(workspace).sort(), ["config.json", "semctx.db", "verification-state.json"]);
+  assert.deepEqual(inventory(), before);
+
+  const repeatedDatabase = readFileSync(database);
+  const repeated = run([native, ...args]);
+  assert.notEqual(repeated.code, 0, repeated.out.slice(0, 240));
+  assert.deepEqual(readFileSync(database), repeatedDatabase);
+  assert.deepEqual(readFileSync(state), actualState);
+
+  rmSync(database);
+  rmSync(state);
+  const reference = run([process.execPath, "--preload", join(base, "rust/rust-extract/sealed-reader/tests/clock.mjs"),
+    join(base, "apps/cli/src/index.ts"), ...args], repository, { SEMCTX_FIXTURE_CAPTURED_AT: output.freshnessSeal.indexedAt });
+  assert.deepEqual(nativeResult, reference);
+  assert.deepEqual(snapshot(), actual);
+  assert.deepEqual(readFileSync(state), actualState);
+  rmSync(database);
+  rmSync(state);
+
+  const actor = join(temporary, "alter-sqlite.ts");
+  writeFileSync(actor, `import { Database } from "bun:sqlite";
+const db = new Database(process.argv[2]);
+const changes = db.run("UPDATE nodes SET name='forged' WHERE file_path='helpers/increment.py' AND kind='function'").changes;
+db.close();
+if (changes !== 1) process.exit(1);
+`);
+  const stagedDb = withStageActor(".semctx/.python-index-*/semctx.db",
+    `${shellQuote(process.execPath)} ${shellQuote(actor)} "$stage"`);
+  assert.equal(stagedDb.code, 1, stagedDb.err);
+  assert.equal(stagedDb.out, "");
+  assert.match(stagedDb.err, /rebuilt index facts differ from the published generation/u);
+  assert.deepEqual(readdirSync(workspace).sort(), ["config.json"]);
+  assert.deepEqual(inventory(), before);
+
+  const stagedV3 = withStageActor(".semctx/.verification-state-*", 'printf %s forged > "$stage"');
+  assert.equal(stagedV3.code, 1, stagedV3.err);
+  assert.match(stagedV3.err, /index rebuilt but evidence was not recorded.*staged verification state changed/u);
+  assert.deepEqual(JSON.parse(stagedV3.out), {
+    indexRebuilt: true, evidenceRecorded: false, cause: "staged verification state changed",
+  });
+  assert(existsSync(database) && !existsSync(state));
+  assert.deepEqual(readdirSync(workspace).sort(), ["config.json", "semctx.db"]);
+  assert.deepEqual(inventory(), before);
+  rmSync(database);
+
+  const copy = join(temporary, "same-publication-bytes");
+  const replacedV3 = withStageActor(".semctx/.verification-state-*",
+    `/bin/cp "$stage" ${shellQuote(copy)} && /bin/mv ${shellQuote(copy)} "$stage"`);
+  assert.equal(replacedV3.code, 1, replacedV3.err);
+  assert.match(replacedV3.err, /index rebuilt but evidence was not recorded.*staged verification state changed/u);
+  assert(!existsSync(state));
+  const workspaceAfterReplacement = readdirSync(workspace).sort();
+  const foreignStage = workspaceAfterReplacement.find(name => name.startsWith(".verification-state-"));
+  assert(foreignStage);
+  assert.deepEqual(workspaceAfterReplacement, [foreignStage, "config.json", "semctx.db"]);
+  const foreign = join(workspace, foreignStage);
+  assert.equal(JSON.parse(readFileSync(foreign, "utf8")).version, 3);
+  assert.deepEqual(inventory(), before);
+  rmSync(foreign);
+  rmSync(database);
+
+  const replacedDb = withStageActor(".semctx/.verification-state-*",
+    `/bin/cp ${shellQuote(database)} ${shellQuote(copy)} && /bin/mv ${shellQuote(copy)} ${shellQuote(database)}`);
+  assert.equal(replacedDb.code, 1, replacedDb.err);
+  assert.match(replacedDb.err, /index rebuilt but evidence was not recorded.*SQLite changed before verification publication/u);
+  assert(existsSync(database) && !existsSync(state));
+  assert.deepEqual(readdirSync(workspace).sort(), ["config.json", "semctx.db"]);
+  assert.deepEqual(inventory(), before);
+  rmSync(database);
+
+  const replacedConfig = withStageActor(".semctx/.verification-state-*",
+    `/bin/cp ${shellQuote(configuration)} ${shellQuote(copy)} && /bin/mv ${shellQuote(copy)} ${shellQuote(configuration)}`);
+  assert.equal(replacedConfig.code, 1, replacedConfig.err);
+  assert.match(replacedConfig.err, /index rebuilt but evidence was not recorded.*retained mixed v2 input changed: config.json/u);
+  assert.deepEqual(readdirSync(workspace).sort(), ["config.json", "semctx.db"]);
+  assert.deepEqual(inventory(), before);
+  rmSync(database);
+
+  writeFileSync(python, "def step(value):\n    return (\n");
+  gitOutput("add", "--", "helpers/increment.py");
+  gitOutput("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "Partial Python parse");
+  const malformed = inventory();
+  const partiallyAnalyzed = run([native, ...args]);
+  assert.equal(partiallyAnalyzed.code, 1, partiallyAnalyzed.err);
+  assert.match(partiallyAnalyzed.err, /unsupported partial Python composition/u);
+  assert.equal(partiallyAnalyzed.out, "");
+  assert.deepEqual(readdirSync(workspace).sort(), ["config.json"]);
+  assert.deepEqual(inventory(), malformed);
+  console.log("First native TypeScript and Python v2 record matches Bun with staged SQLite and v3 refusals");
+} finally {
+  rmSync(temporary, { recursive: true, force: true });
+}

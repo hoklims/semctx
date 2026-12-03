@@ -31,6 +31,13 @@ pub(super) fn open_root(root: &Path) -> io::Result<(PathBuf, Directory)> {
 }
 
 impl Directory {
+    #[cfg(feature = "typescript-python-observation-witness")]
+    pub(super) fn same_identity(&self, other: &Self) -> io::Result<bool> {
+        let first = fstat(&self.0)?;
+        let second = fstat(&other.0)?;
+        Ok(first.st_dev == second.st_dev && first.st_ino == second.st_ino)
+    }
+
     pub(super) fn child(&self, name: &str) -> io::Result<Self> {
         Ok(Self(openat(&self.0, name, DIRECTORY, Mode::empty())?))
     }
@@ -69,6 +76,14 @@ impl Directory {
                 && exact.st_dev == alternate.st_dev
                 && exact.st_ino == alternate.st_ino,
         )
+    }
+
+    #[cfg(feature = "typescript-python-observation-witness")]
+    pub(super) fn read_relative_file(&self, name: &str) -> io::Result<File> {
+        match name.split_once('/') {
+            Some((parent, rest)) => self.child(parent)?.read_relative_file(rest),
+            None => self.read_file(name),
+        }
     }
 
     pub(super) fn read_file(&self, name: &str) -> io::Result<File> {

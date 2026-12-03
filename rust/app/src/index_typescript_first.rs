@@ -36,6 +36,9 @@ mod dirty;
 ))]
 mod ordinary_windows;
 
+#[cfg(all(unix, feature = "typescript-python-ordinary-first-record-preview"))]
+mod mixed_python;
+
 const ROOT_ADR_CLAIMS: &str = "direct-types-and-root-adr";
 
 #[cfg(unix)]
@@ -189,6 +192,15 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     let Ok(anchor) = anchor else {
         return explicit.then(|| refuse("requires an ordinary initialized workspace"));
     };
+    #[cfg(all(unix, feature = "typescript-python-ordinary-first-record-preview"))]
+    if ordinary && record && mixed_python::first_candidate(&anchor) {
+        return Some(
+            match mixed_python::record(&anchor, parsed.flag_bool("json")) {
+                Ok(outcome) => outcome.write(),
+                Err(error) => refuse(&error.to_string()),
+            },
+        );
+    }
     #[cfg(unix)]
     let publication = if !ordinary {
         UnixPublication::Explicit
@@ -626,7 +638,9 @@ fn publish_first(
 ) -> Result<(), Box<dyn Error>> {
     anchor.publish_first_if(snapshot, |staging| {
         #[cfg(unix)]
-        let request = fence.profile.map_or(Request::PublicationAt(at), |profile| profile.request(at));
+        let request = fence
+            .profile
+            .map_or(Request::PublicationAt(at), |profile| profile.request(at));
         #[cfg(windows)]
         let request = Request::PublicationAt(at);
         if capture_clean_git(root)? != *before || observe_rows(root, request)? != *observed {
@@ -644,29 +658,16 @@ fn publish_first(
         if let Some(profile) = fence.profile {
             let sources = profile.retain_sources(root, at, observed.1)?;
             let chain = open_nofollow_directory_chain(staging)?;
-            let directory = chain.last().ok_or("missing anchored TypeScript index stage")?;
+            let directory = chain
+                .last()
+                .ok_or("missing anchored TypeScript index stage")?;
             let name = std::ffi::OsStr::new("semctx.db");
             let database = RetainedInput::open(directory.as_fd(), name)?;
             let metadata = record_metadata(snapshot);
             let graph_hash = observed.0["repositoryGraphHash"]
-                .as_str().ok_or("missing guarded TypeScript graph binding")?;
-            let (persisted, raw) = semctx_index_snapshot::read_immutable_staged_index(
-                staging,
-                database.opened_file(),
-                |connection| {
-                    let extra: bool = connection.query_row(
-                        "SELECT EXISTS(SELECT 1 FROM task_frames) OR EXISTS(SELECT 1 FROM context_packs)",
-                        [], |row| row.get(0),
-                    )?;
-                    if extra {
-                        return Err("staged TypeScript SQLite contains unexpected workspace rows".into());
-                    }
-                    semctx_index_write::read_checkpointed_generation(connection)
-                },
-            )?;
-            if persisted != metadata {
-                return Err("staged TypeScript metadata differs from the analyzed generation".into());
-            }
+                .as_str()
+                .ok_or("missing guarded TypeScript graph binding")?;
+            let raw = read_guarded_stage(staging, &database, &metadata)?;
             profile.decode_rows(raw, graph_hash)?;
             sources.revalidate(root)?;
             layout(root, Some(staging), false, false)?;
@@ -674,10 +675,40 @@ fn publish_first(
             if !database.matches(RetainedInput::open(directory.as_fd(), name)?)? {
                 return Err("staged TypeScript SQLite changed before publication".into());
             }
-            *fence.published = Some(GuardedTypeScriptDatabase { profile, input: database });
+            *fence.published = Some(GuardedTypeScriptDatabase {
+                profile,
+                input: database,
+            });
         }
         layout(root, Some(staging), false, false)
     })
+}
+
+#[cfg(unix)]
+fn read_guarded_stage(
+    staging: &Path,
+    database: &RetainedInput,
+    metadata: &std::collections::BTreeMap<String, String>,
+) -> Result<semctx_index_write::IndexRows, Box<dyn Error>> {
+    let (persisted, raw) = semctx_index_snapshot::read_immutable_staged_index(
+        staging,
+        database.opened_file(),
+        |connection| {
+            let extra: bool = connection.query_row(
+                "SELECT EXISTS(SELECT 1 FROM task_frames) OR EXISTS(SELECT 1 FROM context_packs)",
+                [],
+                |row| row.get(0),
+            )?;
+            if extra {
+                return Err("staged TypeScript SQLite contains unexpected workspace rows".into());
+            }
+            semctx_index_write::read_checkpointed_generation(connection)
+        },
+    )?;
+    if &persisted != metadata {
+        return Err("staged TypeScript metadata differs from the analyzed generation".into());
+    }
+    Ok(raw)
 }
 
 #[cfg(any(

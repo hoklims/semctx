@@ -73,6 +73,7 @@ windows-rust-ordinary-first-record-preview = ["rust-index-preview", "native-only
 windows-rust-ordinary-status-preview = ["windows-rust-ordinary-first-record-preview"]
 legacy-typescript-index-preview = ["dep:semctx-legacy-ts-observe"]
 legacy-typescript-ordinary-record-preview = ["native-only", "legacy-typescript-index-preview"]
+typescript-python-ordinary-first-record-preview = ["legacy-typescript-ordinary-record-preview", "semctx-legacy-ts-observe/typescript-python-observation-witness", "semctx-python-extract/mixed-source-proof-witness"]
 legacy-typescript-dirty-worktree-preview = ["native-only", "legacy-typescript-index-preview", "semctx-legacy-ts-observe/dirty-worktree-witness"]
 sql-v2-ordinary-record-preview = ["native-only", "semctx-sql-index/extended-clean-v2-discovery"]
 sql-v2-windows-first-record-proof = ["native-only"]

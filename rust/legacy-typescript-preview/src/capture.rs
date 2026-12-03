@@ -8,6 +8,10 @@ use std::path::Path;
 mod unix;
 #[cfg(unix)]
 use unix::{Directory, open_root};
+#[cfg(all(unix, feature = "typescript-python-observation-witness"))]
+mod mixed_v2;
+#[cfg(all(unix, feature = "typescript-python-observation-witness"))]
+pub use mixed_v2::RetainedTypeScriptPythonV2;
 #[cfg(windows)]
 mod windows;
 #[cfg(all(windows, feature = "windows-observation-witness"))]
@@ -36,7 +40,10 @@ fn require(condition: bool, message: impl Into<String>) -> io::Result<()> {
 }
 
 fn read(directory: &Directory, name: &str) -> io::Result<Vec<u8>> {
-    let file = directory.read_file(name)?;
+    read_file(&directory.read_file(name)?, name)
+}
+
+fn read_file(file: &std::fs::File, name: &str) -> io::Result<Vec<u8>> {
     let before = file.metadata()?;
     require(
         before.len() <= FILE_LIMIT,
@@ -375,7 +382,15 @@ fn check_config(config: &str) -> io::Result<()> {
 }
 
 #[cfg(all(unix, feature = "typescript-python-observation-witness"))]
-fn check_typescript_python_v2_config(config: &str) -> Result<(), Box<dyn std::error::Error>> {
+pub(crate) fn matches_typescript_python_v2_config(source: &str) -> bool {
+    serde_json::from_str::<Value>(source)
+        .ok()
+        .zip(typescript_python_v2_config().ok())
+        .is_some_and(|(parsed, expected)| parsed == expected)
+}
+
+#[cfg(all(unix, feature = "typescript-python-observation-witness"))]
+fn typescript_python_v2_config() -> Result<Value, serde_json::Error> {
     let mut expected: Value = serde_json::from_str(include_str!(
         "../../../packages/core/src/config-defaults-v1.json"
     ))?;
@@ -384,11 +399,7 @@ fn check_typescript_python_v2_config(config: &str) -> Result<(), Box<dyn std::er
     expected["docsDirs"] = json!([]);
     expected["include"] = json!(["src/*.ts", "**/*.py"]);
     expected["languages"] = json!({"typescript":"on","python":"on","markdown":"off","sql":"off"});
-    require(
-        serde_json::from_str::<Value>(config)? == expected,
-        "Semctx config outside the observed TypeScript and Python v2 profile",
-    )?;
-    Ok(())
+    Ok(expected)
 }
 
 #[cfg(unix)]
@@ -704,21 +715,26 @@ pub(crate) fn observe_with_local_fence(
 ) -> Result<(Value, LocalSourceFence), Box<dyn std::error::Error>> {
     let mut retained = None;
     let input = observe_inputs(root, captured_at, sdk_json, version, |capture, config| {
-        retained = Some(LocalSourceFence {
-            tracked: capture.tracked.clone(),
-            expected_dirs: capture.expected_dirs.clone(),
-            digests: capture
-                .files
-                .iter()
-                .map(|(path, contents)| (path.clone(), Sha256::digest(contents.as_bytes()).into()))
-                .collect(),
-            config: config.to_owned(),
-        });
+        retained = Some(local_source_fence(capture, config));
     })?;
     Ok((
         input,
         retained.ok_or("local TypeScript source observation unavailable")?,
     ))
+}
+
+#[cfg(unix)]
+fn local_source_fence(capture: &Capture<'_>, config: &str) -> LocalSourceFence {
+    LocalSourceFence {
+        tracked: capture.tracked.clone(),
+        expected_dirs: capture.expected_dirs.clone(),
+        digests: capture
+            .files
+            .iter()
+            .map(|(path, contents)| (path.clone(), Sha256::digest(contents.as_bytes()).into()))
+            .collect(),
+        config: config.to_owned(),
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -848,14 +864,32 @@ pub(crate) fn observe_typescript_python_v2(
     root: &Path,
     captured_at: &str,
     sdk_json: &[u8],
-) -> Result<Value, Box<dyn std::error::Error>> {
-    observe_inputs(
+) -> Result<(Value, RetainedTypeScriptPythonV2), Box<dyn std::error::Error>> {
+    let mut retained = None;
+    let fixture = observe_inputs_guarded(
         root,
         captured_at,
         sdk_json,
         CaptureVersion::CleanTypeScriptPythonV2,
+        |root, directory, capture| {
+            retained = Some(RetainedTypeScriptPythonV2::capture(
+                root, directory, capture,
+            )?);
+            Ok(())
+        },
         |_, _| (),
-    )
+    )?;
+    let retained = retained.ok_or("missing retained mixed inputs")?;
+    let config_path = root.join(".semctx/config.json");
+    require(
+        config_path
+            .to_str()
+            .and_then(|path| fixture["fixtureReads"][path].as_str())
+            == Some(retained.raw_config()),
+        "mixed v2 config changed during capture",
+    )?;
+    retained.require_current()?;
+    Ok((fixture, retained))
 }
 
 fn observe_inputs(
@@ -863,6 +897,24 @@ fn observe_inputs(
     captured_at: &str,
     sdk_json: &[u8],
     version: CaptureVersion,
+    retain: impl FnOnce(&Capture<'_>, &str),
+) -> Result<Value, Box<dyn std::error::Error>> {
+    observe_inputs_guarded(
+        root,
+        captured_at,
+        sdk_json,
+        version,
+        |_, _, _| Ok(()),
+        retain,
+    )
+}
+
+fn observe_inputs_guarded(
+    root: &Path,
+    captured_at: &str,
+    sdk_json: &[u8],
+    version: CaptureVersion,
+    before_git: impl FnOnce(&Path, &Directory, &Capture<'_>) -> Result<(), Box<dyn std::error::Error>>,
     retain: impl FnOnce(&Capture<'_>, &str),
 ) -> Result<Value, Box<dyn std::error::Error>> {
     let (root_path, root_guard) = open_root(root)?;
@@ -930,6 +982,7 @@ fn observe_inputs(
         capture.files.len() == tracked.len(),
         "worktree missing tracked material",
     )?;
+    before_git(root, &root_guard, &capture)?;
     #[cfg(all(unix, feature = "dirty-worktree-witness"))]
     let mut dirty = None;
     for (path, text) in &capture.files {
@@ -974,10 +1027,6 @@ fn observe_inputs(
             serde_json::from_str::<Value>(&config)?["version"] == 1,
             "expected legacy Semctx v1 config",
         )?;
-    }
-    #[cfg(all(unix, feature = "typescript-python-observation-witness"))]
-    if admit_python {
-        check_typescript_python_v2_config(&config)?;
     }
     require(
         index()? == tracked

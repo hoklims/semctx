@@ -175,10 +175,39 @@ pub struct Observation {
     pub source_digest: [u8; 32],
 }
 
+#[cfg(all(unix, feature = "typescript-python-observation-witness"))]
+pub use capture::RetainedTypeScriptPythonV2;
+
+#[cfg(all(unix, feature = "typescript-python-observation-witness"))]
+pub fn matches_typescript_python_v2_config(source: &str) -> bool {
+    capture::matches_typescript_python_v2_config(source)
+}
+
+#[cfg(all(unix, feature = "typescript-python-observation-witness"))]
+pub fn observe_retained_typescript_python_v2(
+    root: &Path,
+    captured_at: &str,
+) -> Result<(Observation, RetainedTypeScriptPythonV2), Box<dyn std::error::Error>> {
+    let (input, retained) = capture::observe_typescript_python_v2(
+        root,
+        captured_at,
+        include_bytes!(concat!(env!("OUT_DIR"), "/sdk.json")),
+    )?;
+    let observation = observe_input(input, (false, false, true, false), true)?;
+    retained.bind_observation(&serde_json::from_str(&observation.json)?)?;
+    retained.revalidate()?;
+    Ok((observation, retained))
+}
+
 pub fn observe(
     root: &Path,
     request: Request<'_>,
 ) -> Result<Observation, Box<dyn std::error::Error>> {
+    #[cfg(all(unix, feature = "typescript-python-observation-witness"))]
+    if let Request::TypeScriptPythonV2At(captured_at) = request {
+        return observe_retained_typescript_python_v2(root, captured_at)
+            .map(|(observation, _)| observation);
+    }
     #[cfg(unix)]
     let publication_root_adr = matches!(request, Request::OrdinaryFirstRecordAt(_));
     #[cfg(not(unix))]
@@ -213,12 +242,6 @@ pub fn observe(
         )?,
         #[cfg(unix)]
         Request::OrdinaryFirstMigrationAt(_) => captured_migration_input(root, timestamp)?,
-        #[cfg(all(unix, feature = "typescript-python-observation-witness"))]
-        Request::TypeScriptPythonV2At(_) => capture::observe_typescript_python_v2(
-            root,
-            timestamp,
-            include_bytes!(concat!(env!("OUT_DIR"), "/sdk.json")),
-        )?,
         _ => captured_input(root, timestamp)?,
     };
     #[cfg(unix)]
@@ -235,6 +258,30 @@ pub fn observe(
     if matches!(request, Request::OrdinarySnapshotAt(_)) && !ordinary_record_input(root, &input) {
         return Err("unsupported ordinary TypeScript read inputs".into());
     }
+    observe_input(
+        input,
+        (
+            system_witness,
+            captured_evaluation,
+            publication_rows,
+            publication_root_adr,
+        ),
+        false,
+    )
+}
+
+fn observe_input(
+    input: serde_json::Value,
+    (system_witness, captured_evaluation, publication_rows, publication_root_adr): (
+        bool,
+        bool,
+        bool,
+        bool,
+    ),
+    mixed_v2: bool,
+) -> Result<Observation, Box<dyn std::error::Error>> {
+    #[cfg(not(all(unix, feature = "typescript-python-observation-witness")))]
+    let _ = mixed_v2;
     let capture = serde_json::to_string(&input)?;
     let source_digest = Sha256::digest(capture.as_bytes()).into();
     let runtime = Runtime::new()?;
@@ -286,7 +333,7 @@ pub fn observe(
         ctx.globals().set("hostSha", Function::new(ctx.clone(), |text: String| format!("{:x}", Sha256::digest(text.as_bytes())))?)?;
         ctx.eval::<(), _>("globalThis.module = { exports: {} }; globalThis.fixtureInput = JSON.parse(fixtureText); globalThis.process = new Proxy({ platform: hostPlatform, nextTick: undefined, env: new Proxy({}, { get(_target, key) { if (key === \"LOG\") { traceHost(\"process.env.LOG absent\"); return undefined; } return refuseHost(\"process.env.\" + String(key)); } }) }, { get(target,key) { if (Object.hasOwn(target,key)) return target[key]; return refuseHost('process.'+String(key)); } }); globalThis.Bun = new Proxy({ Glob: class { constructor(pattern) { this.pattern=pattern; if (!['**/*.test.ts','**/*.spec.ts','test/**/*.ts'].includes(pattern)) refuseHost('Bun.Glob for '+pattern); } match(path) { if (this.pattern === 'test/**/*.ts') return path.startsWith('test/') && path.endsWith('.ts'); return path.endsWith(this.pattern.slice(4)); } } }, { get(target,key) { if (Object.hasOwn(target,key)) return target[key]; return refuseHost('Bun.'+String(key)); } });")?;
         #[cfg(all(unix, feature = "typescript-python-observation-witness"))]
-        if matches!(request, Request::TypeScriptPythonV2At(_)) {
+        if mixed_v2 {
             ctx.eval::<(), _>(include_bytes!("../assets/typescript-python-globs.js").as_slice())?;
         }
         if let Err(error) = ctx.eval::<(), _>(include_bytes!("../assets/globals.js").as_slice()) {

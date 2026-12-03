@@ -8,7 +8,7 @@ export const productReceiptName = "semctx-product-preview.json";
 const productRust = "1.95.0";
 const productTarget = "aarch64-apple-darwin";
 export const productPreviewFeatures = [
-  "legacy-typescript-ordinary-record-preview",
+  "typescript-python-ordinary-first-record-preview",
   "python-workspace-unflagged-preview",
   "sql-python-ordinary-record-preview",
   "rust-ordinary-record-preview",
