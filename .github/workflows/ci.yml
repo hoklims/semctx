@@ -2232,6 +2232,28 @@ jobs:
           ./scripts/omp-native-preview/windows-probe/run-payload-smoke.ps1 -LockDirectory $lock -ExpectedLockSha256 $env:SELECTOR_LOCK_SHA256 -ProbeDirectory $scratch -Payload $payload -Node $node -NpmCli $npmCli
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      - name: Observe the Windows OMP provider on a project installation
+        if: success() && needs.native-selector-lock.result == 'success'
+        shell: pwsh
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+          SELECTOR_LOCK_SHA256: ${{ needs.native-selector-lock.outputs.sha256 }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $scratch = Join-Path $env:RUNNER_TEMP 'semctx-omp-win32-leaf'
+          $lock = Join-Path $env:RUNNER_TEMP 'semctx-native-selector-lock'
+          $source = Join-Path $scratch 'native-source.tar'
+          $output = Join-Path $scratch 'provider-fixture'
+          $omp = Join-Path $scratch 'omp-windows-x64.exe'
+          $git = (Get-Command 'git.exe' -CommandType Application | Select-Object -First 1).Path
+          $installed = Join-Path $scratch 'offline-consumer/node_modules/semctx-native-preview-win32-x64'
+          $receipt = Join-Path $scratch 'installed-provider-receipt.json'
+          python -I scripts/assemble-omp-native-preview.py --source $source --source-head $env:EXPECTED_HEAD --lock-directory $lock --lock-sha256 $env:SELECTOR_LOCK_SHA256 --output $output --include-windows-payload --windows-provider-fixture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -E -s scripts/omp-native-preview/windows-probe/qualify-omp-win32-provider-fixture.py --omp $omp --git $git --marketplace (Join-Path $output 'marketplace') --installed-npm $installed --source-head $env:EXPECTED_HEAD --lock-sha256 $env:SELECTOR_LOCK_SHA256 --out $receipt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-Content -LiteralPath $receipt
+
   semctx-required:
     name: semctx-required
     if: always()

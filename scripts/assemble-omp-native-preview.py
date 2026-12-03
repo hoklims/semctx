@@ -33,7 +33,9 @@ def read_archive_member(archive, name, limit=64 * 1024 * 1024):
         return source.read()
 
 
-def assemble(source, lock_dir, lock_sha, head, output, *, include_windows_payload=False):
+def assemble(source, lock_dir, lock_sha, head, output, *, include_windows_payload=False, windows_provider_fixture=False):
+    if windows_provider_fixture and not include_windows_payload:
+        raise ValueError("Windows provider fixture requires Windows payload inclusion")
     if not re.fullmatch(r"[a-f0-9]{40}", head) or output.exists() or output.is_symlink():
         raise ValueError("invalid source head or occupied destination")
     with ordinary(source).open("rb") as stream:
@@ -120,7 +122,10 @@ def assemble(source, lock_dir, lock_sha, head, output, *, include_windows_payloa
         templates = Path(__file__).with_name("omp-native-preview")
         shutil.copyfile(templates / "provider.mjs", plugin / "omp/native-provider.ts")
         shutil.copyfile(templates / "measure.mjs", plugin / "omp/native-measure.mjs")
+        if windows_provider_fixture:
+            shutil.copyfile(templates / "measure-win32.mjs", plugin / "omp/native-measure-win32.mjs")
         (plugin / "omp/native-payloads.mjs").write_text(
+            f"export const windowsProviderFixture = {json.dumps(windows_provider_fixture)};\n"
             f"export const head = {json.dumps(head)};\nexport const payloads = {json.dumps(payloads, indent=2)};\n"
         )
         guard = plugin / "hooks/semctx-guard.mjs"
@@ -148,6 +153,8 @@ if __name__ == "__main__":
     parser.add_argument("--source-head", required=True)
     parser.add_argument("--lock-sha256", required=True)
     parser.add_argument("--include-windows-payload", action="store_true")
+    parser.add_argument("--windows-provider-fixture", action="store_true")
     args = parser.parse_args()
     assemble(args.source, args.lock_directory, args.lock_sha256, args.source_head, args.output,
-             include_windows_payload=args.include_windows_payload)
+             include_windows_payload=args.include_windows_payload,
+             windows_provider_fixture=args.windows_provider_fixture)
