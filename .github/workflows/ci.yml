@@ -1533,6 +1533,110 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
+  native-selector-real-omp-macos-arm64:
+    if: github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'native-preview-smoke')
+    needs: native-selector-lock
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: "22.12.0"
+          architecture: arm64
+          package-manager-cache: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
+        with:
+          python-version: "3.13.5"
+          architecture: arm64
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: 1.4.3
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: native-selector-lock-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/semctx-native-selector-lock/
+      - name: Acquire the pinned OMP host and archive this run's source
+        env:
+          PREVIEW_HEAD: ${{ github.event.pull_request.head.sha }}
+          SELECTOR_LOCK_SHA256: ${{ needs.native-selector-lock.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          test "$RUNNER_OS/$RUNNER_ARCH" = macOS/ARM64
+          test "$(uname -m)" = arm64
+          lock="$RUNNER_TEMP/semctx-native-selector-lock"
+          input="$RUNNER_TEMP/semctx-omp-macos-input"
+          mkdir "$input"
+          [[ "$SELECTOR_LOCK_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          printf '%s  %s\n' "$SELECTOR_LOCK_SHA256" "$lock/package-lock.json" | shasum -a 256 --check
+          head=$(git rev-parse --verify HEAD)
+          test "$head" = "$PREVIEW_HEAD"
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+            --connect-timeout 15 --max-time 120 --output "$input/omp" \
+            'https://github.com/can1357/oh-my-pi/releases/download/v18.1.11/omp-darwin-arm64'
+          printf '%s  %s\n' 'a81b2a98d99d5b34491d25232020d53cb0e5526095ef21c4cb9d4283e6511807' "$input/omp" | shasum -a 256 --check
+          chmod 755 "$input/omp"
+          test "$(bun --version)" = 1.4.3
+          cp "$(command -v bun)" "$input/bun"
+          printf '%s\n' "$head" > "$input/commit"
+          git archive --format=tar --output="$input/marketplace.tar" "$head" -- \
+            .omp-plugin/marketplace.json plugins/claude-code packages/core/src/config-defaults-v1.json
+      - name: Install the exact lock offline and exercise the OMP provider
+        env:
+          SELECTOR_LOCK_SHA256: ${{ needs.native-selector-lock.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          test "$(node --version)" = v22.12.0
+          test "$(npm --version)" = 10.9.0
+          python_exe=$(command -v python3)
+          lock="$RUNNER_TEMP/semctx-native-selector-lock"
+          input="$RUNNER_TEMP/semctx-omp-macos-input"
+          scratch=$(mktemp -d "$RUNNER_TEMP/semctx-omp-macos.XXXXXX")
+          scratch=$(cd "$scratch" && pwd -P)
+          mkdir "$scratch/home" "$scratch/npm-cache" "$scratch/consumer"
+          cp -R "$lock/." "$scratch/consumer/"
+          (cd "$scratch/consumer" && npm ci --offline --ignore-scripts --no-audit --no-fund --cache "$scratch/npm-cache")
+          package="$scratch/consumer/node_modules/semctx-native-preview-darwin-arm64"
+          head=$(cat "$input/commit")
+          "$python_exe" -I scripts/assemble-omp-native-preview.py --source "$input/marketplace.tar" \
+            --source-head "$head" --lock-directory "$lock" --lock-sha256 "$SELECTOR_LOCK_SHA256" \
+            --output "$scratch/native-provider"
+          env -i HOME="$scratch/home" PATH=/usr/bin:/bin "$python_exe" -E -s \
+            packages/mcp-server/test/omp-native-provider-witness.py \
+            --native-marketplace "$scratch/native-provider/marketplace" \
+            --omp "$input/omp" --reference-bun "$input/bun" \
+            --installed-native-package "$package" --lock-directory "$lock" --lock-sha256 "$SELECTOR_LOCK_SHA256" \
+            --marketplace-archive "$input/marketplace.tar" --source-commit "$head" --out "$scratch/provider-proof"
+          receipts="$RUNNER_TEMP/semctx-omp-macos-receipts"
+          mkdir "$receipts"
+          cp "$scratch/provider-proof/receipt.json" "$receipts/omp-provider.json"
+          "$python_exe" -I - "$head" "$SELECTOR_LOCK_SHA256" "$GITHUB_RUN_ATTEMPT" "$receipts" <<'PY'
+          import hashlib
+          import json
+          from pathlib import Path
+          import sys
+
+          head, lock, attempt, directory = sys.argv[1:]
+          result = Path(directory)
+          proof = result / "omp-provider.json"
+          (result / "provenance.json").write_text(json.dumps({
+              "schemaVersion": 1,
+              "sourceHead": head,
+              "lockSha256": lock,
+              "runAttempt": attempt,
+              "witnessSha256": hashlib.sha256(proof.read_bytes()).hexdigest(),
+          }, indent=2) + "\n")
+          PY
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: native-selector-real-omp-macos-arm64-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/semctx-omp-macos-receipts/
+          if-no-files-found: error
+          retention-days: 7
+
   native-selector-real-codex-windows-x64:
     needs: native-selector-lock
     runs-on: windows-latest
@@ -1629,6 +1733,31 @@ jobs:
           path: ${{ runner.temp }}/semctx-claude-receipts/
           if-no-files-found: error
           retention-days: 7
+
+  native-omp-windows-leaf-probe:
+    if: github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'native-preview-smoke')
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
+        with:
+          python-version: "3.13.5"
+          architecture: x64
+      - name: Observe pinned OMP Windows leaf reads and fixture RPC
+        shell: pwsh
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          $head = (& git rev-parse --verify HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $head -cne $env:EXPECTED_HEAD) { throw 'Unexpected checkout head' }
+          $scratch = Join-Path $env:RUNNER_TEMP 'semctx-omp-win32-leaf'
+          ./scripts/omp-native-preview/windows-probe/qualify-omp-win32-leaf.ps1 -Scratch $scratch
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-Content -LiteralPath (Join-Path $scratch 'receipt.json')
 
   semctx-required:
     name: semctx-required
