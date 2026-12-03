@@ -1085,6 +1085,8 @@ jobs:
         run: |
           cargo test --locked --manifest-path rust/app/Cargo.toml --features windows-handoff-explain-preview --bin semctx handoff_address_distinguishes_ordinary_absence_from_file_links
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --manifest-path rust/app/Cargo.toml --features windows-handoff-explain-preview --bin semctx distinguishes_ordinary_resume_readiness_and_holds_occupied_address
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo build --locked --manifest-path rust/app/Cargo.toml --features windows-handoff-explain-preview --bin semctx
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $native = (Resolve-Path 'rust/app/target/debug/semctx.exe').Path

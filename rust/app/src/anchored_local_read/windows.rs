@@ -316,15 +316,7 @@ impl Capture {
         query: DriveQuery,
         cwd: Option<&File>,
     ) -> Result<Self, Refusal> {
-        let mut dirs = vec![Directory::from_drive(path.drive, query)?];
-        for &name in &path.root {
-            let next = dirs
-                .last()
-                .ok_or(Refusal::NotOrdinary)?
-                .directory(name)?
-                .ok_or(Refusal::NotOrdinary)?;
-            dirs.push(next);
-        }
+        let mut dirs = path.open_root(query)?;
         if let Some(cwd) = cwd
             && identity(cwd, false)? != identity(&dirs[path.root.len()].0, false)?
         {
@@ -418,6 +410,19 @@ struct RelativeRead<'a> {
 }
 
 impl<'a> RelativeRead<'a> {
+    fn open_root(&self, query: DriveQuery) -> Result<Vec<Directory>, Refusal> {
+        let mut dirs = vec![Directory::from_drive(self.drive, query)?];
+        for &name in &self.root {
+            let next = dirs
+                .last()
+                .ok_or(Refusal::NotOrdinary)?
+                .directory(name)?
+                .ok_or(Refusal::NotOrdinary)?;
+            dirs.push(next);
+        }
+        Ok(dirs)
+    }
+
     fn new(root: &'a Path, directories: &'a [&'a str], name: &'a str) -> Result<Self, Refusal> {
         let mut components = root.components();
         let Some(Component::Prefix(prefix)) = components.next() else {
@@ -944,3 +949,6 @@ mod inherited_directory_tests {
         ));
     }
 }
+
+#[cfg(all(test, feature = "windows-handoff-explain-preview"))]
+mod resume_readiness;
