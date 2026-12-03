@@ -5,8 +5,9 @@ import { isAbsolute, join, resolve } from "node:path";
 import { digestCanonical } from "../../../packages/core/src/canonical";
 import { FeedbackAggregateExportSchema, KNOWN_FEEDBACK_RULE_NAMES } from "../../../packages/core/src/feedback-report";
 
-const [candidate, ...extra] = process.argv.slice(2);
-assert(candidate && isAbsolute(candidate) && extra.length === 0);
+const [candidatePath, ...extra] = process.argv.slice(2);
+assert(candidatePath && isAbsolute(candidatePath) && extra.length === 0);
+const candidate = candidatePath;
 assert.equal(Bun.version, "1.4.3");
 assert(process.platform === "darwin" || process.platform === "linux");
 
