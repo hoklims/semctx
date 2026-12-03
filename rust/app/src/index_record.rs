@@ -248,7 +248,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
         None if parsed.flags().iter().any(|(name, _)| *name == "workers") => return None,
         None => json!(1),
     };
-    let destination = root.join(STATE_PATH);
+    let destination = root.join(Path::new(STATE_PATH).components().collect::<PathBuf>());
     let record = parsed.flag_bool("record");
     let json = parsed.flag_bool("json");
     let baseline = Baseline::capture(root)?;

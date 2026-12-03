@@ -3,6 +3,7 @@ import { Database } from "bun:sqlite";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { recoverIndexEvidenceAsync } from "../../../packages/app-services/src/index-recovery";
 import defaultConfig from "../../../packages/core/src/config-defaults-v1.json";
 
@@ -29,7 +30,7 @@ function readIndex(path: string) {
     assert.deepEqual(db.query("PRAGMA integrity_check").get(), { integrity_check: "ok" });
     return {
       schema: db.query("SELECT * FROM sqlite_schema ORDER BY type, name").all(),
-      metadata: db.query("SELECT key,value FROM meta ORDER BY key").all(),
+      metadata: db.query<{ key: string; value: string }, []>("SELECT key,value FROM meta ORDER BY key").all(),
       nodes: db.query("SELECT * FROM nodes ORDER BY id").all(),
       edges: db.query("SELECT * FROM edges ORDER BY id").all(),
       evidence: db.query("SELECT * FROM evidence ORDER BY id").all(),
@@ -86,10 +87,14 @@ try {
     languages: { typescript: "off", python: "off", markdown: "off", sql: "on" },
   };
   const ordinary = mode === "--ordinary-preview";
-  const record = () => Bun.spawnSync([
-    resolve(binary), "index", "--record", "--json", "--root", root,
+  const recordEnvironment = Object.fromEntries(Object.entries(process.env)
+    .filter(([name]) => !["PATH", "NO_COLOR"].includes(name.toUpperCase())));
+  const options = { cwd: temporary, env: { ...recordEnvironment, PATH: gitOnly, NO_COLOR: "1" },
+    stdout: "pipe", stderr: "pipe", timeout: 30_000 } as const;
+  const record = (asJson = true) => Bun.spawnSync([
+    resolve(binary), "index", "--record", ...(asJson ? ["--json"] : []), "--root", root,
     ...(ordinary || windowsOrdinary ? [] : ["--sql-v2-first-record-preview"]),
-  ], { cwd: temporary, env: { ...process.env, PATH: gitOnly }, stdout: "pipe", stderr: "pipe", timeout: 30_000 });
+  ], options);
   if (ordinary || windows) {
     const mixed = JSON.stringify({
       ...policy, include: [migration, "docs/guide.md"], docsDirs: ["docs"], languages: { ...policy.languages, markdown: "on" },
@@ -173,6 +178,45 @@ try {
   assert.deepEqual(readIndex(database), nativeIndex);
   assert.equal(readFileSync(state, "utf8"), nativeState);
   assert.equal(runGit("--no-optional-locks", "status", "--porcelain"), "");
+  if (windowsOrdinary) {
+    const gitIndexPath = join(root, ".git", "index");
+    const gitIndex = readFileSync(gitIndexPath);
+    const configBytes = readFileSync(configuration);
+    const reset = () => {
+      rmSync(database);
+      rmSync(state);
+      assert.deepEqual(readdirSync(workspace), ["config.json"]);
+      assert.deepEqual(readFileSync(configuration), configBytes);
+    };
+    reset();
+    const text = record(false);
+    assert.equal(text.exitCode, 0, text.stderr.toString());
+    assert.equal(text.stderr.toString(), "");
+    assert.deepEqual(readdirSync(workspace).sort(), ["config.json", "semctx.db", "verification-state.json"]);
+    const textIndex = readIndex(database);
+    const textState = readFileSync(state);
+    const textStatePayload: unknown = JSON.parse(textState.toString());
+    assert(typeof textStatePayload === "object" && textStatePayload !== null && "recordedAt" in textStatePayload);
+    const textTime = textStatePayload.recordedAt;
+    assert(typeof textTime === "string" && Number.isFinite(Date.parse(textTime)));
+    assert.equal(textIndex.metadata.find((entry) => entry.key === "indexed_at")?.value, textTime);
+    assert.deepEqual(readFileSync(gitIndexPath), gitIndex);
+    reset();
+
+    const clock = fileURLToPath(new URL("../../rust-extract/sealed-reader/tests/clock.mjs", import.meta.url));
+    const cli = fileURLToPath(new URL("../../../apps/cli/src/index.ts", import.meta.url));
+    const expected = Bun.spawnSync([process.execPath, "--preload", clock, cli, "index", "--record", "--root", root], {
+      ...options, env: { ...options.env, SEMCTX_FIXTURE_CAPTURED_AT: textTime },
+    });
+    assert.equal(expected.exitCode, 0, expected.stderr.toString());
+    assert.deepEqual(text.stdout, expected.stdout);
+    assert.deepEqual(text.stderr, expected.stderr);
+    assert.deepEqual(readdirSync(workspace).sort(), ["config.json", "semctx.db", "verification-state.json"]);
+    assert.deepEqual(readIndex(database), textIndex);
+    assert.deepEqual(readFileSync(state), textState);
+    assert.deepEqual(readFileSync(configuration), configBytes);
+    assert.deepEqual(readFileSync(gitIndexPath), gitIndex);
+  }
   if (mode === "--read-preview" || ordinary) {
     rmSync(database);
     rmSync(state);
