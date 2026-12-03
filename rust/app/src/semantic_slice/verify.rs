@@ -7,7 +7,23 @@ use serde_json::{Value, json};
 use super::{ObservedModel, parse_document, string, values};
 use crate::{index_read, index_record};
 
+#[derive(Clone, Copy)]
+enum BaselineScope {
+    Missing,
+    #[cfg(unix)]
+    SameIndexRecording,
+}
+
 pub(crate) fn report(root: &Path, raw_id: &str) -> Option<Value> {
+    report_in_scope(root, raw_id, BaselineScope::Missing)
+}
+
+#[cfg(unix)]
+pub(super) fn report_with_clean_recording(root: &Path, raw_id: &str) -> Option<Value> {
+    report_in_scope(root, raw_id, BaselineScope::SameIndexRecording)
+}
+
+fn report_in_scope(root: &Path, raw_id: &str, baseline_scope: BaselineScope) -> Option<Value> {
     let id = bounded_change_id(raw_id)?;
     let observed = match ObservedModel::read(root) {
         Ok(model) => model,
@@ -19,7 +35,8 @@ pub(crate) fn report(root: &Path, raw_id: &str) -> Option<Value> {
             .then(|| json!({"readinessError":"INVALID_TASK_INPUT"}));
     }
     let (versioned, evidence) = admitted_semantics(&observed, &id)?;
-    let binding = AuthoredSqlBinding::read(root, &observed.inputs, &versioned)?;
+    let binding =
+        AuthoredSqlBinding::observe(root, &observed.inputs, &versioned, false, baseline_scope)?;
     let underlying =
         index_record::verify_worktree(root, &binding.git, &binding.capture, &binding.rows)
             .ok()?
@@ -27,6 +44,8 @@ pub(crate) fn report(root: &Path, raw_id: &str) -> Option<Value> {
     if underlying["verdict"] != "PASS" {
         return None;
     }
+    #[cfg(unix)]
+    binding.require_recorded_pass(&underlying)?;
     let proved = evidence["status"] == "tested";
     let finding = (!proved).then(|| json!({
         "kind":"required_evidence_pending", "severity":"warn",
@@ -88,6 +107,8 @@ pub(super) struct AuthoredSqlBinding {
     reconstructed: semctx_sql_index::PreparedIndex,
     rows: Value,
     stale: Option<Value>,
+    #[cfg(unix)]
+    baseline: Option<semctx_verification_state_native::PriorBaseline>,
 }
 
 impl AuthoredSqlBinding {
@@ -100,7 +121,7 @@ impl AuthoredSqlBinding {
         inputs: &super::source_tree::ModelInputs,
         versioned: &Value,
     ) -> Option<Self> {
-        Self::observe(root, inputs, versioned, false)
+        Self::observe(root, inputs, versioned, false, BaselineScope::Missing)
     }
 
     pub(super) fn read_for_query(
@@ -108,7 +129,7 @@ impl AuthoredSqlBinding {
         inputs: &super::source_tree::ModelInputs,
         versioned: &Value,
     ) -> Option<Self> {
-        Self::observe(root, inputs, versioned, true)
+        Self::observe(root, inputs, versioned, true, BaselineScope::Missing)
     }
 
     fn observe(
@@ -116,9 +137,20 @@ impl AuthoredSqlBinding {
         inputs: &super::source_tree::ModelInputs,
         versioned: &Value,
         allow_head_mismatch: bool,
+        baseline_scope: BaselineScope,
     ) -> Option<Self> {
-        if !baseline_missing(root) {
-            return None;
+        #[cfg(unix)]
+        let baseline = match baseline_scope {
+            _ if baseline_missing(root) => None,
+            BaselineScope::SameIndexRecording => {
+                Some(semctx_verification_state_native::capture_baseline(root).ok()?)
+            }
+            BaselineScope::Missing => return None,
+        };
+        #[cfg(not(unix))]
+        match baseline_scope {
+            BaselineScope::Missing if baseline_missing(root) => (),
+            _ => return None,
         }
         let git =
             semctx_verification_state_native::capture_recordable_git_observation(root).ok()?;
@@ -187,7 +219,35 @@ impl AuthoredSqlBinding {
             reconstructed,
             rows,
             stale,
+            #[cfg(unix)]
+            baseline,
         })
+    }
+
+    #[cfg(unix)]
+    fn require_recorded_pass(&self, report: &Value) -> Option<()> {
+        let Some(baseline) = &self.baseline else {
+            return Some(());
+        };
+        let recorded_at = self.reconstructed.seal["indexedAt"].as_str()?;
+        let input = json!({
+            "before": self.git.0,
+            "after": self.git.0,
+            "analyzedSourceHash": self.git.0["analyzedSourceHash"],
+            "verdict": report["verdict"],
+            "recordedAt": recorded_at,
+        });
+        (semctx_verification_state_native::verification_state_bytes(&input.to_string()).ok()?
+            == baseline.bytes())
+        .then_some(())
+    }
+
+    fn baseline_still_matches(&self, root: &Path) -> bool {
+        #[cfg(unix)]
+        if let Some(baseline) = &self.baseline {
+            return baseline.revalidate(root).is_ok();
+        }
+        baseline_missing(root)
     }
 
     pub(super) fn stale_status(&self) -> Option<&Value> {
@@ -217,7 +277,7 @@ impl AuthoredSqlBinding {
                         == Some(&self.rows)
                 }
             }
-            && baseline_missing(root)
+            && self.baseline_still_matches(root)
     }
 }
 

@@ -106,6 +106,7 @@ fn change_verify_matches_bun_without_recording_or_changing_evidence() {
     };
     let state = || {
         [
+            "config.json",
             "semctx.db",
             "semctx.db-wal",
             "semctx.db-shm",
@@ -114,6 +115,7 @@ fn change_verify_matches_bun_without_recording_or_changing_evidence() {
             "semantic/evidence.sem",
             "semantic/changes/change.account.sem",
             "../.git/index",
+            "../.git/HEAD",
         ]
         .map(|p| fs::read(workspace.join(p)).ok())
     };
@@ -228,6 +230,64 @@ fn change_verify_matches_bun_without_recording_or_changing_evidence() {
         fs::remove_dir(direct).unwrap();
         fs::remove_dir(ancestor).unwrap();
     }
+    #[cfg(unix)]
+    {
+        let baseline = workspace.join("verification-state.json");
+        let output = run(
+            Command::new("bun").arg(&reference),
+            &["index", "--record", "--json"],
+        );
+        assert!(output.status.success(), "{output:?}");
+        let recorded = fs::read(&baseline).unwrap();
+        let original: serde_json::Value = serde_json::from_slice(&recorded).unwrap();
+        assert_eq!(original["version"], 3);
+        assert_eq!(original["verdict"], "PASS");
+        let report: serde_json::Value =
+            serde_json::from_slice(&compare("verify", &["change.account", "--json"], 0)).unwrap();
+        assert_eq!(report["verdict"], "PARTIAL");
+        assert_eq!(report["underlying"]["verdict"], "PASS");
+        preview_refusal(&["change", "close", "change.account", "--json"]);
+        preview_refusal(&["change", "verify", "change.account"]);
+
+        let witness = ["change", "verify", "change.account", "--json"];
+        for key in [
+            "indexStateHash",
+            "analyzedSourceHash",
+            "repositoryStateHash",
+            "recordedAt",
+            "verdict",
+        ] {
+            let mut forged = original.clone();
+            forged[key] = if key == "verdict" {
+                serde_json::json!("WARN")
+            } else if key == "recordedAt" {
+                serde_json::json!("2000-01-01T00:00:00.000Z")
+            } else {
+                serde_json::json!(format!("sha256:{}", "0".repeat(64)))
+            };
+            let mut raw = serde_json::to_string_pretty(&forged).unwrap();
+            raw.push('\n');
+            fs::write(&baseline, raw).unwrap();
+            preview_refusal(&witness);
+        }
+        fs::write(&baseline, &recorded).unwrap();
+        let wal = workspace.join("semctx.db-wal");
+        fs::write(&wal, b"fixture reader refusal").unwrap();
+        preview_refusal(&witness);
+        fs::remove_file(wal).unwrap();
+
+        git(&[
+            "commit",
+            "--allow-empty",
+            "-qm",
+            "move head beyond recorded evidence",
+        ]);
+        let rebuilt = run(Command::new("bun").arg(&reference), &["index", "--json"]);
+        assert!(rebuilt.status.success(), "{rebuilt:?}");
+        assert_eq!(fs::read(&baseline).unwrap(), recorded);
+        preview_refusal(&witness);
+        fs::remove_file(&baseline).unwrap();
+    }
     for blocked in ["verification-state.json", "semctx.db-wal"] {
         let file = workspace.join(blocked);
         assert!(!file.exists());
@@ -267,6 +327,19 @@ fn change_verify_matches_bun_without_recording_or_changing_evidence() {
         ][..],
     ] {
         preview_refusal(arguments);
+    }
+    #[cfg(unix)]
+    {
+        let output = run(
+            Command::new("bun").arg(&reference),
+            &["index", "--record", "--json"],
+        );
+        assert!(output.status.success(), "{output:?}");
+        let report: serde_json::Value =
+            serde_json::from_slice(&compare("verify", &["change.account", "--json"], 0)).unwrap();
+        assert_eq!(report["verdict"], "VERIFIED");
+        assert_eq!(report["underlying"]["verdict"], "PASS");
+        fs::remove_file(workspace.join("verification-state.json")).unwrap();
     }
     assert!(!workspace.join("verification-state.json").exists());
 }

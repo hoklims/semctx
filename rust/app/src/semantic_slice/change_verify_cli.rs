@@ -77,6 +77,21 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     #[cfg(windows)]
     let observed_root =
         semctx_index_publication::canonical_repository_path(anchor.root_path()).ok()?;
+    #[cfg(unix)]
+    let use_clean_recording = !closing
+        && args.flag_bool("json")
+        && args
+            .flags()
+            .iter()
+            .all(|(name, _)| matches!(*name, "root" | "json"))
+        && rest.len() == 1;
+    #[cfg(unix)]
+    let report = if use_clean_recording {
+        verify::report_with_clean_recording(&observed_root, &id)?
+    } else {
+        verify::report(&observed_root, &id)?
+    };
+    #[cfg(windows)]
     let report = verify::report(&observed_root, &id)?;
     let color = color_enabled();
     match report["readinessError"].as_str() {
