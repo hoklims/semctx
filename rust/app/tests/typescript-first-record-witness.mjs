@@ -8,7 +8,9 @@ import { join, resolve } from "node:path";
 import { serializeControlReport } from "../../../packages/control-model/src/canonical";
 import { digestCanonical } from "../../../packages/plane-a-internal/src/canonical";
 
-const [binary] = process.argv.slice(2);
+const [binary, options, ...extra] = process.argv.slice(2);
+assert(extra.length === 0 && (options === undefined || options === "--minified-config"));
+const minified = options === "--minified-config";
 assert.equal(version, "1.4.3");
 const reference = [process.execPath, resolve(import.meta.dir, "../../../apps/cli/src/index.ts")];
 const scratch = realpathSync(mkdtempSync(join(tmpdir(), "semctx-ts-first-record-")));
@@ -118,6 +120,8 @@ try {
   gitSucceeds("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-qm", "sources");
   const gitIndex = join(root, ".git", "index");
   const initialIndex = readFileSync(gitIndex);
+  const canonicalConfig = readFileSync(configuration);
+  if (minified) writeFileSync(configuration, JSON.stringify(JSON.parse(canonicalConfig.toString())));
   const initialConfig = readFileSync(configuration);
   function expectCleanFixture() {
     assert.equal(gitSucceeds("--no-optional-locks", "status", "--porcelain=v1", "--untracked-files=all"), "");
@@ -140,6 +144,13 @@ try {
     const before = [readFileSync(database), readFileSync(state)];
     const reader = ["status", "--json"];
     assert.deepEqual(run([native, ...reader, preview[0]]), run([...reference, ...reader]));
+    if (minified) {
+      writeFileSync(configuration, canonicalConfig);
+      const referenceStatus = run([...reference, ...reader]);
+      assert.equal(JSON.parse(referenceStatus.out).verdict, "FRESH");
+      assert.deepEqual(run([native, ...reader, preview[0]]), referenceStatus);
+      writeFileSync(configuration, initialConfig);
+    }
     assert.equal(run(command).code, 1);
     assert.deepEqual([readFileSync(database), readFileSync(state)], before);
     rmSync(state);
@@ -150,13 +161,31 @@ try {
     assert.deepEqual(run(command), malformed);
     assert.equal(existsSync(state), false);
     assert.equal(existsSync(database), false);
+    if (minified) {
+      const config = JSON.parse(initialConfig.toString());
+      for (const outside of [
+        { ...config, version: 2 },
+        { ...config, exclude: ["node_modules"] },
+        { ...config, unexpected: true },
+      ]) {
+        writeFileSync(configuration, JSON.stringify(outside));
+        const refused = run(command);
+        assert.equal(refused.code, 1, refused.err);
+        assert.match(refused.err, /LEGACY_TYPESCRIPT_INDEX_PREVIEW_REFUSED/);
+        assert.deepEqual(readdirSync(workspace), ["config.json"]);
+      }
+    }
     writeFileSync(configuration, initialConfig);
 
     rmSync(gitCommand);
     writeFileSync(gitCommand, `#!/bin/sh
 for stage in "$WITNESS_WORKSPACE"/.verification-state-*; do
   if test -f "$stage" && test ! -f "$WITNESS_WORKSPACE/verification-state.json"; then
-    /bin/cp "$WITNESS_BASELINE" "$WITNESS_WORKSPACE/verification-state.json" || exit 1
+    if test -n "$WITNESS_CONFIG"; then
+      /bin/cp "$WITNESS_CONFIG" "$WITNESS_WORKSPACE/config.json" || exit 1
+    else
+      /bin/cp "$WITNESS_BASELINE" "$WITNESS_WORKSPACE/verification-state.json" || exit 1
+    fi
   fi
 done
 exec "$WITNESS_GIT" "$@"
@@ -174,6 +203,22 @@ exec "$WITNESS_GIT" "$@"
     assert.deepEqual(readFileSync(state), readFileSync(previous));
     assert.deepEqual(readdirSync(workspace).sort(), ["config.json", "semctx.db", "verification-state.json"]);
     expectCleanFixture();
+
+    if (minified) {
+      rmSync(database);
+      rmSync(state);
+      const reformatted = join(scratch, "reformatted.json");
+      writeFileSync(reformatted, canonicalConfig);
+      const sourceChanged = run(command, {
+        ...baseEnvironment, WITNESS_WORKSPACE: workspace, WITNESS_CONFIG: reformatted, WITNESS_GIT: git,
+      });
+      assert.equal(sourceChanged.code, 1, sourceChanged.err);
+      assert.match(sourceChanged.err, /the rebuilt index inputs changed during recovery verification/);
+      assert.deepEqual(readProjection().rows, expected.rows);
+      assert.deepEqual(readFileSync(configuration), canonicalConfig);
+      assert.deepEqual(readFileSync(gitIndex), initialIndex);
+      assert.deepEqual(readdirSync(workspace).sort(), ["config.json", "semctx.db"]);
+    }
   }
   console.log(JSON.stringify({ result: "PASS", metadata: Object.keys(expected.meta).length, nodes: expected.rows.nodes.length, edges: expected.rows.edges.length, evidence: expected.rows.evidence.length }));
 } finally {

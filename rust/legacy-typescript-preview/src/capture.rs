@@ -192,6 +192,7 @@ fn root_match(expected: &Path, observed: &str) -> io::Result<bool> {
     Ok(expected.canonicalize()? == path)
 }
 
+#[cfg(windows)]
 const CONFIG_SHA256: &str = "c55a8f1e38eaa8cc9f34f1c042749ca2c2991a51afc983f28b2ad0b93b6927f5";
 
 fn unix_root_document(path: &str) -> bool {
@@ -256,10 +257,34 @@ fn check_compiler_options(value: &Value) -> Result<(), Box<dyn std::error::Error
 }
 
 fn check_config(config: &str) -> io::Result<()> {
+    #[cfg(windows)]
+    let supported = format!("{:x}", Sha256::digest(config.as_bytes())) == CONFIG_SHA256;
+    #[cfg(unix)]
+    let supported = json_token_bytes(config).eq(json_token_bytes(include_str!(
+        "../../../packages/core/src/config-defaults-v1.json"
+    )));
     require(
-        format!("{:x}", Sha256::digest(config.as_bytes())) == CONFIG_SHA256,
+        supported,
         "Semctx config outside the observed legacy v1 profile",
     )
+}
+
+#[cfg(unix)]
+fn json_token_bytes(source: &str) -> impl Iterator<Item = u8> + '_ {
+    let mut quoted = false;
+    let mut escaped = false;
+    source.bytes().filter(move |byte| {
+        if std::mem::take(&mut escaped) {
+            return true;
+        }
+        match byte {
+            b'"' => quoted = !quoted,
+            b'\\' if quoted => escaped = true,
+            b' ' | b'\t' | b'\r' | b'\n' => return quoted,
+            _ => {}
+        }
+        true
+    })
 }
 
 #[cfg(any(
