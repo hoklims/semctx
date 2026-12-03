@@ -12,7 +12,7 @@ import tempfile
 import tarfile
 import threading
 import time
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 
 TIMEOUT = 45
@@ -35,6 +35,29 @@ def digest(path):
         for chunk in iter(lambda: stream.read(1024 * 1024), b""):
             result.update(chunk)
     return result.hexdigest()
+
+
+def windows_marketplace_origin_problem(observed, marketplace):
+    if not isinstance(observed, str):
+        return "source is not a string"
+
+    verbatim_prefix = "\\\\?\\"
+    path_kind = "verbatim" if observed.startswith(verbatim_prefix) else "unprefixed"
+    lexical = PureWindowsPath(observed.removeprefix(verbatim_prefix))
+    drive = lexical.drive
+    if not (
+        len(drive) == 2 and drive[0].isascii() and drive[0].isalpha()
+        and drive[1] == ":" and lexical.is_absolute()
+    ):
+        return f"{path_kind} source is outside the local drive path namespace"
+    if lexical != PureWindowsPath(marketplace):
+        return f"{path_kind} source has a different fixture path"
+    try:
+        if not Path(observed).samefile(marketplace):
+            return f"{path_kind} source is a different filesystem entry"
+    except OSError:
+        return f"{path_kind} source could not be statted"
+    return None
 
 
 def rpc(command, cwd, env, messages):
@@ -331,8 +354,15 @@ def main():
         assert same_path(source.pop("path"), marketplace / PLUGIN_ROOT)
         assert source == {"source": "local"}
         origin = entry.pop("marketplaceSource")
-        assert same_path(origin.pop("source"), marketplace)
-        assert origin == {"sourceType": "local"}
+        assert (
+            isinstance(origin, dict) and origin.keys() == {"sourceType", "source"}
+            and origin["sourceType"] == "local"
+        ), "marketplace origin is not the expected local record"
+        if windows:
+            problem = windows_marketplace_origin_problem(origin["source"], marketplace)
+            assert problem is None, f"{marketplace.name} marketplace origin: {problem}"
+        else:
+            assert same_path(origin["source"], marketplace)
         servers = json.loads(run(host, home, "mcp", "list", "--json"))
         assert len(servers) == 1
         server = servers[0]
