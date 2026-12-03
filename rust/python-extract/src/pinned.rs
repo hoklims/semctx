@@ -25,10 +25,87 @@ const MODULES: &[(&str, &[u8])] = &[
     ),
 ];
 
+#[cfg(feature = "pyproject-root-experiment")]
+const REUSE_ENTRY_LIMIT: usize = 1024 * 1024;
+#[cfg(feature = "pyproject-root-experiment")]
+const REUSE_ENTRIES: usize = 2;
+
+#[cfg(feature = "pyproject-root-experiment")]
+struct Extraction {
+    input: String,
+    output: String,
+}
+
+#[cfg(feature = "pyproject-root-experiment")]
+thread_local! {
+    static WORKSPACE_EXTRACTIONS: std::cell::RefCell<Option<Vec<Extraction>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(feature = "pyproject-root-experiment")]
+struct WorkspaceExtractionScope(Option<Vec<Extraction>>);
+
+#[cfg(feature = "pyproject-root-experiment")]
+impl Drop for WorkspaceExtractionScope {
+    fn drop(&mut self) {
+        WORKSPACE_EXTRACTIONS.set(self.0.take());
+    }
+}
+
+#[cfg(feature = "pyproject-root-experiment")]
+pub(super) fn with_workspace_extraction_reuse<T>(operation: impl FnOnce() -> T) -> T {
+    let _scope = WorkspaceExtractionScope(WORKSPACE_EXTRACTIONS.replace(Some(Vec::new())));
+    operation()
+}
+
+#[cfg(feature = "pyproject-root-experiment")]
+fn reuse_extraction(
+    input: String,
+    evaluate: impl FnOnce(&str) -> Result<String, Box<dyn std::error::Error>>,
+) -> Result<String, Box<dyn std::error::Error>> {
+    if input.len() > REUSE_ENTRY_LIMIT {
+        return evaluate(&input);
+    }
+    let reusable = WORKSPACE_EXTRACTIONS.with_borrow(|scope| {
+        scope
+            .as_ref()?
+            .iter()
+            .find(|entry| entry.input == input)
+            .map(|entry| entry.output.clone())
+    });
+    if let Some(output) = reusable {
+        return Ok(output);
+    }
+    let output = evaluate(&input)?;
+    if output.len() <= REUSE_ENTRY_LIMIT {
+        WORKSPACE_EXTRACTIONS.with_borrow_mut(|scope| {
+            if let Some(entries) = scope
+                .as_mut()
+                .filter(|entries| entries.len() < REUSE_ENTRIES)
+            {
+                entries.push(Extraction {
+                    input,
+                    output: output.clone(),
+                });
+            }
+        });
+    }
+    Ok(output)
+}
+
 pub(super) fn call(input: String) -> Result<String, Box<dyn std::error::Error>> {
     if input.len() as u64 > INPUT_LIMIT {
         return Err("input exceeds capture limit".into());
     }
+    #[cfg(feature = "pyproject-root-experiment")]
+    {
+        reuse_extraction(input, evaluate)
+    }
+    #[cfg(not(feature = "pyproject-root-experiment"))]
+    evaluate(&input)
+}
+
+fn evaluate(input: &str) -> Result<String, Box<dyn std::error::Error>> {
     let runtime = Runtime::new()?;
     runtime.set_memory_limit(32 * 1024 * 1024);
     runtime.set_max_stack_size(512 * 1024);
@@ -123,4 +200,49 @@ fn configured_wall_clock_interrupt() -> rquickjs::Result<()> {
     assert!(elapsed >= TIME_LIMIT);
     eprintln!("engine interrupted after {elapsed:?}");
     Ok(())
+}
+
+#[cfg(all(test, feature = "pyproject-root-experiment"))]
+#[test]
+fn reuses_only_complete_successful_inputs_in_the_current_workspace_scope()
+-> Result<(), Box<dyn std::error::Error>> {
+    let eval = |text: &str| Ok(text.to_owned());
+    let unexpected = |_: &str| -> Result<String, Box<dyn std::error::Error>> {
+        panic!("same captured input should be reused")
+    };
+    with_workspace_extraction_reuse(|| -> Result<(), Box<dyn std::error::Error>> {
+        assert_eq!(reuse_extraction("before".to_owned(), eval)?, "before");
+        assert_eq!(reuse_extraction("before".to_owned(), unexpected)?, "before");
+        assert!(reuse_extraction("change".to_owned(), |_| Err("parser failed".into())).is_err());
+        assert_eq!(reuse_extraction("change".to_owned(), eval)?, "change");
+        assert_eq!(reuse_extraction("change".to_owned(), unexpected)?, "change");
+        for _ in 0..2 {
+            assert_eq!(reuse_extraction("third".to_owned(), eval)?, "third");
+        }
+        Ok(())
+    })?;
+    assert_eq!(
+        reuse_extraction("before".to_owned(), |_| Ok("new command".to_owned()))?,
+        "new command"
+    );
+    with_workspace_extraction_reuse(|| -> Result<(), Box<dyn std::error::Error>> {
+        let large = "x".repeat(REUSE_ENTRY_LIMIT + 1);
+        assert_eq!(
+            reuse_extraction("large result".to_owned(), |_| Ok(large.clone()))?,
+            large
+        );
+        assert_eq!(
+            reuse_extraction("large result".to_owned(), eval)?,
+            "large result"
+        );
+        assert_eq!(
+            reuse_extraction(large.clone(), |_| Ok("uncached input".to_owned()))?,
+            "uncached input"
+        );
+        assert_eq!(
+            reuse_extraction(large, |_| Ok("fresh capture".to_owned()))?,
+            "fresh capture"
+        );
+        Ok(())
+    })
 }

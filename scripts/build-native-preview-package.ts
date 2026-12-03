@@ -23,10 +23,11 @@ const manifest = {
 };
 
 type PreviewOption = "--python-index-preview" | "--python-index-first-record-preview"
-  | "--python-index-workspace-first-probe" | "--reconcile-diff-preview" | "--continuation-preview";
+  | "--python-index-workspace-first-probe" | "--python-workspace-unflagged-preview" | "--reconcile-diff-preview" | "--continuation-preview";
 
 async function packagePreview(output: string, rustTarget: string, options: { typescriptSdk?: string; preview?: PreviewOption }): Promise<void> {
-  if ((options.preview === "--python-index-first-record-preview" || options.preview === "--python-index-workspace-first-probe")
+  if ((options.preview === "--python-index-first-record-preview" || options.preview === "--python-index-workspace-first-probe"
+    || options.preview === "--python-workspace-unflagged-preview")
     && process.platform === "win32") {
     throw new Error("PYTHON_INDEX_PREVIEW_UNSUPPORTED_PLATFORM");
   }
@@ -83,7 +84,7 @@ if (import.meta.main) {
   const finalOption = args.at(-1);
   const preview = finalOption === "--python-index-preview"
     || finalOption === "--python-index-first-record-preview" || finalOption === "--python-index-workspace-first-probe"
-    || finalOption === "--reconcile-diff-preview" || finalOption === "--continuation-preview"
+    || finalOption === "--python-workspace-unflagged-preview" || finalOption === "--reconcile-diff-preview" || finalOption === "--continuation-preview"
     ? finalOption : undefined;
   const packageArgs = preview ? args.slice(0, -1) : args;
   const [output, sdk, descriptor] = packageArgs;
@@ -94,6 +95,6 @@ if (import.meta.main) {
   } else if (!preview && args.length === 3 && args[0] === "--mcp-config" && (args[1] === "claude" || args[1] === "codex") && args[2]) {
     console.log(JSON.stringify(installedMcpConfig(args[1], resolve(args[2])), null, 2));
   } else {
-    throw new Error("usage: bun scripts/build-native-preview-package.ts <new-directory> [--typescript-sdk <pinned-descriptor>] [--python-index-preview | --python-index-first-record-preview | --python-index-workspace-first-probe] | <new-directory> [--reconcile-diff-preview | --continuation-preview] | --mcp-config <claude|codex> <installed-package>");
+    throw new Error("usage: bun scripts/build-native-preview-package.ts <new-directory> [--typescript-sdk <pinned-descriptor>] [--python-index-preview | --python-index-first-record-preview | --python-index-workspace-first-probe | --python-workspace-unflagged-preview] | <new-directory> [--reconcile-diff-preview | --continuation-preview] | --mcp-config <claude|codex> <installed-package>");
   }
 }

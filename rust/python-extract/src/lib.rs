@@ -634,3 +634,8 @@ pub use sidecar::{python_index_config, python_index_inputs, reconstruct_python_i
 
 #[cfg(all(feature = "pyproject-root-experiment", feature = "pinned-lezer"))]
 pub use sidecar::{reconstruct_python_workspace_ledger, workspace_ledger_probe};
+
+#[cfg(all(feature = "pyproject-root-experiment", feature = "pinned-lezer"))]
+pub fn with_workspace_extraction_reuse<T>(operation: impl FnOnce() -> T) -> T {
+    pinned::with_workspace_extraction_reuse(operation)
+}

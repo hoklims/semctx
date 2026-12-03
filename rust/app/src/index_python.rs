@@ -70,7 +70,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
             _ => return Some(refuse("invalid Python workspace root")),
         };
         return Some(match anchor {
-            Ok(anchor) => index_and_record_workspace(&anchor, |_| Ok(())),
+            Ok(anchor) => index_and_record_workspace(&anchor, true, |_| Ok(())),
             Err(error) => refuse(&error.to_string()),
         });
     }
@@ -97,6 +97,19 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     let config = python_index_config(root).ok()?;
     if !strict_config(&config) {
         return None;
+    }
+    #[cfg(all(unix, feature = "python-workspace-unflagged-preview"))]
+    if parsed.flag_bool("record")
+        && parsed.flags().iter().all(|(name, value)| {
+            *name == "root"
+                || matches!(*name, "record" | "json")
+                    && *value == semctx_cli_args::FlagValue::Present
+        })
+        && fs::symlink_metadata(root.join("pyproject.toml")).is_ok_and(|entry| entry.is_file())
+    {
+        return Some(semctx_python_extract::with_workspace_extraction_reuse(
+            || index_and_record_workspace(&anchor, parsed.flag_bool("json"), |_| Ok(())),
+        ));
     }
     #[cfg(any(
         all(unix, feature = "python-index-first-record-preview"),
@@ -206,6 +219,7 @@ fn index_and_record(anchor: &FirstIndexWorkspace, json: bool) -> i32 {
 ))]
 fn index_and_record_workspace(
     anchor: &FirstIndexWorkspace,
+    json: bool,
     revalidate_staged: impl FnOnce(&Path) -> Result<(), Box<dyn Error>>,
 ) -> i32 {
     let root = anchor.root_path();
@@ -234,7 +248,7 @@ fn index_and_record_workspace(
                         &prior,
                         revalidate_staged,
                     );
-                    finish_recovery(root, payload, verified, true)
+                    finish_recovery(root, payload, verified, json)
                 }
                 Err(error) => refuse(&error.to_string()),
             };
@@ -256,7 +270,7 @@ fn index_and_record_workspace(
         &payload["freshnessSeal"],
         revalidate_staged,
     );
-    finish_recovery(root, payload, computed, true)
+    finish_recovery(root, payload, computed, json)
 }
 
 #[cfg(all(unix, feature = "python-index-workspace-first-probe"))]
@@ -2083,7 +2097,7 @@ mod tests {
             let baseline = workspace.join("verification-state.json");
             let incumbent =
                 matches!(case, "repeat" | "dirty-repeat" | "dirty-metadata").then(|| {
-                    assert_eq!(index_and_record_workspace(&anchor, |_| Ok(())), 0);
+                    assert_eq!(index_and_record_workspace(&anchor, true, |_| Ok(())), 0);
                     if matches!(case, "dirty-repeat" | "dirty-metadata") {
                         fs::write(&source, "def selected(value):\n    return int(value)\n")
                             .unwrap();
@@ -2104,44 +2118,52 @@ mod tests {
             let mut changed = fs::read(target).unwrap_or_default();
             changed.extend_from_slice(b"\n# late verification fixture mutation\n");
             let mut committed = None;
-            let result = index_and_record_workspace(&anchor, |_| {
-                committed = Some(fs::read(&database)?);
-                assert_eq!(fs::read(&baseline).ok(), incumbent, "{case}");
-                let staging = fs::read_dir(&workspace)?
-                    .filter_map(Result::ok)
-                    .find(|entry| {
-                        entry
-                            .file_name()
-                            .to_string_lossy()
-                            .starts_with(".verification-state-")
-                    })
-                    .expect("v3 staged before mutation");
-                let v3: Value = serde_json::from_slice(&fs::read(staging.path())?)?;
-                assert_eq!(v3["version"], 3, "{case}");
-                #[cfg(unix)]
-                if case == "dirty-metadata" {
-                    let generation = capture_index_generation(&database)?;
-                    let time = &generation.metadata()["indexed_at"];
-                    let version =
-                        crate::index_read::tool_version().ok_or("missing tool version")?;
-                    let (mut prepared, _) =
-                        reconstruct_workspace_replacement(&root, time, &version)?;
-                    prepared
-                        .metadata
-                        .insert("foreign".to_owned(), "staged metadata drift".to_owned());
-                    prepared.rows["metadata"] = serde_json::to_value(prepared.metadata)?;
-                    let snapshot: IndexSnapshot = serde_json::from_value(prepared.rows)?;
-                    semctx_index_write::replace_index_generation(
-                        &database,
-                        &generation,
-                        &snapshot,
-                    )?;
+            let record = || {
+                index_and_record_workspace(&anchor, true, |_| {
                     committed = Some(fs::read(&database)?);
-                    return Ok(());
-                }
-                fs::write(target, &changed)?;
-                Ok(())
-            });
+                    assert_eq!(fs::read(&baseline).ok(), incumbent, "{case}");
+                    let staging = fs::read_dir(&workspace)?
+                        .filter_map(Result::ok)
+                        .find(|entry| {
+                            entry
+                                .file_name()
+                                .to_string_lossy()
+                                .starts_with(".verification-state-")
+                        })
+                        .expect("v3 staged before mutation");
+                    let v3: Value = serde_json::from_slice(&fs::read(staging.path())?)?;
+                    assert_eq!(v3["version"], 3, "{case}");
+                    #[cfg(unix)]
+                    if case == "dirty-metadata" {
+                        let generation = capture_index_generation(&database)?;
+                        let time = &generation.metadata()["indexed_at"];
+                        let version =
+                            crate::index_read::tool_version().ok_or("missing tool version")?;
+                        let (mut prepared, _) =
+                            reconstruct_workspace_replacement(&root, time, &version)?;
+                        prepared
+                            .metadata
+                            .insert("foreign".to_owned(), "staged metadata drift".to_owned());
+                        prepared.rows["metadata"] = serde_json::to_value(prepared.metadata)?;
+                        let snapshot: IndexSnapshot = serde_json::from_value(prepared.rows)?;
+                        semctx_index_write::replace_index_generation(
+                            &database,
+                            &generation,
+                            &snapshot,
+                        )?;
+                        committed = Some(fs::read(&database)?);
+                        return Ok(());
+                    }
+                    fs::write(target, &changed)?;
+                    Ok(())
+                })
+            };
+            let result = if cfg!(all(unix, feature = "python-workspace-unflagged-preview")) {
+                semctx_python_extract::with_workspace_extraction_reuse(record)
+            } else {
+                let mut record = record;
+                record()
+            };
             assert_eq!(result, 1, "{case}");
             assert_eq!(
                 fs::read(&database).unwrap(),

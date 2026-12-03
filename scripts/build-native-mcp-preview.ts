@@ -17,7 +17,8 @@ const native = nativeMcp || mode === "--native-cli";
 const [requestedOutput, ...extra] = hybridCli || native ? args.slice(1) : args;
 const finalOption = extra.at(-1);
 const pythonFeature = nativeMcp && (finalOption === "--python-index-preview"
-  || finalOption === "--python-index-first-record-preview" || finalOption === "--python-index-workspace-first-probe")
+  || finalOption === "--python-index-first-record-preview" || finalOption === "--python-index-workspace-first-probe"
+  || finalOption === "--python-workspace-unflagged-preview")
   ? finalOption.slice(2) : undefined;
 const pinnedPython = pythonFeature !== undefined;
 const reconcilePreview = nativeMcp && finalOption === "--reconcile-diff-preview";
@@ -26,7 +27,7 @@ const targetArgs = pinnedPython || reconcilePreview || continuationPreview ? ext
 const target = nativeMcp && targetArgs.length === 2 && targetArgs[0] === "--target" ? targetArgs[1] : undefined;
 const nativeTarget = /^(?:x86_64|aarch64)(?:-apple-darwin|-pc-windows-msvc|-unknown-linux-gnu)$/;
 if (!requestedOutput || (targetArgs.length > 0 && !nativeTarget.test(target ?? ""))) {
-  throw new Error("usage: bun scripts/build-native-mcp-preview.ts [--hybrid-cli | --native-cli | --native] <new-directory> [--target rust-triple with --native] [--python-index-preview | --python-index-first-record-preview | --python-index-workspace-first-probe | --reconcile-diff-preview | --continuation-preview with --native]");
+  throw new Error("usage: bun scripts/build-native-mcp-preview.ts [--hybrid-cli | --native-cli | --native] <new-directory> [--target rust-triple with --native] [--python-index-preview | --python-index-first-record-preview | --python-index-workspace-first-probe | --python-workspace-unflagged-preview | --reconcile-diff-preview | --continuation-preview with --native]");
 }
 const windowsBuild = process.platform === "win32" || target?.endsWith("-windows-msvc");
 if (continuationPreview && windowsBuild) throw new Error("CONTINUATION_PREVIEW_UNSUPPORTED_PLATFORM");

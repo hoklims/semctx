@@ -154,24 +154,54 @@ try {
 
   const record = ["index", "--record", "--json"];
   const flag = "--python-workspace-preview";
+  const unflagged = process.env.SEMCTX_WITNESS_PYTHON_UNFLAGGED === "1";
+  assert(!windows || !unflagged);
+  const nativeRecord = unflagged ? record : [...record, flag];
   const run = (args: string[], code: number) => observeSemctx([native, ...args], code);
   const expectRefusal = (args: string[], pattern: RegExp) => {
     const reply = run(args, 1);
     assert.equal(reply.stdout, "");
     assert.match(reply.stderr, pattern);
   };
-  expectRefusal(record, /PYTHON_INDEX_PREVIEW_REFUSED/u);
+  if (unflagged) {
+    for (const language of ["sql", "typescript"]) {
+      writeFileSync(configuration, JSON.stringify({
+        ...config, languages: { ...config.languages, [language]: "on" },
+      }) + "\n");
+      const mixed = readFileSync(configuration);
+      const refused = run(record, 2);
+      assert.equal(refused.stdout, "");
+      assert.match(refused.stderr, /outside native preview scope/u);
+      assert.deepEqual(readFileSync(configuration), mixed);
+      assert.deepEqual(readdirSync(workspace), ["config.json"]);
+    }
+    writeFileSync(configuration, configBefore);
+    const nativeText = run(["index", "--record"], 0);
+    const textState = readFileSync(state);
+    const textClock = z.object({ recordedAt: z.string() }).parse(JSON.parse(textState.toString())).recordedAt;
+    const textRows = readDatabase();
+    rmSync(state);
+    rmSync(database);
+    assert.deepEqual(nativeText, observeSemctx([process.execPath, "--preload", clock, reference, "index", "--record"], 0,
+      { ...baseEnvironment, SEMCTX_FIXTURE_CAPTURED_AT: textClock }));
+    assert.deepEqual(readFileSync(state), textState);
+    assert.deepEqual(readDatabase(), textRows);
+    rmSync(state);
+    rmSync(database);
+  } else {
+    expectRefusal(record, /PYTHON_INDEX_PREVIEW_REFUSED/u);
+  }
   expectRefusal(["index", "--json", flag], /expected first Python workspace recording/u);
   assertFreshWorkspace();
   const originalManifest = readFileSync(manifest);
   writeFileSync(manifest, Buffer.concat([originalManifest, Buffer.from("\n# dirty fixture\n")]));
-  expectRefusal([...record, flag], /PYTHON_INDEX_PREVIEW_REFUSED/u);
+  expectRefusal(nativeRecord, /PYTHON_INDEX_PREVIEW_REFUSED/u);
   assertFreshWorkspace();
   writeFileSync(manifest, originalManifest);
   runGit(["update-index", "--refresh"]);
 
   const started = Date.now();
-  const actual = observeSemctx([native, ...record, flag, "--root", root], 0, baseEnvironment, temporary);
+  const actual = observeSemctx([native, ...nativeRecord, "--root", root], 0, baseEnvironment, temporary);
   const finished = Date.now();
   assert.equal(actual.stderr, "");
   const oracle = z.object({
@@ -206,7 +236,7 @@ try {
   const effects = () => [configuration, database, state].map((path) => readFileSync(path));
   const installed = effects();
   if (windows) {
-    expectRefusal([...record, flag], /first Python index requires workspace containing only config/u);
+    expectRefusal(nativeRecord, /first Python index requires workspace containing only config/u);
     assert.deepEqual(effects(), installed);
   }
 
@@ -255,7 +285,7 @@ try {
   assert.deepEqual(readFileSync(state), forgedState);
   if (!windows) {
     const beforeRefusal = effects();
-    expectRefusal([...record, flag], /baseline differs from its clean verification/u);
+    expectRefusal(nativeRecord, /baseline differs from its clean verification/u);
     assert.deepEqual(effects(), beforeRefusal);
   }
   writeFileSync(state, nativeState);
@@ -284,7 +314,7 @@ try {
     }
     const originalDatabase = readFileSync(database);
     const originalRows = readDatabase();
-    const recorded = run([...record, flag], 0);
+    const recorded = run(nativeRecord, 0);
     assert.equal(recorded.stderr, "");
     const repeatedTimestamp = z.object({ freshnessSeal: z.object({ indexedAt: z.string() }) })
       .parse(JSON.parse(recorded.stdout)).freshnessSeal.indexedAt;
@@ -311,7 +341,7 @@ try {
     const forgedTime = z.record(z.unknown()).parse(JSON.parse(repeatedState.toString()));
     writeFileSync(state, JSON.stringify({ ...forgedTime, recordedAt: "2000-01-01T00:00:00.000Z" }, null, 2) + "\n");
     const modified = effects();
-    expectRefusal([...record, flag], /baseline differs from its clean verification/u);
+    expectRefusal(nativeRecord, /baseline differs from its clean verification/u);
     assert.deepEqual(effects(), modified);
     assert.equal(readFileSync(editedPath, "utf8"), edited);
     writeFileSync(state, repeatedState);
@@ -320,7 +350,7 @@ try {
       invalidCounts.run("UPDATE meta SET value = '0' WHERE key = 'node_count'");
     }
     const beforeInvalidCounts = effects();
-    expectRefusal([...record, flag], /index metadata differs from its verified generation/u);
+    expectRefusal(nativeRecord, /index metadata differs from its verified generation/u);
     assert.deepEqual(effects(), beforeInvalidCounts);
     writeFileSync(database, previousDatabase);
     const editedLine = bundle ? "return _bytes_to_int(bytestr.rjust(9," : "return int(value)";
@@ -328,12 +358,12 @@ try {
     assert.notEqual(expanded, edited);
     writeFileSync(editedPath, expanded);
     const beforeExpansion = effects();
-    expectRefusal([...record, flag], /patch outside ordinary legacy text diff scope/u);
+    expectRefusal(nativeRecord, /patch outside ordinary legacy text diff scope/u);
     assert.deepEqual(effects(), beforeExpansion);
     assert.equal(readFileSync(editedPath, "utf8"), expanded);
     writeFileSync(editedPath, edited);
 
-    const replaced = run([...record, flag], 0);
+    const replaced = run(nativeRecord, 0);
     assert.equal(replaced.stderr, "");
     const dirty = z.object({
       freshnessSeal: z.object({ indexedAt: z.string() }),
