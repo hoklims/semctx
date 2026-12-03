@@ -350,10 +350,11 @@ try {
   }
   if (replay && !process.env.SEMCTX_CHINOOK_FIXTURE && !process.env.SEMCTX_STYLEGUIDE_FIXTURE) {
     const compareInstalledRefinement = (scenario: string, surface: "cli" | "coverage-cli") => {
+      const binaryVariable = surface === "cli" ? "SEMCTX_CONTROL_TRAVERSAL_NATIVE" : "SEMCTX_CONTROL_COVERAGE_NATIVE";
       const result = Bun.spawnSync([
         process.execPath, join(source, "packages/mcp-server/test/control-traversal-witness.ts"),
         "legacy", scenario, surface,
-      ], { cwd: source, env: { ...environment, SEMCTX_CONTROL_TRAVERSAL_NATIVE: join(payload, executableName("semctx")) },
+      ], { cwd: source, env: { ...environment, [binaryVariable]: join(payload, executableName("semctx")) },
         stdin: "ignore", stdout: "inherit", stderr: "inherit", timeout: 90_000 });
       assert.equal(result.exitCode, 0, `offline-installed control parity: ${surface} ${scenario}`);
     };
