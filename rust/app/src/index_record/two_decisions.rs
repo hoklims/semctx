@@ -382,11 +382,11 @@ pub(super) fn record(
             prepared,
             &snapshot,
             database_name,
-            &fence,
+            fence,
             || inputs.require_current(anchor, paths),
         )?),
         DatabaseTarget::Incumbent => {
-            match replace_authenticated_database(anchor, sources, prepared, &snapshot, &fence) {
+            match replace_authenticated_database(anchor, sources, prepared, &snapshot, fence) {
                 Ok(database) => PublishedDatabase::Rebuilt(database),
                 Err(error) => return Ok(Outcome::MarkdownIncumbentRefused(error.to_string())),
             }
