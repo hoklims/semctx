@@ -2,7 +2,7 @@
 
 **Statut proposé.** La distribution publique suit [ADR 0020](0020-omp-standard-plugin.md) pendant la qualification du profil natif privé.
 
-Le catalogue unique contient les exécutables issus du verrou natif. OMP charge l’extension Semctx depuis son cache, puis l’extension choisit la cible d’après le système et l’architecture. Elle vérifie les empreintes du CLI, du serveur et du skill avant de les enregistrer via `@oh-my-pi/pi-coding-agent/capability`. Un échec de mesure bloque l’enregistrement et produit un diagnostic. OMP utilise son runtime intégré et les exécutables du cache.
+Le choix retenu pour la qualification est un catalogue unique contenant les exécutables issus du verrou natif. OMP charge l’extension Semctx depuis son cache, puis l’extension choisit la cible d’après le système et l’architecture. Elle vérifie les empreintes du CLI, du serveur et du skill avant de les enregistrer via `@oh-my-pi/pi-coding-agent/capability`. Un échec de mesure bloque l’enregistrement et produit un diagnostic. OMP utilise son runtime intégré et les exécutables du cache. L’installation et l’usage du plugin ne requièrent ni Node ni Bun externes.
 
 Ce profil privé remplace le manifeste MCP statique et le shim du skill par les deux fournisseurs. L’identité de serveur et le transport stdio restent ceux du plugin. La CLI provient du skill sélectionné et garde le répertoire et les arguments d’appel. La garde commune ADR 0007/0029 conserve ses décisions, ses refus et son affichage. Le paquet privé peut proposer son CLI cache vérifié par empreinte et version pour la récupération. Le code de qualification ne choisit aucun exécutable depuis le répertoire de dépôt. Le cache doit rester immuable entre qualification et exécution de la commande affichée.
 
