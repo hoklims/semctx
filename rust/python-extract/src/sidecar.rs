@@ -455,6 +455,10 @@ fn sidecar_rows(
         &json!([]),
     )?;
 
+    let file_has_workspace = selection == Selection::SetupPolyglot;
+    #[cfg(all(feature = "pyproject-root-experiment", feature = "pinned-lezer"))]
+    let file_has_workspace =
+        file_has_workspace || workspace_probe && sources.root_pyproject.is_some();
     let mut source_inputs = sources.typescript_sources;
     for file in &graph_input.files {
         let path = file.rel_path.as_ref();
@@ -466,8 +470,7 @@ fn sidecar_rows(
             "python",
             &[path],
             &digest_canonical(&source)?,
-            selection == Selection::SetupPolyglot
-                || workspace_probe && sources.root_pyproject.is_some(),
+            file_has_workspace,
         )?;
         source_inputs.push(source);
         let data = facts["factsByPath"][path]
