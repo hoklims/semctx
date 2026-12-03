@@ -1,21 +1,28 @@
 use std::collections::BTreeSet;
 use std::ffi::OsString;
+#[cfg(unix)]
 use std::fs::{self, File};
+#[cfg(unix)]
 use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
 
+#[cfg(unix)]
 use rustix::fd::OwnedFd;
+#[cfg(unix)]
 use rustix::fs::{AtFlags, FileType, Mode, OFlags, Stat, fstat, open, openat, statat};
 use semctx_cli_args::parse_args;
 use serde_json::{Value, json};
 
+#[cfg(unix)]
 use crate::anchored_local_read::{open_nofollow_directory_chain, same_node, same_snapshot};
 use crate::index_read::{color_enabled, paint};
 
+#[cfg(unix)]
 const DIRECTORY: OFlags = OFlags::RDONLY
     .union(OFlags::DIRECTORY)
     .union(OFlags::NOFOLLOW)
     .union(OFlags::CLOEXEC);
+#[cfg(unix)]
 const FILE: OFlags = OFlags::RDONLY
     .union(OFlags::NOFOLLOW)
     .union(OFlags::NONBLOCK)
@@ -48,7 +55,9 @@ impl Outcome {
 }
 
 enum StoreError {
+    #[cfg(unix)]
     MissingRoot,
+    #[cfg(unix)]
     Linked(&'static str, PathBuf),
     Corrupted(PathBuf),
     Changed(PathBuf),
@@ -61,14 +70,36 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
         .map(|arg| arg.to_str())
         .collect::<Option<Vec<_>>>()?;
     let parsed = parse_args(&utf8);
-    if !parsed.duplicate_flags().is_empty()
-        || parsed
-            .flags()
-            .iter()
-            .any(|(name, _)| !matches!(*name, "json" | "root"))
+    #[cfg(windows)]
+    if !parsed.flag_bool("windows-feedback-preview")
+        || !parsed.flag_bool("json")
+        || !matches!(
+            parsed.positionals(),
+            ["feedback", "list"] | ["feedback", "show", ..]
+        )
     {
         return None;
     }
+    if !parsed.duplicate_flags().is_empty()
+        || parsed.flags().iter().any(|(name, _)| {
+            !(matches!(*name, "json" | "root")
+                || cfg!(windows) && *name == "windows-feedback-preview")
+        })
+    {
+        return None;
+    }
+    #[cfg(windows)]
+    let root = {
+        let supplied = Path::new(parsed.flag_string("root")?);
+        if !supplied.is_absolute() || !crate::readiness::ordinary_path(supplied) {
+            return None;
+        }
+        let root: PathBuf = supplied.components().collect();
+        if supplied.as_os_str() != root.as_os_str() {
+            return None;
+        }
+        root
+    };
     let json_output = parsed.flags().iter().any(|(flag, _)| *flag == "json");
     let (id, remove) = match parsed.positionals() {
         ["feedback", "list"] => (None, false),
@@ -82,6 +113,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
         }
         _ => return None,
     };
+    #[cfg(unix)]
     let (root, cwd) = match parsed.flag_string("root") {
         Some(root)
             if Path::new(root).is_absolute()
@@ -98,14 +130,20 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
         }
         _ => return None,
     };
-    let records = match read_records(&root, cwd.as_ref()) {
+    #[cfg(unix)]
+    let records = read_records(&root, cwd.as_ref());
+    #[cfg(windows)]
+    let records = read_windows_records(&root);
+    let records = match records {
         Ok(records) => records,
+        #[cfg(unix)]
         Err(StoreError::MissingRoot) => {
             return Some(Outcome::failure(
                 "[STORE_ERROR] repository root does not exist",
                 None,
             ));
         }
+        #[cfg(unix)]
         Err(StoreError::Linked(label, path)) => {
             return Some(Outcome::failure(
                 format!("[STORE_ERROR] {label} must not be a symlink"),
@@ -152,6 +190,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
     Some(Outcome::success(stdout))
 }
 
+#[cfg(unix)]
 fn locate_current_dir(
     current: &Path,
     path: impl FnOnce() -> io::Result<PathBuf>,
@@ -160,6 +199,7 @@ fn locate_current_dir(
     Ok((path()?, directory))
 }
 
+#[cfg(unix)]
 fn read_records(root: &Path, cwd: Option<&OwnedFd>) -> Result<Vec<Value>, StoreError> {
     let anchor = StoreAnchor::capture(root, cwd)?;
     let Some(opened) = anchor.entry else {
@@ -185,9 +225,31 @@ fn read_records(root: &Path, cwd: Option<&OwnedFd>) -> Result<Vec<Value>, StoreE
         return Err(StoreError::Unsupported);
     }
     anchor.require_current(root, cwd, Some(&file))?;
-    let source = String::from_utf8_lossy(&bytes);
-    let parsed = parse_store(&source, &path)?;
-    let records = records(&parsed).ok_or(StoreError::Corrupted(path))?;
+    decode_records(&bytes, &path)
+}
+
+#[cfg(windows)]
+fn read_windows_records(root: &Path) -> Result<Vec<Value>, StoreError> {
+    use crate::anchored_local_read::windows::{Refusal, read_bounded};
+
+    let path = root.join(".semctx").join("feedback").join("records.json");
+    match read_bounded(
+        root,
+        &[".semctx", "feedback"],
+        "records.json",
+        MAX_STORE_BYTES,
+    ) {
+        Ok(Some(bytes)) => decode_records(&bytes, &path),
+        Ok(None) => Ok(Vec::new()),
+        Err(Refusal::Changed) => Err(StoreError::Changed(path)),
+        Err(_) => Err(StoreError::Unsupported),
+    }
+}
+
+fn decode_records(bytes: &[u8], path: &Path) -> Result<Vec<Value>, StoreError> {
+    let source = String::from_utf8_lossy(bytes);
+    let parsed = parse_store(&source, path)?;
+    let records = records(&parsed).ok_or_else(|| StoreError::Corrupted(path.to_owned()))?;
     if records.iter().any(|record| {
         [
             &record["finding"]["index"],
@@ -221,12 +283,14 @@ fn parse_store(source: &str, path: &Path) -> Result<Value, StoreError> {
     })
 }
 
+#[cfg(unix)]
 struct StoreAnchor {
     physical: PathBuf,
     directories: Vec<OwnedFd>,
     entry: Option<Stat>,
 }
 
+#[cfg(unix)]
 impl StoreAnchor {
     fn capture(root: &Path, cwd: Option<&OwnedFd>) -> Result<Self, StoreError> {
         let physical = fs::canonicalize(root).map_err(|error| {
@@ -327,6 +391,7 @@ impl StoreAnchor {
     }
 }
 
+#[cfg(unix)]
 fn lookup_entry(
     directory: &OwnedFd,
     name: &str,

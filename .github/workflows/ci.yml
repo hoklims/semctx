@@ -620,7 +620,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        preview: [rust-markdown, legacy-typescript, plugin-status, mcp-reconcile, mcp-handoff-boundary, python-workspace]
+        preview: [rust-markdown, legacy-typescript, plugin-status, mcp-reconcile, mcp-handoff-boundary, python-workspace, feedback-read]
     defaults:
       run:
         shell: bash
@@ -742,6 +742,13 @@ jobs:
           printf '%s\n' '{"private":true,"scripts":{"npm-cli-path":"node -p process.env.npm_execpath"}}' > "$npm_probe/package.json"
           npm_cli=$(npm --prefix "$npm_probe" run --silent npm-cli-path)
           bun scripts/prove-windows-python-first-record.ts --workspace --npm-installed "$npm_cli"
+      - name: Compare the private Windows feedback reader
+        if: matrix.preview == 'feedback-read'
+        run: |
+          set -euo pipefail
+          test "$RUNNER_OS/$RUNNER_ARCH" = Windows/X64
+          test "$(bun --version)" = 1.4.3
+          cargo test --locked --manifest-path rust/app/Cargo.toml --features native-only --test feedback_read_windows -- --nocapture
 
   native-selector-archives:
     if: github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'native-preview-smoke')
