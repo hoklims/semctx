@@ -157,6 +157,7 @@ def main(*, windows_offline_proxy=None):
     parser = argparse.ArgumentParser()
     parser.add_argument("--codex", required=True, type=Path)
     parser.add_argument("--node", required=True, type=Path)
+    parser.add_argument("--embedded-manifest", action="store_true")
     parser.add_argument("--windows-git", type=Path)
     parser.add_argument("--windows-mode", choices=("github-runner", "offline-guest"))
     parser.add_argument("--installed-native-package", required=True, type=Path)
@@ -168,6 +169,7 @@ def main(*, windows_offline_proxy=None):
     options = parser.parse_args()
     host_platform = platform.system()
     linux = host_platform == "Linux"
+    assert not options.embedded_manifest or linux, "embedded manifest witness requires Linux ARM64"
     windows = host_platform == "Windows"
     if windows:
         assert platform.machine().lower() in {"amd64", "x86_64"}
@@ -331,10 +333,21 @@ def main(*, windows_offline_proxy=None):
     shutil.copytree(legacy_market, native_market)
     node_version = run(node, native_home, "--version").decode().strip()
     git_version = run(git, native_home, "--version").decode().strip()
-    fragment = json.loads(run(node, native_home, str(installed / "semctx-mcp-config.mjs"), "codex"))
-    command = fragment["mcpServers"]["semctx"]["command"]
-    assert Path(command).resolve(strict=True) == native.resolve(strict=True) if windows else command == str(native)
-    write_json(native_market / PLUGIN_ROOT / ".mcp.json", fragment)
+    plugin_dir = native_market / PLUGIN_ROOT
+    if options.embedded_manifest:
+        manifest = plugin_dir / ".mcp.json"
+        fragment = json.loads(manifest.read_text(encoding="utf-8"))
+        transport = fragment["mcpServers"]["semctx"]
+        transport["command"] = "./dist/semctx-mcp"
+        transport["args"] = []
+        write_json(manifest, fragment)
+        source_binary = plugin_dir / "dist/semctx-mcp"
+        shutil.copy2(native, source_binary)
+    else:
+        fragment = json.loads(run(node, native_home, str(installed / "semctx-mcp-config.mjs"), "codex"))
+        command = fragment["mcpServers"]["semctx"]["command"]
+        assert Path(command).resolve(strict=True) == native.resolve(strict=True) if windows else command == str(native)
+        write_json(native_market / PLUGIN_ROOT / ".mcp.json", fragment)
 
     def same_path(observed, expected):
         if windows:
@@ -380,8 +393,18 @@ def main(*, windows_offline_proxy=None):
     assert legacy[:3] == candidate[:3]
     assert legacy[3]["command"] == "bun" and legacy[3]["args"] == ["./dist/semctx-mcp.js"]
     assert Path(legacy[3]["cwd"]).resolve() == legacy[4]
-    assert same_path(candidate[3]["command"], native) and not candidate[3]["args"]
-    assert same_path(candidate[3]["cwd"], installed)
+    if options.embedded_manifest:
+        assert candidate[3]["command"] == "./dist/semctx-mcp" and not candidate[3]["args"]
+        assert Path(candidate[3]["cwd"]).resolve() == candidate[4]
+        cached_binary = candidate[4] / "dist/semctx-mcp"
+        assert not cached_binary.samefile(source_binary)
+        assert digest(cached_binary) == digest(native) == digest(source_binary)
+        assert (candidate[4] / ".mcp.json").read_bytes() == (plugin_dir / ".mcp.json").read_bytes()
+        source_binary.chmod((source_binary.stat().st_mode & 0o777) & ~0o111)
+        native = cached_binary
+    else:
+        assert same_path(candidate[3]["command"], native) and not candidate[3]["args"]
+        assert same_path(candidate[3]["cwd"], installed)
 
     fixture = out / "configured-sql"
     fixture.mkdir()
@@ -452,6 +475,24 @@ def main(*, windows_offline_proxy=None):
     assert baseline["version"] == 3 and baseline["verdict"] == "PASS"
     indexed, indexed_tool_names = compare_status("FRESH", [])
     assert indexed_tool_names == tool_names
+    if options.embedded_manifest:
+        assert len(tool_names) == 26
+        before = snapshot()
+        mode = native.stat().st_mode & 0o777
+        native.chmod(mode & ~0o111)
+        try:
+            denied = rpc(sandbox + [str(host), "app-server", "--stdio"], out, environment(native_home), [
+                {"id": 1, "method": "initialize", "params": {"clientInfo": {"name": "cache-denial", "version": "1"}}},
+                {"method": "initialized"},
+                {"id": 2, "method": "mcpServerStatus/list", "params": {}},
+            ])[2]
+        finally:
+            native.chmod(mode)
+        assert denied["nextCursor"] is None
+        assert [row["name"] for row in denied["data"]] == ["semctx"]
+        assert denied["data"][0]["serverInfo"] is None and not denied["data"][0]["tools"]
+        assert snapshot() == before
+
     recorded_files = snapshot()
     indexes = {path: recorded_files[path] for path in (
         ".git/index", ".semctx/semctx.db", ".semctx/verification-state.json"
@@ -466,7 +507,10 @@ def main(*, windows_offline_proxy=None):
         "nodeVersion": node_version,
         "gitVersion": git_version,
         "marketplaceSourceCommit": options.source_commit,
-        "marketplaceMode": "local-installed-preview-config-override",
+        "marketplaceMode": ("embedded-native-private-manifest" if options.embedded_manifest
+                            else "local-installed-preview-config-override"),
+        **({"cachedManifestTransport": candidate[3], "cacheDenial": denied,
+            "sourceExecutableDeniedDuringRpc": True} if options.embedded_manifest else {}),
         "plugin": candidate[0],
         "installedInventory": candidate[1],
         "legacyTransport": {"command": legacy[3]["command"], "args": legacy[3]["args"]},

@@ -1327,6 +1327,10 @@ jobs:
             --codex "$scratch/codex/package/vendor/aarch64-unknown-linux-musl/bin/codex" \
             "${common[@]}" --out "$scratch/codex-proof"
           cp "$scratch/codex-proof/receipt.json" /output/codex.json
+          python3 /input/codex-installed-native-witness.py \
+            --codex "$scratch/codex/package/vendor/aarch64-unknown-linux-musl/bin/codex" \
+            "${common[@]}" --embedded-manifest --out "$scratch/codex-manifest-proof"
+          cp "$scratch/codex-manifest-proof/receipt.json" /output/codex-manifest.json
           python3 /input/claude-installed-native-witness.py \
             --claude "$scratch/claude/package/claude" --reference-bun "$scratch/reference/package/bin/bun" \
             "${common[@]}" --out "$scratch/claude-proof"
