@@ -6,5 +6,5 @@ rust-version = "1.95"
 publish = false
 
 [dependencies]
-serde_json = { version = "=1.0.151", features = ["preserve_order"] }
+serde_json = { version = "=1.0.151", features = ["preserve_order", "raw_value"] }
 url = "2"

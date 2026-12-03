@@ -2,9 +2,9 @@ use serde_json::Value;
 
 pub(super) const VERSION: &str = "io.modelcontextprotocol/protocolVersion";
 pub(super) const CAPABILITIES: &str = "io.modelcontextprotocol/clientCapabilities";
-const CLIENT: &str = "io.modelcontextprotocol/clientInfo";
-const LEVEL: &str = "io.modelcontextprotocol/logLevel";
-const LEVELS: &[&str] = &[
+pub(super) const CLIENT: &str = "io.modelcontextprotocol/clientInfo";
+pub(super) const LEVEL: &str = "io.modelcontextprotocol/logLevel";
+pub(super) const LEVELS: &[&str] = &[
     "debug",
     "info",
     "notice",

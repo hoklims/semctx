@@ -1,5 +1,6 @@
 mod cancellable;
 mod envelope;
+mod raw_refusal;
 mod resources;
 mod subscriptions;
 
@@ -36,6 +37,20 @@ pub use cancellable::{Cancellation, serve_cancellable, serve_cancellable_recover
 pub struct RecoveredToolCall<R> {
     pub envelope: Value,
     pub arguments: R,
+}
+
+enum Reply<'a> {
+    Value(Value),
+    RawMetadata(raw_refusal::MetadataReply<'a>),
+    UnknownTool {
+        id: Value,
+        name: &'a serde_json::value::RawValue,
+    },
+}
+
+enum Admission<R> {
+    Decoded,
+    Recovered(R),
 }
 
 enum Submission {
@@ -98,7 +113,7 @@ fn serve_messages<R>(
     catalogue: &[Value],
     calls: &mut impl ToolCalls<R>,
     recover: impl Fn(&[u8]) -> Option<RecoveredToolCall<R>>,
-    mut send: impl FnMut(&Value) -> io::Result<()>,
+    mut send: impl FnMut(&Reply<'_>) -> io::Result<()>,
 ) -> io::Result<()> {
     let mut era = Era::Opening;
     let mut subscriptions = subscriptions::Subscriptions::default();
@@ -127,19 +142,25 @@ fn serve_messages<R>(
                 identity,
                 catalogue,
                 calls,
-                None,
+                Admission::Decoded,
             ),
-            Err(_) => recover(&frame).and_then(|call| {
-                dispatch(
-                    &mut era,
-                    &mut subscriptions,
-                    &call.envelope,
-                    identity,
-                    catalogue,
-                    calls,
-                    Some(call.arguments),
-                )
-            }),
+            Err(_) => {
+                if let Some(reply) = raw_refusal::recover(&frame, catalogue, &mut era) {
+                    reply
+                } else {
+                    recover(&frame).and_then(|call| {
+                        dispatch(
+                            &mut era,
+                            &mut subscriptions,
+                            &call.envelope,
+                            identity,
+                            catalogue,
+                            calls,
+                            Admission::Recovered(call.arguments),
+                        )
+                    })
+                }
+            }
         };
         if let Some(reply) = reply {
             send(&reply)?;
@@ -148,22 +169,38 @@ fn serve_messages<R>(
     }
 }
 
-fn write_reply(mut output: impl Write, reply: &Value) -> io::Result<()> {
-    serde_json::to_writer(&mut output, reply)?;
+fn write_reply(mut output: impl Write, reply: &Reply<'_>) -> io::Result<()> {
+    match reply {
+        Reply::Value(value) => serde_json::to_writer(&mut output, value)?,
+        Reply::RawMetadata(reply) => {
+            let mut buffer = io::BufWriter::with_capacity(8 * 1024, &mut output);
+            raw_refusal::write_metadata_error(&mut buffer, reply)?;
+            buffer.flush()?;
+        }
+        Reply::UnknownTool { id, name } => {
+            let mut buffer = io::BufWriter::with_capacity(8 * 1024, &mut output);
+            raw_refusal::write_unknown_tool(&mut buffer, id, name)?;
+            buffer.flush()?;
+        }
+    }
     output.write_all(b"\n")?;
     output.flush()
 }
 
-fn dispatch<R>(
+fn dispatch<'a, R>(
     era: &mut Era,
     subscriptions: &mut subscriptions::Subscriptions,
     message: &Value,
     identity: &Value,
     catalogue: &[Value],
     calls: &mut impl ToolCalls<R>,
-    recovered: Option<R>,
-) -> Option<Value> {
-    let method = message["method"].as_str()?;
+    admission: Admission<R>,
+) -> Option<Reply<'a>> {
+    let recovered = match admission {
+        Admission::Decoded => None,
+        Admission::Recovered(arguments) => Some(arguments),
+    };
+    let method = Some(message["method"].as_str()?);
     let id = message.get("id").map(normalize_request_id);
     if message["jsonrpc"] != "2.0"
         || matches!(id, Some(None))
@@ -193,7 +230,7 @@ fn dispatch<R>(
     let claims_modern = envelope.claims_modern();
     let issue = envelope.initial_issue();
     if matches!(era, Era::Opening | Era::Probe) {
-        if claims_modern && (method != "initialize" || issue.is_none()) {
+        if claims_modern && (method != Some("initialize") || issue.is_none()) {
             if let Some((key, problem)) = issue.as_ref() {
                 return id.map(|id| {
                     error(
@@ -207,7 +244,7 @@ fn dispatch<R>(
             if envelope.version() != Some(MODERN_VERSION) {
                 return id.map(|id| unsupported_version(id, envelope.version()));
             }
-            *era = if method == "server/discover" || (*era == Era::Probe && id.is_none()) {
+            *era = if method == Some("server/discover") || (*era == Era::Probe && id.is_none()) {
                 Era::Probe
             } else {
                 Era::Modern
@@ -217,7 +254,7 @@ fn dispatch<R>(
         }
     }
     let modern = *era != Era::Legacy;
-    if method == "notifications/cancelled" && id.is_none() {
+    if method == Some("notifications/cancelled") && id.is_none() {
         if let Some(request_id) = normalize_request_id(&params["requestId"])
             && !(modern && subscriptions.cancel(&request_id))
             && params.get("reason").is_none_or(Value::is_string)
@@ -227,6 +264,9 @@ fn dispatch<R>(
         return None;
     }
     let id = id?;
+    let Some(method) = method else {
+        return Some(error(id, -32601, "Method not found", None));
+    };
     if modern && method == "subscriptions/listen" {
         if !claims_modern {
             return Some(error(
@@ -247,7 +287,9 @@ fn dispatch<R>(
         if envelope.version() != Some(MODERN_VERSION) {
             return Some(unsupported_version(id, envelope.version()));
         }
-        return Some(subscriptions.listen(id, &params["notifications"]));
+        return Some(Reply::Value(
+            subscriptions.listen(id, &params["notifications"]),
+        ));
     }
     if modern && method == "initialize" && (!claims_modern || issue.is_some()) {
         return params["protocolVersion"]
@@ -404,7 +446,7 @@ fn tool_reply(
     identity: &Value,
     name: &str,
     result: Option<Value>,
-) -> Value {
+) -> Reply<'static> {
     match result {
         Some(result) => result_reply(id, modern, "tools/call", identity, result),
         None => error(id, -32602, format!("Tool {name} not found"), None),
@@ -417,7 +459,7 @@ fn result_reply(
     method: &str,
     identity: &Value,
     mut result: Value,
-) -> Value {
+) -> Reply<'static> {
     if modern {
         let Some(result) = result.as_object_mut() else {
             return error(id, -32603, "Internal error", None);
@@ -435,7 +477,7 @@ fn result_reply(
         }
         result.insert("_meta".into(), json!({SERVER_INFO:identity}));
     }
-    json!({"result":result,"jsonrpc":"2.0","id":id})
+    Reply::Value(json!({"result":result,"jsonrpc":"2.0","id":id}))
 }
 
 fn initialization_issues(params: &Value) -> Option<String> {
@@ -465,7 +507,7 @@ fn initialization_issues(params: &Value) -> Option<String> {
     (!issues.is_empty()).then(|| format_issues(issues))
 }
 
-fn unsupported_version(id: &Value, requested: Option<&str>) -> Value {
+fn unsupported_version(id: &Value, requested: Option<&str>) -> Reply<'static> {
     let requested = requested.unwrap_or("unknown");
     error(
         id,
@@ -505,14 +547,22 @@ fn type_message(expected: &str, actual: Option<&Value>) -> String {
 }
 
 fn type_issue(path: &[&str], expected: &str, actual: Option<&Value>) -> Value {
-    json!({"expected":expected,"code":"invalid_type","path":path,"message":type_message(expected,actual)})
+    type_issue_for_kind(path, expected, value_type(actual))
+}
+
+fn type_issue_for_kind(path: &[&str], expected: &str, kind: &str) -> Value {
+    json!({"expected":expected,"code":"invalid_type","path":path,"message":format!("Invalid input: expected {expected}, received {kind}")})
 }
 
 fn format_issues(issues: Vec<Value>) -> String {
     serde_json::to_string_pretty(&issues).unwrap_or_default()
 }
 
-fn error(id: &Value, code: i32, message: impl Into<String>, data: Option<Value>) -> Value {
+fn error(id: &Value, code: i32, message: impl Into<String>, data: Option<Value>) -> Reply<'static> {
+    Reply::Value(error_value(id, code, message, data))
+}
+
+fn error_value(id: &Value, code: i32, message: impl Into<String>, data: Option<Value>) -> Value {
     let mut error = json!({"code":code,"message":message.into()});
     if let Some(data) = data {
         error["data"] = data;

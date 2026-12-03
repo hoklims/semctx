@@ -17,7 +17,7 @@ pub(super) struct Subscriptions {
 impl Subscriptions {
     pub(super) fn listen(&mut self, id: &Value, request: &Value) -> Value {
         if self.active.len() >= MAX_SUBSCRIPTIONS {
-            return super::error(id, -32603, "Subscription limit reached", None);
+            return super::error_value(id, -32603, "Subscription limit reached", None);
         }
         let Some(filter) = request.as_object().filter(|filter| {
             CHANGE_FILTERS
@@ -28,7 +28,7 @@ impl Subscriptions {
                         .is_some_and(|uris| uris.iter().all(Value::is_string))
                 })
         }) else {
-            return super::error(
+            return super::error_value(
                 id,
                 -32602,
                 "Invalid params: 'notifications' is required and must be a valid SubscriptionFilter",

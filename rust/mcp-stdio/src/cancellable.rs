@@ -6,7 +6,9 @@ use std::thread;
 
 use serde_json::{Value, json};
 
-use crate::{RecoveredToolCall, Submission, ToolCalls, serve_messages, tool_reply, write_reply};
+use crate::{
+    RecoveredToolCall, Reply, Submission, ToolCalls, serve_messages, tool_reply, write_reply,
+};
 
 const MAX_WAITING_CALLS: usize = 4;
 
@@ -123,7 +125,7 @@ pub fn serve_cancellable_recovering<R: Send>(
     let identity = json!({"name":"semctx","version":version});
     let output = Mutex::new(output);
     let pending = Pending::default();
-    let send = |reply: &Value| {
+    let send = |reply: &Reply<'_>| {
         let mut out = output
             .lock()
             .map_err(|_| io::Error::other("tool output lock poisoned"))?;
