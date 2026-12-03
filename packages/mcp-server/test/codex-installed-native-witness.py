@@ -38,10 +38,12 @@ def digest(path):
 
 
 def rpc(command, cwd, env, messages):
-    with tempfile.TemporaryFile(dir=env["TMPDIR"]) as diagnostics, subprocess.Popen(
-        command, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-        stderr=diagnostics, start_new_session=True,
-    ) as process:
+    windows = os.name == "nt"
+    with tempfile.TemporaryFile(dir=env["TMPDIR"]) as diagnostics:
+        process = subprocess.Popen(
+            command, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=diagnostics, start_new_session=not windows,
+        )
         responses = queue.Queue(128)
 
         def read():
@@ -57,7 +59,8 @@ def rpc(command, cwd, env, messages):
                 except queue.Full:
                     pass
 
-        threading.Thread(target=read, daemon=True).start()
+        reader = threading.Thread(target=read, daemon=True)
+        reader.start()
         results = {}
         deadline = time.monotonic() + TIMEOUT
         try:
@@ -85,12 +88,43 @@ def rpc(command, cwd, env, messages):
             print(diagnostics.read(MAX_LINE).decode(errors="replace"), file=sys.stderr)
             raise
         finally:
-            process.stdin.close()
             try:
-                process.wait(timeout=3)
-            except subprocess.TimeoutExpired:
-                os.killpg(process.pid, signal.SIGKILL)
-                process.wait(timeout=3)
+                process.stdin.close()
+            except BrokenPipeError:
+                pass
+            try:
+                try:
+                    process.wait(timeout=3)
+                except subprocess.TimeoutExpired as error:
+                    if not windows:
+                        os.killpg(process.pid, signal.SIGKILL)
+                        process.wait(timeout=3)
+                    else:
+                        taskkill = Path(env["SystemRoot"]) / "System32/taskkill.exe"
+                        cleanup_diagnostics = "RPC root exited before its tree could be enumerated"
+                        tree_terminated = False
+                        try:
+                            if process.poll() is None:
+                                result = subprocess.run(
+                                    [str(taskkill), "/PID", str(process.pid), "/T", "/F"],
+                                    env=env, capture_output=True, timeout=5,
+                                )
+                                cleanup_diagnostics = (result.stdout + result.stderr).decode(errors="replace").strip()
+                                tree_terminated = result.returncode == 0
+                        except (OSError, subprocess.TimeoutExpired) as cleanup_error:
+                            cleanup_diagnostics = str(cleanup_error)
+                        finally:
+                            if process.poll() is None:
+                                process.kill()
+                            process.wait(timeout=3)
+                        if not tree_terminated:
+                            raise RuntimeError(f"Could not terminate the Windows RPC process tree: {cleanup_diagnostics}") from error
+            finally:
+                reader.join(timeout=1)
+                if not reader.is_alive():
+                    process.stdout.close()
+                elif windows and sys.exc_info()[0] is None:
+                    raise RuntimeError("Windows RPC stdout remained open after the root process exited")
 
 
 def main():
@@ -99,6 +133,8 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--codex", required=True, type=Path)
     parser.add_argument("--node", required=True, type=Path)
+    parser.add_argument("--windows-git", type=Path)
+    parser.add_argument("--windows-mode", choices=("github-runner", "offline-guest"))
     parser.add_argument("--installed-native-package", required=True, type=Path)
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--repository", type=Path)
@@ -108,23 +144,49 @@ def main():
     options = parser.parse_args()
     host_platform = platform.system()
     linux = host_platform == "Linux"
+    windows = host_platform == "Windows"
+    if windows:
+        assert platform.machine().lower() in {"amd64", "x86_64"}
+        assert options.marketplace_archive is not None
+        assert options.windows_git is not None
+        system_root = Path(os.environ["SystemRoot"]).resolve(strict=True)
+        assert options.windows_mode is not None
+        if options.windows_mode == "offline-guest":
+            powershell = system_root / "System32/WindowsPowerShell/v1.0/powershell.exe"
+            active_adapters = subprocess.check_output(
+                [str(powershell), "-NoProfile", "-NonInteractive", "-Command",
+                 "$ErrorActionPreference = 'Stop'; "
+                 "@(Get-NetIPInterface | Where-Object { $_.ConnectionState -eq 'Connected' "
+                 "-and $_.InterfaceIndex -ne 1 }).Count"],
+                text=True, timeout=TIMEOUT,
+            ).strip()
+            assert active_adapters == "0", "run in an isolated Windows guest without a connected network adapter"
+        platform_name = "win32-x64"
+    else:
+        assert options.windows_git is None and options.windows_mode is None
     if linux:
         assert platform.machine() == "aarch64"
         assert {entry.name for entry in Path("/sys/class/net").iterdir()} == {"lo"}
         assert options.marketplace_archive is not None
         platform_name = "linux-arm64"
-    else:
+    elif not windows:
         assert host_platform == "Darwin" and platform.machine() == "arm64"
         assert options.repository is not None
         platform_name = "darwin-arm64"
-    assert shutil.which("bun", path=PATH) is None
+    assert windows or shutil.which("bun", path=PATH) is None
     assert len(options.source_commit) == 40 and all(c in "0123456789abcdef" for c in options.source_commit)
     out = options.out.resolve()
-    temporary_root = Path("/tmp" if linux else "/private/tmp")
+    temporary_root = Path(tempfile.gettempdir()).resolve() if windows else Path("/tmp" if linux else "/private/tmp")
     assert out.is_relative_to(temporary_root) and out != temporary_root
     out.mkdir()
-    host = Path(shutil.copy2(options.codex.resolve(strict=True), out / "codex"))
-    node = Path(shutil.copy2(options.node.resolve(strict=True), out / "node"))
+    suffix = ".exe" if windows else ""
+    if windows:
+        host = options.codex.resolve(strict=True)
+        assert host.name.lower() == "codex.exe"
+        node = options.node.resolve(strict=True)
+    else:
+        host = Path(shutil.copy2(options.codex.resolve(strict=True), out / "codex"))
+        node = Path(shutil.copy2(options.node.resolve(strict=True), out / "node"))
     installed = out / "native-package"
     package = options.installed_native_package.resolve(strict=True)
     package_entries = list(package.rglob("*"))
@@ -132,12 +194,12 @@ def main():
     package_manifest = json.loads((package / "package.json").read_text(encoding="utf-8"))
     assert package_manifest["name"] == f"semctx-native-preview-{platform_name}"
     assert package_manifest["private"] is True
-    assert sorted(str(path.relative_to(package)) for path in package_entries if path.is_file()) == sorted(
+    assert sorted(path.relative_to(package).as_posix() for path in package_entries if path.is_file()) == sorted(
         ["package.json", *package_manifest["files"]]
     )
     shutil.copytree(package, installed)
-    native = installed / "semctx-mcp"
-    assert digest(native) == digest(package / "semctx-mcp")
+    native = installed / f"semctx-mcp{suffix}"
+    assert digest(native) == digest(package / native.name)
     offline = (
         '(version 1)\n(allow default)\n(deny network*)\n(deny file-write*)\n'
         f'(allow file-write* (subpath {json.dumps(str(out))}))\n'
@@ -146,7 +208,11 @@ def main():
     sandbox = []
     git = Path("/usr/bin/git")
     path = PATH
-    if not linux:
+    if windows:
+        git = options.windows_git.resolve(strict=True)
+        assert git.is_file() and git.name.lower() == "git.exe"
+        path = str(git.parent)
+    elif not linux:
         policy = out / "offline.sb"
         policy.write_text(offline + '(deny file-read* (subpath "/Users"))\n', encoding="utf-8")
         sandbox = ["/usr/bin/sandbox-exec", "-f", str(policy)]
@@ -163,7 +229,18 @@ def main():
     assert shutil.which("bun", path=path) is None
 
     def environment(home):
-        return {"PATH": path, "HOME": str(home), "CODEX_HOME": str(home), "TMPDIR": str(temporary)}
+        result = {"PATH": path, "HOME": str(home), "CODEX_HOME": str(home), "TMPDIR": str(temporary)}
+        if windows:
+            result.update({
+                "SystemRoot": str(system_root), "WINDIR": str(system_root),
+                "ComSpec": str(system_root / "System32/cmd.exe"), "PATHEXT": ".EXE",
+                "USERPROFILE": str(home), "APPDATA": str(home / "appdata"),
+                "LOCALAPPDATA": str(home / "localappdata"),
+                "TEMP": str(temporary), "TMP": str(temporary), "NoDefaultCurrentDirectoryInExePath": "1",
+                "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "NUL",
+                "SEMCTX_FIXTURE_CODEX_API_KEY": "semctx-synthetic-unused-key",
+            })
+        return result
 
     def run(program, home, *args):
         try:
@@ -178,11 +255,26 @@ def main():
     native_home = out / "native-home"
     legacy_home.mkdir()
     native_home.mkdir()
+    if windows:
+        settings = (
+            'model_provider = "semctx_fixture"\n'
+            'chatgpt_base_url = "http://127.0.0.1:1/backend-api/"\n'
+            'cli_auth_credentials_store = "ephemeral"\n'
+            'check_for_update_on_startup = false\n'
+            '[analytics]\nenabled = false\n'
+            '[feedback]\nenabled = false\n'
+            '[otel]\nexporter = "none"\ntrace_exporter = "none"\nmetrics_exporter = "none"\n'
+            '[model_providers.semctx_fixture]\nname = "Semctx offline model fixture"\n'
+            'base_url = "http://127.0.0.1:1/v1"\nwire_api = "responses"\n'
+            'env_key = "SEMCTX_FIXTURE_CODEX_API_KEY"\n'
+        )
+        for home in (legacy_home, native_home):
+            (home / "config.toml").write_text(settings, encoding="utf-8")
     legacy_market = out / "legacy-marketplace"
     legacy_market.mkdir()
     archive = out / "marketplace.tar"
     git_env = {**environment(legacy_home), "GIT_ALLOW_PROTOCOL": "", "GIT_NO_LAZY_FETCH": "1"}
-    if linux:
+    if linux or windows:
         archive = options.marketplace_archive.resolve(strict=True)
         with archive.open("rb") as source:
             archived_commit = subprocess.check_output(
@@ -213,23 +305,34 @@ def main():
     node_version = run(node, native_home, "--version").decode().strip()
     git_version = run(git, native_home, "--version").decode().strip()
     fragment = json.loads(run(node, native_home, str(installed / "semctx-mcp-config.mjs"), "codex"))
-    assert fragment["mcpServers"]["semctx"]["command"] == str(native)
+    command = fragment["mcpServers"]["semctx"]["command"]
+    assert Path(command).resolve(strict=True) == native.resolve(strict=True) if windows else command == str(native)
     write_json(native_market / PLUGIN_ROOT / ".mcp.json", fragment)
+
+    def same_path(observed, expected):
+        if windows:
+            return Path(observed).resolve(strict=True) == Path(expected).resolve(strict=True)
+        return observed == str(expected)
 
     def install(home, marketplace):
         added = json.loads(run(host, home, "plugin", "marketplace", "add", str(marketplace), "--json"))
-        assert added == {"marketplaceName": "semctx-stable", "installedRoot": str(marketplace), "alreadyAdded": False}
+        assert same_path(added.pop("installedRoot"), marketplace)
+        assert added == {"marketplaceName": "semctx-stable", "alreadyAdded": False}
         plugin = json.loads(run(host, home, "plugin", "add", PLUGIN, "--json"))
         assert plugin["pluginId"] == PLUGIN
-        cache = Path(plugin.pop("installedPath"))
+        cache = Path(plugin.pop("installedPath")).resolve(strict=True)
         assert cache.is_relative_to(home)
         assert cache.name == plugin["version"]
         inventory = json.loads(run(host, home, "plugin", "list", "--json"))
         assert len(inventory["installed"]) == 1 and not inventory["available"]
         entry = inventory["installed"][0]
         assert entry["installed"] and entry["enabled"]
-        assert entry.pop("source") == {"source": "local", "path": str(marketplace / PLUGIN_ROOT)}
-        assert entry.pop("marketplaceSource") == {"sourceType": "local", "source": str(marketplace)}
+        source = entry.pop("source")
+        assert same_path(source.pop("path"), marketplace / PLUGIN_ROOT)
+        assert source == {"source": "local"}
+        origin = entry.pop("marketplaceSource")
+        assert same_path(origin.pop("source"), marketplace)
+        assert origin == {"sourceType": "local"}
         servers = json.loads(run(host, home, "mcp", "list", "--json"))
         assert len(servers) == 1
         server = servers[0]
@@ -243,8 +346,8 @@ def main():
     assert legacy[:3] == candidate[:3]
     assert legacy[3]["command"] == "bun" and legacy[3]["args"] == ["./dist/semctx-mcp.js"]
     assert Path(legacy[3]["cwd"]).resolve() == legacy[4]
-    assert candidate[3]["command"] == str(native) and not candidate[3]["args"]
-    assert candidate[3]["cwd"] == str(installed)
+    assert same_path(candidate[3]["command"], native) and not candidate[3]["args"]
+    assert same_path(candidate[3]["cwd"], installed)
 
     fixture = out / "configured-sql"
     fixture.mkdir()
@@ -307,7 +410,7 @@ def main():
         return status, tool_names
 
     unsealed, tool_names = compare_status("UNSEALED", ["REPOSITORY_NOT_INDEXED"])
-    recorded = json.loads(run(installed / "semctx", native_home, "index", "--record", "--json",
+    recorded = json.loads(run(installed / f"semctx{suffix}", native_home, "index", "--record", "--json",
                               "--root", str(fixture)))
     assert recorded["verification"]["recorded"] is True
     assert recorded["verification"]["report"]["verdict"] == "PASS"
@@ -323,6 +426,9 @@ def main():
         "host": host_version,
         "codexSha256": digest(host),
         "platform": platform_name,
+        **({"executionMode": options.windows_mode,
+            "networkIsolation": "external-offline-guest" if options.windows_mode == "offline-guest"
+            else "network-accessible-runner"} if windows else {}),
         "nodeVersion": node_version,
         "gitVersion": git_version,
         "marketplaceSourceCommit": options.source_commit,
