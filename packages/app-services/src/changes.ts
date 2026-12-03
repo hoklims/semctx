@@ -78,7 +78,7 @@ function repositoryFacts(root: string): RepositoryFacts {
   }
 }
 
-export function openChange(root: string, command: OpenChangeCommand): ChangeContract {
+export function openChange(root: string, command: OpenChangeCommand, signal?: AbortSignal): ChangeContract {
   const id = normalizeChangeId(command.id);
   const contract = newChangeContract({
     id,
@@ -93,6 +93,7 @@ export function openChange(root: string, command: OpenChangeCommand): ChangeCont
     tags: command.tags ?? [],
     file: `.semctx/semantic/changes/${id}.sem`,
   });
+  signal?.throwIfAborted();
   ensureSemanticGitignore(root);
   writeChangeFile(root, contract);
   writeActiveChange(root, contract);

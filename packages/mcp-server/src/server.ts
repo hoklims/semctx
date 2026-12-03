@@ -283,7 +283,7 @@ export function createSemctxServer(
         draft: z.boolean().optional().describe("open as draft instead of active"),
       },
     },
-    (input) => ok(changeOpenTool(rootResolver.resolve(input.repositoryRoot), input)),
+    (input, ctx) => ok(changeOpenTool(rootResolver.resolve(input.repositoryRoot), input, ctx.mcpReq.signal)),
   );
 
   tools.registerTool(

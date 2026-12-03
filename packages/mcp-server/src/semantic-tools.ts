@@ -70,7 +70,7 @@ export interface ChangeOpenInput {
 }
 
 /** semctx_change_open: open an agent-authored change contract and set it active. */
-export function changeOpenTool(root: string, input: ChangeOpenInput): ChangeContract {
+export function changeOpenTool(root: string, input: ChangeOpenInput, signal?: AbortSignal): ChangeContract {
   return openChange(root, {
     id: input.id,
     statement: input.statement,
@@ -82,7 +82,7 @@ export function changeOpenTool(root: string, input: ChangeOpenInput): ChangeCont
     openUnknowns: input.unknowns ?? [],
     links: input.links ?? [],
     tags: input.tags ?? [],
-  });
+  }, signal);
 }
 
 export interface ChangeUpdateInput {
