@@ -232,7 +232,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<(String, Option<String>, i32)> {
         .flatten()
         .and_then(|anchor| {
             semctx_python_extract::with_workspace_extraction_reuse(|| {
-                observe_current_recorded_python_workspace_index(&anchor, &version).ok()
+                observe_profiled_python_workspace_index(&anchor, &version).ok()
             })
         });
     #[cfg(all(unix, feature = "python-workspace-unflagged-preview"))]
@@ -1310,14 +1310,76 @@ pub(crate) fn observe_recorded_python_workspace_index(
     anchor: &semctx_index_write::FirstIndexWorkspace,
     tool_version: &str,
 ) -> Result<RecordedPythonWorkspace, Failure> {
+    use semctx_verification_state_native::capture_baseline;
+
+    let baseline = capture_baseline(anchor.root_path())?;
+    observe_clean_python_workspace(
+        anchor,
+        tool_version,
+        &baseline,
+        PythonWorkspaceRecordTime::Indexed,
+    )
+    .map(|(workspace, _)| workspace)
+}
+
+#[cfg(all(unix, feature = "python-workspace-unflagged-preview"))]
+pub(crate) fn observe_profiled_python_workspace_index(
+    anchor: &semctx_index_write::FirstIndexWorkspace,
+    tool_version: &str,
+) -> Result<RecordedPythonWorkspace, Failure> {
+    let baseline = semctx_verification_state_native::capture_baseline(anchor.root_path())?;
+    observe_clean_python_workspace(
+        anchor,
+        tool_version,
+        &baseline,
+        PythonWorkspaceRecordTime::Verified,
+    )
+    .map(|(workspace, _)| workspace)
+    .or_else(|_| observe_recorded_dirty_python_workspace_index(anchor, tool_version))
+}
+
+#[cfg(all(
+    feature = "python-index-workspace-first-probe",
+    any(
+        unix,
+        all(
+            windows,
+            feature = "native-only",
+            feature = "python-index-windows-first-record-proof"
+        )
+    )
+))]
+#[derive(Clone, Copy)]
+pub(crate) enum PythonWorkspaceRecordTime {
+    Indexed,
+    #[cfg(all(unix, feature = "python-workspace-unflagged-preview"))]
+    Verified,
+}
+
+#[cfg(all(
+    feature = "python-index-workspace-first-probe",
+    any(
+        unix,
+        all(
+            windows,
+            feature = "native-only",
+            feature = "python-index-windows-first-record-proof"
+        )
+    )
+))]
+pub(crate) fn observe_clean_python_workspace(
+    anchor: &semctx_index_write::FirstIndexWorkspace,
+    tool_version: &str,
+    baseline: &semctx_verification_state_native::PriorBaseline,
+    clock: PythonWorkspaceRecordTime,
+) -> Result<(RecordedPythonWorkspace, Value), Failure> {
     use semctx_verification_state_native::{
-        capture_baseline, fingerprint_verification_source, verification_state_bytes,
+        fingerprint_verification_source, verification_state_bytes,
     };
 
     let root = anchor.root_path();
     #[cfg(unix)]
     anchor.current_workspace()?;
-    let baseline = capture_baseline(root)?;
     let (snapshot, indexed) = read_index(root)?;
     let (expected, observed) =
         super::index_python::reconstruct_workspace(root, &indexed.captured_at, tool_version)?;
@@ -1328,10 +1390,31 @@ pub(crate) fn observe_recorded_python_workspace_index(
     }
     let status = status_report(seal.clone())?;
     let head = git["headCommit"].as_str().ok_or("missing committed head")?;
-    let recorded_at = seal["indexedAt"].as_str().ok_or("missing index time")?;
+    let recorded_at = match clock {
+        PythonWorkspaceRecordTime::Indexed => seal["indexedAt"]
+            .as_str()
+            .ok_or("missing index time")?
+            .to_owned(),
+        #[cfg(all(unix, feature = "python-workspace-unflagged-preview"))]
+        PythonWorkspaceRecordTime::Verified => valid_baseline(baseline.bytes())?["recordedAt"]
+            .as_str()
+            .ok_or("missing verification time")?
+            .to_owned(),
+    };
+    #[cfg(all(unix, feature = "python-workspace-unflagged-preview"))]
+    let persisted = match clock {
+        PythonWorkspaceRecordTime::Indexed => None,
+        PythonWorkspaceRecordTime::Verified => Some(
+            crate::index_python::check_workspace_generation(root, &expected)?,
+        ),
+    };
+    #[cfg(all(unix, feature = "python-workspace-unflagged-preview"))]
+    let verified_rows = persisted.as_ref().unwrap_or(&expected.rows);
+    #[cfg(not(all(unix, feature = "python-workspace-unflagged-preview")))]
+    let verified_rows = &expected.rows;
     let verification = semctx_verify_diff::compute_verified_python_diff(
         &[],
-        &expected.rows,
+        verified_rows,
         &observed.configuration()?,
         &[],
     )?;
@@ -1351,16 +1434,25 @@ pub(crate) fn observe_recorded_python_workspace_index(
     if final_seal != seal || final_plane != plane {
         return Err("Python workspace index changed during capture".into());
     }
+    #[cfg(all(unix, feature = "python-workspace-unflagged-preview"))]
+    if let Some(persisted) = persisted
+        && crate::index_python::check_workspace_generation(root, &expected)? != persisted
+    {
+        return Err("clean Python workspace index changed during capture".into());
+    }
     baseline.revalidate(root)?;
     semctx_index_snapshot::checkpointed_database_path(root)
         .map_err(|error| format!("{error:?}"))?;
     #[cfg(unix)]
     anchor.current_workspace()?;
-    Ok(RecordedPythonWorkspace {
-        status,
-        plane,
-        verification,
-    })
+    Ok((
+        RecordedPythonWorkspace {
+            status,
+            plane,
+            verification,
+        },
+        git.clone(),
+    ))
 }
 
 #[cfg(all(unix, feature = "python-index-workspace-first-probe"))]

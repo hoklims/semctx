@@ -159,6 +159,8 @@ try {
   const nativeRecord = unflagged ? record : [...record, flag];
   const unflaggedReaders = process.env.SEMCTX_WITNESS_PYTHON_UNFLAGGED_READERS === "1";
   assert(!unflaggedReaders || unflagged);
+  const standaloneRecord = process.env.SEMCTX_WITNESS_PYTHON_UNFLAGGED_VERIFY_RECORD === "1";
+  assert(!standaloneRecord || unflaggedReaders);
   const readFlags = unflaggedReaders ? [] : [flag];
   const run = (args: string[], code: number) => observeSemctx([native, ...args], code);
   const expectRefusal = (args: string[], pattern: RegExp) => {
@@ -312,6 +314,28 @@ try {
     assert.deepEqual(effects(), referenceEffects);
   }
   if (!windows) {
+    if (standaloneRecord) {
+      for (const format of [[], ["--json"]]) {
+        const standalone = ["verify", "diff", "--record", ...format];
+        const beforeRecord = effects();
+        const actual = observeSemctx([native, ...standalone, "--root", root], 0, baseEnvironment, temporary);
+        const recordedState = readFileSync(state);
+        const recordedAt = z.object({ recordedAt: z.string() }).parse(JSON.parse(recordedState.toString())).recordedAt;
+        assert.match(recordedAt, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u);
+        assert.notEqual(recordedAt, capturedAt);
+        assert.deepEqual(effects().slice(0, 2), beforeRecord.slice(0, 2));
+        writeFileSync(state, beforeRecord[2]!);
+        assert.deepEqual(actual, observeSemctx([process.execPath, "--preload", clock, reference, ...standalone], 0,
+          { ...baseEnvironment, SEMCTX_FIXTURE_CAPTURED_AT: recordedAt }));
+        assert.deepEqual(effects(), [...beforeRecord.slice(0, 2), recordedState]);
+        for (const [command, code] of commands) {
+          const expected = observeSemctx([process.execPath, reference, ...command, "--json"], code);
+          assert.deepEqual(run([...command, "--json"], code), expected);
+          assert.deepEqual(effects(), [...beforeRecord.slice(0, 2), recordedState]);
+        }
+      }
+    }
+    const cleanIncumbent = readFileSync(state);
     {
       using userRows = new Database(database);
       userRows.run("INSERT INTO task_frames VALUES (?1, ?2, ?3, ?4)",
@@ -330,7 +354,7 @@ try {
     assert.notEqual(repeatedTimestamp, capturedAt);
     assert.deepEqual(repeatedRows.rows, originalRows.rows);
     writeFileSync(database, originalDatabase);
-    writeFileSync(state, nativeState);
+    writeFileSync(state, cleanIncumbent);
     const repeated = observeSemctx([process.execPath, "--preload", clock, reference, ...record], 0,
       { ...baseEnvironment, SEMCTX_FIXTURE_CAPTURED_AT: repeatedTimestamp });
     assert.deepEqual(recorded, repeated);

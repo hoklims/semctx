@@ -62,7 +62,9 @@ pub(super) fn verify_profiled_workspace(args: &semctx_cli_args::ParsedArgs<'_>) 
     if args.positionals() != ["verify", "diff"]
         || !args.duplicate_flags().is_empty()
         || args.flags().iter().any(|(name, value)| {
-            *name != "root" && (*name != "json" || *value != semctx_cli_args::FlagValue::Present)
+            *name != "root"
+                && (!matches!(*name, "json" | "record")
+                    || *value != semctx_cli_args::FlagValue::Present)
         })
     {
         return None;
@@ -74,21 +76,134 @@ pub(super) fn verify_profiled_workspace(args: &semctx_cli_args::ParsedArgs<'_>) 
     };
     let anchor = crate::index_python::profiled_workspace_anchor(root)?;
     let version = index_read::tool_version()?;
-    let observed = semctx_python_extract::with_workspace_extraction_reuse(|| {
-        index_read::observe_current_recorded_python_workspace_index(&anchor, &version).ok()
-    })?;
-    render(
-        observed.verification.report,
-        observed.verification.impacted_nodes,
-        if args.flag_bool("json") {
-            Format::Json
-        } else {
-            Format::Text
-        },
-        "block",
-        None,
-        "working tree",
+    let format = if args.flag_bool("json") {
+        Format::Json
+    } else {
+        Format::Text
+    };
+    semctx_python_extract::with_workspace_extraction_reuse(|| {
+        if args.flag_bool("record") {
+            return record_profiled_clean_workspace(
+                &anchor,
+                &version,
+                args.flag_bool("json"),
+                || Ok(()),
+            );
+        }
+        let observed =
+            index_read::observe_profiled_python_workspace_index(&anchor, &version).ok()?;
+        render(
+            observed.verification.report,
+            observed.verification.impacted_nodes,
+            format,
+            "block",
+            None,
+            "working tree",
+        )
+    })
+}
+
+#[cfg(all(unix, feature = "python-workspace-unflagged-preview"))]
+pub(crate) fn record_profiled_clean_workspace(
+    anchor: &semctx_index_write::FirstIndexWorkspace,
+    version: &str,
+    as_json: bool,
+    before_final_check: impl FnOnce() -> std::io::Result<()>,
+) -> Option<Outcome> {
+    use index_read::{PythonWorkspaceRecordTime, observe_clean_python_workspace};
+    use rustix::fs::{AtFlags, FileType, Mode, OFlags, fstat, openat, statat};
+    use semctx_verification_state_native::{capture_baseline, replace_baseline_if};
+    let root = anchor.root_path();
+    let prior = capture_baseline(root).ok()?;
+    let database = openat(
+        anchor.current_workspace().ok()?,
+        "semctx.db",
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
     )
+    .ok()?;
+    let database_stat = fstat(&database).ok()?;
+    if FileType::from_raw_mode(database_stat.st_mode) != FileType::RegularFile {
+        return None;
+    }
+    let stamp = |stat: &rustix::fs::Stat| {
+        (
+            stat.st_dev,
+            stat.st_ino,
+            stat.st_size,
+            stat.st_mtime,
+            stat.st_mtime_nsec,
+            stat.st_ctime,
+            stat.st_ctime_nsec,
+        )
+    };
+    let observe = || -> Result<_, Box<dyn std::error::Error>> {
+        let observation = observe_clean_python_workspace(
+            anchor,
+            version,
+            &prior,
+            PythonWorkspaceRecordTime::Verified,
+        )?;
+        let current = statat(
+            anchor.current_workspace()?,
+            "semctx.db",
+            AtFlags::SYMLINK_NOFOLLOW,
+        )?;
+        if stamp(&current) != stamp(&database_stat)
+            || stamp(&fstat(&database)?) != stamp(&database_stat)
+        {
+            return Err("Python workspace database changed while recording verification".into());
+        }
+        Ok(observation)
+    };
+    let (observed, git) = observe().ok()?;
+    let recorded_at = time::OffsetDateTime::now_utc()
+        .format(super::ISO_MILLISECONDS)
+        .ok()?;
+    let input = json!({
+        "before": git, "after": git, "analyzedSourceHash": git["analyzedSourceHash"],
+        "verdict": observed.verification.report["verdict"], "recordedAt": recorded_at,
+    });
+    let format = if as_json { Format::Json } else { Format::Text };
+    let recorded_line = matches!(format, Format::Text).then(|| {
+        index_read::paint(
+            &format!(
+                "recorded verification state -> {}",
+                root.join(".semctx/verification-state.json").display()
+            ),
+            2,
+            index_read::color_enabled(),
+        )
+    });
+    let outcome = render(
+        observed.verification.report.clone(),
+        observed.verification.impacted_nodes,
+        format,
+        "block",
+        recorded_line,
+        "working tree",
+    )?;
+    let result = replace_baseline_if(root, &prior, &input.to_string(), || {
+        before_final_check()?;
+        let (after, after_git) =
+            observe().map_err(|error| std::io::Error::other(error.to_string()))?;
+        if after_git != git
+            || after.status != observed.status
+            || after.plane != observed.plane
+            || after.verification.report != observed.verification.report
+            || after.verification.impacted_nodes != observed.verification.impacted_nodes
+        {
+            return Err(std::io::Error::other(
+                "Python workspace changed while recording verification",
+            ));
+        }
+        anchor.current_workspace()?;
+        Ok(())
+    });
+    match result {
+        Err(error) => Some(Outcome::WriteFailed(error)),
+        Ok(()) => Some(outcome),
+    }
 }
 
 #[cfg(all(windows, feature = "python-index-windows-first-record-proof"))]

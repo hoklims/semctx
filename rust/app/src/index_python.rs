@@ -70,7 +70,12 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
             _ => return Some(refuse("invalid Python workspace root")),
         };
         return Some(match anchor {
-            Ok(anchor) => index_and_record_workspace(&anchor, true, |_| Ok(())),
+            Ok(anchor) => index_and_record_workspace(
+                &anchor,
+                true,
+                crate::index_read::PythonWorkspaceRecordTime::Indexed,
+                |_| Ok(()),
+            ),
             Err(error) => refuse(&error.to_string()),
         });
     }
@@ -108,7 +113,14 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
         && workspace_manifest_present(root)
     {
         return Some(semctx_python_extract::with_workspace_extraction_reuse(
-            || index_and_record_workspace(&anchor, parsed.flag_bool("json"), |_| Ok(())),
+            || {
+                index_and_record_workspace(
+                    &anchor,
+                    parsed.flag_bool("json"),
+                    crate::index_read::PythonWorkspaceRecordTime::Verified,
+                    |_| Ok(()),
+                )
+            },
         ));
     }
     #[cfg(any(
@@ -220,6 +232,8 @@ fn index_and_record(anchor: &FirstIndexWorkspace, json: bool) -> i32 {
 fn index_and_record_workspace(
     anchor: &FirstIndexWorkspace,
     json: bool,
+    #[cfg_attr(windows, allow(unused_variables))]
+    record_time: crate::index_read::PythonWorkspaceRecordTime,
     revalidate_staged: impl FnOnce(&Path) -> Result<(), Box<dyn Error>>,
 ) -> i32 {
     let root = anchor.root_path();
@@ -235,7 +249,7 @@ fn index_and_record_workspace(
                 Err(error) => return refuse(&error.to_string()),
             };
             let rebuilt = if before.1.is_empty() {
-                rebuild_current_workspace_record(anchor, &before)
+                rebuild_current_workspace_record(anchor, &before, record_time)
             } else {
                 rebuild_dirty_workspace_record(anchor, &before)
             };
@@ -277,11 +291,13 @@ fn index_and_record_workspace(
 fn rebuild_current_workspace_record(
     anchor: &FirstIndexWorkspace,
     before: &(Value, Vec<u8>),
+    clock: crate::index_read::PythonWorkspaceRecordTime,
 ) -> Result<(Value, semctx_verification_state_native::PriorBaseline), Box<dyn Error>> {
     let root = anchor.root_path();
     let version = crate::index_read::tool_version().ok_or("missing tool version")?;
     let prior = semctx_verification_state_native::capture_baseline(root)?;
-    let bound = crate::index_read::observe_recorded_python_workspace_index(anchor, &version)?;
+    let (bound, verified_git) =
+        crate::index_read::observe_clean_python_workspace(anchor, &version, &prior, clock)?;
     prior.revalidate(root)?;
     let replacement =
         prepare_replacement_with(root, before, || prepare_index(root, reconstruct_workspace))?;
@@ -294,7 +310,10 @@ fn rebuild_current_workspace_record(
     )?;
     let (original, observed) = reconstruct_workspace(root, &indexed.captured_at, &version)?;
     validate_bound_generation(&replacement.prior, &original)?;
-    if observed.git != before.0 || original.seal != bound.status["freshnessSeal"] {
+    if observed.git != before.0
+        || verified_git != before.0
+        || original.seal != bound.status["freshnessSeal"]
+    {
         return Err("workspace changed before rebuilding its recorded index".into());
     }
     let payload = replacement.publish(anchor, before, || prior.revalidate(root).is_ok())?;
@@ -2051,9 +2070,13 @@ mod tests {
     fn workspace_first_revalidates_after_staging() {
         let cases = ["manifest", "source", "excluded", "sidecar", "conflict"];
         let repeat_cases = ["repeat", "dirty-repeat", "dirty-metadata"];
+        let standalone_case = ["standalone-source", "standalone-index"]
+            .into_iter()
+            .filter(|_| cfg!(all(unix, feature = "python-workspace-unflagged-preview")));
         for case in cases
             .into_iter()
             .chain(repeat_cases.into_iter().filter(|_| cfg!(unix)))
+            .chain(standalone_case)
         {
             let temporary = tempfile::tempdir().unwrap();
             let root = temporary.path().join("fixture");
@@ -2110,15 +2133,82 @@ mod tests {
             let anchor = FirstIndexWorkspace::from_root(&root).unwrap();
             let database = workspace.join("semctx.db");
             let baseline = workspace.join("verification-state.json");
-            let incumbent =
-                matches!(case, "repeat" | "dirty-repeat" | "dirty-metadata").then(|| {
-                    assert_eq!(index_and_record_workspace(&anchor, true, |_| Ok(())), 0);
-                    if matches!(case, "dirty-repeat" | "dirty-metadata") {
-                        fs::write(&source, "def selected(value):\n    return int(value)\n")
-                            .unwrap();
-                    }
-                    fs::read(&baseline).unwrap()
-                });
+            let incumbent = matches!(
+                case,
+                "repeat"
+                    | "dirty-repeat"
+                    | "dirty-metadata"
+                    | "standalone-source"
+                    | "standalone-index"
+            )
+            .then(|| {
+                assert_eq!(
+                    index_and_record_workspace(
+                        &anchor,
+                        true,
+                        crate::index_read::PythonWorkspaceRecordTime::Indexed,
+                        |_| Ok(())
+                    ),
+                    0
+                );
+                if matches!(case, "dirty-repeat" | "dirty-metadata") {
+                    fs::write(&source, "def selected(value):\n    return int(value)\n").unwrap();
+                }
+                fs::read(&baseline).unwrap()
+            });
+            #[cfg(all(unix, feature = "python-workspace-unflagged-preview"))]
+            if case.starts_with("standalone-") {
+                use crate::verify_clean::{Outcome, record_profiled_clean_workspace};
+                use std::os::unix::fs::MetadataExt;
+
+                let database_before = fs::read(&database).unwrap();
+                let stamp = fs::metadata(&baseline).unwrap();
+                let version = crate::index_read::tool_version().unwrap();
+                let changed =
+                    semctx_python_extract::with_workspace_extraction_reuse(|| {
+                        record_profiled_clean_workspace(&anchor, &version, true, || {
+                            assert!(fs::read_dir(&workspace)?.filter_map(Result::ok).any(
+                                |entry| {
+                                    entry
+                                        .file_name()
+                                        .to_string_lossy()
+                                        .starts_with(".verification-state-")
+                                }
+                            ));
+                            if case == "standalone-source" {
+                                fs::write(&source, "def selected(value):\n    return False\n")
+                            } else {
+                                let replacement = temporary.path().join("replacement.db");
+                                fs::write(&replacement, &database_before)?;
+                                fs::rename(replacement, &database)
+                            }
+                        })
+                    });
+                assert!(matches!(changed, Some(Outcome::WriteFailed(_))));
+                let after = fs::metadata(&baseline).unwrap();
+                assert_eq!((after.dev(), after.ino()), (stamp.dev(), stamp.ino()));
+                assert_eq!(fs::read(&baseline).ok(), incumbent);
+                assert_eq!(fs::read(&database).unwrap(), database_before);
+                if case == "standalone-source" {
+                    assert_eq!(
+                        fs::read(&source).unwrap(),
+                        b"def selected(value):\n    return False\n"
+                    );
+                }
+                assert_eq!(
+                    fs::read_dir(&workspace)
+                        .unwrap()
+                        .filter_map(Result::ok)
+                        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                        .collect::<BTreeSet<_>>(),
+                    BTreeSet::from([
+                        "config.json".to_owned(),
+                        "semctx.db".to_owned(),
+                        "verification-state.json".to_owned()
+                    ]),
+                );
+                continue;
+            }
             let sidecar = workspace.join("semctx.db-wal");
             let index = root.join(".git").join("index");
             let index_before = fs::read(&index).unwrap();
@@ -2171,7 +2261,14 @@ mod tests {
                 fs::write(target, &changed)?;
                 Ok(())
             };
-            let record = || index_and_record_workspace(&anchor, true, mutate);
+            let record = || {
+                index_and_record_workspace(
+                    &anchor,
+                    true,
+                    crate::index_read::PythonWorkspaceRecordTime::Indexed,
+                    mutate,
+                )
+            };
             let result = if cfg!(all(unix, feature = "python-workspace-unflagged-preview")) {
                 semctx_python_extract::with_workspace_extraction_reuse(record)
             } else {
