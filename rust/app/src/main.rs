@@ -20,6 +20,8 @@ mod control_coverage_cli;
 mod control_explain_cli;
 mod control_graph_cli;
 mod control_impact_cli;
+#[cfg(all(unix, feature = "native-only"))]
+mod control_plan_cli;
 mod control_trace_cli;
 mod control_traversal_cli;
 #[cfg(all(feature = "native-only", any(unix, windows)))]
@@ -268,6 +270,10 @@ fn main() {
     }
     #[cfg(all(unix, feature = "native-only"))]
     if let Some(code) = control_architecture_cli::run(&args) {
+        process::exit(code);
+    }
+    #[cfg(all(unix, feature = "native-only"))]
+    if let Some(code) = control_plan_cli::run(&args) {
         process::exit(code);
     }
     if let Some(report) = control_graph_cli::run(&args) {

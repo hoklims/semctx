@@ -349,22 +349,22 @@ try {
     ], root, env);
   }
   if (replay && !process.env.SEMCTX_CHINOOK_FIXTURE && !process.env.SEMCTX_STYLEGUIDE_FIXTURE) {
-    const compareInstalledRefinement = (scenario: string, surface: "cli" | "coverage-cli") => {
-      const binaryVariable = surface === "cli" ? "SEMCTX_CONTROL_TRAVERSAL_NATIVE" : "SEMCTX_CONTROL_COVERAGE_NATIVE";
-      const result = Bun.spawnSync([
-        process.execPath, join(source, "packages/mcp-server/test/control-traversal-witness.ts"),
-        "legacy", scenario, surface,
-      ], { cwd: source, env: { ...environment, [binaryVariable]: join(payload, executableName("semctx")) },
-        stdin: "ignore", stdout: "inherit", stderr: "inherit", timeout: 90_000 });
-      assert.equal(result.exitCode, 0, `offline-installed control parity: ${surface} ${scenario}`);
-    };
-    for (const scenario of ["lower", "lift", "bounded", "stale", "untracked-proof", "proof-drift", "tampered-index"]) {
-      compareInstalledRefinement(scenario, "cli");
-    }
-    if (!windows) {
-      for (const scenario of ["lower", "lift", "bounded", "stale", "seal-mismatch-outside-hop", "index-seal-mismatch"]) {
-        compareInstalledRefinement(scenario, "coverage-cli");
+    const compareInstalledControl = (witness: string, binaryVariable: string, surface: "cli" | "coverage-cli", scenarios: string[]) => {
+      const fixture = join(source, "packages/mcp-server/test", `control-${witness}-witness.ts`);
+      const controlEnvironment = { ...environment, [binaryVariable]: join(payload, executableName("semctx")) };
+      for (const scenario of scenarios) {
+        const result = Bun.spawnSync([process.execPath, fixture, "legacy", scenario, surface],
+          { cwd: source, env: controlEnvironment, stdin: "ignore", stdout: "inherit", stderr: "inherit", timeout: 90_000 });
+        assert.equal(result.exitCode, 0, `offline-installed control parity: ${witness} ${surface} ${scenario}`);
       }
+    };
+    compareInstalledControl("traversal", "SEMCTX_CONTROL_TRAVERSAL_NATIVE", "cli",
+      ["lower", "lift", "bounded", "stale", "untracked-proof", "proof-drift", "tampered-index"]);
+    if (!windows) {
+      compareInstalledControl("traversal", "SEMCTX_CONTROL_COVERAGE_NATIVE", "coverage-cli",
+        ["lower", "lift", "bounded", "stale", "seal-mismatch-outside-hop", "index-seal-mismatch"]);
+      compareInstalledControl("architecture", "SEMCTX_CONTROL_ARCHITECTURE_NATIVE", "cli", ["authored-change"]);
+      compareInstalledControl("plan", "SEMCTX_CONTROL_PLAN_NATIVE", "cli", ["missing-target", "blocked", "stale", "recorded"]);
     }
   }
   if (replay && windows) {
