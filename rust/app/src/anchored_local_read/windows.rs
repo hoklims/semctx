@@ -589,11 +589,14 @@ mod held_target_tests {
 
     #[test]
     fn distinguishes_missing_leaf_from_missing_parent() {
-        let root = tempfile::tempdir().unwrap();
-        assert!(matches!(
-            HeldTarget::open(root.path(), &["targets"], "sample.json", None, 1024),
-            Err(Refusal::NotOrdinary)
-        ));
+        let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+        let missing_parent = HeldTarget::open(root.path(), &["targets"], "sample.json", None, 1024);
+        assert!(
+            matches!(missing_parent, Err(Refusal::NotOrdinary)),
+            "fixture {:?}: {:?}",
+            root.path(),
+            missing_parent.err()
+        );
         let targets = root.path().join("targets");
         fs::create_dir(&targets).unwrap();
         let held = HeldTarget::open(root.path(), &["targets"], "sample.json", None, 1024).unwrap();
@@ -609,12 +612,13 @@ mod held_target_tests {
 
     #[test]
     fn retains_target_identity_and_excludes_other_names_for_same_file() {
-        let root = tempfile::tempdir().unwrap();
+        let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
         let first = root.path().join("sample.json");
         let equal = root.path().join("equal.json");
         fs::write(&first, b"{}").unwrap();
         fs::write(&equal, b"{}").unwrap();
-        let held = HeldTarget::open(root.path(), &[], "sample.json", None, 1024).unwrap();
+        let held = HeldTarget::open(root.path(), &[], "sample.json", None, 1024)
+            .unwrap_or_else(|error| panic!("fixture {:?}: {error:?}", root.path()));
         assert_eq!(held.bytes(), Some(b"{}".as_slice()));
         assert!(fs::write(&first, b"[]").is_err());
         assert!(fs::remove_file(&first).is_err());
