@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 
 POLICY = b".semctx/*\n!.semctx/semantic/\n!.semctx/semantic/**\n!.semctx/config.json\n"
@@ -37,8 +38,16 @@ native_environment = {k: v for k, v in environment.items() if k.upper() != "PATH
 native_environment["PATH"] = str(Path(git).parent)
 assert shutil.which("bun", path=native_environment["PATH"]) is None
 
-def run(args, cwd, ok=True, env=environment):
-    output = subprocess.run(args, cwd=cwd, env=env, capture_output=True, timeout=TIMEOUT)
+def run(args, cwd, ok=True, env=environment, restricted=False):
+    if restricted:
+        from change_open_windows_token import run_restricted
+
+        allowed = {"SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "TEMP", "TMP", "USERPROFILE",
+                   "LOCALAPPDATA", "APPDATA", "PATH", "PATHEXT", "HOME", "HOMEDRIVE", "HOMEPATH", "NO_COLOR"}
+        native_env = {key: value for key, value in env.items() if key.upper() in allowed}
+        output = run_restricted(args, cwd, native_env, TIMEOUT)
+    else:
+        output = subprocess.run(args, cwd=cwd, env=env, capture_output=True, timeout=TIMEOUT)
     if ok:
         assert output.returncode == 0, (args, output.stdout, output.stderr)
     return output
@@ -81,7 +90,7 @@ def fixture(root, work):
     assert (root / ACTIVE).parent.is_dir()
     assert not (root / CONTRACT).exists() and not (root / ACTIVE).exists()
 
-def probe_windows_directory(directory):
+def probe_windows_directory(directory, python=False):
     sibling = directory / "acl-create-probe.tmp"
     rename_source = directory.parent / "acl-rename-probe.tmp"
     rename_destination = directory / "acl-rename-probe.tmp"
@@ -98,7 +107,28 @@ try { renameSync(source, destination); result.rename = "succeeded"; }
 catch (error) { result.rename = error.code; }
 console.log(JSON.stringify(result));
 """
-    result = run([bun, "-e", script, "--", str(sibling), str(rename_source), str(rename_destination)], directory.parent)
+    paths = [str(sibling), str(rename_source), str(rename_destination)]
+    if python:
+        script = """import errno, json, os, sys
+sibling, source, destination = sys.argv[1:]
+result = {}
+try:
+    with open(sibling, "xb") as file:
+        file.write(b"fixture")
+    result["stage"] = "succeeded"
+except OSError as error:
+    result["stage"] = errno.errorcode[error.errno]
+try:
+    os.rename(source, destination)
+    result["rename"] = "succeeded"
+except OSError as error:
+    result["rename"] = errno.errorcode[error.errno]
+print(json.dumps(result))
+"""
+        command = [sys.executable, "-c", script, *paths]
+    else:
+        command = [bun, "-e", script, "--", *paths]
+    result = run(command, directory.parent, restricted=True)
     return json.loads(result.stdout)
 
 @contextmanager
@@ -155,24 +185,28 @@ def protected_working(directory):
         for path in probes:
             path.unlink(missing_ok=True)
 
-    try:
-        allowed = probe_windows_directory(directory)
-        assert allowed == {"stage": "succeeded", "rename": "succeeded"}, (before, allowed)
-        assert probes[0].read_bytes() == probes[2].read_bytes() == b"fixture"
-    finally:
-        clean_probes()
+    for python in (False, True):
+        try:
+            allowed = probe_windows_directory(directory, python)
+            assert allowed == {"stage": "succeeded", "rename": "succeeded"}, (before, python, allowed)
+            assert probes[0].read_bytes() == probes[2].read_bytes() == b"fixture"
+        finally:
+            clean_probes()
 
     try:
         change(set_read_only)
         shown = change(read_acl)
         acl = {"before": before, "restricted": shown}
         assert shown != before, acl
-        observed = probe_windows_directory(directory)
-        denial = {"EACCES", "EPERM"}
-        assert observed["stage"] in denial and observed["rename"] in denial, (acl, observed)
-        assert not probes[0].exists() and not probes[2].exists()
-        assert probes[1].read_bytes() == b"fixture"
-        probes[1].unlink()
+        observed = {}
+        for runtime in ("python", "bun"):
+            observation = probe_windows_directory(directory, python=runtime == "python")
+            observed[runtime] = observation
+            denial = {"EACCES", "EPERM"}
+            assert observation["stage"] in denial and observation["rename"] in denial, (acl, observed)
+            assert not probes[0].exists() and not probes[2].exists()
+            assert probes[1].read_bytes() == b"fixture"
+            probes[1].unlink()
         yield observed
     finally:
         change(restore_acl)
@@ -204,7 +238,7 @@ with tempfile.TemporaryDirectory(prefix="semctx-change-open-oracle-") as directo
             if not windows:
                 assert os.geteuid() != 0, "POSIX read-only-directory control needs an ordinary account"
             with protected_working((root / ACTIVE).parent) as permission_probe:
-                output = run(args, root, ok=False)
+                output = run(args, root, ok=False, restricted=windows)
         else:
             output = run(args, root, ok=False)
         after = snap(root)
@@ -243,7 +277,7 @@ with tempfile.TemporaryDirectory(prefix="semctx-change-open-oracle-") as directo
             command.insert(-1, "--draft")
         if case == "second-file-denied":
             with protected_working((native_root / ACTIVE).parent) as native_permission_probe:
-                candidate = run(command, native_root, ok=False, env=native_environment)
+                candidate = run(command, native_root, ok=False, env=native_environment, restricted=windows)
             if native_permission_probe is not None:
                 report[case]["nativePermissionProbe"] = native_permission_probe
         else:
