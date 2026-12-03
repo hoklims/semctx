@@ -1,5 +1,8 @@
 #[cfg(all(unix, feature = "native-only"))]
 mod deprecated_repeat;
+#[cfg(all(unix, feature = "sql-v2-ordinary-record-preview"))]
+#[path = "index_record/sql_v2_repeat.rs"]
+mod sql_v2_repeat;
 
 use semctx_co_change::{GitCapture, historical_co_changes};
 use semctx_index_snapshot::{decode_index_facts, read_checkpointed_index_health_snapshot};
@@ -293,7 +296,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
         Err(_)
             if !sql_v2
                 && record
-                && first_generation
+                && (first_generation || !matches!(baseline, Baseline::Absent))
                 && before.1.is_empty()
                 && cfg!(all(unix, feature = "sql-v2-ordinary-record-preview")) =>
         {
@@ -376,6 +379,26 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
             |input| repeat.replace_baseline(input),
         );
         return Some(recorded_outcome(result, payload, destination, json));
+    }
+    #[cfg(all(unix, feature = "sql-v2-ordinary-record-preview"))]
+    if sql_v2 && let Baseline::Existing(prior) = &baseline {
+        let anchor = candidate_anchor.as_ref()?;
+        let repeat =
+            sql_v2_repeat::Repeat::capture(anchor, prior, &before, &capture_before, &prepared)
+                .ok()?;
+        repeat
+            .replace_index(&index_snapshot(&prepared).ok()?)
+            .ok()?;
+        let verification = verify_rebuilt_index(
+            anchor.root_path(),
+            capture,
+            &prepared,
+            &before,
+            &capture_before,
+            &baseline,
+            |input| repeat.replace_baseline(input),
+        );
+        return Some(recorded_outcome(verification, payload, destination, json));
     }
     let database = root.join(DATABASE_PATH);
     let anchored_sql = sql_v2 || excluded_python_edit;
@@ -1250,6 +1273,12 @@ fn verify_rebuilt_index(
     } else {
         check_rebuilt_index
     };
+    #[cfg(all(unix, feature = "sql-v2-ordinary-record-preview"))]
+    let check = if sql_v2 && matches!(baseline, Baseline::Existing(_)) {
+        sql_v2_repeat::check_generation
+    } else {
+        check
+    };
     let rows = check(root, prepared)?;
     let analyzed = capture_recordable_git_observation(root)?;
     let current_capture = capture(root)?;
@@ -1497,6 +1526,89 @@ mod tests {
             assert_eq!(fs::read_dir(&workspace).unwrap().count(), 2);
             assert_eq!(capture_recordable_git_observation(root).unwrap(), evidence);
             fs::remove_file(&database).unwrap();
+        }
+        #[cfg(feature = "sql-v2-ordinary-record-preview")]
+        {
+            let previous = index_snapshot(&prepared).unwrap();
+            anchor.publish_first_if(&previous, |_| Ok(())).unwrap();
+            let report = semctx_verify_diff::compute_globs_v2_clean_diff(
+                &evidence.1,
+                &prepared.rows,
+                &inputs["config"],
+            )
+            .unwrap();
+            let initial = recording_input(&evidence.0, &evidence.0, &evidence.0, &report, time);
+            semctx_verification_state_native::publish_first(root, &initial).unwrap();
+            let baseline = semctx_verification_state_native::capture_baseline(root).unwrap();
+            let current_time = "2026-01-02T00:00:00.000Z";
+            let current = prepare_index(root, &inputs, current_time, "semctx-test").unwrap();
+            let repeat =
+                sql_v2_repeat::Repeat::capture(&anchor, &baseline, &evidence, &inputs, &current)
+                    .unwrap();
+            let updated = index_snapshot(&current).unwrap();
+            let config = workspace.join("config.json");
+            let failure = repeat.replace_index_with(&updated, || {
+                assert!(workspace.join("semctx.db-journal").is_file());
+                fs::write(&config, format!("{policy} "))?;
+                Ok(())
+            });
+            assert!(
+                failure
+                    .unwrap_err()
+                    .to_string()
+                    .contains("SQL v2 inputs changed")
+            );
+            check_complete_sql_generation(root, &prepared).unwrap();
+            assert_eq!(fs::read(root.join(STATE_PATH)).unwrap(), baseline.bytes());
+            assert_eq!(fs::read_dir(&workspace).unwrap().count(), 3);
+            fs::write(&config, policy.to_string()).unwrap();
+            let repeat =
+                sql_v2_repeat::Repeat::capture(&anchor, &baseline, &evidence, &inputs, &current)
+                    .unwrap();
+            repeat.replace_index(&updated).unwrap();
+            let input =
+                recording_input(&evidence.0, &evidence.0, &evidence.0, &report, current_time);
+            let failure = repeat.replace_baseline_with(&input, || {
+                assert!(fs::read_dir(&workspace)?.any(|entry| {
+                    entry.is_ok_and(|entry| {
+                        entry
+                            .file_name()
+                            .to_string_lossy()
+                            .starts_with(".verification-state-")
+                    })
+                }));
+                fs::write(&config, format!("{policy} "))?;
+                Ok(())
+            });
+            assert!(
+                failure
+                    .unwrap_err()
+                    .to_string()
+                    .contains("SQL v2 local configuration or semantic inputs changed")
+            );
+            assert_eq!(fs::read(root.join(STATE_PATH)).unwrap(), baseline.bytes());
+            fs::write(&config, policy.to_string()).unwrap();
+            let mut changed = snapshot.clone();
+            changed["metadata"] = json!(current.metadata);
+            changed["metadata"]["node_count"] = json!("99");
+            let changed = serde_json::from_value(changed).unwrap();
+            let failure = repeat.replace_baseline_with(&input, || {
+                let before = capture_index_generation(&database)?;
+                replace_index_generation(&database, &before, &changed)?;
+                Ok(())
+            });
+            assert!(
+                failure
+                    .unwrap_err()
+                    .to_string()
+                    .contains("database changed after generation")
+            );
+            assert_eq!(fs::read(root.join(STATE_PATH)).unwrap(), baseline.bytes());
+            assert_eq!(
+                capture_index_generation(&database).unwrap().metadata()["node_count"],
+                "99"
+            );
+            assert_eq!(fs::read_dir(&workspace).unwrap().count(), 3);
         }
     }
 

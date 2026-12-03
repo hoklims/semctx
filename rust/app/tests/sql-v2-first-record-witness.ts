@@ -131,7 +131,7 @@ try {
   assert.equal(JSON.parse(nativeState).verdict, "PASS");
   const nativeIndex = readIndex(database);
   assert.equal(nativeIndex.metadata.length, 10);
-  if (ordinary || windows) {
+  if (windows) {
     const databaseBytes = readFileSync(database);
     const refused = record();
     assert.equal(refused.exitCode, 2, refused.stderr.toString());
@@ -285,6 +285,60 @@ try {
     assertReadRefused();
     writeFileSync(database, checkpointed);
     assert.deepEqual(stableFiles(), first);
+    assert.equal(runGit("--no-optional-locks", "status", "--porcelain"), "");
+  }
+  if (ordinary) {
+    const seed = new Database(database, { readwrite: true });
+    const insert = (table: string, values: readonly string[]) =>
+      seed.query(`INSERT INTO ${table} VALUES (?, ?, ?, ?)`).run(...values);
+    try {
+      insert("task_frames", ["task-repeat", "Inspect migration", "{}", capturedAt]);
+      insert("context_packs", ["pack-repeat", "task-repeat", "{}", capturedAt]);
+    } finally {
+      seed.close();
+    }
+    const beforeIndex = readIndex(database);
+    const beforeDatabase = readFileSync(database);
+    const beforeState = readFileSync(state);
+    const refusal = () => {
+      const expectedState = readFileSync(state);
+      const expectedDatabase = readFileSync(database);
+      const refused = record();
+      assert.equal(refused.exitCode, 2, refused.stderr.toString());
+      assert.equal(refused.stdout.toString(), "");
+      assert.match(refused.stderr.toString(), /outside native preview scope/);
+      assert.deepEqual(readFileSync(database), expectedDatabase);
+      assert.deepEqual(readFileSync(state), expectedState);
+      assert.deepEqual(readdirSync(workspace).sort(), ["config.json", "semctx.db", "verification-state.json"]);
+    };
+    writeFileSync(state, JSON.stringify({ ...JSON.parse(beforeState.toString()), headCommit: "0".repeat(40) }));
+    refusal();
+    writeFileSync(state, beforeState);
+    const altered = new Database(database, { readwrite: true });
+    try {
+      altered.run("UPDATE meta SET value = '0' WHERE key = 'node_count'");
+    } finally {
+      altered.close();
+    }
+    refusal();
+    writeFileSync(database, beforeDatabase);
+
+    const repeated = record();
+    assert.equal(repeated.exitCode, 0, repeated.stderr.toString());
+    assert.equal(repeated.stderr.toString(), "");
+    const repeatedPayload = JSON.parse(repeated.stdout.toString());
+    const repeatedAt: string = repeatedPayload.freshnessSeal.indexedAt;
+    assert(Date.parse(repeatedAt) > Date.parse(capturedAt));
+    const repeatedIndex = readIndex(database);
+    const repeatedState = readFileSync(state);
+    assert.deepEqual(repeatedIndex.taskFrames, beforeIndex.taskFrames);
+    assert.deepEqual(repeatedIndex.contextPacks, beforeIndex.contextPacks);
+    writeFileSync(database, beforeDatabase);
+    writeFileSync(state, beforeState);
+    const reference = await recoverIndexEvidenceAsync(root, repeatedAt, 1);
+    assert.deepEqual(repeatedPayload, { ...payload, freshnessSeal: reference.index.freshnessSeal, verification: { recorded: true, report: reference.verification.report } });
+    assert.deepEqual(repeatedIndex, readIndex(database));
+    assert.deepEqual(repeatedState, readFileSync(state));
     assert.equal(runGit("--no-optional-locks", "status", "--porcelain"), "");
   }
   console.log(JSON.stringify({ verdict: verification.report.verdict, metadata: nativeIndex.metadata.length }));

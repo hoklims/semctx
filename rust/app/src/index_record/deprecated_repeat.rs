@@ -172,7 +172,7 @@ pub(super) fn open_database(anchor: &FirstIndexWorkspace) -> io::Result<OwnedFd>
     Ok(database)
 }
 
-fn read_generation(
+pub(super) fn read_generation(
     anchor: &FirstIndexWorkspace,
     database: &OwnedFd,
 ) -> Result<IndexGeneration, Box<dyn Error>> {
@@ -190,7 +190,7 @@ fn read_generation(
     Ok(generation)
 }
 
-fn require_database_identity(
+pub(super) fn require_database_identity(
     anchor: &FirstIndexWorkspace,
     database: &OwnedFd,
 ) -> Result<rustix::fs::Stat, Box<dyn Error>> {
@@ -206,12 +206,15 @@ fn require_database_identity(
     Ok(original)
 }
 
-enum Sidecars {
+pub(super) enum Sidecars {
     All,
     Wal,
 }
 
-fn require_sidecars_absent(anchor: &FirstIndexWorkspace, sidecars: Sidecars) -> io::Result<()> {
+pub(super) fn require_sidecars_absent(
+    anchor: &FirstIndexWorkspace,
+    sidecars: Sidecars,
+) -> io::Result<()> {
     let workspace = anchor.current_workspace()?;
     let names = match sidecars {
         Sidecars::All => ["semctx.db-wal", "semctx.db-shm", "semctx.db-journal"].as_slice(),
