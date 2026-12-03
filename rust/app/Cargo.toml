@@ -72,6 +72,7 @@ legacy-typescript-windows-verify-preview = ["legacy-typescript-windows-status-pr
 packaged-fallback = []
 native-only = ["semctx-index-write/anchored-first", "dep:windows-sys"]
 reconcile-diff-preview = []
+windows-reconcile-diff-preview = []
 windows-semantic-handoff-preview = []
 windows-change-verify-preview = []
 handoff-explain-preview = ["dep:semctx-observed-diff"]

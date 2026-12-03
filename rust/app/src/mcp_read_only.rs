@@ -12,14 +12,26 @@ pub(crate) fn dispatch(operation: &OsStr, root: &Path, request: &OsStr) -> Value
 }
 
 pub(crate) fn preview_worker(operation: &OsStr, root: &Path, request: &OsStr) -> i32 {
-    if semctx_git_observation::await_start_ack().is_err() {
-        return 1;
-    }
+    let stdin_request =
+        if operation == "preview_control_reconcile_diff" && request == "--request-stdin" {
+            match semctx_git_observation::await_start_request(semctx_mcp_stdio::MAX_MESSAGE_BYTES) {
+                Ok(bytes) => Some(bytes),
+                Err(_) => return 1,
+            }
+        } else {
+            if semctx_git_observation::await_start_ack().is_err() {
+                return 1;
+            }
+            None
+        };
     let report = semctx_git_observation::within_isolated_process_group(|| {
         if !root.is_absolute() {
             return None;
         }
-        let request = serde_json::from_str::<Value>(request.to_str()?).ok()?;
+        let request = match stdin_request {
+            Some(bytes) => serde_json::from_slice::<Value>(&bytes).ok()?,
+            None => serde_json::from_str::<Value>(request.to_str()?).ok()?,
+        };
         if !request.is_object() {
             return None;
         }
@@ -43,6 +55,12 @@ pub(crate) fn preview_worker(operation: &OsStr, root: &Path, request: &OsStr) ->
             ))]
             "preview_control_resume_v2" => crate::semantic_slice::resume_v2::report(root, &request),
             "preview_control_reconcile_diff" => {
+                #[cfg(all(
+                    windows,
+                    feature = "native-only",
+                    feature = "windows-reconcile-diff-preview"
+                ))]
+                let _anchor = semctx_index_write::FirstIndexWorkspace::from_root(root).ok()?;
                 crate::semantic_slice::verify::reconciliation::reconcile_clean::clean_report(
                     root, &request,
                 )

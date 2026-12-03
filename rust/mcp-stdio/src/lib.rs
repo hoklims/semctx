@@ -7,7 +7,7 @@ use std::io::{self, BufRead, Write};
 
 use serde_json::{Value, json};
 
-const MAX_MESSAGE_BYTES: usize = 32 * 1024 * 1024;
+pub const MAX_MESSAGE_BYTES: usize = 32 * 1024 * 1024;
 const MAX_MESSAGE_DIAGNOSTIC: &str =
     "semctx MCP message exceeds 32 MiB; omit gitDiff to read the diff from Git.";
 const MODERN_VERSION: &str = "2026-07-28";

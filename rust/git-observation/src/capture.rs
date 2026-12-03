@@ -9,10 +9,9 @@ const REAP_GRACE: Duration = Duration::from_millis(100);
 
 const START_ACK: u8 = b'!';
 
-#[derive(Clone, Copy, PartialEq, Eq)]
 enum Startup {
     ClosedStdin,
-    Acknowledged,
+    Acknowledged(Option<Vec<u8>>),
 }
 
 pub fn command_output(
@@ -38,7 +37,7 @@ pub fn command_output_with_start_ack(
         command,
         timeout,
         max_stream_bytes,
-        Startup::Acknowledged,
+        Startup::Acknowledged(None),
         None,
     )
 }
@@ -53,7 +52,23 @@ pub fn command_output_with_start_ack_cancellable(
         command,
         timeout,
         max_stream_bytes,
-        Startup::Acknowledged,
+        Startup::Acknowledged(None),
+        Some(&should_cancel),
+    )
+}
+
+pub fn command_output_with_request_cancellable(
+    command: &mut Command,
+    timeout: Duration,
+    max_stream_bytes: usize,
+    request: Vec<u8>,
+    should_cancel: impl Fn() -> bool,
+) -> io::Result<Output> {
+    capture_command(
+        command,
+        timeout,
+        max_stream_bytes,
+        Startup::Acknowledged(Some(request)),
         Some(&should_cancel),
     )
 }
@@ -70,8 +85,25 @@ fn check_cancellation(should_cancel: Option<&dyn Fn() -> bool>) -> io::Result<()
 }
 
 pub fn await_start_ack() -> io::Result<()> {
+    read_start_ack(&mut io::stdin().lock())
+}
+
+pub fn await_start_request(max_request_bytes: usize) -> io::Result<Vec<u8>> {
+    let mut input = io::stdin().lock();
+    read_start_ack(&mut input)?;
+    let mut request = Vec::new();
+    input
+        .take((max_request_bytes as u64).saturating_add(1))
+        .read_to_end(&mut request)?;
+    if request.len() > max_request_bytes {
+        return Err(io::Error::from(io::ErrorKind::FileTooLarge));
+    }
+    Ok(request)
+}
+
+fn read_start_ack(input: &mut impl Read) -> io::Result<()> {
     let mut byte = [0];
-    io::stdin().lock().read_exact(&mut byte)?;
+    input.read_exact(&mut byte)?;
     if byte == [START_ACK] {
         Ok(())
     } else {
@@ -109,7 +141,7 @@ fn capture_command(
     }
     let stdin = match startup {
         Startup::ClosedStdin => Stdio::null(),
-        Startup::Acknowledged => Stdio::piped(),
+        Startup::Acknowledged(_) => Stdio::piped(),
     };
     let child = command
         .stdin(stdin)
@@ -117,7 +149,7 @@ fn capture_command(
         .stderr(Stdio::piped())
         .spawn()?;
     let mut owned = OwnedChild::attach(child)?;
-    if startup == Startup::Acknowledged {
+    let request_writer = if let Startup::Acknowledged(request) = startup {
         check_cancellation(should_cancel)?;
         if started.elapsed() >= timeout {
             return Err(timed_out());
@@ -128,14 +160,37 @@ fn capture_command(
             .take()
             .ok_or_else(|| io::Error::other("missing subprocess start pipe"))?;
         stdin.write_all(&[START_ACK])?;
-    }
-    capture(
+        if let Some(request) = request {
+            let (finished, result) = mpsc::channel();
+            thread::Builder::new()
+                .name("git-request".to_owned())
+                .spawn(move || {
+                    let _ = finished.send(stdin.write_all(&request));
+                    drop(stdin);
+                })?;
+            Some(result)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    let output = capture(
         &mut owned.child,
         started,
         timeout,
         max_stream_bytes,
         should_cancel,
-    )
+    );
+    drop(owned);
+    if output.as_ref().is_ok_and(|output| output.status.success())
+        && let Some(result) = request_writer
+    {
+        result
+            .try_recv()
+            .map_err(|_| io::Error::other("subprocess exited before request completion"))??;
+    }
+    output
 }
 
 #[derive(Clone, Copy)]

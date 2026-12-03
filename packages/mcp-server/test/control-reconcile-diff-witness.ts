@@ -8,20 +8,23 @@ import { indexRepository } from "@semantic-context/app-services";
 import type { TaskFrame } from "@semantic-context/core";
 import { initWorkspace, openStore } from "@semantic-context/repository-store";
 import { newChangeContract, writeChangeFile, writeKindFile } from "@semantic-context/semantic-engine";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 const [era, scenario] = process.argv.slice(2);
 const binary = process.env.SEMCTX_CONTROL_RECONCILE_DIFF_NATIVE;
 const fixed = process.env.SEMCTX_CONTROL_RECONCILE_DIFF_FIXTURE;
 if (fixed !== undefined) mkdirSync(fixed);
 const scratch = realpathSync.native(fixed ?? mkdtempSync(join(tmpdir(), "semctx-reconcile-diff-")));
-const root = join(scratch, "repository");
+const root = join(scratch, process.platform === "win32" ? "physical" : "", "repository");
 const git = Bun.which("git");
 assert.ok(git);
-const gitOnly = join(scratch, "git-only");
-mkdirSync(gitOnly);
-symlinkSync(realpathSync.native(git), join(gitOnly, "git"));
-assert.deepEqual(readdirSync(gitOnly), ["git"]);
+const windows = process.platform === "win32";
+const gitOnly = windows ? dirname(git) : join(scratch, "git-only");
+if (!windows) {
+  mkdirSync(gitOnly);
+  symlinkSync(realpathSync.native(git), join(gitOnly, "git"));
+  assert.deepEqual(readdirSync(gitOnly), ["git"]);
+}
 assert.equal(Bun.which("bun", { PATH: gitOnly }), null);
 for (const name of Object.keys(process.env)) {
   if (name.startsWith("GIT_") || name.startsWith("GCM_")) delete process.env[name];
@@ -44,6 +47,7 @@ function seed() {
   writeFileSync(join(root, "src/value.sql"), "CREATE TABLE account (id integer);\n");
   writeFileSync(join(root, ".gitignore"), ".semctx/\n");
   run("init", "-q");
+  run("config", "core.autocrlf", "false");
   initWorkspace(root);
   writeChangeFile(root, newChangeContract({
     id: "change.rust-reconcile", statement: "Adjust SQL identity", lifecycle: "draft",
@@ -67,12 +71,14 @@ function seed() {
 try {
   seed();
   const mode = era === "modern" ? { pin: "2026-07-28" as const } : "legacy" as const;
-  const paths = [".semctx/semctx.db", ".git/index", ".semctx/config.json", "src/value.sql",
+  const compareObservationEffects = !windows || binary !== undefined;
+  const paths = [".semctx/semctx.db", ".semctx/config.json", "src/value.sql",
     ".semctx/semantic/goals.sem", ".semctx/semantic/changes/change.rust-reconcile.sem"];
+  if (compareObservationEffects) paths.push(".git/index");
   const sidecars = [".semctx/semctx.db-shm", ".semctx/semctx.db-wal", ".semctx/verification-state.json"];
   const snapshot = () => ({
     files: paths.map((path) => readFileSync(join(root, path)).toString("base64")),
-    sidecarPresence: sidecars.map((path) => existsSync(join(root, path))),
+    sidecarPresence: compareObservationEffects ? sidecars.map((path) => existsSync(join(root, path))) : [],
   });
   const before = snapshot();
   const environment = Object.fromEntries(Object.entries(process.env).filter(
@@ -80,6 +86,7 @@ try {
   ));
   delete environment.SEMCTX_ROOT;
   environment.PATH = gitOnly;
+  if (scenario === "process-bound") environment.SEMCTX_ROOT = root;
 
   const client = new Client({ name: "reconcile-fixture", version: "0.1.0" },
     { versionNegotiation: { mode, probe: { timeoutMs: 10_000 } } });
@@ -94,7 +101,9 @@ try {
     } else {
       const path = "src/value.sql";
       const command = {
-        rollbackDescription: "Restore the committed account definition",
+        rollbackDescription: scenario === "large-valid"
+          ? String.raw`Replace the statement \" 🧪 `.repeat(2_000)
+          : "Restore the committed account definition",
         repositoryEditExpectations: [{
           schemaVersion: 1, editId: "edit.account", kind: "modify", path,
           coordinateIds: ["repo:mig:src/value.sql"], expectedLiftedExpectationIds: [],
@@ -136,14 +145,31 @@ try {
         assert.match(JSON.stringify(invalid), /INVALID_ARGUMENTS/);
         console.log(JSON.stringify(invalid));
       }
-      const result = await client.callTool({ name: reconcileTool, arguments: {
-        repositoryRoot: root, input: { schemaVersion: 1, planningBundle: bundle },
-      } });
+      const aliasRequested = scenario === "same-root-alias" || scenario === "process-bound";
+      const requested = scenario === "missing-workspace" ? first
+        : aliasRequested ? join(scratch, "same-root-alias") : root;
+      if (aliasRequested) symlinkSync(root, requested, windows ? "junction" : "dir");
+      if (scenario === "large-valid") assert.ok(JSON.stringify(bundle).length > 32_767);
+      const input = { schemaVersion: 1, planningBundle: bundle };
+      if (scenario === "process-bound") {
+        const gitLink = join(gitOnly, "git");
+        if (!windows) rmSync(gitLink);
+        try {
+          const mismatch = await client.callTool({ name: reconcileTool, arguments: { repositoryRoot: first, input } });
+          assert.match(JSON.stringify(mismatch), /REPOSITORY_ROOT_MISMATCH/);
+          console.log(JSON.stringify(mismatch));
+        } finally {
+          if (!windows) symlinkSync(realpathSync.native(git), gitLink);
+        }
+        assert.equal(readdirSync(first).length, 0);
+      }
+      const result = await client.callTool({ name: reconcileTool, arguments: { repositoryRoot: requested, input } });
       if (scenario?.startsWith("valid-")) {
         assert.match(JSON.stringify(result), binary === undefined ? /MISSING_PLANNED_EDIT/ : /UNSUPPORTED/);
         console.log(JSON.stringify({ validOutOfPreview: true }));
       } else {
-        assert.match(JSON.stringify(result), /MISSING_PLANNED_EDIT/);
+        const expected = scenario === "missing-workspace" ? /CONFIG_NOT_FOUND/ : /MISSING_PLANNED_EDIT/;
+        assert.match(JSON.stringify(result), expected);
         console.log(JSON.stringify(result));
       }
       if (scenario?.startsWith("valid-")) {
@@ -151,6 +177,12 @@ try {
         assert.match(JSON.stringify(afterFirst), /REPOSITORY_ROOT_MISMATCH/);
         console.log(JSON.stringify(afterFirst));
       }
+      if (scenario === "mismatch-after-pin") {
+        const mismatched = await client.callTool({ name: reconcileTool, arguments: { repositoryRoot: first, input } });
+        assert.match(JSON.stringify(mismatched), /REPOSITORY_ROOT_MISMATCH/);
+        console.log(JSON.stringify(mismatched));
+      }
+      assert.equal(readdirSync(first).length, 0);
 
     }
   } finally {

@@ -6,8 +6,8 @@ use std::process::{Command, Output};
 use std::time::Duration;
 
 pub use capture::{
-    await_start_ack, command_output, command_output_with_start_ack,
-    command_output_with_start_ack_cancellable,
+    await_start_ack, await_start_request, command_output, command_output_with_request_cancellable,
+    command_output_with_start_ack, command_output_with_start_ack_cancellable,
 };
 
 #[cfg(unix)]
@@ -298,6 +298,25 @@ mod tests {
                 println!("ack-started");
                 return;
             }
+            "request" => {
+                let request = await_start_request(128 * 1024).unwrap();
+                assert_eq!(request, vec![b'x'; 128 * 1024]);
+                println!("request received");
+                return;
+            }
+            "request-limit" => {
+                let error = await_start_request(4096).unwrap_err();
+                assert_eq!(error.kind(), io::ErrorKind::FileTooLarge);
+                std::process::exit(9);
+            }
+            "request-stall" => {
+                await_start_ack().unwrap();
+                let _lock = cancellation_lock("parent.lock");
+                let root = std::env::var_os("SEMCTX_OBSERVATION_CANCEL_DIR").unwrap();
+                std::fs::write(Path::new(&root).join("running"), "").unwrap();
+                std::thread::sleep(Duration::from_secs(30));
+                return;
+            }
             "cancel-parent" => {
                 await_start_ack().unwrap();
                 let _lock = cancellation_lock("parent.lock");
@@ -409,6 +428,68 @@ mod tests {
         let output = command_output(&mut fixture, Duration::from_secs(10), 4096).unwrap();
         assert!(output.status.success(), "{:?}", output);
     }
+    #[test]
+    fn bounded_body_reaches_worker_after_start_ack() {
+        let output = command_output_with_request_cancellable(
+            &mut fixture_command("request"),
+            Duration::from_secs(5),
+            4096,
+            vec![b'x'; 128 * 1024],
+            || false,
+        )
+        .unwrap();
+        assert!(output.status.success());
+        assert!(String::from_utf8_lossy(&output.stdout).contains("request received"));
+        let refusal = command_output_with_request_cancellable(
+            &mut fixture_command("request-limit"),
+            Duration::from_secs(5),
+            4096,
+            vec![b'x'; 4097],
+            || false,
+        )
+        .unwrap();
+        assert_eq!(refusal.status.code(), Some(9));
+    }
+
+    #[test]
+    fn stalled_request_body_does_not_block_cancellation_or_deadline() {
+        for cancel in [true, false] {
+            let temporary = tempfile::tempdir().unwrap();
+            let running = temporary.path().join("running");
+            let mut command = fixture_command("request-stall");
+            command.env("SEMCTX_OBSERVATION_CANCEL_DIR", temporary.path());
+            let started = Instant::now();
+            let error = command_output_with_request_cancellable(
+                &mut command,
+                if cancel {
+                    Duration::from_secs(5)
+                } else {
+                    Duration::from_secs(2)
+                },
+                4096,
+                vec![b'x'; 4 * 1024 * 1024],
+                || cancel && running.is_file(),
+            )
+            .unwrap_err();
+            assert!(running.is_file());
+            assert!(started.elapsed() < Duration::from_secs(5));
+            assert_eq!(
+                error.kind(),
+                if cancel {
+                    io::ErrorKind::Interrupted
+                } else {
+                    io::ErrorKind::TimedOut
+                }
+            );
+            let lock = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(temporary.path().join("parent.lock"))
+                .unwrap();
+            lock.try_lock().expect("stalled child releases its lock");
+        }
+    }
+
     #[test]
     fn closes_stdin_even_when_the_caller_requests_a_pipe() {
         let mut fixture = fixture_command("stdin");

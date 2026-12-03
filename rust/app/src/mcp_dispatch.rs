@@ -43,9 +43,11 @@ pub(crate) fn serve() -> i32 {
 
 fn reconcile_preview_enabled() -> bool {
     cfg!(all(
-        unix,
         feature = "native-only",
-        feature = "reconcile-diff-preview"
+        any(
+            all(unix, feature = "reconcile-diff-preview"),
+            all(windows, feature = "windows-reconcile-diff-preview")
+        )
     ))
 }
 
@@ -307,6 +309,22 @@ fn call(
     ) {
         return error_result("UNSUPPORTED", "Operation is unsupported");
     }
+    #[cfg(all(
+        windows,
+        feature = "native-only",
+        feature = "windows-reconcile-diff-preview"
+    ))]
+    let _reconcile_anchor = if tool == Tool::ControlReconcileDiff {
+        match semctx_index_write::FirstIndexWorkspace::from_root(root) {
+            Ok(anchor) => Some(anchor),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return error_result("CONFIG_NOT_FOUND", "Semctx configuration was not found");
+            }
+            Err(_) => return error_result("UNSUPPORTED", "Operation is unsupported"),
+        }
+    } else {
+        None
+    };
     if tool == Tool::Setup {
         use crate::setup_native::mcp::{Failure, report};
         let confirm = arguments["confirm"] == true;
@@ -704,14 +722,30 @@ fn bounded_report(
     let mut command = Command::new(executable);
     command
         .args(["--semctx-mcp-native-worker", operation])
-        .arg(root)
-        .arg(request.to_string());
-    let output = semctx_git_observation::command_output_with_start_ack_cancellable(
-        &mut command,
-        Duration::from_millis(budget),
-        cap,
-        || cancellation.is_cancelled(),
-    )?;
+        .arg(root);
+    let payload = request.to_string();
+    let timeout = Duration::from_millis(budget);
+    let output = if operation == "preview_control_reconcile_diff" {
+        if payload.len() > semctx_mcp_stdio::MAX_MESSAGE_BYTES {
+            return Err(io::Error::from(io::ErrorKind::FileTooLarge));
+        }
+        command.arg("--request-stdin");
+        semctx_git_observation::command_output_with_request_cancellable(
+            &mut command,
+            timeout,
+            cap,
+            payload.into_bytes(),
+            || cancellation.is_cancelled(),
+        )?
+    } else {
+        command.arg(payload);
+        semctx_git_observation::command_output_with_start_ack_cancellable(
+            &mut command,
+            timeout,
+            cap,
+            || cancellation.is_cancelled(),
+        )?
+    };
     if !output.status.success() || !output.stderr.is_empty() {
         return Err(io::Error::other("native preflight failed"));
     }
