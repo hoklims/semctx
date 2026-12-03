@@ -24,13 +24,7 @@ pub(crate) fn report(root: &Path) -> Option<Value> {
                 (freshness, project(&stable_sql_facts(root, &status)?, None)?)
             }
         }
-        None => {
-            let observed = crate::semantic_slice::trace::sealed_goal(root, |_| true)?;
-            (
-                json!({"verdict":"FRESH","reasons":[],"seal":query_seal(&observed.seal)?}),
-                project(&observed.rows, Some(&observed.goal))?,
-            )
-        }
+        None => authored(root)?,
     };
     let refused = payload.is_null();
     Some(json!({
@@ -41,7 +35,33 @@ pub(crate) fn report(root: &Path) -> Option<Value> {
     }))
 }
 
+fn authored(root: &Path) -> Option<(Value, Value)> {
+    if let Some(observed) = crate::semantic_slice::trace::sealed_goal(root, |_| true) {
+        return Some((
+            json!({"verdict":"FRESH","reasons":[],"seal":query_seal(&observed.seal)?}),
+            project(&observed.rows, Some(&observed.goal))?,
+        ));
+    }
+    let observed = crate::semantic_slice::refinement::observe(root)?;
+    let seal = query_seal(&observed.seal)?;
+    if observed.stale {
+        return Some((
+            json!({"verdict":"STALE","reasons":["HEAD_MISMATCH"],"seal":seal}),
+            Value::Null,
+        ));
+    }
+    let mut graph = project_goals(&observed.rows, &observed.goals)?;
+    let digest = observed.relation["evidenceRefs"][0]["digest"]["value"].as_str()?;
+    graph["verifiedEvidenceDigests"] = json!([format!("sha256:{digest}")]);
+    graph["refinementRelations"] = json!([observed.relation]);
+    Some((json!({"verdict":"FRESH","reasons":[],"seal":seal}), graph))
+}
+
 pub(crate) fn project(rows: &Value, goal: Option<&Value>) -> Option<Value> {
+    project_goals(rows, goal.map_or(&[], std::slice::from_ref))
+}
+
+fn project_goals(rows: &Value, goals: &[Value]) -> Option<Value> {
     let mut nodes = rows["graph"]["nodes"]
         .as_array()?
         .iter()
@@ -74,7 +94,7 @@ pub(crate) fn project(rows: &Value, goal: Option<&Value>) -> Option<Value> {
     }
     edges.sort_by(|left, right| utf16(&left.0, &right.0));
     edges.dedup_by(|left, right| left.0 == right.0);
-    if let Some(goal) = goal {
+    for goal in goals {
         nodes.push(semantic_node(goal)?);
     }
     nodes.sort_by(|left, right| {

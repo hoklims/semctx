@@ -11,6 +11,8 @@ use super::{
 
 pub(crate) struct Observation {
     pub(crate) relation: Value,
+    pub(crate) goals: Vec<Value>,
+    pub(crate) rows: Value,
     pub(crate) high_level: u64,
     pub(crate) low_level: u64,
     pub(crate) seal: Value,
@@ -86,11 +88,13 @@ pub(crate) fn observe(root: &Path) -> Option<Observation> {
     let stale = binding
         .stale_status()
         .map(|status| status["freshnessSeal"].clone());
-    let (_, seal) = binding.into_facts();
+    let (rows, seal) = binding.into_facts();
     let is_stale = stale.is_some();
     let seal = stale.unwrap_or(seal);
     Some(Observation {
         relation,
+        goals,
+        rows,
         high_level,
         low_level,
         seal,
