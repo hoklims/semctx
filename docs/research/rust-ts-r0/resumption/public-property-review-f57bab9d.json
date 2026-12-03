@@ -1,12 +1,12 @@
 {
   "recordVersion": 1,
   "sourceHead": "f57bab9d4c06bd3c05924c77967a8a03ba4af690",
-  "scope": "New bounded public property review across eleven families and 63 obligations. The historical 178-obligation review remains separate.",
+  "scope": "New bounded public property review across 22 groups and 178 obligations. The historical 178-obligation review remains separate.",
   "campaignReceipt": "local-campaigns-f57bab9d.json",
   "custody": "Evidence paths resolve against git rev-parse --absolute-git-dir. The bytes are locally held, are not tracked or published, and must be available and hash-verified to audit this record.",
   "environment": "Retained public macOS ARM64 and Debian 12 ARM64 campaign outputs. Additional bounded DEV evidence on macOS ARM64 only.",
-  "reviewedObligations": 63,
-  "reviewedProperties": 119,
+  "reviewedObligations": 178,
+  "reviewedProperties": 282,
   "closedObligations": 0,
   "qualificationCredit": 0,
   "r0Decision": null,
@@ -1487,6 +1487,2932 @@
               "canonical": "explicitly does not assert SDK fallback",
               "reviewState": "GAP",
               "observation": "V3-SDK-01-01/05 check bound SDK-origin and semantic reason projections with explicit supplied SDK. They do not compare retained-host live fallback or verify which exact compiler library directory the historical helper chooses."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "family": "qualified-sdk-callbacks + qualified-semantic-context",
+      "evidence": [
+        {
+          "role": "macOS ARM64 raw campaign report",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/macos/macos-fresh/t00-original-campaign/evidence/report.json",
+          "sha256": "0c4429b2649834d211cb92f32995e1a39e4e5a75850cb89ce3582ec011f60461"
+        },
+        {
+          "role": "Debian 12 ARM64 raw campaign report",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/linux/report.json",
+          "sha256": "021e73d899bb9fd8005d2aa0ec50969a0a30bc9a8b79c3093bb905b85c1e82b1"
+        },
+        {
+          "role": "Debian 12 ARM64 raw process stdout archive",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/linux/linux-native-evidence.tar.gz",
+          "sha256": "785144864c7ce4a63b5feb5a97793045f6d8edb5bb5b63e5ba42dcce1e4205ee"
+        },
+        {
+          "role": "macOS ARM64 process stdout unit-119/process-outcome.json",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/macos/macos-fresh/t00-original-campaign/evidence/unit-119/process-outcome.json",
+          "sha256": "38e3685f254559d2d303b2f2a81b9949074296933a196a3b5ec6b269ebc3fd0d"
+        },
+        {
+          "role": "macOS ARM64 process stdout unit-082/process-outcome.json",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/macos/macos-fresh/t00-original-campaign/evidence/unit-082/process-outcome.json",
+          "sha256": "742e04d0ef0360fb901ace7e3764afb4a57222e3f15b454cc2543e80f4b2c543"
+        },
+        {
+          "role": "macOS ARM64 process stdout unit-083/process-outcome.json",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/macos/macos-fresh/t00-original-campaign/evidence/unit-083/process-outcome.json",
+          "sha256": "f841debdde236cde7014ff43d27b11050bc6002051849b856bb869ca9b34f932"
+        },
+        {
+          "role": "macOS ARM64 process stdout unit-084/process-outcome.json",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/macos/macos-fresh/t00-original-campaign/evidence/unit-084/process-outcome.json",
+          "sha256": "2cf7b96a355786afc46a1f76ecd17ae366cdc5cc67e5d2350fe1797fbf1606b1"
+        },
+        {
+          "role": "macOS ARM64 process stdout unit-085/process-outcome.json",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/macos/macos-fresh/t00-original-campaign/evidence/unit-085/process-outcome.json",
+          "sha256": "d399f7f0f623205bbfb9deae7a40d1e23cf6b83035db4654f899c210717e45ec"
+        },
+        {
+          "role": "macOS ARM64 process stdout unit-086/process-outcome.json",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/macos/macos-fresh/t00-original-campaign/evidence/unit-086/process-outcome.json",
+          "sha256": "a016b09b8b653f53e2853b77ffe322bccef7291bf2ac9e86933855d28a102713"
+        },
+        {
+          "role": "macOS ARM64 process stdout unit-087/process-outcome.json",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/macos/macos-fresh/t00-original-campaign/evidence/unit-087/process-outcome.json",
+          "sha256": "e2d63a5caf3432e11f0887dc1299f6839edc57614742f41e5f5ed327d3fd5c33"
+        }
+      ],
+      "obligations": [
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-semantic-dependency-diagnostics-ts-inspectsemanticdependencie-b26cfc59d3",
+          "frozenUnitIds": [
+            "V2-F05-internal-reference-no-import-fact::base",
+            "V2-G02-overload-body-is-not-ambient::base",
+            "V2-G03-bodyless-local-ambient-invocation::base",
+            "V2-G04-destructured-union::base",
+            "V2-G04-destructured-unknown::base",
+            "V2-G05-destructured-construct-signature::base",
+            "V2-G06-noncallable-destructured-control::base"
+          ],
+          "properties": [
+            {
+              "canonical": "owning consumer observable rule(s) in canonical family/call-path contract",
+              "reviewState": "GAP",
+              "observation": "G04/G05/G06 distinguish potentiallyCallable on exported bindings, a separate helper. G02/G03 call a directly named local function, without a property or element receiver. Replacing the receiver-specific lookup with the expression fallback would not be isolated by these assertions."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-semantic-dependency-diagnostics-ts-inspectsemanticdependencie-81798ed515",
+          "frozenUnitIds": [
+            "V2-F05-internal-reference-no-import-fact::base",
+            "V2-G02-overload-body-is-not-ambient::base",
+            "V2-G03-bodyless-local-ambient-invocation::base",
+            "V2-G04-destructured-union::base",
+            "V2-G04-destructured-unknown::base",
+            "V2-G05-destructured-construct-signature::base",
+            "V2-G06-noncallable-destructured-control::base"
+          ],
+          "properties": [
+            {
+              "canonical": "owning consumer observable rule(s) in canonical family/call-path contract",
+              "reviewState": "GAP",
+              "observation": "Union and construct-signature cases assert destructured export refusal through potentiallyCallable, not SDK callbackType. No allocated check distinguishes callback argument classification or the SDK Function-origin alternative."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-semantic-dependency-diagnostics-ts-inspectsemanticdependencie-7ce1650891",
+          "frozenUnitIds": [
+            "V2-F05-internal-reference-no-import-fact::base",
+            "V2-G02-overload-body-is-not-ambient::base",
+            "V2-G03-bodyless-local-ambient-invocation::base",
+            "V2-G04-destructured-union::base",
+            "V2-G04-destructured-unknown::base",
+            "V2-G05-destructured-construct-signature::base",
+            "V2-G06-noncallable-destructured-control::base"
+          ],
+          "properties": [
+            {
+              "canonical": "owning consumer observable rule(s) in canonical family/call-path contract",
+              "reviewState": "GAP",
+              "observation": "No allocated case invokes an SDK signature with a non-rest iterable parameter and a non-intrinsic argument. A constant-false iterableParameter is not discriminated by the assertions on local calls, references and exported bindings."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-semantic-dependency-diagnostics-ts-inspectsemanticdependencie-c942b3e51c",
+          "frozenUnitIds": [
+            "V2-F05-internal-reference-no-import-fact::base",
+            "V2-G02-overload-body-is-not-ambient::base",
+            "V2-G03-bodyless-local-ambient-invocation::base",
+            "V2-G04-destructured-union::base",
+            "V2-G04-destructured-unknown::base",
+            "V2-G05-destructured-construct-signature::base",
+            "V2-G06-noncallable-destructured-control::base"
+          ],
+          "properties": [
+            {
+              "canonical": "owning consumer observable rule(s) in canonical family/call-path contract",
+              "reviewState": "GAP",
+              "observation": "No allocated reason or projection observes an SDK iterator declaration, recursive union handling or base constraints. The G04 union is checked as an exported callable shape through another predicate."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-semantic-dependency-diagnostics-ts-inspectsemanticdependencie-bf27f646d3",
+          "frozenUnitIds": [
+            "V2-F05-internal-reference-no-import-fact::base",
+            "V2-G02-overload-body-is-not-ambient::base",
+            "V2-G03-bodyless-local-ambient-invocation::base",
+            "V2-G04-destructured-union::base",
+            "V2-G04-destructured-unknown::base",
+            "V2-G05-destructured-construct-signature::base",
+            "V2-G06-noncallable-destructured-control::base"
+          ],
+          "properties": [
+            {
+              "canonical": "owning consumer observable rule(s) in canonical family/call-path contract",
+              "reviewState": "GAP",
+              "observation": "G04 uses a destructured local object without an SDK callee or SDK-owned callback property. No default-library callback dictionary versus non-callback object contrast reaches the reason assertion."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-semantic-dependency-diagnostics-ts-inspectsemanticdependencie-2f26bd761c",
+          "frozenUnitIds": [
+            "V2-F05-internal-reference-no-import-fact::base",
+            "V2-G02-overload-body-is-not-ambient::base",
+            "V2-G03-bodyless-local-ambient-invocation::base",
+            "V2-G04-destructured-union::base",
+            "V2-G04-destructured-unknown::base",
+            "V2-G05-destructured-construct-signature::base",
+            "V2-G06-noncallable-destructured-control::base"
+          ],
+          "properties": [
+            {
+              "canonical": "owning consumer observable rule(s) in canonical family/call-path contract",
+              "reviewState": "GAP",
+              "observation": "G05 has a local constructor export. It does not exercise a default-library call or construct signature taking a callback through call/apply/bind. The declaration-origin and parameter branches are unbound."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "family": "qualified-sdk-callbacks",
+      "evidence": [
+        {
+          "role": "macOS ARM64 raw campaign report",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/macos/macos-fresh/t00-original-campaign/evidence/report.json",
+          "sha256": "0c4429b2649834d211cb92f32995e1a39e4e5a75850cb89ce3582ec011f60461"
+        },
+        {
+          "role": "Debian 12 ARM64 raw campaign report",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/linux/report.json",
+          "sha256": "021e73d899bb9fd8005d2aa0ec50969a0a30bc9a8b79c3093bb905b85c1e82b1"
+        },
+        {
+          "role": "Debian 12 ARM64 raw process stdout archive",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/linux/linux-native-evidence.tar.gz",
+          "sha256": "785144864c7ce4a63b5feb5a97793045f6d8edb5bb5b63e5ba42dcce1e4205ee"
+        },
+        {
+          "role": "macOS ARM64 process stdout unit-119/process-outcome.json",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/macos/macos-fresh/t00-original-campaign/evidence/unit-119/process-outcome.json",
+          "sha256": "38e3685f254559d2d303b2f2a81b9949074296933a196a3b5ec6b269ebc3fd0d"
+        },
+        {
+          "role": "macOS ARM64 process stdout unit-082/process-outcome.json",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/macos/macos-fresh/t00-original-campaign/evidence/unit-082/process-outcome.json",
+          "sha256": "742e04d0ef0360fb901ace7e3764afb4a57222e3f15b454cc2543e80f4b2c543"
+        },
+        {
+          "role": "macOS ARM64 process stdout unit-083/process-outcome.json",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/macos/macos-fresh/t00-original-campaign/evidence/unit-083/process-outcome.json",
+          "sha256": "f841debdde236cde7014ff43d27b11050bc6002051849b856bb869ca9b34f932"
+        },
+        {
+          "role": "macOS ARM64 process stdout unit-084/process-outcome.json",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/macos/macos-fresh/t00-original-campaign/evidence/unit-084/process-outcome.json",
+          "sha256": "2cf7b96a355786afc46a1f76ecd17ae366cdc5cc67e5d2350fe1797fbf1606b1"
+        },
+        {
+          "role": "macOS ARM64 process stdout unit-085/process-outcome.json",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/macos/macos-fresh/t00-original-campaign/evidence/unit-085/process-outcome.json",
+          "sha256": "d399f7f0f623205bbfb9deae7a40d1e23cf6b83035db4654f899c210717e45ec"
+        },
+        {
+          "role": "macOS ARM64 process stdout unit-086/process-outcome.json",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/macos/macos-fresh/t00-original-campaign/evidence/unit-086/process-outcome.json",
+          "sha256": "a016b09b8b653f53e2853b77ffe322bccef7291bf2ac9e86933855d28a102713"
+        },
+        {
+          "role": "macOS ARM64 process stdout unit-087/process-outcome.json",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/macos/macos-fresh/t00-original-campaign/evidence/unit-087/process-outcome.json",
+          "sha256": "e2d63a5caf3432e11f0887dc1299f6839edc57614742f41e5f5ed327d3fd5c33"
+        }
+      ],
+      "obligations": [
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-semantic-dependency-diagnostics-ts-inspectsemanticdependencie-1025232e15",
+          "frozenUnitIds": [
+            "V2-F05-internal-reference-no-import-fact::base",
+            "V2-G02-overload-body-is-not-ambient::base",
+            "V2-G03-bodyless-local-ambient-invocation::base",
+            "V2-G04-destructured-union::base",
+            "V2-G04-destructured-unknown::base",
+            "V2-G05-destructured-construct-signature::base",
+            "V2-G06-noncallable-destructured-control::base"
+          ],
+          "properties": [
+            {
+              "canonical": "owning consumer observable rule(s) in canonical family/call-path contract",
+              "reviewState": "GAP",
+              "observation": "G02/G03 compare local overload and bodyless invocation. F05/G04–G06 do not supply a default-library callee taking a callback. Removing inspectSdkCallbacks can leave every allocated reason and import assertion intact."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "family": "jsx-and-generated-runtime + qualified-semantic-context",
+      "evidence": [
+        {
+          "role": "macOS ARM64 raw campaign report",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/macos/macos-fresh/t00-original-campaign/evidence/report.json",
+          "sha256": "0c4429b2649834d211cb92f32995e1a39e4e5a75850cb89ce3582ec011f60461"
+        },
+        {
+          "role": "Debian 12 ARM64 raw campaign report",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/linux/report.json",
+          "sha256": "021e73d899bb9fd8005d2aa0ec50969a0a30bc9a8b79c3093bb905b85c1e82b1"
+        },
+        {
+          "role": "Debian 12 ARM64 raw process stdout archive",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/linux/linux-native-evidence.tar.gz",
+          "sha256": "785144864c7ce4a63b5feb5a97793045f6d8edb5bb5b63e5ba42dcce1e4205ee"
+        },
+        {
+          "role": "macOS ARM64 process stdout unit-119/process-outcome.json",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/macos/macos-fresh/t00-original-campaign/evidence/unit-119/process-outcome.json",
+          "sha256": "38e3685f254559d2d303b2f2a81b9949074296933a196a3b5ec6b269ebc3fd0d"
+        },
+        {
+          "role": "macOS ARM64 process stdout unit-082/process-outcome.json",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/macos/macos-fresh/t00-original-campaign/evidence/unit-082/process-outcome.json",
+          "sha256": "742e04d0ef0360fb901ace7e3764afb4a57222e3f15b454cc2543e80f4b2c543"
+        },
+        {
+          "role": "macOS ARM64 process stdout unit-083/process-outcome.json",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/macos/macos-fresh/t00-original-campaign/evidence/unit-083/process-outcome.json",
+          "sha256": "f841debdde236cde7014ff43d27b11050bc6002051849b856bb869ca9b34f932"
+        },
+        {
+          "role": "macOS ARM64 process stdout unit-084/process-outcome.json",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/macos/macos-fresh/t00-original-campaign/evidence/unit-084/process-outcome.json",
+          "sha256": "2cf7b96a355786afc46a1f76ecd17ae366cdc5cc67e5d2350fe1797fbf1606b1"
+        },
+        {
+          "role": "macOS ARM64 process stdout unit-085/process-outcome.json",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/macos/macos-fresh/t00-original-campaign/evidence/unit-085/process-outcome.json",
+          "sha256": "d399f7f0f623205bbfb9deae7a40d1e23cf6b83035db4654f899c210717e45ec"
+        },
+        {
+          "role": "macOS ARM64 process stdout unit-086/process-outcome.json",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/macos/macos-fresh/t00-original-campaign/evidence/unit-086/process-outcome.json",
+          "sha256": "a016b09b8b653f53e2853b77ffe322bccef7291bf2ac9e86933855d28a102713"
+        },
+        {
+          "role": "macOS ARM64 process stdout unit-087/process-outcome.json",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/macos/macos-fresh/t00-original-campaign/evidence/unit-087/process-outcome.json",
+          "sha256": "e2d63a5caf3432e11f0887dc1299f6839edc57614742f41e5f5ed327d3fd5c33"
+        }
+      ],
+      "obligations": [
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-semantic-dependency-diagnostics-ts-inspectsemanticdependencie-b7227c826b",
+          "frozenUnitIds": [
+            "V2-F05-internal-reference-no-import-fact::base",
+            "V2-G02-overload-body-is-not-ambient::base",
+            "V2-G03-bodyless-local-ambient-invocation::base",
+            "V2-G04-destructured-union::base",
+            "V2-G04-destructured-unknown::base",
+            "V2-G05-destructured-construct-signature::base",
+            "V2-G06-noncallable-destructured-control::base"
+          ],
+          "properties": [
+            {
+              "canonical": "owning consumer observable rule(s) in canonical family/call-path contract",
+              "reviewState": "Partial support with GAP",
+              "observation": "G02/G03 bind ambient refusal with named calls and G04–G06 bind destructured-export classification after checker entry. These fixtures have overlapping checker triggers. F05 checks reference refusal and no structural import. They do not isolate any individual inspectSyntax trigger or exercise its JSX branch."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "family": "ordinary-confinement + qualified-semantic-context",
+      "evidence": [
+        {
+          "role": "macOS ARM64 raw campaign report",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/macos/macos-fresh/t00-original-campaign/evidence/report.json",
+          "sha256": "0c4429b2649834d211cb92f32995e1a39e4e5a75850cb89ce3582ec011f60461"
+        },
+        {
+          "role": "Debian 12 ARM64 raw campaign report",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/linux/report.json",
+          "sha256": "021e73d899bb9fd8005d2aa0ec50969a0a30bc9a8b79c3093bb905b85c1e82b1"
+        },
+        {
+          "role": "Debian 12 ARM64 raw process stdout archive",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/linux/linux-native-evidence.tar.gz",
+          "sha256": "785144864c7ce4a63b5feb5a97793045f6d8edb5bb5b63e5ba42dcce1e4205ee"
+        },
+        {
+          "role": "macOS ARM64 process stdout unit-348/observation-000/process-outcome.json",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/macos/macos-fresh/t00-original-campaign/evidence/unit-348/observation-000/process-outcome.json",
+          "sha256": "30d038573a27314c8d6ed82cac81e4fca16e58e939fe50c5ffd22e8a5613014a"
+        },
+        {
+          "role": "macOS ARM64 process stdout unit-348/observation-001/process-outcome.json",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/macos/macos-fresh/t00-original-campaign/evidence/unit-348/observation-001/process-outcome.json",
+          "sha256": "8116c4456ecbc45e94ba36dfe49c1f5837b0e3f1a2301f66b62f51d9ae52f06e"
+        },
+        {
+          "role": "macOS ARM64 process stdout unit-348/observation-002/process-outcome.json",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/macos/macos-fresh/t00-original-campaign/evidence/unit-348/observation-002/process-outcome.json",
+          "sha256": "04e27e9a86315e87e540932e5e892d68a807c5949a6f3f03c496dc9d46f7da2e"
+        },
+        {
+          "role": "macOS ARM64 process stdout unit-348/observation-003/process-outcome.json",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/macos/macos-fresh/t00-original-campaign/evidence/unit-348/observation-003/process-outcome.json",
+          "sha256": "5c22f972fd3e3fc7dc3be1494d75a337567c100a07c71854f67915a312d36e53"
+        },
+        {
+          "role": "macOS ARM64 process stdout unit-346/observation-000/process-outcome.json",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/macos/macos-fresh/t00-original-campaign/evidence/unit-346/observation-000/process-outcome.json",
+          "sha256": "bceee6cbe06ff516a1b3ab733db33266c419520a29f6b4bec9d39fb9265b7c6d"
+        },
+        {
+          "role": "macOS ARM64 process stdout unit-346/observation-001/process-outcome.json",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/macos/macos-fresh/t00-original-campaign/evidence/unit-346/observation-001/process-outcome.json",
+          "sha256": "78cec09d7233cac9785f83120e53567ea4a35fdc8bc979e4b8ceafede7a6cfc0"
+        },
+        {
+          "role": "macOS ARM64 process stdout unit-346/observation-002/process-outcome.json",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/macos/macos-fresh/t00-original-campaign/evidence/unit-346/observation-002/process-outcome.json",
+          "sha256": "af4bbc700e991157818ca605cc6094763bf346ac8da7e1956353b879c8546d5b"
+        },
+        {
+          "role": "macOS ARM64 process stdout unit-346/observation-003/process-outcome.json",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/macos/macos-fresh/t00-original-campaign/evidence/unit-346/observation-003/process-outcome.json",
+          "sha256": "f8aa766f1cb831575384c10069ad51fd71ab7b625a7a86e53d4eda8a097afa83"
+        },
+        {
+          "role": "macOS ARM64 process stdout unit-345/observation-000/process-outcome.json",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/macos/macos-fresh/t00-original-campaign/evidence/unit-345/observation-000/process-outcome.json",
+          "sha256": "a0227dca2e3b0f76b4a9ddf5198a0cf33eabe374328c1fc75bc7a0293bb5de78"
+        },
+        {
+          "role": "macOS ARM64 process stdout unit-345/observation-001/process-outcome.json",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/macos/macos-fresh/t00-original-campaign/evidence/unit-345/observation-001/process-outcome.json",
+          "sha256": "57573758668f068b6eab807f9d0639673e3d5718a11b3b6c82ca4449f1582504"
+        },
+        {
+          "role": "macOS ARM64 process stdout unit-345/observation-002/process-outcome.json",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/macos/macos-fresh/t00-original-campaign/evidence/unit-345/observation-002/process-outcome.json",
+          "sha256": "7bc096842155731813d84807668182e7c456c28e371eb3114db9740b6a828da1"
+        },
+        {
+          "role": "macOS ARM64 process stdout unit-345/observation-003/process-outcome.json",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/macos/macos-fresh/t00-original-campaign/evidence/unit-345/observation-003/process-outcome.json",
+          "sha256": "2ecd74bb2fbe3867585fc975976b4546cf5d31b47de5fa1b4da5cd5ed8424664"
+        },
+        {
+          "role": "macOS ARM64 process stdout unit-347/observation-000/process-outcome.json",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/macos/macos-fresh/t00-original-campaign/evidence/unit-347/observation-000/process-outcome.json",
+          "sha256": "8f281fe908760267e35eb45ebd0ae6f05425113b7e82d6f6719a6b5b2a6ae634"
+        },
+        {
+          "role": "macOS ARM64 process stdout unit-347/observation-001/process-outcome.json",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/macos/macos-fresh/t00-original-campaign/evidence/unit-347/observation-001/process-outcome.json",
+          "sha256": "e73cc72c3d88820d06b987b30b6c7096048fa029254feb34b990c38fda96d99a"
+        },
+        {
+          "role": "macOS ARM64 process stdout unit-347/observation-002/process-outcome.json",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/macos/macos-fresh/t00-original-campaign/evidence/unit-347/observation-002/process-outcome.json",
+          "sha256": "1c44014a97a5cb6d11027db66b75b465145612f3cdcd866b3f3581b34f4a0d08"
+        },
+        {
+          "role": "macOS ARM64 process stdout unit-347/observation-003/process-outcome.json",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/macos/macos-fresh/t00-original-campaign/evidence/unit-347/observation-003/process-outcome.json",
+          "sha256": "ea56d8e4e63ce14c1da99d09b97093a35c9d062a24e185ab6ceca2be514f02ff"
+        }
+      ],
+      "obligations": [
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-semantic-dependency-diagnostics-ts-key-131c1fcb59",
+          "frozenUnitIds": [
+            "SEM-KEY-LEXICAL-NATIVE-CASE-PAIR::backslash-separator-alias",
+            "SEM-KEY-LEXICAL-NATIVE-CASE-PAIR::different-leaf",
+            "SEM-KEY-LEXICAL-NATIVE-CASE-PAIR::dot-segment-alias",
+            "SEM-KEY-LEXICAL-NATIVE-CASE-PAIR::native-case-control"
+          ],
+          "properties": [
+            {
+              "canonical": "semantic retained-context lexical normalized native-case path key",
+              "reviewState": "Observed bounded",
+              "observation": "Bound native primitive relations require equal dot-segment and separator aliases, different keys for different leaves, and case aliases unequal with sensitive=true and equal with sensitive=false on each host. The exercised inputs control the case flag explicitly. No realpath, OS case-discovery or integration into a whole consumer is asserted."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "family": "ordinary-call-endpoints + ordinary-symbol-extraction",
+      "evidence": [
+        {
+          "role": "macOS ARM64 raw campaign report",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/macos/macos-fresh/t00-original-campaign/evidence/report.json",
+          "sha256": "0c4429b2649834d211cb92f32995e1a39e4e5a75850cb89ce3582ec011f60461"
+        },
+        {
+          "role": "Debian 12 ARM64 raw campaign report",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/linux/report.json",
+          "sha256": "021e73d899bb9fd8005d2aa0ec50969a0a30bc9a8b79c3093bb905b85c1e82b1"
+        },
+        {
+          "role": "Debian 12 ARM64 raw process stdout archive",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/linux/linux-native-evidence.tar.gz",
+          "sha256": "785144864c7ce4a63b5feb5a97793045f6d8edb5bb5b63e5ba42dcce1e4205ee"
+        },
+        {
+          "role": "macOS ARM64 process stdout unit-077/process-outcome.json",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/macos/macos-fresh/t00-original-campaign/evidence/unit-077/process-outcome.json",
+          "sha256": "b2ef05141b548b5dc005327f947a968aea363df84e1f5948005a89ab493e55a3"
+        }
+      ],
+      "obligations": [
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-ts-symbols-ts-isfunctionlike-b3bb41d221",
+          "frozenUnitIds": [
+            "V2-E05-anonymous-default-nested-owner::base"
+          ],
+          "properties": [
+            {
+              "canonical": "function-expression deferred source specimen exists but is not extractor coverage",
+              "reviewState": "GAP",
+              "observation": "The deferred function-expression source is outside the E05 extraction and cannot exercise isFunctionLike."
+            },
+            {
+              "canonical": "function-declaration owner scope",
+              "reviewState": "GAP",
+              "observation": "E05 binds exact default.nested and caller scopes and call coordinates for function declarations. Historical isFunctionLike accepts arrow/function-expression initializers and does not own this declaration path."
+            },
+            {
+              "canonical": "Arrow variable yields actual function symbol; numeric data variable yields no matching symbol.",
+              "reviewState": "GAP",
+              "observation": "E05 has no arrow variable or competing numeric variable. The function-symbol versus data-symbol contrast is outside the allocated observation."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "family": "jsdoc-and-default-eligibility + ordinary-call-endpoints",
+      "evidence": [
+        {
+          "role": "macOS ARM64 raw campaign report",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/macos/macos-fresh/t00-original-campaign/evidence/report.json",
+          "sha256": "0c4429b2649834d211cb92f32995e1a39e4e5a75850cb89ce3582ec011f60461"
+        },
+        {
+          "role": "Debian 12 ARM64 raw campaign report",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/linux/report.json",
+          "sha256": "021e73d899bb9fd8005d2aa0ec50969a0a30bc9a8b79c3093bb905b85c1e82b1"
+        },
+        {
+          "role": "Debian 12 ARM64 raw process stdout archive",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/linux/linux-native-evidence.tar.gz",
+          "sha256": "785144864c7ce4a63b5feb5a97793045f6d8edb5bb5b63e5ba42dcce1e4205ee"
+        },
+        {
+          "role": "macOS ARM64 process stdout unit-002/process-outcome.json",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/macos/macos-fresh/t00-original-campaign/evidence/unit-002/process-outcome.json",
+          "sha256": "470b658aadea12271587d18fae429150075b3572ec5f7937bebd721f7ae6b086"
+        },
+        {
+          "role": "macOS ARM64 process stdout unit-010/process-outcome.json",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/macos/macos-fresh/t00-original-campaign/evidence/unit-010/process-outcome.json",
+          "sha256": "4a697e39e48d38f85c6d316dbf7337ebe74229420d7fe5ef092e277b2dcabe26"
+        },
+        {
+          "role": "macOS ARM64 process stdout unit-319/process-outcome.json",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/macos/macos-fresh/t00-original-campaign/evidence/unit-319/process-outcome.json",
+          "sha256": "9f742010306a562b0ce77ba534c55b92fc09ffd35e95506285998566fa5314ad"
+        },
+        {
+          "role": "macOS ARM64 process stdout unit-320/process-outcome.json",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/macos/macos-fresh/t00-original-campaign/evidence/unit-320/process-outcome.json",
+          "sha256": "682d21ada2ad1b1d5e22ff815b46ef07f44561fc3f49d5e7f20a91a9ebb3d8cc"
+        },
+        {
+          "role": "macOS ARM64 process stdout unit-321/process-outcome.json",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/macos/macos-fresh/t00-original-campaign/evidence/unit-321/process-outcome.json",
+          "sha256": "c758661d6921bf7f525a506f3040502e8864c071bdee13004868c137d10f03da"
+        },
+        {
+          "role": "macOS ARM64 process stdout unit-322/process-outcome.json",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/macos/macos-fresh/t00-original-campaign/evidence/unit-322/process-outcome.json",
+          "sha256": "c999d8a4844f916c15a7a9ed0fcb0d0b296657e704b4ebb9cf33e97430455d69"
+        }
+      ],
+      "obligations": [
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-ts-symbols-ts-ismodeledcallcallee-cc03fc5100",
+          "frozenUnitIds": [
+            "N06-conditional-callee::base",
+            "P06-parenthesized-call::base",
+            "QCALL-01-TS-dynamic-callee-versus-named::variant-01",
+            "QCALL-01-TS-dynamic-callee-versus-named::variant-02",
+            "QCALL-02-tagged-template-versus-ordinary-call::variant-01",
+            "QCALL-02-tagged-template-versus-ordinary-call::variant-02"
+          ],
+          "properties": [
+            {
+              "canonical": "TS dynamic versus named callee and tagged template versus call",
+              "reviewState": "Partial support with GAP",
+              "observation": "QCALL-01 compares SOURCE_DYNAMIC_CALL_UNSUPPORTED for conditional and named parenthesized callees at the same retained component. N06 provides the JS diagnostic and P06 checks extraction in a different profile. QCALL-02 controls a distinct tagged-template guard. The ImportKeyword alternative and general callee forms are outside this comparison."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "family": "outline-statements",
+      "evidence": [
+        {
+          "role": "macOS ARM64 raw campaign report",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/macos/macos-fresh/t00-original-campaign/evidence/report.json",
+          "sha256": "0c4429b2649834d211cb92f32995e1a39e4e5a75850cb89ce3582ec011f60461"
+        },
+        {
+          "role": "Debian 12 ARM64 raw campaign report",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/linux/report.json",
+          "sha256": "021e73d899bb9fd8005d2aa0ec50969a0a30bc9a8b79c3093bb905b85c1e82b1"
+        },
+        {
+          "role": "Debian 12 ARM64 raw process stdout archive",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/linux/linux-native-evidence.tar.gz",
+          "sha256": "785144864c7ce4a63b5feb5a97793045f6d8edb5bb5b63e5ba42dcce1e4205ee"
+        },
+        {
+          "role": "macOS ARM64 process stdout OL-B02::base",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/macos/macos-fresh/t00-original-campaign/evidence/unit-182/process-outcome.json",
+          "sha256": "2b2e09d90d4cefae782d46a6e8b5a4eca47f539303161c638ee38ae218fc1ca6"
+        },
+        {
+          "role": "macOS ARM64 process stdout OL-C23::base",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/macos/macos-fresh/t00-original-campaign/evidence/unit-236/process-outcome.json",
+          "sha256": "7b7e827e3dff530259675c023976aa1afb3794d4beed543626f6b02d65a31899"
+        },
+        {
+          "role": "macOS ARM64 process stdout OL-M22::base",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/macos/macos-fresh/t00-original-campaign/evidence/unit-230/process-outcome.json",
+          "sha256": "52ff83b0c0425ed441eaefb864ab16fa353098b42a32c08c14c1312aec51fc23"
+        },
+        {
+          "role": "macOS ARM64 process stdout ORD-OUTLINE-EVALUATION::variant-24",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/macos/macos-fresh/t00-original-campaign/evidence/unit-275/process-outcome.json",
+          "sha256": "e8bcdaabe43a5ebff4172dbd182285040759ab6848811bb5cd1f9eccf20e33a2"
+        },
+        {
+          "role": "macOS ARM64 process stdout ORD-OUTLINE-PRIVATE-DIGEST::base",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/macos/macos-fresh/t00-original-campaign/evidence/unit-281/observation-000/process-outcome.json",
+          "sha256": "e62464f859bb17ef094e4c22e461f6ef9091e35a07276d03cc330df616b5d601"
+        },
+        {
+          "role": "macOS ARM64 process stdout ORD-OUTLINE-PRIVATE-DIGEST::base",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/macos/macos-fresh/t00-original-campaign/evidence/unit-281/observation-001/process-outcome.json",
+          "sha256": "310e44c6859b25a40f563b2efb4b48844fb203f24dd3fcd02b2b5e8c6ebe0a6b"
+        },
+        {
+          "role": "macOS ARM64 process stdout ORD-OUTLINE-SCRIPT-KIND::variant-01",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/macos/macos-fresh/t00-original-campaign/evidence/unit-278/process-outcome.json",
+          "sha256": "92da23e15bddc826a864afd067143d09daa0bc5f216c1965d473ad3e0948b62e"
+        }
+      ],
+      "obligations": [
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-top-level-outline-ts-module-b2d3123b11",
+          "frozenUnitIds": [
+            "OL-C16::base",
+            "OL-C18::base",
+            "ORD-OUTLINE-EVALUATION::variant-01",
+            "ORD-OUTLINE-EVALUATION::variant-02",
+            "ORD-OUTLINE-EVALUATION::variant-03",
+            "ORD-OUTLINE-EVALUATION::variant-04",
+            "ORD-OUTLINE-EVALUATION::variant-05",
+            "ORD-OUTLINE-EVALUATION::variant-06",
+            "ORD-OUTLINE-EVALUATION::variant-07",
+            "ORD-OUTLINE-EVALUATION::variant-08",
+            "ORD-OUTLINE-EVALUATION::variant-09",
+            "ORD-OUTLINE-EVALUATION::variant-10",
+            "ORD-OUTLINE-EVALUATION::variant-11",
+            "ORD-OUTLINE-EVALUATION::variant-12",
+            "ORD-OUTLINE-EVALUATION::variant-13",
+            "ORD-OUTLINE-EVALUATION::variant-14",
+            "ORD-OUTLINE-EVALUATION::variant-15",
+            "ORD-OUTLINE-EVALUATION::variant-16",
+            "ORD-OUTLINE-EVALUATION::variant-17",
+            "ORD-OUTLINE-EVALUATION::variant-18",
+            "ORD-OUTLINE-EVALUATION::variant-19",
+            "ORD-OUTLINE-EVALUATION::variant-20",
+            "ORD-OUTLINE-EVALUATION::variant-21",
+            "ORD-OUTLINE-EVALUATION::variant-22",
+            "ORD-OUTLINE-EVALUATION::variant-23",
+            "ORD-OUTLINE-EVALUATION::variant-24",
+            "ORD-OUTLINE-EVALUATION::variant-25",
+            "ORD-OUTLINE-EVALUATION::variant-26"
+          ],
+          "properties": [
+            {
+              "canonical": "arrow body deferred",
+              "reviewState": "Observed bounded",
+              "observation": "C18 marks a static arrow initializer false despite the nested call. C02 is a neighboring positive for a direct static call."
+            },
+            {
+              "canonical": "method/constructor bodies deferred",
+              "reviewState": "Observed bounded",
+              "observation": "C16 gives false for constructor and method calls and retains run in the identifier set. A traversal treating either body as immediate evaluation fails."
+            },
+            {
+              "canonical": "assignment operators and function-expression deferred",
+              "reviewState": "Observed bounded",
+              "observation": "EVALUATION 01–16 require true for the 16 assignment operators; 17 rejects ordinary addition and 25 rejects a call deferred inside a function expression."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-top-level-outline-ts-bindingnames-edafe22e53",
+          "frozenUnitIds": [
+            "OL-B01::base",
+            "OL-B02::base",
+            "OL-B03::base"
+          ],
+          "properties": [
+            {
+              "canonical": "declaredNames scalar versus recursive binding names",
+              "reviewState": "Observed bounded",
+              "observation": "B01 requires scalar alone; B02 distinguishes recursive locals from remote/nested property keys; B03 covers nested arrays."
+            },
+            {
+              "canonical": "complete ordered declaredNames including nested and rest names",
+              "reviewState": "Observed bounded",
+              "observation": "B02 requires exactly local, leaf, keep, rest in binding order, independently of sorted exported names."
+            },
+            {
+              "canonical": "first/deep/tail only; no hole entry",
+              "reviewState": "Observed bounded",
+              "observation": "B03 requires exactly first, deep, tail in order, rejecting any hole placeholder."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-top-level-outline-ts-classexecutes-732578b356",
+          "frozenUnitIds": [
+            "OL-C00::base",
+            "OL-C01::base",
+            "OL-C02::base",
+            "OL-C03::base",
+            "OL-C04::base",
+            "OL-C05::base",
+            "OL-C08::base",
+            "OL-C09::base",
+            "OL-C10::base",
+            "OL-C11::base",
+            "OL-C12::base",
+            "OL-C15::base",
+            "OL-C17::base",
+            "OL-C18::base",
+            "OL-C21::base",
+            "OL-C22::base",
+            "OL-C23::base"
+          ],
+          "properties": [
+            {
+              "canonical": "executesOnLoad false versus isolated trigger true",
+              "reviewState": "Observed bounded",
+              "observation": "C00 false contrasts separately with empty static block C01, class decorator C10 and computed call C08 true."
+            },
+            {
+              "canonical": "true versus false, no call initializer",
+              "reviewState": "Observed bounded",
+              "observation": "C01 marks an empty static block true without an initializer call; C00 remains false."
+            },
+            {
+              "canonical": "empty static block still true",
+              "reviewState": "Observed bounded",
+              "observation": "C01 has an empty body and requires true. A rule requiring an executable child fails."
+            },
+            {
+              "canonical": "decorated method definition true versus body call deferred",
+              "reviewState": "Observed bounded",
+              "observation": "C11 marks a decorated method definition true, while C15 retains a body reference and requires false."
+            },
+            {
+              "canonical": "computed call true versus identifier-only computed name false",
+              "reviewState": "Observed bounded",
+              "observation": "C08 and C09 keep the computed method structure and distinguish key() from key by true versus false."
+            },
+            {
+              "canonical": "static call true versus instance/literal/method/deferred-arrow/missing initializer false",
+              "reviewState": "Observed bounded",
+              "observation": "C02 and C23 true contrast with C04 literal, C17 method, C18 deferred arrow, C21 missing initializer and C22 instance, all false."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-top-level-outline-ts-classexecutes-callback-297-aa8fb35d4c",
+          "frozenUnitIds": [
+            "OL-C05::base",
+            "OL-C06::base",
+            "OL-C07::base"
+          ],
+          "properties": [
+            {
+              "canonical": "extends call true, extends identifier false, implements ignored",
+              "reviewState": "Partial support with GAP",
+              "observation": "C05 extends factory() is true and C06 extends Base is false. C07 implements Contract is false, but dropping the ExtendsKeyword guard still passes because the implements expression is inert."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-top-level-outline-ts-classexecutes-callback-303-1841c36108",
+          "frozenUnitIds": [
+            "OL-C12::base",
+            "OL-C13::base",
+            "OL-C14::base",
+            "OL-C15::base",
+            "OL-C19::base"
+          ],
+          "properties": [
+            {
+              "canonical": "constructor/method parameter decorators true; body/default calls deferred",
+              "reviewState": "Observed bounded",
+              "observation": "C12/C14 require true for constructor or method parameter decorators. C13/C15 require false for deferred method or constructor calls and C19 false for a constructor parameter default."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-top-level-outline-ts-classexecutes-callback-305-0015a1aed0",
+          "frozenUnitIds": [
+            "OL-C02::base",
+            "OL-C04::base",
+            "OL-C17::base",
+            "OL-C18::base",
+            "OL-C21::base",
+            "OL-C22::base",
+            "OL-C23::base"
+          ],
+          "properties": [
+            {
+              "canonical": "Explicit public modifier invokes callback false, public static invokes false then true. Compare complete projection: instance initializer false versus static call true. Empty modifier list is tracked separately and is not a false-callback witness.",
+              "reviewState": "Observed bounded",
+              "observation": "C22 and C23 keep public, the field and the initializer call. Adding static flips false to true, so both a predicate accepting public and a predicate missing static fail. No internal iteration trace is asserted."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-top-level-outline-ts-describestatement-e39ff48cbc",
+          "frozenUnitIds": [
+            "OL-B02::base",
+            "OL-M01::base",
+            "OL-M22::base",
+            "ORD-OUTLINE-DEFAULT-OWNERS::variant-01",
+            "ORD-OUTLINE-DEFAULT-OWNERS::variant-02",
+            "ORD-OUTLINE-DEFAULT-OWNERS::variant-03",
+            "ORD-OUTLINE-ENUM-NAMESPACE::variant-01",
+            "ORD-OUTLINE-ENUM-NAMESPACE::variant-02",
+            "ORD-OUTLINE-ENUM-NAMESPACE::variant-03",
+            "ORD-OUTLINE-ENUM-NAMESPACE::variant-04",
+            "ORD-OUTLINE-ENUM-NAMESPACE::variant-05"
+          ],
+          "properties": [
+            {
+              "canonical": "variable destructuring declared/exported names",
+              "reviewState": "Observed bounded",
+              "observation": "B02 independently checks ordered local/leaf/keep/rest declarations and sorted exported names. Flattening or emitting remote property keys fails."
+            },
+            {
+              "canonical": "import description and bindings",
+              "reviewState": "Observed bounded",
+              "observation": "M01 requires the import category, Local declaration, ./mod specifier and Remote-to-Local type-only binding."
+            },
+            {
+              "canonical": "local exported original name",
+              "reviewState": "Observed bounded",
+              "observation": "M22 requires local among exportedNames, outward in referencedNames and no declared names or module specifier."
+            },
+            {
+              "canonical": "named/anonymous default and export assignment",
+              "reviewState": "Observed bounded",
+              "observation": "DEFAULT-OWNERS 01–03 distinguish named function, anonymous function and export assignment in kind, declared names and exported names."
+            },
+            {
+              "canonical": "enum/namespace/interface categories",
+              "reviewState": "Observed bounded",
+              "observation": "ENUM-NAMESPACE requires distinct enum, namespace and interface categories, names and execution flags."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-top-level-outline-ts-describestatement-named-ed955c3ec9",
+          "frozenUnitIds": [
+            "OL-C00::base",
+            "ORD-OUTLINE-DEFAULT-OWNERS::variant-01",
+            "ORD-OUTLINE-DEFAULT-OWNERS::variant-02",
+            "ORD-OUTLINE-DEFAULT-OWNERS::variant-03"
+          ],
+          "properties": [
+            {
+              "canonical": "named default adds local+default, anonymous binds default",
+              "reviewState": "Observed bounded",
+              "observation": "DEFAULT-OWNERS 01 and 02 distinguish named default with both exports from anonymous default with exactly default."
+            },
+            {
+              "canonical": "ordinary named class",
+              "reviewState": "Observed bounded",
+              "observation": "C00 requires class C with declaredNames=[C], exportedNames=[] and no execution."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-top-level-outline-ts-expressionexecutes-757ae12eb6",
+          "frozenUnitIds": [
+            "OL-C18::base",
+            "ORD-OUTLINE-EVALUATION::variant-01",
+            "ORD-OUTLINE-EVALUATION::variant-02",
+            "ORD-OUTLINE-EVALUATION::variant-03",
+            "ORD-OUTLINE-EVALUATION::variant-04",
+            "ORD-OUTLINE-EVALUATION::variant-05",
+            "ORD-OUTLINE-EVALUATION::variant-06",
+            "ORD-OUTLINE-EVALUATION::variant-07",
+            "ORD-OUTLINE-EVALUATION::variant-08",
+            "ORD-OUTLINE-EVALUATION::variant-09",
+            "ORD-OUTLINE-EVALUATION::variant-10",
+            "ORD-OUTLINE-EVALUATION::variant-11",
+            "ORD-OUTLINE-EVALUATION::variant-12",
+            "ORD-OUTLINE-EVALUATION::variant-13",
+            "ORD-OUTLINE-EVALUATION::variant-14",
+            "ORD-OUTLINE-EVALUATION::variant-15",
+            "ORD-OUTLINE-EVALUATION::variant-16",
+            "ORD-OUTLINE-EVALUATION::variant-17",
+            "ORD-OUTLINE-EVALUATION::variant-18",
+            "ORD-OUTLINE-EVALUATION::variant-19",
+            "ORD-OUTLINE-EVALUATION::variant-20",
+            "ORD-OUTLINE-EVALUATION::variant-21",
+            "ORD-OUTLINE-EVALUATION::variant-22",
+            "ORD-OUTLINE-EVALUATION::variant-23",
+            "ORD-OUTLINE-EVALUATION::variant-24",
+            "ORD-OUTLINE-EVALUATION::variant-25",
+            "ORD-OUTLINE-EVALUATION::variant-26"
+          ],
+          "properties": [
+            {
+              "canonical": "specific executable/deferred/recursive expression predicates",
+              "reviewState": "Partial support with GAP",
+              "observation": "EVALUATION 01–26 discriminate assignment, update, constructor, tagged template, await, delete, nested call and deferred/arithmetic controls through executesOnLoad. Standalone yield and decorator expression branches are not isolated by these units."
+            },
+            {
+              "canonical": "deferred arrow initializer",
+              "reviewState": "Observed bounded",
+              "observation": "C18 requires false for a static arrow wrapping a call. A traversal into its body as immediate evaluation fails."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-top-level-outline-ts-expressionexecutes-callback-288-6ff8ba0cd8",
+          "frozenUnitIds": [
+            "ORD-OUTLINE-EVALUATION::variant-01",
+            "ORD-OUTLINE-EVALUATION::variant-02",
+            "ORD-OUTLINE-EVALUATION::variant-03",
+            "ORD-OUTLINE-EVALUATION::variant-04",
+            "ORD-OUTLINE-EVALUATION::variant-05",
+            "ORD-OUTLINE-EVALUATION::variant-06",
+            "ORD-OUTLINE-EVALUATION::variant-07",
+            "ORD-OUTLINE-EVALUATION::variant-08",
+            "ORD-OUTLINE-EVALUATION::variant-09",
+            "ORD-OUTLINE-EVALUATION::variant-10",
+            "ORD-OUTLINE-EVALUATION::variant-11",
+            "ORD-OUTLINE-EVALUATION::variant-12",
+            "ORD-OUTLINE-EVALUATION::variant-13",
+            "ORD-OUTLINE-EVALUATION::variant-14",
+            "ORD-OUTLINE-EVALUATION::variant-15",
+            "ORD-OUTLINE-EVALUATION::variant-16",
+            "ORD-OUTLINE-EVALUATION::variant-17",
+            "ORD-OUTLINE-EVALUATION::variant-18",
+            "ORD-OUTLINE-EVALUATION::variant-19",
+            "ORD-OUTLINE-EVALUATION::variant-20",
+            "ORD-OUTLINE-EVALUATION::variant-21",
+            "ORD-OUTLINE-EVALUATION::variant-22",
+            "ORD-OUTLINE-EVALUATION::variant-23",
+            "ORD-OUTLINE-EVALUATION::variant-24",
+            "ORD-OUTLINE-EVALUATION::variant-25",
+            "ORD-OUTLINE-EVALUATION::variant-26"
+          ],
+          "properties": [
+            {
+              "canonical": "nested object call true versus deferred function/type subtree false",
+              "reviewState": "Observed bounded",
+              "observation": "EVALUATION 24 reaches nested run() and gives true; 25 and 26 give false for a deferred function and type subtree. Pure helper visitation order is outside the projection."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-top-level-outline-ts-hasmodifier-41b99da69c",
+          "frozenUnitIds": [
+            "OL-B02::base",
+            "ORD-OUTLINE-DEFAULT-OWNERS::variant-01",
+            "ORD-OUTLINE-DEFAULT-OWNERS::variant-02",
+            "ORD-OUTLINE-DEFAULT-OWNERS::variant-03"
+          ],
+          "properties": [
+            {
+              "canonical": "exported declarations",
+              "reviewState": "Observed bounded",
+              "observation": "B02 requires all destructured locals in exportedNames under export. No parser or runtime evaluation assertion follows from those names."
+            },
+            {
+              "canonical": "default versus named export names",
+              "reviewState": "Observed bounded",
+              "observation": "DEFAULT-OWNERS 01/02 distinguish named default from anonymous default by exact exportedNames; 03 separately covers assignment."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-top-level-outline-ts-hasmodifier-callback-89-9d18473089",
+          "frozenUnitIds": [
+            "OL-B01::base",
+            "ORD-OUTLINE-DEFAULT-OWNERS::variant-01",
+            "ORD-OUTLINE-DEFAULT-OWNERS::variant-02",
+            "ORD-OUTLINE-DEFAULT-OWNERS::variant-03"
+          ],
+          "properties": [
+            {
+              "canonical": "Export then Default modifiers give false then true when querying default",
+              "reviewState": "Observed bounded",
+              "observation": "DEFAULT-OWNERS has Export followed by Default on a named declaration and requires both name and default. The projection discriminates treating Export as Default only together with the other controls, without observing per-modifier invocation."
+            },
+            {
+              "canonical": "no export control",
+              "reviewState": "Partial support with GAP",
+              "observation": "B01 requires no exports, but has no modifiers. It cannot test a non-export modifier reaching the predicate and returning false."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-top-level-outline-ts-importdetails-3a3f671705",
+          "frozenUnitIds": [
+            "OL-M01::base",
+            "OL-M02::base",
+            "OL-M03::base",
+            "OL-M04::base",
+            "OL-M05::base",
+            "OL-M06::base",
+            "OL-M07::base",
+            "OL-M08::base",
+            "OL-M09::base",
+            "OL-M10::base",
+            "OL-M12::base",
+            "OL-M13::base",
+            "OL-M14::base",
+            "OL-M15::base",
+            "OL-M16::base",
+            "OL-M17::base",
+            "OL-M19::base",
+            "OL-M21::base",
+            "OL-M22::base",
+            "OL-M23::base"
+          ],
+          "properties": [
+            {
+              "canonical": "external moduleSpecifier present with importBindings absent; local export has neither",
+              "reviewState": "Observed bounded",
+              "observation": "M16/M17/M19/M21/M23 require external moduleSpecifier with importBindings absent; M22 requires both absent for a local export."
+            },
+            {
+              "canonical": "external moduleSpecifier and equals binding; internal alias has neither",
+              "reviewState": "Observed bounded",
+              "observation": "M13/M14 require ./mod and imported '=' with exact typeOnly. M15 requires neither key for an internal alias."
+            },
+            {
+              "canonical": "default-first binding and clause type-only flag",
+              "reviewState": "Observed bounded",
+              "observation": "M08 requires Default then namespace binding. M05/M12 distinguish the clause-level type flag on default bindings."
+            },
+            {
+              "canonical": "star binding versus named binding",
+              "reviewState": "Observed bounded",
+              "observation": "M06/M07 require imported '*'; M01/M04 require distinct named remote aliases and type flags."
+            },
+            {
+              "canonical": "exact ordered aliases/type flags versus present empty array",
+              "reviewState": "Observed bounded",
+              "observation": "M01/M02/M04 compare exact ordered binding lists including aliases and flags. M09/M10 require a present empty array, which absence cannot satisfy."
+            },
+            {
+              "canonical": "typeOnly is whole-clause OR inline flag",
+              "reviewState": "Observed bounded",
+              "observation": "M01 proves a clause-level flag, M02 inline flags and M04 a false value binding. A classifier using only one flag fails."
+            },
+            {
+              "canonical": "moduleSpecifier/importBindings absent versus present",
+              "reviewState": "Observed bounded",
+              "observation": "M13 has both keys, M16 has only moduleSpecifier and M15/M22 have neither. The absent-field check rejects extra keys even if their values are null."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-top-level-outline-ts-ismembername-f7f9a94c35",
+          "frozenUnitIds": [
+            "OL-B02::base",
+            "OL-B04::base",
+            "OL-B06::base",
+            "OL-C20::base",
+            "OL-M22::base",
+            "ORD-OUTLINE-ENUM-NAMESPACE::variant-01",
+            "ORD-OUTLINE-ENUM-NAMESPACE::variant-02",
+            "ORD-OUTLINE-ENUM-NAMESPACE::variant-03",
+            "ORD-OUTLINE-ENUM-NAMESPACE::variant-04",
+            "ORD-OUTLINE-ENUM-NAMESPACE::variant-05",
+            "ORD-OUTLINE-SCRIPT-KIND::variant-01",
+            "ORD-OUTLINE-SCRIPT-KIND::variant-02"
+          ],
+          "properties": [
+            {
+              "canonical": "dependency/shorthand kept, remote/member suppressed",
+              "reviewState": "Observed bounded",
+              "observation": "B04 requires exactly dependency and shorthand in referencedNames, excluding both remote property key and member."
+            },
+            {
+              "canonical": "qualified right member suppressed",
+              "reviewState": "Observed bounded",
+              "observation": "B06 requires only Space in referencedNames for Space.Member; retaining Member fails."
+            },
+            {
+              "canonical": "binding property keys suppressed",
+              "reviewState": "Observed bounded",
+              "observation": "B02 requires only source as a reference and does not retain binding property keys."
+            },
+            {
+              "canonical": "export propertyName suppressed",
+              "reviewState": "Observed bounded",
+              "observation": "M22 retains outward as reference and local as exported name. Including local among references fails."
+            },
+            {
+              "canonical": "accessor name suppressed",
+              "reviewState": "Observed bounded",
+              "observation": "C20 retains run and omits the accessor name value."
+            },
+            {
+              "canonical": "JSX attribute name suppressed",
+              "reviewState": "Observed bounded",
+              "observation": "SCRIPT-KIND 01 expects exactly Panel and source in the valid JSX fixture, excluding the attribute name; the recovered TS projection is unchecked."
+            },
+            {
+              "canonical": "enum/property/method-signature names suppressed",
+              "reviewState": "Observed bounded",
+              "observation": "ENUM-NAMESPACE 01/02 omit enum member a and 05 omits field and method names while retaining the expected interface declaration."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-top-level-outline-ts-moduleload-290c49f289",
+          "frozenUnitIds": [
+            "OL-B01::base",
+            "OL-C00::base",
+            "OL-M01::base",
+            "OL-M02::base",
+            "OL-M04::base",
+            "OL-M05::base",
+            "OL-M06::base",
+            "OL-M07::base",
+            "OL-M08::base",
+            "OL-M09::base",
+            "OL-M10::base",
+            "OL-M11::base",
+            "OL-M12::base",
+            "OL-M13::base",
+            "OL-M14::base",
+            "OL-M15::base",
+            "OL-M16::base",
+            "OL-M17::base",
+            "OL-M19::base",
+            "OL-M20::base",
+            "OL-M21::base",
+            "OL-M22::base",
+            "OL-M23::base",
+            "OL-M24::base"
+          ],
+          "properties": [
+            {
+              "canonical": "yes side-effect versus maybe empty import versus never clause type-only",
+              "reviewState": "Observed bounded",
+              "observation": "M09/M10/M11 distinguish side-effect yes, empty named maybe and clause type-only never."
+            },
+            {
+              "canonical": "never versus inline maybe and value yes",
+              "reviewState": "Observed bounded",
+              "observation": "M01/M02/M04 distinguish clause type-only never, inline-only maybe and value yes."
+            },
+            {
+              "canonical": "yes early default/namespace versus named-only maybe",
+              "reviewState": "Observed bounded",
+              "observation": "M05/M06/M08 exercise yes for default, namespace and their combination; M02 keeps the inline-only named clause at maybe."
+            },
+            {
+              "canonical": "yes external value versus never external type versus absent internal alias",
+              "reviewState": "Observed bounded",
+              "observation": "M13/M14 require yes versus never for external equals imports. M15 requires loadsModule absent for the internal alias."
+            },
+            {
+              "canonical": "yes versus never/maybe/absent; syntax-only no canonical resolution",
+              "reviewState": "Observed bounded",
+              "observation": "M16/M17/M19/M20/M21/M22 distinguish the three literal values and key absence at the syntax outline surface. Resolution success is outside these checks."
+            },
+            {
+              "canonical": "loadsModule absent for non-module-loader statements",
+              "reviewState": "Observed bounded",
+              "observation": "B01 and C00 require loadsModule absent for variable and class. M22 requires absence for local export."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-top-level-outline-ts-moduleload-callback-345-442515a84c",
+          "frozenUnitIds": [
+            "OL-M02::base",
+            "OL-M03::base",
+            "OL-M04::base",
+            "OL-M10::base"
+          ],
+          "properties": [
+            {
+              "canonical": "some not-type-only true/false; mixed order exercises false then true; empty uses no callback",
+              "reviewState": "Observed bounded",
+              "observation": "M02 inline-only yields maybe and M03 mixed type/value yields yes; M04 value-only yields yes. M10 empty yields maybe without a callback input."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-top-level-outline-ts-moduleload-callback-353-1f45a0381a",
+          "frozenUnitIds": [
+            "OL-M17::base",
+            "OL-M18::base",
+            "OL-M19::base",
+            "OL-M20::base",
+            "OL-M21::base"
+          ],
+          "properties": [
+            {
+              "canonical": "every type-only true versus mixed false; empty vacuously true and star has no named callback",
+              "reviewState": "Observed bounded",
+              "observation": "M17 all type yields maybe, M18 mixed and M19 value yield yes, M20 empty yields maybe and M21 star yields yes. The empty and star differ without implying a per-element call trace."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-top-level-outline-ts-outlinetoplevel-e997044d63",
+          "frozenUnitIds": [
+            "V2-P01-parser-recovery-not-completeness::base"
+          ],
+          "properties": [
+            {
+              "canonical": "owning consumer observable rule(s) in canonical family/call-path contract",
+              "reviewState": "Observed bounded",
+              "observation": "P01 compares hasSyntaxErrors=true and separately asserts parser refusal/incomplete outcome; recovered statements are outside its projection."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-top-level-outline-ts-referencedidentifiers-18c11a48d4",
+          "frozenUnitIds": [
+            "OL-B04::base",
+            "OL-C16::base"
+          ],
+          "properties": [
+            {
+              "canonical": "complete identifier projection",
+              "reviewState": "Observed bounded",
+              "observation": "B04 compares the full two-name dependency/shorthand projection, excluding the property key and member by cardinality."
+            },
+            {
+              "canonical": "deferred body run retained despite false execution",
+              "reviewState": "Observed bounded",
+              "observation": "C16 keeps run in references while executesOnLoad remains false. Omitting deferred bodies from dependency extraction fails."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-top-level-outline-ts-referencedidentifiers-visit-fe8120d6b1",
+          "frozenUnitIds": [
+            "OL-B02::base",
+            "OL-B04::base",
+            "OL-C16::base"
+          ],
+          "properties": [
+            {
+              "canonical": "shorthand inserted and duplicate references deduplicated",
+              "reviewState": "Observed bounded",
+              "observation": "B04 requires shorthand, and C16 requires one run despite two references. They exercise these properties in separate inputs."
+            },
+            {
+              "canonical": "own declared names omitted",
+              "reviewState": "Observed bounded",
+              "observation": "B02 requires only source, excluding all its own local declarations from references."
+            },
+            {
+              "canonical": "two run uses give one reference",
+              "reviewState": "Observed bounded",
+              "observation": "C16 has two run calls in constructor and method; the exact reference list contains run once."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-top-level-outline-ts-scriptkindfor-4cf7804c6b",
+          "frozenUnitIds": [
+            "ORD-OUTLINE-SCRIPT-KIND::variant-01",
+            "ORD-OUTLINE-SCRIPT-KIND::variant-02"
+          ],
+          "properties": [
+            {
+              "canonical": "same bytes TSX valid versus TS syntax errors",
+              "reviewState": "Observed bounded",
+              "observation": "SCRIPT-KIND 01/02 hold JSX bytes constant and switch .tsx to .ts, requiring syntax error false then true. Recovered TS statements are not asserted."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-top-level-outline-ts-statementexecutes-7cfeb5636c",
+          "frozenUnitIds": [
+            "OL-C02::base",
+            "OL-M01::base",
+            "OL-M02::base",
+            "ORD-OUTLINE-ENUM-NAMESPACE::variant-01",
+            "ORD-OUTLINE-ENUM-NAMESPACE::variant-02",
+            "ORD-OUTLINE-ENUM-NAMESPACE::variant-03",
+            "ORD-OUTLINE-ENUM-NAMESPACE::variant-04",
+            "ORD-OUTLINE-ENUM-NAMESPACE::variant-05",
+            "ORD-OUTLINE-EVALUATION::variant-01",
+            "ORD-OUTLINE-EVALUATION::variant-02",
+            "ORD-OUTLINE-EVALUATION::variant-03",
+            "ORD-OUTLINE-EVALUATION::variant-04",
+            "ORD-OUTLINE-EVALUATION::variant-05",
+            "ORD-OUTLINE-EVALUATION::variant-06",
+            "ORD-OUTLINE-EVALUATION::variant-07",
+            "ORD-OUTLINE-EVALUATION::variant-08",
+            "ORD-OUTLINE-EVALUATION::variant-09",
+            "ORD-OUTLINE-EVALUATION::variant-10",
+            "ORD-OUTLINE-EVALUATION::variant-11",
+            "ORD-OUTLINE-EVALUATION::variant-12",
+            "ORD-OUTLINE-EVALUATION::variant-13",
+            "ORD-OUTLINE-EVALUATION::variant-14",
+            "ORD-OUTLINE-EVALUATION::variant-15",
+            "ORD-OUTLINE-EVALUATION::variant-16",
+            "ORD-OUTLINE-EVALUATION::variant-17",
+            "ORD-OUTLINE-EVALUATION::variant-18",
+            "ORD-OUTLINE-EVALUATION::variant-19",
+            "ORD-OUTLINE-EVALUATION::variant-20",
+            "ORD-OUTLINE-EVALUATION::variant-21",
+            "ORD-OUTLINE-EVALUATION::variant-22",
+            "ORD-OUTLINE-EVALUATION::variant-23",
+            "ORD-OUTLINE-EVALUATION::variant-24",
+            "ORD-OUTLINE-EVALUATION::variant-25",
+            "ORD-OUTLINE-EVALUATION::variant-26"
+          ],
+          "properties": [
+            {
+              "canonical": "clause type-only nonexecution",
+              "reviewState": "Observed bounded",
+              "observation": "M01 checks false for a clause-level import type."
+            },
+            {
+              "canonical": "inline type-only still executes",
+              "reviewState": "Observed bounded",
+              "observation": "M02 checks executesOnLoad=true for inline-only imports while loadsModule=maybe, so confusing these two fields fails."
+            },
+            {
+              "canonical": "class static call executes",
+              "reviewState": "Observed bounded",
+              "observation": "C02 requires true for a static field call."
+            },
+            {
+              "canonical": "enum/namespace evaluation",
+              "reviewState": "Observed bounded",
+              "observation": "ENUM-NAMESPACE 01/02 distinguish enum call from literal, 03/04 namespace call from empty and 05 interface false."
+            },
+            {
+              "canonical": "variable initializer evaluation",
+              "reviewState": "Observed bounded",
+              "observation": "EVALUATION distinguishes executable initializers including nested calls from arithmetic, type and deferred function forms."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-top-level-outline-ts-statementexecutes-callback-321-2c6b414fc6",
+          "frozenUnitIds": [
+            "ORD-OUTLINE-ENUM-NAMESPACE::variant-01",
+            "ORD-OUTLINE-ENUM-NAMESPACE::variant-02",
+            "ORD-OUTLINE-ENUM-NAMESPACE::variant-03",
+            "ORD-OUTLINE-ENUM-NAMESPACE::variant-04",
+            "ORD-OUTLINE-ENUM-NAMESPACE::variant-05"
+          ],
+          "properties": [
+            {
+              "canonical": "enum call initializer true versus literal false",
+              "reviewState": "Observed bounded",
+              "observation": "ENUM-NAMESPACE 01 and 02 keep enum shape while replacing run() with literal 1. They require true then false; mixed-member order is outside this pair."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-top-level-outline-ts-statementexecutes-callback-332-e50f93696c",
+          "frozenUnitIds": [
+            "OL-B01::base",
+            "ORD-OUTLINE-EVALUATION::variant-01",
+            "ORD-OUTLINE-EVALUATION::variant-02",
+            "ORD-OUTLINE-EVALUATION::variant-03",
+            "ORD-OUTLINE-EVALUATION::variant-04",
+            "ORD-OUTLINE-EVALUATION::variant-05",
+            "ORD-OUTLINE-EVALUATION::variant-06",
+            "ORD-OUTLINE-EVALUATION::variant-07",
+            "ORD-OUTLINE-EVALUATION::variant-08",
+            "ORD-OUTLINE-EVALUATION::variant-09",
+            "ORD-OUTLINE-EVALUATION::variant-10",
+            "ORD-OUTLINE-EVALUATION::variant-11",
+            "ORD-OUTLINE-EVALUATION::variant-12",
+            "ORD-OUTLINE-EVALUATION::variant-13",
+            "ORD-OUTLINE-EVALUATION::variant-14",
+            "ORD-OUTLINE-EVALUATION::variant-15",
+            "ORD-OUTLINE-EVALUATION::variant-16",
+            "ORD-OUTLINE-EVALUATION::variant-17",
+            "ORD-OUTLINE-EVALUATION::variant-18",
+            "ORD-OUTLINE-EVALUATION::variant-19",
+            "ORD-OUTLINE-EVALUATION::variant-20",
+            "ORD-OUTLINE-EVALUATION::variant-21",
+            "ORD-OUTLINE-EVALUATION::variant-22",
+            "ORD-OUTLINE-EVALUATION::variant-23",
+            "ORD-OUTLINE-EVALUATION::variant-24",
+            "ORD-OUTLINE-EVALUATION::variant-25",
+            "ORD-OUTLINE-EVALUATION::variant-26"
+          ],
+          "properties": [
+            {
+              "canonical": "variable call-containing initializer true versus literal/arithmetic false",
+              "reviewState": "Partial support with GAP",
+              "observation": "EVALUATION 24 nested call requires true; arithmetic 17 requires false. The numeric-backed type cast 26 also yields false, but this set does not include an isolated bare numeric literal."
+            },
+            {
+              "canonical": "identifier initializer false",
+              "reviewState": "Observed bounded",
+              "observation": "B01 checks false for a bare source identifier, with that identifier still present in references."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-top-level-outline-ts-structuraldigest-visit-fcd1703efb",
+          "frozenUnitIds": [
+            "ORD-OUTLINE-PRIVATE-DIGEST::base"
+          ],
+          "properties": [
+            {
+              "canonical": "operator/keyword/flag/raw-template edits yield distinct digest",
+              "reviewState": "GAP",
+              "observation": "The allocated PRIVATE-DIGEST pair changes only a private identifier. It cannot distinguish ignoring operator, keyword or raw-template edits."
+            },
+            {
+              "canonical": "whitespace/comments/list commas/final semicolon equal digest",
+              "reviewState": "GAP",
+              "observation": "PRIVATE-DIGEST supplies no trivia-equivalent control. Adjacent COMMENT-CONTROLS binds comment invariance separately, without testing list commas or final semicolon here."
+            },
+            {
+              "canonical": "private identifier text changes digest",
+              "reviewState": "Observed bounded",
+              "observation": "PRIVATE-DIGEST compares the first statement digest for #first versus #second under identical class structure. It requires inequality with valid input; exact digest bytes untouched."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "family": "qualified-semantic-context",
+      "evidence": [
+        {
+          "role": "macOS ARM64 raw campaign report",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/macos/macos-fresh/t00-original-campaign/evidence/report.json",
+          "sha256": "0c4429b2649834d211cb92f32995e1a39e4e5a75850cb89ce3582ec011f60461"
+        },
+        {
+          "role": "Debian 12 ARM64 raw campaign report",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/linux/report.json",
+          "sha256": "021e73d899bb9fd8005d2aa0ec50969a0a30bc9a8b79c3093bb905b85c1e82b1"
+        },
+        {
+          "role": "Debian 12 ARM64 raw process stdout archive",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/linux/linux-native-evidence.tar.gz",
+          "sha256": "785144864c7ce4a63b5feb5a97793045f6d8edb5bb5b63e5ba42dcce1e4205ee"
+        },
+        {
+          "role": "macOS ARM64 process stdout unit 082",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/macos/macos-fresh/t00-original-campaign/evidence/unit-082/process-outcome.json",
+          "sha256": "742e04d0ef0360fb901ace7e3764afb4a57222e3f15b454cc2543e80f4b2c543"
+        },
+        {
+          "role": "macOS ARM64 process stdout unit 083",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/macos/macos-fresh/t00-original-campaign/evidence/unit-083/process-outcome.json",
+          "sha256": "f841debdde236cde7014ff43d27b11050bc6002051849b856bb869ca9b34f932"
+        },
+        {
+          "role": "macOS ARM64 process stdout unit 084",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/macos/macos-fresh/t00-original-campaign/evidence/unit-084/process-outcome.json",
+          "sha256": "2cf7b96a355786afc46a1f76ecd17ae366cdc5cc67e5d2350fe1797fbf1606b1"
+        },
+        {
+          "role": "macOS ARM64 process stdout unit 085",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/macos/macos-fresh/t00-original-campaign/evidence/unit-085/process-outcome.json",
+          "sha256": "d399f7f0f623205bbfb9deae7a40d1e23cf6b83035db4654f899c210717e45ec"
+        },
+        {
+          "role": "macOS ARM64 process stdout unit 086",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/macos/macos-fresh/t00-original-campaign/evidence/unit-086/process-outcome.json",
+          "sha256": "a016b09b8b653f53e2853b77ffe322bccef7291bf2ac9e86933855d28a102713"
+        },
+        {
+          "role": "macOS ARM64 process stdout unit 087",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/macos/macos-fresh/t00-original-campaign/evidence/unit-087/process-outcome.json",
+          "sha256": "e2d63a5caf3432e11f0887dc1299f6839edc57614742f41e5f5ed327d3fd5c33"
+        },
+        {
+          "role": "macOS ARM64 process stdout unit 119",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/macos/macos-fresh/t00-original-campaign/evidence/unit-119/process-outcome.json",
+          "sha256": "38e3685f254559d2d303b2f2a81b9949074296933a196a3b5ec6b269ebc3fd0d"
+        }
+      ],
+      "obligations": [
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-semantic-dependency-diagnostics-ts-inspectsemanticdependencie-cf54e48930",
+          "frozenUnitIds": [
+            "V2-F05-internal-reference-no-import-fact::base",
+            "V2-G02-overload-body-is-not-ambient::base",
+            "V2-G03-bodyless-local-ambient-invocation::base",
+            "V2-G04-destructured-union::base",
+            "V2-G04-destructured-unknown::base",
+            "V2-G05-destructured-construct-signature::base",
+            "V2-G06-noncallable-destructured-control::base"
+          ],
+          "properties": [
+            {
+              "canonical": "reference-path reason and no extracted import",
+              "reviewState": "Observed bounded",
+              "observation": "F05 requires SOURCE_REFERENCE_PATH_UNSUPPORTED in the reader.ts retainedWithoutSource module configuration component and raw_extraction.imports == []. The separate empty collection proves no import row for this fixture."
+            },
+            {
+              "canonical": "bodyless declaration versus retained overload implementation",
+              "reviewState": "Observed bounded",
+              "observation": "G02 excludes SOURCE_AMBIENT_FUNCTION_UNSUPPORTED with a matching retained implementation; G03 requires the reason for the bodyless declared function. An always/never classifier fails one side. This concerns declaration classification, not actual invocation."
+            },
+            {
+              "canonical": "destructured potentially callable export versus primitive control",
+              "reviewState": "Observed bounded",
+              "observation": "G04 union and unknown and G05 construct-signature require SOURCE_DESTRUCTURED_CALLABLE_EXPORT_UNSUPPORTED; G06 primitive array binding excludes it. This observes the named reason only."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-semantic-dependency-diagnostics-ts-inspectsemanticdependencie-6f9e80e4bd",
+          "frozenUnitIds": [
+            "V2-F05-internal-reference-no-import-fact::base",
+            "V2-G02-overload-body-is-not-ambient::base",
+            "V2-G03-bodyless-local-ambient-invocation::base",
+            "V2-G04-destructured-union::base",
+            "V2-G04-destructured-unknown::base",
+            "V2-G05-destructured-construct-signature::base",
+            "V2-G06-noncallable-destructured-control::base"
+          ],
+          "properties": [
+            {
+              "canonical": "owning consumer observable rule(s) in canonical family/call-path contract",
+              "reviewState": "GAP",
+              "observation": "The separate variable-origin export branch yields SOURCE_CALLABLE_EXPORT_UNSUPPORTED. G04/G05/G06 check only SOURCE_DESTRUCTURED_CALLABLE_EXPORT_UNSUPPORTED for BindingElement inputs; neither a callable ordinary variable export nor its arrow/function-expression control is asserted. The seven allocated check results only discriminate reference path, ambient declaration and destructured callable export properties."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-semantic-dependency-diagnostics-ts-inspectsemanticdependencie-94aaf19f03",
+          "frozenUnitIds": [
+            "V2-F05-internal-reference-no-import-fact::base",
+            "V2-G02-overload-body-is-not-ambient::base",
+            "V2-G03-bodyless-local-ambient-invocation::base",
+            "V2-G04-destructured-union::base",
+            "V2-G04-destructured-unknown::base",
+            "V2-G05-destructured-construct-signature::base",
+            "V2-G06-noncallable-destructured-control::base"
+          ],
+          "properties": [
+            {
+              "canonical": "owning consumer observable rule(s) in canonical family/call-path contract",
+              "reviewState": "GAP",
+              "observation": "No asserted alias unfolding for runtime SDK value tests. Existing G cases have either local function declarations or direct destructured export origins. The seven allocated check results only discriminate reference path, ambient declaration and destructured callable export properties."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-semantic-dependency-diagnostics-ts-inspectsemanticdependencie-9f46fde1d9",
+          "frozenUnitIds": [
+            "V2-F05-internal-reference-no-import-fact::base",
+            "V2-G02-overload-body-is-not-ambient::base",
+            "V2-G03-bodyless-local-ambient-invocation::base",
+            "V2-G04-destructured-union::base",
+            "V2-G04-destructured-unknown::base",
+            "V2-G05-destructured-construct-signature::base",
+            "V2-G06-noncallable-destructured-control::base"
+          ],
+          "properties": [
+            {
+              "canonical": "owning consumer observable rule(s) in canonical family/call-path contract",
+              "reviewState": "GAP",
+              "observation": "No checked assignment-specific reason. A variable initializer in G04/G05/G06 is not a binary assignment expression triggering this helper. The seven allocated check results only discriminate reference path, ambient declaration and destructured callable export properties."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-semantic-dependency-diagnostics-ts-inspectsemanticdependencie-c74645a0d7",
+          "frozenUnitIds": [
+            "V2-F05-internal-reference-no-import-fact::base",
+            "V2-G02-overload-body-is-not-ambient::base",
+            "V2-G03-bodyless-local-ambient-invocation::base",
+            "V2-G04-destructured-union::base",
+            "V2-G04-destructured-unknown::base",
+            "V2-G05-destructured-construct-signature::base",
+            "V2-G06-noncallable-destructured-control::base"
+          ],
+          "properties": [
+            {
+              "canonical": "owning consumer observable rule(s) in canonical family/call-path contract",
+              "reviewState": "GAP",
+              "observation": "No async owner/return pair or async-related reason assertion. The seven allocated check results only discriminate reference path, ambient declaration and destructured callable export properties."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-semantic-dependency-diagnostics-ts-inspectsemanticdependencie-f1eafa34bf",
+          "frozenUnitIds": [
+            "V2-F05-internal-reference-no-import-fact::base",
+            "V2-G02-overload-body-is-not-ambient::base",
+            "V2-G03-bodyless-local-ambient-invocation::base",
+            "V2-G04-destructured-union::base",
+            "V2-G04-destructured-unknown::base",
+            "V2-G05-destructured-construct-signature::base",
+            "V2-G06-noncallable-destructured-control::base"
+          ],
+          "properties": [
+            {
+              "canonical": "owning consumer observable rule(s) in canonical family/call-path contract",
+              "reviewState": "GAP",
+              "observation": "No runtime coercing-binary operator and no controlled coercion reason. The seven allocated check results only discriminate reference path, ambient declaration and destructured callable export properties."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-semantic-dependency-diagnostics-ts-inspectsemanticdependencie-eef3ce89ac",
+          "frozenUnitIds": [
+            "V2-F05-internal-reference-no-import-fact::base",
+            "V2-G02-overload-body-is-not-ambient::base",
+            "V2-G03-bodyless-local-ambient-invocation::base",
+            "V2-G04-destructured-union::base",
+            "V2-G04-destructured-unknown::base",
+            "V2-G05-destructured-construct-signature::base",
+            "V2-G06-noncallable-destructured-control::base"
+          ],
+          "properties": [
+            {
+              "canonical": "owning consumer observable rule(s) in canonical family/call-path contract",
+              "reviewState": "GAP",
+              "observation": "No static/computed property string contrast. The eval string argument in G03 is not checked as a member-name input. The seven allocated check results only discriminate reference path, ambient declaration and destructured callable export properties."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-semantic-dependency-diagnostics-ts-inspectsemanticdependencie-e0738e476e",
+          "frozenUnitIds": [
+            "V2-F05-internal-reference-no-import-fact::base",
+            "V2-G02-overload-body-is-not-ambient::base",
+            "V2-G03-bodyless-local-ambient-invocation::base",
+            "V2-G04-destructured-union::base",
+            "V2-G04-destructured-unknown::base",
+            "V2-G05-destructured-construct-signature::base",
+            "V2-G06-noncallable-destructured-control::base"
+          ],
+          "properties": [
+            {
+              "canonical": "lookup of retained declaration with implementation",
+              "reviewState": "Observed bounded",
+              "observation": "G02/G03 distinguish a bodyless declaration with or without a matching retained implementation under SOURCE_AMBIENT_FUNCTION_UNSUPPORTED. The source branch uses declarations(node.name); alias following and missing-symbol alternatives are untested."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-semantic-dependency-diagnostics-ts-inspectsemanticdependencie-2b904e8a56",
+          "frozenUnitIds": [
+            "V2-F05-internal-reference-no-import-fact::base",
+            "V2-G02-overload-body-is-not-ambient::base",
+            "V2-G03-bodyless-local-ambient-invocation::base",
+            "V2-G04-destructured-union::base",
+            "V2-G04-destructured-unknown::base",
+            "V2-G05-destructured-construct-signature::base",
+            "V2-G06-noncallable-destructured-control::base"
+          ],
+          "properties": [
+            {
+              "canonical": "direct binding origin of the exported symbol",
+              "reviewState": "Observed bounded",
+              "observation": "The G04/G05 positive reasons require a destructured origin on these direct bindings; G06 is also destructured and differs by primitive type. Returning false unconditionally fails; the pair does not discriminate an indiscriminate true result or recursion through initializer aliases/cycles."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-semantic-dependency-diagnostics-ts-inspectsemanticdependencie-8e54625619",
+          "frozenUnitIds": [
+            "V2-F05-internal-reference-no-import-fact::base",
+            "V2-G02-overload-body-is-not-ambient::base",
+            "V2-G03-bodyless-local-ambient-invocation::base",
+            "V2-G04-destructured-union::base",
+            "V2-G04-destructured-unknown::base",
+            "V2-G05-destructured-construct-signature::base",
+            "V2-G06-noncallable-destructured-control::base"
+          ],
+          "properties": [
+            {
+              "canonical": "owning consumer observable rule(s) in canonical family/call-path contract",
+              "reviewState": "GAP",
+              "observation": "No Function.prototype call/apply/bind versus local similarly named member control. The seven allocated check results only discriminate reference path, ambient declaration and destructured callable export properties."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-semantic-dependency-diagnostics-ts-inspectsemanticdependencie-afb0554c24",
+          "frozenUnitIds": [
+            "V2-F05-internal-reference-no-import-fact::base",
+            "V2-G02-overload-body-is-not-ambient::base",
+            "V2-G03-bodyless-local-ambient-invocation::base",
+            "V2-G04-destructured-union::base",
+            "V2-G04-destructured-unknown::base",
+            "V2-G05-destructured-construct-signature::base",
+            "V2-G06-noncallable-destructured-control::base"
+          ],
+          "properties": [
+            {
+              "canonical": "retained implementation considered internal",
+              "reviewState": "Observed bounded",
+              "observation": "G02 requires recognizing the same-file implementation in the ambient classification, and G04/G05 require the retained binding origins in the destructured-export classification. G03 lacks an implementation; it does not supply an implementation from an unretained file or SDK. An always-internal predicate can still pass."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-semantic-dependency-diagnostics-ts-inspectsemanticdependencie-078c82bd6c",
+          "frozenUnitIds": [
+            "V2-F05-internal-reference-no-import-fact::base",
+            "V2-G02-overload-body-is-not-ambient::base",
+            "V2-G03-bodyless-local-ambient-invocation::base",
+            "V2-G04-destructured-union::base",
+            "V2-G04-destructured-unknown::base",
+            "V2-G05-destructured-construct-signature::base",
+            "V2-G06-noncallable-destructured-control::base"
+          ],
+          "properties": [
+            {
+              "canonical": "owning consumer observable rule(s) in canonical family/call-path contract",
+              "reviewState": "GAP",
+              "observation": "No checked callable-receiver provenance through call/apply/bind or internal callable signatures. G04/G05 potential callability of an export uses a different path. The seven allocated check results only discriminate reference path, ambient declaration and destructured callable export properties."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-semantic-dependency-diagnostics-ts-inspectsemanticdependencie-d051ce69f2",
+          "frozenUnitIds": [
+            "V2-F05-internal-reference-no-import-fact::base",
+            "V2-G02-overload-body-is-not-ambient::base",
+            "V2-G03-bodyless-local-ambient-invocation::base",
+            "V2-G04-destructured-union::base",
+            "V2-G04-destructured-unknown::base",
+            "V2-G05-destructured-construct-signature::base",
+            "V2-G06-noncallable-destructured-control::base"
+          ],
+          "properties": [
+            {
+              "canonical": "owning consumer observable rule(s) in canonical family/call-path contract",
+              "reviewState": "GAP",
+              "observation": "No intrinsic constructor member versus benign property control. G05 construct signature on an exported binding is not this helper. The seven allocated check results only discriminate reference path, ambient declaration and destructured callable export properties."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-semantic-dependency-diagnostics-ts-inspectsemanticdependencie-005a440065",
+          "frozenUnitIds": [
+            "V2-F05-internal-reference-no-import-fact::base",
+            "V2-G02-overload-body-is-not-ambient::base",
+            "V2-G03-bodyless-local-ambient-invocation::base",
+            "V2-G04-destructured-union::base",
+            "V2-G04-destructured-unknown::base",
+            "V2-G05-destructured-construct-signature::base",
+            "V2-G06-noncallable-destructured-control::base"
+          ],
+          "properties": [
+            {
+              "canonical": "owning consumer observable rule(s) in canonical family/call-path contract",
+              "reviewState": "GAP",
+              "observation": "No SDK Date copy/new/call reason paired with a local or non-Date alternative. The seven allocated check results only discriminate reference path, ambient declaration and destructured callable export properties."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-semantic-dependency-diagnostics-ts-inspectsemanticdependencie-c13444db99",
+          "frozenUnitIds": [
+            "V2-F05-internal-reference-no-import-fact::base",
+            "V2-G02-overload-body-is-not-ambient::base",
+            "V2-G03-bodyless-local-ambient-invocation::base",
+            "V2-G04-destructured-union::base",
+            "V2-G04-destructured-unknown::base",
+            "V2-G05-destructured-construct-signature::base",
+            "V2-G06-noncallable-destructured-control::base"
+          ],
+          "properties": [
+            {
+              "canonical": "owning consumer observable rule(s) in canonical family/call-path contract",
+              "reviewState": "GAP",
+              "observation": "No coercing unary or update operator and no checked numeric-coercion reason. The seven allocated check results only discriminate reference path, ambient declaration and destructured callable export properties."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-semantic-dependency-diagnostics-ts-inspectsemanticdependencie-c77bd960b6",
+          "frozenUnitIds": [
+            "V2-F05-internal-reference-no-import-fact::base",
+            "V2-G02-overload-body-is-not-ambient::base",
+            "V2-G03-bodyless-local-ambient-invocation::base",
+            "V2-G04-destructured-union::base",
+            "V2-G04-destructured-unknown::base",
+            "V2-G05-destructured-construct-signature::base",
+            "V2-G06-noncallable-destructured-control::base"
+          ],
+          "properties": [
+            {
+              "canonical": "union, unknown and construct signature versus primitive",
+              "reviewState": "Observed bounded",
+              "observation": "G04 union of function and number, G04 unknown and G05 construct-only test the positive reason; G06 number requires exclusion. These discriminate ignoring union recursion, treating unknown as definitely inert, or ignoring construct signatures in these inputs. No separate intersection or type-parameter claim."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-semantic-dependency-diagnostics-ts-inspectsemanticdependencie-3ff7802121",
+          "frozenUnitIds": [
+            "V2-F05-internal-reference-no-import-fact::base",
+            "V2-G02-overload-body-is-not-ambient::base",
+            "V2-G03-bodyless-local-ambient-invocation::base",
+            "V2-G04-destructured-union::base",
+            "V2-G04-destructured-unknown::base",
+            "V2-G05-destructured-construct-signature::base",
+            "V2-G06-noncallable-destructured-control::base"
+          ],
+          "properties": [
+            {
+              "canonical": "owning consumer observable rule(s) in canonical family/call-path contract",
+              "reviewState": "GAP",
+              "observation": "G06 primitive type tests potentiallyCallable, not primitiveValue in property/protocol/coercion guards. The seven allocated check results only discriminate reference path, ambient declaration and destructured callable export properties."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-semantic-dependency-diagnostics-ts-inspectsemanticdependencie-a33b6a8683",
+          "frozenUnitIds": [
+            "V2-F05-internal-reference-no-import-fact::base",
+            "V2-G02-overload-body-is-not-ambient::base",
+            "V2-G03-bodyless-local-ambient-invocation::base",
+            "V2-G04-destructured-union::base",
+            "V2-G04-destructured-unknown::base",
+            "V2-G05-destructured-construct-signature::base",
+            "V2-G06-noncallable-destructured-control::base"
+          ],
+          "properties": [
+            {
+              "canonical": "owning consumer observable rule(s) in canonical family/call-path contract",
+              "reviewState": "GAP",
+              "observation": "No runtime computed key with primitive/external alternative or property-key reason. The seven allocated check results only discriminate reference path, ambient declaration and destructured callable export properties."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-semantic-dependency-diagnostics-ts-inspectsemanticdependencie-64939da151",
+          "frozenUnitIds": [
+            "V2-F05-internal-reference-no-import-fact::base",
+            "V2-G02-overload-body-is-not-ambient::base",
+            "V2-G03-bodyless-local-ambient-invocation::base",
+            "V2-G04-destructured-union::base",
+            "V2-G04-destructured-unknown::base",
+            "V2-G05-destructured-construct-signature::base",
+            "V2-G06-noncallable-destructured-control::base"
+          ],
+          "properties": [
+            {
+              "canonical": "owning consumer observable rule(s) in canonical family/call-path contract",
+              "reviewState": "GAP",
+              "observation": "No in-expression or property-membership-specific reason. The seven allocated check results only discriminate reference path, ambient declaration and destructured callable export properties."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-semantic-dependency-diagnostics-ts-inspectsemanticdependencie-07d7946988",
+          "frozenUnitIds": [
+            "V2-F05-internal-reference-no-import-fact::base",
+            "V2-G02-overload-body-is-not-ambient::base",
+            "V2-G03-bodyless-local-ambient-invocation::base",
+            "V2-G04-destructured-union::base",
+            "V2-G04-destructured-unknown::base",
+            "V2-G05-destructured-construct-signature::base",
+            "V2-G06-noncallable-destructured-control::base"
+          ],
+          "properties": [
+            {
+              "canonical": "owning consumer observable rule(s) in canonical family/call-path contract",
+              "reviewState": "GAP",
+              "observation": "The direct destructuring names alone do not control computed property-name normalization or a rule that uses this helper. The seven allocated check results only discriminate reference path, ambient declaration and destructured callable export properties."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-semantic-dependency-diagnostics-ts-inspectsemanticdependencie-541741b659",
+          "frozenUnitIds": [
+            "V2-F05-internal-reference-no-import-fact::base",
+            "V2-G02-overload-body-is-not-ambient::base",
+            "V2-G03-bodyless-local-ambient-invocation::base",
+            "V2-G04-destructured-union::base",
+            "V2-G04-destructured-unknown::base",
+            "V2-G05-destructured-construct-signature::base",
+            "V2-G06-noncallable-destructured-control::base"
+          ],
+          "properties": [
+            {
+              "canonical": "owning consumer observable rule(s) in canonical family/call-path contract",
+              "reviewState": "GAP",
+              "observation": "No checked SDK callable member versus structurally similar local member or allowed SDK property. The seven allocated check results only discriminate reference path, ambient declaration and destructured callable export properties."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-semantic-dependency-diagnostics-ts-inspectsemanticdependencie-e1d1776bd6",
+          "frozenUnitIds": [
+            "V2-F05-internal-reference-no-import-fact::base",
+            "V2-G02-overload-body-is-not-ambient::base",
+            "V2-G03-bodyless-local-ambient-invocation::base",
+            "V2-G04-destructured-union::base",
+            "V2-G04-destructured-unknown::base",
+            "V2-G05-destructured-construct-signature::base",
+            "V2-G06-noncallable-destructured-control::base"
+          ],
+          "properties": [
+            {
+              "canonical": "owning consumer observable rule(s) in canonical family/call-path contract",
+              "reviewState": "GAP",
+              "observation": "No checked property-valued SDK call versus local or noncallable control. The seven allocated check results only discriminate reference path, ambient declaration and destructured callable export properties."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-semantic-dependency-diagnostics-ts-inspectsemanticdependencie-49f7ed022f",
+          "frozenUnitIds": [
+            "V2-F05-internal-reference-no-import-fact::base",
+            "V2-G02-overload-body-is-not-ambient::base",
+            "V2-G03-bodyless-local-ambient-invocation::base",
+            "V2-G04-destructured-union::base",
+            "V2-G04-destructured-unknown::base",
+            "V2-G05-destructured-construct-signature::base",
+            "V2-G06-noncallable-destructured-control::base"
+          ],
+          "properties": [
+            {
+              "canonical": "owning consumer observable rule(s) in canonical family/call-path contract",
+              "reviewState": "GAP",
+              "observation": "No checked SDK construction predicate. G05 construct signature is a local class type queried by potentiallyCallable. The seven allocated check results only discriminate reference path, ambient declaration and destructured callable export properties."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-semantic-dependency-diagnostics-ts-inspectsemanticdependencie-378d1705f5",
+          "frozenUnitIds": [
+            "V2-F05-internal-reference-no-import-fact::base",
+            "V2-G02-overload-body-is-not-ambient::base",
+            "V2-G03-bodyless-local-ambient-invocation::base",
+            "V2-G04-destructured-union::base",
+            "V2-G04-destructured-unknown::base",
+            "V2-G05-destructured-construct-signature::base",
+            "V2-G06-noncallable-destructured-control::base"
+          ],
+          "properties": [
+            {
+              "canonical": "owning consumer observable rule(s) in canonical family/call-path contract",
+              "reviewState": "GAP",
+              "observation": "No checked SDK owner versus local/external owner outcome. G02/G03 local eval compare implementation presence, not SDK decl provenance. The seven allocated check results only discriminate reference path, ambient declaration and destructured callable export properties."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-semantic-dependency-diagnostics-ts-inspectsemanticdependencie-6ff7431bef",
+          "frozenUnitIds": [
+            "V2-F05-internal-reference-no-import-fact::base",
+            "V2-G02-overload-body-is-not-ambient::base",
+            "V2-G03-bodyless-local-ambient-invocation::base",
+            "V2-G04-destructured-union::base",
+            "V2-G04-destructured-unknown::base",
+            "V2-G05-destructured-construct-signature::base",
+            "V2-G06-noncallable-destructured-control::base"
+          ],
+          "properties": [
+            {
+              "canonical": "owning consumer observable rule(s) in canonical family/call-path contract",
+              "reviewState": "GAP",
+              "observation": "No checked SDK Symbol protocol-key identity versus local/ordinary key alternative. The seven allocated check results only discriminate reference path, ambient declaration and destructured callable export properties."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-semantic-dependency-diagnostics-ts-inspectsemanticdependencie-9748143214",
+          "frozenUnitIds": [
+            "V2-F05-internal-reference-no-import-fact::base",
+            "V2-G02-overload-body-is-not-ambient::base",
+            "V2-G03-bodyless-local-ambient-invocation::base",
+            "V2-G04-destructured-union::base",
+            "V2-G04-destructured-unknown::base",
+            "V2-G05-destructured-construct-signature::base",
+            "V2-G06-noncallable-destructured-control::base"
+          ],
+          "properties": [
+            {
+              "canonical": "owning consumer observable rule(s) in canonical family/call-path contract",
+              "reviewState": "GAP",
+              "observation": "No checked SDK runtime binding alias versus retained lexical shadow. G02/G03 reasons classify the declared local function itself. The seven allocated check results only discriminate reference path, ambient declaration and destructured callable export properties."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-semantic-dependency-diagnostics-ts-inspectsemanticdependencie-dcfbc8cf8c",
+          "frozenUnitIds": [
+            "V2-F05-internal-reference-no-import-fact::base",
+            "V2-G02-overload-body-is-not-ambient::base",
+            "V2-G03-bodyless-local-ambient-invocation::base",
+            "V2-G04-destructured-union::base",
+            "V2-G04-destructured-unknown::base",
+            "V2-G05-destructured-construct-signature::base",
+            "V2-G06-noncallable-destructured-control::base"
+          ],
+          "properties": [
+            {
+              "canonical": "owning consumer observable rule(s) in canonical family/call-path contract",
+              "reviewState": "GAP",
+              "observation": "No checked SDK value symbol identity versus same-named local value. The seven allocated check results only discriminate reference path, ambient declaration and destructured callable export properties."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-semantic-dependency-diagnostics-ts-inspectsemanticdependencie-9a69370e98",
+          "frozenUnitIds": [
+            "V2-F05-internal-reference-no-import-fact::base",
+            "V2-G02-overload-body-is-not-ambient::base",
+            "V2-G03-bodyless-local-ambient-invocation::base",
+            "V2-G04-destructured-union::base",
+            "V2-G04-destructured-unknown::base",
+            "V2-G05-destructured-construct-signature::base",
+            "V2-G06-noncallable-destructured-control::base"
+          ],
+          "properties": [
+            {
+              "canonical": "owning consumer observable rule(s) in canonical family/call-path contract",
+              "reviewState": "GAP",
+              "observation": "No checked static/computed member-name contrast feeding then/iterator/protocol diagnostics. The seven allocated check results only discriminate reference path, ambient declaration and destructured callable export properties."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "family": "qualified-mutation-protocols",
+      "evidence": [
+        {
+          "role": "macOS ARM64 public report",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/macos/macos-fresh/t00-original-campaign/evidence/report.json",
+          "sha256": "0c4429b2649834d211cb92f32995e1a39e4e5a75850cb89ce3582ec011f60461"
+        },
+        {
+          "role": "Debian 12 ARM64 public report",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/linux/report.json",
+          "sha256": "021e73d899bb9fd8005d2aa0ec50969a0a30bc9a8b79c3093bb905b85c1e82b1"
+        },
+        {
+          "role": "Debian 12 ARM64 raw native carrier",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/linux/linux-native-evidence.tar.gz",
+          "sha256": "785144864c7ce4a63b5feb5a97793045f6d8edb5bb5b63e5ba42dcce1e4205ee"
+        },
+        {
+          "role": "Frozen replay recipe",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/macos/macos-fresh/t00-campaign-recipes/replay-recipes.json",
+          "sha256": "d6eb0487e88ada681c7e02dab5110f55f57077fc3c992032d137e3bff6457be8"
+        }
+      ],
+      "obligations": [
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-semantic-dependency-diagnostics-ts-inspectsemanticdependencie-adea108af8",
+          "frozenUnitIds": [
+            "V2-F05-internal-reference-no-import-fact::base",
+            "V2-G02-overload-body-is-not-ambient::base",
+            "V2-G03-bodyless-local-ambient-invocation::base",
+            "V2-G04-destructured-union::base",
+            "V2-G04-destructured-unknown::base",
+            "V2-G05-destructured-construct-signature::base",
+            "V2-G06-noncallable-destructured-control::base"
+          ],
+          "properties": [
+            {
+              "canonical": "owning consumer observable rule(s) in canonical family/call-path contract",
+              "reviewState": "GAP",
+              "observation": "F05/G02–G06 do not compare a mutable or non-async callee with an immutable async callee in await/return assimilation. Static control: await otherwise identical local async vs ordinary functions of opaque return; assert SOURCE_AWAIT_UNSUPPORTED polarity. N22b uses a native Promise constructor, which bypasses asyncValue."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-semantic-dependency-diagnostics-ts-inspectsemanticdependencie-3093f51a0a",
+          "frozenUnitIds": [
+            "V2-F05-internal-reference-no-import-fact::base",
+            "V2-G02-overload-body-is-not-ambient::base",
+            "V2-G03-bodyless-local-ambient-invocation::base",
+            "V2-G04-destructured-union::base",
+            "V2-G04-destructured-unknown::base",
+            "V2-G05-destructured-construct-signature::base",
+            "V2-G06-noncallable-destructured-control::base"
+          ],
+          "properties": [
+            {
+              "canonical": "owning consumer observable rule(s) in canonical family/call-path contract",
+              "reviewState": "GAP",
+              "observation": "G06 contains simple const [value] = [1] but only tests destructured-callable export. It does not assert SOURCE_ITERATION_UNSUPPORTED or discriminate index recovery. Compare nested array binding on a fixed literal slot against a spread before the same slot and require reason polarity."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-semantic-dependency-diagnostics-ts-inspectsemanticdependencie-2902b9cd1a",
+          "frozenUnitIds": [
+            "V3-SDK-05-01::base",
+            "V3-SDK-05-04::base"
+          ],
+          "properties": [
+            {
+              "canonical": "runtime/default-library or module provenance",
+              "reviewState": "Observed bounded",
+              "observation": "05-01 node:cluster namespace fork has SOURCE_PROCESS_LAUNCH_UNSUPPORTED while 05-04 local cluster.fork does not. This checks provenance-dependent classification through the public reason, with no inference about dynamic import or alias branches."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-semantic-dependency-diagnostics-ts-inspectsemanticdependencie-c12fefd1ef",
+          "frozenUnitIds": [
+            "V3-SDK-05-01::base",
+            "V3-SDK-05-02::base"
+          ],
+          "properties": [
+            {
+              "canonical": "downstream observable reason branch",
+              "reviewState": "Observed bounded",
+              "observation": "05-01/05-02 share node:cluster namespace. fork() has SOURCE_PROCESS_LAUNCH_UNSUPPORTED and the isPrimary read does not. Scope is the compared fork/read shapes."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-semantic-dependency-diagnostics-ts-inspectsemanticdependencie-2a2fbe0952",
+          "frozenUnitIds": [
+            "V3-SDK-02-01::base",
+            "V3-SDK-02-02::base"
+          ],
+          "properties": [
+            {
+              "canonical": "downstream observable reason branch",
+              "reviewState": "Observed bounded",
+              "observation": "02-01/02-02 keep Object.defineProperty, ordinary target, and x. The getter descriptor triggers SOURCE_DESCRIPTOR_ACCESSOR_UNSUPPORTED while allowed value/writable fields do not; the latter also excludes the protocol descriptor reason."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-semantic-dependency-diagnostics-ts-inspectsemanticdependencie-6136c4e53b",
+          "frozenUnitIds": [
+            "V3-SDK-02-01::base",
+            "V3-SDK-02-05::base"
+          ],
+          "properties": [
+            {
+              "canonical": "runtime/default-library or module provenance",
+              "reviewState": "Observed bounded",
+              "observation": "02-01 to 02-05 keeps accessor input and swaps SDK Object for local homonym. The accessor reason disappears; immutable/destructured factory aliases are outside the pair. On both archived hosts the bound SDK-origin comparator also passes, with a default-library callee declaration from lib.es5.d.ts for the SDK case and a project declaration for the homonym."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-semantic-dependency-diagnostics-ts-inspectsemanticdependencie-8183520e54",
+          "frozenUnitIds": [
+            "V3-SDK-05-01::base",
+            "V3-SDK-05-02::base"
+          ],
+          "properties": [
+            {
+              "canonical": "downstream observable reason branch",
+              "reviewState": "Observed bounded",
+              "observation": "05-01/05-02 fix actual node:cluster origin and contrast fork with isPrimary. Only SOURCE_PROCESS_LAUNCH_UNSUPPORTED is compared."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-semantic-dependency-diagnostics-ts-inspectsemanticdependencie-0049cc6aeb",
+          "frozenUnitIds": [
+            "V2-F05-internal-reference-no-import-fact::base",
+            "V2-G02-overload-body-is-not-ambient::base",
+            "V2-G03-bodyless-local-ambient-invocation::base",
+            "V2-G04-destructured-union::base",
+            "V2-G04-destructured-unknown::base",
+            "V2-G05-destructured-construct-signature::base",
+            "V2-G06-noncallable-destructured-control::base"
+          ],
+          "properties": [
+            {
+              "canonical": "owning consumer observable rule(s) in canonical family/call-path contract",
+              "reviewState": "GAP",
+              "observation": "F05/G02–G06 do not call a Promise combinator. Adjacent public V2-G11/G12 precisely distinguish Promise.all([1]) from Promise.all(values) including the SOURCE_PROMISE_ASSIMILATION_UNSUPPORTED reason via exact-set additional assertions on both hosts. This evidence is scoped to the existing distinct cases."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-semantic-dependency-diagnostics-ts-inspectsemanticdependencie-ba896a915c",
+          "frozenUnitIds": [
+            "V3-SDK-06-01::base",
+            "V3-SDK-06-02::base"
+          ],
+          "properties": [
+            {
+              "canonical": "downstream observable reason branch",
+              "reviewState": "Observed bounded",
+              "observation": "06-01/06-02 compare comparator-free sort on [{}] and [2,1]. SOURCE_SORT_COERCION_UNSUPPORTED flips; receives no custom comparator or alias branch coverage."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-semantic-dependency-diagnostics-ts-inspectsemanticdependencie-31fc45d836",
+          "frozenUnitIds": [
+            "V3-SDK-02-01::base",
+            "V3-SDK-02-02::base"
+          ],
+          "properties": [
+            {
+              "canonical": "downstream observable reason branch",
+              "reviewState": "Observed bounded",
+              "observation": "02-01 getter vs 02-02 data descriptor flips SOURCE_DESCRIPTOR_ACCESSOR_UNSUPPORTED as projected. The projected negative also excludes protocol descriptor reason, with coverage limited to x on an ordinary target."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-semantic-dependency-diagnostics-ts-inspectsemanticdependencie-016ff860d6",
+          "frozenUnitIds": [
+            "V2-F05-internal-reference-no-import-fact::base",
+            "V2-G02-overload-body-is-not-ambient::base",
+            "V2-G03-bodyless-local-ambient-invocation::base",
+            "V2-G04-destructured-union::base",
+            "V2-G04-destructured-unknown::base",
+            "V2-G05-destructured-construct-signature::base",
+            "V2-G06-noncallable-destructured-control::base"
+          ],
+          "properties": [
+            {
+              "canonical": "owning consumer observable rule(s) in canonical family/call-path contract",
+              "reviewState": "GAP",
+              "observation": "F05/G02–G06 does not call any meta-object operation. Adjacent N22/P22 jointly observe the SCM reason SOURCE_PROTOTYPE_MUTATION_UNSUPPORTED present for actual Object.setPrototypeOf and absent for a local same-name object. No freeze for this obligation or observable support for create/defineProperties here."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-semantic-dependency-diagnostics-ts-inspectsemanticdependencie-11b7179a64",
+          "frozenUnitIds": [
+            "V3-SDK-01-01::base",
+            "V3-SDK-01-02::base"
+          ],
+          "properties": [
+            {
+              "canonical": "downstream observable reason branch",
+              "reviewState": "Observed bounded",
+              "observation": "01-01/01-02 use SDK Object.assign with then method versus then:0 on ordinary target. SOURCE_SDK_MUTATION_UNSUPPORTED flips; no claims about spreads or alias escape."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-semantic-dependency-diagnostics-ts-inspectsemanticdependencie-6732afcf32",
+          "frozenUnitIds": [
+            "V3-SDK-04-01::base",
+            "V3-SDK-04-02::base"
+          ],
+          "properties": [
+            {
+              "canonical": "downstream observable reason branch",
+              "reviewState": "Observed bounded",
+              "observation": "04-01/04-02 SDK Promise.resolve thenable vs primitive flips SOURCE_PROMISE_ASSIMILATION_UNSUPPORTED. Scope omits resolve escape, async-return and await."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-semantic-dependency-diagnostics-ts-inspectsemanticdependencie-8f5feb10ae",
+          "frozenUnitIds": [
+            "V3-SDK-03-01::base",
+            "V3-SDK-03-02::base"
+          ],
+          "properties": [
+            {
+              "canonical": "downstream observable reason branch",
+              "reviewState": "Observed bounded",
+              "observation": "03-01/03-02 keep SDK Reflect.set and then key, change helper value to 0; SOURCE_PROTOCOL_MUTATION_UNSUPPORTED flips. No assertion about global or callable-mutation reasons."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-semantic-dependency-diagnostics-ts-inspectsemanticdependencie-228caabce2",
+          "frozenUnitIds": [
+            "V2-F05-internal-reference-no-import-fact::base",
+            "V2-G02-overload-body-is-not-ambient::base",
+            "V2-G03-bodyless-local-ambient-invocation::base",
+            "V2-G04-destructured-union::base",
+            "V2-G04-destructured-unknown::base",
+            "V2-G05-destructured-construct-signature::base",
+            "V2-G06-noncallable-destructured-control::base"
+          ],
+          "properties": [
+            {
+              "canonical": "owning consumer observable rule(s) in canonical family/call-path contract",
+              "reviewState": "GAP",
+              "observation": "G06 simple literal binding only asserts callable-export reason. Adjacent V2-G11/G12 give an exact named SOURCE_SDK_ITERATION_UNSUPPORTED contrast literal vs generic parameter in SDK-argument use; standalone destructuring path and constructor/const recursion remain outside it."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-semantic-dependency-diagnostics-ts-inspectsemanticdependencie-a89ff2dd55",
+          "frozenUnitIds": [
+            "V2-F05-internal-reference-no-import-fact::base",
+            "V2-G02-overload-body-is-not-ambient::base",
+            "V2-G03-bodyless-local-ambient-invocation::base",
+            "V2-G04-destructured-union::base",
+            "V2-G04-destructured-unknown::base",
+            "V2-G05-destructured-construct-signature::base",
+            "V2-G06-noncallable-destructured-control::base"
+          ],
+          "properties": [
+            {
+              "canonical": "owning consumer observable rule(s) in canonical family/call-path contract",
+              "reviewState": "GAP",
+              "observation": "G06 uses a top-level (not nested) binding, so no recovery via literalArray, and asserts only the callable-export reason. Contrast nested bindings resolved via a const alias with a nested binding on a non-literal or spread-before-slot initializer, with SOURCE_ITERATION_UNSUPPORTED asserted."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-semantic-dependency-diagnostics-ts-inspectsemanticdependencie-8d9e972b12",
+          "frozenUnitIds": [
+            "V3-SDK-01-01::base",
+            "V3-SDK-01-05::base"
+          ],
+          "properties": [
+            {
+              "canonical": "runtime/default-library or module provenance",
+              "reviewState": "Observed bounded",
+              "observation": "01-01/01-05 hold assign source with a then method and change true SDK Object to local lookalike; SOURCE_SDK_MUTATION_UNSUPPORTED disappears. No inference about aliases or fallback declaration lookup. On both archived hosts the bound SDK-origin comparator also passes, with a default-library callee declaration from lib.es2015.core.d.ts for the SDK case and a project declaration for the homonym."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-semantic-dependency-diagnostics-ts-inspectsemanticdependencie-7e77092355",
+          "frozenUnitIds": [
+            "V2-F05-internal-reference-no-import-fact::base",
+            "V2-G02-overload-body-is-not-ambient::base",
+            "V2-G03-bodyless-local-ambient-invocation::base",
+            "V2-G04-destructured-union::base",
+            "V2-G04-destructured-unknown::base",
+            "V2-G05-destructured-construct-signature::base",
+            "V2-G06-noncallable-destructured-control::base"
+          ],
+          "properties": [
+            {
+              "canonical": "owning consumer observable rule(s) in canonical family/call-path contract",
+              "reviewState": "GAP",
+              "observation": "G02/G03 differ across overload+body and bodyless declaration, but assert SOURCE_AMBIENT_FUNCTION_UNSUPPORTED, computed in a separate branch. Keep a callback argument constant while changing only an internal callable definition into a declared opaque one; assert SOURCE_OPAQUE_CALLBACK_UNSUPPORTED, without executing the fixture."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-semantic-dependency-diagnostics-ts-inspectsemanticdependencie-eca1c5be74",
+          "frozenUnitIds": [
+            "V3-SDK-08-01::base",
+            "V3-SDK-08-02::base"
+          ],
+          "properties": [
+            {
+              "canonical": "runtime/default-library or module provenance",
+              "reviewState": "Observed bounded",
+              "observation": "08-01/08-02 actual SDK Proxy.revocable vs local lookalike flips SOURCE_PROXY_UNSUPPORTED on identical call arguments. On both archived hosts the bound SDK-origin comparator also passes, with a default-library callee declaration from lib.es2015.proxy.d.ts for the SDK case and a project declaration for the homonym."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-semantic-dependency-diagnostics-ts-inspectsemanticdependencie-e84ff2a6e7",
+          "frozenUnitIds": [
+            "V3-SDK-09-01::base",
+            "V3-SDK-09-02::base"
+          ],
+          "properties": [
+            {
+              "canonical": "runtime/default-library or module provenance",
+              "reviewState": "Observed bounded",
+              "observation": "09-01/09-02 SDK Reflect.apply vs local lookalike flips SOURCE_REFLECT_INVOCATION_UNSUPPORTED; Reflect.construct is outside this pair. On both archived hosts the bound SDK-origin comparator also passes, with a default-library callee declaration from lib.es2015.reflect.d.ts for the SDK case and a project declaration for the homonym."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-semantic-dependency-diagnostics-ts-inspectsemanticdependencie-220c734077",
+          "frozenUnitIds": [
+            "V2-F05-internal-reference-no-import-fact::base",
+            "V2-G02-overload-body-is-not-ambient::base",
+            "V2-G03-bodyless-local-ambient-invocation::base",
+            "V2-G04-destructured-union::base",
+            "V2-G04-destructured-unknown::base",
+            "V2-G05-destructured-construct-signature::base",
+            "V2-G06-noncallable-destructured-control::base"
+          ],
+          "properties": [
+            {
+              "canonical": "owning consumer observable rule(s) in canonical family/call-path contract",
+              "reviewState": "GAP",
+              "observation": "F05/G02–G06 assert no await/assimilation result. Adjacent 04-01/04-02 discriminate just Promise.resolve thenable vs primitive and N22b excludes SOURCE_AWAIT_UNSUPPORTED on native construction while retaining the executor reason. No direct await refusal pair in the associated records."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-semantic-dependency-diagnostics-ts-inspectsemanticdependencie-8535a73103",
+          "frozenUnitIds": [
+            "V2-F05-internal-reference-no-import-fact::base",
+            "V2-G02-overload-body-is-not-ambient::base",
+            "V2-G03-bodyless-local-ambient-invocation::base",
+            "V2-G04-destructured-union::base",
+            "V2-G04-destructured-unknown::base",
+            "V2-G05-destructured-construct-signature::base",
+            "V2-G06-noncallable-destructured-control::base"
+          ],
+          "properties": [
+            {
+              "canonical": "owning consumer observable rule(s) in canonical family/call-path contract",
+              "reviewState": "GAP",
+              "observation": "Associated F05/G02–G06 supplies no matching meta-object call. Adjacent N22/P22 sees actual SDK setPrototypeOf vs local homonym, but does not support defineProperties/create or alias declaration provenance."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-semantic-dependency-diagnostics-ts-inspectsemanticdependencie-9a0dde3e97",
+          "frozenUnitIds": [
+            "V3-SDK-04-01::base",
+            "V3-SDK-04-04::base"
+          ],
+          "properties": [
+            {
+              "canonical": "runtime/default-library or module provenance",
+              "reviewState": "Observed bounded",
+              "observation": "04-01/04-04 actual SDK Promise.resolve thenable versus local Promise.resolve and thenable. The reason is present only for SDK; bodies differ, and 04-02 independently checks SDK-plus-primitive polarity. On both archived hosts the bound SDK-origin comparator also passes, with a default-library callee declaration from lib.es2015.promise.d.ts for the SDK case and a project declaration for the homonym."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-semantic-dependency-diagnostics-ts-inspectsemanticdependencie-fc046ebdd3",
+          "frozenUnitIds": [
+            "V3-SDK-03-01::base",
+            "V3-SDK-03-04::base"
+          ],
+          "properties": [
+            {
+              "canonical": "runtime/default-library or module provenance",
+              "reviewState": "Observed bounded",
+              "observation": "03-01/03-04 use the same then/helper call and SDK versus shadowed Reflect; SOURCE_PROTOCOL_MUTATION_UNSUPPORTED disappears. On both archived hosts the bound SDK-origin comparator also passes, with a default-library callee declaration from lib.es2015.reflect.d.ts for the SDK case and a project declaration for the homonym."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "family": "qualified-opaque-ownership",
+      "evidence": [
+        {
+          "role": "macOS report",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/macos/macos-fresh/t00-original-campaign/evidence/report.json",
+          "sha256": "0c4429b2649834d211cb92f32995e1a39e4e5a75850cb89ce3582ec011f60461"
+        },
+        {
+          "role": "Linux report",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/linux/report.json",
+          "sha256": "021e73d899bb9fd8005d2aa0ec50969a0a30bc9a8b79c3093bb905b85c1e82b1"
+        },
+        {
+          "role": "Mac frozen recipes",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/macos/macos-fresh/t00-campaign-recipes/replay-recipes.json",
+          "sha256": "d6eb0487e88ada681c7e02dab5110f55f57077fc3c992032d137e3bff6457be8"
+        },
+        {
+          "role": "Linux raw process archives",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/linux/linux-native-evidence.tar.gz",
+          "sha256": "785144864c7ce4a63b5feb5a97793045f6d8edb5bb5b63e5ba42dcce1e4205ee"
+        }
+      ],
+      "obligations": [
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-semantic-dependency-diagnostics-ts-inspectsemanticdependencie-1636c13e6f",
+          "frozenUnitIds": [
+            "V2-F05-internal-reference-no-import-fact::base",
+            "V2-G02-overload-body-is-not-ambient::base",
+            "V2-G03-bodyless-local-ambient-invocation::base",
+            "V2-G04-destructured-union::base",
+            "V2-G04-destructured-unknown::base",
+            "V2-G05-destructured-construct-signature::base",
+            "V2-G06-noncallable-destructured-control::base"
+          ],
+          "properties": [
+            {
+              "canonical": "owning consumer observable rule(s) in canonical family/call-path contract",
+              "reviewState": "Association GAP",
+              "observation": "F05 and G02–G06 check reference paths/import rows, ambient overloads and callable destructured exports. None makes an opaque call with this input or checks SOURCE_OPAQUE_CALLBACK_UNSUPPORTED. No frozen pair distinguishes write-free from reassigned, destructured or loop-written lexical bindings. Historical SDK receiver loop tests are development references."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-semantic-dependency-diagnostics-ts-inspectsemanticdependencie-9cf6060641",
+          "frozenUnitIds": [
+            "V2-F05-internal-reference-no-import-fact::base",
+            "V2-G02-overload-body-is-not-ambient::base",
+            "V2-G03-bodyless-local-ambient-invocation::base",
+            "V2-G04-destructured-union::base",
+            "V2-G04-destructured-unknown::base",
+            "V2-G05-destructured-construct-signature::base",
+            "V2-G06-noncallable-destructured-control::base"
+          ],
+          "properties": [
+            {
+              "canonical": "owning consumer observable rule(s) in canonical family/call-path contract",
+              "reviewState": "Association GAP",
+              "observation": "F05 and G02–G06 check reference paths/import rows, ambient overloads and callable destructured exports. None makes an opaque call with this input or checks SOURCE_OPAQUE_CALLBACK_UNSUPPORTED. Supplemental P23 (unit 037) is discriminating for one actual inline helper call: native reports OPAQUE before analysis and after deleting graph edges, with no OPAQUE on the unmodified graph. Comparator binds graph identities and checks the actual main→helper call. P23 is outside the frozen associations for this obligation."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-semantic-dependency-diagnostics-ts-inspectsemanticdependencie-8f53518e6d",
+          "frozenUnitIds": [
+            "V2-F05-internal-reference-no-import-fact::base",
+            "V2-G02-overload-body-is-not-ambient::base",
+            "V2-G03-bodyless-local-ambient-invocation::base",
+            "V2-G04-destructured-union::base",
+            "V2-G04-destructured-unknown::base",
+            "V2-G05-destructured-construct-signature::base",
+            "V2-G06-noncallable-destructured-control::base"
+          ],
+          "properties": [
+            {
+              "canonical": "owning consumer observable rule(s) in canonical family/call-path contract",
+              "reviewState": "Association GAP",
+              "observation": "F05 and G02–G06 check reference paths/import rows, ambient overloads and callable destructured exports. None makes an opaque call with this input or checks SOURCE_OPAQUE_CALLBACK_UNSUPPORTED. Supplemental P23 (037) checks the targeted reason at the retained/qualified opaque callback boundary with edge removal. This is projection evidence for that path only and neither links the frozen obligation nor covers the other argument/callee alternatives."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-semantic-dependency-diagnostics-ts-inspectsemanticdependencie-5f0b7ed090",
+          "frozenUnitIds": [
+            "V3-SDK-07-01::base",
+            "V3-SDK-07-02::base"
+          ],
+          "properties": [
+            {
+              "canonical": "downstream observable reason branch",
+              "reviewState": "Observed bounded",
+              "observation": "V3-SDK-07-01 and 07-02 compare semanticObservation/main.ts: both call real JSON.stringify, but the object with toJSON emits SOURCE_SERIALIZATION_UNSUPPORTED and the plain nested literal does not. The frozen comparator also requires executed=true, unsupported=[]; it does not assert aliases, escape or all serialization inputs."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-semantic-dependency-diagnostics-ts-inspectsemanticdependencie-fb3557c2e4",
+          "frozenUnitIds": [
+            "V2-F05-internal-reference-no-import-fact::base",
+            "V2-G02-overload-body-is-not-ambient::base",
+            "V2-G03-bodyless-local-ambient-invocation::base",
+            "V2-G04-destructured-union::base",
+            "V2-G04-destructured-unknown::base",
+            "V2-G05-destructured-construct-signature::base",
+            "V2-G06-noncallable-destructured-control::base"
+          ],
+          "properties": [
+            {
+              "canonical": "owning consumer observable rule(s) in canonical family/call-path contract",
+              "reviewState": "Association GAP",
+              "observation": "F05 and G02–G06 check reference paths/import rows, ambient overloads and callable destructured exports. None makes an opaque call with this input or checks SOURCE_OPAQUE_CALLBACK_UNSUPPORTED. Supplemental V3-SDK-07-01/02 contrasts a toJSON method with nested literal primitives for serialization, which also calls literalData; there is no frozen association for this binding and it does not test the opaque argument call path."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-semantic-dependency-diagnostics-ts-inspectsemanticdependencie-ad9332fcd2",
+          "frozenUnitIds": [
+            "V2-F05-internal-reference-no-import-fact::base",
+            "V2-G02-overload-body-is-not-ambient::base",
+            "V2-G03-bodyless-local-ambient-invocation::base",
+            "V2-G04-destructured-union::base",
+            "V2-G04-destructured-unknown::base",
+            "V2-G05-destructured-construct-signature::base",
+            "V2-G06-noncallable-destructured-control::base"
+          ],
+          "properties": [
+            {
+              "canonical": "owning consumer observable rule(s) in canonical family/call-path contract",
+              "reviewState": "Association GAP",
+              "observation": "F05 and G02–G06 check reference paths/import rows, ambient overloads and callable destructured exports. None makes an opaque call with this input or checks SOURCE_OPAQUE_CALLBACK_UNSUPPORTED. G02 returns a primitive from an ordinary local call, but does not pass the resulting value to an opaque callee. No frozen pair tests a retained primitive-return implementation against an async, re-bound, or object-returning implementation at that boundary."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-semantic-dependency-diagnostics-ts-inspectsemanticdependencie-9412420bd9",
+          "frozenUnitIds": [
+            "V2-F05-internal-reference-no-import-fact::base",
+            "V2-G02-overload-body-is-not-ambient::base",
+            "V2-G03-bodyless-local-ambient-invocation::base",
+            "V2-G04-destructured-union::base",
+            "V2-G04-destructured-unknown::base",
+            "V2-G05-destructured-construct-signature::base",
+            "V2-G06-noncallable-destructured-control::base"
+          ],
+          "properties": [
+            {
+              "canonical": "owning consumer observable rule(s) in canonical family/call-path contract",
+              "reviewState": "Association GAP",
+              "observation": "F05 and G02–G06 check reference paths/import rows, ambient overloads and callable destructured exports. None makes an opaque call with this input or checks SOURCE_OPAQUE_CALLBACK_UNSUPPORTED. The frozen inputs have no opaque argument with an actual dominating typeof refusal nor a typed or re-bound alternative. The historical protocol-promise-opaque Bun tests describe this boundary, with no fresh replay credit here."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-semantic-dependency-diagnostics-ts-inspectsemanticdependencie-67641b2308",
+          "frozenUnitIds": [
+            "V3-SDK-07-01::base",
+            "V3-SDK-07-04::base"
+          ],
+          "properties": [
+            {
+              "canonical": "runtime/default-library or module provenance",
+              "reviewState": "Observed bounded",
+              "observation": "V3-SDK-07-01/04 contrast the real SDK JSON.stringify with an own homonym on the same toJSON-shaped argument; SOURCE_SERIALIZATION_UNSUPPORTED is required then excluded at semanticObservation/main.ts, executed=true, unsupported=[]. This discriminates the observed provenance branch; read receipts do not prove exact declaration causality or every alias/snapshot mode."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-semantic-dependency-diagnostics-ts-inspectsemanticdependencie-e2d30a418f",
+          "frozenUnitIds": [
+            "V3-SDK-10-01::base",
+            "V3-SDK-10-02::base"
+          ],
+          "properties": [
+            {
+              "canonical": "runtime/default-library or module provenance",
+              "reviewState": "Observed bounded",
+              "observation": "V3-SDK-10-01/02 use the same navigator.serviceWorker.register syntax with a genuine DOM receiver and own nested navigator homonym. The native reason SOURCE_SERVICE_WORKER_LOADER_UNSUPPORTED is required then excluded, executed=true, unsupported=[]. No claim for alternative aliases or host/runtime effects."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-semantic-dependency-diagnostics-ts-inspectsemanticdependencie-33a3fb5b2a",
+          "frozenUnitIds": [
+            "V3-SDK-11-01::base",
+            "V3-SDK-11-02::base"
+          ],
+          "properties": [
+            {
+              "canonical": "runtime/default-library or module provenance",
+              "reviewState": "Observed bounded",
+              "observation": "V3-SDK-11-01/02 use worklet.addModule with a Worklet-typed receiver and own object homonym. The real comparator requires then excludes SOURCE_WORKLET_LOADER_UNSUPPORTED, executed=true, unsupported=[]. Unit 167 also emits SOURCE_UNRESOLVED_CALLEE_UNSUPPORTED, outside the bounded check."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "family": "qualified-runtime-boundaries",
+      "evidence": [
+        {
+          "role": "cross-platform raw native diagnostics",
+          "gitDirRelativePath": "semctx-evidence/pending-after-4f6bef57/r0-property-review/qualified-runtime-boundaries/results.json",
+          "sha256": "9e6d61c3ddd75f2e7b8563119649b0d02446402ad4dd3d2d5d482ce4cceafb9a"
+        }
+      ],
+      "obligations": [
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-semantic-dependency-diagnostics-ts-inspectsemanticdependencie-76bfe07fba",
+          "frozenUnitIds": [
+            "V3-SDK-13-01::base",
+            "V3-SDK-13-04::base"
+          ],
+          "properties": [
+            {
+              "canonical": "runtime/default-library or module provenance",
+              "reviewState": "Partial support with GAP",
+              "observation": "Actual import.meta.invoke() produced SOURCE_IMPORT_META_CALLABLE_UNSUPPORTED; local importMeta.invoke() produced []. The diagnostic distinguishes the two fixture expressions without exposing resolved member or declaration provenance."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-semantic-dependency-diagnostics-ts-inspectsemanticdependencie-fc9e45d4da",
+          "frozenUnitIds": [
+            "V3-SDK-13-01::base",
+            "V3-SDK-13-02::base"
+          ],
+          "properties": [
+            {
+              "canonical": "downstream observable reason branch",
+              "reviewState": "Observed bounded",
+              "observation": "Actual import.meta.invoke() produced SOURCE_IMPORT_META_CALLABLE_UNSUPPORTED; import.meta.url under the same retained declaration produced []. This compares the diagnostic arrays for the named operations."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-semantic-dependency-diagnostics-ts-inspectsemanticdependencie-17111bfab8",
+          "frozenUnitIds": [
+            "V2-F05-internal-reference-no-import-fact::base",
+            "V2-G02-overload-body-is-not-ambient::base",
+            "V2-G03-bodyless-local-ambient-invocation::base",
+            "V2-G04-destructured-union::base",
+            "V2-G04-destructured-unknown::base",
+            "V2-G05-destructured-construct-signature::base",
+            "V2-G06-noncallable-destructured-control::base"
+          ],
+          "properties": [
+            {
+              "canonical": "owning consumer observable rule(s) in canonical family/call-path contract",
+              "reviewState": "Partial support with GAP",
+              "observation": "The family fixtures compare ambient callable versus overload implementation, callable/unknown destructuring versus noncallable destructuring, and path reference with empty imports, with exact arrays retained in results.json. These do not observe individual operator, constructor, loader or SDK declaration branches."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-semantic-dependency-diagnostics-ts-inspectsemanticdependencie-19d401182a",
+          "frozenUnitIds": [
+            "V2-F05-internal-reference-no-import-fact::base",
+            "V2-G02-overload-body-is-not-ambient::base",
+            "V2-G03-bodyless-local-ambient-invocation::base",
+            "V2-G04-destructured-union::base",
+            "V2-G04-destructured-unknown::base",
+            "V2-G05-destructured-construct-signature::base",
+            "V2-G06-noncallable-destructured-control::base"
+          ],
+          "properties": [
+            {
+              "canonical": "owning consumer observable rule(s) in canonical family/call-path contract",
+              "reviewState": "Association GAP",
+              "observation": "The family cases contain no paired SDK coercion sites with different source-value inputs."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-semantic-dependency-diagnostics-ts-inspectsemanticdependencie-248f377bb9",
+          "frozenUnitIds": [
+            "V3-SDK-12-01::base",
+            "V3-SDK-12-02::base"
+          ],
+          "properties": [
+            {
+              "canonical": "downstream observable reason branch",
+              "reviewState": "Observed bounded",
+              "observation": "Global setTimeout with a string handler produced SOURCE_TIMER_EVALUATION_UNSUPPORTED alone; with a local function handler it produced SOURCE_SDK_CALLBACK_UNSUPPORTED and SOURCE_TIMER_CALLBACK_UNSUPPORTED."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-semantic-dependency-diagnostics-ts-inspectsemanticdependencie-c59ed52a2d",
+          "frozenUnitIds": [
+            "V2-F05-internal-reference-no-import-fact::base",
+            "V2-G02-overload-body-is-not-ambient::base",
+            "V2-G03-bodyless-local-ambient-invocation::base",
+            "V2-G04-destructured-union::base",
+            "V2-G04-destructured-unknown::base",
+            "V2-G05-destructured-construct-signature::base",
+            "V2-G06-noncallable-destructured-control::base"
+          ],
+          "properties": [
+            {
+              "canonical": "owning consumer observable rule(s) in canonical family/call-path contract",
+              "reviewState": "Association GAP",
+              "observation": "The path reference emits SOURCE_REFERENCE_PATH_UNSUPPORTED with empty imports; that projection does not resolve an internal base or compare internal/external base origins."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-semantic-dependency-diagnostics-ts-inspectsemanticdependencie-2eb5759761",
+          "frozenUnitIds": [
+            "V2-F05-internal-reference-no-import-fact::base",
+            "V2-G02-overload-body-is-not-ambient::base",
+            "V2-G03-bodyless-local-ambient-invocation::base",
+            "V2-G04-destructured-union::base",
+            "V2-G04-destructured-unknown::base",
+            "V2-G05-destructured-construct-signature::base",
+            "V2-G06-noncallable-destructured-control::base"
+          ],
+          "properties": [
+            {
+              "canonical": "owning consumer observable rule(s) in canonical family/call-path contract",
+              "reviewState": "Association GAP",
+              "observation": "The family cases do not contrast runtime property forms or expose property resolution."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-semantic-dependency-diagnostics-ts-inspectsemanticdependencie-fc22f30bc4",
+          "frozenUnitIds": [
+            "V2-F05-internal-reference-no-import-fact::base",
+            "V2-G02-overload-body-is-not-ambient::base",
+            "V2-G03-bodyless-local-ambient-invocation::base",
+            "V2-G04-destructured-union::base",
+            "V2-G04-destructured-unknown::base",
+            "V2-G05-destructured-construct-signature::base",
+            "V2-G06-noncallable-destructured-control::base"
+          ],
+          "properties": [
+            {
+              "canonical": "owning consumer observable rule(s) in canonical family/call-path contract",
+              "reviewState": "Association GAP",
+              "observation": "No paired SDK global assignment or assigned value origin is observed in the associated runs."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-semantic-dependency-diagnostics-ts-inspectsemanticdependencie-d65f95a8c9",
+          "frozenUnitIds": [
+            "V2-F05-internal-reference-no-import-fact::base",
+            "V2-G02-overload-body-is-not-ambient::base",
+            "V2-G03-bodyless-local-ambient-invocation::base",
+            "V2-G04-destructured-union::base",
+            "V2-G04-destructured-unknown::base",
+            "V2-G05-destructured-construct-signature::base",
+            "V2-G06-noncallable-destructured-control::base"
+          ],
+          "properties": [
+            {
+              "canonical": "owning consumer observable rule(s) in canonical family/call-path contract",
+              "reviewState": "Association GAP",
+              "observation": "No paired SDK global member selection or declaration provenance is observed in the associated runs."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-semantic-dependency-diagnostics-ts-inspectsemanticdependencie-6e7b64ed9a",
+          "frozenUnitIds": [
+            "V2-F05-internal-reference-no-import-fact::base",
+            "V2-G02-overload-body-is-not-ambient::base",
+            "V2-G03-bodyless-local-ambient-invocation::base",
+            "V2-G04-destructured-union::base",
+            "V2-G04-destructured-unknown::base",
+            "V2-G05-destructured-construct-signature::base",
+            "V2-G06-noncallable-destructured-control::base"
+          ],
+          "properties": [
+            {
+              "canonical": "owning consumer observable rule(s) in canonical family/call-path contract",
+              "reviewState": "Association GAP",
+              "observation": "No paired SDK global alias origin or resolved SDK declaration identity is output by these family cases."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-semantic-dependency-diagnostics-ts-inspectsemanticdependencie-fbc914bada",
+          "frozenUnitIds": [
+            "V2-F05-internal-reference-no-import-fact::base",
+            "V2-G02-overload-body-is-not-ambient::base",
+            "V2-G03-bodyless-local-ambient-invocation::base",
+            "V2-G04-destructured-union::base",
+            "V2-G04-destructured-unknown::base",
+            "V2-G05-destructured-construct-signature::base",
+            "V2-G06-noncallable-destructured-control::base"
+          ],
+          "properties": [
+            {
+              "canonical": "owning consumer observable rule(s) in canonical family/call-path contract",
+              "reviewState": "Association GAP",
+              "observation": "The ambient callable and overload control emit different diagnostics but neither independently contrasts SDK invocation with a same-shaped non-SDK call."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-semantic-dependency-diagnostics-ts-inspectsemanticdependencie-50b5d680a9",
+          "frozenUnitIds": [
+            "V2-F05-internal-reference-no-import-fact::base",
+            "V2-G02-overload-body-is-not-ambient::base",
+            "V2-G03-bodyless-local-ambient-invocation::base",
+            "V2-G04-destructured-union::base",
+            "V2-G04-destructured-unknown::base",
+            "V2-G05-destructured-construct-signature::base",
+            "V2-G06-noncallable-destructured-control::base"
+          ],
+          "properties": [
+            {
+              "canonical": "owning consumer observable rule(s) in canonical family/call-path contract",
+              "reviewState": "Association GAP",
+              "observation": "The family cases contain no paired member ownership or declaration provenance witness."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-semantic-dependency-diagnostics-ts-inspectsemanticdependencie-87be196249",
+          "frozenUnitIds": [
+            "V2-F05-internal-reference-no-import-fact::base",
+            "V2-G02-overload-body-is-not-ambient::base",
+            "V2-G03-bodyless-local-ambient-invocation::base",
+            "V2-G04-destructured-union::base",
+            "V2-G04-destructured-unknown::base",
+            "V2-G05-destructured-construct-signature::base",
+            "V2-G06-noncallable-destructured-control::base"
+          ],
+          "properties": [
+            {
+              "canonical": "owning consumer observable rule(s) in canonical family/call-path contract",
+              "reviewState": "Association GAP",
+              "observation": "The family cases contain no paired SDK script-element construction or insertion witness."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-semantic-dependency-diagnostics-ts-inspectsemanticdependencie-c75330e406",
+          "frozenUnitIds": [
+            "V3-SDK-12-01::base",
+            "V3-SDK-12-03::base"
+          ],
+          "properties": [
+            {
+              "canonical": "runtime/default-library or module provenance",
+              "reviewState": "Partial support with GAP",
+              "observation": "Global setTimeout with a string handler produced SOURCE_TIMER_EVALUATION_UNSUPPORTED; a local shadow with the same spelling and arguments produced []. The output does not report the resolved canonical timer declaration or SDK origin."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-semantic-dependency-diagnostics-ts-inspectsemanticdependencie-9608b6f244",
+          "frozenUnitIds": [
+            "V3-SDK-12-03::base",
+            "V3-SDK-12-04::base"
+          ],
+          "properties": [
+            {
+              "canonical": "runtime/default-library or module provenance",
+              "reviewState": "Partial support with GAP",
+              "observation": "Local setTimeout with a string handler produced []; alias later=setTimeout with that handler produced SOURCE_TIMER_EVALUATION_UNSUPPORTED. The output does not expose a declaration or value-origin chain."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-semantic-dependency-diagnostics-ts-inspectsemanticdependencie-4d491c2735",
+          "frozenUnitIds": [
+            "V3-SDK-12-01::base",
+            "V3-SDK-12-02::base"
+          ],
+          "properties": [
+            {
+              "canonical": "downstream observable reason branch",
+              "reviewState": "Observed bounded",
+              "observation": "The recorded string/function pair distinguishes SOURCE_TIMER_EVALUATION_UNSUPPORTED alone from SOURCE_SDK_CALLBACK_UNSUPPORTED plus SOURCE_TIMER_CALLBACK_UNSUPPORTED. This covers the named downstream reason branch."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-semantic-dependency-diagnostics-ts-inspectsemanticdependencie-794f90cbfc",
+          "frozenUnitIds": [
+            "V2-F05-internal-reference-no-import-fact::base",
+            "V2-G02-overload-body-is-not-ambient::base",
+            "V2-G03-bodyless-local-ambient-invocation::base",
+            "V2-G04-destructured-union::base",
+            "V2-G04-destructured-unknown::base",
+            "V2-G05-destructured-construct-signature::base",
+            "V2-G06-noncallable-destructured-control::base"
+          ],
+          "properties": [
+            {
+              "canonical": "owning consumer observable rule(s) in canonical family/call-path contract",
+              "reviewState": "Partial support with GAP",
+              "observation": "Exact diagnostic arrays cover one ambient call, three destructured callable or unknown declarations, two quiet controls and one unsupported path reference. The diagnostic projection does not establish traversal of other nodes or the completeness of visit."
             }
           ]
         }
