@@ -523,7 +523,7 @@ fn finish_recovery(
             payload["verification"] = json!({"recorded":true, "report":computation.report});
             super::index_record::Outcome::Recorded {
                 payload,
-                destination: root.join(".semctx/verification-state.json"),
+                destination: root.join(".semctx").join("verification-state.json"),
                 json,
             }
             .write()
