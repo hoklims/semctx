@@ -183,7 +183,7 @@ impl Outcome {
 }
 
 #[cfg(all(unix, feature = "sql-python-first-record-preview"))]
-mod mixed;
+pub(crate) mod mixed;
 
 pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
     #[cfg(all(unix, feature = "sql-python-first-record-preview"))]

@@ -174,6 +174,29 @@ impl Captured {
         })
     }
 
+    fn project_config(&self, root: &std::path::Path) -> Result<Value, Failure> {
+        let raw = std::str::from_utf8(&self.config.bytes)?;
+        let ConfigProjection::Parsed(projected) = project_config(raw) else {
+            return Err("unsupported mixed configuration".into());
+        };
+        let mut config = projected.into_json();
+        let mut expected: Value = serde_json::from_str(include_str!(
+            "../../../../packages/core/src/config-defaults-v1.json"
+        ))?;
+        expected["version"] = json!(2);
+        expected["selectionMode"] = json!("globs-v1");
+        expected["include"] = json!(["**/*.sql", "**/*.py"]);
+        expected["docsDirs"] = json!([]);
+        expected["languages"] =
+            json!({"typescript":"off","python":"on","markdown":"off","sql":"on"});
+        if config != expected || serde_json::from_str::<Value>(raw)? != config {
+            return Err("unsupported mixed configuration".into());
+        }
+        config["repositoryRoot"] =
+            json!(root.to_str().ok_or("mixed repository path is not UTF-8")?);
+        Ok(config)
+    }
+
     fn require_current(&self, anchor: &FirstIndexWorkspace) -> Result<(), Failure> {
         let current = Self::open(anchor)?;
         if !self.config.matches(current.config)?
@@ -249,50 +272,129 @@ fn exact_names(parent: BorrowedFd<'_>, expected: &[&str]) -> Result<(), Failure>
     Ok(())
 }
 
-fn record_first(anchor: &FirstIndexWorkspace) -> Result<Outcome, Failure> {
+fn read_generation(
+    anchor: &FirstIndexWorkspace,
+    database: &RetainedInput,
+) -> Result<(BTreeMap<String, String>, semctx_index_write::IndexRows), Failure> {
+    let name = OsStr::new("semctx.db");
+    if !database.matches(RetainedInput::open(anchor.current_workspace()?, name)?)? {
+        return Err("mixed index bytes changed before verification".into());
+    }
+    let generation =
+        read_immutable_checkpointed_index(anchor.root_path(), read_checkpointed_generation)?;
+    if !database.matches(RetainedInput::open(anchor.current_workspace()?, name)?)? {
+        return Err("mixed index bytes changed during verification".into());
+    }
+    Ok(generation)
+}
+
+fn verify_generation(
+    generation: (BTreeMap<String, String>, semctx_index_write::IndexRows),
+    prepared: &PreparedIndex,
+) -> Result<Value, Failure> {
+    let (meta, raw) = generation;
+    if meta != projected_generation_metadata(prepared)? {
+        return Err("mixed index metadata changed before verification".into());
+    }
+    let rows = semctx_index_snapshot::decode_index_fact_rows(
+        raw.nodes,
+        raw.edges,
+        raw.evidence,
+        raw.claims,
+    )?;
+    if semctx_index_publication::repository_facts_hash(&rows)?
+        != prepared.seal["repositoryGraphHash"]
+    {
+        return Err("mixed index facts changed before verification".into());
+    }
+    Ok(rows)
+}
+
+pub(crate) struct ReadAssessment {
+    pub(crate) status: Value,
+    pub(crate) plane: Value,
+    pub(crate) report: Value,
+}
+
+pub(crate) fn assess(root: &std::path::Path, version: &str) -> Result<ReadAssessment, Failure> {
+    let anchor = FirstIndexWorkspace::from_root(root)?;
     let root = anchor.root_path();
-    let destination = root.join(STATE_PATH);
-    if !missing(&destination) || !missing(&root.join(DATABASE_PATH)) {
-        return Err("mixed record requires an absent generation and verification state".into());
+    let captured = Captured::open(&anchor)?;
+    let config = captured.project_config(root)?;
+    let workspace = anchor.current_workspace()?;
+    let database = RetainedInput::open(workspace, OsStr::new("semctx.db"))?;
+    let state_name = OsStr::new("verification-state.json");
+    let baseline = RetainedInput::open(workspace, state_name)?;
+    let git = capture_clean_git_state(root)?;
+    captured.bind_sources(&anchor, &git)?;
+    let generation = read_generation(&anchor, &database)?;
+    let at = generation
+        .0
+        .get("indexed_at")
+        .filter(|text| crate::index_read::canonical_recorded_time(text))
+        .ok_or("unsupported mixed index timestamp")?
+        .clone();
+    let expected = prepare_bound(root, &captured, &config, &git, &at, version)?;
+    let rows = verify_generation(generation, &expected)?;
+    let report = semctx_verify_diff::compute_globs_v2_clean_diff(&[], &rows, &config)?;
+    let state = recording_input(&git, &git, &git, &report, &at);
+    if report["verdict"] != "PASS"
+        || semctx_verification_state_native::verification_state_bytes(&state)? != baseline.bytes
+    {
+        return Err("unsupported mixed verification baseline".into());
+    }
+    if capture_clean_git_state(root)? != git {
+        return Err("mixed Git inputs changed during reading".into());
+    }
+    captured.require_current(&anchor)?;
+    verify_generation(read_generation(&anchor, &database)?, &expected)?;
+    captured.require_current(&anchor)?;
+    let workspace = anchor.current_workspace()?;
+    if !baseline.matches(RetainedInput::open(workspace, state_name)?)?
+        || !database.matches(RetainedInput::open(workspace, OsStr::new("semctx.db"))?)?
+    {
+        return Err("mixed generation or baseline changed during reading".into());
     }
     require_sql_journals_absent(root)?;
-    let captured = Captured::open(anchor)?;
-    let git = capture_clean_git_state(root)?;
-    captured.bind_sources(anchor, &git)?;
-    let raw = std::str::from_utf8(&captured.config.bytes)?;
-    let ConfigProjection::Parsed(projected) = project_config(raw) else {
-        return Err("unsupported mixed configuration".into());
-    };
-    let mut config = projected.into_json();
-    let mut expected: Value = serde_json::from_str(include_str!(
-        "../../../../packages/core/src/config-defaults-v1.json"
-    ))?;
-    expected["version"] = json!(2);
-    expected["selectionMode"] = json!("globs-v1");
-    expected["include"] = json!(["**/*.sql", "**/*.py"]);
-    expected["docsDirs"] = json!([]);
-    expected["languages"] = json!({"typescript":"off","python":"on","markdown":"off","sql":"on"});
-    if config != expected || serde_json::from_str::<Value>(raw)? != config {
-        return Err("unsupported mixed configuration".into());
+    let plane = serde_json::from_str(
+        expected
+            .metadata
+            .get("plane_a_index_snapshot_v1")
+            .ok_or("missing mixed Plane-A index")?,
+    )?;
+    let status = crate::index_read::status_report(expected.seal)?;
+    if status["verdict"] != "FRESH" {
+        return Err("expected fresh mixed index".into());
     }
-    config["repositoryRoot"] = json!(root.to_str().ok_or("mixed repository path is not UTF-8")?);
-    let at = time::OffsetDateTime::now_utc().format(ISO_MILLISECONDS)?;
-    let app: Value = serde_json::from_str(APP_SERVICES)?;
-    let version = format!("{}@{}", text(&app, "name")?, text(&app, "version")?);
+    Ok(ReadAssessment {
+        status,
+        plane,
+        report,
+    })
+}
+
+fn prepare_bound(
+    root: &std::path::Path,
+    captured: &Captured,
+    config: &Value,
+    git: &Value,
+    at: &str,
+    version: &str,
+) -> Result<PreparedIndex, Failure> {
     let combined = compose(
-        &config,
+        config,
         std::str::from_utf8(&captured.sql.bytes)?,
         std::str::from_utf8(&captured.python.bytes)?,
     )?;
     let repository = text(&combined["sidecar"]["scope"], "repositoryIdentity")?;
     let workspace = json!({"schemaVersion":1,"repositoryId":repository,"nodes":[],"edges":[],"candidates":[],"diagnostics":[]});
-    let head = text(&git, "headCommit")?;
+    let head = text(git, "headCommit")?;
     let plane = prepare_plane_a(
         &combined["rows"],
         &combined["sidecar"],
         &workspace,
         &json!([]),
-        &at,
+        at,
         head,
     )?;
     let status = git_object_output(
@@ -316,7 +418,7 @@ fn record_first(anchor: &FirstIndexWorkspace) -> Result<Outcome, Failure> {
     let publication = prepare_publication(
         root,
         PublicationInput {
-            captured_at: at.clone(),
+            captured_at: at.to_owned(),
             repository_identity: repository.to_owned(),
             git_status: status.stdout,
             repository_graph_hash: plane.graph_hash,
@@ -324,7 +426,7 @@ fn record_first(anchor: &FirstIndexWorkspace) -> Result<Outcome, Failure> {
             tracked_patch: Vec::new(),
             plane_a_index_snapshot_hash: plane.snapshot_hash,
             store_schema_version: semctx_index_write::SCHEMA_VERSION.parse()?,
-            tool_version: version,
+            tool_version: version.to_owned(),
             attestation_absent: true,
         },
     )
@@ -334,11 +436,28 @@ fn record_first(anchor: &FirstIndexWorkspace) -> Result<Outcome, Failure> {
     }
     let mut metadata = plane.metadata;
     metadata.extend(publication.metadata);
-    let prepared = PreparedIndex {
+    Ok(PreparedIndex {
         rows: combined["rows"].clone(),
         metadata,
         seal: publication.seal,
-    };
+    })
+}
+
+fn record_first(anchor: &FirstIndexWorkspace) -> Result<Outcome, Failure> {
+    let root = anchor.root_path();
+    let destination = root.join(STATE_PATH);
+    if !missing(&destination) || !missing(&root.join(DATABASE_PATH)) {
+        return Err("mixed record requires an absent generation and verification state".into());
+    }
+    require_sql_journals_absent(root)?;
+    let captured = Captured::open(anchor)?;
+    let git = capture_clean_git_state(root)?;
+    captured.bind_sources(anchor, &git)?;
+    let config = captured.project_config(root)?;
+    let at = time::OffsetDateTime::now_utc().format(ISO_MILLISECONDS)?;
+    let app: Value = serde_json::from_str(APP_SERVICES)?;
+    let version = format!("{}@{}", text(&app, "name")?, text(&app, "version")?);
+    let prepared = prepare_bound(root, &captured, &config, &git, &at, &version)?;
     let payload = index_payload(&prepared, json!(1))?;
     let snapshot = index_snapshot(&prepared)?;
     let fence = || -> Result<(), Failure> {
@@ -361,37 +480,7 @@ fn record_first(anchor: &FirstIndexWorkspace) -> Result<Outcome, Failure> {
     })?;
     let verification = || -> Result<Value, Failure> {
         let database = database.ok_or("missing retained staged mixed index")?;
-        let read_generation = || -> Result<Value, Failure> {
-            if !database.matches(RetainedInput::open(
-                anchor.current_workspace()?,
-                database_name,
-            )?)? {
-                return Err("mixed index bytes changed before verification".into());
-            }
-            let (meta, raw) =
-                read_immutable_checkpointed_index(root, read_checkpointed_generation)?;
-            if meta != projected_generation_metadata(&prepared)? {
-                return Err("mixed index metadata changed before verification".into());
-            }
-            let rows = semctx_index_snapshot::decode_index_fact_rows(
-                raw.nodes,
-                raw.edges,
-                raw.evidence,
-                raw.claims,
-            )?;
-            if semctx_index_publication::repository_facts_hash(&rows)?
-                != prepared.seal["repositoryGraphHash"]
-            {
-                return Err("mixed index facts changed before verification".into());
-            }
-            if !database.matches(RetainedInput::open(
-                anchor.current_workspace()?,
-                database_name,
-            )?)? {
-                return Err("mixed index bytes changed during verification".into());
-            }
-            Ok(rows)
-        };
+        let read_generation = || verify_generation(read_generation(anchor, &database)?, &prepared);
         let rows = read_generation()?;
         let report = semctx_verify_diff::compute_globs_v2_clean_diff(&[], &rows, &config)?;
         if report["verdict"] != "PASS" {

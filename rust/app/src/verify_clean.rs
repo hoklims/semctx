@@ -421,6 +421,22 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
         })
     };
     let before = observe();
+    #[cfg(all(unix, feature = "sql-python-first-record-preview"))]
+    if before.is_none()
+        && matches!(format, Format::Text)
+        && args.flags().iter().all(|(name, _)| *name == "root")
+    {
+        let version = index_read::tool_version()?;
+        let report = index_record::mixed::assess(root, &version).ok()?.report;
+        let (stdout, stderr) = render_text(&report, 0, index_read::color_enabled())?;
+        return Some(Outcome::Report {
+            stdout,
+            stderr,
+            recorded_line: None,
+            exit: 0,
+        });
+    }
+
     #[cfg(all(unix, feature = "native-only"))]
     if before.is_none()
         && matches!(format, Format::Json)
@@ -430,9 +446,15 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
             .all(|(name, _)| matches!(*name, "json" | "root"))
     {
         let version = index_read::tool_version()?;
-        let observation = index_read::excluded_python::assess(root, &version).ok()?;
+        let report = index_read::excluded_python::assess(root, &version)
+            .map(|observation| observation.report);
+        #[cfg(feature = "sql-python-first-record-preview")]
+        let report = report.or_else(|_| {
+            index_record::mixed::assess(root, &version).map(|observation| observation.report)
+        });
+        let report = report.ok()?;
         return Some(Outcome::Report {
-            stdout: serde_json::to_string_pretty(&observation.report).ok()?,
+            stdout: serde_json::to_string_pretty(&report).ok()?,
             stderr: None,
             recorded_line: None,
             exit: 0,

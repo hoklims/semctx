@@ -66,6 +66,15 @@ function record(reference = false) {
   return Bun.spawnSync(cmd, { cwd: root, env: { ...env, PATH: gitOnly } });
 }
 
+const reads = [["status"], ["index-health"], ["verify", "diff"]] as const;
+
+function read(reference: boolean, command: readonly string[], json: boolean) {
+  const cmd = reference ? [process.execPath, cli] : [native];
+  return Bun.spawnSync([...cmd, ...command, ...(json ? ["--json"] : [])], {
+    cwd: root, env: { ...env, PATH: gitOnly },
+  });
+}
+
 function observed(reference: boolean) {
   fixture();
   const result = record(reference);
@@ -101,7 +110,31 @@ function observed(reference: boolean) {
     assert.equal(rows.nodes?.length, 4);
     assert.equal(rows.edges?.length, 3);
     assert.equal(rows.evidence?.length, 3);
-    return canonicalJson({ stdout: result.stdout.toString(), state: readFileSync(state, "utf8"), rows })
+    const originals = [configuration, database, state].map(path => readFileSync(path));
+    const observations = reads.flatMap(command => [true, false].map(json => {
+      const result = read(reference, command, json);
+      assert.equal(result.exitCode, command[0] === "index-health" ? 2 : 0, result.stderr.toString());
+      assert.equal(result.stderr.toString(), "");
+      assert(result.stdout.length > 0);
+      if (json) {
+        const payload = JSON.parse(result.stdout.toString());
+        switch (command[0]) {
+          case "status":
+            assert.equal(payload.verdict, "FRESH");
+            break;
+          case "index-health":
+            assert.equal(payload.coverage.status, "partial");
+            break;
+          case "verify":
+            assert.equal(payload.verdict, "PASS");
+            break;
+        }
+      }
+      return result.stdout.toString();
+    }));
+    assert.deepEqual(readdirSync(workspace).sort(), ["config.json", "semctx.db", "verification-state.json"]);
+    assert.deepEqual([configuration, database, state].map(path => readFileSync(path)), originals);
+    return canonicalJson({ stdout: result.stdout.toString(), state: readFileSync(state, "utf8"), rows, observations })
       .replaceAll(seal.indexedAt, "<time>").replaceAll(sealHash, "<seal>").replaceAll(planeHash, "<plane>");
   } finally {
     db.close();
@@ -126,6 +159,62 @@ exec "${gitBinary}" "$@"
 const marker = join(gitOnly, "mutated");
 try {
   assert.equal(observed(true), observed(false));
+  for (const change of ["forged-state", "tampered-metadata", "tampered-facts", "active-wal", "dirty-source"]) {
+    fixture();
+    assert.equal(record().exitCode, 0);
+    if (change === "forged-state") {
+      const forged = JSON.parse(readFileSync(state, "utf8"));
+      forged.verdict = "BLOCK";
+      writeFileSync(state, JSON.stringify(forged));
+    } else if (change === "tampered-metadata" || change === "tampered-facts") {
+      const db = new Database(database);
+      try {
+        db.run(change === "tampered-metadata"
+          ? "UPDATE meta SET value = '7' WHERE key = 'node_count'"
+          : "UPDATE nodes SET name = 'forged' WHERE kind = 'migration'");
+      } finally {
+        db.close();
+      }
+    } else if (change === "active-wal") {
+      writeFileSync(join(workspace, "semctx.db-wal"), "");
+    } else {
+      writeFileSync(join(root, "main.py"), "pass\n");
+    }
+    const names = readdirSync(workspace).sort();
+    const before = names.map(name => readFileSync(join(workspace, name)));
+    for (const command of reads) {
+      const result = read(false, command, true);
+      assert.equal(result.exitCode, 2, result.stderr.toString());
+      assert.equal(result.stdout.toString(), "");
+    }
+    assert.deepEqual(readdirSync(workspace).sort(), names);
+    assert.deepEqual(names.map(name => readFileSync(join(workspace, name))), before);
+  }
+  for (const file of ["semctx.db", "verification-state.json"]) {
+    fixture();
+    assert.equal(record().exitCode, 0);
+    const gitShim = join(gitOnly, "git");
+    rmSync(gitShim);
+    writeFileSync(gitShim, `#!/bin/sh
+case " $* " in
+*" ls-tree -r -z --full-tree "*) ;;
+*" ls-tree -r -z "*)
+if [ ! -e "${marker}" ]; then
+  ( /bin/cp .semctx/${file} .semctx/copy && /usr/bin/cmp .semctx/${file} .semctx/copy && /bin/mv .semctx/copy .semctx/${file} ) || exit 1
+  : > "${marker}"
+fi
+;;
+esac
+exec "${gitBinary}" "$@"
+`);
+    chmodSync(gitShim, 0o755);
+    const before = readFileSync(join(workspace, file));
+    const result = read(false, ["verify", "diff"], true);
+    assert(existsSync(marker), result.stderr.toString());
+    assert.equal(result.exitCode, 2, result.stderr.toString());
+    assert.equal(result.stdout.toString(), "");
+    assert.deepEqual(readFileSync(join(workspace, file)), before);
+  }
   for (const [path, content] of [["extra.py", "pass\n"], ["main.py", "pass\n"], [".semctx/semctx.db", "incumbent"], [".semctx/verification-state.json", "incumbent"], [".semctx/semctx.db-wal", "incumbent"]] as const) {
     fixture();
     const changed = join(root, path);
