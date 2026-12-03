@@ -910,6 +910,7 @@ jobs:
           bun rust/app/tests/support-windows-preview-witness.ts "$target/x86_64-pc-windows-msvc/debug/semctx.exe"
 
       - name: Compare the private Windows first change publication
+        id: windows_change_open
         if: ${{ !cancelled() && matrix.preview == 'support-report' }}
         run: |
           set -euo pipefail
@@ -923,6 +924,21 @@ jobs:
             --repository "$(cygpath -aw "$GITHUB_WORKSPACE")" \
             --native "$(cygpath -aw "$native")" \
             --out "$(cygpath -aw "$RUNNER_TEMP/semctx-windows-change-open.json")"
+
+      - name: Diagnose Windows first change admission after the comparison fails
+        if: ${{ failure() && steps.windows_change_open.outcome == 'failure' }}
+        run: |
+          set -euo pipefail
+          target="$RUNNER_TEMP/semctx-windows-change-open-admission-proof"
+          features=windows-change-open-admission-witness
+          cargo build --locked --manifest-path rust/app/Cargo.toml --features "$features" --target x86_64-pc-windows-msvc --target-dir "$target" --bin semctx
+          native="$target/x86_64-pc-windows-msvc/debug/semctx.exe"
+          python rust/app/tests/change-open-windows-witness.py \
+            --bun "$(bun -e 'console.log(process.execPath)')" \
+            --repository "$(cygpath -aw "$GITHUB_WORKSPACE")" \
+            --native "$(cygpath -aw "$native")" \
+            --out "$(cygpath -aw "$RUNNER_TEMP/semctx-windows-change-open-admission.json")" \
+            --diagnose-admission
 
       - name: Compare the private Windows control architecture and plan CLIs
         if: matrix.preview == 'control-architecture'

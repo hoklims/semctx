@@ -28,8 +28,24 @@ fn refuse(code: &str, message: &str, details: Option<&Value>) -> i32 {
     control_error(code, message, details, 1)
 }
 
+fn unsupported_at(stage: &str, error: impl std::fmt::Debug) -> PreflightError {
+    #[cfg(feature = "windows-change-open-admission-witness")]
+    if matches!(
+        std::env::var("SEMCTX_CHANGE_OPEN_PROOF_TRACE").as_deref(),
+        Ok("1")
+    ) {
+        let detail = format!("{error:?}")
+            .escape_debug()
+            .take(192)
+            .collect::<String>();
+        eprintln!("Windows change-open admission {stage}: {detail}");
+    }
+    #[cfg(not(feature = "windows-change-open-admission-witness"))]
+    let _ = (stage, error);
+    PreflightError::Unsupported
+}
+
 fn publish_first(root: &Path, name: &str, source: &str) -> Result<(), PreflightError> {
-    use PreflightError::Unsupported;
     check_entry(&root.join(".gitignore"), "file", true)?;
     for directory in [
         ".semctx",
@@ -43,36 +59,44 @@ fn publish_first(root: &Path, name: &str, source: &str) -> Result<(), PreflightE
     for file in ["active-change.sem", "handoff.json", "handoff.md"] {
         check_entry(&root.join(".semctx/working").join(file), "file", false)?;
     }
-    let root_anchor =
-        semctx_index_write::FirstIndexWorkspace::from_current_dir().map_err(|_| Unsupported)?;
+    let root_anchor = semctx_index_write::FirstIndexWorkspace::from_current_dir()
+        .map_err(|error| unsupported_at("root-anchor", error))?;
     if root_anchor.root_path() != root {
-        return Err(Unsupported);
+        return Err(unsupported_at("root-path", (root, root_anchor.root_path())));
     }
     let workspace = root.join(".semctx");
     let declaration_parent = workspace.join("semantic").join("changes");
     let working_parent = workspace.join("working");
-    let changes = OutputParent::open(&declaration_parent).map_err(|_| Unsupported)?;
-    let working = OutputParent::open(&working_parent).map_err(|_| Unsupported)?;
+    let changes = OutputParent::open(&declaration_parent)
+        .map_err(|error| unsupported_at("declaration-parent", error))?;
+    let working = OutputParent::open(&working_parent)
+        .map_err(|error| unsupported_at("pointer-parent", error))?;
     let read = |directories: &[&str], name, limit| {
-        read_bounded(root, directories, name, limit).ok().flatten()
+        read_bounded(root, directories, name, limit)
+            .map_err(|error| unsupported_at(name, error))
+            .ok()
+            .flatten()
     };
-    let config = read(&[".semctx"], "config.json", 1024 * 1024).ok_or(Unsupported)?;
+    let config = read(&[".semctx"], "config.json", 1024 * 1024)
+        .ok_or_else(|| unsupported_at("config-absent", ()))?;
     if !matches!(
-        project_config(std::str::from_utf8(&config).map_err(|_| Unsupported)?),
+        project_config(std::str::from_utf8(&config).map_err(|error| unsupported_at("config-utf8", error))?),
         ConfigProjection::Parsed(parsed) if parsed.version() == ConfigVersion::V1
     ) {
-        return Err(Unsupported);
+        return Err(unsupported_at("config-schema", ()));
     }
     let preflight = || {
         if read(&[], ".gitignore", POLICY.len() as u64).as_deref() != Some(POLICY)
             || read(&[".semctx"], "config.json", 1024 * 1024).as_deref() != Some(&config)
         {
-            return Err(Unsupported);
+            return Err(unsupported_at("config-or-gitignore-policy", ()));
         }
-        semctx_index_publication::observe_empty_model(root).map_err(|_| Unsupported)
+        semctx_index_publication::observe_empty_model(root)
+            .map_err(|error| unsupported_at("empty-model", error))
     };
     let git = |args: &[&str]| {
-        semctx_git_observation::git_object_output(root, args, 4096).map_err(|_| Unsupported)
+        semctx_git_observation::git_object_output(root, args, 4096)
+            .map_err(|error| unsupported_at(args[0], error))
     };
     let tracked = git(&[
         "ls-files",
@@ -82,7 +106,13 @@ fn publish_first(root: &Path, name: &str, source: &str) -> Result<(), PreflightE
         ".semctx/config.json",
     ])?;
     if !tracked.status.success() || !tracked.stderr.is_empty() {
-        return Err(Unsupported);
+        return Err(unsupported_at(
+            "ls-files",
+            (
+                tracked.status.code(),
+                String::from_utf8_lossy(&tracked.stderr),
+            ),
+        ));
     }
     let declaration = format!(".semctx/semantic/changes/{name}");
     for (relative, expected) in [
@@ -94,16 +124,24 @@ fn publish_first(root: &Path, name: &str, source: &str) -> Result<(), PreflightE
             || !output.stderr.is_empty()
             || !output.stdout.is_empty()
         {
-            return Err(Unsupported);
+            return Err(unsupported_at(
+                "check-ignore",
+                (
+                    relative,
+                    output.status.code(),
+                    String::from_utf8_lossy(&output.stderr),
+                ),
+            ));
         }
     }
-    let first =
-        semctx_verification_state_native::capture_clean_git_state(root).map_err(|_| Unsupported)?;
+    let first = semctx_verification_state_native::capture_clean_git_state(root)
+        .map_err(|error| unsupported_at("clean-git", error))?;
     preflight()?;
-    if semctx_verification_state_native::capture_clean_git_state(root).map_err(|_| Unsupported)?
+    if semctx_verification_state_native::capture_clean_git_state(root)
+        .map_err(|error| unsupported_at("clean-git", error))?
         != first
     {
-        return Err(Unsupported);
+        return Err(unsupported_at("clean-git-changed", ()));
     }
     preflight()?;
 
@@ -184,7 +222,7 @@ fn check_entry(path: &Path, expected: &str, gitignore: bool) -> Result<(), Prefl
     let entry = match fs::symlink_metadata(path) {
         Ok(entry) => entry,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(_) => return Err(PreflightError::Unsupported),
+        Err(error) => return Err(unsupported_at("entry-metadata", (path, error))),
     };
     let (message, details) = if entry.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
         (

@@ -24,6 +24,7 @@ parser.add_argument("--bun", type=Path, required=True)
 parser.add_argument("--repository", type=Path, required=True)
 parser.add_argument("--out", type=Path, required=True)
 parser.add_argument("--native", type=Path)
+parser.add_argument("--diagnose-admission", action="store_true")
 options = parser.parse_args()
 bun = str(options.bun.resolve(strict=True))
 cli = str((options.repository / "apps/cli/src/index.ts").resolve(strict=True))
@@ -44,6 +45,7 @@ def run(args, cwd, ok=True, env=environment, restricted=False):
 
         allowed = {"SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "TEMP", "TMP", "USERPROFILE",
                    "LOCALAPPDATA", "APPDATA", "PATH", "PATHEXT", "HOME", "HOMEDRIVE", "HOMEPATH", "NO_COLOR"}
+        allowed.add("SEMCTX_CHANGE_OPEN_PROOF_TRACE")
         native_env = {key: value for key, value in env.items() if key.upper() in allowed}
         output = run_restricted(args, cwd, native_env, TIMEOUT)
     else:
@@ -276,8 +278,22 @@ with tempfile.TemporaryDirectory(prefix="semctx-change-open-oracle-") as directo
         if case == "draft":
             command.insert(-1, "--draft")
         if case == "second-file-denied":
+            traced_native_env = native_environment
+            if options.diagnose_admission:
+                assert windows, "Admission diagnostics require a Windows runner"
+                traced_native_env = {**native_environment, "SEMCTX_CHANGE_OPEN_PROOF_TRACE": "1"}
+                ordinary = work / "restricted-native-unprotected"
+                fixture(ordinary, work)
+                ordinary_before = snap(ordinary)
+                baseline = run(command, ordinary, ok=False, env=traced_native_env, restricted=True)
+                assert baseline.returncode == 0 and not baseline.stderr, ("restricted native before denial", baseline)
+                assert (ordinary / CONTRACT).read_bytes() == (ordinary / ACTIVE).read_bytes() == contract_bytes()
+                ordinary_after = snap(ordinary)
+                ordinary_changed = sorted(name for name in ordinary_before.keys() | ordinary_after.keys()
+                                          if ordinary_before.get(name) != ordinary_after.get(name))
+                assert ordinary_changed == sorted([ACTIVE, CONTRACT]), ordinary_changed
             with protected_working((native_root / ACTIVE).parent) as native_permission_probe:
-                candidate = run(command, native_root, ok=False, env=native_environment, restricted=windows)
+                candidate = run(command, native_root, ok=False, env=traced_native_env, restricted=windows)
             if native_permission_probe is not None:
                 report[case]["nativePermissionProbe"] = native_permission_probe
         else:
