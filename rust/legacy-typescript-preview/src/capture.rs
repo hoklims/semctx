@@ -269,12 +269,17 @@ fn closed_pattern(path: &str) -> bool {
         })
 }
 
-fn check_compiler_options(value: &Value) -> Result<(), Box<dyn std::error::Error>> {
+fn check_compiler_options(
+    value: &Value,
+    build_output: Option<&str>,
+) -> Result<(), Box<dyn std::error::Error>> {
     let options = value
         .as_object()
         .ok_or("expected TypeScript compiler options")?;
     for (key, value) in options {
         match key.as_str() {
+            key if build_output.is_some_and(|output| observed_build_option(key, value, output)) => {
+            }
             "moduleResolution" => require(
                 value == "bundler",
                 "only Bundler module resolution is observed",
@@ -300,6 +305,52 @@ fn check_compiler_options(value: &Value) -> Result<(), Box<dyn std::error::Error
         }
     }
     Ok(())
+}
+
+fn closed_build_directory(value: &Value) -> bool {
+    value.as_str().is_some_and(|path| {
+        let path = path.strip_prefix("./").unwrap_or(path);
+        path.split('/').all(|part| {
+            !part.is_empty()
+                && part.bytes().all(|byte| {
+                    byte.is_ascii_lowercase()
+                        || byte.is_ascii_digit()
+                        || matches!(byte, b'-' | b'_')
+                })
+        })
+    })
+}
+
+fn observed_build_option(key: &str, value: &Value, output: &str) -> bool {
+    match key {
+        "target" => matches!(value.as_str(), Some("es6" | "es2022")),
+        "module" => matches!(value.as_str(), Some("commonjs" | "es6")),
+        "moduleResolution" => value == "node",
+        "lib" => value == &json!(["es6"]),
+        "rootDir" => closed_build_directory(value),
+        "outDir" | "declarationDir" => {
+            closed_build_directory(value)
+                && value
+                    .as_str()
+                    .is_some_and(|path| path.strip_prefix("./").unwrap_or(path) == output)
+        }
+        "strict"
+        | "esModuleInterop"
+        | "skipLibCheck"
+        | "forceConsistentCasingInFileNames"
+        | "declaration"
+        | "strictNullChecks"
+        | "downlevelIteration"
+        | "alwaysStrict"
+        | "sourceMap"
+        | "removeComments"
+        | "noImplicitReturns"
+        | "noUnusedLocals"
+        | "noUnusedParameters"
+        | "noImplicitAny"
+        | "noImplicitThis" => value.is_boolean(),
+        _ => false,
+    }
 }
 
 fn check_config(config: &str) -> io::Result<()> {
@@ -345,20 +396,14 @@ pub(crate) fn verified_config(root: &Path) -> Result<(Value, String), Box<dyn st
     Ok((serde_json::from_str(&config)?, config))
 }
 
-fn closed_npm_build_manifest(
-    manifest: &serde_json::Map<String, Value>,
+fn closed_npm_build_output<'a>(
+    manifest: &'a serde_json::Map<String, Value>,
     files: &BTreeMap<String, CapturedFile>,
-) -> bool {
-    let Some(main) = manifest.get("main").and_then(Value::as_str) else {
-        return false;
-    };
-    let Some((output, _)) = main.split_once('/') else {
-        return false;
-    };
-    let Some(stem) = main.strip_suffix(".js") else {
-        return false;
-    };
-    stem.split('/').all(|part| {
+) -> Option<&'a str> {
+    let main = manifest.get("main").and_then(Value::as_str)?;
+    let (output, _) = main.split_once('/')?;
+    let stem = main.strip_suffix(".js")?;
+    (stem.split('/').all(|part| {
         !part.is_empty()
             && part.bytes().all(|byte| {
                 byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
@@ -389,7 +434,8 @@ fn closed_npm_build_manifest(
                     && version.split('.').all(|number| {
                         !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit())
                     })
-            })
+            }))
+    .then_some(output)
 }
 
 fn check_inputs(
@@ -399,6 +445,7 @@ fn check_inputs(
     check_config(config)?;
     let mut historical_build_manifest = false;
     let mut inert_build_manifest = false;
+    let mut build_output = None;
     if let Some(package) = files.get("package.json").and_then(CapturedFile::as_text) {
         let value: Value = serde_json::from_str(package)?;
         let object = value.as_object().ok_or("expected package object")?;
@@ -408,8 +455,14 @@ fn check_inputs(
             && object.get("scripts") == Some(&json!({"build": "tsc"}))
             && object.get("devDependencies") == Some(&json!({"typescript": "^5.3.3"}))
             && !files.keys().any(|path| path.starts_with("dist/"));
-        let closed_npm_build = cfg!(unix) && closed_npm_build_manifest(object, files);
+        let closed_output = cfg!(unix)
+            .then(|| closed_npm_build_output(object, files))
+            .flatten();
+        let closed_npm_build = closed_output.is_some();
         inert_build_manifest = historical_build_manifest || closed_npm_build;
+        build_output = closed_output
+            .or(historical_build_manifest.then_some("dist"))
+            .map(str::to_owned);
         require(
             object.iter().all(|(key, value)| match key.as_str() {
                 "name" | "version" => value.is_string(),
@@ -473,7 +526,12 @@ fn check_inputs(
                     )?;
                 }
                 "compilerOptions" if historical_build_config => (),
-                "compilerOptions" => check_compiler_options(value)?,
+                "compilerOptions" => check_compiler_options(
+                    value,
+                    build_output
+                        .as_deref()
+                        .filter(|_| !object.contains_key("extends")),
+                )?,
                 "extends" if cfg!(unix) => {
                     let path = value
                         .as_str()
@@ -498,7 +556,7 @@ fn check_inputs(
                         .ok_or(
                             "expected a TypeScript base configuration with compilerOptions alone",
                         )?;
-                    check_compiler_options(inherited)?;
+                    check_compiler_options(inherited, None)?;
                 }
                 _ => return Err("unobserved TypeScript configuration field".into()),
             }
@@ -809,6 +867,77 @@ mod tests {
             check_inputs(&captured, config).unwrap_err().to_string(),
             "unobserved TypeScript compiler option"
         );
+    }
+
+    #[test]
+    fn checks_build_options_only_for_an_inert_root_without_inheritance() {
+        let config = include_str!("../../../packages/core/src/config-defaults-v1.json");
+        let manifest = json!({
+            "name": "ordinary-fixture", "version": "2.0.0",
+            "main": "output/module.js", "module": "output/module.js",
+            "files": ["output"], "dependencies": {},
+            "devDependencies": {"typescript": "5.9.3"},
+            "scripts": {"build": "tsc"},
+        });
+        let config_content = |options, extends: Option<&str>| {
+            let mut value = json!({"compilerOptions": options, "include": ["src/**/*"]});
+            if let Some(extends) = extends {
+                value["extends"] = json!(extends);
+            }
+            CapturedFile::Text(value.to_string())
+        };
+        let build_options = json!({
+            "rootDir": "src", "target": "es6", "module": "es6",
+            "moduleResolution": "node", "lib": ["es6"], "outDir": "output",
+            "declaration": true, "sourceMap": true, "strict": true,
+            "noUnusedParameters": false, "baseUrl": ".",
+            "paths": {"@local/*": ["src/*"]},
+        });
+        let mut files = BTreeMap::from([
+            (
+                "package.json".into(),
+                CapturedFile::Text(manifest.to_string()),
+            ),
+            (
+                "tsconfig.json".into(),
+                config_content(build_options.clone(), None),
+            ),
+        ]);
+        assert!(check_inputs(&files, config).unwrap());
+
+        for (field, value) in [
+            ("moduleResolution", json!("nodenext")),
+            ("lib", json!(["nonexistent-lib"])),
+            ("allowJs", json!(true)),
+            ("types", json!(["node"])),
+            ("outDir", json!("../dist")),
+            ("rootDir", json!("/source")),
+            ("paths", json!({"@escape/*": ["../scope/*"]})),
+            ("suppressImplicitAnyIndexErrors", json!(true)),
+        ] {
+            let mut rejected = build_options.clone();
+            rejected[field] = value;
+            files.insert("tsconfig.json".into(), config_content(rejected, None));
+            assert!(check_inputs(&files, config).is_err(), "{field}");
+        }
+
+        files.insert(
+            "tsconfig.base.json".into(),
+            CapturedFile::Text(
+                json!({"compilerOptions":{"moduleResolution":"bundler"}}).to_string(),
+            ),
+        );
+        files.insert(
+            "tsconfig.json".into(),
+            config_content(build_options.clone(), Some("./tsconfig.base.json")),
+        );
+        assert!(check_inputs(&files, config).is_err());
+        files.insert("tsconfig.json".into(), config_content(build_options, None));
+        files.insert(
+            "package.json".into(),
+            CapturedFile::Text(json!({"name":"ordinary-fixture"}).to_string()),
+        );
+        assert!(check_inputs(&files, config).is_err());
     }
 
     #[test]

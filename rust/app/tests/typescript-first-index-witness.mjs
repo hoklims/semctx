@@ -401,6 +401,30 @@ try {
   trackManifest(closedBuildManifest,"declare another absent build output");
   compareFirstIndex(join(root,"reference-closed-build-manifest.db"));
   renameSync(dbPath,join(root,"closed-build-manifest-index.db"));
+
+  const buildOptionsPath=join(fixture,"tsconfig.json");
+  const buildOptions={
+    rootDir:"src",outDir:"published-output",target:"es6",module:"es6",moduleResolution:"node",
+    lib:["es6"],sourceMap:true,declaration:true,strict:true,strictNullChecks:true,noUnusedParameters:false,
+  };
+  function trackBuildOptions(options) {
+    writeFileSync(buildOptionsPath,JSON.stringify({compilerOptions:options,include:["src/**/*"]})+"\n");
+    succeeds([git,"add","-f","--","tsconfig.json"],fixture);
+    succeeds([...commit,"vary historical build options"],fixture);
+  }
+  trackBuildOptions(buildOptions);
+  compareFirstIndex(join(root,"reference-inert-build-options.db"));
+  renameSync(dbPath,join(root,"inert-build-options-index.db"));
+  for (const change of [
+    {lib:["nonexistent-lib"]},{moduleResolution:"nodenext"},{outDir:"unbound-output"},
+    {allowJs:true},{types:["node"]},{suppressImplicitAnyIndexErrors:true},
+  ]) {
+    trackBuildOptions({...buildOptions,...change});
+    refusesAuxiliary(/unobserved TypeScript compiler option|only Bundler module resolution is observed/u);
+  }
+  succeeds([git,"rm","--","tsconfig.json"],fixture);
+  succeeds([...commit,"remove historical build options"],fixture);
+  console.log("inert build options: exact Bun outputs and SQLite; active, invalid and unbound options refused without writes");
   const outputSubstitute=join(fixture,"published-output/nested/entry.d.ts");
   mkdirSync(join(fixture,"published-output/nested"),{recursive:true});
   writeFileSync(outputSubstitute,"export declare const amount: number;\n");
