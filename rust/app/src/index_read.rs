@@ -1990,6 +1990,11 @@ pub(crate) fn rust_index_health(status: &Value, plane: &Value) -> Result<Value, 
     index_health_projection(status, plane, HealthProducer::Rust)
 }
 
+#[cfg(all(unix, feature = "rust-ordinary-record-preview"))]
+pub(crate) fn ordinary_rust_index_health(status: &Value, plane: &Value) -> Result<Value, Failure> {
+    index_health_projection(status, plane, HealthProducer::RecordedRust)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum HealthProducer {
     Standard,
@@ -2009,6 +2014,8 @@ enum HealthProducer {
     PythonWorkspace,
     #[cfg(all(unix, feature = "rust-index-preview"))]
     Rust,
+    #[cfg(all(unix, feature = "rust-ordinary-record-preview"))]
+    RecordedRust,
     #[cfg(all(
         feature = "legacy-typescript-index-preview",
         any(target_os = "macos", target_os = "linux")
@@ -2027,6 +2034,8 @@ fn index_health_projection(
         HealthProducer::MixedSqlPython => (false, false, false),
         #[cfg(all(unix, feature = "rust-index-preview"))]
         HealthProducer::Rust => (false, true, false),
+        #[cfg(all(unix, feature = "rust-ordinary-record-preview"))]
+        HealthProducer::RecordedRust => (false, false, false),
         #[cfg(all(
             feature = "python-index-workspace-first-probe",
             any(
@@ -2045,6 +2054,10 @@ fn index_health_projection(
         ))]
         HealthProducer::LegacyTypescript => (true, false, false),
     };
+    #[cfg(all(unix, feature = "rust-ordinary-record-preview"))]
+    let recorded_rust = producer == HealthProducer::RecordedRust;
+    #[cfg(not(all(unix, feature = "rust-ordinary-record-preview")))]
+    let recorded_rust = false;
     let control_runnable = status["canRunHighRiskControl"] == true;
     if legacy_typescript {
         let fresh = status["verdict"] == "FRESH" && control_runnable;
@@ -2082,7 +2095,17 @@ fn index_health_projection(
             let admitted = match entry["scope"]["language"].as_str() {
                 Some("sql" | "markdown") => true,
                 Some("typescript") => legacy_typescript,
-                Some("rust") => rust && entry["analysisOutcome"] == "analyzed",
+                Some("rust") => {
+                    ((rust || recorded_rust) && entry["analysisOutcome"] == "analyzed")
+                        || (recorded_rust
+                            && entry["analysisOutcome"] == "unsupported"
+                            && entry["analysisReasons"]
+                                == json!([
+                                    "RUST_CRATE_MEMBERSHIP_UNPROVEN",
+                                    "RUST_EDITION_UNSUPPORTED",
+                                    "RUST_NAVIGATION_DISABLED",
+                                ]))
+                }
                 Some("python") => {
                     #[cfg(all(unix, feature = "sql-python-first-record-preview"))]
                     if producer == HealthProducer::MixedSqlPython {
@@ -2122,10 +2145,23 @@ fn index_health_projection(
     {
         return Err("unsupported Rust index-health coverage scope".into());
     }
-    let ordered = legacy_typescript || rust;
+    if recorded_rust
+        && (!control_runnable
+            || plane["workspace"]["diagnostics"] != json!([])
+            || ledger.iter().any(|entry| {
+                entry["selectionDecision"] == "selected"
+                    && entry["scope"]["language"] != "rust"
+                    && (entry["scope"]["language"] != "markdown"
+                        || entry["analysisOutcome"] != "analyzed")
+            }))
+    {
+        return Err("unsupported recorded Rust index-health scope".into());
+    }
+    let ordered = legacy_typescript || rust || recorded_rust;
     let mut candidates = Vec::with_capacity(ledger.len());
     let mut decisions = Vec::new();
     let mut selected_count = 0;
+    let mut unsupported_count = 0;
     let mut entries: Vec<_> = ledger.iter().collect();
     if ordered {
         entries.sort_by(|left, right| {
@@ -2162,6 +2198,31 @@ fn index_health_projection(
             continue;
         }
         selected_count += 1;
+        if recorded_rust && entry["analysisOutcome"] == "unsupported" {
+            unsupported_count += 1;
+            let sort_key = canonical_json(&json!([
+                "analysis",
+                path,
+                entry["candidateIdentity"],
+                scope
+            ]))?;
+            decisions.push((sort_key, json!({
+                "task": "verify", "operation": "change", "factKind": "analysis",
+                "requestedScopeDescriptor": path, "candidateIdentity": entry["candidateIdentity"],
+                "decisionKind": "exact_subject", "scope": scope, "outcome": "INSUFFICIENT_ANALYSIS",
+                "admissible": false, "normalizedAnalysisOutcome": "unsupported",
+                "reasons": [{"code": "LANGUAGE_UNSUPPORTED", "details": [{
+                    "coordinate": "analysisOutcome", "expected": "analyzed", "actual": "unsupported",
+                }]}],
+                "primaryReason": "LANGUAGE_UNSUPPORTED",
+                "gates": {
+                    "discoveryAndScope": "failed", "bindingAndIntegrity": "not_applicable",
+                    "currentFreshness": "not_applicable", "capabilityMatch": "not_applicable",
+                    "negativeCompleteness": "not_applicable", "taskRelativeAuthority": "not_applicable",
+                },
+            })));
+            continue;
+        }
         let batch = batches
             .iter()
             .find(|batch| batch["scope"] == *scope)
@@ -2222,7 +2283,9 @@ fn index_health_projection(
         .map(|(_, decision)| decision)
         .collect();
     let mut evaluations = json!({"schemaVersion": 1, "decisions": decisions, "reasonSummary": []});
-    let reasons = if let Some((code, _)) = closed {
+    let reasons = if unsupported_count > 0 {
+        json!(["LANGUAGE_UNSUPPORTED", "NEGATIVE_COMPLETENESS_MISSING"])
+    } else if let Some((code, _)) = closed {
         json!([code, "NEGATIVE_COMPLETENESS_MISSING"])
     } else {
         json!(["NEGATIVE_COMPLETENESS_MISSING"])
@@ -2249,9 +2312,9 @@ fn index_health_projection(
         "binding": {"status": "valid", "sidecarDigest": plane["sidecarDigest"], "workspaceDigest": plane["workspaceDigest"]},
         "freshness": {"verdict": status["verdict"], "canRunHighRiskControl": status["canRunHighRiskControl"], "reasons": status["reasons"]},
         "coverage": {
-            "status": if control_runnable { "partial" } else { "insufficient" },
+            "status": if control_runnable && unsupported_count == 0 { "partial" } else { "insufficient" },
             "candidates": candidates.len(), "selected": selected_count, "excluded": candidates.len() - selected_count,
-            "analyzed": selected_count, "disabled": 0, "unsupported": 0, "failed": 0,
+            "analyzed": selected_count - unsupported_count, "disabled": 0, "unsupported": unsupported_count, "failed": 0,
         },
         "candidates": candidates, "capabilities": capabilities, "workspace": plane["workspace"],
         "evaluations": evaluations, "reasonSummary": reasons,

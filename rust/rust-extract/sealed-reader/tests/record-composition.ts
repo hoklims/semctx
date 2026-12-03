@@ -205,6 +205,83 @@ if (ordinary) {
  assert.equal(readFileSync(state,"utf8"),observedState);
  assert.deepEqual(databaseRows(db),observedRows);
  assert.deepEqual(inventory(root).filter(([filename]) => filename !== db && filename !== state),initial);
+ const commands = [["status"], ["index-health"], ["verify","diff"]] as const;
+ const readCommand = (selected: string[], reference = false) => Bun.spawnSync(
+  reference ? [process.execPath,cli,...selected] : [binary,...selected],
+  {cwd:root,env:{...process.env,PATH:gitOnly,NO_COLOR:"1"},stdout:"pipe",stderr:"pipe"},
+ );
+ const beforeOrdinaryReads = inventory(root);
+ for (const command of commands) {
+  for (const format of [[],["--json"]]) {
+   const nativeRead = readCommand([...command,...format]);
+   const bunRead = readCommand([...command,...format],true);
+   assert.equal(bunRead.exitCode,command[0] === "index-health" ? (rustOnly ? 2 : 3) : 0,bunRead.stderr.toString());
+   assert.equal(nativeRead.exitCode,bunRead.exitCode,nativeRead.stderr.toString());
+   assert.equal(nativeRead.stderr.toString(),bunRead.stderr.toString());
+   assert.equal(nativeRead.stdout.toString(),bunRead.stdout.toString(),command.join(" "));
+   assert.deepEqual(inventory(root),beforeOrdinaryReads);
+  }
+ }
+ const goodState = readFileSync(state);
+ const goodDb = readFileSync(db);
+ const wal = `${db}-wal`;
+ for (const change of ["missing-v3","foreign-v3","metadata","facts","wal"] as const) {
+  switch (change) {
+   case "missing-v3":
+    rmSync(state);
+    break;
+   case "foreign-v3": {
+    const foreign = JSON.parse(goodState.toString()) as Record<string,unknown>;
+    foreign.verdict = "BLOCK";
+    writeFileSync(state,JSON.stringify(foreign, null, 2)+"\n");
+    break;
+   }
+   case "metadata":
+   case "facts": {
+    const changed = new Database(db);
+    try {
+     changed.run(change === "metadata" ? "UPDATE meta SET value = '7' WHERE key = 'node_count'"
+      : "UPDATE nodes SET name = 'changed' WHERE kind = 'repository'");
+    } finally { changed.close(); }
+    break;
+   }
+   case "wal":
+    writeFileSync(wal,"");
+    break;
+  }
+  const changed = inventory(root);
+  for (const command of commands) {
+   const rejected = readCommand([...command,"--json"]);
+   assert.equal(rejected.exitCode,2,`${change}: ${rejected.stderr.toString()}`);
+   assert.equal(rejected.stdout.toString(),"",change);
+   assert.deepEqual(inventory(root),changed);
+  }
+  if (change === "metadata" || change === "facts") writeFileSync(db,goodDb);
+  if (change === "missing-v3" || change === "foreign-v3") writeFileSync(state,goodState);
+  if (change === "wal") rmSync(wal);
+ }
+ const substitute = join(sandbox,"ordinary-read-substituted");
+ for (const file of [db,state,config]) {
+  rmSync(gitCommand);
+  writeFileSync(gitCommand,`#!/bin/sh
+case " $* " in
+*" ls-files -v -z "*)
+  if [ ! -e "${substitute}" ]; then
+    ( /bin/cp "${file}" "${file}.copy" && /usr/bin/cmp "${file}" "${file}.copy" && /bin/mv "${file}.copy" "${file}" ) || exit 1
+    : > "${substitute}"
+  fi
+  ;;
+esac
+exec "${git}" "$@"
+`,{mode:0o755});
+  const expectedInventory = inventory(root);
+  const observed = readCommand(["verify","diff","--json"]);
+  assert(existsSync(substitute),observed.stderr.toString());
+  assert.equal(observed.exitCode,2,observed.stderr.toString());
+  assert.equal(observed.stdout.toString(),"");
+  assert.deepEqual(inventory(root),expectedInventory);
+  rmSync(substitute);
+ }
 }
 const reference = z.object({verification:z.object({report:z.unknown()})}).parse(JSON.parse(bun.stdout.toString()));
 console.log(JSON.stringify({fixture:variant,bunReport:reference.verification.report,rawState,nativeRows,

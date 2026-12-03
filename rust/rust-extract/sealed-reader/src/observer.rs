@@ -152,8 +152,11 @@ fn config(root: &Path) -> Result<(Value, SourceLayout), Failure> {
     if !path.symlink_metadata()?.is_file() {
         return Err("unsupported configuration entry".into());
     }
-    let bytes = fs::read(path)?;
-    let config: Value = serde_json::from_slice(&bytes)?;
+    config_from_bytes(root, &fs::read(path)?)
+}
+
+fn config_from_bytes(root: &Path, bytes: &[u8]) -> Result<(Value, SourceLayout), Failure> {
+    let config: Value = serde_json::from_slice(bytes)?;
     if config.get("rust").is_some() {
         return Err("RUST_NAVIGATION_UNSUPPORTED".into());
     }
@@ -166,7 +169,7 @@ fn config(root: &Path) -> Result<(Value, SourceLayout), Failure> {
     }
     let layout = SourceLayout::from_config(&config)?;
     let semctx_config_projection::ConfigProjection::Parsed(projected) =
-        semctx_config_projection::project_config(std::str::from_utf8(&bytes)?)
+        semctx_config_projection::project_config(std::str::from_utf8(bytes)?)
     else {
         return Err("unsupported projection config".into());
     };
@@ -522,6 +525,98 @@ pub fn observe_recorded_verification(
         .ok_or_else(|| "expected verified diff report".into())
 }
 
+#[cfg(all(unix, feature = "sealed-first-index"))]
+pub struct RecordedFirstReads {
+    pub seal: Value,
+    pub plane: Value,
+    pub verification: Value,
+}
+
+#[cfg(all(unix, feature = "sealed-first-index"))]
+pub fn observe_recorded_first_reads(
+    anchor: &semctx_index_write::FirstIndexWorkspace,
+    repository_config: &[u8],
+    revalidate_config: impl Fn() -> std::io::Result<()>,
+    version: &str,
+    validate_capture_time: impl FnOnce(&str) -> bool,
+) -> Result<RecordedFirstReads, Failure> {
+    use semctx_index_snapshot::{checkpointed_database_path, read_immutable_checkpointed_index};
+    use semctx_index_write::read_checkpointed_generation;
+    use std::os::unix::fs::MetadataExt;
+
+    let root = anchor.root_path();
+    let workspace = anchor.current_workspace()?;
+    let semantic = semctx_index_publication::EmptySemanticRead::observe_at(workspace)
+        .map_err(|_| "unsupported Rust semantic inputs")?;
+    let (config, layout) = config_from_bytes(root, repository_config)?;
+    if layout == SourceLayout::RustTests {
+        return Err("unsupported ordinary Rust recorded reader profile".into());
+    }
+    let baseline = Baseline::Recorded(semctx_verification_state_native::capture_baseline(root)?);
+    let stamp = || -> Result<_, Failure> {
+        let path = checkpointed_database_path(root).map_err(|error| format!("{error:?}"))?;
+        let meta = fs::symlink_metadata(path)?;
+        if !meta.is_file() || meta.nlink() != 1 {
+            return Err("expected ordinary Rust index generation".into());
+        }
+        Ok((
+            meta.dev(),
+            meta.ino(),
+            meta.len(),
+            meta.mtime(),
+            meta.mtime_nsec(),
+            meta.ctime(),
+            meta.ctime_nsec(),
+        ))
+    };
+    let original = stamp()?;
+    let read = || -> Result<_, Failure> {
+        if stamp()? != original {
+            return Err("Rust index identity changed during observation".into());
+        }
+        let rows = read_immutable_checkpointed_index(root, read_checkpointed_generation)?;
+        if stamp()? != original {
+            return Err("Rust index identity changed during observation".into());
+        }
+        Ok(rows)
+    };
+    let (metadata, raw) = read()?;
+    let at = metadata
+        .get("indexed_at")
+        .ok_or("missing Rust capture timestamp")?;
+    if !validate_capture_time(at) {
+        return Err("unsupported Rust capture timestamp".into());
+    }
+    let at = at.clone();
+    let generation = prepare_configured_generation(root, &at, version, baseline, config, layout)?;
+    let rows = first::compare_checkpointed_generation(metadata, raw, &generation.projected)?;
+    let after = generation.revalidate_git(root)?;
+    generation.revalidate_local_with_config(root, || Ok(revalidate_config()?))?;
+    let report = generation
+        .verify_baseline(&rows, &after, &at)?
+        .ok_or("expected verified Rust diff report")?;
+    if report["verdict"] != "PASS" || report["changedFiles"] != json!([]) {
+        return Err("unsupported Rust recorded verdict".into());
+    }
+    let (current_metadata, current_rows) = read()?;
+    first::compare_checkpointed_generation(current_metadata, current_rows, &generation.projected)?;
+    generation.revalidate_local_with_config(root, || Ok(revalidate_config()?))?;
+    if !semantic.still_matches_at(anchor.current_workspace()?) || stamp()? != original {
+        return Err("Rust index or retained local inputs changed during observation".into());
+    }
+    anchor.current_workspace()?;
+    let plane = serde_json::from_str(
+        generation.projected["metadata"]["plane_a_index_snapshot_v1"]
+            .as_str()
+            .ok_or("missing verified Rust Plane A snapshot")?,
+    )?;
+    Ok(RecordedFirstReads {
+        seal: generation.projected["seal"].clone(),
+        plane,
+        verification: report,
+    })
+}
+
 struct CheckpointObservation {
     projection: Value,
     #[cfg(all(unix, feature = "sealed-first-index"))]
@@ -639,20 +734,37 @@ impl PreparedGeneration {
 
     fn revalidate(&self, root: &Path) -> Result<retained::CleanGit, Failure> {
         self.baseline.revalidate(root)?;
-        let git = retained::observe(root, &self.files)?;
-        if git != self.git {
-            return Err("retained projection inputs changed during observation".into());
-        }
+        let git = self.revalidate_git(root)?;
         self.revalidate_local(root)?;
         Ok(git)
     }
 
+    fn revalidate_git(&self, root: &Path) -> Result<retained::CleanGit, Failure> {
+        let git = retained::observe(root, &self.files)?;
+        if git != self.git {
+            return Err("retained projection inputs changed during observation".into());
+        }
+        Ok(git)
+    }
+
     fn revalidate_local(&self, root: &Path) -> Result<(), Failure> {
+        self.revalidate_local_with_config(root, || {
+            let (config, layout) = config(root)?;
+            if config != self.config || layout != self.layout {
+                return Err("retained projection inputs changed during observation".into());
+            }
+            Ok(())
+        })
+    }
+
+    fn revalidate_local_with_config(
+        &self,
+        root: &Path,
+        revalidate_config: impl FnOnce() -> Result<(), Failure>,
+    ) -> Result<(), Failure> {
         let files = collect(root, self.layout)?;
-        let (config, layout) = config(root)?;
+        revalidate_config()?;
         if files != self.files
-            || config != self.config
-            || layout != self.layout
             || semctx_index_publication::observe_empty_model(root)
                 .map_err(|_| "unsupported semantic inputs")?
                 != self.projected["seal"]["semanticModelHash"]
@@ -681,6 +793,17 @@ fn prepare_bound_generation(
 ) -> Result<PreparedGeneration, Failure> {
     baseline.revalidate(root)?;
     let (config, layout) = config(root)?;
+    prepare_configured_generation(root, time, version, baseline, config, layout)
+}
+
+fn prepare_configured_generation(
+    root: &Path,
+    time: &str,
+    version: &str,
+    baseline: Baseline,
+    config: Value,
+    layout: SourceLayout,
+) -> Result<PreparedGeneration, Failure> {
     let files = collect(root, layout)?;
     let git = retained::observe(root, &files)?;
     let (name, edition) =

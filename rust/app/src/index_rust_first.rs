@@ -29,6 +29,10 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
         .flags()
         .iter()
         .any(|(name, _)| *name == "rust-index-preview");
+    #[cfg(feature = "rust-ordinary-record-preview")]
+    if !explicit && let Some(result) = ordinary_recorded_read(&parsed) {
+        return Some(result);
+    }
     let ordinary = cfg!(feature = "rust-ordinary-record-preview")
         && !explicit
         && command == "index"
@@ -128,6 +132,74 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     })
 }
 
+#[cfg(all(unix, feature = "rust-ordinary-record-preview"))]
+fn ordinary_recorded_read(parsed: &semctx_cli_args::ParsedArgs<'_>) -> Option<i32> {
+    let (command, strict) = match parsed.positionals() {
+        ["status"] => ("status", false),
+        ["index-health"] => ("index-health", false),
+        ["verify", "diff"] => ("verify", true),
+        _ => return None,
+    };
+    if !parsed.duplicate_flags().is_empty()
+        || !parsed.flags().iter().all(|(name, value)| match *name {
+            "json" => *value == FlagValue::Present,
+            "strict" => strict && *value == FlagValue::Present,
+            "root" => value
+                .as_str()
+                .is_some_and(|root| !root.is_empty() && !root.starts_with('-')),
+            _ => false,
+        })
+    {
+        return None;
+    }
+    let root = Path::new(parsed.flag_string("root").unwrap_or("."));
+    let version = index_read::tool_version()?;
+    let as_json = parsed.flag_bool("json");
+    let anchor = semctx_index_write::FirstIndexWorkspace::from_root(root).ok()?;
+    let name = std::ffi::OsStr::new("config.json");
+    let retained =
+        crate::anchored_local_read::RetainedInput::open(anchor.current_workspace().ok()?, name)
+            .ok()?;
+    let revalidate = || -> std::io::Result<()> {
+        let current =
+            crate::anchored_local_read::RetainedInput::open(anchor.current_workspace()?, name)?;
+        if !retained.matches(current)? {
+            return Err(std::io::Error::other(
+                "Rust configuration changed during reading",
+            ));
+        }
+        Ok(())
+    };
+    let observed = semctx_rust_markdown_observe::observe_recorded_first_reads(
+        &anchor,
+        &retained.bytes,
+        revalidate,
+        &version,
+        index_read::canonical_recorded_time,
+    )
+    .ok()?;
+    match command {
+        "status" => print_status(observed.seal, as_json),
+        "index-health" => {
+            let status = index_read::status_report(observed.seal).ok()?;
+            let health = index_read::ordinary_rust_index_health(&status, &observed.plane).ok()?;
+            let exit = match health["coverage"]["status"].as_str()? {
+                "partial" => 2,
+                "insufficient" => 3,
+                _ => return None,
+            };
+            let output = if as_json {
+                serde_json::to_string_pretty(&health).ok()?
+            } else {
+                index_read::render_health_text(&health, index_read::color_enabled())?
+            };
+            println!("{output}");
+            Some(exit)
+        }
+        _ => print_verification(&observed.verification, as_json),
+    }
+}
+
 fn status(root: &Path, version: &str, as_json: bool) -> i32 {
     let seal = match semctx_rust_markdown_observe::observe_sealed_status(
         root,
@@ -140,49 +212,34 @@ fn status(root: &Path, version: &str, as_json: bool) -> i32 {
             return 1;
         }
     };
-    let Some((report, warning, code)) = index_read::status_report(seal)
-        .ok()
-        .and_then(|report| index_read::render_status(&report, as_json))
-    else {
+    print_status(seal, as_json).unwrap_or_else(|| {
         eprintln!("semctx: Rust status preview: invalid status report");
-        return 1;
-    };
+        1
+    })
+}
+
+fn print_status(seal: serde_json::Value, as_json: bool) -> Option<i32> {
+    let (report, warning, code) = index_read::status_report(seal)
+        .ok()
+        .and_then(|report| index_read::render_status(&report, as_json))?;
     println!("{report}");
     if let Some(warning) = warning {
         eprintln!("{warning}");
     }
-    code
+    Some(code)
 }
 
 #[cfg(unix)]
 fn health(root: &Path, version: &str, as_json: bool, summary: bool) -> i32 {
-    fn report(
-        root: &Path,
-        version: &str,
-        as_json: bool,
-        summary: bool,
-    ) -> Result<String, Box<dyn std::error::Error>> {
+    let report = || {
         let (seal, plane) = semctx_rust_markdown_observe::observe_sealed_health_inputs(
             root,
             version,
             index_read::canonical_recorded_time,
         )?;
-        let status = index_read::status_report(seal)?;
-        let health = index_read::rust_index_health(&status, &plane)?;
-        if health["coverage"]["status"] != "partial" {
-            return Err("unsupported Rust index-health coverage".into());
-        }
-        if summary {
-            let projected = project_index_health_data(health, json!({}))?;
-            return Ok(semctx_canonical::canonical_json(&projected["report"])?);
-        }
-        if as_json {
-            return Ok(serde_json::to_string_pretty(&health)?);
-        }
-        index_read::render_health_text(&health, index_read::color_enabled())
-            .ok_or_else(|| "invalid index-health report".into())
-    }
-    match report(root, version, as_json, summary) {
+        render_health(seal, plane, as_json, summary)
+    };
+    match report() {
         Ok(rendered) => {
             println!("{rendered}");
             2
@@ -192,6 +249,29 @@ fn health(root: &Path, version: &str, as_json: bool, summary: bool) -> i32 {
             1
         }
     }
+}
+
+#[cfg(unix)]
+fn render_health(
+    seal: serde_json::Value,
+    plane: serde_json::Value,
+    as_json: bool,
+    summary: bool,
+) -> Result<String, Box<dyn std::error::Error>> {
+    let status = index_read::status_report(seal)?;
+    let health = index_read::rust_index_health(&status, &plane)?;
+    if health["coverage"]["status"] != "partial" {
+        return Err("unsupported Rust index-health coverage".into());
+    }
+    if summary {
+        let projected = project_index_health_data(health, json!({}))?;
+        return Ok(semctx_canonical::canonical_json(&projected["report"])?);
+    }
+    if as_json {
+        return Ok(serde_json::to_string_pretty(&health)?);
+    }
+    index_read::render_health_text(&health, index_read::color_enabled())
+        .ok_or_else(|| "invalid index-health report".into())
 }
 
 #[cfg(unix)]
@@ -232,20 +312,22 @@ fn verification(parsed: &semctx_cli_args::ParsedArgs<'_>) -> i32 {
         eprintln!("semctx: Rust verify diff preview: unsupported clean verification report");
         return 1;
     }
-    let output = if parsed.flag_bool("json") {
-        serde_json::to_string_pretty(&report)
-            .ok()
-            .map(|text| (text, None))
-    } else {
-        verify_clean::render_text(&report, 0, index_read::color_enabled())
-    };
-    let Some((stdout, stderr)) = output else {
+    print_verification(&report, parsed.flag_bool("json")).unwrap_or_else(|| {
         eprintln!("semctx: Rust verify diff preview: invalid verification report");
-        return 1;
+        1
+    })
+}
+
+#[cfg(unix)]
+fn print_verification(report: &serde_json::Value, as_json: bool) -> Option<i32> {
+    let (stdout, stderr) = if as_json {
+        (serde_json::to_string_pretty(report).ok()?, None)
+    } else {
+        verify_clean::render_text(report, 0, index_read::color_enabled())?
     };
     println!("{stdout}");
     if let Some(stderr) = stderr {
         eprintln!("{stderr}");
     }
-    0
+    Some(0)
 }

@@ -253,6 +253,14 @@ fn bound_checkpointed_generation(root: &Path, projected: &Value) -> Result<Value
             persisted.raw_repository_rows()?,
         )
     };
+    compare_checkpointed_generation(metadata, raw, projected)
+}
+
+pub(super) fn compare_checkpointed_generation(
+    metadata: std::collections::BTreeMap<String, String>,
+    raw: semctx_index_write::IndexRows,
+    projected: &Value,
+) -> Result<Value, Failure> {
     let mut expected: std::collections::BTreeMap<String, String> =
         serde_json::from_value(projected["metadata"].clone())?;
     for (key, kind) in [("node_count", "nodes"), ("edge_count", "edges")] {

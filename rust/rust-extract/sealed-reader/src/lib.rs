@@ -16,7 +16,9 @@ pub use observer::{FirstRecordOutcome, try_index_first_record};
 pub use observer::{index_first, index_first_record};
 
 #[cfg(all(unix, feature = "sealed-first-index"))]
-pub use observer::{observe_recorded_verification, observe_sealed_health_inputs};
+pub use observer::{
+    observe_recorded_first_reads, observe_recorded_verification, observe_sealed_health_inputs,
+};
 
 #[cfg(all(any(unix, windows), feature = "sealed-recorded-reader"))]
 pub use observer::observe_sealed_status;
