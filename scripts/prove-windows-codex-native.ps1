@@ -29,6 +29,7 @@ foreach ($name in 'HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'npm_config_
     $savedEnvironment[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
 }
 New-Item -ItemType Directory -Path $scratch | Out-Null
+$proofSucceeded = $false
 try {
     $consumer = New-Item -ItemType Directory -Path (Join-Path $scratch 'consumer')
     $vendor = New-Item -ItemType Directory -Path (Join-Path $scratch 'vendor')
@@ -66,10 +67,15 @@ try {
     & $Python -I (Join-Path $Inputs 'witness.py') --codex (Join-Path $vendor.FullName 'package/vendor/x86_64-pc-windows-msvc/bin/codex.exe') --node $Node --windows-git $Git --windows-mode $Mode --installed-native-package $installed --marketplace-archive (Join-Path $Inputs 'marketplace.tar') --source-commit $SourceCommit --out $proof
     if ($LASTEXITCODE) { throw 'Installed Codex Windows witness failed' }
     [System.IO.File]::Copy((Join-Path $proof 'receipt.json'), $outputFile, $false)
+    $proofSucceeded = $true
 }
 finally {
     foreach ($name in $savedEnvironment.Keys) {
         [Environment]::SetEnvironmentVariable($name, $savedEnvironment[$name], 'Process')
     }
-    [System.IO.Directory]::Delete($scratch, $true)
+    try { Remove-Item -LiteralPath $scratch -Recurse -Force }
+    catch {
+        if ($proofSucceeded) { throw }
+        Write-Warning "Codex witness scratch cleanup failed: $($_.Exception.Message)"
+    }
 }

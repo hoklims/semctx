@@ -398,7 +398,7 @@ def main():
 
     def snapshot():
         return {
-            str(path.relative_to(fixture)): digest(path) if path.is_file() else None
+            path.relative_to(fixture).as_posix(): digest(path) if path.is_file() else None
             for path in fixture.rglob("*")
         }
 
