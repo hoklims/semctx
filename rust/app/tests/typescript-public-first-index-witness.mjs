@@ -122,7 +122,8 @@ function index(argv, record, replacing = false, text = false) {
     assert.deepEqual(inventory(fixture),after);
     seal = JSON.parse(status.out).freshnessSeal;
     assert(result.out.split("\n").includes(`seal ${seal.sealHash}`));
-    assert.match(result.out,/Recovery verification/u);
+    if (record) assert.match(result.out,/Recovery verification/u);
+    else assert.match(result.out,/Next: semctx verify diff --base /u);
   }
   const state = record ? readFileSync(verificationState,"utf8") : undefined;
   if (state !== undefined) {
@@ -219,9 +220,11 @@ try {
     const bytes = readFileSync(source);
     const assertUnselected = () => {
       const before = inventory(fixture);
-      assert.deepEqual(run([native,"index","--record","--json"]),{
-        code:2,out:"",err:"semctx: command or repository outside native preview scope\n",
-      });
+      for (const args of [["--json"],["--record","--json"]]) {
+        assert.deepEqual(run([native,"index",...args]),{
+          code:2,out:"",err:"semctx: command or repository outside native preview scope\n",
+        });
+      }
       assert.deepEqual(inventory(fixture),before);
     };
     writeFileSync(source,Buffer.concat([bytes,Buffer.from("\n")]));
@@ -258,7 +261,7 @@ case " $* " in
 esac
 exec ${shellQuote(git)} "$@"
 `, {mode:0o755});
-    const result = run([native,"index","--record","--json"]);
+    const result = run([native,"index","--json"]);
     rmSync(gitEntry);
     symlinkSync(git,gitEntry);
     assert.deepEqual(result,{
@@ -278,7 +281,7 @@ exec ${shellQuote(git)} "$@"
     renameSync(join(workspace,"context-packs"),join(root,`reference-${mode}-packs`));
     if (record) renameSync(verificationState,join(root,"reference-v3.json"));
     const nativeRecordArgs = record && !ordinary ? [...recordArgs,"--legacy-typescript-record-preview"] : recordArgs;
-    const nativeIndexArgs = record && ordinary ? nativeRecordArgs : [preview,...nativeRecordArgs];
+    const nativeIndexArgs = ordinary ? nativeRecordArgs : [preview,...nativeRecordArgs];
     const actual = index([native,"index","--json",...nativeIndexArgs],record);
     compare(actual,expected);
     reads(actual);
@@ -298,7 +301,7 @@ exec ${shellQuote(git)} "$@"
         assert.match(result.err,reason);
         assert.deepEqual(inventory(fixture),before);
       };
-      refuseWithoutEffects([preview],/first index requires/u);
+      refuseWithoutEffects(ordinary ? [] : [preview],/first index requires/u);
       writeFileSync(verificationState,priorState.replace(actual.seal.indexedAt,"2020-01-01T00:00:00.000Z"));
       refuseWithoutEffects(nativeIndexArgs,/prior timestamp does not bind/u);
       writeFileSync(verificationState,priorState);
@@ -342,6 +345,13 @@ exec ${shellQuote(git)} "$@"
     if (record) renameSync(verificationState,join(root,"native-v3.json"));
   }
   if (ordinary) {
+    const expectedPlain = index([...bun,"index"],false,false,true);
+    renameSync(database,join(root,"reference-plain-text.db"));
+    const actualPlain = index([native,"index"],false,false,true);
+    compare(actualPlain,expectedPlain);
+    reads(actualPlain);
+    renameSync(database,join(root,"native-plain-text.db"));
+
     const expected = index([...bun,"index","--record"],true,false,true);
     renameSync(database,join(root,"reference-text.db"));
     renameSync(verificationState,join(root,"reference-text-v3.json"));

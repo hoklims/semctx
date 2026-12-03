@@ -36,17 +36,16 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
         return None;
     }
     let explicit = parsed.flag_bool("legacy-typescript-index-preview");
-    let ordinary_record = cfg!(all(
+    let ordinary = cfg!(all(
         unix,
         feature = "legacy-typescript-ordinary-record-preview"
     )) && !explicit
-        && parsed.flag_bool("record")
         && parsed.flags().iter().all(|(name, value)| match *name {
             "record" | "json" => *value == semctx_cli_args::FlagValue::Present,
             "root" => true,
             _ => false,
         });
-    if !explicit && !ordinary_record {
+    if !explicit && !ordinary {
         return None;
     }
     let record = cfg!(any(
@@ -55,9 +54,9 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
             windows,
             feature = "legacy-typescript-windows-verify-preview"
         )
-    )) && (ordinary_record || parsed.flag_bool("legacy-typescript-record-preview"))
+    )) && (ordinary || parsed.flag_bool("legacy-typescript-record-preview"))
         && parsed.flag_bool("record");
-    let valid_options = (ordinary_record || parsed.flag_bool("json"))
+    let valid_options = (ordinary || parsed.flag_bool("json"))
         && parsed.duplicate_flags().is_empty()
         && parsed.flags().iter().all(|(name, value)| match *name {
             "json" | "root" | "legacy-typescript-index-preview" => true,
@@ -99,26 +98,40 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
         return explicit.then(|| refuse("requires an ordinary initialized workspace"));
     };
     #[cfg(all(unix, feature = "legacy-typescript-ordinary-record-preview"))]
-    if ordinary_record
+    if ordinary
         && !semctx_legacy_ts_observe::observation::matches_ordinary_record(anchor.root_path())
     {
         return None;
     }
+    let json = parsed.flag_bool("json");
+    let default_base = if record || json {
+        String::new()
+    } else {
+        let Some(base) = super::index_record::default_branch_base(anchor.root_path()) else {
+            return Some(refuse("unsupported default branch reference"));
+        };
+        base
+    };
     #[cfg(unix)]
     let result = publish(
         &anchor,
         anchor.root_path(),
         requested_root,
         record,
-        ordinary_record,
+        ordinary,
     );
     #[cfg(windows)]
     let result = publish(&anchor, configuration.path(), record);
     match result {
-        Ok(PublicationOutcome::Indexed(report, exit)) => {
-            println!("{report}");
-            Some(exit)
-        }
+        Ok(PublicationOutcome::Indexed(payload)) => Some(
+            super::index_record::Outcome::Indexed {
+                payload,
+                json,
+                stale_baseline: false,
+                default_base,
+            }
+            .write(),
+        ),
         #[cfg(any(
             unix,
             all(windows, feature = "legacy-typescript-windows-verify-preview")
@@ -127,7 +140,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
             super::index_record::Outcome::Recorded {
                 payload,
                 destination: anchor.root_path().join(".semctx/verification-state.json"),
-                json: parsed.flag_bool("json"),
+                json,
             }
             .write(),
         ),
@@ -154,7 +167,7 @@ fn refuse(message: &str) -> i32 {
 }
 
 enum PublicationOutcome {
-    Indexed(String, i32),
+    Indexed(Value),
     #[cfg(any(
         unix,
         all(windows, feature = "legacy-typescript-windows-verify-preview")
@@ -318,7 +331,7 @@ fn publish(
     root: &Path,
     #[cfg(unix)] requested_root: Option<&Path>,
     _record: bool,
-    #[cfg(unix)] ordinary_record: bool,
+    #[cfg(unix)] ordinary: bool,
 ) -> Result<PublicationOutcome, Box<dyn Error>> {
     #[cfg(unix)]
     let replacement = if _record
@@ -349,7 +362,7 @@ fn publish(
     let head = observe_clean_status(&before.1).map_err(|error| format!("{error:?}"))?;
     let at = time::OffsetDateTime::now_utc().format(TIMESTAMP)?;
     #[cfg(unix)]
-    let request = if ordinary_record {
+    let request = if ordinary {
         Request::OrdinaryPublicationAt(&at)
     } else {
         Request::PublicationAt(&at)
@@ -372,7 +385,6 @@ fn publish(
     let version = tool_version().ok_or("missing tool version")?;
     let prepared = prepare(root, &observed.0, &at, &version, head, &before.1)?;
     let report = super::index_record::index_payload(&prepared, json!(1))?;
-    let output = serde_json::to_string_pretty(&report)?;
     let mut rows = prepared.rows.clone();
     rows["metadata"] = serde_json::to_value(&prepared.metadata)?;
     let snapshot: IndexSnapshot = serde_json::from_value(rows)?;
@@ -415,7 +427,7 @@ fn publish(
             },
         );
     }
-    Ok(PublicationOutcome::Indexed(output, 0))
+    Ok(PublicationOutcome::Indexed(report))
 }
 
 fn publish_first(
