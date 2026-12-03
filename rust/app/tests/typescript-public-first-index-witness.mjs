@@ -28,6 +28,7 @@ const repo = resolve(import.meta.dir, "../../..");
 const bun = [process.execPath, join(repo, "apps/cli/src/index.ts")];
 const preview = "--legacy-typescript-index-preview";
 const database = join(fixture, ".semctx/semctx.db");
+const verificationState = join(fixture, ".semctx/verification-state.json");
 const hash = bytes => createHash("sha256").update(bytes).digest("hex");
 
 function run(argv, cwd = fixture) {
@@ -51,8 +52,8 @@ function inventory(dir) {
   });
 }
 
-function withoutPublicationEffects(rows, context = false) {
-  return rows.filter(([name])=>name!==".semctx/semctx.db" && !(context && (name===".semctx/context-packs" || name.startsWith(".semctx/context-packs/"))))
+function withoutPublicationEffects(rows, context = false, record = false) {
+  return rows.filter(([name])=>name!==".semctx/semctx.db" && !(record && name===".semctx/verification-state.json") && !(context && (name===".semctx/context-packs" || name.startsWith(".semctx/context-packs/"))))
     .map(row=>row[0]===".semctx" ? [row[0],row[1],row[3]] : row);
 }
 
@@ -94,18 +95,30 @@ function sqlite(seal) {
   } finally { reader.close(); }
 }
 
-function index(argv) {
+function index(argv, record) {
   const before = inventory(fixture);
   const result = run(argv);
   const after = inventory(fixture);
   if (result.code !== 0) assert.deepEqual(after, before, "refused index changed the fixture");
   assert.equal(result.code, 0, result.err);
   assert.equal(result.err, "");
-  assert.deepEqual(withoutPublicationEffects(after), withoutPublicationEffects(before));
-  assert.deepEqual(readdirSync(join(fixture,".semctx")).sort(), ["config.json", "semctx.db"]);
+  assert.deepEqual(withoutPublicationEffects(after,false,record), withoutPublicationEffects(before));
+  assert.deepEqual(readdirSync(join(fixture,".semctx")).sort(), record
+    ? ["config.json", "semctx.db", "verification-state.json"] : ["config.json", "semctx.db"]);
   const report = JSON.parse(result.out);
   assert.deepEqual([report.nodes,report.edges,report.evidence,report.claims], [6,6,9,1]);
-  return { out:result.out, mode:lstatSync(database).mode, seal:report.freshnessSeal, rows:sqlite(report.freshnessSeal) };
+  const state = record ? readFileSync(verificationState,"utf8") : undefined;
+  if (state !== undefined) {
+    const parsed = JSON.parse(state);
+    assert.equal(parsed.version,3);
+    assert.equal(parsed.headCommit,head);
+    assert.equal(parsed.recordedAt,report.freshnessSeal.indexedAt);
+    assert.equal(parsed.verdict,"PASS");
+    assert.equal(report.verification.recorded,true);
+    assert.equal(report.verification.report.verdict,parsed.verdict);
+  }
+  return { out:result.out, mode:lstatSync(database).mode, seal:report.freshnessSeal, rows:sqlite(report.freshnessSeal),
+    verification:report.verification?.report, state, stateMode:record ? lstatSync(verificationState).mode : undefined };
 }
 
 function compare(actual, expected) {
@@ -113,6 +126,8 @@ function compare(actual, expected) {
   const normalize = text => ["indexedAt","planeAIndexSnapshotHash","sealHash"].reduce(
     (value,key)=>value.replaceAll(actual.seal[key],expected.seal[key]), text);
   assert.equal(normalize(actual.out), expected.out);
+  assert.equal(actual.stateMode,expected.stateMode,"verification state file mode");
+  assert.equal(actual.state === undefined ? undefined : normalize(actual.state), expected.state);
   for (const name of Object.keys(expected.rows)) {
     if (name!=="meta") assert.deepEqual(actual.rows[name], expected.rows[name], name);
   }
@@ -125,7 +140,7 @@ function compare(actual, expected) {
   }
 }
 
-function context() {
+function context(record) {
   const before = inventory(fixture);
   const task = run([...bun,"task","create","--text","Check the exported public API contract for SortOrder"]);
   assert.equal(task.code,0,task.err);
@@ -133,7 +148,8 @@ function context() {
   assert.equal(prepared.code,0,prepared.err);
   const pack = JSON.parse(prepared.out);
   const workspace = join(fixture,".semctx");
-  assert.deepEqual(readdirSync(workspace).sort(),["config.json","context-packs","semctx.db"]);
+  assert.deepEqual(readdirSync(workspace).sort(),record
+    ? ["config.json","context-packs","semctx.db","verification-state.json"] : ["config.json","context-packs","semctx.db"]);
   assert.match(pack.taskFrame.id,/^task:[0-9a-f]{8}$/u);
   const taskFile = pack.taskFrame.id.replace(":", "_");
   assert.deepEqual(readdirSync(join(workspace,"context-packs")).sort(), [taskFile+".json",taskFile+".md"]);
@@ -162,25 +178,42 @@ try {
   mkdirSync(join(fixture,".git/info"),{recursive:true});
   writeFileSync(join(fixture,".git/info/exclude"),".semctx/\n");
   assert.equal(gitOutput(fixture,"status","--porcelain").toString(), "");
-  const expected = index([...bun,"index","--json"]);
-  const expectedPack = context();
-  renameSync(database,join(root,"reference.db"));
-  renameSync(join(workspace,"context-packs"),join(root,"reference-packs"));
-  const actual = index([native,"index","--json",preview]);
-  compare(actual,expected);
-  for (const [args,code] of [[ ["status","--json"],0 ],[ ["verify","diff","--format","json","--fail-on","none"],0 ],[ ["index-health","--json"],2 ]]) {
-    const before = inventory(fixture);
-    const reference = run([...bun,...args]);
-    assert.equal(reference.code,code,reference.err);
-    assert.deepEqual(inventory(fixture),before);
-    assert.deepEqual(run([native,...args,preview]),reference);
-    assert.deepEqual(inventory(fixture),before);
+  for (const record of [false,true]) {
+    const mode = record ? "record" : "plain";
+    const recordArgs = record ? ["--record"] : [];
+    const expected = index([...bun,"index","--json",...recordArgs],record);
+    const expectedPack = context(record);
+    renameSync(database,join(root,`reference-${mode}.db`));
+    renameSync(join(workspace,"context-packs"),join(root,`reference-${mode}-packs`));
+    if (record) renameSync(verificationState,join(root,"reference-v3.json"));
+    const nativeRecordArgs = record ? [...recordArgs,"--legacy-typescript-record-preview"] : [];
+    const actual = index([native,"index","--json",preview,...nativeRecordArgs],record);
+    compare(actual,expected);
+    for (const [args,code] of [[ ["status","--json"],0 ],[ ["verify","diff","--format","json","--fail-on","none"],0 ],[ ["index-health","--json"],2 ]]) {
+      const before = inventory(fixture);
+      const reference = run([...bun,...args]);
+      assert.equal(reference.code,code,reference.err);
+      assert.deepEqual(inventory(fixture),before);
+      assert.deepEqual(run([native,...args,preview]),reference);
+      assert.deepEqual(inventory(fixture),before);
+      if (record && args[0]==="verify") assert.deepEqual(JSON.parse(reference.out),actual.verification);
+    }
+    assert.deepEqual(context(record),expectedPack);
+    if (record) {
+      const before = inventory(fixture);
+      const repeated = run([native,"index","--json",preview,...nativeRecordArgs]);
+      assert.equal(repeated.code,1);
+      assert.equal(repeated.out,"");
+      assert.match(repeated.err,/LEGACY_TYPESCRIPT_INDEX_PREVIEW_REFUSED/u);
+      assert.deepEqual(inventory(fixture),before);
+    }
+    renameSync(database,join(root,`native-${mode}.db`));
+    renameSync(join(workspace,"context-packs"),join(root,`native-${mode}-packs`));
+    if (record) renameSync(verificationState,join(root,"native-v3.json"));
   }
-  assert.deepEqual(context(),expectedPack);
-  assert(!readdirSync(workspace).includes("verification-state.json"));
   assert.equal(gitOutput(fixture,"status","--porcelain").toString(), "");
   for (const path of workspaces) assert.deepEqual(readdirSync(path), [], path);
-  console.log("sort-array-objects 03eb2100: plain first index, SQLite, status, verify, health and ContextPack agree with Bun");
+  console.log("sort-array-objects 03eb2100: plain and recorded first index, SQLite, v3, status, verify, health and ContextPack agree with Bun");
 } finally {
   if (upstreamBefore !== undefined) assert.deepEqual(inventory(upstream),upstreamBefore,"input checkout changed");
   rmSync(root,{recursive:true,force:true});

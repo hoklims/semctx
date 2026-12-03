@@ -534,12 +534,6 @@ try {
   const legacyDeclaration={relPath:"src/legacy.d.ts",role:"source",content:"export interface Legacy { value: number }\n"};
   assert.equal(verifyRetainedDirectTypeClaims([legacyDeclaration,...retainedSources],
     [legacyDeclaration,...directDiscovery.files],withoutSubjects,directAnalysis.evidence,[]),"refused");
-  const directBefore=inventory();
-  const recordTypes=preview("--record","--legacy-typescript-record-preview");
-  assert.equal(recordTypes.code,1);
-  assert.equal(recordTypes.out,"");
-  assert.match(recordTypes.err,/unsupported legacy TypeScript first-index facts/u);
-  assert.deepEqual(inventory(),directBefore);
   compareFirstIndex(join(root,"reference-direct-types.db"),3);
   const contracts=readDatabase(dbPath).rows.claims;
   assert(contracts.some(claim=>claim.subject_node_ids==='["sym:type:src/claims.ts:Scope"]'
@@ -561,7 +555,13 @@ try {
   succeeds([git,"add","--","src/claims.ts"],fixture);
   succeeds([...commit,"add an authored contract alongside direct types"],fixture);
   refusesAuxiliary(/unsupported legacy TypeScript first-index facts/u);
-  console.log("direct exported types: 3 exact Bun claims, SQLite spans, FRESH status and ContextPack; omission, authored contracts, record and re-index refused");
+  const mixedBefore=inventory();
+  const mixedRecord=preview("--record","--legacy-typescript-record-preview");
+  assert.equal(mixedRecord.code,1);
+  assert.equal(mixedRecord.out,"");
+  assert.match(mixedRecord.err,/unsupported legacy TypeScript first-index facts/u);
+  assert.deepEqual(inventory(),mixedBefore);
+  console.log("direct exported types: 3 exact Bun claims, SQLite spans, FRESH status and ContextPack; omission, authored first index/record and re-index refused");
 
 } finally {
   rmSync(root,{recursive:true,force:true});

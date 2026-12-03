@@ -224,15 +224,7 @@ fn publish(
     let at = time::OffsetDateTime::now_utc().format(TIMESTAMP)?;
     let observed = observe_rows(root, &at)?;
     let version = tool_version().ok_or("missing tool version")?;
-    let prepared = prepare(
-        root,
-        &observed.0,
-        &at,
-        &version,
-        head,
-        &before.1,
-        cfg!(unix) && !_record,
-    )?;
+    let prepared = prepare(root, &observed.0, &at, &version, head, &before.1)?;
     let report = super::index_record::index_payload(&prepared, json!(1))?;
     let output = serde_json::to_string_pretty(&report)?;
     let mut rows = prepared.rows.clone();
@@ -429,7 +421,6 @@ fn prepare(
     version: &str,
     head: &str,
     git_status: &[u8],
-    plain_unix: bool,
 ) -> Result<PreparedIndex, Box<dyn Error>> {
     let captured = &observed["snapshot"];
     let rows = &observed["rows"];
@@ -437,7 +428,7 @@ fn prepare(
     let claimless = rows["claims"] == json!([]);
     let claims_admitted = if cfg!(unix) {
         (claimless && observed["claimVerdict"] == "claimless")
-            || (plain_unix && !claimless && observed["claimVerdict"] == "direct-types")
+            || (!claimless && observed["claimVerdict"] == "direct-types")
     } else {
         claimless
     };
