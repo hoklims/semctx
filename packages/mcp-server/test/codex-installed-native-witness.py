@@ -61,7 +61,7 @@ def windows_marketplace_origin_problem(observed, marketplace):
     return None
 
 
-def rpc(command, cwd, env, messages):
+def rpc(command, cwd, env, messages, *, observe_process=None):
     windows = os.name == "nt"
     with tempfile.TemporaryFile(dir=env["TMPDIR"]) as diagnostics:
         process = subprocess.Popen(
@@ -87,6 +87,7 @@ def rpc(command, cwd, env, messages):
         reader.start()
         results = {}
         deadline = time.monotonic() + TIMEOUT
+        confirm_exit = None
         try:
             for message in messages:
                 if callable(message):
@@ -106,6 +107,8 @@ def rpc(command, cwd, env, messages):
                     assert "result" in item, item
                     results[message["id"]] = item["result"]
                     break
+            if observe_process is not None:
+                confirm_exit = observe_process(process.pid)
             return results
         except Exception:
             diagnostics.seek(0)
@@ -143,6 +146,13 @@ def rpc(command, cwd, env, messages):
                             process.wait(timeout=3)
                         if not tree_terminated:
                             raise RuntimeError(f"Could not terminate the Windows RPC process tree: {cleanup_diagnostics}") from error
+                    if confirm_exit is not None:
+                        confirm_exit()
+                        raise RuntimeError("RPC root needed forced termination after stdin EOF") from error
+                if confirm_exit is not None:
+                    confirm_exit()
+                    if process.returncode != 0:
+                        raise RuntimeError(f"Observed RPC root exited with {process.returncode} after stdin EOF")
             finally:
                 reader.join(timeout=1)
                 if not reader.is_alive():
