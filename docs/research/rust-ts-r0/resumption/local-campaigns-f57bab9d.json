@@ -1,0 +1,174 @@
+{
+  "recordVersion": 1,
+  "recordedDate": "2026-12-03",
+  "scope": "Public ORIGINAL campaign diagnostics on the recorded source only. The ES2015 consumer pair is a separate DEV observation.",
+  "sourceHead": "f57bab9d4c06bd3c05924c77967a8a03ba4af690",
+  "protocol": "../evidence/reproduction-20261021.md",
+  "toolchain": {
+    "rust": "1.95.0",
+    "bun": "1.4.3",
+    "sdk": "5.9.3"
+  },
+  "campaigns": [
+    {
+      "platform": "macOS ARM64",
+      "rootGitDirRelativePath": "semctx-evidence/public-f57bab9d/macos",
+      "elapsedSeconds": 133.82,
+      "exitCode": 0,
+      "rawUnits": {
+        "pass": 352,
+        "total": 354
+      },
+      "rawSupports": {
+        "pass": 51,
+        "total": 51
+      },
+      "associatedUnitsAllPassed": 239,
+      "report": {
+        "gitDirRelativePath": "semctx-evidence/public-f57bab9d/macos/macos-fresh/t00-original-campaign/evidence/report.json",
+        "sha256": "0c4429b2649834d211cb92f32995e1a39e4e5a75850cb89ce3582ec011f60461"
+      },
+      "freeze": {
+        "gitDirRelativePath": "semctx-evidence/public-f57bab9d/macos/macos-fresh/t00-original-campaign/evidence/freeze-manifest.json",
+        "sha256": "04c148b362db840e6fd7f2b8f5d751443b583afd18a1e25434b8ed5f6bbd2287"
+      },
+      "processLog": {
+        "gitDirRelativePath": "semctx-evidence/public-f57bab9d/macos/campaign.log",
+        "sha256": "55cc7184224c324f5044afda574e18a0f7b8f9f36f8ac1835e0d32df70a84b2e"
+      },
+      "environment": {
+        "gitDirRelativePath": "semctx-evidence/public-f57bab9d/macos/environment.txt",
+        "sha256": "5f92c40889a60c1074603f691127c9dda61d904080c56e64360dbc3b781e32f5"
+      },
+      "rawEvidenceSizeDu": "645 MiB"
+    },
+    {
+      "platform": "Debian 12 ARM64 (OrbStack)",
+      "rootGitDirRelativePath": "semctx-evidence/public-f57bab9d/linux",
+      "elapsedSeconds": 147.98,
+      "exitCode": 0,
+      "rawUnits": {
+        "pass": 352,
+        "total": 354
+      },
+      "rawSupports": {
+        "pass": 51,
+        "total": 51
+      },
+      "associatedUnitsAllPassed": 239,
+      "report": {
+        "gitDirRelativePath": "semctx-evidence/public-f57bab9d/linux/report.json",
+        "sha256": "021e73d899bb9fd8005d2aa0ec50969a0a30bc9a8b79c3093bb905b85c1e82b1"
+      },
+      "freeze": {
+        "gitDirRelativePath": "semctx-evidence/public-f57bab9d/linux/freeze-manifest.json",
+        "sha256": "942f682c3483274d23805e95eb65b0c5b8edc6fd33b168e1a9352f4a4c366a63"
+      },
+      "processLog": {
+        "gitDirRelativePath": "semctx-evidence/public-f57bab9d/linux/campaign.log",
+        "sha256": "4a13bc8014bfd6a431e5665146a0a9e81f77b8f010d68f91092fa050af2e6f88"
+      },
+      "environment": {
+        "gitDirRelativePath": "semctx-evidence/public-f57bab9d/linux/environment.txt",
+        "sha256": "01c88cc75d56550adc9fedc58f61f4ab6ed4a80cd16a2ff7beb70803f18e3db3"
+      },
+      "networkMode": "none",
+      "image": "sha256:6258907abe69656e41cd992e0b705cdcfabcbbe3db374f92ed2d47121282d4a1",
+      "rawArchive": {
+        "gitDirRelativePath": "semctx-evidence/public-f57bab9d/linux/linux-native-evidence.tar.gz",
+        "sha256": "785144864c7ce4a63b5feb5a97793045f6d8edb5bb5b63e5ba42dcce1e4205ee",
+        "bytes": 160470046
+      }
+    }
+  ],
+  "rawNonpassPreserved": [
+    {
+      "unit": "N17c-importhelpers-es5-actual-emission::base",
+      "arbitration": "T00-ARB-003",
+      "rawState": "NONPASS_PROJECTED_UNIT"
+    },
+    {
+      "unit": "ORD-DIALECT-CAPABILITY::base",
+      "arbitration": "T00-ARB-004",
+      "rawState": "NONPASS_PROJECTED_UNIT"
+    }
+  ],
+  "devEs2015": {
+    "platform": "macOS ARM64",
+    "rootGitDirRelativePath": "semctx-evidence/public-f57bab9d/dev-es2015",
+    "failurePolicy": "none",
+    "preflightLimit": "The initial Bun control refused an overriding Git environment. The two retained arms ran without those overrides.",
+    "arms": [
+      {
+        "importHelpers": false,
+        "bun": {
+          "exitCode": 0,
+          "verdict": "WARN",
+          "admission": "admitted",
+          "process": {
+            "gitDirRelativePath": "semctx-evidence/public-f57bab9d/dev-es2015/no-helpers.process.json",
+            "sha256": "4960841591ec52b36445138fac205d953e1bde42d440962159763c9cbf6e3d7e"
+          }
+        },
+        "rust": {
+          "indexTerminal": "complete",
+          "verifyExitCode": 0,
+          "verifyOutcome": "admitted; NOT_ASSERTED",
+          "indexProcess": {
+            "gitDirRelativePath": "semctx-evidence/public-f57bab9d/dev-es2015/rust-no-helpers/index-process.json",
+            "sha256": "67e1fe7515badeb94d9d67ec42ce0d70ba806fd07bac321cb701a07114a8f9ff"
+          },
+          "verifyProcess": {
+            "gitDirRelativePath": "semctx-evidence/public-f57bab9d/dev-es2015/rust-no-helpers/verify-process.json",
+            "sha256": "ebdc31c91a29d4b939b9b46189ee0bc4aa790a07ecfc22d4d5b1eb329b8c8090"
+          }
+        },
+        "unchangedRepositoryPaths": 58
+      },
+      {
+        "importHelpers": true,
+        "bun": {
+          "exitCode": 3,
+          "verdict": "BLOCK",
+          "admission": "rejected",
+          "process": {
+            "gitDirRelativePath": "semctx-evidence/public-f57bab9d/dev-es2015/with-helpers.process.json",
+            "sha256": "e82299dc736349ab23bcd1f464886e29d0f41e1c4fa87049a965142d28128905"
+          }
+        },
+        "rust": {
+          "indexTerminal": "refused",
+          "verifyExitCode": 1,
+          "verifyOutcome": "indexed extraction rejected: UnexpectedOutcome",
+          "indexProcess": {
+            "gitDirRelativePath": "semctx-evidence/public-f57bab9d/dev-es2015/rust-with-helpers/index-process.json",
+            "sha256": "0f0ddf347d976b1992bd8a4dfe68faf5529c089dc4e90ffbc45cd0eb720e832d"
+          },
+          "verifyProcess": {
+            "gitDirRelativePath": "semctx-evidence/public-f57bab9d/dev-es2015/rust-with-helpers/verify-process.json",
+            "sha256": "8f41e4a76f510400558051101cb37167db7b5fb9c75d06dccc2b92b18f24087d"
+          }
+        },
+        "unchangedRepositoryPaths": 58
+      }
+    ],
+    "verificationBoundary": "The Rust research consumer refuses the indexed batch before structured admission in the helper arm. The diagnostic and exit code differ from Bun."
+  },
+  "retention": "Raw evidence is held locally in the recorded worktree Git directory outside /tmp. These files are not tracked or published and are not available in a clone. Verify the manifest and original bytes before relying on them. If custody is unavailable, this metadata alone cannot verify or reproduce the execution.",
+  "qualification": {
+    "qualifiedObligations": 0,
+    "obligationDenominator": 240,
+    "r0Decision": null,
+    "reservedRunsInThisRecord": 0,
+    "qualificationCredit": 0
+  },
+  "limits": "No change to the frozen corpus, expectations, arbitrations or qualification state. Windows execution and independent reserved evidence are outside these observations.",
+  "custody": {
+    "anchor": "git rev-parse --absolute-git-dir",
+    "manifest": {
+      "gitDirRelativePath": "semctx-evidence/public-f57bab9d/manifest.json",
+      "sha256": "bce66c31ca3854c2cb7b969a2047c27a16a6ba46c1c4e540529745fa544261d2"
+    },
+    "allocatedKiB": 946908
+  }
+}
