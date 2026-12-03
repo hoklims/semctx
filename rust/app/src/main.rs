@@ -17,6 +17,7 @@ mod control_explain_cli;
 mod control_graph_cli;
 mod control_impact_cli;
 mod control_trace_cli;
+mod control_traversal_cli;
 #[cfg(all(feature = "native-only", any(unix, windows)))]
 mod doctor;
 #[cfg(all(any(unix, windows), feature = "native-only"))]
@@ -250,6 +251,10 @@ fn main() {
     }
 
     if let Some(code) = control_trace_cli::run(&args) {
+        process::exit(code);
+    }
+
+    if let Some(code) = control_traversal_cli::run(&args) {
         process::exit(code);
     }
 

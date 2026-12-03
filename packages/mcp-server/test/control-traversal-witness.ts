@@ -4,9 +4,9 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { formatRefinementRelation } from "@semantic-context/semantic-dsl";
 import { Database } from "bun:sqlite";
-import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 const [era, scenario, surface] = process.argv.slice(2);
 const coverage = surface === "coverage";
@@ -20,10 +20,17 @@ const git = Bun.which("git");
 const cli = join(import.meta.dir, "../../../apps/cli/src/index.ts");
 const database = join(directory, ".semctx/semctx.db");
 const tool = coverage ? "semctx_control_refinement_coverage" : "semctx_control_traversal";
+const fixtureEnvironment = surface === "cli"
+  ? Object.fromEntries(Object.entries(process.env)
+    .filter(([name]) => !/^(?:GIT$|GIT_|GCM_|NO_COLOR$|FORCE_COLOR$)/iu.test(name)))
+  : process.env;
+const gitConfiguration = surface === "cli"
+  ? { GIT_CONFIG_GLOBAL: join(scratch, "empty-git-config"), GIT_CONFIG_NOSYSTEM: "1" }
+  : undefined;
 
 function run(command: string, ...args: string[]) {
   const result = Bun.spawnSync([command, ...args], { cwd: directory, stdout: "pipe", stderr: "pipe",
-    env: { ...process.env, GIT_AUTHOR_DATE: "2026-01-01T00:00:00Z", GIT_COMMITTER_DATE: "2026-01-01T00:00:00Z" },
+    env: { ...fixtureEnvironment, ...gitConfiguration, GIT_AUTHOR_DATE: "2026-01-01T00:00:00Z", GIT_COMMITTER_DATE: "2026-01-01T00:00:00Z" },
   });
   assert.equal(result.exitCode, 0, result.stderr.toString());
   return result.stdout.toString();
@@ -51,7 +58,14 @@ try {
   `);
   writeFileSync(join(directory, "schema.sql"), "CREATE TABLE account (id integer);\nCREATE TABLE payment (account_id integer REFERENCES account(id));\n");
   writeFileSync(join(directory, ".gitignore"), ".semctx/\n");
+  if (gitConfiguration) writeFileSync(gitConfiguration.GIT_CONFIG_GLOBAL, "");
   run(git, "init", "-q");
+  if (surface === "cli") {
+    for (const [key, value] of [
+      ["core.autocrlf", "false"], ["core.eol", "lf"], ["core.fsmonitor", "false"],
+      ["maintenance.auto", "false"], ["gc.auto", "0"],
+    ] as const) run(git, "config", "--local", key, value);
+  }
   run(git, "add", "-f", ".gitignore", "schema.sql");
   run(git, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-qm", "schema");
   if (scenario !== "uninitialized") {
@@ -93,42 +107,110 @@ try {
   const environment = Object.fromEntries(Object.entries(process.env).filter(
     (entry): entry is [string, string] => entry[1] !== undefined,
   ));
-  const mode = era === "modern" ? { pin: "2026-07-28" as const } : "legacy" as const;
-  const client = new Client({ name: "semctx-control-traversal-witness", version: "0.1.0" },
-    { versionNegotiation: { mode, probe: { timeoutMs: 10_000 } } });
-  try {
-    await client.connect(new StdioClientTransport({
-      command: binary ?? process.execPath,
-      args: binary === undefined ? [join(import.meta.dir, "../src/index.ts")] : ["--semctx-mcp-native-preview"],
-      cwd: directory, stderr: "pipe", env: { ...environment, SEMCTX_ROOT: directory },
-    }));
-    if (scenario === "catalogue") {
-      console.log(JSON.stringify((await client.listTools()).tools.filter(({ name }) => name === tool)));
-    } else {
-      const coordinates = {
-        repositoryRoot: directory, sourceId: scenario === "lift" ? "semantic:goal.fixture.low" : "semantic:goal.fixture.high",
-        direction: scenario === "lift" ? "lift" : "lower",
-        targetLevel: scenario === "seal-mismatch-outside-hop" ? 0 : scenario === "lift" ? 2 : 1, maxDepth: scenario === "bounded" ? 0 : 1, maxResults: 1,
-      };
-      let sealArguments = {};
-      if (coverage && scenario === "seal-match") {
-        const observed = await client.callTool({ name: "semctx_control_traversal", arguments: coordinates });
-        const content = observed.structuredContent as { freshness?: { seal?: { sealHash?: string } } } | undefined;
-        const hash = content?.freshness?.seal?.sealHash;
-        assert.ok(hash);
-        sealArguments = { sourceSeal: hash, indexSeal: hash };
-      }
-      const response = await client.callTool({ name: tool, arguments: {
-        ...coordinates, ...sealArguments,
-        ...(coverage && scenario?.includes("seal-mismatch") ? { sourceSeal: `sha256:${"0".repeat(64)}` } : {}),
-        ...(coverage && scenario === "invalid-seal" ? { indexSeal: "invalid" } : {}),
-      } });
-      if (binary !== undefined && ["proof-drift", "untracked-proof"].includes(scenario ?? "")) {
-        assert.equal(response.isError, true);
-        assert.equal(response.structuredContent, undefined);
-      }
-      console.log(JSON.stringify(response).replaceAll(directory, "<fixture-root>"));
+  if (surface === "cli") {
+    assert.equal(Bun.version, "1.4.3");
+    assert.ok(binary);
+    assert.ok(scenario && ["lower", "lift", "bounded", "stale", "untracked-proof", "proof-drift", "tampered-index"].includes(scenario));
+    const windows = process.platform === "win32";
+    const nativePath = windows ? dirname(git) : join(scratch, "git-only");
+    if (!windows) {
+      mkdirSync(nativePath);
+      symlinkSync(realpathSync.native(git), join(nativePath, "git"));
     }
-  } finally { await client.close(); }
+    const search = { PATH: nativePath, cwd: directory };
+    assert.ok(Bun.which("git", search));
+    assert.equal(Bun.which("bun", search), null);
+    assert.equal(Bun.which("node", search), null);
+    const originalPath = Object.entries(fixtureEnvironment).find(([name]) => name.toUpperCase() === "PATH")?.[1];
+    const env = {
+      ...Object.fromEntries(Object.entries(fixtureEnvironment).filter(([name]) => name.toUpperCase() !== "PATH")),
+      ...gitConfiguration, NO_COLOR: "1", BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0",
+    };
+    const state = () => [snapshot(directory), readFileSync(join(directory, ".git/index")).toString("base64")];
+    const compare = (arguments_: string[], code: number, outsideScope = false) => {
+      const args = ["control", "traversal", ...arguments_];
+      const saved = state();
+      const invoke = (command: string[], childPath?: string) =>
+        Bun.spawnSync([...command, ...args], { cwd: directory, stdout: "pipe", stderr: "pipe",
+          env: { ...env, PATH: childPath ?? originalPath } });
+      const original = outsideScope ? undefined : invoke([process.execPath, "--preload", clock, cli]);
+      if (original !== undefined) {
+        assert.equal(original.exitCode, code, original.stderr.toString());
+        assert.deepEqual(state(), saved);
+      }
+      const port = invoke([binary], nativePath);
+      if (original === undefined) {
+        assert.equal(port.exitCode, 2, port.stderr.toString());
+        assert.equal(port.stdout.length, 0);
+        assert.equal(port.stderr.toString(), "semctx: command or repository outside native preview scope\n");
+      } else {
+        assert.equal(port.exitCode, code, port.stderr.toString());
+        assert.deepEqual(port.stdout, original.stdout);
+        assert.deepEqual(port.stderr, original.stderr);
+      }
+      assert.deepEqual(state(), saved);
+      return port.stdout.toString();
+    };
+    const lift = scenario === "lift";
+    const flags = [lift ? "semantic:goal.fixture.low" : "semantic:goal.fixture.high",
+      "--direction", lift ? "lift" : "lower", "--to", lift ? "2" : "1",
+      "--max-depth", scenario === "bounded" ? "0" : "1", "--max-results", "1"];
+    const outsideScope = ["untracked-proof", "proof-drift", "tampered-index"].includes(scenario);
+    const text = compare(flags, 0, outsideScope);
+    const serialized = compare([...flags, "--json"], 0, outsideScope);
+    if (!outsideScope) {
+      const expectedStatus = scenario === "stale" ? "refused" : scenario === "bounded" ? "budget_exhausted" : "success";
+      const report = JSON.parse(serialized);
+      assert.equal(report.terminalStatus, expectedStatus);
+      assert.equal(text, `${expectedStatus}: ${expectedStatus === "success" ? 1 : 0} path(s)\n`);
+      if (scenario === "stale") {
+        assert.deepEqual(report.reasonCodes, ["INDEX_STALE"]);
+        assert.equal(report.payload, null);
+      }
+      compare([], 1);
+      compare(["unqualified", "--json"], 1);
+      compare(["semantic:goal.fixture.high", "--direction=sideways", "--json"], 1);
+      compare(["semantic:goal.fixture.high", "--to=7", "--json"], 1);
+    }
+    console.log(`control traversal CLI: ${scenario}`);
+  } else {
+    const mode = era === "modern" ? { pin: "2026-07-28" as const } : "legacy" as const;
+    const client = new Client({ name: "semctx-control-traversal-witness", version: "0.1.0" },
+      { versionNegotiation: { mode, probe: { timeoutMs: 10_000 } } });
+    try {
+      await client.connect(new StdioClientTransport({
+        command: binary ?? process.execPath,
+        args: binary === undefined ? [join(import.meta.dir, "../src/index.ts")] : ["--semctx-mcp-native-preview"],
+        cwd: directory, stderr: "pipe", env: { ...environment, SEMCTX_ROOT: directory },
+      }));
+      if (scenario === "catalogue") {
+        console.log(JSON.stringify((await client.listTools()).tools.filter(({ name }) => name === tool)));
+      } else {
+        const coordinates = {
+          repositoryRoot: directory, sourceId: scenario === "lift" ? "semantic:goal.fixture.low" : "semantic:goal.fixture.high",
+          direction: scenario === "lift" ? "lift" : "lower",
+          targetLevel: scenario === "seal-mismatch-outside-hop" ? 0 : scenario === "lift" ? 2 : 1, maxDepth: scenario === "bounded" ? 0 : 1, maxResults: 1,
+        };
+        let sealArguments = {};
+        if (coverage && scenario === "seal-match") {
+          const observed = await client.callTool({ name: "semctx_control_traversal", arguments: coordinates });
+          const content = observed.structuredContent as { freshness?: { seal?: { sealHash?: string } } } | undefined;
+          const hash = content?.freshness?.seal?.sealHash;
+          assert.ok(hash);
+          sealArguments = { sourceSeal: hash, indexSeal: hash };
+        }
+        const response = await client.callTool({ name: tool, arguments: {
+          ...coordinates, ...sealArguments,
+          ...(coverage && scenario?.includes("seal-mismatch") ? { sourceSeal: `sha256:${"0".repeat(64)}` } : {}),
+          ...(coverage && scenario === "invalid-seal" ? { indexSeal: "invalid" } : {}),
+        } });
+        if (binary !== undefined && ["proof-drift", "untracked-proof"].includes(scenario ?? "")) {
+          assert.equal(response.isError, true);
+          assert.equal(response.structuredContent, undefined);
+        }
+        console.log(JSON.stringify(response).replaceAll(directory, "<fixture-root>"));
+      }
+    } finally { await client.close(); }
+  }
   assert.deepEqual(snapshot(directory), before);
 } finally { rmSync(scratch, { recursive: true, force: true }); }

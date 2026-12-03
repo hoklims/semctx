@@ -348,6 +348,16 @@ try {
       join(payload, "semctx-mcp"), join(installed, ".bin", "semctx-mcp"), root, ps!, mkfifo!,
     ], root, env);
   }
+  if (replay && !process.env.SEMCTX_CHINOOK_FIXTURE && !process.env.SEMCTX_STYLEGUIDE_FIXTURE) {
+    for (const scenario of ["lower", "lift", "bounded", "stale", "untracked-proof", "proof-drift", "tampered-index"]) {
+      const traversal = Bun.spawnSync([
+        process.execPath, join(source, "packages/mcp-server/test/control-traversal-witness.ts"),
+        "legacy", scenario, "cli",
+      ], { cwd: source, env: { ...environment, SEMCTX_CONTROL_TRAVERSAL_NATIVE: join(payload, executableName("semctx")) },
+        stdin: "ignore", stdout: "inherit", stderr: "inherit", timeout: 90_000 });
+      assert.equal(traversal.exitCode, 0, `offline-installed control traversal parity: ${scenario}`);
+    }
+  }
   if (replay && windows) {
     const sql = Bun.spawnSync([
       process.execPath, join(source, "rust/app/tests/index-record-witness.ts"),
