@@ -124,15 +124,19 @@ try {
     $installed = Join-Path $consumer.FullName 'node_modules/semctx-native-preview-win32-x64'
     $proof = Join-Path $scratch 'proof'
     $expectedPackage = New-Item -ItemType Directory -Path (Join-Path $scratch 'expected-package')
-    $lockManifest = Get-Content -Raw (Join-Path $consumer.FullName 'package-lock.json') | ConvertFrom-Json
-    $platform = $lockManifest.packages.'node_modules/semctx-native-preview-win32-x64'
-    if ($platform.resolved -cnotmatch '^file:(semctx-native-preview-win32-x64-[0-9A-Za-z.+-]+\.tgz)$') {
+    $lockManifest = Get-Content -Raw -LiteralPath (Join-Path $consumer.FullName 'package-lock.json') | ConvertFrom-Json -AsHashtable
+    if ($lockManifest -isnot [System.Collections.IDictionary] -or $lockManifest['packages'] -isnot [System.Collections.IDictionary]) {
+        throw 'Expected a package inventory in the lock'
+    }
+    $platform = $lockManifest['packages']['node_modules/semctx-native-preview-win32-x64']
+    if ($platform -isnot [System.Collections.IDictionary] -or $platform['resolved'] -isnot [string] -or
+        $platform['resolved'] -cnotmatch '^file:(semctx-native-preview-win32-x64-[0-9A-Za-z.+-]+\.tgz)$') {
         throw 'Expected a local Windows platform archive in the lock'
     }
     $archive = Join-Path $consumer.FullName $Matches[1]
     Invoke-IsolatedTool (Join-Path $systemBin 'tar.exe') @('-xzf', $archive, '-C', $expectedPackage.FullName, 'package/semctx-mcp.exe') $scratch 'Windows preview payload extraction failed'
-    $expectedHash = (Get-FileHash (Join-Path $expectedPackage.FullName 'package/semctx-mcp.exe') -Algorithm SHA256).Hash
-    $installedHash = (Get-FileHash (Join-Path $installed 'semctx-mcp.exe') -Algorithm SHA256).Hash
+    $expectedHash = (Get-FileHash -LiteralPath (Join-Path $expectedPackage.FullName 'package/semctx-mcp.exe') -Algorithm SHA256).Hash
+    $installedHash = (Get-FileHash -LiteralPath (Join-Path $installed 'semctx-mcp.exe') -Algorithm SHA256).Hash
     if ($installedHash -cne $expectedHash) { throw 'Installed Windows MCP differs from the locked archive' }
     $witnessArguments = @(
         '-I', (Join-Path $Inputs 'witness.py'),
