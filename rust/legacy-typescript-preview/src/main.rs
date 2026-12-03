@@ -11,6 +11,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 from_head: flag == "--dirty-head",
             },
         ),
+        #[cfg(feature = "typescript-python-observation-witness")]
+        [flag, root, timestamp] if flag == "--typescript-python-v2-observation" => (
+            root,
+            Request::TypeScriptPythonV2At(timestamp.to_str().ok_or("invalid capture time")?),
+        ),
         [flag, root] if flag == "--captured-evaluation" => (root, Request::CapturedEvaluation),
         [root, timestamp] => (root, Request::SnapshotAt(timestamp.to_str().ok_or("invalid capture time")?)),
         [flag,root,timestamp] if flag == "--publication-rows" => (root, Request::PublicationAt(timestamp.to_str().ok_or("invalid capture time")?)),

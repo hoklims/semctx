@@ -163,6 +163,8 @@ pub enum Request<'a> {
     OrdinaryFirstRecordAt(&'a str),
     #[cfg(unix)]
     OrdinaryFirstMigrationAt(&'a str),
+    #[cfg(all(unix, feature = "typescript-python-observation-witness"))]
+    TypeScriptPythonV2At(&'a str),
     CompilerSystemAt(&'a str),
     CapturedEvaluation,
 }
@@ -192,6 +194,8 @@ pub fn observe(
         Request::OrdinaryPublicationAt(time)
         | Request::OrdinaryFirstRecordAt(time)
         | Request::OrdinaryFirstMigrationAt(time) => (time, false, false, true),
+        #[cfg(all(unix, feature = "typescript-python-observation-witness"))]
+        Request::TypeScriptPythonV2At(time) => (time, false, false, true),
         Request::CompilerSystemAt(time) => (time, true, false, false),
         Request::CapturedEvaluation => ("", false, true, false),
     };
@@ -209,6 +213,12 @@ pub fn observe(
         )?,
         #[cfg(unix)]
         Request::OrdinaryFirstMigrationAt(_) => captured_migration_input(root, timestamp)?,
+        #[cfg(all(unix, feature = "typescript-python-observation-witness"))]
+        Request::TypeScriptPythonV2At(_) => capture::observe_typescript_python_v2(
+            root,
+            timestamp,
+            include_bytes!(concat!(env!("OUT_DIR"), "/sdk.json")),
+        )?,
         _ => captured_input(root, timestamp)?,
     };
     #[cfg(unix)]
@@ -275,6 +285,10 @@ pub fn observe(
         ctx.globals().set("hostBuiltinModules",include_str!("../assets/builtin-modules.json"))?;
         ctx.globals().set("hostSha", Function::new(ctx.clone(), |text: String| format!("{:x}", Sha256::digest(text.as_bytes())))?)?;
         ctx.eval::<(), _>("globalThis.module = { exports: {} }; globalThis.fixtureInput = JSON.parse(fixtureText); globalThis.process = new Proxy({ platform: hostPlatform, nextTick: undefined, env: new Proxy({}, { get(_target, key) { if (key === \"LOG\") { traceHost(\"process.env.LOG absent\"); return undefined; } return refuseHost(\"process.env.\" + String(key)); } }) }, { get(target,key) { if (Object.hasOwn(target,key)) return target[key]; return refuseHost('process.'+String(key)); } }); globalThis.Bun = new Proxy({ Glob: class { constructor(pattern) { this.pattern=pattern; if (!['**/*.test.ts','**/*.spec.ts','test/**/*.ts'].includes(pattern)) refuseHost('Bun.Glob for '+pattern); } match(path) { if (this.pattern === 'test/**/*.ts') return path.startsWith('test/') && path.endsWith('.ts'); return path.endsWith(this.pattern.slice(4)); } } }, { get(target,key) { if (Object.hasOwn(target,key)) return target[key]; return refuseHost('Bun.'+String(key)); } });")?;
+        #[cfg(all(unix, feature = "typescript-python-observation-witness"))]
+        if matches!(request, Request::TypeScriptPythonV2At(_)) {
+            ctx.eval::<(), _>(include_bytes!("../assets/typescript-python-globs.js").as_slice())?;
+        }
         if let Err(error) = ctx.eval::<(), _>(include_bytes!("../assets/globals.js").as_slice()) {
             eprintln!("{:?}", ctx.catch()); return Err(error);
         }

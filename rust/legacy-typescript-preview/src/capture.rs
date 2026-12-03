@@ -374,6 +374,23 @@ fn check_config(config: &str) -> io::Result<()> {
     )
 }
 
+#[cfg(all(unix, feature = "typescript-python-observation-witness"))]
+fn check_typescript_python_v2_config(config: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let mut expected: Value = serde_json::from_str(include_str!(
+        "../../../packages/core/src/config-defaults-v1.json"
+    ))?;
+    expected["version"] = json!(2);
+    expected["selectionMode"] = json!("globs-v1");
+    expected["docsDirs"] = json!([]);
+    expected["include"] = json!(["src/*.ts", "**/*.py"]);
+    expected["languages"] = json!({"typescript":"on","python":"on","markdown":"off","sql":"off"});
+    require(
+        serde_json::from_str::<Value>(config)? == expected,
+        "Semctx config outside the observed TypeScript and Python v2 profile",
+    )?;
+    Ok(())
+}
+
 #[cfg(unix)]
 fn json_token_bytes(source: &str) -> impl Iterator<Item = u8> + '_ {
     let mut quoted = false;
@@ -451,6 +468,12 @@ fn check_inputs(
     config: &str,
 ) -> Result<bool, Box<dyn std::error::Error>> {
     check_config(config)?;
+    check_repository_inputs(files)
+}
+
+fn check_repository_inputs(
+    files: &BTreeMap<String, CapturedFile>,
+) -> Result<bool, Box<dyn std::error::Error>> {
     if let Some(attributes) = files.get(".gitattributes") {
         require(
             attributes.as_bytes() == b"* text=auto eol=lf\n",
@@ -703,6 +726,8 @@ pub(crate) enum CaptureVersion {
     Clean,
     #[cfg(unix)]
     CleanOneMigration,
+    #[cfg(all(unix, feature = "typescript-python-observation-witness"))]
+    CleanTypeScriptPythonV2,
     #[cfg(all(unix, feature = "dirty-worktree-witness"))]
     DirtyWorktree,
     #[cfg(all(unix, feature = "dirty-worktree-witness"))]
@@ -818,6 +843,21 @@ pub(crate) fn observe_one_migration(
     )
 }
 
+#[cfg(all(unix, feature = "typescript-python-observation-witness"))]
+pub(crate) fn observe_typescript_python_v2(
+    root: &Path,
+    captured_at: &str,
+    sdk_json: &[u8],
+) -> Result<Value, Box<dyn std::error::Error>> {
+    observe_inputs(
+        root,
+        captured_at,
+        sdk_json,
+        CaptureVersion::CleanTypeScriptPythonV2,
+        |_, _| (),
+    )
+}
+
 fn observe_inputs(
     root: &Path,
     captured_at: &str,
@@ -849,11 +889,18 @@ fn observe_inputs(
     let admit_migration = matches!(version, CaptureVersion::CleanOneMigration);
     #[cfg(not(unix))]
     let admit_migration = false;
+    #[cfg(all(unix, feature = "typescript-python-observation-witness"))]
+    let admit_python = matches!(version, CaptureVersion::CleanTypeScriptPythonV2);
+    #[cfg(not(all(unix, feature = "typescript-python-observation-witness")))]
+    let admit_python = false;
     require(
         (!admit_migration || tracked.keys().filter(|path| path.ends_with(".sql")).count() == 1)
-            && tracked
-                .keys()
-                .all(|path| permits_input(path) || (admit_migration && path.ends_with(".sql")))
+            && (!admit_python || tracked.keys().filter(|path| path.ends_with(".py")).count() == 1)
+            && tracked.keys().all(|path| {
+                permits_input(path)
+                    || (admit_migration && path.ends_with(".sql"))
+                    || (admit_python && path.ends_with(".py"))
+            })
             && tracked.values().all(|blob| blob.mode == "100644")
             && tracked
                 .keys()
@@ -902,6 +949,10 @@ fn observe_inputs(
             CaptureVersion::CleanOneMigration => {
                 return Err(format!("worktree bytes differ from Git blob: {path}").into());
             }
+            #[cfg(all(unix, feature = "typescript-python-observation-witness"))]
+            CaptureVersion::CleanTypeScriptPythonV2 => {
+                return Err(format!("worktree bytes differ from Git blob: {path}").into());
+            }
             #[cfg(all(unix, feature = "dirty-worktree-witness"))]
             CaptureVersion::DirtyWorktree | CaptureVersion::DirtyHead => {
                 require(dirty.is_none(), "expected exactly one modified source")?;
@@ -918,10 +969,16 @@ fn observe_inputs(
         "fixture volume case behaviour differs from observed legacy runtime",
     )?;
     let config = String::from_utf8(read(&workspace, "config.json")?)?;
-    require(
-        serde_json::from_str::<Value>(&config)?["version"] == 1,
-        "expected legacy Semctx v1 config",
-    )?;
+    if !admit_python {
+        require(
+            serde_json::from_str::<Value>(&config)?["version"] == 1,
+            "expected legacy Semctx v1 config",
+        )?;
+    }
+    #[cfg(all(unix, feature = "typescript-python-observation-witness"))]
+    if admit_python {
+        check_typescript_python_v2_config(&config)?;
+    }
     require(
         index()? == tracked
             && String::from_utf8(git(root, &["rev-parse", "HEAD"])?)?.trim_end() == head,
@@ -957,7 +1014,11 @@ fn observe_inputs(
                 .insert(path, CapturedFile::Text(String::from_utf8(old)?));
         }
     }
-    let inert_build_manifest = check_inputs(&capture.files, &config)?;
+    let inert_build_manifest = if admit_python {
+        check_repository_inputs(&capture.files)?
+    } else {
+        check_inputs(&capture.files, &config)?
+    };
     retain(&capture, &config);
     let mut files = Vec::new();
     let mut other = BTreeMap::new();
