@@ -1,4 +1,6 @@
-use rustix::fs::{AtFlags, FileType, Mode, OFlags, Stat, fstat, linkat, openat, statat, unlinkat};
+use rustix::fs::{
+    AtFlags, FileType, Mode, OFlags, Stat, fstat, linkat, openat, renameat, statat, unlinkat,
+};
 use rustix::io::Errno;
 use std::{fs::File, io::Write, os::fd::OwnedFd};
 
@@ -22,16 +24,26 @@ pub enum Published {
 const STORE: &str = "records.json";
 const LOCK: &str = "records.json.lock";
 
-pub fn publish_first(
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Destination {
+    Absent,
+    Replace,
+}
+
+pub(super) fn publish(
     directory: &OwnedFd,
     record: &[u8],
     lock_record: &[u8],
-    still_absent: impl FnOnce() -> bool,
+    destination: Destination,
+    mut revalidate: impl FnMut() -> bool,
 ) -> Result<Published, Failure> {
     let mut lock = OwnedEntry::create(directory, LOCK.to_owned(), Failure::Locked)?;
     let staged = (|| {
         lock.file.write_all(lock_record).map_err(|_| Failure::Io)?;
-        require_store_absent(directory)?;
+        match destination {
+            Destination::Absent => require_store_absent(directory)?,
+            Destination::Replace => require_replacement(directory, revalidate())?,
+        }
         let nonce = getrandom::u64().map_err(|_| Failure::Io)?;
         OwnedEntry::create(
             directory,
@@ -46,28 +58,41 @@ pub fn publish_first(
                 stage.file.sync_all().map_err(|_| Failure::Io)?;
                 let lock_before = fstat(&lock.file).map_err(|_| Failure::Io)?;
                 let stage_before = fstat(&stage.file).map_err(|_| Failure::Io)?;
-                let current = still_absent();
-                require_store_absent(directory)?;
+                let current = revalidate();
+                match destination {
+                    Destination::Absent => require_store_absent(directory)?,
+                    Destination::Replace => require_replacement(directory, current)?,
+                }
                 if !current
                     || !lock.still_matches(&lock_before)?
                     || !stage.still_matches(&stage_before)?
                 {
                     return Err(Failure::Conflict);
                 }
-                linkat(directory, &stage.name, directory, STORE, AtFlags::empty()).map_err(
-                    |error| {
-                        if error == Errno::EXIST {
-                            require_store_absent(directory)
-                                .err()
-                                .unwrap_or(Failure::Conflict)
-                        } else {
-                            Failure::Io
-                        }
-                    },
-                )?;
+                match destination {
+                    Destination::Absent => {
+                        linkat(directory, &stage.name, directory, STORE, AtFlags::empty()).map_err(
+                            |error| {
+                                if error == Errno::EXIST {
+                                    require_store_absent(directory)
+                                        .err()
+                                        .unwrap_or(Failure::Conflict)
+                                } else {
+                                    Failure::Io
+                                }
+                            },
+                        )?
+                    }
+                    Destination::Replace => renameat(directory, &stage.name, directory, STORE)
+                        .map_err(|_| Failure::Io)?,
+                }
                 Ok(Published::Clean)
             })();
-            let cleanup = stage.remove();
+            let cleanup = if destination == Destination::Replace && publication.is_ok() {
+                Ok(())
+            } else {
+                stage.remove()
+            };
             if cleanup.is_err() {
                 return finish(publication, cleanup);
             }
@@ -76,6 +101,14 @@ pub fn publish_first(
         Err(error) => Err(error),
     };
     finish(result, lock.remove())
+}
+
+fn require_replacement(directory: &OwnedFd, revalidated: bool) -> Result<(), Failure> {
+    match entry(directory, STORE)?.map(|stat| FileType::from_raw_mode(stat.st_mode)) {
+        Some(FileType::Symlink) => Err(Failure::StoreLinked),
+        Some(FileType::RegularFile) if revalidated => Ok(()),
+        _ => Err(Failure::Conflict),
+    }
 }
 
 fn require_store_absent(directory: &OwnedFd) -> Result<(), Failure> {
@@ -189,7 +222,7 @@ mod tests {
     fn rejects_a_store_symlink_added_by_the_final_callback() {
         let root = tempfile::tempdir().unwrap();
         let held = directory(root.path());
-        let published = publish_first(&held, b"record", b"owner\n", || {
+        let published = publish(&held, b"record", b"owner\n", Destination::Absent, || {
             std::os::unix::fs::symlink("missing-target", root.path().join(STORE)).unwrap();
             false
         });
@@ -207,7 +240,7 @@ mod tests {
             let root = tempfile::tempdir().unwrap();
             let held = directory(root.path());
             let displaced = root.path().join("displaced");
-            let published = publish_first(&held, b"record", b"owner\n", || {
+            let published = publish(&held, b"record", b"owner\n", Destination::Absent, || {
                 let name = if replace_lock {
                     root.path().join(LOCK)
                 } else {
@@ -234,7 +267,7 @@ mod tests {
     fn refuses_in_place_stage_drift_before_linking() {
         let root = tempfile::tempdir().unwrap();
         let held = directory(root.path());
-        let published = publish_first(&held, b"record", b"owner\n", || {
+        let published = publish(&held, b"record", b"owner\n", Destination::Absent, || {
             let stage = fs::read_dir(root.path())
                 .unwrap()
                 .flatten()
@@ -264,9 +297,9 @@ mod tests {
     fn held_lock_serializes_cooperating_first_publishers() {
         let root = tempfile::tempdir().unwrap();
         let held = directory(root.path());
-        let published = publish_first(&held, b"record", b"owner\n", || {
+        let published = publish(&held, b"record", b"owner\n", Destination::Absent, || {
             assert_eq!(
-                publish_first(&held, b"rival", b"owner\n", || true),
+                publish(&held, b"rival", b"owner\n", Destination::Absent, || true),
                 Err(Failure::Locked)
             );
             true
@@ -277,10 +310,58 @@ mod tests {
     }
 
     #[test]
+    fn replacement_serializes_live_and_delayed_cooperating_writers() {
+        let root = tempfile::tempdir().unwrap();
+        let held = directory(root.path());
+        let store = root.path().join(STORE);
+        fs::write(&store, b"before").unwrap();
+        let initial = || fs::read(&store).unwrap() == b"before";
+        let mut checks = 0;
+        let result = publish(&held, b"winner", b"owner\n", Destination::Replace, || {
+            checks += 1;
+            if checks == 2 {
+                assert_eq!(
+                    publish(&held, b"rival", b"rival\n", Destination::Replace, initial),
+                    Err(Failure::Locked)
+                );
+            }
+            initial()
+        });
+        assert_eq!(checks, 2);
+        assert_eq!(result, Ok(Published::Clean));
+        assert_eq!(
+            publish(&held, b"rival", b"rival\n", Destination::Replace, initial),
+            Err(Failure::Conflict)
+        );
+        assert_eq!(fs::read(store).unwrap(), b"winner");
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn replacement_refuses_late_store_drift_without_publishing() {
+        let root = tempfile::tempdir().unwrap();
+        let held = directory(root.path());
+        let store = root.path().join(STORE);
+        fs::write(&store, b"before").unwrap();
+        let mut checks = 0;
+        let result = publish(&held, b"append", b"owner\n", Destination::Replace, || {
+            checks += 1;
+            if checks == 2 {
+                fs::write(&store, b"external drift").unwrap();
+            }
+            fs::read(&store).unwrap() == b"before"
+        });
+        assert_eq!(checks, 2);
+        assert_eq!(result, Err(Failure::Conflict));
+        assert_eq!(fs::read(store).unwrap(), b"external drift");
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
+    }
+
+    #[test]
     fn a_late_incumbent_cannot_be_replaced_after_revalidation() {
         let root = tempfile::tempdir().unwrap();
         let held = directory(root.path());
-        let published = publish_first(&held, b"record", b"owner\n", || {
+        let published = publish(&held, b"record", b"owner\n", Destination::Absent, || {
             fs::write(root.path().join(STORE), b"incumbent").unwrap();
             true
         });

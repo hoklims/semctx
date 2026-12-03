@@ -220,9 +220,18 @@ fn read_anchored_records(
     root: &Path,
     cwd: Option<&OwnedFd>,
 ) -> Result<Vec<Value>, StoreError> {
+    read_anchored_store(anchor, root, cwd).map(|(records, _)| records)
+}
+
+#[cfg(unix)]
+fn read_anchored_store(
+    anchor: &StoreAnchor,
+    root: &Path,
+    cwd: Option<&OwnedFd>,
+) -> Result<(Vec<Value>, Vec<u8>), StoreError> {
     let Some(opened) = anchor.entry else {
         anchor.require_current(root, cwd, None)?;
-        return Ok(Vec::new());
+        return Ok((Vec::new(), Vec::new()));
     };
     let path = root.join(".semctx/feedback/records.json");
     let file = openat(anchor.parent()?, "records.json", FILE, Mode::empty())
@@ -243,7 +252,7 @@ fn read_anchored_records(
         return Err(StoreError::Unsupported);
     }
     anchor.require_current(root, cwd, Some(&file))?;
-    decode_records(&bytes, &path)
+    Ok((decode_records(&bytes, &path)?, bytes))
 }
 
 #[cfg(windows)]

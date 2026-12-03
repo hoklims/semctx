@@ -5,7 +5,7 @@ mod first_publication;
 
 use super::{
     FILE, File, FileType, Mode, Outcome, Path, StoreAnchor, StoreError, fstat,
-    open_nofollow_directory_chain, openat, read_anchored_records, same_snapshot,
+    open_nofollow_directory_chain, openat, read_anchored_store, same_snapshot,
 };
 use first_model::{Answer, Refusal, first_record};
 use first_publication::{Failure, Published};
@@ -98,49 +98,71 @@ fn run_at(args: &ParsedArgs<'_>, now: OffsetDateTime) -> Option<Outcome> {
         }
         Err(_) => return None,
     };
-    if anchor.entry.is_some() {
-        let records = read_anchored_records(&anchor, &root, root_anchors.last()).ok()?;
-        let existing = records
-            .into_iter()
-            .find(|existing| existing["recordId"] == record["recordId"])?;
-        if ["outcome", "reason", "note"]
-            .into_iter()
-            .all(|field| existing.get(field) == record.get(field))
+    let (mut records, raw) = read_anchored_store(&anchor, &root, root_anchors.last()).ok()?;
+    let incumbent = if anchor.entry.is_some() {
+        if let Some(existing) = records
+            .iter()
+            .find(|existing| existing["recordId"] == record["recordId"])
         {
-            return Some(Outcome::success(format!(
-                "{:#}",
-                json!({"status": "unchanged", "record": existing})
-            )));
+            if ["outcome", "reason", "note"]
+                .into_iter()
+                .all(|field| existing.get(field) == record.get(field))
+            {
+                return Some(Outcome::success(format!(
+                    "{:#}",
+                    json!({"status": "unchanged", "record": existing})
+                )));
+            }
+            let existing_id = existing["recordId"].as_str()?;
+            return Some(Outcome {
+                stdout: None,
+                stderr: Some(format!(
+                    "{} feedback for finding {index} already has a different answer; use 'feedback update {existing_id}' to change it",
+                    super::paint("ERROR", 31, super::color_enabled())
+                )),
+                code: 3,
+            });
         }
-        let existing_id = existing["recordId"].as_str()?;
-        return Some(Outcome {
-            stdout: None,
-            stderr: Some(format!(
-                "{} feedback for finding {index} already has a different answer; use 'feedback update {existing_id}' to change it",
-                super::paint("ERROR", 31, super::color_enabled())
-            )),
-            code: 3,
-        });
-    }
-    if anchor.directories.len() != root_anchors.len() + 2 {
-        return None;
-    }
-    anchor
-        .require_current(&root, root_anchors.last(), None)
-        .ok()?;
+        let canonical = format!("{:#}\n", json!({"schemaVersion": 1, "records": records}));
+        if raw != canonical.as_bytes() || anchor.entry.as_ref()?.st_nlink != 1 {
+            return None;
+        }
+        Some(raw)
+    } else {
+        if anchor.directories.len() != root_anchors.len() + 2 {
+            return None;
+        }
+        None
+    };
     let lock = format!(
         "{}\n",
         json!({"schemaVersion": 1, "pid": std::process::id(), "startedAt": record["recordedAt"]})
     );
-    let payload = format!("{:#}\n", json!({"schemaVersion": 1, "records": [record]}));
+    records.push(record.clone());
+    let payload = format!("{:#}\n", json!({"schemaVersion": 1, "records": records}));
+    if payload.len() as u64 > super::MAX_STORE_BYTES {
+        return None;
+    }
     let success = || format!("{:#}", json!({"status": "recorded", "record": record}));
     let directory = anchor.parent().ok()?;
-    let publish =
-        first_publication::publish_first(directory, payload.as_bytes(), lock.as_bytes(), || {
-            anchor
+    let destination = if incumbent.is_some() {
+        first_publication::Destination::Replace
+    } else {
+        first_publication::Destination::Absent
+    };
+    let publish = first_publication::publish(
+        directory,
+        payload.as_bytes(),
+        lock.as_bytes(),
+        destination,
+        || match &incumbent {
+            Some(expected) => read_anchored_store(&anchor, &root, root_anchors.last())
+                .is_ok_and(|(_, bytes)| bytes == *expected),
+            None => anchor
                 .require_current(&root, root_anchors.last(), None)
-                .is_ok()
-        });
+                .is_ok(),
+        },
+    );
     let outcome = match publish {
         Ok(Published::Clean) => Outcome::success(success()),
         Ok(Published::CleanupIncomplete(Failure::CleanupUnlink { name, error }))

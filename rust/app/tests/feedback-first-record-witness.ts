@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -23,7 +23,7 @@ const flags = ["feedback", "record", "--report", "verify.json", "--finding", "0"
 const preview = "--unix-feedback-record-preview";
 
 function run(command: string[], cwd: string, args = flags) {
-  const result = Bun.spawnSync([...command, ...args], { cwd, stdout: "pipe", stderr: "pipe",
+  const result = Bun.spawnSync(["/bin/sh", "-c", 'umask 002; exec "$@"', "sh", ...command, ...args], { cwd, stdout: "pipe", stderr: "pipe",
     env: { PATH: bin, HOME: profile, NO_COLOR: "1", BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0" },
     stdin: "ignore", timeout: 30_000 });
   return { code: result.exitCode, out: result.stdout.toString(), err: result.stderr.toString() };
@@ -95,10 +95,6 @@ try {
     compareExisting(flags, 0);
     compareExisting(conflicting, 3);
   }
-  writeFileSync(join(nativeRoot, "verify.json"), JSON.stringify({
-    ...payload, findings: [{ ...payload.findings[0], message: "DIFFERENT SYNTHETIC INPUT" }],
-  }));
-  refused(nativeRoot, [...flags, preview]);
   const locked = fixture("protected lock");
   const lock = join(locked, store + ".lock");
   writeFileSync(lock, '{"schemaVersion":1,"pid":999999,"startedAt":"2026-04-04T07:15:00.123Z"}\n');
@@ -110,6 +106,44 @@ try {
     assert.deepEqual(run([native], root, [...args, preview]), expected);
     assert.deepEqual(snapshot(root), before);
   };
+  const nextReport = JSON.stringify({
+    ...payload, findings: [{ ...payload.findings[0], message: "DIFFERENT SYNTHETIC INPUT" }],
+  });
+  const seed = readFileSync(join(nativeRoot, store));
+  for (const root of [nativeRoot, bunRoot]) {
+    writeFileSync(join(root, "verify.json"), nextReport);
+    writeFileSync(join(root, store), seed);
+    chmodSync(join(root, store), 0o600);
+  }
+  compareRefusal(nativeRoot, flags, "feedback writer lock exists");
+  rmSync(join(nativeRoot, store + ".lock"));
+  const appendBefore = snapshot(nativeRoot).filter(([name]) => name !== store);
+  const referenceAppend = run(reference, bunRoot);
+  const appendStarted = Date.now();
+  const nativeAppend = run([native], nativeRoot, [...flags, preview]);
+  const appendEnded = Date.now();
+  assert.equal(referenceAppend.code, 0, referenceAppend.err);
+  assert.equal(nativeAppend.code, 0, nativeAppend.err);
+  const referenceTime = JSON.parse(referenceAppend.out).record.recordedAt;
+  const nativeTime = JSON.parse(nativeAppend.out).record.recordedAt;
+  assert(Date.parse(nativeTime) >= appendStarted && Date.parse(nativeTime) <= appendEnded);
+  assert.equal(nativeAppend.out.replaceAll(nativeTime, referenceTime), referenceAppend.out);
+  assert.equal(nativeAppend.err, referenceAppend.err);
+  assert.equal(readFileSync(join(nativeRoot, store), "utf8").replaceAll(nativeTime, referenceTime), readFileSync(join(bunRoot, store), "utf8"));
+  assert.deepEqual(JSON.parse(readFileSync(join(nativeRoot, store), "utf8")).records, [firstRecord, JSON.parse(nativeAppend.out).record]);
+  for (const root of [nativeRoot, bunRoot]) {
+    assert.equal(statSync(join(root, store)).mode & 0o777, 0o664);
+    assert.deepEqual(snapshot(root).filter(([name]) => name !== store), appendBefore);
+  }
+  const noncanonical = fixture("noncanonical existing registry");
+  writeFileSync(join(noncanonical, "verify.json"), nextReport);
+  writeFileSync(join(noncanonical, store), JSON.stringify(JSON.parse(seed.toString())));
+  refused(noncanonical, [...flags, preview]);
+  const hardlinked = fixture("hardlinked existing registry");
+  writeFileSync(join(hardlinked, "verify.json"), nextReport);
+  writeFileSync(join(hardlinked, "seed.json"), seed);
+  linkSync(join(hardlinked, "seed.json"), join(hardlinked, store));
+  refused(hardlinked, [...flags, preview]);
   compareRefusal(locked, flags, "feedback writer lock exists");
   const absent = fixture("outside preview");
   const missing = [...flags];
@@ -123,7 +157,7 @@ try {
   symlinkSync("missing.json", join(absent, store));
   compareRefusal(absent, flags, "feedback store file must not be a symlink");
   assert.deepEqual(snapshot(profile), []);
-  console.log("feedback first-record: Bun and native stdout/store parity, empty PATH, retained lock and no-write refusals");
+  console.log("feedback first record and append: Bun and native output, registry, permissions and refusals under empty PATH");
 } finally {
   rmSync(scratch, { recursive: true, force: true });
 }
