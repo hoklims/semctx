@@ -9,7 +9,7 @@ use rustix::io::Errno;
 use semctx_config_projection::{ConfigProjection, ConfigVersion, project_config};
 use serde_json::{Value, json};
 
-use crate::context_artifacts::publish_absent;
+use crate::context_artifacts::{publish_absent, publish_absent_if};
 use crate::index_read::{color_enabled, paint};
 
 const DIRECTORY: OFlags = OFlags::RDONLY
@@ -49,25 +49,9 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
             None,
         ));
     }
-    let slug = id.strip_prefix("change.").unwrap_or(id);
-    if slug.len() > 80
-        || !slug
-            .as_bytes()
-            .first()
-            .is_some_and(u8::is_ascii_alphanumeric)
-        || slug.ends_with('-')
-        || !slug
-            .bytes()
-            .all(|byte| matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'-'))
-    {
-        return None;
-    }
+    let slug = slug(id)?;
     let statement = statement.to_str()?;
-    if statement.is_empty()
-        || statement != statement.trim()
-        || statement.starts_with('-')
-        || statement.chars().any(char::is_control)
-    {
+    if !ordinary_statement(statement) {
         return None;
     }
     let root = std::env::current_dir().ok()?;
@@ -103,6 +87,128 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
             Some(1)
         }
     }
+}
+
+fn slug(id: &str) -> Option<&str> {
+    let slug = id.strip_prefix("change.").unwrap_or(id);
+    (slug.len() <= 80
+        && slug
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_alphanumeric)
+        && !slug.ends_with('-')
+        && slug
+            .bytes()
+            .all(|byte| matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'-')))
+    .then_some(slug)
+}
+
+fn ordinary_statement(statement: &str) -> bool {
+    !statement.is_empty()
+        && statement == statement.trim()
+        && !statement.starts_with('-')
+        && !statement.chars().any(char::is_control)
+}
+
+#[cfg(feature = "unix-mcp-change-open-proof")]
+pub(crate) fn valid_agent_shape(arguments: &Value) -> bool {
+    let Some(input) = arguments.as_object() else {
+        return false;
+    };
+    ["repositoryRoot", "id", "statement"]
+        .into_iter()
+        .all(|name| {
+            input
+                .get(name)
+                .and_then(Value::as_str)
+                .is_some_and(|value| !value.is_empty())
+        })
+        && input.get("draft").is_none_or(Value::is_boolean)
+        && [
+            "serves",
+            "preserves",
+            "requires",
+            "unknowns",
+            "links",
+            "tags",
+        ]
+        .into_iter()
+        .all(|name| {
+            input.get(name).is_none_or(|value| {
+                value
+                    .as_array()
+                    .is_some_and(|items| items.iter().all(Value::is_string))
+            })
+        })
+}
+
+#[cfg(feature = "unix-mcp-change-open-proof")]
+pub(crate) fn open_agent(
+    root: &Path,
+    arguments: &Value,
+    cancelled: impl FnOnce() -> bool,
+) -> Result<Value, PreflightError> {
+    use PreflightError::Unsupported;
+    let input = arguments.as_object().ok_or(Unsupported)?;
+    for (name, value) in input {
+        match name.as_str() {
+            "repositoryRoot" | "id" | "statement" if value.is_string() => {}
+            "draft" if value.is_boolean() => {}
+            "serves" | "preserves" | "requires" | "unknowns" | "links" | "tags"
+                if value.as_array().is_some_and(Vec::is_empty) => {}
+            _ => return Err(Unsupported),
+        }
+    }
+    let raw = input.get("id").and_then(Value::as_str).ok_or(Unsupported)?;
+    let id = format!("change.{}", slug(raw).ok_or(Unsupported)?);
+    let statement = input
+        .get("statement")
+        .and_then(Value::as_str)
+        .filter(|value| {
+            value.len() <= 512
+                && ordinary_statement(value)
+                && !value.contains(['\u{2028}', '\u{2029}', '\u{feff}'])
+        })
+        .ok_or(Unsupported)?;
+    let lifecycle = if arguments["draft"] == true {
+        "draft"
+    } else {
+        "active"
+    };
+    let filename = format!("{id}.sem");
+    let relative = format!(".semctx/semantic/changes/{filename}");
+    let contract = json!({
+        "id": id, "statement": statement, "lifecycle": lifecycle, "provenance": "agent",
+        "sourceRefs": [{"file": relative, "line": 1}],
+        "serves": [], "preserves": [], "requiresEvidence": [], "openUnknowns": [],
+        "repositoryLinks": [], "tags": [],
+    });
+    let text = format!(
+        "change {id}\n  statement: {statement}\n  status: {lifecycle}\n  provenance: agent\n"
+    );
+    publish_first_if(root, &filename, &text, |scaffold| {
+        if !effective_policy(&scaffold.root) {
+            return Err(io::Error::other(
+                "semantic ignore policy changed before first publication",
+            ));
+        }
+        if entry_type(&scaffold.working, "active-change.sem")
+            .map_err(|_| io::Error::other("could not recheck active change pointer"))?
+            .is_some()
+        {
+            return Err(io::Error::other(
+                "active change appeared before first publication",
+            ));
+        }
+        if cancelled() {
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "change open cancelled",
+            ));
+        }
+        Ok(())
+    })?;
+    Ok(contract)
 }
 
 pub(crate) enum PreflightError {
@@ -172,6 +278,19 @@ impl Scaffold {
         })
     }
 
+    fn config_matches(&self, expected: &str) -> bool {
+        regular_text(&self.workspace, "config.json", 1024 * 1024).as_deref() == Some(expected)
+    }
+
+    fn require_before_first_link(&self, root: &Path, config: &str) -> io::Result<()> {
+        if !self.current(root) || !self.config_matches(config) {
+            return Err(io::Error::other(
+                "semantic workspace changed before first publication",
+            ));
+        }
+        Ok(())
+    }
+
     fn current(&self, root: &Path) -> bool {
         let root_now = open(root, DIRECTORY, Mode::empty()).and_then(fstat);
         root_now.is_ok_and(|current| same_entry(fstat(&self.root), Ok(current)))
@@ -183,6 +302,15 @@ impl Scaffold {
 }
 
 fn publish_first(root: &Path, filename: &str, text: &str) -> Result<(), PreflightError> {
+    publish_first_if(root, filename, text, |_| Ok(()))
+}
+
+fn publish_first_if(
+    root: &Path,
+    filename: &str,
+    text: &str,
+    before_first: impl FnOnce(&Scaffold) -> io::Result<()>,
+) -> Result<(), PreflightError> {
     use PreflightError::{Publication, Unsupported};
     let scaffold = Scaffold::open(root)?;
     let config =
@@ -225,11 +353,12 @@ fn publish_first(root: &Path, filename: &str, text: &str) -> Result<(), Prefligh
         return Err(Unsupported);
     }
     semctx_index_publication::observe_empty_model(root).map_err(|_| Unsupported)?;
-    publish_absent(&scaffold.changes, filename, text.as_bytes()).map_err(Publication)?;
-    if !scaffold.current(root)
-        || regular_text(&scaffold.workspace, "config.json", 1024 * 1024).as_deref()
-            != Some(config.as_str())
-    {
+    publish_absent_if(&scaffold.changes, filename, text.as_bytes(), || {
+        scaffold.require_before_first_link(root, &config)?;
+        before_first(&scaffold)
+    })
+    .map_err(Publication)?;
+    if !scaffold.current(root) || !scaffold.config_matches(&config) {
         return Err(Publication(
             io::Error::other("semantic workspace changed before active pointer publication").into(),
         ));
@@ -360,4 +489,125 @@ fn regular_text(directory: &OwnedFd, name: &str, max_bytes: u64) -> Option<Strin
         .read_to_string(&mut buffer)
         .ok()?;
     (buffer.len() as u64 <= max_bytes).then_some(buffer)
+}
+
+#[cfg(all(test, feature = "unix-mcp-change-open-proof"))]
+mod tests {
+    use super::*;
+    use std::{cell::Cell, fs, process::Command};
+
+    #[test]
+    fn cancellation_cutoff_is_after_staging_and_before_first_link() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let workspace = root.join(".semctx");
+        let changes = workspace.join("semantic/changes");
+        let working = workspace.join("working");
+        fs::create_dir_all(&changes).unwrap();
+        fs::create_dir_all(&working).unwrap();
+        fs::write(root.join(".gitignore"), POLICY).unwrap();
+        fs::write(
+            workspace.join("config.json"),
+            include_str!("../../../packages/core/src/config-defaults-v1.json"),
+        )
+        .unwrap();
+        for kind in [
+            "assumptions",
+            "decisions",
+            "evidence",
+            "goals",
+            "invariants",
+            "unknowns",
+        ] {
+            fs::write(workspace.join(format!("semantic/{kind}.sem")), "").unwrap();
+        }
+        let git = |args: &[&str]| {
+            let output = Command::new("git")
+                .current_dir(&root)
+                .args([
+                    "-c",
+                    "core.hooksPath=/dev/null",
+                    "-c",
+                    "commit.gpgsign=false",
+                ])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{args:?} {output:?}");
+        };
+        git(&["init", "-qb", "main"]);
+        git(&["config", "core.excludesfile", "/dev/null"]);
+        git(&[
+            "add",
+            "-f",
+            ".gitignore",
+            ".semctx/config.json",
+            ".semctx/semantic",
+        ]);
+        git(&[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.test",
+            "commit",
+            "-qm",
+            "ordinary scaffold",
+        ]);
+        let input = json!({"repositoryRoot": root, "id": "account", "statement": "Open the accounting change"});
+        let destination = changes.join("change.account.sem");
+        let pointer = working.join("active-change.sem");
+        let inspect_staging = || {
+            assert!(!destination.exists() && !pointer.exists());
+            let mut staged = fs::read_dir(&changes).unwrap();
+            let temporary = staged.next().unwrap().unwrap().path();
+            assert!(staged.next().is_none());
+            assert!(
+                fs::read_to_string(temporary)
+                    .unwrap()
+                    .ends_with("provenance: agent\n")
+            );
+        };
+        let scaffold = Scaffold::open(&root).ok().unwrap();
+        let config_path = workspace.join("config.json");
+        let captured = fs::read_to_string(&config_path).unwrap();
+        let changed = format!("{captured}\n");
+        let refused = publish_absent_if(
+            &scaffold.changes,
+            "change.account.sem",
+            b"provenance: agent\n",
+            || {
+                inspect_staging();
+                fs::write(&config_path, &changed)?;
+                scaffold.require_before_first_link(&root, &captured)
+            },
+        );
+        assert!(refused.is_err());
+        assert_eq!(fs::read_to_string(&config_path).unwrap(), changed);
+        assert_eq!(fs::read_dir(&changes).unwrap().count(), 0);
+        assert_eq!(fs::read_dir(&working).unwrap().count(), 0);
+        fs::write(&config_path, &captured).unwrap();
+        git(&["update-index", "--refresh"]);
+        let cancelled = open_agent(&root, &input, || {
+            inspect_staging();
+            true
+        });
+        assert!(matches!(cancelled, Err(PreflightError::Publication(
+            crate::context_artifacts::AbsentPublicationError::Other(error)
+        )) if error.kind() == io::ErrorKind::Interrupted));
+        assert_eq!(fs::read_dir(&changes).unwrap().count(), 0);
+        assert_eq!(fs::read_dir(&working).unwrap().count(), 0);
+
+        let cancellation = Cell::new(false);
+        let completed = open_agent(&root, &input, || {
+            inspect_staging();
+            let already_cancelled = cancellation.get();
+            cancellation.set(true);
+            already_cancelled
+        });
+        assert_eq!(completed.ok().unwrap()["provenance"], "agent");
+        assert!(cancellation.get());
+        assert_eq!(fs::read(&destination).unwrap(), fs::read(&pointer).unwrap());
+        assert_eq!(fs::read_dir(&changes).unwrap().count(), 1);
+        assert_eq!(fs::read_dir(&working).unwrap().count(), 1);
+    }
 }

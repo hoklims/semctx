@@ -536,6 +536,11 @@ jobs:
       - name: Compare the private native support report and its local output
         if: runner.os != 'Windows' && !matrix.intelSelectorOnly
         run: cargo test --locked --manifest-path rust/app/Cargo.toml --features native-only --test support_native
+      - name: Compare the private native MCP first change opening and cancellation
+        if: runner.os != 'Windows' && !matrix.intelSelectorOnly
+        run: |
+          cargo test --locked --manifest-path rust/app/Cargo.toml --features native-only,unix-mcp-change-open-proof --test mcp_change_open
+          cargo test --locked --manifest-path rust/app/Cargo.toml --features native-only,unix-mcp-change-open-proof --bin semctx cancellation_cutoff_is_after_staging_and_before_first_link
       - name: Compare native MCP handoff reconciliation and resume without Bun on their PATH
         if: runner.os == 'Linux'
         run: |

@@ -59,6 +59,8 @@ pub(crate) fn publish(
 
 #[cfg(all(unix, feature = "native-only"))]
 pub(crate) use platform::publish_absent;
+#[cfg(all(unix, feature = "native-only"))]
+pub(crate) use platform::publish_absent_if;
 
 #[cfg(all(unix, feature = "native-only"))]
 pub(crate) enum AbsentPublicationError {
@@ -176,6 +178,16 @@ mod platform {
         filename: &str,
         bytes: &[u8],
     ) -> Result<(), AbsentPublicationError> {
+        publish_absent_if(directory, filename, bytes, || Ok(()))
+    }
+
+    #[cfg(feature = "native-only")]
+    pub(crate) fn publish_absent_if(
+        directory: &OwnedFd,
+        filename: &str,
+        bytes: &[u8],
+        before_publish: impl FnOnce() -> io::Result<()>,
+    ) -> Result<(), AbsentPublicationError> {
         let nonce = getrandom::u64().map_err(io::Error::other)?;
         let temporary = format!(".semctx-change-{nonce:016x}.tmp");
         let descriptor = openat(
@@ -197,6 +209,7 @@ mod platform {
             if !owns_temporary() {
                 return Err(io::Error::other("authored change staging entry changed").into());
             }
+            before_publish()?;
             linkat(
                 directory,
                 temporary.as_str(),
