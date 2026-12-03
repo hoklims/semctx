@@ -9,14 +9,15 @@ import { createGlobSelectionConfig } from "../../../../packages/core/src/index";
 import { initWorkspace } from "../../../../packages/repository-store/src/index";
 
 const [candidate, mode, ...extra] = process.argv.slice(2);
-assert(candidate && (mode === undefined || mode === "--first-index" || mode === "--status-app") && extra.length === 0,
-  "Pass the private observer/app .exe [--first-index | --status-app]");
+assert(candidate && (mode === undefined || mode === "--first-index" || mode === "--status-app" || mode === "--record-app") && extra.length === 0,
+  "Pass the private observer/app .exe [--first-index | --status-app | --record-app]");
 assert.equal(process.platform, "win32");
 assert.equal(process.arch, "x64");
 assert.equal(Bun.version, "1.4.3");
 const binary = realpathSync.native(candidate);
 const appStatus = mode === "--status-app";
-assert.equal(basename(binary), appStatus ? "semctx.exe" : "semctx-rust-markdown-observe.exe");
+const appRecord = mode === "--record-app";
+assert.equal(basename(binary), appStatus || appRecord ? "semctx.exe" : "semctx-rust-markdown-observe.exe");
 const git = Bun.which("git");
 assert(git);
 const gitPath = dirname(git);
@@ -75,10 +76,74 @@ try {
     languages: { rust: "on", markdown: "on" },
   });
 
-  const state = join(root, ".semctx", "verification-state.json");
-  if (mode === "--first-index") {
-    const workspace = join(root, ".semctx");
-    const db = join(workspace, "semctx.db");
+  const workspace = join(root, ".semctx");
+  const db = join(workspace, "semctx.db");
+  const state = join(workspace, "verification-state.json");
+  function rows() {
+    using database = new Database(db, { readonly: true });
+    return [
+      database.query("SELECT * FROM meta ORDER BY key").all(),
+      database.query("SELECT * FROM nodes ORDER BY id").all(),
+      database.query("SELECT * FROM edges ORDER BY id").all(),
+      database.query("SELECT * FROM claims ORDER BY id").all(),
+      database.query("SELECT * FROM evidence ORDER BY id").all(),
+    ];
+  }
+  if (appRecord) {
+    const index = ["index", "--json", "--rust-index-preview", "--record"];
+    const status = ["status", "--json", "--rust-index-preview"];
+    const refuse = (args: string[], code: number, message: RegExp) => {
+      const before = tree(root);
+      const refused = run(binary, args, code);
+      assert.equal(refused.stdout, "");
+      assert.match(refused.stderr, message);
+      assert.deepEqual(tree(root), before);
+    };
+    for (const incumbent of [db, db + "-wal", db + "-shm", db + "-journal", state]) {
+      writeFileSync(incumbent, "occupied");
+      refuse(index, 1, /requires an empty indexed workspace/u);
+      rmSync(incumbent);
+    }
+    const alias = join(scratch, "parent-junction");
+    symlinkSync(dirname(root), alias, "junction");
+    refuse([...index, "--root", join(alias, basename(root))], 1, /ordinary local path/u);
+    refuse([...index, "--record"], 2, /expected index/u);
+    refuse(index.filter(arg => arg !== "--record"), 2, /expected status/u);
+    const tracked = join(root, "docs", "use.mdx");
+    const previous = readFileSync(tracked);
+    writeFileSync(tracked, "# Changed\n");
+    refuse(index, 1, /clean|changed|unsupported|tracked content differs/iu);
+    writeFileSync(tracked, previous);
+    invokeGit("update-index", "--refresh");
+    const prior = tree(root);
+    const recorded = run(binary, index, 0);
+    assert.equal(recorded.stderr, "");
+    const report: unknown = JSON.parse(recorded.stdout);
+    const at = z.object({
+      freshnessSeal: z.object({ indexedAt: z.string() }),
+      verification: z.object({ recorded: z.literal(true), report: z.object({
+        verdict: z.literal("PASS"), unknowns: z.tuple([z.literal("No changes detected in the diff.")]),
+      }) }),
+    }).parse(report).freshnessSeal.indexedAt;
+    const nativeState = readFileSync(state);
+    const nativeRows = rows();
+    assert.equal(nativeRows[0]?.length, 10);
+    assert.deepEqual(tree(root).filter(([path]) => ![db, state, workspace].includes(path)),
+      prior.filter(([path]) => path !== workspace));
+    const nativeStatus = run(binary, status, 0);
+    refuse(index, 1, /requires an empty indexed workspace/u);
+    rmSync(db);
+    refuse(index, 1, /requires an empty indexed workspace/u);
+    assert.deepEqual(readFileSync(state), nativeState);
+    rmSync(state);
+    const reference = run(process.execPath, ["--preload", clock, cli, "index", "--record", "--json"], 0,
+      { ...env, SEMCTX_FIXTURE_CAPTURED_AT: at });
+    assert.deepEqual(JSON.parse(reference.stdout), report);
+    assert.deepEqual(rows(), nativeRows);
+    assert.deepEqual(readFileSync(state), nativeState);
+    assert.deepEqual(run(process.execPath, [cli, "status", "--json"], 0), nativeStatus);
+    console.log("Windows x64: exact first Rust/MDX record, SQLite, v3 and same-generation status");
+  } else if (mode === "--first-index") {
     const index = ["--index-first", root];
     const checkRefusal = (args: string[], expected: RegExp) => {
       const before = tree(root);
@@ -87,16 +152,6 @@ try {
       assert.match(refused.stderr, expected);
       assert.deepEqual(tree(root), before);
     };
-    function rows() {
-      using database = new Database(db, { readonly: true });
-      return [
-        database.query("SELECT * FROM meta ORDER BY key").all(),
-        database.query("SELECT * FROM nodes ORDER BY id").all(),
-        database.query("SELECT * FROM edges ORDER BY id").all(),
-        database.query("SELECT * FROM claims ORDER BY id").all(),
-        database.query("SELECT * FROM evidence ORDER BY id").all(),
-      ];
-    }
     for (const incumbent of [db, db + "-wal", db + "-shm", db + "-journal", state]) {
       writeFileSync(incumbent, "occupied");
       checkRefusal(index, /requires an empty indexed workspace/);

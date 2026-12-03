@@ -47,7 +47,7 @@ tempfile = "=3.27.0"
 semctx-observed-diff = { path = "../observed-diff", optional = true }
 
 [target.'cfg(windows)'.dependencies]
-semctx-rust-markdown-observe = { path = "../rust-extract/sealed-reader", optional = true, features = ["sealed-recorded-reader"] }
+semctx-rust-markdown-observe = { path = "../rust-extract/sealed-reader", optional = true, features = ["sealed-first-index"] }
 semctx-legacy-ts-observe = { path = "../legacy-typescript-preview", optional = true, features = ["windows-observation-witness"] }
 tempfile = "=3.27.0"
 windows-sys = { version = "=0.61.2", optional = true, features = ["Wdk_Foundation", "Wdk_Storage_FileSystem", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_WindowsProgramming"] }

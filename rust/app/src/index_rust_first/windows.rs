@@ -23,26 +23,53 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     {
         return None;
     }
+    let record = parsed.positionals() == ["index"] && parsed.flag_bool("record");
     let valid_flags = parsed.flags().iter().all(|(name, value)| match *name {
         "json" | "rust-index-preview" => *value == FlagValue::Present,
+        "record" => record && *value == FlagValue::Present,
         "root" => value
             .as_str()
             .is_some_and(|root| !root.is_empty() && !root.starts_with('-')),
         _ => false,
     });
-    if parsed.positionals() != ["status"]
+    if (parsed.positionals() != ["status"] && !record)
         || !parsed.duplicate_flags().is_empty()
         || !parsed.flag_bool("json")
         || !valid_flags
     {
-        eprintln!("semctx: expected status --json --rust-index-preview [--root <path>]");
+        if record {
+            eprintln!(
+                "semctx: expected index --json --rust-index-preview --record [--root <path>]"
+            );
+        } else {
+            eprintln!("semctx: expected status --json --rust-index-preview [--root <path>]");
+        }
         return Some(2);
     }
     let root = Path::new(parsed.flag_string("root").unwrap_or("."));
     let Some(version) = crate::index_read::tool_version() else {
-        eprintln!("semctx: Rust status preview: missing app services version");
+        let command = if record { "index" } else { "status" };
+        eprintln!("semctx: Rust {command} preview: missing app services version");
         return Some(1);
     };
+    if record {
+        return Some(
+            match semctx_rust_markdown_observe::index_first_record(root, &version) {
+                Ok(payload) => {
+                    println!("{payload:#}");
+                    if payload["verification"]["report"]["verdict"] == "BLOCK" {
+                        3
+                    } else {
+                        0
+                    }
+                }
+                Err(error) => {
+                    eprintln!("semctx: Rust index preview: {error}");
+                    1
+                }
+            },
+        );
+    }
     Some(match anchored_status(root, &version) {
         Ok(code) => code,
         Err(error) => {

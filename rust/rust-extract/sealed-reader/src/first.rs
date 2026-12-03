@@ -1,6 +1,6 @@
-use super::{Failure, prepare_generation};
 #[cfg(unix)]
-use super::{PreparedGeneration, capture_empty_recovery_inputs, persisted};
+use super::persisted;
+use super::{Failure, PreparedGeneration, capture_empty_recovery_inputs, prepare_generation};
 use semctx_index_write::{FirstIndexWorkspace, IndexSnapshot, SCHEMA_VERSION};
 use serde_json::{Map, Value, json};
 use std::fs;
@@ -15,14 +15,14 @@ fn ordinary(entry: &fs::DirEntry) -> std::io::Result<bool> {
     Ok(entry.metadata()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0)
 }
 
-fn layout(root: &Path, staging: Option<&Path>) -> Result<(), Failure> {
+fn layout(root: &Path, owned: &[&Path]) -> Result<(), Failure> {
     let workspace = root.join(".semctx");
     if !fs::symlink_metadata(workspace.join("config.json"))?.is_file() {
         return Err("first index requires an ordinary config.json".into());
     }
     for entry in fs::read_dir(workspace)? {
         let entry = entry?;
-        if staging.is_some_and(|path| path == entry.path()) {
+        if owned.contains(&entry.path().as_path()) {
             continue;
         }
         #[cfg(windows)]
@@ -45,11 +45,8 @@ fn layout(root: &Path, staging: Option<&Path>) -> Result<(), Failure> {
 }
 
 struct FirstIndex {
-    #[cfg(unix)]
     anchor: FirstIndexWorkspace,
-    #[cfg(unix)]
     generation: PreparedGeneration,
-    #[cfg(unix)]
     timestamp: String,
     payload: Value,
 }
@@ -59,7 +56,7 @@ fn publish_index(root: &Path, version: &str) -> Result<FirstIndex, Failure> {
         return Err("unsupported SQLite store schema".into());
     }
     let anchor = FirstIndexWorkspace::from_root(root)?;
-    layout(anchor.root_path(), None)?;
+    layout(anchor.root_path(), &[])?;
     #[cfg(unix)]
     let root = anchor.root_path();
     #[cfg(windows)]
@@ -77,14 +74,11 @@ fn publish_index(root: &Path, version: &str) -> Result<FirstIndex, Failure> {
     let snapshot: IndexSnapshot = serde_json::from_value(snapshot)?;
     anchor.publish_first_if(&snapshot, |staging| {
         generation.revalidate(root)?;
-        layout(anchor.root_path(), Some(staging))
+        layout(anchor.root_path(), &[staging])
     })?;
     Ok(FirstIndex {
-        #[cfg(unix)]
         anchor,
-        #[cfg(unix)]
         generation,
-        #[cfg(unix)]
         timestamp,
         payload,
     })
@@ -94,7 +88,6 @@ pub fn index_first(root: &Path, version: &str) -> Result<Value, Failure> {
     Ok(publish_index(root, version)?.payload)
 }
 
-#[cfg(unix)]
 pub fn index_first_record(root: &Path, version: &str) -> Result<Value, Failure> {
     let mut index = publish_index(root, version)?;
     let report = verify_and_record(&index)
@@ -103,14 +96,21 @@ pub fn index_first_record(root: &Path, version: &str) -> Result<Value, Failure> 
     Ok(index.payload)
 }
 
-#[cfg(unix)]
 fn verify_and_record(index: &FirstIndex) -> Result<Value, Failure> {
-    let root = index.anchor.root_path();
+    let anchor_root = index.anchor.root_path();
+    #[cfg(windows)]
+    let canonical_root = semctx_index_publication::canonical_repository_path(anchor_root)?;
+    #[cfg(windows)]
+    let root = canonical_root.as_path();
+    #[cfg(unix)]
+    let root = anchor_root;
     let generation = &index.generation;
-    let database = root.join(".semctx/semctx.db");
+    let database = anchor_root.join(".semctx/semctx.db");
+    #[cfg(windows)]
+    let _database_guard = open_checkpointed_database(&database)?;
     generation.revalidate(root)?;
-    layout(root, Some(&database))?;
-    let rows = persisted::bound_rows(persisted::open(root)?, &generation.projected)?;
+    layout(anchor_root, &[&database])?;
+    let rows = bound_record_rows(root, &generation.projected)?;
     let source_before = generation.git.state();
     let head = source_before["headCommit"]
         .as_str()
@@ -152,15 +152,101 @@ fn verify_and_record(index: &FirstIndex) -> Result<Value, Failure> {
     if capture_empty_recovery_inputs(root)? != lifecycle {
         return Err("semantic inputs changed during verification".into());
     }
-    layout(root, Some(&database))?;
-    persisted::bound_rows(persisted::open(root)?, &generation.projected)?;
+    layout(anchor_root, &[&database])?;
+    bound_record_rows(root, &generation.projected)?;
     let state = json!({
         "before":source_before,"after":after,"analyzedSourceHash":source,"recordedAt":index.timestamp,
         "verdict":report["verdict"]
     });
-    let workspace = index.anchor.current_workspace()?;
-    semctx_verification_state_native::publish_first_in_workspace(workspace, &state.to_string())?;
+    #[cfg(unix)]
+    {
+        let workspace = index.anchor.current_workspace()?;
+        semctx_verification_state_native::publish_first_in_workspace(
+            workspace,
+            &state.to_string(),
+        )?;
+    }
+    #[cfg(windows)]
+    semctx_verification_state_native::publish_first_if(
+        anchor_root,
+        &state.to_string(),
+        |staging| {
+            let revalidate = || -> Result<(), Failure> {
+                generation.revalidate(root)?;
+                if capture_empty_recovery_inputs(root)? != lifecycle {
+                    return Err(
+                        "semantic inputs changed during verification state publication".into(),
+                    );
+                }
+                layout(anchor_root, &[&database, staging])?;
+                bound_record_rows(root, &generation.projected)?;
+                Ok(())
+            };
+            revalidate().map_err(|error| std::io::Error::other(error.to_string()))
+        },
+    )?;
     Ok(report)
+}
+
+#[cfg(unix)]
+fn bound_record_rows(root: &Path, projected: &Value) -> Result<Value, Failure> {
+    persisted::bound_rows(persisted::open(root)?, projected)
+}
+
+#[cfg(windows)]
+fn bound_record_rows(root: &Path, projected: &Value) -> Result<Value, Failure> {
+    bound_checkpointed_generation(&root.join(".semctx/semctx.db"), projected)
+}
+
+#[cfg(any(windows, test))]
+fn bound_checkpointed_generation(database: &Path, projected: &Value) -> Result<Value, Failure> {
+    let persisted = semctx_index_write::capture_index_generation(database)?;
+    let mut expected: std::collections::BTreeMap<String, String> =
+        serde_json::from_value(projected["metadata"].clone())?;
+    for (key, kind) in [("node_count", "nodes"), ("edge_count", "edges")] {
+        let count = projected["rows"]["graph"][kind]
+            .as_array()
+            .ok_or("missing projected repository facts")?
+            .len();
+        expected.insert(key.to_owned(), count.to_string());
+    }
+    if persisted.metadata() != &expected {
+        return Err("persisted index metadata differs from the published generation".into());
+    }
+    let raw = persisted.raw_repository_rows()?;
+    let rows = semctx_index_snapshot::decode_index_fact_rows(
+        raw.nodes,
+        raw.edges,
+        raw.evidence,
+        raw.claims,
+    )?;
+    if semctx_index_publication::repository_facts_hash(&rows)?
+        != projected["seal"]["repositoryGraphHash"]
+    {
+        return Err("persisted repository graph does not match the retained projection".into());
+    }
+    Ok(rows)
+}
+
+#[cfg(windows)]
+fn open_checkpointed_database(path: &Path) -> std::io::Result<fs::File> {
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    const FILE_SHARE_READ: u32 = 0x0000_0001;
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err(std::io::Error::other(
+            "expected an ordinary retained SQLite index",
+        ));
+    }
+    Ok(file)
 }
 
 fn count_by_kind(entries: &[Value]) -> Result<Map<String, Value>, Failure> {
@@ -184,4 +270,134 @@ fn report(rows: &Value, seal: &Value) -> Result<Value, Failure> {
         "unresolvedReferences":rows["unresolvedReferences"],"freshnessSeal":seal,
         "parallelism":{"requested":1,"used":1,"mode":"single"},
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::Command;
+
+    fn fixture() -> Result<tempfile::TempDir, Failure> {
+        let directory = tempfile::tempdir()?;
+        let root = directory.path().join("fixture");
+        fs::create_dir(&root)?;
+        fs::create_dir(root.join(".semctx"))?;
+        fs::create_dir(root.join("src"))?;
+        fs::write(root.join(".gitignore"), ".semctx/\ntarget/\n")?;
+        fs::write(
+            root.join("Cargo.toml"),
+            "[package]\nname = \"ledger\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        )?;
+        fs::write(root.join("src/lib.rs"), "pub fn amount() -> u64 { 1 }\n")?;
+        let mut config: Value = serde_json::from_str(include_str!(
+            "../../../../packages/core/src/config-defaults-v1.json"
+        ))?;
+        config["version"] = json!(2);
+        config["selectionMode"] = json!("globs-v1");
+        config["repositoryRoot"] = json!(root);
+        config["include"] = json!(["src/**/*.rs"]);
+        config["exclude"] = json!(["**/target/**"]);
+        config["languages"] = json!({"rust":"on"});
+        fs::write(root.join(".semctx/config.json"), config.to_string())?;
+        for args in [
+            &["init", "-q"][..],
+            &["config", "core.autocrlf", "false"],
+            &["add", "--force", ".gitignore", "Cargo.toml", "src/lib.rs"],
+            &[
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.test",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-qm",
+                "source",
+            ],
+        ] {
+            let output = Command::new("git").current_dir(&root).args(args).output()?;
+            assert!(output.status.success(), "{output:?}");
+        }
+        Ok(directory)
+    }
+
+    #[test]
+    fn refuses_changed_standalone_metadata_after_the_checkpoint_is_published() -> Result<(), Failure>
+    {
+        let directory = fixture()?;
+        let root =
+            semctx_index_publication::canonical_repository_path(&directory.path().join("fixture"))?;
+        let db = root.join(".semctx/semctx.db");
+        let v3 = root.join(".semctx/verification-state.json");
+        let index = publish_index(&root, "semctx-test")?;
+        let rows = bound_checkpointed_generation(&db, &index.generation.projected)?;
+        assert_eq!(
+            semctx_index_publication::repository_facts_hash(&rows)?,
+            index.generation.projected["seal"]["repositoryGraphHash"]
+        );
+        {
+            let connection = rusqlite::Connection::open(&db)?;
+            let changed =
+                connection.execute("UPDATE meta SET value = '999' WHERE key = 'node_count'", [])?;
+            assert_eq!(changed, 1);
+        }
+        let changed = fs::read(&db)?;
+        #[cfg(windows)]
+        {
+            let error = verify_and_record(&index).unwrap_err();
+            assert!(
+                error.to_string().contains("persisted index metadata"),
+                "{error}"
+            );
+        }
+        let error = bound_checkpointed_generation(&db, &index.generation.projected).unwrap_err();
+        assert!(
+            error.to_string().contains("persisted index metadata"),
+            "{error}"
+        );
+        assert_eq!(fs::read(db)?, changed);
+        assert!(!v3.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn refuses_changed_rows_after_the_checkpoint_is_published() -> Result<(), Failure> {
+        let directory = fixture()?;
+        let root =
+            semctx_index_publication::canonical_repository_path(&directory.path().join("fixture"))?;
+        let db = root.join(".semctx/semctx.db");
+        let v3 = root.join(".semctx/verification-state.json");
+        let index = publish_index(&root, "semctx-test")?;
+        #[cfg(windows)]
+        {
+            let bytes = fs::read(&db)?;
+            let writer = fs::OpenOptions::new().write(true).open(&db)?;
+            let error = verify_and_record(&index).unwrap_err();
+            assert_eq!(
+                error
+                    .downcast_ref::<std::io::Error>()
+                    .and_then(std::io::Error::raw_os_error),
+                Some(32)
+            );
+            drop(writer);
+            assert_eq!(fs::read(&db)?, bytes);
+            assert!(!v3.exists());
+        }
+        {
+            let connection = rusqlite::Connection::open(&db)?;
+            connection.execute(
+                "UPDATE nodes SET name = 'changed' WHERE kind = 'repository'",
+                [],
+            )?;
+        }
+        let changed = fs::read(&db)?;
+        let error = verify_and_record(&index).unwrap_err();
+        assert!(
+            error.to_string().contains("persisted repository graph"),
+            "{error}"
+        );
+        assert_eq!(fs::read(db)?, changed);
+        assert!(!v3.exists());
+        Ok(())
+    }
 }

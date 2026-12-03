@@ -11,12 +11,10 @@ pub use observer::observe_sealed_index;
 type Failure = Box<dyn std::error::Error>;
 
 #[cfg(all(any(unix, windows), feature = "sealed-first-index"))]
-pub use observer::index_first;
+pub use observer::{index_first, index_first_record};
 
 #[cfg(all(unix, feature = "sealed-first-index"))]
-pub use observer::{
-    index_first_record, observe_recorded_verification, observe_sealed_health_inputs,
-};
+pub use observer::{observe_recorded_verification, observe_sealed_health_inputs};
 
 #[cfg(all(any(unix, windows), feature = "sealed-recorded-reader"))]
 pub use observer::observe_sealed_status;

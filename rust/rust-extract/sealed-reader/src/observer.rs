@@ -7,9 +7,7 @@ mod retained;
 #[path = "first.rs"]
 mod first;
 #[cfg(all(any(unix, windows), feature = "sealed-first-index"))]
-pub use first::index_first;
-#[cfg(all(unix, feature = "sealed-first-index"))]
-pub use first::index_first_record;
+pub use first::{index_first, index_first_record};
 
 use semctx_rust_extract::{RustSource, extract_rust};
 use serde_json::{Value, json};
@@ -701,7 +699,7 @@ fn prepare_bound_generation(
     })
 }
 
-#[cfg(all(unix, feature = "sealed-first-index"))]
+#[cfg(all(any(unix, windows), feature = "sealed-first-index"))]
 fn capture_empty_recovery_inputs(root: &Path) -> Result<String, Failure> {
     let semantic = semctx_index_publication::observe_empty_model(root)
         .map_err(|error| format!("{error:?}"))?;
