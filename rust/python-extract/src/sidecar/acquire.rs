@@ -36,6 +36,7 @@ pub(super) struct Sources {
     pub(super) typescript_sources: Vec<Value>,
     pub(super) root_package: Option<String>,
     pub(super) root_tsconfig: Option<String>,
+    pub(super) root_workspace: bool,
     #[cfg(all(feature = "pyproject-root-experiment", feature = "pinned-lezer"))]
     pub(super) root_pyproject: Option<String>,
     entries: usize,

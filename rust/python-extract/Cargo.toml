@@ -28,7 +28,12 @@ tempfile = "3"
 
 [features]
 pinned-lezer = ["dep:rquickjs"]
+mixed-source-proof-witness = ["pinned-lezer"]
 pyproject-root-experiment = []
+
+[[example]]
+name = "mixed-source-proof-witness"
+required-features = ["mixed-source-proof-witness"]
 
 [build-dependencies]
 sha2 = "=0.10.9"

@@ -635,6 +635,9 @@ pub use sidecar::{
     reconstruct_python_index_inputs,
 };
 
+#[cfg(all(any(unix, windows), feature = "mixed-source-proof-witness"))]
+pub use sidecar::verify_single_mixed_python_source;
+
 #[cfg(all(unix, feature = "pyproject-root-experiment", feature = "pinned-lezer"))]
 pub use sidecar::workspace_ledger_with_docs_links;
 #[cfg(all(feature = "pyproject-root-experiment", feature = "pinned-lezer"))]

@@ -1,4 +1,8 @@
 mod acquire;
+#[cfg(feature = "mixed-source-proof-witness")]
+mod mixed_source_proof;
+#[cfg(feature = "mixed-source-proof-witness")]
+pub use mixed_source_proof::verify_single_mixed_python_source;
 
 use crate::graph::{edge_endpoints_hash, python_sidecar_facts};
 use crate::{PythonGraphFile, PythonGraphInput, PythonGraphRole};
@@ -23,6 +27,16 @@ pub fn python_composition_fragment(
     path: &str,
     contents: &str,
 ) -> Result<Value, Failure> {
+    single_python_source_fragment(config, path, contents, false)
+}
+
+#[cfg(feature = "pinned-lezer")]
+fn single_python_source_fragment(
+    config: &Value,
+    path: &str,
+    contents: &str,
+    root_workspace: bool,
+) -> Result<Value, Failure> {
     let root = Path::new(text(config, "repositoryRoot")?);
     let name = root
         .file_name()
@@ -30,6 +44,7 @@ pub fn python_composition_fragment(
         .ok_or("missing repository name")?;
     let repository = format!("repo:{name}");
     let mut sources = Sources::default();
+    sources.root_workspace = root_workspace;
     sources.files.push(PythonGraphFile {
         rel_path: Cow::Owned(path.to_owned()),
         role: PythonGraphRole::Source,
@@ -455,7 +470,7 @@ fn sidecar_rows(
         &json!([]),
     )?;
 
-    let file_has_workspace = selection == Selection::SetupPolyglot;
+    let file_has_workspace = selection == Selection::SetupPolyglot || sources.root_workspace;
     #[cfg(all(feature = "pyproject-root-experiment", feature = "pinned-lezer"))]
     let file_has_workspace =
         file_has_workspace || workspace_probe && sources.root_pyproject.is_some();

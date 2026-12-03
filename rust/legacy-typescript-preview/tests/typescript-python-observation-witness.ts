@@ -6,10 +6,12 @@ import { tmpdir } from "node:os";
 import defaults from "../../../packages/core/src/config-defaults-v1.json";
 import { z } from "../../../packages/core/node_modules/zod";
 
-const [observerPath, upstreamPath] = process.argv.slice(2);
-assert(observerPath && upstreamPath);
+const [observerPath, upstreamPath, proofPath, ...extra] = process.argv.slice(2);
+assert(observerPath && upstreamPath && proofPath && extra.length === 0,
+  "expected observer binary, sort-array-objects checkout and Python proof witness binary");
 assert.equal(Bun.version, "1.4.3");
 const observer = resolve(observerPath);
+const proof = resolve(proofPath);
 const upstream = resolve(upstreamPath);
 const base = resolve(import.meta.dir, "../../..");
 const temporary = realpathSync.native(mkdtempSync(join(tmpdir(), "semctx-ts-python-observe-")));
@@ -28,8 +30,9 @@ const env = { PATH: gitOnly, NO_COLOR: "1", LC_ALL: "C", GIT_CONFIG_GLOBAL: "/de
   GIT_OPTIONAL_LOCKS: "0", GIT_AUTHOR_DATE: timestamp, GIT_COMMITTER_DATE: timestamp, BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0" };
 assert.equal(Bun.which("bun", { PATH: gitOnly }), null);
 
-function run(argv: string[], cwd = repository, extra = {}) {
-  const result = Bun.spawnSync(argv, { cwd, env: { ...env, ...extra }, stdout: "pipe", stderr: "pipe", timeout: 60_000 });
+function run(argv: string[], cwd = repository, extra = {}, input?: string) {
+  const result = Bun.spawnSync(argv, { cwd, env: { ...env, ...extra },
+    stdin: input === undefined ? undefined : Buffer.from(input), stdout: "pipe", stderr: "pipe", timeout: 60_000 });
   return { code: result.exitCode, out: result.stdout.toString(), err: result.stderr.toString() };
 }
 
@@ -65,10 +68,11 @@ try {
   mkdirSync(workspace);
   const python = join(repository, "helpers");
   mkdirSync(python);
-  const source = join(python, "increment.py");
+  const pythonPath = "helpers/increment.py";
+  const source = join(repository, pythonPath);
   const sourceBytes = "def step(value: int) -> int:\n    return value + 1\n";
   writeFileSync(source, sourceBytes);
-  gitOutput("add", "-f", "--", "helpers/increment.py");
+  gitOutput("add", "-f", "--", pythonPath);
   gitOutput("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "One nested Python source");
   writeFileSync(configuration, JSON.stringify(config));
 
@@ -102,8 +106,10 @@ try {
   assert.equal(decoded.analysisInputHash, binding.analysisInputHash);
   assert.equal(decoded.claimVerdict, "direct-types");
   assert.deepEqual(decoded.discovery.files.map(file => [file.relPath, file.language]), [
-    ["helpers/increment.py", "python"], ["src/index.ts", "typescript"],
+    [pythonPath, "python"], ["src/index.ts", "typescript"],
   ]);
+  const independent = run([proof, repository, pythonPath], repository, {}, observed.out);
+  assert.equal(independent.code, 0, independent.err);
   assert.deepEqual(inventory(), before);
   assert(!existsSync(index) && !existsSync(state));
 
@@ -126,7 +132,7 @@ try {
   assert.notEqual(refusedDirty.code, 0);
   assert.match(refusedDirty.err, /worktree bytes differ from Git blob: helpers\/increment\.py/u);
   assert.deepEqual(inventory(), dirty);
-  console.log("TypeScript and Python v2 observation matches Bun and preserves the checkout");
+  console.log("TypeScript and Python v2 observation matches Bun and independently proves Python source facts");
 } finally {
   rmSync(temporary, { recursive: true, force: true });
 }
