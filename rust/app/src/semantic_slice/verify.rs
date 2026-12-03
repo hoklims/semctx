@@ -12,6 +12,8 @@ enum BaselineScope {
     Missing,
     #[cfg(unix)]
     SameIndexRecording,
+    #[cfg(unix)]
+    VerifiedWithoutPointer,
 }
 
 pub(crate) fn report(root: &Path, raw_id: &str) -> Option<Value> {
@@ -21,6 +23,11 @@ pub(crate) fn report(root: &Path, raw_id: &str) -> Option<Value> {
 #[cfg(unix)]
 pub(super) fn report_with_clean_recording(root: &Path, raw_id: &str) -> Option<Value> {
     report_in_scope(root, raw_id, BaselineScope::SameIndexRecording)
+}
+
+#[cfg(unix)]
+pub(super) fn report_verified_without_pointer(root: &Path, raw_id: &str) -> Option<Value> {
+    report_in_scope(root, raw_id, BaselineScope::VerifiedWithoutPointer)
 }
 
 fn report_in_scope(root: &Path, raw_id: &str, baseline_scope: BaselineScope) -> Option<Value> {
@@ -34,9 +41,17 @@ fn report_in_scope(root: &Path, raw_id: &str, baseline_scope: BaselineScope) -> 
             .still_matches(root)
             .then(|| json!({"readinessError":"INVALID_TASK_INPUT"}));
     }
-    let (versioned, evidence) = admitted_semantics(&observed, &id)?;
+    let lifecycle = match baseline_scope {
+        #[cfg(unix)]
+        BaselineScope::VerifiedWithoutPointer => "verified",
+        _ => "active",
+    };
+    let (versioned, evidence) = admitted_semantics(&observed, &id, lifecycle)?;
     #[cfg(unix)]
-    if matches!(baseline_scope, BaselineScope::SameIndexRecording) {
+    if matches!(
+        baseline_scope,
+        BaselineScope::SameIndexRecording | BaselineScope::VerifiedWithoutPointer
+    ) {
         use semctx_index_snapshot::{ReadinessError, check_no_active_wal_sidecars};
 
         let wal_blocks_read = || {
@@ -72,7 +87,7 @@ fn report_in_scope(root: &Path, raw_id: &str, baseline_scope: BaselineScope) -> 
         "proved":proved, "status":evidence["status"],
     });
     let report = json!({
-        "schemaVersion": 1, "changeId": id, "lifecycle": "active",
+        "schemaVersion": 1, "changeId": id, "lifecycle": lifecycle,
         "verdict": if proved { "VERIFIED" } else { "PARTIAL" },
         "underlying": underlying, "preserved": [],
         "provedEvidence": if proved { vec![state.clone()] } else { vec![] },
@@ -92,7 +107,7 @@ pub(crate) struct PlanningObservation {
 pub(crate) fn planning_observation(root: &Path) -> Option<PlanningObservation> {
     let observed = ObservedModel::read(root).ok()?;
     let change_id = observed.active_change()?["id"].as_str()?.to_owned();
-    let (versioned, evidence) = admitted_semantics(&observed, &change_id)?;
+    let (versioned, evidence) = admitted_semantics(&observed, &change_id, "active")?;
     if evidence["provenance"] != "author" {
         return None;
     }
@@ -156,6 +171,9 @@ impl AuthoredSqlBinding {
     ) -> Option<Self> {
         #[cfg(unix)]
         let baseline = match baseline_scope {
+            BaselineScope::VerifiedWithoutPointer => {
+                Some(semctx_verification_state_native::capture_baseline(root).ok()?)
+            }
             _ if baseline_missing(root) => None,
             BaselineScope::SameIndexRecording => {
                 Some(semctx_verification_state_native::capture_baseline(root).ok()?)
@@ -367,8 +385,14 @@ fn bounded_change_id(raw: &str) -> Option<String> {
     raw.split('.').all(valid).then(|| format!("change.{raw}"))
 }
 
-fn admitted_semantics(observed: &ObservedModel, id: &str) -> Option<(Value, Value)> {
-    observed.inputs.active.as_ref()?;
+fn admitted_semantics(
+    observed: &ObservedModel,
+    id: &str,
+    lifecycle: &str,
+) -> Option<(Value, Value)> {
+    if observed.inputs.active.is_some() != (lifecycle == "active") {
+        return None;
+    }
     let mut declarations = Vec::new();
     for (name, source) in &observed.inputs.versioned {
         declarations.extend(parse_document(name, source)?);
@@ -389,7 +413,7 @@ fn admitted_semantics(observed: &ObservedModel, id: &str) -> Option<(Value, Valu
     selected.as_object_mut()?.shift_remove("sourceRefs");
     comparable.as_object_mut()?.shift_remove("sourceRefs");
     if selected != comparable
-        || change["lifecycle"] != "active"
+        || change["lifecycle"] != lifecycle
         || change["requiresEvidence"] != json!([evidence["id"]])
         || !matches!(evidence["status"].as_str(), Some("tested" | "proposed"))
         || !string(&evidence, "id").starts_with("evidence.")

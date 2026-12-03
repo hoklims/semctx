@@ -421,7 +421,59 @@ fn change_verify_matches_bun_without_recording_or_changing_evidence() {
         assert_eq!(repeated.stdout, closed.stdout);
         assert_ne!(fs::metadata(source).unwrap().ino(), inode);
         assert_eq!(state(), after);
-        fs::remove_file(workspace.join("verification-state.json")).unwrap();
+        git(&["add", "-f", ".semctx/semantic/changes/change.account.sem"]);
+        git(&["commit", "-qm", "commit verified declaration"]);
+        let rebuilt = run(
+            Command::new("bun").arg(&reference),
+            &["index", "--record", "--json"],
+        );
+        assert!(rebuilt.status.success(), "{rebuilt:?}");
+        let verify = ["change.account", "--json"];
+        for _ in 0..2 {
+            let report: serde_json::Value =
+                serde_json::from_slice(&compare("verify", &verify, 0)).unwrap();
+            assert_eq!(report["lifecycle"], "verified");
+            assert_eq!(report["verdict"], "VERIFIED");
+            assert_eq!(report["underlying"]["verdict"], "PASS");
+        }
+        preview_refusal(&argv);
+        preview_refusal(&["change", "verify", "change.account"]);
+
+        let baseline = workspace.join("verification-state.json");
+        let earlier = fs::read(&baseline).unwrap();
+        let evidence = workspace.join("semantic/evidence.sem");
+        let text = fs::read_to_string(&evidence).unwrap();
+        fs::write(
+            &evidence,
+            text.replace("status: tested", "status: proposed"),
+        )
+        .unwrap();
+        git(&["add", "-f", ".semctx/semantic/evidence.sem"]);
+        git(&[
+            "commit",
+            "-qm",
+            "record pending evidence on verified declaration",
+        ]);
+        let rebuilt = run(
+            Command::new("bun").arg(&reference),
+            &["index", "--record", "--json"],
+        );
+        assert!(rebuilt.status.success(), "{rebuilt:?}");
+        let report: serde_json::Value =
+            serde_json::from_slice(&compare("verify", &verify, 0)).unwrap();
+        assert_eq!(report["lifecycle"], "verified");
+        assert_eq!(report["verdict"], "PARTIAL");
+        assert_eq!(report["underlying"]["verdict"], "PASS");
+        let wal = workspace.join("semctx.db-wal");
+        fs::write(&wal, b"fixture reader refusal").unwrap();
+        compare("verify", &verify, 1);
+        fs::remove_file(wal).unwrap();
+        fs::write(&baseline, earlier).unwrap();
+        preview_refusal(&["change", "verify", "change.account", "--json"]);
+        fs::write(&baseline, b"malformed baseline").unwrap();
+        preview_refusal(&["change", "verify", "change.account", "--json"]);
+        fs::remove_file(&baseline).unwrap();
+        preview_refusal(&["change", "verify", "change.account", "--json"]);
     }
     assert!(!workspace.join("verification-state.json").exists());
 }

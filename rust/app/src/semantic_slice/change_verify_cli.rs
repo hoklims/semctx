@@ -86,7 +86,11 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
         && rest.len() == 1;
     #[cfg(unix)]
     let report = if use_clean_recording {
-        verify::report_with_clean_recording(&observed_root, &id)?
+        verify::report_with_clean_recording(&observed_root, &id).or_else(|| {
+            (!closing)
+                .then(|| verify::report_verified_without_pointer(&observed_root, &id))
+                .flatten()
+        })?
     } else {
         verify::report(&observed_root, &id)?
     };
