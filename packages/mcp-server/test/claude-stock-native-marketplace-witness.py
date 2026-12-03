@@ -4,11 +4,30 @@ from importlib import import_module
 import json
 from pathlib import Path
 import platform
+import re
 import shutil
 import subprocess
 
 claude_fixture = import_module("claude-installed-native-witness")
 rpc = import_module("codex-installed-native-witness").rpc
+
+
+def component_inventory(output, plugin_id, version):
+    lines = output.splitlines()
+    assert lines[0] == f"semctx {version}" and f"  Source: {plugin_id}" in lines, output
+    expected = {
+        "Skills": ["index-control-plane", "semctx-control", "semctx-semantic", "semctx-verify"],
+        "Hooks": ["PreToolUse", "PostToolUse", "Stop"],
+        "MCP servers": ["semctx"],
+    }
+    observed = {}
+    for component, values in expected.items():
+        pattern = rf"^\s+{component} \((\d+)\)\s+(.+?)(?:\s{{2,}}\(.*\))?$"
+        row, = [match for line in lines if (match := re.fullmatch(pattern, line))]
+        entries = row[2].split(", ")
+        assert int(row[1]) == len(entries) and sorted(entries) == sorted(values), output
+        observed[component] = entries
+    return observed
 
 
 @contextmanager
@@ -98,6 +117,10 @@ def observe(args):
                 for path in project.rglob("*")}
 
     before = snapshot()
+    details = component_inventory(run(host, "plugin", "details", installed["id"]), installed["id"], installed["version"])
+    for skill in details["Skills"]:
+        path = f"skills/{skill}/SKILL.md"
+        assert digest(source / path) == digest(mirror / path) == digest(cache / path)
     chosen = "dist/native/linux-arm64/semctx"
     with absent(source / chosen), absent(mirror / chosen):
         connection = claude_fixture.windows_semctx_endpoint(run(host, "mcp", "list"))
@@ -126,7 +149,7 @@ def observe(args):
             "archiveSha256": receipt["archiveSha256"], "fixtureHead": fixture_head,
             "transport": "private-HTTPS-source-rewritten-to-local-git", "scope": "user",
             "hostConnectedToCache": True, "hostFailedWithoutCacheBinary": True, "directCacheTools": 26,
-            "directCacheStatus": "UNSEALED", "fixtureUnchanged": True}
+            "directCacheStatus": "UNSEALED", "hostComponentInventory": details, "fixtureUnchanged": True}
 
 
 if __name__ == "__main__":
