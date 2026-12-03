@@ -13,6 +13,8 @@ mod config_migration_cli;
 mod context_artifacts;
 #[cfg(any(unix, windows))]
 mod context_prepare;
+#[cfg(all(unix, feature = "native-only"))]
+mod control_coverage_cli;
 mod control_explain_cli;
 mod control_graph_cli;
 mod control_impact_cli;
@@ -258,6 +260,10 @@ fn main() {
         process::exit(code);
     }
 
+    #[cfg(all(unix, feature = "native-only"))]
+    if let Some(code) = control_coverage_cli::run(&args) {
+        process::exit(code);
+    }
     if let Some(report) = control_graph_cli::run(&args) {
         println!("{report}");
         return;

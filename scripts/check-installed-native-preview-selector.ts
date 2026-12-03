@@ -349,13 +349,21 @@ try {
     ], root, env);
   }
   if (replay && !process.env.SEMCTX_CHINOOK_FIXTURE && !process.env.SEMCTX_STYLEGUIDE_FIXTURE) {
-    for (const scenario of ["lower", "lift", "bounded", "stale", "untracked-proof", "proof-drift", "tampered-index"]) {
-      const traversal = Bun.spawnSync([
+    const compareInstalledRefinement = (scenario: string, surface: "cli" | "coverage-cli") => {
+      const result = Bun.spawnSync([
         process.execPath, join(source, "packages/mcp-server/test/control-traversal-witness.ts"),
-        "legacy", scenario, "cli",
+        "legacy", scenario, surface,
       ], { cwd: source, env: { ...environment, SEMCTX_CONTROL_TRAVERSAL_NATIVE: join(payload, executableName("semctx")) },
         stdin: "ignore", stdout: "inherit", stderr: "inherit", timeout: 90_000 });
-      assert.equal(traversal.exitCode, 0, `offline-installed control traversal parity: ${scenario}`);
+      assert.equal(result.exitCode, 0, `offline-installed control parity: ${surface} ${scenario}`);
+    };
+    for (const scenario of ["lower", "lift", "bounded", "stale", "untracked-proof", "proof-drift", "tampered-index"]) {
+      compareInstalledRefinement(scenario, "cli");
+    }
+    if (!windows) {
+      for (const scenario of ["lower", "lift", "bounded", "stale", "seal-mismatch-outside-hop", "index-seal-mismatch"]) {
+        compareInstalledRefinement(scenario, "coverage-cli");
+      }
     }
   }
   if (replay && windows) {

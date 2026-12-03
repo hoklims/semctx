@@ -9,7 +9,8 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
 const [era, scenario, surface] = process.argv.slice(2);
-const coverage = surface === "coverage";
+const coverage = surface === "coverage" || surface === "coverage-cli";
+const cliMode = surface === "cli" || surface === "coverage-cli";
 const binary = coverage ? process.env.SEMCTX_CONTROL_COVERAGE_NATIVE : process.env.SEMCTX_CONTROL_TRAVERSAL_NATIVE;
 const fixed = process.env.SEMCTX_CONTROL_TRAVERSAL_FIXTURE;
 if (fixed !== undefined) mkdirSync(fixed);
@@ -20,11 +21,11 @@ const git = Bun.which("git");
 const cli = join(import.meta.dir, "../../../apps/cli/src/index.ts");
 const database = join(directory, ".semctx/semctx.db");
 const tool = coverage ? "semctx_control_refinement_coverage" : "semctx_control_traversal";
-const fixtureEnvironment = surface === "cli"
+const fixtureEnvironment = cliMode
   ? Object.fromEntries(Object.entries(process.env)
     .filter(([name]) => !/^(?:GIT$|GIT_|GCM_|NO_COLOR$|FORCE_COLOR$)/iu.test(name)))
   : process.env;
-const gitConfiguration = surface === "cli"
+const gitConfiguration = cliMode
   ? { GIT_CONFIG_GLOBAL: join(scratch, "empty-git-config"), GIT_CONFIG_NOSYSTEM: "1" }
   : undefined;
 
@@ -60,7 +61,7 @@ try {
   writeFileSync(join(directory, ".gitignore"), ".semctx/\n");
   if (gitConfiguration) writeFileSync(gitConfiguration.GIT_CONFIG_GLOBAL, "");
   run(git, "init", "-q");
-  if (surface === "cli") {
+  if (cliMode) {
     for (const [key, value] of [
       ["core.autocrlf", "false"], ["core.eol", "lf"], ["core.fsmonitor", "false"],
       ["maintenance.auto", "false"], ["gc.auto", "0"],
@@ -107,10 +108,14 @@ try {
   const environment = Object.fromEntries(Object.entries(process.env).filter(
     (entry): entry is [string, string] => entry[1] !== undefined,
   ));
-  if (surface === "cli") {
+  if (cliMode) {
     assert.equal(Bun.version, "1.4.3");
     assert.ok(binary);
-    assert.ok(scenario && ["lower", "lift", "bounded", "stale", "untracked-proof", "proof-drift", "tampered-index"].includes(scenario));
+    const supportedScenarios = coverage
+      ? ["lower", "lift", "bounded", "stale", "seal-mismatch-outside-hop", "index-seal-mismatch"]
+      : ["lower", "lift", "bounded", "stale", "untracked-proof", "proof-drift", "tampered-index"];
+    assert.ok(scenario && supportedScenarios.includes(scenario));
+    const subcommand = coverage ? "coverage" : "traversal";
     const windows = process.platform === "win32";
     const nativePath = windows ? dirname(git) : join(scratch, "git-only");
     if (!windows) {
@@ -128,7 +133,7 @@ try {
     };
     const state = () => [snapshot(directory), readFileSync(join(directory, ".git/index")).toString("base64")];
     const compare = (arguments_: string[], code: number, outsideScope = false) => {
-      const args = ["control", "traversal", ...arguments_];
+      const args = ["control", subcommand, ...arguments_];
       const saved = state();
       const invoke = (command: string[], childPath?: string) =>
         Bun.spawnSync([...command, ...args], { cwd: directory, stdout: "pipe", stderr: "pipe",
@@ -152,27 +157,44 @@ try {
       return port.stdout.toString();
     };
     const lift = scenario === "lift";
+    const sourceSealMismatch = coverage && scenario === "seal-mismatch-outside-hop";
+    const indexSealMismatch = coverage && scenario === "index-seal-mismatch";
     const flags = [lift ? "semantic:goal.fixture.low" : "semantic:goal.fixture.high",
-      "--direction", lift ? "lift" : "lower", "--to", lift ? "2" : "1",
+      "--direction", lift ? "lift" : "lower", "--to", sourceSealMismatch ? "0" : lift ? "2" : "1",
       "--max-depth", scenario === "bounded" ? "0" : "1", "--max-results", "1"];
+    if (sourceSealMismatch || indexSealMismatch) {
+      flags.push(sourceSealMismatch ? "--source-seal" : "--index-seal", `sha256:${"0".repeat(64)}`);
+    }
     const outsideScope = ["untracked-proof", "proof-drift", "tampered-index"].includes(scenario);
     const text = compare(flags, 0, outsideScope);
     const serialized = compare([...flags, "--json"], 0, outsideScope);
     if (!outsideScope) {
-      const expectedStatus = scenario === "stale" ? "refused" : scenario === "bounded" ? "budget_exhausted" : "success";
+      const sealedRefusal = scenario === "stale" || sourceSealMismatch || indexSealMismatch;
+      const expectedStatus = sealedRefusal ? "refused" : scenario === "bounded" ? "budget_exhausted" : "success";
       const report = JSON.parse(serialized);
       assert.equal(report.terminalStatus, expectedStatus);
-      assert.equal(text, `${expectedStatus}: ${expectedStatus === "success" ? 1 : 0} path(s)\n`);
-      if (scenario === "stale") {
+      const count = expectedStatus === "success" ? (coverage ? 2 : 1) : 0;
+      assert.equal(text, `${expectedStatus}: ${count} ${coverage ? "level(s) covered" : "path(s)"}\n`);
+      if (coverage) {
+        assert.equal(report.payload?.coveredLevels.length ?? 0, count);
+        if (sourceSealMismatch || indexSealMismatch) assert.equal(report.freshness.verdict, "FRESH");
+        if (scenario === "lower") {
+          compare([...flags, "--root", directory], 0);
+          compare([...flags, "--root", directory, "--json"], 0);
+        }
+      }
+      if (sealedRefusal) {
         assert.deepEqual(report.reasonCodes, ["INDEX_STALE"]);
         assert.equal(report.payload, null);
       }
-      compare([], 1);
-      compare(["unqualified", "--json"], 1);
-      compare(["semantic:goal.fixture.high", "--direction=sideways", "--json"], 1);
-      compare(["semantic:goal.fixture.high", "--to=7", "--json"], 1);
+      if (!coverage || scenario === "lower") {
+        compare([], 1);
+        compare(["unqualified", "--json"], 1);
+        compare(["semantic:goal.fixture.high", "--direction=sideways", "--json"], 1);
+        compare(["semantic:goal.fixture.high", "--to=7", "--json"], 1);
+      }
     }
-    console.log(`control traversal CLI: ${scenario}`);
+    console.log(`control ${subcommand} CLI: ${scenario}`);
   } else {
     const mode = era === "modern" ? { pin: "2026-07-28" as const } : "legacy" as const;
     const client = new Client({ name: "semctx-control-traversal-witness", version: "0.1.0" },
