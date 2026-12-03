@@ -360,9 +360,9 @@ try {
     };
     compareInstalledControl("traversal", "SEMCTX_CONTROL_TRAVERSAL_NATIVE", "cli",
       ["lower", "lift", "bounded", "stale", "untracked-proof", "proof-drift", "tampered-index"]);
+    compareInstalledControl("traversal", "SEMCTX_CONTROL_COVERAGE_NATIVE", "coverage-cli",
+      ["lower", "lift", "bounded", "stale", "seal-mismatch-outside-hop", "index-seal-mismatch"]);
     if (!windows) {
-      compareInstalledControl("traversal", "SEMCTX_CONTROL_COVERAGE_NATIVE", "coverage-cli",
-        ["lower", "lift", "bounded", "stale", "seal-mismatch-outside-hop", "index-seal-mismatch"]);
       compareInstalledControl("architecture", "SEMCTX_CONTROL_ARCHITECTURE_NATIVE", "cli", ["authored-change"]);
       compareInstalledControl("plan", "SEMCTX_CONTROL_PLAN_NATIVE", "cli", ["missing-target", "blocked", "stale", "recorded"]);
     }

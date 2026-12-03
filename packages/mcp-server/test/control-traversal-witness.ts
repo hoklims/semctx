@@ -181,6 +181,13 @@ try {
         if (scenario === "lower") {
           compare([...flags, "--root", directory], 0);
           compare([...flags, "--root", directory, "--json"], 0);
+          if (windows) {
+            const linkedRoot = join(scratch, "linked fixture");
+            symlinkSync(directory, linkedRoot, "junction");
+            try {
+              compare([...flags, "--root", linkedRoot, "--json"], 2, true);
+            } finally { rmSync(linkedRoot); }
+          }
         }
       }
       if (sealedRefusal) {

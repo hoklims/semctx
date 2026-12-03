@@ -5,8 +5,9 @@ use semctx_canonical::canonical_json;
 use semctx_cli_args::parse_args;
 use serde_json::json;
 
+#[cfg(unix)]
+use crate::anchored_local_read::open_nofollow_directory_chain;
 use crate::{
-    anchored_local_read::open_nofollow_directory_chain,
     control_explain_cli::{bounded, refuse},
     mcp_dispatch::{control_coverage, control_traversal},
     readiness,
@@ -87,8 +88,14 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     if !readiness::ordinary_path(root) {
         return None;
     }
+    #[cfg(unix)]
     let root = std::path::absolute(root).ok()?;
+    #[cfg(unix)]
     let _anchor = open_nofollow_directory_chain(&root).ok()?;
+    #[cfg(windows)]
+    let anchor = semctx_index_write::FirstIndexWorkspace::from_root(root).ok()?;
+    #[cfg(windows)]
+    let root = semctx_index_publication::canonical_repository_path(anchor.root_path()).ok()?;
     let report = control_coverage::report(&root, &request)?;
     let output = if args.flag_bool("json") {
         canonical_json(&report).ok()?
