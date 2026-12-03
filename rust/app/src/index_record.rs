@@ -1,3 +1,6 @@
+#[cfg(all(unix, feature = "native-only"))]
+mod deprecated_repeat;
+
 use semctx_co_change::{GitCapture, historical_co_changes};
 use semctx_index_snapshot::{decode_index_facts, read_checkpointed_index_health_snapshot};
 use semctx_index_write::{
@@ -279,10 +282,15 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
         return None;
     }
     validate_change_scope(&before.1, &capture_before).ok()?;
+    let repeat_supported = record && cfg!(all(unix, feature = "native-only"));
     let (prepared, markdown_relations) =
         match prepare_index(root, &capture_before, &recorded_at, &version) {
             Ok(prepared) => (prepared, false),
-            Err(_) if !sql_v2 && before.1.is_empty() && matches!(baseline, Baseline::Absent) => {
+            Err(_)
+                if !sql_v2
+                    && before.1.is_empty()
+                    && (matches!(baseline, Baseline::Absent) || repeat_supported) =>
+            {
                 match prepare_clean_markdown_relations(
                     root,
                     &capture_before,
@@ -290,12 +298,18 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
                     &version,
                 ) {
                     Ok(prepared)
-                        if !record || markdown_record_scope(&capture_before, &prepared) =>
+                        if matches!(baseline, Baseline::Absent)
+                            && (!record || markdown_record_scope(&capture_before, &prepared))
+                            || repeat_supported
+                                && deprecated_repeat_scope(&capture_before, &prepared) =>
                     {
                         (prepared, true)
                     }
                     Ok(_) => return None,
                     Err(error) => {
+                        if !matches!(baseline, Baseline::Absent) {
+                            return None;
+                        }
                         let conflict = error.downcast::<DocumentProjectionError>().ok()?;
                         if !matches!(*conflict, DocumentProjectionError::FactIdConflict { .. }) {
                             return None;
@@ -306,7 +320,27 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
             }
             Err(_) => return None,
         };
-    let mut payload = index_payload(&prepared, workers).ok()?;
+    let payload = index_payload(&prepared, workers).ok()?;
+    #[cfg(all(unix, feature = "native-only"))]
+    if markdown_relations && let Baseline::Existing(prior) = &baseline {
+        let anchor = candidate_anchor.as_ref()?;
+        let repeat =
+            deprecated_repeat::Repeat::capture(anchor, prior, &before, &capture_before, &prepared)
+                .ok()?;
+        repeat
+            .replace_index(&index_snapshot(&prepared).ok()?)
+            .ok()?;
+        let result = verify_rebuilt_index(
+            anchor.root_path(),
+            capture,
+            &prepared,
+            &before,
+            &capture_before,
+            &baseline,
+            |input| repeat.replace_baseline(input),
+        );
+        return Some(recorded_outcome(result, payload, destination, json));
+    }
     let database = root.join(DATABASE_PATH);
     let anchored_sql = sql_v2 || excluded_python_edit;
     let anchored_first = anchored_sql || (record && first_annotation_graph(&prepared.rows));
@@ -332,9 +366,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
     }) {
         return None;
     }
-    let mut snapshot = prepared.rows.clone();
-    snapshot["metadata"] = json!(prepared.metadata);
-    let snapshot = serde_json::from_value(snapshot).ok()?;
+    let snapshot = index_snapshot(&prepared).ok()?;
     if capture_recordable_git_observation(root).ok()? != before
         || capture(root).ok()? != capture_before
         || !baseline.still_matches(root)
@@ -425,7 +457,24 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
             baseline.write(root, input)
         },
     );
-    Some(match result {
+    Some(recorded_outcome(result, payload, destination, json))
+}
+
+fn index_snapshot(
+    prepared: &PreparedIndex,
+) -> Result<semctx_index_write::IndexSnapshot, serde_json::Error> {
+    let mut rows = prepared.rows.clone();
+    rows["metadata"] = json!(prepared.metadata);
+    serde_json::from_value(rows)
+}
+
+fn recorded_outcome(
+    result: Result<Value, Box<dyn Error>>,
+    mut payload: Value,
+    destination: PathBuf,
+    json: bool,
+) -> Outcome {
+    match result {
         Ok(report) => {
             payload["verification"] = json!({"recorded": true, "report": report});
             Outcome::Recorded {
@@ -435,7 +484,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
             }
         }
         Err(error) => Outcome::Rebuilt(error.to_string()),
-    })
+    }
 }
 
 fn paint(text: &str, code: u8) -> String {
@@ -676,20 +725,27 @@ fn check_complete_sql_generation(
     Ok(rows)
 }
 
-pub(crate) fn validate_sql_v2_generation(
-    metadata: &std::collections::BTreeMap<String, String>,
-    raw: semctx_index_write::IndexRows,
+fn projected_generation_metadata(
     prepared: &PreparedIndex,
-) -> Result<Value, Box<dyn Error>> {
+) -> Result<std::collections::BTreeMap<String, String>, Box<dyn Error>> {
     let mut expected = prepared.metadata.clone();
     expected.insert("schema_version".into(), SCHEMA_VERSION.into());
     for (field, key) in [("nodes", "node_count"), ("edges", "edge_count")] {
         let count = prepared.rows["graph"][field]
             .as_array()
-            .ok_or("prepared SQL graph is missing rows")?
+            .ok_or("prepared index graph is missing rows")?
             .len();
         expected.insert(key.into(), count.to_string());
     }
+    Ok(expected)
+}
+
+pub(crate) fn validate_sql_v2_generation(
+    metadata: &std::collections::BTreeMap<String, String>,
+    raw: semctx_index_write::IndexRows,
+    prepared: &PreparedIndex,
+) -> Result<Value, Box<dyn Error>> {
+    let expected = projected_generation_metadata(prepared)?;
     if expected.len() != 10 || metadata != &expected {
         return Err(
             "the analyzed SQL index metadata changed before verification state publication".into(),
@@ -806,6 +862,18 @@ fn markdown_record_scope(capture: &Value, prepared: &PreparedIndex) -> bool {
         })
     }) && (deprecation_graph(&prepared.rows) || first_annotation_graph(&prepared.rows))
         && prepared.rows["unresolvedReferences"] == json!([])
+}
+
+fn deprecated_repeat_scope(capture: &Value, prepared: &PreparedIndex) -> bool {
+    markdown_record_scope(capture, prepared)
+        && deprecation_graph(&prepared.rows)
+        && prepared.rows["claims"]
+            .as_array()
+            .is_some_and(|claims| claims.len() == 1)
+        && capture["files"].as_array().is_some_and(|files| {
+            matches!(files.as_slice(), [file]
+                if file["relPath"].as_str().is_some_and(|path| path.ends_with(".mdx")))
+        })
 }
 
 fn deprecation_claims(rows: &Value) -> bool {
@@ -997,8 +1065,18 @@ fn verify_rebuilt_index(
         .get("indexed_at")
         .ok_or("missing index timestamp")?;
     let sql_v2 = capture_before["config"]["version"] == 2;
+    let markdown = markdown_record_scope(capture_before, prepared);
+    let repeat = cfg!(all(unix, feature = "native-only"))
+        && !matches!(baseline, Baseline::Absent)
+        && deprecated_repeat_scope(capture_before, prepared);
+    #[cfg(all(unix, feature = "native-only"))]
+    let markdown_check = deprecated_repeat::check_complete_generation;
+    #[cfg(not(all(unix, feature = "native-only")))]
+    let markdown_check = check_rebuilt_index;
     let check = if sql_v2 || capture_before["legacyExcludedPythonEdit"] == true {
         check_complete_sql_generation
+    } else if repeat {
+        markdown_check
     } else {
         check_rebuilt_index
     };
@@ -1013,8 +1091,7 @@ fn verify_rebuilt_index(
     {
         return Err("the rebuilt index inputs changed during recovery".into());
     }
-    let markdown = markdown_record_scope(capture_before, prepared);
-    if markdown && (!analyzed.1.is_empty() || !matches!(baseline, Baseline::Absent)) {
+    if markdown && (!analyzed.1.is_empty() || !repeat && !matches!(baseline, Baseline::Absent)) {
         return Err("unsupported Markdown recovery scope".into());
     }
     let prepare = if markdown {

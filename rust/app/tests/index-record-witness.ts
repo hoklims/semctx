@@ -31,6 +31,8 @@ function readIndex(path: string) {
       edges: db.query("SELECT * FROM edges ORDER BY id").all(),
       evidence: db.query("SELECT * FROM evidence ORDER BY id").all(),
       claims: db.query("SELECT * FROM claims ORDER BY id").all(),
+      taskFrames: db.query("SELECT * FROM task_frames ORDER BY id").all(),
+      contextPacks: db.query("SELECT * FROM context_packs ORDER BY id").all(),
       journalMode: db.query("PRAGMA journal_mode").get(),
     };
   } finally {
@@ -331,7 +333,7 @@ if (!sqlFirstOnly && (process.platform !== "win32" || markdownOnly)) {
     assert.deepEqual(readFileSync(state), nativeState);
     assert.deepEqual(readFileSync(database), nativeDb);
     if (!windows) assertUntrackedRecordRefusals();
-    assert.equal(native(...recordArgs).exitCode, 2);
+    else assertOutsideNativeScope(...recordArgs);
     const invalid = '{"version":3}';
     writeFileSync(state, invalid);
     assert.equal(native(...recordArgs).exitCode, 2);
@@ -391,6 +393,139 @@ if (!sqlFirstOnly && (process.platform !== "win32" || markdownOnly)) {
       assert.deepEqual(referenceRead.stderr, nativeReads[index]?.stderr);
     }
     console.log("Deprecated MDX record and read match Bun");
+
+    if (!windows) {
+      const task = launch(process.execPath, [originalCli, "task", "create", "--text", "Review the old guide", "--json"]);
+      assert.equal(task.exitCode, 0, task.stderr.toString());
+      const { id } = JSON.parse(task.stdout.toString());
+      const pack = launch(process.execPath, [originalCli, "context", "prepare", id, "--json"]);
+      assert.equal(pack.exitCode, 0, pack.stderr.toString());
+      const before = fixtureFiles(root);
+      const incumbentDb = readFileSync(database);
+      const incumbentState = readFileSync(state);
+      const incumbentRows = readIndex(database);
+      assert.equal(incumbentRows.taskFrames.length, 1);
+      assert.equal(incumbentRows.contextPacks.length, 1);
+
+      const repeated = native(...recordArgs);
+      assert.equal(repeated.exitCode, 0, repeated.stderr.toString());
+      const repeatedPayload = JSON.parse(repeated.stdout.toString());
+      assert.equal(repeatedPayload.verification.report.verdict, "PASS");
+      const repeatedIndex = readIndex(database);
+      const repeatedState = readFileSync(state);
+      assert.notDeepEqual(repeatedState, incumbentState);
+      assert.deepEqual(repeatedIndex.taskFrames, incumbentRows.taskFrames);
+      assert.deepEqual(repeatedIndex.contextPacks, incumbentRows.contextPacks);
+      const repeatedReads = reads.map(args => native(...args));
+      assert.deepEqual(repeatedReads.map(result => result.exitCode), [0, 2, 0]);
+      writeFileSync(database, incumbentDb);
+      writeFileSync(state, incumbentState);
+      assert.deepEqual(fixtureFiles(root), before);
+
+      const repeatedReference = launch(process.execPath, ["--preload", clock, originalCli, ...recordArgs], {
+        SEMCTX_FIXTURE_CAPTURED_AT: repeatedPayload.freshnessSeal.indexedAt,
+      });
+      assert.equal(repeatedReference.exitCode, 0, repeatedReference.stderr.toString());
+      assert.deepEqual(JSON.parse(repeatedReference.stdout.toString()), repeatedPayload);
+      assert.deepEqual(readIndex(database), repeatedIndex);
+      assert.deepEqual(readFileSync(state), repeatedState);
+      for (const [index, args] of reads.entries()) {
+        const referenceRead = launch(process.execPath, [originalCli, ...args]);
+        assert.equal(referenceRead.exitCode, repeatedReads[index]?.exitCode);
+        assert.deepEqual(referenceRead.stdout, repeatedReads[index]?.stdout);
+        assert.deepEqual(referenceRead.stderr, repeatedReads[index]?.stderr);
+      }
+
+      const alterCounter = "UPDATE meta SET value='999' WHERE key='node_count'";
+      const tampered = new Database(database);
+      try { tampered.run(alterCounter); } finally { tampered.close(); }
+      assertOutsideNativeScope(...recordArgs);
+      writeFileSync(database, incumbentDb);
+      const incumbent = JSON.parse(incumbentState.toString());
+      writeFileSync(state, JSON.stringify({ ...incumbent, recordedAt: "2000-01-01T00:00:00.000Z" }));
+      assertOutsideNativeScope(...recordArgs);
+      writeFileSync(state, incumbentState);
+      assert.deepEqual(fixtureFiles(root), before);
+
+      const shim = join(bin, "git");
+      const marker = join(bin, "repeat-race");
+      const gitWithRace = (phase: "precommit" | "staged", command: string) => {
+        rmSync(shim);
+        const trigger = phase === "precommit"
+          ? 'test -f .semctx/semctx.db-journal'
+          : 'for file in .semctx/.verification-state-*; do test -f "$file" && staged=yes; done; test "${staged:-}" = yes';
+        writeFileSync(shim, [
+          "#!/bin/sh",
+          'if [ ! -f "$SEMC_MARKER" ] && (' + trigger + '); then',
+          command, '  printf "%s" ran > "$SEMC_MARKER"',
+          "fi",
+          'exec "$SEMC_GIT" "$@"',
+          "",
+        ].join("\n"), { mode: 0o755 });
+        const result = launch(binary, recordArgs, { SEMC_MARKER: marker, SEMC_GIT: git, SEMC_BUN: process.execPath });
+        assert.equal(readFileSync(marker, "utf8"), "ran");
+        assert.deepEqual(readFileSync(state), incumbentState);
+        rmSync(marker);
+        rmSync(shim);
+        symlinkSync(git, shim);
+        assert(!readdirSync(join(root, ".semctx")).some(name => name.startsWith(".verification-state-")));
+        return result;
+      };
+      const rollback = gitWithRace("precommit", 'printf "\nLate tracked change\n" >> old.mdx');
+      assert.equal(rollback.exitCode, 2, rollback.stderr.toString());
+      assert.deepEqual(readFileSync(database), incumbentDb);
+      writeFileSync(document, source);
+      runGit("update-index", "--refresh");
+
+      const currentHead = launch(git, ["rev-parse", "HEAD"]);
+      assert.equal(currentHead.exitCode, 0, currentHead.stderr.toString());
+      const head = currentHead.stdout.toString().trim();
+      const sameTree = launch(git, ["rev-parse", "HEAD^{tree}"]);
+      assert.equal(sameTree.exitCode, 0, sameTree.stderr.toString());
+      const next = launch(git, ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
+        "commit-tree", sameTree.stdout.toString().trim(), "-p", head, "-m", "Unchanged tracked tree"]);
+      assert.equal(next.exitCode, 0, next.stderr.toString());
+      const nextHead = next.stdout.toString().trim();
+      assert.match(nextHead, /^[0-9a-f]{40,64}$/u);
+      const changedHead = gitWithRace("staged", '"$SEMC_GIT" update-ref HEAD ' + nextHead);
+      assert.equal(changedHead.exitCode, 1, changedHead.stderr.toString());
+      assert.deepEqual(JSON.parse(changedHead.stdout.toString()), {
+        indexRebuilt: true, evidenceRecorded: false, cause: "Markdown inputs changed before replacement",
+      });
+      assert.equal(launch(git, ["rev-parse", "HEAD"]).stdout.toString().trim(), nextHead);
+      runGit("update-ref", "HEAD", head);
+      writeFileSync(database, incumbentDb);
+
+      const activeWal = gitWithRace("precommit", 'printf "%s" "late WAL marker" > .semctx/semctx.db-wal');
+      assert.equal(activeWal.exitCode, 2, activeWal.stderr.toString());
+      assert.deepEqual(readFileSync(database), incumbentDb);
+      assert.equal(readFileSync(database + "-wal", "utf8"), "late WAL marker");
+      rmSync(database + "-wal");
+
+      const activeShm = gitWithRace("staged", 'printf "%s" "late shared-memory marker" > .semctx/semctx.db-shm');
+      assert.equal(activeShm.exitCode, 1, activeShm.stderr.toString());
+      assert.deepEqual(JSON.parse(activeShm.stdout.toString()), {
+        indexRebuilt: true, evidenceRecorded: false, cause: "Markdown database sidecar semctx.db-shm is present",
+      });
+      assert.equal(readFileSync(database + "-shm", "utf8"), "late shared-memory marker");
+      rmSync(database + "-shm");
+      assert.deepEqual(readIndex(database).taskFrames, incumbentRows.taskFrames);
+      assert.deepEqual(readIndex(database).contextPacks, incumbentRows.contextPacks);
+      writeFileSync(database, incumbentDb);
+
+      const mutateSqlite = 'import { Database } from "bun:sqlite"; const db = new Database(".semctx/semctx.db"); db.run(process.argv[1]); db.close();';
+      const raced = gitWithRace("staged", '"$SEMC_BUN" -e ' + JSON.stringify(mutateSqlite) + " " + JSON.stringify(alterCounter));
+      assert.equal(raced.exitCode, 1, raced.stderr.toString());
+      assert.deepEqual(JSON.parse(raced.stdout.toString()), {
+        indexRebuilt: true, evidenceRecorded: false,
+        cause: "the analyzed Markdown index metadata changed before verification state publication",
+      });
+      assert(readIndex(database).metadata.some(item => {
+        assert(item && typeof item === "object");
+        return "key" in item && item.key === "node_count" && "value" in item && item.value === "999";
+      }));
+      console.log("Deprecated MDX repeat preserves task and context rows, rejects incumbent tampering, and fences late Git, source, SQLite sidecars and index drift");
+    }
 
     rmSync(state);
     rmSync(database);

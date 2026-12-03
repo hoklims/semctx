@@ -49,7 +49,27 @@ pub fn decode_index_fact_rows(
 }
 
 pub fn decode_markdown_relation_facts(snapshot: IndexHealthSnapshot) -> Result<Value, InvalidRow> {
-    decode_snapshot(&snapshot, FactScope::MarkdownRelations)
+    decode_markdown_relation_rows(
+        snapshot.nodes,
+        snapshot.edges,
+        snapshot.evidence,
+        snapshot.claims,
+    )
+}
+
+pub fn decode_markdown_relation_rows(
+    nodes: Vec<Row>,
+    edges: Vec<Row>,
+    evidence: Vec<Row>,
+    claims: Vec<Row>,
+) -> Result<Value, InvalidRow> {
+    decode_facts(
+        &nodes,
+        &edges,
+        &evidence,
+        &claims,
+        FactScope::MarkdownRelations,
+    )
 }
 
 pub fn decode_sql_inspection_facts(snapshot: IndexHealthSnapshot) -> Result<Value, InvalidRow> {

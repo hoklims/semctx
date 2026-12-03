@@ -257,11 +257,27 @@ impl IndexGeneration {
 pub fn read_checkpointed_generation(
     db: &Connection,
 ) -> Result<(BTreeMap<String, String>, IndexRows), Box<dyn Error>> {
-    let tx = db.unchecked_transaction()?;
-    require_checkpointed_schema(&tx)?;
-    let contents = generation_contents(&tx)?;
+    let contents = read_checkpointed_generation_contents(db)?;
     let rows = project_generation_rows(&contents)?;
     Ok((contents.metadata, rows))
+}
+
+#[cfg(unix)]
+pub fn read_checkpointed_generation_for_replace(
+    db: &Connection,
+) -> Result<IndexGeneration, Box<dyn Error>> {
+    let path = db.path().ok_or("missing checkpointed index path")?;
+    let path = existing_index_path(Path::new(path))?;
+    let contents = read_checkpointed_generation_contents(db)?;
+    Ok(IndexGeneration { path, contents })
+}
+
+fn read_checkpointed_generation_contents(
+    db: &Connection,
+) -> Result<GenerationContents, Box<dyn Error>> {
+    let tx = db.unchecked_transaction()?;
+    require_checkpointed_schema(&tx)?;
+    generation_contents(&tx)
 }
 
 fn project_generation_rows(contents: &GenerationContents) -> io::Result<IndexRows> {
