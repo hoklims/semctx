@@ -1701,14 +1701,21 @@ jobs:
           "$python_exe" -I "$input/assemble-omp-native-preview.py" --source "$input/marketplace.tar" \
             --source-head "$head" --lock-directory "$lock" --lock-sha256 "$SELECTOR_LOCK_SHA256" \
             --output "$scratch/native-provider"
-          env -i HOME="$scratch/home" PATH=/usr/bin:/bin "$python_exe" -E -s \
-            "$input/omp-native-provider-witness.py" \
-            --native-marketplace "$scratch/native-provider/marketplace" \
-            --omp "$input/omp" --reference-bun "$input/bun" \
-            --installed-native-package "$scratch/node_modules/semctx-native-preview-$SELECTOR_PLATFORM" \
-            --lock-directory "$lock" --lock-sha256 "$SELECTOR_LOCK_SHA256" \
-            --marketplace-archive "$input/marketplace.tar" --source-commit "$head" --out "$scratch/provider-proof"
-          cp "$scratch/provider-proof/receipt.json" "$RUNNER_TEMP/semctx-omp-receipts/omp-provider.json"
+          run_omp_witness() {
+            local mode="$1" proof="$2"
+            env -i HOME="$scratch/home" PATH=/usr/bin:/bin "$python_exe" -E -s \
+              "$input/omp-native-provider-witness.py" \
+              --mode "$mode" --native-marketplace "$scratch/native-provider/marketplace" \
+              --omp "$input/omp" --reference-bun "$input/bun" \
+              --installed-native-package "$scratch/node_modules/semctx-native-preview-$SELECTOR_PLATFORM" \
+              --lock-directory "$lock" --lock-sha256 "$SELECTOR_LOCK_SHA256" \
+              --marketplace-archive "$input/marketplace.tar" --source-commit "$head" --out "$scratch/$proof"
+            cp "$scratch/$proof/receipt.json" "$RUNNER_TEMP/semctx-omp-receipts/$proof.json"
+          }
+          run_omp_witness rpc omp-provider
+          if test "$SELECTOR_PLATFORM" = darwin-arm64; then
+            run_omp_witness rpc-ui omp-provider-rpc-ui
+          fi
       - name: Run the installed OMP provider on Linux x64 without network
         if: runner.os == 'Linux'
         env:
@@ -1742,27 +1749,35 @@ jobs:
           OFFLINE
       - name: Bind the platform receipt to this run
         env:
+          SELECTOR_PLATFORM: ${{ matrix.platform }}
           SELECTOR_LOCK_SHA256: ${{ needs.native-selector-lock.outputs.sha256 }}
         run: |
           set -euo pipefail
           python_exe=$(command -v python3)
           head=$(cat "$RUNNER_TEMP/semctx-omp-input/commit")
           receipts="$RUNNER_TEMP/semctx-omp-receipts"
-          "$python_exe" -I - "$head" "$SELECTOR_LOCK_SHA256" "$GITHUB_RUN_ATTEMPT" "$receipts" <<'PY'
+          "$python_exe" -I - "$head" "$SELECTOR_LOCK_SHA256" "$GITHUB_RUN_ATTEMPT" "$SELECTOR_PLATFORM" "$receipts" <<'PY'
           import hashlib
           import json
           from pathlib import Path
           import sys
 
-          head, lock, attempt, directory = sys.argv[1:]
+          head, lock, attempt, platform, directory = sys.argv[1:]
           result = Path(directory)
           proof = result / "omp-provider.json"
+          assert json.loads(proof.read_bytes())["mode"] == "rpc"
+          alternate = {}
+          if platform == "darwin-arm64":
+              rpc_ui = (result / "omp-provider-rpc-ui.json").read_bytes()
+              assert json.loads(rpc_ui)["mode"] == "rpc-ui"
+              alternate["rpc-ui"] = hashlib.sha256(rpc_ui).hexdigest()
           (result / "provenance.json").write_text(json.dumps({
               "schemaVersion": 1,
               "sourceHead": head,
               "lockSha256": lock,
               "runAttempt": attempt,
               "witnessSha256": hashlib.sha256(proof.read_bytes()).hexdigest(),
+              "alternateWitnessSha256": alternate,
           }, indent=2) + "\n")
           PY
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

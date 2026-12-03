@@ -141,7 +141,7 @@ def process_exited(pid):
     return False
 
 
-def observe(label, host, reference_bin, native, native_hash, cli_hash, archive, out, commit, version, native_marketplace, sandbox):
+def observe(label, host, reference_bin, native, native_hash, cli_hash, archive, out, commit, version, native_marketplace, sandbox, mode):
     lane = out / label
     home, agent, project, market = (lane / name for name in ("home", "agent", "project", "market"))
     for directory in (home, agent, project, market):
@@ -220,7 +220,7 @@ def observe(label, host, reference_bin, native, native_hash, cli_hash, archive, 
     env["GIT_OPTIONAL_LOCKS"] = "0"
     with (lane / "rpc.stderr").open("wb") as error_log:
         child = subprocess.Popen(
-            [*sandbox, str(host), "--mode", "rpc", "--no-session", "--model", "offline-fixture/disconnected"],
+            [*sandbox, str(host), "--mode", mode, "--no-session", "--model", "offline-fixture/disconnected"],
             env=env, cwd=project, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=error_log, start_new_session=True,
         )
@@ -377,7 +377,7 @@ def observe(label, host, reference_bin, native, native_hash, cli_hash, archive, 
                 assert digest(executable) == native_hash
                 def fresh_inventory(case, expected, message=None):
                     with (lane/(case+".stderr")).open("wb") as error_log:
-                        with subprocess.Popen([*sandbox, str(host), "--mode", "rpc", "--no-session", "--model", "offline-fixture/disconnected"],
+                        with subprocess.Popen([*sandbox, str(host), "--mode", mode, "--no-session", "--model", "offline-fixture/disconnected"],
                                 env=env, cwd=project, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                 stderr=error_log) as fresh:
                             try:
@@ -421,6 +421,7 @@ def main():
     parser = argparse.ArgumentParser()
     for name in ("omp", "reference-bun", "installed-native-package", "marketplace-archive", "native-marketplace", "lock-directory", "out"):
         parser.add_argument(f"--{name}", type=Path, required=True)
+    parser.add_argument("--mode", choices=("rpc", "rpc-ui"), default="rpc")
     parser.add_argument("--source-commit", required=True)
     parser.add_argument("--lock-sha256", required=True)
     args = parser.parse_args()
@@ -467,7 +468,7 @@ def main():
         shutil.copy2(args.reference_bun, reference_bin / "bun")
         reports = {
             label: observe(label, args.omp, reference_bin, payload, native_hash, cli_hash, args.marketplace_archive,
-                           root, args.source_commit, version, args.native_marketplace, sandbox)
+                           root, args.source_commit, version, args.native_marketplace, sandbox, args.mode)
             for label in ("legacy", "native", "absolute-refusal")
         }
         assert set(reports["native"]["tools"]) <= set(reports["legacy"]["tools"])
@@ -486,7 +487,7 @@ def main():
         native_tools = reports["native"]["tools"]
         assert all(name.startswith("semctx_") for name in native_tools), native_tools
         assert reports["absolute-refusal"]["readiness"] == [name.removeprefix("semctx_") for name in native_tools]
-        receipt = {"host": "omp/18.1.11", "platform": TARGET,
+        receipt = {"host": "omp/18.1.11", "mode": args.mode, "platform": TARGET,
                    "lockSha256": args.lock_sha256, "cases": reports}
         (args.out / "receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")
         shutil.copyfile(root/"native/recovery.json", args.out/"native-recovery.json")
