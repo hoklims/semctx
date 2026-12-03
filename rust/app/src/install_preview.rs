@@ -1,3 +1,7 @@
+#[cfg(all(target_os = "macos", feature = "claude-first-install-proof"))]
+mod claude_first;
+#[cfg(all(target_os = "macos", feature = "claude-first-install-proof"))]
+mod claude_first_observation;
 #[cfg(all(
     any(target_os = "macos", target_os = "linux"),
     feature = "codex-first-install-proof"
@@ -13,6 +17,14 @@ mod codex_first_cli;
     feature = "codex-first-install-proof"
 ))]
 mod codex_first_observation;
+#[cfg(any(
+    all(target_os = "macos", feature = "claude-first-install-proof"),
+    all(
+        any(target_os = "macos", target_os = "linux"),
+        feature = "codex-first-install-proof"
+    )
+))]
+mod host_error;
 
 #[cfg(unix)]
 use crate::readiness;
@@ -41,8 +53,17 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     let parsed = parse_args(&utf8);
     let dry_run = parsed.flag_bool("dry-run");
     let skip_setup = parsed.flag_bool("skip-setup");
+    let json_output = parsed.flag_bool("json");
+    let claude_text = !json_output
+        && cfg!(all(
+            target_os = "macos",
+            feature = "claude-first-install-proof"
+        ))
+        && skip_setup
+        && parsed.flag_string("host") == Some("claude")
+        && !std::io::IsTerminal::is_terminal(&std::io::stdout());
     if parsed.positionals() != ["install"]
-        || !parsed.flag_bool("json")
+        || (!json_output && !claude_text)
         || ((cfg!(windows) || !dry_run) && !skip_setup)
         || !parsed.duplicate_flags().is_empty()
         || parsed
@@ -97,6 +118,10 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
         if selection == "codex" && skip_setup && !absent_on_path(&paths, "codex")? {
             return codex_first_cli::run(&root, &paths, workspace, version, dry_run);
         }
+        #[cfg(all(target_os = "macos", feature = "claude-first-install-proof"))]
+        if selection == "claude" && skip_setup && !absent_on_path(&paths, "claude")? {
+            return claude_first::run(&root, &paths, workspace, version, dry_run, json_output);
+        }
         if workspace["status"] != "failed" {
             for ((host, _), requested) in HOSTS.into_iter().zip(requested) {
                 if requested && !absent_on_path(&paths, host)? {
@@ -106,6 +131,26 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
         }
         workspace
     };
+    let report = missing_hosts(workspace, version, selection, dry_run, requested);
+    #[cfg(all(target_os = "macos", feature = "claude-first-install-proof"))]
+    if claude_text {
+        claude_first::render_text(&report);
+        return Some(1);
+    }
+    let serialized = serde_json::to_string_pretty(&report).ok()?;
+    #[cfg(windows)]
+    inputs.require_current()?;
+    println!("{serialized}");
+    Some(1)
+}
+
+fn missing_hosts(
+    workspace: Value,
+    version: &str,
+    selection: &str,
+    dry_run: bool,
+    requested: [bool; HOSTS.len()],
+) -> Value {
     let workspace_failed = workspace["status"] == "failed";
     let mut hosts = serde_json::Map::new();
     let mut next = Vec::new();
@@ -141,15 +186,10 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     if let Some(instruction) = workspace["next"].as_str() {
         next.push(instruction.to_owned());
     }
-    let report = json!({
+    json!({
         "ok": false, "version": version, "dryRun": dry_run, "selection": selection,
         "hosts": hosts, "workspace": workspace, "next": next
-    });
-    let serialized = serde_json::to_string_pretty(&report).ok()?;
-    #[cfg(windows)]
-    inputs.require_current()?;
-    println!("{serialized}");
-    Some(1)
+    })
 }
 
 fn write_report(report: Value) -> i32 {

@@ -1,5 +1,6 @@
-use super::codex_first::{FirstInventory, Install, redact_error};
+use super::codex_first::{FirstInventory, Install};
 use super::codex_first_observation::Observation;
+use super::host_error::redact_error;
 use super::ordinary_directory;
 use rustix::fs::{Access, access};
 use semctx_git_observation::command_output;

@@ -82,6 +82,7 @@ legacy-typescript-windows-verify-preview = ["legacy-typescript-windows-status-pr
 legacy-typescript-windows-ordinary-first-record-preview = ["native-only", "legacy-typescript-windows-first-preview", "legacy-typescript-windows-verify-preview"]
 packaged-fallback = []
 native-only = ["semctx-index-write/anchored-first", "dep:windows-sys"]
+claude-first-install-proof = ["native-only"]
 codex-first-install-proof = ["native-only", "dep:toml"]
 reconcile-diff-preview = []
 windows-reconcile-diff-preview = []

@@ -598,7 +598,7 @@ jobs:
               https://github.com/hoklims/semctx.git "${stable}:refs/heads/stable"
           test "$(git -C "$proof/stable.git" rev-parse refs/heads/stable)" = "$stable"
           cargo fetch --locked --target aarch64-apple-darwin --manifest-path rust/app/Cargo.toml
-          cargo build --locked --offline --manifest-path rust/app/Cargo.toml --features codex-first-install-proof --bin semctx
+          cargo build --locked --offline --manifest-path rust/app/Cargo.toml --features codex-first-install-proof,claude-first-install-proof --bin semctx
           candidate="$GITHUB_WORKSPACE/rust/app/target/debug/semctx"
           bun=$(command -v bun)
           test "$("$bun" --version)" = 1.4.3
@@ -616,6 +616,42 @@ jobs:
         with:
           name: native-codex-install-proof-${{ github.run_attempt }}
           path: ${{ runner.temp }}/semctx-codex-first-install/evidence/
+          if-no-files-found: error
+          retention-days: 1
+      - name: Replay private first Claude installation
+        if: runner.os == 'macOS' && runner.arch == 'ARM64'
+        env:
+          HOST_PROBE: ${{ steps.macos-hosts.outputs.probe }}
+        run: |
+          set -euo pipefail
+          proof="$RUNNER_TEMP/semctx-codex-first-install"
+          evidence="$RUNNER_TEMP/semctx-claude-first-install/evidence"
+          mkdir -p "$evidence"
+          stable=35e6c4198851efa5288a25452c78bbfb7f1da1c0
+          installed="$RUNNER_TEMP/semctx-native-preview-install/node_modules/semctx-native-preview-darwin-arm64"
+          candidate="$GITHUB_WORKSPACE/rust/app/target/debug/semctx"
+          bun=$(command -v bun)
+          test "$("$bun" --version)" = 1.4.3
+          sha() { shasum -a 256 "$1" | cut -d' ' -f1; }
+          claude_version=$(node -p 'require("./compatibility.json").hosts.claude.version')
+          test "$claude_version" = 2.1.229
+          claude="$HOST_PROBE/package/claude"
+          claude_sha=d732f0ba0a539c58c2ffcaef06ed03b4e523726f0cb6cc27b3a5b7e7ae0a7a21
+          printf '%s  %s\n' d8bf3203231f18e585d2fc88d36c8a8a22fa980a458e16304ea9944cc586fb59 "$HOST_PROBE/anthropic-ai-claude-code-darwin-arm64-$claude_version.tgz" | shasum -a 256 -c
+          printf '%s  %s\n' "$claude_sha" "$claude" | shasum -a 256 -c
+          python3 packages/mcp-server/test/claude-install-first-replay.py compare all \
+            --source "$GITHUB_WORKSPACE" --bun "$bun" --bun-sha "$(sha "$bun")" \
+            --claude "$claude" --claude-sha "$claude_sha" --candidate "$candidate" --candidate-sha "$(sha "$candidate")" \
+            --stable "$proof/stable.git" --native-payload "$installed/semctx-mcp" \
+            --payload-sha "$(sha "$proof/packed-mcp")" > "$evidence/install.json"
+          printf 'head=%s\nstable=%s\ncandidateSha256=%s\npayloadSha256=%s\nbunSha256=%s\nclaudeSha256=%s\n' \
+            "$(git rev-parse --verify HEAD)" "$stable" "$(sha "$candidate")" "$(sha "$proof/packed-mcp")" \
+            "$(sha "$bun")" "$claude_sha" > "$evidence/inputs.txt"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: runner.os == 'macOS' && runner.arch == 'ARM64'
+        with:
+          name: native-claude-install-proof-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/semctx-claude-first-install/evidence/
           if-no-files-found: error
           retention-days: 1
       - name: Compare the private native support report and its local output
