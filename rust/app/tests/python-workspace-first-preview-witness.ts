@@ -84,7 +84,7 @@ function readDatabase() {
   };
 }
 
-try {
+function prove(originalGit: string) {
   const git = windows ? originalGit : join(gitOnlyPath, "git");
   if (!windows) {
     mkdirSync(gitOnlyPath);
@@ -155,10 +155,9 @@ try {
   const record = ["index", "--record", "--json"];
   const flag = "--python-workspace-preview";
   const unflagged = process.env.SEMCTX_WITNESS_PYTHON_UNFLAGGED === "1";
-  assert(!windows || !unflagged);
   const nativeRecord = unflagged ? record : [...record, flag];
   const unflaggedReaders = process.env.SEMCTX_WITNESS_PYTHON_UNFLAGGED_READERS === "1";
-  assert(!unflaggedReaders || unflagged);
+  assert(!unflaggedReaders || unflagged && !windows);
   const standaloneRecord = process.env.SEMCTX_WITNESS_PYTHON_UNFLAGGED_VERIFY_RECORD === "1";
   assert(!standaloneRecord || unflaggedReaders);
   const readFlags = unflaggedReaders ? [] : [flag];
@@ -168,6 +167,16 @@ try {
     assert.equal(reply.stdout, "");
     assert.match(reply.stderr, pattern);
   };
+  if (process.env.SEMCTX_WITNESS_PYTHON_WINDOWS_FEATURE_OFF_ONLY === "1") {
+    assert(windows && !unflagged);
+    expectRefusal(record, /unsupported workspace manifest or configuration/u);
+    assertFreshWorkspace();
+    assert.deepEqual(tracked(), before);
+    assert.deepEqual(readFileSync(join(root, ".git/config")), gitConfig);
+    assert.equal(runGit(["for-each-ref", "--format=%(refname) %(objectname)"]), refs);
+    console.log("The installed Windows member refuses an ordinary first Python workspace recording without the profile");
+    return;
+  }
   if (unflagged) {
     for (const language of ["sql", "typescript"]) {
       writeFileSync(configuration, JSON.stringify({
@@ -193,6 +202,20 @@ try {
     assert.deepEqual(readDatabase(), textRows);
     rmSync(state);
     rmSync(database);
+    if (windows) {
+      const explicit = run([...record, flag], 0);
+      const explicitState = readFileSync(state);
+      const explicitClock = z.object({ recordedAt: z.string() }).parse(JSON.parse(explicitState.toString())).recordedAt;
+      const explicitRows = readDatabase();
+      rmSync(state);
+      rmSync(database);
+      assert.deepEqual(explicit, observeSemctx([process.execPath, "--preload", clock, reference, ...record], 0,
+        { ...baseEnvironment, SEMCTX_FIXTURE_CAPTURED_AT: explicitClock }));
+      assert.deepEqual(readFileSync(state), explicitState);
+      assert.deepEqual(readDatabase(), explicitRows);
+      rmSync(state);
+      rmSync(database);
+    }
   } else {
     expectRefusal(record, /PYTHON_INDEX_PREVIEW_REFUSED/u);
   }
@@ -499,6 +522,10 @@ try {
   assert.deepEqual(readFileSync(join(root, ".git/config")), gitConfig);
   console.log(JSON.stringify({ fixture: bundle ? "ItsDangerous" : "synthetic", head,
     metadata: nativeRows.metadata.length, verdict: "PASS", packagedExecutable: native }));
+}
+
+try {
+  prove(originalGit);
 } finally {
   rmSync(temporary, { recursive: true, force: true });
 }

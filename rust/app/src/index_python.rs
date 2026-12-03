@@ -103,7 +103,14 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     if !strict_config(&config) {
         return None;
     }
-    #[cfg(all(unix, feature = "python-workspace-unflagged-preview"))]
+    #[cfg(any(
+        all(unix, feature = "python-workspace-unflagged-preview"),
+        all(
+            windows,
+            target_arch = "x86_64",
+            feature = "windows-python-workspace-unflagged-preview"
+        )
+    ))]
     if parsed.flag_bool("record")
         && parsed.flags().iter().all(|(name, value)| {
             *name == "root"
@@ -112,6 +119,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
         })
         && workspace_manifest_present(root)
     {
+        #[cfg(unix)]
         return Some(semctx_python_extract::with_workspace_extraction_reuse(
             || {
                 index_and_record_workspace(
@@ -121,6 +129,13 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
                     |_| Ok(()),
                 )
             },
+        ));
+        #[cfg(windows)]
+        return Some(index_and_record_workspace(
+            &anchor,
+            parsed.flag_bool("json"),
+            crate::index_read::PythonWorkspaceRecordTime::Indexed,
+            |_| Ok(()),
         ));
     }
     #[cfg(any(
@@ -1642,7 +1657,14 @@ fn workspace_input(mut analyzed: Value) -> Value {
     analyzed
 }
 
-#[cfg(all(unix, feature = "python-workspace-unflagged-preview"))]
+#[cfg(any(
+    all(unix, feature = "python-workspace-unflagged-preview"),
+    all(
+        windows,
+        target_arch = "x86_64",
+        feature = "windows-python-workspace-unflagged-preview"
+    )
+))]
 fn workspace_manifest_present(root: &Path) -> bool {
     fs::symlink_metadata(root.join("pyproject.toml")).is_ok_and(|entry| entry.is_file())
 }

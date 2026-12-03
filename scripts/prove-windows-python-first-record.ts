@@ -10,13 +10,14 @@ import { cargoExecutable, preparePinnedPythonAssets, runPinnedPythonBuild } from
 
 assert.equal(process.platform, "win32", "expected a native Windows host");
 const args = process.argv.slice(2);
-const workspaceMode = args[0] === "--workspace";
+const workspaceUnflagged = args[0] === "--workspace-unflagged";
+const workspaceMode = args[0] === "--workspace" || workspaceUnflagged;
 const [mode, npmCli, fixtureOption, bundle, ...extra] = workspaceMode ? args.slice(1) : args;
 assert((!workspaceMode && mode === undefined)
   || (mode === "--npm-installed" && npmCli !== undefined && isAbsolute(npmCli) && extra.length === 0
     && (fixtureOption === undefined || (workspaceMode && fixtureOption === "--itsdangerous-bundle"
       && bundle !== undefined && isAbsolute(bundle)))),
-"usage: bun scripts/prove-windows-python-first-record.ts [--npm-installed <absolute npm-cli.js>] or --workspace --npm-installed <absolute npm-cli.js> [--itsdangerous-bundle <absolute local git bundle>]");
+"usage: bun scripts/prove-windows-python-first-record.ts [--npm-installed <absolute npm-cli.js>] or --workspace|--workspace-unflagged --npm-installed <absolute npm-cli.js> [--itsdangerous-bundle <absolute local git bundle>]");
 if (bundle) assert(lstatSync(bundle).isFile());
 const source = resolve(import.meta.dir, "..");
 const host = "x86_64-pc-windows-msvc";
@@ -28,7 +29,7 @@ const workspace = join(root, ".semctx");
 const database = join(workspace, "semctx.db");
 const statePath = join(workspace, "verification-state.json");
 const manifest = "rust/app/Cargo.toml";
-const features = workspaceMode
+const features = workspaceUnflagged ? "windows-python-workspace-unflagged-preview" : workspaceMode
   ? "native-only,python-index-windows-first-record-proof,python-index-workspace-first-probe"
   : "native-only,python-index-windows-first-record-proof";
 const expectedFiles = ["config.json", "semctx.db", "verification-state.json"];
@@ -134,19 +135,30 @@ function prove() {
     assert.match(lateRefusals, /test result: ok\. 1 passed;/u);
   }
 
-  if (workspaceMode) {
+  function runWorkspaceWitness(args: string[] = []) {
     assert(installation);
     const witness = [process.execPath, join(source, "rust/app/tests/python-workspace-first-preview-witness.ts"),
-      installation.installed];
-    console.log(runPinnedPythonBuild(witness, source).trimEnd());
+      installation.installed, ...args];
+    console.log(runPinnedPythonBuild(witness, source, {
+      ...process.env,
+      SEMCTX_WITNESS_PYTHON_UNFLAGGED: workspaceUnflagged ? "1" : "0",
+      SEMCTX_WITNESS_PYTHON_UNFLAGGED_READERS: "0",
+      SEMCTX_WITNESS_PYTHON_UNFLAGGED_VERIFY_RECORD: "0",
+      SEMCTX_WITNESS_PYTHON_WINDOWS_FEATURE_OFF_ONLY: workspaceMode ? "0" : "1",
+    }).trimEnd());
+  }
+
+  if (workspaceMode) {
+    runWorkspaceWitness();
     runLateRefusals("workspace_first_revalidates_after_staging");
     verifyInstallation();
     if (bundle) {
-      console.log(runPinnedPythonBuild([...witness, "--itsdangerous-bundle", bundle], source).trimEnd());
+      runWorkspaceWitness(["--itsdangerous-bundle", bundle]);
       verifyInstallation();
     }
     return;
   }
+  if (installation) runWorkspaceWitness();
 
   mkdirSync(workspace, { recursive: true });
   runGit(["init", "-q", "-b", "main"]);

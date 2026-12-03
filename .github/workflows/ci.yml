@@ -878,7 +878,7 @@ jobs:
           if [ "$RUN_ITSDANGEROUS" = true ]; then
             set -- --itsdangerous-bundle "$(cygpath -aw "$RUNNER_TEMP/semctx-itsdangerous.bundle")"
           fi
-          bun scripts/prove-windows-python-first-record.ts --workspace --npm-installed "$npm_cli" "$@"
+          bun scripts/prove-windows-python-first-record.ts --workspace-unflagged --npm-installed "$npm_cli" "$@"
       - name: Compare the private Windows first SQL v2 record with Bun
         if: matrix.preview == 'sql-v2-first-record'
         run: |
