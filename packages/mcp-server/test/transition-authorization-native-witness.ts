@@ -3,9 +3,9 @@ import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { Database } from "bun:sqlite";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { CONTROL_ATTESTATION_INDEX_META_KEY, indexRepository, loadControlState, planControlMigration } from "@semantic-context/app-services";
 import { ControlQueryEnvelopeV1Schema, computeAttestationSetHash, computeCanonicalProofAttestationDigest } from "@semantic-context/control-model";
 import { initWorkspace, openReader, openStore } from "@semantic-context/repository-store";
@@ -18,6 +18,17 @@ assert.equal(Bun.version, "1.4.3");
 const deletion = proofMode === "--deletion";
 const stepMode = seedOnly || proofMode === "--step";
 const alias = deletion ? "control_authorize_deletion" : stepMode ? "control_authorize_step" : "control_authorize_transition";
+const binaryPath = resolve(binary);
+const installedAlias = basename(binaryPath) === "semctx-mcp";
+if (installedAlias) {
+  const bin = dirname(binaryPath);
+  assert.equal(basename(bin), ".bin");
+  const member = join(dirname(bin), `semctx-native-preview-${process.platform}-${process.arch}`, "semctx-mcp");
+  assert(lstatSync(binaryPath).isSymbolicLink());
+  assert.equal(resolve(bin, readlinkSync(binaryPath)), member);
+  assert(lstatSync(member).isFile());
+}
+const binaryArgs = installedAlias ? [] : ["--semctx-mcp-native-preview"];
 const obligation = deletion ? "replacement_present" : "baseline_captured";
 const transitionFields = deletion || stepMode ? {} : {
   fromState: "OBSERVED", toState: "MODELED", risk: "R0",
@@ -170,7 +181,7 @@ try {
       const { root, commit, attestationRef, plan } = fixtureInputs;
       const before = snapshot(scratch);
       const bun = await connect(process.execPath, [source], root);
-      const native = await connect(resolve(binary), ["--semctx-mcp-native-preview"], root);
+      const native = await connect(binaryPath, binaryArgs, root);
       try {
         if (fixtureInputs === fresh) {
           const reference = (await bun.listTools()).tools;
@@ -178,7 +189,15 @@ try {
           const index = offered.findIndex(tool => tool.name === alias);
           assert(index >= 0);
           assert.deepEqual(offered[index], reference.find(tool => tool.name === alias));
-          if (stepMode) {
+          const authorizationNames = ["control_authorize_transition", "control_authorize_step", "control_authorize_deletion"];
+          if (installedAlias) {
+            const start = offered.findIndex(tool => tool.name === authorizationNames[0]);
+            assert(start >= 0);
+            assert.deepEqual(offered.slice(start, start + 3),
+              authorizationNames.map(name => reference.find(tool => tool.name === name)));
+            assert.equal(offered[start + 3]?.name, "semctx_control_plan");
+            for (const name of authorizationNames) assert.equal(offered.filter(tool => tool.name === name).length, 1);
+          } else if (stepMode) {
             assert.equal(offered[index - 1]?.name, "control_authorize_transition");
             const deletionEnabled = offered.some(tool => tool.name === "control_authorize_deletion");
             if (deletionEnabled) assert.equal(offered[index + 1]?.name, "control_authorize_deletion");
@@ -187,12 +206,16 @@ try {
             assert.equal(offered[index + 1]?.name, "semctx_control_plan");
           }
           assert.equal(offered.filter(tool => tool.name === alias).length, 1);
-          if (!stepMode) assert.equal(offered.some(tool => tool.name === "control_authorize_step"), false);
-          if (!deletion && !stepMode) assert.equal(offered.some(tool => tool.name === "control_authorize_deletion"), false);
+          if (!installedAlias && !stepMode) assert.equal(offered.some(tool => tool.name === "control_authorize_step"), false);
+          if (!installedAlias && !deletion && !stepMode) assert.equal(offered.some(tool => tool.name === "control_authorize_deletion"), false);
           const disabled = await connect(resolve(featureOff), ["--semctx-mcp-native-preview"], root);
           try {
-            assert.equal((await disabled.listTools()).tools.some(tool => tool.name === alias), false);
-            await assert.rejects(disabled.callTool({ name: alias, arguments: {} }), new RegExp(`Tool ${alias} not found`, "u"));
+            const absentNames = installedAlias ? authorizationNames : [alias];
+            const disabledNames = (await disabled.listTools()).tools.map(tool => tool.name);
+            for (const name of absentNames) {
+              assert.equal(disabledNames.includes(name), false);
+              await assert.rejects(disabled.callTool({ name, arguments: {} }), new RegExp(`Tool ${name} not found`, "u"));
+            }
           } finally { await disabled.close(); }
         }
         const evaluatedAt = "2026-07-23T12:00:00.000Z";
@@ -209,7 +232,7 @@ try {
         if (fixtureInputs === fresh) {
           const unsupportedRoot = unsupportedProof?.root ?? root;
           const unsupportedClient: Client = unsupportedProof ? await connect(
-            resolve(binary), ["--semctx-mcp-native-preview"], unsupportedRoot,
+            binaryPath, binaryArgs, unsupportedRoot,
           ) : native;
           try {
             const unsupported = await unsupportedClient.callTool({ name: alias, arguments: unsupportedProof ? {

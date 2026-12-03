@@ -71,7 +71,10 @@ const feature = productPreview ? productPreviewFeatures : pythonFeature === "pyt
   ? `${pythonFeature},sql-python-ordinary-record-preview`
   : pythonFeature ?? reconcileFeature ?? continuationFeatures ?? changeOpenFeature;
 const nativeFeatures = [
-  "native-only", authorizationPreview ? "mcp-verify-authorization-proof" : undefined, windowsX64 ? "windows-support-preview" : undefined, feature,
+  "native-only", windowsX64 ? "windows-support-preview" : undefined, feature,
+  ...(authorizationPreview ? [
+    "mcp-verify-authorization-proof", "unix-mcp-deletion-authorization-proof", "unix-mcp-step-authorization-proof",
+  ] : []),
   windowsSqlV2Preview ? "sql-v2-windows-ordinary-first-record-preview" : undefined,
 ]
   .filter(Boolean).join(",");

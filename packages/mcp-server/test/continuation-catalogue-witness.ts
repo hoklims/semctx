@@ -17,7 +17,9 @@ assert.equal(Bun.which("bun", { PATH: path }), null);
 const environment = Object.fromEntries(Object.entries(process.env)
   .filter((entry): entry is [string, string] => entry[0].toUpperCase() !== "SEMCTX_ROOT" && entry[1] !== undefined && entry[0].toUpperCase() !== "PATH"));
 const environmentWithGit = { ...environment, PATH: path };
-const additions = authorization ? [authorizationTool] : ["semctx_control_handoff_explain", "semctx_control_reconcile_diff"];
+const additions = authorization ? [
+  authorizationTool, "control_authorize_transition", "control_authorize_step", "control_authorize_deletion",
+] : ["semctx_control_handoff_explain", "semctx_control_reconcile_diff"];
 if (!authorization && process.platform !== "win32") additions.push("semctx_control_resume", "semctx_change_open");
 
 const emptyWorkspace = authorization ? mkdtempSync(join(tmpdir(), "semctx-authorization-preview-")) : undefined;
