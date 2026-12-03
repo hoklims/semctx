@@ -7,9 +7,10 @@ import { dirname, join } from "node:path";
 import common from "../../../rust/app/src/mcp_dispatch/tools.json";
 
 const [binary, profile, priorBinary] = process.argv.slice(2);
-const authorization = profile === "--authorization-verifier";
+const product = profile === "--product";
+const authorization = product || profile === "--authorization-verifier";
 const authorizationTool = "semctx_control_verify_authorization";
-assert.ok(profile === undefined || (authorization && priorBinary));
+assert.ok(profile === undefined || product || (authorization && priorBinary));
 const git = Bun.which("git");
 assert.ok(binary && git);
 const path = dirname(git);
@@ -17,10 +18,15 @@ assert.equal(Bun.which("bun", { PATH: path }), null);
 const environment = Object.fromEntries(Object.entries(process.env)
   .filter((entry): entry is [string, string] => entry[0].toUpperCase() !== "SEMCTX_ROOT" && entry[1] !== undefined && entry[0].toUpperCase() !== "PATH"));
 const environmentWithGit = { ...environment, PATH: path };
-const additions = authorization ? [
+const authorizationAdditions = [
   authorizationTool, "control_authorize_transition", "control_authorize_step", "control_authorize_deletion",
-] : ["semctx_control_handoff_explain", "semctx_control_reconcile_diff"];
-if (!authorization && process.platform !== "win32") additions.push("semctx_control_resume", "semctx_change_open");
+];
+const continuationAdditions = ["semctx_control_handoff_explain", "semctx_control_reconcile_diff"];
+if (process.platform !== "win32") continuationAdditions.push("semctx_control_resume", "semctx_change_open");
+const additions = [
+  ...(authorization ? authorizationAdditions : []),
+  ...(!authorization || product ? continuationAdditions : []),
+];
 
 const emptyWorkspace = authorization ? mkdtempSync(join(tmpdir(), "semctx-authorization-preview-")) : undefined;
 try {
@@ -54,9 +60,12 @@ try {
     const offered = candidate.tools;
     const reference = original.tools;
     if (authorization) {
-      assert.ok(priorBinary && emptyWorkspace);
-      const prior = await inspect(realpathSync.native(priorBinary), [], false);
-      assert.deepEqual(prior.tools.map(tool => tool.name).sort(), common.map(tool => tool.name).sort());
+      assert.ok(emptyWorkspace);
+      if (priorBinary) {
+        const prior = await inspect(realpathSync.native(priorBinary), [], false);
+        const priorNames = [...common.map(tool => tool.name), ...(product ? continuationAdditions : [])];
+        assert.deepEqual(prior.tools.map(tool => tool.name).sort(), priorNames.sort());
+      }
       assert.deepEqual(candidate.replies, original.replies);
       assert.deepEqual(readdirSync(emptyWorkspace), []);
     }
@@ -66,7 +75,7 @@ try {
       assert.ok(expected);
       assert.deepEqual(offered.find(tool => tool.name === name), expected);
     }
-    console.log(`Installed ${authorization ? "authorization verifier" : "continuation"} catalogue matched in ${mode === "legacy" ? mode : "modern"}`);
+    console.log(`Installed ${product ? "product" : authorization ? "authorization verifier" : "continuation"} catalogue matched in ${mode === "legacy" ? mode : "modern"}`);
   }
 } finally {
   if (emptyWorkspace) rmSync(emptyWorkspace, { recursive: true, force: true });

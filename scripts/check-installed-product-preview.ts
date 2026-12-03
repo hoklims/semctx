@@ -96,7 +96,14 @@ try {
     });
   }
   witness("scripts/smoke-native-preview.ts", [pkg, "--npm-installed"]);
-  for (const mode of ["--handoff-explain", "--reconcile-diff", "--resume-v2", "--continuation-change-open"]) {
+  const mcpWitness = "packages/mcp-server/test/";
+  witness(mcpWitness + "continuation-catalogue-witness.ts", [mcp, "--product"]);
+  witness("scripts/check-installed-authorization-wire.ts", [mcp]);
+  for (const scenario of [[], ["--deletion"], ["--step"]]) {
+    witness(mcpWitness + "transition-authorization-native-witness.ts", [mcp, "--product", ...scenario]);
+  }
+  witness("scripts/check-installed-mcp-parity.ts", [mcp]);
+  for (const mode of ["--handoff-explain", "--reconcile-diff", "--resume-v2", "--product-change-open"]) {
     witness("scripts/check-installed-mcp-parity.ts", [mcp, mode]);
   }
 } finally {

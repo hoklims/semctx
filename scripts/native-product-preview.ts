@@ -7,6 +7,11 @@ import { z } from "../packages/core/node_modules/zod";
 export const productReceiptName = "semctx-product-preview.json";
 const productRust = "1.95.0";
 const productTarget = "aarch64-apple-darwin";
+export const authorizationPreviewFeatures = [
+  "mcp-verify-authorization-proof",
+  "unix-mcp-deletion-authorization-proof",
+  "unix-mcp-step-authorization-proof",
+] as const;
 export const productPreviewFeatures = [
   "typescript-python-ordinary-first-record-preview",
   "python-workspace-unflagged-preview",
@@ -16,6 +21,7 @@ export const productPreviewFeatures = [
   "reconcile-diff-preview",
   "resume-v2-preview",
   "unix-mcp-change-open-proof",
+  ...authorizationPreviewFeatures,
 ].join(",");
 
 const sha256 = z.string().regex(/^[a-f0-9]{64}$/u);

@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 
 const [era, scenario, profile] = process.argv.slice(2);
-assert.ok(profile === undefined || profile === "continuation");
+assert.ok(profile === undefined || profile === "continuation" || profile === "product");
 assert.ok(era === "legacy" || era === "modern");
 assert.ok(["active", "draft", "invalid", "cancelled"].includes(scenario ?? ""));
 const binary = process.env.SEMCTX_CHANGE_OPEN_NATIVE;
@@ -104,7 +104,7 @@ try {
     const tools = listed?.result?.tools;
     const descriptors = tools?.filter(tool => tool.name === name);
     assert.equal(descriptors?.length, 1);
-    if (binary !== undefined) assert.equal(tools?.length, profile === "continuation" ? 30 : 27);
+    if (binary !== undefined) assert.equal(tools?.length, profile === "product" ? 34 : profile === "continuation" ? 30 : 27);
     let response: Awaited<ReturnType<typeof next>>;
     if (scenario !== "cancelled") {
       await send(call);

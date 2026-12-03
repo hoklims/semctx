@@ -6,7 +6,7 @@ import {
   nativeMcpBundleManifest,
 } from "../packages/mcp-server/src/native-mcp-bundle";
 import { cargoExecutable, preparePinnedPythonAssets } from "./native-python-assets";
-import { fileDigest, prepareProductPreview, productPreviewFeatures, productReceiptName, productSource, requireProductPreviewHost } from "./native-product-preview";
+import { authorizationPreviewFeatures, fileDigest, prepareProductPreview, productPreviewFeatures, productReceiptName, productSource, requireProductPreviewHost } from "./native-product-preview";
 import { buildPortablePluginArtifacts, writePortableTypeScriptLibs } from "./build-plugin-runtime";
 
 const root = resolve(import.meta.dir, "..");
@@ -72,9 +72,7 @@ const feature = productPreview ? productPreviewFeatures : pythonFeature === "pyt
   : pythonFeature ?? reconcileFeature ?? continuationFeatures ?? changeOpenFeature;
 const nativeFeatures = [
   "native-only", windowsX64 ? "windows-support-preview" : undefined, feature,
-  ...(authorizationPreview ? [
-    "mcp-verify-authorization-proof", "unix-mcp-deletion-authorization-proof", "unix-mcp-step-authorization-proof",
-  ] : []),
+  ...(authorizationPreview ? authorizationPreviewFeatures : []),
   windowsSqlV2Preview ? "sql-v2-windows-ordinary-first-record-preview" : undefined,
 ]
   .filter(Boolean).join(",");

@@ -12,6 +12,7 @@ import { initWorkspace, openReader, openStore } from "@semantic-context/reposito
 
 const [binary, featureOff, proofMode] = process.argv.slice(2);
 const seedOnly = binary === "--seed-step";
+const product = featureOff === "--product";
 assert(binary && featureOff && (proofMode === undefined || proofMode === "--deletion" || proofMode === "--step"));
 assert(!seedOnly || (proofMode === undefined && readdirSync(featureOff).length === 0));
 assert.equal(Bun.version, "1.4.3");
@@ -28,6 +29,7 @@ if (installedAlias) {
   assert.equal(resolve(bin, readlinkSync(binaryPath)), member);
   assert(lstatSync(member).isFile());
 }
+assert(!product || installedAlias);
 const binaryArgs = installedAlias ? [] : ["--semctx-mcp-native-preview"];
 const obligation = deletion ? "replacement_present" : "baseline_captured";
 const transitionFields = deletion || stepMode ? {} : {
@@ -208,15 +210,17 @@ try {
           assert.equal(offered.filter(tool => tool.name === alias).length, 1);
           if (!installedAlias && !stepMode) assert.equal(offered.some(tool => tool.name === "control_authorize_step"), false);
           if (!installedAlias && !deletion && !stepMode) assert.equal(offered.some(tool => tool.name === "control_authorize_deletion"), false);
-          const disabled = await connect(resolve(featureOff), ["--semctx-mcp-native-preview"], root);
-          try {
-            const absentNames = installedAlias ? authorizationNames : [alias];
-            const disabledNames = (await disabled.listTools()).tools.map(tool => tool.name);
-            for (const name of absentNames) {
-              assert.equal(disabledNames.includes(name), false);
-              await assert.rejects(disabled.callTool({ name, arguments: {} }), new RegExp(`Tool ${name} not found`, "u"));
-            }
-          } finally { await disabled.close(); }
+          if (!product) {
+            const disabled = await connect(resolve(featureOff), ["--semctx-mcp-native-preview"], root);
+            try {
+              const absentNames = installedAlias ? authorizationNames : [alias];
+              const disabledNames = (await disabled.listTools()).tools.map(tool => tool.name);
+              for (const name of absentNames) {
+                assert.equal(disabledNames.includes(name), false);
+                await assert.rejects(disabled.callTool({ name, arguments: {} }), new RegExp(`Tool ${name} not found`, "u"));
+              }
+            } finally { await disabled.close(); }
+          }
         }
         const evaluatedAt = "2026-07-23T12:00:00.000Z";
         const executionState = plan && {
