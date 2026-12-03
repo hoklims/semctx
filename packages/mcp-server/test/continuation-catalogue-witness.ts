@@ -1,11 +1,15 @@
 import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import assert from "node:assert/strict";
-import { realpathSync } from "node:fs";
+import { mkdtempSync, readdirSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import common from "../../../rust/app/src/mcp_dispatch/tools.json";
 
-const binary = process.argv[2];
+const [binary, profile, priorBinary] = process.argv.slice(2);
+const authorization = profile === "--authorization-verifier";
+const authorizationTool = "semctx_control_verify_authorization";
+assert.ok(profile === undefined || (authorization && priorBinary));
 const git = Bun.which("git");
 assert.ok(binary && git);
 const path = dirname(git);
@@ -13,28 +17,55 @@ assert.equal(Bun.which("bun", { PATH: path }), null);
 const environment = Object.fromEntries(Object.entries(process.env)
   .filter((entry): entry is [string, string] => entry[0].toUpperCase() !== "SEMCTX_ROOT" && entry[1] !== undefined && entry[0].toUpperCase() !== "PATH"));
 const environmentWithGit = { ...environment, PATH: path };
-const additions = ["semctx_control_handoff_explain", "semctx_control_reconcile_diff"];
-if (process.platform !== "win32") additions.push("semctx_control_resume", "semctx_change_open");
+const additions = authorization ? [authorizationTool] : ["semctx_control_handoff_explain", "semctx_control_reconcile_diff"];
+if (!authorization && process.platform !== "win32") additions.push("semctx_control_resume", "semctx_change_open");
 
-for (const mode of ["legacy", { pin: "2026-07-28" }] as const) {
-  async function list(command: string, args: string[]) {
-    const client = new Client({ name: "semctx-continuation-catalogue-witness", version: "1" },
-      { versionNegotiation: { mode, probe: { timeoutMs: 10_000 } } });
-    try {
-      await client.connect(new StdioClientTransport({
-        command, args, stderr: "pipe", env: environmentWithGit,
-      }));
-      return (await client.listTools()).tools;
-    } finally { await client.close(); }
-  }
+const emptyWorkspace = authorization ? mkdtempSync(join(tmpdir(), "semctx-authorization-preview-")) : undefined;
+try {
+  for (const mode of ["legacy", { pin: "2026-07-28" }] as const) {
+    async function inspect(command: string, args: string[], calls: boolean) {
+      const client = new Client({ name: "semctx-continuation-catalogue-witness", version: "1" },
+        { versionNegotiation: { mode, probe: { timeoutMs: 10_000 } } });
+      try {
+        await client.connect(new StdioClientTransport({
+          command, args, stderr: "pipe", cwd: emptyWorkspace,
+          env: authorization ? { ...environment, PATH: "" } : environmentWithGit,
+        }));
+        const tools = (await client.listTools()).tools;
+        const replies = [];
+        if (calls) {
+          const { default: request } = await import("../../change-authorization-verifier/test/fixtures/frozen-request.json");
+          for (const arguments_ of [
+            { request },
+            { request: { ...request, expectedAuthorityDescriptorDigest: `sha256:${"0".repeat(64)}` } },
+            { request: { ...request, verifiedAt: "2000-01-01T00:00:00Z" } },
+            { request, repositoryRoot: emptyWorkspace },
+          ]) replies.push(await client.callTool({ name: authorizationTool, arguments: arguments_ }, { timeout: 10_000 }));
+          assert.equal((replies[0]?.structuredContent as { executionAuthority?: string })?.executionAuthority, "none");
+        }
+        return { tools, replies };
+      } finally { await client.close(); }
+    }
 
-  const offered = await list(realpathSync.native(binary), []);
-  const reference = await list(process.execPath, [join(import.meta.dir, "../src/index.ts")]);
-  assert.deepEqual(offered.map(tool => tool.name).sort(), [...common.map(tool => tool.name), ...additions].sort());
-  for (const name of additions) {
-    const expected = reference.find(tool => tool.name === name);
-    assert.ok(expected);
-    assert.deepEqual(offered.find(tool => tool.name === name), expected);
+    const candidate = await inspect(realpathSync.native(binary), [], authorization);
+    const original = await inspect(process.execPath, [join(import.meta.dir, "../src/index.ts")], authorization);
+    const offered = candidate.tools;
+    const reference = original.tools;
+    if (authorization) {
+      assert.ok(priorBinary && emptyWorkspace);
+      const prior = await inspect(realpathSync.native(priorBinary), [], false);
+      assert.deepEqual(prior.tools.map(tool => tool.name).sort(), common.map(tool => tool.name).sort());
+      assert.deepEqual(candidate.replies, original.replies);
+      assert.deepEqual(readdirSync(emptyWorkspace), []);
+    }
+    assert.deepEqual(offered.map(tool => tool.name).sort(), [...common.map(tool => tool.name), ...additions].sort());
+    for (const name of additions) {
+      const expected = reference.find(tool => tool.name === name);
+      assert.ok(expected);
+      assert.deepEqual(offered.find(tool => tool.name === name), expected);
+    }
+    console.log(`Installed ${authorization ? "authorization verifier" : "continuation"} catalogue matched in ${mode === "legacy" ? mode : "modern"}`);
   }
-  console.log(`Installed continuation catalogue matched in ${mode === "legacy" ? mode : "modern"}`);
+} finally {
+  if (emptyWorkspace) rmSync(emptyWorkspace, { recursive: true, force: true });
 }
