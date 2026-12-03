@@ -122,7 +122,7 @@ try {
     }
     Invoke-IsolatedTool $Node @($NpmCli, 'ci', '--offline', '--ignore-scripts', '--no-audit', '--no-fund') $consumer.FullName 'Exact lock install failed'
     $installed = Join-Path $consumer.FullName 'node_modules/semctx-native-preview-win32-x64'
-    $proof = Join-Path $scratch 'proof'
+    $proof = Join-Path $temporary 'proof'
     $expectedPackage = New-Item -ItemType Directory -Path (Join-Path $scratch 'expected-package')
     $lockManifest = Get-Content -Raw -LiteralPath (Join-Path $consumer.FullName 'package-lock.json') | ConvertFrom-Json -AsHashtable
     if ($lockManifest -isnot [System.Collections.IDictionary] -or $lockManifest['packages'] -isnot [System.Collections.IDictionary]) {
