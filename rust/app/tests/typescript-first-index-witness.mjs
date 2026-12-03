@@ -386,6 +386,33 @@ try {
   compareFirstIndex(join(root,"reference-build-manifest.db"));
   renameSync(dbPath,join(root,"build-manifest-index.db"));
 
+  const closedBuildManifest={
+    name:buildManifest.name,version:buildManifest.version,
+    main:"published-output/nested/entry.js",module:"published-output/nested/entry.js",
+    files:["published-output"],scripts:{build:"tsc",start:"tsc --watch"},
+    dependencies:{},devDependencies:{typescript:"5.9.3"},
+    bugs:{url:"https://example.invalid/cart/issues"},homepage:"https://example.invalid/cart",
+  };
+  trackManifest(closedBuildManifest,"declare another absent build output");
+  compareFirstIndex(join(root,"reference-closed-build-manifest.db"));
+  renameSync(dbPath,join(root,"closed-build-manifest-index.db"));
+  const outputSubstitute=join(fixture,"published-output/nested/entry.d.ts");
+  mkdirSync(join(fixture,"published-output/nested"),{recursive:true});
+  writeFileSync(outputSubstitute,"export declare const amount: number;\n");
+  succeeds([git,"add","-f","--","published-output/nested/entry.d.ts"],fixture);
+  succeeds([...commit,"add a compiler-resolvable output substitute"],fixture);
+  refusesAuxiliary(/package manifest unsupported by bounded TS resolver/u);
+  succeeds([git,"rm","--","published-output/nested/entry.d.ts"],fixture);
+  succeeds([...commit,"remove the compiler-resolvable output substitute"],fixture);
+  writeFileSync(cartPath,'import "..";\n'+directCart);
+  succeeds([git,"add","--","src/cart.ts"],fixture);
+  succeeds([...commit,"observe compiler probing the closed manifest"],fixture);
+  refusesAuxiliary(/compiler operation on inert build manifest: .*package\.json/u);
+  writeFileSync(cartPath,directCart);
+  succeeds([git,"add","--","src/cart.ts"],fixture);
+  trackManifest(buildManifest,"restore the historical build profile");
+  console.log("closed npm build manifest: exact Bun outputs and SQLite; output substitute and compiler package probe refused without writes");
+
   for (const change of [
     {main:"dist/alternate.js"},
     {types:"dist/alternate.d.ts"},

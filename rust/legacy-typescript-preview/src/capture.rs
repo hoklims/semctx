@@ -345,31 +345,92 @@ pub(crate) fn verified_config(root: &Path) -> Result<(Value, String), Box<dyn st
     Ok((serde_json::from_str(&config)?, config))
 }
 
+fn closed_npm_build_manifest(
+    manifest: &serde_json::Map<String, Value>,
+    files: &BTreeMap<String, CapturedFile>,
+) -> bool {
+    let Some(main) = manifest.get("main").and_then(Value::as_str) else {
+        return false;
+    };
+    let Some((output, _)) = main.split_once('/') else {
+        return false;
+    };
+    let Some(stem) = main.strip_suffix(".js") else {
+        return false;
+    };
+    stem.split('/').all(|part| {
+        !part.is_empty()
+            && part.bytes().all(|byte| {
+                byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
+            })
+    }) && manifest.get("module").and_then(Value::as_str) == Some(main)
+        && manifest.get("files") == Some(&json!([output]))
+        && !files.keys().any(|path| {
+            path == output
+                || path
+                    .strip_prefix(output)
+                    .is_some_and(|suffix| suffix.starts_with('/'))
+        })
+        && matches!(
+            manifest.get("scripts"),
+            Some(scripts)
+                if scripts == &json!({"build": "tsc"})
+                    || scripts == &json!({"build": "tsc", "start": "tsc --watch"})
+        )
+        && manifest
+            .get("devDependencies")
+            .and_then(Value::as_object)
+            .filter(|dependencies| dependencies.len() == 1)
+            .and_then(|dependencies| dependencies.get("typescript"))
+            .and_then(Value::as_str)
+            .is_some_and(|version| {
+                let version = version.strip_prefix('^').unwrap_or(version);
+                version.split('.').count() == 3
+                    && version.split('.').all(|number| {
+                        !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit())
+                    })
+            })
+}
+
 fn check_inputs(
     files: &BTreeMap<String, CapturedFile>,
     config: &str,
 ) -> Result<bool, Box<dyn std::error::Error>> {
     check_config(config)?;
+    let mut historical_build_manifest = false;
     let mut inert_build_manifest = false;
     if let Some(package) = files.get("package.json").and_then(CapturedFile::as_text) {
         let value: Value = serde_json::from_str(package)?;
         let object = value.as_object().ok_or("expected package object")?;
-        inert_build_manifest = cfg!(unix)
+        historical_build_manifest = cfg!(unix)
             && object.get("main") == Some(&json!("dist/index.js"))
             && object.get("types") == Some(&json!("dist/index.d.ts"))
             && object.get("scripts") == Some(&json!({"build": "tsc"}))
             && object.get("devDependencies") == Some(&json!({"typescript": "^5.3.3"}))
             && !files.keys().any(|path| path.starts_with("dist/"));
+        let closed_npm_build = cfg!(unix) && closed_npm_build_manifest(object, files);
+        inert_build_manifest = historical_build_manifest || closed_npm_build;
         require(
             object.iter().all(|(key, value)| match key.as_str() {
                 "name" | "version" => value.is_string(),
                 "private" => value.is_boolean(),
-                "type" => matches!(value.as_str(), Some("module" | "commonjs")),
+                "type" if !closed_npm_build => {
+                    matches!(value.as_str(), Some("module" | "commonjs"))
+                }
                 "description" | "license" if cfg!(unix) => value.is_string(),
                 "keywords" if cfg!(unix) => value
                     .as_array()
                     .is_some_and(|keywords| keywords.iter().all(Value::is_string)),
-                "main" | "types" | "scripts" | "devDependencies" => inert_build_manifest,
+                "main" | "scripts" | "devDependencies" => inert_build_manifest,
+                "types" => historical_build_manifest,
+                "module" | "files" if closed_npm_build => true,
+                "dependencies" if closed_npm_build => {
+                    value.as_object().is_some_and(|deps| deps.is_empty())
+                }
+                "homepage" if closed_npm_build => value.is_string(),
+                "bugs" if closed_npm_build => value.as_object().is_some_and(|bugs| {
+                    bugs.len() == 1 && bugs.get("url").is_some_and(Value::is_string)
+                }),
                 "author" if inert_build_manifest => value.is_string(),
                 "repository" if inert_build_manifest => {
                     value.as_object().is_some_and(|repository| {
@@ -388,7 +449,7 @@ fn check_inputs(
         let object = value
             .as_object()
             .ok_or("expected TypeScript configuration object")?;
-        let historical_build_config = inert_build_manifest
+        let historical_build_config = historical_build_manifest
             && value
                 == json!({
                     "compilerOptions": {
@@ -671,6 +732,95 @@ mod tests {
             String::from_utf8_lossy(&result.stderr)
         );
         result.stdout
+    }
+
+    #[test]
+    fn admits_only_closed_inert_npm_build_manifest_inputs() {
+        let config = include_str!("../../../packages/core/src/config-defaults-v1.json");
+        let manifest = json!({
+            "name": "ordinary-fixture", "version": "2.0.0",
+            "main": "build-output/common/library.js", "module": "build-output/common/library.js",
+            "files": ["build-output"], "dependencies": {},
+            "devDependencies": {"typescript": "^5.9.3"},
+            "scripts": {"build": "tsc", "start": "tsc --watch"},
+            "author": "Fixture", "homepage": "https://example.test/fixture",
+            "bugs": {"url": "https://example.test/fixture/issues"},
+            "repository": {"type": "git", "url": "https://example.test/fixture.git"},
+        });
+        let capture = |value: &Value| {
+            BTreeMap::from([("package.json".into(), CapturedFile::Text(value.to_string()))])
+        };
+        assert!(check_inputs(&capture(&manifest), config).unwrap());
+
+        for (field, value) in [
+            ("main", json!("../build-output/common/library.js")),
+            ("main", json!("build-output/common/./library.js")),
+            ("module", json!("build-output/common/alternate.js")),
+            ("files", json!(["build-output", "src"])),
+            ("dependencies", json!({"active-dependency": "1.0.0"})),
+            ("devDependencies", json!({"typescript": "file:../compiler"})),
+            (
+                "scripts",
+                json!({"build": "tsc", "install": "node install.js"}),
+            ),
+            ("exports", json!("./src/index.ts")),
+            ("imports", json!({"#source": "./src/index.ts"})),
+            ("workspaces", json!(["packages/*"])),
+            ("type", json!("module")),
+        ] {
+            let mut active = manifest.clone();
+            active[field] = value;
+            assert_eq!(
+                check_inputs(&capture(&active), config)
+                    .unwrap_err()
+                    .to_string(),
+                "package manifest unsupported by bounded TS resolver",
+                "{field}",
+            );
+        }
+
+        for path in ["build-output", "build-output/common/library.d.ts"] {
+            let mut captured = capture(&manifest);
+            captured.insert(path.into(), CapturedFile::Text(String::new()));
+            assert_eq!(
+                check_inputs(&captured, config).unwrap_err().to_string(),
+                "package manifest unsupported by bounded TS resolver",
+                "{path}",
+            );
+        }
+
+        let mut captured = capture(&manifest);
+        captured.insert(
+            "tsconfig.json".into(),
+            CapturedFile::Text(
+                json!({
+                    "compilerOptions": {
+                        "target": "es6", "module": "commonjs", "strict": true,
+                        "esModuleInterop": true, "skipLibCheck": true,
+                        "forceConsistentCasingInFileNames": true, "outDir": "./dist",
+                        "declaration": true, "declarationDir": "./dist",
+                    },
+                    "include": ["src/**/*.ts"], "exclude": ["node_modules", "dist"],
+                })
+                .to_string(),
+            ),
+        );
+        assert_eq!(
+            check_inputs(&captured, config).unwrap_err().to_string(),
+            "unobserved TypeScript compiler option"
+        );
+    }
+
+    #[test]
+    fn refuses_oversized_manifest_before_reading_contents() -> io::Result<()> {
+        let fixture = tempfile::tempdir()?;
+        std::fs::File::create(fixture.path().join("package.json"))?.set_len(FILE_LIMIT + 1)?;
+        let (_, directory) = open_root(&fixture.path().canonicalize()?)?;
+        assert_eq!(
+            read(&directory, "package.json").unwrap_err().to_string(),
+            "oversized capture: package.json"
+        );
+        Ok(())
     }
 
     #[test]
