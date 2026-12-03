@@ -60,7 +60,9 @@ pub(super) fn verify(
     #[cfg(all(unix, feature = "native-only"))]
     let output = match output_path {
         Some(path)
-            if matches!(format, Format::Json) && full_commit_id(base) && full_commit_id(head) =>
+            if matches!(format, Format::Json)
+                && full_commit_id(base)
+                && (head == "HEAD" || full_commit_id(head)) =>
         {
             Some(super::output::Destination::observe(root, path)?)
         }
@@ -85,7 +87,7 @@ pub(super) fn verify(
         Err(refusal) => return Some(refusal.outcome()),
     };
     #[cfg(all(unix, feature = "native-only"))]
-    if output.is_some() && (range.base != base || range.head != head) {
+    if output.is_some() && (range.base != base || (head != "HEAD" && range.head != head)) {
         return None;
     }
     if before.git.0["headCommit"] != range.head
@@ -143,7 +145,10 @@ pub(super) fn verify(
     if let Some(output) = output {
         return output.publish(&before, stdout, exit, |root| {
             require_local_history(root).is_some()
-                && observe(root, base, head).and_then(Result::ok).as_ref() == Some(&range)
+                && observe(root, &range.base, &range.head)
+                    .and_then(Result::ok)
+                    .as_ref()
+                    == Some(&range)
                 && self::co_changes(root, &files, &range.head).as_ref() == Some(&co_changes)
                 && require_local_history(root).is_some()
         });
