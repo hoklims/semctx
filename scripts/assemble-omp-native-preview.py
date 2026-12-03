@@ -74,14 +74,14 @@ def assemble(source, lock_dir, lock_sha, head, output):
         mcp.write_text('{"mcpServers":{}}\n')
         original_skill = plugin / "skills/semctx-control"
         payloads = {}
-        for arch in ("arm64", "x64"):
-            target = f"linux-{arch}"
+        for os_name, arch in (("linux", "arm64"), ("linux", "x64"), ("darwin", "arm64")):
+            target = f"{os_name}-{arch}"
             name = f"semctx-native-preview-{target}"
             filename = f"{name}-{version}.tgz"
             locked = lock[f"node_modules/{name}"]
             package_archive = ordinary(lock_dir / filename)
-            if (locked["version"], locked["resolved"], locked["os"], locked["cpu"], locked["libc"]) != (
-                    version, f"file:{filename}", ["linux"], [arch], "glibc"):
+            if (locked["version"], locked["resolved"], locked["os"], locked["cpu"], locked.get("libc")) != (
+                    version, f"file:{filename}", [os_name], [arch], "glibc" if os_name == "linux" else None):
                 raise ValueError(f"lock target mismatch: {target}")
             with package_archive.open("rb") as stream:
                 integrity = "sha512-" + base64.b64encode(hashlib.file_digest(stream, "sha512").digest()).decode()

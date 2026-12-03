@@ -1,4 +1,5 @@
 import argparse
+import ctypes
 import hashlib
 from importlib import import_module
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -10,6 +11,7 @@ import shlex
 import shutil
 import signal
 import subprocess
+import sys
 import tarfile
 import tempfile
 import time
@@ -80,7 +82,64 @@ def observe_agent(child, pending, server, deadline):
             pending.extend(data)
 
 
-def observe(label, host, reference_bin, native, native_hash, cli_hash, archive, out, commit, version, native_marketplace):
+HOSTS = {
+    ("Darwin", "arm64"): ("darwin-arm64", "a81b2a98d99d5b34491d25232020d53cb0e5526095ef21c4cb9d4283e6511807"),
+    ("Linux", "aarch64"): ("linux-arm64", "20dd6c946dcb61e2f79df83feeea513ae7ee93c71190d1cb8e7f81a82d5e5e13"),
+}
+TARGET, HOST_SHA256 = HOSTS.get((platform.system(), platform.machine()), ("", ""))
+
+
+def macos_sandbox(output):
+    policy = output / "loopback-only.sb"
+    policy.write_text(
+        '(version 1)\n(allow default)\n(deny network*)\n'
+        '(allow network-bind (local ip "localhost:*"))\n'
+        '(allow network-inbound (local ip "localhost:*"))\n'
+        '(allow network-outbound (remote ip "localhost:*"))\n'
+    )
+    launcher = ["/usr/bin/sandbox-exec", "-f", str(policy)]
+    check = """
+import errno
+import socket
+with socket.socket() as listener:
+    listener.bind(("127.0.0.1", 0))
+    listener.listen()
+    with socket.create_connection(listener.getsockname(), timeout=3):
+        listener.accept()[0].close()
+with socket.socket() as external:
+    external.settimeout(3)
+    assert external.connect_ex(("192.0.2.1", 443)) in {errno.EACCES, errno.EPERM}
+"""
+    subprocess.run([*launcher, sys.executable, "-c", check], check=True, timeout=10)
+    return launcher
+
+
+def children_of(pid):
+    if TARGET == "linux-arm64":
+        return sorted(int(id) for id in Path(f"/proc/{pid}/task/{pid}/children").read_text().split())
+    rows = subprocess.check_output(["/bin/ps", "-axo", "pid=,ppid="], text=True, timeout=5).splitlines()
+    return sorted(int(child) for child, parent in (row.split() for row in rows) if int(parent) == pid)
+
+
+def executable_for(pid):
+    if TARGET == "linux-arm64":
+        return (Path("/proc")/str(pid)/"exe").resolve(strict=True)
+    path = ctypes.create_string_buffer(4096)
+    count = ctypes.CDLL("/usr/lib/libproc.dylib", use_errno=True).proc_pidpath(pid, path, len(path))
+    if count <= 0:
+        raise FileNotFoundError(pid)
+    return Path(os.fsdecode(path.value)).resolve(strict=True)
+
+
+def process_exited(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    return False
+
+
+def observe(label, host, reference_bin, native, native_hash, cli_hash, archive, out, commit, version, native_marketplace, sandbox):
     lane = out / label
     home, agent, project, market = (lane / name for name in ("home", "agent", "project", "market"))
     for directory in (home, agent, project, market):
@@ -137,7 +196,7 @@ def observe(label, host, reference_bin, native, native_hash, cli_hash, archive, 
 
     def run(program, *args):
         operation = subprocess.run(
-            [str(program), *args], env=env, cwd=project, stdin=subprocess.DEVNULL,
+            [*sandbox, str(program), *args], env=env, cwd=project, stdin=subprocess.DEVNULL,
             capture_output=True, text=True, timeout=30, check=False,
         )
         assert operation.returncode == 0, (args, operation.stdout, operation.stderr)
@@ -159,21 +218,25 @@ def observe(label, host, reference_bin, native, native_hash, cli_hash, archive, 
     env["GIT_OPTIONAL_LOCKS"] = "0"
     with (lane / "rpc.stderr").open("wb") as error_log:
         child = subprocess.Popen(
-            [str(host), "--mode", "rpc", "--no-session", "--model", "offline-fixture/disconnected"],
+            [*sandbox, str(host), "--mode", "rpc", "--no-session", "--model", "offline-fixture/disconnected"],
             env=env, cwd=project, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=error_log, start_new_session=True,
         )
         try:
             pending = bytearray()
             tools, readiness = observe_inventory(child, label, pending)
-            children = Path(f"/proc/{child.pid}/task/{child.pid}/children").read_text().split()
+            children = children_of(child.pid)
             commands, executables = [], []
             for pid in children:
-                process = Path("/proc") / pid
                 try:
-                    argv = (process / "cmdline").read_bytes().split(b"\0")
-                    executable = (process / "exe").resolve(strict=True)
-                    commands.append([part.decode() for part in argv if part])
+                    executable = executable_for(pid)
+                    if TARGET == "linux-arm64":
+                        argv = (Path("/proc")/str(pid)/"cmdline").read_bytes().split(b"\0")
+                        commands.append([part.decode() for part in argv if part])
+                    else:
+                        command = subprocess.check_output(["/bin/ps", "-ww", "-o", "command=", "-p", str(pid)],
+                                                          text=True, timeout=5).strip()
+                        commands.append(shlex.split(command))
                     executables.append(executable)
                 except FileNotFoundError:
                     pass
@@ -229,7 +292,7 @@ def observe(label, host, reference_bin, native, native_hash, cli_hash, archive, 
                 assert rpc(child, time.monotonic()+10, "new-session", pending, "new_session") == {"cancelled":False}
                 after_session, _ = observe_inventory(child, label, pending)
                 assert after_session == tools
-                live_children = Path(f"/proc/{child.pid}/task/{child.pid}/children").read_text().split()
+                live_children = children_of(child.pid)
                 assert live_children == children
 
                 lifecycle = {"sameRpcPid":child.pid,"sameNativeChild":live_children,"toolsAfterNewSession":len(after_session)}
@@ -240,7 +303,7 @@ def observe(label, host, reference_bin, native, native_hash, cli_hash, archive, 
                 (stale / ".gitignore").write_text(".semctx/\n")
                 fixture_sql.write_text("CREATE TABLE account (id integer);\n")
                 def seed(argv):
-                    result = subprocess.run(argv, cwd=stale, env=env, capture_output=True, text=True, timeout=30)
+                    result = subprocess.run([*sandbox, *argv], cwd=stale, env=env, capture_output=True, text=True, timeout=30)
                     assert result.returncode == 0, (argv, result.stdout, result.stderr)
                 seed(["/usr/bin/git", "add", "-f", ".gitignore", "migrations/001.sql"])
                 seed(["/usr/bin/git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
@@ -265,11 +328,11 @@ def observe(label, host, reference_bin, native, native_hash, cli_hash, archive, 
                 stale_text = guard_receipt["toolResults"][1]["result"]["content"][0]["text"]
                 proposal = next(line.strip() for line in stale_text.splitlines() if line.startswith("  cd "))
                 command = shlex.split(proposal)
-                expected_cli = [str(cache/"native/linux-arm64/skills/semctx-control/scripts/semctx")] if label == "native" else [
+                expected_cli = [str(cache/f"native/{TARGET}/skills/semctx-control/scripts/semctx")] if label == "native" else [
                     str(reference_bin/"bun"), "--cwd", str(cache), str(cache/"dist/semctx.js")]
                 assert command == ["cd", str(cache), "&&", *expected_cli, "verify", "diff", "--record", "--root", str(stale)], command
                 before_recovery = fixture_bytes(stale)
-                recovered = subprocess.run(["/bin/sh", "-c", proposal], cwd=stale, env=env, capture_output=True, text=True, timeout=30)
+                recovered = subprocess.run([*sandbox, "/bin/sh", "-c", proposal], cwd=stale, env=env, capture_output=True, text=True, timeout=30)
                 after_recovery = fixture_bytes(stale)
                 touched = [str(key) for key in sorted(before_recovery.keys() | after_recovery.keys())
                            if before_recovery.get(key) != after_recovery.get(key)]
@@ -298,8 +361,8 @@ def observe(label, host, reference_bin, native, native_hash, cli_hash, archive, 
                 child.wait(timeout=3)
 
             if label == "native" and "sameRpcPid" in locals().get("lifecycle", {}):
-                assert not Path(f"/proc/{child.pid}").exists()
-                assert not any(Path(f"/proc/{pid}/exe").exists() for pid in live_children)
+                assert process_exited(child.pid)
+                assert all(process_exited(pid) for pid in live_children)
                 installed_catalog = json.loads(catalogue.read_text())
                 installed_catalog["plugins"][0]["version"] = "0.4.6"
                 (market/PLUGIN_ROOT/"fixture-upgrade").write_text("revision 2")
@@ -308,23 +371,23 @@ def observe(label, host, reference_bin, native, native_hash, cli_hash, archive, 
                 assert "0.4.5 -> 0.4.6" in run(host, "update", "-l")
                 cache_next = cache.with_name(cache.name.rsplit("___",1)[0]+"___0.4.6")
                 assert not cache.exists() and (cache_next/"fixture-upgrade").read_text() == "revision 2"
-                executable = cache_next/"native/linux-arm64/semctx-mcp"
+                executable = cache_next/f"native/{TARGET}/semctx-mcp"
                 assert digest(executable) == native_hash
                 def fresh_inventory(case, expected, message=None):
                     with (lane/(case+".stderr")).open("wb") as error_log:
-                        with subprocess.Popen([str(host), "--mode", "rpc", "--no-session", "--model", "offline-fixture/disconnected"],
+                        with subprocess.Popen([*sandbox, str(host), "--mode", "rpc", "--no-session", "--model", "offline-fixture/disconnected"],
                                 env=env, cwd=project, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                 stderr=error_log) as fresh:
                             try:
                                 if expected:
                                     actual, _ = observe_inventory(fresh, "native", bytearray())
                                     assert actual == tools
-                                    pids = Path(f"/proc/{fresh.pid}/task/{fresh.pid}/children").read_text().split()
-                                    assert len(pids) == 1 and (Path("/proc")/pids[0]/"exe").resolve() == executable
+                                    pids = children_of(fresh.pid)
+                                    assert len(pids) == 1 and executable_for(pids[0]) == executable
                                 else:
                                     state = rpc(fresh,time.monotonic()+10,case,bytearray(),"get_state")
                                     assert "semctx_semctx_control_status" not in json.dumps(state["systemPrompt"])
-                                    assert not Path(f"/proc/{fresh.pid}/task/{fresh.pid}/children").read_text().split()
+                                    assert not children_of(fresh.pid)
                             finally:
                                 fresh.stdin.close()
                                 try:
@@ -359,11 +422,12 @@ def main():
     parser.add_argument("--source-commit", required=True)
     parser.add_argument("--lock-sha256", required=True)
     args = parser.parse_args()
-    assert platform.system() == "Linux" and platform.machine() == "aarch64"
-    assert {entry.name for entry in Path("/sys/class/net").iterdir()} == {"lo"}
+    assert TARGET, (platform.system(), platform.machine())
+    if TARGET == "linux-arm64":
+        assert {entry.name for entry in Path("/sys/class/net").iterdir()} == {"lo"}
     for command in ("bun", "node", "semctx"):
         assert shutil.which(command, path=PATH) is None, command
-    assert digest(args.omp) == "20dd6c946dcb61e2f79df83feeea513ae7ee93c71190d1cb8e7f81a82d5e5e13"
+    assert digest(args.omp) == HOST_SHA256
     lock_path = args.lock_directory / "package-lock.json"
     assert digest(lock_path) == args.lock_sha256
     with args.marketplace_archive.open("rb") as archive:
@@ -374,7 +438,7 @@ def main():
     package = args.installed_native_package.resolve(strict=True)
     manifest = json.loads((package / "package.json").read_text())
     name, version = manifest["name"], manifest["version"]
-    assert name == "semctx-native-preview-linux-arm64" and manifest["private"] is True
+    assert name == f"semctx-native-preview-{TARGET}" and manifest["private"] is True
     payload = package / "semctx-mcp"
     assert payload.is_file() and not payload.is_symlink()
     lock = json.loads(lock_path.read_text())
@@ -393,14 +457,15 @@ def main():
     assert digest(payload) == native_hash
     assert digest(payload.with_name("semctx")) == cli_hash
     args.out.mkdir(exist_ok=False)
-    with tempfile.TemporaryDirectory(prefix="semctx-omp-") as temporary:
+    sandbox = macos_sandbox(args.out) if TARGET == "darwin-arm64" else []
+    with tempfile.TemporaryDirectory(prefix="semctx-omp-", dir=args.out.parent) as temporary:
         root = Path(temporary)
         reference_bin = root / "reference-bin"
         reference_bin.mkdir()
         shutil.copy2(args.reference_bun, reference_bin / "bun")
         reports = {
             label: observe(label, args.omp, reference_bin, payload, native_hash, cli_hash, args.marketplace_archive,
-                           root, args.source_commit, version, args.native_marketplace)
+                           root, args.source_commit, version, args.native_marketplace, sandbox)
             for label in ("legacy", "native", "absolute-refusal")
         }
         assert set(reports["native"]["tools"]) <= set(reports["legacy"]["tools"])
@@ -419,7 +484,7 @@ def main():
         native_tools = reports["native"]["tools"]
         assert all(name.startswith("semctx_") for name in native_tools), native_tools
         assert reports["absolute-refusal"]["readiness"] == [name.removeprefix("semctx_") for name in native_tools]
-        receipt = {"host": "omp/18.1.11", "platform": "linux-arm64",
+        receipt = {"host": "omp/18.1.11", "platform": TARGET,
                    "lockSha256": args.lock_sha256, "cases": reports}
         (args.out / "receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")
         shutil.copyfile(root/"native/recovery.json", args.out/"native-recovery.json")
