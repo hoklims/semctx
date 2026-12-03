@@ -10,9 +10,9 @@ use crate::{index_read, index_record};
 #[derive(Clone, Copy)]
 enum BaselineScope {
     Missing,
-    #[cfg(unix)]
+    #[cfg(all(unix, feature = "native-only"))]
     SameIndexRecording,
-    #[cfg(unix)]
+    #[cfg(all(unix, feature = "native-only"))]
     VerifiedWithoutPointer,
 }
 
@@ -20,12 +20,12 @@ pub(crate) fn report(root: &Path, raw_id: &str) -> Option<Value> {
     report_in_scope(root, raw_id, BaselineScope::Missing)
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, feature = "native-only"))]
 pub(super) fn report_with_clean_recording(root: &Path, raw_id: &str) -> Option<Value> {
     report_in_scope(root, raw_id, BaselineScope::SameIndexRecording)
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, feature = "native-only"))]
 pub(super) fn report_verified_without_pointer(root: &Path, raw_id: &str) -> Option<Value> {
     report_in_scope(root, raw_id, BaselineScope::VerifiedWithoutPointer)
 }
@@ -42,12 +42,12 @@ fn report_in_scope(root: &Path, raw_id: &str, baseline_scope: BaselineScope) -> 
             .then(|| json!({"readinessError":"INVALID_TASK_INPUT"}));
     }
     let lifecycle = match baseline_scope {
-        #[cfg(unix)]
+        #[cfg(all(unix, feature = "native-only"))]
         BaselineScope::VerifiedWithoutPointer => "verified",
         _ => "active",
     };
     let (versioned, evidence) = admitted_semantics(&observed, &id, lifecycle)?;
-    #[cfg(unix)]
+    #[cfg(all(unix, feature = "native-only"))]
     if matches!(
         baseline_scope,
         BaselineScope::SameIndexRecording | BaselineScope::VerifiedWithoutPointer
@@ -171,10 +171,12 @@ impl AuthoredSqlBinding {
     ) -> Option<Self> {
         #[cfg(unix)]
         let baseline = match baseline_scope {
+            #[cfg(feature = "native-only")]
             BaselineScope::VerifiedWithoutPointer => {
                 Some(semctx_verification_state_native::capture_baseline(root).ok()?)
             }
             _ if baseline_missing(root) => None,
+            #[cfg(feature = "native-only")]
             BaselineScope::SameIndexRecording => {
                 Some(semctx_verification_state_native::capture_baseline(root).ok()?)
             }
