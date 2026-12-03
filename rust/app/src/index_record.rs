@@ -382,7 +382,6 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
         &prepared,
         &before,
         &capture_before,
-        &recorded_at,
         &baseline,
         |input| {
             #[cfg(all(feature = "native-only", unix))]
@@ -910,10 +909,13 @@ fn verify_rebuilt_index(
     prepared: &PreparedIndex,
     before: &(Value, Vec<u8>),
     capture_before: &Value,
-    recorded_at: &str,
     baseline: &Baseline,
     publish: impl FnOnce(&str) -> std::io::Result<()>,
 ) -> Result<Value, Box<dyn Error>> {
+    let recorded_at = prepared
+        .metadata
+        .get("indexed_at")
+        .ok_or("missing index timestamp")?;
     let sql_v2 = capture_before["config"]["version"] == 2;
     let check = if sql_v2 {
         check_sql_v2_generation
@@ -1050,9 +1052,9 @@ mod tests {
             json!({"typescript":"off","python":"off","markdown":"off","sql":"on"});
         fs::write(workspace.join("config.json"), policy.to_string()).unwrap();
         for args in [
-            &["init", "-q"][..],
+            &["init", "--template=", "-q"][..],
             &["config", "core.autocrlf", "false"],
-            &["add", "--", "migrations/001.sql"],
+            &["add", "-f", "--", "migrations/001.sql"],
             &[
                 "-c",
                 "user.name=Test",
@@ -1066,6 +1068,12 @@ mod tests {
             assert!(
                 Command::new("git")
                     .current_dir(root)
+                    .args([
+                        "-c",
+                        "maintenance.auto=false",
+                        "-c",
+                        "core.hooksPath=/dev/null"
+                    ])
                     .args(args)
                     .status()
                     .unwrap()
@@ -1073,6 +1081,8 @@ mod tests {
             );
         }
         let capture = semctx_sql_index::capture_sql_v2_first;
+        fs::create_dir_all(root.join(".git/info")).unwrap();
+        fs::create_dir(root.join(".git/hooks")).unwrap();
         fs::write(root.join(".git/info/exclude"), "/.semctx/\n").unwrap();
         let evidence = capture_recordable_git_observation(root).unwrap();
         let inputs = capture(root).unwrap();
@@ -1083,82 +1093,83 @@ mod tests {
         let database = root.join(DATABASE_PATH);
         let anchor = semctx_index_write::FirstIndexWorkspace::from_root(root).unwrap();
 
-        for key in [
+        let keys = [
             "edge_count",
             "indexed_at",
             "indexed_commit",
             "indexed_repository_graph_hash",
             "node_count",
             "unrelated_extra",
-        ] {
-            for phase in ["before verification", "after report", "staged v3"] {
-                anchor
-                    .publish_first_if(&serde_json::from_value(snapshot.clone()).unwrap(), |_| {
-                        Ok(())
-                    })
-                    .unwrap();
-                check_sql_v2_generation(root, &prepared).unwrap();
-                let mut changed = snapshot.clone();
-                changed["metadata"][key] = json!("changed");
-                let changed = serde_json::from_value(changed).unwrap();
-                let mutate = || -> Result<Vec<u8>, Box<dyn Error>> {
-                    let before = capture_index_generation(&database)?;
-                    replace_index_generation(&database, &before, &changed)?;
-                    Ok(fs::read(&database)?)
-                };
-                let bytes = std::cell::RefCell::new(None);
-                if phase == "before verification" {
-                    bytes.replace(Some(mutate().unwrap()));
-                }
-                let observations = std::cell::Cell::new(0);
-                let capture_and_drift = |root: &Path| {
-                    let calls = observations.get() + 1;
-                    observations.set(calls);
-                    if phase == "after report" && calls == 2 {
-                        bytes.replace(Some(mutate()?));
-                    }
-                    capture(root)
-                };
-                let result = verify_rebuilt_index(
-                    root,
-                    capture_and_drift,
-                    &prepared,
-                    &evidence,
-                    &inputs,
-                    time,
-                    &Baseline::Absent,
-                    |input| {
-                        assert_eq!(phase, "staged v3", "unexpected v3 publication for {key}");
-                        semctx_verification_state_native::publish_first_in_workspace_with_stage_if(
-                            anchor.current_workspace()?,
-                            input,
-                            |stage| {
-                                assert!(workspace.join(stage).is_file());
-                                bytes.replace(Some(
-                                    mutate().map_err(|error| {
-                                        std::io::Error::other(error.to_string())
-                                    })?,
-                                ));
-                                check_sql_v2_generation(root, &prepared)
-                                    .map_err(|error| std::io::Error::other(error.to_string()))?;
-                                Ok(())
-                            },
-                        )
-                    },
-                );
-                assert!(
-                    result
-                        .unwrap_err()
-                        .to_string()
-                        .contains("SQL index metadata changed"),
-                    "{key} {phase}"
-                );
-                assert_eq!(fs::read(&database).unwrap(), bytes.into_inner().unwrap());
-                assert!(missing(&root.join(STATE_PATH)));
-                assert_eq!(fs::read_dir(&workspace).unwrap().count(), 2);
-                assert_eq!(capture_recordable_git_observation(root).unwrap(), evidence);
-                fs::remove_file(&database).unwrap();
+        ];
+        let phases = ["before verification", "after report", "staged v3"];
+        for (key, phase) in keys
+            .into_iter()
+            .flat_map(|key| phases.map(|phase| (key, phase)))
+        {
+            anchor
+                .publish_first_if(&serde_json::from_value(snapshot.clone()).unwrap(), |_| {
+                    Ok(())
+                })
+                .unwrap();
+            check_sql_v2_generation(root, &prepared).unwrap();
+            let mut changed = snapshot.clone();
+            changed["metadata"][key] = json!("changed");
+            let changed = serde_json::from_value(changed).unwrap();
+            let mutate = || -> Result<Vec<u8>, Box<dyn Error>> {
+                let before = capture_index_generation(&database)?;
+                replace_index_generation(&database, &before, &changed)?;
+                Ok(fs::read(&database)?)
+            };
+            let bytes = std::cell::RefCell::new(None);
+            if phase == "before verification" {
+                bytes.replace(Some(mutate().unwrap()));
             }
+            let observations = std::cell::Cell::new(0);
+            let capture_and_drift = |root: &Path| {
+                let calls = observations.get() + 1;
+                observations.set(calls);
+                if phase == "after report" && calls == 2 {
+                    bytes.replace(Some(mutate()?));
+                }
+                capture(root)
+            };
+            let result = verify_rebuilt_index(
+                root,
+                capture_and_drift,
+                &prepared,
+                &evidence,
+                &inputs,
+                &Baseline::Absent,
+                |input| {
+                    assert_eq!(phase, "staged v3", "unexpected v3 publication for {key}");
+                    semctx_verification_state_native::publish_first_in_workspace_with_stage_if(
+                        anchor.current_workspace()?,
+                        input,
+                        |stage| {
+                            assert!(workspace.join(stage).is_file());
+                            bytes.replace(Some(
+                                mutate()
+                                    .map_err(|error| std::io::Error::other(error.to_string()))?,
+                            ));
+                            check_sql_v2_generation(root, &prepared)
+                                .map_err(|error| std::io::Error::other(error.to_string()))?;
+                            Ok(())
+                        },
+                    )
+                },
+            );
+            assert!(
+                result
+                    .unwrap_err()
+                    .to_string()
+                    .contains("SQL index metadata changed"),
+                "{key} {phase}"
+            );
+            assert_eq!(fs::read(&database).unwrap(), bytes.into_inner().unwrap());
+            assert!(missing(&root.join(STATE_PATH)));
+            assert_eq!(fs::read_dir(&workspace).unwrap().count(), 2);
+            assert_eq!(capture_recordable_git_observation(root).unwrap(), evidence);
+            fs::remove_file(&database).unwrap();
         }
     }
 
@@ -1246,7 +1257,6 @@ mod tests {
             &prepared,
             &evidence,
             &inputs,
-            time,
             &Baseline::Absent,
             |input| publish_first(&root, input),
         )
@@ -1272,7 +1282,6 @@ mod tests {
                 &prepared,
                 &evidence,
                 &inputs,
-                time,
                 &Baseline::Absent,
                 |input| publish_first(&root, input),
             )
