@@ -62,7 +62,13 @@ fn captures_the_bun_reference_for_an_unstaged_tracked_edit() {
         .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(12_345))
         .unwrap();
     drop(unchanged);
+    let index = directory.path().join(".git/index");
+    let prior_index = fs::read(&index).unwrap();
     let (state, analyzed_diff) = capture_dirty_git_observation(directory.path()).unwrap();
+    assert!(
+        fs::read(&index).unwrap() == prior_index,
+        "unstaged observation refreshed the Git index"
+    );
     assert_eq!(state, expected);
     assert_eq!(
         analyzed_diff,
@@ -80,7 +86,11 @@ fn visible_dirty_edit_does_not_authorize_a_second_hidden_edit() {
     let root = directory.path();
     git(root, &["update-index", "--assume-unchanged", "002.sql"]);
     fs::write(root.join("002.sql"), "drop table spare;\n").unwrap();
-    assert!(capture_dirty_git_state(root).is_err());
+    let index = root.join(".git/index");
+    let prior = fs::read(&index).unwrap();
+    let rejected = capture_dirty_git_state(root).unwrap_err();
+    assert!(rejected.to_string().contains("tracked content differs"));
+    assert_eq!(fs::read(index).unwrap(), prior);
 }
 
 #[test]
@@ -105,4 +115,23 @@ fn refuses_when_there_is_no_worktree_change() {
     let (state, patch) = capture_recordable_git_observation(directory.path()).unwrap();
     assert_eq!(state, capture_clean_git_state(directory.path()).unwrap());
     assert!(patch.is_empty());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn dirty_capture_refuses_a_tracked_non_utf8_path_without_refreshing_the_index() {
+    use std::os::unix::ffi::OsStringExt as _;
+
+    let directory = fixture();
+    let root = directory.path();
+    let invalid = root.join(std::ffi::OsString::from_vec(b"invalid-\xff.sql".to_vec()));
+    fs::write(&invalid, "select 1;\n").unwrap();
+    git(root, &["add", "-f", "--", "."]);
+    git(root, &["commit", "-qm", "opaque fixture"]);
+    fs::write(root.join("001.sql"), "select 2;\n").unwrap();
+    let index = root.join(".git/index");
+    let before = fs::read(&index).unwrap();
+    let refused = capture_dirty_git_observation(root).unwrap_err();
+    assert!(refused.to_string().contains("utf-8"), "{refused}");
+    assert_eq!(fs::read(index).unwrap(), before);
 }

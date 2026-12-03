@@ -243,7 +243,10 @@ struct Diffs {
 
 fn capture_diffs(root: &Path, head: &str, expectation: ExpectedWorktree) -> io::Result<Diffs> {
     let diff = |args: &[&str]| {
-        if expectation != ExpectedWorktree::Clean {
+        if !matches!(
+            expectation,
+            ExpectedWorktree::Clean | ExpectedWorktree::Unstaged
+        ) {
             return git(root, args);
         }
         let args: Vec<_> = ["-c", "diff.autoRefreshIndex=false"]
@@ -273,7 +276,10 @@ fn capture_diffs(root: &Path, head: &str, expectation: ExpectedWorktree) -> io::
         head,
         "--",
     ])?;
-    let unstaged_paths = if expectation == ExpectedWorktree::Staged {
+    let unstaged_paths = if matches!(
+        expectation,
+        ExpectedWorktree::Unstaged | ExpectedWorktree::Staged
+    ) {
         let stats = git(
             root,
             &[
