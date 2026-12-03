@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
-import { existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve, win32 } from "node:path";
 import { z } from "../../../../packages/core/node_modules/zod";
@@ -124,7 +124,7 @@ try {
       rmSync(sourceAlias);
       mkdirSync(join(workspace, "working"));
       refuse(index, 1, /requires an empty indexed workspace/u);
-      rmSync(join(workspace, "working"));
+      rmdirSync(join(workspace, "working"));
     } else {
       refuse([...index, "--root", join(alias, basename(root))], 1, /ordinary local path/u);
       refuse([...index, "--record"], 2, /expected index/u);
