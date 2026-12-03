@@ -338,6 +338,31 @@ fn check_inputs(
                     )?;
                 }
                 "compilerOptions" => check_compiler_options(value)?,
+                "extends" if cfg!(unix) => {
+                    let path = value
+                        .as_str()
+                        .and_then(|path| path.strip_prefix("./"))
+                        .filter(|path| {
+                            path.ends_with(".json")
+                                && !path.contains(['/', '*', '@'])
+                                && !matches!(*path, "package.json" | "tsconfig.json")
+                                && closed_pattern(path)
+                        })
+                        .ok_or("expected an explicit root-relative TypeScript base JSON file")?;
+                    let inherited: Value = serde_json::from_str(
+                        files
+                            .get(path)
+                            .ok_or("TypeScript base configuration is not retained")?,
+                    )?;
+                    let inherited = inherited
+                        .as_object()
+                        .filter(|object| object.len() == 1)
+                        .and_then(|object| object.get("compilerOptions"))
+                        .ok_or(
+                            "expected a TypeScript base configuration with compilerOptions alone",
+                        )?;
+                    check_compiler_options(inherited)?;
+                }
                 _ => return Err("unobserved TypeScript configuration field".into()),
             }
         }

@@ -225,6 +225,55 @@ try {
   }
   console.log("descriptive package metadata: unchanged analysis and graph; exact Bun JSON, SQLite rows, 10 metadata values and FRESH status; unsupported manifest inputs refused");
 
+  writeFileSync(packagePath,JSON.stringify(descriptivePackage)+"\n");
+  writeFileSync(join(fixture,"tsconfig.json"),'{"extends":"./tsconfig.base.json"}\n');
+  succeeds([git,"add","--","package.json","tsconfig.json"],fixture);
+  succeeds([...commit,"add a missing TypeScript base"],fixture);
+  const missingBaseBefore=inventory();
+  const missingBase=preview();
+  assert.equal(missingBase.code,1);
+  assert.equal(missingBase.out,"");
+  assert.match(missingBase.err,/TypeScript base configuration is not retained/u);
+  assert.deepEqual(inventory(),missingBaseBefore);
+  writeFileSync(join(fixture,"tsconfig.base.json"),files["tsconfig.json"]);
+  succeeds([git,"add","-f","--","tsconfig.base.json"],fixture);
+  succeeds([...commit,"retain the TypeScript base"],fixture);
+  const inherited=compareFirstIndex(join(root,"reference-inherited-options.db"));
+  assert.equal(inherited.freshnessSeal.repositoryGraphHash,described.freshnessSeal.repositoryGraphHash);
+  renameSync(dbPath,join(root,"inherited-options-index.db"));
+  const validExtends="./tsconfig.base.json";
+  const validBase=files["tsconfig.json"];
+  const pathRefusal=/expected an explicit root-relative TypeScript base JSON file/u;
+  for (const [extension,base,reason] of [
+    [[validExtends],validBase,pathRefusal],
+    [null,validBase,pathRefusal],
+    ["tsconfig.base.json",validBase,pathRefusal],
+    ["./tsconfig.base",validBase,pathRefusal],
+    ["./package.json",validBase,pathRefusal],
+    ["./tsconfig.json",validBase,pathRefusal],
+    ["./tsconfig.*.json",validBase,pathRefusal],
+    ["./settings/tsconfig.base.json",validBase,pathRefusal],
+    ["./../outside.json",validBase,pathRefusal],
+    ["/outside.json",validBase,pathRefusal],
+    ["external-package/tsconfig.json",validBase,pathRefusal],
+    [validExtends,"{",/EOF while parsing an object/u],
+    [validExtends,"[]",/expected a TypeScript base configuration with compilerOptions alone/u],
+    [validExtends,'{"extends":"./another.json","compilerOptions":{}}',/expected a TypeScript base configuration with compilerOptions alone/u],
+    [validExtends,'{"compilerOptions":{"types":["node"]}}',/unobserved TypeScript compiler option/u],
+  ]) {
+    writeFileSync(join(fixture,"tsconfig.json"),JSON.stringify({extends:extension})+"\n");
+    writeFileSync(join(fixture,"tsconfig.base.json"),base);
+    succeeds([git,"add","--","tsconfig.json","tsconfig.base.json"],fixture);
+    succeeds([...commit,"add unsupported TypeScript config inheritance"],fixture);
+    const inheritedBefore=inventory();
+    const refused=preview();
+    assert.equal(refused.code,1);
+    assert.equal(refused.out,"");
+    assert.match(refused.err,reason);
+    assert.deepEqual(inventory(),inheritedBefore);
+  }
+  console.log("root-relative TypeScript extends: exact Bun outputs and SQLite; invalid inherited configurations refused without writes");
+
 } finally {
   rmSync(root,{recursive:true,force:true});
 }
