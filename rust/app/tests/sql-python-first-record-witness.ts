@@ -198,9 +198,11 @@ try {
     fixture();
     assert.equal(record().exitCode, 0);
     if (change === "forged-state") {
-      const forged = JSON.parse(readFileSync(state, "utf8"));
-      forged.verdict = "BLOCK";
-      writeFileSync(state, JSON.stringify(forged));
+      const intact = readFileSync(state, "utf8");
+      const forged = intact.replace(/("verdict":\s*)"PASS"/u, '$1"BLOCK"');
+      assert.notEqual(forged, intact);
+      assert.equal(JSON.parse(forged).verdict, "BLOCK");
+      writeFileSync(state, forged);
     } else if (change === "tampered-metadata" || change === "tampered-facts") {
       const db = new Database(database);
       try {
@@ -217,6 +219,15 @@ try {
     }
     const names = readdirSync(workspace).sort();
     const before = names.map(name => readFileSync(join(workspace, name)));
+    if (mode === "--ordinary-preview" &&
+      (change === "forged-state" || change === "tampered-metadata" || change === "tampered-facts")) {
+      const result = record(false, true);
+      assert.equal(result.exitCode, 2, result.stderr.toString());
+      assert.equal(result.stdout.toString(), "");
+      assert.match(result.stderr.toString(), /outside native preview scope/u);
+      assert.deepEqual(readdirSync(workspace).sort(), names);
+      assert.deepEqual(names.map(name => readFileSync(join(workspace, name))), before);
+    }
     for (const command of reads) {
       const result = read(false, command, true);
       assert.equal(result.exitCode, 2, result.stderr.toString());
