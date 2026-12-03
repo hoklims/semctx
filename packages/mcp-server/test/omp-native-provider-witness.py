@@ -157,6 +157,29 @@ def require_child_exit(pids, handles):
                 selector.unregister(key.fileobj)
 
 
+def startup_snapshot(child):
+    if not TARGET.startswith("linux-"):
+        return []
+    try:
+        children = children_of(child.pid)
+    except OSError:
+        children = []
+    processes = []
+    for pid in [child.pid, *children[:16]]:
+        proc = Path("/proc") / str(pid)
+        try:
+            state = (proc / "stat").read_text().rsplit(")", 1)[1].split()[0]
+            wait_channel = (proc / "wchan").read_text().strip()
+        except (OSError, IndexError):
+            state, wait_channel = None, None
+        try:
+            executable = (proc / "exe").readlink().name
+        except OSError:
+            executable = None
+        processes.append({"pid": pid, "state": state, "exec": executable, "wait": wait_channel})
+    return processes
+
+
 def observe(label, host, reference_bin, native, native_hash, cli_hash, archive, out, commit, version, native_marketplace, sandbox, mode):
     lane = out / label
     home, agent, project, market = (lane / name for name in ("home", "agent", "project", "market"))
@@ -374,7 +397,10 @@ def observe(label, host, reference_bin, native, native_hash, cli_hash, archive, 
         except Exception as error:
             with (lane / "rpc.stderr").open("rb") as stderr:
                 details = stderr.read(4096).decode(errors="replace")
-            raise RuntimeError(f"OMP {label}: {error}; fixture RPC stderr: {details!r}") from error
+            observation = ""
+            if isinstance(error, TimeoutError):
+                observation = f"; fixture process state: {startup_snapshot(child)}"
+            raise RuntimeError(f"OMP {label}: {error}; fixture RPC stderr: {details!r}{observation}") from error
         finally:
             if child.poll() is None:
                 try:
