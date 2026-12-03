@@ -178,6 +178,21 @@ try {
   assert.equal(documents.nodeKinds.document,2);
   console.log("root documents first index: 2 document nodes; exact Bun JSON, SQLite rows, 10 metadata values and FRESH status");
 
+  renameSync(dbPath,join(root,"root-documents-index.db"));
+  writeFileSync(join(fixture,".editorconfig"),"root = true\n[*]\nindent_style = space\n");
+  succeeds([git,"add","-f","--",".editorconfig"],fixture);
+  succeeds([...commit,"add ordinary editor configuration"],fixture);
+  const editorConfig=compareFirstIndex(join(root,"reference-editor-config.db"));
+  for (const key of ["nodes","edges","evidence","claims","nodeKinds"]) {
+    assert.deepEqual(editorConfig[key],documents[key],key);
+  }
+  assert.notEqual(editorConfig.freshnessSeal.headAtCapture,documents.freshnessSeal.headAtCapture);
+  for (const key of ["analysisInputHash","repositoryGraphHash"]) {
+    assert.equal(editorConfig.freshnessSeal[key],documents.freshnessSeal[key],key);
+  }
+  console.log("editor configuration first index: unchanged analysis and graph; exact Bun JSON, SQLite rows, 10 metadata values and FRESH status");
+
+
 } finally {
   rmSync(root,{recursive:true,force:true});
 }

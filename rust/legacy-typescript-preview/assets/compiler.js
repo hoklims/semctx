@@ -1,10 +1,10 @@
 import { join } from "node:path";
-import { compilerDirectoryEntries, compilerDirectoryExists, compilerFileExists, realpathSync, readCompiler } from "node:fs";
+import { compilerDirectoryEntries, compilerDirectoryExists, compilerFileExists, compilerRealpath, readCompiler } from "node:fs";
 const ts = module.exports;
 const caseSensitiveFileNames = process.platform === "linux";
 function systemRealpath(path) {
   try {
-    return realpathSync(path);
+    return compilerRealpath(path);
   } catch (error) {
     if (error.code === "ENOENT") return path;
     throw error;

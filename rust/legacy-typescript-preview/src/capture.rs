@@ -198,8 +198,13 @@ fn unix_root_document(path: &str) -> bool {
     cfg!(unix) && matches!(path, "AGENTS.md" | "readme.md")
 }
 
+fn unix_inventory_only(path: &str) -> bool {
+    cfg!(unix) && path == ".editorconfig"
+}
+
 fn permits_input(path: &str) -> bool {
     unix_root_document(path)
+        || unix_inventory_only(path)
         || matches!(path, ".gitignore" | "package.json" | "tsconfig.json")
         || path
             .rsplit_once('.')
@@ -450,6 +455,7 @@ pub fn observe(
     let mut files = Vec::new();
     let mut other = BTreeMap::new();
     let mut inventory = Vec::new();
+    let mut inventory_only = BTreeMap::new();
     let coordinate = |path: &str| {
         let path = if cfg!(windows) {
             path.replace('/', "\\")
@@ -461,7 +467,12 @@ pub fn observe(
     for (path, content) in capture.files {
         let absolute = coordinate(&path);
         inventory.push(absolute.clone());
-        if path.ends_with(".ts") {
+        if unix_inventory_only(&path) {
+            inventory_only.insert(
+                absolute,
+                format!("{:x}", Sha256::digest(content.as_bytes())),
+            );
+        } else if path.ends_with(".ts") {
             files.push(json!({"absPath":absolute, "relPath":path, "content":content}));
         } else {
             other.insert(absolute, content);
@@ -492,6 +503,6 @@ pub fn observe(
     Ok(serde_json::to_string(&json!({
         "root":root_text, "config":{"repositoryRoot":root_text}, "sdk":sdk,
         "files":files, "fixtureReads":other, "libraries":libraries, "opaqueDirectories":[coordinate(".git")],
-        "capturedAt":captured_at, "repositoryInventory":inventory
+        "capturedAt":captured_at, "repositoryInventory":inventory, "inventoryOnly":inventory_only
     }))?)
 }

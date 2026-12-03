@@ -22,7 +22,7 @@ globalThis.TextDecoder = class {
   decode() { return globalThis.refuseHost("TextDecoder.decode"); }
 };
 
-const availablePaths = [...globalThis.fixtureInput.files.map(file => file.absPath), ...Object.keys(globalThis.fixtureInput.fixtureReads)];
+const availablePaths = [...globalThis.fixtureInput.files.map(file => file.absPath), ...Object.keys(globalThis.fixtureInput.fixtureReads), ...Object.keys(globalThis.fixtureInput.inventoryOnly)];
 const expectedPaths = new Set(globalThis.fixtureInput.repositoryInventory);
 const available = new Set(availablePaths);
 if (availablePaths.length !== available.size || expectedPaths.size !== available.size || [...expectedPaths].some(path => !available.has(path))) {
