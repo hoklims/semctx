@@ -1,15 +1,16 @@
-use super::{
-    change_inspect::{change_id, invalid_active},
-    string, values, verify,
-};
+#[cfg(unix)]
+use super::change_inspect::invalid_active;
+use super::{change_inspect::change_id, string, values, verify};
+#[cfg(unix)]
+use crate::readiness;
 use crate::{
     control_explain_cli::refuse,
     index_read::{color_enabled, paint},
-    readiness,
 };
 use semctx_cli_args::parse_args;
 use serde_json::{Value, json};
 use std::ffi::OsString;
+#[cfg(unix)]
 use std::path::PathBuf;
 
 pub(crate) fn run(args: &[OsString]) -> Option<i32> {
@@ -21,6 +22,17 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     let ["change", verb @ ("verify" | "close"), rest @ ..] = args.positionals() else {
         return None;
     };
+    if cfg!(windows)
+        && (*verb != "verify"
+            || !args.flag_bool("json")
+            || rest.len() > 1
+            || args
+                .flags()
+                .iter()
+                .any(|(name, _)| !matches!(*name, "root" | "json")))
+    {
+        return None;
+    }
     let closing = *verb == "close";
     if !args.duplicate_flags().is_empty()
         || args.flags().iter().any(|(name, _)| {
@@ -40,15 +52,31 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     let Some(id) = change_id(raw)? else {
         return Some(refuse(&format!("invalid change id: {raw}"), None));
     };
+    #[cfg(unix)]
     let root = match args.flag_string("root") {
         Some(root) if !root.is_empty() && !root.starts_with('-') => PathBuf::from(root),
         None => std::env::current_dir().ok()?,
         _ => return None,
     };
+    #[cfg(unix)]
     if !readiness::ordinary_path(&root) {
         return None;
     }
+    #[cfg(unix)]
     let observed_root = semctx_index_publication::canonical_repository_path(&root).ok()?;
+    #[cfg(windows)]
+    let anchor = match args.flag_string("root") {
+        Some(root) if !root.is_empty() && !root.starts_with('-') => {
+            semctx_index_write::FirstIndexWorkspace::from_root(std::path::Path::new(root)).ok()
+        }
+        None if !args.flags().iter().any(|(name, _)| *name == "root") => {
+            semctx_index_write::FirstIndexWorkspace::from_current_dir().ok()
+        }
+        _ => None,
+    }?;
+    #[cfg(windows)]
+    let observed_root =
+        semctx_index_publication::canonical_repository_path(anchor.root_path()).ok()?;
     let report = verify::report(&observed_root, &id)?;
     let color = color_enabled();
     match report["readinessError"].as_str() {
@@ -60,7 +88,10 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
             );
             return Some(1);
         }
-        Some("CONFIG_INVALID") if !closing => return invalid_active(&root, &observed_root),
+        #[cfg(unix)]
+        Some("CONFIG_INVALID") if !closing => {
+            return invalid_active(&root, &observed_root);
+        }
         Some(_) => return None,
         None => {}
     }

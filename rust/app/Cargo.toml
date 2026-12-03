@@ -72,6 +72,7 @@ packaged-fallback = []
 native-only = ["semctx-index-write/anchored-first", "dep:windows-sys"]
 reconcile-diff-preview = []
 windows-semantic-handoff-preview = []
+windows-change-verify-preview = []
 handoff-explain-preview = ["dep:semctx-observed-diff"]
 resume-v2-preview = []
 

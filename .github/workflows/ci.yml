@@ -462,8 +462,10 @@ jobs:
             bun rust/app/tests/index-record-witness.ts "$native_cli"
             bun rust/app/tests/install-preview-witness.ts "$native_cli"
           else
-            cargo build --locked --manifest-path rust/app/Cargo.toml --bin semctx --features native-only,windows-semantic-handoff-preview
+            features=native-only,windows-semantic-handoff-preview,windows-change-verify-preview
+            cargo build --locked --manifest-path rust/app/Cargo.toml --bin semctx --features "$features"
             bun rust/app/tests/semantic-handoff-first-windows-witness.ts "$GITHUB_WORKSPACE/rust/app/target/debug/semctx.exe" "$native_cli"
+            cargo test --locked --manifest-path rust/app/Cargo.toml --features "$features" --test change_verify_cli
           fi
           bun rust/app/tests/typescript-read-witness.ts "$native_cli"
           if [ "$RUNNER_OS" = Windows ]; then

@@ -1,8 +1,27 @@
-#![cfg(all(unix, feature = "native-only"))]
+#![cfg(all(
+    feature = "native-only",
+    any(unix, all(windows, feature = "windows-change-verify-preview"))
+))]
 
 use std::fs;
 use std::path::Path;
 use std::process::Command;
+
+#[cfg(windows)]
+fn short_path(path: &Path) -> Option<std::path::PathBuf> {
+    use std::{
+        ffi::OsString,
+        os::windows::ffi::{OsStrExt, OsStringExt},
+    };
+    use windows_sys::Win32::Storage::FileSystem::GetShortPathNameW;
+
+    let wide: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
+    let mut buffer = vec![0_u16; 32_768];
+    let capacity = buffer.len() as u32;
+    let length = unsafe { GetShortPathNameW(wide.as_ptr(), buffer.as_mut_ptr(), capacity) };
+    (length != 0 && length < capacity)
+        .then(|| OsString::from_wide(&buffer[..length as usize]).into())
+}
 
 #[test]
 fn change_verify_matches_bun_without_recording_or_changing_evidence() {
@@ -17,6 +36,7 @@ fn change_verify_matches_bun_without_recording_or_changing_evidence() {
         assert!(output.status.success(), "{args:?} {output:?}");
     };
     git(&["init", "-q"]);
+    git(&["config", "core.autocrlf", "false"]);
     git(&["config", "user.email", "fixture@example.test"]);
     git(&["config", "user.name", "Fixture"]);
     let reference = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -60,14 +80,30 @@ fn change_verify_matches_bun_without_recording_or_changing_evidence() {
     let output = run(Command::new("bun").arg(&reference), &["index", "--json"]);
     assert!(output.status.success(), "{output:?}");
     assert!(workspace.join("semctx.db").is_file());
+    let git_client = if cfg!(windows) { "git.exe" } else { "git" };
     let git_executable = std::env::split_paths(&std::env::var_os("PATH").unwrap())
-        .map(|path| path.join("git"))
+        .map(|path| path.join(git_client))
         .find(|path| path.is_file())
-        .unwrap()
-        .canonicalize()
         .unwrap();
-    let git_only = tempfile::tempdir().unwrap();
-    std::os::unix::fs::symlink(git_executable, git_only.path().join("git")).unwrap();
+    #[cfg(unix)]
+    let git_only_directory = tempfile::tempdir().unwrap();
+    #[cfg(unix)]
+    let git_only = {
+        std::os::unix::fs::symlink(
+            git_executable.canonicalize().unwrap(),
+            git_only_directory.path().join("git"),
+        )
+        .unwrap();
+        git_only_directory.path()
+    };
+    #[cfg(windows)]
+    let git_only = {
+        let directory = git_executable.parent().unwrap();
+        for entry in ["bun.exe", "bun.cmd", "bun.bat"] {
+            assert!(!directory.join(entry).exists());
+        }
+        directory
+    };
     let state = || {
         [
             "semctx.db",
@@ -87,7 +123,7 @@ fn change_verify_matches_bun_without_recording_or_changing_evidence() {
         argv.extend(args);
         let expected = run(Command::new("bun").arg(&reference), &argv);
         let actual = run(
-            Command::new(env!("CARGO_BIN_EXE_semctx")).env("PATH", git_only.path()),
+            Command::new(env!("CARGO_BIN_EXE_semctx")).env("PATH", git_only),
             &argv,
         );
         assert_eq!(expected.status.code(), Some(code), "{args:?} {expected:?}");
@@ -107,34 +143,98 @@ fn change_verify_matches_bun_without_recording_or_changing_evidence() {
         serde_json::from_slice(&compare("verify", &["Account", "--json"], 0)).unwrap();
     assert_eq!(report["verdict"], "PARTIAL");
     assert_eq!(report["underlying"]["verdict"], "PASS");
-    compare("verify", &["change.account", "--fail-on", "partial"], 3);
-    compare("verify", &["missing", "--json"], 1);
-    compare("verify", &[], 1);
-
-    compare("close", &["Account", "--json"], 1);
-    compare("close", &["missing", "--json"], 1);
-    compare("close", &["goal.account", "--json"], 1);
-    compare("close", &["--json"], 1);
-
-    let before = state();
-    let range = run(
-        Command::new(env!("CARGO_BIN_EXE_semctx")).env("PATH", git_only.path()),
-        &[
-            "change",
+    compare(
+        "verify",
+        &["Account", "--json", "--root", root.to_str().unwrap()],
+        0,
+    );
+    #[cfg(windows)]
+    if let Some(alias) = short_path(root)
+        && alias != root
+    {
+        assert_eq!(alias.canonicalize().unwrap(), root.canonicalize().unwrap());
+        compare(
             "verify",
-            "change.account",
-            "--base",
-            "HEAD",
-            "--json",
-        ],
-    );
-    assert_eq!(range.status.code(), Some(2));
-    assert!(range.stdout.is_empty());
-    assert_eq!(
-        range.stderr,
-        b"semctx: command or repository outside native preview scope\n"
-    );
-    assert_eq!(state(), before);
+            &["Account", "--json", "--root", alias.to_str().unwrap()],
+            0,
+        );
+    }
+
+    compare("verify", &["missing", "--json"], 1);
+    compare("verify", &["goal.account", "--json"], 1);
+    compare("verify", &["--json"], 1);
+    if cfg!(unix) {
+        compare("verify", &["change.account", "--fail-on", "partial"], 3);
+        compare("verify", &[], 1);
+        compare("close", &["Account", "--json"], 1);
+        compare("close", &["missing", "--json"], 1);
+        compare("close", &["goal.account", "--json"], 1);
+        compare("close", &["--json"], 1);
+    }
+
+    let preview_refusal = |arguments: &[&str]| {
+        let before = state();
+        let actual = run(
+            Command::new(env!("CARGO_BIN_EXE_semctx")).env("PATH", git_only),
+            arguments,
+        );
+        assert_eq!(actual.status.code(), Some(2), "{actual:?}");
+        assert!(actual.stdout.is_empty());
+        assert_eq!(
+            actual.stderr,
+            b"semctx: command or repository outside native preview scope\n"
+        );
+        assert_eq!(state(), before);
+    };
+    preview_refusal(&[
+        "change",
+        "verify",
+        "change.account",
+        "--base",
+        "HEAD",
+        "--json",
+    ]);
+    #[cfg(windows)]
+    {
+        let links = tempfile::tempdir().unwrap();
+        let junction = |target: &Path, link: &Path| {
+            let output = run(
+                Command::new("bun")
+                    .env("SEMCTX_FIXTURE_JUNCTION_TARGET", target)
+                    .env("SEMCTX_FIXTURE_JUNCTION_LINK", link),
+                &[
+                    "-e",
+                    r#"import { symlinkSync } from "node:fs"; symlinkSync(process.env.SEMCTX_FIXTURE_JUNCTION_TARGET, process.env.SEMCTX_FIXTURE_JUNCTION_LINK, "junction");"#,
+                ],
+            );
+            assert!(output.status.success(), "{output:?}");
+        };
+        let direct = links.path().join("direct");
+        let ancestor = links.path().join("ancestor");
+        junction(root, &direct);
+        junction(root.parent().unwrap(), &ancestor);
+        let through_ancestor = ancestor.join(root.file_name().unwrap());
+        for alias in [&direct, &through_ancestor] {
+            assert_eq!(alias.canonicalize().unwrap(), root.canonicalize().unwrap());
+            preview_refusal(&[
+                "change",
+                "verify",
+                "change.account",
+                "--json",
+                "--root",
+                alias.to_str().unwrap(),
+            ]);
+        }
+        fs::remove_dir(direct).unwrap();
+        fs::remove_dir(ancestor).unwrap();
+    }
+    for blocked in ["verification-state.json", "semctx.db-wal"] {
+        let file = workspace.join(blocked);
+        assert!(!file.exists());
+        fs::write(&file, b"fixture reader refusal").unwrap();
+        preview_refusal(&["change", "verify", "change.account", "--json"]);
+        fs::remove_file(file).unwrap();
+    }
 
     fs::write(
         workspace.join("semantic/evidence.sem"),
@@ -145,14 +245,17 @@ fn change_verify_matches_bun_without_recording_or_changing_evidence() {
     git(&["commit", "-qm", "record tested evidence"]);
     let output = run(Command::new("bun").arg(&reference), &["index", "--json"]);
     assert!(output.status.success(), "{output:?}");
-    let report: serde_json::Value = serde_json::from_slice(&compare(
-        "verify",
-        &["change.account", "--format=json", "--fail-on=partial"],
-        0,
-    ))
-    .unwrap();
+    let report: serde_json::Value =
+        serde_json::from_slice(&compare("verify", &["change.account", "--json"], 0)).unwrap();
     assert_eq!(report["verdict"], "VERIFIED");
-    compare("verify", &["change.account"], 0);
+    if cfg!(unix) {
+        compare(
+            "verify",
+            &["change.account", "--format=json", "--fail-on=partial"],
+            0,
+        );
+        compare("verify", &["change.account"], 0);
+    }
     for arguments in [
         &["change", "close", "change.account", "--json"][..],
         &[
@@ -163,18 +266,7 @@ fn change_verify_matches_bun_without_recording_or_changing_evidence() {
             "--superseded",
         ][..],
     ] {
-        let before = state();
-        let actual = run(
-            Command::new(env!("CARGO_BIN_EXE_semctx")).env("PATH", git_only.path()),
-            arguments,
-        );
-        assert_eq!(actual.status.code(), Some(2), "{actual:?}");
-        assert!(actual.stdout.is_empty());
-        assert_eq!(
-            actual.stderr,
-            b"semctx: command or repository outside native preview scope\n"
-        );
-        assert_eq!(state(), before);
+        preview_refusal(arguments);
     }
     assert!(!workspace.join("verification-state.json").exists());
 }

@@ -292,7 +292,10 @@ fn main() {
         process::exit(code);
     }
 
-    #[cfg(all(unix, feature = "native-only"))]
+    #[cfg(all(
+        feature = "native-only",
+        any(unix, all(windows, feature = "windows-change-verify-preview"))
+    ))]
     if let Some(code) = semantic_slice::change_verify_cli::run(&args) {
         process::exit(code);
     }
