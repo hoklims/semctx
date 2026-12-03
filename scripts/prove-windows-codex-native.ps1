@@ -32,11 +32,11 @@ New-Item -ItemType Directory -Path $scratch | Out-Null
 try {
     $consumer = New-Item -ItemType Directory -Path (Join-Path $scratch 'consumer')
     $vendor = New-Item -ItemType Directory -Path (Join-Path $scratch 'vendor')
-    $home = New-Item -ItemType Directory -Path (Join-Path $scratch 'home')
-    $env:HOME = $home.FullName
-    $env:USERPROFILE = $home.FullName
-    $env:APPDATA = Join-Path $home.FullName 'AppData'
-    $env:LOCALAPPDATA = Join-Path $home.FullName 'LocalAppData'
+    $fixtureHome = New-Item -ItemType Directory -Path (Join-Path $scratch 'home')
+    $env:HOME = $fixtureHome.FullName
+    $env:USERPROFILE = $fixtureHome.FullName
+    $env:APPDATA = Join-Path $fixtureHome.FullName 'AppData'
+    $env:LOCALAPPDATA = Join-Path $fixtureHome.FullName 'LocalAppData'
     $env:npm_config_cache = Join-Path $scratch 'npm-cache'
     $env:npm_config_userconfig = Join-Path $scratch 'npmrc'
     New-Item -ItemType File -Path $env:npm_config_userconfig | Out-Null
