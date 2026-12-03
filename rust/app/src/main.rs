@@ -235,7 +235,9 @@ fn main() {
         if let Some(warning) = warning {
             eprintln!("{warning}");
         }
-        println!("{report}");
+        if !report.is_empty() {
+            println!("{report}");
+        }
         process::exit(exit_code);
     }
 

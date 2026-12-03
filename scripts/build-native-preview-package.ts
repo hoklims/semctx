@@ -23,7 +23,7 @@ const manifest = {
 };
 
 async function packagePreview(output: string, rustTarget: string, options: { typescriptSdk?: string; pythonPreview: string | undefined }): Promise<void> {
-  if (options.pythonPreview === "--python-index-first-record-preview" && process.platform === "win32") {
+  if (options.pythonPreview !== undefined && options.pythonPreview !== "--python-index-preview" && process.platform === "win32") {
     throw new Error("PYTHON_INDEX_PREVIEW_UNSUPPORTED_PLATFORM");
   }
   if (existsSync(output)) throw new Error("output already exists");
@@ -74,7 +74,8 @@ async function packagePreview(output: string, rustTarget: string, options: { typ
 if (import.meta.main) {
   const args = process.argv.slice(2);
   const finalOption = args.at(-1);
-  const pythonPreview = finalOption === "--python-index-preview" || finalOption === "--python-index-first-record-preview"
+  const pythonPreview = finalOption === "--python-index-preview"
+    || finalOption === "--python-index-first-record-preview" || finalOption === "--python-index-workspace-first-probe"
     ? finalOption : undefined;
   const packageArgs = pythonPreview ? args.slice(0, -1) : args;
   const [output, sdk, descriptor] = packageArgs;
@@ -85,6 +86,6 @@ if (import.meta.main) {
   } else if (!pythonPreview && args.length === 3 && args[0] === "--mcp-config" && (args[1] === "claude" || args[1] === "codex") && args[2]) {
     console.log(JSON.stringify(installedMcpConfig(args[1], resolve(args[2])), null, 2));
   } else {
-    throw new Error("usage: bun scripts/build-native-preview-package.ts <new-directory> [--typescript-sdk <pinned-descriptor>] [--python-index-preview | --python-index-first-record-preview] | --mcp-config <claude|codex> <installed-package>");
+    throw new Error("usage: bun scripts/build-native-preview-package.ts <new-directory> [--typescript-sdk <pinned-descriptor>] [--python-index-preview | --python-index-first-record-preview | --python-index-workspace-first-probe] | --mcp-config <claude|codex> <installed-package>");
   }
 }

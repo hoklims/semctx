@@ -473,6 +473,34 @@ jobs:
           fi
           bun rust/app/tests/markdown-decision-record-witness.ts "$native_cli"
           bun rust/app/tests/markdown-decision-record-witness.ts "$native_cli" --invariant
+      - name: Compare the installed private Python workspace recording
+        if: runner.os != 'Windows' && !matrix.intelSelectorOnly
+        run: |
+          preview="$RUNNER_TEMP/semctx-python-workspace-preview"
+          installed="$RUNNER_TEMP/semctx-python-workspace-preview-install"
+          bun scripts/build-native-preview-package.ts "$preview" --python-index-workspace-first-probe
+          mkdir "$installed"
+          npm pack --offline --ignore-scripts --json --pack-destination "$installed" "$preview" > "$installed/npm-pack.json"
+          bun scripts/prepare-preview-consumer.ts native "$preview" "$installed"
+          (cd "$installed" && npm ci --offline --ignore-scripts --no-audit --no-fund)
+          archives=("$installed"/semctx-native-preview-*.tgz)
+          packages=("$installed"/node_modules/semctx-native-preview-*)
+          [[ ${#archives[@]} == 1 && -f "${archives[0]}" && ${#packages[@]} == 1 && -f "${packages[0]}/package.json" ]]
+          for executable in semctx semctx-mcp; do
+            tar -xOf "${archives[0]}" "package/$executable" > "$installed/$executable"
+            cmp "$preview/$executable" "$installed/$executable"
+            cmp "$installed/$executable" "${packages[0]}/$executable"
+          done
+          bun rust/app/tests/python-workspace-first-preview-witness.ts "${packages[0]}/semctx"
+          proof="$RUNNER_TEMP/semctx-python-workspace-publication"
+          mkdir "$proof"
+          inputs=$(bun -e '
+            import { preparePinnedPythonAssets } from "./scripts/native-python-assets.ts";
+            console.log(preparePinnedPythonAssets(process.cwd(), process.argv[1],
+              "rust/app/Cargo.toml", "native-only,python-index-workspace-first-probe").input);
+          ' -- "$proof")
+          SEMCTX_PINNED_LEZER_BUILD_INPUT="$inputs" cargo test --locked --manifest-path rust/app/Cargo.toml \
+            --features native-only,python-index-workspace-first-probe --bin semctx workspace_first_revalidates_after_staging
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         if: runner.os == 'macOS' && runner.arch == 'ARM64'
         with:

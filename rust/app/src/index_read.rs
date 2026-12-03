@@ -153,9 +153,21 @@ pub(crate) fn run(args: &[OsString]) -> Option<(String, Option<String>, i32)> {
             semctx_index_write::FirstIndexWorkspace::from_root(root)
         } else {
             semctx_index_write::FirstIndexWorkspace::from_current_dir()
-        }
-        .ok()?;
-        Some(observe_recorded_python_workspace_index(&anchor, &version).ok()?)
+        };
+        let Some(observed) = anchor
+            .ok()
+            .and_then(|anchor| observe_recorded_python_workspace_index(&anchor, &version).ok())
+        else {
+            return Some((
+                String::new(),
+                Some(
+                    "[PYTHON_INDEX_PREVIEW_REFUSED] expected a clean, recorded Python workspace"
+                        .to_owned(),
+                ),
+                1,
+            ));
+        };
+        Some(observed)
     } else {
         python_assessment
     };

@@ -39,13 +39,13 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
             )
         )
     ))]
-    if parsed
-        .flags()
-        .iter()
-        .any(|(name, _)| *name == "python-workspace-preview")
+    if parsed.positionals() == ["index"]
+        && parsed
+            .flags()
+            .iter()
+            .any(|(name, _)| *name == "python-workspace-preview")
     {
-        if parsed.positionals() != ["index"]
-            || !parsed.duplicate_flags().is_empty()
+        if !parsed.duplicate_flags().is_empty()
             || !parsed.flag_bool("python-workspace-preview")
             || !parsed.flag_bool("record")
             || !parsed.flag_bool("json")
