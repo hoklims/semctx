@@ -1,5 +1,6 @@
 import argparse
 import ctypes
+from contextlib import ExitStack
 import hashlib
 from importlib import import_module
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -141,6 +142,21 @@ def process_exited(pid):
     return False
 
 
+def require_child_exit(pids, handles):
+    if handles is None:
+        assert all(process_exited(pid) for pid in pids), pids
+        return
+    deadline = time.monotonic() + 3
+    with selectors.DefaultSelector() as selector:
+        for pid, handle in zip(pids, handles, strict=True):
+            selector.register(handle, selectors.EVENT_READ, pid)
+        while selector.get_map():
+            remaining = deadline - time.monotonic()
+            assert remaining > 0, [key.data for key in selector.get_map().values()]
+            for key, _ in selector.select(remaining):
+                selector.unregister(key.fileobj)
+
+
 def observe(label, host, reference_bin, native, native_hash, cli_hash, archive, out, commit, version, native_marketplace, sandbox, mode):
     lane = out / label
     home, agent, project, market = (lane / name for name in ("home", "agent", "project", "market"))
@@ -218,7 +234,8 @@ def observe(label, host, reference_bin, native, native_hash, cli_hash, archive, 
     assert list(project.rglob("omp-plugins.lock.json"))
     env["SEMCTX_GUARD"] = "on"
     env["GIT_OPTIONAL_LOCKS"] = "0"
-    with (lane / "rpc.stderr").open("wb") as error_log:
+    with (lane / "rpc.stderr").open("wb") as error_log, ExitStack() as observations:
+        child_handles = None
         child = subprocess.Popen(
             [*sandbox, str(host), "--mode", mode, "--no-session", "--model", "offline-fixture/disconnected"],
             env=env, cwd=project, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -296,6 +313,14 @@ def observe(label, host, reference_bin, native, native_hash, cli_hash, archive, 
                 assert after_session == tools
                 live_children = children_of(child.pid)
                 assert live_children == children
+                if TARGET.startswith("linux-"):
+                    child_handles = []
+                    for pid in live_children:
+                        handle = os.pidfd_open(pid)
+                        observations.callback(os.close, handle)
+                        child_handles.append(handle)
+                    assert children_of(child.pid) == live_children
+
 
                 lifecycle = {"sameRpcPid":child.pid,"sameNativeChild":live_children,"toolsAfterNewSession":len(after_session)}
                 model.requests = []
@@ -364,7 +389,7 @@ def observe(label, host, reference_bin, native, native_hash, cli_hash, archive, 
 
             if label == "native" and "sameRpcPid" in locals().get("lifecycle", {}):
                 assert process_exited(child.pid)
-                assert all(process_exited(pid) for pid in live_children)
+                require_child_exit(live_children, child_handles)
                 installed_catalog = json.loads(catalogue.read_text())
                 installed_catalog["plugins"][0]["version"] = "0.4.6"
                 (market/PLUGIN_ROOT/"fixture-upgrade").write_text("revision 2")
