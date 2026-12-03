@@ -1,7 +1,9 @@
 use crate::{validate_baseline, verification_state_bytes};
-use rustix::fs::{AtFlags, FlockOperation, Mode, OFlags, flock, open, openat, renameat, unlinkat};
+use rustix::fs::{
+    AtFlags, FlockOperation, Mode, OFlags, flock, fstat, open, openat, renameat, statat, unlinkat,
+};
 use std::fs::{File, Metadata};
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
@@ -37,6 +39,15 @@ pub fn capture_baseline(root: &Path) -> io::Result<PriorBaseline> {
 }
 
 pub fn replace_baseline(root: &Path, prior: &PriorBaseline, input: &str) -> io::Result<()> {
+    replace_baseline_if(root, prior, input, || Ok(()))
+}
+
+pub fn replace_baseline_if(
+    root: &Path,
+    prior: &PriorBaseline,
+    input: &str,
+    validate: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
     let bytes = verification_state_bytes(input)?;
     validate_baseline(&bytes)?;
     let workspace = open_workspace(root)?;
@@ -51,19 +62,38 @@ pub fn replace_baseline(root: &Path, prior: &PriorBaseline, input: &str) -> io::
     let file = openat(
         &workspace,
         temporary.as_str(),
-        OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+        OFlags::RDWR | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC | OFlags::NOFOLLOW,
         Mode::RUSR | Mode::WUSR | Mode::RGRP | Mode::ROTH,
     )?;
+    let mut staged = File::from(file);
     let result = (|| {
-        File::from(file).write_all(&bytes)?;
+        staged.write_all(&bytes)?;
+        validate()?;
         check_unchanged(root, &workspace, prior)?;
+        let staged_metadata = staged.metadata()?;
+        staged.rewind()?;
+        if read_baseline(&mut staged)? != bytes
+            || !same_snapshot(&staged_metadata, &staged.metadata()?)
+            || !owns_staging(&workspace, &temporary, &staged)?
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "staged verification baseline changed",
+            ));
+        }
         renameat(&workspace, temporary.as_str(), &workspace, BASELINE)?;
         Ok(())
     })();
-    if result.is_err() {
+    if result.is_err() && owns_staging(&workspace, &temporary, &staged).unwrap_or(false) {
         let _ = unlinkat(&workspace, temporary.as_str(), AtFlags::empty());
     }
     result
+}
+
+fn owns_staging(workspace: &File, name: &str, staged: &File) -> io::Result<bool> {
+    let candidate = fstat(staged)?;
+    let named = statat(workspace, name, AtFlags::SYMLINK_NOFOLLOW)?;
+    Ok(candidate.st_dev == named.st_dev && candidate.st_ino == named.st_ino)
 }
 
 fn changed() -> io::Error {
@@ -105,6 +135,15 @@ fn read_baseline(file: &mut File) -> io::Result<Vec<u8>> {
 
 fn same_identity(left: &Metadata, right: &Metadata) -> bool {
     left.dev() == right.dev() && left.ino() == right.ino()
+}
+
+fn same_snapshot(left: &Metadata, right: &Metadata) -> bool {
+    same_identity(left, right)
+        && left.len() == right.len()
+        && left.mtime() == right.mtime()
+        && left.mtime_nsec() == right.mtime_nsec()
+        && left.ctime() == right.ctime()
+        && left.ctime_nsec() == right.ctime_nsec()
 }
 
 fn check_unchanged(root: &Path, workspace: &File, prior: &PriorBaseline) -> io::Result<()> {

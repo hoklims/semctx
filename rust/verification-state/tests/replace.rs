@@ -1,6 +1,8 @@
 #![cfg(unix)]
 
-use semctx_verification_state_native::{capture_baseline, publish_first, replace_baseline};
+use semctx_verification_state_native::{
+    capture_baseline, publish_first, replace_baseline, replace_baseline_if,
+};
 use std::fs;
 use std::io;
 use std::os::unix::fs::symlink;
@@ -102,5 +104,72 @@ fn refuses_unknown_or_linked_baselines_without_writing_evidence() -> io::Result<
     assert!(replace_baseline(root, &prior, NEXT).is_err());
     assert_eq!(fs::read(&outside)?, original);
     assert!(fs::symlink_metadata(&path)?.is_symlink());
+    Ok(())
+}
+
+#[test]
+fn refuses_a_foreign_staging_inode_without_publishing_or_removing_it() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    let workspace = root.join(".semctx");
+    fs::create_dir(&workspace)?;
+    let path = workspace.join("verification-state.json");
+    publish_first(root, INITIAL)?;
+    let prior = capture_baseline(root)?;
+    let saved = root.join("saved-stage");
+    let mut foreign = None;
+    let replacement = replace_baseline_if(root, &prior, NEXT, || {
+        let stage = workspace
+            .read_dir()?
+            .filter_map(Result::ok)
+            .find(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(".verification-state-")
+            })
+            .expect("verification state staged before validation")
+            .path();
+        fs::rename(&stage, &saved)?;
+        fs::write(&stage, include_bytes!("fixtures/unicode.stdout"))?;
+        foreign = Some(stage);
+        Ok(())
+    });
+    assert!(replacement.is_err(), "published a foreign staging inode");
+    assert_eq!(fs::read(path)?, prior.bytes());
+    assert_eq!(fs::read(saved)?, include_bytes!("fixtures/unicode.stdout"));
+    assert_eq!(
+        fs::read(foreign.unwrap())?,
+        include_bytes!("fixtures/unicode.stdout")
+    );
+    Ok(())
+}
+
+#[test]
+fn refuses_changed_staging_bytes_and_cleans_up_its_own_inode() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    let workspace = root.join(".semctx");
+    fs::create_dir(&workspace)?;
+    let path = workspace.join("verification-state.json");
+    publish_first(root, INITIAL)?;
+    let prior = capture_baseline(root)?;
+    let replacement = replace_baseline_if(root, &prior, NEXT, || {
+        let stage = workspace
+            .read_dir()?
+            .filter_map(Result::ok)
+            .find(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(".verification-state-")
+            })
+            .expect("verification state staged before validation")
+            .path();
+        fs::write(stage, include_bytes!("fixtures/one.stdout"))
+    });
+    assert!(replacement.is_err(), "published changed staging bytes");
+    assert_eq!(fs::read(path)?, prior.bytes());
+    assert_eq!(workspace.read_dir()?.count(), 1);
     Ok(())
 }

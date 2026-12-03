@@ -476,6 +476,47 @@ pub(crate) fn record_first_workspace(
     Ok(prepared.verification)
 }
 
+#[cfg(all(unix, feature = "python-index-workspace-first-probe"))]
+pub(crate) fn replace_current_workspace_record(
+    anchor: &semctx_index_write::FirstIndexWorkspace,
+    before: &(Value, Vec<u8>),
+    seal: &Value,
+    prior: &semctx_verification_state_native::PriorBaseline,
+    revalidate_staged: impl FnOnce(&Path) -> Result<(), Box<dyn std::error::Error>>,
+) -> Result<semctx_verify_diff::LegacyVerification, Box<dyn std::error::Error>> {
+    let prepare = || {
+        prepare_record_with(
+            anchor,
+            before,
+            Some(seal),
+            Some(prior),
+            index_read::observe_python_workspace_index,
+        )
+    };
+    let prepared = prepare()?;
+    semctx_verification_state_native::replace_baseline_if(
+        anchor.root_path(),
+        prior,
+        &prepared.input,
+        || {
+            revalidate_staged(anchor.root_path())
+                .map_err(|error| std::io::Error::other(error.to_string()))?;
+            let final_record =
+                prepare().map_err(|error| std::io::Error::other(error.to_string()))?;
+            if final_record.input != prepared.input
+                || final_record.verification.report != prepared.verification.report
+            {
+                return Err(std::io::Error::other(
+                    "Python workspace verification changed before recording",
+                ));
+            }
+            anchor.current_workspace()?;
+            Ok(())
+        },
+    )?;
+    Ok(prepared.verification)
+}
+
 #[cfg(all(windows, feature = "python-index-windows-first-record-proof"))]
 pub(crate) fn require_current_record(
     anchor: &semctx_index_write::FirstIndexWorkspace,

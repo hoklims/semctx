@@ -13,7 +13,7 @@ pub use git_evidence::{
 #[cfg(unix)]
 mod replace;
 #[cfg(unix)]
-pub use replace::{PriorBaseline, capture_baseline, replace_baseline};
+pub use replace::{PriorBaseline, capture_baseline, replace_baseline, replace_baseline_if};
 
 #[cfg(windows)]
 mod windows_publication;

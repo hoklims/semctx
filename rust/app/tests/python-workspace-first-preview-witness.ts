@@ -132,6 +132,8 @@ try {
   mkdirSync(workspace);
   writeFileSync(configuration, JSON.stringify(config) + "\n");
   const head = runGit(["rev-parse", "HEAD"]);
+  const refs = runGit(["for-each-ref", "--format=%(refname) %(objectname)"]);
+  const gitConfig = readFileSync(join(root, ".git/config"));
   const paths = runGit(["ls-tree", "-r", "-z", "--name-only", "HEAD"]).split("\0").filter(Boolean);
   if (bundle) assert.equal(paths.length, 60);
   const tracked = () => paths.map((path) => readFileSync(join(root, path)));
@@ -203,8 +205,10 @@ try {
   assert.deepEqual(readdirSync(workspace).sort(), expectedFiles);
   const effects = () => [configuration, database, state].map((path) => readFileSync(path));
   const installed = effects();
-  expectRefusal([...record, flag], /first Python index requires workspace containing only config/u);
-  assert.deepEqual(effects(), installed);
+  if (windows) {
+    expectRefusal([...record, flag], /first Python index requires workspace containing only config/u);
+    assert.deepEqual(effects(), installed);
+  }
 
   const commands = [
     [["status"], 0, /expected a clean, recorded Python workspace/u],
@@ -249,6 +253,11 @@ try {
   writeFileSync(state, forgedState);
   assertReadRefusals();
   assert.deepEqual(readFileSync(state), forgedState);
+  if (!windows) {
+    const beforeRefusal = effects();
+    expectRefusal([...record, flag], /baseline differs from its clean verification/u);
+    assert.deepEqual(effects(), beforeRefusal);
+  }
   writeFileSync(state, nativeState);
   assert.deepEqual(effects(), installed);
   assert.deepEqual(readdirSync(workspace).sort(), expectedFiles);
@@ -265,10 +274,39 @@ try {
     assert.deepEqual(nativeReads[index], observeSemctx([process.execPath, reference, ...command, "--json"], code));
     assert.deepEqual(effects(), referenceEffects);
   }
+  if (!windows) {
+    {
+      using userRows = new Database(database);
+      userRows.run("INSERT INTO task_frames VALUES (?1, ?2, ?3, ?4)",
+        ["retained-frame", "retained task", "{}", capturedAt]);
+      userRows.run("INSERT INTO context_packs VALUES (?1, ?2, ?3, ?4)",
+        ["retained-pack", "retained-frame", "{}", capturedAt]);
+    }
+    const originalDatabase = readFileSync(database);
+    const originalRows = readDatabase();
+    const recorded = run([...record, flag], 0);
+    assert.equal(recorded.stderr, "");
+    const repeatedTimestamp = z.object({ freshnessSeal: z.object({ indexedAt: z.string() }) })
+      .parse(JSON.parse(recorded.stdout)).freshnessSeal.indexedAt;
+    const repeatedRows = readDatabase();
+    const repeatedState = readFileSync(state);
+    assert.notEqual(repeatedTimestamp, capturedAt);
+    assert.deepEqual(repeatedRows.rows, originalRows.rows);
+    writeFileSync(database, originalDatabase);
+    writeFileSync(state, nativeState);
+    const repeated = observeSemctx([process.execPath, "--preload", clock, reference, ...record], 0,
+      { ...baseEnvironment, SEMCTX_FIXTURE_CAPTURED_AT: repeatedTimestamp });
+    assert.deepEqual(recorded, repeated);
+    assert.deepEqual(readFileSync(state), repeatedState);
+    assert.deepEqual(readDatabase(), repeatedRows);
+  }
   assert.deepEqual(tracked(), before);
   assert.deepEqual(readFileSync(configuration), configBefore);
   assert.deepEqual(readdirSync(workspace).sort(), expectedFiles);
   assert.equal(runGit(["status", "--porcelain=v1"]), "");
+  assert.equal(runGit(["rev-parse", "HEAD"]), head);
+  assert.equal(runGit(["for-each-ref", "--format=%(refname) %(objectname)"]), refs);
+  assert.deepEqual(readFileSync(join(root, ".git/config")), gitConfig);
   console.log(JSON.stringify({ fixture: bundle ? "ItsDangerous" : "synthetic", head,
     metadata: nativeRows.metadata.length, verdict: "PASS", packagedExecutable: native }));
 } finally {

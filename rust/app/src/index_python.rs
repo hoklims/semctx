@@ -213,6 +213,26 @@ fn index_and_record_workspace(
         Ok(state) => (state, Vec::new()),
         Err(error) => return refuse(&error.to_string()),
     };
+    #[cfg(unix)]
+    match fs::symlink_metadata(root.join(".semctx/semctx.db")) {
+        Ok(_) => {
+            return match rebuild_current_workspace_record(anchor, &before) {
+                Ok((payload, prior)) => {
+                    let verified = crate::verify_clean::replace_current_workspace_record(
+                        anchor,
+                        &before,
+                        &payload["freshnessSeal"],
+                        &prior,
+                        revalidate_staged,
+                    );
+                    finish_recovery(root, payload, verified, true)
+                }
+                Err(error) => refuse(&error.to_string()),
+            };
+        }
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Err(error) => return refuse(&error.to_string()),
+    }
     let payload = match write_with(anchor, reconstruct_workspace) {
         Ok(payload) => payload,
         Err(error) => return refuse(&error.to_string()),
@@ -224,6 +244,34 @@ fn index_and_record_workspace(
         revalidate_staged,
     );
     finish_recovery(root, payload, computed, true)
+}
+
+#[cfg(all(unix, feature = "python-index-workspace-first-probe"))]
+fn rebuild_current_workspace_record(
+    anchor: &FirstIndexWorkspace,
+    before: &(Value, Vec<u8>),
+) -> Result<(Value, semctx_verification_state_native::PriorBaseline), Box<dyn Error>> {
+    let root = anchor.root_path();
+    let version = crate::index_read::tool_version().ok_or("missing tool version")?;
+    let prior = semctx_verification_state_native::capture_baseline(root)?;
+    let bound = crate::index_read::observe_recorded_python_workspace_index(anchor, &version)?;
+    prior.revalidate(root)?;
+    let replacement =
+        prepare_replacement_with(root, before, || prepare_index(root, reconstruct_workspace))?;
+    let indexed: semctx_index_publication::IndexedInputs = serde_json::from_str(
+        replacement
+            .prior
+            .metadata()
+            .get("control_index_snapshot_v1")
+            .ok_or("missing prior control index")?,
+    )?;
+    let (original, observed) = reconstruct_workspace(root, &indexed.captured_at, &version)?;
+    validate_bound_generation(&replacement.prior, &original)?;
+    if observed.git != before.0 || original.seal != bound.status["freshnessSeal"] {
+        return Err("workspace changed before rebuilding its recorded index".into());
+    }
+    let payload = replacement.publish(anchor, before, || prior.revalidate(root).is_ok())?;
+    Ok((payload, prior))
 }
 
 #[cfg(all(windows, feature = "python-index-windows-first-record-proof"))]
@@ -1784,7 +1832,8 @@ mod tests {
     ))]
     #[test]
     fn workspace_first_revalidates_after_staging() {
-        for case in ["manifest", "source", "excluded", "sidecar", "conflict"] {
+        let cases = ["manifest", "source", "excluded", "sidecar", "conflict"];
+        for case in cases.into_iter().chain(cfg!(unix).then_some("repeat")) {
             let temporary = tempfile::tempdir().unwrap();
             let root = temporary.path().join("fixture");
             let workspace = root.join(".semctx");
@@ -1840,12 +1889,16 @@ mod tests {
             let anchor = FirstIndexWorkspace::from_root(&root).unwrap();
             let database = workspace.join("semctx.db");
             let baseline = workspace.join("verification-state.json");
+            let incumbent = (case == "repeat").then(|| {
+                assert_eq!(index_and_record_workspace(&anchor, |_| Ok(())), 0);
+                fs::read(&baseline).unwrap()
+            });
             let sidecar = workspace.join("semctx.db-wal");
             let index = root.join(".git").join("index");
             let index_before = fs::read(&index).unwrap();
             let target = match case {
                 "manifest" => &manifest,
-                "source" => &source,
+                "source" | "repeat" => &source,
                 "excluded" => &excluded,
                 "sidecar" => &sidecar,
                 "conflict" => &baseline,
@@ -1856,7 +1909,7 @@ mod tests {
             let mut committed = None;
             let result = index_and_record_workspace(&anchor, |_| {
                 committed = Some(fs::read(&database)?);
-                assert!(!baseline.exists(), "{case}");
+                assert_eq!(fs::read(&baseline).ok(), incumbent, "{case}");
                 let staging = fs::read_dir(&workspace)?
                     .filter_map(Result::ok)
                     .find(|entry| {
@@ -1879,7 +1932,11 @@ mod tests {
             );
             assert_eq!(fs::read(target).unwrap(), changed, "{case}");
             assert_eq!(fs::read(&index).unwrap(), index_before, "{case}");
-            assert_eq!(baseline.exists(), case == "conflict", "{case}");
+            if let Some(incumbent) = incumbent {
+                assert_eq!(fs::read(&baseline).unwrap(), incumbent, "{case}");
+            } else {
+                assert_eq!(baseline.exists(), case == "conflict", "{case}");
+            }
             let files = fs::read_dir(&workspace)
                 .unwrap()
                 .map(|file| file.unwrap().file_name().into_string().unwrap())
@@ -1887,6 +1944,9 @@ mod tests {
             let mut expected = BTreeSet::from(["config.json".to_owned(), "semctx.db".to_owned()]);
             if matches!(case, "sidecar" | "conflict") {
                 expected.insert(target.file_name().unwrap().to_string_lossy().into_owned());
+            }
+            if case == "repeat" {
+                expected.insert("verification-state.json".to_owned());
             }
             assert_eq!(files, expected, "{case}");
         }
