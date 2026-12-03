@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { Database } from "bun:sqlite";
 import {
-  copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync,
+  copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync,
   renameSync, rmSync, symlinkSync, writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -36,6 +36,18 @@ function readIndex(path: string) {
   } finally {
     db.close();
   }
+}
+
+type FixtureEntry = [string, number, Buffer | string | FixtureEntry[]];
+
+function fixtureFiles(directory: string): FixtureEntry[] {
+  return readdirSync(directory).sort().map(name => {
+    const path = join(directory, name);
+    const metadata = lstatSync(path);
+    const content = metadata.isDirectory() ? fixtureFiles(path)
+      : metadata.isSymbolicLink() ? readlinkSync(path) : readFileSync(path);
+    return [name, metadata.mode, content];
+  });
 }
 
 function frequencies(entries: readonly { kind: string }[]) {
@@ -232,6 +244,33 @@ if (!sqlFirstOnly && (process.platform !== "win32" || markdownOnly)) {
   const native = (...args: string[]) => launch(binary, args, { PATH: bin });
   const recordArgs = ["index", "--record", "--json"];
   const reads = [["status", "--json"], ["index-health", "--json"], ["verify", "diff", "--json"]];
+  function assertOutsideNativeScope(...args: string[]) {
+    const before = fixtureFiles(root);
+    const refused = native(...args);
+    assert.equal(refused.exitCode, 2, refused.stderr.toString());
+    assert.equal(refused.stdout.toString(), "");
+    assert.match(refused.stderr.toString(), /outside native preview scope/u);
+    assert.deepEqual(fixtureFiles(root), before);
+  }
+
+  function assertUntrackedRecordRefusals() {
+    for (const name of ["Untracked.md", "untracked.txt"]) {
+      const file = join(root, name);
+      writeFileSync(file, "Ordinary untracked input\n");
+      const before = fixtureFiles(root);
+      const bun = launch(process.execPath, [originalCli, ...recordArgs]);
+      assert.deepEqual(fixtureFiles(root), before);
+      const rust = native(...recordArgs);
+      assert.equal(bun.exitCode, 1, bun.stderr.toString());
+      assert.deepEqual(JSON.parse(bun.stdout.toString()), { untrackedPaths: [name] });
+      assert.match(bun.stderr.toString(), /^ERROR \[INVALID_TASK_INPUT\] --record refuses non-ignored untracked files/u);
+      assert.equal(rust.exitCode, bun.exitCode, rust.stderr.toString());
+      assert.deepEqual(rust.stdout, bun.stdout);
+      assert.deepEqual(rust.stderr, bun.stderr);
+      assert.deepEqual(fixtureFiles(root), before);
+      rmSync(file);
+    }
+  }
   try {
     assert.equal(Bun.version, "1.4.3");
     runGit("init", "-q");
@@ -257,6 +296,27 @@ if (!sqlFirstOnly && (process.platform !== "win32" || markdownOnly)) {
     assert.equal(existsSync(database), false);
     writeFileSync(document, source);
     runGit("update-index", "--refresh");
+    if (!windows) {
+      assertUntrackedRecordRefusals();
+      const link = join(root, "untracked-link.md");
+      symlinkSync(join(root, "missing-link-target"), link);
+      assertOutsideNativeScope(...recordArgs);
+      rmSync(link);
+
+      const ambiguous = join(root, "untracked\\literal.md");
+      writeFileSync(ambiguous, "Literal backslash on an ordinary Unix file\n");
+      const reference = launch(process.execPath, [originalCli, ...recordArgs]);
+      assert.equal(reference.exitCode, 1, reference.stderr.toString());
+      assert.equal(reference.stdout.toString(), "");
+      assert.match(reference.stderr.toString(), /ENOENT:[^\n]+lstat[^\n]+untracked\/literal\.md/u);
+      assertOutsideNativeScope(...recordArgs);
+      rmSync(ambiguous);
+
+      const textInput = join(root, "untracked-text.txt");
+      writeFileSync(textInput, "Outside the JSON refusal preview\n");
+      assertOutsideNativeScope("index", "--record");
+      rmSync(textInput);
+    }
     const recorded = native(...recordArgs);
     assert.equal(recorded.exitCode, 0, recorded.stderr.toString());
     const payload = JSON.parse(recorded.stdout.toString());
@@ -270,6 +330,7 @@ if (!sqlFirstOnly && (process.platform !== "win32" || markdownOnly)) {
     assert.deepEqual(nativeReads.map(result => result.exitCode), [0, 2, 0]);
     assert.deepEqual(readFileSync(state), nativeState);
     assert.deepEqual(readFileSync(database), nativeDb);
+    if (!windows) assertUntrackedRecordRefusals();
     assert.equal(native(...recordArgs).exitCode, 2);
     const invalid = '{"version":3}';
     writeFileSync(state, invalid);

@@ -2,6 +2,8 @@ use serde::{Deserialize, Serialize};
 use std::io;
 
 mod git_evidence;
+#[cfg(unix)]
+pub use git_evidence::observe_untracked_record_refusal;
 pub use git_evidence::{
     capture_clean_git_state, capture_commit_tree_hash, capture_dirty_git_observation,
     capture_dirty_git_state, capture_mixed_git_observation, capture_pre_commit_git_state,

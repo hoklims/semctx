@@ -353,7 +353,42 @@ fn exact_worktree_root(root: &Path) -> io::Result<std::path::PathBuf> {
     Ok(root)
 }
 
+const UNTRACKED: [&str; 6] = [
+    "ls-files",
+    "--others",
+    "--exclude-standard",
+    "-z",
+    "--",
+    ".",
+];
+
+#[derive(Debug)]
+struct UntrackedNotRecordable;
+
+impl std::fmt::Display for UntrackedNotRecordable {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("non-ignored untracked paths cannot be recorded")
+    }
+}
+
+impl std::error::Error for UntrackedNotRecordable {}
+
+#[cfg(unix)]
+mod untracked_refusal;
+#[cfg(unix)]
+pub use untracked_refusal::observe_untracked_record_refusal;
+
 fn capture_git_state(root: &Path, expectation: ExpectedWorktree) -> io::Result<(Value, Vec<u8>)> {
+    capture_tracked_state(root, expectation, "", MAX_CAPTURE_BYTES, read_tracked_file)
+}
+
+fn capture_tracked_state(
+    root: &Path,
+    expectation: ExpectedWorktree,
+    untracked_inventory: &str,
+    capture_limit: u64,
+    mut read_file: impl FnMut(&Path, &GitEntry<'_>, u64) -> io::Result<Vec<u8>>,
+) -> io::Result<(Value, Vec<u8>)> {
     let root = exact_worktree_root(root)?;
     require_no_replacement_refs(&root)?;
     let head_raw = git(&root, &["rev-parse", "--verify", "HEAD"])?;
@@ -361,16 +396,11 @@ fn capture_git_state(root: &Path, expectation: ExpectedWorktree) -> io::Result<(
     if !matches!(head.len(), 40 | 64) || !oid(head, head.len()) {
         return Err(refuse("invalid Git HEAD"));
     }
-    let untracked = [
-        "ls-files",
-        "--others",
-        "--exclude-standard",
-        "-z",
-        "--",
-        ".",
-    ];
-    if !git(&root, &untracked)?.is_empty() {
-        return Err(refuse("non-ignored untracked paths cannot be recorded"));
+    if git(&root, &UNTRACKED)? != untracked_inventory {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            UntrackedNotRecordable,
+        ));
     }
     let index_args = ["ls-files", "--stage", "-z", "--", "."];
     let index_raw = git(&root, &index_args)?;
@@ -430,7 +460,7 @@ fn capture_git_state(root: &Path, expectation: ExpectedWorktree) -> io::Result<(
     let mut repository = framed("semctx:verification-repository-state:v1");
     let mut indexed = repository.clone();
     for entry in &index {
-        let bytes = read_tracked_file(&root, entry, MAX_CAPTURE_BYTES - amount)?;
+        let bytes = read_file(&root, entry, capture_limit - amount)?;
         amount += bytes.len() as u64;
         let mut object = blob_id(&bytes, head.len(), BlobContent::Raw);
         if bytes.contains(&b'\r') {
@@ -470,7 +500,7 @@ fn capture_git_state(root: &Path, expectation: ExpectedWorktree) -> io::Result<(
         || git(&root, &["rev-parse", "--verify", "HEAD"])? != head_raw
         || git(&root, &index_args)? != index_raw
         || git(&root, &config_args)? != config
-        || !git(&root, &untracked)?.is_empty()
+        || git(&root, &UNTRACKED)? != untracked_inventory
     {
         return Err(refuse("repository changed during Git verification capture"));
     }

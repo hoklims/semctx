@@ -35,6 +35,8 @@ pub(crate) enum Outcome {
         json: bool,
     },
     Rebuilt(String),
+    #[cfg(all(unix, feature = "native-only"))]
+    UntrackedInput(Vec<String>),
     ConflictingFacts(DocumentProjectionError),
 }
 
@@ -138,6 +140,15 @@ impl Outcome {
                     0
                 }
             }
+            #[cfg(all(unix, feature = "native-only"))]
+            Self::UntrackedInput(paths) => {
+                eprintln!(
+                    "{} [INVALID_TASK_INPUT] --record refuses non-ignored untracked files because working-tree verification cannot analyze them; add, remove, or ignore them first",
+                    paint("ERROR", 31),
+                );
+                println!("{:#}", json!({"untrackedPaths": paths}));
+                1
+            }
             Self::ConflictingFacts(error) => {
                 eprintln!("{} {error}", paint("ERROR", 31));
                 1
@@ -210,7 +221,24 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
     let recorded_at = time::OffsetDateTime::now_utc()
         .format(ISO_MILLISECONDS)
         .ok()?;
-    let before = capture_recordable_git_observation(root).ok()?;
+    let before = match capture_recordable_git_observation(root) {
+        Ok(before) => before,
+        #[cfg(all(unix, feature = "native-only"))]
+        Err(error) if record && json => {
+            let caller_root = parsed
+                .flag_string("root")
+                .map(Path::new)
+                .unwrap_or(Path::new("."));
+            return semctx_verification_state_native::observe_untracked_record_refusal(
+                caller_root,
+                &error,
+            )
+            .ok()
+            .flatten()
+            .map(Outcome::UntrackedInput);
+        }
+        Err(_) => return None,
+    };
     let capture_before = capture(root).ok()?;
     validate_change_scope(&before.1, &capture_before).ok()?;
     let (prepared, markdown_relations) =
