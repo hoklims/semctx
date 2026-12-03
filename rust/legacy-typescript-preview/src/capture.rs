@@ -344,11 +344,18 @@ pub(crate) fn verified_config(root: &Path) -> Result<(Value, String), Box<dyn st
 fn check_inputs(
     files: &BTreeMap<String, CapturedFile>,
     config: &str,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<bool, Box<dyn std::error::Error>> {
     check_config(config)?;
+    let mut inert_build_manifest = false;
     if let Some(package) = files.get("package.json").and_then(CapturedFile::as_text) {
         let value: Value = serde_json::from_str(package)?;
         let object = value.as_object().ok_or("expected package object")?;
+        inert_build_manifest = cfg!(unix)
+            && object.get("main") == Some(&json!("dist/index.js"))
+            && object.get("types") == Some(&json!("dist/index.d.ts"))
+            && object.get("scripts") == Some(&json!({"build": "tsc"}))
+            && object.get("devDependencies") == Some(&json!({"typescript": "^5.3.3"}))
+            && !files.keys().any(|path| path.starts_with("dist/"));
         require(
             object.iter().all(|(key, value)| match key.as_str() {
                 "name" | "version" => value.is_string(),
@@ -358,6 +365,15 @@ fn check_inputs(
                 "keywords" if cfg!(unix) => value
                     .as_array()
                     .is_some_and(|keywords| keywords.iter().all(Value::is_string)),
+                "main" | "types" | "scripts" | "devDependencies" => inert_build_manifest,
+                "author" if inert_build_manifest => value.is_string(),
+                "repository" if inert_build_manifest => {
+                    value.as_object().is_some_and(|repository| {
+                        repository.len() == 2
+                            && repository.get("type") == Some(&json!("git"))
+                            && repository.get("url").is_some_and(Value::is_string)
+                    })
+                }
                 _ => false,
             }),
             "package manifest unsupported by bounded TS resolver",
@@ -421,7 +437,7 @@ fn check_inputs(
         }),
         "nested compiler/workspace configuration unsupported",
     )?;
-    Ok(())
+    Ok(inert_build_manifest)
 }
 
 pub fn observe(
@@ -548,7 +564,7 @@ pub fn observe(
             && String::from_utf8(read(&workspace, "config.json")?)? == config,
         "worktree bytes changed during capture",
     )?;
-    check_inputs(&capture.files, &config)?;
+    let inert_build_manifest = check_inputs(&capture.files, &config)?;
     let mut files = Vec::new();
     let mut other = BTreeMap::new();
     let mut inventory = Vec::new();
@@ -602,11 +618,15 @@ pub fn observe(
     };
     #[cfg(not(windows))]
     let sdk = "/__semctx_sdk/typescript/lib";
-    Ok(serde_json::to_string(&json!({
+    let mut fixture = json!({
         "root":root_text, "config":{"repositoryRoot":root_text}, "sdk":sdk,
         "files":files, "fixtureReads":other, "libraries":libraries, "opaqueDirectories":[coordinate(".git")],
         "capturedAt":captured_at, "repositoryInventory":inventory, "inventoryOnly":inventory_only
-    }))?)
+    });
+    if inert_build_manifest {
+        fixture["compilerRefusedManifest"] = json!(coordinate("package.json"));
+    }
+    Ok(serde_json::to_string(&fixture)?)
 }
 
 #[cfg(all(test, unix))]

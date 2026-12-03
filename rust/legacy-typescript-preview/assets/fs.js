@@ -33,6 +33,13 @@ function contentPath(path) {
   if (inventoryOnly.has(k)) return globalThis.refuseHost("content operation on inventory-only path: " + k);
   return k;
 }
+function compilerPath(path) {
+  const k = contentPath(path);
+  if (k === globalThis.fixtureInput.compilerRefusedManifest) {
+    return globalThis.refuseHost("compiler operation on inert build manifest: " + k);
+  }
+  return k;
+}
 function missing(path) { return Object.assign(new Error("Missing " + path), { code: "ENOENT" }); }
 export function readFileSync(path) { globalThis.traceHost("readFileSync");
   const k = contentPath(path);
@@ -66,13 +73,13 @@ export function readdirSync(path, options) { globalThis.traceHost("readdirSync")
 function refused() { return globalThis.refuseHost("node:fs unsupported operation"); }
 export const writeSync=refused, fsyncSync=refused, closeSync=refused, mkdirSync=refused, mkdtempSync=refused, openSync=refused,
   readlinkSync=refused, renameSync=refused, rmSync=refused, writeFileSync=refused;
-export function readCompiler(path) { globalThis.traceHost("readCompiler"); return files.get(contentPath(path)); }
-export function compilerFileExists(path) { globalThis.traceHost("compilerFileExists"); return files.has(contentPath(path)); }
-export function compilerDirectoryExists(path) { globalThis.traceHost("compilerDirectoryExists"); return dirs.has(contentPath(path)); }
-export function compilerRealpath(path) { return realpathSync(contentPath(path)); }
+export function readCompiler(path) { globalThis.traceHost("readCompiler"); return files.get(compilerPath(path)); }
+export function compilerFileExists(path) { globalThis.traceHost("compilerFileExists"); return files.has(compilerPath(path)); }
+export function compilerDirectoryExists(path) { globalThis.traceHost("compilerDirectoryExists"); return dirs.has(compilerPath(path)); }
+export function compilerRealpath(path) { return realpathSync(compilerPath(path)); }
 
 export function compilerDirectoryEntries(path) {
-  const k = contentPath(path);
+  const k = compilerPath(path);
   const workspace = resolve(root, ".semctx");
   const git = resolve(root, ".git");
   if (k !== root && !k.startsWith(root + sep) || k === workspace || k.startsWith(workspace + sep)

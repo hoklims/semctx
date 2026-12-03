@@ -339,6 +339,40 @@ try {
   }
   console.log("root-relative TypeScript extends: exact Bun outputs and SQLite; invalid inherited configurations refused without writes");
 
+  const buildManifest={
+    name:"cart-utility",version:"1.0.0",description:"A cart utility.",license:"MIT",keywords:["cart"],
+    main:"dist/index.js",types:"dist/index.d.ts",scripts:{build:"tsc"},devDependencies:{typescript:"^5.3.3"},
+    author:"Fixture",repository:{type:"git",url:"https://example.invalid/cart-utility"},
+  };
+  const cartPath=join(fixture,"src/cart.ts");
+  const directCart=files["src/cart.ts"].replace("@domain/types","./types").replace("@domain/math","./math");
+  writeFileSync(cartPath,directCart);
+  writeFileSync(join(fixture,"src/math.ts"),files["src/math.ts"].replace("@domain/types","./types"));
+  succeeds([git,"rm","--","tsconfig.json","tsconfig.base.json"],fixture);
+  succeeds([git,"add","--","src/cart.ts","src/math.ts"],fixture);
+  trackManifest(buildManifest,"declare an inert build on direct relative sources");
+  compareFirstIndex(join(root,"reference-build-manifest.db"));
+  renameSync(dbPath,join(root,"build-manifest-index.db"));
+
+  for (const change of [
+    {main:"dist/alternate.js"},
+    {types:"dist/alternate.d.ts"},
+    {devDependencies:{typescript:"workspace:*"}},
+    {devDependencies:{typescript:"file:../compiler"}},
+    {scripts:{build:"node script.js"}},
+    {exports:{".":"./src/cart.ts"}},
+    {workspaces:["packages/*"]},
+  ]) {
+    trackManifest({...buildManifest,...change},"vary the inert build profile");
+    refusesAuxiliary(/package manifest unsupported by bounded TS resolver/u);
+  }
+  trackManifest(buildManifest,"restore the inert build profile");
+  writeFileSync(cartPath,'import "..";\n'+directCart);
+  succeeds([git,"add","--","src/cart.ts"],fixture);
+  succeeds([...commit,"require directory package resolution"],fixture);
+  refusesAuxiliary(/compiler operation on inert build manifest: .*package\.json/u);
+  console.log("inert build manifest: exact Bun outputs and SQLite; alternate manifests and a compiler package operation refused without writes");
+
 } finally {
   rmSync(root,{recursive:true,force:true});
 }
