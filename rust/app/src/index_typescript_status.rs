@@ -37,6 +37,14 @@ pub(crate) fn run(args: &[OsString]) -> Option<(String, Option<String>, i32)> {
     let [command @ ("status" | "index-health")] = parsed.positionals() else {
         return None;
     };
+    #[cfg(all(
+        windows,
+        feature = "native-only",
+        feature = "legacy-typescript-windows-verify-preview"
+    ))]
+    if parsed.flag_bool("legacy-typescript-prior-preview") {
+        return windows_prior_status(&parsed);
+    }
     let health_requested = *command == "index-health";
     if !parsed.flag_bool("legacy-typescript-index-preview")
         || !parsed.duplicate_flags().is_empty()
@@ -514,11 +522,94 @@ fn assess_with_baseline(
     Ok((status, verified))
 }
 
+#[cfg(all(
+    windows,
+    feature = "native-only",
+    feature = "legacy-typescript-windows-verify-preview"
+))]
+fn windows_prior_status(
+    parsed: &semctx_cli_args::ParsedArgs<'_>,
+) -> Option<(String, Option<String>, i32)> {
+    if parsed.positionals() != ["status"]
+        || !parsed.flag_bool("json")
+        || !parsed.flag_bool("legacy-typescript-index-preview")
+        || !parsed.duplicate_flags().is_empty()
+        || parsed.flags().iter().any(|(name, _)| {
+            !matches!(
+                *name,
+                "json"
+                    | "root"
+                    | "legacy-typescript-index-preview"
+                    | "legacy-typescript-prior-preview"
+            )
+        })
+    {
+        return None;
+    }
+    let raw = match parsed.flag_string("root") {
+        Some(root) if !root.is_empty() && !root.starts_with('-') => root,
+        None if !parsed.flags().iter().any(|(name, _)| *name == "root") => ".",
+        _ => return None,
+    };
+    let anchor = semctx_legacy_ts_observe::WindowsStatusRoot::open(Path::new(raw)).ok()?;
+    if !anchor.has_database() {
+        return None;
+    }
+    let root = anchor.path();
+    let prior = semctx_verification_state_native::capture_baseline(root).ok()?;
+    let (fresh, verified) = assess_with_baseline(root, Some(prior.bytes())).ok()?;
+    let verified = verified.filter(|_| fresh["canRunHighRiskControl"] == true)?;
+    require_current_prior(root, &fresh, &verified, prior.bytes()).ok()?;
+    let output = canonical_json(&fresh).ok()?;
+    verified.revalidate(root).ok()?;
+    prior.revalidate(root).ok()?;
+    Some((output, status_warning(&fresh), 0))
+}
+
+#[cfg(all(
+    feature = "native-only",
+    any(not(windows), feature = "legacy-typescript-windows-verify-preview")
+))]
+fn require_current_prior(
+    root: &Path,
+    fresh: &Value,
+    verified: &VerifiedIndex,
+    bytes: &[u8],
+) -> Result<(), Failure> {
+    use semctx_verification_state_native::{
+        fingerprint_verification_source, verification_state_bytes,
+    };
+
+    let (git, _, patch) = &verified.observation.git;
+    let baseline: Value = serde_json::from_slice(bytes)?;
+    let recorded_at = baseline["recordedAt"]
+        .as_str()
+        .ok_or("missing prior timestamp")?;
+    expect(
+        fresh["freshnessSeal"]["indexedAt"] == recorded_at,
+        "prior timestamp does not bind the indexed first generation",
+    )?;
+    let config = verified_config(root)?;
+    let report =
+        semctx_verify_diff::compute_legacy_diff(&[], verified.rows(), &config, &[])?.report;
+    let head = git["headCommit"]
+        .as_str()
+        .ok_or("missing independently observed HEAD")?;
+    let input = json!({
+        "before": git, "after": git,
+        "analyzedSourceHash": fingerprint_verification_source(head, patch),
+        "verdict": report["verdict"], "recordedAt": recorded_at,
+    });
+    expect(
+        verification_state_bytes(&input.to_string())? == bytes,
+        "prior bytes differ from independent first-generation verification",
+    )
+}
+
 #[cfg(all(not(windows), feature = "native-only"))]
 pub(crate) fn assess_prior(root: &Path) -> Result<(Value, VerifiedIndex), Failure> {
-    use semctx_verification_state_native::{
-        capture_baseline, fingerprint_verification_source, verification_state_bytes,
-    };
+    use semctx_verification_state_native::capture_baseline;
+
     let bytes = match capture_baseline(root) {
         Ok(prior) => prior.bytes().to_vec(),
         Err(_) if reads_truncated_baseline(root)? => b"{".to_vec(),
@@ -527,7 +618,7 @@ pub(crate) fn assess_prior(root: &Path) -> Result<(Value, VerifiedIndex), Failur
     let (fresh, verified) = assess_with_baseline(root, Some(&bytes))?;
     let verified =
         verified.ok_or("requires a fresh independently verified legacy TypeScript index")?;
-    let (git, _, patch) = &verified.observation.git;
+    let (git, _, _) = &verified.observation.git;
     let status = if bytes == b"{" {
         invalid_baseline_status()
     } else {
@@ -537,28 +628,7 @@ pub(crate) fn assess_prior(root: &Path) -> Result<(Value, VerifiedIndex), Failur
         {
             super::index_read::stale_baseline_status()
         } else {
-            let recorded_at = baseline["recordedAt"]
-                .as_str()
-                .ok_or("missing prior timestamp")?;
-            expect(
-                fresh["freshnessSeal"]["indexedAt"] == recorded_at,
-                "prior timestamp does not bind the indexed first generation",
-            )?;
-            let config = verified_config(root)?;
-            let report =
-                semctx_verify_diff::compute_legacy_diff(&[], verified.rows(), &config, &[])?.report;
-            let head = git["headCommit"]
-                .as_str()
-                .ok_or("missing independently observed HEAD")?;
-            let input = json!({
-                "before": git, "after": git,
-                "analyzedSourceHash": fingerprint_verification_source(head, patch),
-                "verdict": report["verdict"], "recordedAt": recorded_at,
-            });
-            expect(
-                verification_state_bytes(&input.to_string())? == bytes,
-                "prior bytes differ from independent first-generation verification",
-            )?;
+            require_current_prior(root, &fresh, &verified, &bytes)?;
             fresh
         }
     };

@@ -6,8 +6,9 @@ import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpa
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
-const [binaryArg, configArg, verifyArg, ...extra] = process.argv.slice(2);
+const [binaryArg, configArg, verifyArg, priorArg, ...extra] = process.argv.slice(2);
 assert(binaryArg && configArg && extra.length === 0 && (verifyArg === undefined || verifyArg === "--verify"));
+assert(priorArg === undefined || priorArg === "--prior");
 assert.equal(process.platform, "win32");
 assert.equal(process.arch, "x64");
 assert.equal(version, "1.4.3");
@@ -74,19 +75,26 @@ try {
     return { code: result.exitCode, out: result.stdout.toString(), err: result.stderr.toString() };
   };
   const verifyFlags = ["verify", "diff", "--format", "json", "--legacy-typescript-index-preview"];
+  const priorFlags = ["status", "--json", "--legacy-typescript-index-preview", "--legacy-typescript-prior-preview"];
   const refuse = (flags, cwd = root) => {
     const before = snapshot(root);
     const result = output(binary, flags, cwd);
-    assert.equal(result.code, 1, result.err);
-    assert.equal(result.out, "");
-    assert.match(result.err, flags[0] === "verify"
-      ? /LEGACY_TYPESCRIPT_VERIFY_PREVIEW_REFUSED/u
-      : /LEGACY_TYPESCRIPT_INDEX_PREVIEW_REFUSED/u);
+    if (flags.includes("--legacy-typescript-prior-preview")) {
+      assert.equal(result.code, 2, result.err);
+      assert.equal(result.out, "");
+    } else {
+      assert.equal(result.code, 1, result.err);
+      assert.equal(result.out, "");
+      assert.match(result.err, flags[0] === "verify"
+        ? /LEGACY_TYPESCRIPT_VERIFY_PREVIEW_REFUSED/u
+        : /LEGACY_TYPESCRIPT_INDEX_PREVIEW_REFUSED/u);
+    }
     assert.deepEqual(snapshot(root), before);
   };
   const workspace = join(root, ".semctx");
   const database = join(workspace, "semctx.db");
   const initial = snapshot(root);
+  if (priorArg) refuse(priorFlags);
   const reference = output(process.execPath, [cli, "index", "--json"]);
   assert.equal(reference.code, 0, reference.err);
   assert.equal(reference.err, "");
@@ -179,6 +187,7 @@ try {
   assert.equal(Object.keys(indexed.meta).length, 10);
   assert.deepEqual(Object.fromEntries(Object.entries(indexed.meta).map(([key, value]) => [key, normalize(value)])), expected.meta);
   const written = snapshot(root);
+  if (priorArg) refuse(priorFlags);
   const status = output(binary, ["status", "--json", "--legacy-typescript-index-preview"]);
   assert.equal(status.code, 0, status.err);
   assert.equal(JSON.parse(status.out).verdict, "FRESH");
@@ -211,10 +220,47 @@ try {
     writeFileSync(cleanSource, fixtures.get("src/math.ts"));
   }
   assert.equal(output(process.execPath, [cli, "index", "--record", "--json"]).code, 0);
-  assert.equal(JSON.parse(readFileSync(join(workspace, "verification-state.json"), "utf8")).version, 3);
+  const baseline = join(workspace, "verification-state.json");
+  const baselineBytes = readFileSync(baseline, "utf8");
+  const state = JSON.parse(baselineBytes);
+  assert.equal(state.version, 3);
+  assert.equal(state.verdict, "PASS");
   if (verifyArg) {
     refuse(verifyFlags);
     console.log("Windows x64 TypeScript v1: exact Bun clean verify diff JSON over first Rust index, without writes; junction, sidecar, dirty-source, range, record and genuine v3 refusals");
+  }
+  if (priorArg) {
+    const writtenPrior = snapshot(root);
+    const expectedPrior = output(process.execPath, [cli, "status", "--json"]);
+    assert.equal(expectedPrior.code, 0, expectedPrior.err);
+    const report = JSON.parse(expectedPrior.out);
+    assert.equal(report.verdict, "FRESH");
+    assert.equal(report.freshnessSeal.indexedAt, state.recordedAt);
+    assert.deepEqual(snapshot(root), writtenPrior);
+    refuseJunctions(priorFlags);
+    assert.deepEqual(output(binary, priorFlags), expectedPrior);
+    assert.deepEqual(output(binary, [...priorFlags, "--root", root], temp), expectedPrior);
+    assert.deepEqual(snapshot(root), writtenPrior);
+    refuseJunctions(priorFlags);
+    for (const [field, value] of [["verdict", "WARN"], ["recordedAt", "2000-01-01T00:00:00.000Z"]]) {
+      writeFileSync(baseline, baselineBytes.replace(JSON.stringify(state[field]), JSON.stringify(value)));
+      refuse(priorFlags);
+    }
+    writeFileSync(baseline, "{");
+    refuse(priorFlags);
+    writeFileSync(baseline, baselineBytes);
+    for (const name of ["semctx.db-wal", "semctx.db-shm", "semctx.db-journal"]) {
+      const sidecar = join(workspace, name);
+      writeFileSync(sidecar, "already owned");
+      refuse(priorFlags);
+      rmSync(sidecar);
+    }
+    writeFileSync(cleanSource, "export function total(): number { return 73; }\n");
+    refuse(priorFlags);
+    writeFileSync(cleanSource, fixtures.get("src/math.ts"));
+    invokeGit("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "--allow-empty", "-qm", "changed HEAD only");
+    refuse(priorFlags);
+    console.log("Windows x64 TypeScript v1: exact Bun FRESH from authentic same-generation v3, no writes, and absent, altered, stale or unsafe evidence refused");
   }
   renameSync(database, join(temp, "recorded.db"));
   refuse(firstFlags);
