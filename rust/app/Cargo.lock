@@ -1150,6 +1150,7 @@ dependencies = [
  "rustix",
  "semctx-git-observation",
  "serde_json",
+ "sha1",
  "sha2",
  "windows-sys",
 ]

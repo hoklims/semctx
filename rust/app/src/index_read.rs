@@ -2052,6 +2052,14 @@ pub(crate) fn legacy_typescript_index_health(
     index_health_projection(status, plane, HealthProducer::LegacyTypescript)
 }
 
+#[cfg(all(unix, feature = "legacy-typescript-dirty-worktree-preview"))]
+pub(crate) fn dirty_legacy_typescript_index_health(
+    status: &Value,
+    plane: &Value,
+) -> Result<Value, Failure> {
+    index_health_projection(status, plane, HealthProducer::DirtyLegacyTypescript)
+}
+
 #[cfg(all(unix, feature = "rust-index-preview"))]
 pub(crate) fn rust_index_health(status: &Value, plane: &Value) -> Result<Value, Failure> {
     index_health_projection(status, plane, HealthProducer::Rust)
@@ -2088,6 +2096,8 @@ enum HealthProducer {
         any(target_os = "macos", target_os = "linux")
     ))]
     LegacyTypescript,
+    #[cfg(all(unix, feature = "legacy-typescript-dirty-worktree-preview"))]
+    DirtyLegacyTypescript,
 }
 
 fn index_health_projection(
@@ -2120,11 +2130,17 @@ fn index_health_projection(
             any(target_os = "macos", target_os = "linux")
         ))]
         HealthProducer::LegacyTypescript => (true, false, false),
+        #[cfg(all(unix, feature = "legacy-typescript-dirty-worktree-preview"))]
+        HealthProducer::DirtyLegacyTypescript => (true, false, false),
     };
     #[cfg(all(unix, feature = "rust-ordinary-record-preview"))]
     let recorded_rust = producer == HealthProducer::RecordedRust;
     #[cfg(not(all(unix, feature = "rust-ordinary-record-preview")))]
     let recorded_rust = false;
+    #[cfg(all(unix, feature = "legacy-typescript-dirty-worktree-preview"))]
+    let dirty_typescript = producer == HealthProducer::DirtyLegacyTypescript;
+    #[cfg(not(all(unix, feature = "legacy-typescript-dirty-worktree-preview")))]
+    let dirty_typescript = false;
     let control_runnable = status["canRunHighRiskControl"] == true;
     if legacy_typescript {
         let fresh = status["verdict"] == "FRESH" && control_runnable;
@@ -2132,7 +2148,14 @@ fn index_health_projection(
             && !control_runnable
             && status["freshnessSeal"].is_null()
             && status["reasons"] == json!(["SEMANTIC_LIFECYCLE_INVALID"]);
-        if (!fresh && !closed) || plane["workspace"]["diagnostics"] != json!([]) {
+        let admitted = if dirty_typescript {
+            status["verdict"] == "DIRTY_KNOWN"
+                && status["reasons"] == json!(["WORKING_TREE_DIRTY"])
+                && control_runnable
+        } else {
+            fresh || closed
+        };
+        if !admitted || plane["workspace"]["diagnostics"] != json!([]) {
             return Err("unsupported legacy TypeScript index-health status".into());
         }
     }

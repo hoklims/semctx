@@ -673,13 +673,14 @@ impl LocalSourceFence {
 }
 
 #[cfg(unix)]
-pub fn observe_with_local_fence(
+pub(crate) fn observe_with_local_fence(
     root: &Path,
     captured_at: &str,
     sdk_json: &[u8],
+    version: CaptureVersion,
 ) -> Result<(Value, LocalSourceFence), Box<dyn std::error::Error>> {
     let mut retained = None;
-    let input = observe_inputs(root, captured_at, sdk_json, |capture, config| {
+    let input = observe_inputs(root, captured_at, sdk_json, version, |capture, config| {
         retained = Some(LocalSourceFence {
             tracked: capture.tracked.clone(),
             expected_dirs: capture.expected_dirs.clone(),
@@ -697,18 +698,114 @@ pub fn observe_with_local_fence(
     ))
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum CaptureVersion {
+    Clean,
+    #[cfg(all(unix, feature = "dirty-worktree-witness"))]
+    DirtyWorktree,
+    #[cfg(all(unix, feature = "dirty-worktree-witness"))]
+    DirtyHead,
+}
+
+#[cfg(all(unix, feature = "dirty-worktree-witness"))]
+fn validate_single_dirty_path(
+    root: &Path,
+    path: &str,
+    blob: &Blob,
+    worktree: &[u8],
+) -> io::Result<()> {
+    use sha1::Sha1;
+
+    let name = path
+        .strip_prefix("src/")
+        .and_then(|name| name.strip_suffix(".ts"));
+    require(
+        name.is_some_and(|name| {
+            !name.is_empty()
+                && name
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+        }) && blob.oid.len() == 40,
+        "expected one ordinary TypeScript file directly under src",
+    )?;
+    let status = git(
+        root,
+        &[
+            "-c",
+            "core.fsmonitor=false",
+            "status",
+            "--porcelain=v2",
+            "-z",
+            "--untracked-files=all",
+            "--ignore-submodules=none",
+            "--",
+            ".",
+        ],
+    )?;
+    let expected = format!("1 .M N... 100644 100644 100644 {0} {0} {path}\0", blob.oid);
+    require(
+        status == expected.as_bytes(),
+        "expected one unstaged TypeScript modification",
+    )?;
+    let mut hash = Sha1::new();
+    hash.update(format!("blob {}\0", worktree.len()));
+    hash.update(worktree);
+    let worktree_blob = format!("{:x}", hash.finalize());
+    let patch = git(
+        root,
+        &[
+            "-c",
+            "diff.autoRefreshIndex=false",
+            "diff",
+            "--binary",
+            "--full-index",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-renames",
+            "HEAD",
+            "--",
+            ".",
+        ],
+    )?;
+    let header = format!(
+        "diff --git a/{path} b/{path}\nindex {}..{worktree_blob} 100644\n--- a/{path}\n+++ b/{path}\n@@ ",
+        blob.oid,
+    );
+    require(
+        patch.starts_with(header.as_bytes()),
+        "tracked Git diff does not bind captured TypeScript bytes",
+    )
+}
+
+#[cfg(all(unix, feature = "dirty-worktree-witness"))]
+pub(crate) fn observe_dirty(
+    root: &Path,
+    captured_at: &str,
+    sdk_json: &[u8],
+    version: CaptureVersion,
+) -> Result<Value, Box<dyn std::error::Error>> {
+    observe_inputs(root, captured_at, sdk_json, version, |_, _| ())
+}
+
 pub fn observe(
     root: &Path,
     captured_at: &str,
     sdk_json: &[u8],
 ) -> Result<Value, Box<dyn std::error::Error>> {
-    observe_inputs(root, captured_at, sdk_json, |_, _| ())
+    observe_inputs(
+        root,
+        captured_at,
+        sdk_json,
+        CaptureVersion::Clean,
+        |_, _| (),
+    )
 }
 
 fn observe_inputs(
     root: &Path,
     captured_at: &str,
     sdk_json: &[u8],
+    version: CaptureVersion,
     retain: impl FnOnce(&Capture<'_>, &str),
 ) -> Result<Value, Box<dyn std::error::Error>> {
     let (root_path, root_guard) = open_root(root)?;
@@ -762,16 +859,28 @@ fn observe_inputs(
         capture.files.len() == tracked.len(),
         "worktree missing tracked material",
     )?;
+    #[cfg(all(unix, feature = "dirty-worktree-witness"))]
+    let mut dirty = None;
     for (path, text) in &capture.files {
-        require(
-            text.as_bytes()
-                == semctx_git_observation::read_local_git_blob(
-                    root,
-                    &tracked[path].oid,
-                    FILE_LIMIT as usize + 1,
-                )?,
-            format!("worktree bytes differ from Git blob: {path}"),
+        let old = semctx_git_observation::read_local_git_blob(
+            root,
+            &tracked[path].oid,
+            FILE_LIMIT as usize + 1,
         )?;
+        if text.as_bytes() == old {
+            continue;
+        }
+        match version {
+            CaptureVersion::Clean => {
+                return Err(format!("worktree bytes differ from Git blob: {path}").into());
+            }
+            #[cfg(all(unix, feature = "dirty-worktree-witness"))]
+            CaptureVersion::DirtyWorktree | CaptureVersion::DirtyHead => {
+                require(dirty.is_none(), "expected exactly one modified source")?;
+                validate_single_dirty_path(root, path, &tracked[path], text.as_bytes())?;
+                dirty = Some((path.clone(), old));
+            }
+        }
     }
     require_absent_ancestor_inputs(root)?;
     let workspace = root_guard.child(".semctx")?;
@@ -802,6 +911,21 @@ fn observe_inputs(
             && String::from_utf8(read(&workspace, "config.json")?)? == config,
         "worktree bytes changed during capture",
     )?;
+    #[cfg(all(unix, feature = "dirty-worktree-witness"))]
+    if !matches!(version, CaptureVersion::Clean) {
+        let (path, old) = dirty.ok_or("expected exactly one modified source")?;
+        validate_single_dirty_path(
+            root,
+            &path,
+            &tracked[&path],
+            capture.files[&path].as_bytes(),
+        )?;
+        if matches!(version, CaptureVersion::DirtyHead) {
+            capture
+                .files
+                .insert(path, CapturedFile::Text(String::from_utf8(old)?));
+        }
+    }
     let inert_build_manifest = check_inputs(&capture.files, &config)?;
     retain(&capture, &config);
     let mut files = Vec::new();

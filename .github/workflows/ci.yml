@@ -618,6 +618,7 @@ jobs:
           test "$(git -C "$fixture" rev-parse HEAD)" = "$head"
           test "$(git -C "$fixture" rev-parse 'HEAD^{tree}')" = "$tree"
           (umask 0000 && bun rust/app/tests/typescript-public-first-index-witness.mjs "$native" "$fixture" --ordinary-record)
+          (umask 0000 && bun rust/app/tests/typescript-dirty-record-witness.mjs "$native" "$fixture")
       - name: Compare retained TypeScript compiler inputs on Windows
         if: ${{ !cancelled() && runner.os == 'Windows' }}
         run: |

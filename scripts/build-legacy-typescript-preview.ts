@@ -88,7 +88,7 @@ if (!requestedReference || !requestedOutput || extra.length || (mode !== undefin
   throw new Error("expected <locked reference checkout> <new output directory> [--ordinary-record-app-preview | --status-app-preview | --prepare-inputs]");
 }
 const binary = app ? "semctx" : "semctx-legacy-ts-observe";
-const feature = ordinaryRecordApp ? "legacy-typescript-ordinary-record-preview"
+const feature = ordinaryRecordApp ? "legacy-typescript-ordinary-record-preview,legacy-typescript-dirty-worktree-preview"
   : statusApp ? "native-only,legacy-typescript-index-preview" : "embedded-legacy-typescript";
 const manifest = join(app ? join(root, "rust/app") : crate, "Cargo.toml");
 const packageName = ordinaryRecordApp ? "semctx-private-legacy-typescript-record"

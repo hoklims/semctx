@@ -22,6 +22,10 @@ use std::{
 
 use super::index_read::tool_version;
 
+#[cfg(all(unix, feature = "legacy-typescript-dirty-worktree-preview"))]
+#[path = "index_typescript_first_dirty.rs"]
+mod dirty;
+
 const TIMESTAMP: &[time::format_description::BorrowedFormatItem<'static>] = time::macros::format_description!(
     "[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond digits:3]Z"
 );
@@ -32,6 +36,11 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
         .map(|arg| arg.to_str())
         .collect::<Option<Vec<_>>>()?;
     let parsed = parse_args(&utf8);
+    #[cfg(all(unix, feature = "legacy-typescript-dirty-worktree-preview"))]
+    if parsed.flag_bool("legacy-typescript-dirty-preview") {
+        return Some(dirty::run(&parsed));
+    }
+
     if parsed.positionals() != ["index"] {
         return None;
     }
@@ -392,7 +401,7 @@ fn publish(
         }
     }
     let version = tool_version().ok_or("missing tool version")?;
-    let prepared = prepare(root, &observed.0, &at, &version, head, &before.1)?;
+    let prepared = prepare(root, &observed.0, &at, &version, head, &before.1, &[])?;
     let report = super::index_record::index_payload(&prepared, json!(1))?;
     let mut rows = prepared.rows.clone();
     rows["metadata"] = serde_json::to_value(&prepared.metadata)?;
@@ -682,6 +691,7 @@ fn prepare(
     version: &str,
     head: &str,
     git_status: &[u8],
+    tracked_patch: &[u8],
 ) -> Result<PreparedIndex, Box<dyn Error>> {
     let captured = &observed["snapshot"];
     let rows = &observed["rows"];
@@ -731,7 +741,7 @@ fn prepare(
                 .as_str()
                 .ok_or("missing analysis inputs")?
                 .into(),
-            tracked_patch: Vec::new(),
+            tracked_patch: tracked_patch.to_vec(),
             plane_a_index_snapshot_hash: plane.snapshot_hash,
             store_schema_version: SCHEMA_VERSION.parse()?,
             tool_version: version.to_owned(),

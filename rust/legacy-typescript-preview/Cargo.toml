@@ -8,6 +8,7 @@ publish = false
 windows-capture-witness = ["dep:serde_json", "dep:semctx-git-observation", "dep:windows-sys"]
 windows-observation-witness = ["windows-capture-witness", "dep:rquickjs"]
 embedded-legacy-typescript = ["dep:serde_json", "dep:rustix", "dep:semctx-git-observation", "dep:rquickjs"]
+dirty-worktree-witness = ["embedded-legacy-typescript", "dep:sha1"]
 
 [[bin]]
 name = "semctx-legacy-ts-observe"
@@ -20,6 +21,7 @@ serde_json = { version = "=1.0.151", optional = true }
 semctx-git-observation = { path = "../git-observation", optional = true }
 
 [target.'cfg(unix)'.dependencies]
+sha1 = { version = "=0.10.7", optional = true }
 rustix = { version = "=1.1.6", features = ["fs"], optional = true }
 
 [target.'cfg(windows)'.dependencies]

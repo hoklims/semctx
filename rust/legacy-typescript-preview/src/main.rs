@@ -3,6 +3,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     use semctx_legacy_ts_observe::observation::{Request, observe};
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let (root, request) = match args.as_slice() {
+        #[cfg(feature = "dirty-worktree-witness")]
+        [flag, root, timestamp] if flag == "--dirty-head" || flag == "--dirty-worktree" => (
+            root,
+            Request::DirtySnapshotAt {
+                timestamp: timestamp.to_str().ok_or("invalid capture time")?,
+                from_head: flag == "--dirty-head",
+            },
+        ),
         [flag, root] if flag == "--captured-evaluation" => (root, Request::CapturedEvaluation),
         [root, timestamp] => (root, Request::SnapshotAt(timestamp.to_str().ok_or("invalid capture time")?)),
         [flag,root,timestamp] if flag == "--publication-rows" => (root, Request::PublicationAt(timestamp.to_str().ok_or("invalid capture time")?)),

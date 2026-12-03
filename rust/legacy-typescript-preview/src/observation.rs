@@ -75,10 +75,35 @@ pub fn retain_local_sources(
     timestamp: &str,
     expected: [u8; 32],
 ) -> Result<LocalSourceFence, Box<dyn std::error::Error>> {
+    retain_sources_for_version(root, timestamp, expected, capture::CaptureVersion::Clean)
+}
+
+#[cfg(all(unix, feature = "dirty-worktree-witness"))]
+pub fn retain_dirty_sources(
+    root: &Path,
+    timestamp: &str,
+    expected: [u8; 32],
+) -> Result<LocalSourceFence, Box<dyn std::error::Error>> {
+    retain_sources_for_version(
+        root,
+        timestamp,
+        expected,
+        capture::CaptureVersion::DirtyWorktree,
+    )
+}
+
+#[cfg(unix)]
+fn retain_sources_for_version(
+    root: &Path,
+    timestamp: &str,
+    expected: [u8; 32],
+    version: capture::CaptureVersion,
+) -> Result<LocalSourceFence, Box<dyn std::error::Error>> {
     let (input, retained) = capture::observe_with_local_fence(
         root,
         timestamp,
         include_bytes!(concat!(env!("OUT_DIR"), "/sdk.json")),
+        version,
     )?;
     let actual: [u8; 32] = Sha256::digest(serde_json::to_string(&input)?.as_bytes()).into();
     if actual != expected {
@@ -93,6 +118,11 @@ pub fn source_digest(root: &Path, timestamp: &str) -> Result<[u8; 32], Box<dyn s
 
 pub enum Request<'a> {
     SnapshotAt(&'a str),
+    #[cfg(all(unix, feature = "dirty-worktree-witness"))]
+    DirtySnapshotAt {
+        timestamp: &'a str,
+        from_head: bool,
+    },
     #[cfg(unix)]
     OrdinarySnapshotAt(&'a str),
     PublicationAt(&'a str),
@@ -114,6 +144,8 @@ pub fn observe(
 ) -> Result<Observation, Box<dyn std::error::Error>> {
     let (timestamp, system_witness, captured_evaluation, publication_rows) = match request {
         Request::SnapshotAt(time) => (time, false, false, false),
+        #[cfg(all(unix, feature = "dirty-worktree-witness"))]
+        Request::DirtySnapshotAt { timestamp, .. } => (timestamp, false, false, true),
         #[cfg(unix)]
         Request::OrdinarySnapshotAt(time) => (time, false, false, false),
         Request::PublicationAt(time) => (time, false, false, true),
@@ -122,7 +154,20 @@ pub fn observe(
         Request::CompilerSystemAt(time) => (time, true, false, false),
         Request::CapturedEvaluation => ("", false, true, false),
     };
-    let input = captured_input(root, timestamp)?;
+    let input = match request {
+        #[cfg(all(unix, feature = "dirty-worktree-witness"))]
+        Request::DirtySnapshotAt { from_head, .. } => capture::observe_dirty(
+            root,
+            timestamp,
+            include_bytes!(concat!(env!("OUT_DIR"), "/sdk.json")),
+            if from_head {
+                capture::CaptureVersion::DirtyHead
+            } else {
+                capture::CaptureVersion::DirtyWorktree
+            },
+        )?,
+        _ => captured_input(root, timestamp)?,
+    };
     #[cfg(unix)]
     if matches!(request, Request::OrdinaryPublicationAt(_)) && !ordinary_record_input(root, &input)
     {
