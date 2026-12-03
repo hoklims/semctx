@@ -28,6 +28,12 @@ def digest(path):
 def rpc(process, deadline, request_id, pending, kind, **payload):
     process.stdin.write(json.dumps({"id": request_id, "type": kind, **payload}).encode() + b"\n")
     process.stdin.flush()
+    response = read_rpc_reply(process, deadline, request_id, pending)
+    assert response["success"] is True, response
+    return response["data"]
+
+
+def read_rpc_reply(process, deadline, request_id, pending):
     with selectors.DefaultSelector() as selector:
         selector.register(process.stdout, selectors.EVENT_READ)
         while True:
@@ -37,8 +43,7 @@ def rpc(process, deadline, request_id, pending, kind, **payload):
                 del pending[:end + 1]
                 response = json.loads(line)
                 if response.get("id") == request_id:
-                    assert response["success"] is True, response
-                    return response["data"]
+                    return response
             assert len(pending) <= 4 * 1024 * 1024, "OMP RPC frame exceeds fixture budget"
             timeout = deadline - time.monotonic()
             if timeout <= 0 or not selector.select(timeout):
