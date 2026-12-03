@@ -638,10 +638,17 @@ impl PreparedGeneration {
     fn revalidate(&self, root: &Path) -> Result<retained::CleanGit, Failure> {
         self.baseline.revalidate(root)?;
         let git = retained::observe(root, &self.files)?;
+        if git != self.git {
+            return Err("retained projection inputs changed during observation".into());
+        }
+        self.revalidate_local(root)?;
+        Ok(git)
+    }
+
+    fn revalidate_local(&self, root: &Path) -> Result<(), Failure> {
         let files = collect(root, self.layout)?;
         let (config, layout) = config(root)?;
-        if git != self.git
-            || files != self.files
+        if files != self.files
             || config != self.config
             || layout != self.layout
             || semctx_index_publication::observe_empty_model(root)
@@ -651,7 +658,7 @@ impl PreparedGeneration {
             return Err("retained projection inputs changed during observation".into());
         }
         self.baseline.revalidate(root)?;
-        Ok(git)
+        Ok(())
     }
 }
 

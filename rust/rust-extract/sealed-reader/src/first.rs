@@ -1,5 +1,3 @@
-#[cfg(unix)]
-use super::persisted;
 use super::{Failure, PreparedGeneration, capture_empty_recovery_inputs, prepare_generation};
 use semctx_index_write::{FirstIndexWorkspace, IndexSnapshot, SCHEMA_VERSION};
 use serde_json::{Map, Value, json};
@@ -110,7 +108,7 @@ fn verify_and_record(index: &FirstIndex) -> Result<Value, Failure> {
     let _database_guard = open_checkpointed_database(&database)?;
     generation.revalidate(root)?;
     layout(anchor_root, &[&database])?;
-    let rows = bound_record_rows(root, &generation.projected)?;
+    let rows = bound_checkpointed_generation(root, &generation.projected)?;
     let source_before = generation.git.state();
     let head = source_before["headCommit"]
         .as_str()
@@ -153,54 +151,59 @@ fn verify_and_record(index: &FirstIndex) -> Result<Value, Failure> {
         return Err("semantic inputs changed during verification".into());
     }
     layout(anchor_root, &[&database])?;
-    bound_record_rows(root, &generation.projected)?;
+    bound_checkpointed_generation(root, &generation.projected)?;
     let state = json!({
         "before":source_before,"after":after,"analyzedSourceHash":source,"recordedAt":index.timestamp,
         "verdict":report["verdict"]
     });
+    let revalidate = |staging: &Path| -> Result<(), Failure> {
+        generation.revalidate(root)?;
+        layout(anchor_root, &[&database, staging])?;
+        bound_checkpointed_generation(root, &generation.projected)?;
+        generation.revalidate_local(root)?;
+        if capture_empty_recovery_inputs(root)? != lifecycle {
+            return Err("semantic inputs changed during verification state publication".into());
+        }
+        Ok(())
+    };
     #[cfg(unix)]
     {
         let workspace = index.anchor.current_workspace()?;
-        semctx_verification_state_native::publish_first_in_workspace(
+        semctx_verification_state_native::publish_first_in_workspace_with_stage_if(
             workspace,
             &state.to_string(),
+            |staging| {
+                revalidate(&anchor_root.join(".semctx").join(staging))
+                    .map_err(|error| std::io::Error::other(error.to_string()))?;
+                index.anchor.current_workspace()?;
+                Ok(())
+            },
         )?;
     }
     #[cfg(windows)]
     semctx_verification_state_native::publish_first_if(
         anchor_root,
         &state.to_string(),
-        |staging| {
-            let revalidate = || -> Result<(), Failure> {
-                generation.revalidate(root)?;
-                if capture_empty_recovery_inputs(root)? != lifecycle {
-                    return Err(
-                        "semantic inputs changed during verification state publication".into(),
-                    );
-                }
-                layout(anchor_root, &[&database, staging])?;
-                bound_record_rows(root, &generation.projected)?;
-                Ok(())
-            };
-            revalidate().map_err(|error| std::io::Error::other(error.to_string()))
-        },
+        |staging| revalidate(staging).map_err(|error| std::io::Error::other(error.to_string())),
     )?;
     Ok(report)
 }
 
-#[cfg(unix)]
-fn bound_record_rows(root: &Path, projected: &Value) -> Result<Value, Failure> {
-    persisted::bound_rows(persisted::open(root)?, projected)
-}
-
-#[cfg(windows)]
-fn bound_record_rows(root: &Path, projected: &Value) -> Result<Value, Failure> {
-    bound_checkpointed_generation(&root.join(".semctx/semctx.db"), projected)
-}
-
-#[cfg(any(windows, test))]
-fn bound_checkpointed_generation(database: &Path, projected: &Value) -> Result<Value, Failure> {
-    let persisted = semctx_index_write::capture_index_generation(database)?;
+fn bound_checkpointed_generation(root: &Path, projected: &Value) -> Result<Value, Failure> {
+    #[cfg(unix)]
+    let (metadata, raw) = semctx_index_snapshot::read_immutable_checkpointed_index(
+        root,
+        semctx_index_write::read_checkpointed_generation,
+    )?;
+    #[cfg(windows)]
+    let (metadata, raw) = {
+        let persisted =
+            semctx_index_write::capture_index_generation(&root.join(".semctx/semctx.db"))?;
+        (
+            persisted.metadata().clone(),
+            persisted.raw_repository_rows()?,
+        )
+    };
     let mut expected: std::collections::BTreeMap<String, String> =
         serde_json::from_value(projected["metadata"].clone())?;
     for (key, kind) in [("node_count", "nodes"), ("edge_count", "edges")] {
@@ -210,10 +213,9 @@ fn bound_checkpointed_generation(database: &Path, projected: &Value) -> Result<V
             .len();
         expected.insert(key.to_owned(), count.to_string());
     }
-    if persisted.metadata() != &expected {
+    if metadata != expected {
         return Err("persisted index metadata differs from the published generation".into());
     }
-    let raw = persisted.raw_repository_rows()?;
     let rows = semctx_index_snapshot::decode_index_fact_rows(
         raw.nodes,
         raw.edges,
@@ -322,6 +324,23 @@ mod tests {
     }
 
     #[test]
+    fn records_verification_from_an_unchanged_checkpoint() -> Result<(), Failure> {
+        let directory = fixture()?;
+        let root =
+            semctx_index_publication::canonical_repository_path(&directory.path().join("fixture"))?;
+        let db = root.join(".semctx/semctx.db");
+        let index = publish_index(&root, "semctx-test")?;
+        let checkpoint = fs::read(&db)?;
+        let report = verify_and_record(&index)?;
+        let state: Value =
+            serde_json::from_slice(&fs::read(root.join(".semctx/verification-state.json"))?)?;
+        assert_eq!(report["verdict"], "PASS");
+        assert_eq!(state["verdict"], "PASS");
+        assert_eq!(fs::read(db)?, checkpoint);
+        Ok(())
+    }
+
+    #[test]
     fn refuses_changed_standalone_metadata_after_the_checkpoint_is_published() -> Result<(), Failure>
     {
         let directory = fixture()?;
@@ -330,7 +349,7 @@ mod tests {
         let db = root.join(".semctx/semctx.db");
         let v3 = root.join(".semctx/verification-state.json");
         let index = publish_index(&root, "semctx-test")?;
-        let rows = bound_checkpointed_generation(&db, &index.generation.projected)?;
+        let rows = bound_checkpointed_generation(&root, &index.generation.projected)?;
         assert_eq!(
             semctx_index_publication::repository_facts_hash(&rows)?,
             index.generation.projected["seal"]["repositoryGraphHash"]
@@ -342,15 +361,7 @@ mod tests {
             assert_eq!(changed, 1);
         }
         let changed = fs::read(&db)?;
-        #[cfg(windows)]
-        {
-            let error = verify_and_record(&index).unwrap_err();
-            assert!(
-                error.to_string().contains("persisted index metadata"),
-                "{error}"
-            );
-        }
-        let error = bound_checkpointed_generation(&db, &index.generation.projected).unwrap_err();
+        let error = verify_and_record(&index).unwrap_err();
         assert!(
             error.to_string().contains("persisted index metadata"),
             "{error}"
