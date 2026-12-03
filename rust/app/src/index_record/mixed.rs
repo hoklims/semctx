@@ -1,0 +1,420 @@
+use semctx_canonical::digest_canonical;
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::error::Error;
+use std::io;
+
+type Failure = Box<dyn Error>;
+
+fn text<'a>(value: &'a Value, field: &str) -> Result<&'a str, Failure> {
+    value[field]
+        .as_str()
+        .ok_or_else(|| format!("missing {field}").into())
+}
+
+fn disjoint(left: &Value, right: &Value, field: &str) -> Result<Value, Failure> {
+    let mut by_id = BTreeMap::new();
+    for row in left
+        .as_array()
+        .ok_or("missing first sequence")?
+        .iter()
+        .chain(right.as_array().ok_or("missing second sequence")?)
+    {
+        let id = text(row, field)?;
+        if let Some(previous) = by_id.insert(id, row) {
+            if previous != row || row["scope"]["language"] != "repository" {
+                return Err(format!("conflicting composition identity {id}").into());
+            }
+        }
+    }
+    Ok(json!(by_id.into_values().collect::<Vec<_>>()))
+}
+
+fn compose(config: &Value, sql: &str, python: &str) -> Result<Value, Failure> {
+    let sql_file = json!({"relPath":"migrations/schema.sql","role":"migration","language":"sql","content":sql});
+    let py_file = json!({"relPath":"main.py","role":"source","language":"python","content":python});
+    let tool: Value = serde_json::from_str(include_str!(
+        "../../../../packages/ts-analyzer/package.json"
+    ))?;
+    let sql_fragment = semctx_sql_index::sql_composition_fragment(&json!({
+        "config":config, "files":[sql_file], "candidates":[{"relPath":"migrations/schema.sql","language":"sql","selectionDecision":"selected","reason":"SELECTED"}],
+        "producer":{"identity":tool["name"],"version":tool["version"]},"dialectVersion":tool["dependencies"]["typescript"],
+    }))?;
+    let py_fragment =
+        semctx_python_extract::python_composition_fragment(config, "main.py", python)?;
+    let left = &sql_fragment["sidecar"];
+    let right = &py_fragment["sidecar"];
+    let mut sidecar = left.clone();
+    if left["scope"]["repositoryIdentity"] != right["scope"]["repositoryIdentity"]
+        || left["producerConfigurationDigest"] != right["producerConfigurationDigest"]
+        || left["factSchemaDigest"] != right["factSchemaDigest"]
+    {
+        return Err("producer composition inputs disagree".into());
+    }
+    for (collection, field) in [
+        ("capabilityProfiles", "profileId"),
+        ("factBatches", "batchId"),
+        ("producerResults", "resultId"),
+        ("discoveryLedger", "candidateIdentity"),
+    ] {
+        sidecar[collection] = disjoint(&left[collection], &right[collection], field)?;
+    }
+    let normalized_files = [py_file, sql_file].map(|mut file| {
+        file["content"] = json!(
+            file["content"]
+                .as_str()
+                .unwrap_or_default()
+                .replace("\r\n", "\n")
+        );
+        file
+    });
+    let paths = json!(["main.py", "migrations/schema.sql"]);
+    let digest = digest_canonical(&json!(normalized_files))?;
+    sidecar["scope"]["sourceStateDigest"] = json!(digest);
+    sidecar["sourceDigest"] = json!(digest);
+    sidecar["scope"]["selectedPaths"] = paths.clone();
+    sidecar["scope"]["selectedPathSetDigest"] = json!(digest_canonical(&paths)?);
+    let left = &sql_fragment["rows"];
+    let right = &py_fragment["rows"];
+    if right["claims"] != json!([]) {
+        return Err("unsupported Python claims in mixed composition".into());
+    }
+    let rows = json!({
+        "graph":{
+            "nodes":disjoint(&left["graph"]["nodes"],&right["graph"]["nodes"],"id")?,
+            "edges":disjoint(&left["graph"]["edges"],&right["graph"]["edges"],"id")?
+        },
+        "claims":left["claims"],
+        "evidence":disjoint(&left["evidence"],&right["evidence"],"id")?,
+    });
+    let combined_capture = json!({"config":config,"files":normalized_files});
+    Ok(json!({"sidecar":sidecar,"rows":rows,
+        "analysisInputHash":semctx_sql_index::analysis_input_hash(&combined_capture)?}))
+}
+
+use super::{
+    APP_SERVICES, DATABASE_PATH, ISO_MILLISECONDS, Outcome, STATE_PATH, index_payload,
+    index_snapshot, missing, projected_generation_metadata, recorded_outcome, recording_input,
+    require_sql_journals_absent,
+};
+use crate::anchored_local_read::{RetainedInput, open_nofollow_directory_chain};
+use rustix::fs::{Dir, Mode, OFlags, openat};
+use semctx_config_projection::{ConfigProjection, project_config};
+use semctx_git_observation::{git_object_output, read_local_git_blob};
+use semctx_index_publication::{
+    EmptySemanticRead, PublicationInput, prepare_plane_a, prepare_publication,
+};
+use semctx_index_snapshot::read_immutable_checkpointed_index;
+use semctx_index_write::{FirstIndexWorkspace, read_checkpointed_generation};
+use semctx_sql_index::PreparedIndex;
+use semctx_verification_state_native::{capture_clean_git_state, publish_first_in_workspace_if};
+use std::ffi::{OsStr, OsString};
+use std::os::fd::{AsFd, BorrowedFd};
+
+pub(super) fn run(args: &[OsString]) -> Option<Outcome> {
+    let utf8 = args
+        .iter()
+        .map(|arg| arg.to_str())
+        .collect::<Option<Vec<_>>>()?;
+    let parsed = semctx_cli_args::parse_args(&utf8);
+    if !parsed
+        .flags()
+        .iter()
+        .any(|(name, _)| *name == "sql-python-first-record-preview")
+    {
+        return None;
+    }
+    let record = || -> Result<Outcome, Failure> {
+        if parsed.positionals() != ["index"]
+            || !parsed.duplicate_flags().is_empty()
+            || parsed.flags().len() != 3
+            || !["record", "json", "sql-python-first-record-preview"]
+                .iter()
+                .all(|flag| parsed.flag_bool(flag))
+        {
+            return Err("unsupported mixed SQL and Python preview arguments".into());
+        }
+        let anchor = FirstIndexWorkspace::from_current_dir()?;
+        record_first(&anchor)
+    };
+    Some(record().unwrap_or_else(|error| Outcome::MixedRefused(error.to_string())))
+}
+
+struct Captured {
+    config: RetainedInput,
+    sql: RetainedInput,
+    python: RetainedInput,
+    semantic: EmptySemanticRead,
+}
+
+impl Captured {
+    fn open(anchor: &FirstIndexWorkspace) -> Result<Self, Failure> {
+        let workspace = anchor.current_workspace()?;
+        let chain = open_nofollow_directory_chain(anchor.root_path())?;
+        let root = chain.last().ok_or("missing anchored repository")?;
+        exact_names(root.as_fd(), &[".git", ".semctx", "main.py", "migrations"])?;
+        let migrations = openat(
+            root,
+            "migrations",
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+            Mode::empty(),
+        )?;
+        exact_names(migrations.as_fd(), &["schema.sql"])?;
+        let config = RetainedInput::open(workspace, OsStr::new("config.json"))?;
+        let sql = RetainedInput::open(migrations.as_fd(), OsStr::new("schema.sql"))?;
+        let python = RetainedInput::open(root.as_fd(), OsStr::new("main.py"))?;
+        let semantic =
+            EmptySemanticRead::observe_at(workspace).map_err(|_| "unsupported semantic inputs")?;
+        anchor.current_workspace()?;
+        Ok(Self {
+            config,
+            sql,
+            python,
+            semantic,
+        })
+    }
+
+    fn require_current(&self, anchor: &FirstIndexWorkspace) -> Result<(), Failure> {
+        let current = Self::open(anchor)?;
+        if !self.config.matches(current.config)?
+            || !self.sql.matches(current.sql)?
+            || !self.python.matches(current.python)?
+            || !self.semantic.still_matches_at(anchor.current_workspace()?)
+        {
+            return Err("mixed inputs changed during capture".into());
+        }
+        Ok(())
+    }
+
+    fn bind_sources(&self, anchor: &FirstIndexWorkspace, git: &Value) -> Result<(), Failure> {
+        let root = anchor.root_path();
+        let tree = git_object_output(
+            root,
+            &["ls-tree", "-r", "-z", text(git, "headCommit")?],
+            1024,
+        )?;
+        if !tree.status.success() || !tree.stderr.is_empty() {
+            return Err("could not enumerate the mixed Git tree".into());
+        }
+        let mut files = tree
+            .stdout
+            .strip_suffix(&[0])
+            .ok_or("invalid mixed tree termination")?
+            .split(|byte| *byte == 0);
+        for (path, retained) in [
+            ("main.py", &self.python),
+            ("migrations/schema.sql", &self.sql),
+        ] {
+            let item = std::str::from_utf8(files.next().ok_or("missing mixed Git tree entry")?)?;
+            let (fields, name) = item
+                .split_once('\t')
+                .ok_or("invalid mixed Git tree entry")?;
+            let oid = fields
+                .strip_prefix("100644 blob ")
+                .ok_or("expected an ordinary committed source")?;
+            if path != name
+                || oid.len() != 40
+                || !oid
+                    .bytes()
+                    .all(|c| c.is_ascii_digit() || matches!(c, b'a'..=b'f'))
+                || read_local_git_blob(root, oid, 1024 * 1024 + 1)? != retained.bytes
+            {
+                return Err("mixed checkout disagrees with the committed sources".into());
+            }
+        }
+        if files.next().is_some() {
+            return Err("unsupported mixed Git tree paths".into());
+        }
+        Ok(())
+    }
+}
+
+fn exact_names(parent: BorrowedFd<'_>, expected: &[&str]) -> Result<(), Failure> {
+    let mut names = Vec::new();
+    for entry in Dir::read_from(parent)? {
+        let entry = entry?;
+        let name = entry.file_name().to_str()?;
+        if matches!(name, "." | "..") {
+            continue;
+        }
+        if !expected.contains(&name) || names.len() == expected.len() {
+            return Err("unsupported mixed checkout entries".into());
+        }
+        names.push(name.to_owned());
+    }
+    names.sort_unstable();
+    if names != expected {
+        return Err("missing mixed checkout entries".into());
+    }
+    Ok(())
+}
+
+fn record_first(anchor: &FirstIndexWorkspace) -> Result<Outcome, Failure> {
+    let root = anchor.root_path();
+    let destination = root.join(STATE_PATH);
+    if !missing(&destination) || !missing(&root.join(DATABASE_PATH)) {
+        return Err("mixed record requires an absent generation and verification state".into());
+    }
+    require_sql_journals_absent(root)?;
+    let captured = Captured::open(anchor)?;
+    let git = capture_clean_git_state(root)?;
+    captured.bind_sources(anchor, &git)?;
+    let raw = std::str::from_utf8(&captured.config.bytes)?;
+    let ConfigProjection::Parsed(projected) = project_config(raw) else {
+        return Err("unsupported mixed configuration".into());
+    };
+    let mut config = projected.into_json();
+    let mut expected: Value = serde_json::from_str(include_str!(
+        "../../../../packages/core/src/config-defaults-v1.json"
+    ))?;
+    expected["version"] = json!(2);
+    expected["selectionMode"] = json!("globs-v1");
+    expected["include"] = json!(["**/*.sql", "**/*.py"]);
+    expected["docsDirs"] = json!([]);
+    expected["languages"] = json!({"typescript":"off","python":"on","markdown":"off","sql":"on"});
+    if config != expected || serde_json::from_str::<Value>(raw)? != config {
+        return Err("unsupported mixed configuration".into());
+    }
+    config["repositoryRoot"] = json!(root.to_str().ok_or("mixed repository path is not UTF-8")?);
+    let at = time::OffsetDateTime::now_utc().format(ISO_MILLISECONDS)?;
+    let app: Value = serde_json::from_str(APP_SERVICES)?;
+    let version = format!("{}@{}", text(&app, "name")?, text(&app, "version")?);
+    let combined = compose(
+        &config,
+        std::str::from_utf8(&captured.sql.bytes)?,
+        std::str::from_utf8(&captured.python.bytes)?,
+    )?;
+    let repository = text(&combined["sidecar"]["scope"], "repositoryIdentity")?;
+    let workspace = json!({"schemaVersion":1,"repositoryId":repository,"nodes":[],"edges":[],"candidates":[],"diagnostics":[]});
+    let head = text(&git, "headCommit")?;
+    let plane = prepare_plane_a(
+        &combined["rows"],
+        &combined["sidecar"],
+        &workspace,
+        &json!([]),
+        &at,
+        head,
+    )?;
+    let status = git_object_output(
+        root,
+        &[
+            "--no-optional-locks",
+            "status",
+            "--porcelain=v2",
+            "--branch",
+            "-z",
+            "--untracked-files=all",
+            "--ignore-submodules=none",
+            "--",
+            ".",
+        ],
+        4096,
+    )?;
+    if !status.status.success() || !status.stderr.is_empty() {
+        return Err("cannot read mixed publication status".into());
+    }
+    let publication = prepare_publication(
+        root,
+        PublicationInput {
+            captured_at: at.clone(),
+            repository_identity: repository.to_owned(),
+            git_status: status.stdout,
+            repository_graph_hash: plane.graph_hash,
+            analysis_input_hash: text(&combined, "analysisInputHash")?.to_owned(),
+            tracked_patch: Vec::new(),
+            plane_a_index_snapshot_hash: plane.snapshot_hash,
+            store_schema_version: semctx_index_write::SCHEMA_VERSION.parse()?,
+            tool_version: version,
+            attestation_absent: true,
+        },
+    )
+    .map_err(|error| format!("unsupported mixed index publication: {error:?}"))?;
+    if publication.seal["indexedHeadCommit"] != head {
+        return Err("mixed Git observations disagree".into());
+    }
+    let mut metadata = plane.metadata;
+    metadata.extend(publication.metadata);
+    let prepared = PreparedIndex {
+        rows: combined["rows"].clone(),
+        metadata,
+        seal: publication.seal,
+    };
+    let payload = index_payload(&prepared, json!(1))?;
+    let snapshot = index_snapshot(&prepared)?;
+    let fence = || -> Result<(), Failure> {
+        if capture_clean_git_state(root)? != git || !missing(&destination) {
+            return Err("mixed Git or verification inputs changed".into());
+        }
+        captured.require_current(anchor)
+    };
+    let database_name = OsStr::new("semctx.db");
+    let mut database = None;
+    anchor.publish_first_if(&snapshot, |staging| {
+        fence()?;
+        require_sql_journals_absent(root)?;
+        let chain = open_nofollow_directory_chain(staging)?;
+        let directory = chain
+            .last()
+            .ok_or("missing anchored index staging directory")?;
+        database = Some(RetainedInput::open(directory.as_fd(), database_name)?);
+        Ok(())
+    })?;
+    let verification = || -> Result<Value, Failure> {
+        let database = database.ok_or("missing retained staged mixed index")?;
+        let read_generation = || -> Result<Value, Failure> {
+            if !database.matches(RetainedInput::open(
+                anchor.current_workspace()?,
+                database_name,
+            )?)? {
+                return Err("mixed index bytes changed before verification".into());
+            }
+            let (meta, raw) =
+                read_immutable_checkpointed_index(root, read_checkpointed_generation)?;
+            if meta != projected_generation_metadata(&prepared)? {
+                return Err("mixed index metadata changed before verification".into());
+            }
+            let rows = semctx_index_snapshot::decode_index_fact_rows(
+                raw.nodes,
+                raw.edges,
+                raw.evidence,
+                raw.claims,
+            )?;
+            if semctx_index_publication::repository_facts_hash(&rows)?
+                != prepared.seal["repositoryGraphHash"]
+            {
+                return Err("mixed index facts changed before verification".into());
+            }
+            if !database.matches(RetainedInput::open(
+                anchor.current_workspace()?,
+                database_name,
+            )?)? {
+                return Err("mixed index bytes changed during verification".into());
+            }
+            Ok(rows)
+        };
+        let rows = read_generation()?;
+        let report = semctx_verify_diff::compute_globs_v2_clean_diff(&[], &rows, &config)?;
+        if report["verdict"] != "PASS" {
+            return Err("mixed clean verification did not pass".into());
+        }
+        let input = recording_input(&git, &git, &git, &report, &at);
+        publish_first_in_workspace_if(anchor.current_workspace()?, &input, || {
+            fence().map_err(|error| io::Error::other(error.to_string()))?;
+            read_generation().map_err(|error| io::Error::other(error.to_string()))?;
+            captured
+                .require_current(anchor)
+                .map_err(|error| io::Error::other(error.to_string()))?;
+            if !database.matches(RetainedInput::open(
+                anchor.current_workspace()?,
+                database_name,
+            )?)? {
+                return Err(io::Error::other(
+                    "mixed index bytes changed before verification state publication",
+                ));
+            }
+            require_sql_journals_absent(root)
+        })?;
+        Ok(report)
+    };
+    Ok(recorded_outcome(verification(), payload, destination, true))
+}

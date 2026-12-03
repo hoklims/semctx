@@ -38,6 +38,8 @@ pub(crate) enum Outcome {
         json: bool,
     },
     Rebuilt(String),
+    #[cfg(all(unix, feature = "sql-python-first-record-preview"))]
+    MixedRefused(String),
     #[cfg(all(unix, feature = "native-only"))]
     UntrackedInput(Vec<String>),
     ConflictingFacts(DocumentProjectionError),
@@ -152,6 +154,11 @@ impl Outcome {
                 println!("{:#}", json!({"untrackedPaths": paths}));
                 1
             }
+            #[cfg(all(unix, feature = "sql-python-first-record-preview"))]
+            Self::MixedRefused(error) => {
+                eprintln!("semctx: {error}");
+                2
+            }
             Self::ConflictingFacts(error) => {
                 eprintln!("{} {error}", paint("ERROR", 31));
                 1
@@ -171,7 +178,15 @@ impl Outcome {
     }
 }
 
+#[cfg(all(unix, feature = "sql-python-first-record-preview"))]
+mod mixed;
+
 pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
+    #[cfg(all(unix, feature = "sql-python-first-record-preview"))]
+    if let Some(result) = mixed::run(args) {
+        return Some(result);
+    }
+
     let args: Vec<_> = args.iter().map(|arg| arg.to_str()).collect::<Option<_>>()?;
     let parsed = semctx_cli_args::parse_args(&args);
     if parsed.positionals() != ["index"]

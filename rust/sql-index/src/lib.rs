@@ -308,6 +308,38 @@ fn analyze(
     Ok(Analysis { inputs, rows })
 }
 
+pub fn sql_composition_fragment(capture: &Value) -> Result<Value, Box<dyn std::error::Error>> {
+    let path = capture["config"]["repositoryRoot"]
+        .as_str()
+        .ok_or("missing repository root")?;
+    let leaf = Path::new(path)
+        .file_name()
+        .and_then(|part| part.to_str())
+        .ok_or("missing repository name")?;
+    let files = capture["files"].as_array().ok_or("missing SQL sources")?;
+    let mut inputs = capture.clone();
+    let facts = facts::extract(
+        leaf,
+        files.iter().map(|file| {
+            Ok((
+                file["relPath"]
+                    .as_str()
+                    .ok_or(facts::Refusal::Unsupported)?,
+                file["content"]
+                    .as_str()
+                    .ok_or(facts::Refusal::Unsupported)?
+                    .to_owned(),
+            ))
+        }),
+    )
+    .map_err(map_fact_refusal)?;
+    let rows = snapshot::assemble(path, serde_json::from_value(facts.clone())?)?;
+    inputs["paths"] = facts["paths"].clone();
+    inputs["facts"] = facts["facts"].clone();
+    let sidecar = sidecar::build(serde_json::from_value(inputs)?)?;
+    Ok(json!({"sidecar": sidecar, "rows": rows}))
+}
+
 fn map_fact_refusal(error: facts::Refusal) -> String {
     match error {
         facts::Refusal::Conflict(id) => format!("conflicting SQL fact: {id}"),

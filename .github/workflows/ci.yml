@@ -508,6 +508,7 @@ jobs:
           done
           SEMCTX_WITNESS_PYTHON_UNFLAGGED=1 SEMCTX_WITNESS_PYTHON_UNFLAGGED_READERS=1 \
             SEMCTX_WITNESS_PYTHON_UNFLAGGED_VERIFY_RECORD=1 bun rust/app/tests/python-workspace-first-preview-witness.ts "${packages[0]}/semctx"
+          bun rust/app/tests/sql-python-first-record-witness.ts "${packages[0]}/semctx"
           proof="$RUNNER_TEMP/semctx-python-workspace-publication"
           mkdir "$proof"
           inputs=$(bun -e '

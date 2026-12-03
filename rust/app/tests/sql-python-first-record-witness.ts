@@ -1,0 +1,177 @@
+import assert from "node:assert/strict";
+import { Database } from "bun:sqlite";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import defaults from "../../../packages/core/src/config-defaults-v1.json";
+import { canonicalJson, digestCanonical } from "../../../packages/plane-a-internal/src/index";
+
+const binary = process.argv[2];
+assert(binary);
+const native = resolve(binary);
+const cli = resolve(import.meta.dir, "../../../apps/cli/src/index.ts");
+const env = Object.fromEntries(Object.entries(process.env)
+  .filter(([name]) => !/^(?:GIT$|GIT_|GCM_|SEMCTX_)/u.test(name)));
+Object.assign(env, {
+  GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1",
+  GIT_COMMITTER_DATE: "2026-01-01T00:00:00Z", GIT_AUTHOR_DATE: "2026-01-01T00:00:00Z",
+  NO_COLOR: "1",
+});
+const args = ["index", "--record", "--json"];
+const temporary = mkdtempSync(join(tmpdir(), "semctx-sql-python-"));
+const root = join(temporary, "mixed");
+const workspace = join(root, ".semctx");
+const configuration = join(workspace, "config.json");
+const database = join(workspace, "semctx.db");
+const state = join(workspace, "verification-state.json");
+const sql = "CREATE TABLE account (id integer primary key);\n";
+const python = "def answer():\n    return 40\n";
+const gitOnly = join(temporary, "git-only");
+const git = Bun.which("git");
+assert(git);
+const gitBinary: string = git;
+const config = {
+  ...defaults, version: 2, selectionMode: "globs-v1", docsDirs: [],
+  include: ["**/*.sql", "**/*.py"],
+  languages: { typescript: "off", python: "on", markdown: "off", sql: "on" },
+};
+
+function fixture() {
+  rmSync(root, { force: true, recursive: true });
+  rmSync(gitOnly, { force: true, recursive: true });
+  mkdirSync(workspace, { recursive: true });
+  mkdirSync(gitOnly);
+  mkdirSync(join(root, "migrations"));
+  writeFileSync(configuration, JSON.stringify(config));
+  writeFileSync(join(root, "main.py"), python);
+  writeFileSync(join(root, "migrations/schema.sql"), sql);
+  symlinkSync(gitBinary, join(gitOnly, "git"));
+  function runGit(...gitArgs: string[]) {
+    const result = Bun.spawnSync([gitBinary, ...gitArgs], { cwd: root, env });
+    assert.equal(result.exitCode, 0, result.stderr.toString());
+  }
+  runGit("init", "--template=", "-q", "-b", "main");
+  mkdirSync(join(root, ".git", "hooks"));
+  mkdirSync(join(root, ".git", "info"), { recursive: true });
+  writeFileSync(join(root, ".git", "info", "exclude"), "/.semctx/\n");
+  runGit("config", "core.autocrlf", "false");
+  runGit("add", "main.py", "migrations/schema.sql");
+  runGit("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-qm", "mixed");
+}
+
+function record(reference = false) {
+  const cmd = reference
+    ? [process.execPath, cli, ...args]
+    : [native, ...args, "--sql-python-first-record-preview"];
+  return Bun.spawnSync(cmd, { cwd: root, env: { ...env, PATH: gitOnly } });
+}
+
+function observed(reference: boolean) {
+  fixture();
+  const result = record(reference);
+  assert.equal(result.exitCode, 0, result.stderr.toString());
+  assert.equal(result.stderr.toString(), "");
+  assert.deepEqual(readdirSync(workspace).sort(), ["config.json", "semctx.db", "verification-state.json"]);
+  const payload = JSON.parse(result.stdout.toString());
+  const seal = payload.freshnessSeal;
+  const verification = JSON.parse(readFileSync(state, "utf8"));
+  assert.equal(verification.version, 3);
+  assert.equal(verification.verdict, "PASS");
+  assert.equal(verification.recordedAt, seal.indexedAt);
+  const db = new Database(database, { readonly: true });
+  try {
+    const meta = Object.fromEntries(db.query<{ key: string, value: string }, []>("SELECT * FROM meta").all()
+      .map(row => [row.key, row.value]));
+    const planeJson = meta.plane_a_index_snapshot_v1;
+    assert.ok(planeJson);
+    const plane = JSON.parse(planeJson);
+    assert.deepEqual(plane.sidecar.scope.selectedPaths, ["main.py", "migrations/schema.sql"]);
+    assert.equal(plane.capturedAt, seal.indexedAt);
+    const planeHash = digestCanonical(plane);
+    assert.equal(planeHash, seal.planeAIndexSnapshotHash);
+    assert.equal(planeHash, seal.indexedPlaneAIndexSnapshotHash);
+    const { sealHash, ...sealInput } = seal;
+    const digest = new Bun.CryptoHasher("sha256").update("semctx:control-freshness-seal:v1\0")
+      .update(canonicalJson(sealInput)).digest("hex");
+    assert.equal(sealHash, `sha256:${digest}`);
+    const tables = db.query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name").all();
+    const rows = Object.fromEntries(tables.map(({ name }) => [name, db.query(`SELECT * FROM "${name}"`).all()
+      .map(row => canonicalJson(row)).sort()]));
+    assert.equal(Object.keys(meta).length, 10);
+    assert.equal(rows.nodes?.length, 4);
+    assert.equal(rows.edges?.length, 3);
+    assert.equal(rows.evidence?.length, 3);
+    return canonicalJson({ stdout: result.stdout.toString(), state: readFileSync(state, "utf8"), rows })
+      .replaceAll(seal.indexedAt, "<time>").replaceAll(sealHash, "<seal>").replaceAll(planeHash, "<plane>");
+  } finally {
+    db.close();
+  }
+}
+
+function inject(staged: string, mutation: string) {
+  const gitShim = join(gitOnly, "git");
+  rmSync(gitShim);
+  writeFileSync(gitShim, `#!/bin/sh
+for item in ${staged}; do
+  if [ -f "$item" ] && [ ! -e "${marker}" ]; then
+    ( ${mutation} ) || exit 1
+    : > "${marker}"
+  fi
+done
+exec "${gitBinary}" "$@"
+`);
+  chmodSync(gitShim, 0o755);
+}
+
+const marker = join(gitOnly, "mutated");
+try {
+  assert.equal(observed(true), observed(false));
+  for (const [path, content] of [["extra.py", "pass\n"], ["main.py", "pass\n"], [".semctx/semctx.db", "incumbent"], [".semctx/verification-state.json", "incumbent"], [".semctx/semctx.db-wal", "incumbent"]] as const) {
+    fixture();
+    const changed = join(root, path);
+    writeFileSync(changed, content);
+    const before = readdirSync(workspace).sort();
+    const result = record();
+    assert.equal(result.exitCode, 2, result.stderr.toString());
+    assert.equal(result.stdout.toString(), "");
+    assert.deepEqual(readdirSync(workspace).sort(), before);
+    assert.equal(readFileSync(changed, "utf8"), content);
+  }
+  for (const change of [
+    "printf ' ' >> .semctx/config.json",
+    "printf '\\n# late\\n' >> main.py",
+    ": > .semctx/semctx.db-wal",
+    "printf late >> .semctx/semctx.db",
+    "/bin/cp .semctx/semctx.db .semctx/copy && /usr/bin/cmp .semctx/semctx.db .semctx/copy && /bin/mv .semctx/copy .semctx/semctx.db",
+    "printf incumbent > .semctx/verification-state.json",
+  ]) {
+    fixture();
+    inject(".semctx/.verification-state-*", change);
+    const result = record();
+    assert.equal(result.exitCode, 1, result.stderr.toString());
+    assert.equal(JSON.parse(result.stdout.toString()).evidenceRecorded, false);
+    assert(existsSync(marker) && existsSync(database));
+    if (change.includes("/usr/bin/cmp")) {
+      assert.match(result.stderr.toString(), /mixed index bytes changed before verification/u);
+    }
+    if (change.endsWith("/verification-state.json")) {
+      assert.equal(readFileSync(state, "utf8"), "incumbent");
+    } else {
+      assert(!existsSync(state));
+    }
+  }
+  fixture();
+  inject(".semctx/.python-index-*/semctx.db", "/bin/dd if=/dev/zero bs=1048576 count=1 >> \"$item\" 2>/dev/null");
+  const oversized = record();
+  assert.equal(oversized.exitCode, 2, oversized.stderr.toString());
+  assert.match(oversized.stderr.toString(), /expected bounded ordinary input/u);
+  assert(existsSync(marker) && !existsSync(database) && !existsSync(state));
+  fixture();
+  inject(".semctx/.python-index-*/semctx.db", "printf incumbent > .semctx/semctx.db");
+  const conflicting = record();
+  assert.equal(conflicting.exitCode, 2, conflicting.stderr.toString());
+  assert(existsSync(marker) && !existsSync(state));
+  assert.equal(readFileSync(database, "utf8"), "incumbent");
+} finally {
+  rmSync(temporary, { force: true, recursive: true });
+}

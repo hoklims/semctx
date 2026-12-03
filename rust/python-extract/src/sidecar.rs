@@ -17,6 +17,41 @@ pub fn python_setup_polyglot_fragment(root: &Path) -> Result<Value, Failure> {
     analyze_repository(root, Selection::SetupPolyglot)
 }
 
+#[cfg(feature = "pinned-lezer")]
+pub fn python_composition_fragment(
+    config: &Value,
+    path: &str,
+    contents: &str,
+) -> Result<Value, Failure> {
+    let root = Path::new(text(config, "repositoryRoot")?);
+    let name = root
+        .file_name()
+        .and_then(|part| part.to_str())
+        .ok_or("missing repository name")?;
+    let repository = format!("repo:{name}");
+    let mut sources = Sources::default();
+    sources.files.push(PythonGraphFile {
+        rel_path: Cow::Owned(path.to_owned()),
+        role: PythonGraphRole::Source,
+        content: Cow::Owned(contents.to_owned()),
+    });
+    let (sidecar, _) = sidecar_rows(
+        &repository,
+        name,
+        text(config, "repositoryRoot")?,
+        config,
+        sources,
+        Selection::PythonOnly,
+        crate::ExtractionPolicy::Strict,
+    )?;
+    if sidecar["discoveryLedger"][0]["analysisReasons"] != json!([]) {
+        return Err("unsupported partial Python composition".into());
+    }
+    let mut rows = python_graph_rows(&sidecar, false)?;
+    rows["claims"] = json!([]);
+    Ok(json!({"sidecar": sidecar, "rows": rows}))
+}
+
 pub fn python_sidecar(root: &Path) -> Result<Value, Failure> {
     analyze_repository(root, Selection::PythonOnly)
 }
@@ -133,8 +168,19 @@ fn build_sidecar(
             .map(|name| (name, "package.json", "name")),
         &sources.files,
     );
-    let (sidecar, analysis_input_hash) =
-        sidecar_rows(&identity, root_name, root_path, &config, sources, selection)?;
+    let (sidecar, analysis_input_hash) = sidecar_rows(
+        &identity,
+        root_name,
+        root_path,
+        &config,
+        sources,
+        selection,
+        if selection == Selection::PythonOnly {
+            crate::ExtractionPolicy::ReadOnlyPreview
+        } else {
+            crate::ExtractionPolicy::Strict
+        },
+    )?;
     Ok((sidecar, workspace, analysis_input_hash))
 }
 
@@ -156,7 +202,7 @@ struct Producer<'a> {
     configuration_digest: &'a str,
     schema_digest: &'a str,
     repository: bool,
-    workspace_probe: bool,
+    bun_wire_order: bool,
 }
 
 impl SidecarRows {
@@ -207,7 +253,7 @@ impl SidecarRows {
             } else {
                 "producer-declared"
             });
-            if producer.workspace_probe {
+            if producer.bun_wire_order {
                 profile["completenessClaim"] = completeness;
                 profile["negativeEvidenceEligible"] = json!(false);
             } else {
@@ -228,13 +274,13 @@ impl SidecarRows {
             "schemaVersion": 1, "batchId": batch_id, "scope": scope, "producer": producer.identity,
             "producerConfigurationDigest": producer.configuration_digest, "factSchemaDigest": producer.schema_digest
         });
-        if !producer.workspace_probe {
+        if !producer.bun_wire_order {
             batch["evidenceContract"] = json!("source-lines-v1");
         }
         batch["sourceDigest"] = json!(source_digest);
         batch["factKinds"] = json!(fact_kinds);
         batch["capabilityProfileIds"] = json!(profile_ids);
-        if producer.workspace_probe {
+        if producer.bun_wire_order {
             batch["evidenceContract"] = json!("source-lines-v1");
         }
         batch["facts"] = json!(facts);
@@ -341,6 +387,7 @@ fn sidecar_rows(
     config: &Value,
     sources: Sources,
     selection: Selection,
+    extraction_policy: crate::ExtractionPolicy,
 ) -> Result<(Value, String), Failure> {
     let configuration_digest = digest_canonical(config)?;
     let legacy_schema =
@@ -350,8 +397,11 @@ fn sidecar_rows(
     runtime_schema["languages"] = json!(["typescript", "python", "rust", "markdown", "sql"]);
     let schema_digest = digest_canonical(&runtime_schema)?;
     let workspace_probe = selection.workspace_ledger_probe();
+    let bun_wire_order = workspace_probe
+        || (selection == Selection::PythonOnly
+            && extraction_policy == crate::ExtractionPolicy::Strict);
     let scoped = |language: &str, paths: &[&str], source_digest: &str, workspace: bool| {
-        if workspace_probe {
+        if bun_wire_order {
             let mut output = json!({
                 "repositoryIdentity": repository, "sourceStateDigest": source_digest,
                 "selectedPathSetDigest": digest_canonical(&json!(paths))?, "selectedPaths": paths,
@@ -377,7 +427,7 @@ fn sidecar_rows(
         configuration_digest: &configuration_digest,
         schema_digest: &legacy_schema_digest,
         repository: true,
-        workspace_probe,
+        bun_wire_order,
     };
     let python = Producer {
         identity: producer_identity(include_str!(
@@ -386,24 +436,13 @@ fn sidecar_rows(
         configuration_digest: &configuration_digest,
         schema_digest: &schema_digest,
         repository: false,
-        workspace_probe,
+        bun_wire_order,
     };
     let graph_input = PythonGraphInput {
         repository_identity: Cow::Borrowed(repository),
         files: sources.files,
     };
-    let facts = match selection {
-        Selection::PythonOnly => {
-            python_sidecar_facts(&graph_input, crate::ExtractionPolicy::ReadOnlyPreview)?
-        }
-        #[cfg(all(feature = "pyproject-root-experiment", feature = "pinned-lezer"))]
-        Selection::WorkspaceLedgerProbe => {
-            python_sidecar_facts(&graph_input, crate::ExtractionPolicy::Strict)?
-        }
-        Selection::SetupPolyglot => {
-            python_sidecar_facts(&graph_input, crate::ExtractionPolicy::Strict)?
-        }
-    };
+    let facts = python_sidecar_facts(&graph_input, extraction_policy)?;
     let mut rows = SidecarRows::default();
     let empty_source_digest = digest_canonical(&json!([]))?;
     rows.append(
@@ -440,7 +479,7 @@ fn sidecar_rows(
         rows.append(
             &python,
             &file_scope,
-            &python_facts(data, workspace_probe)?,
+            &python_facts(data, bun_wire_order)?,
             &reasons,
         )?;
         rows.discovery_ledger.push(json!({
@@ -761,8 +800,15 @@ fn workspace_ledger(root: &Path, preimage: Option<(&str, &str)>) -> Result<Value
         "pyproject.toml".into(),
         format!("{:x}", Sha256::digest(manifest.as_bytes())),
     );
-    let (sidecar, analysis_input_hash) =
-        sidecar_rows(&identity, repository, root, &config, sources, selection)?;
+    let (sidecar, analysis_input_hash) = sidecar_rows(
+        &identity,
+        repository,
+        root,
+        &config,
+        sources,
+        selection,
+        crate::ExtractionPolicy::Strict,
+    )?;
     Ok(json!({
         "ledger": sidecar["discoveryLedger"],
         "rows": python_graph_rows(&sidecar, true)?,

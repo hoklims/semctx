@@ -53,7 +53,9 @@ const continuationFeatures = continuationPreview
   ? windowsBuild ? "windows-handoff-explain-preview,windows-reconcile-diff-preview"
     : "handoff-explain-preview,reconcile-diff-preview,resume-v2-preview"
   : undefined;
-const feature = pythonFeature ?? reconcileFeature ?? continuationFeatures;
+const feature = pythonFeature === "python-workspace-unflagged-preview"
+  ? `${pythonFeature},sql-python-first-record-preview`
+  : pythonFeature ?? reconcileFeature ?? continuationFeatures;
 const nativeFeatures = feature ? `native-only,${feature}` : "native-only";
 const cargoFeatures = native ? ["--features", nativeFeatures] : hybridCli ? ["--features", "packaged-fallback"] : [];
 try {

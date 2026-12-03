@@ -89,6 +89,8 @@ handoff-explain-preview = ["dep:semctx-observed-diff"]
 windows-handoff-explain-preview = ["native-only", "handoff-explain-preview"]
 resume-v2-preview = []
 
+sql-python-first-record-preview = ["native-only", "dep:semctx-python-extract"]
+
 python-index-preview = ["dep:semctx-python-extract", "semctx-index-write/anchored-first"]
 
 python-index-first-record-preview = ["python-index-preview"]
