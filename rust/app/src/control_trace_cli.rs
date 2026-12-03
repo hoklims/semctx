@@ -6,7 +6,7 @@ use crate::{
 };
 use semctx_canonical::canonical_json;
 use semctx_cli_args::parse_args;
-use serde_json::json;
+use serde_json::{Value, json};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
@@ -71,6 +71,9 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
         semctx_index_publication::canonical_repository_path(&root).unwrap_or_else(|_| root.clone());
     let report = control_trace::report(&observed_root, &request)?;
     if report["readinessError"] == "CONTROL_INPUTS_UNSAFE" {
+        if let Some(details) = report.get("readinessDetails") {
+            return Some(stale_control_inputs(details));
+        }
         return unsafe_inputs(&observed_root);
     }
     if let Some(error) = report["readinessError"].as_str() {
@@ -109,6 +112,15 @@ fn preflight_refusal(root: &Path, error: &str) -> Option<i32> {
     ))
 }
 
+fn stale_control_inputs(details: &Value) -> i32 {
+    control_error(
+        "CONTROL_INPUTS_UNSAFE",
+        "control inputs are STALE; run 'semctx index' before traversal",
+        Some(details),
+        3,
+    )
+}
+
 fn unsafe_inputs(root: &Path) -> Option<i32> {
     let status = index_read::mcp_status(root)?;
     if status["verdict"] == "UNSEALED"
@@ -133,11 +145,8 @@ fn unsafe_inputs(root: &Path) -> Option<i32> {
         ));
     }
     if status["verdict"] == "STALE" && status["reasons"] == json!(["HEAD_MISMATCH"]) {
-        return Some(control_error(
-            "CONTROL_INPUTS_UNSAFE",
-            "control inputs are STALE; run 'semctx index' before traversal",
-            Some(&json!({"verdict": status["verdict"], "reasons": status["reasons"]})),
-            3,
+        return Some(stale_control_inputs(
+            &json!({"verdict": status["verdict"], "reasons": status["reasons"]}),
         ));
     }
     None

@@ -15,6 +15,8 @@ const installedWitnesses = [
     process.platform === "win32" ? [] : ["relation", "unknown", "unindexed"], []],
   ["control-traversal", "COVERAGE", "TRAVERSAL", ["fresh", "seal-mismatch-outside-hop", ...unixTraversalCases], ["coverage"]],
   ["control-traversal", "TRAVERSAL", "TRAVERSAL", unixTraversalCases, []],
+  ["control-traversal", "TRAVERSAL", "TRAVERSAL", process.platform === "win32" ? [] :
+    ["lower", "lift", "bounded", "stale", "same-level-lower", "wrong-direction"], ["trace"]],
   ...["graph", "resume"].map(surface =>
     ["control-traversal", "TRAVERSAL", "TRAVERSAL", process.platform === "win32" ? [] : ["fresh", "stale", "catalogue"], [surface]] as const),
   ["control-architecture", "ARCHITECTURE", "ARCHITECTURE", ["authored-change"], []],

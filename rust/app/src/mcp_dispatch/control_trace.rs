@@ -57,7 +57,10 @@ pub(crate) fn report(root: &Path, arguments: &Value) -> Option<Value> {
             report["reasonCode"] = json!(reason);
             return finish(report, &status["freshnessSeal"]);
         }
-        None => crate::semantic_slice::trace::sealed_same_level(root, source, target)?,
+        None => match crate::semantic_slice::trace::sealed_same_level(root, source, target) {
+            Some(seal) => seal,
+            None => return report_bound_refinement(root, arguments, direction, target),
+        },
     };
     let report = report_base(
         source,
@@ -68,6 +71,47 @@ pub(crate) fn report(root: &Path, arguments: &Value) -> Option<Value> {
         "success",
     );
     finish(report, &seal)
+}
+
+fn report_bound_refinement(
+    root: &Path,
+    arguments: &Value,
+    direction: &str,
+    target: u64,
+) -> Option<Value> {
+    let mut request = arguments.clone();
+    request["direction"] = json!(direction);
+    request["targetLevel"] = json!(target);
+    let traversal = super::control_traversal::report(root, &request)?;
+    match traversal["freshness"]["verdict"].as_str()? {
+        "STALE" => {
+            return Some(json!({
+                "readinessError": "CONTROL_INPUTS_UNSAFE",
+                "readinessDetails": {
+                    "verdict": traversal["freshness"]["verdict"],
+                    "reasons": traversal["freshness"]["reasons"],
+                }
+            }));
+        }
+        "FRESH" => {}
+        _ => return None,
+    }
+    let payload = traversal["payload"].as_object()?;
+    let mut report = json!({
+        "schemaVersion": payload["schemaVersion"],
+        "direction": payload["direction"],
+        "sourceId": payload["sourceId"],
+        "targetLevel": payload["targetLevel"],
+        "compatibilityNormalization": payload["compatibilityNormalization"],
+    });
+    let fields = report.as_object_mut()?;
+    for (field, value) in payload {
+        if !fields.contains_key(field) {
+            fields.insert(field.clone(), value.clone());
+        }
+    }
+    report["freshnessSeal"] = trace_seal(traversal["freshness"]["seal"].clone())?;
+    Some(report)
 }
 
 fn report_base(
@@ -88,12 +132,15 @@ fn report_base(
 
 fn finish(mut report: Value, seal: &Value) -> Option<Value> {
     report["budget"] = json!({"limit":10_000,"consumed":0,"remaining":10_000,"truncated":false});
-    let mut seal = query_seal(seal)?;
+    report["freshnessSeal"] = trace_seal(query_seal(seal)?)?;
+    Some(report)
+}
+
+fn trace_seal(mut seal: Value) -> Option<Value> {
     let fields = seal.as_object_mut()?;
     for field in ["sealSchemaVersion", "attestationSetHash", "sealHash"] {
         let value = fields.shift_remove(field)?;
         fields.insert(field.to_owned(), value);
     }
-    report["freshnessSeal"] = seal;
-    Some(report)
+    Some(seal)
 }

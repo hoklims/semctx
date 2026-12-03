@@ -349,7 +349,7 @@ try {
     ], root, env);
   }
   if (replay && !process.env.SEMCTX_CHINOOK_FIXTURE && !process.env.SEMCTX_STYLEGUIDE_FIXTURE) {
-    const compareInstalledControl = (witness: string, binaryVariable: string, surface: "cli" | "coverage-cli", scenarios: string[]) => {
+    const compareInstalledControl = (witness: string, binaryVariable: string, surface: "cli" | "coverage-cli" | "trace-cli", scenarios: string[]) => {
       const fixture = join(source, "packages/mcp-server/test", `control-${witness}-witness.ts`);
       const controlEnvironment = { ...environment, [binaryVariable]: join(payload, executableName("semctx")) };
       for (const scenario of scenarios) {
@@ -363,6 +363,8 @@ try {
     compareInstalledControl("traversal", "SEMCTX_CONTROL_COVERAGE_NATIVE", "coverage-cli",
       ["lower", "lift", "bounded", "stale", "seal-mismatch-outside-hop", "index-seal-mismatch"]);
     if (!windows) {
+      compareInstalledControl("traversal", "SEMCTX_CONTROL_TRAVERSAL_NATIVE", "trace-cli",
+        ["lower", "wrong-direction", "bounded", "stale"]);
       compareInstalledControl("architecture", "SEMCTX_CONTROL_ARCHITECTURE_NATIVE", "cli", ["authored-change"]);
       compareInstalledControl("plan", "SEMCTX_CONTROL_PLAN_NATIVE", "cli", ["missing-target", "blocked", "stale", "recorded"]);
     }

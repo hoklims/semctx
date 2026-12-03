@@ -9,10 +9,12 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
 const [era, scenario, surface] = process.argv.slice(2);
+const traceCli = surface === "trace-cli";
+const trace = surface === "trace";
 const graph = surface === "graph";
 const resume = surface === "resume";
 const coverage = surface === "coverage" || surface === "coverage-cli";
-const cliMode = surface === "cli" || surface === "coverage-cli";
+const cliMode = traceCli || surface === "cli" || surface === "coverage-cli";
 const binary = coverage ? process.env.SEMCTX_CONTROL_COVERAGE_NATIVE : process.env.SEMCTX_CONTROL_TRAVERSAL_NATIVE;
 const fixed = process.env.SEMCTX_CONTROL_TRAVERSAL_FIXTURE;
 if (fixed !== undefined) mkdirSync(fixed);
@@ -22,7 +24,11 @@ const clock = join(scratch, "clock.js");
 const git = Bun.which("git");
 const cli = join(import.meta.dir, "../../../apps/cli/src/index.ts");
 const database = join(directory, ".semctx/semctx.db");
-const tool = resume ? "semctx_resume" : graph ? "semctx_control_graph" : coverage ? "semctx_control_refinement_coverage" : "semctx_control_traversal";
+const tool = trace ? "semctx_control_trace"
+  : resume ? "semctx_resume"
+  : graph ? "semctx_control_graph"
+  : coverage ? "semctx_control_refinement_coverage"
+  : "semctx_control_traversal";
 const sameLevel = ["same-level-lower", "same-level-lift", "same-level-low"].includes(scenario ?? "");
 const wrongDirection = ["wrong-direction", "wrong-direction-range"].includes(scenario ?? "");
 const sourceId = ["lift", "same-level-low"].includes(scenario ?? "")
@@ -122,12 +128,12 @@ try {
   ));
   if (cliMode) {
     assert.equal(Bun.version, "1.4.3");
-    assert.ok(binary);
+    if (!traceCli) assert.ok(binary);
     const supportedScenarios = coverage
       ? ["lower", "lift", "bounded", "stale", "seal-mismatch-outside-hop", "index-seal-mismatch"]
       : ["lower", "lift", "bounded", "stale", "untracked-proof", "proof-drift", "tampered-index"];
     assert.ok(scenario && (sameLevel || wrongDirection || supportedScenarios.includes(scenario)));
-    const subcommand = coverage ? "coverage" : "traversal";
+    const subcommand = traceCli ? "trace" : coverage ? "coverage" : "traversal";
     const windows = process.platform === "win32";
     const nativePath = windows ? dirname(git) : join(scratch, "git-only");
     if (!windows) {
@@ -155,6 +161,12 @@ try {
         assert.equal(original.exitCode, code, original.stderr.toString());
         assert.deepEqual(state(), saved);
       }
+      if (binary === undefined) {
+        assert.ok(original);
+        console.log(JSON.stringify({ args, code: original.exitCode, stdout: original.stdout.toString(),
+          stderr: original.stderr.toString() }).replaceAll(directory, "<fixture-root>"));
+        return original.stdout.toString();
+      }
       const port = invoke([binary], nativePath);
       if (original === undefined) {
         assert.equal(port.exitCode, 2, port.stderr.toString());
@@ -176,43 +188,56 @@ try {
       flags.push(sourceSealMismatch ? "--source-seal" : "--index-seal", `sha256:${"0".repeat(64)}`);
     }
     const outsideScope = ["untracked-proof", "proof-drift", "tampered-index"].includes(scenario);
-    const text = compare(flags, 0, outsideScope);
-    const serialized = compare([...flags, "--json"], 0, outsideScope);
-    if (!outsideScope) {
-      const sealedRefusal = scenario === "stale" || sourceSealMismatch || indexSealMismatch;
-      const expectedStatus = sealedRefusal ? "refused"
-        : wrongDirection ? "empty" : scenario === "bounded" ? "budget_exhausted" : "success";
-      const report = JSON.parse(serialized);
-      assert.equal(report.terminalStatus, expectedStatus);
-      const count = expectedStatus === "success" ? (coverage && !sameLevel ? 2 : 1) : 0;
-      assert.equal(text, `${expectedStatus}: ${count} ${coverage ? "level(s) covered" : "path(s)"}\n`);
-      if (coverage) {
-        assert.equal(report.payload?.coveredLevels.length ?? 0, count);
-        if (sourceSealMismatch || indexSealMismatch) assert.equal(report.freshness.verdict, "FRESH");
-        if (scenario === "lower") {
-          compare([...flags, "--root", directory], 0);
-          compare([...flags, "--root", directory, "--json"], 0);
-          if (windows) {
-            const linkedRoot = join(scratch, "linked fixture");
-            symlinkSync(directory, linkedRoot, "junction");
-            try {
-              compare([...flags, "--root", linkedRoot, "--json"], 2, true);
-            } finally { rmSync(linkedRoot); }
+    if (traceCli) {
+      const expectedCode = scenario === "stale" ? 3 : 0;
+      const text = compare(flags, expectedCode);
+      const serialized = compare([...flags, "--json"], expectedCode);
+      if (expectedCode === 0) {
+        const terminal = wrongDirection ? "empty" : scenario === "bounded" ? "budget_exhausted" : "success";
+        const count = terminal === "success" ? 1 : 0;
+        assert.equal(JSON.parse(serialized).terminalStatus, terminal);
+        assert.equal(text, `${direction} ${sourceId} -> L${targetLevel}: ${count} path(s)${terminal === "budget_exhausted" ? " (truncated)" : ""}\n`);
+      }
+      console.log(`control trace CLI: ${scenario}`);
+    } else {
+      const text = compare(flags, 0, outsideScope);
+      const serialized = compare([...flags, "--json"], 0, outsideScope);
+      if (!outsideScope) {
+        const sealedRefusal = scenario === "stale" || sourceSealMismatch || indexSealMismatch;
+        const expectedStatus = sealedRefusal ? "refused"
+          : wrongDirection ? "empty" : scenario === "bounded" ? "budget_exhausted" : "success";
+        const report = JSON.parse(serialized);
+        assert.equal(report.terminalStatus, expectedStatus);
+        const count = expectedStatus === "success" ? (coverage && !sameLevel ? 2 : 1) : 0;
+        assert.equal(text, `${expectedStatus}: ${count} ${coverage ? "level(s) covered" : "path(s)"}\n`);
+        if (coverage) {
+          assert.equal(report.payload?.coveredLevels.length ?? 0, count);
+          if (sourceSealMismatch || indexSealMismatch) assert.equal(report.freshness.verdict, "FRESH");
+          if (scenario === "lower") {
+            compare([...flags, "--root", directory], 0);
+            compare([...flags, "--root", directory, "--json"], 0);
+            if (windows) {
+              const linkedRoot = join(scratch, "linked fixture");
+              symlinkSync(directory, linkedRoot, "junction");
+              try {
+                compare([...flags, "--root", linkedRoot, "--json"], 2, true);
+              } finally { rmSync(linkedRoot); }
+            }
           }
         }
+        if (sealedRefusal) {
+          assert.deepEqual(report.reasonCodes, ["INDEX_STALE"]);
+          assert.equal(report.payload, null);
+        }
+        if (!coverage || scenario === "lower") {
+          compare([], 1);
+          compare(["unqualified", "--json"], 1);
+          compare(["semantic:goal.fixture.high", "--direction=sideways", "--json"], 1);
+          compare(["semantic:goal.fixture.high", "--to=7", "--json"], 1);
+        }
       }
-      if (sealedRefusal) {
-        assert.deepEqual(report.reasonCodes, ["INDEX_STALE"]);
-        assert.equal(report.payload, null);
-      }
-      if (!coverage || scenario === "lower") {
-        compare([], 1);
-        compare(["unqualified", "--json"], 1);
-        compare(["semantic:goal.fixture.high", "--direction=sideways", "--json"], 1);
-        compare(["semantic:goal.fixture.high", "--to=7", "--json"], 1);
-      }
+      console.log(`control ${subcommand} CLI: ${scenario}`);
     }
-    console.log(`control ${subcommand} CLI: ${scenario}`);
   } else {
     const mode = era === "modern" ? { pin: "2026-07-28" as const } : "legacy" as const;
     const client = new Client({ name: "semctx-control-traversal-witness", version: "0.1.0" },
