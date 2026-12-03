@@ -206,10 +206,7 @@ pub fn try_windows_first_record(
     version: &str,
 ) -> Option<Result<FirstRecordOutcome, Failure>> {
     let root = semctx_index_publication::canonical_repository_path(anchor.root_path()).ok()?;
-    let selected = super::config_from_bytes(&root, config_bytes).ok()?;
-    if selected.1 == SourceLayout::RustTests {
-        return None;
-    }
+    let selected = super::windows_ordinary_config_from_bytes(&root, config_bytes)?;
     let checks = CaptureChecks {
         config: Some(&check_config),
         source: Some(&read_source),

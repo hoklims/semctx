@@ -884,7 +884,7 @@ jobs:
           bun rust/rust-extract/sealed-reader/tests/windows-private-reader-witness.ts "$target/x86_64-pc-windows-msvc/release/semctx.exe" --status-app
           bun rust/rust-extract/sealed-reader/tests/windows-private-reader-witness.ts "$target/x86_64-pc-windows-msvc/release/semctx.exe" --record-app
           cargo test --release --locked --offline --manifest-path rust/rust-extract/sealed-reader/Cargo.toml --features sealed-first-index --target x86_64-pc-windows-msvc --target-dir "$target" refuses_changed
-      - name: Compare ordinary Windows Rust and Markdown first records with Bun
+      - name: Compare ordinary Windows Rust and Markdown first records and status with Bun
         if: ${{ !cancelled() && matrix.preview == 'rust-markdown' }}
         run: |
           set -euo pipefail
@@ -892,8 +892,8 @@ jobs:
           rustc -Vv | grep -Fx 'host: x86_64-pc-windows-msvc'
           export SEMCTX_PINNED_RUST_BUILD_INPUT="$(cygpath -aw "$GITHUB_WORKSPACE/packages/rust-analyzer/vendor")"
           target="$RUNNER_TEMP/semctx-rust-status-app"
-          cargo build --release --locked --offline --manifest-path rust/app/Cargo.toml --features windows-rust-ordinary-first-record-preview --target x86_64-pc-windows-msvc --target-dir "$target" --bin semctx
-          cargo test --release --locked --offline --manifest-path rust/app/Cargo.toml --features windows-rust-ordinary-first-record-preview --target x86_64-pc-windows-msvc --target-dir "$target" --bin semctx ordinary_first_record_retains_config_and_sources_at_both_publications
+          cargo build --release --locked --offline --manifest-path rust/app/Cargo.toml --features windows-rust-ordinary-status-preview --target x86_64-pc-windows-msvc --target-dir "$target" --bin semctx
+          cargo test --release --locked --offline --manifest-path rust/app/Cargo.toml --features windows-rust-ordinary-status-preview --target x86_64-pc-windows-msvc --target-dir "$target" --bin semctx ordinary_first_record_retains_config_and_sources_at_both_publications
           binary="$target/x86_64-pc-windows-msvc/release/semctx.exe"
           bun rust/rust-extract/sealed-reader/tests/windows-private-reader-witness.ts "$binary" --ordinary-record-app --rust-only
           bun rust/rust-extract/sealed-reader/tests/windows-private-reader-witness.ts "$binary" --ordinary-record-app

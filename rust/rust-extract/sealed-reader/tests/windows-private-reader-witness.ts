@@ -164,6 +164,27 @@ try {
     assert.deepEqual(readFileSync(state), nativeState);
     assert.deepEqual(run(process.execPath, [cli, "status", "--json"], 0), nativeStatus);
     if (ordinaryRecord) {
+      const ordinaryStatus = ["status", "--json"];
+      const beforeStatus = tree(root);
+      assert.deepEqual(run(binary, ordinaryStatus, 0), nativeStatus);
+      assert.deepEqual(run(binary, [...ordinaryStatus, "--root", root], 0), nativeStatus);
+      assert.deepEqual(tree(root), beforeStatus);
+      writeFileSync(state, "{");
+      refuse(ordinaryStatus, 1, /Rust status preview/u);
+      rmSync(state);
+      mkdirSync(state);
+      refuse(ordinaryStatus, 1, /verification state unavailable/u);
+      rmSync(state, { recursive: true });
+      writeFileSync(state, nativeState);
+      for (const suffix of ["-wal", "-shm", "-journal"]) {
+        writeFileSync(db + suffix, "occupied");
+        refuse(ordinaryStatus, 1, /Rust status preview/u);
+        rmSync(db + suffix);
+      }
+      writeFileSync(tracked, "# Changed\n");
+      refuse(ordinaryStatus, 1, /Rust status preview/u);
+      writeFileSync(tracked, previous);
+      invokeGit("update-index", "--refresh");
       rmSync(db);
       rmSync(state);
       const nativeText = run(binary, ["index", "--record"], 0);

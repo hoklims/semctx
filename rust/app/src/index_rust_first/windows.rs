@@ -23,6 +23,13 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     {
         #[cfg(all(
             target_arch = "x86_64",
+            feature = "windows-rust-ordinary-status-preview"
+        ))]
+        if let Some(result) = ordinary_recorded_status(&parsed) {
+            return Some(result);
+        }
+        #[cfg(all(
+            target_arch = "x86_64",
             feature = "windows-rust-ordinary-first-record-preview"
         ))]
         return ordinary_first_record(&parsed);
@@ -183,14 +190,21 @@ impl RetainedRustInputs {
         self.config
             .revalidate(anchor.root_path(), &[".semctx"], "config.json")
             .map_err(|error| io::Error::other(format!("Rust configuration changed: {error:?}")))?;
+        if !self.has_empty_semantic_inputs(anchor)? {
+            return Err(io::Error::other("expected absent Rust semantic inputs"));
+        }
+        Ok(())
+    }
+
+    fn has_empty_semantic_inputs(&self, anchor: &FirstIndexWorkspace) -> io::Result<bool> {
         for name in ["semantic", "working"] {
             match std::fs::symlink_metadata(anchor.root_path().join(".semctx").join(name)) {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => (),
                 Err(error) => return Err(error),
-                Ok(_) => return Err(io::Error::other("expected absent Rust semantic inputs")),
+                Ok(_) => return Ok(false),
             }
         }
-        Ok(())
+        Ok(true)
     }
 
     fn read_source(&self, relative: &str) -> io::Result<String> {
@@ -217,14 +231,96 @@ impl RetainedRustInputs {
     }
 }
 
+#[cfg(all(
+    target_arch = "x86_64",
+    feature = "windows-rust-ordinary-status-preview"
+))]
+fn ordinary_recorded_status(parsed: &semctx_cli_args::ParsedArgs<'_>) -> Option<i32> {
+    if parsed.positionals() != ["status"]
+        || !parsed.flag_bool("json")
+        || !parsed.duplicate_flags().is_empty()
+        || !parsed.flags().iter().all(|(name, value)| match *name {
+            "json" => *value == FlagValue::Present,
+            "root" => value
+                .as_str()
+                .is_some_and(|root| !root.is_empty() && !root.starts_with('-')),
+            _ => false,
+        })
+    {
+        return None;
+    }
+    let root = Path::new(parsed.flag_string("root").unwrap_or("."));
+    let workspace = status_workspace(root).ok()?;
+    let inputs = RetainedRustInputs::open(workspace.root_path()).ok()?;
+    if !semctx_rust_markdown_observe::supports_windows_ordinary_config(
+        workspace.root_path(),
+        &inputs.config_bytes,
+    ) {
+        return None;
+    }
+    let empty_semantic_inputs = inputs.has_empty_semantic_inputs(&workspace);
+    if matches!(empty_semantic_inputs, Ok(false)) {
+        return None;
+    }
+    let baseline_metadata = std::fs::symlink_metadata(
+        workspace
+            .root_path()
+            .join(".semctx")
+            .join("verification-state.json"),
+    );
+    if baseline_metadata
+        .as_ref()
+        .is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+    {
+        return None;
+    }
+    let result = baseline_metadata
+        .and(empty_semantic_inputs)
+        .and_then(|_| recorded_status(&workspace, &inputs));
+    Some(match result {
+        Ok(code) => code,
+        Err(error) => {
+            eprintln!("semctx: Rust status preview: {error}");
+            1
+        }
+    })
+}
+
+#[cfg(all(
+    target_arch = "x86_64",
+    feature = "windows-rust-ordinary-status-preview"
+))]
+fn recorded_status(
+    workspace: &FirstIndexWorkspace,
+    inputs: &RetainedRustInputs,
+) -> io::Result<i32> {
+    let _baseline = HeldRegular::open(
+        workspace.root_path(),
+        &[".semctx"],
+        "verification-state.json",
+    )
+    .map_err(|error| io::Error::other(format!("verification state unavailable: {error:?}")))?;
+    inputs.check_config(workspace)?;
+    let version = crate::index_read::tool_version()
+        .ok_or_else(|| io::Error::other("missing app services version"))?;
+    status_in_workspace(workspace, &version)
+}
+
 fn anchored_status(root: &Path, version: &str) -> io::Result<i32> {
+    status_in_workspace(&status_workspace(root)?, version)
+}
+
+fn status_workspace(root: &Path) -> io::Result<FirstIndexWorkspace> {
     if root != Path::new(".")
         && (!root.is_absolute()
             || !matches!(root.components().next(), Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::Disk(_))))
     {
         return Err(io::Error::other("status requires an ordinary local path"));
     }
-    let workspace = FirstIndexWorkspace::from_root(root)?;
+    FirstIndexWorkspace::from_root(root)
+}
+
+fn status_in_workspace(workspace: &FirstIndexWorkspace, version: &str) -> io::Result<i32> {
     let _database = open_database(workspace.root_path())?;
     Ok(super::status(workspace.root_path(), version, true))
 }

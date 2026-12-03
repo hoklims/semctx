@@ -171,6 +171,17 @@ fn config(root: &Path) -> Result<(Value, SourceLayout), Failure> {
     config_from_bytes(root, &fs::read(path)?)
 }
 
+#[cfg(all(windows, target_arch = "x86_64", feature = "sealed-first-index"))]
+fn windows_ordinary_config_from_bytes(root: &Path, bytes: &[u8]) -> Option<(Value, SourceLayout)> {
+    let selected = config_from_bytes(root, bytes).ok()?;
+    (selected.1 != SourceLayout::RustTests).then_some(selected)
+}
+
+#[cfg(all(windows, target_arch = "x86_64", feature = "sealed-first-index"))]
+pub fn supports_windows_ordinary_config(root: &Path, bytes: &[u8]) -> bool {
+    windows_ordinary_config_from_bytes(root, bytes).is_some()
+}
+
 fn config_from_bytes(root: &Path, bytes: &[u8]) -> Result<(Value, SourceLayout), Failure> {
     let config: Value = serde_json::from_slice(bytes)?;
     if config.get("rust").is_some() {
