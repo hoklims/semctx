@@ -24,6 +24,16 @@ $ICU = Join-Path $FullDriver 'icu73.dat'
 & python (Join-Path $PSScriptRoot 'extract-icu.py') $Crate[0].FullName $ICU
 if ($LASTEXITCODE -ne 0) { throw 'ICU data pin mismatch' }
 $env:CARGO_NET_OFFLINE = 'true'
-& cargo build --offline --locked --release --target x86_64-pc-windows-msvc --manifest-path $Manifest
-if ($LASTEXITCODE -ne 0) { throw 'Native V8 link failed' }
-Join-Path $env:CARGO_TARGET_DIR 'x86_64-pc-windows-msvc/release/semctx-v8-diagnostic.exe'
+$env:CARGO_ENCODED_RUSTFLAGS = '-Ctarget-feature=+crt-static'
+Push-Location -LiteralPath $FullDriver
+try {
+    & cargo +1.95.0 rustc --offline --locked --release -- -l dylib=advapi32
+    if ($LASTEXITCODE -ne 0) { throw 'Native V8 link failed' }
+} finally {
+    Pop-Location
+}
+$BuildReceipts = @(Get-ChildItem -Path (Join-Path $env:CARGO_TARGET_DIR 'release/build/v8-*/output') -File)
+if ($BuildReceipts.Count -ne 1) { throw 'V8 linker inputs unavailable' }
+$LinkFlags = Get-Content -Raw -LiteralPath $BuildReceipts[0].FullName
+if ($LinkFlags -notmatch '(?m)^cargo:rustc-link-lib=libcpmt\r?$' -or
+    $LinkFlags -match '(?m)^cargo:rustc-link-lib=(?:dylib=)?msvcprt\r?$') { throw 'V8 C++ CRT mismatch' }

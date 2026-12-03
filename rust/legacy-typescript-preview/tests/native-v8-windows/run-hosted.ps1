@@ -46,7 +46,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Cannot construct closed host assets' }
 $Compiler = (& $Bun -e 'console.log(Bun.resolveSync("typescript", process.argv.at(-1)))' (Join-Path $Checkout 'packages/ts-analyzer/src'))
 if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $Compiler -PathType Leaf)) { throw 'Cannot resolve pinned Bun reference compiler' }
 & (Join-Path $Probe 'prepare-windows.ps1') -Work $DriverWork
-$Candidate = Join-Path $DriverWork 'target/x86_64-pc-windows-msvc/release/semctx-v8-diagnostic.exe'
+$Candidate = Join-Path $DriverWork 'target/release/semctx-v8-diagnostic.exe'
 if (!(Test-Path -LiteralPath $Candidate -PathType Leaf)) { throw 'PE unavailable' }
 $VsWhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
 $VsRoot = & $VsWhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
@@ -57,5 +57,8 @@ $Dumpbin = Get-ChildItem -LiteralPath (Join-Path $VsRoot 'VC/Tools/MSVC') -Direc
 if (!$Dumpbin) { throw 'Cannot audit PE imports' }
 & $Dumpbin /HEADERS /DEPENDENTS $Candidate | Set-Content -LiteralPath (Join-Path $Evidence 'pe-imports.txt')
 if ($LASTEXITCODE -ne 0) { throw 'PE inspection failed' }
+$Imports = Get-Content -Raw -LiteralPath (Join-Path $Evidence 'pe-imports.txt')
+if ($Imports -notmatch '(?im)^\s+advapi32\.dll\s*$' -or
+    $Imports -match '(?im)^\s+(?:msvcrt|msvcp[0-9]+|vcruntime[0-9_]+|ucrtbase)\.dll\s*$') { throw 'Unexpected PE imports' }
 & $Python (Join-Path $Probe 'run.windows.py') $Checkout $FrozenInputs $Fixture $Compiler $Bun $Git $Candidate $Evidence $Assets
 if ($LASTEXITCODE -ne 0) { throw 'Resolved Windows diagnostic parity failed' }
