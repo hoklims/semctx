@@ -23,6 +23,12 @@ def digest(path):
     return checksum.hexdigest()
 
 
+def windows_semctx_endpoint(output):
+    endpoints = [line for line in output.splitlines() if line.startswith("plugin:semctx:semctx: ")]
+    assert len(endpoints) == 1, output
+    return endpoints[0]
+
+
 def main():
     if not __debug__:
         raise RuntimeError("run the installed Claude witness with Python assertions enabled")
@@ -254,28 +260,31 @@ def main():
         if label == "native":
             assert transport["command"] == str(native) and not transport["args"]
             if windows:
-                assert "plugin:semctx:semctx:" in without_bun and "✔ Connected" in without_bun, without_bun
+                assert windows_semctx_endpoint(without_bun).endswith(" - √ Connected"), without_bun
             else:
                 assert f"plugin:semctx:semctx: {native}  - ✔ Connected\n" in without_bun
             second = run(host, "mcp", "list", rule=denial)
             if linux:
                 assert f"EACCES: permission denied, posix_spawn '{native}'" in second
             elif windows:
-                assert "plugin:semctx:semctx:" in second and "Failed to connect" in second, second
-                assert "✔ Connected" not in second and str(native) in second, second
+                endpoint = windows_semctx_endpoint(second)
+                assert "Failed to connect" in endpoint and not endpoint.endswith(" Connected"), second
+                assert str(native) in endpoint, second
                 assert run(host, "mcp", "list") == without_bun
             else:
                 assert f"EPERM: operation not permitted, posix_spawn '{native}'" in second
         else:
             assert transport["command"] == "bun"
             if windows:
-                assert "plugin:semctx:semctx:" in without_bun and "Failed to connect" in without_bun, without_bun
-                assert "✔ Connected" not in without_bun
+                endpoint = windows_semctx_endpoint(without_bun)
+                assert "Failed to connect" in endpoint and not endpoint.endswith(" Connected"), without_bun
             else:
                 assert "ENOENT: Executable not found in $PATH: \"bun\"" in without_bun
             second = run(host, "mcp", "list", bun_on_path=True)
-            required_connection = "plugin:semctx:semctx:" if windows else "plugin:semctx:semctx: bun --cwd "
-            assert required_connection in second and "✔ Connected" in second, second
+            if windows:
+                assert windows_semctx_endpoint(second).endswith(" - √ Connected"), second
+            else:
+                assert "plugin:semctx:semctx: bun --cwd " in second and "✔ Connected" in second, second
         assert not list(project.iterdir())
         return entry, str(cache), {"withoutBun": without_bun, "control": second}
 
