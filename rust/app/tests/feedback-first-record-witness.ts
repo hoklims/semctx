@@ -166,6 +166,58 @@ try {
   writeFileSync(join(nativeRoot, store), readFileSync(join(bunRoot, store)));
   const ordered = JSON.parse(readFileSync(join(bunRoot, store), "utf8")).records;
   assert.equal(ordered.length, 3);
+  const updatePreview = "--unix-feedback-update-preview";
+  const updateReferenceRoot = fixture("update reference");
+  const updateNativeRoot = fixture("update native");
+  const updateSeed = readFileSync(join(bunRoot, store));
+  const updateTarget = ordered[1].recordId;
+  const updateArgs = (outcome: string, ...optional: string[]) =>
+    ["feedback", "update", updateTarget, "--outcome", outcome, ...optional, "--json"];
+  const updateCases = [
+    { args: updateArgs("ignored", "--reason", "already-known", "--note", "NEW SYNTHETIC NOTE"), outcome: "ignored", reason: "already-known", note: "NEW SYNTHETIC NOTE" },
+    { args: updateArgs("useful"), outcome: "useful", reason: undefined, note: undefined },
+    { args: updateArgs("useful"), outcome: "useful", reason: undefined, note: undefined },
+    { args: updateArgs("useful", "--note="), outcome: "useful", reason: undefined, note: "" },
+  ];
+  for (const root of [updateReferenceRoot, updateNativeRoot]) writeFileSync(join(root, store), updateSeed);
+  refused(updateNativeRoot, updateCases[0]!.args);
+  writeFileSync(join(updateNativeRoot, store + ".lock"), '{"schemaVersion":1,"pid":999999,"startedAt":"2026-04-04T07:15:00.123Z"}\n');
+  compareRefusal(updateNativeRoot, updateArgs("invalid-outcome", "--reason", "invalid-reason"), "--outcome must be one of", updatePreview);
+  compareRefusal(updateNativeRoot, updateArgs("useful", "--reason", "invalid-reason"), "--reason must be one of", updatePreview);
+  compareRefusal(updateNativeRoot, ["feedback", "update", updateTarget, "--json"], "usage: semctx feedback update", updatePreview);
+  compareRefusal(updateNativeRoot, updateArgs("useful", "--note", "😀".repeat(251)), "--note must be at most 500 characters", updatePreview);
+  compareRefusal(updateNativeRoot, updateCases[0]!.args, "feedback writer lock exists", updatePreview);
+  compareRefusal(updateNativeRoot, updateArgs("suspected-error", "--reason", "false-positive", "--note", "SYNTHETIC LOCAL NOTE"), "feedback writer lock exists", updatePreview);
+  rmSync(join(updateNativeRoot, store + ".lock"));
+  const unaffectedByUpdate = snapshot(updateNativeRoot).filter(([name]) => name !== store);
+  for (const { args, outcome, reason, note } of updateCases) {
+    for (const root of [updateReferenceRoot, updateNativeRoot]) chmodSync(join(root, store), 0o600);
+    const expected = run(reference, updateReferenceRoot, args);
+    const started = Date.now();
+    const actual = run([native], updateNativeRoot, [...args, updatePreview]);
+    const ended = Date.now();
+    assert.equal(expected.code, 0, expected.err);
+    assert.equal(actual.code, 0, actual.err);
+    assert.equal(actual.err, expected.err);
+    const expectedRecord = JSON.parse(expected.out).record;
+    const updated = JSON.parse(actual.out).record;
+    assert(Date.parse(updated.updatedAt) >= started && Date.parse(updated.updatedAt) <= ended);
+    assert.equal(updated.recordedAt, ordered[1].recordedAt);
+    assert.equal(updated.recordId, updateTarget);
+    assert.equal(updated.outcome, outcome);
+    assert.equal(updated.reason, reason);
+    assert.equal(updated.note, note);
+    assert.equal(actual.out.replaceAll(updated.updatedAt, expectedRecord.updatedAt), expected.out);
+    const actualBytes = readFileSync(join(updateNativeRoot, store), "utf8");
+    assert.equal(actualBytes.replaceAll(updated.updatedAt, expectedRecord.updatedAt), readFileSync(join(updateReferenceRoot, store), "utf8"));
+    assert.deepEqual(JSON.parse(actualBytes).records, [ordered[0], updated, ordered[2]]);
+    for (const root of [updateReferenceRoot, updateNativeRoot]) {
+      assert.equal(statSync(join(root, store)).mode & 0o777, 0o664);
+      assert.deepEqual(snapshot(root).filter(([name]) => name !== store), unaffectedByUpdate);
+    }
+  }
+  writeFileSync(join(updateNativeRoot, store), "{");
+  compareRefusal(updateNativeRoot, updateCases[0]!.args, "feedback store is malformed", updatePreview);
   const remove = (id: string) => ["feedback", "remove", id, "--json"];
   const middle = remove(ordered[1].recordId);
   refused(nativeRoot, middle);
@@ -194,7 +246,7 @@ try {
   writeFileSync(join(missingStore, store), "{");
   compareRefusal(missingStore, middle, "feedback store is malformed", removePreview);
   assert.deepEqual(snapshot(profile), []);
-  console.log("feedback record, append and remove: Bun and native output, registry, permissions and refusals under empty PATH");
+  console.log("feedback record, append, update and remove: Bun and native output, registry, permissions and refusals under empty PATH");
 } finally {
   rmSync(scratch, { recursive: true, force: true });
 }

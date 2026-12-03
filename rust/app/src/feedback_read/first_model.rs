@@ -57,6 +57,27 @@ pub struct Answer<'a> {
     pub note: Option<&'a str>,
 }
 
+pub(super) const OUTCOMES: &[&str] = &["useful", "ignored", "unclear", "suspected-error"];
+pub(super) const REASONS: &[&str] = &[
+    "false-positive",
+    "already-known",
+    "not-relevant",
+    "too-noisy",
+    "confirmed-correct",
+    "other",
+];
+pub(super) const NOTE_LIMIT: usize = 500;
+
+impl Answer<'_> {
+    fn is_valid(&self) -> bool {
+        OUTCOMES.contains(&self.outcome)
+            && self.reason.is_none_or(|reason| REASONS.contains(&reason))
+            && self
+                .note
+                .is_none_or(|note| note.encode_utf16().count() <= NOTE_LIMIT)
+    }
+}
+
 pub fn first_record(
     raw: &str,
     index: u64,
@@ -66,23 +87,7 @@ pub fn first_record(
     if index > MAX_SAFE_INTEGER {
         return Err(Refusal::InvalidFindingIndex);
     }
-    if !matches!(
-        answer.outcome,
-        "useful" | "ignored" | "unclear" | "suspected-error"
-    ) || answer.reason.is_some_and(|reason| {
-        !matches!(
-            reason,
-            "false-positive"
-                | "already-known"
-                | "not-relevant"
-                | "too-noisy"
-                | "confirmed-correct"
-                | "other"
-        )
-    }) || answer
-        .note
-        .is_some_and(|note| note.encode_utf16().count() > 500)
-    {
+    if !answer.is_valid() {
         return Err(Refusal::InvalidAnswer);
     }
     if raw.len() > MAX_REPORT_BYTES {

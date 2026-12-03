@@ -93,11 +93,20 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
         && matches!(parsed.positionals(), ["feedback", "remove", ..])
         && parsed.flag_bool("unix-feedback-remove-preview")
         && parsed.flag_bool("json");
+    let update_preview = cfg!(all(unix, feature = "native-only"))
+        && matches!(parsed.positionals(), ["feedback", "update", _])
+        && parsed.flag_bool("unix-feedback-update-preview")
+        && parsed.flag_bool("json");
     if !parsed.duplicate_flags().is_empty()
         || parsed.flags().iter().any(|(name, _)| {
             !(matches!(*name, "json" | "root")
                 || cfg!(windows) && *name == "windows-feedback-preview"
-                || remove_preview && *name == "unix-feedback-remove-preview")
+                || remove_preview && *name == "unix-feedback-remove-preview"
+                || update_preview
+                    && matches!(
+                        *name,
+                        "unix-feedback-update-preview" | "outcome" | "reason" | "note"
+                    ))
         })
     {
         return None;
@@ -115,9 +124,19 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
         root
     };
     let json_output = parsed.flags().iter().any(|(flag, _)| *flag == "json");
+    #[cfg(all(unix, feature = "native-only"))]
+    let update_answer = if update_preview {
+        match first_record::update_answer(&parsed) {
+            Ok(answer) => Some(answer),
+            Err(outcome) => return Some(outcome),
+        }
+    } else {
+        None
+    };
     let (id, remove) = match parsed.positionals() {
         ["feedback", "list"] => (None, false),
         ["feedback", "show", id] => (Some(*id), false),
+        ["feedback", "update", id] if update_preview => (Some(*id), false),
         ["feedback", "remove", id] if json_output => (Some(*id), true),
         ["feedback", command @ ("show" | "remove")] if *command == "show" || json_output => {
             return Some(Outcome::failure(
@@ -199,6 +218,18 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
                 return first_record::remove(&_anchor, &root, cwd.as_ref(), records, &_raw, index);
             }
             return None;
+        }
+        #[cfg(all(unix, feature = "native-only"))]
+        if let Some(answer) = update_answer {
+            return first_record::update(
+                &_anchor,
+                &root,
+                cwd.as_ref(),
+                records,
+                &_raw,
+                index,
+                answer,
+            );
         }
         let record = &records[index];
         if json_output {
