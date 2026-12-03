@@ -204,12 +204,12 @@ impl TrackedEditInputs {
         Ok(())
     }
 
+    #[cfg(feature = "sql-v2-ordinary-record-preview")]
     pub(crate) fn require_local_current(
         &self,
         anchor: &FirstIndexWorkspace,
     ) -> Result<(), Box<dyn Error>> {
         self.require_config_semantic_and_migration_current(anchor)?;
-        #[cfg(feature = "sql-v2-ordinary-record-preview")]
         self.local_inputs.require_current(anchor, &self.capture)?;
         Ok(())
     }
