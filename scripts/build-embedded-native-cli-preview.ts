@@ -7,11 +7,14 @@ import { selectorName } from "./build-native-preview-selector";
 import { nativePreviewPlatforms } from "./native-preview-selector.mjs";
 import { MCP_CONFIG_NAME } from "./semctx-mcp-config.mjs";
 
-const [checkoutArg, head, lockArg, expectedLockSha, outputArg, ...extra] = process.argv.slice(2);
+const args = process.argv.slice(2);
+const rehearsal = args[0] === "--public-rehearsal";
+const receiptRoot = rehearsal ? args[1] : undefined;
+const [checkoutArg, head, lockArg, expectedLockSha, outputArg, ...extra] = args.slice(rehearsal ? 2 : 0);
 assert(checkoutArg && head && /^[a-f0-9]{40}$/u.test(head) && lockArg && expectedLockSha
-  && /^[a-f0-9]{64}$/u.test(expectedLockSha) && outputArg && extra.length === 0,
-"usage: bun scripts/build-embedded-native-cli-preview.ts <source-checkout> <payload-head> <selector-lock-dir> <expected-lock-sha256> <new-output-dir>");
-assert(process.platform !== "win32", "assemble the private tarball on POSIX");
+  && /^[a-f0-9]{64}$/u.test(expectedLockSha) && outputArg && (!rehearsal || receiptRoot) && extra.length === 0,
+"usage: bun scripts/build-embedded-native-cli-preview.ts [--public-rehearsal <producer-receipt-parent>] <source-checkout> <payload-head> <selector-lock-dir> <expected-lock-sha256> <new-output-dir>");
+assert(process.platform !== "win32", "assemble the tarball on POSIX");
 assert.equal(Bun.version, "1.4.3");
 const npm = Bun.which("npm");
 const git = Bun.which("git");
@@ -33,13 +36,35 @@ function ordinaryFile(path: string) {
   assert(lstatSync(path).isFile(), "expected an ordinary retained file");
   return readFileSync(path);
 }
+const productSource: unknown = JSON.parse(run([git, "show", `${head}:apps/cli/package.json`], checkout).toString());
 const product = z.object({
   name: z.literal("semctx"), version: z.string().regex(/^[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.+-]+)?$/u),
   bin: z.object({ semctx: z.literal("./dist/index.js") }).strict(), license: z.string(),
-}).parse(JSON.parse(run([git, "show", `${head}:apps/cli/package.json`], checkout).toString()));
+}).parse(productSource);
 const license = run([git, "show", `${head}:LICENSE`], checkout);
 const notice = run([git, "show", `${head}:NOTICE`], checkout);
 const launcher = ordinaryFile(join(import.meta.dir, "native-preview-selector.mjs"));
+const publicMetadata = z.object({
+  description: z.string(), author: z.string(), homepage: z.string(),
+  repository: z.object({ type: z.string(), url: z.string(), directory: z.string() }).strict(),
+  bugs: z.object({ url: z.string() }).strict(), keywords: z.array(z.string()),
+});
+const readme = rehearsal ? Buffer.from([
+  "# Semctx native package rehearsal",
+  "",
+  `This private npm archive rehearses Semctx ${product.version} package metadata at commit \`${head}\`.`,
+  "Its CLI and MCP launchers require Node.js " + nodeEngine + " and run without Bun.",
+  "Embedded targets: Linux glibc ARM64 and x64, macOS ARM64 and x64, and Windows x64.",
+  "",
+  "The binaries retain the bounded native preview command, repository and tool coverage.",
+  "The archive is private and intended for offline installation tests.",
+  "",
+].join("\n")) : undefined;
+if (rehearsal) {
+  assert.equal(run([git, "rev-parse", "--verify", "HEAD"], checkout).toString().trim(), head);
+  assert.deepEqual(launcher, run([git, "show", `${head}:scripts/native-preview-selector.mjs`], checkout));
+  assert.deepEqual(license, run([git, "show", `${head}:apps/cli/LICENSE`], checkout));
+}
 const lockBytes = ordinaryFile(join(lockDirectory, "package-lock.json"));
 assert.equal(sha256(lockBytes), expectedLockSha, "selector lock SHA-256");
 const lock = z.object({ lockfileVersion: z.literal(3), packages: z.record(z.unknown()) })
@@ -84,11 +109,13 @@ try {
   mkdirSync(archives);
   const manifest = {
     name: product.name, version, private: true, type: "module", license: product.license,
-    engines: { node: nodeEngine }, bin: { ...product.bin, "semctx-mcp": "./" + mcpBin }, files: ["dist", "LICENSE", "NOTICE"],
+    ...(rehearsal ? { ...publicMetadata.parse(productSource), gitHead: head } : {}),
+    engines: { node: nodeEngine }, bin: { ...product.bin, "semctx-mcp": "./" + mcpBin }, files: ["dist", "LICENSE", "NOTICE", ...(readme ? ["README.md"] : [])],
   };
   writeFileSync(join(staged, "package.json"), JSON.stringify(manifest) + "\n");
   writeFileSync(join(staged, "LICENSE"), license);
   writeFileSync(join(staged, "NOTICE"), notice);
+  if (readme) writeFileSync(join(staged, "README.md"), readme);
   writeFileSync(join(staged, bin), expectedIndex, { mode: 0o755 });
   writeFileSync(join(staged, mcpBin), mcpEntry, { mode: 0o755 });
   writeFileSync(join(staged, "dist", "launch.mjs"), launcher);
@@ -100,6 +127,13 @@ try {
     const libc = os === "linux" ? z.literal("glibc") : z.undefined();
     const locked = entry.extend({ optional: z.literal(true), os: z.tuple([z.literal(os)]), cpu: z.tuple([z.literal(cpu)]), libc })
       .strict().parse(lock.packages["node_modules/" + name]);
+    if (receiptRoot) {
+      const producer = resolve(receiptRoot, host);
+      run([process.execPath, join(checkout, "scripts/check-installed-native-preview-selector.ts"),
+        "--verify-receipt", producer, head, host], checkout);
+      const receipt = z.object({ version: z.literal(version), integrity: z.literal(locked.integrity) });
+      receipt.parse(JSON.parse(ordinaryFile(join(producer, "receipt.json")).toString()));
+    }
     const files = await archiveMembers(name, locked);
     const executable = "semctx" + (os === "win32" ? ".exe" : "");
     const alias = "semctx-mcp" + (os === "win32" ? ".exe" : "");
@@ -129,12 +163,13 @@ try {
   assert.equal(integrity(tarball), packed.integrity);
   const contents = await new Bun.Archive(tarball).files();
   assert.deepEqual([...contents.keys()].sort(), [
-    "package.json", "LICENSE", "NOTICE", bin, mcpBin, "dist/launch.mjs", ...payloads.map(payload => payload.path),
+    "package.json", "LICENSE", "NOTICE", ...(readme ? ["README.md"] : []), bin, mcpBin, "dist/launch.mjs", ...payloads.map(payload => payload.path),
   ].map(path => "package/" + path).sort());
   assert.deepEqual(JSON.parse((await member(contents, "package.json")).toString()) as unknown, manifest);
   for (const payload of payloads) assert.equal(sha256(await member(contents, payload.path)), payload.sha256);
   assert.deepEqual(await member(contents, "LICENSE"), license);
   assert.deepEqual(await member(contents, "NOTICE"), notice);
+  if (readme) assert.deepEqual(await member(contents, "README.md"), readme);
   assert.deepEqual(await member(contents, "dist/launch.mjs"), launcher);
   assert.equal((await member(contents, bin)).toString(), expectedIndex);
   assert.equal((await member(contents, mcpBin)).toString(), mcpEntry);

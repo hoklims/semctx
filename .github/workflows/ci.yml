@@ -1242,6 +1242,58 @@ jobs:
           fi
           bun scripts/check-installed-embedded-native-cli-preview.ts "$RUNNER_TEMP/semctx-native-embedded-preview" "$(git rev-parse --verify HEAD)" "$SELECTOR_LOCK_SHA256" "$EMBEDDED_SHA256" "$SELECTOR_PLATFORM" "$@"
 
+  native-public-metadata-preview:
+    needs: native-selector-lock
+    if: github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'native-preview-smoke')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: 1.4.3
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: "22.12.0"
+          package-manager-cache: false
+      - run: bun install --frozen-lockfile
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: native-selector-lock-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/semctx-native-selector-lock/
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: native-selector-input-${{ github.run_attempt }}-*
+          path: ${{ runner.temp }}/semctx-native-rehearsal-inputs/
+      - name: Rehearse public metadata and install the private package offline
+        env:
+          SELECTOR_LOCK_SHA256: ${{ needs.native-selector-lock.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          inputs="$RUNNER_TEMP/semctx-native-rehearsal-inputs"
+          for platform in darwin-arm64 darwin-x64 linux-arm64 linux-x64 win32-x64; do
+            mv "$inputs/native-selector-input-$GITHUB_RUN_ATTEMPT-$platform" "$inputs/$platform"
+          done
+          head=$(git rev-parse --verify HEAD)
+          lock="$RUNNER_TEMP/semctx-native-selector-lock"
+          output="$RUNNER_TEMP/semctx-native-rehearsal"
+          evidence="$RUNNER_TEMP/semctx-native-rehearsal-evidence"
+          mkdir "$evidence"
+          bun scripts/build-embedded-native-cli-preview.ts --public-rehearsal "$inputs" "$GITHUB_WORKSPACE" "$head" "$lock" "$SELECTOR_LOCK_SHA256" "$output"
+          archive_sha=$(bun -e 'console.log(JSON.parse(await Bun.file(process.argv[1]).text()).archiveSha256)' "$output/receipt.json")
+          [[ "$archive_sha" =~ ^[0-9a-f]{64}$ ]]
+          bun scripts/check-installed-embedded-native-cli-preview.ts --public-rehearsal "$output" "$head" "$SELECTOR_LOCK_SHA256" "$archive_sha" linux-x64 | tee "$evidence/installed.json"
+          cp "$output/receipt.json" "$evidence/archive-receipt.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: native-public-metadata-evidence-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/semctx-native-rehearsal-evidence/
+          if-no-files-found: error
+          retention-days: 1
+
   native-selector-installed:
     needs: native-selector-lock
     runs-on: ${{ matrix.os }}

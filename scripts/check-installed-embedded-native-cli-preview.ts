@@ -6,7 +6,9 @@ import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { z } from "../packages/core/node_modules/zod";
 import { nativePreviewPlatforms } from "./native-preview-selector.mjs";
 
-const [directory, head, lockSha256, archiveSha256, platform, npmCli, ...extra] = process.argv.slice(2);
+const args = process.argv.slice(2);
+const rehearsal = args[0] === "--public-rehearsal";
+const [directory, head, lockSha256, archiveSha256, platform, npmCli, ...extra] = args.slice(rehearsal ? 1 : 0);
 const windows = process.platform === "win32";
 assert(directory && head && /^[0-9a-f]{40}$/u.test(head) && lockSha256 && archiveSha256 && extra.length === 0);
 assert(windows ? npmCli && isAbsolute(npmCli) : npmCli === undefined, "expected the pinned npm JavaScript entry on Windows");
@@ -79,7 +81,9 @@ try {
   const bin = (tool: string) => join(modules, ".bin", tool + (windows ? ".cmd" : ""));
   const launcher = [node, join(installed, "dist", "index.js")];
   const manifest = z.object({
-    name: z.literal("semctx"), private: z.literal(true), version: z.string(),
+    name: z.literal("semctx"), version: z.string(),
+    private: z.literal(true),
+    gitHead: rehearsal ? z.literal(head) : z.undefined(),
     bin: z.object({ semctx: z.literal("./dist/index.js"), "semctx-mcp": z.literal("./dist/mcp.js") }).strict(),
     engines: z.object({ node: z.literal(">=22.12.0") }).strict(),
     dependencies: z.undefined(), optionalDependencies: z.undefined(), scripts: z.undefined(),
