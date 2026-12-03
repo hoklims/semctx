@@ -1092,6 +1092,52 @@ pub(crate) fn observe_windows_recorded_python_replacement(
     Ok(observation)
 }
 
+#[cfg(all(
+    windows,
+    feature = "native-only",
+    feature = "python-index-windows-first-record-proof"
+))]
+pub(crate) fn observe_windows_python_transition(
+    anchor: &semctx_index_write::FirstIndexWorkspace,
+    tool_version: &str,
+    before: &(Value, Vec<u8>),
+    expected_seal: &Value,
+    prior: &semctx_verification_state_native::PriorBaseline,
+) -> Result<(Value, Value, Value, super::index_python::InputObservation), Failure> {
+    let root = anchor.root_path();
+    let BoundPythonGeneration {
+        expected,
+        observed,
+        seal,
+        plane,
+    } = read_bound_python_generation(
+        root,
+        tool_version,
+        super::index_python::reconstruct_windows_dirty_recorded,
+        |git| {
+            if git != &before.0 {
+                return Err("Git changed during Python transition".into());
+            }
+            prior.revalidate(root)?;
+            Ok(())
+        },
+    )?;
+    if &seal != expected_seal || observed.replacement_patch() != Some(&before.1) {
+        return Err("rebuilt Python generation differs during transition".into());
+    }
+    let status = status_report(seal)?;
+    if status["verdict"] != "DIRTY_KNOWN" {
+        return Err("expected a bound dirty Python generation".into());
+    }
+    prior.revalidate(root)?;
+    Ok((
+        expected.rows,
+        observed.configuration()?,
+        index_health(&status, &plane)?,
+        observed,
+    ))
+}
+
 #[cfg(any(
     all(unix, feature = "python-index-first-record-preview"),
     all(

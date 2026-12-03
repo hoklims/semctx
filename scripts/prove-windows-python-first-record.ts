@@ -231,6 +231,58 @@ try {
   writeFileSync(python, editedPython);
   const oldDatabase = readFileSync(database);
   const oldV3 = readFileSync(statePath);
+  {
+    writeFileSync(database, seeded);
+    const transitionGitIndex = join(root, ".git", "index");
+    const initialGitIndex = readFileSync(transitionGitIndex);
+    for (const [field, altered] of [["verdict", "WARN"], ["recordedAt", "2000-01-01T00:00:00.000Z"]] as const) {
+      const invalidPrior = record(JSON.parse(oldV3.toString("utf8")));
+      assert.notEqual(invalidPrior[field], altered);
+      invalidPrior[field] = altered;
+      const alteredPrior = Buffer.from(JSON.stringify(invalidPrior, null, 2) + "\n");
+      writeFileSync(statePath, alteredPrior);
+      assert.match(run([native, ...rebuild], 1).stderr, /prior Python verification differs from the canonical clean PASS/u);
+      assert.deepEqual(readFileSync(transitionGitIndex), initialGitIndex);
+      assert.deepEqual(readFileSync(database), seeded);
+      assert.deepEqual(readFileSync(statePath), alteredPrior);
+    }
+    writeFileSync(statePath, oldV3);
+
+    const transitioned = record(JSON.parse(run([native, ...rebuild], 0).stdout));
+    const transitionedBaseline = readFileSync(statePath);
+    const transitionedDb = readFileSync(database);
+    const transitionedStore = stored();
+    const transitionedV3 = record(JSON.parse(transitionedBaseline.toString("utf8")));
+    assert.equal(transitionedV3["verdict"], "WARN");
+    const transitionedClock = transitionedV3["recordedAt"];
+    assert(typeof transitionedClock === "string");
+    const nativeHealth = record(JSON.parse(run([native, "index-health", "--python-index-preview", "--json"], 2).stdout));
+    assert.equal(record(nativeHealth["binding"])["status"], "valid");
+    assert.equal(record(nativeHealth["freshness"])["canRunHighRiskControl"], true);
+    assert.deepEqual(JSON.parse(run([native, ...verify, "--python-index-preview"], 0).stdout),
+      record(transitioned["verification"])["report"]);
+    assert.deepEqual(readFileSync(transitionGitIndex), initialGitIndex);
+    assert.deepEqual(readFileSync(database), transitionedDb);
+    assert.deepEqual(readFileSync(statePath), transitionedBaseline);
+    assert.deepEqual(readdirSync(workspace).sort(), expectedFiles);
+
+    writeFileSync(database, seeded);
+    writeFileSync(statePath, oldV3);
+    const dirtyReference = run([process.execPath, "--preload", repeatClock,
+      join(source, "apps/cli/src/index.ts"), ...rebuild], 0,
+      { ...env, SEMCTX_FIXTURE_CAPTURED_AT: transitionedClock });
+    assert.deepEqual(JSON.parse(dirtyReference.stdout), transitioned);
+    assert.deepEqual(readFileSync(statePath), transitionedBaseline);
+    assert.deepEqual(stored(), transitionedStore);
+    assert.deepEqual(transitionedStore.rows.slice(4), seededRows.slice(4));
+    {
+      using normalized = new Database(database);
+      assert.deepEqual(normalized.query("PRAGMA journal_mode = DELETE").get(), { journal_mode: "delete" });
+    }
+    writeFileSync(database, oldDatabase);
+    writeFileSync(statePath, oldV3);
+    console.log("Windows Python dirty recording passed: stale PASS, WARN, immutable readback and six SQLite tables");
+  }
   const generated = record(JSON.parse(reference(rebuild).stdout));
   assert.equal(record(record(generated["verification"])["report"])["verdict"], "WARN");
   const bunRows = stored();

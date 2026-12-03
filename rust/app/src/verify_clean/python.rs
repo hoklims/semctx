@@ -395,15 +395,22 @@ pub(crate) fn replace_current_record(
     prior: &semctx_verification_state_native::PriorBaseline,
     before_final_observation: impl FnOnce() -> std::io::Result<()>,
 ) -> Result<semctx_verify_diff::LegacyVerification, Box<dyn std::error::Error>> {
-    let prepared = prepare_record(anchor, before, Some(seal), Some(prior))?;
+    let prepare = || {
+        #[cfg(feature = "native-only")]
+        if !before.1.is_empty() {
+            return prepare_windows_transition(anchor, before, seal, prior);
+        }
+        prepare_record(anchor, before, Some(seal), Some(prior))
+    };
+    let prepared = prepare()?;
     semctx_verification_state_native::replace_baseline_if(
         anchor.root_path(),
         prior,
         &prepared.input,
         || {
             before_final_observation()?;
-            let final_record = prepare_record(anchor, before, Some(seal), Some(prior))
-                .map_err(|error| std::io::Error::other(error.to_string()))?;
+            let final_record =
+                prepare().map_err(|error| std::io::Error::other(error.to_string()))?;
             if final_record.input != prepared.input
                 || final_record.verification.report != prepared.verification.report
             {
@@ -415,6 +422,49 @@ pub(crate) fn replace_current_record(
         },
     )?;
     Ok(prepared.verification)
+}
+
+#[cfg(all(
+    windows,
+    feature = "native-only",
+    feature = "python-index-windows-first-record-proof"
+))]
+fn prepare_windows_transition(
+    anchor: &semctx_index_write::FirstIndexWorkspace,
+    before: &(Value, Vec<u8>),
+    seal: &Value,
+    prior: &semctx_verification_state_native::PriorBaseline,
+) -> Result<PreparedRecord, Box<dyn std::error::Error>> {
+    let root = anchor.root_path();
+    let version = index_read::tool_version().ok_or("missing application version")?;
+    let (rows, config, health, observed) =
+        index_read::observe_windows_python_transition(anchor, &version, before, seal, prior)?;
+    let paths = legacy_changed_files(&before.1)?;
+    verify_partial_scope(&health, &paths)
+        .ok_or("unsupported rebuilt Python verification coverage")?;
+    let head = before.0["headCommit"]
+        .as_str()
+        .ok_or("missing current HEAD")?;
+    if !range::co_changes(root, &paths, head)
+        .ok_or("cannot observe Python change history")?
+        .is_empty()
+    {
+        return Err("unsupported Python change history".into());
+    }
+    let computation =
+        semctx_verify_diff::compute_verified_python_replacement(&before.1, &rows, &config, &[])?;
+    if computation.report["verdict"] != "WARN" {
+        return Err("unexpected rebuilt Python verification verdict".into());
+    }
+    finish_record(root, before, Some(seal), computation, || {
+        observed.revalidate(root)?;
+        if index_read::observe_windows_python_transition(anchor, &version, before, seal, prior)?
+            != (rows, config, health, observed)
+        {
+            return Err("rebuilt Python generation changed during transition".into());
+        }
+        Ok(())
+    })
 }
 
 #[cfg(all(unix, feature = "python-index-first-record-preview"))]
@@ -628,6 +678,13 @@ fn finish_record(
     revalidate_local: impl FnOnce() -> Result<(), Box<dyn std::error::Error>>,
 ) -> Result<PreparedRecord, Box<dyn std::error::Error>> {
     use semctx_verification_state_native::fingerprint_verification_source;
+    #[cfg(all(windows, feature = "native-only"))]
+    let after = if before.1.is_empty() {
+        crate::index_python::capture_recovery_git(root)?
+    } else {
+        semctx_verification_state_native::capture_dirty_git_observation(root)?
+    };
+    #[cfg(not(all(windows, feature = "native-only")))]
     let after = crate::index_python::capture_recovery_git(root)?;
     if before != &after {
         return Err("the analyzed Python source changed before recording".into());

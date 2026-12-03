@@ -103,7 +103,15 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
 ))]
 fn index_and_record(anchor: &FirstIndexWorkspace, json: bool) -> i32 {
     let root = anchor.root_path();
-    let before = match capture_recovery_git(root) {
+    #[cfg(all(windows, feature = "native-only"))]
+    let capture = || {
+        capture_clean_git_state(root)
+            .map(|state| (state, Vec::new()))
+            .or_else(|_| capture_dirty_git_observation(root))
+    };
+    #[cfg(not(all(windows, feature = "native-only")))]
+    let capture = || capture_recovery_git(root);
+    let before = match capture() {
         Ok(before) => before,
         Err(error) => return refuse(&error.to_string()),
     };
@@ -166,10 +174,70 @@ fn rebuild_current_record(
     before: &(Value, Vec<u8>),
 ) -> Result<(Value, semctx_verification_state_native::PriorBaseline), Box<dyn Error>> {
     let root = anchor.root_path();
+    let prior = semctx_verification_state_native::capture_baseline(root)?;
+    #[cfg(feature = "native-only")]
+    if !before.1.is_empty() {
+        let replacement = prepare_replacement_with(root, before, || {
+            prepare_index(root, reconstruct_windows_dirty_recorded)
+        })?;
+        let version = replacement.report["freshnessSeal"]["toolVersion"]
+            .as_str()
+            .ok_or("missing tool version")?;
+        let historical =
+            semctx_verification_state_native::reconstruct_checked_out_clean_git_state(root)?;
+        let indexed_at = replacement
+            .prior
+            .metadata()
+            .get("indexed_at")
+            .ok_or("missing prior Python index time")?;
+        let input = json!({
+            "before": historical, "after": historical,
+            "analyzedSourceHash": historical["analyzedSourceHash"],
+            "verdict": "PASS", "recordedAt": indexed_at,
+        });
+        if semctx_verification_state_native::verification_state_bytes(&input.to_string())?
+            != prior.bytes()
+        {
+            return Err("prior Python verification differs from the canonical clean PASS".into());
+        }
+        validate_clean_preimage(
+            root,
+            &prior,
+            &replacement.observed,
+            &replacement.prior,
+            version,
+        )?;
+        let patch = replacement
+            .observed
+            .replacement
+            .as_ref()
+            .ok_or("missing Python replacement")?;
+        let head = before.0["headCommit"]
+            .as_str()
+            .ok_or("missing Python HEAD")?;
+        if patch.patch != before.1
+            || !super::verify_clean::range::co_changes(root, &patch.paths, head)
+                .ok_or("cannot observe Python change history")?
+                .is_empty()
+            || semctx_verify_diff::compute_verified_python_replacement(
+                &patch.patch,
+                &replacement.observed.analyzed["rows"],
+                &replacement.observed.configuration()?,
+                &[],
+            )?
+            .report["verdict"]
+                != "WARN"
+        {
+            return Err("unsupported Python replacement verification scope".into());
+        }
+        replacement.observed.revalidate(root)?;
+        prior.revalidate(root)?;
+        let payload = replacement.publish(anchor, before, || prior.revalidate(root).is_ok())?;
+        return Ok((payload, prior));
+    }
     if !before.1.is_empty() {
         return Err("repeated Python evidence requires a clean working tree".into());
     }
-    let prior = semctx_verification_state_native::capture_baseline(root)?;
     let replacement = prepare_replacement(root, before)?;
     let prior_clock = replacement
         .prior
@@ -1345,7 +1413,24 @@ impl IndexReplacement {
             self.observed.revalidate(root)?;
             #[cfg(all(unix, feature = "python-index-first-record-preview"))]
             let current = capture_recovery_git(root)?;
-            #[cfg(not(all(unix, feature = "python-index-first-record-preview")))]
+            #[cfg(all(
+                windows,
+                feature = "native-only",
+                feature = "python-index-windows-first-record-proof"
+            ))]
+            let current = if before.1.is_empty() {
+                (capture_clean_git_state(root)?, Vec::new())
+            } else {
+                capture_dirty_git_observation(root)?
+            };
+            #[cfg(not(any(
+                all(unix, feature = "python-index-first-record-preview"),
+                all(
+                    windows,
+                    feature = "native-only",
+                    feature = "python-index-windows-first-record-proof"
+                )
+            )))]
             let current =
                 semctx_verification_state_native::capture_recordable_git_observation(root)?;
             if &current != before {
@@ -1365,6 +1450,25 @@ fn prepare_replacement(
     root: &Path,
     before: &(Value, Vec<u8>),
 ) -> Result<IndexReplacement, Box<dyn Error>> {
+    prepare_replacement_with(root, before, || {
+        if before.1.is_empty() {
+            prepare(root)
+        } else {
+            #[cfg(all(unix, feature = "python-index-first-record-preview"))]
+            {
+                prepare_index(root, reconstruct_recovery_replacements)
+            }
+            #[cfg(not(all(unix, feature = "python-index-first-record-preview")))]
+            return Err("Python re-index requires a clean working tree".into());
+        }
+    })
+}
+
+fn prepare_replacement_with(
+    root: &Path,
+    before: &(Value, Vec<u8>),
+    prepare: impl FnOnce() -> Result<(InputObservation, Value, IndexSnapshot), Box<dyn Error>>,
+) -> Result<IndexReplacement, Box<dyn Error>> {
     let database = semctx_index_snapshot::checkpointed_database_path(root)
         .map_err(|error| format!("existing Python index is unavailable: {error:?}"))?;
     let prior = capture_index_generation(&database)?;
@@ -1374,16 +1478,7 @@ fn prepare_replacement(
     {
         return Err("attestations are outside the Python re-index preview".into());
     }
-    let (observed, report, snapshot) = if before.1.is_empty() {
-        prepare(root)?
-    } else {
-        #[cfg(all(unix, feature = "python-index-first-record-preview"))]
-        {
-            prepare_index(root, reconstruct_recovery_replacements)?
-        }
-        #[cfg(not(all(unix, feature = "python-index-first-record-preview")))]
-        return Err("Python re-index requires a clean working tree".into());
-    };
+    let (observed, report, snapshot) = prepare()?;
     if observed.git != before.0 {
         return Err("Git changed before Python index replacement".into());
     }
@@ -1520,6 +1615,74 @@ mod tests {
         }
         let late = "def selected(value):\n    return value + 2\n";
         fs::write(&python, dirty).unwrap();
+        #[cfg(feature = "native-only")]
+        {
+            let dirty_before = capture_dirty_git_observation(anchor.root_path()).unwrap();
+            let index_path = root.join(".git").join("index");
+            let index_before = fs::read(&index_path).unwrap();
+            let sidecar = workspace.join("semctx.db-wal");
+            let (rewritten, generation) = rebuild_current_record(&anchor, &dirty_before).unwrap();
+            let rewritten_bytes = fs::read(&database).unwrap();
+            assert_ne!(rewritten_bytes, indexed);
+            let final_path = workspace.join("verification-state.json");
+            let altered = std::str::from_utf8(&prior)
+                .unwrap()
+                .replace("\"verdict\": \"PASS\"", "\"verdict\": \"WARN\"");
+            assert_ne!(altered.as_bytes(), prior);
+            fs::write(&final_path, altered.as_bytes()).unwrap();
+            let error = super::super::verify_clean::replace_current_python_index_verification(
+                &anchor,
+                &dirty_before,
+                &rewritten["freshnessSeal"],
+                &generation,
+                || panic!("a lost v3 comparison must stop before locking"),
+            )
+            .err()
+            .expect("changed transition must refuse");
+            assert!(
+                error
+                    .to_string()
+                    .contains("prior verification baseline changed"),
+                "{error}"
+            );
+            assert_eq!(fs::read(&final_path).unwrap(), altered.as_bytes());
+            assert_eq!(fs::read(&database).unwrap(), rewritten_bytes);
+            fs::write(&final_path, &prior).unwrap();
+
+            for (path, changed, expected) in [
+                (
+                    &python,
+                    late.as_bytes(),
+                    "Git changed during Python transition",
+                ),
+                (&sidecar, &[][..], "ActiveSidecars"),
+            ] {
+                let error = super::super::verify_clean::replace_current_python_index_verification(
+                    &anchor,
+                    &dirty_before,
+                    &rewritten["freshnessSeal"],
+                    &generation,
+                    || {
+                        assert_eq!(fs::read_dir(&workspace)?.count(), 4);
+                        assert!(fs::write(&final_path, altered.as_bytes()).is_err());
+                        fs::write(path, changed)
+                    },
+                )
+                .err()
+                .expect("changed transition must refuse");
+                assert!(error.to_string().contains(expected), "{error}");
+                assert_eq!(fs::read(path).unwrap(), changed);
+                assert_eq!(fs::read(&index_path).unwrap(), index_before);
+                assert_eq!(fs::read(&final_path).unwrap(), prior);
+                assert_eq!(fs::read(&database).unwrap(), rewritten_bytes);
+                fs::write(&python, dirty).unwrap();
+                if sidecar.exists() {
+                    fs::remove_file(&sidecar).unwrap();
+                }
+                assert_eq!(fs::read_dir(&workspace).unwrap().count(), 3);
+            }
+            fs::write(&database, &indexed).unwrap();
+        }
         let version = super::super::index_read::tool_version().unwrap();
         let sidecar = workspace.join("semctx.db-wal");
         for source in [StalePythonSource::Unstaged, StalePythonSource::Staged] {
