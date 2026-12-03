@@ -349,6 +349,42 @@ pub fn compute_stale_sql_v2_replacement(
     co_changes: &[CoChange],
     unbound_diagnostic: &str,
 ) -> Result<Value, VerifyDiffError> {
+    validate_sql_v2_replacement(patch, selected_path, config)?;
+    Ok(compute_legacy(
+        patch,
+        rows,
+        config,
+        co_changes,
+        Source::WorkingTree,
+        ConfigScope::StaleVerifiedSqlV2(unbound_diagnostic),
+    )?
+    .report)
+}
+
+pub fn compute_rebuilt_sql_v2_replacement(
+    patch: &[u8],
+    selected_path: &str,
+    rows: &Value,
+    config: &Value,
+    co_changes: &[CoChange],
+) -> Result<Value, VerifyDiffError> {
+    validate_sql_v2_replacement(patch, selected_path, config)?;
+    Ok(compute_legacy(
+        patch,
+        rows,
+        config,
+        co_changes,
+        Source::WorkingTree,
+        ConfigScope::VerifiedSqlV2,
+    )?
+    .report)
+}
+
+fn validate_sql_v2_replacement(
+    patch: &[u8],
+    selected_path: &str,
+    config: &Value,
+) -> Result<(), VerifyDiffError> {
     let files = patch::modified_files(patch)?;
     let Some((path, hunks)) = files.first_key_value() else {
         return Err(VerifyDiffError::UnsupportedPatch);
@@ -370,15 +406,7 @@ pub fn compute_stale_sql_v2_replacement(
     {
         return Err(VerifyDiffError::UnsupportedConfig);
     }
-    Ok(compute_legacy(
-        patch,
-        rows,
-        config,
-        co_changes,
-        Source::WorkingTree,
-        ConfigScope::StaleVerifiedSqlV2(unbound_diagnostic),
-    )?
-    .report)
+    Ok(())
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -413,6 +441,7 @@ enum ConfigScope<'a> {
     CleanGlobsV2,
     Legacy,
     VerifiedPython,
+    VerifiedSqlV2,
     StaleVerifiedPython(&'a str),
     StaleVerifiedSqlV2(&'a str),
 }
@@ -818,7 +847,9 @@ fn compute_legacy(
     let config = Config::deserialize(config).map_err(|_| VerifyDiffError::UnsupportedConfig)?;
     let valid_config = match config_scope {
         ConfigScope::Legacy => config.version == 1,
-        ConfigScope::CleanGlobsV2 | ConfigScope::StaleVerifiedSqlV2(_) => config.version == 2,
+        ConfigScope::CleanGlobsV2
+        | ConfigScope::VerifiedSqlV2
+        | ConfigScope::StaleVerifiedSqlV2(_) => config.version == 2,
         ConfigScope::VerifiedPython | ConfigScope::StaleVerifiedPython(_) => {
             config.version == 2 && config.blocking_rules.is_empty()
         }
@@ -930,7 +961,11 @@ fn compute_legacy(
         conflicts.len(),
     );
     let mut unknowns = unknowns(files.is_empty(), &invariant_claims, &untested, &index);
-    if config_scope == ConfigScope::VerifiedPython && !files.is_empty() {
+    if matches!(
+        config_scope,
+        ConfigScope::VerifiedPython | ConfigScope::VerifiedSqlV2
+    ) && !files.is_empty()
+    {
         let paths = files.keys().copied().collect::<Vec<_>>().join(", ");
         let nodes = impacted_nodes
             .iter()

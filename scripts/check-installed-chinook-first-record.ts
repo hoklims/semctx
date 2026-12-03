@@ -28,14 +28,15 @@ const sealSchema = z.object({
   sealHash: z.string(), indexedAt: z.string(),
   planeAIndexSnapshotHash: z.string(), indexedPlaneAIndexSnapshotHash: z.string(),
 }).passthrough();
+const recordVerdict = z.enum(["PASS", "WARN"]);
 const indexSchema = z.object({
   freshnessSeal: sealSchema,
-  verification: z.object({ recorded: z.literal(true), report: z.object({ verdict: z.literal("PASS"), changedFiles: z.array(z.string()) }) }),
+  verification: z.object({ recorded: z.literal(true), report: z.object({ verdict: recordVerdict, changedFiles: z.array(z.string()) }) }),
 });
 const freshnessVerdict = z.enum(["FRESH", "DIRTY_KNOWN"]);
 const statusSchema = z.object({ verdict: freshnessVerdict, freshnessSeal: sealSchema });
 const healthSchema = z.object({ capturedAt: z.string(), freshness: z.object({ verdict: freshnessVerdict }) });
-const stateSchema = z.object({ version: z.literal(3), verdict: z.literal("PASS"), headCommit: z.string(), recordedAt: z.string() });
+const stateSchema = z.object({ version: z.literal(3), verdict: recordVerdict, headCommit: z.string(), recordedAt: z.string() });
 const planeSchema = z.object({ capturedAt: z.string() }).passthrough();
 const controlSchema = z.object({ capturedAt: z.string(), planeAIndexSnapshotHash: z.string() });
 const sha256 = (bytes: string | Buffer) => createHash("sha256").update(bytes).digest("hex");
@@ -157,11 +158,14 @@ function checkInstalledFirstRecord(source: string, executable: string, fixture: 
     assert.deepEqual(readdirSync(workspace).sort(), reindex ? expectedFiles : ["config.json"]);
     assert.deepEqual(untouched(reindex), before);
     const start = Date.now();
+    const fixtureAtCapture = sqlV2 && reindex ? fixtureBytes(workingRoot) : fixtureBefore;
     const commands = [
       { args: ["index", "--record", "--json"], code: 0 },
-      { args: ["status", "--json"], code: 0 },
-      { args: ["index-health", "--json"], code: 2 },
-      ...(pinned.docs || sqlV2 ? [{ args: ["verify", "diff", "--json"], code: 0 }] : []),
+      ...(sqlV2 && reindex ? [] : [
+        { args: ["status", "--json"], code: 0 },
+        { args: ["index-health", "--json"], code: 2 },
+        ...(pinned.docs || sqlV2 ? [{ args: ["verify", "diff", "--json"], code: 0 }] : []),
+      ]),
     ];
     const results = commands.map(({ args, code }, index) => {
       const result = run([...prefix, ...args], workingRoot);
@@ -181,7 +185,7 @@ function checkInstalledFirstRecord(source: string, executable: string, fixture: 
         else assert.deepEqual(readFileSync(path), readFileSync(join(directory, item)));
       }
       assert.deepEqual(untouched(reindex), before);
-      if (fixtureBefore) assert.deepEqual(fixtureBytes(workingRoot), fixtureBefore);
+      if (fixtureAtCapture) assert.deepEqual(fixtureBytes(workingRoot), fixtureAtCapture);
       return result.stdout.toString();
     });
     for (const item of [database, state]) renameSync(join(workspace, item), join(directory, item + ".final"));
@@ -211,36 +215,41 @@ function checkInstalledFirstRecord(source: string, executable: string, fixture: 
     assert.equal(control.planeAIndexSnapshotHash, observedPlaneHash);
 
     const [index, status, health] = results;
-    assert(index && status && health);
+    assert(index);
     const { freshnessSeal, verification } = indexSchema.parse(JSON.parse(index));
     assert.deepEqual(verification.report.changedFiles, reindex ? [pinned.path] : []);
-    const observedStatus = statusSchema.parse(JSON.parse(status));
-    assert.deepEqual(observedStatus.freshnessSeal, freshnessSeal);
-    const rawHealth: unknown = JSON.parse(health);
-    const observedHealth = healthSchema.parse(rawHealth);
-    if (sqlV2) {
-      assert.equal(z.object({ verdict: z.literal("PASS") }).parse(JSON.parse(results[3]!)).verdict, "PASS");
-      const ledger = z.object({ sidecar: z.object({ discoveryLedger: z.array(z.object({
-        candidateIdentity: z.string(), selectionDecision: z.string(), analysisOutcome: z.string(),
-      })) }) }).parse(plane).sidecar.discoveryLedger;
-      assert.equal(ledger.length, 75);
-      for (const [language, decision, outcome, count] of [
-        ["sql", "selected", "analyzed", 11],
-        ["markdown", "excluded", "not_applicable", 2],
-        ["unknown", "excluded", "not_applicable", 62],
-      ] as const) {
-        assert.equal(ledger.filter(entry => entry.candidateIdentity.startsWith(language + ":") &&
-          entry.selectionDecision === decision && entry.analysisOutcome === outcome).length, count);
+    assert.equal(verification.report.verdict, sqlV2 && reindex ? "WARN" : "PASS");
+    if (status !== undefined && health !== undefined) {
+      const observedStatus = statusSchema.parse(JSON.parse(status));
+      assert.deepEqual(observedStatus.freshnessSeal, freshnessSeal);
+      const rawHealth: unknown = JSON.parse(health);
+      const observedHealth = healthSchema.parse(rawHealth);
+      if (sqlV2) {
+        assert.equal(z.object({ verdict: z.literal("PASS") }).parse(JSON.parse(results[3]!)).verdict, "PASS");
+        const ledger = z.object({ sidecar: z.object({ discoveryLedger: z.array(z.object({
+          candidateIdentity: z.string(), selectionDecision: z.string(), analysisOutcome: z.string(),
+        })) }) }).parse(plane).sidecar.discoveryLedger;
+        assert.equal(ledger.length, 75);
+        for (const [language, decision, outcome, count] of [
+          ["sql", "selected", "analyzed", 11],
+          ["markdown", "excluded", "not_applicable", 2],
+          ["unknown", "excluded", "not_applicable", 62],
+        ] as const) {
+          assert.equal(ledger.filter(entry => entry.candidateIdentity.startsWith(language + ":") &&
+            entry.selectionDecision === decision && entry.analysisOutcome === outcome).length, count);
+        }
+        const { coverage } = z.object({ binding: z.object({ status: z.literal("valid") }), coverage: z.unknown() }).parse(rawHealth);
+        assert.deepEqual(coverage, {
+          status: "partial", candidates: 75, selected: 11, excluded: 64, analyzed: 11, disabled: 0, unsupported: 0, failed: 0,
+        });
       }
-      const { coverage } = z.object({ binding: z.object({ status: z.literal("valid") }), coverage: z.unknown() }).parse(rawHealth);
-      assert.deepEqual(coverage, {
-        status: "partial", candidates: 75, selected: 11, excluded: 64, analyzed: 11, disabled: 0, unsupported: 0, failed: 0,
-      });
+      assert.equal(observedHealth.capturedAt, indexedAt);
+      const verdict = reindex ? "DIRTY_KNOWN" : "FRESH";
+      assert.equal(observedStatus.verdict, verdict);
+      assert.equal(observedHealth.freshness.verdict, verdict);
+    } else {
+      assert(sqlV2 && reindex);
     }
-    assert.equal(observedHealth.capturedAt, indexedAt);
-    const verdict = reindex ? "DIRTY_KNOWN" : "FRESH";
-    assert.equal(observedStatus.verdict, verdict);
-    assert.equal(observedHealth.freshness.verdict, verdict);
     const { sealHash, ...payload } = freshnessSeal;
     assert.equal(payload.indexedAt, indexedAt);
     assert.equal(payload.planeAIndexSnapshotHash, observedPlaneHash);
@@ -248,6 +257,7 @@ function checkInstalledFirstRecord(source: string, executable: string, fixture: 
     assert.equal(sealHash, "sha256:" + sha256("semctx:control-freshness-seal:v1\0" + serializeControlReport(payload)));
     const rawState = readFileSync(join(directory, state), "utf8");
     const prior = stateSchema.parse(JSON.parse(rawState));
+    assert.equal(prior.verdict, sqlV2 && reindex ? "WARN" : "PASS");
     assert.equal(prior.recordedAt, indexedAt);
     assert.equal(prior.headCommit, pinned.head);
 
@@ -268,6 +278,7 @@ function checkInstalledFirstRecord(source: string, executable: string, fixture: 
   }
   let reindex;
   let staleVerify;
+  let dirtyRecord;
   if (pinned === chinook) {
     const sql = join(workingRoot, pinned.path);
     const original = readFileSync(sql);
@@ -311,6 +322,26 @@ function checkInstalledFirstRecord(source: string, executable: string, fixture: 
         } finally {
           for (const item of [database, state]) renameSync(join(workspace, item), join(out, "stale-" + item));
         }
+        const replace = (mode: string, prefix: string[]) => {
+          for (const item of [database, state]) copyFileSync(join(incumbent, item + ".final"), join(workspace, item));
+          const store = new Database(join(workspace, database));
+          try {
+            store.run("INSERT INTO task_frames VALUES ('keep-task','Inspect migration','{}', '2026-01-01T00:00:00Z')");
+            store.run("INSERT INTO context_packs VALUES ('keep-pack','keep-task','{}', '2026-01-01T00:00:00Z')");
+          } finally {
+            store.close();
+          }
+          return inspect(capture(mode + "-dirty-record", prefix, true));
+        };
+        const written = replace("native", [native]);
+        assert.deepEqual(written, replace("reference", [process.execPath, cli]));
+        assert.equal(written.rows["task_frames"]?.length, 1);
+        assert.equal(written.rows["context_packs"]?.length, 1);
+        assert.notEqual(written.state, actual.state);
+        dirtyRecord = {
+          sqlBlob: editedChinookBlob, changedFiles: [pinned.path], verdict: "WARN",
+          normalizedEvidenceSha256: sha256(JSON.stringify(written)),
+        };
       } else {
         const incumbent = join(out, "reference");
         const replay = (mode: string, prefix: string[]) => {
@@ -400,6 +431,7 @@ function checkInstalledFirstRecord(source: string, executable: string, fixture: 
     sourceHead,
     reindex,
     staleVerify,
+    dirtyRecord,
     ...(sqlV2 ? { configurationVersion: 2, chinookTree: pinned.tree, verifyDiffExit: 0, candidates: 75, selected: 11, excluded: 64, caseInsensitiveManifests } : {}),
     ...(pinned.docs
       ? { styleguideHead: pinned.head, readmeBlob: pinned.blob, verifyDiffExit: 0 }

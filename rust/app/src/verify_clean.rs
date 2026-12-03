@@ -1,7 +1,7 @@
 #[path = "verify_clean/markdown.rs"]
 mod markdown;
 #[cfg(all(unix, feature = "native-only"))]
-mod sql_v2;
+pub(crate) mod sql_v2;
 #[cfg(all(unix, feature = "native-only"))]
 #[path = "verify_clean/stale_parent.rs"]
 mod stale_parent;

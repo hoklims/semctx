@@ -310,6 +310,27 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
             sql_v2 = true;
             observed
         }
+        #[cfg(all(unix, feature = "sql-v2-ordinary-record-preview"))]
+        Err(_)
+            if !sql_v2
+                && record
+                && !before.1.is_empty()
+                && matches!(baseline, Baseline::Existing(_)) =>
+        {
+            let Baseline::Existing(prior) = &baseline else {
+                return None;
+            };
+            return sql_v2_repeat::record_dirty(
+                candidate_anchor.as_ref()?,
+                prior,
+                &before,
+                &recorded_at,
+                &version,
+                workers,
+                json,
+            )
+            .ok();
+        }
         Err(_)
             if !sql_v2
                 && record
