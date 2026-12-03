@@ -44,7 +44,10 @@ pub(crate) fn replace(root: &Path, destination: &Path, contents: &[u8]) -> Resul
     platform::replace(&absolute(root)?, destination, contents)
 }
 
-#[cfg(all(unix, feature = "native-only"))]
+#[cfg(all(
+    feature = "native-only",
+    any(unix, all(windows, feature = "windows-support-preview"))
+))]
 pub(crate) fn create(destination: &Path, contents: &[u8]) -> Result<(), OutputError> {
     platform::create(destination, contents)
 }
@@ -170,6 +173,140 @@ mod platform {
     const FILE_SHARE_READ: u32 = 0x0000_0001;
     const FILE_SHARE_WRITE: u32 = 0x0000_0002;
 
+    #[cfg(feature = "windows-support-preview")]
+    pub(super) fn create(target: &Path, contents: &[u8]) -> Result<(), OutputError> {
+        use windows_sys::Win32::Foundation::GENERIC_WRITE;
+        use windows_sys::Win32::Storage::FileSystem::DELETE;
+
+        if !ordinary(target) {
+            return Err(unsupported_path());
+        }
+        let parent = target.parent().ok_or_else(unsupported_path)?;
+        let name = target.file_name().ok_or_else(unsupported_path)?;
+        let mut ancestors: Vec<_> = parent.ancestors().collect();
+        ancestors.reverse();
+        let anchors = ancestors
+            .into_iter()
+            .map(open_directory)
+            .collect::<Result<Vec<_>, _>>()?;
+        let directory = anchors.last().ok_or_else(unsupported_path)?;
+        no_existing_entry(target)?;
+
+        let file = tempfile::Builder::new()
+            .prefix(".semctx-report-")
+            .rand_bytes(18)
+            .suffix(".tmp")
+            .disable_cleanup(true)
+            .make_in(parent, |path| {
+                OpenOptions::new()
+                    .write(true)
+                    .access_mode(GENERIC_WRITE | DELETE)
+                    .share_mode(FILE_SHARE_READ)
+                    .create_new(true)
+                    .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+                    .open(path)
+            })?;
+        let mut stage = CreationStage {
+            file,
+            published: false,
+        };
+        let metadata = stage.file.as_file().metadata()?;
+        if metadata.is_file() && !reparse(&metadata) {
+            stage.file.write_all(contents)?;
+            stage.file.as_file().sync_all()?;
+            no_existing_entry(target)?;
+            rename_for_first_report(stage.file.as_file(), directory, name)?;
+            stage.published = true;
+            return Ok(());
+        }
+        Err(unsupported_path())
+    }
+
+    #[cfg(feature = "windows-support-preview")]
+    fn no_existing_entry(path: &Path) -> Result<(), OutputError> {
+        match fs::symlink_metadata(path) {
+            Ok(entry) if reparse(&entry) => Err(OutputError::Linked(path.to_owned())),
+            Ok(_) => Err(io::Error::from(io::ErrorKind::AlreadyExists).into()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    #[cfg(feature = "windows-support-preview")]
+    fn rename_for_first_report(
+        file: &File,
+        directory: &File,
+        name: &std::ffi::OsStr,
+    ) -> io::Result<()> {
+        use std::mem::{offset_of, size_of};
+        use std::os::windows::{ffi::OsStrExt, io::AsRawHandle};
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_RENAME_INFO, FileRenameInfoEx, SetFileInformationByHandle,
+        };
+
+        let wide: Vec<u16> = name.encode_wide().chain([0]).collect();
+        let name_bytes =
+            u32::try_from((wide.len() - 1) * size_of::<u16>()).map_err(io::Error::other)?;
+        let name_offset = offset_of!(FILE_RENAME_INFO, FileName);
+        let count = name_offset + wide.len() * size_of::<u16>();
+        let buffer_length = u32::try_from(count).map_err(io::Error::other)?;
+        let mut buffer = vec![0usize; count.div_ceil(size_of::<usize>())];
+        let storage = buffer.as_mut_ptr().cast::<u8>();
+        let info = storage.cast::<FILE_RENAME_INFO>();
+        // FileRenameInfoEx resolves a relative leaf against RootDirectory. Zero flags forbid replacement.
+        let result = unsafe {
+            (*info).Anonymous.Flags = 0;
+            (*info).RootDirectory = directory.as_raw_handle();
+            (*info).FileNameLength = name_bytes;
+            std::ptr::copy_nonoverlapping(
+                wide.as_ptr(),
+                storage.add(name_offset).cast::<u16>(),
+                wide.len(),
+            );
+            SetFileInformationByHandle(
+                file.as_raw_handle(),
+                FileRenameInfoEx,
+                info.cast(),
+                buffer_length,
+            )
+        };
+        if result == 0 {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(())
+        }
+    }
+
+    #[cfg(feature = "windows-support-preview")]
+    struct CreationStage {
+        file: tempfile::NamedTempFile,
+        published: bool,
+    }
+
+    #[cfg(feature = "windows-support-preview")]
+    impl Drop for CreationStage {
+        fn drop(&mut self) {
+            use std::{mem::size_of, os::windows::io::AsRawHandle};
+            use windows_sys::Win32::Storage::FileSystem::{
+                FILE_DISPOSITION_INFO, FileDispositionInfo, SetFileInformationByHandle,
+            };
+
+            if self.published {
+                return;
+            }
+            let mut disposition = FILE_DISPOSITION_INFO { DeleteFile: true };
+            // FileDispositionInfo removes the staged entry through its live DELETE handle when it closes.
+            unsafe {
+                SetFileInformationByHandle(
+                    self.file.as_file().as_raw_handle(),
+                    FileDispositionInfo,
+                    std::ptr::from_mut(&mut disposition).cast(),
+                    size_of::<FILE_DISPOSITION_INFO>() as u32,
+                );
+            }
+        }
+    }
+
     pub(super) fn replace(_: &Path, target: &Path, contents: &[u8]) -> Result<(), OutputError> {
         if !ordinary(target) {
             return Err(unsupported_path());
@@ -245,6 +382,71 @@ mod platform {
 
     fn reparse(entry: &Metadata) -> bool {
         entry.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+    }
+
+    #[cfg(all(test, feature = "windows-support-preview"))]
+    mod create_tests {
+        use super::{OutputError, create};
+        use std::{fs, io};
+
+        #[test]
+        fn first_report_keeps_exact_bytes_and_refuses_an_incumbent() {
+            let temporary = tempfile::tempdir().unwrap();
+            let target = temporary.path().join("report.json");
+            let contents = "{\"detail\":\"café\"}\n".as_bytes();
+            create(&target, contents).unwrap();
+            assert_eq!(fs::read(&target).unwrap(), contents);
+            assert!(
+                matches!(create(&target, b"successor"), Err(OutputError::Io(error))
+                if error.kind() == io::ErrorKind::AlreadyExists)
+            );
+            assert_eq!(fs::read(&target).unwrap(), contents);
+            assert_eq!(fs::read_dir(temporary.path()).unwrap().count(), 1);
+        }
+
+        #[test]
+        fn rename_from_owned_handle_refuses_an_existing_leaf() {
+            use super::{open_directory, rename_for_first_report};
+            use std::{ffi::OsStr, os::windows::fs::OpenOptionsExt};
+            use windows_sys::Win32::Foundation::GENERIC_WRITE;
+            use windows_sys::Win32::Storage::FileSystem::DELETE;
+
+            let temporary = tempfile::tempdir().unwrap();
+            let dir = temporary.path();
+            let existing = dir.join("report.json");
+            let staged = dir.join("staging.tmp");
+            fs::write(&existing, b"incumbent").unwrap();
+            let file = fs::OpenOptions::new()
+                .access_mode(GENERIC_WRITE | DELETE)
+                .write(true)
+                .create_new(true)
+                .open(&staged)
+                .unwrap();
+            let directory = open_directory(dir).unwrap();
+            assert!(rename_for_first_report(&file, &directory, OsStr::new("report.json")).is_err());
+            assert_eq!(fs::read(&existing).unwrap(), b"incumbent");
+            assert!(staged.exists());
+        }
+
+        #[test]
+        fn refuses_a_junction_parent_without_creating_its_target_file() {
+            let temporary = tempfile::tempdir().unwrap();
+            let ordinary = temporary.path().join("ordinary");
+            let linked = temporary.path().join("linked");
+            fs::create_dir(&ordinary).unwrap();
+            let output = std::process::Command::new("cmd.exe")
+                .args(["/d", "/c", "mklink", "/J"])
+                .arg(&linked)
+                .arg(&ordinary)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            let target = linked.join("report.json");
+            assert!(
+                matches!(create(&target, b"report"), Err(OutputError::Linked(path)) if path == linked)
+            );
+            assert_eq!(fs::read_dir(&ordinary).unwrap().count(), 0);
+        }
     }
 }
 

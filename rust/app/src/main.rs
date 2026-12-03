@@ -90,7 +90,10 @@ mod semantic_resume;
 mod semantic_slice;
 mod setup_native;
 mod status_budget;
-#[cfg(all(unix, feature = "native-only"))]
+#[cfg(all(
+    feature = "native-only",
+    any(unix, all(windows, feature = "windows-support-preview"))
+))]
 mod support_native;
 mod task_create;
 mod verify_clean;
@@ -235,7 +238,10 @@ fn main() {
         process::exit(code);
     }
 
-    #[cfg(all(unix, feature = "native-only"))]
+    #[cfg(all(
+        feature = "native-only",
+        any(unix, all(windows, feature = "windows-support-preview"))
+    ))]
     if let Some(code) = support_native::run(&args) {
         process::exit(code);
     }

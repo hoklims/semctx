@@ -333,3 +333,132 @@ pub fn read_bounded(
     }
     Ok(bytes)
 }
+
+#[cfg(feature = "windows-support-preview")]
+pub(crate) struct SupportRead {
+    root: std::path::PathBuf,
+    raw_root: Option<File>,
+    files: [Capture; 3],
+    context_packs: Option<Directory>,
+    config: Option<Vec<u8>>,
+    limit: u64,
+}
+
+#[cfg(feature = "windows-support-preview")]
+const SUPPORT_FILES: [&str; 3] = ["config.json", "semctx.db", "verification-state.json"];
+
+#[cfg(feature = "windows-support-preview")]
+impl SupportRead {
+    pub(crate) fn open(root: &Path, limit: u64) -> Result<Self, Refusal> {
+        use std::{fs::OpenOptions, os::windows::fs::OpenOptionsExt};
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+        };
+
+        let requested = root;
+        let root = std::path::absolute(root).map_err(|_| Refusal::Component)?;
+        let coordinates = RelativeRead::new(&root, &[".semctx"], "config.json")?;
+        let _volume = Directory::from_drive(coordinates.drive)?;
+        let raw_root = if requested == Path::new(".") {
+            let file = OpenOptions::new()
+                .read(true)
+                .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(requested)
+                .map_err(|_| Refusal::Unavailable)?;
+            require_kind(&file, &Kind::Directory)?;
+            Some(file)
+        } else if requested.is_absolute() {
+            None
+        } else {
+            return Err(Refusal::Component);
+        };
+        let [config, database, baseline] =
+            SUPPORT_FILES.map(|name| Capture::open(&RelativeRead::new(&root, &[".semctx"], name)?));
+        let files = [config?, database?, baseline?];
+        for file in &files {
+            file.identities()?;
+        }
+        let context_packs = Self::check_workspace(&root, raw_root.as_ref(), &files[0])?;
+        let config = files[0].bytes(limit)?;
+        let observed = Self {
+            root,
+            raw_root,
+            files,
+            context_packs,
+            config,
+            limit,
+        };
+        observed.revalidate()?;
+        Ok(observed)
+    }
+
+    pub(crate) fn root(&self) -> &Path {
+        &self.root
+    }
+
+    pub(crate) fn config(&self) -> Option<&[u8]> {
+        self.config.as_deref()
+    }
+
+    pub(crate) fn has_index(&self) -> bool {
+        self.config.is_some() && self.files[1].file.is_some()
+    }
+
+    pub(crate) fn has_baseline(&self) -> bool {
+        self.files[2].file.is_some()
+    }
+
+    pub(crate) fn revalidate(&self) -> Result<(), Refusal> {
+        for (index, (file, name)) in self.files.iter().zip(SUPPORT_FILES).enumerate() {
+            let after = Capture::open(&RelativeRead::new(&self.root, &[".semctx"], name)?)?;
+            if after.identities()? != file.identities()? {
+                return Err(Refusal::Changed);
+            }
+            if index == 0 {
+                let current_context =
+                    Self::check_workspace(&self.root, self.raw_root.as_ref(), &after)?;
+                let directory_id = |entry: &Option<Directory>| {
+                    entry
+                        .as_ref()
+                        .map(|directory| identity(&directory.0, false))
+                        .transpose()
+                };
+                if after.bytes(self.limit)? != self.config
+                    || directory_id(&current_context)? != directory_id(&self.context_packs)?
+                {
+                    return Err(Refusal::Changed);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn check_workspace(
+        root: &Path,
+        raw_root: Option<&File>,
+        capture: &Capture,
+    ) -> Result<Option<Directory>, Refusal> {
+        let path = RelativeRead::new(root, &[".semctx"], "config.json")?;
+        let opened_root = &capture.dirs.get(path.root.len()).ok_or(Refusal::Changed)?.0;
+        if let Some(raw_root) = raw_root
+            && identity(opened_root, false)? != identity(raw_root, false)?
+        {
+            return Err(Refusal::Changed);
+        }
+        let Some(workspace) = capture.dirs.get(path.root.len() + 1) else {
+            return Ok(None);
+        };
+        for leaf in ["semctx.db-wal", "semctx.db-shm", "semctx.db-journal"] {
+            if !matches!(workspace.open(leaf, Kind::Regular)?, Opened::Missing) {
+                return Err(Refusal::Unavailable);
+            }
+        }
+        for leaf in ["semantic", "working"] {
+            if workspace.directory(leaf)?.is_some() {
+                return Err(Refusal::NotOrdinary);
+            }
+        }
+        workspace.directory("context-packs")
+    }
+}

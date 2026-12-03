@@ -1,10 +1,16 @@
 use std::ffi::OsString;
+#[cfg(unix)]
 use std::fs::File;
-use std::io::{self, Read};
+use std::io;
+#[cfg(unix)]
+use std::io::Read;
+#[cfg(unix)]
 use std::os::fd::OwnedFd;
 use std::path::Path;
 
+#[cfg(unix)]
 use rustix::fs::{FileType, Mode, OFlags, fstat, openat};
+#[cfg(unix)]
 use rustix::io::Errno;
 use semctx_cli_args::parse_args;
 use semctx_config_projection::{ConfigProjection, project_config};
@@ -12,10 +18,14 @@ use semctx_index_snapshot::{ReadinessError, check_checkpointed_index_ready};
 use serde_json::{Value, json};
 
 use crate::{
-    anchored_local_read::{open_nofollow_directory_chain, same_node},
     control_explain_cli::{control_error, refuse},
     index_read, readiness, report_output,
 };
+
+#[cfg(windows)]
+use crate::anchored_local_read::windows::SupportRead;
+#[cfg(unix)]
+use crate::anchored_local_read::{open_nofollow_directory_chain, same_node};
 
 const ISO_MILLISECONDS: &[time::format_description::BorrowedFormatItem<'static>] = time::macros::format_description!(
     "[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond digits:3]Z"
@@ -54,10 +64,20 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     if !readiness::ordinary_path(root) {
         return None;
     }
-    let root = std::path::absolute(root).ok()?;
-    let anchors = open_nofollow_directory_chain(&root).ok()?;
-    let anchored_root = anchors.last()?;
-    let config_bytes = observe_config(anchored_root).ok()?;
+    #[cfg(unix)]
+    let (root, anchors) = {
+        let root = std::path::absolute(root).ok()?;
+        let anchors = open_nofollow_directory_chain(&root).ok()?;
+        (root, anchors)
+    };
+    #[cfg(unix)]
+    let config_bytes = observe_config(anchors.last()?).ok()?;
+    #[cfg(windows)]
+    let observation = SupportRead::open(root, MAX_CONFIG_BYTES).ok()?;
+    #[cfg(windows)]
+    let root = observation.root();
+    #[cfg(windows)]
+    let config_bytes = observation.config().map(<[u8]>::to_vec);
     let workspace = match config_bytes.as_deref() {
         None => section("unknown", &["WORKSPACE_NOT_INITIALIZED"]),
         Some(bytes) => {
@@ -81,30 +101,35 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
             }
         }
     };
-    let index = match check_checkpointed_index_ready(&root) {
-        Err(ReadinessError::ConfigNotFound | ReadinessError::RepoNotIndexed) => {
-            section("unknown", &["INDEX_ABSENT"])
-        }
-        Err(error) if error.index_health_is_unavailable(&root) => {
-            section("unknown", &["HEALTH_CHECK_UNAVAILABLE"])
-        }
-        Ok(()) => project_index(&index_read::mcp_index_health(&root)?)?,
-        Err(_) => return None,
+    #[cfg(unix)]
+    let index = observe_index(&root, true)?;
+    #[cfg(windows)]
+    let index = if observation.has_index() {
+        observe_index(root, observation.has_baseline())?
+    } else {
+        section("unknown", &["INDEX_ABSENT"])
     };
-    let current_anchors = open_nofollow_directory_chain(&root).ok()?;
-    if !same_node(
-        &fstat(anchored_root).ok()?,
-        &fstat(current_anchors.last()?).ok()?,
-    ) || observe_config(anchored_root).ok()? != config_bytes
+    #[cfg(unix)]
     {
-        return None;
+        let current_anchors = open_nofollow_directory_chain(&root).ok()?;
+        let anchored = anchors.last()?;
+        if !same_node(
+            &fstat(anchored).ok()?,
+            &fstat(current_anchors.last()?).ok()?,
+        ) || observe_config(anchored).ok()? != config_bytes
+        {
+            return None;
+        }
     }
+    #[cfg(windows)]
+    observation.revalidate().ok()?;
     let observed = time::OffsetDateTime::now_utc()
         .format(ISO_MILLISECONDS)
         .ok()?;
     let platform = match std::env::consts::OS {
         "macos" => "darwin",
         "linux" => "linux",
+        "windows" if cfg!(target_arch = "x86_64") => "win32",
         _ => return None,
     };
     let arch = match std::env::consts::ARCH {
@@ -168,6 +193,20 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     Some(0)
 }
 
+fn observe_index(root: &Path, can_assess: bool) -> Option<Value> {
+    match check_checkpointed_index_ready(root) {
+        Err(ReadinessError::ConfigNotFound | ReadinessError::RepoNotIndexed) => {
+            Some(section("unknown", &["INDEX_ABSENT"]))
+        }
+        Err(error) if error.index_health_is_unavailable(root) => {
+            Some(section("unknown", &["HEALTH_CHECK_UNAVAILABLE"]))
+        }
+        Ok(()) if can_assess => project_index(&index_read::mcp_index_health(root)?),
+        _ => None,
+    }
+}
+
+#[cfg(unix)]
 fn observe_config(root: &OwnedFd) -> io::Result<Option<Vec<u8>>> {
     let workspace = match openat(
         root,
