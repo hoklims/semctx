@@ -35,12 +35,20 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     if parsed.positionals() != ["index"] || !parsed.flag_bool("legacy-typescript-index-preview") {
         return None;
     }
+    let record = cfg!(all(
+        windows,
+        feature = "legacy-typescript-windows-verify-preview"
+    )) && parsed.flag_bool("legacy-typescript-record-preview")
+        && parsed.flag_bool("record");
     let valid_options = parsed.flag_bool("json")
         && parsed.duplicate_flags().is_empty()
-        && parsed
-            .flags()
-            .iter()
-            .all(|(name, _)| matches!(*name, "json" | "root" | "legacy-typescript-index-preview"));
+        && parsed.flags().iter().all(|(name, value)| match *name {
+            "json" | "root" | "legacy-typescript-index-preview" => true,
+            "record" | "legacy-typescript-record-preview" => {
+                record && *value == semctx_cli_args::FlagValue::Present
+            }
+            _ => false,
+        });
     if !valid_options {
         return Some(refuse("requires a plain first index with --json"));
     }
@@ -76,11 +84,15 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     #[cfg(unix)]
     let result = publish(&anchor, anchor.root_path(), requested_root);
     #[cfg(windows)]
-    let result = publish(&anchor, configuration.path());
+    let result = publish(&anchor, configuration.path(), record);
     match result {
-        Ok(PublicationOutcome::Indexed(report)) => {
+        Ok(PublicationOutcome::Indexed(report, exit)) => {
             println!("{report}");
-            Some(0)
+            Some(exit)
+        }
+        #[cfg(all(windows, feature = "legacy-typescript-windows-verify-preview"))]
+        Ok(PublicationOutcome::Rebuilt(message)) => {
+            Some(super::index_record::Outcome::Rebuilt(message).write())
         }
         #[cfg(unix)]
         Ok(PublicationOutcome::TruncatedConfig(details)) => {
@@ -98,29 +110,43 @@ fn refuse(message: &str) -> i32 {
 }
 
 enum PublicationOutcome {
-    Indexed(String),
+    Indexed(String, i32),
+    #[cfg(all(windows, feature = "legacy-typescript-windows-verify-preview"))]
+    Rebuilt(String),
     #[cfg(unix)]
     TruncatedConfig(String),
 }
 
-fn layout(root: &Path, staging: Option<&Path>) -> Result<(), Box<dyn Error>> {
+fn layout(root: &Path, staging: Option<&Path>, indexed: bool) -> Result<(), Box<dyn Error>> {
     let workspace = root.join(".semctx");
     if !fs::symlink_metadata(&workspace)?.is_dir() {
         return Err("unsupported workspace".into());
     }
     let mut config = false;
+    let mut database = false;
     for entry in fs::read_dir(workspace)? {
         let entry = entry?;
         if staging.is_some_and(|path| path.file_name() == Some(&entry.file_name())) {
             continue;
         }
-        if entry.file_name() != "config.json" || !entry.file_type()?.is_file() {
+        let name = entry.file_name();
+        if entry.file_type()?.is_file() && name == "config.json" {
+            config = true;
+        } else if indexed && entry.file_type()?.is_file() && name == "semctx.db" {
+            database = true;
+        } else if indexed {
+            return Err(
+                "recording requires .semctx/config.json and its checkpointed database alone".into(),
+            );
+        } else {
             return Err("first index requires .semctx/config.json alone".into());
         }
-        config = true;
     }
     if !config {
         return Err("missing config.json".into());
+    }
+    if indexed && !database {
+        return Err("missing semctx.db".into());
     }
     Ok(())
 }
@@ -170,8 +196,9 @@ fn publish(
     anchor: &FirstIndexWorkspace,
     root: &Path,
     #[cfg(unix)] requested_root: Option<&Path>,
+    #[cfg(windows)] _record: bool,
 ) -> Result<PublicationOutcome, Box<dyn Error>> {
-    layout(root, None)?;
+    layout(root, None, false)?;
     #[cfg(unix)]
     if is_single_opening_brace(anchor)? {
         let config_path = diagnostic_config_path(requested_root.unwrap_or(root));
@@ -191,16 +218,124 @@ fn publish(
     let prepared = prepare(root, &observed.0, &at, &version, head, &before.1)?;
     let report = super::index_record::index_payload(&prepared, json!(1))?;
     let output = serde_json::to_string_pretty(&report)?;
-    let mut rows = prepared.rows;
-    rows["metadata"] = serde_json::to_value(prepared.metadata)?;
+    let mut rows = prepared.rows.clone();
+    rows["metadata"] = serde_json::to_value(&prepared.metadata)?;
     let snapshot: IndexSnapshot = serde_json::from_value(rows)?;
     anchor.publish_first_if(&snapshot, |staging| {
         if capture_clean_git(root)? != before || observe_rows(root, &at)? != observed {
             return Err("TypeScript analysis inputs changed before first publication".into());
         }
-        layout(root, Some(staging))
+        layout(root, Some(staging), false)
     })?;
-    Ok(PublicationOutcome::Indexed(output))
+    #[cfg(all(windows, feature = "legacy-typescript-windows-verify-preview"))]
+    if _record {
+        return Ok(
+            match record(&snapshot, root, &before, observed.1, &at, report) {
+                Ok((output, exit)) => PublicationOutcome::Indexed(output, exit),
+                Err(error) => PublicationOutcome::Rebuilt(error.to_string()),
+            },
+        );
+    }
+    Ok(PublicationOutcome::Indexed(output, 0))
+}
+
+#[cfg(all(windows, feature = "legacy-typescript-windows-verify-preview"))]
+fn record(
+    snapshot: &IndexSnapshot,
+    root: &Path,
+    before: &(Value, Vec<u8>),
+    source: [u8; 32],
+    at: &str,
+    mut report: Value,
+) -> Result<(String, i32), Box<dyn Error>> {
+    use semctx_legacy_ts_observe::{
+        WindowsStatusRoot,
+        observation::{source_digest, verified_config},
+    };
+
+    let git = capture_clean_git(root)?;
+    if &git != before {
+        return Err("the rebuilt index inputs changed during recovery verification".into());
+    }
+    let anchor = WindowsStatusRoot::open(root)?;
+    if !anchor.has_database() {
+        return Err("the rebuilt index is no longer available".into());
+    }
+    let root = anchor.path();
+    layout(root, None, true)?;
+    if source_digest(root, at)? != source {
+        return Err("the rebuilt index inputs changed during recovery verification".into());
+    }
+    let mut metadata = snapshot.metadata.clone();
+    metadata.extend([
+        ("schema_version".to_owned(), SCHEMA_VERSION.to_owned()),
+        (
+            "node_count".to_owned(),
+            snapshot.graph.nodes.len().to_string(),
+        ),
+        (
+            "edge_count".to_owned(),
+            snapshot.graph.edges.len().to_string(),
+        ),
+    ]);
+    let graph_hash = report["freshnessSeal"]["repositoryGraphHash"]
+        .as_str()
+        .ok_or("missing rebuilt graph binding")?
+        .to_owned();
+    let rows = persisted_record_rows(root, &metadata, &graph_hash)?;
+    let config = verified_config(root)?;
+    let verification = semctx_verify_diff::compute_legacy_diff(&[], &rows, &config, &[])?.report;
+    let exit = match verification["verdict"].as_str() {
+        Some("PASS" | "WARN") => 0,
+        Some("BLOCK") => 3,
+        _ => return Err("invalid verification verdict".into()),
+    };
+    let input = json!({
+        "before": before.0, "after": git.0,
+        "analyzedSourceHash": git.0["analyzedSourceHash"],
+        "verdict": verification["verdict"], "recordedAt": at,
+    });
+    report["verification"] = json!({ "recorded": true, "report": verification });
+    let output = serde_json::to_string_pretty(&report)?;
+    semctx_verification_state_native::publish_first_if(root, &input.to_string(), |staging| {
+        let validate = || -> Result<(), Box<dyn Error>> {
+            if capture_clean_git(root)? != git || source_digest(root, at)? != source {
+                return Err("the rebuilt index inputs changed during recovery verification".into());
+            }
+            layout(root, Some(staging), true)?;
+            if persisted_record_rows(root, &metadata, &graph_hash)? != rows
+                || verified_config(root)? != config
+            {
+                return Err("the analyzed index changed during recovery verification".into());
+            }
+            layout(root, Some(staging), true)
+        };
+        validate().map_err(|error| std::io::Error::other(error.to_string()))
+    })?;
+    Ok((output, exit))
+}
+
+#[cfg(all(windows, feature = "legacy-typescript-windows-verify-preview"))]
+fn persisted_record_rows(
+    root: &Path,
+    expected_metadata: &std::collections::BTreeMap<String, String>,
+    expected_graph_hash: &str,
+) -> Result<Value, Box<dyn Error>> {
+    let generation = semctx_index_write::capture_index_generation(&root.join(".semctx/semctx.db"))?;
+    if generation.metadata() != expected_metadata {
+        return Err("the rebuilt index metadata differs from the published generation".into());
+    }
+    let raw = generation.raw_repository_rows()?;
+    let rows = semctx_index_snapshot::decode_index_fact_rows(
+        raw.nodes,
+        raw.edges,
+        raw.evidence,
+        raw.claims,
+    )?;
+    if semctx_index_publication::repository_facts_hash(&rows)? != expected_graph_hash {
+        return Err("the rebuilt index facts differ from the published generation".into());
+    }
+    Ok(rows)
 }
 
 fn capture_clean_git(root: &Path) -> Result<(Value, Vec<u8>), Box<dyn Error>> {

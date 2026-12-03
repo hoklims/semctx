@@ -10,12 +10,21 @@ const FILE_SHARE_READ: u32 = 0x0000_0001;
 const FILE_SHARE_WRITE: u32 = 0x0000_0002;
 
 pub fn publish_first(root: &Path, input: &str) -> io::Result<()> {
+    publish_first_if(root, input, |_| Ok(()))
+}
+
+pub fn publish_first_if(
+    root: &Path,
+    input: &str,
+    validate: impl FnOnce(&Path) -> io::Result<()>,
+) -> io::Result<()> {
     let bytes = super::verification_state_bytes(input)?;
     let (workspace, _directories) = open_workspace(root)?;
     let mut temporary = tempfile::Builder::new()
         .prefix(".verification-state-")
         .tempfile_in(&workspace)?;
     temporary.write_all(&bytes)?;
+    validate(temporary.path())?;
     temporary
         .persist_noclobber(workspace.join("verification-state.json"))
         .map(|_| ())

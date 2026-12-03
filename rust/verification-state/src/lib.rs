@@ -16,7 +16,7 @@ pub use replace::{PriorBaseline, capture_baseline, replace_baseline};
 #[cfg(windows)]
 mod windows_publication;
 #[cfg(windows)]
-pub use windows_publication::publish_first;
+pub use windows_publication::{publish_first, publish_first_if};
 
 #[cfg(windows)]
 mod windows_replace;

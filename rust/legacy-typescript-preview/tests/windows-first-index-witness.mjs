@@ -6,9 +6,10 @@ import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpa
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
-const [binaryArg, configArg, verifyArg, priorArg, ...extra] = process.argv.slice(2);
+const [binaryArg, configArg, verifyArg, priorArg, recordArg, ...extra] = process.argv.slice(2);
 assert(binaryArg && configArg && extra.length === 0 && (verifyArg === undefined || verifyArg === "--verify"));
 assert(priorArg === undefined || priorArg === "--prior");
+assert(recordArg === undefined || (recordArg === "--record-first" && priorArg === "--prior" && verifyArg === "--verify"));
 assert.equal(process.platform, "win32");
 assert.equal(process.arch, "x64");
 assert.equal(version, "1.4.3");
@@ -70,8 +71,8 @@ try {
   invokeGit("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-qm", "fixture");
 
   const firstFlags = ["index", "--legacy-typescript-index-preview", "--json"];
-  const output = (exe, flags, cwd = root) => {
-    const result = spawnSync([exe, ...flags], { cwd, env, timeout: 30_000 });
+  const output = (exe, flags, cwd = root, runEnv = env) => {
+    const result = spawnSync([exe, ...flags], { cwd, env: runEnv, timeout: 45_000 });
     return { code: result.exitCode, out: result.stdout.toString(), err: result.stderr.toString() };
   };
   const verifyFlags = ["verify", "diff", "--format", "json", "--legacy-typescript-index-preview"];
@@ -219,8 +220,114 @@ try {
     refuse(verifyFlags);
     writeFileSync(cleanSource, fixtures.get("src/math.ts"));
   }
-  assert.equal(output(process.execPath, [cli, "index", "--record", "--json"]).code, 0);
   const baseline = join(workspace, "verification-state.json");
+  if (recordArg) renameSync(database, join(temp, "unrecorded.db"));
+  const referenceRecord = output(process.execPath, [cli, "index", "--record", "--json"]);
+  assert.equal(referenceRecord.code, 0, referenceRecord.err);
+  if (recordArg) {
+    const historic = { database: join(temp, "bun-record.db"), baseline: join(temp, "bun-record.json") };
+    const expectedRecord = JSON.parse(referenceRecord.out);
+    const expectedStatus = output(process.execPath, [cli, "status", "--json"]);
+    assert.equal(expectedStatus.code, 0, expectedStatus.err);
+    renameSync(database, historic.database);
+    renameSync(baseline, historic.baseline);
+    assert.deepEqual(readdirSync(workspace).sort(), ["config.json"]);
+    const recordFlags = [...firstFlags, "--record", "--legacy-typescript-record-preview"];
+    const before = files(snapshot(root));
+    const actual = output(binary, recordFlags);
+    assert.equal(actual.code, referenceRecord.code, actual.err);
+    assert.equal(actual.err, referenceRecord.err);
+    const recorded = JSON.parse(actual.out);
+    assert.deepEqual(recorded.verification, expectedRecord.verification);
+    assert.equal(recorded.verification.report.verdict, "PASS");
+    assert.deepEqual(recorded.verification.report.unknowns, ["No changes detected in the diff."]);
+    assert(Date.parse(recorded.freshnessSeal.indexedAt) >= Date.parse(expectedRecord.freshnessSeal.indexedAt));
+    const normalizeRecord = raw => clockFields.reduce(
+      (text, key) => text.replaceAll(recorded.freshnessSeal[key], expectedRecord.freshnessSeal[key]), raw,
+    );
+    assert.equal(normalizeRecord(actual.out), referenceRecord.out);
+    const recordedDb = inspect(database);
+    const referenceDb = inspect(historic.database);
+    assert.deepEqual(recordedDb.rows, referenceDb.rows);
+    assert.equal(Object.keys(recordedDb.meta).length, 10);
+    assert.deepEqual(
+      Object.fromEntries(Object.entries(recordedDb.meta).map(([key, value]) => [key, normalizeRecord(value)])),
+      referenceDb.meta,
+    );
+    const recordedBaseline = readFileSync(baseline, "utf8");
+    assert.equal(JSON.parse(recordedBaseline).recordedAt, recorded.freshnessSeal.indexedAt);
+    assert.equal(normalizeRecord(recordedBaseline), readFileSync(historic.baseline, "utf8"));
+    assert.deepEqual(readdirSync(workspace).sort(), ["config.json", "semctx.db", "verification-state.json"]);
+    assert.deepEqual(files(snapshot(root)).filter(row => ![
+      ".semctx/semctx.db", ".semctx/verification-state.json",
+    ].includes(row[0].replaceAll("\\", "/"))), before);
+    const after = snapshot(root);
+    const read = output(binary, priorFlags);
+    assert.equal(read.code, expectedStatus.code, read.err);
+    assert.equal(read.err, expectedStatus.err);
+    assert.equal(normalizeRecord(read.out), expectedStatus.out);
+    assert.deepEqual(snapshot(root), after);
+    refuse(recordFlags);
+    renameSync(database, join(temp, "rust-record.db"));
+    refuse(recordFlags);
+    renameSync(baseline, join(temp, "rust-record.json"));
+    const shimDir = join(temp, "late Git source edit");
+    mkdirSync(shimDir);
+    const shim = join(shimDir, "git.exe");
+    const rustc = which("rustc");
+    assert(rustc);
+    const compile = spawnSync([rustc, "--edition=2024", "-o", shim, join(import.meta.dir, "windows-record-git-shim.rs")], {
+      timeout: 60_000,
+    });
+    assert.equal(compile.exitCode, 0, compile.stderr.toString());
+    const updater = join(temp, "mutate-test-metadata.mjs");
+    writeFileSync(updater, [
+      'import { Database } from "bun:sqlite";',
+      'const [path, key] = process.argv.slice(2);',
+      'const database = new Database(path, { readwrite: true, create: false });',
+      'try { database.query("UPDATE meta SET value = ? WHERE key = ?").run("mutated by test", key); }',
+      'finally { database.close(); }',
+    ].join("\n"));
+    const partial = (mode, expectedCause, workspaceNames = ["config.json", "semctx.db"]) => {
+      const marker = join(temp, `record-interference-${mode}`);
+      const result = output(binary, recordFlags, root, {
+        ...env,
+        PATH: shimDir,
+        SEMC_TS_SHIM_GIT: git,
+        SEMC_TS_SHIM_SOURCE: cleanSource,
+        SEMC_TS_SHIM_MARKER: marker,
+        SEMC_TS_SHIM_MODE: mode,
+        SEMC_TS_SHIM_BUN: process.execPath,
+        SEMC_TS_SHIM_UPDATER: updater,
+      });
+      assert(readdirSync(temp).includes(`record-interference-${mode}`), JSON.stringify(result));
+      assert.equal(readFileSync(marker, "utf8"), "ran");
+      assert.equal(result.code, 1, result.err);
+      assert.match(result.err, /index rebuilt but evidence was not recorded/u);
+      const details = JSON.parse(result.out);
+      assert.equal(details.indexRebuilt, true);
+      assert.equal(details.evidenceRecorded, false);
+      assert.match(details.cause, expectedCause);
+      assert.deepEqual(readdirSync(workspace).sort(), workspaceNames);
+    };
+    partial("source", /tracked content differs|inputs changed/u);
+    assert.equal(readFileSync(cleanSource, "utf8"), "export function total(): number { return 73; }\n");
+    writeFileSync(cleanSource, fixtures.get("src/math.ts"));
+    rmSync(database);
+    for (const key of ["indexed_at", "edge_count"]) {
+      partial(key, /rebuilt index metadata differs/u);
+      assert.equal(inspect(database).meta[key], "mutated by test");
+      rmSync(database);
+    }
+    partial("wal", /checkpointed database alone/u, ["config.json", "semctx.db", "semctx.db-wal"]);
+    assert.equal(readFileSync(join(workspace, "semctx.db-wal"), "utf8"), "racing WAL");
+    rmSync(join(workspace, "semctx.db-wal"));
+    rmSync(database);
+    renameSync(historic.database, database);
+    renameSync(historic.baseline, baseline);
+    console.log("Windows x64 TypeScript v1 first Rust --record: exact Bun report, SQLite rows, ten metadata and v3 with generation clock normalized, exact prior reader and no extra file writes");
+    console.log("Windows x64 TypeScript v1 interrupted recording: source drift, altered indexed_at and edge_count, and WAL leave the index in place and no v3");
+  }
   const baselineBytes = readFileSync(baseline, "utf8");
   const state = JSON.parse(baselineBytes);
   assert.equal(state.version, 3);
@@ -230,13 +337,12 @@ try {
     console.log("Windows x64 TypeScript v1: exact Bun clean verify diff JSON over first Rust index, without writes; junction, sidecar, dirty-source, range, record and genuine v3 refusals");
   }
   if (priorArg) {
-    const writtenPrior = snapshot(root);
     const expectedPrior = output(process.execPath, [cli, "status", "--json"]);
+    const writtenPrior = snapshot(root);
     assert.equal(expectedPrior.code, 0, expectedPrior.err);
     const report = JSON.parse(expectedPrior.out);
     assert.equal(report.verdict, "FRESH");
     assert.equal(report.freshnessSeal.indexedAt, state.recordedAt);
-    assert.deepEqual(snapshot(root), writtenPrior);
     refuseJunctions(priorFlags);
     assert.deepEqual(output(binary, priorFlags), expectedPrior);
     assert.deepEqual(output(binary, [...priorFlags, "--root", root], temp), expectedPrior);

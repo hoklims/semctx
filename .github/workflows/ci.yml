@@ -676,7 +676,7 @@ jobs:
           export SEMCTX_LEGACY_TS_BUILD_INPUT="$(cygpath -aw "$input")"
           cargo build --locked --release --manifest-path rust/app/Cargo.toml --bin semctx --features native-only,legacy-typescript-windows-status-preview --target x86_64-pc-windows-msvc --target-dir "$witness_target"
           bun rust/legacy-typescript-preview/tests/windows-capture-witness.mjs "$examples/windows-capture-witness.exe" "$input/typescript.js" "rust/app-cases/status-configured-but-unindexed.in/fixture-repo/.semctx/config.json" "$examples/windows-observation-witness.exe" "$witness_target/x86_64-pc-windows-msvc/release/semctx.exe"
-      - name: Compare opt-in TypeScript v1 first index, diff and prior with Bun
+      - name: Compare opt-in TypeScript v1 first index, recording, diff and prior with Bun
         if: ${{ !cancelled() && matrix.preview == 'legacy-typescript' }}
         run: |
           set -euo pipefail
@@ -685,7 +685,7 @@ jobs:
           witness_target="$RUNNER_TEMP/semctx-windows-typescript-observation-target"
           export SEMCTX_LEGACY_TS_BUILD_INPUT="$(cygpath -aw "$input")"
           cargo build --locked --release --manifest-path rust/app/Cargo.toml --bin semctx --features native-only,legacy-typescript-windows-first-preview,legacy-typescript-windows-verify-preview --target x86_64-pc-windows-msvc --target-dir "$witness_target"
-          bun rust/legacy-typescript-preview/tests/windows-first-index-witness.mjs "$witness_target/x86_64-pc-windows-msvc/release/semctx.exe" "rust/app-cases/status-configured-but-unindexed.in/fixture-repo/.semctx/config.json" --verify --prior
+          bun rust/legacy-typescript-preview/tests/windows-first-index-witness.mjs "$witness_target/x86_64-pc-windows-msvc/release/semctx.exe" "rust/app-cases/status-configured-but-unindexed.in/fixture-repo/.semctx/config.json" --verify --prior --record-first
       - name: Compare plugin status and install dry-run JSON for absent hosts with Bun
         if: matrix.preview == 'plugin-status'
         run: cargo test --locked --manifest-path rust/app/Cargo.toml --features native-only --test plugin_status_windows_cli --test install_preview_windows_cli
