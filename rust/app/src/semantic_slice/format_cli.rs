@@ -114,14 +114,19 @@ pub(super) fn canonical_source(mut blocks: Vec<(bool, Value)>) -> String {
     });
     let text = blocks
         .iter()
-        .map(canonical_block)
+        .map(|(change, block)| canonical_block(*change, block))
         .collect::<Vec<_>>()
         .join("\n\n");
     format!("{text}\n")
 }
 
-fn canonical_block((change, block): &(bool, Value)) -> String {
-    let kind = if *change {
+#[cfg(all(unix, feature = "unix-change-update-proof"))]
+pub(super) fn canonical_change_source(contract: &Value) -> String {
+    format!("{}\n", canonical_block(true, contract))
+}
+
+fn canonical_block(change: bool, block: &Value) -> String {
+    let kind = if change {
         "change"
     } else {
         string(block, "kind")
@@ -131,7 +136,7 @@ fn canonical_block((change, block): &(bool, Value)) -> String {
         format!("  statement: {}", string(block, "statement")),
         format!(
             "  status: {}",
-            string(block, if *change { "lifecycle" } else { "status" })
+            string(block, if change { "lifecycle" } else { "status" })
         ),
         format!("  provenance: {}", string(block, "provenance")),
     ];
@@ -139,7 +144,7 @@ fn canonical_block((change, block): &(bool, Value)) -> String {
         items.sort_by(|left, right| compare_semantic_text(left, right));
         lines.extend(items.into_iter().map(|item| format!("  {key}: {item}")));
     };
-    if *change {
+    if change {
         for (field, key) in [
             ("serves", "serves"),
             ("preserves", "preserves"),

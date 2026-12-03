@@ -1,0 +1,383 @@
+mod model;
+
+use std::ffi::OsString;
+use std::fs::File;
+use std::io::{self, Read};
+use std::path::{Path, PathBuf};
+
+use rustix::fd::OwnedFd;
+use rustix::fs::{AtFlags, FileType, Mode, OFlags, Stat, fstat, openat, statat};
+use rustix::io::Errno;
+use semctx_cli_args::parse_args;
+use serde_json::{Value, json};
+
+use super::{ObservedModel, change_inspect::change_id, parse_document};
+use crate::anchored_local_read::{open_nofollow_directory_chain, same_node, same_snapshot};
+use crate::{context_artifacts::replace_if, control_explain_cli::control_error, readiness};
+use model::{Input, Patch, Refusal};
+
+const CHANGES: &str = ".semctx/semantic/changes";
+const WORKING: &str = ".semctx/working";
+const ACTIVE: &str = "active-change.sem";
+
+pub(crate) fn run(args: &[OsString]) -> Option<i32> {
+    let utf8 = args
+        .iter()
+        .map(|arg| arg.to_str())
+        .collect::<Option<Vec<_>>>()?;
+    let args = parse_args(&utf8);
+    let ["change", "update", raw] = args.positionals() else {
+        return None;
+    };
+    if !args.flag_bool("json")
+        || !args.duplicate_flags().is_empty()
+        || args.flags().iter().any(|(key, _)| {
+            !matches!(
+                *key,
+                "json"
+                    | "root"
+                    | "statement"
+                    | "status"
+                    | "serves"
+                    | "preserves"
+                    | "requires"
+                    | "unknown"
+                    | "resolve-unknown"
+                    | "link"
+                    | "tag"
+                    | "provenance"
+            )
+        })
+    {
+        return None;
+    }
+    let id = change_id(raw)??;
+    let root = match args.flag_string("root") {
+        Some(root) if !root.is_empty() && !root.starts_with('-') => PathBuf::from(root),
+        None if args.flags().iter().all(|(name, _)| *name != "root") => {
+            std::env::current_dir().ok()?
+        }
+        _ => return None,
+    };
+    if !readiness::ordinary_path(&root) {
+        return None;
+    }
+    let root = semctx_index_publication::canonical_repository_path(&root).ok()?;
+    let list = |key| {
+        args.flag_string(key)
+            .into_iter()
+            .flat_map(|value| value.split(','))
+            .map(model::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+            .collect()
+    };
+    let patch = Patch {
+        statement: args.flag_string("statement").map(str::to_owned),
+        lifecycle: args.flag_string("status").map(str::to_owned),
+        add_serves: list("serves"),
+        add_preserves: list("preserves"),
+        add_requires: list("requires"),
+        add_unknowns: list("unknown"),
+        resolve_unknowns: list("resolve-unknown"),
+        add_links: list("link"),
+        add_tags: list("tag"),
+    };
+    match update(&root, &id, patch, || ())? {
+        Ok(report) => {
+            println!("{report:#}");
+            Some(0)
+        }
+        Err(error) => Some(control_error(
+            error.code,
+            &error.message,
+            error.details.as_ref(),
+            1,
+        )),
+    }
+}
+
+#[derive(Debug)]
+struct Failure {
+    code: &'static str,
+    message: String,
+    details: Option<Value>,
+}
+
+impl Failure {
+    fn publication() -> Self {
+        Self {
+            code: "IO_ERROR",
+            message: "change contract could not be published".to_owned(),
+            details: None,
+        }
+    }
+
+    fn from_model(error: Refusal) -> Option<Self> {
+        let (message, details) = match error {
+            Refusal::InvalidLifecycle(lifecycle) => (format!("--status must be a change lifecycle (draft|active|verified|partial|blocked|stale|superseded), got \"{lifecycle}\""), None),
+            Refusal::MissingChange(id) => (format!("no change contract \"{id}\""), None),
+            Refusal::VerifiedLifecycle => ("verified is proof-derived; use 'semctx change close' or use semctx_change_close after composed verification passes".into(), None),
+            Refusal::UnknownProof(id) => (format!("cannot resolve unknown \"{id}\" without a proved_by relation to proved evidence"), Some(json!({"unknownId":id}))),
+            Refusal::UnsupportedModel => return None,
+        };
+        Some(Self {
+            code: "INVALID_TASK_INPUT",
+            message,
+            details,
+        })
+    }
+}
+
+fn update(
+    root: &Path,
+    id: &str,
+    patch: Patch,
+    after_versioned: impl FnOnce(),
+) -> Option<Result<Value, Failure>> {
+    let observed = ObservedModel::read(root).ok()?;
+    let prepared = match model::prepare(Input {
+        id,
+        patch,
+        change: observed.model.changes.get(id).cloned(),
+        nodes: &observed.model.nodes,
+    }) {
+        Ok(prepared) => prepared,
+        Err(error) => return Some(Err(Failure::from_model(error)?)),
+    };
+    let filename = format!("{id}.sem");
+    let path = root.join(CHANGES);
+    let anchor = open_nofollow_directory_chain(&path).ok()?;
+    let directory = anchor.last()?;
+    let workspace = &anchor[..anchor.len().checked_sub(2)?];
+    let existing = ordinary_entry(directory, &filename).ok()?;
+    let relative = format!("{CHANGES}/{filename}");
+    if let Some((_, source)) = observed
+        .inputs
+        .versioned
+        .iter()
+        .find(|(file, _)| file == &relative)
+    {
+        let declarations = parse_document(&relative, source)?;
+        let [(true, contract)] = declarations.as_slice() else {
+            return None;
+        };
+        if contract["id"] != id || existing.is_none() {
+            return None;
+        }
+    } else if existing.is_some() || !observed.inputs.versioned.is_empty() {
+        return None;
+    }
+    if !observed.still_matches(root) {
+        return None;
+    }
+    if replace_if(
+        directory,
+        &path,
+        &filename,
+        prepared.source.as_bytes(),
+        || {
+            current_directory(&path, &anchor)?;
+            current_entry(directory, &filename, existing.as_ref())
+        },
+    )
+    .is_err()
+    {
+        return Some(Err(Failure::publication()));
+    }
+
+    after_versioned();
+    Some(
+        update_active(root, workspace, id, &prepared.source)
+            .map(|()| json!({"updated":id,"contract":prepared.contract})),
+    )
+}
+
+fn update_active(
+    root: &Path,
+    workspace: &[OwnedFd],
+    id: &str,
+    source: &str,
+) -> Result<(), Failure> {
+    current_directory(&root.join(".semctx"), workspace).map_err(|_| Failure::publication())?;
+    let path = root.join(WORKING);
+    let anchor = match open_nofollow_directory_chain(&path) {
+        Ok(anchor) => anchor,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(_) => return Err(Failure::publication()),
+    };
+    let directory = anchor.last().ok_or_else(Failure::publication)?;
+    let named = match statat(directory, ACTIVE, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(named) => named,
+        Err(Errno::NOENT) => return Ok(()),
+        Err(_) => return Err(Failure::publication()),
+    };
+    match FileType::from_raw_mode(named.st_mode) {
+        FileType::RegularFile if named.st_nlink == 1 => (),
+        FileType::Symlink => {
+            return Err(Failure {
+                code: "CONFIG_INVALID",
+                message: "semantic model symlinks are unsupported".to_owned(),
+                details: Some(json!({"path":path.join(ACTIVE)})),
+            });
+        }
+        FileType::RegularFile => return Err(Failure::publication()),
+        _ => {
+            return Err(Failure {
+                code: "CONFIG_INVALID",
+                message: "semantic model entry must be a file".to_owned(),
+                details: Some(json!({"path":path.join(ACTIVE),"expected":"file"})),
+            });
+        }
+    }
+    let descriptor = openat(
+        directory,
+        ACTIVE,
+        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK,
+        Mode::empty(),
+    )
+    .map_err(|_| Failure::publication())?;
+    let status = fstat(&descriptor).map_err(|_| Failure::publication())?;
+    if !same_snapshot(&named, &status) {
+        return Err(Failure::publication());
+    }
+    let mut file = File::from(descriptor);
+    let mut text = String::new();
+    (&mut file)
+        .take(1024 * 1024 + 1)
+        .read_to_string(&mut text)
+        .map_err(|_| Failure::publication())?;
+    if text.len() > 1024 * 1024 {
+        return Err(Failure::publication());
+    }
+    let declarations =
+        parse_document("working/active-change.sem", &text).ok_or_else(Failure::publication)?;
+    let [(true, pointer)] = declarations.as_slice() else {
+        return Err(Failure::publication());
+    };
+    if pointer["id"] != id {
+        return Ok(());
+    }
+    replace_if(directory, &path, ACTIVE, source.as_bytes(), || {
+        current_directory(&root.join(".semctx"), workspace)?;
+        current_directory(&path, &anchor)?;
+        current_entry(directory, ACTIVE, Some(&named))
+    })
+    .map_err(|_| Failure::publication())
+}
+
+fn ordinary_entry(directory: &OwnedFd, name: &str) -> io::Result<Option<Stat>> {
+    match statat(directory, name, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(stat)
+            if FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile
+                && stat.st_nlink == 1 =>
+        {
+            Ok(Some(stat))
+        }
+        Err(Errno::NOENT) => Ok(None),
+        _ => Err(io::Error::other("expected an ordinary change contract")),
+    }
+}
+
+fn current_entry(directory: &OwnedFd, name: &str, expected: Option<&Stat>) -> io::Result<()> {
+    let current = ordinary_entry(directory, name)?;
+    match (expected, current) {
+        (Some(expected), Some(current)) if same_node(expected, &current) => Ok(()),
+        (None, None) => Ok(()),
+        _ => Err(io::Error::other(
+            "change publication entry identity changed",
+        )),
+    }
+}
+
+fn current_directory(path: &Path, expected: &[OwnedFd]) -> io::Result<()> {
+    let current = open_nofollow_directory_chain(path)?;
+    if current.len() == expected.len()
+        && expected.iter().zip(&current).all(|(left, right)| {
+            fstat(left)
+                .and_then(|left| fstat(right).map(|right| same_node(&left, &right)))
+                .unwrap_or(false)
+        })
+    {
+        return Ok(());
+    }
+    Err(io::Error::other(
+        "change publication directory identity changed",
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn versioned_publication_precedes_active_pointer_reread() {
+        for (scenario, receipt) in [
+            ("other", include_str!("change_update/fixtures/other.json")),
+            (
+                "disappear",
+                include_str!("change_update/fixtures/disappear.json"),
+            ),
+            (
+                "invalid",
+                include_str!("change_update/fixtures/invalid.json"),
+            ),
+        ] {
+            let temporary = tempfile::tempdir().unwrap();
+            let root = temporary.path().canonicalize().unwrap();
+            let contract = root.join(CHANGES).join("change.account.sem");
+            let pointer = root.join(WORKING).join(ACTIVE);
+            let original = "change change.account\n  statement: Initial statement\n  status: active\n  provenance: agent\n";
+            for path in [&contract, &pointer] {
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                fs::write(path, original).unwrap();
+            }
+            let result = update(&root, "change.account", Patch {
+                statement: Some("New statement".to_owned()), ..Patch::default()
+            }, || {
+                assert_ne!(fs::read_to_string(&contract).unwrap(), original);
+                match scenario {
+                    "other" => fs::write(&pointer, "change change.other\n  statement: New active selection\n  status: active\n  provenance: author\n").unwrap(),
+                    "disappear" => fs::remove_file(&pointer).unwrap(),
+                    "invalid" => {
+                        fs::remove_file(&pointer).unwrap();
+                        fs::create_dir(&pointer).unwrap();
+                    }
+                    _ => unreachable!(),
+                }
+            }).expect("admitted ordinary change");
+            let (exit, stdout, stderr) = match result {
+                Ok(report) => (0, format!("{report:#}\n"), String::new()),
+                Err(error) => {
+                    let stdout = error
+                        .details
+                        .map_or(String::new(), |details| format!("{details:#}\n"));
+                    (
+                        1,
+                        stdout.replace(root.to_str().unwrap(), "<ROOT>"),
+                        format!("ERROR [{}] {}\n", error.code, error.message),
+                    )
+                }
+            };
+            let pointer = if pointer.is_dir() {
+                Some("directory".to_owned())
+            } else {
+                fs::read_to_string(pointer).ok()
+            };
+            let leftovers = [CHANGES, WORKING]
+                .iter()
+                .flat_map(|path| fs::read_dir(root.join(path)).unwrap())
+                .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+                .filter(|name| name != "change.account.sem" && name != ACTIVE)
+                .collect::<Vec<_>>();
+            let actual = json!({"exit":exit,"stdout":stdout,"stderr":stderr,
+                "contract":fs::read_to_string(contract).unwrap(),"pointer":pointer,"leftovers":leftovers});
+            assert_eq!(
+                actual,
+                serde_json::from_str::<Value>(receipt).unwrap(),
+                "{scenario}"
+            );
+        }
+    }
+}

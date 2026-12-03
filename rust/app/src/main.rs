@@ -367,6 +367,11 @@ fn main() {
         process::exit(code);
     }
 
+    #[cfg(all(unix, feature = "unix-change-update-proof"))]
+    if let Some(code) = semantic_slice::change_update::run(&args) {
+        process::exit(code);
+    }
+
     #[cfg(all(any(unix, windows), feature = "native-only"))]
     if let Some(code) = semantic_slice::format_cli::run(&args) {
         process::exit(code);

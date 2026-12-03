@@ -57,6 +57,9 @@ pub(crate) fn publish(
     )
 }
 
+#[cfg(all(unix, feature = "unix-change-update-proof"))]
+pub(crate) use platform::replace_if;
+
 #[cfg(all(unix, feature = "native-only"))]
 pub(crate) use platform::publish_absent;
 #[cfg(all(unix, feature = "native-only"))]
@@ -90,11 +93,12 @@ mod platform {
     use super::AbsentPublicationError;
     use super::PublicationError;
     use rustix::fd::OwnedFd;
-    use rustix::fs::{
-        AtFlags, FileType, Mode, OFlags, mkdirat, open, openat, renameat, statat, unlinkat,
-    };
     #[cfg(feature = "native-only")]
-    use rustix::fs::{fstat, linkat};
+    use rustix::fs::linkat;
+    use rustix::fs::{
+        AtFlags, FileType, Mode, OFlags, Stat, fstat, mkdirat, open, openat, renameat, statat,
+        unlinkat,
+    };
     use rustix::io::Errno;
     use std::{fs::File, io, io::Write, path::Path};
 
@@ -149,6 +153,16 @@ mod platform {
         filename: &str,
         bytes: &[u8],
     ) -> Result<(), PublicationError> {
+        replace_if(directory, absolute, filename, bytes, || Ok(()))
+    }
+
+    pub(crate) fn replace_if(
+        directory: &OwnedFd,
+        absolute: &Path,
+        filename: &str,
+        bytes: &[u8],
+        revalidate: impl FnOnce() -> io::Result<()>,
+    ) -> Result<(), PublicationError> {
         let target = absolute.join(filename);
         no_link(directory, filename, &target)?;
         let nonce = getrandom::u64().map_err(io::Error::other)?;
@@ -159,19 +173,142 @@ mod platform {
             OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
             Mode::from_bits_truncate(0o644),
         )?;
+        replace_staged(
+            directory,
+            &temporary,
+            filename,
+            &target,
+            File::from(descriptor),
+            bytes,
+            revalidate,
+        )
+    }
+
+    fn replace_staged(
+        directory: &OwnedFd,
+        temporary: &str,
+        filename: &str,
+        target: &Path,
+        mut file: File,
+        bytes: &[u8],
+        revalidate: impl FnOnce() -> io::Result<()>,
+    ) -> Result<(), PublicationError> {
+        let owned = fstat(&file).map_err(|error| {
+            io::Error::other(format!(
+                "could not confirm the identity of staged {temporary}: {error}; inspect the temporary entry"
+            ))
+        })?;
         let result = (|| {
-            let mut file = File::from(descriptor);
             file.write_all(bytes)?;
-            drop(file);
-            no_link(directory, filename, &target)?;
-            renameat(directory, temporary.as_str(), directory, filename)?;
+            let staged = fstat(&file)?;
+            revalidate()?;
+            no_link(directory, filename, target)?;
+            let held = fstat(&file)?;
+            let named = statat(directory, temporary, AtFlags::SYMLINK_NOFOLLOW)?;
+            if held.st_nlink != 1
+                || !same_stage_snapshot(&staged, &held)
+                || !same_stage_snapshot(&staged, &named)
+            {
+                return Err(io::Error::other("staged replacement identity changed").into());
+            }
+            renameat(directory, temporary, directory, filename)?;
             Ok(())
         })();
-        if result.is_err() {
-            let _ = unlinkat(directory, temporary.as_str(), AtFlags::empty());
+        if let Err(primary) = result {
+            return match remove_owned_stage(directory, temporary, &owned) {
+                Ok(()) => Err(primary),
+                Err(cleanup) => Err(io::Error::other(format!(
+                    "{primary}; could not safely clean up the staged replacement: {cleanup}"
+                ))
+                .into()),
+            };
         }
-        result
+        Ok(())
     }
+
+    fn remove_owned_stage(directory: &OwnedFd, temporary: &str, owned: &Stat) -> io::Result<()> {
+        match statat(directory, temporary, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(named) if same_stage_inode(owned, &named) => {
+                unlinkat(directory, temporary, AtFlags::empty()).map_err(Into::into)
+            }
+            Ok(_) => Err(io::Error::other("staged replacement entry was retained")),
+            Err(Errno::NOENT) => Ok(()),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    fn same_stage_inode(before: &Stat, current: &Stat) -> bool {
+        before.st_dev == current.st_dev && before.st_ino == current.st_ino
+    }
+
+    fn same_stage_snapshot(before: &Stat, current: &Stat) -> bool {
+        same_stage_inode(before, current)
+            && before.st_size == current.st_size
+            && before.st_mtime == current.st_mtime
+            && before.st_mtime_nsec == current.st_mtime_nsec
+            && before.st_ctime == current.st_ctime
+            && before.st_ctime_nsec == current.st_ctime_nsec
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn replacement_requires_the_open_stage_even_when_other_bytes_match() -> io::Result<()> {
+        use std::fs;
+
+        let temporary = tempfile::tempdir()?;
+        let root = temporary.path();
+        let directory = open(root, DIRECTORY, Mode::empty())?;
+        let target_path = root.join("destination");
+        fs::write(&target_path, b"keep original")?;
+        fs::write(root.join("held-stage"), b"same bytes")?;
+        fs::write(root.join("named-stage"), b"same bytes")?;
+
+        let retained = File::options().write(true).open(root.join("held-stage"))?;
+        let own_stage = fstat(&retained)?;
+        let named_stage = statat(&directory, "named-stage", AtFlags::SYMLINK_NOFOLLOW)?;
+        assert!(!same_stage_inode(&own_stage, &named_stage));
+
+        let error = replace_staged(
+            &directory,
+            "named-stage",
+            "destination",
+            &target_path,
+            retained,
+            b"same bytes",
+            || Ok(()),
+        )
+        .expect_err("the held stage must authorize replacement and cleanup");
+        assert!(
+            error
+                .to_string()
+                .contains("staged replacement identity changed")
+        );
+        assert_eq!(fs::read(&target_path)?, b"keep original");
+        assert_eq!(fs::read(root.join("named-stage"))?, b"same bytes");
+        assert!(same_stage_inode(
+            &named_stage,
+            &statat(&directory, "named-stage", AtFlags::SYMLINK_NOFOLLOW)?
+        ));
+
+        let retained = File::options().write(true).open(root.join("held-stage"))?;
+        replace_staged(
+            &directory,
+            "held-stage",
+            "destination",
+            &target_path,
+            retained,
+            b"same bytes",
+            || Ok(()),
+        )
+        .expect("the matching stage may be published");
+        assert_eq!(fs::read(&target_path)?, b"same bytes");
+        assert!(same_stage_inode(
+            &own_stage,
+            &statat(&directory, "destination", AtFlags::SYMLINK_NOFOLLOW)?
+        ));
+        Ok(())
+    }
+
     #[cfg(feature = "native-only")]
     pub(crate) fn publish_absent(
         directory: &OwnedFd,

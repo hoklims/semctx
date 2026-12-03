@@ -558,7 +558,7 @@ jobs:
       - name: Compare native MCP handoff reconciliation and resume without Bun on their PATH
         if: runner.os == 'Linux'
         run: |
-          cargo build --locked --manifest-path rust/app/Cargo.toml --bin semctx --features native-only,handoff-explain-preview,reconcile-diff-preview,resume-v2-preview,unix-mcp-target-propose-proof
+          cargo build --locked --manifest-path rust/app/Cargo.toml --bin semctx --features native-only,handoff-explain-preview,reconcile-diff-preview,resume-v2-preview,unix-mcp-target-propose-proof,unix-change-update-proof
           bun scripts/check-installed-mcp-parity.ts "$GITHUB_WORKSPACE/rust/app/target/debug/semctx" --handoff-explain
           bun scripts/check-installed-mcp-parity.ts "$GITHUB_WORKSPACE/rust/app/target/debug/semctx" --reconcile-diff
           bun scripts/check-installed-mcp-parity.ts "$GITHUB_WORKSPACE/rust/app/target/debug/semctx" --resume-v2
@@ -571,6 +571,16 @@ jobs:
             for scenario in during during-existing during-wal during-database unignored-stage; do
               SEMCTX_TARGET_NATIVE="$native" bun packages/mcp-server/test/target-proposal-cancellation-witness.ts "$era" "$scenario"
             done
+          done
+      - name: Compare native change updates and their file effects
+        if: runner.os == 'Linux'
+        run: |
+          witness=packages/app-services/test/change-update-cli-witness.ts
+          native="$GITHUB_WORKSPACE/rust/app/target/debug/semctx"
+          for scenario in active different-active additive overlay overlay-only prove unproved verified invalid-status missing; do
+            expected=$(bun "$witness" "$scenario")
+            actual=$(SEMCTX_CHANGE_UPDATE_NATIVE="$native" bun "$witness" "$scenario")
+            test "$expected" = "$actual"
           done
       - name: Compare the installed private legacy TypeScript preview
         if: runner.os == 'Linux'
