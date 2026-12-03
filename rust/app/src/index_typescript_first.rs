@@ -26,6 +26,13 @@ use super::index_read::tool_version;
 #[path = "index_typescript_first_dirty.rs"]
 mod dirty;
 
+#[cfg(all(
+    windows,
+    target_arch = "x86_64",
+    feature = "legacy-typescript-windows-ordinary-first-record-preview"
+))]
+mod ordinary_windows;
+
 const TIMESTAMP: &[time::format_description::BorrowedFormatItem<'static>] = time::macros::format_description!(
     "[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond digits:3]Z"
 );
@@ -45,6 +52,14 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
         return None;
     }
     let explicit = parsed.flag_bool("legacy-typescript-index-preview");
+    #[cfg(all(
+        windows,
+        target_arch = "x86_64",
+        feature = "legacy-typescript-windows-ordinary-first-record-preview"
+    ))]
+    if !explicit {
+        return ordinary_windows::run(&parsed);
+    }
     let ordinary = cfg!(all(
         unix,
         feature = "legacy-typescript-ordinary-record-preview"
@@ -130,7 +145,17 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
         ordinary,
     );
     #[cfg(windows)]
-    let result = publish(&anchor, configuration.path(), record);
+    let result = publish(
+        &anchor,
+        configuration.path(),
+        record,
+        #[cfg(all(
+            windows,
+            target_arch = "x86_64",
+            feature = "legacy-typescript-windows-ordinary-first-record-preview"
+        ))]
+        None,
+    );
     match result {
         Ok(PublicationOutcome::Indexed(payload)) => Some(
             super::index_record::Outcome::Indexed {
@@ -350,6 +375,12 @@ fn publish(
     #[cfg(unix)] requested_root: Option<&Path>,
     _record: bool,
     #[cfg(unix)] ordinary: bool,
+    #[cfg(all(
+        windows,
+        target_arch = "x86_64",
+        feature = "legacy-typescript-windows-ordinary-first-record-preview"
+    ))]
+    retained: Option<&ordinary_windows::Inputs>,
 ) -> Result<PublicationOutcome, Box<dyn Error>> {
     #[cfg(unix)]
     let replacement = if _record
@@ -421,7 +452,20 @@ fn publish(
         publish_first(anchor, root, &snapshot, &before, &observed, &at)?;
     }
     #[cfg(windows)]
-    publish_first(anchor, root, &snapshot, &before, &observed, &at)?;
+    publish_first(
+        anchor,
+        root,
+        &snapshot,
+        &before,
+        &observed,
+        &at,
+        #[cfg(all(
+            windows,
+            target_arch = "x86_64",
+            feature = "legacy-typescript-windows-ordinary-first-record-preview"
+        ))]
+        retained,
+    )?;
 
     #[cfg(any(
         unix,
@@ -439,6 +483,12 @@ fn publish(
                 &before,
                 (&at, observed.1),
                 report,
+                #[cfg(all(
+                    windows,
+                    target_arch = "x86_64",
+                    feature = "legacy-typescript-windows-ordinary-first-record-preview"
+                ))]
+                retained,
             ) {
                 Ok(payload) => PublicationOutcome::Recorded(payload),
                 Err(error) => PublicationOutcome::Rebuilt(error.to_string()),
@@ -455,12 +505,26 @@ fn publish_first(
     before: &(Value, Vec<u8>),
     observed: &(Value, [u8; 32]),
     at: &str,
+    #[cfg(all(
+        windows,
+        target_arch = "x86_64",
+        feature = "legacy-typescript-windows-ordinary-first-record-preview"
+    ))]
+    retained: Option<&ordinary_windows::Inputs>,
 ) -> Result<(), Box<dyn Error>> {
     anchor.publish_first_if(snapshot, |staging| {
         if capture_clean_git(root)? != *before
             || observe_rows(root, Request::PublicationAt(at))? != *observed
         {
             return Err("TypeScript analysis inputs changed before first publication".into());
+        }
+        #[cfg(all(
+            windows,
+            target_arch = "x86_64",
+            feature = "legacy-typescript-windows-ordinary-first-record-preview"
+        ))]
+        if let Some(inputs) = retained {
+            inputs.revalidate(root)?;
         }
         layout(root, Some(staging), false, false)
     })
@@ -478,6 +542,12 @@ fn record(
     before: &(Value, Vec<u8>),
     captured: (&str, [u8; 32]),
     mut report: Value,
+    #[cfg(all(
+        windows,
+        target_arch = "x86_64",
+        feature = "legacy-typescript-windows-ordinary-first-record-preview"
+    ))]
+    retained: Option<&ordinary_windows::Inputs>,
 ) -> Result<Value, Box<dyn Error>> {
     #[cfg(windows)]
     use semctx_legacy_ts_observe::WindowsStatusRoot;
@@ -584,6 +654,14 @@ fn record(
             if let Some(staging) = staging {
                 if verified_config(root)? != config {
                     return Err("the analyzed index changed during recovery verification".into());
+                }
+                #[cfg(all(
+                    windows,
+                    target_arch = "x86_64",
+                    feature = "legacy-typescript-windows-ordinary-first-record-preview"
+                ))]
+                if let Some(inputs) = retained {
+                    inputs.revalidate(root)?;
                 }
                 layout(root, Some(staging), true, false)?;
             }

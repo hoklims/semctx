@@ -378,7 +378,10 @@ pub fn read_bounded(
     feature = "sql-v2-windows-first-record-proof",
     all(
         target_arch = "x86_64",
-        feature = "windows-rust-ordinary-first-record-preview"
+        any(
+            feature = "windows-rust-ordinary-first-record-preview",
+            feature = "legacy-typescript-windows-ordinary-first-record-preview"
+        )
     )
 ))]
 pub(crate) struct HeldRegular {
@@ -390,7 +393,10 @@ pub(crate) struct HeldRegular {
     feature = "sql-v2-windows-first-record-proof",
     all(
         target_arch = "x86_64",
-        feature = "windows-rust-ordinary-first-record-preview"
+        any(
+            feature = "windows-rust-ordinary-first-record-preview",
+            feature = "legacy-typescript-windows-ordinary-first-record-preview"
+        )
     )
 ))]
 impl HeldRegular {

@@ -2,12 +2,14 @@ import assert from "node:assert/strict";
 import { Database } from "bun:sqlite";
 import { spawnSync, which } from "bun";
 import { createHash } from "node:crypto";
-import { copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
-const [binary, checkout, ...extra] = process.argv.slice(2);
-assert(binary && checkout && extra.length === 0, "expected <semctx> <pinned public Git checkout>");
+const [binary, checkout, mode, featureOffPath, ...extra] = process.argv.slice(2);
+const ordinary = mode === "--ordinary";
+assert(binary && checkout && extra.length === 0 && (ordinary ? featureOffPath : mode === undefined && featureOffPath === undefined),
+  "expected <semctx> <pinned public Git checkout> [--ordinary <feature-off semctx>]");
 assert.equal(process.versions.bun, "1.4.3");
 const windows = process.platform === "win32" && process.arch === "x64";
 assert(windows || process.platform === "darwin" && process.arch === "arm64", "expected Windows x64 or the macOS ARM64 model");
@@ -17,6 +19,16 @@ const blob = "40bf68d009ccc7660c41084f372b3f08eb9176cb";
 const source = "hello-world.ts";
 const native = realpathSync.native(binary);
 const upstream = realpathSync.native(checkout);
+const featureOff = ordinary ? realpathSync.native(featureOffPath) : null;
+if (ordinary) {
+  assert(windows, "ordinary installed proof requires Windows x64");
+  const installed = JSON.parse(readFileSync(join(dirname(native), "package.json"), "utf8"));
+  assert.equal(installed.name, "semctx-private-legacy-typescript-record");
+  assert.equal(installed.private, true);
+  assert.deepEqual(installed.os, ["win32"]);
+  assert.deepEqual(installed.cpu, ["x64"]);
+  assert.deepEqual(installed.bin, { semctx: "semctx.exe" });
+}
 const repo = resolve(import.meta.dir, "../../..");
 const git = which("git");
 const hostPath = Object.entries(process.env).find(([name]) => name.toUpperCase() === "PATH")?.[1];
@@ -92,6 +104,71 @@ try {
   const referenceCli = [process.execPath, join(repo, "apps/cli/src/index.ts")];
   const preview = ["--legacy-typescript-index-preview"];
   const statusFlags = ["status", "--json", ...preview, ...(windows ? ["--legacy-typescript-prior-preview"] : [])];
+  if (ordinary) {
+    const clock = join(repo, "rust/rust-extract/sealed-reader/tests/clock.mjs");
+    const refused = inventory();
+    for (const flags of [["--record"], ["--record", "--json"]]) {
+      const result = run([featureOff, "index", ...flags]);
+      assert.equal(result.code, 2, result.err);
+      assert.equal(result.out, "");
+      assert.match(result.err, /outside native preview scope/u);
+    }
+    for (const flags of [["--json"], ["--record", "--workers", "2"]]) {
+      const result = run([native, "index", ...flags]);
+      assert.equal(result.code, 2, result.err);
+      assert.equal(result.out, "");
+      assert.match(result.err, /outside native preview scope/u);
+    }
+    assert.deepEqual(inventory(), refused);
+    const alias = join(scratch, "source-hard-link");
+    linkSync(join(fixture, source), alias);
+    const linked = inventory();
+    const hardlink = run([native, "index", "--record", "--json"]);
+    assert.equal(hardlink.code, 2, hardlink.err);
+    assert.equal(hardlink.out, "");
+    assert.deepEqual(inventory(), linked);
+    rmSync(alias);
+
+    for (const [label, flags] of [["json", ["--json"]], ["text", []]]) {
+      const permitted = nonPublicationFiles();
+      const actual = run([native, "index", "--record", ...flags]);
+      assert.equal(actual.code, 0, actual.err);
+      assert.equal(actual.err, "");
+      const evidence = readFileSync(state);
+      const baseline = JSON.parse(evidence.toString());
+      assert.equal(baseline.version, 3);
+      assert.equal(baseline.headCommit, sha);
+      assert.equal(baseline.verdict, "PASS");
+      const rows = readIndex(database);
+      assert.equal(rows.meta.length, 10);
+      assert.equal(rows.meta.find(row => row.key === "indexed_at")?.value, baseline.recordedAt);
+      assert.deepEqual(nonPublicationFiles(), permitted);
+      assert.deepEqual(readdirSync(workspace).sort(), ["config.json", "semctx.db", "verification-state.json"]);
+
+      const incumbent = inventory();
+      const retry = run([native, "index", "--record", ...flags]);
+      assert.equal(retry.code, 1, retry.err);
+      assert.equal(retry.out, "");
+      assert.match(retry.err, /LEGACY_TYPESCRIPT_INDEX_PREVIEW_REFUSED/u);
+      assert.deepEqual(inventory(), incumbent);
+      const status = run([native, ...statusFlags]);
+
+      renameSync(database, join(scratch, "ordinary-" + label + ".db"));
+      renameSync(state, join(scratch, "ordinary-" + label + ".json"));
+      assert.deepEqual(readdirSync(workspace), ["config.json"]);
+      const [bun, cli] = referenceCli;
+      const expected = run([bun, "--preload", clock, cli, "index", "--record", ...flags],
+        fixture, { ...env, SEMCTX_FIXTURE_CAPTURED_AT: baseline.recordedAt });
+      assert.deepEqual(actual, expected);
+      assert.deepEqual(readIndex(database), rows);
+      assert.deepEqual(readFileSync(state), evidence);
+      assert.deepEqual(status, run([...referenceCli, "status", "--json"]));
+      rmSync(database);
+      rmSync(state);
+    }
+    console.log("Windows x64 installed private TypeScript: ordinary first JSON and text, seven SQLite tables and v3 match Bun exactly at identical generation times; activation and incumbent safeguards passed");
+  }
+
   const reference = run([...referenceCli, "index", "--record", "--json"]);
   assert.equal(reference.code, 0, reference.err);
   assert.equal(reference.err, "");

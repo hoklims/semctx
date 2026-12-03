@@ -78,6 +78,7 @@ sql-v2-windows-ordinary-first-record-preview = ["sql-v2-windows-first-record-pro
 legacy-typescript-windows-first-preview = ["dep:semctx-legacy-ts-observe"]
 legacy-typescript-windows-status-preview = ["dep:semctx-legacy-ts-observe"]
 legacy-typescript-windows-verify-preview = ["legacy-typescript-windows-status-preview"]
+legacy-typescript-windows-ordinary-first-record-preview = ["native-only", "legacy-typescript-windows-first-preview", "legacy-typescript-windows-verify-preview"]
 packaged-fallback = []
 native-only = ["semctx-index-write/anchored-first", "dep:windows-sys"]
 reconcile-diff-preview = []

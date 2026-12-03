@@ -826,6 +826,24 @@ jobs:
           git -C "$fixture" -c maintenance.auto=false -c transfer.fsckObjects=true fetch --no-tags https://gist.github.com/3a6a6e358962407d370e45760cc68723.git b8a501d57f4008d5f15e623e59d5b51d08a0d4a5
           git -C "$fixture" -c maintenance.auto=false -c core.autocrlf=false checkout --quiet --detach FETCH_HEAD
           bun rust/legacy-typescript-preview/tests/windows-pinned-first-record-witness.mjs "$candidate" "$fixture"
+      - name: Compare installed ordinary Windows TypeScript first records with Bun
+        if: ${{ !cancelled() && matrix.preview == 'legacy-typescript' }}
+        run: |
+          set -euo pipefail
+          test "$RUNNER_OS/$RUNNER_ARCH" = Windows/X64
+          rustc -Vv | grep -Fx 'host: x86_64-pc-windows-msvc'
+          preview="$RUNNER_TEMP/semctx-windows-typescript-ordinary-package"
+          consumer="$RUNNER_TEMP/semctx-windows-typescript-ordinary-consumer"
+          fixture="$RUNNER_TEMP/semctx-public-ts-hello"
+          explicit="$RUNNER_TEMP/semctx-windows-typescript-observation-target/x86_64-pc-windows-msvc/release/semctx.exe"
+          bun scripts/build-legacy-typescript-preview.ts "$GITHUB_WORKSPACE" "$preview" --windows-ordinary-first-record-app-preview
+          mkdir "$consumer"
+          npm pack --offline --ignore-scripts --json --pack-destination "$consumer" "$preview" > "$consumer/npm-pack.json"
+          bun scripts/prepare-preview-consumer.ts legacy-typescript-record "$preview" "$consumer"
+          (cd "$consumer" && npm ci --offline --ignore-scripts --no-audit --no-fund)
+          installed="$consumer/node_modules/semctx-private-legacy-typescript-record/semctx.exe"
+          cmp "$installed" "$preview/semctx.exe"
+          bun rust/legacy-typescript-preview/tests/windows-pinned-first-record-witness.mjs "$installed" "$fixture" --ordinary "$explicit"
       - name: Compare plugin status and install dry-run JSON for absent hosts with Bun
         if: matrix.preview == 'plugin-status'
         run: cargo test --locked --manifest-path rust/app/Cargo.toml --features native-only --test plugin_status_windows_cli --test install_preview_windows_cli

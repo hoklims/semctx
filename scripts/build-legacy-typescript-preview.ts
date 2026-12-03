@@ -3,7 +3,7 @@ import { copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirS
 import { dirname, join, resolve } from "node:path";
 import { z } from "../packages/core/node_modules/zod";
 
-const target = new Map([
+const unixTarget = new Map([
   ["darwin-arm64", "aarch64-apple-darwin"],
   ["linux-x64", "x86_64-unknown-linux-gnu"],
 ]).get(process.platform + "-" + process.arch);
@@ -81,20 +81,24 @@ globalThis.analysis = JSON.stringify({snapshot, references, analysisInputHash: f
 
 const [requestedReference, requestedOutput, mode, ...extra] = process.argv.slice(2);
 const inputsOnly = mode === "--prepare-inputs";
-const ordinaryRecordApp = mode === "--ordinary-record-app-preview";
+const windowsOrdinary = mode === "--windows-ordinary-first-record-app-preview";
+const ordinaryRecordApp = mode === "--ordinary-record-app-preview" || windowsOrdinary;
 const statusApp = mode === "--status-app-preview";
 const app = ordinaryRecordApp || statusApp;
 if (!requestedReference || !requestedOutput || extra.length || (mode !== undefined && !app && !inputsOnly)) {
-  throw new Error("expected <locked reference checkout> <new output directory> [--ordinary-record-app-preview | --status-app-preview | --prepare-inputs]");
+  throw new Error("expected <locked reference checkout> <new output directory> [--ordinary-record-app-preview | --windows-ordinary-first-record-app-preview | --status-app-preview | --prepare-inputs]");
 }
 const binary = app ? "semctx" : "semctx-legacy-ts-observe";
-const feature = ordinaryRecordApp ? "legacy-typescript-ordinary-record-preview,legacy-typescript-dirty-worktree-preview"
+const feature = windowsOrdinary ? "legacy-typescript-windows-ordinary-first-record-preview"
+  : ordinaryRecordApp ? "legacy-typescript-ordinary-record-preview,legacy-typescript-dirty-worktree-preview"
   : statusApp ? "native-only,legacy-typescript-index-preview" : "embedded-legacy-typescript";
 const manifest = join(app ? join(root, "rust/app") : crate, "Cargo.toml");
 const packageName = ordinaryRecordApp ? "semctx-private-legacy-typescript-record"
   : statusApp ? "semctx-private-legacy-typescript-status" : "semctx-private-legacy-typescript-observer";
-const windowsInputHost = inputsOnly && process.platform === "win32" && process.arch === "x64";
-if (Bun.version !== "1.4.3" || (target === undefined && !windowsInputHost)) {
+const windowsX64 = process.platform === "win32" && process.arch === "x64";
+const target = windowsOrdinary && windowsX64 ? "x86_64-pc-windows-msvc" : unixTarget;
+const executableName = windowsOrdinary ? binary + ".exe" : binary;
+if (Bun.version !== "1.4.3" || (windowsOrdinary && !windowsX64) || (target === undefined && !(inputsOnly && windowsX64))) {
   throw new Error("expected Bun 1.4.3 on macOS ARM64, Linux x64, or Windows x64 for input preparation");
 }
 const reference = realpathSync(requestedReference);
@@ -156,18 +160,19 @@ function buildPackage(staging: string, target: string): void {
     return parsed.success && parsed.data.package_id === metadata.resolve.root &&
       parsed.data.target.name === binary && parsed.data.target.kind.includes("bin") ? [parsed.data.executable] : [];
   });
-  const executable = join(targetDir, target, "release", binary);
-  if (emitted.length !== 1 || realpathSync(emitted[0] ?? "") !== realpathSync(executable)) {
+  const executable = join(targetDir, target, "release", executableName);
+  const physicalPath = windowsOrdinary ? realpathSync.native : realpathSync;
+  if (emitted.length !== 1 || physicalPath(emitted[0] ?? "") !== physicalPath(executable)) {
     throw new Error("Cargo did not emit the exact expected legacy TypeScript preview binary");
   }
   mkdirSync(output);
   try {
-    copyFileSync(executable, join(output, binary));
+    copyFileSync(executable, join(output, executableName));
     copyFileSync(join(root, "LICENSE"), join(output, "LICENSE"));
     writeFileSync(join(output, "NOTICE"), notices.join("\n"), { flag: "wx" });
     writeFileSync(join(output, "package.json"), JSON.stringify({
       name: packageName, version: "0.0.0", private: true, license: "Apache-2.0",
-      os: [process.platform], cpu: [process.arch], ...(process.platform === "linux" ? {libc: "glibc"} : {}), files: [binary, "LICENSE", "NOTICE"], bin: { [binary]: binary },
+      os: [process.platform], cpu: [process.arch], ...(process.platform === "linux" ? {libc: "glibc"} : {}), files: [executableName, "LICENSE", "NOTICE"], bin: { [binary]: executableName },
     }, null, 2) + "\n", { flag: "wx" });
   } catch (error) {
     rmSync(output, { recursive: true, force: true });
