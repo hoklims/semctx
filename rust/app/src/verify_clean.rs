@@ -1,6 +1,8 @@
 #[path = "verify_clean/markdown.rs"]
 mod markdown;
 #[cfg(all(unix, feature = "native-only"))]
+mod sql_v2;
+#[cfg(all(unix, feature = "native-only"))]
 #[path = "verify_clean/stale_parent.rs"]
 mod stale_parent;
 
@@ -152,12 +154,21 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
             None if !args.flags().iter().any(|(name, _)| *name == "root") => Path::new("."),
             _ => return None,
         };
-        let observed = index_read::sql_v2::assess(root, &index_read::tool_version()?).ok()?;
+        let version = index_read::tool_version()?;
+        let report = index_read::sql_v2::assess(root, &version)
+            .map(|observed| observed.report)
+            .or_else(|_| sql_v2::observe_tracked_edit(root, &version))
+            .ok()?;
+        let exit = match report["verdict"].as_str()? {
+            "PASS" => 0,
+            "BLOCK" => 3,
+            _ => return None,
+        };
         return Some(Outcome::Report {
-            stdout: serde_json::to_string_pretty(&observed.report).ok()?,
+            stdout: serde_json::to_string_pretty(&report).ok()?,
             stderr: None,
             recorded_line: None,
-            exit: 0,
+            exit,
         });
     }
     #[cfg(all(

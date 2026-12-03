@@ -174,6 +174,26 @@ try {
 
     const sql = join(root, migration);
     const originalSql = readFileSync(sql);
+    writeFileSync(sql, originalSql.toString().replace("id integer", "id bigint"));
+    const dirtyGit = runGit("--no-optional-locks", "status", "--porcelain");
+    const dirtyOriginal = Bun.spawnSync([process.execPath, originalCli.pathname, "verify", "diff", "--json", "--root", root], {
+      cwd: temporary, env: { ...process.env, PATH: gitOnly }, stdout: "pipe", stderr: "pipe", timeout: 30_000,
+    });
+    const dirtyNative = readNative(["verify", "diff"]);
+    assert.equal(dirtyOriginal.exitCode, 3, dirtyOriginal.stderr.toString());
+    assert.equal(dirtyNative.exitCode, 3, dirtyNative.stderr.toString());
+    assert.deepEqual(dirtyNative.stdout, dirtyOriginal.stdout);
+    assert.deepEqual(dirtyNative.stderr, dirtyOriginal.stderr);
+    const dirtyReport = JSON.parse(dirtyNative.stdout.toString());
+    assert.equal(dirtyReport.verdict, "BLOCK");
+    assert.deepEqual(dirtyReport.changedFiles, [migration]);
+    assert(dirtyReport.findings.some((finding: { rule: string }) => finding.rule === "analysis_scope_incomplete"));
+    assert.deepEqual(stableFiles(), first);
+    assert.equal(runGit("--no-optional-locks", "status", "--porcelain"), dirtyGit);
+
+    runGit("add", "--", migration);
+    assertReadRefused();
+    runGit("restore", "--staged", "--", migration);
     writeFileSync(sql, originalSql.toString() + "-- worktree change\n");
     assertReadRefused();
     writeFileSync(sql, originalSql);

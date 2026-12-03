@@ -341,6 +341,45 @@ pub fn compute_globs_v2_clean_diff(
     .report)
 }
 
+pub fn compute_stale_sql_v2_replacement(
+    patch: &[u8],
+    rows: &Value,
+    config: &Value,
+    co_changes: &[CoChange],
+    unbound_diagnostic: &str,
+) -> Result<Value, VerifyDiffError> {
+    let files = patch::modified_files(patch)?;
+    let Some((path, hunks)) = files.first_key_value() else {
+        return Err(VerifyDiffError::UnsupportedPatch);
+    };
+    if files.len() != 1
+        || !path.starts_with("migrations/")
+        || !path.ends_with(".sql")
+        || hunks.len() != 1
+        || hunks[0].old.lines != 1
+        || hunks[0].new.lines != 1
+        || hunks[0].old.start != hunks[0].new.start
+    {
+        return Err(VerifyDiffError::UnsupportedPatch);
+    }
+    if config["selectionMode"] != "globs-v1"
+        || config.get("analysisProfile").is_some()
+        || config["languages"]
+            != json!({"typescript":"off","python":"off","markdown":"off","sql":"on"})
+    {
+        return Err(VerifyDiffError::UnsupportedConfig);
+    }
+    Ok(compute_legacy(
+        patch,
+        rows,
+        config,
+        co_changes,
+        Source::WorkingTree,
+        ConfigScope::StaleVerifiedSqlV2(unbound_diagnostic),
+    )?
+    .report)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Source<'a> {
     WorkingTree,
@@ -374,6 +413,7 @@ enum ConfigScope<'a> {
     Legacy,
     VerifiedPython,
     StaleVerifiedPython(&'a str),
+    StaleVerifiedSqlV2(&'a str),
 }
 
 pub fn compute_stale_python_replacement(
@@ -760,7 +800,7 @@ fn compute_legacy(
     let config = Config::deserialize(config).map_err(|_| VerifyDiffError::UnsupportedConfig)?;
     let valid_config = match config_scope {
         ConfigScope::Legacy => config.version == 1,
-        ConfigScope::CleanGlobsV2 => config.version == 2,
+        ConfigScope::CleanGlobsV2 | ConfigScope::StaleVerifiedSqlV2(_) => config.version == 2,
         ConfigScope::VerifiedPython | ConfigScope::StaleVerifiedPython(_) => {
             config.version == 2 && config.blocking_rules.is_empty()
         }
@@ -886,7 +926,9 @@ fn compute_legacy(
         unknowns.push(format!("No complete negative reference, dependency, test-link, or impact conclusion is available for: {paths}."));
         warn_count += 1;
     }
-    if let ConfigScope::StaleVerifiedPython(unbound) = config_scope {
+    if let ConfigScope::StaleVerifiedPython(unbound) | ConfigScope::StaleVerifiedSqlV2(unbound) =
+        config_scope
+    {
         let paths = files.keys().copied().collect::<Vec<_>>().join(", ");
         let nodes = impacted_nodes
             .iter()

@@ -386,6 +386,7 @@ jobs:
             cargo test --locked --manifest-path rust/app/Cargo.toml --features native-only --bin semctx feedback_read::
             cargo test --locked --manifest-path rust/app/Cargo.toml --features native-only --test index_record first_v1_sql_record_binds_one_excluded_python_edit
             cargo test --locked --manifest-path rust/app/Cargo.toml --features native-only --bin semctx config_migration_cli::
+            cargo test --locked --manifest-path rust/app/Cargo.toml --features native-only --bin semctx verify_clean::sql_v2
           fi
           python_preview="$RUNNER_TEMP/semctx-python-preview"
           cargo build --locked --manifest-path rust/python-extract/Cargo.toml --example python-sidecar --target-dir "$python_preview"

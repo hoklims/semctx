@@ -97,6 +97,7 @@ enum CaptureMode<'a> {
     Ordinary,
     LegacyExcludedPythonEdit,
     SqlV2First,
+    SqlV2TrackedEdit(&'a str),
     MarkdownRelationsRead,
     SetupBefore(&'a str),
     SetupAfter,
@@ -114,6 +115,16 @@ pub fn capture_legacy_excluded_python_edit(
 
 pub fn capture_sql_v2_first(root: &Path) -> Result<Value, Box<dyn std::error::Error>> {
     capture_with(root, CaptureMode::SqlV2First)
+}
+
+pub fn reconstruct_sql_v2_preimage(
+    root: &Path,
+    edited: &str,
+) -> Result<Value, Box<dyn std::error::Error>> {
+    if !safe_sql_v2_path(edited) || !edited.ends_with(".sql") {
+        return Err("unsupported SQL v2 tracked edit".into());
+    }
+    capture_with(root, CaptureMode::SqlV2TrackedEdit(edited))
 }
 
 pub fn capture_markdown_relations_for_verify(
@@ -187,7 +198,11 @@ fn capture_with(root: &Path, mode: CaptureMode<'_>) -> Result<Value, Box<dyn std
         }
         _ => read(root, ".semctx/config.json")?,
     };
-    let sql_v2 = matches!(mode, CaptureMode::SqlV2First);
+    let edited = match mode {
+        CaptureMode::SqlV2TrackedEdit(path) => Some(path),
+        _ => None,
+    };
+    let sql_v2 = matches!(mode, CaptureMode::SqlV2First) || edited.is_some();
     let config = if sql_v2 {
         project_sql_v2_config(root, &captured)?
     } else {
@@ -203,6 +218,11 @@ fn capture_with(root: &Path, mode: CaptureMode<'_>) -> Result<Value, Box<dyn std
                 &tracked_patch,
             )
             .map_err(|_| "unsupported excluded Python edit")?;
+        }
+        CaptureMode::SqlV2TrackedEdit(path) => {
+            sql_v2_preimage_status(&git_status, path)?;
+            semctx_index_publication::observe_publication_git(root, &git_status, &tracked_patch)
+                .map_err(|_| "unsupported SQL v2 Git patch")?;
         }
         CaptureMode::Ordinary | CaptureMode::MarkdownRelationsRead => {
             semctx_index_publication::observe_markdown_publication_git(
@@ -232,7 +252,7 @@ fn capture_with(root: &Path, mode: CaptureMode<'_>) -> Result<Value, Box<dyn std
             .map_err(|_| "unsupported generated setup changes")?;
         }
     }
-    let (files, candidates, sql_head) = if sql_v2 {
+    let (files, candidates, sql_head, edited_checkout) = if sql_v2 {
         let head = git(root, &["rev-parse", "--verify", "HEAD"])?;
         let head = std::str::from_utf8(&head)?.trim_end_matches(['\r', '\n']);
         if !matches!(head.len(), 40 | 64)
@@ -242,11 +262,12 @@ fn capture_with(root: &Path, mode: CaptureMode<'_>) -> Result<Value, Box<dyn std
         {
             return Err("unsupported SQL HEAD".into());
         }
-        let (files, candidates) = observe_sql_v2_files(root, &config, head)?;
-        (files, candidates, Some(head.to_owned()))
+        let (files, candidates, edited_checkout) =
+            observe_sql_v2_files(root, &config, head, edited)?;
+        (files, candidates, Some(head.to_owned()), edited_checkout)
     } else {
         let (files, candidates) = observe_files(root)?;
-        (files, candidates, None)
+        (files, candidates, None, None)
     };
     require_no_replacement_refs(root)?;
     if git(root, STATUS)? != git_status || git(root, DIFF)? != tracked_patch {
@@ -274,6 +295,14 @@ fn capture_with(root: &Path, mode: CaptureMode<'_>) -> Result<Value, Box<dyn std
         "dialectVersion":analyzer["dependencies"]["typescript"],
         "gitStatus":git_status,"trackedPatch":tracked_patch,"repositoryIdentity":format!("repo:{repository_name}")
     });
+    if let Some(path) = edited {
+        result["sqlV2EditedCheckout"] =
+            json!(edited_checkout.ok_or("missing edited SQL checkout bytes")?);
+        result["sqlV2TrackedEditStatus"] = result["gitStatus"].clone();
+        result["sqlV2TrackedEditPatch"] = result["trackedPatch"].clone();
+        result["gitStatus"] = json!(sql_v2_preimage_status(&git_status, path)?);
+        result["trackedPatch"] = json!([]);
+    }
     if let Some(head) = sql_head {
         result["sqlV2Head"] = json!(head);
         result["sqlV2RawConfig"] = json!(captured);
@@ -463,11 +492,32 @@ fn sql_v2_listing(
     Ok(())
 }
 
+fn sql_v2_preimage_status(
+    status: &[u8],
+    path: &str,
+) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    let text = std::str::from_utf8(status)?;
+    let fields = text.strip_suffix('\0').ok_or("invalid SQL v2 status")?;
+    let (branch, record) = fields
+        .rsplit_once('\0')
+        .ok_or("missing SQL v2 tracked edit")?;
+    if !record.starts_with("1 .M N... 100644 100644 100644 ")
+        || record.rsplit_once(' ').map(|(_, file)| file) != Some(path)
+    {
+        return Err("expected one unstaged regular SQL modification".into());
+    }
+    let status = format!("{branch}\0").into_bytes();
+    semctx_index_publication::observe_clean_status(&status)
+        .map_err(|_| "unsupported SQL v2 preimage status")?;
+    Ok(status)
+}
+
 fn observe_sql_v2_files(
     root: &Path,
     config: &Value,
     head: &str,
-) -> io::Result<(Vec<Value>, Vec<Value>)> {
+    edited: Option<&str>,
+) -> io::Result<(Vec<Value>, Vec<Value>, Option<String>)> {
     let tree = git(root, &["ls-tree", "-r", "-z", "--full-tree", head, "--"])?;
     let tree = std::str::from_utf8(&tree).map_err(io::Error::other)?;
     let mut blobs = std::collections::BTreeMap::new();
@@ -505,6 +555,7 @@ fn observe_sql_v2_files(
         serde_json::from_value(config["exclude"].clone()).map_err(io::Error::other)?;
     let mut files = Vec::new();
     let mut candidates = Vec::new();
+    let mut edited_checkout = None;
     for path in listing {
         let matches = |pattern: &str| match pattern {
             "**/*.sql" => path.ends_with(".sql"),
@@ -523,10 +574,15 @@ fn observe_sql_v2_files(
                     blobs[path.as_str()],
                     LIMIT as usize + 1,
                 )?;
-                if blob.len() > LIMIT as usize || blob != checkout.as_bytes() {
+                let edited_source = edited == Some(path.as_str());
+                let differs = blob != checkout.as_bytes();
+                if blob.len() > LIMIT as usize || differs != edited_source {
                     return Err(io::Error::other(
                         "SQL source disagrees with immutable Git blob",
                     ));
+                }
+                if edited_source {
+                    edited_checkout = Some(checkout);
                 }
                 let content = String::from_utf8(blob).map_err(io::Error::other)?;
                 files.push(
@@ -545,8 +601,11 @@ fn observe_sql_v2_files(
             _ => return Err(io::Error::other("unsupported SQL discovery candidate")),
         }
     }
+    if edited.is_some() && edited_checkout.is_none() {
+        return Err(io::Error::other("edited SQL path was not selected"));
+    }
     if files.is_empty() {
         return Err(io::Error::other("no selected SQL migrations"));
     }
-    Ok((files, candidates))
+    Ok((files, candidates, edited_checkout))
 }

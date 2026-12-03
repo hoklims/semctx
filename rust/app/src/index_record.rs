@@ -759,7 +759,20 @@ pub(crate) fn verify_worktree(
     let head = observation.0["headCommit"]
         .as_str()
         .ok_or("missing verified HEAD")?;
-    let changes = historical_co_changes(&changed, head, || -> std::io::Result<GitCapture> {
+    let changes = worktree_co_changes(root, &changed, head)?;
+    Ok(compute_legacy_diff(
+        &observation.1,
+        rows,
+        &captured["config"],
+        &changes,
+    )?)
+}
+pub(crate) fn worktree_co_changes(
+    root: &Path,
+    changed: &[String],
+    head: &str,
+) -> Result<Vec<semctx_co_change::CoChange>, Box<dyn Error>> {
+    historical_co_changes(changed, head, || -> std::io::Result<GitCapture> {
         let output = semctx_git_observation::git_object_output(
             root,
             &[
@@ -781,13 +794,7 @@ pub(crate) fn verify_worktree(
             stderr: output.stderr,
         })
     })
-    .map_err(|error| format!("cannot observe co-change history: {error:?}"))?;
-    Ok(compute_legacy_diff(
-        &observation.1,
-        rows,
-        &captured["config"],
-        &changes,
-    )?)
+    .map_err(|error| format!("cannot observe co-change history: {error:?}").into())
 }
 
 fn markdown_record_scope(capture: &Value, prepared: &PreparedIndex) -> bool {
