@@ -25,11 +25,16 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
         .collect::<Option<Vec<_>>>()?;
     let parsed = parse_args(&utf8);
     let command = *parsed.positionals().first()?;
+    let explicit = parsed
+        .flags()
+        .iter()
+        .any(|(name, _)| *name == "rust-index-preview");
+    let ordinary = cfg!(feature = "rust-ordinary-record-preview")
+        && !explicit
+        && command == "index"
+        && parsed.flag_bool("record");
     if !matches!(command, "index" | "status" | "index-health" | "verify")
-        || !parsed
-            .flags()
-            .iter()
-            .any(|(name, _)| *name == "rust-index-preview")
+        || (!explicit && !ordinary)
     {
         return None;
     }
@@ -50,9 +55,12 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     let as_json = parsed.flag_bool("json");
     let args_match = parsed.positionals() == [command]
         && parsed.duplicate_flags().is_empty()
-        && (command != "index" || as_json)
+        && (command != "index" || as_json || ordinary)
         && valid_flags;
     if !args_match {
+        if ordinary {
+            return None;
+        }
         let usage = if command == "status" {
             "status --rust-index-preview [--json] [--root <path>]"
         } else if command == "index-health" {
@@ -73,6 +81,31 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     }
     if command == "index-health" {
         return Some(health(root, &version, as_json, parsed.flag_bool("summary")));
+    }
+    if ordinary {
+        use crate::index_record::Outcome;
+        use semctx_rust_markdown_observe::FirstRecordOutcome;
+
+        return Some(
+            match semctx_rust_markdown_observe::try_index_first_record(root, &version)? {
+                Ok(FirstRecordOutcome::Recorded {
+                    payload,
+                    destination,
+                }) => Outcome::Recorded {
+                    payload,
+                    destination,
+                    json: as_json,
+                }
+                .write(),
+                Ok(FirstRecordOutcome::IndexPublishedWithoutEvidence(error)) => {
+                    Outcome::Rebuilt(error.to_string()).write()
+                }
+                Err(error) => {
+                    eprintln!("semctx: Rust index preview: {error}");
+                    1
+                }
+            },
+        );
     }
     let result = if parsed.flag_bool("record") {
         semctx_rust_markdown_observe::index_first_record(root, &version)

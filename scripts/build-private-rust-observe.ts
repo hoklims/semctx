@@ -22,7 +22,7 @@ if ((windowsBuild && !windowsX64) || (process.platform === "win32" && !windowsBu
   throw new Error("Windows x64 requires --windows-read-only or --windows-first-index");
 }
 const app = mode === "--app-first-index";
-const features = windowsReadOnly ? "sealed-recorded-reader" : app ? "native-only,rust-index-preview" : (mode === "--first-index" || windowsFirstIndex) ? "sealed-first-index" : "sealed-reader";
+const features = windowsReadOnly ? "sealed-recorded-reader" : app ? "rust-ordinary-record-preview" : (mode === "--first-index" || windowsFirstIndex) ? "sealed-first-index" : "sealed-reader";
 const target = windowsBuild ? "x86_64-pc-windows-msvc" : new Map([
   ["darwin-arm64", "aarch64-apple-darwin"],
   ["linux-arm64", "aarch64-unknown-linux-gnu"],

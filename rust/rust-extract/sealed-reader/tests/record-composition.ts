@@ -7,8 +7,10 @@ import { z } from "../../../../packages/core/node_modules/zod";
 
 const project = process.env.SEMCTX_ORIGINAL_CHECKOUT;
 const fixtureRoot = process.env.SEMCTX_WITNESS_FIXTURE_ROOT;
-const [variant, candidate] = process.argv.slice(2);
+const [variant, candidate, mode, ...extra] = process.argv.slice(2);
 assert.ok(project && fixtureRoot && (variant === "direct" || variant === "rust-only"));
+assert.ok((mode === undefined || mode === "--ordinary") && extra.length === 0);
+const ordinary = mode === "--ordinary";
 const rustOnly = variant === "rust-only";
 const sandbox = join(fixtureRoot, variant);
 const root=join(sandbox,"fixture");
@@ -61,8 +63,9 @@ const state = join(root,".semctx/verification-state.json");
 const config = join(root,".semctx/config.json");
 const originalConfig = readFileSync(config);
 const gitCommand = join(gitOnly,"git");
-function native() {
- return Bun.spawnSync([binary,"index","--record","--json","--rust-index-preview","--root",root],
+function native(text = false) {
+ return Bun.spawnSync([binary,"index","--record",...(text ? [] : ["--json"]),
+  ...(ordinary ? [] : ["--rust-index-preview"]),"--root",root],
   {cwd:root,env:{...process.env,PATH:gitOnly,NO_COLOR:"1"},stdout:"pipe",stderr:"pipe"});
 }
 function inventory(directory: string): Array<[string, number, string]> {
@@ -121,7 +124,11 @@ for (const [effect, kind] of races) {
  writeFileSync(gitCommand,instructions,{mode:0o755});
  const result = native();
  assert.equal(result.exitCode,1,result.stderr.toString());
- assert.equal(result.stdout.toString(),"");
+ if (ordinary) {
+  z.object({indexRebuilt:z.literal(true),evidenceRecorded:z.literal(false)}).parse(JSON.parse(result.stdout.toString()));
+ } else {
+  assert.equal(result.stdout.toString(),"");
+ }
  assert.match(result.stderr.toString(),/index rebuilt but evidence was not recorded/);
  assert.equal(readFileSync(marker,"utf8"),"called");
  assert.ok(existsSync(db));
@@ -179,6 +186,26 @@ assert.equal(bun.exitCode,0,bun.stderr.toString());
 assert.deepEqual(report,JSON.parse(bun.stdout.toString()));
 assert.equal(readFileSync(state,"utf8"),rawState);
 assert.deepEqual(databaseRows(db),nativeRows);
+if (ordinary) {
+ rmSync(state);
+ rmSync(db);
+ const indexed = native(true);
+ assert.equal(indexed.exitCode,0,indexed.stderr.toString());
+ assert.equal(indexed.stderr.toString(),"");
+ const observedState = readFileSync(state,"utf8");
+ const {recordedAt} = z.object({recordedAt:z.string()}).parse(JSON.parse(observedState));
+ const observedRows = databaseRows(db);
+ rmSync(state);
+ rmSync(db);
+ const expected = Bun.spawnSync([process.execPath,"--preload",join(import.meta.dir,"clock.mjs"),cli,"index","--record"], {
+  cwd:root,env:{...process.env,SEMCTX_FIXTURE_CAPTURED_AT:recordedAt,NO_COLOR:"1"},stdout:"pipe",stderr:"pipe",
+ });
+ assert.equal(expected.exitCode,0,expected.stderr.toString());
+ assert.deepEqual(indexed.stdout,expected.stdout);
+ assert.equal(readFileSync(state,"utf8"),observedState);
+ assert.deepEqual(databaseRows(db),observedRows);
+ assert.deepEqual(inventory(root).filter(([filename]) => filename !== db && filename !== state),initial);
+}
 const reference = z.object({verification:z.object({report:z.unknown()})}).parse(JSON.parse(bun.stdout.toString()));
 console.log(JSON.stringify({fixture:variant,bunReport:reference.verification.report,rawState,nativeRows,
  readback:"FRESH matches Bun with no effects"}));

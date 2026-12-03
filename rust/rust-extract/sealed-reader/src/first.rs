@@ -2,7 +2,7 @@ use super::{Failure, PreparedGeneration, capture_empty_recovery_inputs, prepare_
 use semctx_index_write::{FirstIndexWorkspace, IndexSnapshot, SCHEMA_VERSION};
 use serde_json::{Map, Value, json};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use time::OffsetDateTime;
 
 #[cfg(windows)]
@@ -50,10 +50,17 @@ struct FirstIndex {
 }
 
 fn publish_index(root: &Path, version: &str) -> Result<FirstIndex, Failure> {
+    publish_index_at(FirstIndexWorkspace::from_root(root)?, version, None)
+}
+
+fn publish_index_at(
+    anchor: FirstIndexWorkspace,
+    version: &str,
+    selected_config: Option<&Value>,
+) -> Result<FirstIndex, Failure> {
     if SCHEMA_VERSION != "1" {
         return Err("unsupported SQLite store schema".into());
     }
-    let anchor = FirstIndexWorkspace::from_root(root)?;
     layout(anchor.root_path(), &[])?;
     #[cfg(unix)]
     let root = anchor.root_path();
@@ -65,6 +72,9 @@ fn publish_index(root: &Path, version: &str) -> Result<FirstIndex, Failure> {
         "[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond digits:3]Z"
     ))?;
     let generation = prepare_generation(root, &timestamp, version)?;
+    if selected_config.is_some_and(|config| config != &generation.config) {
+        return Err("Rust configuration changed after selecting the native profile".into());
+    }
     let rows = &generation.projected["rows"];
     let payload = report(rows, &generation.projected["seal"])?;
     let mut snapshot = rows.clone();
@@ -87,11 +97,50 @@ pub fn index_first(root: &Path, version: &str) -> Result<Value, Failure> {
 }
 
 pub fn index_first_record(root: &Path, version: &str) -> Result<Value, Failure> {
-    let mut index = publish_index(root, version)?;
-    let report = verify_and_record(&index)
-        .map_err(|error| format!("index rebuilt but evidence was not recorded: {error}"))?;
-    index.payload["verification"] = json!({"recorded":true,"report":report});
-    Ok(index.payload)
+    match record_index(publish_index(root, version)?) {
+        FirstRecordOutcome::Recorded { payload, .. } => Ok(payload),
+        FirstRecordOutcome::IndexPublishedWithoutEvidence(error) => {
+            Err(format!("index rebuilt but evidence was not recorded: {error}").into())
+        }
+    }
+}
+
+pub enum FirstRecordOutcome {
+    Recorded {
+        payload: Value,
+        destination: PathBuf,
+    },
+    IndexPublishedWithoutEvidence(Failure),
+}
+
+#[cfg(unix)]
+pub fn try_index_first_record(
+    root: &Path,
+    version: &str,
+) -> Option<Result<FirstRecordOutcome, Failure>> {
+    let anchor = FirstIndexWorkspace::from_root(root).ok()?;
+    let metadata = fs::symlink_metadata(anchor.root_path().join(".semctx/config.json")).ok()?;
+    if !metadata.is_file() || metadata.len() > 1024 * 1024 {
+        return None;
+    }
+    let (selected_config, _) = super::config(anchor.root_path()).ok()?;
+    Some(publish_index_at(anchor, version, Some(&selected_config)).map(record_index))
+}
+
+fn record_index(mut index: FirstIndex) -> FirstRecordOutcome {
+    match verify_and_record(&index) {
+        Ok(report) => {
+            index.payload["verification"] = json!({"recorded":true,"report":report});
+            FirstRecordOutcome::Recorded {
+                payload: index.payload,
+                destination: index
+                    .anchor
+                    .root_path()
+                    .join(".semctx/verification-state.json"),
+            }
+        }
+        Err(error) => FirstRecordOutcome::IndexPublishedWithoutEvidence(error),
+    }
 }
 
 fn verify_and_record(index: &FirstIndex) -> Result<Value, Failure> {

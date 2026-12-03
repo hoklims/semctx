@@ -6,6 +6,8 @@ mod retained;
 #[cfg(all(any(unix, windows), feature = "sealed-first-index"))]
 #[path = "first.rs"]
 mod first;
+#[cfg(all(unix, feature = "sealed-first-index"))]
+pub use first::{FirstRecordOutcome, try_index_first_record};
 #[cfg(all(any(unix, windows), feature = "sealed-first-index"))]
 pub use first::{index_first, index_first_record};
 

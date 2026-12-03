@@ -10,6 +10,8 @@ pub use observer::observe_sealed_index;
 #[cfg(any(feature = "sealed-reader", test))]
 type Failure = Box<dyn std::error::Error>;
 
+#[cfg(all(unix, feature = "sealed-first-index"))]
+pub use observer::{FirstRecordOutcome, try_index_first_record};
 #[cfg(all(any(unix, windows), feature = "sealed-first-index"))]
 pub use observer::{index_first, index_first_record};
 

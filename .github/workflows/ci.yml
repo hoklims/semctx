@@ -675,6 +675,7 @@ jobs:
           export SEMCTX_WITNESS_FIXTURE_ROOT="$RUNNER_TEMP/semctx-rust-index-app-record-fixtures"
           for fixture in rust-only direct; do
             bun rust/rust-extract/sealed-reader/tests/record-composition.ts "$fixture" "$binary" > "$RUNNER_TEMP/rust-index-record-$fixture.json"
+            bun rust/rust-extract/sealed-reader/tests/record-composition.ts "$fixture" "$binary" --ordinary > "$RUNNER_TEMP/rust-index-ordinary-record-$fixture.json"
           done
 
   native-windows-observers:
