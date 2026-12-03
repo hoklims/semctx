@@ -285,8 +285,28 @@ with tempfile.TemporaryDirectory(prefix="semctx-change-open-oracle-") as directo
                 ordinary = work / "restricted-native-unprotected"
                 fixture(ordinary, work)
                 ordinary_before = snap(ordinary)
+                config_probe_script = """import hashlib, json, os, sys
+from pathlib import Path
+config = Path(sys.argv[1])
+result = {}
+for key, action in (
+    ("stat", lambda: config.stat().st_size),
+    ("workspaceList", lambda: config.name in os.listdir(config.parent)),
+    ("bytesMatch", lambda: hashlib.sha256(config.read_bytes()).hexdigest() == sys.argv[2]),
+):
+    try:
+        result[key] = action()
+    except OSError as error:
+        result[key] = {"winerror": error.winerror, "errno": error.errno}
+print(json.dumps(result))
+"""
+                config_file = ordinary / CONFIG
+                expected_config = hashlib.sha256(config_file.read_bytes()).hexdigest()
+                config_probe = run([sys.executable, "-c", config_probe_script, str(config_file), expected_config],
+                                   ordinary, env=traced_native_env, restricted=True)
+                observed_config = json.loads(config_probe.stdout)
                 baseline = run(command, ordinary, ok=False, env=traced_native_env, restricted=True)
-                assert baseline.returncode == 0 and not baseline.stderr, ("restricted native before denial", baseline)
+                assert baseline.returncode == 0 and not baseline.stderr, ("restricted native before denial", observed_config, baseline)
                 assert (ordinary / CONTRACT).read_bytes() == (ordinary / ACTIVE).read_bytes() == contract_bytes()
                 ordinary_after = snap(ordinary)
                 ordinary_changed = sorted(name for name in ordinary_before.keys() | ordinary_after.keys()

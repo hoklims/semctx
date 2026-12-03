@@ -37,6 +37,26 @@ pub enum Refusal {
     Changed,
 }
 
+fn unavailable(operation: &str, component: &str, status: Option<u32>) -> Refusal {
+    #[cfg(feature = "windows-change-open-admission-witness")]
+    if matches!(
+        std::env::var("SEMCTX_CHANGE_OPEN_PROOF_TRACE").as_deref(),
+        Ok("1")
+    ) {
+        let leaf = component.escape_debug().take(64).collect::<String>();
+        eprintln!("Windows anchored read {operation} {leaf:?} code {status:08x?}");
+    }
+    #[cfg(not(feature = "windows-change-open-admission-witness"))]
+    let _ = (operation, component, status);
+    Refusal::Unavailable
+}
+
+fn last_os_code() -> Option<u32> {
+    std::io::Error::last_os_error()
+        .raw_os_error()
+        .map(|code| code as u32)
+}
+
 enum Opened {
     File(File),
     Missing,
@@ -58,7 +78,7 @@ impl Directory {
         if unsafe { QueryDosDeviceW(device.as_ptr(), target.as_mut_ptr(), target.len() as u32) }
             == 0
         {
-            return Err(Refusal::Unavailable);
+            return Err(unavailable("QueryDosDeviceW", "drive", last_os_code()));
         }
         let end = target
             .iter()
@@ -97,7 +117,7 @@ impl Directory {
 fn open(parent: HANDLE, name: &str, kind: Kind) -> Result<Opened, Refusal> {
     let mut wide = name.encode_utf16().collect::<Vec<_>>();
     let length = u16::try_from(wide.len() * size_of::<u16>()).map_err(|_| Refusal::Component)?;
-    let name = UNICODE_STRING {
+    let unicode_name = UNICODE_STRING {
         Length: length,
         MaximumLength: length,
         Buffer: wide.as_mut_ptr(),
@@ -105,7 +125,7 @@ fn open(parent: HANDLE, name: &str, kind: Kind) -> Result<Opened, Refusal> {
     let attributes = OBJECT_ATTRIBUTES {
         Length: size_of::<OBJECT_ATTRIBUTES>() as u32,
         RootDirectory: parent,
-        ObjectName: &name,
+        ObjectName: &unicode_name,
         Attributes: OBJ_CASE_INSENSITIVE,
         SecurityDescriptor: null(),
         SecurityQualityOfService: null(),
@@ -138,7 +158,7 @@ fn open(parent: HANDLE, name: &str, kind: Kind) -> Result<Opened, Refusal> {
     match status {
         STATUS_OBJECT_NAME_NOT_FOUND => return Ok(Opened::Missing),
         STATUS_REPARSE_POINT_ENCOUNTERED => return Err(Refusal::Reparse),
-        status if status < 0 => return Err(Refusal::Unavailable),
+        status if status < 0 => return Err(unavailable("NtCreateFile", name, Some(status as u32))),
         _ if result.is_null() || result == INVALID_HANDLE_VALUE => {
             return Err(Refusal::NotOrdinary);
         }
@@ -150,7 +170,13 @@ fn open(parent: HANDLE, name: &str, kind: Kind) -> Result<Opened, Refusal> {
 }
 
 fn require_kind(handle: &File, kind: &Kind) -> Result<(), Refusal> {
-    let metadata = handle.metadata().map_err(|_| Refusal::Unavailable)?;
+    let metadata = handle.metadata().map_err(|error| {
+        unavailable(
+            "metadata",
+            "held entry",
+            error.raw_os_error().map(|code| code as u32),
+        )
+    })?;
     let correct_kind = match kind {
         Kind::Directory => metadata.is_dir(),
         Kind::Regular => metadata.is_file(),
@@ -236,7 +262,13 @@ impl Capture {
         let mut bytes = Vec::new();
         file.take(limit.checked_add(1).ok_or(Refusal::OverLimit)?)
             .read_to_end(&mut bytes)
-            .map_err(|_| Refusal::Unavailable)?;
+            .map_err(|error| {
+                unavailable(
+                    "read",
+                    "held leaf",
+                    error.raw_os_error().map(|code| code as u32),
+                )
+            })?;
         if bytes.len() as u64 > limit {
             return Err(Refusal::OverLimit);
         }
@@ -247,7 +279,11 @@ impl Capture {
 fn identity(file: &File, regular: bool) -> Result<(u64, [u8; 16]), Refusal> {
     let mut information = BY_HANDLE_FILE_INFORMATION::default();
     if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut information) } == 0 {
-        return Err(Refusal::Unavailable);
+        return Err(unavailable(
+            "GetFileInformationByHandle",
+            if regular { "leaf" } else { "directory" },
+            last_os_code(),
+        ));
     }
     if information.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
         return Err(Refusal::Reparse);
@@ -265,7 +301,11 @@ fn identity(file: &File, regular: bool) -> Result<(u64, [u8; 16]), Refusal> {
         )
     } == 0
     {
-        return Err(Refusal::Unavailable);
+        return Err(unavailable(
+            "FileIdInfo",
+            if regular { "leaf" } else { "directory" },
+            last_os_code(),
+        ));
     }
     Ok((id.VolumeSerialNumber, id.FileId.Identifier))
 }
