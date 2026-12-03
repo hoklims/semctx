@@ -2359,6 +2359,17 @@ pub(crate) fn legacy_typescript_index_health(
     index_health_projection(status, plane, HealthProducer::LegacyTypescript)
 }
 
+#[cfg(all(
+    feature = "legacy-typescript-index-preview",
+    any(target_os = "macos", target_os = "linux")
+))]
+pub(crate) fn legacy_typescript_root_adr_index_health(
+    status: &Value,
+    plane: &Value,
+) -> Result<Value, Failure> {
+    index_health_projection(status, plane, HealthProducer::LegacyTypescriptRootAdr)
+}
+
 #[cfg(all(unix, feature = "legacy-typescript-dirty-worktree-preview"))]
 pub(crate) fn dirty_legacy_typescript_index_health(
     status: &Value,
@@ -2403,6 +2414,11 @@ enum HealthProducer {
         any(target_os = "macos", target_os = "linux")
     ))]
     LegacyTypescript,
+    #[cfg(all(
+        feature = "legacy-typescript-index-preview",
+        any(target_os = "macos", target_os = "linux")
+    ))]
+    LegacyTypescriptRootAdr,
     #[cfg(all(unix, feature = "legacy-typescript-dirty-worktree-preview"))]
     DirtyLegacyTypescript,
 }
@@ -2436,7 +2452,9 @@ fn index_health_projection(
             feature = "legacy-typescript-index-preview",
             any(target_os = "macos", target_os = "linux")
         ))]
-        HealthProducer::LegacyTypescript => (true, false, false),
+        HealthProducer::LegacyTypescript | HealthProducer::LegacyTypescriptRootAdr => {
+            (true, false, false)
+        }
         #[cfg(all(unix, feature = "legacy-typescript-dirty-worktree-preview"))]
         HealthProducer::DirtyLegacyTypescript => (true, false, false),
     };
@@ -2448,6 +2466,16 @@ fn index_health_projection(
     let dirty_typescript = producer == HealthProducer::DirtyLegacyTypescript;
     #[cfg(not(all(unix, feature = "legacy-typescript-dirty-worktree-preview")))]
     let dirty_typescript = false;
+    #[cfg(all(
+        feature = "legacy-typescript-index-preview",
+        any(target_os = "macos", target_os = "linux")
+    ))]
+    let root_adr = producer == HealthProducer::LegacyTypescriptRootAdr;
+    #[cfg(not(all(
+        feature = "legacy-typescript-index-preview",
+        any(target_os = "macos", target_os = "linux")
+    )))]
+    let root_adr = false;
     let control_runnable = status["canRunHighRiskControl"] == true;
     if legacy_typescript {
         let fresh = status["verdict"] == "FRESH" && control_runnable;
@@ -2643,6 +2671,7 @@ fn index_health_projection(
                     profiles,
                     fact_kind,
                     control_runnable,
+                    root_adr,
                 )?;
             }
             let negative_incomplete = "NEGATIVE_COMPLETENESS_MISSING";
@@ -2733,6 +2762,7 @@ fn validate_legacy_typescript_health_kind(
     profiles: &[Value],
     kind: &Value,
     fresh: bool,
+    root_adr: bool,
 ) -> Result<(), Failure> {
     let identity = json!({"identity":"@semantic-context/ts-analyzer","version":"0.1.0"});
     let digest = digest_canonical(&json!({
@@ -2741,10 +2771,11 @@ fn validate_legacy_typescript_health_kind(
     let scope = &entry["scope"];
     let structural_markdown = scope["language"] == "markdown";
     let resolution_semantics = if structural_markdown {
-        if !fresh
-            || scope.get("dialectVersion").is_some()
-            || !matches!(kind.as_str(), Some("belongs_to" | "document"))
-        {
+        let allowed_kind = matches!(kind.as_str(), Some("belongs_to" | "document"))
+            || (root_adr
+                && scope["selectedPaths"] == json!(["README.md"])
+                && matches!(kind.as_str(), Some("decides" | "decision")));
+        if !fresh || scope.get("dialectVersion").is_some() || !allowed_kind {
             return Err("unsupported legacy Markdown capability requirement".into());
         }
         "structural-source-v1"

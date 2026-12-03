@@ -330,6 +330,78 @@ exec ${shellQuote(git)} "$@"
 
     const actualAdr = index([native,...adrArgs],true,false,false,counts);
     compare(actualAdr,expectedAdr);
+    const adrReads = [["status","--json"],["index-health","--json"]];
+    const adrStatus = JSON.parse(compareRead(adrReads[0],0).out);
+    const adrHealth = JSON.parse(compareRead(adrReads[1],2).out);
+    assert.equal(adrStatus.verdict,"FRESH");
+    assert.equal(adrHealth.binding.status,"valid");
+    assert.equal(adrHealth.coverage.status,"partial");
+    const dispositions = adrHealth.evaluations.decisions.filter(decision=>decision.scope.language==="markdown");
+    assert.deepEqual(dispositions.map(decision=>decision.factKind),["belongs_to","decides","decision","document"]);
+    assert(dispositions.every(decision=>decision.admissible===false && decision.primaryReason==="NEGATIVE_COMPLETENESS_MISSING"));
+
+    const checkpoint = readFileSync(verificationState);
+    const authenticDatabase = readFileSync(database);
+    const refusedRead = {code:2,out:"",err:"semctx: command or repository outside native preview scope\n"};
+    const rejectAdrReads = () => {
+      const current = inventory(fixture);
+      for (const args of adrReads) assert.deepEqual(run([native,...args]),refusedRead);
+      assert.deepEqual(inventory(fixture),current);
+    };
+    writeFileSync(verificationState, JSON.stringify({...JSON.parse(checkpoint.toString()),verdict:"BLOCK"}));
+    rejectAdrReads();
+    rmSync(verificationState);
+    rejectAdrReads();
+    writeFileSync(verificationState, checkpoint);
+    {
+      const writer = new Database(database);
+      try {
+        assert.equal(writer.run("UPDATE claims SET statement = 'forged' WHERE kind = 'decision'").changes,1);
+      } finally {
+        writer.close();
+      }
+    }
+    const forgedInventory = inventory(fixture);
+    const forgedStatus = run([...bun,...adrReads[0]]);
+    const forgedHealth = run([...bun,...adrReads[1]]);
+    assert.equal(forgedStatus.code,3,forgedStatus.err);
+    assert.deepEqual(JSON.parse(forgedStatus.out).reasons,["REPOSITORY_GRAPH_MISMATCH"]);
+    assert.equal(forgedHealth.code,3,forgedHealth.err);
+    assert.equal(JSON.parse(forgedHealth.out).binding.status,"invalid");
+    assert.deepEqual(inventory(fixture),forgedInventory);
+    rejectAdrReads();
+    writeFileSync(database, authenticDatabase);
+
+    const readmeBlob = gitOutput(fixture,"rev-parse","HEAD:README.md").toString().trim();
+    for (const [target,args] of [[database,adrReads[0]],[verificationState,adrReads[1]]]) {
+      const marker = join(root,"root-adr-read-replaced");
+      const replacement = join(root,"root-adr-read-copy");
+      const before = inventory(fixture);
+      rmSync(gitEntry);
+      writeFileSync(gitEntry,`#!/bin/sh
+case " $* " in
+  *" cat-file blob ${readmeBlob} "*)
+    if ! test -f ${shellQuote(marker)}; then
+      /bin/cp ${shellQuote(target)} ${shellQuote(replacement)} || exit 78
+      /bin/mv ${shellQuote(replacement)} ${shellQuote(target)} || exit 79
+      printf %s replaced > ${shellQuote(marker)}
+    fi
+    ;;
+esac
+exec ${shellQuote(git)} "$@"
+`, {mode:0o755});
+      const result = run([native,...args]);
+      rmSync(gitEntry);
+      symlinkSync(git,gitEntry);
+      assert.equal(readFileSync(marker,"utf8"),"replaced");
+      rmSync(marker);
+      assert.deepEqual(result,refusedRead);
+      assert.deepEqual(readFileSync(database),authenticDatabase);
+      assert.deepEqual(readFileSync(verificationState),checkpoint);
+      const unchanged = rows => rows.filter(([name])=>name!==".semctx" && join(fixture,name)!==target);
+      assert.deepEqual(unchanged(inventory(fixture)),unchanged(before));
+    }
+
     const afterAdr = inventory(fixture);
     assert.notEqual(run([native,...adrArgs]).code,0);
     assert.deepEqual(inventory(fixture),afterAdr);

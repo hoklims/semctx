@@ -26,7 +26,10 @@ use super::index_read::{
     canonical_recorded_time, render_status_text, status_report, status_warning, tool_version,
 };
 #[cfg(not(windows))]
-use super::index_read::{color_enabled, legacy_typescript_index_health, render_health_text};
+use super::index_read::{
+    color_enabled, legacy_typescript_index_health, legacy_typescript_root_adr_index_health,
+    render_health_text,
+};
 
 type Failure = Box<dyn std::error::Error>;
 
@@ -34,6 +37,13 @@ type Failure = Box<dyn std::error::Error>;
 pub(crate) enum ReadProfile {
     Explicit,
     Ordinary,
+}
+
+#[derive(Clone, Copy)]
+enum ReadPurpose {
+    Existing,
+    #[cfg(all(unix, feature = "native-only"))]
+    FirstRecordedStatusHealth,
 }
 
 impl ReadProfile {
@@ -109,7 +119,16 @@ pub(crate) fn run(args: &[OsString]) -> Option<(String, Option<String>, i32)> {
     let assessment = if missing_baseline(&root) {
         assess_read(&root, profile)
     } else {
-        assess_prior(&root, profile).map(|(report, verified)| (report, Some(verified)))
+        #[cfg(unix)]
+        let purpose = if profile == ReadProfile::Ordinary && json && !parsed.flag_bool("summary") {
+            ReadPurpose::FirstRecordedStatusHealth
+        } else {
+            ReadPurpose::Existing
+        };
+        #[cfg(not(unix))]
+        let purpose = ReadPurpose::Existing;
+        assess_prior_with_purpose(&root, profile, purpose)
+            .map(|(report, verified)| (report, Some(verified)))
     };
     #[cfg(windows)]
     let assessment = assess(&root);
@@ -126,7 +145,13 @@ pub(crate) fn run(args: &[OsString]) -> Option<(String, Option<String>, i32)> {
     let (report, verified) = assessed;
     #[cfg(not(windows))]
     if health_requested {
-        let health = legacy_typescript_index_health(&report, &verified?.disk.plane).ok()?;
+        let disk = verified?.disk;
+        let health = if disk.root_adr {
+            legacy_typescript_root_adr_index_health(&report, &disk.plane)
+        } else {
+            legacy_typescript_index_health(&report, &disk.plane)
+        }
+        .ok()?;
         let exit = if health["freshness"]["canRunHighRiskControl"] == true {
             2
         } else {
@@ -228,6 +253,7 @@ struct DiskCapture {
     hunks: Value,
     schema: u64,
     graph_hash: String,
+    root_adr: bool,
 }
 
 fn json_meta(value: &Option<String>) -> Result<Value, Failure> {
@@ -237,6 +263,15 @@ fn json_meta(value: &Option<String>) -> Result<Value, Failure> {
 }
 
 fn disk_capture(snapshot: IndexHealthSnapshot) -> Result<DiskCapture, Failure> {
+    disk_capture_with_scope(snapshot, ReadPurpose::Existing)
+}
+
+fn disk_capture_with_scope(
+    snapshot: IndexHealthSnapshot,
+    purpose: ReadPurpose,
+) -> Result<DiskCapture, Failure> {
+    #[cfg(not(all(unix, feature = "native-only")))]
+    let _ = purpose;
     expect(
         snapshot.attestation_index.is_none(),
         "attestation outside preview scope",
@@ -250,7 +285,24 @@ fn disk_capture(snapshot: IndexHealthSnapshot) -> Result<DiskCapture, Failure> {
         .as_deref()
         .ok_or("schema absent")?
         .parse()?;
-    let rows = decode_index_facts(snapshot)?;
+    #[cfg(all(unix, feature = "native-only"))]
+    let root_adr = matches!(purpose, ReadPurpose::FirstRecordedStatusHealth)
+        && snapshot
+            .claims
+            .iter()
+            .any(|claim| claim.get("kind").and_then(Value::as_str) == Some("decision"));
+    #[cfg(not(all(unix, feature = "native-only")))]
+    let root_adr = false;
+    let rows = if root_adr {
+        semctx_index_snapshot::decode_typescript_root_adr_rows(
+            snapshot.nodes,
+            snapshot.edges,
+            snapshot.evidence,
+            snapshot.claims,
+        )?
+    } else {
+        decode_index_facts(snapshot)?
+    };
     let graph_hash = repository_facts_hash(&rows)?;
     Ok(DiskCapture {
         rows,
@@ -260,6 +312,7 @@ fn disk_capture(snapshot: IndexHealthSnapshot) -> Result<DiskCapture, Failure> {
         hunks,
         schema,
         graph_hash,
+        root_adr,
     })
 }
 
@@ -299,7 +352,7 @@ struct OrdinaryGeneration {
 
 #[cfg(unix)]
 impl OrdinaryGeneration {
-    fn capture(root: &Path) -> Result<(Self, DiskCapture), Failure> {
+    fn capture(root: &Path, purpose: ReadPurpose) -> Result<(Self, DiskCapture), Failure> {
         use rustix::fs::{Mode, OFlags, open};
         let database = std::fs::File::from(open(
             root.join(".semctx/semctx.db"),
@@ -312,7 +365,7 @@ impl OrdinaryGeneration {
             "requires ten TypeScript index metadata values",
         )?;
         let facts = Self::facts(&raw)?;
-        let disk = disk_from_generation(&metadata, raw)?;
+        let disk = disk_from_generation(&metadata, raw, purpose)?;
         Ok((
             Self {
                 database,
@@ -371,6 +424,31 @@ impl OrdinaryGeneration {
         )
     }
 
+    fn revalidate_root_adr(
+        &self,
+        root: &Path,
+        sources: &semctx_legacy_ts_observe::observation::LocalSourceFence,
+        semantic_hash: &str,
+    ) -> Result<(), Failure> {
+        use crate::anchored_local_read::same_snapshot;
+        use rustix::fs::{AtFlags, CWD, fstat, statat};
+
+        let original = fstat(&self.database)?;
+        self.revalidate(root)?;
+        sources.revalidate(root)?;
+        expect(
+            observe_empty_model(root).map_err(|error| format!("{error:?}"))? == semantic_hash,
+            "the TypeScript root ADR semantic inputs changed during final read validation",
+        )?;
+        let path = semctx_index_snapshot::checkpointed_database_path(root)
+            .map_err(|error| format!("{error:?}"))?;
+        let named = statat(CWD, path, AtFlags::SYMLINK_NOFOLLOW)?;
+        expect(
+            same_snapshot(&original, &named) && same_snapshot(&original, &fstat(&self.database)?),
+            "the TypeScript root ADR database changed during final read validation",
+        )
+    }
+
     fn validate_meta(&self, disk: &DiskCapture, indexed: &IndexedInputs) -> Result<(), Failure> {
         let values = [
             ("indexed_at", indexed.captured_at.clone()),
@@ -410,21 +488,25 @@ impl OrdinaryGeneration {
 fn disk_from_generation(
     metadata: &std::collections::BTreeMap<String, String>,
     raw: semctx_index_write::IndexRows,
+    purpose: ReadPurpose,
 ) -> Result<DiskCapture, Failure> {
-    disk_capture(IndexHealthSnapshot {
-        plane_a_index_snapshot: metadata.get("plane_a_index_snapshot_v1").cloned(),
-        control_index_snapshot: metadata.get("control_index_snapshot_v1").cloned(),
-        unresolved_reference_index: metadata
-            .get("plane_a_unresolved_reference_index_v1")
-            .cloned(),
-        observed_hunk_index: metadata.get("control_observed_hunks_v1").cloned(),
-        attestation_index: metadata.get("control_attestation_index_v1").cloned(),
-        schema_version: metadata.get("schema_version").cloned(),
-        nodes: raw.nodes,
-        edges: raw.edges,
-        evidence: raw.evidence,
-        claims: raw.claims,
-    })
+    disk_capture_with_scope(
+        IndexHealthSnapshot {
+            plane_a_index_snapshot: metadata.get("plane_a_index_snapshot_v1").cloned(),
+            control_index_snapshot: metadata.get("control_index_snapshot_v1").cloned(),
+            unresolved_reference_index: metadata
+                .get("plane_a_unresolved_reference_index_v1")
+                .cloned(),
+            observed_hunk_index: metadata.get("control_observed_hunks_v1").cloned(),
+            attestation_index: metadata.get("control_attestation_index_v1").cloned(),
+            schema_version: metadata.get("schema_version").cloned(),
+            nodes: raw.nodes,
+            edges: raw.edges,
+            evidence: raw.evidence,
+            claims: raw.claims,
+        },
+        purpose,
+    )
 }
 
 fn clean_git(root: &Path) -> Result<(Value, Vec<u8>, Vec<u8>), Failure> {
@@ -553,7 +635,16 @@ impl ReadObservation {
                     && verified_config_source(root)? == self.config_source,
                 "preview state changed during read",
             )?;
-            generation.revalidate(root)?;
+            if disk.is_some_and(|disk| disk.root_adr) {
+                let sources = semctx_legacy_ts_observe::observation::retain_local_sources(
+                    root,
+                    &self.captured_at,
+                    self.source_digest,
+                )?;
+                generation.revalidate_root_adr(root, &sources, &self.semantic_hash)?;
+            } else {
+                generation.revalidate(root)?;
+            }
             return expect(
                 self.baseline.matches(root),
                 "recorded checkpoint changed during read",
@@ -667,6 +758,17 @@ fn assess_with_baseline(
     baseline: ReadBaseline,
     profile: ReadProfile,
 ) -> Result<(Value, Option<VerifiedIndex>), Failure> {
+    assess_with_purpose(root, baseline, profile, ReadPurpose::Existing)
+}
+
+fn assess_with_purpose(
+    root: &Path,
+    baseline: ReadBaseline,
+    profile: ReadProfile,
+    purpose: ReadPurpose,
+) -> Result<(Value, Option<VerifiedIndex>), Failure> {
+    #[cfg(windows)]
+    let _ = purpose;
     expect(
         baseline.matches(root),
         "verification baseline outside preview scope",
@@ -674,7 +776,13 @@ fn assess_with_baseline(
     #[cfg(unix)]
     let (disk, ordinary_generation) = match profile {
         ReadProfile::Ordinary => {
-            let (generation, disk) = OrdinaryGeneration::capture(root)?;
+            #[cfg(feature = "native-only")]
+            let purpose = if matches!(&baseline, ReadBaseline::Held(_)) {
+                purpose
+            } else {
+                ReadPurpose::Existing
+            };
+            let (generation, disk) = OrdinaryGeneration::capture(root, purpose)?;
             (disk, Some(generation))
         }
         ReadProfile::Explicit => match read_explicit_disk(root)? {
@@ -733,12 +841,21 @@ fn assess_with_baseline(
     #[cfg(unix)]
     let request = match profile {
         ReadProfile::Explicit => Request::SnapshotAt(&indexed.captured_at),
+        ReadProfile::Ordinary if disk.root_adr => {
+            Request::OrdinaryFirstRecordAt(&indexed.captured_at)
+        }
         ReadProfile::Ordinary => Request::OrdinarySnapshotAt(&indexed.captured_at),
     };
     #[cfg(windows)]
     let request = Request::SnapshotAt(&indexed.captured_at);
     let observed = observe(root, request)?;
     let captured: Value = serde_json::from_str(&observed.json)?;
+    if disk.root_adr {
+        expect(
+            captured["claimVerdict"] == "direct-types-and-root-adr",
+            "the TypeScript root ADR claims are not independently bound",
+        )?;
+    }
     expect(
         captured["toolVersion"] == version
             && captured["snapshot"]["sidecar"]["producerConfigurationDigest"]
@@ -907,6 +1024,9 @@ fn require_current_prior(
         .ok_or("missing index timestamp")?;
     let timestamp_matches = match profile {
         ReadProfile::Explicit => recorded_at == indexed_at,
+        ReadProfile::Ordinary if verified.disk.root_adr => {
+            recorded_at == indexed_at && recorded_at <= verification_time()?.as_str()
+        }
         ReadProfile::Ordinary => {
             canonical_recorded_time(recorded_at)
                 && recorded_at >= indexed_at
@@ -920,6 +1040,12 @@ fn require_current_prior(
     let config = verified.retained_config()?;
     let report =
         semctx_verify_diff::compute_legacy_diff(&[], verified.rows(), &config, &[])?.report;
+    if verified.disk.root_adr {
+        expect(
+            report["verdict"] == "PASS",
+            "the first TypeScript root ADR evidence did not pass",
+        )?;
+    }
     let head = git["headCommit"]
         .as_str()
         .ok_or("missing independently observed HEAD")?;
@@ -1015,7 +1141,7 @@ pub(crate) fn assess_replacement(
             && scalar("indexed_repository_graph_hash") == seal["repositoryGraphHash"].as_str()
             && scalar("node_count") == Some(raw.nodes.len().to_string().as_str())
             && scalar("edge_count") == Some(raw.edges.len().to_string().as_str())
-            && disk_from_generation(metadata, raw)? == verified.disk,
+            && disk_from_generation(metadata, raw, ReadPurpose::Existing)? == verified.disk,
         "replacement generation differs from verified legacy TypeScript index",
     )?;
     verified.revalidate(root)?;
@@ -1028,6 +1154,15 @@ pub(crate) fn assess_prior(
     root: &Path,
     profile: ReadProfile,
 ) -> Result<(Value, VerifiedIndex), Failure> {
+    assess_prior_with_purpose(root, profile, ReadPurpose::Existing)
+}
+
+#[cfg(all(not(windows), feature = "native-only"))]
+fn assess_prior_with_purpose(
+    root: &Path,
+    profile: ReadProfile,
+    purpose: ReadPurpose,
+) -> Result<(Value, VerifiedIndex), Failure> {
     use semctx_verification_state_native::capture_baseline;
 
     let baseline = match capture_baseline(root) {
@@ -1039,7 +1174,7 @@ pub(crate) fn assess_prior(
         }
         Err(error) => return Err(error.into()),
     };
-    let (fresh, verified) = assess_with_baseline(root, baseline, profile)?;
+    let (fresh, verified) = assess_with_purpose(root, baseline, profile, purpose)?;
     let verified =
         verified.ok_or("requires a fresh independently verified legacy TypeScript index")?;
     let bytes = verified
@@ -1048,7 +1183,10 @@ pub(crate) fn assess_prior(
         .bytes()
         .ok_or("missing recorded checkpoint")?;
     let (git, _, _) = &verified.observation.git;
-    let status = if bytes == b"{" {
+    let status = if verified.disk.root_adr {
+        require_current_prior(&fresh, &verified, bytes, profile)?;
+        fresh
+    } else if bytes == b"{" {
         invalid_baseline_status()
     } else {
         let baseline: Value = serde_json::from_slice(bytes)?;
