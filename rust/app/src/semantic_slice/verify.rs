@@ -35,6 +35,21 @@ fn report_in_scope(root: &Path, raw_id: &str, baseline_scope: BaselineScope) -> 
             .then(|| json!({"readinessError":"INVALID_TASK_INPUT"}));
     }
     let (versioned, evidence) = admitted_semantics(&observed, &id)?;
+    #[cfg(unix)]
+    if matches!(baseline_scope, BaselineScope::SameIndexRecording) {
+        use semctx_index_snapshot::{ReadinessError, check_no_active_wal_sidecars};
+
+        let wal_blocks_read = || {
+            matches!(
+                check_no_active_wal_sidecars(root),
+                Err(ReadinessError::ActiveSidecars)
+            )
+        };
+        if wal_blocks_read() {
+            return (observed.still_matches(root) && wal_blocks_read())
+                .then(|| json!({"readinessError":"STORE_WAL_ACTIVE"}));
+        }
+    }
     let binding =
         AuthoredSqlBinding::observe(root, &observed.inputs, &versioned, false, baseline_scope)?;
     let underlying =

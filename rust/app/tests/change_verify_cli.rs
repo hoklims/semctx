@@ -110,6 +110,7 @@ fn change_verify_matches_bun_without_recording_or_changing_evidence() {
             "semctx.db",
             "semctx.db-wal",
             "semctx.db-shm",
+            "semctx.db-journal",
             "verification-state.json",
             "working/active-change.sem",
             "semantic/evidence.sem",
@@ -273,8 +274,59 @@ fn change_verify_matches_bun_without_recording_or_changing_evidence() {
         fs::write(&baseline, &recorded).unwrap();
         let wal = workspace.join("semctx.db-wal");
         fs::write(&wal, b"fixture reader refusal").unwrap();
+        compare("verify", &["change.account", "--json"], 1);
+        compare("verify", &["change.account", "--json", "--root", "."], 1);
+        fs::write(&baseline, b"malformed v3").unwrap();
+        compare("verify", &["change.account", "--json"], 1);
+        fs::write(&baseline, &recorded).unwrap();
+        fs::remove_file(&wal).unwrap();
+        let shm = workspace.join("semctx.db-shm");
+        fs::write(&shm, []).unwrap();
+        compare("verify", &["change.account", "--json"], 1);
+        fs::remove_file(&shm).unwrap();
+        {
+            use std::io::{BufRead, BufReader};
+            use std::process::{Child, Stdio};
+            struct HeldWal(Child);
+            impl Drop for HeldWal {
+                fn drop(&mut self) {
+                    let _ = self.0.kill();
+                    let _ = self.0.wait();
+                }
+            }
+            let mut writer = HeldWal(Command::new("bun")
+                .current_dir(root)
+                .args(["-e", r#"
+                    import { Database } from "bun:sqlite";
+                    const db = new Database(".semctx/semctx.db");
+                    db.exec("PRAGMA journal_mode=WAL; BEGIN IMMEDIATE; CREATE TABLE held_fixture (x TEXT);");
+                    console.log("held");
+                    for await (const _ of Bun.stdin.stream()) break;
+                "#])
+                .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap());
+            let mut ready = String::new();
+            BufReader::new(writer.0.stdout.take().unwrap())
+                .read_line(&mut ready)
+                .unwrap();
+            assert_eq!(ready, "held\n");
+            assert!(wal.exists() && shm.exists());
+            compare("verify", &["change.account", "--json"], 1);
+            assert!(writer.0.try_wait().unwrap().is_none());
+        }
+        let rebuilt = run(
+            Command::new("bun").arg(&reference),
+            &["index", "--record", "--json"],
+        );
+        assert!(rebuilt.status.success(), "{rebuilt:?}");
+        let recorded = fs::read(&baseline).unwrap();
+        let journal = workspace.join("semctx.db-journal");
+        fs::write(&journal, []).unwrap();
+        let before = state();
+        let journal_reference = run(Command::new("bun").arg(&reference), &witness);
+        assert!(journal_reference.status.success(), "{journal_reference:?}");
+        assert_eq!(state(), before);
         preview_refusal(&witness);
-        fs::remove_file(wal).unwrap();
+        fs::remove_file(journal).unwrap();
 
         git(&[
             "commit",
@@ -292,7 +344,11 @@ fn change_verify_matches_bun_without_recording_or_changing_evidence() {
         let file = workspace.join(blocked);
         assert!(!file.exists());
         fs::write(&file, b"fixture reader refusal").unwrap();
-        preview_refusal(&["change", "verify", "change.account", "--json"]);
+        if cfg!(unix) && blocked == "semctx.db-wal" {
+            compare("verify", &["change.account", "--json"], 1);
+        } else {
+            preview_refusal(&["change", "verify", "change.account", "--json"]);
+        }
         fs::remove_file(file).unwrap();
     }
 

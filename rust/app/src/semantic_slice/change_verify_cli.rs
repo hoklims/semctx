@@ -107,6 +107,27 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
         Some("CONFIG_INVALID") if !closing => {
             return invalid_active(&root, &observed_root);
         }
+        #[cfg(unix)]
+        Some("STORE_WAL_ACTIVE") if use_clean_recording => {
+            let display_root = root
+                .components()
+                .filter(|component| *component != std::path::Component::CurDir)
+                .collect::<PathBuf>();
+            let database = display_root.join(".semctx/semctx.db");
+            let database = database.to_str()?;
+            eprintln!(
+                "{} [STORE_ERROR] repository store has active WAL sidecars at {database}",
+                paint("ERROR", 31, color),
+            );
+            println!(
+                "{:#}",
+                json!({
+                    "dbPath": database,
+                    "reason": "close the writer and checkpoint the database before opening an immutable reader",
+                })
+            );
+            return Some(1);
+        }
         Some(_) => return None,
         None => {}
     }

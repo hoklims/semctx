@@ -99,6 +99,27 @@ pub fn read_checkpointed_index_summary(
 }
 
 pub fn checkpointed_database_path(root: &Path) -> Result<PathBuf, ReadinessError> {
+    let database = inspect_database_path(root)?;
+    if database.wal_sidecars || database.rollback_journal {
+        return Err(ReadinessError::ActiveSidecars);
+    }
+    Ok(database.path)
+}
+
+pub fn check_no_active_wal_sidecars(root: &Path) -> Result<(), ReadinessError> {
+    if inspect_database_path(root)?.wal_sidecars {
+        return Err(ReadinessError::ActiveSidecars);
+    }
+    Ok(())
+}
+
+struct DatabaseInspection {
+    path: PathBuf,
+    wal_sidecars: bool,
+    rollback_journal: bool,
+}
+
+fn inspect_database_path(root: &Path) -> Result<DatabaseInspection, ReadinessError> {
     let workspace = root.join(".semctx");
     check_entry(&workspace, true).map_err(|_| ReadinessError::ConfigInvalid)?;
     check_entry(&workspace.join("context-packs"), true)
@@ -119,10 +140,11 @@ pub fn checkpointed_database_path(root: &Path) -> Result<PathBuf, ReadinessError
     let wal = check_entry(&workspace.join("semctx.db-wal"), false)?;
     let shm = check_entry(&workspace.join("semctx.db-shm"), false)?;
     let journal = check_entry(&workspace.join("semctx.db-journal"), false)?;
-    if wal || shm || journal {
-        return Err(ReadinessError::ActiveSidecars);
-    }
-    Ok(database)
+    Ok(DatabaseInspection {
+        path: database,
+        wal_sidecars: wal || shm,
+        rollback_journal: journal,
+    })
 }
 
 pub fn check_checkpointed_index_ready(root: &Path) -> Result<(), ReadinessError> {
