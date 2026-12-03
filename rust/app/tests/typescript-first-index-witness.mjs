@@ -218,7 +218,7 @@ try {
   const assetBytes=readFileSync(assetPath);
   const changedAsset=Buffer.from(assetBytes);
   changedAsset[changedAsset.length-1]^=1;
-  function refusesAsset(reason) {
+  function refusesAuxiliary(reason) {
     const before=inventory();
     const refused=preview();
     assert.equal(refused.code,1);
@@ -228,14 +228,35 @@ try {
     assert.deepEqual(readdirSync(join(fixture,".semctx")),["config.json"]);
   }
   writeFileSync(assetPath,changedAsset);
-  refusesAsset(/tracked content differs from the observed Git diff|CRLF bytes differ from the indexed Git blob/u);
+  refusesAuxiliary(/tracked content differs from the observed Git diff|CRLF bytes differ from the indexed Git blob/u);
   rmSync(assetPath);
   symlinkSync("../README.md",assetPath);
-  refusesAsset(/tracked file type or mode differs from the index/u);
+  refusesAuxiliary(/tracked file type or mode differs from the index/u);
   rmSync(assetPath);
   writeFileSync(assetPath,assetBytes);
   assert.deepEqual(run([git,"--no-optional-locks","status","--porcelain"],fixture),{code:0,out:"",err:""});
 
+  const lockPath=join(fixture,"pnpm-lock.yaml");
+  const lockBytes=Buffer.from("lockfileVersion: '9.0'\n");
+  writeFileSync(lockPath,lockBytes);
+  succeeds([git,"add","-f","--","pnpm-lock.yaml"],fixture);
+  succeeds([...commit,"add ordinary pnpm lockfile"],fixture);
+  const locked=compareFirstIndex(join(root,"reference-pnpm-lockfile.db"));
+  assert.equal(locked.freshnessSeal.analysisInputHash,asset.freshnessSeal.analysisInputHash);
+  assert.equal(locked.freshnessSeal.repositoryGraphHash,asset.freshnessSeal.repositoryGraphHash);
+  renameSync(dbPath,join(root,"pnpm-lockfile-index.db"));
+
+  const changedLock=Buffer.from(lockBytes);
+  changedLock[changedLock.indexOf(0x39)]=0x38;
+  writeFileSync(lockPath,changedLock);
+  refusesAuxiliary(/tracked content differs from the observed Git diff|CRLF bytes differ from the indexed Git blob/u);
+  rmSync(lockPath);
+  mkdirSync(lockPath);
+  refusesAuxiliary(/tracked file type or mode differs from the index/u);
+  rmSync(lockPath,{recursive:true});
+  writeFileSync(lockPath,lockBytes);
+  assert.deepEqual(run([git,"--no-optional-locks","status","--porcelain"],fixture),{code:0,out:"",err:""});
+  console.log("ordinary pnpm lockfile inventory: unchanged graph; exact Bun outputs and SQLite; byte drift and directory refused without writes");
 
   const packagePath=join(fixture,"package.json");
   const originalPackage=JSON.parse(files["package.json"]);

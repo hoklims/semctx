@@ -241,7 +241,8 @@ fn unix_binary_asset(path: &str) -> bool {
 }
 
 fn unix_inventory_only(path: &str) -> bool {
-    (cfg!(unix) && matches!(path, ".editorconfig" | "LICENSE")) || unix_binary_asset(path)
+    (cfg!(unix) && matches!(path, ".editorconfig" | "LICENSE" | "pnpm-lock.yaml"))
+        || unix_binary_asset(path)
 }
 
 fn permits_input(path: &str) -> bool {
