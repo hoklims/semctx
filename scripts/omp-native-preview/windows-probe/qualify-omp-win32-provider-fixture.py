@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import shlex
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -136,21 +137,25 @@ def observe(args, root, server):
     try:
         deadline = time.monotonic() + 35
         events = ancestry.BoundedEvents()
-        listing = leaf.exchange(child, pipe, "commands", {"type": "get_available_commands"}, deadline, events)["data"]["commands"]
-        listed, = [item for item in listing if item["source"] == "skill" and item["description"] == "Semctx repository control plane"]
-        assert listed["name"].startswith("skill:")
-        registered = listed["name"].removeprefix("skill:")
-        assert re.fullmatch(r"[a-z0-9:-]+", registered) and registered.split(":")[-1] == "semctx-control"
-        locator = f"skill://{quote(registered, safe='')}/scripts"
         while True:
             state = leaf.exchange(child, pipe, "inventory", {"type": "get_state"}, deadline, events)["data"]
             uris = {line.split(" — ", 1)[0] for line in "\n".join(state["systemPrompt"]).splitlines()
                     if line.startswith("- xd://mcp__semctx_")}
-            if uris:
+            listing = leaf.exchange(child, pipe, "commands", {"type": "get_available_commands"}, deadline, events)["data"]["commands"]
+            skills = [item for item in listing if item["source"] == "skill"]
+            listed = [item for item in skills if item["description"] == "Semctx repository control plane"]
+            assert len(listed) <= 1, [item["name"][:120] for item in listed[:12]]
+            if uris and listed:
                 break
             if time.monotonic() >= deadline:
-                raise TimeoutError("Native fixture MCP inventory absent")
+                raise TimeoutError(("Native fixture capabilities absent",
+                                    len(uris), [item["name"][:120] for item in skills[:12]]))
             time.sleep(0.1)
+        listed, = listed
+        assert listed["name"].startswith("skill:")
+        registered = listed["name"].removeprefix("skill:")
+        assert re.fullmatch(r"[a-z0-9:-]+", registered) and registered.split(":")[-1] == "semctx-control"
+        locator = f"skill://{quote(registered, safe='')}/scripts"
         assert len(uris) == 26 and any(uri.endswith("_control_status") for uri in uris), uris
         proc = installed_child(child.pid, executable)
         status_uri, = [uri.removeprefix("- ") for uri in uris if uri.endswith("_control_status")]
@@ -228,9 +233,12 @@ def observe(args, root, server):
         else:
             assert "Recovery unavailable" in guard_text, guard
     finally:
+        failure = sys.exception()
         try: stop_fixture(child, env)
         finally: pipe.close()
-    diagnostics = stderr.finish()
+        diagnostics = stderr.finish()
+        if failure is not None:
+            failure.add_note(f"OMP stderr: {diagnostics[-4096:]!r}")
     assert "Semctx OMP preview:" not in diagnostics, diagnostics
     assert snapshot() == before
     cli_digest = digest(sentinel)
