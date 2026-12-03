@@ -1,6 +1,7 @@
-import { constants, copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { constants, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import cli from "../apps/cli/package.json";
+import { productReceiptName, productReceiptSchema, requireProductPreviewHost } from "./native-product-preview";
 import { prepareNativeTypeScriptAssets, TYPESCRIPT_PREVIEW_BIN } from "./native-typescript-assets";
 import { installedMcpConfig, MCP_CONFIG_NAME, nativeMcpName, nativePreviewHost, nativePreviewPackageName, nativePreviewTarget } from "./semctx-mcp-config.mjs";
 
@@ -23,7 +24,7 @@ const manifest = {
 };
 
 type PreviewOption = "--python-index-preview" | "--python-index-first-record-preview"
-  | "--python-index-workspace-first-probe" | "--python-workspace-unflagged-preview" | "--reconcile-diff-preview" | "--continuation-preview" | "--change-open-preview";
+  | "--python-index-workspace-first-probe" | "--python-workspace-unflagged-preview" | "--reconcile-diff-preview" | "--continuation-preview" | "--change-open-preview" | "--product-preview";
 
 async function packagePreview(output: string, rustTarget: string, options: { typescriptSdk?: string; preview?: PreviewOption }): Promise<void> {
   if ((options.preview === "--python-index-first-record-preview" || options.preview === "--python-index-workspace-first-probe"
@@ -34,6 +35,7 @@ async function packagePreview(output: string, rustTarget: string, options: { typ
   if (options.preview === "--change-open-preview" && process.platform === "win32") {
     throw new Error("CHANGE_OPEN_PREVIEW_UNSUPPORTED_PLATFORM");
   }
+  if (options.preview === "--product-preview") requireProductPreviewHost(rustTarget);
   if (existsSync(output)) throw new Error("output already exists");
   const staging = mkdtempSync(join(dirname(output), ".semctx-native-package-"));
   const packageDirectory = join(staging, "package");
@@ -54,7 +56,10 @@ async function packagePreview(output: string, rustTarget: string, options: { typ
       throw new Error("native MCP config helper build failed");
     }
     await Bun.write(join(packageDirectory, MCP_CONFIG_NAME), config.outputs[0]);
-    const packageManifest = typescriptFiles.length === 0 ? manifest : {
+    const packageManifest = options.preview === "--product-preview" ? {
+      ...manifest,
+      semctxProductPreview: productReceiptSchema.parse(JSON.parse(readFileSync(join(packageDirectory, productReceiptName), "utf8"))),
+    } : typescriptFiles.length === 0 ? manifest : {
       ...manifest,
       files: [...manifest.files, ...typescriptFiles],
       bin: { ...manifest.bin, [TYPESCRIPT_PREVIEW_BIN]: TYPESCRIPT_PREVIEW_BIN + suffix },
@@ -84,17 +89,17 @@ if (import.meta.main) {
   const finalOption = args.at(-1);
   const preview = finalOption === "--python-index-preview"
     || finalOption === "--python-index-first-record-preview" || finalOption === "--python-index-workspace-first-probe"
-    || finalOption === "--python-workspace-unflagged-preview" || finalOption === "--reconcile-diff-preview" || finalOption === "--continuation-preview" || finalOption === "--change-open-preview"
+    || finalOption === "--python-workspace-unflagged-preview" || finalOption === "--reconcile-diff-preview" || finalOption === "--continuation-preview" || finalOption === "--change-open-preview" || finalOption === "--product-preview"
     ? finalOption : undefined;
   const packageArgs = preview ? args.slice(0, -1) : args;
   const [output, sdk, descriptor] = packageArgs;
   if (packageArgs.length === 1 && output && !output.startsWith("-")) {
     await packagePreview(resolve(output), nativePreviewTarget, preview ? { preview } : {});
-  } else if (preview !== "--reconcile-diff-preview" && preview !== "--continuation-preview" && preview !== "--change-open-preview" && packageArgs.length === 3 && output && !output.startsWith("-") && sdk === "--typescript-sdk" && descriptor) {
+  } else if (preview !== "--reconcile-diff-preview" && preview !== "--continuation-preview" && preview !== "--change-open-preview" && preview !== "--product-preview" && packageArgs.length === 3 && output && !output.startsWith("-") && sdk === "--typescript-sdk" && descriptor) {
     await packagePreview(resolve(output), nativePreviewTarget, { ...(preview ? { preview } : {}), typescriptSdk: resolve(descriptor) });
   } else if (!preview && args.length === 3 && args[0] === "--mcp-config" && (args[1] === "claude" || args[1] === "codex") && args[2]) {
     console.log(JSON.stringify(installedMcpConfig(args[1], resolve(args[2])), null, 2));
   } else {
-    throw new Error("usage: bun scripts/build-native-preview-package.ts <new-directory> [--typescript-sdk <pinned-descriptor>] [--python-index-preview | --python-index-first-record-preview | --python-index-workspace-first-probe | --python-workspace-unflagged-preview] | <new-directory> [--reconcile-diff-preview | --continuation-preview | --change-open-preview] | --mcp-config <claude|codex> <installed-package>");
+    throw new Error("usage: bun scripts/build-native-preview-package.ts <new-directory> [--typescript-sdk <pinned-descriptor>] [--python-index-preview | --python-index-first-record-preview | --python-index-workspace-first-probe | --python-workspace-unflagged-preview] | <new-directory> [--reconcile-diff-preview | --continuation-preview | --change-open-preview | --product-preview] | --mcp-config <claude|codex> <installed-package>");
   }
 }

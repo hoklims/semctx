@@ -1,7 +1,7 @@
-import { createHash } from "node:crypto";
-import { copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { z } from "../packages/core/node_modules/zod";
+import { rustObserverNotices, stagePinnedRustGrammar } from "./native-producer-notices";
 import { cargoExecutable } from "./native-python-assets";
 
 const cargoMetadata = z.object({
@@ -41,24 +41,6 @@ const binary = app ? "semctx" : "semctx-rust-markdown-observe";
 const executableName = windowsBuild ? binary + ".exe" : binary;
 const vendor = join(reference, "packages/rust-analyzer/vendor");
 
-function checked(path: string, digest: string): Buffer {
-  const stat = lstatSync(path);
-  if (!stat.isFile() || stat.size > 2 * 1024 * 1024) throw new Error("invalid pinned input: " + path);
-  const bytes = readFileSync(path);
-  if (createHash("sha256").update(bytes).digest("hex") !== digest) {
-    throw new Error("pinned input digest mismatch: " + path);
-  }
-  return bytes;
-}
-
-function pins(path: string): Array<[string, string]> {
-  return readFileSync(path, "utf8").trimEnd().split(/\r?\n/u).map(line => {
-    const match = /^([a-f0-9]{64}) ([A-Za-z0-9@._/-]+)$/.exec(line);
-    if (!match?.[1] || !match[2]) throw new Error("invalid pin: " + path);
-    return [match[1], match[2]];
-  });
-}
-
 const staging = mkdtempSync(join(dirname(output), ".semctx-rust-observe-"));
 try {
   function cargo(args: string[]): string {
@@ -78,27 +60,12 @@ try {
     if (cmake.exitCode !== 0) throw new Error("Windows observer requires CMake for the pinned Wasmtime headers");
   }
 
-  const grammar = pins(join(root, "rust/rust-extract/producer-inputs"));
-  if (grammar.length !== 1 || grammar[0]?.[1] !== "tree-sitter-rust.wasm") {
-    throw new Error("invalid Rust producer input coordinate");
-  }
-  const [digest, name] = grammar[0];
-  writeFileSync(join(staging, name), checked(join(vendor, name), digest), { flag: "wx" });
+  stagePinnedRustGrammar(root, vendor, staging);
 
   const metadata = cargoMetadata.parse(JSON.parse(cargo(["metadata", "--offline", "--locked", "--format-version=1",
     "--manifest-path", manifest, "--features", features, "--filter-platform", target])));
   const notices = [readFileSync(join(root, "NOTICE"), "utf8")];
-  for (const [digest, relation] of pins(join(crate, "notice-inputs"))) {
-    if (relation === "rust-grammar/LICENSE") {
-      notices.push(relation + "\n" + checked(join(vendor, "LICENSE"), digest).toString("utf8"));
-      continue;
-    }
-    const match = /^(tree-sitter|wasmtime)@([0-9.]+)\/LICENSE$/.exec(relation);
-    const library = match && metadata.packages.find(pkg =>
-      pkg.name === match[1] && pkg.version === match[2]);
-    if (!library) throw new Error("missing pinned engine notice");
-    notices.push(relation + "\n" + checked(join(dirname(library.manifest_path), "LICENSE"), digest).toString("utf8"));
-  }
+  notices.push(...rustObserverNotices(root, vendor, metadata.packages));
 
   const artifacts = cargo(["build", "--release", "--offline", "--locked", "--manifest-path", manifest,
     "--features", features, "--target", target, "--target-dir", join(staging, "target"), "--bin", binary, "--message-format=json"]);

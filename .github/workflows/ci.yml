@@ -818,6 +818,66 @@ jobs:
           SEMCTX_PINNED_RUST_BUILD_INPUT="$GITHUB_WORKSPACE/packages/rust-analyzer/vendor" \
             cargo test --locked --offline --manifest-path rust/rust-extract/sealed-reader/Cargo.toml --features sealed-first-index --lib refuses_same_inode_mutation_after_staged_evidence_readback
 
+  native-product-preview:
+    name: Optional installed native product preview (macOS ARM64)
+    if: github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'native-product-preview-smoke')
+    runs-on: macos-15
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    env:
+      EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.EXPECTED_HEAD }}
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.3
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22.12.0"
+          architecture: arm64
+          package-manager-cache: false
+      - name: Provision pinned build inputs and public TypeScript checkout
+        run: |
+          test "$RUNNER_OS/$RUNNER_ARCH" = macOS/ARM64
+          test "$(uname -m)" = arm64
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(bun --version)" = 1.4.3
+          test "$(node --version)" = v22.12.0
+          test "$(node -p 'process.platform + "-" + process.arch')" = darwin-arm64
+          test "$(npm --version)" = 10.9.0
+          rustup toolchain install 1.95.0 --profile minimal
+          rustc +1.95.0 -vV | grep -Fx 'host: aarch64-apple-darwin'
+          bun install --frozen-lockfile
+          cargo +1.95.0 fetch --locked --target aarch64-apple-darwin --manifest-path rust/app/Cargo.toml
+          fixture="$RUNNER_TEMP/semctx-product-public-ts"
+          head=03eb2100fc59b8f6e57c7e8f205a19a0634a3708
+          tree=0d6294653ea793f5d1e047f56ed0e62ded0e80a5
+          git -c maintenance.auto=false init --quiet --template= "$fixture"
+          git -C "$fixture" config maintenance.auto false
+          GIT_ALLOW_PROTOCOL=https git -C "$fixture" -c transfer.fsckObjects=true fetch --no-tags https://github.com/SanichKotikov/sort-array-objects.git "$head"
+          git -C "$fixture" -c core.autocrlf=false checkout --quiet --detach FETCH_HEAD
+          test "$(git -C "$fixture" rev-parse HEAD)" = "$head"
+          test "$(git -C "$fixture" rev-parse 'HEAD^{tree}')" = "$tree"
+      - name: Build once and compare the installed native product preview
+        run: |
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          df -Pk "$RUNNER_TEMP"
+          preview="$RUNNER_TEMP/semctx-product-package"
+          consumer="$RUNNER_TEMP/semctx-product-consumer"
+          bun scripts/build-native-preview-package.ts "$preview" --product-preview
+          mkdir "$consumer"
+          npm pack --offline --ignore-scripts --json --pack-destination "$consumer" "$preview" > "$consumer/npm-pack.json"
+          bun scripts/prepare-preview-consumer.ts native "$preview" "$consumer"
+          (cd "$consumer" && npm ci --offline --ignore-scripts --no-audit --no-fund)
+          bun scripts/check-installed-product-preview.ts "$preview" "$consumer" "$RUNNER_TEMP/semctx-product-public-ts"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+
   native-windows-observers:
     if: github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'native-preview-smoke')
     runs-on: windows-latest

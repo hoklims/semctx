@@ -40,7 +40,7 @@ function pinnedNotice(path: string, label: string, expected: string): string {
 }
 
 export function preparePinnedPythonAssets(reference: string, staging: string, manifest: string,
-  features: string, target?: string): { input: string; notice: string; packageId: string } {
+  features: string, target?: string, options: { offline?: boolean; env?: NodeJS.ProcessEnv } = {}) {
   if (Bun.version !== "1.4.3") throw new Error("expected pinned Bun 1.4.3 to generate Python build inputs");
   const root = resolve(import.meta.dir, "..");
   const assets = join(staging, "inputs");
@@ -74,14 +74,14 @@ globalThis.extractPinnedPython = (raw: string) => {
   }
 
   const metadata = cargoMetadata.parse(JSON.parse(runPinnedPythonBuild(["cargo", "metadata", "--locked", "--format-version=1", "--manifest-path", manifest,
-    "--features", features, ...(target ? ["--filter-platform", target] : [])], root)));
+    "--features", features, ...(options.offline ? ["--offline"] : []), ...(target ? ["--filter-platform", target] : [])], root, options.env)));
   for (const [name, license, licenseDigest] of engineNotices) {
     const pkg = metadata.packages.find((p) => p.name === name && p.version === "0.11.0");
     if (pkg === undefined || pkg.license !== "MIT") throw new Error("missing pinned engine license");
     notices.push(pinnedNotice(join(dirname(pkg.manifest_path), license), name + " " + pkg.version, licenseDigest));
   }
 
-  return { input: assets, notice: notices.join("\n"), packageId: metadata.resolve.root };
+  return { input: assets, notice: notices.join("\n"), packageId: metadata.resolve.root, packages: metadata.packages };
 }
 
 export function cargoExecutable(output: string, packageId: string, name: string, kind: string): string {

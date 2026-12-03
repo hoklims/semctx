@@ -1,4 +1,4 @@
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import {
   NATIVE_MCP_MANIFEST_NAME,
@@ -6,6 +6,7 @@ import {
   nativeMcpBundleManifest,
 } from "../packages/mcp-server/src/native-mcp-bundle";
 import { cargoExecutable, preparePinnedPythonAssets } from "./native-python-assets";
+import { fileDigest, prepareProductPreview, productPreviewFeatures, productReceiptName, productSource, requireProductPreviewHost } from "./native-product-preview";
 import { buildPortablePluginArtifacts, writePortableTypeScriptLibs } from "./build-plugin-runtime";
 
 const root = resolve(import.meta.dir, "..");
@@ -24,11 +25,12 @@ const pinnedPython = pythonFeature !== undefined;
 const reconcilePreview = nativeMcp && finalOption === "--reconcile-diff-preview";
 const continuationPreview = nativeMcp && finalOption === "--continuation-preview";
 const changeOpenPreview = nativeMcp && finalOption === "--change-open-preview";
-const targetArgs = pinnedPython || reconcilePreview || continuationPreview || changeOpenPreview ? extra.slice(0, -1) : extra;
+const productPreview = nativeMcp && finalOption === "--product-preview";
+const targetArgs = pinnedPython || reconcilePreview || continuationPreview || changeOpenPreview || productPreview ? extra.slice(0, -1) : extra;
 const target = nativeMcp && targetArgs.length === 2 && targetArgs[0] === "--target" ? targetArgs[1] : undefined;
 const nativeTarget = /^(?:x86_64|aarch64)(?:-apple-darwin|-pc-windows-msvc|-unknown-linux-gnu)$/;
 if (!requestedOutput || (targetArgs.length > 0 && !nativeTarget.test(target ?? ""))) {
-  throw new Error("usage: bun scripts/build-native-mcp-preview.ts [--hybrid-cli | --native-cli | --native] <new-directory> [--target rust-triple with --native] [--python-index-preview | --python-index-first-record-preview | --python-index-workspace-first-probe | --python-workspace-unflagged-preview | --reconcile-diff-preview | --continuation-preview | --change-open-preview with --native]");
+  throw new Error("usage: bun scripts/build-native-mcp-preview.ts [--hybrid-cli | --native-cli | --native] <new-directory> [--target rust-triple with --native] [--python-index-preview | --python-index-first-record-preview | --python-index-workspace-first-probe | --python-workspace-unflagged-preview | --reconcile-diff-preview | --continuation-preview | --change-open-preview | --product-preview with --native]");
 }
 const windowsBuild = process.platform === "win32" || target?.endsWith("-windows-msvc");
 const windowsX64 = target === "x86_64-pc-windows-msvc"
@@ -42,6 +44,7 @@ const windowsPlainPython = pythonFeature === "python-index-preview" && process.p
 if (pinnedPython && windowsBuild && !windowsPlainPython) {
   throw new Error("PYTHON_INDEX_PREVIEW_UNSUPPORTED_PLATFORM");
 }
+if (productPreview) requireProductPreviewHost(target);
 const output = resolve(requestedOutput);
 if (existsSync(output)) throw new Error("output already exists");
 
@@ -56,7 +59,7 @@ const continuationFeatures = continuationPreview
     : "handoff-explain-preview,reconcile-diff-preview,resume-v2-preview,unix-mcp-change-open-proof"
   : undefined;
 const changeOpenFeature = changeOpenPreview ? "unix-mcp-change-open-proof" : undefined;
-const feature = pythonFeature === "python-workspace-unflagged-preview"
+const feature = productPreview ? productPreviewFeatures : pythonFeature === "python-workspace-unflagged-preview"
   ? `${pythonFeature},sql-python-ordinary-record-preview`
   : pythonFeature ?? reconcileFeature ?? continuationFeatures ?? changeOpenFeature;
 const nativeFeatures = ["native-only", windowsX64 ? "windows-support-preview" : undefined, feature]
@@ -66,11 +69,15 @@ try {
   const python = pinnedPython
     ? preparePinnedPythonAssets(root, staging, "rust/app/Cargo.toml", nativeFeatures, target)
     : undefined;
+  const product = productPreview ? prepareProductPreview(root, staging, nativeFeatures, target) : undefined;
+  const expectedPackage = product ?? python;
   const built = Bun.spawnSync(
     ["cargo", "build", "--release", "--locked", "--manifest-path", "rust/app/Cargo.toml",
       "--bin", "semctx", "--target-dir", cargoTarget, ...cargoFeatures, ...(target ? ["--target", target] : []),
-      ...(python ? ["--message-format=json-render-diagnostics"] : [])],
-    python
+      ...(product ? ["--offline"] : []), ...(expectedPackage ? ["--message-format=json-render-diagnostics"] : [])],
+    product
+      ? { cwd: root, stdout: "pipe", stderr: "inherit", env: product.env }
+      : python
       ? { cwd: root, stdout: "pipe", stderr: "inherit",
         env: { ...process.env, SEMCTX_PINNED_LEZER_BUILD_INPUT: python.input } }
       : { cwd: root, stdout: "inherit", stderr: "inherit" },
@@ -81,15 +88,26 @@ try {
   const windows = target ? target.endsWith("-pc-windows-msvc") : process.platform === "win32";
   const suffix = windows ? ".exe" : "";
   const compiled = `semctx${suffix}`;
-  const executable = python
-    ? cargoExecutable(built.stdout?.toString() ?? "", python.packageId, "semctx", "bin")
+  const executable = expectedPackage
+    ? cargoExecutable(built.stdout?.toString() ?? "", expectedPackage.packageId, "semctx", "bin")
     : join(target ? join(cargoTarget, target) : cargoTarget, "release", compiled);
   if (basename(executable) !== compiled) throw new Error("unexpected native preview name from Cargo");
+  if (product && realpathSync(executable) !== realpathSync(join(cargoTarget, product.receipt.target, "release", compiled))) {
+    throw new Error("Cargo did not emit the exact expected product preview binary");
+  }
+  if (product) {
+    const current = productSource(root);
+    if (product.receipt.head !== current.head || product.receipt.cargoLockSha256 !== current.cargoLockSha256) {
+      throw new Error("product preview source changed during Cargo build");
+    }
+    const artifactSha256 = await fileDigest(executable, "sha256", "hex");
+    writeFileSync(join(dist, productReceiptName), JSON.stringify({ ...product.receipt, artifactSha256 }) + "\n", { flag: "wx" });
+  }
   if (native || hybridCli) copyFileSync(executable, join(dist, compiled));
   if (native) {
     if (nativeMcp) copyFileSync(executable, join(dist, `semctx-mcp${suffix}`));
     copyFileSync(join(root, "LICENSE"), join(dist, "LICENSE"));
-    if (python) writeFileSync(join(dist, "NOTICE"), python.notice);
+    if (expectedPackage) writeFileSync(join(dist, "NOTICE"), expectedPackage.notice);
     else copyFileSync(join(root, "NOTICE"), join(dist, "NOTICE"));
   } else {
     for (const [path, bytes] of await buildPortablePluginArtifacts()) {
