@@ -211,8 +211,15 @@ fn capture_with(root: &Path, mode: CaptureMode<'_>) -> Result<Value, Box<dyn std
     } else {
         project_workspace_config(root, &captured)?
     };
+    let read_only_diff;
+    let diff = if matches!(mode, CaptureMode::SqlV2First) {
+        read_only_diff = [&["-c", "diff.autoRefreshIndex=false"][..], DIFF].concat();
+        read_only_diff.as_slice()
+    } else {
+        DIFF
+    };
     let git_status = git(root, STATUS)?;
-    let tracked_patch = git(root, DIFF)?;
+    let tracked_patch = git(root, diff)?;
     match mode {
         CaptureMode::LegacyExcludedPythonEdit => {
             semctx_index_publication::observe_legacy_excluded_python_edit(
@@ -273,7 +280,7 @@ fn capture_with(root: &Path, mode: CaptureMode<'_>) -> Result<Value, Box<dyn std
         (files, candidates, None, None)
     };
     require_no_replacement_refs(root)?;
-    if git(root, STATUS)? != git_status || git(root, DIFF)? != tracked_patch {
+    if git(root, STATUS)? != git_status || git(root, diff)? != tracked_patch {
         return Err("observation changed during capture".into());
     }
     let config_changed = match mode {

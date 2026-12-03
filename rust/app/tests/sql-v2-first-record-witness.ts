@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { Database } from "bun:sqlite";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { recoverIndexEvidenceAsync } from "../../../packages/app-services/src/index-recovery";
 import defaultConfig from "../../../packages/core/src/config-defaults-v1.json";
@@ -170,19 +170,26 @@ try {
       workspace: readdirSync(workspace).sort(),
       bytes: tracked.map(path => readFileSync(path)),
     });
-    const checkRefusal = (requestedRoot = root) => {
+    const assertUnchanged = (before: ReturnType<typeof snapshot>, scenario: string) => {
+      const after = snapshot();
+      assert.deepEqual(after.workspace, before.workspace, `${scenario}: workspace entries`);
+      for (const [index, path] of tracked.entries()) {
+        assert(after.bytes[index]!.equals(before.bytes[index]!), `${scenario}: changed ${relative(root, path)}`);
+      }
+    };
+    const checkRefusal = (scenario: string, requestedRoot = root) => {
       const before = snapshot();
       const refused = status(resolve(binary), requestedRoot);
       assert.equal(refused.exitCode, 2, refused.stderr.toString());
       assert.equal(refused.stdout.toString(), "");
       assert.match(refused.stderr.toString(), /outside native preview scope/);
-      assert.deepEqual(snapshot(), before);
+      assertUnchanged(before, scenario);
     };
     if (windowsOrdinary) {
       const initial = snapshot();
       const actual = status();
       assert.equal(actual.exitCode, 0, actual.stderr.toString());
-      assert.deepEqual(snapshot(), initial);
+      assertUnchanged(initial, "recorded status");
       assert.equal(JSON.parse(actual.stdout.toString()).verdict, "FRESH");
       const cli = fileURLToPath(new URL("../../../apps/cli/src/index.ts", import.meta.url));
       const reference = Bun.spawnSync([process.execPath, cli, "status", "--json", "--root", root], options);
@@ -192,29 +199,31 @@ try {
       for (const suffix of ["-wal", "-shm", "-journal"]) {
         const sidecar = database + suffix;
         writeFileSync(sidecar, "incumbent journal");
-        checkRefusal();
+        checkRefusal(`SQLite sidecar ${suffix}`);
         assert.equal(readFileSync(sidecar, "utf8"), "incumbent journal");
         rmSync(sidecar);
       }
       const baseline = readFileSync(state, "utf8");
       writeFileSync(state, baseline.replace('"PASS"', '"WARN"'));
-      checkRefusal();
+      checkRefusal("forged verification state");
       writeFileSync(state, baseline);
       const excluded = join(root, "docs", "guide.md");
       const original = readFileSync(excluded);
       writeFileSync(excluded, Buffer.concat([original, Buffer.from("Excluded edit\n")]));
-      checkRefusal();
+      const staleStat = new Date("2000-01-01T00:00:00.000Z");
+      utimesSync(join(root, migration), staleStat, staleStat);
+      checkRefusal("excluded edit with stale Git index stat");
       writeFileSync(excluded, original);
       const semantic = join(workspace, "semantic");
       mkdirSync(semantic);
-      checkRefusal();
+      checkRefusal("semantic model entry");
       rmSync(semantic, { recursive: true });
       const alias = join(temporary, "status-parent-junction");
       symlinkSync(temporary, alias, "junction");
-      try { checkRefusal(join(alias, "sql fixture")); } finally { rmSync(alias); }
+      try { checkRefusal("ancestor junction", join(alias, "sql fixture")); } finally { rmSync(alias); }
       console.log("Windows x64: exact ordinary SQL v2 post-record FRESH status and effect-free refusals of v3, excluded edits, semantic inputs and SQLite sidecars");
     } else {
-      checkRefusal();
+      checkRefusal("feature disabled");
     }
   }
   renameSync(database, join(temporary, "native.db"));

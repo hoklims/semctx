@@ -4,7 +4,7 @@ use std::path::Path;
 use semctx_index_write::FirstIndexWorkspace;
 use semctx_sql_index::{capture_sql_v2_first, prepare_index, project_sql_v2_config};
 use semctx_verification_state_native::{
-    capture_baseline, capture_recordable_git_observation, verification_state_bytes,
+    capture_baseline, capture_clean_git_state, verification_state_bytes,
 };
 use serde_json::Value;
 
@@ -26,8 +26,10 @@ pub(super) fn assess(requested_root: &Path, version: &str) -> Result<Option<Rend
     if requested_root != Path::new(".") && !requested_root.is_absolute() {
         return Ok(None);
     }
-    let Ok(anchor) = FirstIndexWorkspace::from_root(requested_root) else {
-        return Ok(None);
+    let anchor = match FirstIndexWorkspace::from_root(requested_root) {
+        Ok(anchor) => anchor,
+        Err(error) if error.kind() == io::ErrorKind::InvalidInput => return Err(error.into()),
+        Err(_) => return Ok(None),
     };
     let root = anchor.root_path();
     let Ok(Some(config)) = read_bounded(root, WORKSPACE, CONFIG, 1024 * 1024) else {
@@ -41,14 +43,15 @@ pub(super) fn assess(requested_root: &Path, version: &str) -> Result<Option<Rend
     let baseline_handle = HeldRegular::open(root, WORKSPACE, BASELINE).map_err(refusal)?;
     let baseline = capture_baseline(root)?;
     require_absent_model(root)?;
+    require_sql_journals_absent(root)?;
     let capture = capture_sql_v2_first(root)?;
     if capture["sqlV2RawConfig"].as_str().map(str::as_bytes) != Some(config.as_slice()) {
         return Err("SQL v2 configuration changed before observation".into());
     }
     let held = PublishedFirst::hold(root, &capture)?;
     let excluded = hold_excluded(root, &capture)?;
-    let git = capture_recordable_git_observation(root)?;
-    if !git.1.is_empty() || capture["sqlV2Head"] != git.0["headCommit"] {
+    let git = capture_clean_git_state(root)?;
+    if capture["sqlV2Head"] != git["headCommit"] {
         return Err("unsupported recorded SQL v2 observation".into());
     }
     let (metadata, raw) = held.readback(root)?;
@@ -58,16 +61,10 @@ pub(super) fn assess(requested_root: &Path, version: &str) -> Result<Option<Rend
         .ok_or("unsupported SQL v2 index time")?;
     let prepared = prepare_index(root, &capture, recorded_at, version)?;
     let rows = validate_sql_v2_generation(&metadata, raw, &prepared)?;
-    let report =
-        semctx_verify_diff::compute_globs_v2_clean_diff(&git.1, &rows, &capture["config"])?;
+    let report = semctx_verify_diff::compute_globs_v2_clean_diff(&[], &rows, &capture["config"])?;
     if report["verdict"] != "PASS"
-        || verification_state_bytes(&recording_input(
-            &git.0,
-            &git.0,
-            &git.0,
-            &report,
-            recorded_at,
-        ))? != baseline.bytes()
+        || verification_state_bytes(&recording_input(&git, &git, &git, &report, recorded_at))?
+            != baseline.bytes()
     {
         return Err("unsupported SQL v2 verification baseline".into());
     }
@@ -76,7 +73,7 @@ pub(super) fn assess(requested_root: &Path, version: &str) -> Result<Option<Rend
         return Err("unsupported recorded SQL v2 freshness".into());
     }
     let output = render_status(&status, true).ok_or("cannot render SQL v2 freshness")?;
-    if capture_sql_v2_first(root)? != capture || capture_recordable_git_observation(root)? != git {
+    if capture_sql_v2_first(root)? != capture || capture_clean_git_state(root)? != git {
         return Err("SQL v2 source or Git state changed during read".into());
     }
     let (metadata, raw) = held.readback(root)?;
