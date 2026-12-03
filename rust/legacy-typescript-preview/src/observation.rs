@@ -66,6 +66,27 @@ fn ordinary_record_input(root: &Path, input: &serde_json::Value) -> bool {
     })
 }
 
+#[cfg(unix)]
+pub use capture::LocalSourceFence;
+
+#[cfg(unix)]
+pub fn retain_local_sources(
+    root: &Path,
+    timestamp: &str,
+    expected: [u8; 32],
+) -> Result<LocalSourceFence, Box<dyn std::error::Error>> {
+    let (input, retained) = capture::observe_with_local_fence(
+        root,
+        timestamp,
+        include_bytes!(concat!(env!("OUT_DIR"), "/sdk.json")),
+    )?;
+    let actual: [u8; 32] = Sha256::digest(serde_json::to_string(&input)?.as_bytes()).into();
+    if actual != expected {
+        return Err("TypeScript inputs changed before verification recording".into());
+    }
+    Ok(retained)
+}
+
 pub fn source_digest(root: &Path, timestamp: &str) -> Result<[u8; 32], Box<dyn std::error::Error>> {
     Ok(Sha256::digest(retain_sources(root, timestamp)?.as_bytes()).into())
 }

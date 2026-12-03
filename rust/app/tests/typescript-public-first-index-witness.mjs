@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawnSync, which } from "bun";
 import { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
-import { copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fingerprintPlaneAIndexSnapshot } from "../../../packages/app-services/src/freshness.ts";
@@ -362,6 +362,115 @@ exec ${shellQuote(git)} "$@"
     compareRead(["index-health"],2);
     compareRead(["index-health","--summary","--json"],2);
     compareRead(["verify","diff","--strict"],0);
+
+    const indexedAt = actual.seal.indexedAt;
+    const initialBaseline = readFileSync(verificationState);
+    const renewalArgs = ["verify","diff","--record","--json"];
+    const withoutBaseline = files => files.filter(([name])=>name!==".semctx/verification-state.json")
+      .map(row=>row[0]===".semctx" ? [row[0],row[1],row[3]] : row);
+    function renew(command, args) {
+      const before = inventory(fixture);
+      const prior = JSON.parse(readFileSync(verificationState,"utf8"));
+      const result = run([...command,...args]);
+      assert.equal(result.code,0,result.err);
+      assert.equal(result.err,"");
+      assert.deepEqual(withoutBaseline(inventory(fixture)),withoutBaseline(before));
+      const renewed = JSON.parse(readFileSync(verificationState,"utf8"));
+      assert(renewed.recordedAt > prior.recordedAt && renewed.recordedAt > indexedAt);
+      assert.deepEqual({...renewed,recordedAt:prior.recordedAt},prior);
+      return result;
+    }
+
+    const beforeRange = inventory(fixture);
+    const rangeArgs = [...renewalArgs,"--base","HEAD^","--head","HEAD"];
+    const rangeRefusal = run([...bun,...rangeArgs]);
+    assert.deepEqual(rangeRefusal,{
+      code:1,out:JSON.stringify({sourceKind:"range"},null,2)+"\n",err:"ERROR [INVALID_TASK_INPUT] --record is only valid for the current working tree; range, staged, and file inputs cannot authorize it\n",
+    });
+    assert.deepEqual(inventory(fixture),beforeRange);
+    assert.deepEqual(run([native,...rangeArgs]),rangeRefusal);
+    assert.deepEqual(inventory(fixture),beforeRange);
+    const unsupportedHead = run([native,...renewalArgs,"--head","HEAD^"]);
+    assert.equal(unsupportedHead.code,1,unsupportedHead.err);
+    assert.equal(unsupportedHead.out,"");
+    assert.match(unsupportedHead.err,/explicit head requires HEAD/u);
+    assert.deepEqual(inventory(fixture),beforeRange);
+    const expectedRenewal = renew(bun,[...renewalArgs,"--head","HEAD"]);
+    const bunRenewed = readFileSync(verificationState);
+    const evidence = readFileSync(database);
+    assert.deepEqual(renew([native],[...renewalArgs,"--head","HEAD"]),expectedRenewal);
+    assert.deepEqual(readFileSync(database),evidence);
+    writeFileSync(verificationState,bunRenewed);
+    const expectedTextRenewal = renew(bun,["verify","diff","--record"]);
+    writeFileSync(verificationState,bunRenewed);
+    assert.deepEqual(renew([native],["verify","diff","--record"]),expectedTextRenewal);
+    writeFileSync(verificationState,initialBaseline);
+    assert.deepEqual(renew([native],renewalArgs),expectedRenewal);
+    reads(actual);
+    const renewedBaseline = readFileSync(verificationState);
+    for (const date of ["2020-01-01T00:00:00.000Z","2099-01-01T00:00:00.000Z"]) {
+      const edited = {...JSON.parse(renewedBaseline),recordedAt:date};
+      writeFileSync(verificationState,JSON.stringify(edited,null,2)+"\n");
+      const before = inventory(fixture);
+      const refusal = run([native,...renewalArgs]);
+      assert.equal(refusal.code,1,refusal.err);
+      assert.match(refusal.err,/prior timestamp does not bind/u);
+      assert.equal(refusal.out,"");
+      assert.deepEqual(inventory(fixture),before);
+    }
+    writeFileSync(verificationState,renewedBaseline);
+    const baselineInode = lstatSync(verificationState,{bigint:true}).ino;
+    const gitEntry = join(gitOnly,"git");
+    const replacementState = join(root,"same-byte-v3");
+    writeFileSync(replacementState,renewedBaseline,{mode:lstatSync(verificationState).mode});
+    rmSync(gitEntry);
+    writeFileSync(gitEntry, `#!/bin/sh
+for staged in ${shellQuote(workspace)}/.verification-state-*; do
+  if test -f "$staged" && test -f ${shellQuote(replacementState)}; then
+    /bin/mv ${shellQuote(replacementState)} ${shellQuote(verificationState)} || exit 78
+  fi
+done
+exec ${shellQuote(git)} "$@"
+`, {mode:0o755});
+    const beforeLate = inventory(fixture);
+    const late = run([native,...renewalArgs]);
+    rmSync(gitEntry);
+    symlinkSync(git,gitEntry);
+    assert.equal(late.code,1,late.err);
+    assert.equal(late.out,"");
+    assert.match(late.err,/could not renew verification evidence/u);
+    assert.notEqual(lstatSync(verificationState,{bigint:true}).ino,baselineInode);
+    assert.deepEqual(readFileSync(verificationState),renewedBaseline);
+    assert.deepEqual(withoutBaseline(inventory(fixture)),withoutBaseline(beforeLate));
+
+    const ignored = join(fixture,"node_modules");
+    rmSync(gitEntry);
+    writeFileSync(gitEntry, `#!/bin/sh
+case " $* " in
+  *" diff --binary --full-index --no-ext-diff --no-textconv --no-renames HEAD -- . "*)
+    for staged in ${shellQuote(workspace)}/.verification-state-*; do
+      if test -f "$staged"; then /bin/mkdir -p ${shellQuote(ignored)} || exit 78; fi
+    done
+    ;;
+esac
+exec ${shellQuote(git)} "$@"
+`, {mode:0o755});
+    const beforeLateSource = inventory(fixture);
+    const lateSource = run([native,...renewalArgs]);
+    rmSync(gitEntry);
+    symlinkSync(git,gitEntry);
+    assert.equal(lateSource.code,1,lateSource.err);
+    assert.equal(lateSource.out,"");
+    assert.match(lateSource.err,/could not renew verification evidence: nontracked directory material refused: node_modules/u);
+    rmdirSync(ignored);
+    assert.deepEqual(inventory(fixture).filter(([name])=>name!==".semctx"),beforeLateSource.filter(([name])=>name!==".semctx"));
+
+    const expectedNext = index([...bun,"index","--record","--json"],true);
+    writeFileSync(database,evidence);
+    writeFileSync(verificationState,renewedBaseline);
+    const actualNext = index([native,"index","--record","--json"],true);
+    compare(actualNext,expectedNext);
+    reads(actualNext);
 
     const recorded = readFileSync(verificationState);
     writeFileSync(verificationState,"{");

@@ -21,17 +21,20 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
         return None;
     }
     let profile = ReadProfile::from_args(&parsed)?;
+    let record = profile == ReadProfile::Ordinary && parsed.flag_bool("record");
     let early_refusal = |message| (profile == ReadProfile::Explicit).then(|| refuse(message));
-    if profile == ReadProfile::Ordinary
-        && parsed
-            .flags()
-            .iter()
-            .any(|(name, _)| matches!(*name, "base" | "head"))
-    {
+    let has_range_options = parsed
+        .flags()
+        .iter()
+        .any(|(name, _)| matches!(*name, "base" | "head"));
+    if profile == ReadProfile::Ordinary && !record && has_range_options {
         return None;
     }
     if !parsed.duplicate_flags().is_empty()
-        || parsed.flags().iter().any(|(name, _)| {
+        || parsed.flags().iter().any(|(name, value)| {
+            if *name == "record" {
+                return !record || *value != semctx_cli_args::FlagValue::Present;
+            }
             !matches!(
                 *name,
                 "json"
@@ -61,16 +64,14 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     if !matches!(fail_on, "block" | "warn" | "none") {
         return early_refusal("unsupported verification failure policy");
     }
-    let endpoints = match (parsed.flag_string("base"), parsed.flag_string("head")) {
-        (Some(base), head) if format == "json" => Some((base, head.unwrap_or("HEAD"))),
-        (None, None)
-            if !parsed
-                .flags()
-                .iter()
-                .any(|(name, _)| matches!(*name, "base" | "head")) =>
-        {
-            None
-        }
+    let endpoints = match (
+        record,
+        parsed.flag_string("base"),
+        parsed.flag_string("head"),
+    ) {
+        (true, _, _) => None,
+        (false, Some(base), head) if format == "json" => Some((base, head.unwrap_or("HEAD"))),
+        (false, None, None) if !has_range_options => None,
         _ => {
             return Some(refuse(
                 "requires a committed additive TypeScript range with JSON output",
@@ -90,16 +91,39 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     {
         return None;
     }
-    let assessment = assess_read(&root, profile).or_else(|_| {
+    if record && has_range_options {
+        if parsed.flags().iter().any(|(name, _)| *name == "base") {
+            eprintln!(
+                "ERROR [INVALID_TASK_INPUT] --record is only valid for the current working tree; range, staged, and file inputs cannot authorize it"
+            );
+            println!("{:#}", json!({"sourceKind": "range"}));
+            return Some(1);
+        }
+        if parsed.flag_string("head") != Some("HEAD") {
+            return Some(refuse("recording with an explicit head requires HEAD"));
+        }
+    }
+    let assess_recorded = || {
         assess_prior(&root, profile).map(|(status, verified)| {
             let verified = (status["verdict"] == "FRESH"
                 && status["canRunHighRiskControl"] == true)
                 .then_some(verified);
             (status, verified)
         })
-    });
-    let Ok((status, verified)) = assessment else {
-        return early_refusal("requires a verified clean legacy v1 TypeScript index");
+    };
+    let assessment = if record {
+        assess_recorded()
+    } else {
+        assess_read(&root, profile).or_else(|_| assess_recorded())
+    };
+    let (status, verified) = match assessment {
+        Ok(outcome) => outcome,
+        Err(error) if record => {
+            return Some(refuse(&format!(
+                "could not renew verification evidence: {error}"
+            )));
+        }
+        Err(_) => return early_refusal("requires a verified clean legacy v1 TypeScript index"),
     };
     let Some(verified) = verified else {
         if endpoints.is_none() && status["reasons"] == json!(["REPOSITORY_NOT_INDEXED"]) {
@@ -115,7 +139,12 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
             "requires a verified clean legacy v1 TypeScript index",
         ));
     };
-    let Ok(config) = verified_config(&root) else {
+    let config = if record {
+        verified.retained_config().map_err(Into::into)
+    } else {
+        verified_config(&root)
+    };
+    let Ok(config) = config else {
         return Some(refuse("could not recover the verified legacy v1 rules"));
     };
     if let Some((base, head)) = endpoints {
@@ -147,12 +176,31 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
         return Some(refuse("could not render the verification report"));
     };
     let exit = verification_exit(report, fail_on);
-    if verified.revalidate(&root).is_err() {
+    if record {
+        if let Err(error) = verified.renew_baseline(&root, &report["verdict"]) {
+            return Some(refuse(&format!(
+                "could not renew verification evidence: {error}"
+            )));
+        }
+    } else if verified.revalidate(&root).is_err() {
         return Some(refuse("verified index inputs changed during evaluation"));
     }
     println!("{stdout}");
     if let Some(stderr) = stderr {
         eprintln!("{stderr}");
+    }
+    if record && format == "text" {
+        println!(
+            "{}",
+            super::index_read::paint(
+                &format!(
+                    "recorded verification state -> {}",
+                    root.join(".semctx/verification-state.json").display()
+                ),
+                2,
+                super::index_read::color_enabled()
+            )
+        );
     }
     Some(exit)
 }

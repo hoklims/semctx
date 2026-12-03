@@ -599,6 +599,10 @@ impl VerifiedIndex {
         &self.disk.rows
     }
 
+    pub(crate) fn retained_config(&self) -> Result<Value, serde_json::Error> {
+        serde_json::from_str(&self.observation.config_source)
+    }
+
     #[cfg(not(windows))]
     pub(crate) fn contains_selected_typescript_path(&self, path: &str) -> bool {
         self.disk.plane["sidecar"]["discoveryLedger"]
@@ -872,7 +876,7 @@ fn windows_prior_status(
     )
     .ok()?;
     let verified = verified.filter(|_| fresh["canRunHighRiskControl"] == true)?;
-    require_current_prior(root, &fresh, &verified, prior.bytes()).ok()?;
+    require_current_prior(&fresh, &verified, prior.bytes(), ReadProfile::Explicit).ok()?;
     let output = canonical_json(&fresh).ok()?;
     verified.revalidate(root).ok()?;
     prior.revalidate(root).ok()?;
@@ -884,10 +888,10 @@ fn windows_prior_status(
     any(not(windows), feature = "legacy-typescript-windows-verify-preview")
 ))]
 fn require_current_prior(
-    root: &Path,
     fresh: &Value,
     verified: &VerifiedIndex,
     bytes: &[u8],
+    profile: ReadProfile,
 ) -> Result<(), Failure> {
     use semctx_verification_state_native::{
         fingerprint_verification_source, verification_state_bytes,
@@ -898,11 +902,22 @@ fn require_current_prior(
     let recorded_at = baseline["recordedAt"]
         .as_str()
         .ok_or("missing prior timestamp")?;
+    let indexed_at = fresh["freshnessSeal"]["indexedAt"]
+        .as_str()
+        .ok_or("missing index timestamp")?;
+    let timestamp_matches = match profile {
+        ReadProfile::Explicit => recorded_at == indexed_at,
+        ReadProfile::Ordinary => {
+            canonical_recorded_time(recorded_at)
+                && recorded_at >= indexed_at
+                && recorded_at <= verification_time()?.as_str()
+        }
+    };
     expect(
-        fresh["freshnessSeal"]["indexedAt"] == recorded_at,
+        timestamp_matches,
         "prior timestamp does not bind the indexed first generation",
     )?;
-    let config = verified_config(root)?;
+    let config = verified.retained_config()?;
     let report =
         semctx_verify_diff::compute_legacy_diff(&[], verified.rows(), &config, &[])?.report;
     let head = git["headCommit"]
@@ -919,8 +934,55 @@ fn require_current_prior(
     )
 }
 
+#[cfg(all(
+    feature = "native-only",
+    any(not(windows), feature = "legacy-typescript-windows-verify-preview")
+))]
+fn verification_time() -> Result<String, time::error::Format> {
+    time::OffsetDateTime::now_utc().format(time::macros::format_description!(
+        "[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond digits:3]Z"
+    ))
+}
+
 #[cfg(all(unix, feature = "native-only"))]
 impl VerifiedIndex {
+    pub(crate) fn renew_baseline(&self, root: &Path, verdict: &Value) -> Result<(), Failure> {
+        use semctx_verification_state_native::{
+            fingerprint_verification_source, replace_baseline_if,
+        };
+
+        let ReadBaseline::Held(prior) = &self.observation.baseline else {
+            return Err("renewal requires a held prior verification baseline".into());
+        };
+        let (git, _, patch) = &self.observation.git;
+        let head = git["headCommit"].as_str().ok_or("missing observed HEAD")?;
+        let prior_state: Value = serde_json::from_slice(prior.bytes())?;
+        let prior_time = prior_state["recordedAt"]
+            .as_str()
+            .ok_or("missing prior timestamp")?;
+        let recorded_at = verification_time()?;
+        expect(
+            recorded_at.as_str() >= prior_time,
+            "verification clock precedes the prior baseline",
+        )?;
+        let input = json!({
+            "before": git, "after": git,
+            "analyzedSourceHash": fingerprint_verification_source(head, patch),
+            "verdict": verdict, "recordedAt": recorded_at,
+        });
+        let local_sources = semctx_legacy_ts_observe::observation::retain_local_sources(
+            root,
+            &self.observation.captured_at,
+            self.observation.source_digest,
+        )?;
+        replace_baseline_if(root, prior, &input.to_string(), || {
+            self.revalidate(root)
+                .and_then(|()| local_sources.revalidate(root))
+                .map_err(|error| std::io::Error::other(error.to_string()))
+        })?;
+        Ok(())
+    }
+
     pub(crate) fn revalidate_replacement_inputs(&self, root: &Path) -> Result<(), Failure> {
         self.observation.revalidate(root, None)
     }
@@ -931,6 +993,7 @@ pub(crate) fn assess_replacement(
     root: &Path,
     prior: &semctx_verification_state_native::PriorBaseline,
     generation: &semctx_index_write::IndexGeneration,
+    profile: ReadProfile,
 ) -> Result<VerifiedIndex, Failure> {
     let (fresh, verified) = assess_with_baseline(
         root,
@@ -940,7 +1003,7 @@ pub(crate) fn assess_replacement(
     let verified = verified
         .filter(|_| fresh["canRunHighRiskControl"] == true)
         .ok_or("requires a fresh independently verified legacy TypeScript index")?;
-    require_current_prior(root, &fresh, &verified, prior.bytes())?;
+    require_current_prior(&fresh, &verified, prior.bytes(), profile)?;
     let metadata = generation.metadata();
     let raw = generation.raw_repository_rows()?;
     let seal = &fresh["freshnessSeal"];
@@ -994,7 +1057,7 @@ pub(crate) fn assess_prior(
         {
             super::index_read::stale_baseline_status()
         } else {
-            require_current_prior(root, &fresh, &verified, bytes)?;
+            require_current_prior(&fresh, &verified, bytes, profile)?;
             fresh
         }
     };

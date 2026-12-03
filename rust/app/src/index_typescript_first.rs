@@ -239,7 +239,12 @@ struct RecordedIndexReplacement {
 
 #[cfg(unix)]
 impl RecordedIndexReplacement {
-    fn capture(anchor: &FirstIndexWorkspace, root: &Path) -> Result<Self, Box<dyn Error>> {
+    fn capture(
+        anchor: &FirstIndexWorkspace,
+        root: &Path,
+        ordinary: bool,
+    ) -> Result<Self, Box<dyn Error>> {
+        use super::index_typescript_status::{ReadProfile, assess_replacement};
         layout(root, None, true, true)?;
         let database = openat(
             anchor.current_workspace()?,
@@ -253,8 +258,12 @@ impl RecordedIndexReplacement {
         let prior = semctx_verification_state_native::capture_baseline(root)?;
         let generation =
             semctx_index_write::capture_index_generation(&root.join(".semctx/semctx.db"))?;
-        let verified =
-            super::index_typescript_status::assess_replacement(root, &prior, &generation)?;
+        let profile = if ordinary {
+            ReadProfile::Ordinary
+        } else {
+            ReadProfile::Explicit
+        };
+        let verified = assess_replacement(root, &prior, &generation, profile)?;
         let replacement = Self {
             prior,
             generation,
@@ -340,7 +349,7 @@ fn publish(
             .symlink_metadata()
             .is_ok()
     {
-        Some(RecordedIndexReplacement::capture(anchor, root)?)
+        Some(RecordedIndexReplacement::capture(anchor, root, ordinary)?)
     } else {
         layout(root, None, false, false)?;
         None

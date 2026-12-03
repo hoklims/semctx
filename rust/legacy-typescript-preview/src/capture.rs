@@ -596,14 +596,31 @@ fn check_inputs(
     Ok(inert_build_manifest)
 }
 
-pub fn observe(
-    root: &Path,
-    captured_at: &str,
-    sdk_json: &[u8],
-) -> Result<Value, Box<dyn std::error::Error>> {
-    let (root_path, root_guard) = open_root(root)?;
-    let root = root_path.as_path();
-    let root_text = root.to_str().ok_or("non-UTF8 fixture root")?;
+fn require_absent_ancestor_inputs(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    for parent in root.ancestors().skip(1) {
+        for name in [
+            "node_modules",
+            "package.json",
+            "tsconfig.json",
+            "jsconfig.json",
+        ] {
+            match parent.join(name).symlink_metadata() {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+                _ => {
+                    return Err(format!(
+                        "ancestor resolver input refused: {}/{}",
+                        parent.display(),
+                        name
+                    )
+                    .into());
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn require_local_git_objects(root_guard: &Directory) -> io::Result<()> {
     let git_root = root_guard.child(".git")?;
     let objects = git_root.child("objects")?;
     let info = objects.child("info")?;
@@ -614,6 +631,90 @@ pub fn observe(
             format!("external Git object source refused: {name}"),
         )?;
     }
+    Ok(())
+}
+
+#[cfg(unix)]
+pub struct LocalSourceFence {
+    tracked: BTreeMap<String, Blob>,
+    expected_dirs: BTreeSet<String>,
+    digests: BTreeMap<String, [u8; 32]>,
+    config: String,
+}
+
+#[cfg(unix)]
+impl LocalSourceFence {
+    pub fn revalidate(&self, root: &Path) -> Result<(), Box<dyn std::error::Error>> {
+        let (_, directory) = open_root(root)?;
+        require_absent_ancestor_inputs(root)?;
+        require_local_git_objects(&directory)?;
+        let mut current = Capture {
+            tracked: &self.tracked,
+            expected_dirs: self.expected_dirs.clone(),
+            files: BTreeMap::new(),
+            budget: REPOSITORY_LIMIT,
+        };
+        current.walk(&directory, "")?;
+        let workspace = directory.child(".semctx")?;
+        require(
+            workspace.case_insensitive_file("config.json", "CONFIG.JSON")?
+                == cfg!(target_os = "macos")
+                && read(&workspace, "config.json")? == self.config.as_bytes()
+                && current.files.len() == self.digests.len()
+                && current.files.iter().all(|(path, file)| {
+                    self.digests.get(path).is_some_and(|expected| {
+                        Sha256::digest(file.as_bytes()).as_slice() == expected
+                    })
+                }),
+            "local TypeScript sources changed during verification recording",
+        )?;
+        Ok(())
+    }
+}
+
+#[cfg(unix)]
+pub fn observe_with_local_fence(
+    root: &Path,
+    captured_at: &str,
+    sdk_json: &[u8],
+) -> Result<(Value, LocalSourceFence), Box<dyn std::error::Error>> {
+    let mut retained = None;
+    let input = observe_inputs(root, captured_at, sdk_json, |capture, config| {
+        retained = Some(LocalSourceFence {
+            tracked: capture.tracked.clone(),
+            expected_dirs: capture.expected_dirs.clone(),
+            digests: capture
+                .files
+                .iter()
+                .map(|(path, contents)| (path.clone(), Sha256::digest(contents.as_bytes()).into()))
+                .collect(),
+            config: config.to_owned(),
+        });
+    })?;
+    Ok((
+        input,
+        retained.ok_or("local TypeScript source observation unavailable")?,
+    ))
+}
+
+pub fn observe(
+    root: &Path,
+    captured_at: &str,
+    sdk_json: &[u8],
+) -> Result<Value, Box<dyn std::error::Error>> {
+    observe_inputs(root, captured_at, sdk_json, |_, _| ())
+}
+
+fn observe_inputs(
+    root: &Path,
+    captured_at: &str,
+    sdk_json: &[u8],
+    retain: impl FnOnce(&Capture<'_>, &str),
+) -> Result<Value, Box<dyn std::error::Error>> {
+    let (root_path, root_guard) = open_root(root)?;
+    let root = root_path.as_path();
+    let root_text = root.to_str().ok_or("non-UTF8 fixture root")?;
+    require_local_git_objects(&root_guard)?;
     require(
         String::from_utf8(git(root, &["rev-parse", "--git-common-dir"])?)?.trim_end() == ".git",
         "expected self-contained Git directory",
@@ -672,26 +773,7 @@ pub fn observe(
             format!("worktree bytes differ from Git blob: {path}"),
         )?;
     }
-    for parent in root.ancestors().skip(1) {
-        for name in [
-            "node_modules",
-            "package.json",
-            "tsconfig.json",
-            "jsconfig.json",
-        ] {
-            match parent.join(name).symlink_metadata() {
-                Err(error) if error.kind() == io::ErrorKind::NotFound => (),
-                _ => {
-                    return Err(format!(
-                        "ancestor resolver input refused: {}/{}",
-                        parent.display(),
-                        name
-                    )
-                    .into());
-                }
-            }
-        }
-    }
+    require_absent_ancestor_inputs(root)?;
     let workspace = root_guard.child(".semctx")?;
     require(
         workspace.case_insensitive_file("config.json", "CONFIG.JSON")?
@@ -721,6 +803,7 @@ pub fn observe(
         "worktree bytes changed during capture",
     )?;
     let inert_build_manifest = check_inputs(&capture.files, &config)?;
+    retain(&capture, &config);
     let mut files = Vec::new();
     let mut other = BTreeMap::new();
     let mut inventory = Vec::new();
