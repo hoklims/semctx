@@ -12,8 +12,9 @@ import { recoverIndexEvidenceAsync } from "../../../packages/app-services/src/in
 const binaryArgument = process.argv[2];
 assert.ok(binaryArgument, "expected path to the native-only semctx binary");
 const [mode, ...extra] = process.argv.slice(3);
-assert(extra.length === 0 && (mode === undefined || mode === "--markdown-only"));
+assert(extra.length === 0 && (mode === undefined || mode === "--markdown-only" || mode === "--sql-first-only"));
 const markdownOnly = mode === "--markdown-only";
+const sqlFirstOnly = mode === "--sql-first-only";
 const binary = resolve(binaryArgument);
 const gitPath = Bun.which("git");
 assert.ok(gitPath, "Git is required for the fixtures");
@@ -43,8 +44,8 @@ function frequencies(entries: readonly { kind: string }[]) {
   return Object.fromEntries(counts);
 }
 
-for (const initialized of markdownOnly ? [] : [false, true]) {
-  const temporary = realpathSync(mkdtempSync(join(tmpdir(), "semctx-native-index-record-")));
+for (const initialized of markdownOnly ? [] : sqlFirstOnly ? [false] : [false, true]) {
+  const temporary = realpathSync.native(mkdtempSync(join(tmpdir(), "semctx-native-index-record-")));
   const root = join(temporary, "fixture repository");
   const schema = join(root, "migrations", "schema.sql");
   const database = join(root, ".semctx", "semctx.db");
@@ -66,9 +67,11 @@ for (const initialized of markdownOnly ? [] : [false, true]) {
       const result = Bun.spawnSync([git, ...args], { cwd: root, stdout: "pipe", stderr: "pipe" });
       assert.equal(result.exitCode, 0, result.stderr.toString());
     }
+    const env = Object.fromEntries(Object.entries(process.env)
+      .filter(([key]) => key.toUpperCase() !== "PATH"));
     function nativeRun(...flags: string[]) {
       return Bun.spawnSync([binary, "index", "--root", root, ...flags], {
-        cwd: temporary, env: { ...process.env, PATH: executableDirectory },
+        cwd: temporary, env: { ...env, PATH: executableDirectory },
         stdout: "pipe", stderr: "pipe", timeout: 30_000,
       });
     }
@@ -127,6 +130,7 @@ for (const initialized of markdownOnly ? [] : [false, true]) {
     rmSync(contextPacks);
     mkdirSync(contextPacks);
 
+    assertUntouched();
     const result = native("--json");
     assert.equal(result.exitCode, 0, result.stderr.toString());
     assert.equal(result.stderr.toString(), "");
@@ -136,6 +140,7 @@ for (const initialized of markdownOnly ? [] : [false, true]) {
     assert.ok(typeof capturedAt === "string" && Number.isFinite(Date.parse(capturedAt)));
     const nativeIndex = readIndex(database);
     const nativeState = readFileSync(state, "utf8");
+    assert.equal(nativeIndex.metadata.length, 10);
     assert.equal(existsSync(database + "-shm"), false);
     assert.equal(existsSync(database + "-wal"), false);
 
@@ -159,7 +164,7 @@ for (const initialized of markdownOnly ? [] : [false, true]) {
     });
     assert.deepEqual(readIndex(database), nativeIndex);
     assert.equal(readFileSync(state, "utf8"), nativeState);
-    if (process.platform !== "win32") {
+    if (process.platform !== "win32" && !sqlFirstOnly) {
       const previousIndex = join(temporary, "previous.db");
       copyFileSync(database, previousIndex);
       writeFileSync(schema, migration.replace("id integer", "id integer, balance integer"));
@@ -205,7 +210,7 @@ for (const initialized of markdownOnly ? [] : [false, true]) {
   }
 }
 
-if (process.platform !== "win32" || markdownOnly) {
+if (!sqlFirstOnly && (process.platform !== "win32" || markdownOnly)) {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), "semctx-deprecated-mdx-record-")));
   const windows = process.platform === "win32";
   if (windows) assert.equal(process.arch, "x64");

@@ -339,6 +339,13 @@ try {
       join(payload, "semctx-mcp"), join(installed, ".bin", "semctx-mcp"), root, ps!, mkfifo!,
     ], root, env);
   }
+  if (replay && windows) {
+    const sql = Bun.spawnSync([
+      process.execPath, join(source, "rust/app/tests/index-record-witness.ts"),
+      join(payload, executableName("semctx")), "--sql-first-only",
+    ], { cwd: source, env: environment, stdin: "ignore", stdout: "inherit", stderr: "inherit", timeout: 180_000 });
+    assert.equal(sql.exitCode, 0, "offline-installed Windows first SQL record parity");
+  }
   assert.deepEqual(bytes(), before);
   if (output && head) {
     assert.equal(cleanHead(), head);
