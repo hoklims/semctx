@@ -129,10 +129,11 @@ pub use semantic_inputs::TargetSemanticRead;
 mod working_diff;
 pub use publication::{
     Publication, PublicationGit, PublicationInput, canonical_repository_path, observe_clean_status,
-    observe_empty_model, prepare_markdown_publication, prepare_publication,
-    prepare_setup_publication, reconstruct_authored_clean_binding,
+    observe_empty_model, prepare_legacy_excluded_python_publication, prepare_markdown_publication,
+    prepare_publication, prepare_setup_publication, reconstruct_authored_clean_binding,
     reconstruct_python_replacement_binding,
 };
 pub use working_diff::{
-    observe_markdown_publication_git, observe_publication_git, observe_setup_publication_git,
+    observe_legacy_excluded_python_edit, observe_markdown_publication_git, observe_publication_git,
+    observe_setup_publication_git,
 };

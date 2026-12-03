@@ -459,3 +459,188 @@ fn indexes_authored_document_relations_without_recording_or_overwriting_conflict
     assert_eq!(fs::read(&database).unwrap(), prior);
     assert!(!verification.exists());
 }
+
+#[cfg(feature = "native-only")]
+#[test]
+fn first_v1_sql_record_binds_one_excluded_python_edit() {
+    for case in [
+        "unstaged",
+        "staged",
+        "sql-edit",
+        "second-python",
+        "incumbent-db",
+        "journal",
+        "deleted",
+        "late-source",
+        "late-wal",
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let workspace = root.join(".semctx");
+        fs::create_dir(&workspace).unwrap();
+        fs::write(
+            workspace.join("config.json"),
+            include_str!("../../../packages/core/src/config-defaults-v1.json"),
+        )
+        .unwrap();
+        fs::write(root.join(".gitignore"), ".semctx/\n").unwrap();
+        fs::write(
+            root.join("schema.sql"),
+            "CREATE TABLE account (id integer primary key);\n",
+        )
+        .unwrap();
+        fs::write(root.join("main.py"), "def answer():\n    return 40\n").unwrap();
+        fs::write(root.join("other.py"), "pass\n").unwrap();
+        git(&root, &["init", "--template=", "-qb", "main"]);
+        fs::create_dir(root.join(".git/hooks")).unwrap();
+        git(&root, &["config", "core.autocrlf", "false"]);
+        git(
+            &root,
+            &[
+                "add",
+                "-f",
+                ".gitignore",
+                "schema.sql",
+                "main.py",
+                "other.py",
+            ],
+        );
+        git(
+            &root,
+            &[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.test",
+                "-c",
+                "maintenance.auto=false",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-qm",
+                "schema and Python",
+            ],
+        );
+        fs::write(root.join("main.py"), "def answer():\n    return 42\n").unwrap();
+        match case {
+            "staged" => git(&root, &["add", "-f", "main.py"]),
+            "sql-edit" => fs::write(
+                root.join("schema.sql"),
+                "CREATE TABLE changed (id integer);\n",
+            )
+            .unwrap(),
+            "second-python" => fs::write(root.join("other.py"), "assert True\n").unwrap(),
+            "incumbent-db" => fs::write(workspace.join("semctx.db"), b"incumbent").unwrap(),
+            "journal" => fs::write(workspace.join("semctx.db-wal"), b"journal").unwrap(),
+            "deleted" => fs::remove_file(root.join("main.py")).unwrap(),
+            _ => {}
+        }
+        let index = fs::read(root.join(".git/index")).unwrap();
+        let output = if case.starts_with("late-") {
+            use std::os::unix::fs::PermissionsExt;
+            let tools = tempfile::tempdir().unwrap();
+            let shim = tools.path().join("git");
+            let change = if case == "late-source" {
+                "printf 'def answer():\\n    return 43\\n' > main.py"
+            } else {
+                "printf 'late journal' > .semctx/semctx.db-wal"
+            };
+            fs::write(
+                &shim,
+                format!(
+                    r#"#!/bin/sh
+for staged in .semctx/.verification-state-*; do
+    if [ -f "$staged" ]; then
+        {change}
+        break
+    fi
+done
+exec /usr/bin/git "$@"
+"#
+                ),
+            )
+            .unwrap();
+            fs::set_permissions(shim, fs::Permissions::from_mode(0o755)).unwrap();
+            Command::new(env!("CARGO_BIN_EXE_semctx"))
+                .current_dir(&root)
+                .env("PATH", tools.path())
+                .args(["index", "--record", "--json"])
+                .output()
+                .unwrap()
+        } else {
+            run(&root)
+        };
+        let state_path = workspace.join("verification-state.json");
+        let db_path = workspace.join("semctx.db");
+        assert_eq!(fs::read(root.join(".git/index")).unwrap(), index);
+        if case == "unstaged" {
+            assert_eq!(output.status.code(), Some(0), "{output:?}");
+            let payload: Value = serde_json::from_slice(&output.stdout).unwrap();
+            let report = &payload["verification"]["report"];
+            assert_eq!(report["verdict"], "PASS");
+            assert_eq!(report["changedFiles"], serde_json::json!(["main.py"]));
+            assert_eq!(
+                payload["nodeKinds"],
+                serde_json::json!({"migration": 1, "repository": 1})
+            );
+            let state: Value = serde_json::from_slice(&fs::read(state_path).unwrap()).unwrap();
+            assert_eq!(state["version"], 3);
+            assert_eq!(state["verdict"], report["verdict"]);
+            let index = semctx_index_write::capture_index_generation(&db_path).unwrap();
+            assert_eq!(index.metadata().len(), 10);
+            let snapshot: Value =
+                serde_json::from_str(&index.metadata()["plane_a_index_snapshot_v1"]).unwrap();
+            let ledger = snapshot["sidecar"]["discoveryLedger"].as_array().unwrap();
+            assert!(ledger.iter().any(|entry| {
+                entry["candidateIdentity"] == "python:main.py"
+                    && entry["selectionDecision"] == "excluded"
+                    && entry["selectionReasons"]
+                        == serde_json::json!(["LEGACY_UNSUPPORTED_EXTENSION"])
+            }));
+        } else if case.starts_with("late-") {
+            assert_eq!(output.status.code(), Some(1), "{case}: {output:?}");
+            let refusal = String::from_utf8_lossy(&output.stderr);
+            assert!(refusal.contains("[STORE_ERROR]"), "{case}: {output:?}");
+            let expected = if case == "late-source" {
+                assert_eq!(
+                    fs::read_to_string(root.join("main.py")).unwrap(),
+                    "def answer():
+    return 43
+"
+                );
+                "excluded Python edit changed before verification state publication"
+            } else {
+                assert_eq!(
+                    fs::read(workspace.join("semctx.db-wal")).unwrap(),
+                    b"late journal"
+                );
+                "SQL journal sidecar is present"
+            };
+            assert!(refusal.contains(expected), "{case}: {output:?}");
+            assert!(db_path.is_file(), "{case}");
+            assert!(!state_path.exists(), "{case}");
+            assert!(fs::read_dir(workspace).unwrap().all(|entry| {
+                !entry
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(".verification-state-")
+            }));
+        } else {
+            assert_eq!(output.status.code(), Some(2), "{case}: {output:?}");
+            assert!(output.stdout.is_empty(), "{case}: {output:?}");
+            assert!(!state_path.exists(), "{case}");
+            if case == "incumbent-db" {
+                assert_eq!(fs::read(db_path).unwrap(), b"incumbent");
+            } else {
+                assert!(!db_path.exists(), "{case}");
+            }
+            if case == "journal" {
+                assert_eq!(
+                    fs::read(workspace.join("semctx.db-wal")).unwrap(),
+                    b"journal"
+                );
+            }
+        }
+    }
+}

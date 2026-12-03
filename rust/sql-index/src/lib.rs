@@ -15,7 +15,10 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::Path;
 
-pub use acquire::{capture, capture_markdown_relations_for_verify, capture_sql_v2_first};
+pub use acquire::{
+    capture, capture_legacy_excluded_python_edit, capture_markdown_relations_for_verify,
+    capture_sql_v2_first,
+};
 pub use prototype::run_prototype;
 pub use semctx_index_publication::repository_facts_hash;
 pub use semctx_markdown_index::DocumentProjectionError;
@@ -34,6 +37,7 @@ pub fn analysis_input_hash(capture: &Value) -> Result<String, Box<dyn std::error
 #[derive(Clone, Copy)]
 enum PublicationMode<'a> {
     Ordinary,
+    LegacyExcludedPythonEdit,
     MarkdownRelations,
     MarkdownRelationsRead,
     Setup,
@@ -85,7 +89,11 @@ pub fn prepare_index(
         capture,
         captured_at,
         tool_version,
-        PublicationMode::Ordinary,
+        if capture["legacyExcludedPythonEdit"] == true {
+            PublicationMode::LegacyExcludedPythonEdit
+        } else {
+            PublicationMode::Ordinary
+        },
     )
 }
 
@@ -192,6 +200,17 @@ fn analyze(
     let files = capture["files"]
         .as_array()
         .ok_or("missing selected files")?;
+    if matches!(mode, PublicationMode::LegacyExcludedPythonEdit)
+        && (capture["config"]["version"] != 1
+            || files.iter().any(|file| {
+                file["relPath"]
+                    .as_str()
+                    .and_then(facts::IndexedLanguage::for_path)
+                    != Some(facts::IndexedLanguage::Sql)
+            }))
+    {
+        return Err("excluded Python edits require selected SQL sources under v1".into());
+    }
     if matches!(mode, PublicationMode::Setup)
         && !files.iter().any(|file| {
             file["relPath"]
@@ -309,6 +328,13 @@ fn prepare(
     let git_status: Vec<u8> = serde_json::from_value(capture["gitStatus"].clone())?;
     let tracked_patch: Vec<u8> = serde_json::from_value(capture["trackedPatch"].clone())?;
     let observation = match mode {
+        PublicationMode::LegacyExcludedPythonEdit => {
+            semctx_index_publication::observe_legacy_excluded_python_edit(
+                root,
+                &git_status,
+                &tracked_patch,
+            )
+        }
         PublicationMode::Ordinary
         | PublicationMode::MarkdownRelations
         | PublicationMode::AuthoredClean(_) => {
@@ -344,6 +370,9 @@ fn prepare(
         attestation_absent: true,
     };
     let publication = match mode {
+        PublicationMode::LegacyExcludedPythonEdit => {
+            semctx_index_publication::prepare_legacy_excluded_python_publication(root, input)
+        }
         PublicationMode::Ordinary | PublicationMode::MarkdownRelations => {
             prepare_markdown_publication(root, input, |path, object| {
                 acquire::read_ordinary_markdown_base(root, path, object)

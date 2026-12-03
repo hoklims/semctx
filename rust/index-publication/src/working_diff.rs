@@ -11,6 +11,13 @@ use crate::publication::{domain_hash, hash_bytes, status_entries};
 use crate::{PublicationGit, SealError, hexadecimal};
 
 const MAX_FILE_BYTES: u64 = 1024 * 1024;
+#[derive(Clone, Copy)]
+enum PythonEvidence<'a> {
+    None,
+    Replacement(&'a BTreeMap<&'a str, &'a str>),
+    LegacyExcludedEdit,
+}
+
 const GITIGNORE_BEFORE_SETUP: &[u8] = b".semctx/\n";
 const GITIGNORE_AFTER_SETUP: &[u8] =
     b".semctx/*\n!.semctx/semantic/\n!.semctx/semantic/**\n!.semctx/config.json\n";
@@ -20,7 +27,14 @@ pub fn observe_publication_git(
     git_status: &[u8],
     tracked_patch: &[u8],
 ) -> Result<PublicationGit, SealError> {
-    observe_worktree(root, git_status, tracked_patch, None, None, |_, _| None)
+    observe_worktree(
+        root,
+        git_status,
+        tracked_patch,
+        None,
+        PythonEvidence::None,
+        |_, _| None,
+    )
 }
 
 pub fn observe_markdown_publication_git(
@@ -34,8 +48,23 @@ pub fn observe_markdown_publication_git(
         git_status,
         tracked_patch,
         None,
-        None,
+        PythonEvidence::None,
         read_ordinary_markdown_base,
+    )
+}
+
+pub fn observe_legacy_excluded_python_edit(
+    root: &Path,
+    status: &[u8],
+    patch: &[u8],
+) -> Result<PublicationGit, SealError> {
+    observe_worktree(
+        root,
+        status,
+        patch,
+        None,
+        PythonEvidence::LegacyExcludedEdit,
+        |_, _| None,
     )
 }
 
@@ -50,7 +79,7 @@ pub fn observe_setup_publication_git(
         git_status,
         tracked_patch,
         Some(setup),
-        None,
+        PythonEvidence::None,
         |_, _| None,
     )
 }
@@ -66,7 +95,14 @@ pub(crate) fn observe_python_replacement_git(
     {
         return Err(SealError::UnsupportedEvidence);
     }
-    observe_worktree(root, status, patch, None, Some(source_digests), |_, _| None)
+    observe_worktree(
+        root,
+        status,
+        patch,
+        None,
+        PythonEvidence::Replacement(source_digests),
+        |_, _| None,
+    )
 }
 
 fn observe_worktree(
@@ -74,7 +110,7 @@ fn observe_worktree(
     git_status: &[u8],
     tracked_patch: &[u8],
     mut setup_files: Option<BTreeMap<String, Vec<u8>>>,
-    python_replacement: Option<&BTreeMap<&str, &str>>,
+    python: PythonEvidence<'_>,
     mut read_ordinary_markdown_base: impl FnMut(&str, &str) -> Option<Vec<u8>>,
 ) -> Result<PublicationGit, SealError> {
     let (head_commit, records) = status_entries(git_status)?;
@@ -92,8 +128,11 @@ fn observe_worktree(
             entries.push((record, working_entry(record, path, &bytes)));
             continue;
         }
-        let (path, head_blob, staged_blob) =
-            modified_source(record, head_commit.len(), python_replacement.is_some())?;
+        let (path, head_blob, staged_blob) = modified_source(
+            record,
+            head_commit.len(),
+            matches!(python, PythonEvidence::Replacement(_)),
+        )?;
         let (old_blob, new_blob) = patches.remove(path).ok_or(SealError::UnsupportedEvidence)?;
         if old_blob != head_blob
             || new_blob == old_blob
@@ -101,11 +140,18 @@ fn observe_worktree(
         {
             return Err(SealError::UnsupportedEvidence);
         }
-        let python_digest = match python_replacement {
-            Some(digests) => Some(digests.get(path).ok_or(SealError::UnsupportedEvidence)?),
-            None => None,
+        let python_digest = match python {
+            PythonEvidence::Replacement(digests) => {
+                Some(digests.get(path).ok_or(SealError::UnsupportedEvidence)?)
+            }
+            PythonEvidence::LegacyExcludedEdit if !path.ends_with(".py") => {
+                return Err(SealError::UnsupportedEvidence);
+            }
+            _ => None,
         };
-        if python_digest.is_none() && !allowed_tracked_path(path, setup_files.is_some()) {
+        if matches!(python, PythonEvidence::None)
+            && !allowed_tracked_path(path, setup_files.is_some())
+        {
             if setup_files.is_some() || !path.ends_with(".md") && !path.ends_with(".mdx") {
                 return Err(SealError::UnsupportedEvidence);
             }
@@ -135,9 +181,12 @@ fn observe_worktree(
         };
         entries.push((record, entry));
     }
-    if !patches.is_empty()
-        || python_replacement.is_some_and(|digests| entries.len() != digests.len())
-    {
+    let wrong_python_scope = match python {
+        PythonEvidence::None => false,
+        PythonEvidence::Replacement(digests) => entries.len() != digests.len(),
+        PythonEvidence::LegacyExcludedEdit => entries.len() != 1,
+    };
+    if !patches.is_empty() || wrong_python_scope {
         return Err(SealError::UnsupportedEvidence);
     }
     entries.sort_unstable_by_key(|(record, _)| *record);

@@ -95,6 +95,7 @@ fn language(path: &str) -> &str {
 
 enum CaptureMode<'a> {
     Ordinary,
+    LegacyExcludedPythonEdit,
     SqlV2First,
     MarkdownRelationsRead,
     SetupBefore(&'a str),
@@ -103,6 +104,12 @@ enum CaptureMode<'a> {
 
 pub fn capture(root: &Path) -> Result<Value, Box<dyn std::error::Error>> {
     capture_with(root, CaptureMode::Ordinary)
+}
+
+pub fn capture_legacy_excluded_python_edit(
+    root: &Path,
+) -> Result<Value, Box<dyn std::error::Error>> {
+    capture_with(root, CaptureMode::LegacyExcludedPythonEdit)
 }
 
 pub fn capture_sql_v2_first(root: &Path) -> Result<Value, Box<dyn std::error::Error>> {
@@ -189,6 +196,14 @@ fn capture_with(root: &Path, mode: CaptureMode<'_>) -> Result<Value, Box<dyn std
     let git_status = git(root, STATUS)?;
     let tracked_patch = git(root, DIFF)?;
     match mode {
+        CaptureMode::LegacyExcludedPythonEdit => {
+            semctx_index_publication::observe_legacy_excluded_python_edit(
+                root,
+                &git_status,
+                &tracked_patch,
+            )
+            .map_err(|_| "unsupported excluded Python edit")?;
+        }
         CaptureMode::Ordinary | CaptureMode::MarkdownRelationsRead => {
             semctx_index_publication::observe_markdown_publication_git(
                 root,
@@ -262,6 +277,9 @@ fn capture_with(root: &Path, mode: CaptureMode<'_>) -> Result<Value, Box<dyn std
     if let Some(head) = sql_head {
         result["sqlV2Head"] = json!(head);
         result["sqlV2RawConfig"] = json!(captured);
+    }
+    if matches!(mode, CaptureMode::LegacyExcludedPythonEdit) {
+        result["legacyExcludedPythonEdit"] = json!(true);
     }
     Ok(result)
 }

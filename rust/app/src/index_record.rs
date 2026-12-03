@@ -191,11 +191,6 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
     {
         return None;
     }
-    let capture = if sql_v2 {
-        semctx_sql_index::capture_sql_v2_first
-    } else {
-        capture
-    };
     #[cfg(all(feature = "native-only", any(unix, windows)))]
     let candidate_anchor = if parsed.flag_bool("record") {
         let caller_root = parsed
@@ -227,11 +222,10 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
     let record = parsed.flag_bool("record");
     let json = parsed.flag_bool("json");
     let baseline = Baseline::capture(root)?;
-    if sql_v2
-        && (!matches!(baseline, Baseline::Absent)
-            || !missing(&root.join(DATABASE_PATH))
-            || require_sql_v2_journals_absent(root).is_err())
-    {
+    let first_generation = matches!(baseline, Baseline::Absent)
+        && missing(&root.join(DATABASE_PATH))
+        && require_sql_journals_absent(root).is_ok();
+    if sql_v2 && !first_generation {
         return None;
     }
     let default_base = if record || json {
@@ -262,7 +256,25 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
         }
         Err(_) => return None,
     };
-    let capture_before = capture(root).ok()?;
+    let mut capture: fn(&Path) -> Result<Value, Box<dyn Error>> = if sql_v2 {
+        semctx_sql_index::capture_sql_v2_first
+    } else {
+        capture
+    };
+    let capture_before = match capture(root) {
+        Ok(observed) => observed,
+        Err(_)
+            if !sql_v2
+                && record
+                && first_generation
+                && cfg!(all(feature = "native-only", unix)) =>
+        {
+            capture = semctx_sql_index::capture_legacy_excluded_python_edit;
+            capture(root).ok()?
+        }
+        Err(_) => return None,
+    };
+    let excluded_python_edit = capture_before["legacyExcludedPythonEdit"] == true;
     if sql_v2 && (capture_before["sqlV2Head"] != before.0["headCommit"] || !before.1.is_empty()) {
         return None;
     }
@@ -296,7 +308,8 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
         };
     let mut payload = index_payload(&prepared, workers).ok()?;
     let database = root.join(DATABASE_PATH);
-    let anchored_first = sql_v2 || (record && first_annotation_graph(&prepared.rows));
+    let anchored_sql = sql_v2 || excluded_python_edit;
+    let anchored_first = anchored_sql || (record && first_annotation_graph(&prepared.rows));
     #[cfg(all(feature = "native-only", any(unix, windows)))]
     let first_anchor = if anchored_first {
         if !missing(&database) {
@@ -348,8 +361,8 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
                     {
                         return Err("decision index inputs changed before first publication".into());
                     }
-                    if sql_v2 {
-                        return require_sql_v2_journals_absent(bound).map_err(Into::into);
+                    if anchored_sql {
+                        return require_sql_journals_absent(bound).map_err(Into::into);
                     }
                     semctx_sql_index::revalidate_markdown_relation_inputs(
                         bound,
@@ -387,13 +400,19 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
             #[cfg(all(feature = "native-only", unix))]
             if let Some(anchor) = &first_anchor {
                 let workspace = anchor.current_workspace()?;
-                if sql_v2 {
+                if anchored_sql {
                     return semctx_verification_state_native::publish_first_in_workspace_if(
                         workspace,
                         input,
                         || {
+                            revalidate_excluded_python_edit(
+                                root,
+                                capture,
+                                &before,
+                                &capture_before,
+                            )?;
                             anchor.current_workspace()?;
-                            check_sql_v2_generation(root, &prepared)
+                            check_complete_sql_generation(root, &prepared)
                                 .map_err(|error| std::io::Error::other(error.to_string()))?;
                             Ok(())
                         },
@@ -568,7 +587,27 @@ pub(crate) fn default_branch_base(root: &Path) -> Option<String> {
     Some(branch.to_owned())
 }
 
-fn require_sql_v2_journals_absent(root: &Path) -> std::io::Result<()> {
+#[cfg(all(feature = "native-only", unix))]
+fn revalidate_excluded_python_edit(
+    root: &Path,
+    capture: fn(&Path) -> Result<Value, Box<dyn Error>>,
+    before: &(Value, Vec<u8>),
+    captured: &Value,
+) -> std::io::Result<()> {
+    if captured["legacyExcludedPythonEdit"] != true {
+        return Ok(());
+    }
+    if &capture_recordable_git_observation(root)? != before
+        || &capture(root).map_err(|error| std::io::Error::other(error.to_string()))? != captured
+    {
+        return Err(std::io::Error::other(
+            "excluded Python edit changed before verification state publication",
+        ));
+    }
+    Ok(())
+}
+
+fn require_sql_journals_absent(root: &Path) -> std::io::Result<()> {
     ["semctx.db-wal", "semctx.db-shm", "semctx.db-journal"]
         .iter()
         .all(|name| missing(&root.join(".semctx").join(name)))
@@ -622,15 +661,18 @@ pub(crate) fn check_rebuilt_index(
     Ok(rows)
 }
 
-fn check_sql_v2_generation(root: &Path, prepared: &PreparedIndex) -> Result<Value, Box<dyn Error>> {
-    require_sql_v2_journals_absent(root)?;
+fn check_complete_sql_generation(
+    root: &Path,
+    prepared: &PreparedIndex,
+) -> Result<Value, Box<dyn Error>> {
+    require_sql_journals_absent(root)?;
     let generation = capture_index_generation(&root.join(DATABASE_PATH))?;
     let rows = validate_sql_v2_generation(
         generation.metadata(),
         generation.raw_repository_rows()?,
         prepared,
     )?;
-    require_sql_v2_journals_absent(root)?;
+    require_sql_journals_absent(root)?;
     Ok(rows)
 }
 
@@ -678,10 +720,29 @@ pub(crate) fn validate_change_scope(
     let files = capture["files"]
         .as_array()
         .ok_or("missing selected SQL source files")?;
-    if changed != legacy_changed_files(&tracked_patch)?
-        || changed
-            .iter()
-            .any(|path| !files.iter().any(|file| file["relPath"] == *path))
+    if changed != legacy_changed_files(&tracked_patch)? {
+        return Err("Git verification and indexed SQL change scopes disagree".into());
+    }
+    if capture["legacyExcludedPythonEdit"] == true {
+        let [path] = changed.as_slice() else {
+            return Err("expected exactly one excluded Python edit".into());
+        };
+        let observed = capture["candidates"].as_array().is_some_and(|candidates| {
+            candidates.iter().any(|candidate| {
+                candidate["relPath"] == path.as_str()
+                    && candidate["language"] == "python"
+                    && candidate["selectionDecision"] == "excluded"
+                    && candidate["reason"] == "LEGACY_UNSUPPORTED_EXTENSION"
+            })
+        });
+        if !observed {
+            return Err("edited Python path must be excluded from v1 analysis".into());
+        }
+        return Ok(changed);
+    }
+    if changed
+        .iter()
+        .any(|path| !files.iter().any(|file| file["relPath"] == *path))
     {
         return Err("Git verification and indexed SQL change scopes disagree".into());
     }
@@ -929,8 +990,8 @@ fn verify_rebuilt_index(
         .get("indexed_at")
         .ok_or("missing index timestamp")?;
     let sql_v2 = capture_before["config"]["version"] == 2;
-    let check = if sql_v2 {
-        check_sql_v2_generation
+    let check = if sql_v2 || capture_before["legacyExcludedPythonEdit"] == true {
+        check_complete_sql_generation
     } else {
         check_rebuilt_index
     };
@@ -1123,7 +1184,7 @@ mod tests {
                     Ok(())
                 })
                 .unwrap();
-            check_sql_v2_generation(root, &prepared).unwrap();
+            check_complete_sql_generation(root, &prepared).unwrap();
             let mut changed = snapshot.clone();
             changed["metadata"][key] = json!("changed");
             let changed = serde_json::from_value(changed).unwrap();
@@ -1163,7 +1224,7 @@ mod tests {
                                 mutate()
                                     .map_err(|error| std::io::Error::other(error.to_string()))?,
                             ));
-                            check_sql_v2_generation(root, &prepared)
+                            check_complete_sql_generation(root, &prepared)
                                 .map_err(|error| std::io::Error::other(error.to_string()))?;
                             Ok(())
                         },
@@ -1203,7 +1264,7 @@ mod tests {
                 assert!(stage.join("semctx.db").is_file());
                 assert!(missing(&workspace.join("semctx.db")));
                 std::fs::write(&wal, b"incumbent journal entry")?;
-                require_sql_v2_journals_absent(root)?;
+                require_sql_journals_absent(root)?;
                 Ok(())
             })
             .unwrap_err();

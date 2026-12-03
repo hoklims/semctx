@@ -11,7 +11,8 @@ use sha2::{Digest, Sha256};
 
 use crate::{
     IndexedInputs, ObservedInputs, SealError, SealInput, assemble_seal, hexadecimal,
-    observe_markdown_publication_git, observe_publication_git, observe_setup_publication_git,
+    observe_legacy_excluded_python_edit, observe_markdown_publication_git, observe_publication_git,
+    observe_setup_publication_git,
 };
 
 #[derive(Deserialize)]
@@ -149,6 +150,18 @@ pub fn prepare_markdown_publication(
         |root, status, diff| {
             observe_markdown_publication_git(root, status, diff, read_ordinary_markdown_base)
         },
+        observe_empty_model,
+    )
+}
+
+pub fn prepare_legacy_excluded_python_publication(
+    root: &Path,
+    input: PublicationInput,
+) -> Result<Publication, SealError> {
+    prepare(
+        root,
+        input,
+        observe_legacy_excluded_python_edit,
         observe_empty_model,
     )
 }
