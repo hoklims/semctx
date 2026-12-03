@@ -241,6 +241,27 @@ try {
   writeFileSync(assetPath,assetBytes);
   assert.deepEqual(run([git,"--no-optional-locks","status","--porcelain"],fixture),{code:0,out:"",err:""});
 
+  const attributesPath=join(fixture,".gitattributes");
+  const attributes=Buffer.from("* text=auto eol=lf\n");
+  writeFileSync(attributesPath,attributes);
+  succeeds([git,"add","-f","--",".gitattributes"],fixture);
+  succeeds([...commit,"add explicit LF checkout policy"],fixture);
+  const withAttributes=compareFirstIndex(join(root,"reference-git-attributes.db"));
+  assert.equal(withAttributes.freshnessSeal.analysisInputHash,asset.freshnessSeal.analysisInputHash);
+  assert.equal(withAttributes.freshnessSeal.repositoryGraphHash,asset.freshnessSeal.repositoryGraphHash);
+  const plane=JSON.parse(readDatabase(dbPath).metadata.plane_a_index_snapshot_v1);
+  assert(!plane.sidecar.discoveryLedger.some(entry=>entry.scope.selectedPaths.includes(".gitattributes")));
+  renameSync(dbPath,join(root,"git-attributes-index.db"));
+  writeFileSync(attributesPath,"*.ts text=auto eol=lf\n");
+  refusesAuxiliary(/tracked content differs from the observed Git diff|CRLF bytes differ from the indexed Git blob/u);
+  succeeds([git,"add","--",".gitattributes"],fixture);
+  succeeds([...commit,"change LF checkout policy scope"],fixture);
+  refusesAuxiliary(/unsupported root Git attributes policy/u);
+  writeFileSync(attributesPath,attributes);
+  succeeds([git,"add","--",".gitattributes"],fixture);
+  succeeds([...commit,"restore explicit LF checkout policy"],fixture);
+  console.log("ordinary root Git attributes: no discovery entry or graph change; exact Bun SQLite and byte drift or unknown checkout policy refused without writes");
+
   const lockPath=join(fixture,"pnpm-lock.yaml");
   const lockBytes=Buffer.from("lockfileVersion: '9.0'\n");
   writeFileSync(lockPath,lockBytes);

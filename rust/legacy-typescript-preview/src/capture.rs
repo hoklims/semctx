@@ -244,7 +244,7 @@ fn unix_inventory_only(path: &str) -> bool {
     (cfg!(unix)
         && matches!(
             path,
-            ".editorconfig" | ".npmignore" | "LICENSE" | "pnpm-lock.yaml"
+            ".editorconfig" | ".gitattributes" | ".npmignore" | "LICENSE" | "pnpm-lock.yaml"
         ))
         || unix_binary_asset(path)
 }
@@ -444,6 +444,12 @@ fn check_inputs(
     config: &str,
 ) -> Result<bool, Box<dyn std::error::Error>> {
     check_config(config)?;
+    if let Some(attributes) = files.get(".gitattributes") {
+        require(
+            attributes.as_bytes() == b"* text=auto eol=lf\n",
+            "unsupported root Git attributes policy",
+        )?;
+    }
     let mut historical_build_manifest = false;
     let mut inert_build_manifest = false;
     let mut build_output = None;
