@@ -247,7 +247,7 @@ fn change_verify_matches_bun_without_recording_or_changing_evidence() {
             serde_json::from_slice(&compare("verify", &["change.account", "--json"], 0)).unwrap();
         assert_eq!(report["verdict"], "PARTIAL");
         assert_eq!(report["underlying"]["verdict"], "PASS");
-        preview_refusal(&["change", "close", "change.account", "--json"]);
+        compare("close", &["change.account", "--json"], 1);
         preview_refusal(&["change", "verify", "change.account"]);
 
         let witness = ["change", "verify", "change.account", "--json"];
@@ -372,18 +372,15 @@ fn change_verify_matches_bun_without_recording_or_changing_evidence() {
         );
         compare("verify", &["change.account"], 0);
     }
-    for arguments in [
-        &["change", "close", "change.account", "--json"][..],
-        &[
-            "change",
-            "close",
-            "change.account",
-            "--json",
-            "--superseded",
-        ][..],
-    ] {
-        preview_refusal(arguments);
-    }
+    #[cfg(windows)]
+    preview_refusal(&["change", "close", "change.account", "--json"]);
+    preview_refusal(&[
+        "change",
+        "close",
+        "change.account",
+        "--json",
+        "--superseded",
+    ]);
     #[cfg(unix)]
     {
         let output = run(
@@ -395,6 +392,35 @@ fn change_verify_matches_bun_without_recording_or_changing_evidence() {
             serde_json::from_slice(&compare("verify", &["change.account", "--json"], 0)).unwrap();
         assert_eq!(report["verdict"], "VERIFIED");
         assert_eq!(report["underlying"]["verdict"], "PASS");
+        let before = state();
+        let argv = ["change", "close", "change.account", "--json"];
+        let closed = run(
+            Command::new(env!("CARGO_BIN_EXE_semctx")).env("PATH", git_only),
+            &argv,
+        );
+        assert!(closed.status.success(), "{closed:?}");
+        assert_eq!(
+            closed.stdout,
+            b"{\n  \"closed\": \"change.account\",\n  \"lifecycle\": \"verified\"\n}\n"
+        );
+        assert!(closed.stderr.is_empty());
+        let after = state();
+        assert_eq!(&after[..6], &before[..6]);
+        assert_eq!(&after[9..], &before[9..]);
+        assert!(!workspace.join("working/active-change.sem").exists());
+        assert_eq!(
+            fs::read_to_string(workspace.join("semantic/changes/change.account.sem")).unwrap(),
+            "change change.account\n  statement: Confirm the accounting change\n  status: verified\n  provenance: author\n  requires_evidence: evidence.account\n"
+        );
+        preview_refusal(&argv);
+        let source = workspace.join("semantic/changes/change.account.sem");
+        use std::os::unix::fs::MetadataExt;
+        let inode = fs::metadata(&source).unwrap().ino();
+        let repeated = run(Command::new("bun").arg(&reference), &argv);
+        assert!(repeated.status.success(), "{repeated:?}");
+        assert_eq!(repeated.stdout, closed.stdout);
+        assert_ne!(fs::metadata(source).unwrap().ino(), inode);
+        assert_eq!(state(), after);
         fs::remove_file(workspace.join("verification-state.json")).unwrap();
     }
     assert!(!workspace.join("verification-state.json").exists());

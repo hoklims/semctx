@@ -299,6 +299,241 @@ pub(crate) fn publish_first_handoff(
     publish_absent(&scaffold.working, "handoff.md", markdown.as_bytes()).map_err(Publication)
 }
 
+#[derive(Debug)]
+pub(crate) enum ClosePublication {
+    Unsupported,
+    Replace(io::Error),
+    StageIdentity {
+        temporary: String,
+        source: io::Error,
+    },
+    Cleanup {
+        primary: Box<ClosePublication>,
+        source: io::Error,
+    },
+    Clear(io::Error),
+}
+
+impl std::fmt::Display for ClosePublication {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unsupported => {
+                formatter.write_str("verified close inputs changed before replacement")
+            }
+            Self::Replace(error) | Self::Clear(error) => error.fmt(formatter),
+            Self::StageIdentity { temporary, source } => write!(
+                formatter,
+                "could not confirm the identity of staged {temporary}: {source}; inspect the temporary entry"
+            ),
+            Self::Cleanup { primary, source } => write!(
+                formatter,
+                "{primary}; could not safely clean up the staged contract: {source}"
+            ),
+        }
+    }
+}
+
+fn remove_owned_close_stage(
+    directory: &OwnedFd,
+    name: &str,
+    staged: &rustix::fs::Stat,
+) -> io::Result<()> {
+    use crate::anchored_local_read::same_node;
+    use rustix::fs::unlinkat;
+
+    match statat(directory, name, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(actual) if same_node(staged, &actual) => {
+            unlinkat(directory, name, AtFlags::empty()).map_err(Into::into)
+        }
+        Ok(_) => Err(io::Error::other(
+            "staged contract entry changed and was retained",
+        )),
+        Err(Errno::NOENT) => Ok(()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+pub(crate) fn publish_verified_close(
+    root: &Path,
+    filename: &str,
+    versioned: &str,
+    active: &str,
+    replacement: &str,
+    still_verified: impl FnOnce() -> bool,
+) -> Result<(), ClosePublication> {
+    use crate::anchored_local_read::{open_nofollow_directory_chain, same_snapshot};
+    use ClosePublication::{Cleanup, Clear, Replace, StageIdentity, Unsupported};
+    use rustix::fs::{renameat, unlinkat};
+    use std::io::Write;
+
+    const POINTER: &str = "active-change.sem";
+    let anchor = open_nofollow_directory_chain(root)
+        .map_err(|_| Unsupported)?
+        .pop()
+        .ok_or(Unsupported)?;
+    let scaffold = Scaffold::open_semantic(root, anchor).map_err(|_| Unsupported)?;
+    let stat = |directory: &OwnedFd, name: &str| statat(directory, name, AtFlags::SYMLINK_NOFOLLOW);
+    let versioned_stat = stat(&scaffold.changes, filename).map_err(|_| Unsupported)?;
+    let active_stat = stat(&scaffold.working, POINTER).map_err(|_| Unsupported)?;
+    let unchanged =
+        |directory: &OwnedFd, name: &str, expected: &str, initial: &rustix::fs::Stat| {
+            stat(directory, name).is_ok_and(|value| same_snapshot(initial, &value))
+                && regular_text(directory, name, 1024 * 1024).as_deref() == Some(expected)
+                && stat(directory, name).is_ok_and(|value| same_snapshot(initial, &value))
+        };
+    let nonce = getrandom::u64().map_err(|error| Replace(io::Error::other(error)))?;
+    let temporary = format!(".semctx-close-{nonce:016x}.tmp");
+    if ignored(root, &format!(".semctx/{temporary}")) != Some(true) {
+        return Err(Unsupported);
+    }
+    let descriptor = openat(
+        &scaffold.workspace,
+        temporary.as_str(),
+        OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::from_bits_truncate(0o644),
+    )
+    .map_err(|error| Replace(error.into()))?;
+    let mut file = File::from(descriptor);
+    let temporary_stat = fstat(&file).map_err(|error| StageIdentity {
+        temporary: temporary.clone(),
+        source: error.into(),
+    })?;
+    let outcome = (|| {
+        file.write_all(replacement.as_bytes()).map_err(Replace)?;
+        let staged = fstat(&file).map_err(|error| Replace(error.into()))?;
+        if !still_verified()
+            || !scaffold.current(root)
+            || !unchanged(&scaffold.working, POINTER, active, &active_stat)
+            || !unchanged(&scaffold.changes, filename, versioned, &versioned_stat)
+            || !unchanged(&scaffold.workspace, &temporary, replacement, &staged)
+        {
+            return Err(Unsupported);
+        }
+        renameat(
+            &scaffold.workspace,
+            temporary.as_str(),
+            &scaffold.changes,
+            filename,
+        )
+        .map_err(|error| Replace(error.into()))
+    })();
+    if let Err(primary) = outcome {
+        return match remove_owned_close_stage(&scaffold.workspace, &temporary, &temporary_stat) {
+            Ok(()) => Err(primary),
+            Err(source) => Err(Cleanup {
+                primary: Box::new(primary),
+                source,
+            }),
+        };
+    }
+    let published = fstat(&file).map_err(|error| Clear(error.into()))?;
+    if !scaffold.current(root)
+        || !unchanged(&scaffold.changes, filename, replacement, &published)
+        || !unchanged(&scaffold.working, POINTER, active, &active_stat)
+    {
+        return Err(Clear(io::Error::other(
+            "active change pointer changed after verified contract replacement",
+        )));
+    }
+    unlinkat(&scaffold.working, POINTER, AtFlags::empty()).map_err(|error| Clear(error.into()))
+}
+
+#[cfg(test)]
+#[test]
+fn verified_close_refuses_same_byte_active_pointer_replacement_before_rename() -> io::Result<()> {
+    use std::{fs, process::Command};
+
+    let temporary = tempfile::tempdir()?;
+    let root = temporary.path().canonicalize()?;
+    assert!(
+        Command::new("git")
+            .current_dir(&root)
+            .args(["init", "-q"])
+            .status()?
+            .success()
+    );
+    fs::write(root.join(".gitignore"), POLICY)?;
+    let workspace = root.join(".semctx");
+    let changes = workspace.join("semantic/changes");
+    let working = workspace.join("working");
+    fs::create_dir_all(&changes)?;
+    fs::create_dir_all(&working)?;
+    let filename = "change.account.sem";
+    let versioned = changes.join(filename);
+    let active = working.join("active-change.sem");
+    fs::write(&versioned, "before")?;
+    fs::write(&active, "active")?;
+
+    let result = publish_verified_close(&root, filename, "before", "active", "after", || {
+        fs::rename(&active, working.join("old-pointer")).unwrap();
+        fs::write(&active, "active").unwrap();
+        true
+    });
+    assert!(matches!(result, Err(ClosePublication::Unsupported)));
+    assert_eq!(fs::read_to_string(versioned)?, "before");
+    assert_eq!(fs::read_to_string(active)?, "active");
+    assert_eq!(fs::read_dir(workspace)?.count(), 2);
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn verified_close_retains_a_replacement_stage_and_reports_cleanup_failure() -> io::Result<()> {
+    use std::{fs, process::Command};
+
+    let temporary = tempfile::tempdir()?;
+    let root = temporary.path().canonicalize()?;
+    assert!(
+        Command::new("git")
+            .current_dir(&root)
+            .args(["init", "-q"])
+            .status()?
+            .success()
+    );
+    fs::write(root.join(".gitignore"), POLICY)?;
+    let workspace = root.join(".semctx");
+    let changes = workspace.join("semantic/changes");
+    let working = workspace.join("working");
+    fs::create_dir_all(&changes)?;
+    fs::create_dir_all(&working)?;
+    let filename = "change.account.sem";
+    let versioned = changes.join(filename);
+    let active = working.join("active-change.sem");
+    fs::write(&versioned, "before")?;
+    fs::write(&active, "active")?;
+
+    let mut staged = None;
+    let result = publish_verified_close(&root, filename, "before", "active", "after", || {
+        let stage = fs::read_dir(&workspace)
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .find(|path| {
+                path.file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with(".semctx-close-")
+            })
+            .unwrap();
+        fs::rename(&stage, working.join("moved-stage")).unwrap();
+        fs::write(&stage, "after").unwrap();
+        staged = Some(stage);
+        false
+    });
+    let outcome = result.unwrap_err();
+    assert!(matches!(&outcome, ClosePublication::Cleanup { primary, .. }
+        if matches!(primary.as_ref(), ClosePublication::Unsupported)));
+    assert!(
+        outcome
+            .to_string()
+            .contains("entry changed and was retained")
+    );
+    assert_eq!(fs::read_to_string(staged.unwrap())?, "after");
+    assert_eq!(fs::read_to_string(versioned)?, "before");
+    assert_eq!(fs::read_to_string(active)?, "active");
+    Ok(())
+}
+
 fn ignored(root: &Path, path: &str) -> Option<bool> {
     let output = semctx_git_observation::git_object_output(
         root,

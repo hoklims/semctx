@@ -78,8 +78,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     let observed_root =
         semctx_index_publication::canonical_repository_path(anchor.root_path()).ok()?;
     #[cfg(unix)]
-    let use_clean_recording = !closing
-        && args.flag_bool("json")
+    let use_clean_recording = args.flag_bool("json")
         && args
             .flags()
             .iter()
@@ -133,6 +132,10 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     }
     let verdict = report["verdict"].as_str()?;
     if closing {
+        #[cfg(unix)]
+        if verdict == "VERIFIED" && report["changeId"] == id {
+            return close_verified(&root, &observed_root, &id, &report);
+        }
         return (verdict == "PARTIAL" && report["changeId"] == id).then(|| {
             refuse(
                 &format!(r#"cannot close "{id}" as verified: composed verification is PARTIAL"#),
@@ -156,6 +159,73 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
             0
         },
     )
+}
+
+#[cfg(unix)]
+fn close_verified(
+    requested: &std::path::Path,
+    root: &std::path::Path,
+    id: &str,
+    report: &Value,
+) -> Option<i32> {
+    use crate::change_open::{ClosePublication, publish_verified_close};
+
+    let observed = super::ObservedModel::read(root).ok()?;
+    let mut contract = observed.active_change()?.clone();
+    if contract["id"] != id
+        || contract["lifecycle"] != "active"
+        || contract["provenance"] != "author"
+    {
+        return None;
+    }
+    let filename = format!("{id}.sem");
+    let relative = format!(".semctx/semantic/changes/{filename}");
+    let (_, versioned) = observed
+        .inputs
+        .versioned
+        .iter()
+        .find(|(path, _)| path == &relative)?;
+    let active = observed.inputs.active.as_deref()?;
+    contract["lifecycle"] = json!("verified");
+    let replacement = super::format_cli::canonical_source(vec![(true, contract)]);
+    match publish_verified_close(root, &filename, versioned, active, &replacement, || {
+        observed.still_matches(root)
+            && verify::report_with_clean_recording(root, id).as_ref() == Some(report)
+    }) {
+        Ok(()) => {
+            println!("{:#}", json!({"closed": id, "lifecycle": "verified"}));
+            Some(0)
+        }
+        Err(ClosePublication::Unsupported) => None,
+        Err(ClosePublication::Clear(error)) => {
+            let path = requested
+                .components()
+                .filter(|component| *component != std::path::Component::CurDir)
+                .collect::<PathBuf>()
+                .join(".semctx/working/active-change.sem");
+            if error.raw_os_error() == Some(rustix::io::Errno::ACCESS.raw_os_error()) {
+                eprintln!(
+                    "{} Error: EACCES: permission denied, rm '{}'",
+                    paint("ERROR", 31, color_enabled()),
+                    path.display()
+                );
+                Some(1)
+            } else {
+                Some(crate::control_explain_cli::control_error(
+                    "STORE_ERROR",
+                    &error.to_string(),
+                    None,
+                    1,
+                ))
+            }
+        }
+        Err(error) => Some(crate::control_explain_cli::control_error(
+            "STORE_ERROR",
+            &error.to_string(),
+            None,
+            1,
+        )),
+    }
 }
 
 fn render(report: &Value, color: bool) -> Option<()> {

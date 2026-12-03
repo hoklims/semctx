@@ -106,7 +106,7 @@ fn unknown_header(file: &str, source: &str) -> Option<Value> {
     .then(|| diagnostic.clone())
 }
 
-fn canonical_source(mut blocks: Vec<(bool, Value)>) -> String {
+pub(super) fn canonical_source(mut blocks: Vec<(bool, Value)>) -> String {
     blocks.sort_by(|(left_change, left), (right_change, right)| {
         left_change
             .cmp(right_change)
