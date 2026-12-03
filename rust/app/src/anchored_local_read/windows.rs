@@ -1,5 +1,5 @@
 use std::fs::File;
-use std::io::{self, Read};
+use std::io::Read;
 use std::os::windows::fs::MetadataExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle};
 use std::path::{Component, Path, Prefix};
@@ -11,7 +11,7 @@ use windows_sys::Wdk::Storage::FileSystem::{
     FILE_SYNCHRONOUS_IO_NONALERT, NtCreateFile,
 };
 use windows_sys::Win32::Foundation::{
-    HANDLE, INVALID_HANDLE_VALUE, NTSTATUS, OBJ_CASE_INSENSITIVE, STATUS_OBJECT_NAME_NOT_FOUND,
+    HANDLE, INVALID_HANDLE_VALUE, OBJ_CASE_INSENSITIVE, STATUS_OBJECT_NAME_NOT_FOUND,
     STATUS_REPARSE_POINT_ENCOUNTERED, UNICODE_STRING,
 };
 use windows_sys::Win32::Storage::FileSystem::{
@@ -32,8 +32,7 @@ pub enum Refusal {
     Component,
     NotOrdinary,
     Reparse,
-    Native(NTSTATUS),
-    Io(io::Error),
+    Unavailable,
     OverLimit,
     Changed,
 }
@@ -59,7 +58,7 @@ impl Directory {
         if unsafe { QueryDosDeviceW(device.as_ptr(), target.as_mut_ptr(), target.len() as u32) }
             == 0
         {
-            return Err(Refusal::Io(io::Error::last_os_error()));
+            return Err(Refusal::Unavailable);
         }
         let end = target
             .iter()
@@ -139,7 +138,7 @@ fn open(parent: HANDLE, name: &str, kind: Kind) -> Result<Opened, Refusal> {
     match status {
         STATUS_OBJECT_NAME_NOT_FOUND => return Ok(Opened::Missing),
         STATUS_REPARSE_POINT_ENCOUNTERED => return Err(Refusal::Reparse),
-        status if status < 0 => return Err(Refusal::Native(status)),
+        status if status < 0 => return Err(Refusal::Unavailable),
         _ if result.is_null() || result == INVALID_HANDLE_VALUE => {
             return Err(Refusal::NotOrdinary);
         }
@@ -151,7 +150,7 @@ fn open(parent: HANDLE, name: &str, kind: Kind) -> Result<Opened, Refusal> {
 }
 
 fn require_kind(handle: &File, kind: &Kind) -> Result<(), Refusal> {
-    let metadata = handle.metadata().map_err(Refusal::Io)?;
+    let metadata = handle.metadata().map_err(|_| Refusal::Unavailable)?;
     let correct_kind = match kind {
         Kind::Directory => metadata.is_dir(),
         Kind::Regular => metadata.is_file(),
@@ -237,7 +236,7 @@ impl Capture {
         let mut bytes = Vec::new();
         file.take(limit.checked_add(1).ok_or(Refusal::OverLimit)?)
             .read_to_end(&mut bytes)
-            .map_err(Refusal::Io)?;
+            .map_err(|_| Refusal::Unavailable)?;
         if bytes.len() as u64 > limit {
             return Err(Refusal::OverLimit);
         }
@@ -248,7 +247,7 @@ impl Capture {
 fn identity(file: &File, regular: bool) -> Result<(u64, [u8; 16]), Refusal> {
     let mut information = BY_HANDLE_FILE_INFORMATION::default();
     if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut information) } == 0 {
-        return Err(Refusal::Io(io::Error::last_os_error()));
+        return Err(Refusal::Unavailable);
     }
     if information.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
         return Err(Refusal::Reparse);
@@ -266,7 +265,7 @@ fn identity(file: &File, regular: bool) -> Result<(u64, [u8; 16]), Refusal> {
         )
     } == 0
     {
-        return Err(Refusal::Io(io::Error::last_os_error()));
+        return Err(Refusal::Unavailable);
     }
     Ok((id.VolumeSerialNumber, id.FileId.Identifier))
 }

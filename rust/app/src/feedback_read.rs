@@ -4,7 +4,9 @@ use std::ffi::OsString;
 use std::fs::{self, File};
 #[cfg(unix)]
 use std::io::{self, Read};
-use std::path::{Component, Path, PathBuf};
+#[cfg(unix)]
+use std::path::Component;
+use std::path::{Path, PathBuf};
 
 #[cfg(unix)]
 use rustix::fd::OwnedFd;
@@ -653,7 +655,7 @@ fn render_show(record: &Value) -> String {
     lines.join("\n")
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::os::unix::fs::symlink;
