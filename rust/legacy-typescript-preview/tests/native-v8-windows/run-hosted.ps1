@@ -11,9 +11,9 @@ $Evidence = Join-Path $Attempt 'evidence'
 $null = New-Item -ItemType Directory -Path $Evidence
 $Probe = Join-Path $Attempt 'probe'
 Copy-Item -Recurse -LiteralPath $PSScriptRoot -Destination $Probe
-$Git = (Get-Command git.exe -CommandType Application).Source
-$Bun = (Get-Command bun.exe -CommandType Application).Source
-$Python = (Get-Command python.exe -CommandType Application).Source
+$Git = (Get-Command git.exe -CommandType Application | Select-Object -First 1).Path
+$Bun = (Get-Command bun.exe -CommandType Application | Select-Object -First 1).Path
+$Python = (Get-Command python.exe -CommandType Application | Select-Object -First 1).Path
 $Fixture = Join-Path $Attempt 'ts-extras'
 $Assets = Join-Path $Attempt 'closed-host-assets'
 $DriverWork = Join-Path $Attempt 'native-build'
