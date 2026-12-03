@@ -13,6 +13,7 @@ const chinook = {
   blob: "299610dc69f04a2b16b3a2e45bd2af82ed2872a2",
   docs: false,
 };
+const editedChinookBlob = "e67638ade8f29be7c9af75a608903665317ad349";
 const styleguide = {
   head: "8d6165bd9ae44050c99c5f093d51d8e4a29491a1",
   path: "README.md",
@@ -27,10 +28,11 @@ const sealSchema = z.object({
 }).passthrough();
 const indexSchema = z.object({
   freshnessSeal: sealSchema,
-  verification: z.object({ recorded: z.literal(true), report: z.object({ verdict: z.literal("PASS") }) }),
+  verification: z.object({ recorded: z.literal(true), report: z.object({ verdict: z.literal("PASS"), changedFiles: z.array(z.string()) }) }),
 });
-const statusSchema = z.object({ verdict: z.literal("FRESH"), freshnessSeal: sealSchema });
-const healthSchema = z.object({ capturedAt: z.string(), freshness: z.object({ verdict: z.literal("FRESH") }) });
+const freshnessVerdict = z.enum(["FRESH", "DIRTY_KNOWN"]);
+const statusSchema = z.object({ verdict: freshnessVerdict, freshnessSeal: sealSchema });
+const healthSchema = z.object({ capturedAt: z.string(), freshness: z.object({ verdict: freshnessVerdict }) });
 const stateSchema = z.object({ version: z.literal(3), verdict: z.literal("PASS"), headCommit: z.string(), recordedAt: z.string() });
 const planeSchema = z.object({ capturedAt: z.string() }).passthrough();
 const controlSchema = z.object({ capturedAt: z.string(), planeAIndexSnapshotHash: z.string() });
@@ -80,10 +82,11 @@ function checkInstalledFirstRecord(source: string, executable: string, fixture: 
   assert.equal(gitAt(workingRoot, "remote"), "");
   assert.equal(gitAt(workingRoot, "config", "--local", "--get", "core.autocrlf"), "false");
   assert.equal(gitAt(workingRoot, "config", "--local", "--get", "core.fsmonitor"), "false");
-  function verifyCheckout() {
-    assert.equal(gitAt(workingRoot, "--no-optional-locks", "status", "--porcelain=v1", "--untracked-files=all"), "");
+  function verifyCheckout(reindex = false) {
+    assert.equal(gitAt(workingRoot, "--no-optional-locks", "status", "--porcelain=v1", "--untracked-files=all"),
+      reindex ? ` M ${pinned.path}` : "");
     assert.equal(gitAt(workingRoot, "rev-parse", "--verify", "HEAD"), pinned.head);
-    assert.equal(gitAt(workingRoot, "hash-object", "--no-filters", "--", pinned.path), pinned.blob);
+    assert.equal(gitAt(workingRoot, "hash-object", "--no-filters", "--", pinned.path), reindex ? editedChinookBlob : pinned.blob);
   }
   verifyCheckout();
   if (pinned.docs) {
@@ -108,8 +111,8 @@ function checkInstalledFirstRecord(source: string, executable: string, fixture: 
   writeFileSync(exclude, Buffer.concat([readFileSync(exclude), Buffer.from("\n/.semctx/\n")]));
   mkdirSync(workspace);
   copyFileSync(join(source, "rust/app-cases/status-configured-but-unindexed.in/fixture-repo/.semctx/config.json"), config);
-  function untouched() {
-    verifyCheckout();
+  function untouched(reindex = false) {
+    verifyCheckout(reindex);
     return [config, exclude, ...["index", "config", "HEAD"].map(name => join(workingRoot, ".git", name))].map(name => readFileSync(name));
   }
   function fixtureBytes(directory: string): unknown[] {
@@ -127,11 +130,12 @@ function checkInstalledFirstRecord(source: string, executable: string, fixture: 
   const cli = join(source, "apps/cli/src/index.ts");
   const database = "semctx.db";
   const state = "verification-state.json";
-  function capture(mode: string, prefix: string[]) {
+  function capture(mode: string, prefix: string[], reindex = false) {
     const directory = join(out, mode);
     mkdirSync(directory);
-    assert.deepEqual(readdirSync(workspace), ["config.json"]);
-    assert.deepEqual(untouched(), before);
+    const expectedFiles = ["config.json", database, state].sort();
+    assert.deepEqual(readdirSync(workspace).sort(), reindex ? expectedFiles : ["config.json"]);
+    assert.deepEqual(untouched(reindex), before);
     const start = Date.now();
     const commands = [
       { args: ["index", "--record", "--json"], code: 0 },
@@ -142,24 +146,28 @@ function checkInstalledFirstRecord(source: string, executable: string, fixture: 
     const results = commands.map(({ args, code }, index) => {
       const result = run([...prefix, ...args], workingRoot);
       if (index === 0) writeFileSync(join(directory, "index-window.json"), JSON.stringify([start, Date.now()]));
+      writeFileSync(join(directory, args[0] + ".json"), result.stdout);
+      if (reindex) {
+        writeFileSync(join(directory, args[0] + ".stderr"), result.stderr);
+        writeFileSync(join(directory, args[0] + ".exit"), String(result.exitCode));
+      }
       assert.equal(result.exitCode, code, `${mode} ${args[0]}: ${result.stderr.toString()}`);
       assert.equal(result.stderr.length, 0);
-      assert.deepEqual(readdirSync(workspace).sort(), ["config.json", database, state].sort());
+      assert.deepEqual(readdirSync(workspace).sort(), expectedFiles);
       for (const item of [database, state]) {
         const path = join(workspace, item);
         assert(lstatSync(path).isFile());
         if (index === 0) copyFileSync(path, join(directory, item));
         else assert.deepEqual(readFileSync(path), readFileSync(join(directory, item)));
       }
-      assert.deepEqual(untouched(), before);
+      assert.deepEqual(untouched(reindex), before);
       if (fixtureBefore) assert.deepEqual(fixtureBytes(workingRoot), fixtureBefore);
-      writeFileSync(join(directory, args[0] + ".json"), result.stdout);
       return result.stdout.toString();
     });
     for (const item of [database, state]) renameSync(join(workspace, item), join(directory, item + ".final"));
-    return { directory, results };
+    return { directory, results, reindex };
   }
-  function inspect({ directory, results }: ReturnType<typeof capture>) {
+  function inspect({ directory, results, reindex }: ReturnType<typeof capture>) {
     const db = new Database(join(directory, database), { readonly: true });
     const sql = (query: string) => db.query(query).all();
     assert.deepEqual(sql("PRAGMA integrity_check"), [{ integrity_check: "ok" }]);
@@ -184,9 +192,15 @@ function checkInstalledFirstRecord(source: string, executable: string, fixture: 
 
     const [index, status, health] = results;
     assert(index && status && health);
-    const { freshnessSeal } = indexSchema.parse(JSON.parse(index));
-    assert.deepEqual(statusSchema.parse(JSON.parse(status)).freshnessSeal, freshnessSeal);
-    assert.equal(healthSchema.parse(JSON.parse(health)).capturedAt, indexedAt);
+    const { freshnessSeal, verification } = indexSchema.parse(JSON.parse(index));
+    assert.deepEqual(verification.report.changedFiles, reindex ? [pinned.path] : []);
+    const observedStatus = statusSchema.parse(JSON.parse(status));
+    assert.deepEqual(observedStatus.freshnessSeal, freshnessSeal);
+    const observedHealth = healthSchema.parse(JSON.parse(health));
+    assert.equal(observedHealth.capturedAt, indexedAt);
+    const verdict = reindex ? "DIRTY_KNOWN" : "FRESH";
+    assert.equal(observedStatus.verdict, verdict);
+    assert.equal(observedHealth.freshness.verdict, verdict);
     const { sealHash, ...payload } = freshnessSeal;
     assert.equal(payload.indexedAt, indexedAt);
     assert.equal(payload.planeAIndexSnapshotHash, observedPlaneHash);
@@ -212,8 +226,38 @@ function checkInstalledFirstRecord(source: string, executable: string, fixture: 
     assert.equal(actual.rows["evidence"]?.length, 30);
     assert.equal(actual.rows["claims"]?.length, 0);
   }
+  let reindex;
+  if (pinned === chinook) {
+    const sql = join(workingRoot, pinned.path);
+    const original = readFileSync(sql);
+    const beforeDeclaration = "[Title] NVARCHAR(160)  NOT NULL";
+    const text = original.toString("utf8");
+    assert.equal(text.split(beforeDeclaration).length, 2);
+    const changed = text.replace(beforeDeclaration, "[Title] NVARCHAR(161)  NOT NULL");
+    writeFileSync(sql, changed);
+    try {
+      verifyCheckout(true);
+      const incumbent = join(out, "reference");
+      const replay = (mode: string, prefix: string[]) => {
+        for (const item of [database, state]) copyFileSync(join(incumbent, item + ".final"), join(workspace, item));
+        return inspect(capture(mode + "-reindex", prefix, true));
+      };
+      const recorded = replay("native", [native]);
+      assert.deepEqual(recorded, replay("reference", [process.execPath, cli]));
+      assert.notEqual(recorded.state, actual.state);
+      reindex = {
+        sqlBlob: editedChinookBlob, changedFiles: [pinned.path],
+        normalizedEvidenceSha256: sha256(JSON.stringify(recorded)),
+        metadataValues: Object.keys(recorded.meta).length, verdict: "PASS", status: "DIRTY_KNOWN", indexHealthExit: 2,
+      };
+    } finally {
+      writeFileSync(sql, original);
+    }
+    assert.deepEqual(untouched(), before);
+  }
   const receipt = {
     sourceHead,
+    reindex,
     ...(pinned.docs
       ? { styleguideHead: pinned.head, readmeBlob: pinned.blob, verifyDiffExit: 0 }
       : { chinookHead: pinned.head, sqlBlob: pinned.blob }),
