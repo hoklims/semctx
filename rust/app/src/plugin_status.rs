@@ -4,15 +4,14 @@ use crate::{
     readiness,
 };
 #[cfg(unix)]
-use rustix::fs::{Access, AtFlags, Mode, OFlags, access, open, openat, statat};
-#[cfg(unix)]
-use rustix::io::Errno;
+use rustix::fs::{Access, access};
+#[cfg(target_os = "linux")]
+use rustix::fs::{Mode, OFlags, openat};
 use semctx_cli_args::parse_args;
 use semctx_git_observation::{git_object_output, git_output};
 use serde_json::{Value, json};
 #[cfg(target_os = "linux")]
 use sha2::{Digest, Sha256};
-use std::collections::BTreeSet;
 use std::ffi::OsString;
 #[cfg(unix)]
 use std::fs::{File, Metadata};
@@ -22,10 +21,12 @@ use std::io::ErrorKind;
 use std::io::Read;
 #[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
-#[cfg(unix)]
-use std::path::Component;
 use std::path::{Path, PathBuf};
 
+pub(crate) mod metadata;
+use metadata::unique_json_object_keys;
+#[cfg(unix)]
+use metadata::{DIRECTORY_FLAGS, absent_entry, open_ordinary_path};
 #[cfg(windows)]
 mod windows;
 
@@ -353,45 +354,11 @@ fn absent_directory_entries(
 }
 
 #[cfg(unix)]
-fn absent_entry(directory: &rustix::fd::OwnedFd, name: &str) -> bool {
-    statat(directory, name, AtFlags::SYMLINK_NOFOLLOW).is_err_and(|error| error == Errno::NOENT)
-}
-
-#[cfg(unix)]
-const DIRECTORY_FLAGS: OFlags = OFlags::RDONLY
-    .union(OFlags::DIRECTORY)
-    .union(OFlags::NOFOLLOW)
-    .union(OFlags::CLOEXEC);
-
-#[cfg(unix)]
 fn open_ordinary_directory(
     path: &Path,
     ancestor_entry: Option<&str>,
 ) -> Option<rustix::fd::OwnedFd> {
-    let source = path.to_str()?;
-    let normalized: PathBuf = path.components().collect();
-    if !path.is_absolute()
-        || path.parent().is_none()
-        || normalized.as_os_str() != path.as_os_str()
-        || source.contains('\\')
-        || source.chars().any(char::is_control)
-    {
-        return None;
-    }
-    let mut directory = open("/", DIRECTORY_FLAGS, Mode::empty()).ok()?;
-    for (depth, component) in path.components().skip(1).enumerate() {
-        if ancestor_entry.is_some_and(|name| depth >= 127 || !absent_entry(&directory, name)) {
-            return None;
-        }
-        let Component::Normal(name) = component else {
-            return None;
-        };
-        directory = openat(&directory, name, DIRECTORY_FLAGS, Mode::empty()).ok()?;
-    }
-    if ancestor_entry.is_some_and(|name| !absent_entry(&directory, name)) {
-        return None;
-    }
-    Some(directory)
+    open_ordinary_path(path, DIRECTORY_FLAGS, ancestor_entry, |_, _| Ok(())).ok()?
 }
 
 #[cfg(target_os = "linux")]
@@ -612,42 +579,6 @@ fn mirror_manifest(root: &Path, commit: &str, path: &str) -> Option<Value> {
         return None;
     }
     Some(manifest)
-}
-
-fn unique_json_object_keys(bytes: &[u8]) -> Option<bool> {
-    let mut objects = Vec::<Option<BTreeSet<String>>>::new();
-    let mut index = 0;
-    while let Some(&byte) = bytes.get(index) {
-        match byte {
-            b'{' => objects.push(Some(BTreeSet::new())),
-            b'[' => objects.push(None),
-            b'}' | b']' => {
-                objects.pop()?;
-            }
-            b'"' => {
-                let start = index;
-                index += 1;
-                while *bytes.get(index)? != b'"' {
-                    if bytes[index] == b'\\' {
-                        index += 1;
-                    }
-                    index += 1;
-                }
-                let next = bytes[index + 1..]
-                    .iter()
-                    .find(|byte| !byte.is_ascii_whitespace());
-                if next == Some(&b':') {
-                    let key: String = serde_json::from_slice(&bytes[start..=index]).ok()?;
-                    if !objects.last_mut()?.as_mut()?.insert(key) {
-                        return Some(false);
-                    }
-                }
-            }
-            _ => {}
-        }
-        index += 1;
-    }
-    Some(objects.is_empty())
 }
 
 fn canonical_origin(value: &str) -> Option<bool> {
