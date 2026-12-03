@@ -167,7 +167,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<(String, Option<String>, i32)> {
                 1,
             ));
         };
-        Some(observed)
+        Some((observed.status, observed.plane))
     } else {
         python_assessment
     };
@@ -1138,10 +1138,27 @@ pub(crate) fn observe_python_workspace_index(
         )
     )
 ))]
-fn observe_recorded_python_workspace_index(
+pub(crate) struct RecordedPythonWorkspace {
+    pub(crate) status: Value,
+    pub(crate) plane: Value,
+    pub(crate) verification: semctx_verify_diff::LegacyVerification,
+}
+
+#[cfg(all(
+    feature = "python-index-workspace-first-probe",
+    any(
+        unix,
+        all(
+            windows,
+            feature = "native-only",
+            feature = "python-index-windows-first-record-proof"
+        )
+    )
+))]
+pub(crate) fn observe_recorded_python_workspace_index(
     anchor: &semctx_index_write::FirstIndexWorkspace,
     tool_version: &str,
-) -> Result<(Value, Value), Failure> {
+) -> Result<RecordedPythonWorkspace, Failure> {
     use semctx_verification_state_native::{
         capture_baseline, fingerprint_verification_source, verification_state_bytes,
     };
@@ -1188,7 +1205,11 @@ fn observe_recorded_python_workspace_index(
         .map_err(|error| format!("{error:?}"))?;
     #[cfg(unix)]
     anchor.current_workspace()?;
-    Ok((status, plane))
+    Ok(RecordedPythonWorkspace {
+        status,
+        plane,
+        verification,
+    })
 }
 
 #[cfg(all(unix, feature = "python-index-first-record-preview"))]

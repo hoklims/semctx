@@ -57,6 +57,18 @@ pub(crate) enum Outcome {
         exit: i32,
     },
     WriteFailed(io::Error),
+    #[cfg(all(
+        feature = "python-index-workspace-first-probe",
+        any(
+            unix,
+            all(
+                windows,
+                feature = "native-only",
+                feature = "python-index-windows-first-record-proof"
+            )
+        )
+    ))]
+    WorkspaceRefused(&'static str),
 }
 
 impl Outcome {
@@ -76,6 +88,21 @@ impl Outcome {
                     println!("{recorded_line}");
                 }
                 exit
+            }
+            #[cfg(all(
+                feature = "python-index-workspace-first-probe",
+                any(
+                    unix,
+                    all(
+                        windows,
+                        feature = "native-only",
+                        feature = "python-index-windows-first-record-proof"
+                    )
+                )
+            ))]
+            Self::WorkspaceRefused(message) => {
+                eprintln!("semctx: [PYTHON_INDEX_PREVIEW_REFUSED] {message}");
+                1
             }
             Self::WriteFailed(error) => {
                 let label = if io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none()
@@ -97,6 +124,25 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
         .map(|arg| arg.to_str())
         .collect::<Option<Vec<_>>>()?;
     let args = parse_args(&utf8);
+    #[cfg(all(
+        feature = "python-index-workspace-first-probe",
+        any(
+            unix,
+            all(
+                windows,
+                feature = "native-only",
+                feature = "python-index-windows-first-record-proof"
+            )
+        )
+    ))]
+    if args.positionals() == ["verify", "diff"]
+        && args
+            .flags()
+            .iter()
+            .any(|(name, _)| *name == "python-workspace-preview")
+    {
+        return Some(python::verify_recorded_workspace(&args));
+    }
     if args.positionals() != ["verify", "diff"]
         || !args.duplicate_flags().is_empty()
         || args.flags().iter().any(|(name, _)| {

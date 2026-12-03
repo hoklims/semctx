@@ -193,23 +193,31 @@ try {
   expectRefusal([...record, flag], /first Python index requires workspace containing only config/u);
   assert.deepEqual(effects(), installed);
 
-  const commands = [["status", 0], ["index-health", 2]] as const;
+  const commands = [
+    [["status"], 0, /expected a clean, recorded Python workspace/u],
+    [["index-health"], 2, /expected a clean, recorded Python workspace/u],
+    [["verify", "diff"], 0, /expected a current clean recorded Python workspace/u],
+  ] as const;
   const nativeReads = commands.map(([command, code]) => {
-    const implicit = run([command, "--json", flag], code);
+    const implicit = run([...command, "--json", flag], code);
     const explicit = observeSemctx(
-      [native, command, "--json", flag, "--root", root], code, baseEnvironment, temporary,
+      [native, ...command, "--json", flag, "--root", root], code, baseEnvironment, temporary,
     );
     assert.deepEqual(explicit, implicit);
     return implicit;
   });
   assert.deepEqual(effects(), installed);
+  expectRefusal(["verify", "diff", "--json", "--record", flag], /expected read-only verify diff --json/u);
+  assert.deepEqual(effects(), installed);
   const assertReadRefusals = () => {
-    for (const [command] of commands) {
-      const refused = run([command, "--json", flag], 1);
+    const beforeRefusals = effects();
+    for (const [command, , reason] of commands) {
+      const refused = run([...command, "--json", flag], 1);
       assert.equal(refused.stdout, "");
-      assert.match(refused.stderr, /\[PYTHON_INDEX_PREVIEW_REFUSED\] expected a clean, recorded Python workspace/u);
+      assert.match(refused.stderr, /\[PYTHON_INDEX_PREVIEW_REFUSED\]/u);
+      assert.match(refused.stderr, reason);
+      assert.deepEqual(effects(), beforeRefusals);
     }
-    assert.deepEqual(effects(), installed);
   };
   const alteredManifest = Buffer.concat([originalManifest, Buffer.from("\n# drift fixture\n")]);
   writeFileSync(manifest, alteredManifest);
@@ -222,6 +230,14 @@ try {
   assertReadRefusals();
   assert.equal(lstatSync(wal).size, 0);
   rmSync(wal);
+  const baseline = z.record(z.unknown()).parse(JSON.parse(nativeState.toString()));
+  assert.equal(baseline["verdict"], "PASS");
+  const forgedState = Buffer.from(JSON.stringify({ ...baseline, verdict: "WARN" }, null, 2) + "\n");
+  writeFileSync(state, forgedState);
+  assertReadRefusals();
+  assert.deepEqual(readFileSync(state), forgedState);
+  writeFileSync(state, nativeState);
+  assert.deepEqual(effects(), installed);
   assert.deepEqual(readdirSync(workspace).sort(), expectedFiles);
 
   rmSync(state);
@@ -231,8 +247,10 @@ try {
   assert.deepEqual(actual, bun);
   assert.deepEqual(readFileSync(state), nativeState);
   assert.deepEqual(readDatabase(), nativeRows);
+  const referenceEffects = effects();
   for (const [index, [command, code]] of commands.entries()) {
-    assert.deepEqual(nativeReads[index], observeSemctx([process.execPath, reference, command, "--json"], code));
+    assert.deepEqual(nativeReads[index], observeSemctx([process.execPath, reference, ...command, "--json"], code));
+    assert.deepEqual(effects(), referenceEffects);
   }
   assert.deepEqual(tracked(), before);
   assert.deepEqual(readFileSync(configuration), configBefore);

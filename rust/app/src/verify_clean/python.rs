@@ -7,6 +7,56 @@ use super::range;
 use super::{Format, Outcome, render_github_source, render_text_source};
 use crate::index_read;
 
+#[cfg(all(
+    feature = "python-index-workspace-first-probe",
+    any(
+        unix,
+        all(
+            windows,
+            feature = "native-only",
+            feature = "python-index-windows-first-record-proof"
+        )
+    )
+))]
+pub(super) fn verify_recorded_workspace(args: &semctx_cli_args::ParsedArgs<'_>) -> Outcome {
+    if !args.duplicate_flags().is_empty()
+        || !args.flag_bool("python-workspace-preview")
+        || !args.flag_bool("json")
+        || args
+            .flags()
+            .iter()
+            .any(|(name, _)| !matches!(*name, "json" | "root" | "python-workspace-preview"))
+    {
+        return Outcome::WorkspaceRefused("expected read-only verify diff --json");
+    }
+    let anchor = match args.flag_string("root") {
+        Some(root) if !root.is_empty() && !root.starts_with('-') => {
+            semctx_index_write::FirstIndexWorkspace::from_root(Path::new(root))
+        }
+        None if !args.flags().iter().any(|(name, _)| *name == "root") => {
+            semctx_index_write::FirstIndexWorkspace::from_current_dir()
+        }
+        _ => return Outcome::WorkspaceRefused("invalid Python workspace root"),
+    };
+    (|| {
+        let anchor = anchor.ok()?;
+        let version = index_read::tool_version()?;
+        let observed =
+            index_read::observe_recorded_python_workspace_index(&anchor, &version).ok()?;
+        render(
+            observed.verification.report,
+            observed.verification.impacted_nodes,
+            Format::Json,
+            "block",
+            None,
+            "working tree",
+        )
+    })()
+    .unwrap_or(Outcome::WorkspaceRefused(
+        "expected a current clean recorded Python workspace",
+    ))
+}
+
 #[cfg(all(windows, feature = "python-index-windows-first-record-proof"))]
 pub(super) fn verify_current_recorded(
     root: &Path,
