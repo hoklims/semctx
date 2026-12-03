@@ -5,6 +5,11 @@ import { createHash } from "node:crypto";
 import { copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { verifyRetainedDirectTypeClaims } from "../../../scripts/legacy-typescript-direct-claims.ts";
+import { loadConfig } from "../../../packages/repository-store/src/workspace.ts";
+import { discoverRepository } from "../../../packages/ts-analyzer/src/index.ts";
+import { analyzePlaneARuntime } from "../../../packages/app-services/src/plane-a-runtime.ts";
+import { buildClaims, GraphIndex } from "../../../packages/context-engine/src/index.ts";
 
 const [binary] = process.argv.slice(2);
 assert(binary, "expected installed semctx binary path");
@@ -64,7 +69,7 @@ function preview(...flags) {
 
 const dbPath=join(fixture,".semctx/semctx.db");
 
-function compareFirstIndex(saved) {
+function compareFirstIndex(saved, expectedClaims = 0) {
   const prior=fileEffects();
   const timingStart=Date.now();
   const expected=run([...bunReference,"index","--json"],fixture,{PATH:"/usr/bin:/bin"});
@@ -83,7 +88,7 @@ function compareFirstIndex(saved) {
   assert(Date.parse(actualSeal.indexedAt)>=Date.parse(oldSeal.indexedAt));
   assert.equal(replaceClock(actual.out,actualSeal,oldSeal),expected.out);
   assert.deepEqual(report.unresolvedReferences,[]);
-  assert.equal(report.claims,0);
+  assert.equal(report.claims,expectedClaims);
   assert.deepEqual(fileEffects().filter(entry=>entry[0]!==".semctx/semctx.db"),prior);
 
   const actualRows=readDatabase(dbPath);
@@ -464,6 +469,57 @@ try {
     refusesAuxiliary(/unobserved TypeScript compiler option/u);
   }
   console.log("historical build tsconfig: exact Bun outputs and SQLite, source outside include indexed; changed options refused without writes");
+
+  succeeds([git,"rm","--","src/cart.ts","src/cart.test.ts","src/math.ts","src/types.d.ts","example/demo.ts","tsconfig.json"],fixture);
+  mkdirSync(join(fixture,"src"),{recursive:true});
+  const typesPath=join(fixture,"src/claims.ts");
+  const directTypes="// direct declarations\nexport type Scope =\n  | 1\n  | -1;\nexport type Generic<T> = { value: T };\n";
+  writeFileSync(typesPath,directTypes);
+  writeFileSync(join(fixture,"src/other.ts"),"export type Scope = string;\n");
+  succeeds([git,"add","-f","--","src/claims.ts","src/other.ts"],fixture);
+  succeeds([...commit,"index ordinary direct type contracts"],fixture);
+  const directConfig=loadConfig(fixture);
+  const directDiscovery=discoverRepository(directConfig);
+  const {analysis:directAnalysis}=analyzePlaneARuntime(directConfig,directDiscovery);
+  const directClaims=buildClaims(new GraphIndex(directAnalysis.graph));
+  const retainedSources=["src/claims.ts","src/other.ts"].map(relPath=>({relPath,content:readFileSync(join(fixture,relPath),"utf8")}));
+  const verdict=(graph,claims)=>verifyRetainedDirectTypeClaims(retainedSources,directDiscovery.files,graph,directAnalysis.evidence,claims);
+  assert.equal(verdict(directAnalysis.graph,directClaims),"direct-types");
+  assert.equal(verdict(directAnalysis.graph,directClaims.slice(1)),"refused");
+  assert.equal(verdict(directAnalysis.graph,[]),"refused");
+  const withoutSubjects={...directAnalysis.graph,nodes:directAnalysis.graph.nodes.filter(node=>!directClaims.some(claim=>claim.subjectNodeIds.includes(node.id)))};
+  assert.equal(verdict(withoutSubjects,[]),"refused");
+  const legacyDeclaration={relPath:"src/legacy.d.ts",role:"source",content:"export interface Legacy { value: number }\n"};
+  assert.equal(verifyRetainedDirectTypeClaims([legacyDeclaration,...retainedSources],
+    [legacyDeclaration,...directDiscovery.files],withoutSubjects,directAnalysis.evidence,[]),"refused");
+  const directBefore=inventory();
+  const recordTypes=preview("--record","--legacy-typescript-record-preview");
+  assert.equal(recordTypes.code,1);
+  assert.equal(recordTypes.out,"");
+  assert.match(recordTypes.err,/unsupported legacy TypeScript first-index facts/u);
+  assert.deepEqual(inventory(),directBefore);
+  compareFirstIndex(join(root,"reference-direct-types.db"),3);
+  const contracts=readDatabase(dbPath).rows.claims;
+  assert(contracts.some(claim=>claim.subject_node_ids==='["sym:type:src/claims.ts:Scope"]'
+    && claim.evidence_ids==='["ev:code:src/claims.ts:2:4"]'));
+  assert(contracts.every(claim=>claim.verification_status==="statically_verified" && claim.tags==='["contract","exported"]'));
+  const indexedTypes=inventory();
+  const reindexTypes=preview();
+  assert.equal(reindexTypes.code,1);
+  assert.equal(reindexTypes.out,"");
+  assert.match(reindexTypes.err,/LEGACY_TYPESCRIPT_INDEX_PREVIEW_REFUSED/u);
+  assert.deepEqual(inventory(),indexedTypes);
+  succeeds([...bunReference,"task","create","--text","Check the exported public API contract for Scope"],fixture);
+  const pack=run([...bunReference,"context","prepare","--json"],fixture);
+  assert.equal(pack.code,0,pack.err);
+  assert.deepEqual(JSON.parse(pack.out).authoritativeClaims.map(claim=>claim.id).sort(),contracts.map(claim=>claim.id).sort());
+  rmSync(join(fixture,".semctx/context-packs"),{recursive:true});
+  renameSync(dbPath,join(root,"direct-types-index.db"));
+  writeFileSync(typesPath,directTypes+"/** @contract preserve-amount: Keep exactly the supplied amount. */\nexport function amount(n: number) { return n; }\n");
+  succeeds([git,"add","--","src/claims.ts"],fixture);
+  succeeds([...commit,"add an authored contract alongside direct types"],fixture);
+  refusesAuxiliary(/unsupported legacy TypeScript first-index facts/u);
+  console.log("direct exported types: 3 exact Bun claims, SQLite spans, FRESH status and ContextPack; omission, authored contracts, record and re-index refused");
 
 } finally {
   rmSync(root,{recursive:true,force:true});

@@ -52,6 +52,7 @@ const sources = [
   ["createPlaneAIndexSnapshot, evaluateCapturedPlaneA", "packages/app-services/src/index-health.ts"],
   ["createUnresolvedReferenceIndex", "packages/app-services/src/unresolved-references.ts"],
   ["buildClaims, GraphIndex", "packages/context-engine/src/index.ts"],
+  ["verifyRetainedDirectTypeClaims", "scripts/legacy-typescript-direct-claims.ts"],
 ] as const;
 const entry = `const input = globalThis.fixtureInput;
 const config = loadConfig(input.root);
@@ -63,6 +64,9 @@ if (globalThis.capturedEvaluation) {
   ));
 } else {
 const claims = buildClaims(new GraphIndex(indexed.analysis.graph));
+const claimVerdict = globalThis.publicationRows && process.platform !== "win32"
+  ? verifyRetainedDirectTypeClaims(input.files, discovery.files, indexed.analysis.graph, indexed.analysis.evidence, claims)
+  : undefined;
 const repositoryGraphHash = fingerprintRepositoryFacts({...indexed.analysis, claims});
 const references = createUnresolvedReferenceIndex(indexed.analysis.unresolvedReferences);
 const snapshot = createPlaneAIndexSnapshot({
@@ -70,7 +74,7 @@ const snapshot = createPlaneAIndexSnapshot({
   sidecar: indexed.sidecar, workspace: indexed.workspaceProjection,
 });
 globalThis.analysis = JSON.stringify({snapshot, references, analysisInputHash: fingerprintAnalysisInputs(config, discovery.files), toolVersion: CONTROL_FRESHNESS_TOOL_VERSION, repositoryGraphHash, discovery,
-  ...(globalThis.publicationRows ? {rows: {graph: indexed.analysis.graph, evidence: indexed.analysis.evidence, claims}} : {}),
+  ...(globalThis.publicationRows ? {claimVerdict, rows: {graph: indexed.analysis.graph, evidence: indexed.analysis.evidence, claims}} : {}),
 });
 }
 `;
