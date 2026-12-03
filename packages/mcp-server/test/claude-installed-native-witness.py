@@ -1,12 +1,13 @@
 import argparse
 import hashlib
 import json
+import os
 import platform
 import shutil
 import subprocess
 import tarfile
+import tempfile
 from pathlib import Path
-
 
 PLUGIN = "semctx@semctx-stable"
 PLUGIN_ROOT = Path("plugins/claude-code")
@@ -28,6 +29,8 @@ def main():
     parser = argparse.ArgumentParser()
     for name in ("claude", "node", "reference-bun", "installed-native-package", "out"):
         parser.add_argument(f"--{name}", type=Path, required=True)
+    parser.add_argument("--windows-git", type=Path)
+    parser.add_argument("--windows-mode", choices=("github-runner", "offline-guest"))
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--repository", type=Path)
     source.add_argument("--marketplace-archive", type=Path)
@@ -35,6 +38,32 @@ def main():
     options = parser.parse_args()
     host_platform = platform.system()
     linux = host_platform == "Linux"
+    windows = host_platform == "Windows"
+    if windows:
+        assert platform.machine().lower() in {"amd64", "x86_64"}
+        assert options.marketplace_archive is not None and options.windows_git is not None
+        assert options.windows_mode is not None
+        system_root = Path(os.environ["SystemRoot"]).resolve(strict=True)
+        assert system_root.is_absolute() and system_root.is_dir()
+        windows_system = {
+            "SystemRoot": str(system_root), "SystemDrive": system_root.drive, "WINDIR": str(system_root),
+            "ComSpec": str(system_root / "System32/cmd.exe"), "PATHEXT": ".EXE",
+            "NoDefaultCurrentDirectoryInExePath": "1",
+            "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "NUL",
+        }
+        if options.windows_mode == "offline-guest":
+            powershell = system_root / "System32/WindowsPowerShell/v1.0/powershell.exe"
+            active_adapters = subprocess.check_output(
+                [str(powershell), "-NoProfile", "-NonInteractive", "-Command",
+                 ("$ErrorActionPreference = 'Stop'; "
+                  "@(Get-NetIPInterface | Where-Object { $_.ConnectionState -eq 'Connected' "
+                  "-and $_.InterfaceIndex -ne 1 }).Count")],
+                text=True, timeout=30, env=windows_system,
+            ).strip()
+            assert active_adapters == "0", "run the Claude witness in a Windows guest without a connected network adapter"
+        platform_name = "win32-x64"
+    else:
+        assert options.windows_git is None and options.windows_mode is None
     if linux:
         assert platform.machine() == "aarch64"
         assert {interface.name for interface in Path("/sys/class/net").iterdir()} == {"lo"}, (
@@ -42,23 +71,25 @@ def main():
         )
         assert options.marketplace_archive is not None
         platform_name = "linux-arm64"
-    else:
+    elif not windows:
         assert host_platform == "Darwin" and platform.machine() == "arm64"
         assert options.repository is not None
         platform_name = "darwin-arm64"
-    assert shutil.which("bun", path=PATH) is None
+    assert windows or shutil.which("bun", path=PATH) is None
     commit = options.source_commit
     assert len(commit) == 40 and all(character in "0123456789abcdef" for character in commit)
     out = options.out.resolve()
-    temporary_root = Path("/tmp" if linux else "/private/tmp")
+    temporary_root = Path(tempfile.gettempdir()).resolve() if windows else Path("/tmp" if linux else "/private/tmp")
     assert out.is_relative_to(temporary_root) and out != temporary_root
     out.mkdir()
 
-    host = Path(shutil.copy2(options.claude.resolve(strict=True), out / "claude"))
-    node = Path(shutil.copy2(options.node.resolve(strict=True), out / "node"))
+    suffix = ".exe" if windows else ""
+    host = Path(shutil.copy2(options.claude.resolve(strict=True), out / f"claude{suffix}"))
+    node = Path(shutil.copy2(options.node.resolve(strict=True), out / f"node{suffix}"))
     reference_bin = out / "reference-bin"
     reference_bin.mkdir()
-    shutil.copy2(options.reference_bun.resolve(strict=True), reference_bin / "bun")
+    legacy_bun = reference_bin / f"bun{suffix}"
+    shutil.copy2(options.reference_bun.resolve(strict=True), legacy_bun)
     source_package = options.installed_native_package.resolve(strict=True)
     entries = list(source_package.rglob("*"))
     assert all(not path.is_symlink() and (path.is_file() or path.is_dir()) for path in entries)
@@ -66,12 +97,12 @@ def main():
     shutil.copytree(source_package, installed)
     package = json.loads((installed / "package.json").read_text())
     assert package["name"] == f"semctx-native-preview-{platform_name}" and package["private"] is True
-    assert sorted(str(path.relative_to(source_package)) for path in entries if path.is_file()) == sorted(
+    assert sorted(path.relative_to(source_package).as_posix() for path in entries if path.is_file()) == sorted(
         ["package.json", *package["files"]]
     )
-    native = installed / "semctx-mcp"
+    native = installed / f"semctx-mcp{suffix}"
     native_hash = digest(native)
-    assert native_hash == digest(source_package / "semctx-mcp")
+    assert native_hash == digest(source_package / native.name)
 
     offline = (
         '(version 1)\n(allow default)\n(deny network*)\n(deny file-write*)\n'
@@ -91,7 +122,13 @@ def main():
     archive_temp.mkdir()
     git = Path("/usr/bin/git")
     path = PATH
-    if not linux:
+    if windows:
+        git = options.windows_git.resolve(strict=True)
+        assert git.is_file() and git.name.lower() == "git.exe"
+        path = os.pathsep.join((str(git.parent), str(system_root / "System32")))
+        for directory in path.split(os.pathsep):
+            assert not any((Path(directory) / f"bun{extension}").exists() for extension in ("", ".exe", ".cmd", ".bat", ".com"))
+    elif not linux:
         git = Path(subprocess.check_output(
             ["/usr/bin/xcrun", "--no-cache", "--find", "git"], text=True, timeout=30,
         ).strip()).resolve(strict=True)
@@ -104,12 +141,13 @@ def main():
     archive = out / "marketplace.tar"
     legacy_market = out / "legacy-marketplace"
     legacy_market.mkdir()
-    if linux:
+    if linux or windows:
         archive = options.marketplace_archive.resolve(strict=True)
         with archive.open("rb") as source:
             provenance = subprocess.run(
-                ["/usr/bin/git", "get-tar-commit-id"], stdin=source, capture_output=True,
+                [str(git), "get-tar-commit-id"], stdin=source, capture_output=True,
                 text=True, timeout=30, check=True,
+                env={**windows_system, "PATH": path} if windows else None,
             ).stdout.strip()
         assert provenance == commit
     else:
@@ -144,31 +182,47 @@ def main():
             "BUN_RUNTIME_TRANSPILER_CACHE_PATH": "0", "NO_COLOR": "1",
         }
 
+        if windows:
+            isolated.update(windows_system)
+            isolated.update({
+                "USERPROFILE": str(profile), "APPDATA": str(profile / "appdata"),
+                "LOCALAPPDATA": str(profile / "localappdata"),
+                "TEMP": str(temporary), "TMP": str(temporary),
+                "ANTHROPIC_BASE_URL": "http://127.0.0.1:1",
+                "CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL": "1",
+            })
+
         def run(program, *args, rule=policy, bun_on_path=False):
             env = dict(isolated)
             if bun_on_path:
-                env["PATH"] = f"{reference_bin}:{path}"
-            launcher = [] if linux else ["/usr/bin/sandbox-exec", "-f", str(rule)]
+                env["PATH"] = os.pathsep.join((str(reference_bin), path))
+            launcher = [] if linux or windows else ["/usr/bin/sandbox-exec", "-f", str(rule)]
             mode = None
+            moved = None
             if linux and rule == denial:
                 mode = native.stat().st_mode & 0o777
                 native.chmod(mode & ~0o111)
+            if windows and rule == denial:
+                moved = native.with_suffix(".held")
+                native.rename(moved)
             try:
                 response = subprocess.run(
                     [*launcher, str(program), *args], cwd=project, env=env, stdin=subprocess.DEVNULL,
-                    capture_output=True, text=True, timeout=30, check=True,
+                    capture_output=True, text=True, encoding="utf-8", timeout=30, check=True,
                 )
             except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
                 raise RuntimeError(f"{error}\nstdout: {error.stdout!r}\nstderr: {error.stderr!r}") from error
             finally:
                 if mode is not None:
                     native.chmod(mode)
+                if moved is not None:
+                    moved.rename(native)
             assert not response.stderr, response.stderr
             return response.stdout
 
         assert run(host, "--version") == f"{version} (Claude Code)\n"
         if label == "legacy":
-            assert run(reference_bin / "bun", "--version") == "1.4.3\n"
+            assert run(legacy_bun, "--version") == "1.4.3\n"
         if label == "native":
             tool_versions["nodeVersion"] = run(node, "--version").strip()
             tool_versions["gitVersion"] = run(git, "--version").strip()
@@ -188,7 +242,8 @@ def main():
         assert len(entries) == 1
         entry = entries[0]
         assert entry["id"] == PLUGIN and entry["enabled"] and entry["scope"] == "user"
-        cache = Path(entry.pop("installPath")).relative_to(profile)
+        location = Path(entry.pop("installPath"))
+        cache = location.resolve(strict=True).relative_to(profile.resolve(strict=True)) if windows else location.relative_to(profile)
         assert cache.name == entry["version"]
         for field in ("installedAt", "lastUpdated"):
             assert isinstance(entry.pop(field), str)
@@ -198,17 +253,29 @@ def main():
         without_bun = run(host, "mcp", "list")
         if label == "native":
             assert transport["command"] == str(native) and not transport["args"]
-            assert f"plugin:semctx:semctx: {native}  - ✔ Connected\n" in without_bun
+            if windows:
+                assert "plugin:semctx:semctx:" in without_bun and "✔ Connected" in without_bun, without_bun
+            else:
+                assert f"plugin:semctx:semctx: {native}  - ✔ Connected\n" in without_bun
             second = run(host, "mcp", "list", rule=denial)
             if linux:
                 assert f"EACCES: permission denied, posix_spawn '{native}'" in second
+            elif windows:
+                assert "plugin:semctx:semctx:" in second and "Failed to connect" in second, second
+                assert "✔ Connected" not in second and str(native) in second, second
+                assert run(host, "mcp", "list") == without_bun
             else:
                 assert f"EPERM: operation not permitted, posix_spawn '{native}'" in second
         else:
             assert transport["command"] == "bun"
-            assert "ENOENT: Executable not found in $PATH: \"bun\"" in without_bun
+            if windows:
+                assert "plugin:semctx:semctx:" in without_bun and "Failed to connect" in without_bun, without_bun
+                assert "✔ Connected" not in without_bun
+            else:
+                assert "ENOENT: Executable not found in $PATH: \"bun\"" in without_bun
             second = run(host, "mcp", "list", bun_on_path=True)
-            assert "plugin:semctx:semctx: bun --cwd " in second and "✔ Connected" in second
+            required_connection = "plugin:semctx:semctx:" if windows else "plugin:semctx:semctx: bun --cwd "
+            assert required_connection in second and "✔ Connected" in second, second
         assert not list(project.iterdir())
         return entry, str(cache), {"withoutBun": without_bun, "control": second}
 
@@ -224,8 +291,15 @@ def main():
         "nativeMcpSha256": native_hash, "installed": native_installation[0], "cache": native_installation[1],
         "legacyHealth": legacy[2], "nativeHealth": native_installation[2],
     }
+    if windows:
+        receipt.update({
+            "windowsMode": options.windows_mode,
+            "networkIsolation": "not_observed" if options.windows_mode == "github-runner"
+            else "no_connected_nonloopback_adapter",
+            "modelTurnRequested": False,
+        })
     destination = out / "receipt.json"
-    destination.write_text(json.dumps(receipt, indent=2) + "\n")
+    destination.write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
     print(destination)
 
 
