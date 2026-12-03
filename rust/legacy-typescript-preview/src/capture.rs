@@ -10,10 +10,10 @@ mod unix;
 use unix::{Directory, open_root};
 #[cfg(windows)]
 mod windows;
-#[cfg(windows)]
-use windows::{Directory, open_root};
 #[cfg(all(windows, feature = "windows-observation-witness"))]
 pub use windows::WindowsStatusRoot;
+#[cfg(windows)]
+use windows::{Directory, open_root};
 
 #[derive(PartialEq, Eq)]
 enum Entry {
@@ -94,15 +94,16 @@ fn inventory(listing: &[u8], index: bool) -> io::Result<BTreeMap<String, Blob>> 
             format!("unmerged or nonblob Git entry: {path}"),
         )?;
         require(
-            path.split('/').all(|part| {
-                !part.is_empty()
-                    && !matches!(part, "." | "..")
-                    && part.bytes().all(|c| {
-                        c.is_ascii_lowercase()
-                            || c.is_ascii_digit()
-                            || matches!(c, b'.' | b'_' | b'-')
-                    })
-            }),
+            unix_root_document(path)
+                || path.split('/').all(|part| {
+                    !part.is_empty()
+                        && !matches!(part, "." | "..")
+                        && part.bytes().all(|c| {
+                            c.is_ascii_lowercase()
+                                || c.is_ascii_digit()
+                                || matches!(c, b'.' | b'_' | b'-')
+                        })
+                }),
             format!("unsupported or case-ambiguous Git path: {path}"),
         )?;
         let oid = if index { middle } else { last };
@@ -193,8 +194,13 @@ fn root_match(expected: &Path, observed: &str) -> io::Result<bool> {
 
 const CONFIG_SHA256: &str = "c55a8f1e38eaa8cc9f34f1c042749ca2c2991a51afc983f28b2ad0b93b6927f5";
 
+fn unix_root_document(path: &str) -> bool {
+    cfg!(unix) && matches!(path, "AGENTS.md" | "readme.md")
+}
+
 fn permits_input(path: &str) -> bool {
-    matches!(path, ".gitignore" | "package.json" | "tsconfig.json")
+    unix_root_document(path)
+        || matches!(path, ".gitignore" | "package.json" | "tsconfig.json")
         || path
             .rsplit_once('.')
             .is_some_and(|(_, ext)| matches!(ext, "ts" | "tsx" | "json"))

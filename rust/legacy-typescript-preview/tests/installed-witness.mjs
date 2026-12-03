@@ -60,7 +60,7 @@ const { sidecar, workspaceProjection } = analyzePlaneARuntime(config, discoverRe
 console.log(JSON.stringify(evaluateCapturedPlaneA(sidecar, workspaceProjection, config.version, sidecar.producerConfigurationDigest)));
 `);
 
-  function fixture(name, nested) {
+  function fixture(name, nested, rootDocuments) {
     const folder = join(root,name);
     mkdirSync(join(folder,".semctx"),{recursive:true});
     mkdirSync(join(folder,"src"));
@@ -92,6 +92,10 @@ console.log(JSON.stringify(evaluateCapturedPlaneA(sidecar, workspaceProjection, 
         "src/private/hidden.ts":"export const hidden = 'excluded';\n",
       });
     }
+    if (rootDocuments) {
+      files["AGENTS.md"]="# Repository guidance\n";
+      files["readme.md"]="# Cart utility\n";
+    }
     for (const [file, text] of Object.entries(files)) writeFileSync(join(folder,file),text);
     run([git,"init","-q"],folder);
     run([git,"add","-f","--",...Object.keys(files)],folder);
@@ -106,8 +110,8 @@ console.log(JSON.stringify(evaluateCapturedPlaneA(sidecar, workspaceProjection, 
       return [name,stat.mtimeNs.toString(),stat.isFile()?createHash("sha256").update(readFileSync(path)).digest("hex"):null];
     });
   }
-  function compare(name,nested) {
-    const folder=fixture(name,nested);
+  function compare(name,nested,rootDocuments=false) {
+    const folder=fixture(name,nested,rootDocuments);
     const onDiskBeforeCapture = inventory(folder);
     assert.deepEqual(readdirSync(join(folder, ".semctx")), ["config.json"]);
     const expectedEvaluation = run([process.execPath, captureReference], folder, {PATH: "/usr/bin:/bin"});
@@ -136,6 +140,8 @@ console.log(JSON.stringify(evaluateCapturedPlaneA(sidecar, workspaceProjection, 
     assert(calls.some(fact=>fact.from==="sym:function:src/cart.ts:cartTotal" && fact.to==="sym:function:src/math.ts:makeTotal"));
     const paths=result.discovery.files.filter(file=>file.role==="test").map(file=>file.relPath).sort();
     assert.deepEqual(paths,["spec/detail.spec.ts","src/cart.test.ts","test/features/integration.ts"]);
+    const documents=result.discovery.files.filter(file=>file.role==="document").map(file=>file.relPath).sort();
+    assert.deepEqual(documents,rootDocuments?["AGENTS.md","readme.md"]:[]);
     assert.deepEqual(inventory(folder),before);
     if (nested) {
       const systemExpected=run([process.execPath,systemReference],folder,{PATH:"/usr/bin:/bin"});
@@ -154,7 +160,19 @@ console.log(JSON.stringify(evaluateCapturedPlaneA(sidecar, workspaceProjection, 
       console.log("System: "+Buffer.byteLength(systemActual.out)+" exact bytes; caseSensitive="+system.caseSensitive);
     }
     console.log(name+": "+Buffer.byteLength(rows.plane_a_index_snapshot_v1)+" exact stored SQLite snapshot bytes; "+before.length+" unchanged entries");
+    if (rootDocuments) {
+      const guidance = join(folder,"AGENTS.md");
+      rmSync(guidance);
+      symlinkSync("readme.md",guidance);
+      const linked = inventory(folder);
+      const refused = spawnSync([native,folder,timestamp],{cwd:root,env:{PATH:gitPath}});
+      assert.equal(refused.exitCode,1);
+      assert.equal(refused.stdout.toString(),"");
+      assert.match(refused.stderr.toString(),/nonordinary material refused: AGENTS\.md/u);
+      assert.deepEqual(inventory(folder),linked);
+    }
   }
   compare("ordinary",false);
   compare("nested",true);
+  compare("root documents",false,true);
 }

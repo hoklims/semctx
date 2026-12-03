@@ -62,6 +62,50 @@ function preview(...flags) {
   return run([native,"index","--legacy-typescript-index-preview","--json","--root",fixture,...flags],root,{PATH:gitPath});
 }
 
+const dbPath=join(fixture,".semctx/semctx.db");
+
+function compareFirstIndex(saved) {
+  const prior=fileEffects();
+  const timingStart=Date.now();
+  const expected=run([...bunReference,"index","--json"],fixture,{PATH:"/usr/bin:/bin"});
+  assert.equal(expected.code,0,expected.err);
+  const oldSeal=JSON.parse(expected.out).freshnessSeal;
+  assert(Date.parse(oldSeal.indexedAt)>=timingStart);
+  renameSync(dbPath,saved);
+  assert.deepEqual(fileEffects(),prior);
+  const expectedRows=readDatabase(saved);
+
+  const actual=preview();
+  assert.equal(actual.code,expected.code,actual.err);
+  assert.equal(actual.err,expected.err);
+  const report=JSON.parse(actual.out);
+  const actualSeal=report.freshnessSeal;
+  assert(Date.parse(actualSeal.indexedAt)>=Date.parse(oldSeal.indexedAt));
+  assert.equal(replaceClock(actual.out,actualSeal,oldSeal),expected.out);
+  assert.deepEqual(report.unresolvedReferences,[]);
+  assert.equal(report.claims,0);
+  assert.deepEqual(fileEffects().filter(entry=>entry[0]!==".semctx/semctx.db"),prior);
+
+  const actualRows=readDatabase(dbPath);
+  assert.deepEqual(actualRows.rows,expectedRows.rows);
+  assert.equal(Object.keys(actualRows.metadata).length,10);
+  assert.deepEqual(Object.keys(actualRows.metadata).sort(),Object.keys(expectedRows.metadata).sort());
+  for(const [key,value] of Object.entries(actualRows.metadata)) {
+    const normalized=replaceClock(value,actualSeal,oldSeal);
+    if(key.endsWith("_v1")) assert.deepEqual(JSON.parse(normalized),JSON.parse(expectedRows.metadata[key]),key);
+    else assert.equal(normalized,expectedRows.metadata[key],key);
+  }
+  assert.deepEqual(readdirSync(join(fixture,".semctx")).sort(),["config.json","semctx.db"]);
+  const beforeStatus=inventory();
+  const freshRef=run([...bunReference,"status","--json"],fixture,{PATH:"/usr/bin:/bin"});
+  const freshNative=run([native,"status","--legacy-typescript-index-preview","--json","--root",fixture],root,{PATH:gitPath});
+  assert.equal(freshRef.code,0,freshRef.err);
+  assert.deepEqual(freshNative,freshRef);
+  assert.deepEqual(JSON.parse(freshRef.out).freshnessSeal,actualSeal);
+  assert.deepEqual(inventory(),beforeStatus);
+  return report;
+}
+
 try {
   assert(git);
   mkdirSync(join(fixture,".semctx"),{recursive:true});
@@ -98,46 +142,7 @@ try {
   assert.deepEqual(inventory(),malformed);
   writeFileSync(config,intactConfig);
 
-  const prior=fileEffects();
-  const timingStart=Date.now();
-  const expected=run([...bunReference,"index","--json"],fixture,{PATH:"/usr/bin:/bin"});
-  assert.equal(expected.code,0,expected.err);
-  const oldSeal=JSON.parse(expected.out).freshnessSeal;
-  assert(Date.parse(oldSeal.indexedAt)>=timingStart);
-  const dbPath=join(fixture,".semctx/semctx.db");
-  const saved=join(root,"reference-index.db");
-  renameSync(dbPath,saved);
-  assert.deepEqual(fileEffects(),prior);
-  const expectedRows=readDatabase(saved);
-
-  const actual=preview();
-  assert.equal(actual.code,expected.code,actual.err);
-  assert.equal(actual.err,expected.err);
-  const report=JSON.parse(actual.out);
-  const actualSeal=report.freshnessSeal;
-  assert(Date.parse(actualSeal.indexedAt)>=Date.parse(oldSeal.indexedAt));
-  assert.equal(replaceClock(actual.out,actualSeal,oldSeal),expected.out);
-  assert.deepEqual(report.unresolvedReferences,[]);
-  assert.equal(report.claims,0);
-  assert.deepEqual(fileEffects().filter(entry=>entry[0]!==".semctx/semctx.db"),prior);
-
-  const actualRows=readDatabase(dbPath);
-  assert.deepEqual(actualRows.rows,expectedRows.rows);
-  assert.equal(Object.keys(actualRows.metadata).length,10);
-  assert.deepEqual(Object.keys(actualRows.metadata).sort(),Object.keys(expectedRows.metadata).sort());
-  for(const [key,value] of Object.entries(actualRows.metadata)) {
-    const normalized=replaceClock(value,actualSeal,oldSeal);
-    if(key.endsWith("_v1")) assert.deepEqual(JSON.parse(normalized),JSON.parse(expectedRows.metadata[key]),key);
-    else assert.equal(normalized,expectedRows.metadata[key],key);
-  }
-  assert.deepEqual(readdirSync(join(fixture,".semctx")).sort(),["config.json","semctx.db"]);
-  const beforeStatus=inventory();
-  const freshRef=run([...bunReference,"status","--json"],fixture,{PATH:"/usr/bin:/bin"});
-  const freshNative=run([native,"status","--legacy-typescript-index-preview","--json","--root",fixture],root,{PATH:gitPath});
-  assert.equal(freshRef.code,0,freshRef.err);
-  assert.deepEqual(freshNative,freshRef);
-  assert.deepEqual(JSON.parse(freshRef.out).freshnessSeal,actualSeal);
-  assert.deepEqual(inventory(),beforeStatus);
+  compareFirstIndex(join(root,"reference-index.db"));
 
   const before=inventory();
   for(const attempt of [preview(),preview("--record"),preview("--workers","2")]) {
@@ -162,6 +167,17 @@ try {
   assert.equal(claimsReference.code,0,claimsReference.err);
   assert(JSON.parse(claimsReference.out).claims>0);
   console.log("plain first index: exact Bun JSON (clock fields normalized), 8 nodes, 11 edges, 14 evidence, 10 metadata values; exact FRESH status; malformed config, re-index, recording, workers and authored-claim checks");
+
+  renameSync(dbPath,join(root,"claims-index.db"));
+  writeFileSync(join(fixture,"src/cart.ts"),files["src/cart.ts"]);
+  writeFileSync(join(fixture,"AGENTS.md"),"# Repository guidance\n");
+  writeFileSync(join(fixture,"readme.md"),"# Cart utility\n");
+  succeeds([git,"add","-f","--","src/cart.ts","AGENTS.md","readme.md"],fixture);
+  succeeds([...commit,"add ordinary root documents"],fixture);
+  const documents=compareFirstIndex(join(root,"reference-root-documents.db"));
+  assert.equal(documents.nodeKinds.document,2);
+  console.log("root documents first index: 2 document nodes; exact Bun JSON, SQLite rows, 10 metadata values and FRESH status");
+
 } finally {
   rmSync(root,{recursive:true,force:true});
 }
