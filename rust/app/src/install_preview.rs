@@ -1,15 +1,23 @@
-use crate::{readiness, setup_native};
+#[cfg(unix)]
+use crate::readiness;
+#[cfg(unix)]
+use crate::setup_native;
 use semctx_cli_args::parse_args;
+#[cfg(unix)]
 use semctx_git_observation::git_output;
 use serde_json::{Value, json};
 use std::ffi::OsString;
+#[cfg(unix)]
 use std::fs;
+#[cfg(unix)]
 use std::io::ErrorKind;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(unix)]
+use std::path::PathBuf;
 
 const HOSTS: [(&str, &str); 2] = [("codex", "Codex"), ("claude", "Claude Code")];
 
-pub(crate) fn run(args: &[OsString]) -> Option<(Value, i32)> {
+pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     let utf8 = args
         .iter()
         .map(|arg| arg.to_str())
@@ -18,6 +26,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<(Value, i32)> {
     if parsed.positionals() != ["install"]
         || !parsed.flag_bool("dry-run")
         || !parsed.flag_bool("json")
+        || (cfg!(windows) && !parsed.flag_bool("skip-setup"))
         || !parsed.duplicate_flags().is_empty()
         || parsed
             .flags()
@@ -31,35 +40,55 @@ pub(crate) fn run(args: &[OsString]) -> Option<(Value, i32)> {
     let version = package["version"].as_str()?;
     let selection = match parsed.flag_string("host") {
         None if parsed.flags().iter().any(|(name, _)| *name == "host") => {
-            return Some(invalid_host(version, None));
+            return Some(write_report(invalid_host(version, None)));
         }
         None => "auto",
         Some(host @ ("auto" | "all" | "codex" | "claude")) => host,
-        Some(host) => return Some(invalid_host(version, Some(host))),
+        Some(host) => return Some(write_report(invalid_host(version, Some(host)))),
     };
-    let root = match parsed.flag_string("root") {
-        Some(root) => PathBuf::from(root),
+    let supplied_root = match parsed.flag_string("root") {
+        Some(root) => Some(Path::new(root)),
         None if parsed.flags().iter().any(|(name, _)| *name == "root") => return None,
-        None => std::env::current_dir().ok()?,
+        None => None,
     };
-    if !ordinary_directory(&root) {
-        return None;
-    }
-    let paths = std::env::split_paths(&std::env::var_os("PATH")?)
-        .map(search_directory)
-        .collect::<Option<Vec<_>>>()?;
-    let workspace = workspace_report(&root, &paths, parsed.flag_bool("skip-setup"))?;
+    let requested = HOSTS.map(|(host, _)| matches!(selection, "auto" | "all") || selection == host);
+    #[cfg(windows)]
+    let inputs = crate::plugin_status::observe_windows_install_inputs(supplied_root, requested)?;
+    #[cfg(windows)]
+    let workspace = skipped_workspace(inputs.root())?;
+    #[cfg(unix)]
+    let workspace = {
+        let root = match supplied_root {
+            Some(root) => root.to_owned(),
+            None => std::env::current_dir().ok()?,
+        };
+        if !ordinary_directory(&root) {
+            return None;
+        }
+        let path = std::env::var_os("PATH")?;
+        let paths = std::env::split_paths(&path);
+        let paths = paths.map(search_directory).collect::<Option<Vec<_>>>()?;
+        let workspace = if parsed.flag_bool("skip-setup") {
+            skipped_workspace(&root)?
+        } else {
+            workspace_report(&root, &paths)?
+        };
+        if workspace["status"] != "failed" {
+            for ((host, _), requested) in HOSTS.into_iter().zip(requested) {
+                if requested && !absent_on_path(&paths, host)? {
+                    return None;
+                }
+            }
+        }
+        workspace
+    };
     let workspace_failed = workspace["status"] == "failed";
     let mut hosts = serde_json::Map::new();
     let mut next = Vec::new();
     if !workspace_failed {
         next.push("re-run without --dry-run to apply this plan".to_owned());
     }
-    for (host, label) in HOSTS {
-        let requested = matches!(selection, "auto" | "all") || selection == host;
-        if !workspace_failed && requested && !absent_on_path(&paths, host)? {
-            return None;
-        }
+    for ((host, label), requested) in HOSTS.into_iter().zip(requested) {
         let status = if !requested {
             "not-requested"
         } else if workspace_failed || selection == "auto" {
@@ -88,31 +117,36 @@ pub(crate) fn run(args: &[OsString]) -> Option<(Value, i32)> {
     if let Some(instruction) = workspace["next"].as_str() {
         next.push(instruction.to_owned());
     }
-    Some((
-        json!({
-            "ok": false, "version": version, "dryRun": true, "selection": selection,
-            "hosts": hosts, "workspace": workspace, "next": next
-        }),
-        1,
-    ))
+    let report = json!({
+        "ok": false, "version": version, "dryRun": true, "selection": selection,
+        "hosts": hosts, "workspace": workspace, "next": next
+    });
+    let serialized = serde_json::to_string_pretty(&report).ok()?;
+    #[cfg(windows)]
+    inputs.require_current()?;
+    println!("{serialized}");
+    Some(1)
 }
 
-fn invalid_host(version: &str, host: Option<&str>) -> (Value, i32) {
+fn write_report(report: Value) -> i32 {
+    println!("{report:#}");
+    1
+}
+
+fn invalid_host(version: &str, host: Option<&str>) -> Value {
     let message = host.map_or_else(
         || "--host requires auto|codex|claude|all".to_owned(),
         |value| format!("--host must be auto|codex|claude|all, got \"{value}\""),
     );
-    (
-        json!({
-            "ok": false, "version": version, "error": {
-                "code": "INVALID_TASK_INPUT", "message": message,
-                "details": { "host": host }
-            }
-        }),
-        1,
-    )
+    json!({
+        "ok": false, "version": version, "error": {
+            "code": "INVALID_TASK_INPUT", "message": message,
+            "details": { "host": host }
+        }
+    })
 }
 
+#[cfg(unix)]
 fn ordinary_directory(path: &Path) -> bool {
     path.is_absolute()
         && readiness::ordinary_path(path)
@@ -120,6 +154,7 @@ fn ordinary_directory(path: &Path) -> bool {
         && fs::canonicalize(path).is_ok_and(|canonical| canonical == path)
 }
 
+#[cfg(unix)]
 fn search_directory(path: PathBuf) -> Option<PathBuf> {
     if ordinary_directory(&path) {
         return Some(path);
@@ -131,6 +166,7 @@ fn search_directory(path: PathBuf) -> Option<PathBuf> {
         .then(|| system_directory.to_owned())
 }
 
+#[cfg(unix)]
 fn absent_on_path(paths: &[PathBuf], name: &str) -> Option<bool> {
     for directory in paths {
         match fs::symlink_metadata(directory.join(name)) {
@@ -142,14 +178,16 @@ fn absent_on_path(paths: &[PathBuf], name: &str) -> Option<bool> {
     Some(true)
 }
 
-fn workspace_report(root: &Path, paths: &[PathBuf], skip: bool) -> Option<Value> {
-    if skip {
-        let next = format!(
-            r#"run MCP semctx_setup (confirm:true) or 'semctx setup --root "{}"' when you want to prepare the repository"#,
-            root.to_str()?
-        );
-        return Some(json!({ "status": "skipped", "root": root, "next": next }));
-    }
+fn skipped_workspace(root: &Path) -> Option<Value> {
+    let next = format!(
+        r#"run MCP semctx_setup (confirm:true) or 'semctx setup --root "{}"' when you want to prepare the repository"#,
+        root.to_str()?
+    );
+    Some(json!({ "status": "skipped", "root": root, "next": next }))
+}
+
+#[cfg(unix)]
+fn workspace_report(root: &Path, paths: &[PathBuf]) -> Option<Value> {
     let not_a_repository = || {
         json!({
             "status": "not-a-repository", "root": root,

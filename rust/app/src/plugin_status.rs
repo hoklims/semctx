@@ -259,6 +259,8 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
 
 #[cfg(windows)]
 use windows::observe_hosts;
+#[cfg(windows)]
+pub(crate) use windows::observe_windows_install_inputs;
 
 #[cfg(unix)]
 fn observe_hosts(

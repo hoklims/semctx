@@ -1,12 +1,79 @@
 use super::{HOSTS, HostObservation};
 use std::fs::{File, OpenOptions, read_dir};
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+use std::os::windows::io::AsRawHandle;
 use std::path::{Component, Path, PathBuf, Prefix};
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-    FILE_SHARE_READ, FILE_SHARE_WRITE, GetDriveTypeW,
+    FILE_ID_INFO, FILE_SHARE_READ, FILE_SHARE_WRITE, FileIdInfo, GetDriveTypeW,
+    GetFileInformationByHandleEx,
 };
 use windows_sys::Win32::System::WindowsProgramming::DRIVE_FIXED;
+
+pub(crate) struct WindowsInstallInputs {
+    root: PathBuf,
+    requested: [bool; 2],
+    raw_root: File,
+    _repository: Vec<File>,
+}
+
+impl WindowsInstallInputs {
+    pub(crate) fn root(&self) -> &Path {
+        &self.root
+    }
+
+    pub(crate) fn require_current(&self) -> Option<()> {
+        let _repository = local_repository(&self.root)?;
+        if directory_id(&self.raw_root)? != directory_id(&open_directory(&self.root)?)? {
+            return None;
+        }
+        let path = std::env::var_os("PATH")?;
+        let paths = std::env::split_paths(&path).collect::<Vec<_>>();
+        observe_hosts(&paths, self.requested, &self.root)?;
+        Some(())
+    }
+}
+
+pub(crate) fn observe_windows_install_inputs(
+    supplied_root: Option<&Path>,
+    requested: [bool; 2],
+) -> Option<WindowsInstallInputs> {
+    if supplied_root
+        .is_some_and(|root| !root.is_absolute() || !crate::readiness::ordinary_path(root))
+    {
+        return None;
+    }
+    let root = match supplied_root {
+        Some(root) => root.to_owned(),
+        None => std::env::current_dir().ok()?,
+    };
+    let repository = local_repository(&root)?;
+    let raw_root = open_directory(supplied_root.unwrap_or_else(|| Path::new(".")))?;
+    let inputs = WindowsInstallInputs {
+        _repository: repository,
+        root,
+        requested,
+        raw_root,
+    };
+    inputs.require_current()?;
+    Some(inputs)
+}
+
+fn directory_id(file: &File) -> Option<(u64, [u8; 16])> {
+    let mut information = FILE_ID_INFO::default();
+    let result = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileIdInfo,
+            std::ptr::from_mut(&mut information).cast(),
+            size_of::<FILE_ID_INFO>() as u32,
+        )
+    };
+    (result != 0).then_some((
+        information.VolumeSerialNumber,
+        information.FileId.Identifier,
+    ))
+}
 
 pub(super) fn observe_hosts(
     paths: &[PathBuf],
@@ -109,16 +176,18 @@ fn local_directory(path: &Path) -> Option<Vec<File>> {
     ancestors
         .iter()
         .rev()
-        .map(|directory| {
-            let handle = OpenOptions::new()
-                .read(true)
-                .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
-                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-                .open(directory)
-                .ok()?;
-            let metadata = handle.metadata().ok()?;
-            (metadata.is_dir() && metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0)
-                .then_some(handle)
-        })
+        .map(|directory| open_directory(directory))
         .collect()
+}
+
+fn open_directory(path: &Path) -> Option<File> {
+    let handle = OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+        .ok()?;
+    let metadata = handle.metadata().ok()?;
+    (metadata.is_dir() && metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0)
+        .then_some(handle)
 }
