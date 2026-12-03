@@ -1,23 +1,20 @@
-use crate::windows_publication::open_workspace;
+use crate::windows_publication::{BaselineRename, open_workspace, rename_baseline};
 use crate::{validate_baseline, verification_state_bytes};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Seek, Write};
-use std::mem::{offset_of, size_of};
-use std::os::windows::ffi::OsStrExt;
+use std::mem::size_of;
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::os::windows::io::AsRawHandle;
 use std::path::Path;
 use windows_sys::Win32::Foundation::GENERIC_WRITE;
 use windows_sys::Win32::Storage::FileSystem::{
     DELETE, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO,
-    FILE_RENAME_INFO, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FileIdInfo,
-    FileRenameInfoEx, GetFileInformationByHandleEx, LockFile, SetFileInformationByHandle,
+    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FileIdInfo, GetFileInformationByHandleEx,
+    LockFile,
 };
 
 const BASELINE: &str = "verification-state.json";
 const BASELINE_LIMIT: u64 = 64 * 1024;
-const FILE_RENAME_REPLACE_IF_EXISTS: u32 = 0x0000_0001;
-const FILE_RENAME_POSIX_SEMANTICS: u32 = 0x0000_0002;
 
 pub struct PriorBaseline {
     directories: Vec<File>,
@@ -99,7 +96,7 @@ pub fn replace_baseline_if(
     if !same_identity(&observed, &current)? || read_baseline(&mut current)? != prior.bytes {
         return Err(changed());
     }
-    rename_baseline(temp.as_file(), &baseline)
+    rename_baseline(temp.as_file(), &baseline, BaselineRename::Replace)
         .map_err(|error| phase("replace verification state", error))?;
     temp.disable_cleanup(true);
     Ok(())
@@ -184,40 +181,6 @@ fn identity(file: &File) -> io::Result<FILE_ID_INFO> {
 
 fn phase(operation: &str, error: io::Error) -> io::Error {
     io::Error::new(error.kind(), format!("{operation}: {error}"))
-}
-
-fn rename_baseline(source: &File, destination: &Path) -> io::Result<()> {
-    let path: Vec<u16> = destination.as_os_str().encode_wide().chain([0]).collect();
-    let name_bytes =
-        u32::try_from((path.len() - 1) * size_of::<u16>()).map_err(io::Error::other)?;
-    let name_offset = offset_of!(FILE_RENAME_INFO, FileName);
-    let required = name_offset + path.len() * size_of::<u16>();
-    let buffer_bytes = u32::try_from(required).map_err(io::Error::other)?;
-    let mut buffer = vec![0usize; required.div_ceil(size_of::<usize>())];
-    let storage = buffer.as_mut_ptr().cast::<u8>();
-    let info = storage.cast::<FILE_RENAME_INFO>();
-
-    // SAFETY: FileRenameInfoEx reads the aligned Win32 SDK header and the trailing NUL-terminated
-    // UTF-16 destination. RootDirectory is NULL for the absolute Win32 path. The source handle
-    // and buffer stay live across the call.
-    let result = unsafe {
-        (*info).Anonymous.Flags = FILE_RENAME_REPLACE_IF_EXISTS | FILE_RENAME_POSIX_SEMANTICS;
-        (*info).RootDirectory = std::ptr::null_mut();
-        (*info).FileNameLength = name_bytes;
-        let name = storage.add(name_offset).cast::<u16>();
-        std::ptr::copy_nonoverlapping(path.as_ptr(), name, path.len());
-        SetFileInformationByHandle(
-            source.as_raw_handle(),
-            FileRenameInfoEx,
-            info.cast(),
-            buffer_bytes,
-        )
-    };
-    if result == 0 {
-        Err(io::Error::last_os_error())
-    } else {
-        Ok(())
-    }
 }
 
 #[cfg(test)]

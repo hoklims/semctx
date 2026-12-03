@@ -359,6 +359,9 @@ jobs:
         run: |
           cargo test --locked --manifest-path rust/index-write/Cargo.toml --features anchored-first --lib --test windows_first_index
           bun scripts/prove-native-python-index.ts
+      - name: Exercise Windows first verification-state publication
+        if: runner.os == 'Windows'
+        run: cargo test --locked --manifest-path rust/verification-state/Cargo.toml --test publication
       - name: Prove the installed Windows Python first record preview
         if: runner.os == 'Windows'
         run: |

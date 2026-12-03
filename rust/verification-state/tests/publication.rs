@@ -96,6 +96,30 @@ fn competing_writers_publish_one_complete_state() {
 
 #[test]
 #[cfg(windows)]
+fn a_refused_first_write_discards_its_readable_write_locked_stage() -> std::io::Result<()> {
+    use semctx_verification_state_native::publish_first_if;
+    use std::io::{Error, ErrorKind};
+    use windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION;
+
+    let temp = tempfile::tempdir()?;
+    let workspace = temp.path().join(".semctx");
+    fs::create_dir(&workspace)?;
+    let (input, expected) = input_and_output();
+    let error = publish_first_if(temp.path(), &input, |stage| {
+        assert_eq!(fs::read(stage)?, expected);
+        let write = fs::OpenOptions::new().write(true).open(stage).unwrap_err();
+        assert_eq!(write.raw_os_error(), Some(ERROR_SHARING_VIOLATION as i32));
+        Err(Error::new(ErrorKind::Interrupted, "callback refused"))
+    })
+    .unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Interrupted);
+    assert_eq!(error.to_string(), "callback refused");
+    assert_eq!(fs::read_dir(workspace)?.count(), 0);
+    Ok(())
+}
+
+#[test]
+#[cfg(windows)]
 fn junctions_never_redirect_the_first_write() {
     let temp = tempfile::tempdir().unwrap();
     let outside = tempfile::tempdir().unwrap();
