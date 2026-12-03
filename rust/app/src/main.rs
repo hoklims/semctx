@@ -14,6 +14,8 @@ mod context_artifacts;
 #[cfg(any(unix, windows))]
 mod context_prepare;
 #[cfg(all(unix, feature = "native-only"))]
+mod control_architecture_cli;
+#[cfg(all(unix, feature = "native-only"))]
 mod control_coverage_cli;
 mod control_explain_cli;
 mod control_graph_cli;
@@ -262,6 +264,10 @@ fn main() {
 
     #[cfg(all(unix, feature = "native-only"))]
     if let Some(code) = control_coverage_cli::run(&args) {
+        process::exit(code);
+    }
+    #[cfg(all(unix, feature = "native-only"))]
+    if let Some(code) = control_architecture_cli::run(&args) {
         process::exit(code);
     }
     if let Some(report) = control_graph_cli::run(&args) {

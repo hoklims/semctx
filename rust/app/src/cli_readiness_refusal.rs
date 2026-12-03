@@ -255,7 +255,7 @@ fn json_whitespace(character: char) -> bool {
     matches!(character, ' ' | '\t' | '\r' | '\n')
 }
 
-fn supported_json_error(source: &str) -> Option<&'static str> {
+pub(crate) fn supported_json_error(source: &str) -> Option<&'static str> {
     let remaining = source.trim_start_matches(json_whitespace);
     if remaining.is_empty() {
         return Some("SyntaxError: JSON Parse error: Unexpected EOF");
