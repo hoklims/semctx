@@ -24,26 +24,64 @@ def digest(path):
         return hashlib.file_digest(source, "sha256").hexdigest()
 
 
-def read_state(process):
-    deadline = time.monotonic() + 30
-    process.stdin.write(b'{"id":"inventory","type":"get_state"}\n')
+def read_state(process, deadline, request_id, pending):
+    process.stdin.write(json.dumps({"id": request_id, "type": "get_state"}).encode() + b"\n")
     process.stdin.flush()
     with selectors.DefaultSelector() as selector:
         selector.register(process.stdout, selectors.EVENT_READ)
-        pending = bytearray()
-        while timeout := max(0, deadline - time.monotonic()):
-            assert selector.select(timeout), "OMP inventory deadline exceeded"
+        while True:
+            while (end := pending.find(b"\n")) != -1:
+                assert end <= 4 * 1024 * 1024, "OMP RPC frame exceeds fixture budget"
+                line = bytes(pending[:end])
+                del pending[:end + 1]
+                response = json.loads(line)
+                if response.get("id") == request_id:
+                    assert response["success"] is True, response
+                    return response["data"]
+            assert len(pending) <= 4 * 1024 * 1024, "OMP RPC frame exceeds fixture budget"
+            timeout = deadline - time.monotonic()
+            if timeout <= 0 or not selector.select(timeout):
+                raise TimeoutError("OMP inventory deadline exceeded")
             chunk = os.read(process.stdout.fileno(), 65536)
             assert chunk, "OMP closed RPC stdout"
             pending.extend(chunk)
-            assert len(pending) <= 4 * 1024 * 1024, "OMP RPC frame exceeds fixture budget"
-            while b"\n" in pending:
-                line, _, pending = pending.partition(b"\n")
-                response = json.loads(line)
-                if response.get("id") == "inventory":
-                    assert response["success"] is True, response
-                    return response["data"]
-    raise TimeoutError("OMP inventory deadline exceeded")
+
+
+def observe_inventory(child, label):
+    deadline = time.monotonic() + 30
+    expected = {"legacy": 39, "native": 26, "absolute-refusal": 0}
+    ordinal = 0
+    counts = None
+    pending = bytearray()
+    while time.monotonic() < deadline:
+        request_id = f"inventory-{ordinal}"
+        try:
+            state = read_state(child, deadline, request_id, pending)
+        except TimeoutError as error:
+            raise TimeoutError(f"{label}: last tool counts {counts}") from error
+        prompt = state["systemPrompt"]
+        prompt = "\n".join(prompt) if isinstance(prompt, list) else prompt
+        inventory = sorted(line.split(" — ", 1)[0].removeprefix(TOOL_PREFIX)
+                           for line in prompt.splitlines() if line.startswith(TOOL_PREFIX))
+        readiness = [name.removeprefix("readiness_") for name in inventory if name.startswith("readiness_")]
+        tools = [name for name in inventory if not name.startswith("readiness_")]
+        counts = {"semctx": len(tools), "readiness": len(readiness)}
+        assert state["messageCount"] == 0, (label, state["messageCount"])
+        assert len(set(inventory)) == len(inventory), (label, inventory)
+        if label == "absolute-refusal":
+            assert not tools, (label, tools)
+            if readiness:
+                assert len(readiness) == expected["native"], (label, readiness)
+                return tools, readiness
+        else:
+            assert not readiness, (label, readiness)
+            if tools:
+                assert len(tools) == expected[label], (label, tools)
+                assert "semctx_semctx_control_status" in tools, (label, tools)
+                return tools, readiness
+        ordinal += 1
+        time.sleep(min(0.05, max(0, deadline - time.monotonic())))
+    raise TimeoutError(f"{label}: inventory not ready; last tool counts {counts}")
 
 
 def observe(label, host, reference_bin, native, native_hash, archive, out, commit, version):
@@ -86,11 +124,13 @@ def observe(label, host, reference_bin, native, native_hash, archive, out, commi
         "args": ["--cwd", "${PLUGIN_ROOT}", "${PLUGIN_ROOT}/dist/semctx-mcp.js"],
     }}
     if label != "legacy":
-        command = str(native)
+        shutil.copy2(native, mcp.parent / "semctx-mcp")
+        accepted = {"type": "stdio", "command": "./semctx-mcp", "args": []}
         if label == "native":
-            command = "./semctx-mcp"
-            shutil.copy2(native, mcp.parent / "semctx-mcp")
-        manifest["mcpServers"]["semctx"] = {"type": "stdio", "command": command, "args": []}
+            manifest["mcpServers"]["semctx"] = accepted
+        else:
+            manifest["mcpServers"]["semctx"] = {"type": "stdio", "command": str(native), "args": []}
+            manifest["mcpServers"]["readiness"] = accepted
         mcp.write_text(json.dumps(manifest))
 
     def run(program, *args):
@@ -119,15 +159,7 @@ def observe(label, host, reference_bin, native, native_hash, archive, out, commi
             stderr=error_log, start_new_session=True,
         )
         try:
-            state = read_state(child)
-            prompt = state["systemPrompt"]
-            prompt = "\n".join(prompt) if isinstance(prompt, list) else prompt
-            tools = sorted(line.split(" — ", 1)[0].removeprefix(TOOL_PREFIX)
-                           for line in prompt.splitlines() if line.startswith(TOOL_PREFIX))
-            assert state["messageCount"] == 0
-            expected = {"legacy": 39, "native": 26, "absolute-refusal": 0}
-            assert len(tools) == expected[label] and len(set(tools)) == len(tools), tools
-            assert ("semctx_semctx_control_status" in tools) == (label != "absolute-refusal"), tools
+            tools, readiness = observe_inventory(child, label)
             children = Path(f"/proc/{child.pid}/task/{child.pid}/children").read_text().split()
             commands, executables = [], []
             for pid in children:
@@ -140,8 +172,8 @@ def observe(label, host, reference_bin, native, native_hash, archive, out, commi
                 except FileNotFoundError:
                     pass
             mcp_processes = [executable for executable in executables if executable.name == "semctx-mcp"]
-            if label == "native":
-                assert len(mcp_processes) == 1
+            if label != "legacy":
+                assert len(mcp_processes) == 1, (label, commands)
                 assert mcp_processes[0].is_relative_to(home)
                 assert digest(mcp_processes[0]) == native_hash
             else:
@@ -156,7 +188,12 @@ def observe(label, host, reference_bin, native, native_hash, archive, out, commi
             else:
                 assert not legacy_processes, commands
             return {"marketplaceSourceCommit": commit, "messageCount": 0, "tools": tools,
-                    "mcpSha256": native_hash if label == "native" else None}
+                    "mcpSha256": native_hash if label == "native" else None,
+                    "readiness": readiness}
+        except Exception as error:
+            with (lane / "rpc.stderr").open("rb") as stderr:
+                details = stderr.read(4096).decode(errors="replace")
+            raise RuntimeError(f"OMP {label}: {error}; fixture RPC stderr: {details!r}") from error
         finally:
             if child.poll() is None:
                 try:
@@ -218,6 +255,9 @@ def main():
             for label in ("legacy", "native", "absolute-refusal")
         }
         assert set(reports["native"]["tools"]) <= set(reports["legacy"]["tools"])
+        native_tools = reports["native"]["tools"]
+        assert all(name.startswith("semctx_") for name in native_tools), native_tools
+        assert reports["absolute-refusal"]["readiness"] == [name.removeprefix("semctx_") for name in native_tools]
         receipt = {"host": "omp/18.1.11", "platform": "linux-arm64",
                    "lockSha256": args.lock_sha256, "cases": reports}
         (args.out / "receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")

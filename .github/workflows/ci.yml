@@ -1061,22 +1061,23 @@ jobs:
           python3 /input/codex-installed-native-witness.py \
             --codex "$scratch/codex/package/vendor/aarch64-unknown-linux-musl/bin/codex" \
             "${common[@]}" --out "$scratch/codex-proof"
+          cp "$scratch/codex-proof/receipt.json" /output/codex.json
           python3 /input/claude-installed-native-witness.py \
             --claude "$scratch/claude/package/claude" --reference-bun "$scratch/reference/package/bin/bun" \
             "${common[@]}" --out "$scratch/claude-proof"
+          cp "$scratch/claude-proof/receipt.json" /output/claude.json
           python3 -I /input/omp-installed-native-witness.py \
             --omp /input/omp --reference-bun "$scratch/reference/package/bin/bun" \
             --installed-native-package "$package" --lock-directory /lock --lock-sha256 "$(cat /input/lock-sha256)" \
             --marketplace-archive /input/marketplace.tar --source-commit "$commit" --out "$scratch/omp-proof"
-          cp "$scratch/codex-proof/receipt.json" /output/codex.json
-          cp "$scratch/claude-proof/receipt.json" /output/claude.json
           cp "$scratch/omp-proof/receipt.json" /output/omp.json
           OFFLINE
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: ${{ !cancelled() }}
         with:
           name: native-selector-real-plugin-linux-arm64-${{ github.run_attempt }}
           path: ${{ runner.temp }}/semctx-plugin-receipts/
-          if-no-files-found: error
+          if-no-files-found: warn
           retention-days: 7
 
   native-selector-real-codex-windows-x64:
