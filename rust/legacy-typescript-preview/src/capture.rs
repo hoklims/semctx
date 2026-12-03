@@ -312,6 +312,10 @@ fn check_inputs(
                 "name" | "version" => value.is_string(),
                 "private" => value.is_boolean(),
                 "type" => matches!(value.as_str(), Some("module" | "commonjs")),
+                "description" | "license" if cfg!(unix) => value.is_string(),
+                "keywords" if cfg!(unix) => value
+                    .as_array()
+                    .is_some_and(|keywords| keywords.iter().all(Value::is_string)),
                 _ => false,
             }),
             "package manifest unsupported by bounded TS resolver",

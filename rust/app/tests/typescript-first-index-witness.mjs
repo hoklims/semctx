@@ -192,6 +192,38 @@ try {
   }
   console.log("editor configuration first index: unchanged analysis and graph; exact Bun JSON, SQLite rows, 10 metadata values and FRESH status");
 
+  renameSync(dbPath,join(root,"editor-configuration-index.db"));
+  const packagePath=join(fixture,"package.json");
+  const originalPackage=JSON.parse(files["package.json"]);
+  const descriptivePackage={...originalPackage,description:"A cart utility.",license:"MIT",keywords:["cart","utility"]};
+  function trackManifest(manifest,message) {
+    writeFileSync(packagePath,JSON.stringify(manifest)+"\n");
+    succeeds([git,"add","--","package.json"],fixture);
+    succeeds([...commit,message],fixture);
+  }
+  trackManifest(descriptivePackage,"add descriptive package metadata");
+  const described=compareFirstIndex(join(root,"reference-package-metadata.db"));
+  for (const key of ["nodes","edges","evidence","claims","nodeKinds"]) {
+    assert.deepEqual(described[key],editorConfig[key],key);
+  }
+  for (const key of ["analysisInputHash","repositoryGraphHash"]) {
+    assert.equal(described.freshnessSeal[key],editorConfig.freshnessSeal[key],key);
+  }
+  renameSync(dbPath,join(root,"package-metadata-index.db"));
+  for (const manifest of [
+    {...descriptivePackage,keywords:["cart",1]},
+    {...descriptivePackage,exports:{"./math":"./src/math.ts"}},
+    {...descriptivePackage,dependencies:{"external-package":"1.0.0"}},
+  ]) {
+    trackManifest(manifest,"add unsupported package field");
+    const manifestBefore=inventory();
+    const refused=preview();
+    assert.equal(refused.code,1);
+    assert.equal(refused.out,"");
+    assert.match(refused.err,/package manifest unsupported by bounded TS resolver/u);
+    assert.deepEqual(inventory(),manifestBefore);
+  }
+  console.log("descriptive package metadata: unchanged analysis and graph; exact Bun JSON, SQLite rows, 10 metadata values and FRESH status; unsupported manifest inputs refused");
 
 } finally {
   rmSync(root,{recursive:true,force:true});
