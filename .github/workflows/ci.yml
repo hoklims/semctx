@@ -592,7 +592,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        preview: [rust-markdown, legacy-typescript, plugin-status, mcp-reconcile]
+        preview: [rust-markdown, legacy-typescript, plugin-status, mcp-reconcile, mcp-handoff-boundary]
     defaults:
       run:
         shell: bash
@@ -605,11 +605,13 @@ jobs:
         with:
           bun-version: 1.4.3
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        if: matrix.preview != 'mcp-handoff-boundary'
         with:
           node-version: "22.12.0"
           architecture: x64
           package-manager-cache: false
-      - run: rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy
+      - if: matrix.preview != 'mcp-handoff-boundary'
+        run: rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy
       - run: bun install --frozen-lockfile
       - name: Compare the installed private Rust and Markdown observer
         if: matrix.preview == 'rust-markdown'
@@ -698,6 +700,10 @@ jobs:
           cargo build --locked --manifest-path rust/app/Cargo.toml --features native-only,windows-reconcile-diff-preview --bin semctx
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           ./scripts/prove-windows-control-reconcile.ps1 -Binary rust/app/target/debug/semctx.exe
+      - name: Observe the Bun handoff artifact boundary on Windows
+        if: matrix.preview == 'mcp-handoff-boundary'
+        shell: pwsh
+        run: ./scripts/prove-windows-control-handoff-boundary.ps1
 
   native-selector-archives:
     if: github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'native-preview-smoke')
