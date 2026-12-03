@@ -312,14 +312,19 @@ struct ReadObservation {
 }
 
 impl ReadObservation {
-    fn revalidate(&self, root: &Path, disk: &DiskCapture) -> Result<(), Failure> {
+    fn revalidate(&self, root: &Path, disk: Option<&DiskCapture>) -> Result<(), Failure> {
         expect(
             source_digest(root, &self.captured_at)? == self.source_digest
                 && clean_git(root)? == self.git
-                && disk_capture(
-                    read_checkpointed_index_health_snapshot(root)
-                        .map_err(|error| format!("{error:?}"))?,
-                )? == *disk
+                && match disk {
+                    Some(disk) => {
+                        disk_capture(
+                            read_checkpointed_index_health_snapshot(root)
+                                .map_err(|error| format!("{error:?}"))?,
+                        )? == *disk
+                    }
+                    None => true,
+                }
                 && baseline_matches(root, self.baseline.as_deref())
                 && observe_empty_model(root).map_err(|error| format!("{error:?}"))?
                     == self.semantic_hash
@@ -362,7 +367,7 @@ impl VerifiedIndex {
     }
 
     pub(crate) fn revalidate(&self, root: &Path) -> Result<(), Failure> {
-        self.observation.revalidate(root, &self.disk)
+        self.observation.revalidate(root, Some(&self.disk))
     }
 }
 
@@ -513,7 +518,7 @@ fn assess_with_baseline(
             .ok_or("semantic model hash absent")?
             .to_owned(),
     };
-    observation.revalidate(root, &disk)?;
+    observation.revalidate(root, Some(&disk))?;
     let verified = (status["verdict"] == "FRESH").then_some(VerifiedIndex {
         #[cfg(any(not(windows), feature = "legacy-typescript-windows-verify-preview"))]
         disk,
@@ -608,6 +613,56 @@ fn require_current_prior(
         verification_state_bytes(&input.to_string())? == bytes,
         "prior bytes differ from independent first-generation verification",
     )
+}
+
+#[cfg(all(unix, feature = "native-only"))]
+impl VerifiedIndex {
+    pub(crate) fn revalidate_replacement_inputs(&self, root: &Path) -> Result<(), Failure> {
+        self.observation.revalidate(root, None)
+    }
+}
+
+#[cfg(all(unix, feature = "native-only"))]
+pub(crate) fn assess_replacement(
+    root: &Path,
+    prior: &semctx_verification_state_native::PriorBaseline,
+    generation: &semctx_index_write::IndexGeneration,
+) -> Result<VerifiedIndex, Failure> {
+    let (fresh, verified) = assess_with_baseline(root, Some(prior.bytes()))?;
+    let verified = verified
+        .filter(|_| fresh["canRunHighRiskControl"] == true)
+        .ok_or("requires a fresh independently verified legacy TypeScript index")?;
+    require_current_prior(root, &fresh, &verified, prior.bytes())?;
+    let metadata = generation.metadata();
+    let raw = generation.raw_repository_rows()?;
+    let seal = &fresh["freshnessSeal"];
+    let scalar = |key: &str| metadata.get(key).map(String::as_str);
+    expect(
+        metadata.len() == 10
+            && scalar("indexed_at") == seal["indexedAt"].as_str()
+            && scalar("indexed_commit") == seal["indexedHeadCommit"].as_str()
+            && scalar("indexed_repository_graph_hash") == seal["repositoryGraphHash"].as_str()
+            && scalar("node_count") == Some(raw.nodes.len().to_string().as_str())
+            && scalar("edge_count") == Some(raw.edges.len().to_string().as_str())
+            && disk_capture(IndexHealthSnapshot {
+                plane_a_index_snapshot: metadata.get("plane_a_index_snapshot_v1").cloned(),
+                control_index_snapshot: metadata.get("control_index_snapshot_v1").cloned(),
+                unresolved_reference_index: metadata
+                    .get("plane_a_unresolved_reference_index_v1")
+                    .cloned(),
+                observed_hunk_index: metadata.get("control_observed_hunks_v1").cloned(),
+                attestation_index: metadata.get("control_attestation_index_v1").cloned(),
+                schema_version: metadata.get("schema_version").cloned(),
+                nodes: raw.nodes,
+                edges: raw.edges,
+                evidence: raw.evidence,
+                claims: raw.claims,
+            })? == verified.disk,
+        "replacement generation differs from verified legacy TypeScript index",
+    )?;
+    verified.revalidate(root)?;
+    prior.revalidate(root)?;
+    Ok(verified)
 }
 
 #[cfg(all(not(windows), feature = "native-only"))]

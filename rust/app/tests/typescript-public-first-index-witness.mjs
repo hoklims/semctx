@@ -95,16 +95,18 @@ function sqlite(seal) {
   } finally { reader.close(); }
 }
 
-function index(argv, record) {
+function index(argv, record, replacing = false) {
   const before = inventory(fixture);
   const result = run(argv);
   const after = inventory(fixture);
   if (result.code !== 0) assert.deepEqual(after, before, "refused index changed the fixture");
   assert.equal(result.code, 0, result.err);
   assert.equal(result.err, "");
-  assert.deepEqual(withoutPublicationEffects(after,false,record), withoutPublicationEffects(before));
-  assert.deepEqual(readdirSync(join(fixture,".semctx")).sort(), record
-    ? ["config.json", "semctx.db", "verification-state.json"] : ["config.json", "semctx.db"]);
+  assert.deepEqual(withoutPublicationEffects(after,false,record), withoutPublicationEffects(before,false,record));
+  const expectedFiles = ["config.json", "semctx.db"];
+  if (record) expectedFiles.push("verification-state.json");
+  if (replacing) expectedFiles.push("context-packs");
+  assert.deepEqual(readdirSync(join(fixture,".semctx")).sort(), expectedFiles.sort());
   const report = JSON.parse(result.out);
   assert.deepEqual([report.nodes,report.edges,report.evidence,report.claims], [6,6,9,1]);
   const state = record ? readFileSync(verificationState,"utf8") : undefined;
@@ -137,6 +139,18 @@ function compare(actual, expected) {
     const value = normalize(row.value);
     if (row.key.endsWith("_v1")) assert.deepEqual(JSON.parse(value), JSON.parse(expectedRow.value), row.key);
     else assert.equal(value, expectedRow.value, row.key);
+  }
+}
+
+function reads(current) {
+  for (const [args,code] of [[ ["status","--json"],0 ],[ ["verify","diff","--format","json","--fail-on","none"],0 ],[ ["index-health","--json"],2 ]]) {
+    const before = inventory(fixture);
+    const reference = run([...bun,...args]);
+    assert.equal(reference.code,code,reference.err);
+    assert.deepEqual(inventory(fixture),before);
+    assert.deepEqual(run([native,...args,preview]),reference);
+    assert.deepEqual(inventory(fixture),before);
+    if (current.verification && args[0]==="verify") assert.deepEqual(JSON.parse(reference.out),current.verification);
   }
 }
 
@@ -189,23 +203,62 @@ try {
     const nativeRecordArgs = record ? [...recordArgs,"--legacy-typescript-record-preview"] : [];
     const actual = index([native,"index","--json",preview,...nativeRecordArgs],record);
     compare(actual,expected);
-    for (const [args,code] of [[ ["status","--json"],0 ],[ ["verify","diff","--format","json","--fail-on","none"],0 ],[ ["index-health","--json"],2 ]]) {
-      const before = inventory(fixture);
-      const reference = run([...bun,...args]);
-      assert.equal(reference.code,code,reference.err);
-      assert.deepEqual(inventory(fixture),before);
-      assert.deepEqual(run([native,...args,preview]),reference);
-      assert.deepEqual(inventory(fixture),before);
-      if (record && args[0]==="verify") assert.deepEqual(JSON.parse(reference.out),actual.verification);
-    }
+    reads(actual);
     assert.deepEqual(context(record),expectedPack);
     if (record) {
-      const before = inventory(fixture);
-      const repeated = run([native,"index","--json",preview,...nativeRecordArgs]);
-      assert.equal(repeated.code,1);
-      assert.equal(repeated.out,"");
-      assert.match(repeated.err,/LEGACY_TYPESCRIPT_INDEX_PREVIEW_REFUSED/u);
-      assert.deepEqual(inventory(fixture),before);
+      const incumbent = sqlite(actual.seal);
+      assert.equal(incumbent.task_frames.length,1);
+      assert.equal(incumbent.context_packs.length,1);
+      const originalDatabase = join(root,"incumbent.db");
+      copyFileSync(database,originalDatabase);
+      const priorState = readFileSync(verificationState,"utf8");
+      const refuseWithoutEffects = (args, reason) => {
+        const before = inventory(fixture);
+        const result = run([native,"index","--json",preview,...args]);
+        assert.equal(result.code,1);
+        assert.equal(result.out,"");
+        assert.match(result.err,reason);
+        assert.deepEqual(inventory(fixture),before);
+      };
+      refuseWithoutEffects([],/first index requires/u);
+      writeFileSync(verificationState,priorState.replace(actual.seal.indexedAt,"2020-01-01T00:00:00.000Z"));
+      refuseWithoutEffects(nativeRecordArgs,/prior timestamp does not bind/u);
+      writeFileSync(verificationState,priorState);
+      const gitEntry = join(gitOnly,"git");
+      const shellQuote = value => "'" + value.replaceAll("'", "'\\''") + "'";
+      for (const suffix of ["-wal","-shm","-journal"]) {
+        const sidecar = database + suffix;
+        const marker = `staged v3 witness ${suffix}`;
+        rmSync(gitEntry);
+        writeFileSync(gitEntry, `#!/bin/sh
+for staged in ${shellQuote(workspace)}/.verification-state-*; do
+  if test -f "$staged"; then
+    printf %s ${shellQuote(marker)} > ${shellQuote(sidecar)}
+  fi
+done
+exec ${shellQuote(git)} "$@"
+`, {mode:0o755});
+        const before = inventory(fixture);
+        const result = run([native,"index","--json",preview,...nativeRecordArgs]);
+        rmSync(gitEntry);
+        symlinkSync(git,gitEntry);
+        assert.equal(result.code,1);
+        assert.match(result.err,/index rebuilt but evidence was not recorded: ActiveSidecars/u);
+        assert.deepEqual(JSON.parse(result.out),{indexRebuilt:true,evidenceRecorded:false,cause:"ActiveSidecars"});
+        assert.equal(readFileSync(sidecar,"utf8"),marker);
+        rmSync(sidecar);
+        assert.deepEqual(withoutPublicationEffects(inventory(fixture)),withoutPublicationEffects(before));
+        assert.notEqual(hash(readFileSync(database)),hash(readFileSync(originalDatabase)));
+        copyFileSync(originalDatabase,database);
+      }
+      const expectedReplacement = index([...bun,"index","--json",...recordArgs],true,true);
+      copyFileSync(originalDatabase,database);
+      writeFileSync(verificationState,priorState);
+      const actualReplacement = index([native,"index","--json",preview,...nativeRecordArgs],true,true);
+      assert(actualReplacement.seal.indexedAt > actual.seal.indexedAt);
+      compare(actualReplacement,expectedReplacement);
+      for (const table of ["task_frames","context_packs"]) assert.deepEqual(actualReplacement.rows[table],incumbent[table]);
+      reads(actualReplacement);
     }
     renameSync(database,join(root,`native-${mode}.db`));
     renameSync(join(workspace,"context-packs"),join(root,`native-${mode}-packs`));
@@ -213,7 +266,7 @@ try {
   }
   assert.equal(gitOutput(fixture,"status","--porcelain").toString(), "");
   for (const path of workspaces) assert.deepEqual(readdirSync(path), [], path);
-  console.log("sort-array-objects 03eb2100: plain and recorded first index, SQLite, v3, status, verify, health and ContextPack agree with Bun");
+  console.log("sort-array-objects 03eb2100: plain and recorded first index, clean recorded replacement, SQLite, v3, status, verify, health and ContextPack agree with Bun");
 } finally {
   if (upstreamBefore !== undefined) assert.deepEqual(inventory(upstream),upstreamBefore,"input checkout changed");
   rmSync(root,{recursive:true,force:true});

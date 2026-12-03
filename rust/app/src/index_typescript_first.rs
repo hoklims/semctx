@@ -1,5 +1,5 @@
 #[cfg(unix)]
-use rustix::fs::{Mode, OFlags, openat};
+use rustix::fs::{AtFlags, FileType, Mode, OFlags, fstat, openat, statat};
 use semctx_cli_args::parse_args;
 use semctx_index_publication::{
     PublicationInput, observe_clean_status, prepare_plane_a, prepare_publication,
@@ -126,13 +126,19 @@ enum PublicationOutcome {
     TruncatedConfig(String),
 }
 
-fn layout(root: &Path, staging: Option<&Path>, indexed: bool) -> Result<(), Box<dyn Error>> {
+fn layout(
+    root: &Path,
+    staging: Option<&Path>,
+    indexed: bool,
+    replacing: bool,
+) -> Result<(), Box<dyn Error>> {
     let workspace = root.join(".semctx");
     if !fs::symlink_metadata(&workspace)?.is_dir() {
         return Err("unsupported workspace".into());
     }
     let mut config = false;
     let mut database = false;
+    let mut baseline = false;
     for entry in fs::read_dir(workspace)? {
         let entry = entry?;
         if staging.is_some_and(|path| path.file_name() == Some(&entry.file_name())) {
@@ -143,6 +149,10 @@ fn layout(root: &Path, staging: Option<&Path>, indexed: bool) -> Result<(), Box<
             config = true;
         } else if indexed && entry.file_type()?.is_file() && name == "semctx.db" {
             database = true;
+        } else if replacing && entry.file_type()?.is_file() && name == "verification-state.json" {
+            baseline = true;
+        } else if replacing && entry.file_type()?.is_dir() && name == "context-packs" {
+            continue;
         } else if indexed {
             return Err(
                 "recording requires .semctx/config.json and its checkpointed database alone".into(),
@@ -157,7 +167,66 @@ fn layout(root: &Path, staging: Option<&Path>, indexed: bool) -> Result<(), Box<
     if indexed && !database {
         return Err("missing semctx.db".into());
     }
+    if replacing && !baseline {
+        return Err("missing prior verification state".into());
+    }
     Ok(())
+}
+
+#[cfg(unix)]
+struct RecordedIndexReplacement {
+    prior: semctx_verification_state_native::PriorBaseline,
+    generation: semctx_index_write::IndexGeneration,
+    verified: super::index_typescript_status::VerifiedIndex,
+    database: std::os::fd::OwnedFd,
+}
+
+#[cfg(unix)]
+impl RecordedIndexReplacement {
+    fn capture(anchor: &FirstIndexWorkspace, root: &Path) -> Result<Self, Box<dyn Error>> {
+        layout(root, None, true, true)?;
+        let database = openat(
+            anchor.current_workspace()?,
+            "semctx.db",
+            OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+            Mode::empty(),
+        )?;
+        if FileType::from_raw_mode(fstat(&database)?.st_mode) != FileType::RegularFile {
+            return Err("the prior TypeScript index must be an ordinary file".into());
+        }
+        let prior = semctx_verification_state_native::capture_baseline(root)?;
+        let generation =
+            semctx_index_write::capture_index_generation(&root.join(".semctx/semctx.db"))?;
+        let verified =
+            super::index_typescript_status::assess_replacement(root, &prior, &generation)?;
+        let replacement = Self {
+            prior,
+            generation,
+            verified,
+            database,
+        };
+        replacement.revalidate(anchor, root)?;
+        Ok(replacement)
+    }
+
+    fn revalidate(&self, anchor: &FirstIndexWorkspace, root: &Path) -> Result<(), Box<dyn Error>> {
+        self.verified.revalidate_replacement_inputs(root)?;
+        self.prior.revalidate(root)?;
+        self.revalidate_database(anchor)
+    }
+
+    fn revalidate_database(&self, anchor: &FirstIndexWorkspace) -> Result<(), Box<dyn Error>> {
+        let current = statat(
+            anchor.current_workspace()?,
+            "semctx.db",
+            AtFlags::SYMLINK_NOFOLLOW,
+        )?;
+        let database = fstat(&self.database)?;
+        if (current.st_dev, current.st_ino) != (database.st_dev, database.st_ino) {
+            return Err("the prior TypeScript index changed before replacement".into());
+        }
+        Ok(())
+    }
 }
 
 #[cfg(unix)]
@@ -207,7 +276,20 @@ fn publish(
     #[cfg(unix)] requested_root: Option<&Path>,
     _record: bool,
 ) -> Result<PublicationOutcome, Box<dyn Error>> {
-    layout(root, None, false)?;
+    #[cfg(unix)]
+    let replacement = if _record
+        && root
+            .join(".semctx/verification-state.json")
+            .symlink_metadata()
+            .is_ok()
+    {
+        Some(RecordedIndexReplacement::capture(anchor, root)?)
+    } else {
+        layout(root, None, false, false)?;
+        None
+    };
+    #[cfg(windows)]
+    layout(root, None, false, false)?;
     #[cfg(unix)]
     if is_single_opening_brace(anchor)? {
         let config_path = diagnostic_config_path(requested_root.unwrap_or(root));
@@ -223,6 +305,18 @@ fn publish(
     let head = observe_clean_status(&before.1).map_err(|error| format!("{error:?}"))?;
     let at = time::OffsetDateTime::now_utc().format(TIMESTAMP)?;
     let observed = observe_rows(root, &at)?;
+    #[cfg(unix)]
+    if let Some(replacement) = &replacement {
+        let prior: Value = serde_json::from_slice(replacement.prior.bytes())?;
+        let prior_time = prior["recordedAt"]
+            .as_str()
+            .ok_or("prior capture time is missing")?;
+        if observed.0["claimVerdict"] != "direct-types" || at.as_str() <= prior_time {
+            return Err(
+                "requires fresh directly exported TypeScript contracts for replacement".into(),
+            );
+        }
+    }
     let version = tool_version().ok_or("missing tool version")?;
     let prepared = prepare(root, &observed.0, &at, &version, head, &before.1)?;
     let report = super::index_record::index_payload(&prepared, json!(1))?;
@@ -230,12 +324,23 @@ fn publish(
     let mut rows = prepared.rows.clone();
     rows["metadata"] = serde_json::to_value(&prepared.metadata)?;
     let snapshot: IndexSnapshot = serde_json::from_value(rows)?;
-    anchor.publish_first_if(&snapshot, |staging| {
-        if capture_clean_git(root)? != before || observe_rows(root, &at)? != observed {
-            return Err("TypeScript analysis inputs changed before first publication".into());
-        }
-        layout(root, Some(staging), false)
-    })?;
+    #[cfg(unix)]
+    if let Some(replacement) = &replacement {
+        layout(root, None, true, true)?;
+        anchor.replace_existing_if(&replacement.generation, &snapshot, || {
+            if capture_clean_git(root)? != before
+                || semctx_legacy_ts_observe::observation::source_digest(root, &at)? != observed.1
+            {
+                return Err("TypeScript analysis inputs changed before replacement".into());
+            }
+            replacement.revalidate(anchor, root)
+        })?;
+    } else {
+        publish_first(anchor, root, &snapshot, &before, &observed, &at)?;
+    }
+    #[cfg(windows)]
+    publish_first(anchor, root, &snapshot, &before, &observed, &at)?;
+
     #[cfg(any(
         unix,
         all(windows, feature = "legacy-typescript-windows-verify-preview")
@@ -245,11 +350,12 @@ fn publish(
             match record(
                 #[cfg(unix)]
                 anchor,
+                #[cfg(unix)]
+                replacement.as_ref(),
                 &snapshot,
                 root,
                 &before,
-                observed.1,
-                &at,
+                (&at, observed.1),
                 report,
             ) {
                 Ok((output, exit)) => PublicationOutcome::Indexed(output, exit),
@@ -260,22 +366,39 @@ fn publish(
     Ok(PublicationOutcome::Indexed(output, 0))
 }
 
+fn publish_first(
+    anchor: &FirstIndexWorkspace,
+    root: &Path,
+    snapshot: &IndexSnapshot,
+    before: &(Value, Vec<u8>),
+    observed: &(Value, [u8; 32]),
+    at: &str,
+) -> Result<(), Box<dyn Error>> {
+    anchor.publish_first_if(snapshot, |staging| {
+        if capture_clean_git(root)? != *before || observe_rows(root, at)? != *observed {
+            return Err("TypeScript analysis inputs changed before first publication".into());
+        }
+        layout(root, Some(staging), false, false)
+    })
+}
+
 #[cfg(any(
     unix,
     all(windows, feature = "legacy-typescript-windows-verify-preview")
 ))]
 fn record(
     #[cfg(unix)] workspace: &FirstIndexWorkspace,
+    #[cfg(unix)] replacement: Option<&RecordedIndexReplacement>,
     snapshot: &IndexSnapshot,
     root: &Path,
     before: &(Value, Vec<u8>),
-    source: [u8; 32],
-    at: &str,
+    captured: (&str, [u8; 32]),
     mut report: Value,
 ) -> Result<(String, i32), Box<dyn Error>> {
     #[cfg(windows)]
     use semctx_legacy_ts_observe::WindowsStatusRoot;
     use semctx_legacy_ts_observe::observation::{source_digest, verified_config};
+    let (at, source) = captured;
 
     #[cfg(unix)]
     workspace.current_workspace()?;
@@ -292,7 +415,15 @@ fn record(
     }
     #[cfg(windows)]
     let root = anchor.path();
-    layout(root, None, true)?;
+    #[cfg(unix)]
+    {
+        layout(root, None, true, replacement.is_some())?;
+        if let Some(replacement) = replacement {
+            replacement.revalidate_database(workspace)?;
+        }
+    }
+    #[cfg(windows)]
+    layout(root, None, true, false)?;
     if source_digest(root, at)? != source {
         return Err("the rebuilt index inputs changed during recovery verification".into());
     }
@@ -312,7 +443,23 @@ fn record(
         .as_str()
         .ok_or("missing rebuilt graph binding")?
         .to_owned();
-    let rows = persisted_record_rows(root, &metadata, &graph_hash)?;
+    let read_rows = || {
+        #[cfg(unix)]
+        if replacement.is_some() {
+            let (persisted, raw) = semctx_index_snapshot::read_immutable_checkpointed_index(
+                root,
+                semctx_index_write::read_checkpointed_generation,
+            )?;
+            if persisted != metadata {
+                return Err(
+                    "the rebuilt index metadata differs from the published generation".into(),
+                );
+            }
+            return decode_record_rows(raw, &graph_hash);
+        }
+        persisted_record_rows(root, &metadata, &graph_hash)
+    };
+    let rows = read_rows()?;
     let config = verified_config(root)?;
     let verification = semctx_verify_diff::compute_legacy_diff(&[], &rows, &config, &[])?.report;
     let exit = match verification["verdict"].as_str() {
@@ -327,36 +474,65 @@ fn record(
     });
     report["verification"] = json!({ "recorded": true, "report": verification });
     let output = serde_json::to_string_pretty(&report)?;
-    let validate_publication = |staging: &Path| {
+    let validate_publication = |staging: Option<&Path>| {
         let validate = || -> Result<(), Box<dyn Error>> {
             if capture_clean_git(root)? != git || source_digest(root, at)? != source {
                 return Err("the rebuilt index inputs changed during recovery verification".into());
             }
-            layout(root, Some(staging), true)?;
-            if persisted_record_rows(root, &metadata, &graph_hash)? != rows
-                || verified_config(root)? != config
-            {
+            if let Some(staging) = staging {
+                layout(root, Some(staging), true, false)?;
+            } else if verified_config(root)? != config {
                 return Err("the analyzed index changed during recovery verification".into());
             }
-            layout(root, Some(staging), true)?;
             #[cfg(unix)]
-            workspace.current_workspace()?;
+            if let Some(replacement) = replacement {
+                if semctx_index_publication::observe_empty_model(root)
+                    .map_err(|error| format!("{error:?}"))?
+                    != report["freshnessSeal"]["semanticModelHash"]
+                {
+                    return Err("the semantic model changed during recovery verification".into());
+                }
+                replacement.revalidate_database(workspace)?;
+            }
+            if read_rows()? != rows {
+                return Err("the analyzed index changed during recovery verification".into());
+            }
+            if let Some(staging) = staging {
+                if verified_config(root)? != config {
+                    return Err("the analyzed index changed during recovery verification".into());
+                }
+                layout(root, Some(staging), true, false)?;
+            }
+            #[cfg(unix)]
+            {
+                if let Some(replacement) = replacement {
+                    replacement.revalidate_database(workspace)?;
+                }
+                workspace.current_workspace()?;
+            }
             Ok(())
         };
         validate().map_err(|error| std::io::Error::other(error.to_string()))
     };
     #[cfg(unix)]
-    semctx_verification_state_native::publish_first_in_workspace_with_stage_if(
-        workspace.current_workspace()?,
-        &input.to_string(),
-        |staging| validate_publication(Path::new(staging)),
-    )?;
+    if let Some(replacement) = replacement {
+        semctx_verification_state_native::replace_baseline_if(
+            root,
+            &replacement.prior,
+            &input.to_string(),
+            || validate_publication(None),
+        )?;
+    } else {
+        semctx_verification_state_native::publish_first_in_workspace_with_stage_if(
+            workspace.current_workspace()?,
+            &input.to_string(),
+            |staging| validate_publication(Some(Path::new(staging))),
+        )?;
+    }
     #[cfg(windows)]
-    semctx_verification_state_native::publish_first_if(
-        root,
-        &input.to_string(),
-        validate_publication,
-    )?;
+    semctx_verification_state_native::publish_first_if(root, &input.to_string(), |staging| {
+        validate_publication(Some(staging))
+    })?;
     Ok((output, exit))
 }
 
@@ -373,7 +549,17 @@ fn persisted_record_rows(
     if generation.metadata() != expected_metadata {
         return Err("the rebuilt index metadata differs from the published generation".into());
     }
-    let raw = generation.raw_repository_rows()?;
+    decode_record_rows(generation.raw_repository_rows()?, expected_graph_hash)
+}
+
+#[cfg(any(
+    unix,
+    all(windows, feature = "legacy-typescript-windows-verify-preview")
+))]
+fn decode_record_rows(
+    raw: semctx_index_write::IndexRows,
+    expected_graph_hash: &str,
+) -> Result<Value, Box<dyn Error>> {
     let rows = semctx_index_snapshot::decode_index_fact_rows(
         raw.nodes,
         raw.edges,
