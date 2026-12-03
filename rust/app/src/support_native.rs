@@ -42,7 +42,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
         None if has("output") => {
             return Some(refuse("--output requires a new local file path", None));
         }
-        Some(path) if path.is_empty() => return None,
+        Some("") => return None,
         output => output,
     };
     let root = Path::new(if has("root") {
