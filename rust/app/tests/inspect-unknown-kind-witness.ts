@@ -94,9 +94,33 @@ try {
   expectDelegated([...args, "--json"], 1);
 
   rmSync(join(root, "schema.sql"));
+  writeFileSync(join(root, "ledger.md"), "# Ledger policy\n");
+  writeFileSync(join(root, "old.md"), "---\ntype: adr\nstatus: deprecated\ncontradicts: [ledger.md]\n---\n# Old ledger policy\n");
+  requireSuccess([git, "add", "-f", "-A", "--", "schema.sql", "ledger.md", "old.md"]);
+  requireSuccess([git, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-qm", "authored docs"]);
+  requireSuccess([process.execPath, cli, "index", "--json"]);
+  for (const flags of [[], ["--json"], ["--json", "--root", root]]) {
+    const markdownArgs = ["inspect", "unlisted", "ledger", ...flags];
+    const before = snapshot(root);
+    const original = invoke([process.execPath, cli, ...markdownArgs]);
+    assert.equal(original.code, 0, original.stderr.toString());
+    assert.equal(original.stderr.toString(), warning);
+    if (flags.includes("--json")) {
+      const report = JSON.parse(original.stdout.toString());
+      assert.equal(report.kind, "any");
+      assert.ok(report.matchedNodes.some((node: { kind: string; filePath: string }) =>
+        node.kind === "document" && node.filePath === "ledger.md"));
+      assert.ok(report.relations.some((relation: { kind: string }) => relation.kind === "contradicts"));
+    }
+    assert.deepEqual(invoke([native, ...markdownArgs], emptyPath), original);
+    assert.deepEqual(snapshot(root), before);
+  }
+  expectDelegated(["inspect", "unlisted", "ledger", "--json", "--unknown-option=ignored"], 0);
+  rmSync(join(root, "ledger.md"));
+  rmSync(join(root, "old.md"));
   mkdirSync(join(root, "src"));
   writeFileSync(join(root, "src/service.ts"), "export function current(): number { return 1; }\n");
-  requireSuccess([git, "add", "-f", "-A", "--", "schema.sql", "src/service.ts"]);
+  requireSuccess([git, "add", "-f", "-A", "--", "ledger.md", "old.md", "src/service.ts"]);
   requireSuccess([git, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-qm", "module"]);
   requireSuccess([process.execPath, cli, "index", "--json"]);
   const known = invoke([native, "inspect", "any", "current", "--json"], emptyPath);
@@ -104,7 +128,7 @@ try {
   assert.equal(known.stderr.length, 0);
   assert.ok(JSON.parse(known.stdout.toString()).matchedNodes.some((node: { name: string }) => node.name === "current"));
   expectDelegated(["inspect", "unlisted", "current", "--json"], 0);
-  console.log("ordinary SQL inspect unknown-kind: exact text/JSON, one warning on successful dispatch or Bun fallback, zero on native decline, no writes");
+  console.log("ordinary SQL and Markdown inspect unknown-kind: exact text/JSON, one warning on successful dispatch or Bun fallback, zero on native decline, no writes");
 } finally {
   rmSync(scratch, { recursive: true, force: true });
 }

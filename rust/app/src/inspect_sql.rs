@@ -52,10 +52,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<String> {
     });
     let unknown_kind = !INSPECT_KINDS.contains(kind);
     let report = if unknown_kind {
-        inspect_snapshot(root, "any", query, |snapshot| {
-            semctx_index_snapshot::decode_sql_facts(snapshot).ok()
-        })
-        .ok()??
+        inspect_snapshot(root, "any", query, decode_unknown_kind_facts).ok()??
     } else {
         inspect(root, kind, query)?
     };
@@ -72,6 +69,24 @@ pub(crate) fn run(args: &[OsString]) -> Option<String> {
         );
     }
     Some(rendered)
+}
+
+fn decode_unknown_kind_facts(snapshot: IndexHealthSnapshot) -> Option<Value> {
+    #[cfg(feature = "native-only")]
+    if snapshot.nodes.iter().any(|row| {
+        row.get("kind").and_then(Value::as_str) == Some("document")
+            && row
+                .get("file_path")
+                .and_then(Value::as_str)
+                .is_some_and(|path| {
+                    Path::new(path)
+                        .extension()
+                        .is_some_and(|extension| matches!(extension.to_str(), Some("md" | "mdx")))
+                })
+    }) {
+        return semctx_index_snapshot::decode_markdown_relation_facts(snapshot).ok();
+    }
+    semctx_index_snapshot::decode_sql_facts(snapshot).ok()
 }
 
 fn render_text(report: &Value, color: bool) -> Option<String> {
