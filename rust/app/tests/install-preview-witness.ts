@@ -28,6 +28,7 @@ const observe = (argv: string[], cwd: string, path: string) => {
   const result = Bun.spawnSync(argv, {
     cwd, env: {
       PATH: path, HOME: home, NO_COLOR: "1", LANG: "C", LC_ALL: "C",
+      CODEX_HOME: join(home, "codex"), CLAUDE_CONFIG_DIR: join(home, "claude"),
       GIT_CONFIG_GLOBAL: gitConfig, GIT_CONFIG_NOSYSTEM: "1",
       BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0",
     },
@@ -51,7 +52,7 @@ try {
   writeFileSync(gitConfig, "");
   symlinkSync(git, join(gitOnly, "git"));
   symlinkSync(gitOnly, alias);
-  writeFileSync(join(present, "codex"), "#!/bin/sh\nexit 91\n", { mode: 0o755 });
+  writeFileSync(join(present, "codex"), '#!/bin/sh\nprintf "called\\n" > "$HOME/unexpected-host-call"\nexit 91\n', { mode: 0o755 });
   mkdirSync(join(repository, "migrations"));
   writeFileSync(join(repository, "migrations", "001.sql"), "CREATE TABLE account (id integer primary key);\n");
   for (const cwd of [repository, conflicted]) {
@@ -94,6 +95,36 @@ try {
     assert.deepEqual(observe([candidate, ...request, ...options], cwd, path), original, label);
     assert.deepEqual(snapshot(scratch), snapshots, label);
   }
+  const realRequest = [title, "--json", "--skip-setup"];
+  for (const [label, cwd, path, extra] of [
+    ["skip-auto", repository, gitOnly, []],
+    ["skip-all", nonRepository, emptyPath, ["--host=all"]],
+    ["skip-codex", conflicted, emptyPath, ["--host=codex"]],
+    ["skip-claude", nonRepository, presentPath, ["--host=claude", "--root", repository]],
+    ["explicit-false", repository, gitOnly, ["--dry-run=false"]],
+    ["bare-host", repository, gitOnly, ["--host"]],
+    ["invalid-host", repository, gitOnly, ["--host=omp"]],
+  ] as const) {
+    for (const host of (label === "skip-claude" ? ["claude"] : ["codex", "claude"])) {
+      const probe = observe([process.execPath, "-p", `Bun.which(${JSON.stringify(host)})`], cwd, path);
+      assert.deepEqual(probe, { code: 0, stdout: "null\n", stderr: "" }, label);
+    }
+    const args = [...realRequest, ...extra];
+    const original = observe([...reference, ...args], cwd, path);
+    assert.equal(original.code, 1, label);
+    assert.equal(original.stderr, "", label);
+    const report = JSON.parse(original.stdout);
+    if (label === "bare-host" || label === "invalid-host") {
+      assert.equal(report.error.code, "INVALID_TASK_INPUT", label);
+    } else {
+      assert.equal(report.dryRun, false, label);
+      assert.equal(report.workspace.status, "skipped", label);
+      assert(!report.next.includes("re-run without --dry-run to apply this plan"), label);
+    }
+    assert.deepEqual(snapshot(scratch), snapshots, label);
+    assert.deepEqual(observe([candidate, ...args], cwd, path), original, label);
+    assert.deepEqual(snapshot(scratch), snapshots, label);
+  }
   const ordinaryPresent = observe([...reference, ...request, "--skip-setup"], repository, presentPath);
   assert(ordinaryPresent.code === 0 || ordinaryPresent.code === 1);
   z.object({ hosts: z.object({ codex: z.object({
@@ -105,7 +136,8 @@ try {
   for (const [label, path, args] of [
     ["present-host", presentPath, [...request, "--skip-setup"]],
     ["arbitrary PATH alias", alias, request],
-    ["real-install", gitOnly, [title, "--json", "--skip-setup"]],
+    ["real-install-with-setup", gitOnly, [title, "--json"]],
+    ["real-install-present-host", presentPath, realRequest],
     ["explicit false dry run", gitOnly, [title, "--dry-run=false", "--json"]],
   ] as const) {
     const refusal = observe([candidate, ...args], repository, path);
@@ -114,7 +146,7 @@ try {
     assert.match(refusal.stderr, /outside native preview scope/u, label);
     assert.deepEqual(snapshot(scratch), snapshots, label);
   }
-  console.log(`Install dry-run parity and read-only refusals passed on ${process.platform}/${process.arch}`);
+  console.log(`Install dry-run and absent-host skip-setup parity passed on ${process.platform}/${process.arch}`);
 } finally {
   rmSync(scratch, { recursive: true, force: true });
 }

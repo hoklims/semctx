@@ -23,10 +23,11 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
         .map(|arg| arg.to_str())
         .collect::<Option<Vec<_>>>()?;
     let parsed = parse_args(&utf8);
+    let dry_run = parsed.flag_bool("dry-run");
+    let skip_setup = parsed.flag_bool("skip-setup");
     if parsed.positionals() != ["install"]
-        || !parsed.flag_bool("dry-run")
         || !parsed.flag_bool("json")
-        || (cfg!(windows) && !parsed.flag_bool("skip-setup"))
+        || ((cfg!(windows) || !dry_run) && !skip_setup)
         || !parsed.duplicate_flags().is_empty()
         || parsed
             .flags()
@@ -68,7 +69,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
         let path = std::env::var_os("PATH")?;
         let paths = std::env::split_paths(&path);
         let paths = paths.map(search_directory).collect::<Option<Vec<_>>>()?;
-        let workspace = if parsed.flag_bool("skip-setup") {
+        let workspace = if skip_setup {
             skipped_workspace(&root)?
         } else {
             workspace_report(&root, &paths)?
@@ -85,7 +86,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     let workspace_failed = workspace["status"] == "failed";
     let mut hosts = serde_json::Map::new();
     let mut next = Vec::new();
-    if !workspace_failed {
+    if dry_run && !workspace_failed {
         next.push("re-run without --dry-run to apply this plan".to_owned());
     }
     for ((host, label), requested) in HOSTS.into_iter().zip(requested) {
@@ -118,7 +119,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
         next.push(instruction.to_owned());
     }
     let report = json!({
-        "ok": false, "version": version, "dryRun": true, "selection": selection,
+        "ok": false, "version": version, "dryRun": dry_run, "selection": selection,
         "hosts": hosts, "workspace": workspace, "next": next
     });
     let serialized = serde_json::to_string_pretty(&report).ok()?;

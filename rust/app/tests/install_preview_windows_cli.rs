@@ -27,7 +27,7 @@ fn collect_files(root: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
 }
 
 #[test]
-fn install_skip_setup_dry_run_matches_bun_without_touching_repository_or_profiles() {
+fn install_skip_setup_with_absent_hosts_matches_bun_without_writes() {
     let temporary = tempfile::tempdir().unwrap();
     let fixture = semctx_index_publication::canonical_repository_path(temporary.path()).unwrap();
     let root = fixture.join("repository with spaces");
@@ -120,41 +120,50 @@ fn install_skip_setup_dry_run_matches_bun_without_touching_repository_or_profile
         )
     };
     let request = ["install", "--dry-run", "--json", "--skip-setup"];
+    let apply = ["install", "--json", "--skip-setup"];
+    let explicit_apply = ["install", "--json", "--skip-setup", "--dry-run=false"];
     let before = collect_files(&fixture);
-    for extra in [
-        &[][..],
-        &["--host=all"],
-        &["--host=codex"],
-        &["--host=claude"],
-        &["--host"],
-        &["--host=omp"],
-        &["--root", root.to_str().unwrap()],
+    for (base, dry_run) in [
+        (request.as_slice(), true),
+        (apply.as_slice(), false),
+        (explicit_apply.as_slice(), false),
     ] {
-        let arguments = [request.as_slice(), extra].concat();
-        let wanted = run(
-            Command::new(&bun).arg(&reference),
-            &arguments,
-            &path,
-            extensions,
-        );
-        assert_eq!(wanted.status.code(), Some(1), "{arguments:?} {wanted:?}");
-        assert!(wanted.stderr.is_empty(), "{arguments:?} {wanted:?}");
-        let got = native(&arguments, &path, extensions);
-        assert_eq!(
-            got.status.code(),
-            wanted.status.code(),
-            "{arguments:?} {got:?}"
-        );
-        assert_eq!(got.stdout, wanted.stdout, "{arguments:?}");
-        assert_eq!(got.stderr, wanted.stderr, "{arguments:?}");
-        let report: serde_json::Value = serde_json::from_slice(&got.stdout).unwrap();
-        if matches!(extra, ["--host"] | ["--host=omp"]) {
-            assert_eq!(report["error"]["code"], "INVALID_TASK_INPUT");
-        } else {
-            assert_eq!(report["workspace"]["status"], "skipped");
-            assert_eq!(report["workspace"]["root"], root.to_str().unwrap());
+        for extra in [
+            &[][..],
+            &["--host=all"],
+            &["--host=codex"],
+            &["--host=claude"],
+            &["--host"],
+            &["--host=omp"],
+            &["--root", root.to_str().unwrap()],
+        ] {
+            let arguments = [base, extra].concat();
+            let wanted = run(
+                Command::new(&bun).arg(&reference),
+                &arguments,
+                &path,
+                extensions,
+            );
+            assert_eq!(wanted.status.code(), Some(1), "{arguments:?} {wanted:?}");
+            assert!(wanted.stderr.is_empty(), "{arguments:?} {wanted:?}");
+            let got = native(&arguments, &path, extensions);
+            assert_eq!(
+                got.status.code(),
+                wanted.status.code(),
+                "{arguments:?} {got:?}"
+            );
+            assert_eq!(got.stdout, wanted.stdout, "{arguments:?}");
+            assert_eq!(got.stderr, wanted.stderr, "{arguments:?}");
+            let report: serde_json::Value = serde_json::from_slice(&got.stdout).unwrap();
+            if matches!(extra, ["--host"] | ["--host=omp"]) {
+                assert_eq!(report["error"]["code"], "INVALID_TASK_INPUT");
+            } else {
+                assert_eq!(report["dryRun"], dry_run);
+                assert_eq!(report["workspace"]["status"], "skipped");
+                assert_eq!(report["workspace"]["root"], root.to_str().unwrap());
+            }
+            assert_eq!(collect_files(&fixture), before);
         }
-        assert_eq!(collect_files(&fixture), before);
     }
 
     let assert_refused = |arguments: &[&str], search: &OsStr, extensions, before| {
@@ -167,11 +176,8 @@ fn install_skip_setup_dry_run_matches_bun_without_touching_repository_or_profile
     for (arguments, extensions) in [
         (request.to_vec(), ".EXE;..\\CMD"),
         (vec!["install", "--dry-run", "--json"], extensions),
-        (vec!["install", "--json", "--skip-setup"], extensions),
-        (
-            vec!["install", "--dry-run=false", "--json", "--skip-setup"],
-            extensions,
-        ),
+        (vec!["install", "--json"], extensions),
+        (vec!["install", "--dry-run=false", "--json"], extensions),
         (
             [request.as_slice(), &["--root", r"\\invalid.example\share"]].concat(),
             extensions,
@@ -215,6 +221,8 @@ fn install_skip_setup_dry_run_matches_bun_without_touching_repository_or_profile
         "@echo called > unexpected-host-call\r\n",
     )
     .unwrap();
-    assert_refused(&request, &path, extensions, &collect_files(&fixture));
+    let before = collect_files(&fixture);
+    assert_refused(&request, &path, extensions, &before);
+    assert_refused(&apply, &path, extensions, &before);
     assert!(!root.join("unexpected-host-call").exists());
 }
