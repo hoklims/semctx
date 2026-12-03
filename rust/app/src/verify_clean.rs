@@ -1,5 +1,9 @@
 #[path = "verify_clean/markdown.rs"]
 mod markdown;
+#[cfg(all(unix, feature = "native-only"))]
+#[path = "verify_clean/stale_parent.rs"]
+mod stale_parent;
+
 #[cfg(any(
     all(unix, feature = "python-index-preview"),
     all(windows, feature = "python-index-windows-first-record-proof")
@@ -334,8 +338,14 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
     };
     let observe = || {
         VerificationInputs::observe(root).or_else(|| {
-            if baseline.is_some() {
-                return None;
+            if let Some(baseline) = &baseline {
+                #[cfg(all(unix, feature = "native-only"))]
+                return stale_parent::observe(root, baseline);
+                #[cfg(not(all(unix, feature = "native-only")))]
+                {
+                    let _ = baseline;
+                    return None;
+                }
             }
             markdown::observe(root)
         })
@@ -350,6 +360,10 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
         if !unknowns.contains(&unknown) {
             unknowns.push(unknown);
         }
+    }
+    #[cfg(all(unix, feature = "native-only"))]
+    if matches!(before.binding, Binding::ParentMismatch(_)) {
+        stale_parent::block(&mut report)?;
     }
     let color = index_read::color_enabled();
     let recorded_line = if matches!(format, Format::Text) && baseline.is_some() {
@@ -494,6 +508,8 @@ struct VerificationInputs {
 enum Binding {
     Current(Value),
     Stale(String),
+    #[cfg(all(unix, feature = "native-only"))]
+    ParentMismatch(String),
     MarkdownReadOnly {
         seal: Value,
         unresolved: Option<String>,
@@ -505,6 +521,8 @@ impl Binding {
     fn unknown(&self) -> Option<&str> {
         match self {
             Self::Current(_) => None,
+            #[cfg(all(unix, feature = "native-only"))]
+            Self::ParentMismatch(_) => None,
             Self::Stale(_) => Some(index_read::STALE_BASELINE_UNKNOWN),
             Self::MarkdownReadOnly { unresolved, .. } => unresolved.as_deref(),
         }
