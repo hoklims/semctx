@@ -123,7 +123,7 @@ try {
       refuse(index, 1, /unsupported retained Rust source/u);
       rmSync(sourceAlias);
       mkdirSync(join(workspace, "working"));
-      refuse(index, 1, /expected an empty indexed workspace/u);
+      refuse(index, 1, /requires an empty indexed workspace/u);
       rmSync(join(workspace, "working"));
     } else {
       refuse([...index, "--root", join(alias, basename(root))], 1, /ordinary local path/u);
