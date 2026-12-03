@@ -42,7 +42,7 @@ pub(super) fn verify_recorded_workspace(args: &semctx_cli_args::ParsedArgs<'_>) 
         let anchor = anchor.ok()?;
         let version = index_read::tool_version()?;
         let observed =
-            index_read::observe_recorded_python_workspace_index(&anchor, &version).ok()?;
+            index_read::observe_current_recorded_python_workspace_index(&anchor, &version).ok()?;
         render(
             observed.verification.report,
             observed.verification.impacted_nodes,
@@ -980,7 +980,7 @@ pub(super) fn record_direct(
     })
 }
 
-fn verify_partial_scope(health: &Value, paths: &[String]) -> Option<()> {
+pub(crate) fn verify_partial_scope(health: &Value, paths: &[String]) -> Option<()> {
     if health["binding"]["status"] != "valid"
         || health["freshness"]["canRunHighRiskControl"] != true
     {

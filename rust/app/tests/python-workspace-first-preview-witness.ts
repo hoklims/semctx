@@ -349,6 +349,25 @@ try {
     assert.deepEqual(replaced, dirtyReference);
     assert.deepEqual(readFileSync(state), replacedState);
     assert.deepEqual(readDatabase(), replacedRows);
+    const dirtyEffects = effects();
+    for (const [command, code] of commands) {
+      const expected = observeSemctx([process.execPath, reference, ...command, "--json"], code);
+      assert.deepEqual(run([...command, "--json", flag], code), expected);
+      assert.deepEqual(observeSemctx(
+        [native, ...command, "--json", flag, "--root", root], code, baseEnvironment, temporary,
+      ), expected);
+      assert.deepEqual(effects(), dirtyEffects);
+    }
+    const warn = z.record(z.unknown()).parse(JSON.parse(replacedState.toString()));
+    assert.equal(warn["verdict"], "WARN");
+    writeFileSync(state, JSON.stringify({ ...warn, verdict: "PASS" }, null, 2) + "\n");
+    assertReadRefusals();
+    writeFileSync(state, replacedState);
+    writeFileSync(wal, "");
+    assertReadRefusals();
+    assert.equal(lstatSync(wal).size, 0);
+    rmSync(wal);
+    assert.deepEqual(effects(), dirtyEffects);
     assert.equal(readFileSync(editedPath, "utf8"), edited);
     writeFileSync(editedPath, previousSource);
     runGit(["update-index", "--refresh"]);

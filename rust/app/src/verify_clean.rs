@@ -11,7 +11,7 @@ mod stale_parent;
 #[path = "verify_clean/python.rs"]
 mod python;
 #[cfg(all(unix, feature = "python-index-workspace-first-probe"))]
-pub(crate) use python::replace_current_workspace_record;
+pub(crate) use python::{replace_current_workspace_record, verify_partial_scope};
 #[path = "verify_clean/range.rs"]
 pub(crate) mod range;
 

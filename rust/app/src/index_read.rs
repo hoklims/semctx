@@ -186,10 +186,9 @@ pub(crate) fn run(args: &[OsString]) -> Option<(String, Option<String>, i32)> {
         } else {
             semctx_index_write::FirstIndexWorkspace::from_current_dir()
         };
-        let Some(observed) = anchor
-            .ok()
-            .and_then(|anchor| observe_recorded_python_workspace_index(&anchor, &version).ok())
-        else {
+        let Some(observed) = anchor.ok().and_then(|anchor| {
+            observe_current_recorded_python_workspace_index(&anchor, &version).ok()
+        }) else {
             return Some((
                 String::new(),
                 Some(
@@ -1227,6 +1226,28 @@ pub(crate) struct RecordedPythonWorkspace {
         )
     )
 ))]
+pub(crate) fn observe_current_recorded_python_workspace_index(
+    anchor: &semctx_index_write::FirstIndexWorkspace,
+    tool_version: &str,
+) -> Result<RecordedPythonWorkspace, Failure> {
+    let clean = observe_recorded_python_workspace_index(anchor, tool_version);
+    #[cfg(unix)]
+    let clean =
+        clean.or_else(|_| observe_recorded_dirty_python_workspace_index(anchor, tool_version));
+    clean
+}
+
+#[cfg(all(
+    feature = "python-index-workspace-first-probe",
+    any(
+        unix,
+        all(
+            windows,
+            feature = "native-only",
+            feature = "python-index-windows-first-record-proof"
+        )
+    )
+))]
 pub(crate) fn observe_recorded_python_workspace_index(
     anchor: &semctx_index_write::FirstIndexWorkspace,
     tool_version: &str,
@@ -1276,6 +1297,74 @@ pub(crate) fn observe_recorded_python_workspace_index(
     semctx_index_snapshot::checkpointed_database_path(root)
         .map_err(|error| format!("{error:?}"))?;
     #[cfg(unix)]
+    anchor.current_workspace()?;
+    Ok(RecordedPythonWorkspace {
+        status,
+        plane,
+        verification,
+    })
+}
+
+#[cfg(all(unix, feature = "python-index-workspace-first-probe"))]
+fn observe_recorded_dirty_python_workspace_index(
+    anchor: &semctx_index_write::FirstIndexWorkspace,
+    tool_version: &str,
+) -> Result<RecordedPythonWorkspace, Failure> {
+    use semctx_verification_state_native::{
+        capture_baseline, fingerprint_verification_source, verification_state_bytes,
+    };
+    let root = anchor.root_path();
+    anchor.current_workspace()?;
+    let baseline = capture_baseline(root)?;
+    let BoundPythonGeneration {
+        expected,
+        observed,
+        seal,
+        plane,
+    } = read_bound_python_generation(
+        root,
+        tool_version,
+        crate::index_python::reconstruct_workspace_replacement,
+        |_| Ok(()),
+    )?;
+    let git = &observed.git;
+    let patch = observed
+        .replacement_patch()
+        .ok_or("missing workspace replacement diff")?;
+    let status = status_report(seal.clone())?;
+    if status["verdict"] != "DIRTY_KNOWN" {
+        return Err("unsupported recorded dirty Python workspace status".into());
+    }
+    let rows = crate::index_python::check_workspace_generation(root, &expected)?;
+    let paths = semctx_verify_diff::legacy_changed_files(patch)?;
+    let health = index_health_projection(&status, &plane, HealthProducer::PythonWorkspace)?;
+    crate::verify_clean::verify_partial_scope(&health, &paths)
+        .ok_or("unsupported recorded dirty Python workspace coverage")?;
+    let head = git["headCommit"].as_str().ok_or("missing committed head")?;
+    let co_changes = crate::verify_clean::range::co_changes(root, &paths, head)
+        .ok_or("cannot observe change history")?;
+    let verification = semctx_verify_diff::compute_verified_python_workspace_replacement(
+        patch,
+        &rows,
+        &observed.configuration()?,
+        &co_changes,
+    )?;
+    if verification.report["verdict"] != "WARN" {
+        return Err("unsupported recorded dirty Python workspace verdict".into());
+    }
+    let recorded_at = seal["indexedAt"].as_str().ok_or("missing index time")?;
+    let input = json!({
+        "before": git, "after": git, "analyzedSourceHash": fingerprint_verification_source(head, patch),
+        "verdict": verification.report["verdict"], "recordedAt": recorded_at,
+    });
+    if verification_state_bytes(&input.to_string())? != baseline.bytes() {
+        return Err("dirty Python workspace baseline differs from its verified replacement".into());
+    }
+    observed.revalidate(root)?;
+    if crate::index_python::check_workspace_generation(root, &expected)? != rows {
+        return Err("dirty Python workspace index changed during capture".into());
+    }
+    baseline.revalidate(root)?;
     anchor.current_workspace()?;
     Ok(RecordedPythonWorkspace {
         status,
