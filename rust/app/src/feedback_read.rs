@@ -66,12 +66,19 @@ enum StoreError {
     Unsupported,
 }
 
+#[cfg(all(unix, feature = "native-only"))]
+mod first_record;
+
 pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
     let utf8 = args
         .iter()
         .map(|arg| arg.to_str())
         .collect::<Option<Vec<_>>>()?;
     let parsed = parse_args(&utf8);
+    #[cfg(all(unix, feature = "native-only"))]
+    if parsed.positionals() == ["feedback", "record"] {
+        return first_record::run(&parsed);
+    }
     #[cfg(windows)]
     if !parsed.flag_bool("windows-feedback-preview")
         || !parsed.flag_bool("json")
