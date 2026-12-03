@@ -1031,6 +1031,7 @@ jobs:
           test "$(git -C "$fixture" rev-parse --verify HEAD)" = "$head"
           git init "$checkout"
           git -C "$checkout" config core.autocrlf false
+          git -C "$checkout" config core.eol lf
           git -C "$checkout" config core.fsmonitor false
           GIT_ALLOW_PROTOCOL=file git -C "$checkout" -c transfer.fsckObjects=true fetch --depth=1 --no-tags "$fixture" "$head"
           git -C "$checkout" checkout --quiet --detach "$head"
