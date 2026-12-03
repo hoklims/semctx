@@ -74,6 +74,8 @@ const selectorFiles = await archiveMembers(selectorName, selector);
 assert.deepEqual([...selectorFiles.keys()].sort(), ["package/cli.mjs", "package/launch.mjs", "package/mcp.mjs", "package/package.json"]);
 
 const expectedIndex = '#!/usr/bin/env node\nimport { launchEmbeddedCli } from "./launch.mjs";\nlaunchEmbeddedCli();\n';
+const mcpBin = "dist/mcp.js";
+const mcpEntry = '#!/usr/bin/env node\nimport { launchEmbeddedMcp } from "./launch.mjs";\nlaunchEmbeddedMcp();\n';
 const scratch = mkdtempSync(join(dirname(output), ".semctx-embedded-"));
 try {
   const staged = join(scratch, "package-source");
@@ -82,12 +84,13 @@ try {
   mkdirSync(archives);
   const manifest = {
     name: product.name, version, private: true, type: "module", license: product.license,
-    engines: { node: nodeEngine }, bin: product.bin, files: ["dist", "LICENSE", "NOTICE"],
+    engines: { node: nodeEngine }, bin: { ...product.bin, "semctx-mcp": "./" + mcpBin }, files: ["dist", "LICENSE", "NOTICE"],
   };
   writeFileSync(join(staged, "package.json"), JSON.stringify(manifest) + "\n");
   writeFileSync(join(staged, "LICENSE"), license);
   writeFileSync(join(staged, "NOTICE"), notice);
   writeFileSync(join(staged, bin), expectedIndex, { mode: 0o755 });
+  writeFileSync(join(staged, mcpBin), mcpEntry, { mode: 0o755 });
   writeFileSync(join(staged, "dist", "launch.mjs"), launcher);
   const payloads = [];
   for (const host of nativePreviewPlatforms) {
@@ -126,7 +129,7 @@ try {
   assert.equal(integrity(tarball), packed.integrity);
   const contents = await new Bun.Archive(tarball).files();
   assert.deepEqual([...contents.keys()].sort(), [
-    "package.json", "LICENSE", "NOTICE", bin, "dist/launch.mjs", ...payloads.map(payload => payload.path),
+    "package.json", "LICENSE", "NOTICE", bin, mcpBin, "dist/launch.mjs", ...payloads.map(payload => payload.path),
   ].map(path => "package/" + path).sort());
   assert.deepEqual(JSON.parse((await member(contents, "package.json")).toString()) as unknown, manifest);
   for (const payload of payloads) assert.equal(sha256(await member(contents, payload.path)), payload.sha256);
@@ -134,6 +137,7 @@ try {
   assert.deepEqual(await member(contents, "NOTICE"), notice);
   assert.deepEqual(await member(contents, "dist/launch.mjs"), launcher);
   assert.equal((await member(contents, bin)).toString(), expectedIndex);
+  assert.equal((await member(contents, mcpBin)).toString(), mcpEntry);
   writeFileSync(join(archives, "receipt.json"), JSON.stringify({
     payloadHead: head, selectorLockSha256: expectedLockSha, launcherSha256: sha256(launcher), archiveSha256: sha256(tarball),
     integrity: packed.integrity, payloads, licenseSha256: sha256(license), noticeSha256: sha256(notice),

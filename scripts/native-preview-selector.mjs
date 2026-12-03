@@ -44,17 +44,22 @@ export function launch(tool) {
   launchResolved(() => resolveExecutable(tool, selector));
 }
 
-export function launchEmbeddedCli() {
+export function launchEmbeddedCli(args = process.argv.slice(2)) {
   launchResolved(() => {
     const directory = join(root, "native", host);
     if (!lstatSync(directory, { throwIfNoEntry: false })?.isDirectory() || realpathSync(directory) !== directory) {
       throw new Error(`native preview payload for ${host} is absent or not an ordinary directory`);
     }
     return ordinaryExecutable(directory, process.platform === "win32" ? "semctx.exe" : "semctx");
-  });
+  }, args);
 }
 
-function launchResolved(resolve) {
+export function launchEmbeddedMcp() {
+  const args = process.argv.slice(2);
+  launchEmbeddedCli(args.length === 0 ? ["--semctx-mcp-native-preview"] : args);
+}
+
+function launchResolved(resolve, args = process.argv.slice(2)) {
   let child;
   const forwardTerminate = () => child?.kill("SIGTERM");
   const forwardInterrupt = () => child?.kill("SIGINT");
@@ -71,7 +76,7 @@ function launchResolved(resolve) {
       process.on("SIGTERM", forwardTerminate);
       process.on("SIGINT", forwardInterrupt);
     }
-    child = spawn(executable, process.argv.slice(2), { stdio: "inherit", shell: false });
+    child = spawn(executable, args, { stdio: "inherit", shell: false });
     child.once("error", (error) => {
       stopForwarding();
       failure(error);

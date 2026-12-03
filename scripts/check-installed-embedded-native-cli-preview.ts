@@ -48,8 +48,8 @@ const env = {
   GIT_CONFIG_GLOBAL: join(root, "gitconfig"), GIT_CONFIG_NOSYSTEM: "1", GIT_OPTIONAL_LOCKS: "0", NO_COLOR: "1",
   PATH: windows ? [dirname(git), dirname(node)].join(delimiter) : join(root, "tools"),
 };
-function run(command: string[], cwd: string, environment: NodeJS.ProcessEnv = env) {
-  const result = Bun.spawnSync(command, { cwd, env: environment, stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: 60_000 });
+function run(command: string[], cwd: string, environment: NodeJS.ProcessEnv = env, input?: string) {
+  const result = Bun.spawnSync(command, { cwd, env: environment, stdin: input === undefined ? "ignore" : Buffer.from(input), stdout: "pipe", stderr: "pipe", timeout: 60_000 });
   return { code: result.exitCode, out: result.stdout.toString(), err: result.stderr.toString() };
 }
 function pass(command: string[], cwd: string, environment: NodeJS.ProcessEnv = env) {
@@ -76,11 +76,11 @@ try {
   const modules = join(consumer, "node_modules");
   assert.deepEqual(readdirSync(modules).filter(name => !name.startsWith(".")), ["semctx"]);
   const installed = join(modules, "semctx");
-  const bin = join(modules, ".bin", "semctx" + (windows ? ".cmd" : ""));
+  const bin = (tool: string) => join(modules, ".bin", tool + (windows ? ".cmd" : ""));
   const launcher = [node, join(installed, "dist", "index.js")];
   const manifest = z.object({
     name: z.literal("semctx"), private: z.literal(true), version: z.string(),
-    bin: z.object({ semctx: z.literal("./dist/index.js") }).strict(),
+    bin: z.object({ semctx: z.literal("./dist/index.js"), "semctx-mcp": z.literal("./dist/mcp.js") }).strict(),
     engines: z.object({ node: z.literal(">=22.12.0") }).strict(),
     dependencies: z.undefined(), optionalDependencies: z.undefined(), scripts: z.undefined(),
   }).parse(JSON.parse(readFileSync(join(installed, "package.json"), "utf8")));
@@ -94,12 +94,18 @@ try {
   assert.equal(payload.path, `dist/native/${platform}/${embedded}`);
   const native = join(installed, payload.path);
   assert.equal(sha256(readFileSync(native)), payload.sha256);
-  const alias = windows ? [node, join(import.meta.dir, "check-native-selector-windows-alias.mjs"), cmd!, bin] : [bin];
+  const throughAlias = (tool: string) => windows
+    ? [node, join(import.meta.dir, "check-native-selector-windows-alias.mjs"), cmd!, bin(tool)]
+    : [bin(tool)];
+  const alias = throughAlias("semctx");
+  const mcpAlias = throughAlias("semctx-mcp");
+  if (!windows) assert.equal(realpathSync(bin("semctx-mcp")), join(installed, manifest.bin["semctx-mcp"]));
   const version = run([native, "--version"], root);
   assert.equal(version.code, 0);
   assert.equal(version.out.trimEnd(), manifest.version);
   assert.equal(version.err, "");
   assert.deepEqual(run([...alias, "--version"], root), version);
+  assert.deepEqual(run([...mcpAlias, "--version"], root), version);
   const args = ["unsupported-embedded-preview-test"];
   const refused = run([native, ...args], root);
   assert.equal(refused.code, 2);
@@ -128,16 +134,52 @@ try {
     assert.equal(expected.err, "");
     assert.deepEqual(run([...launcher, ...read], root), expected);
   }
+  const gitOnly = windows ? dirname(git) : join(root, "git-only");
+  if (!windows) {
+    mkdirSync(gitOnly);
+    symlinkSync(git, join(gitOnly, "git"));
+  }
+  assert.equal(Bun.which("bun", { PATH: gitOnly }), null);
+  assert.equal(Bun.which("node", { PATH: gitOnly }), null);
+  const directMcp = [native, "--semctx-mcp-native-preview"];
+  const mcpEnv = { ...env, PATH: gitOnly };
+  const mcpMessages = (protocolVersion: string) => [
+    { jsonrpc: "2.0", id: 1, method: "initialize", params: {
+      protocolVersion, capabilities: {}, clientInfo: { name: "embedded-witness", version: "1" },
+    } },
+    { jsonrpc: "2.0", method: "notifications/initialized" },
+    { jsonrpc: "2.0", id: 2, method: "tools/list", params: {} },
+    { jsonrpc: "2.0", id: 3, method: "unknown-embedded-test" },
+  ].map(message => JSON.stringify(message) + "\n").join("");
+  for (const protocol of ["2024-11-05", "2025-11-25"]) {
+    const input = mcpMessages(protocol);
+    const expected = run(directMcp, fixture, mcpEnv, input);
+    assert.equal(expected.code, 0);
+    assert.deepEqual(run(mcpAlias, fixture, env, input), expected);
+    assert.deepEqual(run([node, join(installed, manifest.bin["semctx-mcp"])], fixture, mcpEnv, input), expected);
+    const responses = z.tuple([
+      z.object({ id: z.literal(1), result: z.object({ protocolVersion: z.literal(protocol) }) }),
+      z.object({ id: z.literal(2), result: z.object({ tools: z.array(z.object({ name: z.string() })).length(26) }) }),
+      z.object({ id: z.literal(3), error: z.object({ code: z.literal(-32601) }) }),
+    ]).parse(expected.out.trimEnd().split("\n").map((line): unknown => JSON.parse(line)));
+    assert.equal(new Set(responses[1].result.tools.map(tool => tool.name)).size, 26);
+  }
+  const eof = run(directMcp, fixture, mcpEnv, "");
+  assert.equal(eof.code, 0);
+  assert.equal(eof.out, "");
+  assert.deepEqual(run(mcpAlias, fixture, env, ""), eof);
   assert.deepEqual(before.map(file => readFileSync(file)), privateBytes);
   assert.equal(pass([git, "--no-optional-locks", "status", "--porcelain=v1"], fixture), "");
   const held = join(root, "inactive payload");
   renameSync(dirname(native), held);
   const missing = run([...alias, "--version"], root);
+  const missingMcp = run(mcpAlias, fixture, env, "");
   renameSync(held, dirname(native));
   assert.deepEqual(missing, { code: 1, out: "", err: `semctx: native preview payload for ${platform} is absent or not an ordinary directory\n` });
+  assert.deepEqual(missingMcp, missing);
   assert.deepEqual(run([...alias, "--version"], root), version);
   console.log(JSON.stringify({ platform, head, lockSha256, archiveSha256, nativeSha256: payload.sha256, alias: windows ? "cmd" : "symlink",
-    recorded: report.verification.report.verdict, indexHealthExit: 2, missingPayloadExit: 1 }));
+    recorded: report.verification.report.verdict, indexHealthExit: 2, mcpTools: 26, mcpEofExit: eof.code, missingPayloadExit: 1 }));
 } finally {
   rmSync(root, { recursive: true, force: true });
 }

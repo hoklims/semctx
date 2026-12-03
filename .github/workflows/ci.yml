@@ -1194,7 +1194,7 @@ jobs:
         with:
           name: native-embedded-preview-${{ github.run_attempt }}
           path: ${{ runner.temp }}/semctx-native-embedded-preview/
-      - name: Verify the archived CLI through an offline npm installation
+      - name: Verify the archived CLI and MCP through an offline npm installation
         env:
           SELECTOR_PLATFORM: ${{ matrix.platform }}
           SELECTOR_LOCK_SHA256: ${{ needs.native-selector-lock.outputs.sha256 }}
