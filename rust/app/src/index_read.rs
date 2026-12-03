@@ -1310,6 +1310,18 @@ pub(crate) fn observe_python_workspace_index(
     )
 }
 
+#[cfg(all(unix, feature = "python-workspace-unflagged-preview"))]
+pub(crate) fn observe_python_workspace_index_with_docs_links(
+    root: &Path,
+    tool_version: &str,
+) -> Result<PythonIndexObservation, Failure> {
+    observe_current_python_generation(
+        root,
+        tool_version,
+        super::index_python::reconstruct_workspace_with_docs_links,
+    )
+}
+
 #[cfg(all(
     feature = "python-index-workspace-first-probe",
     any(

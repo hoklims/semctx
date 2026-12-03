@@ -37,6 +37,8 @@ pub(crate) use python::record_first as record_first_python_index_verification;
     )
 ))]
 pub(crate) use python::record_first_workspace as record_first_python_workspace_verification;
+#[cfg(all(unix, feature = "python-workspace-unflagged-preview"))]
+pub(crate) use python::record_first_workspace_with_docs_links as record_first_python_workspace_with_docs_links;
 #[cfg(all(unix, feature = "python-index-first-record-preview"))]
 pub(crate) use python::{
     provided_python_report, record_prior as record_prior_python_index_verification,

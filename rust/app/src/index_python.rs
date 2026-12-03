@@ -117,26 +117,37 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
                 || matches!(*name, "record" | "json")
                     && *value == semctx_cli_args::FlagValue::Present
         })
-        && workspace_manifest_present(root)
     {
         #[cfg(unix)]
-        return Some(semctx_python_extract::with_workspace_extraction_reuse(
-            || {
-                index_and_record_workspace(
-                    &anchor,
-                    parsed.flag_bool("json"),
-                    crate::index_read::PythonWorkspaceRecordTime::Verified,
-                    |_| Ok(()),
-                )
-            },
-        ));
+        {
+            let json = parsed.flag_bool("json");
+            if let Ok(links) = semctx_verification_state_native::capture_clean_doc_links(root) {
+                return Some(semctx_python_extract::with_workspace_extraction_reuse(
+                    || first_workspace_record_with_docs_links(&anchor, json, &links),
+                ));
+            }
+            if workspace_manifest_present(root) {
+                return Some(semctx_python_extract::with_workspace_extraction_reuse(
+                    || {
+                        index_and_record_workspace(
+                            &anchor,
+                            json,
+                            crate::index_read::PythonWorkspaceRecordTime::Verified,
+                            |_| Ok(()),
+                        )
+                    },
+                ));
+            }
+        }
         #[cfg(windows)]
-        return Some(index_and_record_workspace(
-            &anchor,
-            parsed.flag_bool("json"),
-            crate::index_read::PythonWorkspaceRecordTime::Indexed,
-            |_| Ok(()),
-        ));
+        if workspace_manifest_present(root) {
+            return Some(index_and_record_workspace(
+                &anchor,
+                parsed.flag_bool("json"),
+                crate::index_read::PythonWorkspaceRecordTime::Indexed,
+                |_| Ok(()),
+            ));
+        }
     }
     #[cfg(any(
         all(unix, feature = "python-index-first-record-preview"),
@@ -303,6 +314,43 @@ fn index_and_record_workspace(
         revalidate_staged,
     );
     finish_recovery(root, payload, computed, json)
+}
+
+#[cfg(all(unix, feature = "python-workspace-unflagged-preview"))]
+fn first_workspace_record_with_docs_links(
+    anchor: &FirstIndexWorkspace,
+    json: bool,
+    links: &semctx_verification_state_native::CleanDocLinks,
+) -> i32 {
+    let root = anchor.root_path();
+    let before = (links.git_state().clone(), Vec::new());
+    let payload =
+        match write_with_fence(anchor, reconstruct_workspace_with_docs_links, |observed| {
+            validate_linked_first_fence(observed, links)
+        }) {
+            Ok(payload) => payload,
+            Err(error) => return refuse(&error.to_string()),
+        };
+    let computed = super::verify_clean::record_first_python_workspace_with_docs_links(
+        anchor,
+        &before,
+        &payload["freshnessSeal"],
+        links,
+        |_| Ok(()),
+    );
+    finish_recovery(root, payload, computed, json)
+}
+
+#[cfg(all(unix, feature = "python-workspace-unflagged-preview"))]
+fn validate_linked_first_fence(
+    observed: &InputObservation,
+    links: &semctx_verification_state_native::CleanDocLinks,
+) -> Result<(), Box<dyn Error>> {
+    if &observed.git != links.git_state() {
+        return Err("tracked docs link generation changed".into());
+    }
+    links.revalidate_names()?;
+    Ok(())
 }
 
 #[cfg(all(unix, feature = "python-index-workspace-first-probe"))]
@@ -868,6 +916,10 @@ fn validate_clean_preimage_for(
         })
         .collect::<Result<BTreeMap<_, _>, Box<dyn Error>>>()?;
     let old_sources = match observed.scope {
+        #[cfg(all(unix, feature = "python-workspace-unflagged-preview"))]
+        InputScope::WorkspaceWithDocsLinks => {
+            return Err("tracked docs links are outside Python replacement scope".into());
+        }
         InputScope::Strict => reconstruct_python_index_inputs(root, &committed_sources)?,
         #[cfg(all(
             feature = "python-index-workspace-first-probe",
@@ -1422,7 +1474,14 @@ fn bound_claimless_inputs(
     let listing = std::str::from_utf8(&tree)?
         .strip_suffix('\0')
         .ok_or("missing committed source paths")?;
-    let paths = listing
+    let mut links = input["retainedDocsLinks"]
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+    if !scope.has_docs_links() && !links.is_empty() {
+        return Err("docs links are outside the Python source scope".into());
+    }
+    let entries = listing
         .split('\0')
         .map(|entry| {
             let (header, path) = entry
@@ -1432,7 +1491,12 @@ fn bound_claimless_inputs(
             let mode = parts.next();
             let kind = parts.next();
             let oid = parts.next().ok_or("missing committed Python object ID")?;
-            if !matches!(mode, Some("100644" | "100755"))
+            let accepted_mode = match mode {
+                Some("100644" | "100755") => true,
+                Some("120000") => links.remove(path).as_ref().and_then(Value::as_str) == Some(oid),
+                _ => false,
+            };
+            if !accepted_mode
                 || kind != Some("blob")
                 || oid.len() != head.len()
                 || !oid
@@ -1442,14 +1506,25 @@ fn bound_claimless_inputs(
             {
                 return Err("unsupported committed Python tree entry");
             }
-            Ok((path, oid))
+            Ok((path, (oid, mode == Some("120000"))))
         })
         .collect::<Result<BTreeMap<_, _>, _>>()?;
-    if paths.len() > 65 {
+    if !links.is_empty() {
+        return Err("retained docs links differ from the committed tree".into());
+    }
+    if entries.len() > 65 {
         return Err("too many committed paths for bounded Python source checks".into());
     }
+    let paths: BTreeMap<_, _> = entries
+        .into_iter()
+        .filter_map(|(path, (oid, is_link))| (!is_link).then_some((path, oid)))
+        .collect();
     let tracked = paths.keys().copied().collect::<BTreeSet<_>>();
     let workspace = scope.is_workspace();
+    let has_manifest = tracked.contains("pyproject.toml");
+    if workspace && !has_manifest && !scope.has_docs_links() {
+        return Err("missing committed Python workspace manifest".into());
+    }
     if workspace
         && (changed_paths.len() > 1 || changed_paths.iter().any(|path| !path.ends_with(".py")))
     {
@@ -1487,7 +1562,11 @@ fn bound_claimless_inputs(
                 || path.ends_with(".py")
                     && (!workspace
                         || (candidate["selectionDecision"] == "selected"
-                            && candidate["scope"]["workspaceUnitId"] == "workspace:."))
+                            && if has_manifest {
+                                candidate["scope"]["workspaceUnitId"] == "workspace:."
+                            } else {
+                                candidate["scope"].get("workspaceUnitId").is_none()
+                            }))
                     && candidate["scope"]["language"] == "python"
                     && candidate["analysisOutcome"] == "analyzed"
             {
@@ -1520,7 +1599,7 @@ fn bound_claimless_inputs(
         })
         .collect::<BTreeSet<_>>();
     if captured.keys().map(String::as_str).collect::<BTreeSet<_>>() != consumed
-        || workspace && (!consumed.contains("pyproject.toml") || consumed.len() < 2)
+        || workspace && consumed.len() <= usize::from(has_manifest)
     {
         return Err("captured Python sources differ from the committed tree".into());
     }
@@ -1599,6 +1678,8 @@ enum InputScope {
         )
     ))]
     Workspace,
+    #[cfg(all(unix, feature = "python-workspace-unflagged-preview"))]
+    WorkspaceWithDocsLinks,
 }
 
 impl InputScope {
@@ -1617,7 +1698,29 @@ impl InputScope {
                 )
             ))]
             Self::Workspace => true,
+            #[cfg(all(unix, feature = "python-workspace-unflagged-preview"))]
+            Self::WorkspaceWithDocsLinks => true,
         }
+    }
+
+    fn has_docs_links(self) -> bool {
+        #[cfg(all(unix, feature = "python-workspace-unflagged-preview"))]
+        if self == Self::WorkspaceWithDocsLinks {
+            return true;
+        }
+        false
+    }
+
+    fn capture_clean_git(self, root: &Path) -> Result<Value, Box<dyn Error>> {
+        #[cfg(all(unix, feature = "python-workspace-unflagged-preview"))]
+        if self.has_docs_links() {
+            return Ok(
+                semctx_verification_state_native::capture_clean_doc_links(root)?
+                    .git_state()
+                    .clone(),
+            );
+        }
+        Ok(capture_clean_git_state(root)?)
     }
 
     fn capture(self, root: &Path) -> Result<Value, Box<dyn Error>> {
@@ -1637,6 +1740,18 @@ impl InputScope {
             Self::Workspace => Ok(workspace_input(
                 semctx_python_extract::workspace_ledger_probe(root)?,
             )),
+            #[cfg(all(unix, feature = "python-workspace-unflagged-preview"))]
+            Self::WorkspaceWithDocsLinks => {
+                let proof = semctx_verification_state_native::capture_clean_doc_links(root)?;
+                let paths: Vec<_> = proof.paths_and_objects().map(|(path, _)| path).collect();
+                let mut analyzed = workspace_input(
+                    semctx_python_extract::workspace_ledger_with_docs_links(root, &paths)?,
+                );
+                proof.revalidate_names()?;
+                analyzed["retainedDocsLinks"] =
+                    json!(proof.paths_and_objects().collect::<BTreeMap<_, _>>());
+                Ok(analyzed)
+            }
         }
     }
 }
@@ -1737,6 +1852,11 @@ impl InputObservation {
         self.replacement.as_ref()?.staged_subset.as_deref()
     }
 
+    #[cfg(all(unix, feature = "python-workspace-unflagged-preview"))]
+    pub(crate) fn captures_docs_links(&self) -> bool {
+        self.scope.has_docs_links()
+    }
+
     pub(crate) fn configuration(&self) -> Result<Value, Box<dyn Error>> {
         let raw = self.analyzed["rawConfig"]
             .as_str()
@@ -1766,7 +1886,7 @@ impl InputObservation {
             }
             git
         } else {
-            capture_clean_git_state(root)?
+            self.scope.capture_clean_git(root)?
         };
         if git_status(root)? != self.status || current_git != self.git {
             return Err("Git changed during Python index observation".into());
@@ -1820,13 +1940,27 @@ pub(crate) fn reconstruct_workspace(
     reconstruct_clean(root, captured_at, tool_version, InputScope::Workspace)
 }
 
+#[cfg(all(unix, feature = "python-workspace-unflagged-preview"))]
+pub(crate) fn reconstruct_workspace_with_docs_links(
+    root: &Path,
+    captured_at: &str,
+    tool_version: &str,
+) -> Result<(PreparedIndex, InputObservation), Box<dyn Error>> {
+    reconstruct_clean(
+        root,
+        captured_at,
+        tool_version,
+        InputScope::WorkspaceWithDocsLinks,
+    )
+}
+
 fn reconstruct_clean(
     root: &Path,
     captured_at: &str,
     tool_version: &str,
     scope: InputScope,
 ) -> Result<(PreparedIndex, InputObservation), Box<dyn Error>> {
-    let git = capture_clean_git_state(root)?;
+    let git = scope.capture_clean_git(root)?;
     let status = git_status(root)?;
     let head = observe_clean_status(&status).map_err(|_| "expected clean Git status")?;
     if git["headCommit"] != head {
@@ -2177,12 +2311,21 @@ fn write_with(
     anchor: &FirstIndexWorkspace,
     reconstruct: Reconstruct,
 ) -> Result<Value, Box<dyn Error>> {
+    write_with_fence(anchor, reconstruct, |_| Ok(()))
+}
+
+fn write_with_fence(
+    anchor: &FirstIndexWorkspace,
+    reconstruct: Reconstruct,
+    fence: impl FnOnce(&InputObservation) -> Result<(), Box<dyn Error>>,
+) -> Result<Value, Box<dyn Error>> {
     let root = anchor.root_path();
     layout(root, None)?;
     let (observed, report, snapshot) = prepare_index(root, reconstruct)?;
     anchor.publish_first_if(&snapshot, |staging| {
         observed.revalidate(root)?;
-        layout(root, Some(staging))
+        layout(root, Some(staging))?;
+        fence(&observed)
     })?;
     Ok(report)
 }
@@ -2339,6 +2482,74 @@ mod tests {
     use super::*;
     use semctx_index_write::{IndexSnapshot, initialize_pristine_index};
 
+    #[cfg(all(unix, feature = "python-workspace-unflagged-preview"))]
+    fn replace_docs_directory(root: &Path, temporary: &Path) -> std::io::Result<()> {
+        fs::rename(root.join("docs"), temporary.join("retired"))?;
+        fs::create_dir(root.join("docs"))?;
+        std::os::unix::fs::symlink("../README.md", root.join("docs/index.md"))
+    }
+
+    #[cfg(all(unix, feature = "python-workspace-unflagged-preview"))]
+    fn assert_linked_workspace_fence(case: &str, anchor: &FirstIndexWorkspace, temporary: &Path) {
+        let root = anchor.root_path();
+        let workspace = root.join(".semctx");
+        let database = workspace.join("semctx.db");
+        let baseline = workspace.join("verification-state.json");
+        let links = semctx_verification_state_native::capture_clean_doc_links(root).unwrap();
+        if case == "docs-link-v3-rename" {
+            let payload =
+                write_with_fence(anchor, reconstruct_workspace_with_docs_links, |observed| {
+                    validate_linked_first_fence(observed, &links)
+                })
+                .unwrap();
+            let checkpoint = fs::read(&database).unwrap();
+            let before = (links.git_state().clone(), Vec::new());
+            let result = crate::verify_clean::record_first_python_workspace_with_docs_links(
+                anchor,
+                &before,
+                &payload["freshnessSeal"],
+                &links,
+                |_| {
+                    let staged = fs::read_dir(&workspace)?
+                        .filter_map(Result::ok)
+                        .any(|entry| {
+                            entry
+                                .file_name()
+                                .to_string_lossy()
+                                .starts_with(".verification-state-")
+                        });
+                    assert!(staged);
+                    Ok(replace_docs_directory(root, temporary)?)
+                },
+            );
+            assert!(
+                result.is_err_and(|error| error.to_string().contains("docs link")),
+                "{case}"
+            );
+            assert_eq!(fs::read(&database).unwrap(), checkpoint, "{case}");
+            assert!(!baseline.exists(), "{case}");
+            assert_eq!(fs::read_dir(&workspace).unwrap().count(), 2, "{case}");
+            return;
+        }
+        let result = write_with_fence(anchor, reconstruct_workspace_with_docs_links, |observed| {
+            if case == "docs-link-rename" {
+                replace_docs_directory(root, temporary)?;
+            } else {
+                let path = root.join("docs/index.md");
+                fs::remove_file(&path)?;
+                std::os::unix::fs::symlink("../pyproject.toml", path)?;
+            }
+            validate_linked_first_fence(observed, &links)
+        });
+        assert!(
+            result.is_err_and(|error| error.to_string().contains("docs link")),
+            "{case}"
+        );
+        assert!(!database.exists(), "{case}");
+        assert!(!baseline.exists(), "{case}");
+        assert_eq!(fs::read_dir(&workspace).unwrap().count(), 1, "{case}");
+    }
+
     #[cfg(all(
         feature = "python-index-workspace-first-probe",
         any(
@@ -2354,6 +2565,13 @@ mod tests {
     fn workspace_first_revalidates_after_staging() {
         let cases = ["manifest", "source", "excluded", "sidecar", "conflict"];
         let repeat_cases = ["repeat", "dirty-repeat", "dirty-metadata"];
+        let linked_cases = [
+            "docs-link-rename",
+            "docs-link-retarget",
+            "docs-link-v3-rename",
+        ]
+        .into_iter()
+        .filter(|_| cfg!(all(unix, feature = "python-workspace-unflagged-preview")));
         let standalone_case = [
             "standalone-source",
             "standalone-index",
@@ -2367,6 +2585,7 @@ mod tests {
             .into_iter()
             .chain(repeat_cases.into_iter().filter(|_| cfg!(unix)))
             .chain(standalone_case)
+            .chain(linked_cases)
         {
             let temporary = tempfile::tempdir().unwrap();
             let root = temporary.path().join("fixture");
@@ -2411,6 +2630,12 @@ mod tests {
                 "fixture.py",
                 "README.md",
             ]);
+            #[cfg(all(unix, feature = "python-workspace-unflagged-preview"))]
+            if case.starts_with("docs-link-") {
+                fs::create_dir(root.join("docs")).unwrap();
+                std::os::unix::fs::symlink("../README.md", root.join("docs/index.md")).unwrap();
+                git(&["add", "-f", "--", "docs/index.md"]);
+            }
             git(&[
                 "-c",
                 "user.email=fixture@example.test",
@@ -2423,6 +2648,11 @@ mod tests {
             let anchor = FirstIndexWorkspace::from_root(&root).unwrap();
             let database = workspace.join("semctx.db");
             let baseline = workspace.join("verification-state.json");
+            #[cfg(all(unix, feature = "python-workspace-unflagged-preview"))]
+            if case.starts_with("docs-link-") {
+                assert_linked_workspace_fence(case, &anchor, temporary.path());
+                continue;
+            }
             let incumbent = matches!(
                 case,
                 "repeat"

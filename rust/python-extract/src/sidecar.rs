@@ -466,7 +466,8 @@ fn sidecar_rows(
             "python",
             &[path],
             &digest_canonical(&source)?,
-            selection == Selection::SetupPolyglot || workspace_probe,
+            selection == Selection::SetupPolyglot
+                || workspace_probe && sources.root_pyproject.is_some(),
         )?;
         source_inputs.push(source);
         let data = facts["factsByPath"][path]
@@ -739,7 +740,12 @@ fn root_pyproject_name(manifest: &str) -> Result<&str, Failure> {
 
 #[cfg(all(feature = "pyproject-root-experiment", feature = "pinned-lezer"))]
 pub fn workspace_ledger_probe(root: &Path) -> Result<Value, Failure> {
-    workspace_ledger(root, None)
+    workspace_ledger(root, None, &[])
+}
+
+#[cfg(all(unix, feature = "pyproject-root-experiment", feature = "pinned-lezer"))]
+pub fn workspace_ledger_with_docs_links(root: &Path, links: &[&str]) -> Result<Value, Failure> {
+    workspace_ledger(root, None, links)
 }
 
 #[cfg(all(feature = "pyproject-root-experiment", feature = "pinned-lezer"))]
@@ -748,13 +754,18 @@ pub fn reconstruct_python_workspace_ledger(
     path: &str,
     contents: &str,
 ) -> Result<Value, Failure> {
-    workspace_ledger(root, Some((path, contents)))
+    workspace_ledger(root, Some((path, contents)), &[])
 }
 
 #[cfg(all(feature = "pyproject-root-experiment", feature = "pinned-lezer"))]
-fn workspace_ledger(root: &Path, preimage: Option<(&str, &str)>) -> Result<Value, Failure> {
+fn workspace_ledger(
+    root: &Path,
+    preimage: Option<(&str, &str)>,
+    links: &[&str],
+) -> Result<Value, Failure> {
     let selection = Selection::WorkspaceLedgerProbe;
-    let (canonical_root, config, mut sources, raw_config) = acquire(root, selection)?;
+    let (canonical_root, config, mut sources, raw_config) =
+        acquire::acquire_with_links(root, selection, links)?;
     if let Some((path, contents)) = preimage {
         substitute_committed_python_source(&mut sources, path, contents)?;
     }
@@ -776,14 +787,14 @@ fn workspace_ledger(root: &Path, preimage: Option<(&str, &str)>) -> Result<Value
         .to_str()
         .ok_or("repository root is not UTF-8")?;
     let identity = format!("repo:{repository}");
-    let manifest = sources
-        .root_pyproject
-        .as_deref()
-        .ok_or("missing root pyproject capture")?;
-    let name = root_pyproject_name(manifest)?;
+    let manifest = sources.root_pyproject.as_deref();
+    if manifest.is_none() && links.is_empty() {
+        return Err("missing root pyproject capture".into());
+    }
+    let package = manifest.map(root_pyproject_name).transpose()?;
     let workspace = workspace_fragment(
         &identity,
-        Some((name, "pyproject.toml", "project.name")),
+        package.map(|name| (name, "pyproject.toml", "project.name")),
         &sources.files,
     );
     let mut consumed = sources
@@ -796,10 +807,12 @@ fn workspace_ledger(root: &Path, preimage: Option<(&str, &str)>) -> Result<Value
             )
         })
         .collect::<BTreeMap<_, _>>();
-    consumed.insert(
-        "pyproject.toml".into(),
-        format!("{:x}", Sha256::digest(manifest.as_bytes())),
-    );
+    if let Some(manifest) = manifest {
+        consumed.insert(
+            "pyproject.toml".into(),
+            format!("{:x}", Sha256::digest(manifest.as_bytes())),
+        );
+    }
     let (sidecar, analysis_input_hash) = sidecar_rows(
         &identity,
         repository,

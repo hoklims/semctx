@@ -53,6 +53,15 @@ fn oid(value: &str, width: usize) -> bool {
 }
 
 fn entries(raw: &str, tree: bool, width: usize) -> io::Result<Vec<GitEntry<'_>>> {
+    entries_with_links(raw, tree, width, |_| false)
+}
+
+fn entries_with_links(
+    raw: &str,
+    tree: bool,
+    width: usize,
+    accepts_link: impl Fn(&GitEntry<'_>) -> bool,
+) -> io::Result<Vec<GitEntry<'_>>> {
     let mut entries = Vec::new();
     for record in records(raw)? {
         let (header, path) = record
@@ -64,7 +73,8 @@ fn entries(raw: &str, tree: bool, width: usize) -> io::Result<Vec<GitEntry<'_>>>
             [mode, object, "0"] if !tree => (*mode, *object),
             _ => return Err(refuse("unsupported Git verification entry")),
         };
-        if !matches!(mode, "100644" | "100755")
+        let entry = GitEntry { path, mode, object };
+        if !(matches!(mode, "100644" | "100755") || mode == "120000" && accepts_link(&entry))
             || !oid(object, width)
             || path.contains(['\\', ':', '\u{feff}'])
             || path
@@ -73,7 +83,7 @@ fn entries(raw: &str, tree: bool, width: usize) -> io::Result<Vec<GitEntry<'_>>>
         {
             return Err(refuse("unsupported tracked path, mode or object"));
         }
-        entries.push(GitEntry { path, mode, object });
+        entries.push(entry);
     }
     entries.sort_by(|left, right| left.path.encode_utf16().cmp(right.path.encode_utf16()));
     if entries.windows(2).any(|pair| pair[0].path == pair[1].path) {
@@ -390,13 +400,38 @@ fn capture_git_state(root: &Path, expectation: ExpectedWorktree) -> io::Result<(
     )
 }
 
+#[cfg(unix)]
+mod clean_doc_links;
+#[cfg(unix)]
+pub use clean_doc_links::{CleanDocLinks, capture_clean_doc_links};
+
 fn capture_tracked_state(
+    root: &Path,
+    expectation: ExpectedWorktree,
+    untracked_inventory: &str,
+    capture_limit: u64,
+    clean_preimage: Option<&mut Sha256>,
+    read_file: impl FnMut(&Path, &GitEntry<'_>, u64) -> io::Result<Vec<u8>>,
+) -> io::Result<(Value, Vec<u8>)> {
+    capture_tracked_state_with_links(
+        root,
+        expectation,
+        untracked_inventory,
+        capture_limit,
+        clean_preimage,
+        read_file,
+        |_| false,
+    )
+}
+
+fn capture_tracked_state_with_links(
     root: &Path,
     expectation: ExpectedWorktree,
     untracked_inventory: &str,
     capture_limit: u64,
     mut clean_preimage: Option<&mut Sha256>,
     mut read_file: impl FnMut(&Path, &GitEntry<'_>, u64) -> io::Result<Vec<u8>>,
+    accepts_link: impl Fn(&GitEntry<'_>) -> bool,
 ) -> io::Result<(Value, Vec<u8>)> {
     let root = exact_worktree_root(root)?;
     require_no_replacement_refs(&root)?;
@@ -413,9 +448,9 @@ fn capture_tracked_state(
     }
     let index_args = ["ls-files", "--stage", "-z", "--", "."];
     let index_raw = git(&root, &index_args)?;
-    let index = entries(&index_raw, false, head.len())?;
+    let index = entries_with_links(&index_raw, false, head.len(), &accepts_link)?;
     let tree_raw = git(&root, &["ls-tree", "-r", "-z", "--full-tree", head])?;
-    let head_tree = entries(&tree_raw, true, head.len())?;
+    let head_tree = entries_with_links(&tree_raw, true, head.len(), &accepts_link)?;
     let staged = matches!(
         expectation,
         ExpectedWorktree::Staged | ExpectedWorktree::PreCommit
@@ -479,7 +514,7 @@ fn capture_tracked_state(
         let bytes = read_file(&root, entry, capture_limit - amount)?;
         amount += bytes.len() as u64;
         let mut object = blob_id(&bytes, head.len(), BlobContent::Raw);
-        if bytes.contains(&b'\r') {
+        if entry.mode != "120000" && bytes.contains(&b'\r') {
             if observed_paths.contains(entry.path) {
                 return Err(refuse(
                     "dirty inputs with CR bytes are outside native verification scope",
@@ -558,7 +593,15 @@ fn capture_tracked_state(
 fn frame_tracked_content(hash: &mut Sha256, entry: &GitEntry<'_>, bytes: &[u8]) {
     frame(hash, "path", entry.path);
     frame(hash, "mode", entry.mode);
-    frame(hash, "kind", "file");
+    frame(
+        hash,
+        "kind",
+        if entry.mode == "120000" {
+            "symlink"
+        } else {
+            "file"
+        },
+    );
     frame(hash, "content", bytes);
 }
 

@@ -635,6 +635,8 @@ pub use sidecar::{
     reconstruct_python_index_inputs,
 };
 
+#[cfg(all(unix, feature = "pyproject-root-experiment", feature = "pinned-lezer"))]
+pub use sidecar::workspace_ledger_with_docs_links;
 #[cfg(all(feature = "pyproject-root-experiment", feature = "pinned-lezer"))]
 pub use sidecar::{reconstruct_python_workspace_ledger, workspace_ledger_probe};
 

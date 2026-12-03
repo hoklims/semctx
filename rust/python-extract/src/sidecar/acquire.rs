@@ -141,6 +141,7 @@ fn capture_files(
     prefix: &str,
     depth: usize,
     selection: Selection,
+    expected_links: &mut Option<std::collections::BTreeSet<&str>>,
 ) -> Result<(), Failure> {
     if depth > MAX_DEPTH {
         return Err("Python capture directory depth limit exceeded".into());
@@ -174,6 +175,18 @@ fn capture_files(
         } else {
             format!("{prefix}/{name}")
         };
+        if expected_links.is_some()
+            && [
+                "pyproject.toml",
+                "package.json",
+                "tsconfig.json",
+                "Cargo.toml",
+            ]
+            .iter()
+            .any(|canonical| name != *canonical && name.eq_ignore_ascii_case(canonical))
+        {
+            return Err("unsupported case alias of a Python workspace manifest".into());
+        }
         let workspace_probe = selection.workspace_ledger_probe();
         if (name == "pyproject.toml" && (!workspace_probe || !prefix.is_empty()))
             || workspace_probe && matches!(name, "package.json" | "tsconfig.json" | "Cargo.toml")
@@ -197,7 +210,7 @@ fn capture_files(
                     Err(error) if error.kind() == io::ErrorKind::NotFound => {}
                     Err(error) => return Err(error.into()),
                 }
-                capture_files(sources, &child, &path, depth + 1, selection)?;
+                capture_files(sources, &child, &path, depth + 1, selection, expected_links)?;
             }
             #[cfg(all(feature = "pyproject-root-experiment", feature = "pinned-lezer"))]
             Entry::Regular if workspace_probe && name == "pyproject.toml" => {
@@ -273,6 +286,13 @@ fn capture_files(
             {
                 sources.excluded_paths.push((path, "unknown"));
             }
+            Entry::Link
+                if workspace_probe
+                    && prefix == "docs"
+                    && name.ends_with(".md")
+                    && expected_links
+                        .as_mut()
+                        .is_some_and(|links| links.remove(path.as_str())) => {}
             _ => return Err("unsupported discovery input in Python capture".into()),
         }
     }
@@ -289,6 +309,14 @@ pub(super) fn raw_index_config(root: &Path) -> Result<String, Failure> {
 pub(super) fn acquire(
     root: &Path,
     selection: Selection,
+) -> Result<(PathBuf, Value, Sources, String), Failure> {
+    acquire_with_links(root, selection, &[])
+}
+
+pub(super) fn acquire_with_links(
+    root: &Path,
+    selection: Selection,
+    links: &[&str],
 ) -> Result<(PathBuf, Value, Sources, String), Failure> {
     let (canonical_root, descriptor) = open_root(root)?;
     let root_name = canonical_root
@@ -336,7 +364,18 @@ pub(super) fn acquire(
     }
     config["repositoryRoot"] = json!(root_path);
     let mut sources = Sources::default();
-    capture_files(&mut sources, &descriptor, "", 0, selection)?;
+    let mut expected_links = (!links.is_empty()).then(|| links.iter().copied().collect());
+    capture_files(
+        &mut sources,
+        &descriptor,
+        "",
+        0,
+        selection,
+        &mut expected_links,
+    )?;
+    if expected_links.is_some_and(|links| !links.is_empty()) {
+        return Err("missing verified docs links from Python capture".into());
+    }
     sources
         .files
         .sort_by(|left, right| compare(&left.rel_path, &right.rel_path));

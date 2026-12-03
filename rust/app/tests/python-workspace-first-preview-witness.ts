@@ -1,17 +1,20 @@
 import assert from "node:assert/strict";
 import { Database } from "bun:sqlite";
-import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { z } from "../../../packages/core/node_modules/zod";
 
 const [candidate, option, bundle, ...extra] = process.argv.slice(2);
 assert(candidate && isAbsolute(candidate) && extra.length === 0
-  && ((option === undefined && bundle === undefined) || (option === "--itsdangerous-bundle" && bundle && isAbsolute(bundle))),
-"expected <absolute npm-installed semctx> [--itsdangerous-bundle <absolute local git bundle>]");
+  && ((option === undefined && bundle === undefined)
+    || ((option === "--itsdangerous-bundle" || option === "--dotenv-bundle") && bundle && isAbsolute(bundle))),
+"expected <absolute npm-installed semctx> [--itsdangerous-bundle|--dotenv-bundle <absolute local git bundle>]");
+const dotenv = option === "--dotenv-bundle";
 assert.equal(Bun.version, "1.4.3");
 const windows = process.platform === "win32";
 assert(process.platform === "darwin" || process.platform === "linux" || (windows && process.arch === "x64"));
+assert(!dotenv || !windows && process.env.SEMCTX_WITNESS_PYTHON_UNFLAGGED === "1");
 const executable = windows ? "semctx.exe" : "semctx";
 
 const native = realpathSync(candidate);
@@ -28,7 +31,7 @@ z.object({ name: z.literal(packageName), private: z.literal(true), bin: z.object
 const originalGit = Bun.which("git");
 assert(originalGit);
 const temporary = realpathSync(mkdtempSync(join(tmpdir(), "semctx-workspace-first-")));
-const root = windows ? join(temporary, "fixture parent", "fixture") : join(temporary, "fixture");
+const root = windows ? join(temporary, "fixture parent", "fixture") : join(temporary, dotenv ? "dotenv" : "fixture");
 const gitOnlyPath = windows ? dirname(originalGit) : join(temporary, "bin");
 const workspace = join(root, ".semctx");
 const configuration = join(workspace, "config.json");
@@ -40,8 +43,8 @@ const config = {
   include: ["**/*.py"], exclude: [], docsDirs: [], migrationsDirs: [], testGlobs: [],
   semanticProvider: "none", blockingRules: [],
 };
-const fixtureCommit = "096c8d42545d3b68ea21a4f890fb2b2d8979c0bd";
-const fixtureTree = "3ff0edaf2d039896397fe8d91d558935a038f823";
+const fixtureCommit = dotenv ? "d6c0b9638349a7dd605d60ee555ff60421c1a594" : "096c8d42545d3b68ea21a4f890fb2b2d8979c0bd";
+const fixtureTree = dotenv ? "e227f8ba03371ac38e9b4bd14198a633a9643609" : "3ff0edaf2d039896397fe8d91d558935a038f823";
 const source = resolve(import.meta.dir, "../../..");
 const reference = join(source, "apps/cli/src/index.ts");
 const clock = join(source, "rust/rust-extract/sealed-reader/tests/clock.mjs");
@@ -82,6 +85,103 @@ function readDatabase() {
     rows: ["nodes", "edges", "evidence", "claims", "task_frames", "context_packs"].map((table) =>
       connection.query(`SELECT * FROM ${table} ORDER BY id`).all()),
   };
+}
+
+function proveDotenv(git: string) {
+  const links = new Map([
+    ["docs/changelog.md", "../CHANGELOG.md"], ["docs/contributing.md", "../CONTRIBUTING.md"],
+    ["docs/index.md", "../README.md"], ["docs/license.md", "../LICENSE"],
+  ]);
+  assert.equal(existsSync(manifest), false);
+  for (const [path, target] of links) assert.equal(readlinkSync(join(root, path)), target);
+  const runGit = (args: string[]) => observe([git, ...args], 0).stdout.trimEnd();
+  const tracked = () => runGit(["ls-files", "-z"]).split("\0").filter(Boolean).map((path) => {
+    const file = join(root, path);
+    const stat = lstatSync(file);
+    return [path, stat.mode, stat.isSymbolicLink() ? readlinkSync(file) : readFileSync(file)];
+  });
+  const retained = () => [runGit(["for-each-ref"]), readFileSync(join(root, ".git/config")), tracked()];
+  const configBefore = readFileSync(configuration);
+  const record = ["index", "--record", "--json"];
+  const nativeRecord = (args: string[], code: number) => observeSemctx([native, ...args], code);
+  const noEffects = () => {
+    assert.deepEqual(readdirSync(workspace), ["config.json"]);
+    assert.deepEqual(readFileSync(configuration), configBefore);
+  };
+  const removeOutputs = () => { unlinkSync(database); unlinkSync(state); };
+  const target = join(root, "docs/index.md");
+  assert.equal(runGit(["status", "--porcelain"]), "");
+  unlinkSync(target);
+  symlinkSync("../CHANGELOG.md", target);
+  const dirty = retained();
+  assert.match(nativeRecord(record, 1).stderr, /PYTHON_INDEX_PREVIEW_REFUSED/u);
+  assert.deepEqual(retained(), dirty);
+  noEffects();
+  unlinkSync(target);
+  symlinkSync("../README.md", target);
+  runGit(["update-index", "--refresh"]);
+  const before = retained();
+  assert.match(nativeRecord([...record, "--python-workspace-preview"], 1).stderr,
+    /unsupported tracked path, mode or object/u);
+  noEffects();
+
+  const actual = nativeRecord(record, 0);
+  const report = z.object({
+    indexed: z.literal(true), freshnessSeal: z.object({ indexedAt: z.string() }),
+    verification: z.object({ recorded: z.literal(true), report: z.object({ verdict: z.literal("PASS") }) }),
+  }).parse(JSON.parse(actual.stdout));
+  const nativeState = readFileSync(state);
+  const actualSqlite = readDatabase();
+  const summary = z.object({ key: z.string(), value: z.string() }).array().parse(actualSqlite.metadata)
+    .find(({ key }) => key === "plane_a_index_snapshot_v1");
+  assert(summary);
+  const plane = z.object({
+    workspace: z.object({ nodes: z.array(z.unknown()) }),
+    sidecar: z.object({ discoveryLedger: z.array(z.object({ scope: z.object({ selectedPaths: z.array(z.string()) }) })) }),
+  }).parse(JSON.parse(summary.value));
+  assert.deepEqual(plane.workspace.nodes, []);
+  assert(plane.sidecar.discoveryLedger.every(({ scope }) => scope.selectedPaths.every((path) => !links.has(path))));
+  const published = [readFileSync(database), nativeState];
+  nativeRecord(record, 1);
+  assert.deepEqual([readFileSync(database), readFileSync(state)], published);
+  assert.deepEqual(retained(), before);
+  removeOutputs();
+  const original = observeSemctx([process.execPath, "--preload", clock, reference, ...record], 0,
+    { ...baseEnvironment, SEMCTX_FIXTURE_CAPTURED_AT: report.freshnessSeal.indexedAt });
+  assert.deepEqual(actual, original);
+  assert.deepEqual(readFileSync(state), nativeState);
+  assert.deepEqual(readDatabase(), actualSqlite);
+  assert.deepEqual(retained(), before);
+  assert.deepEqual(readFileSync(configuration), configBefore);
+  removeOutputs();
+
+  for (const [filename, canonical, body] of [
+    ["Package.JSON", "package.json", '{"name":"linked-alias-fixture"}\n'],
+    ["PyProject.toml", "pyproject.toml", '[project]\nname = "linked-alias-fixture"\n'],
+  ] as const) {
+    writeFileSync(join(root, filename), body);
+    runGit(["add", "--force", "--", filename]);
+    runGit(["-c", "maintenance.auto=false", "-c", "gc.auto=0", "-c", "user.name=Fixture",
+      "-c", "user.email=fixture@example.test", "-c", "commit.gpgsign=false", "commit", "-qm", "workspace case alias"]);
+    const alias = retained();
+    assert.match(nativeRecord(record, 1).stderr, /unsupported case alias of a Python workspace manifest/u);
+    assert.deepEqual(retained(), alias);
+    noEffects();
+    if (existsSync(join(root, canonical))) {
+      observeSemctx([process.execPath, "--preload", clock, reference, ...record], 0,
+        { ...baseEnvironment, SEMCTX_FIXTURE_CAPTURED_AT: report.freshnessSeal.indexedAt });
+      const stored = z.object({ key: z.string(), value: z.string() }).array().parse(readDatabase().metadata)
+        .find(({ key }) => key === "plane_a_index_snapshot_v1");
+      assert(stored);
+      const originalWorkspace = z.object({ workspace: z.object({
+        nodes: z.array(z.object({ identity: z.string() })),
+      }) }).parse(JSON.parse(stored.value));
+      assert(originalWorkspace.workspace.nodes.some(({ identity }) => identity === "linked-alias-fixture"));
+      removeOutputs();
+    }
+    runGit(["reset", "--hard", fixtureCommit]);
+  }
+  console.log("The installed Unix member records python-dotenv without Bun and preserves Git, SQLite and v3 boundaries");
 }
 
 function prove(originalGit: string) {
@@ -131,6 +231,10 @@ function prove(originalGit: string) {
   }
   mkdirSync(workspace);
   writeFileSync(configuration, JSON.stringify(config) + "\n");
+  if (dotenv) {
+    proveDotenv(git);
+    return;
+  }
   const head = runGit(["rev-parse", "HEAD"]);
   const refs = runGit(["for-each-ref", "--format=%(refname) %(objectname)"]);
   const gitConfig = readFileSync(join(root, ".git/config"));

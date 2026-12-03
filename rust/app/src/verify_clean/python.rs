@@ -584,15 +584,55 @@ pub(crate) fn record_first_workspace(
     recovered_seal: &Value,
     revalidate_staged: impl FnOnce(&Path) -> Result<(), Box<dyn std::error::Error>>,
 ) -> Result<semctx_verify_diff::LegacyVerification, Box<dyn std::error::Error>> {
-    let prepare = || {
-        prepare_record_with(
-            anchor,
-            before,
-            Some(recovered_seal),
-            None,
-            index_read::observe_python_workspace_index,
+    record_first_workspace_with(
+        anchor,
+        before,
+        recovered_seal,
+        revalidate_staged,
+        || Ok(()),
+        index_read::observe_python_workspace_index,
+    )
+}
+
+#[cfg(all(unix, feature = "python-workspace-unflagged-preview"))]
+pub(crate) fn record_first_workspace_with_docs_links(
+    anchor: &semctx_index_write::FirstIndexWorkspace,
+    before: &(Value, Vec<u8>),
+    recovered_seal: &Value,
+    links: &semctx_verification_state_native::CleanDocLinks,
+    revalidate_staged: impl FnOnce(&Path) -> Result<(), Box<dyn std::error::Error>>,
+) -> Result<semctx_verify_diff::LegacyVerification, Box<dyn std::error::Error>> {
+    links.revalidate_names()?;
+    record_first_workspace_with(
+        anchor,
+        before,
+        recovered_seal,
+        revalidate_staged,
+        || Ok(links.revalidate_names()?),
+        index_read::observe_python_workspace_index_with_docs_links,
+    )
+}
+
+#[cfg(all(
+    feature = "python-index-workspace-first-probe",
+    any(
+        unix,
+        all(
+            windows,
+            feature = "native-only",
+            feature = "python-index-windows-first-record-proof"
         )
-    };
+    )
+))]
+fn record_first_workspace_with(
+    anchor: &semctx_index_write::FirstIndexWorkspace,
+    before: &(Value, Vec<u8>),
+    recovered_seal: &Value,
+    revalidate_staged: impl FnOnce(&Path) -> Result<(), Box<dyn std::error::Error>>,
+    revalidate_names: impl FnOnce() -> Result<(), Box<dyn std::error::Error>>,
+    clean_observe: ObserveCleanPythonIndex,
+) -> Result<semctx_verify_diff::LegacyVerification, Box<dyn std::error::Error>> {
+    let prepare = || prepare_record_with(anchor, before, Some(recovered_seal), None, clean_observe);
     let prepared = prepare()?;
     let validate = || {
         let revalidate = || -> Result<(), Box<dyn std::error::Error>> {
@@ -605,7 +645,7 @@ pub(crate) fn record_first_workspace(
             }
             #[cfg(unix)]
             anchor.current_workspace()?;
-            Ok(())
+            revalidate_names()
         };
         revalidate().map_err(|error| std::io::Error::other(error.to_string()))
     };
@@ -1041,12 +1081,24 @@ fn prepare_record_with(
             return Err("expected the canonical verified Python baseline".into());
         }
     }
-    finish_record(root, before, recovered_seal, computation, || {
+    let validate = || {
         if indexed != observe_index(root, &version)? {
             return Err("the verified Python rows, registry or semantic inputs changed".into());
         }
         Ok(())
-    })
+    };
+    #[cfg(all(unix, feature = "python-workspace-unflagged-preview"))]
+    if indexed.inputs.captures_docs_links() {
+        let git = semctx_verification_state_native::capture_clean_doc_links(root)?;
+        return finish_record_after(
+            before,
+            recovered_seal,
+            computation,
+            (git.git_state().clone(), Vec::new()),
+            validate,
+        );
+    }
+    finish_record(root, before, recovered_seal, computation, validate)
 }
 
 #[cfg(any(
@@ -1060,7 +1112,6 @@ fn finish_record(
     computation: semctx_verify_diff::LegacyVerification,
     revalidate_local: impl FnOnce() -> Result<(), Box<dyn std::error::Error>>,
 ) -> Result<PreparedRecord, Box<dyn std::error::Error>> {
-    use semctx_verification_state_native::fingerprint_verification_source;
     #[cfg(all(windows, feature = "native-only"))]
     let after = if before.1.is_empty() {
         crate::index_python::capture_recovery_git(root)?
@@ -1069,6 +1120,21 @@ fn finish_record(
     };
     #[cfg(not(all(windows, feature = "native-only")))]
     let after = crate::index_python::capture_recovery_git(root)?;
+    finish_record_after(before, recovered_seal, computation, after, revalidate_local)
+}
+
+#[cfg(any(
+    all(unix, feature = "python-index-first-record-preview"),
+    all(windows, feature = "python-index-windows-first-record-proof")
+))]
+fn finish_record_after(
+    before: &(Value, Vec<u8>),
+    recovered_seal: Option<&Value>,
+    computation: semctx_verify_diff::LegacyVerification,
+    after: (Value, Vec<u8>),
+    revalidate_local: impl FnOnce() -> Result<(), Box<dyn std::error::Error>>,
+) -> Result<PreparedRecord, Box<dyn std::error::Error>> {
+    use semctx_verification_state_native::fingerprint_verification_source;
     if before != &after {
         return Err("the analyzed Python source changed before recording".into());
     }
