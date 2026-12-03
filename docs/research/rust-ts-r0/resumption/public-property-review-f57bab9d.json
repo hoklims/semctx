@@ -1,12 +1,12 @@
 {
   "recordVersion": 1,
   "sourceHead": "f57bab9d4c06bd3c05924c77967a8a03ba4af690",
-  "scope": "New bounded public property review of ten obligations. This does not reconstruct the historical 178-obligation review.",
+  "scope": "New bounded public property review across eight families and 41 obligations. The historical 178-obligation review remains separate.",
   "campaignReceipt": "local-campaigns-f57bab9d.json",
   "custody": "Evidence paths resolve against git rev-parse --absolute-git-dir. The bytes are locally held, are not tracked or published, and must be available and hash-verified to audit this record.",
   "environment": "Retained public macOS ARM64 and Debian 12 ARM64 campaign outputs. Additional bounded DEV evidence on macOS ARM64 only.",
-  "reviewedObligations": 10,
-  "reviewedProperties": 17,
+  "reviewedObligations": 41,
+  "reviewedProperties": 90,
   "closedObligations": 0,
   "qualificationCredit": 0,
   "r0Decision": null,
@@ -274,6 +274,785 @@
               "canonical": "owning consumer observable rule(s) in canonical family/call-path contract",
               "reviewState": "Frozen projection GAP; DEV control",
               "observation": "DEV checks include loaded intermediaries, exclude supplied-but-unloaded files and prove a read external package does not merge components. Retained V2-E02 does not execute partitionObservation."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "family": "ordinary-call-endpoints",
+      "evidence": [
+        {
+          "role": "review",
+          "gitDirRelativePath": "semctx-evidence/pending-after-4f6bef57/r0-property-review/ordinary-call-endpoints",
+          "sha256": "9613c1b385f9ca140b7a6248b7107a16f80f973a88d8aa3891256d458d9924b7"
+        },
+        {
+          "role": "macOS ARM64 raw campaign report",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/macos/macos-fresh/t00-original-campaign/evidence/report.json",
+          "sha256": "0c4429b2649834d211cb92f32995e1a39e4e5a75850cb89ce3582ec011f60461"
+        },
+        {
+          "role": "Debian 12 ARM64 raw campaign report",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/linux/report.json",
+          "sha256": "021e73d899bb9fd8005d2aa0ec50969a0a30bc9a8b79c3093bb905b85c1e82b1"
+        }
+      ],
+      "obligations": [
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-ts-symbols-ts-retainedfunctionownercoordinate-e0eefa272f",
+          "frozenUnitIds": [
+            "V2-C01-constructor-body-owner-missing-invocation::base",
+            "V2-E05-anonymous-default-nested-owner::base"
+          ],
+          "properties": [
+            {
+              "canonical": "owning consumer observable rule(s) in canonical family/call-path contract",
+              "reviewState": "GAP",
+              "observation": "V2-E05 and V2-C01 distinguish extraction and construction diagnostics. Neither fixture reaches inlineOwned with an inline callback. Adjacent P23 binds top-level main ownership with graph removal. Nested default ownership and a wrong-owner control remain unobserved."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-ts-symbols-ts-unwrapstaticexpression-5c6cae09a3",
+          "frozenUnitIds": [
+            "P06-parenthesized-call::base"
+          ],
+          "properties": [
+            {
+              "canonical": "parentheses retain actual helper",
+              "reviewState": "Observed bounded",
+              "observation": "P06 requires exactly caller-to-helper for (helper)() in raw extraction. Omission, wrong owner or target, and duplication fail. Adjacent N06 checks a separate diagnostic."
+            },
+            {
+              "canonical": "as-expression retained versus legacy absence",
+              "reviewState": "GAP",
+              "observation": "No associated execution checks the retained versus no-snapshot cast contrast. T00-DEVREF-8b4221459c56 names an existing same-bytes test. P21 checks callback diagnostics only."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "family": "ordinary-symbol-extraction",
+      "evidence": [
+        {
+          "role": "review",
+          "gitDirRelativePath": "semctx-evidence/pending-after-4f6bef57/r0-property-review/ordinary-symbol-extraction/review.md",
+          "sha256": "11c6334cc31a8033d90230317d00804dd7b3158306d3a9f2b976f610ae339dc1"
+        },
+        {
+          "role": "macOS ARM64 raw campaign report",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/macos/macos-fresh/t00-original-campaign/evidence/report.json",
+          "sha256": "0c4429b2649834d211cb92f32995e1a39e4e5a75850cb89ce3582ec011f60461"
+        },
+        {
+          "role": "Debian 12 ARM64 raw campaign report",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/linux/report.json",
+          "sha256": "021e73d899bb9fd8005d2aa0ec50969a0a30bc9a8b79c3093bb905b85c1e82b1"
+        }
+      ],
+      "obligations": [
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-ts-symbols-ts-enclosingscopeof-6b95a75b4c",
+          "frozenUnitIds": [
+            "V2-C02-method-scopes-keep-distinct-locals::base",
+            "V2-E05-anonymous-default-nested-owner::base"
+          ],
+          "properties": [
+            {
+              "canonical": "symbol scopes Service.read / Service.write",
+              "reviewState": "Observed bounded",
+              "observation": "V2-C02 requires distinct Service.read.leaf and Service.write.leaf scopes and call targets. Merging scopes or adding method symbol rows fails."
+            },
+            {
+              "canonical": "default.nested owner coordinate",
+              "reviewState": "Observed bounded",
+              "observation": "V2-E05 requires the default name, nested scope and matching caller coordinates. Interface ownership is outside the case."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-ts-symbols-ts-isexported-6a0b5012eb",
+          "frozenUnitIds": [
+            "P04-small-complete-symbol-set::base"
+          ],
+          "properties": [
+            {
+              "canonical": "symbols exported true",
+              "reviewState": "Observed bounded",
+              "observation": "P04 requires exported=true on leaf, Shape and Flag. An omitted or inverted flag fails."
+            },
+            {
+              "canonical": "legacy clause export remains false",
+              "reviewState": "GAP",
+              "observation": "N05 requires helper exported=false for a legacy export clause on both hosts. It is an adjacent control outside the allocated units."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-ts-symbols-ts-leadingjsdoc-58ef0bf980",
+          "frozenUnitIds": [
+            "P04-small-complete-symbol-set::base"
+          ],
+          "properties": [
+            {
+              "canonical": "leaf.jsdoc exact Public leaf block",
+              "reviewState": "Observed bounded",
+              "observation": "P04 requires the exact leaf JSDoc text and key absence on Shape and Flag. Competing JSDoc blocks and ordinary comments are outside the case."
+            },
+            {
+              "canonical": "JSDOC_IMPORT reason absent only",
+              "reviewState": "GAP",
+              "observation": "P18 excludes JAVASCRIPT_JSDOC_IMPORT_UNSUPPORTED through javascript-diagnostics, a different consumer from leadingJsDoc."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-ts-symbols-ts-lineof-7aabac826f",
+          "frozenUnitIds": [
+            "P04-small-complete-symbol-set::base"
+          ],
+          "properties": [
+            {
+              "canonical": "symbol start/end lines 2,3,4",
+              "reviewState": "Partial support with GAP",
+              "observation": "P04 requires exact single-line bounds 2/2, 3/3 and 4/4. It accepts a copier of startLine into endLine. Public multiline controls PATHE-01, YOCTO-01 and P04b pass outside allocation."
+            },
+            {
+              "canonical": "outline statement 1..4 only, separate lineOf consumer",
+              "reviewState": "GAP",
+              "observation": "OL-C16 checks the class outline range 1..4 through a distinct producer. Its source-neighbor association gives no coverage of raw symbol lines."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-ts-symbols-ts-scopenameof-e9f52469d8",
+          "frozenUnitIds": [
+            "V2-C02-method-scopes-keep-distinct-locals::base",
+            "V2-E05-anonymous-default-nested-owner::base"
+          ],
+          "properties": [
+            {
+              "canonical": "default declaration and nested scopes",
+              "reviewState": "Observed bounded",
+              "observation": "V2-E05 requires the anonymous default name, nested scope and both call coordinates. A missing default mapping or flattened scope fails."
+            },
+            {
+              "canonical": "method-contained scopes",
+              "reviewState": "Observed bounded",
+              "observation": "V2-C02 distinguishes both method scopes with homonymous leaves and scoped targets. Namespace and variable ownership are outside the case."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "family": "jsdoc-and-default-eligibility",
+      "evidence": [
+        {
+          "role": "review",
+          "gitDirRelativePath": "semctx-evidence/pending-after-4f6bef57/r0-property-review/jsdoc-and-default-eligibility/review.md",
+          "sha256": "045e39b560a9fe6c38db2fbc7f4e944bc1ba33ce52b1a45965c94ca7d4b5ede8"
+        },
+        {
+          "role": "macOS ARM64 raw campaign report",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/macos/macos-fresh/t00-original-campaign/evidence/report.json",
+          "sha256": "0c4429b2649834d211cb92f32995e1a39e4e5a75850cb89ce3582ec011f60461"
+        },
+        {
+          "role": "Debian 12 ARM64 raw campaign report",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/linux/report.json",
+          "sha256": "021e73d899bb9fd8005d2aa0ec50969a0a30bc9a8b79c3093bb905b85c1e82b1"
+        }
+      ],
+      "obligations": [
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-javascript-diagnostics-ts-hassemanticjsdocimport-3072815d34",
+          "frozenUnitIds": [
+            "N18-semantic-jsdoc-import::base",
+            "P18-jsdoc-prose-is-not-import::base"
+          ],
+          "properties": [
+            {
+              "canonical": "semantic JS import type/typedef/import tag versus prose/TS documentation",
+              "reviewState": "Partial support with GAP",
+              "observation": "N18 and P18 require presence for JS @type import and absence for JS prose in javascriptObservation. Executed @typedef, @import and TS controls are missing."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-javascript-diagnostics-ts-hassemanticjsdocimport-visit-249931dfd0",
+          "frozenUnitIds": [
+            "N18-semantic-jsdoc-import::base",
+            "P18-jsdoc-prose-is-not-import::base"
+          ],
+          "properties": [
+            {
+              "canonical": "semantic JS import type/typedef/import tag versus prose/TS documentation",
+              "reviewState": "Partial support with GAP",
+              "observation": "N18 requires visiting under the declaration and P18 excludes prose. Other tags and the TS exclusion remain unobserved."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-javascript-diagnostics-ts-hassemanticjsdocimport-visitdoc-82df49928d",
+          "frozenUnitIds": [
+            "N18-semantic-jsdoc-import::base",
+            "P18-jsdoc-prose-is-not-import::base"
+          ],
+          "properties": [
+            {
+              "canonical": "semantic JS import type/typedef/import tag versus prose/TS documentation",
+              "reviewState": "Partial support with GAP",
+              "observation": "N18 requires JSDoc child traversal and P18 excludes prose. Dropping JSDocImportTag can still pass. The @typedef and TS controls are also missing."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-javascript-diagnostics-ts-hasunsupporteddefaultexpression-9f5389335c",
+          "frozenUnitIds": [
+            "PUBLIC-PATHE-03-original-index-qualified-refusal::base",
+            "V2-E05-anonymous-default-nested-owner::base"
+          ],
+          "properties": [
+            {
+              "canonical": "default export assignment versus declaration",
+              "reviewState": "Partial support with GAP",
+              "observation": "PATHE-03 requires SOURCE_DEFAULT_EXPRESSION_UNSUPPORTED independently of the Proxy reason. V2-E05 excludes it for an anonymous declaration in another language and mode. Named declarations and a same-language, same-mode pair remain unobserved."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-javascript-diagnostics-ts-hasunsupporteddefaultexpression-cal-91d884d1da",
+          "frozenUnitIds": [
+            "PUBLIC-PATHE-03-original-index-qualified-refusal::base",
+            "V2-E05-anonymous-default-nested-owner::base"
+          ],
+          "properties": [
+            {
+              "canonical": "default export assignment versus declaration",
+              "reviewState": "Partial support with GAP",
+              "observation": "PATHE-03 detects the assignment after earlier statements. The distinct V2-E05 reason check excludes it for an anonymous declaration. isExportEquals and controlled declaration naming remain uncovered."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-javascript-diagnostics-ts-inspectunmodeledinvocations-visit-2110525dff",
+          "frozenUnitIds": [
+            "N06-conditional-callee::base",
+            "P06-parenthesized-call::base",
+            "QCALL-01-TS-dynamic-callee-versus-named::variant-01",
+            "QCALL-01-TS-dynamic-callee-versus-named::variant-02",
+            "QCALL-02-tagged-template-versus-ordinary-call::variant-01",
+            "QCALL-02-tagged-template-versus-ordinary-call::variant-02"
+          ],
+          "properties": [
+            {
+              "canonical": "TS dynamic versus named callee and tagged template versus call",
+              "reviewState": "Observed bounded",
+              "observation": "QCALL-01 pairs a conditional and a parenthesized named callee. QCALL-02 pairs a tagged template and tag(1). The same retainedWithSource component requires presence and absence of the respective SOURCE reasons. Other callee forms and exact reason inventory are outside these checks."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "family": "jsx-and-generated-runtime",
+      "evidence": [
+        {
+          "role": "review",
+          "gitDirRelativePath": "semctx-evidence/pending-after-4f6bef57/r0-property-review/jsx-and-generated-runtime",
+          "sha256": "16b7fecac4825dcf95fba146d4d409c9438bcf24dc5ddcf82052f5598cfcdaea"
+        },
+        {
+          "role": "macOS ARM64 raw campaign report",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/macos/macos-fresh/t00-original-campaign/evidence/report.json",
+          "sha256": "0c4429b2649834d211cb92f32995e1a39e4e5a75850cb89ce3582ec011f60461"
+        },
+        {
+          "role": "Debian 12 ARM64 raw campaign report",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/linux/report.json",
+          "sha256": "021e73d899bb9fd8005d2aa0ec50969a0a30bc9a8b79c3093bb905b85c1e82b1"
+        }
+      ],
+      "obligations": [
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-javascript-diagnostics-ts-inspectimportedruntimehelpers-28fdd45ef7",
+          "frozenUnitIds": [
+            "V2-J04-importhelpers-disabled-early-return::base",
+            "V2-J05-importhelpers-inherited-selected-options::base"
+          ],
+          "properties": [
+            {
+              "canonical": "owning consumer observable rule(s) in canonical family/call-path contract",
+              "reviewState": "Observed bounded",
+              "observation": "J04 disables importHelpers and reports unrequested emission. J05 consumes both configs and reports SOURCE_CONFIGURATION_HELPERS_UNSUPPORTED with inherited importHelpers. Adjacent P17c emits at ES2022 without an unscoped helper or a tslib import."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-javascript-diagnostics-ts-inspectimportedruntimehelpers-callb-f5054798c5",
+          "frozenUnitIds": [
+            "V2-J04-importhelpers-disabled-early-return::base",
+            "V2-J05-importhelpers-inherited-selected-options::base"
+          ],
+          "properties": [
+            {
+              "canonical": "owning consumer observable rule(s) in canonical family/call-path contract",
+              "reviewState": "Observed bounded",
+              "observation": "J05 stdout exposes typescript:awaiter, source-file helper visibility and import. J04 has no emission and adjacent P17c emits without a helper. Associated assertions check only the reason and completion."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-javascript-diagnostics-ts-inspectimportedruntimehelpers-callb-547b133b32",
+          "frozenUnitIds": [
+            "V2-J04-importhelpers-disabled-early-return::base",
+            "V2-J05-importhelpers-inherited-selected-options::base"
+          ],
+          "properties": [
+            {
+              "canonical": "owning consumer observable rule(s) in canonical family/call-path contract",
+              "reviewState": "Partial support with GAP",
+              "observation": "J05 imports __awaiter from tslib and adjacent P17c has no helper or import. This pair varies both operands together. Independent helper-only and import-only controls and isolation from the Rust ES5 compatibility path remain missing."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-javascript-diagnostics-ts-inspectjsxruntimeboundary-c6b77f683f",
+          "frozenUnitIds": [
+            "V2-J01-automatic-pragma-over-preserve::base",
+            "V2-J01-classic-pragma-over-react-jsx::base",
+            "V2-J01-import-source-over-preserve::base",
+            "V2-J01-last-automatic-pragma::base",
+            "V2-J01-react-jsx-without-jsx::base",
+            "V2-J02-classic-fragment-selected-factories::base",
+            "V2-J03-retained-jsx-source-reason-prefix::base"
+          ],
+          "properties": [
+            {
+              "canonical": "owning consumer observable rule(s) in canonical family/call-path contract",
+              "reviewState": "Observed bounded",
+              "observation": "J01 contrasts automatic and classic pragmas, jsxImportSource and react-jsx without JSX. J02 observes the classic factory reason and J03 contrasts retained and ordinary routes. Adjacent P17 excludes both reasons under preserve without pragma."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-javascript-diagnostics-ts-inspectjsxruntimeboundary-callback--3eab9541f5",
+          "frozenUnitIds": [
+            "V2-J01-automatic-pragma-over-preserve::base",
+            "V2-J01-classic-pragma-over-react-jsx::base",
+            "V2-J01-import-source-over-preserve::base",
+            "V2-J01-last-automatic-pragma::base",
+            "V2-J01-react-jsx-without-jsx::base",
+            "V2-J02-classic-fragment-selected-factories::base",
+            "V2-J03-retained-jsx-source-reason-prefix::base"
+          ],
+          "properties": [
+            {
+              "canonical": "owning consumer observable rule(s) in canonical family/call-path contract",
+              "reviewState": "Partial support with GAP",
+              "observation": "J02 and J03 stdout expose classic_factory and emitted h calls. Adjacent N17b checks the synthesized call and absence of a source render-to-h edge. A preserve control with handwritten h and the same JSX remains unobserved for precise span attribution."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-javascript-diagnostics-ts-inspectjsxruntimeboundary-visit-26217b99b8",
+          "frozenUnitIds": [
+            "V2-J01-automatic-pragma-over-preserve::base",
+            "V2-J01-classic-pragma-over-react-jsx::base",
+            "V2-J01-import-source-over-preserve::base",
+            "V2-J01-last-automatic-pragma::base",
+            "V2-J01-react-jsx-without-jsx::base",
+            "V2-J02-classic-fragment-selected-factories::base",
+            "V2-J03-retained-jsx-source-reason-prefix::base"
+          ],
+          "properties": [
+            {
+              "canonical": "owning consumer observable rule(s) in canonical family/call-path contract",
+              "reviewState": "Observed bounded",
+              "observation": "J01 distinguishes JSX from TSX without JSX and J02 exercises a nested fragment. Adjacent P17 excludes a rule rejecting all JSX. The complete span inventory is outside the assertion."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "family": "native-bindings",
+      "evidence": [
+        {
+          "role": "review of first six obligations",
+          "gitDirRelativePath": "semctx-evidence/pending-after-4f6bef57/r0-property-review/native-bindings-first/review.md",
+          "sha256": "0771f32c923941542792fbd86a64bfcad8de5e2fc4fcea7bdb418fbe816ec5c0"
+        },
+        {
+          "role": "review of last six obligations",
+          "gitDirRelativePath": "semctx-evidence/pending-after-4f6bef57/r0-property-review/native-bindings-last",
+          "sha256": "74408dc382e6704e60a8bbccbce693dc62c51db69d27ce21fa6dc07c7ae25fa3"
+        },
+        {
+          "role": "macOS ARM64 raw campaign report",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/macos/macos-fresh/t00-original-campaign/evidence/report.json",
+          "sha256": "0c4429b2649834d211cb92f32995e1a39e4e5a75850cb89ce3582ec011f60461"
+        },
+        {
+          "role": "Debian 12 ARM64 raw campaign report",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/linux/report.json",
+          "sha256": "021e73d899bb9fd8005d2aa0ec50969a0a30bc9a8b79c3093bb905b85c1e82b1"
+        },
+        {
+          "role": "macOS frozen replay recipes",
+          "gitDirRelativePath": "semctx-evidence/public-f57bab9d/macos/macos-fresh/t00-campaign-recipes/replay-recipes.json",
+          "sha256": "d6eb0487e88ada681c7e02dab5110f55f57077fc3c992032d137e3bff6457be8"
+        }
+      ],
+      "obligations": [
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-javascript-diagnostics-ts-inspectnativemodulebindings-645cf79c58",
+          "frozenUnitIds": [
+            "N15-ambient-commonjs-origin::base",
+            "P15-local-commonjs-homonyms::base"
+          ],
+          "properties": [
+            {
+              "canonical": "ambient CommonJS origin vs lexical local shadow",
+              "reviewState": "Observed bounded",
+              "observation": "N15/P15 distinguish ambient require and module.exports from local shadows through the native flag and JS reason. The fixture varies both ambient origins together."
+            },
+            {
+              "canonical": "type-only erased imports and typeof references remain inert",
+              "reviewState": "GAP",
+              "observation": "N15/P15 contain no erased imports or type-only uses. T00-DEVREF-492ac13460ee requires both the false flag and empty member list. No corresponding f57 observation."
+            },
+            {
+              "canonical": "used unknown module/process member is unmodeled, not mislabeled CommonJS",
+              "reviewState": "GAP",
+              "observation": "N15 has unmodeledMembers=[exports] with the CommonJS flag true. No allocated check requires the unknown-member diagnostic and false CommonJS flag together. T00-DEVREF-62c370f755d2 is historical."
+            },
+            {
+              "canonical": "import.meta.require is actual native factory despite callable-member helper exception",
+              "reviewState": "GAP",
+              "observation": "Adjacent V3-SDK-13-05 stdout has native flag true and no unknown members. -01/-03 show false for import.meta.invoke. The -05 recipe asserts only the semantic callable-reason exclusion, leaving the native factory contrast unbound."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-javascript-diagnostics-ts-inspectnativemodulebindings-callbac-6ebe0ed018",
+          "frozenUnitIds": [
+            "N15-ambient-commonjs-origin::base",
+            "P15-local-commonjs-homonyms::base"
+          ],
+          "properties": [
+            {
+              "canonical": "ambient CommonJS origin vs lexical local shadow",
+              "reviewState": "GAP",
+              "observation": "The paired outputs do not distinguish reuse of the retained source AST, equivalent reparsing or rejection of another path by host.getSourceFile."
+            },
+            {
+              "canonical": "type-only erased imports and typeof references remain inert",
+              "reviewState": "GAP",
+              "observation": "N15/P15 contain no erased imports or type-only uses. T00-DEVREF-492ac13460ee requires both the false flag and empty member list. No corresponding f57 observation."
+            },
+            {
+              "canonical": "used unknown module/process member is unmodeled, not mislabeled CommonJS",
+              "reviewState": "GAP",
+              "observation": "N15 has unmodeledMembers=[exports] with the CommonJS flag true. No allocated check requires the unknown-member diagnostic and false CommonJS flag together. T00-DEVREF-62c370f755d2 is historical."
+            },
+            {
+              "canonical": "import.meta.require is actual native factory despite callable-member helper exception",
+              "reviewState": "GAP",
+              "observation": "Adjacent V3-SDK-13-05 stdout has native flag true and no unknown members. -01/-03 show false for import.meta.invoke. The -05 recipe asserts only the semantic callable-reason exclusion, leaving the native factory contrast unbound."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-javascript-diagnostics-ts-inspectnativemodulebindings-callbac-3b73886143",
+          "frozenUnitIds": [
+            "N15-ambient-commonjs-origin::base",
+            "P15-local-commonjs-homonyms::base"
+          ],
+          "properties": [
+            {
+              "canonical": "ambient CommonJS origin vs lexical local shadow",
+              "reviewState": "GAP",
+              "observation": "Neither case loads a dependency or distinguishes host.fileExists on the retained path from an absent path or ambient I/O."
+            },
+            {
+              "canonical": "type-only erased imports and typeof references remain inert",
+              "reviewState": "GAP",
+              "observation": "N15/P15 contain no erased imports or type-only uses. T00-DEVREF-492ac13460ee requires both the false flag and empty member list. No corresponding f57 observation."
+            },
+            {
+              "canonical": "used unknown module/process member is unmodeled, not mislabeled CommonJS",
+              "reviewState": "GAP",
+              "observation": "N15 has unmodeledMembers=[exports] with the CommonJS flag true. No allocated check requires the unknown-member diagnostic and false CommonJS flag together. T00-DEVREF-62c370f755d2 is historical."
+            },
+            {
+              "canonical": "import.meta.require is actual native factory despite callable-member helper exception",
+              "reviewState": "GAP",
+              "observation": "Adjacent V3-SDK-13-05 stdout has native flag true and no unknown members. -01/-03 show false for import.meta.invoke. The -05 recipe asserts only the semantic callable-reason exclusion, leaving the native factory contrast unbound."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-javascript-diagnostics-ts-inspectnativemodulebindings-callbac-ad44cc8120",
+          "frozenUnitIds": [
+            "N15-ambient-commonjs-origin::base",
+            "P15-local-commonjs-homonyms::base"
+          ],
+          "properties": [
+            {
+              "canonical": "ambient CommonJS origin vs lexical local shadow",
+              "reviewState": "GAP",
+              "observation": "Neither case distinguishes source.text, a foreign path or disk fallback in host.readFile."
+            },
+            {
+              "canonical": "type-only erased imports and typeof references remain inert",
+              "reviewState": "GAP",
+              "observation": "N15/P15 contain no erased imports or type-only uses. T00-DEVREF-492ac13460ee requires both the false flag and empty member list. No corresponding f57 observation."
+            },
+            {
+              "canonical": "used unknown module/process member is unmodeled, not mislabeled CommonJS",
+              "reviewState": "GAP",
+              "observation": "N15 has unmodeledMembers=[exports] with the CommonJS flag true. No allocated check requires the unknown-member diagnostic and false CommonJS flag together. T00-DEVREF-62c370f755d2 is historical."
+            },
+            {
+              "canonical": "import.meta.require is actual native factory despite callable-member helper exception",
+              "reviewState": "GAP",
+              "observation": "Adjacent V3-SDK-13-05 stdout has native flag true and no unknown members. -01/-03 show false for import.meta.invoke. The -05 recipe asserts only the semantic callable-reason exclusion, leaving the native factory contrast unbound."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-javascript-diagnostics-ts-inspectnativemodulebindings-findmod-83aa82d20e",
+          "frozenUnitIds": [
+            "N15-ambient-commonjs-origin::base",
+            "P15-local-commonjs-homonyms::base"
+          ],
+          "properties": [
+            {
+              "canonical": "ambient CommonJS origin vs lexical local shadow",
+              "reviewState": "Partial support with GAP",
+              "observation": "N15 requires reaching analysis for module/require. An always-analyze prefilter passes. Inputs without a trigger and alternate triggers such as native import, import.meta and getBuiltinModule remain unbound."
+            },
+            {
+              "canonical": "type-only erased imports and typeof references remain inert",
+              "reviewState": "GAP",
+              "observation": "N15/P15 contain no erased imports or type-only uses. T00-DEVREF-492ac13460ee requires both the false flag and empty member list. No corresponding f57 observation."
+            },
+            {
+              "canonical": "used unknown module/process member is unmodeled, not mislabeled CommonJS",
+              "reviewState": "GAP",
+              "observation": "N15 has unmodeledMembers=[exports] with the CommonJS flag true. No allocated check requires the unknown-member diagnostic and false CommonJS flag together. T00-DEVREF-62c370f755d2 is historical."
+            },
+            {
+              "canonical": "import.meta.require is actual native factory despite callable-member helper exception",
+              "reviewState": "GAP",
+              "observation": "Adjacent V3-SDK-13-05 stdout has native flag true and no unknown members. -01/-03 show false for import.meta.invoke. The -05 recipe asserts only the semantic callable-reason exclusion, leaving the native factory contrast unbound."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-javascript-diagnostics-ts-inspectnativemodulebindings-isimpor-add2ce4bd3",
+          "frozenUnitIds": [
+            "N15-ambient-commonjs-origin::base",
+            "P15-local-commonjs-homonyms::base"
+          ],
+          "properties": [
+            {
+              "canonical": "ambient CommonJS origin vs lexical local shadow",
+              "reviewState": "GAP",
+              "observation": "Neither case uses import.meta. A constant-false isImportMeta passes this pair."
+            },
+            {
+              "canonical": "type-only erased imports and typeof references remain inert",
+              "reviewState": "GAP",
+              "observation": "N15/P15 contain no erased imports or type-only uses. T00-DEVREF-492ac13460ee requires both the false flag and empty member list. No corresponding f57 observation."
+            },
+            {
+              "canonical": "used unknown module/process member is unmodeled, not mislabeled CommonJS",
+              "reviewState": "GAP",
+              "observation": "N15 has unmodeledMembers=[exports] with the CommonJS flag true. No allocated check requires the unknown-member diagnostic and false CommonJS flag together. T00-DEVREF-62c370f755d2 is historical."
+            },
+            {
+              "canonical": "import.meta.require is actual native factory despite callable-member helper exception",
+              "reviewState": "GAP",
+              "observation": "Adjacent V3-SDK-13-05 stdout has native flag true and no unknown members. -01/-03 show false for import.meta.invoke. The -05 recipe asserts only the semantic callable-reason exclusion, leaving the native factory contrast unbound. The semantic callable check belongs to another consumer."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-javascript-diagnostics-ts-inspectnativemodulebindings-isnodem-9dd41ca935",
+          "frozenUnitIds": [
+            "N15-ambient-commonjs-origin::base",
+            "P15-local-commonjs-homonyms::base"
+          ],
+          "properties": [
+            {
+              "canonical": "ambient CommonJS origin vs lexical local shadow",
+              "reviewState": "GAP",
+              "observation": "The pair does not import or export a Node module and does not isolate native versus local module identity."
+            },
+            {
+              "canonical": "type-only erased imports and typeof references remain inert",
+              "reviewState": "GAP",
+              "observation": "N15/P15 contain no erased imports or type-only uses. T00-DEVREF-492ac13460ee requires both the false flag and empty member list. No corresponding f57 observation."
+            },
+            {
+              "canonical": "used unknown module/process member is unmodeled, not mislabeled CommonJS",
+              "reviewState": "GAP",
+              "observation": "N15 has unmodeledMembers=[exports] with the CommonJS flag true. No allocated check requires the unknown-member diagnostic and false CommonJS flag together. T00-DEVREF-62c370f755d2 is historical."
+            },
+            {
+              "canonical": "import.meta.require is actual native factory despite callable-member helper exception",
+              "reviewState": "GAP",
+              "observation": "This path does not require isNodeModule. The adjacent V3 semantic check gives no native module classification coverage."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-javascript-diagnostics-ts-inspectnativemodulebindings-isnodep-4506acf9a2",
+          "frozenUnitIds": [
+            "N15-ambient-commonjs-origin::base",
+            "P15-local-commonjs-homonyms::base"
+          ],
+          "properties": [
+            {
+              "canonical": "ambient CommonJS origin vs lexical local shadow",
+              "reviewState": "GAP",
+              "observation": "Neither fixture uses process or distinguishes the native module from a same-shaped local alias."
+            },
+            {
+              "canonical": "type-only erased imports and typeof references remain inert",
+              "reviewState": "GAP",
+              "observation": "N15/P15 contain no erased imports or type-only uses. T00-DEVREF-492ac13460ee requires both the false flag and empty member list. No corresponding f57 observation."
+            },
+            {
+              "canonical": "used unknown module/process member is unmodeled, not mislabeled CommonJS",
+              "reviewState": "GAP",
+              "observation": "N15 has unmodeledMembers=[exports] with the CommonJS flag true. No allocated check requires the unknown-member diagnostic and false CommonJS flag together. T00-DEVREF-62c370f755d2 is historical."
+            },
+            {
+              "canonical": "import.meta.require is actual native factory despite callable-member helper exception",
+              "reviewState": "GAP",
+              "observation": "This path does not require isNodeProcess. The adjacent V3 semantic check gives no process classification coverage."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-javascript-diagnostics-ts-inspectnativemodulebindings-origin-b145b21705",
+          "frozenUnitIds": [
+            "N15-ambient-commonjs-origin::base",
+            "P15-local-commonjs-homonyms::base"
+          ],
+          "properties": [
+            {
+              "canonical": "ambient CommonJS origin vs lexical local shadow",
+              "reviewState": "Observed bounded",
+              "observation": "N15/P15 distinguish ambient require and module.exports from local shadows through the native flag and JS reason. The fixture varies both ambient origins together."
+            },
+            {
+              "canonical": "type-only erased imports and typeof references remain inert",
+              "reviewState": "GAP",
+              "observation": "N15/P15 contain no erased imports or type-only uses. T00-DEVREF-492ac13460ee requires both the false flag and empty member list. No corresponding f57 observation."
+            },
+            {
+              "canonical": "used unknown module/process member is unmodeled, not mislabeled CommonJS",
+              "reviewState": "GAP",
+              "observation": "N15 has unmodeledMembers=[exports] with the CommonJS flag true. No allocated check requires the unknown-member diagnostic and false CommonJS flag together. T00-DEVREF-62c370f755d2 is historical."
+            },
+            {
+              "canonical": "import.meta.require is actual native factory despite callable-member helper exception",
+              "reviewState": "GAP",
+              "observation": "Adjacent V3-SDK-13-05 stdout has native flag true and no unknown members. -01/-03 show false for import.meta.invoke. The -05 recipe asserts only the semantic callable-reason exclusion, leaving the native factory contrast unbound."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-javascript-diagnostics-ts-inspectnativemodulebindings-safenam-90aa1bb9ef",
+          "frozenUnitIds": [
+            "N15-ambient-commonjs-origin::base",
+            "P15-local-commonjs-homonyms::base"
+          ],
+          "properties": [
+            {
+              "canonical": "ambient CommonJS origin vs lexical local shadow",
+              "reviewState": "GAP",
+              "observation": "The ambient factory and module recognition can already fix the flag. Same-input safe namespace access versus escape is missing."
+            },
+            {
+              "canonical": "type-only erased imports and typeof references remain inert",
+              "reviewState": "GAP",
+              "observation": "N15/P15 contain no erased imports or type-only uses. T00-DEVREF-492ac13460ee requires both the false flag and empty member list. No corresponding f57 observation."
+            },
+            {
+              "canonical": "used unknown module/process member is unmodeled, not mislabeled CommonJS",
+              "reviewState": "GAP",
+              "observation": "N15 has unmodeledMembers=[exports] with the CommonJS flag true. No allocated check requires the unknown-member diagnostic and false CommonJS flag together. T00-DEVREF-62c370f755d2 is historical."
+            },
+            {
+              "canonical": "import.meta.require is actual native factory despite callable-member helper exception",
+              "reviewState": "GAP",
+              "observation": "Recognizing the module-meta factory alone fixes the flag. The adjacent V3 comparison does not isolate safeNamespaceUse."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-javascript-diagnostics-ts-inspectnativemodulebindings-staticn-753e90361a",
+          "frozenUnitIds": [
+            "N15-ambient-commonjs-origin::base",
+            "P15-local-commonjs-homonyms::base"
+          ],
+          "properties": [
+            {
+              "canonical": "ambient CommonJS origin vs lexical local shadow",
+              "reviewState": "GAP",
+              "observation": "The pair uses dotted access and no relevant import/destructuring. Static names versus computed names remain unobserved."
+            },
+            {
+              "canonical": "type-only erased imports and typeof references remain inert",
+              "reviewState": "GAP",
+              "observation": "N15/P15 contain no erased imports or type-only uses. T00-DEVREF-492ac13460ee requires both the false flag and empty member list. No corresponding f57 observation."
+            },
+            {
+              "canonical": "used unknown module/process member is unmodeled, not mislabeled CommonJS",
+              "reviewState": "GAP",
+              "observation": "N15 has unmodeledMembers=[exports] with the CommonJS flag true. No allocated check requires the unknown-member diagnostic and false CommonJS flag together. T00-DEVREF-62c370f755d2 is historical."
+            },
+            {
+              "canonical": "import.meta.require is actual native factory despite callable-member helper exception",
+              "reviewState": "GAP",
+              "observation": "Dotted access reads the name directly. The historical destructuring case would isolate staticName."
+            }
+          ]
+        },
+        {
+          "obligationId": "T00-OBL-packages-ts-analyzer-src-javascript-diagnostics-ts-inspectnativemodulebindings-visit-0f8432408d",
+          "frozenUnitIds": [
+            "N15-ambient-commonjs-origin::base",
+            "P15-local-commonjs-homonyms::base"
+          ],
+          "properties": [
+            {
+              "canonical": "ambient CommonJS origin vs lexical local shadow",
+              "reviewState": "Observed bounded",
+              "observation": "N15/P15 distinguish ambient require and module.exports from local shadows through the native flag and JS reason. The fixture varies both ambient origins together. A traversal that never visits the uses fails N15."
+            },
+            {
+              "canonical": "type-only erased imports and typeof references remain inert",
+              "reviewState": "GAP",
+              "observation": "N15/P15 contain no erased imports or type-only uses. T00-DEVREF-492ac13460ee requires both the false flag and empty member list. No corresponding f57 observation."
+            },
+            {
+              "canonical": "used unknown module/process member is unmodeled, not mislabeled CommonJS",
+              "reviewState": "GAP",
+              "observation": "N15 has unmodeledMembers=[exports] with the CommonJS flag true. No allocated check requires the unknown-member diagnostic and false CommonJS flag together. T00-DEVREF-62c370f755d2 is historical."
+            },
+            {
+              "canonical": "import.meta.require is actual native factory despite callable-member helper exception",
+              "reviewState": "GAP",
+              "observation": "Adjacent V3-SDK-13-05 stdout has native flag true and no unknown members. -01/-03 show false for import.meta.invoke. The -05 recipe asserts only the semantic callable-reason exclusion, leaving the native factory contrast unbound."
             }
           ]
         }
