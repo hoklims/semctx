@@ -2,9 +2,9 @@ import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import assert from "node:assert/strict";
 import { Database } from "bun:sqlite";
-import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 const [era, scenario, surface] = process.argv.slice(2);
 const binary = process.env.SEMCTX_CONTROL_ARCHITECTURE_NATIVE;
@@ -18,6 +18,7 @@ const cli = join(import.meta.dir, "../../../apps/cli/src/index.ts");
 const database = join(directory, ".semctx/semctx.db");
 const tool = "semctx_control_compare_architecture";
 const cliMode = surface === "cli";
+const windows = process.platform === "win32";
 const gitConfig = join(scratch, "gitconfig");
 const env = cliMode ? Object.fromEntries(Object.entries(process.env)
   .filter(([name]) => !/^(?:GIT$|GIT_|GCM_|NO_COLOR$|FORCE_COLOR$)/iu.test(name))) : process.env;
@@ -56,6 +57,10 @@ try {
   writeFileSync(join(directory, "schema.sql"), "CREATE TABLE account (id integer);\nCREATE TABLE payment (account_id integer REFERENCES account(id));\n");
   writeFileSync(join(directory, ".gitignore"), ".semctx/\n");
   run(git, "init", "-q");
+  if (cliMode) {
+    run(git, "config", "core.autocrlf", "false");
+    run(git, "config", "core.excludesFile", gitConfig);
+  }
   run(git, "add", "-f", ".gitignore", "schema.sql");
   run(git, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-qm", "schema");
   if (scenario !== "uninitialized") {
@@ -104,20 +109,39 @@ try {
     writeFileSync(join(directory, empty), " \n");
     writeFileSync(join(directory, incomplete), "{");
     const unsupportedSchema = `${directoryTarget}/unadmitted.json`;
-    const linked = `${directoryTarget}/linked.json`;
     writeFileSync(join(directory, unsupportedSchema), "{}");
-    symlinkSync("target.json", join(directory, linked));
-    const gitOnly = join(scratch, "git-only");
-    mkdirSync(gitOnly);
-    symlinkSync(realpathSync.native(git), join(gitOnly, "git"));
-    assert.deepEqual(readdirSync(gitOnly), ["git"]);
+    const refusedPaths = [unsupportedSchema, "../outside.json", `${directoryTarget}/absent/target.json`];
+    const gitOnly = windows ? dirname(git) : join(scratch, "git-only");
+    const outsideTarget = join(scratch, "outside-target");
+    if (windows) {
+      const linkedDirectory = join(directoryTarget, "linked");
+      const linked = join(linkedDirectory, "target.json");
+      const hardlinked = join(directoryTarget, "hardlink.json");
+      const hardlinkSource = join(directoryTarget, "hardlink-source.json");
+      writeFileSync(join(directory, hardlinkSource), JSON.stringify(target));
+      linkSync(join(directory, hardlinkSource), join(directory, hardlinked));
+      mkdirSync(outsideTarget);
+      writeFileSync(join(outsideTarget, "target.json"), JSON.stringify(target));
+      symlinkSync(outsideTarget, join(directory, linkedDirectory), "junction");
+      refusedPaths.push(linked, hardlinked);
+    } else {
+      const linked = `${directoryTarget}/linked.json`;
+      symlinkSync("target.json", join(directory, linked));
+      refusedPaths.push(linked);
+      mkdirSync(gitOnly);
+      symlinkSync(realpathSync.native(git), join(gitOnly, "git"));
+      assert.deepEqual(readdirSync(gitOnly), ["git"]);
+    }
     assert.equal(Bun.which("bun", { PATH: gitOnly }), null);
     assert.equal(Bun.which("node", { PATH: gitOnly }), null);
-    const state = () => [snapshot(directory), readFileSync(join(directory, ".git/index")).toString("base64")];
+    const state = () => [snapshot(directory), windows ? snapshot(outsideTarget) : [],
+      readFileSync(join(directory, ".git/index")).toString("base64")];
     const before = state();
+    const originalPath = Object.entries(fixtureEnv).find(([name]) => name.toUpperCase() === "PATH")?.[1];
+    const withoutPath = Object.fromEntries(Object.entries(fixtureEnv).filter(([name]) => name.toUpperCase() !== "PATH"));
     const spawn = (command: string[], flags: string[], childPath: string | undefined) => {
       const child = Bun.spawnSync([...command, ...flags], { cwd: directory, stdout: "pipe", stderr: "pipe",
-        env: { ...fixtureEnv, PATH: childPath }, timeout: 15_000 });
+        env: { ...withoutPath, PATH: childPath }, timeout: 15_000 });
       assert.deepEqual(state(), before);
       return { status: child.exitCode, stdout: child.stdout.toString(), stderr: child.stderr.toString() };
     };
@@ -131,17 +155,17 @@ try {
       [[], 1, "--target is required"],
     ] as const) {
       const flags = ["control", "compare-architecture", ...arguments_];
-      const bun = spawn([process.execPath, cli], flags, process.env.PATH);
+      const bun = spawn([process.execPath, cli], flags, originalPath);
       assert.equal(bun.status, status);
       assert.ok(`${bun.stdout}${bun.stderr}`.includes(explanation));
       assert.deepEqual(spawn([binary], flags, gitOnly), bun);
     }
-    for (const outside of [linked, unsupportedSchema, "../outside.json"]) {
+    for (const outside of refusedPaths) {
       assert.deepEqual(spawn([binary], ["control", "compare-architecture", "--target", outside], gitOnly), {
         status: 2, stdout: "", stderr: "semctx: command or repository outside native preview scope\n",
       });
     }
-    console.log("CLI control compare-architecture matched 7 Bun invocations and kept 3 inputs outside preview");
+    console.log(`CLI control compare-architecture matched 7 Bun invocations and kept ${refusedPaths.length} inputs outside preview`);
   } else {
     const before = snapshot(directory);
     const environment = Object.fromEntries(Object.entries(process.env).filter(

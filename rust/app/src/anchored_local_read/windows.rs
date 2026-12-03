@@ -334,6 +334,125 @@ pub fn read_bounded(
     Ok(bytes)
 }
 
+#[cfg(feature = "windows-control-architecture-preview")]
+pub(crate) struct HeldTarget {
+    capture: Capture,
+    identities: Vec<(u64, [u8; 16])>,
+    snapshot: Option<(u64, i64, i64)>,
+    bytes: Option<Vec<u8>>,
+    cwd: Option<File>,
+    limit: u64,
+}
+
+#[cfg(feature = "windows-control-architecture-preview")]
+impl HeldTarget {
+    pub(crate) fn open(
+        root: &Path,
+        directories: &[&str],
+        name: &str,
+        cwd: Option<&Path>,
+        limit: u64,
+    ) -> Result<Self, Refusal> {
+        use std::{fs::OpenOptions, os::windows::fs::OpenOptionsExt};
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+        };
+        let cwd = cwd
+            .map(|path| {
+                let file = OpenOptions::new()
+                    .read(true)
+                    .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+                    .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+                    .open(path)
+                    .map_err(|_| Refusal::Unavailable)?;
+                require_kind(&file, &Kind::Directory)?;
+                Ok(file)
+            })
+            .transpose()?;
+        let path = RelativeRead::new(root, directories, name)?;
+        let capture = Self::open_target(&path, cwd.as_ref())?;
+        let identities = capture.identities()?;
+        let snapshot = target_snapshot(&capture)?;
+        let bytes = capture.bytes(limit)?;
+        let target = Self {
+            capture,
+            identities,
+            snapshot,
+            bytes,
+            cwd,
+            limit,
+        };
+        target.revalidate(root, directories, name)?;
+        Ok(target)
+    }
+
+    pub(crate) fn bytes(&self) -> Option<&[u8]> {
+        self.bytes.as_deref()
+    }
+
+    pub(crate) fn revalidate(
+        &self,
+        root: &Path,
+        directories: &[&str],
+        name: &str,
+    ) -> Result<(), Refusal> {
+        let path = RelativeRead::new(root, directories, name)?;
+        let after = Self::open_target(&path, self.cwd.as_ref())?;
+        if after.identities()? != self.identities
+            || target_snapshot(&after)? != self.snapshot
+            || after.bytes(self.limit)? != self.bytes
+            || target_snapshot(&after)? != self.snapshot
+            || self.capture.identities()? != self.identities
+            || target_snapshot(&self.capture)? != self.snapshot
+        {
+            return Err(Refusal::Changed);
+        }
+        Ok(())
+    }
+
+    fn open_target(path: &RelativeRead<'_>, cwd: Option<&File>) -> Result<Capture, Refusal> {
+        let capture = Capture::open(path)?;
+        if capture.dirs.len() != 1 + path.root.len() + path.directories.len() {
+            return Err(Refusal::NotOrdinary);
+        }
+        if let Some(cwd) = cwd
+            && identity(cwd, false)? != identity(&capture.dirs[path.root.len()].0, false)?
+        {
+            return Err(Refusal::Changed);
+        }
+        Ok(capture)
+    }
+}
+
+#[cfg(feature = "windows-control-architecture-preview")]
+fn target_snapshot(capture: &Capture) -> Result<Option<(u64, i64, i64)>, Refusal> {
+    use windows_sys::Win32::Storage::FileSystem::{FILE_BASIC_INFO, FileBasicInfo};
+    let Some(file) = &capture.file else {
+        return Ok(None);
+    };
+    let mut basic = FILE_BASIC_INFO::default();
+    if unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileBasicInfo,
+            std::ptr::from_mut(&mut basic).cast(),
+            size_of::<FILE_BASIC_INFO>() as u32,
+        )
+    } == 0
+    {
+        return Err(Refusal::Unavailable);
+    }
+    let metadata = file.metadata().map_err(|_| Refusal::Unavailable)?;
+    if basic.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err(Refusal::Reparse);
+    }
+    Ok(Some((
+        metadata.len(),
+        basic.LastWriteTime,
+        basic.ChangeTime,
+    )))
+}
+
 #[cfg(feature = "windows-support-preview")]
 pub(crate) struct SupportRead {
     root: std::path::PathBuf,
@@ -460,5 +579,56 @@ impl SupportRead {
             }
         }
         workspace.directory("context-packs")
+    }
+}
+
+#[cfg(all(test, feature = "windows-control-architecture-preview"))]
+mod held_target_tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn distinguishes_missing_leaf_from_missing_parent() {
+        let root = tempfile::tempdir().unwrap();
+        assert!(matches!(
+            HeldTarget::open(root.path(), &["targets"], "sample.json", None, 1024),
+            Err(Refusal::NotOrdinary)
+        ));
+        let targets = root.path().join("targets");
+        fs::create_dir(&targets).unwrap();
+        let held = HeldTarget::open(root.path(), &["targets"], "sample.json", None, 1024).unwrap();
+        assert_eq!(held.bytes(), None);
+        held.revalidate(root.path(), &["targets"], "sample.json")
+            .unwrap();
+        fs::write(targets.join("sample.json"), b"{}").unwrap();
+        assert!(matches!(
+            held.revalidate(root.path(), &["targets"], "sample.json"),
+            Err(Refusal::Changed)
+        ));
+    }
+
+    #[test]
+    fn retains_target_identity_and_excludes_other_names_for_same_file() {
+        let root = tempfile::tempdir().unwrap();
+        let first = root.path().join("sample.json");
+        let equal = root.path().join("equal.json");
+        fs::write(&first, b"{}").unwrap();
+        fs::write(&equal, b"{}").unwrap();
+        let held = HeldTarget::open(root.path(), &[], "sample.json", None, 1024).unwrap();
+        assert_eq!(held.bytes(), Some(b"{}".as_slice()));
+        assert!(fs::write(&first, b"[]").is_err());
+        assert!(fs::remove_file(&first).is_err());
+        assert!(matches!(
+            held.revalidate(root.path(), &[], "equal.json"),
+            Err(Refusal::Changed)
+        ));
+        held.revalidate(root.path(), &[], "sample.json").unwrap();
+        drop(held);
+
+        fs::hard_link(&first, root.path().join("alias.json")).unwrap();
+        assert!(matches!(
+            HeldTarget::open(root.path(), &[], "sample.json", None, 1024),
+            Err(Refusal::NotOrdinary)
+        ));
     }
 }

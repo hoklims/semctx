@@ -13,7 +13,10 @@ mod config_migration_cli;
 mod context_artifacts;
 #[cfg(any(unix, windows))]
 mod context_prepare;
-#[cfg(all(unix, feature = "native-only"))]
+#[cfg(all(
+    feature = "native-only",
+    any(unix, all(windows, feature = "windows-control-architecture-preview"))
+))]
 mod control_architecture_cli;
 #[cfg(all(any(unix, windows), feature = "native-only"))]
 mod control_coverage_cli;
@@ -280,7 +283,10 @@ fn main() {
     if let Some(code) = control_coverage_cli::run(&args) {
         process::exit(code);
     }
-    #[cfg(all(unix, feature = "native-only"))]
+    #[cfg(all(
+        feature = "native-only",
+        any(unix, all(windows, feature = "windows-control-architecture-preview"))
+    ))]
     if let Some(code) = control_architecture_cli::run(&args) {
         process::exit(code);
     }

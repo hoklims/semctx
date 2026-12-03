@@ -1,22 +1,31 @@
 use std::ffi::OsString;
+#[cfg(unix)]
 use std::fs::File;
+#[cfg(unix)]
 use std::io::Read;
+#[cfg(unix)]
 use std::os::fd::OwnedFd;
 use std::path::{Component, Path};
 
+#[cfg(unix)]
 use rustix::fs::{AtFlags, FileType, Mode, OFlags, Stat, fstat, openat, statat};
+#[cfg(unix)]
 use rustix::io::Errno;
 use semctx_canonical::canonical_json;
 use semctx_cli_args::parse_args;
 use serde_json::{Value, json};
 
 use crate::{
-    anchored_local_read::{open_nofollow_directory_chain, same_node, same_snapshot},
     cli_readiness_refusal::supported_json_error,
     control_explain_cli::{control_error, refuse},
     mcp_dispatch::control_architecture,
     readiness,
 };
+
+#[cfg(windows)]
+use crate::anchored_local_read::windows::HeldTarget;
+#[cfg(unix)]
+use crate::anchored_local_read::{open_nofollow_directory_chain, same_node, same_snapshot};
 
 const TARGET_LIMIT: u64 = 1024 * 1024;
 
@@ -54,12 +63,40 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     if !readiness::ordinary_path(root) {
         return None;
     }
+    #[cfg(windows)]
+    let cwd = (root == Path::new(".")).then_some(root);
+    #[cfg(windows)]
+    if cwd.is_none() && !root.is_absolute() {
+        return None;
+    }
     let root = std::path::absolute(root).ok()?;
     let path = root.join(target.components().collect::<std::path::PathBuf>());
+    #[cfg(unix)]
     let captured = CapturedTarget::read(&path)?;
+    #[cfg(unix)]
+    let source = captured.contents.as_ref().map(|file| file.source.as_str());
+    #[cfg(unix)]
+    let still_matches = || captured.still_matches(&path);
+    #[cfg(windows)]
+    let directories = target
+        .parent()?
+        .components()
+        .filter_map(|part| match part {
+            Component::Normal(name) => Some(name.to_str()),
+            _ => None,
+        })
+        .collect::<Option<Vec<_>>>()?;
+    #[cfg(windows)]
+    let name = target.file_name()?.to_str()?;
+    #[cfg(windows)]
+    let captured = HeldTarget::open(&root, &directories, name, cwd, TARGET_LIMIT).ok()?;
+    #[cfg(windows)]
+    let source = captured.bytes().map(std::str::from_utf8).transpose().ok()?;
+    #[cfg(windows)]
+    let still_matches = || captured.revalidate(&root, &directories, name).ok();
     let display = path.to_str()?;
-    let Some(contents) = &captured.contents else {
-        captured.still_matches(&path)?;
+    let Some(source) = source else {
+        still_matches()?;
         return Some(control_error(
             "IO_ERROR",
             "target architecture file does not exist",
@@ -67,7 +104,6 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
             1,
         ));
     };
-    let source = &contents.source;
     let target = match serde_json::from_str::<Value>(source) {
         Ok(value) => value,
         Err(_) => {
@@ -75,7 +111,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
                 return None;
             }
             let cause = supported_json_error(source)?;
-            captured.still_matches(&path)?;
+            still_matches()?;
             return Some(refuse(
                 "target architecture file is not valid JSON",
                 Some(&json!({"path":display,"cause":cause})),
@@ -83,7 +119,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
         }
     };
     let report = control_architecture::report(&root, &json!({"target":target}))?;
-    captured.still_matches(&path)?;
+    still_matches()?;
     if args.flag_bool("json") {
         println!("{}", canonical_json(&report).ok()?);
     } else {
@@ -95,17 +131,20 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     Some(0)
 }
 
+#[cfg(unix)]
 struct CapturedTarget {
     directories: Vec<OwnedFd>,
     contents: Option<OrdinaryFile>,
 }
 
+#[cfg(unix)]
 struct OrdinaryFile {
     source: String,
     snapshot: Stat,
     handle: File,
 }
 
+#[cfg(unix)]
 impl CapturedTarget {
     fn read(path: &Path) -> Option<Self> {
         let directories = open_nofollow_directory_chain(path.parent()?).ok()?;
