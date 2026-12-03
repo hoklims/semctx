@@ -6,6 +6,7 @@ import platform
 import queue
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -150,7 +151,7 @@ def rpc(command, cwd, env, messages):
                     raise RuntimeError("Windows RPC stdout remained open after the root process exited")
 
 
-def main():
+def main(*, windows_offline_proxy=None):
     if not __debug__:
         raise RuntimeError("run the installed Codex witness with Python assertions enabled")
     parser = argparse.ArgumentParser()
@@ -261,6 +262,8 @@ def main():
                 "LOCALAPPDATA": str(home / "localappdata"),
                 "TEMP": str(temporary), "TMP": str(temporary), "NoDefaultCurrentDirectoryInExePath": "1",
                 "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "NUL",
+                "GIT_ALLOW_PROTOCOL": "file",
+                "HTTP_PROXY": windows_offline_proxy, "HTTPS_PROXY": windows_offline_proxy,
                 "SEMCTX_FIXTURE_CODEX_API_KEY": "semctx-synthetic-unused-key",
             })
         return result
@@ -286,6 +289,7 @@ def main():
             'check_for_update_on_startup = false\n'
             '[analytics]\nenabled = false\n'
             '[feedback]\nenabled = false\n'
+            '[features]\nrespect_system_proxy = false\n'
             '[otel]\nexporter = "none"\ntrace_exporter = "none"\nmetrics_exporter = "none"\n'
             '[model_providers.semctx_fixture]\nname = "Semctx offline model fixture"\n'
             'base_url = "http://127.0.0.1:1/v1"\nwire_api = "responses"\n'
@@ -476,4 +480,10 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    if os.name == "nt":
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as closed_proxy:
+            closed_proxy.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            closed_proxy.bind(("127.0.0.1", 0))
+            main(windows_offline_proxy=f"http://127.0.0.1:{closed_proxy.getsockname()[1]}")
+    else:
+        main()
