@@ -7,7 +7,7 @@ use semctx_config_projection::{ConfigProjection, ConfigVersion, project_config};
 use serde_json::{Value, json};
 use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
 
-use crate::anchored_local_read::windows::read_bounded;
+use crate::anchored_local_read::windows::read_change_open_input;
 use crate::control_explain_cli::control_error;
 use crate::report_output::{OutputError, OutputIdentity, OutputParent, hold_published};
 
@@ -72,7 +72,7 @@ fn publish_first(root: &Path, name: &str, source: &str) -> Result<(), PreflightE
     let working = OutputParent::open(&working_parent)
         .map_err(|error| unsupported_at("pointer-parent", error))?;
     let read = |directories: &[&str], name, limit| {
-        read_bounded(root, directories, name, limit)
+        read_change_open_input(root, directories, name, limit)
             .map_err(|error| unsupported_at(name, error))
             .ok()
             .flatten()

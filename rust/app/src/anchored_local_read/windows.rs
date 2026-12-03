@@ -25,7 +25,7 @@ use windows_sys::Win32::Storage::FileSystem::{
 use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 use windows_sys::Win32::System::WindowsProgramming::DRIVE_FIXED;
 
-#[cfg(feature = "windows-change-open-admission-witness")]
+#[cfg(feature = "windows-change-open-preview")]
 fn query_drive_link(drive: u16, target: &mut [u16]) -> Result<(), Refusal> {
     use std::os::windows::io::OwnedHandle;
     use windows_sys::Wdk::Storage::FileSystem::{
@@ -134,8 +134,15 @@ enum Kind {
     Regular,
 }
 
+#[derive(Clone, Copy)]
+enum DriveQuery {
+    Win32,
+    #[cfg(feature = "windows-change-open-preview")]
+    DriveLinkOnAccessDenied,
+}
+
 impl Directory {
-    fn from_drive(drive: u8) -> Result<Self, Refusal> {
+    fn from_drive(drive: u8, query: DriveQuery) -> Result<Self, Refusal> {
         if !drive.is_ascii_alphabetic() {
             return Err(Refusal::Component);
         }
@@ -146,19 +153,19 @@ impl Directory {
             == 0
         {
             let code = last_os_code();
-            #[cfg(feature = "windows-change-open-admission-witness")]
-            if code == Some(5)
-                && matches!(
-                    std::env::var("SEMCTX_CHANGE_OPEN_PROOF_TRACE").as_deref(),
-                    Ok("1")
-                )
+            #[cfg(feature = "windows-change-open-preview")]
+            if matches!(query, DriveQuery::DriveLinkOnAccessDenied)
+                && code == Some(windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED)
             {
                 query_drive_link(drive, &mut target)?;
             } else {
                 return Err(unavailable("QueryDosDeviceW", "drive", code));
             }
-            #[cfg(not(feature = "windows-change-open-admission-witness"))]
-            return Err(unavailable("QueryDosDeviceW", "drive", code));
+            #[cfg(not(feature = "windows-change-open-preview"))]
+            {
+                let _ = query;
+                return Err(unavailable("QueryDosDeviceW", "drive", code));
+            }
         }
         let end = target
             .iter()
@@ -300,8 +307,8 @@ struct Capture {
 }
 
 impl Capture {
-    fn open(path: &RelativeRead<'_>) -> Result<Self, Refusal> {
-        let mut dirs = vec![Directory::from_drive(path.drive)?];
+    fn open(path: &RelativeRead<'_>, query: DriveQuery) -> Result<Self, Refusal> {
+        let mut dirs = vec![Directory::from_drive(path.drive, query)?];
         for &name in &path.root {
             let next = dirs
                 .last()
@@ -440,11 +447,37 @@ pub fn read_bounded(
     name: &str,
     limit: u64,
 ) -> Result<Option<Vec<u8>>, Refusal> {
+    read_bounded_with_drive_query(root, directories, name, limit, DriveQuery::Win32)
+}
+
+#[cfg(feature = "windows-change-open-preview")]
+pub(crate) fn read_change_open_input(
+    root: &Path,
+    directories: &[&str],
+    name: &str,
+    limit: u64,
+) -> Result<Option<Vec<u8>>, Refusal> {
+    read_bounded_with_drive_query(
+        root,
+        directories,
+        name,
+        limit,
+        DriveQuery::DriveLinkOnAccessDenied,
+    )
+}
+
+fn read_bounded_with_drive_query(
+    root: &Path,
+    directories: &[&str],
+    name: &str,
+    limit: u64,
+    query: DriveQuery,
+) -> Result<Option<Vec<u8>>, Refusal> {
     let path = RelativeRead::new(root, directories, name)?;
-    let before = Capture::open(&path)?;
+    let before = Capture::open(&path, query)?;
     let identities = before.identities()?;
     let bytes = before.bytes(limit)?;
-    let after = Capture::open(&path)?;
+    let after = Capture::open(&path, query)?;
     if after.identities()? != identities
         || after.bytes(limit)? != bytes
         || before.identities()? != identities
@@ -481,7 +514,10 @@ pub(crate) struct HeldRegular {
 ))]
 impl HeldRegular {
     pub(crate) fn open(root: &Path, directories: &[&str], name: &str) -> Result<Self, Refusal> {
-        let captured = Capture::open(&RelativeRead::new(root, directories, name)?)?;
+        let captured = Capture::open(
+            &RelativeRead::new(root, directories, name)?,
+            DriveQuery::Win32,
+        )?;
         if captured.file.is_none() {
             return Err(Refusal::NotOrdinary);
         }
@@ -603,7 +639,7 @@ impl HeldTarget {
     }
 
     fn open_target(path: &RelativeRead<'_>, cwd: Option<&File>) -> Result<Capture, Refusal> {
-        let capture = Capture::open(path)?;
+        let capture = Capture::open(path, DriveQuery::Win32)?;
         if capture.dirs.len() != 1 + path.root.len() + path.directories.len() {
             return Err(Refusal::NotOrdinary);
         }
@@ -669,7 +705,7 @@ impl SupportRead {
         let requested = root;
         let root = std::path::absolute(root).map_err(|_| Refusal::Component)?;
         let coordinates = RelativeRead::new(&root, &[".semctx"], "config.json")?;
-        let _volume = Directory::from_drive(coordinates.drive)?;
+        let _volume = Directory::from_drive(coordinates.drive, DriveQuery::Win32)?;
         let raw_root = if requested == Path::new(".") {
             let file = OpenOptions::new()
                 .read(true)
@@ -684,8 +720,12 @@ impl SupportRead {
         } else {
             return Err(Refusal::Component);
         };
-        let [config, database, baseline] =
-            SUPPORT_FILES.map(|name| Capture::open(&RelativeRead::new(&root, &[".semctx"], name)?));
+        let [config, database, baseline] = SUPPORT_FILES.map(|name| {
+            Capture::open(
+                &RelativeRead::new(&root, &[".semctx"], name)?,
+                DriveQuery::Win32,
+            )
+        });
         let files = [config?, database?, baseline?];
         for file in &files {
             file.identities()?;
@@ -722,7 +762,10 @@ impl SupportRead {
 
     pub(crate) fn revalidate(&self) -> Result<(), Refusal> {
         for (index, (file, name)) in self.files.iter().zip(SUPPORT_FILES).enumerate() {
-            let after = Capture::open(&RelativeRead::new(&self.root, &[".semctx"], name)?)?;
+            let after = Capture::open(
+                &RelativeRead::new(&self.root, &[".semctx"], name)?,
+                DriveQuery::Win32,
+            )?;
             if after.identities()? != file.identities()? {
                 return Err(Refusal::Changed);
             }
