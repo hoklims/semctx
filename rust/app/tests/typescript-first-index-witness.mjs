@@ -258,6 +258,38 @@ try {
   assert.deepEqual(run([git,"--no-optional-locks","status","--porcelain"],fixture),{code:0,out:"",err:""});
   console.log("ordinary pnpm lockfile inventory: unchanged graph; exact Bun outputs and SQLite; byte drift and directory refused without writes");
 
+  const npmIgnore=join(fixture,".npmignore");
+  const npmIgnoreBytes=Buffer.from("node_modules/\n");
+  writeFileSync(npmIgnore,npmIgnoreBytes);
+  succeeds([git,"add","-f","--",".npmignore"],fixture);
+  succeeds([...commit,"add ordinary npm packing exclusions"],fixture);
+  const npmIgnored=compareFirstIndex(join(root,"reference-npmignore.db"));
+  assert.equal(npmIgnored.freshnessSeal.analysisInputHash,locked.freshnessSeal.analysisInputHash);
+  assert.equal(npmIgnored.freshnessSeal.repositoryGraphHash,locked.freshnessSeal.repositoryGraphHash);
+  renameSync(dbPath,join(root,"npmignore-index.db"));
+
+  writeFileSync(npmIgnore,"node_modules/\r\n");
+  refusesAuxiliary(/CRLF bytes differ from (?:the configured Git checkout|the indexed Git blob)/u);
+  writeFileSync(npmIgnore,"local_modules/\n");
+  refusesAuxiliary(/tracked content differs from the observed Git diff/u);
+  rmSync(npmIgnore);
+  symlinkSync("README.md",npmIgnore);
+  refusesAuxiliary(/tracked file type or mode differs from the index/u);
+  rmSync(npmIgnore);
+  mkdirSync(npmIgnore);
+  refusesAuxiliary(/tracked file type or mode differs from the index/u);
+  rmSync(npmIgnore,{recursive:true});
+  writeFileSync(npmIgnore,npmIgnoreBytes);
+
+  succeeds([git,"mv","--",".npmignore",".npmignore-tmp"],fixture);
+  succeeds([git,"mv","--",".npmignore-tmp",".NPMIGNORE"],fixture);
+  succeeds([...commit,"alter casing of npm packing exclusions"],fixture);
+  refusesAuxiliary(/unsupported or case-ambiguous Git path: \.NPMIGNORE/u);
+  succeeds([git,"mv","--",".NPMIGNORE",".npmignore-tmp"],fixture);
+  succeeds([git,"mv","--",".npmignore-tmp",".npmignore"],fixture);
+  succeeds([...commit,"restore exact npm packing exclusions name"],fixture);
+  console.log("ordinary root .npmignore inventory: Bun SQLite parity; changed bytes, symlink, directory and case variant refused without writes");
+
   const packagePath=join(fixture,"package.json");
   const originalPackage=JSON.parse(files["package.json"]);
   const descriptivePackage={...originalPackage,description:"A cart utility.",license:"MIT",keywords:["cart","utility"]};

@@ -241,7 +241,11 @@ fn unix_binary_asset(path: &str) -> bool {
 }
 
 fn unix_inventory_only(path: &str) -> bool {
-    (cfg!(unix) && matches!(path, ".editorconfig" | "LICENSE" | "pnpm-lock.yaml"))
+    (cfg!(unix)
+        && matches!(
+            path,
+            ".editorconfig" | ".npmignore" | "LICENSE" | "pnpm-lock.yaml"
+        ))
         || unix_binary_asset(path)
 }
 
