@@ -43,6 +43,8 @@ def run_git(checkout, *argv, **kwargs):
 
 
 def assemble(args):
+    if args.claude_cli_recovery_fixture and args.host != "claude":
+        raise ValueError("the private CLI and recovery fixture requires Claude")
     plugin_path, catalogue, manifest_path, legacy_mcp, script_path = HOSTS[args.host]
     digest(args.receipt)
     receipt = json.loads(args.receipt.read_text(encoding="utf-8"))
@@ -117,16 +119,37 @@ def assemble(args):
                             "args": [script_path]}}}, indent=2) + "\n", encoding="utf-8")
         wrapper = run_git(args.checkout, "show", f"{args.head}:scripts/embedded-native-plugin-mcp.mjs",
                           stdout=subprocess.PIPE).stdout
-        for name, data in (("launch.mjs", launch), ("semctx-native-mcp.mjs", wrapper),
+        measure = run_git(args.checkout, "show", f"{args.head}:scripts/embedded-native-plugin-measure.mjs",
+                          stdout=subprocess.PIPE).stdout
+        for name, data in (("launch.mjs", launch), ("semctx-native-mcp.mjs", wrapper), ("native-measure.mjs", measure),
                            ("native-payloads.json", (json.dumps(runtime) + "\n").encode())):
             with (dist / name).open("xb") as output:
                 output.write(data)
+        if args.claude_cli_recovery_fixture:
+            add_claude_cli_recovery_fixture(args, plugin, meta["version"])
         args.output.mkdir()
         try:
             market.rename(args.output / "marketplace")
         except OSError:
             args.output.rmdir()
             raise
+
+
+def add_claude_cli_recovery_fixture(args, plugin, version):
+    for suffix in ("cli", "recovery"):
+        template = run_git(args.checkout, "show", f"{args.head}:scripts/embedded-native-plugin-{suffix}.mjs",
+                           stdout=subprocess.PIPE).stdout
+        with (plugin / f"dist/semctx-native-{suffix}.mjs").open("xb") as output:
+            output.write(template.replace(b"__PLUGIN_VERSION__", version.encode("ascii")))
+    guard = plugin / "hooks/semctx-guard.mjs"
+    body = guard.read_text(encoding="utf-8")
+    imports = 'import { createHash } from "node:crypto";'
+    anchor = '  const bun = pathExecutables("bun", env, exists).find('
+    if body.count(imports) != 1 or body.count(anchor) != 1:
+        raise ValueError("unrecognized Claude guard recovery seam")
+    guard.write_text(body.replace(imports, imports + '\nimport { packagedRecovery } from "../dist/semctx-native-recovery.mjs";')
+                     .replace(anchor, "  if (packagedRecovery) return packagedRecovery(ownRoot, required, targetRoot, qualify, shellQuote);\n" + anchor),
+                     encoding="utf-8")
 
 
 if __name__ == "__main__":
@@ -136,4 +159,5 @@ if __name__ == "__main__":
     for value in ("head", "lock-sha256", "archive-sha256"):
         parser.add_argument("--" + value, required=True)
     parser.add_argument("--host", choices=HOSTS, default="codex")
+    parser.add_argument("--claude-cli-recovery-fixture", action="store_true")
     assemble(parser.parse_args())
