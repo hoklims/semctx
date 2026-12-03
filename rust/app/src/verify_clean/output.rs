@@ -9,6 +9,7 @@ use rustix::fs::{AtFlags, FileType, Mode, OFlags, Stat, fstat, openat, statat};
 use rustix::io::Errno;
 use serde_json::{Value, json};
 
+use super::git_report_paths::{ambiguous_git_input, declared_paths};
 use super::{Binding, Outcome, VerificationInputs};
 use crate::anchored_local_read::{
     RetainedInput, open_nofollow_directory_chain, same_node, same_snapshot,
@@ -153,22 +154,14 @@ impl Destination {
             }
         }
 
-        let raw = git_paths(&self.root.path, false)?;
-        let paths = git_paths(&self.root.path, true)?;
-        if raw.len() != paths.len() {
-            return Err(ambiguous_git_input());
-        }
-        for ((origin, key, _), (expanded_origin, expanded_key, path)) in raw.into_iter().zip(paths)
-        {
-            if origin != expanded_origin || key != expanded_key {
-                return Err(ambiguous_git_input());
-            }
+        for configured in declared_paths(&self.root.path)? {
+            let path = PathBuf::from(OsStr::from_bytes(&configured.value));
             let path = if path.is_absolute() {
                 path
-            } else if key == b"include.path" || key.starts_with(b"includeif.") {
+            } else if configured.origin_relative() {
                 self.root
                     .path
-                    .join(origin)
+                    .join(OsStr::from_bytes(&configured.origin))
                     .parent()
                     .ok_or_else(ambiguous_git_input)?
                     .join(path)
@@ -326,56 +319,6 @@ fn implicit_git_paths(root: &Path) -> io::Result<Vec<PathBuf>> {
     Ok(paths)
 }
 
-type GitPath = (PathBuf, Vec<u8>, PathBuf);
-
-fn git_paths(root: &Path, expand: bool) -> io::Result<Vec<GitPath>> {
-    let mut args = vec!["config", "--show-origin", "-z", "--includes"];
-    if expand {
-        args.push("--type=path");
-    }
-    args.extend([
-        "--get-regexp",
-        r"^(include(if\..*)?\.path|core\.(attributesfile|excludesfile))$",
-    ]);
-    let output = semctx_git_observation::git_object_output(root, &args, 128 * 1024)?;
-    if output.status.code() == Some(1) && output.stdout.is_empty() && output.stderr.is_empty() {
-        return Ok(Vec::new());
-    }
-    if !output.status.success() || !output.stderr.is_empty() {
-        return Err(ambiguous_git_input());
-    }
-    let bytes = output
-        .stdout
-        .strip_suffix(b"\0")
-        .ok_or_else(ambiguous_git_input)?;
-    let mut fields = bytes.split(|byte| *byte == 0);
-    let mut paths = Vec::new();
-    while let Some(origin) = fields.next() {
-        let origin = origin
-            .strip_prefix(b"file:")
-            .filter(|origin| !origin.is_empty())
-            .ok_or_else(ambiguous_git_input)?;
-        let mut parts = fields
-            .next()
-            .ok_or_else(ambiguous_git_input)?
-            .splitn(2, |byte| *byte == b'\n');
-        let key = parts
-            .next()
-            .filter(|key| !key.iter().any(u8::is_ascii_control))
-            .ok_or_else(ambiguous_git_input)?;
-        let value = parts
-            .next()
-            .filter(|value| !value.is_empty())
-            .ok_or_else(ambiguous_git_input)?;
-        paths.push((
-            PathBuf::from(OsStr::from_bytes(origin)),
-            key.to_vec(),
-            PathBuf::from(OsStr::from_bytes(value)),
-        ));
-    }
-    Ok(paths)
-}
-
 fn git_path_references(path: &Path, parent: &Stat, name: &OsStr) -> io::Result<bool> {
     let mut pending = path.to_owned();
     for _ in 0..40 {
@@ -416,10 +359,6 @@ fn git_path_references(path: &Path, parent: &Stat, name: &OsStr) -> io::Result<b
         }
     }
     Err(ambiguous_git_input())
-}
-
-fn ambiguous_git_input() -> io::Error {
-    io::Error::other("cannot establish verification report Git input boundary")
 }
 
 fn protected_git_input() -> io::Error {

@@ -54,6 +54,9 @@ pub(crate) use python::{
 };
 
 #[cfg(all(unix, feature = "native-only"))]
+#[path = "verify_clean/git_report_paths.rs"]
+mod git_report_paths;
+#[cfg(all(unix, feature = "native-only"))]
 #[path = "verify_clean/output.rs"]
 mod output;
 
