@@ -157,7 +157,7 @@ fn check_generation(
     Ok(rows)
 }
 
-pub(super) fn open_database(anchor: &FirstIndexWorkspace) -> io::Result<OwnedFd> {
+pub(crate) fn open_database(anchor: &FirstIndexWorkspace) -> io::Result<OwnedFd> {
     let database = openat(
         anchor.current_workspace()?,
         "semctx.db",
@@ -172,7 +172,7 @@ pub(super) fn open_database(anchor: &FirstIndexWorkspace) -> io::Result<OwnedFd>
     Ok(database)
 }
 
-pub(super) fn read_generation(
+pub(crate) fn read_generation(
     anchor: &FirstIndexWorkspace,
     database: &OwnedFd,
 ) -> Result<IndexGeneration, Box<dyn Error>> {
@@ -190,7 +190,7 @@ pub(super) fn read_generation(
     Ok(generation)
 }
 
-pub(super) fn require_database_identity(
+pub(crate) fn require_database_identity(
     anchor: &FirstIndexWorkspace,
     database: &OwnedFd,
 ) -> Result<rustix::fs::Stat, Box<dyn Error>> {

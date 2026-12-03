@@ -123,7 +123,16 @@ pub(crate) fn run(args: &[OsString]) -> Option<(String, Option<String>, i32)> {
             return None;
         }
         if explicit || ordinary {
-            match sql_v2::assess(root, &version) {
+            let assessment = sql_v2::assess(root, &version);
+            #[cfg(feature = "sql-v2-ordinary-record-preview")]
+            let assessment = assessment.or_else(|error| {
+                if ordinary && !explicit {
+                    sql_v2::assess_rebuilt(root, &version)
+                } else {
+                    Err(error)
+                }
+            });
+            match assessment {
                 Ok(sql_v2::Assessment { status, plane, .. }) => {
                     if *command == "status" {
                         return render_status(&status, as_json);

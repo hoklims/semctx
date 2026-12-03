@@ -163,19 +163,26 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
                 _ => return None,
             };
             let version = index_read::tool_version()?;
-            let report = index_read::sql_v2::assess(root, &version)
-                .map(|observed| observed.report)
-                .or_else(|error| {
-                    if as_json {
-                        sql_v2::observe_tracked_edit(root, &version)
-                    } else {
-                        Err(error)
-                    }
-                });
+            let assessment = index_read::sql_v2::assess(root, &version);
+            #[cfg(feature = "sql-v2-ordinary-record-preview")]
+            let assessment = assessment.or_else(|error| {
+                if ordinary && !explicit {
+                    index_read::sql_v2::assess_rebuilt(root, &version)
+                } else {
+                    Err(error)
+                }
+            });
+            let report = assessment.map(|observed| observed.report).or_else(|error| {
+                if as_json {
+                    sql_v2::observe_tracked_edit(root, &version)
+                } else {
+                    Err(error)
+                }
+            });
             match report {
                 Ok(report) => {
                     let exit = match report["verdict"].as_str()? {
-                        "PASS" => 0,
+                        "PASS" | "WARN" => 0,
                         "BLOCK" => 3,
                         _ => return None,
                     };

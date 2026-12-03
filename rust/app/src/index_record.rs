@@ -3,6 +3,11 @@ mod deprecated_repeat;
 #[cfg(all(unix, feature = "sql-v2-ordinary-record-preview"))]
 #[path = "index_record/sql_v2_repeat.rs"]
 mod sql_v2_repeat;
+#[cfg(all(unix, feature = "sql-v2-ordinary-record-preview"))]
+pub(crate) use deprecated_repeat::{
+    open_database as open_sql_v2_database, read_generation as read_sql_v2_generation,
+    require_database_identity as require_sql_v2_database_identity,
+};
 
 use semctx_co_change::{GitCapture, historical_co_changes};
 use semctx_index_snapshot::{decode_index_facts, read_checkpointed_index_health_snapshot};
@@ -818,7 +823,7 @@ fn revalidate_recorded_contradiction(
         .map_err(|error| std::io::Error::other(error.to_string()))
 }
 
-fn require_sql_journals_absent(root: &Path) -> std::io::Result<()> {
+pub(crate) fn require_sql_journals_absent(root: &Path) -> std::io::Result<()> {
     ["semctx.db-wal", "semctx.db-shm", "semctx.db-journal"]
         .iter()
         .all(|name| missing(&root.join(".semctx").join(name)))
