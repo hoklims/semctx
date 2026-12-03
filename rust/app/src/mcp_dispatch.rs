@@ -14,6 +14,8 @@ mod agent_lifecycle;
 #[path = "mcp_altitude_authority.rs"]
 pub(crate) mod altitude_authority;
 
+#[cfg(feature = "mcp-verify-authorization-proof")]
+mod authorization_verifier;
 mod binding_input;
 #[path = "mcp_cli_compatibility.rs"]
 pub(crate) mod cli_compatibility;
@@ -104,6 +106,14 @@ fn serve_stdio() -> io::Result<()> {
         ))?);
         catalogue
     };
+    #[cfg(feature = "mcp-verify-authorization-proof")]
+    let catalogue = {
+        let mut catalogue = catalogue;
+        catalogue.push(serde_json::from_str(include_str!(
+            "mcp_dispatch/authorization_verifier_tool.json"
+        ))?);
+        catalogue
+    };
     let mut diagnostics = io::stderr();
     match optional_process_root(process_root.as_deref()) {
         Some(root) => writeln!(diagnostics, "semctx MCP server ready (root: {root})")?,
@@ -120,6 +130,11 @@ fn serve_stdio() -> io::Result<()> {
         env!("SEMCTX_CLI_VERSION"),
         &catalogue,
         |name, arguments, cancellation| {
+            #[cfg(feature = "mcp-verify-authorization-proof")]
+            if name == "semctx_control_verify_authorization" {
+                return Some(authorization_verifier::call(&arguments));
+            }
+
             #[cfg(all(
                 any(target_os = "linux", target_os = "macos"),
                 feature = "unix-mcp-target-propose-proof"

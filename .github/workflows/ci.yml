@@ -562,6 +562,9 @@ jobs:
         run: |
           cargo test --locked --manifest-path rust/app/Cargo.toml --features native-only,unix-mcp-change-open-proof --test mcp_change_open
           cargo test --locked --manifest-path rust/app/Cargo.toml --features native-only,unix-mcp-change-open-proof --bin semctx cancellation_cutoff_is_after_staging_and_before_first_link
+      - name: Compare the private native MCP authorization advisory
+        if: runner.os == 'Linux'
+        run: cargo test --locked --manifest-path rust/app/Cargo.toml --features mcp-verify-authorization-proof --test mcp_native_preview authorization
       - name: Compare native continuation tools and ordinary SQL v2 without Bun on their PATH
         if: runner.os == 'Linux'
         run: |

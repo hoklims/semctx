@@ -617,3 +617,164 @@ fn semantic_inspect_resolves_authored_sql_and_markdown_links_and_keeps_index_byt
     assert!(!workspace.join("semctx.db-shm").exists());
     Ok(())
 }
+
+#[cfg(feature = "mcp-verify-authorization-proof")]
+#[test]
+fn native_alias_verifies_authorization_in_both_protocol_eras_without_bun() {
+    let sealed: Value = serde_json::from_str(include_str!(
+        "../../../packages/change-authorization-verifier/test/fixtures/frozen-request.json"
+    ))
+    .unwrap();
+    let expected_text = include_str!(
+        "../../../packages/change-authorization-verifier/test/fixtures/frozen-report.jcs.txt"
+    )
+    .trim_end_matches(['\r', '\n']);
+    let expected: Value = serde_json::from_str(expected_text).unwrap();
+    for modern in [false, true] {
+        let directory = tempfile::tempdir().unwrap();
+        let working = directory.path().join("offline");
+        std::fs::create_dir(&working).unwrap();
+        let mut server = Preview::start(
+            launch_preview(directory.path())
+                .env("PATH", "")
+                .env_remove("SEMCTX_ROOT")
+                .current_dir(&working),
+        );
+        let mut params = json!({});
+        if modern {
+            params["_meta"] = json!({
+                "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                "io.modelcontextprotocol/clientCapabilities": {}
+            });
+        } else {
+            assert_eq!(
+                server.request(initialize())["result"]["protocolVersion"],
+                "2025-11-25"
+            );
+            server.send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
+        }
+        let call = |id, request: &Value| {
+            let mut params = params.clone();
+            params["name"] = json!("semctx_control_verify_authorization");
+            params["arguments"] = json!({"request":request});
+            json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":params})
+        };
+        let report = server.request(call(1, &sealed));
+        assert_eq!(report["result"]["content"][0]["text"], expected_text);
+        assert_eq!(report["result"]["structuredContent"], expected);
+        assert_eq!(
+            report["result"]["structuredContent"]["executionAuthority"],
+            "none"
+        );
+        assert_eq!(report["result"].get("_meta").is_some(), modern);
+
+        let mut wrong_pin = sealed.clone();
+        wrong_pin["expectedAuthorityDescriptorDigest"] =
+            json!(format!("sha256:{}", "0".repeat(64)));
+        let refused = server.request(call(2, &wrong_pin));
+        let report = &refused["result"]["structuredContent"];
+        assert_eq!(report["result"], "FAILED");
+        assert_eq!(report["integrity"]["result"], "VALID");
+        assert_eq!(report["authority"]["result"], "MISMATCHED");
+        assert_eq!(report["executionAuthority"], "none");
+
+        let mut backdated = sealed.clone();
+        backdated["verifiedAt"] = json!("2000-01-01T00:00:00Z");
+        let refused = server.request(call(3, &backdated));
+        assert_eq!(refused["result"]["isError"], true);
+        assert_eq!(
+            refused["result"]["content"][0]["text"],
+            r#"{"code":"INVALID_ARGUMENTS","error":"Tool arguments are invalid"}"#
+        );
+        assert!(refused["result"].get("structuredContent").is_none());
+        server.finish();
+        assert_eq!(std::fs::read_dir(&working).unwrap().count(), 0);
+    }
+}
+
+#[cfg(feature = "mcp-verify-authorization-proof")]
+#[test]
+fn native_authorization_alias_requires_utc_designator_in_both_protocol_eras() {
+    let sealed: Value = serde_json::from_str(include_str!(
+        "../../../packages/change-authorization-verifier/test/fixtures/frozen-request.json"
+    ))
+    .unwrap();
+    let cases = [
+        ("2026-08-01T10:00:00+00:00", false),
+        ("2026-08-01T11:00:00+01:00", false),
+        ("2026-08-01T11:00:00+0100", false),
+        ("2026-08-01T10:00:00+0000", false),
+        ("2026-08-01T10:00:00-0000", false),
+        ("2026-08-01T10:00Z", false),
+        ("2026-08-01T10:00.123Z", false),
+        ("2026-08-01T10:00:00.123456789Z", true),
+    ];
+    for modern in [false, true] {
+        let directory = tempfile::tempdir().unwrap();
+        let mut server = Preview::start(
+            launch_preview(directory.path())
+                .env("PATH", "")
+                .env_remove("SEMCTX_ROOT"),
+        );
+        let mut params = json!({"name":"semctx_control_verify_authorization"});
+        if modern {
+            params["_meta"] = json!({
+                "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                "io.modelcontextprotocol/clientCapabilities": {}
+            });
+        } else {
+            assert_eq!(
+                server.request(initialize())["result"]["protocolVersion"],
+                "2025-11-25"
+            );
+            server.send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
+        }
+        for (index, (timestamp, accepted)) in cases.into_iter().enumerate() {
+            let mut request = sealed.clone();
+            request["verifiedAt"] = json!(timestamp);
+            params["arguments"] = json!({"request":request});
+            let response = server.request(
+                json!({"jsonrpc":"2.0","id":index+1,"method":"tools/call","params":params}),
+            );
+            assert_eq!(response["result"].get("_meta").is_some(), modern);
+            if accepted {
+                assert_eq!(response["result"]["structuredContent"]["result"], "PASSED");
+                assert_eq!(
+                    response["result"]["structuredContent"]["verifiedAt"],
+                    timestamp
+                );
+            } else {
+                assert_eq!(response["result"]["isError"], true, "{timestamp}");
+                assert_eq!(
+                    response["result"]["content"][0]["text"],
+                    r#"{"code":"INVALID_ARGUMENTS","error":"Tool arguments are invalid"}"#
+                );
+                assert!(response["result"].get("structuredContent").is_none());
+            }
+        }
+        for (index, line) in include_str!("fixtures/mcp-authorization-capsule-minutes.jsonl")
+            .lines()
+            .enumerate()
+        {
+            let fixture: Value = serde_json::from_str(line).unwrap();
+            let mut request = sealed.clone();
+            for entry in fixture["replace"].as_array().unwrap() {
+                *request.pointer_mut(entry[0].as_str().unwrap()).unwrap() = entry[1].clone();
+            }
+            params["arguments"] = json!({"request":request});
+            let response = server.request(
+                json!({"jsonrpc":"2.0","id":index+100,"method":"tools/call","params":params}),
+            );
+            assert_eq!(
+                response["result"]["content"][0]["text"], fixture["oracle"],
+                "{}",
+                fixture["name"]
+            );
+            assert_eq!(
+                response["result"]["structuredContent"],
+                serde_json::from_str::<Value>(fixture["oracle"].as_str().unwrap()).unwrap()
+            );
+        }
+        server.finish();
+    }
+}

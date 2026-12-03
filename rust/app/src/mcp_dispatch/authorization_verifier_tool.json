@@ -1,0 +1,447 @@
+{
+  "name": "semctx_control_verify_authorization",
+  "title": "Verify a Change Authorization capsule",
+  "description": "Read-only, host-independent verification of a sealed ChangeAuthorizationCapsuleV1: re-derives the capsule's own verdict at its sealed evaluatedAt (integrity), compares its authority descriptor digest against one supplied by the caller from outside the capsule (authority), and re-evaluates the capsule's own sealed providers/assertions at the caller's verifiedAt (which must not precede the capsule's evaluatedAt) (semantic) — this only moves the clock, so it can surface an assertion or provider snapshot that has since expired, never a provider status change learned after sealing. Grants no execution authority and never touches a target repository, Git, `.semctx/`, or a trust registry — it takes no repositoryRoot.",
+  "inputSchema": {
+    "type": "object",
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+      "request": {
+        "type": "object",
+        "properties": {
+          "schemaVersion": {
+            "type": "number",
+            "const": 1
+          },
+          "capsule": {},
+          "expectedAuthorityDescriptorDigest": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^sha256:[0-9a-f]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "verifiedAt": {
+            "type": "string",
+            "format": "date-time",
+            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z))$"
+          }
+        },
+        "required": [
+          "schemaVersion",
+          "capsule",
+          "expectedAuthorityDescriptorDigest",
+          "verifiedAt"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "required": [
+      "request"
+    ],
+    "additionalProperties": false
+  },
+  "annotations": {
+    "readOnlyHint": true,
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false
+  },
+  "_meta": {
+    "ui": {
+      "visibility": [
+        "model"
+      ]
+    }
+  },
+  "outputSchema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "properties": {
+      "schemaVersion": {
+        "description": "Verification report schema version.",
+        "type": "number",
+        "const": 1
+      },
+      "kind": {
+        "description": "Report kind.",
+        "type": "string",
+        "const": "change_authorization_verification_report"
+      },
+      "verifierId": {
+        "description": "Verifier identity.",
+        "type": "string",
+        "const": "semctx-change-authorization-verifier"
+      },
+      "verifierVersion": {
+        "description": "Verifier version.",
+        "type": "string",
+        "const": "1.0.0"
+      },
+      "executionAuthority": {
+        "description": "This report grants no execution authority.",
+        "type": "string",
+        "const": "none"
+      },
+      "enforcementMode": {
+        "description": "Always shadow.",
+        "type": "string",
+        "const": "shadow"
+      },
+      "blockingEnabled": {
+        "description": "Never blocking.",
+        "type": "boolean",
+        "const": false
+      },
+      "authorizationEffect": {
+        "description": "Advisory only.",
+        "type": "string",
+        "const": "advisory_verification"
+      },
+      "result": {
+        "description": "Overall verification verdict.",
+        "type": "string",
+        "enum": [
+          "PASSED",
+          "FAILED",
+          "REQUIRE_EVIDENCE"
+        ]
+      },
+      "reasonCodes": {
+        "description": "Union of contributing reason codes.",
+        "minItems": 1,
+        "type": "array",
+        "items": {
+          "type": "string",
+          "enum": [
+            "VERIFICATION_PASSED",
+            "CAPSULE_SCHEMA_INVALID",
+            "SUBJECT_REDERIVATION_MISMATCH",
+            "POLICY_EVALUATION_REDERIVATION_MISMATCH",
+            "VERDICT_REDERIVATION_MISMATCH",
+            "REASON_CODES_REDERIVATION_MISMATCH",
+            "EVIDENCE_UNIVERSE_REDERIVATION_MISMATCH",
+            "AUTHORITY_DESCRIPTOR_REDERIVATION_MISMATCH",
+            "EXPECTED_AUTHORITY_DIGEST_ABSENT",
+            "EXPECTED_AUTHORITY_DIGEST_MISMATCH",
+            "RECORDED_DECISION_DENY",
+            "RECORDED_DECISION_REQUIRE_EVIDENCE",
+            "CURRENT_DECISION_DENY",
+            "CURRENT_DECISION_REQUIRE_EVIDENCE"
+          ]
+        }
+      },
+      "integrity": {
+        "description": "Content integrity and historical rederivation.",
+        "type": "object",
+        "properties": {
+          "schemaVersion": {
+            "description": "Integrity section schema version.",
+            "type": "number",
+            "const": 1
+          },
+          "result": {
+            "description": "Structural and historical-rederivation verdict.",
+            "type": "string",
+            "enum": [
+              "VALID",
+              "INVALID"
+            ]
+          },
+          "reasons": {
+            "description": "Closed integrity reason codes.",
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "CAPSULE_SCHEMA_INVALID",
+                "SUBJECT_REDERIVATION_MISMATCH",
+                "POLICY_EVALUATION_REDERIVATION_MISMATCH",
+                "VERDICT_REDERIVATION_MISMATCH",
+                "REASON_CODES_REDERIVATION_MISMATCH",
+                "EVIDENCE_UNIVERSE_REDERIVATION_MISMATCH",
+                "AUTHORITY_DESCRIPTOR_REDERIVATION_MISMATCH"
+              ]
+            }
+          }
+        },
+        "required": [
+          "schemaVersion",
+          "result",
+          "reasons"
+        ],
+        "additionalProperties": false
+      },
+      "authority": {
+        "description": "External authority pin comparison.",
+        "type": "object",
+        "properties": {
+          "schemaVersion": {
+            "description": "Authority section schema version.",
+            "type": "number",
+            "const": 1
+          },
+          "expectedAuthorityDescriptorDigest": {
+            "description": "Authority digest sourced outside the capsule, or null when the caller holds no pin.",
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^sha256:[0-9a-f]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "recordedAuthorityDescriptorDigest": {
+            "description": "The capsule's own authority digest, or null when the capsule is structurally invalid.",
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^sha256:[0-9a-f]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "result": {
+            "description": "External authority pin comparison verdict.",
+            "type": "string",
+            "enum": [
+              "MATCHED",
+              "MISMATCHED",
+              "UNKNOWN"
+            ]
+          },
+          "reasons": {
+            "description": "Closed authority reason codes.",
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "EXPECTED_AUTHORITY_DIGEST_ABSENT",
+                "EXPECTED_AUTHORITY_DIGEST_MISMATCH"
+              ]
+            }
+          }
+        },
+        "required": [
+          "schemaVersion",
+          "expectedAuthorityDescriptorDigest",
+          "recordedAuthorityDescriptorDigest",
+          "result",
+          "reasons"
+        ],
+        "additionalProperties": false
+      },
+      "semantic": {
+        "description": "Current semantic decision, re-derived at verifiedAt.",
+        "type": "object",
+        "properties": {
+          "schemaVersion": {
+            "description": "Semantic section schema version.",
+            "type": "number",
+            "const": 1
+          },
+          "recordedVerdict": {
+            "description": "Verdict the capsule itself recorded.",
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "ALLOW",
+                  "DENY",
+                  "REQUIRE_EVIDENCE"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "recordedEvaluatedAt": {
+            "description": "Timestamp the capsule itself recorded.",
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "recordedReasonCodes": {
+            "description": "Reason codes the capsule itself recorded.",
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "POLICY_SATISFIED",
+                "POLICY_RULE_VIOLATED",
+                "SCOPE_EXCEEDED",
+                "EVIDENCE_CONTRADICTED",
+                "REQUIRED_CLAIM_CONTRADICTED",
+                "INVARIANT_VIOLATED",
+                "REQUIRED_EVIDENCE_MISSING",
+                "REQUIRED_EVIDENCE_EXPIRED",
+                "REQUIRED_EVIDENCE_UNBOUND",
+                "REQUIRED_EVIDENCE_MODALITY_INSUFFICIENT",
+                "REQUIRED_CLAIM_UNBOUND",
+                "REQUIRED_CLAIM_INCONCLUSIVE",
+                "PROVIDER_CAPABILITY_MISSING",
+                "PROVIDER_CAPABILITY_DEGRADED",
+                "PROVIDER_CAPABILITY_UNTRUSTED",
+                "OPEN_UNKNOWN",
+                "SOURCE_SEAL_STALE",
+                "TRUST_ROOT_UNAVAILABLE",
+                "CLOCK_UNAVAILABLE"
+              ]
+            }
+          },
+          "currentVerdict": {
+            "description": "Verdict re-derived from the capsule's own evidence at the caller's verifiedAt.",
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "ALLOW",
+                  "DENY",
+                  "REQUIRE_EVIDENCE"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "currentEvaluatedAt": {
+            "description": "The caller's verifiedAt.",
+            "type": "string"
+          },
+          "currentReasonCodes": {
+            "description": "Reason codes re-derived at verifiedAt.",
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "POLICY_SATISFIED",
+                "POLICY_RULE_VIOLATED",
+                "SCOPE_EXCEEDED",
+                "EVIDENCE_CONTRADICTED",
+                "REQUIRED_CLAIM_CONTRADICTED",
+                "INVARIANT_VIOLATED",
+                "REQUIRED_EVIDENCE_MISSING",
+                "REQUIRED_EVIDENCE_EXPIRED",
+                "REQUIRED_EVIDENCE_UNBOUND",
+                "REQUIRED_EVIDENCE_MODALITY_INSUFFICIENT",
+                "REQUIRED_CLAIM_UNBOUND",
+                "REQUIRED_CLAIM_INCONCLUSIVE",
+                "PROVIDER_CAPABILITY_MISSING",
+                "PROVIDER_CAPABILITY_DEGRADED",
+                "PROVIDER_CAPABILITY_UNTRUSTED",
+                "OPEN_UNKNOWN",
+                "SOURCE_SEAL_STALE",
+                "TRUST_ROOT_UNAVAILABLE",
+                "CLOCK_UNAVAILABLE"
+              ]
+            }
+          },
+          "reasons": {
+            "description": "Closed semantic reason codes.",
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "RECORDED_DECISION_DENY",
+                "RECORDED_DECISION_REQUIRE_EVIDENCE",
+                "CURRENT_DECISION_DENY",
+                "CURRENT_DECISION_REQUIRE_EVIDENCE"
+              ]
+            }
+          }
+        },
+        "required": [
+          "schemaVersion",
+          "recordedVerdict",
+          "recordedEvaluatedAt",
+          "recordedReasonCodes",
+          "currentVerdict",
+          "currentEvaluatedAt",
+          "currentReasonCodes",
+          "reasons"
+        ],
+        "additionalProperties": false
+      },
+      "subjectChangeId": {
+        "description": "Change id under authorization, or null if structurally invalid.",
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "subjectHash": {
+        "description": "Subject hash, or null if structurally invalid.",
+        "anyOf": [
+          {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "capsuleHash": {
+        "description": "Capsule hash, or null if structurally invalid.",
+        "anyOf": [
+          {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "verifiedAt": {
+        "description": "The caller's verifiedAt.",
+        "type": "string"
+      },
+      "reportHash": {
+        "description": "Canonical JCS hash of this report.",
+        "type": "string",
+        "pattern": "^sha256:[0-9a-f]{64}$"
+      }
+    },
+    "required": [
+      "schemaVersion",
+      "kind",
+      "verifierId",
+      "verifierVersion",
+      "executionAuthority",
+      "enforcementMode",
+      "blockingEnabled",
+      "authorizationEffect",
+      "result",
+      "reasonCodes",
+      "integrity",
+      "authority",
+      "semantic",
+      "subjectChangeId",
+      "subjectHash",
+      "capsuleHash",
+      "verifiedAt",
+      "reportHash"
+    ],
+    "additionalProperties": false
+  }
+}

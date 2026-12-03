@@ -33,6 +33,7 @@ semctx-verify-diff = { path = "../verify-diff" }
 semantic-dsl-native = { path = "../semantic-dsl-native" }
 serde = { version = "=1.0.229", features = ["derive"], optional = true }
 serde_json = { version = "=1.0.151", features = ["preserve_order", "raw_value"] }
+serde_json_canonicalizer = { version = "=0.3.2", optional = true }
 sha2 = "=0.10.9"
 time = { version = "=0.3.47", features = ["formatting", "macros"] }
 
@@ -84,6 +85,7 @@ windows-semantic-handoff-preview = []
 unix-mcp-change-open-proof = []
 unix-change-update-proof = ["native-only"]
 unix-mcp-target-propose-proof = ["native-only", "dep:serde"]
+mcp-verify-authorization-proof = ["native-only", "dep:serde", "dep:serde_json_canonicalizer", "serde_json/float_roundtrip"]
 windows-change-verify-preview = []
 windows-control-architecture-preview = ["native-only"]
 windows-control-plan-preview = ["native-only"]
