@@ -4,13 +4,13 @@ mod first_model;
 mod first_publication;
 
 use super::{
-    FILE, File, FileType, Mode, Outcome, Path, StoreAnchor, StoreError, fstat,
+    FILE, File, FileType, Mode, Outcome, OwnedFd, Path, StoreAnchor, StoreError, fstat,
     open_nofollow_directory_chain, openat, read_anchored_store, same_snapshot,
 };
-use first_model::{Answer, Refusal, first_record};
+use first_model::{Answer, Refusal, first_record, timestamp};
 use first_publication::{Failure, Published};
 use semctx_cli_args::ParsedArgs;
-use serde_json::json;
+use serde_json::{Value, json};
 use std::io::Read;
 use time::OffsetDateTime;
 
@@ -123,89 +123,162 @@ fn run_at(args: &ParsedArgs<'_>, now: OffsetDateTime) -> Option<Outcome> {
                 code: 3,
             });
         }
-        let canonical = format!("{:#}\n", json!({"schemaVersion": 1, "records": records}));
-        if raw != canonical.as_bytes() || anchor.entry.as_ref()?.st_nlink != 1 {
+        if !canonical_incumbent(&anchor, &records, &raw) {
             return None;
         }
-        Some(raw)
+        Some(raw.as_slice())
     } else {
         if anchor.directories.len() != root_anchors.len() + 2 {
             return None;
         }
         None
     };
-    let lock = format!(
-        "{}\n",
-        json!({"schemaVersion": 1, "pid": std::process::id(), "startedAt": record["recordedAt"]})
-    );
-    records.push(record.clone());
-    let payload = format!("{:#}\n", json!({"schemaVersion": 1, "records": records}));
-    if payload.len() as u64 > super::MAX_STORE_BYTES {
+    let record_id = record["recordId"].as_str()?.to_owned();
+    let timestamp = record["recordedAt"].as_str()?.to_owned();
+    let success = format!("{:#}", json!({"status": "recorded", "record": record}));
+    records.push(record);
+    StorePublication {
+        anchor: &anchor,
+        root: &root,
+        cwd: root_anchors.last(),
+        incumbent,
+    }
+    .publish(&records, &record_id, &timestamp, success)
+}
+
+pub(super) fn remove(
+    anchor: &StoreAnchor,
+    root: &Path,
+    cwd: Option<&OwnedFd>,
+    mut records: Vec<Value>,
+    raw: &[u8],
+    index: usize,
+) -> Option<Outcome> {
+    if !canonical_incumbent(anchor, &records, raw) {
         return None;
     }
-    let success = || format!("{:#}", json!({"status": "recorded", "record": record}));
-    let directory = anchor.parent().ok()?;
-    let destination = if incumbent.is_some() {
-        first_publication::Destination::Replace
-    } else {
-        first_publication::Destination::Absent
-    };
-    let publish = first_publication::publish(
-        directory,
-        payload.as_bytes(),
-        lock.as_bytes(),
-        destination,
-        || match &incumbent {
-            Some(expected) => read_anchored_store(&anchor, &root, root_anchors.last())
-                .is_ok_and(|(_, bytes)| bytes == *expected),
-            None => anchor
-                .require_current(&root, root_anchors.last(), None)
-                .is_ok(),
-        },
-    );
-    let outcome = match publish {
-        Ok(Published::Clean) => Outcome::success(success()),
-        Ok(Published::CleanupIncomplete(Failure::CleanupUnlink { name, error }))
-            if matches!(error, rustix::io::Errno::ACCESS | rustix::io::Errno::PERM) =>
-        {
-            let path = root.join(".semctx/feedback").join(name);
-            let reason = if error == rustix::io::Errno::ACCESS {
-                "EACCES: permission denied"
-            } else {
-                "EPERM: operation not permitted"
-            };
-            Outcome::failure(
-                format!("Error: {reason}, unlink '{}'", path.display()),
-                None,
-            )
+    let removed = records.remove(index);
+    let id = removed["recordId"].as_str()?;
+    let timestamp = timestamp(OffsetDateTime::now_utc())?;
+    StorePublication {
+        anchor,
+        root,
+        cwd,
+        incumbent: Some(raw),
+    }
+    .publish(
+        &records,
+        id,
+        &timestamp,
+        format!("{:#}", json!({"removed": id})),
+    )
+}
+
+fn canonical_incumbent(anchor: &StoreAnchor, records: &[Value], raw: &[u8]) -> bool {
+    anchor
+        .entry
+        .as_ref()
+        .is_some_and(|entry| entry.st_nlink == 1)
+        && raw == serialize(records).as_bytes()
+}
+
+fn serialize(records: &[Value]) -> String {
+    format!("{:#}\n", json!({"schemaVersion": 1, "records": records}))
+}
+
+struct StorePublication<'a> {
+    anchor: &'a StoreAnchor,
+    root: &'a Path,
+    cwd: Option<&'a OwnedFd>,
+    incumbent: Option<&'a [u8]>,
+}
+
+impl StorePublication<'_> {
+    fn publish(
+        self,
+        records: &[Value],
+        record_id: &str,
+        timestamp: &str,
+        success: String,
+    ) -> Option<Outcome> {
+        let Self {
+            anchor,
+            root,
+            cwd,
+            incumbent,
+        } = self;
+        let lock = format!(
+            "{}\n",
+            json!({"schemaVersion": 1, "pid": std::process::id(), "startedAt": timestamp})
+        );
+        let payload = serialize(records);
+        if payload.len() as u64 > super::MAX_STORE_BYTES {
+            return None;
         }
-        Ok(Published::CleanupIncomplete(_)) => Outcome::failure(
-            "[STORE_ERROR] feedback was published but writer cleanup did not complete",
-            Some(json!({"recordId": record["recordId"]})),
-        ),
-        Err(Failure::Locked) => Outcome::failure(
-            "[STORE_ERROR] feedback writer lock exists: wait for the active writer; after an interrupted writer, inspect .semctx/feedback/records.json.lock and follow the documented manual recovery before retrying",
-            None,
-        ),
-        Err(Failure::LockLinked) => Outcome::failure(
-            "[STORE_ERROR] feedback writer lock must not be a symlink",
-            Some(
-                json!({"path": root.join(".semctx/feedback/records.json.lock").display().to_string()}),
+        let directory = anchor.parent().ok()?;
+        let destination = if incumbent.is_some() {
+            first_publication::Destination::Replace
+        } else {
+            first_publication::Destination::Absent
+        };
+        let publish = first_publication::publish(
+            directory,
+            payload.as_bytes(),
+            lock.as_bytes(),
+            destination,
+            || match incumbent {
+                Some(expected) => {
+                    read_anchored_store(anchor, root, cwd).is_ok_and(|(_, bytes)| bytes == expected)
+                }
+                None => anchor.require_current(root, cwd, None).is_ok(),
+            },
+        );
+        let outcome = match publish {
+            Ok(Published::Clean) => Outcome::success(success),
+            Ok(Published::CleanupIncomplete(Failure::CleanupUnlink { name, error }))
+                if matches!(error, rustix::io::Errno::ACCESS | rustix::io::Errno::PERM) =>
+            {
+                let path = root.join(".semctx/feedback").join(name);
+                let reason = if error == rustix::io::Errno::ACCESS {
+                    "EACCES: permission denied"
+                } else {
+                    "EPERM: operation not permitted"
+                };
+                Outcome::failure(
+                    format!("Error: {reason}, unlink '{}'", path.display()),
+                    None,
+                )
+            }
+            Ok(Published::CleanupIncomplete(_)) => Outcome::failure(
+                "[STORE_ERROR] feedback was published but writer cleanup did not complete",
+                Some(json!({"recordId": record_id})),
             ),
-        ),
-        Err(Failure::StoreLinked) => Outcome::failure(
-            "[STORE_ERROR] feedback store file must not be a symlink",
-            Some(json!({"path": root.join(".semctx/feedback/records.json").display().to_string()})),
-        ),
-        Err(Failure::Conflict) => Outcome::failure(
-            "[FEEDBACK_CONFLICT] feedback store changed since it was last read; re-read and retry",
-            None,
-        ),
-        Err(Failure::Io | Failure::Cleanup | Failure::CleanupUnlink { .. }) => {
-            Outcome::failure("[STORE_ERROR] unable to publish feedback safely", None)
-        }
-    };
-    Some(outcome)
+            Err(Failure::Locked) => Outcome::failure(
+                "[STORE_ERROR] feedback writer lock exists: wait for the active writer; after an interrupted writer, inspect .semctx/feedback/records.json.lock and follow the documented manual recovery before retrying",
+                None,
+            ),
+            Err(Failure::LockLinked) => Outcome::failure(
+                "[STORE_ERROR] feedback writer lock must not be a symlink",
+                Some(
+                    json!({"path": root.join(".semctx/feedback/records.json.lock").display().to_string()}),
+                ),
+            ),
+            Err(Failure::StoreLinked) => Outcome::failure(
+                "[STORE_ERROR] feedback store file must not be a symlink",
+                Some(
+                    json!({"path": root.join(".semctx/feedback/records.json").display().to_string()}),
+                ),
+            ),
+            Err(Failure::Conflict) => Outcome::failure(
+                "[FEEDBACK_CONFLICT] feedback store changed since it was last read; re-read and retry",
+                None,
+            ),
+            Err(Failure::Io | Failure::Cleanup | Failure::CleanupUnlink { .. }) => {
+                Outcome::failure("[STORE_ERROR] unable to publish feedback safely", None)
+            }
+        };
+        Some(outcome)
+    }
 }
 
 fn ordinary(value: &str) -> Option<std::path::PathBuf> {

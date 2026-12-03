@@ -5,6 +5,14 @@ use time::{OffsetDateTime, UtcOffset};
 const MAX_REPORT_BYTES: usize = 1024 * 1024;
 const MAX_FINDINGS: usize = 1024;
 const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
+pub(super) fn timestamp(now: OffsetDateTime) -> Option<String> {
+    let utc = now.to_offset(UtcOffset::UTC);
+    if utc.year() < 0 {
+        return None;
+    }
+    utc.format(TIMESTAMP).ok()
+}
+
 const TIMESTAMP: &[time::format_description::BorrowedFormatItem<'static>] = time::macros::format_description!(
     "[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond digits:3]Z"
 );
@@ -108,13 +116,7 @@ pub fn first_record(
     let finding = json!({"index":index,"rule":finding["rule"],"digest":digest(finding)?});
     let report = json!({"schemaVersion":1,"contentDigest":digest(&report)?});
     let identity = digest(&json!({"report":report,"finding":finding,"source":source}))?;
-    if now.to_offset(UtcOffset::UTC).year() < 0 {
-        return Err(Refusal::UnsupportedRecord);
-    }
-    let timestamp = now
-        .to_offset(UtcOffset::UTC)
-        .format(TIMESTAMP)
-        .map_err(|_| Refusal::UnsupportedRecord)?;
+    let timestamp = timestamp(now).ok_or(Refusal::UnsupportedRecord)?;
     let mut record = json!({
         "schemaVersion":1,"recordId":format!("fb:{}", identity.strip_prefix("sha256:").ok_or(Refusal::UnsupportedRecord)?),
         "report":report,"finding":finding,"source":source,"outcome":answer.outcome,

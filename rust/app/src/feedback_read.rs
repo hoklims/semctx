@@ -89,10 +89,15 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
     {
         return None;
     }
+    let remove_preview = cfg!(all(unix, feature = "native-only"))
+        && matches!(parsed.positionals(), ["feedback", "remove", ..])
+        && parsed.flag_bool("unix-feedback-remove-preview")
+        && parsed.flag_bool("json");
     if !parsed.duplicate_flags().is_empty()
         || parsed.flags().iter().any(|(name, _)| {
             !(matches!(*name, "json" | "root")
-                || cfg!(windows) && *name == "windows-feedback-preview")
+                || cfg!(windows) && *name == "windows-feedback-preview"
+                || remove_preview && *name == "unix-feedback-remove-preview")
         })
     {
         return None;
@@ -140,7 +145,10 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
         _ => return None,
     };
     #[cfg(unix)]
-    let records = read_records(&root, cwd.as_ref());
+    let records = StoreAnchor::capture(&root, cwd.as_ref()).and_then(|anchor| {
+        let (records, raw) = read_anchored_store(&anchor, &root, cwd.as_ref())?;
+        Ok((records, raw, anchor))
+    });
     #[cfg(windows)]
     let records = read_windows_records(&root);
     let records = match records {
@@ -176,16 +184,23 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
         }
         Err(StoreError::Unsupported) => return None,
     };
+    #[cfg(unix)]
+    let (records, _raw, _anchor) = records;
     let stdout = if let Some(id) = id {
-        let Some(record) = records.iter().find(|record| record["recordId"] == id) else {
+        let Some(index) = records.iter().position(|record| record["recordId"] == id) else {
             return Some(Outcome::failure(
                 "[INVALID_TASK_INPUT] feedback record was not found",
                 None,
             ));
         };
         if remove {
+            #[cfg(all(unix, feature = "native-only"))]
+            if remove_preview {
+                return first_record::remove(&_anchor, &root, cwd.as_ref(), records, &_raw, index);
+            }
             return None;
         }
+        let record = &records[index];
         if json_output {
             format!("{:#}", json!({"record":record}))
         } else {
@@ -208,19 +223,10 @@ fn locate_current_dir(
     Ok((path()?, directory))
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, test))]
 fn read_records(root: &Path, cwd: Option<&OwnedFd>) -> Result<Vec<Value>, StoreError> {
     let anchor = StoreAnchor::capture(root, cwd)?;
-    read_anchored_records(&anchor, root, cwd)
-}
-
-#[cfg(unix)]
-fn read_anchored_records(
-    anchor: &StoreAnchor,
-    root: &Path,
-    cwd: Option<&OwnedFd>,
-) -> Result<Vec<Value>, StoreError> {
-    read_anchored_store(anchor, root, cwd).map(|(records, _)| records)
+    read_anchored_store(&anchor, root, cwd).map(|(records, _)| records)
 }
 
 #[cfg(unix)]

@@ -21,6 +21,7 @@ const payload = {
 const flags = ["feedback", "record", "--report", "verify.json", "--finding", "0", "--outcome", "suspected-error",
   "--reason", "false-positive", "--note", "SYNTHETIC LOCAL NOTE", "--json"];
 const preview = "--unix-feedback-record-preview";
+const removePreview = "--unix-feedback-remove-preview";
 
 function run(command: string[], cwd: string, args = flags) {
   const result = Bun.spawnSync(["/bin/sh", "-c", 'umask 002; exec "$@"', "sh", ...command, ...args], { cwd, stdout: "pipe", stderr: "pipe",
@@ -98,12 +99,12 @@ try {
   const locked = fixture("protected lock");
   const lock = join(locked, store + ".lock");
   writeFileSync(lock, '{"schemaVersion":1,"pid":999999,"startedAt":"2026-04-04T07:15:00.123Z"}\n');
-  const compareRefusal = (root: string, args: string[], diagnostic: string) => {
+  const compareRefusal = (root: string, args: string[], diagnostic: string, previewFlag = preview) => {
     const before = snapshot(root);
     const expected = run(reference, root, args);
     assert.equal(expected.code, 1, expected.err);
     assert(expected.err.includes(diagnostic), expected.err);
-    assert.deepEqual(run([native], root, [...args, preview]), expected);
+    assert.deepEqual(run([native], root, [...args, previewFlag]), expected);
     assert.deepEqual(snapshot(root), before);
   };
   const nextReport = JSON.stringify({
@@ -156,8 +157,44 @@ try {
   refused(absent, [...linkedReport, preview]);
   symlinkSync("missing.json", join(absent, store));
   compareRefusal(absent, flags, "feedback store file must not be a symlink");
+  const thirdReport = JSON.stringify({
+    ...payload, findings: [{ ...payload.findings[0], message: "THIRD SYNTHETIC INPUT" }],
+  });
+  for (const root of [nativeRoot, bunRoot]) writeFileSync(join(root, "verify.json"), thirdReport);
+  const seededThird = run(reference, bunRoot);
+  assert.equal(seededThird.code, 0, seededThird.err);
+  writeFileSync(join(nativeRoot, store), readFileSync(join(bunRoot, store)));
+  const ordered = JSON.parse(readFileSync(join(bunRoot, store), "utf8")).records;
+  assert.equal(ordered.length, 3);
+  const remove = (id: string) => ["feedback", "remove", id, "--json"];
+  const middle = remove(ordered[1].recordId);
+  refused(nativeRoot, middle);
+  writeFileSync(join(nativeRoot, store + ".lock"), '{"schemaVersion":1,"pid":999999,"startedAt":"2026-04-04T07:15:00.123Z"}\n');
+  compareRefusal(nativeRoot, middle, "feedback writer lock exists", removePreview);
+  rmSync(join(nativeRoot, store + ".lock"));
+  const unaffected = snapshot(nativeRoot).filter(([name]) => name !== store);
+  const retained = [...ordered];
+  for (const index of [1, 0, 0]) {
+    const [target] = retained.splice(index, 1);
+    const args = remove(target.recordId);
+    for (const root of [nativeRoot, bunRoot]) chmodSync(join(root, store), 0o600);
+    const referenceResult = run(reference, bunRoot, args);
+    assert.deepEqual(referenceResult, { code: 0, out: JSON.stringify({ removed: target.recordId }, null, 2) + "\n", err: "" });
+    assert.deepEqual(run([native], nativeRoot, [...args, removePreview]), referenceResult);
+    assert.deepEqual(readFileSync(join(nativeRoot, store)), readFileSync(join(bunRoot, store)));
+    assert.deepEqual(JSON.parse(readFileSync(join(nativeRoot, store), "utf8")).records, retained);
+    for (const root of [nativeRoot, bunRoot]) {
+      assert.equal(statSync(join(root, store)).mode & 0o777, 0o664);
+      assert.deepEqual(snapshot(root).filter(([name]) => name !== store), unaffected);
+    }
+  }
+  compareRefusal(nativeRoot, middle, "feedback record was not found", removePreview);
+  const missingStore = fixture("remove missing store");
+  compareRefusal(missingStore, middle, "feedback record was not found", removePreview);
+  writeFileSync(join(missingStore, store), "{");
+  compareRefusal(missingStore, middle, "feedback store is malformed", removePreview);
   assert.deepEqual(snapshot(profile), []);
-  console.log("feedback first record and append: Bun and native output, registry, permissions and refusals under empty PATH");
+  console.log("feedback record, append and remove: Bun and native output, registry, permissions and refusals under empty PATH");
 } finally {
   rmSync(scratch, { recursive: true, force: true });
 }
