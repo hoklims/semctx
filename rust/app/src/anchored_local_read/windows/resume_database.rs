@@ -84,7 +84,18 @@ fn held_resume_database_refuses_initial_and_late_sidecars() {
     fs::write(workspace.join("config.json"), "{}").unwrap();
     let database = workspace.join(DATABASE);
     let anchor = semctx_index_write::FirstIndexWorkspace::from_root(root).unwrap();
-    anchor.publish_pristine_if(|| Ok(())).unwrap();
+    let candidate = serde_json::from_value(serde_json::json!({
+        "graph": {
+            "nodes": [{
+                "id": "repository:fixture", "kind": "repository", "name": "fixture",
+                "tags": [], "evidence": [], "metadata": {}
+            }],
+            "edges": []
+        },
+        "evidence": [], "claims": [], "metadata": {}
+    }))
+    .unwrap();
+    anchor.publish_first_if(&candidate, |_| Ok(())).unwrap();
     let contents = fs::read(&database).unwrap();
     for name in SIDECARS {
         let sidecar = workspace.join(name);
@@ -104,7 +115,11 @@ fn held_resume_database_refuses_initial_and_late_sidecars() {
             semctx_index_write::read_checkpointed_generation,
         )
     };
-    assert!(held.read(root, generation).is_ok());
+    let (metadata, rows) = held
+        .read(root, generation)
+        .expect("read held published generation");
+    assert_eq!(metadata["node_count"], "1");
+    assert_eq!(rows.nodes[0]["id"], "repository:fixture");
     assert!(fs::rename(&database, workspace.join("moved.db")).is_err());
     for name in SIDECARS {
         let sidecar = workspace.join(name);
@@ -120,5 +135,6 @@ fn held_resume_database_refuses_initial_and_late_sidecars() {
         assert_eq!(fs::read(&database).unwrap(), contents);
         fs::remove_file(&sidecar).unwrap();
     }
-    assert!(held.read(root, generation).is_ok());
+    held.read(root, generation)
+        .expect("read after sidecars are removed");
 }
