@@ -719,15 +719,33 @@ jobs:
       - name: Compare plugin status and install dry-run JSON for absent hosts with Bun
         if: matrix.preview == 'plugin-status'
         run: cargo test --locked --manifest-path rust/app/Cargo.toml --features native-only --test plugin_status_windows_cli --test install_preview_windows_cli
-      - name: Compare Windows MCP reconciliation and exercise the request supervisor
+      - name: Exercise the Windows request supervisor
+        if: matrix.preview == 'mcp-reconcile'
+        run: cargo test --locked --manifest-path rust/git-observation/Cargo.toml
+      - name: Install the private Windows MCP reconciliation package offline
+        if: matrix.preview == 'mcp-reconcile'
+        run: |
+          set -euo pipefail
+          test "$RUNNER_OS/$RUNNER_ARCH" = Windows/X64
+          test "$(node --version)" = v22.12.0
+          test "$(npm --version)" = 10.9.0
+          preview="$RUNNER_TEMP/semctx-windows-reconcile-preview"
+          installed="$RUNNER_TEMP/semctx-windows-reconcile-install"
+          bun scripts/build-native-preview-package.ts "$preview" --reconcile-diff-preview
+          mkdir "$installed"
+          npm pack --offline --ignore-scripts --json --pack-destination "$installed" "$preview" > "$installed/npm-pack.json"
+          bun scripts/prepare-preview-consumer.ts native "$preview" "$installed"
+          (cd "$installed" && npm ci --offline --ignore-scripts --no-audit --no-fund)
+      - name: Compare reconciliation through the installed Windows MCP alias with Bun
         if: matrix.preview == 'mcp-reconcile'
         shell: pwsh
         run: |
-          cargo test --locked --manifest-path rust/git-observation/Cargo.toml
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          cargo build --locked --manifest-path rust/app/Cargo.toml --features native-only,windows-reconcile-diff-preview --bin semctx
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          ./scripts/prove-windows-control-reconcile.ps1 -Binary rust/app/target/debug/semctx.exe
+          $built = Join-Path $env:RUNNER_TEMP 'semctx-windows-reconcile-preview/semctx-mcp.exe'
+          $installed = Join-Path $env:RUNNER_TEMP 'semctx-windows-reconcile-install/node_modules/semctx-native-preview-win32-x64/semctx-mcp.exe'
+          if ((Get-FileHash -LiteralPath $built).Hash -ne (Get-FileHash -LiteralPath $installed).Hash) {
+            throw 'The installed Windows MCP alias does not match the built executable'
+          }
+          ./scripts/prove-windows-control-reconcile.ps1 -Binary $installed
       - name: Observe the Bun handoff artifact boundary on Windows
         if: matrix.preview == 'mcp-handoff-boundary'
         shell: pwsh
