@@ -56,7 +56,7 @@ try {
   writeFileSync(join(repository, "migrations", "001.sql"), "CREATE TABLE account (id integer primary key);\n");
   for (const cwd of [repository, conflicted]) {
     const fixture = (...args: string[]) => {
-      const result = observe([git, "-c", `core.hooksPath=${emptyPath}`, ...args], cwd, gitOnly);
+      const result = observe([git, "-c", "maintenance.auto=false", "-c", `core.hooksPath=${emptyPath}`, ...args], cwd, gitOnly);
       assert.equal(result.code, 0, result.stderr);
     };
     fixture("init", "-qb", "main");
