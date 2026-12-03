@@ -995,6 +995,7 @@ dependencies = [
 name = "semctx-index-publication"
 version = "0.1.0"
 dependencies = [
+ "rustix",
  "semctx-canonical",
  "semctx-observed-diff",
  "serde",

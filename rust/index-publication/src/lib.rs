@@ -124,6 +124,8 @@ mod plane_a;
 mod publication;
 pub use plane_a::{PlaneAMetadata, prepare_plane_a, repository_facts_hash};
 mod semantic_inputs;
+#[cfg(unix)]
+pub use semantic_inputs::TargetSemanticRead;
 mod working_diff;
 pub use publication::{
     Publication, PublicationGit, PublicationInput, canonical_repository_path, observe_clean_status,

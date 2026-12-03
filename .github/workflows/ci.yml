@@ -435,6 +435,12 @@ jobs:
             bun scripts/check-installed-pre-commit-parity.ts "$native_cli"
             bun rust/app/tests/sql-stale-parent-record-witness.ts "$native_cli"
             bun rust/app/tests/inspect-unknown-kind-witness.ts "$native_cli"
+            for scenario in workspace scaffold empty-dirs valid-target out-of-schema-json authored-sem linked-json; do
+              export SEMCTX_TARGET_FIXTURE="$RUNNER_TEMP/semctx-target-status-$scenario"
+              expected=$(bun packages/mcp-server/test/target-proposal-status-canonical-witness.ts status "$scenario")
+              actual=$(SEMCTX_STATUS_PROOF="$native_cli" bun packages/mcp-server/test/target-proposal-status-canonical-witness.ts status "$scenario")
+              test "$actual" = "$expected"
+            done
             bun rust/app/tests/change-open-first-witness.ts "$native_cli"
             bun rust/app/tests/semantic-handoff-first-witness.ts "$native_cli"
             set -x

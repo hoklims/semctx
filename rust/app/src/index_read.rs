@@ -1050,15 +1050,40 @@ fn assess_sql(root: &Path, tool_version: &str) -> Result<(Value, Value), Failure
     let baseline = optional_baseline(root)?;
     check_baseline(baseline.as_deref(), &verified.0)?;
     let (snapshot, indexed) = read_index(root)?;
+    #[cfg(unix)]
+    let target_model = semctx_index_publication::TargetSemanticRead::observe(root).ok();
+    #[cfg(unix)]
+    let expected = match &target_model {
+        Some(observed_model) => semctx_sql_index::reconstruct_authored_clean_index(
+            root,
+            &observed,
+            &indexed.captured_at,
+            tool_version,
+            &observed_model.normalized_model(),
+        )?,
+        None => {
+            semctx_sql_index::prepare_index(root, &observed, &indexed.captured_at, tool_version)?
+        }
+    };
+    #[cfg(not(unix))]
     let expected =
         semctx_sql_index::prepare_index(root, &observed, &indexed.captured_at, tool_version)?;
     let (seal, plane) = assess_checkpointed_index(snapshot, indexed, &expected, &verified.0)?;
     if semctx_verification_state_native::capture_recordable_git_observation(root)? != verified
         || semctx_sql_index::capture(root)? != observed
         || optional_baseline(root)? != baseline
-        || observe_empty_model(root).is_err()
     {
         return Err("repository inputs changed during freshness capture".into());
+    }
+    #[cfg(unix)]
+    let model_matches = match &target_model {
+        Some(model) => model.still_matches(root),
+        None => observe_empty_model(root).is_ok(),
+    };
+    #[cfg(not(unix))]
+    let model_matches = observe_empty_model(root).is_ok();
+    if !model_matches {
+        return Err("semantic inputs changed during freshness capture".into());
     }
     Ok((status_report(seal)?, plane))
 }
