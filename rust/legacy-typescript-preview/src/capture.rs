@@ -249,6 +249,7 @@ fn unix_inventory_only(path: &str) -> bool {
                 | ".github/workflows/main.yml"
                 | ".npmignore"
                 | "LICENSE"
+                | "license"
                 | "pnpm-lock.yaml"
         ))
         || unix_binary_asset(path)
@@ -991,20 +992,22 @@ mod tests {
         let blob =
             String::from_utf8(git(root, &["hash-object", "-w", "--stdin"], b"README")).unwrap();
         let blob = blob.trim_end();
-        let upper = format!("100644 blob {blob}\tREADME.md\n");
-        let tree = String::from_utf8(git(root, &["mktree"], upper.as_bytes())).unwrap();
-        let exact = git(root, &["ls-tree", "-r", "-z", tree.trim_end()], b"");
-        assert_eq!(
-            inventory(&exact, false).unwrap().keys().next().unwrap(),
-            "README.md"
-        );
+        for (upper_name, lower_name) in [("README.md", "readme.md"), ("LICENSE", "license")] {
+            let upper = format!("100644 blob {blob}\t{upper_name}\n");
+            let tree = String::from_utf8(git(root, &["mktree"], upper.as_bytes())).unwrap();
+            let exact = git(root, &["ls-tree", "-r", "-z", tree.trim_end()], b"");
+            assert_eq!(
+                inventory(&exact, false).unwrap().keys().next().unwrap(),
+                upper_name
+            );
 
-        let both = format!("{upper}100644 blob {blob}\treadme.md\n");
-        let tree = String::from_utf8(git(root, &["mktree"], both.as_bytes())).unwrap();
-        let exact = git(root, &["ls-tree", "-r", "-z", tree.trim_end()], b"");
-        assert_eq!(
-            inventory(&exact, false).err().unwrap().to_string(),
-            "case-colliding Git root path: readme.md"
-        );
+            let both = format!("{upper}100644 blob {blob}\t{lower_name}\n");
+            let tree = String::from_utf8(git(root, &["mktree"], both.as_bytes())).unwrap();
+            let exact = git(root, &["ls-tree", "-r", "-z", tree.trim_end()], b"");
+            assert_eq!(
+                inventory(&exact, false).err().unwrap().to_string(),
+                format!("case-colliding Git root path: {lower_name}")
+            );
+        }
     }
 }

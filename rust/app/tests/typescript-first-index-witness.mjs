@@ -196,6 +196,26 @@ try {
   console.log("uppercase root paths: exact README.md document, inventory-only LICENSE, Bun SQLite parity and no unexpected effects");
   renameSync(dbPath,join(root,"uppercase-root-documents-index.db"));
 
+  succeeds([git,"mv","--","LICENSE","license-tmp"],fixture);
+  succeeds([git,"mv","--","license-tmp","license"],fixture);
+  succeeds([...commit,"use lowercase license spelling"],fixture);
+  const lowercase=compareFirstIndex(join(root,"reference-lowercase-license.db"));
+  assert.equal(lowercase.freshnessSeal.analysisInputHash,uppercase.freshnessSeal.analysisInputHash);
+  assert.equal(lowercase.freshnessSeal.repositoryGraphHash,uppercase.freshnessSeal.repositoryGraphHash);
+  const licenseIndex=readDatabase(dbPath);
+  const licensePlane=JSON.parse(licenseIndex.metadata.plane_a_index_snapshot_v1);
+  const licenseEntry=licensePlane.sidecar.discoveryLedger.find(entry=>entry.candidateIdentity==="unknown:license");
+  assert.deepEqual(licenseEntry.scope.selectedPaths,["license"]);
+  assert.equal(licenseEntry.selectionDecision,"excluded");
+  assert.deepEqual(licenseEntry.selectionReasons,["LEGACY_UNSUPPORTED_EXTENSION"]);
+  assert(!licenseIndex.rows.nodes.some(node=>node.id==="doc:license"));
+  assert(!licensePlane.sidecar.discoveryLedger.some(entry=>entry.candidateIdentity==="unknown:LICENSE"));
+  renameSync(dbPath,join(root,"lowercase-license-index.db"));
+  succeeds([git,"mv","--","license","license-tmp"],fixture);
+  succeeds([git,"mv","--","license-tmp","LICENSE"],fixture);
+  succeeds([...commit,"restore uppercase license spelling"],fixture);
+  console.log("lowercase root license: exact excluded Bun ledger entry and unchanged graph, claims, and analyzed input hash");
+
   writeFileSync(join(fixture,".editorconfig"),"root = true\n[*]\nindent_style = space\n");
   succeeds([git,"add","-f","--",".editorconfig"],fixture);
   succeeds([...commit,"add ordinary editor configuration"],fixture);
