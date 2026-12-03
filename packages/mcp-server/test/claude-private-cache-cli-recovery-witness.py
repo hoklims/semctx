@@ -7,6 +7,7 @@ import platform
 import shlex
 import shutil
 import subprocess
+import sys
 
 
 def digest(path):
@@ -20,6 +21,7 @@ def observe(args):
     market = args.marketplace.resolve(strict=True)
     node = args.node.resolve(strict=True)
     bun = args.reference_bun.resolve(strict=True)
+    git = args.git.resolve(strict=True)
     assert scratch.is_relative_to(Path("/private/tmp")) and all(
         path.is_relative_to(scratch) for path in (market, node, bun)
     )
@@ -33,13 +35,16 @@ def observe(args):
     temporary = scratch / "temporary"
     home.mkdir()
     temporary.mkdir()
+    tools = scratch / "tools"
+    tools.mkdir()
+    (tools / "git").symlink_to(git)
     workspace = project / ".semctx"
     workspace.mkdir(parents=True)
     (workspace / "config.json").write_bytes((market / "packages/core/src/config-defaults-v1.json").read_bytes())
     (project / ".gitignore").write_text(".semctx/\n", encoding="utf-8")
     (project / "schema.sql").write_text("CREATE TABLE fixture (id integer);\n", encoding="utf-8")
     environment = {
-        "PATH": f"{node.parent}:/usr/bin:/bin", "HOME": str(home), "TMPDIR": str(temporary),
+        "PATH": f"{tools}:{node.parent}:/usr/bin:/bin", "HOME": str(home), "TMPDIR": str(temporary),
         "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_OPTIONAL_LOCKS": "0",
         "GIT_ALLOW_PROTOCOL": "", "NO_COLOR": "1", "SEMCTX_GUARD": "on",
     }
@@ -61,9 +66,12 @@ def observe(args):
 
     assert run(node, "--version").stdout == b"v22.12.0\n"
     assert run(bun, "--version").stdout == b"1.4.3\n"
-    run("/usr/bin/git", "init", "-q")
-    run("/usr/bin/git", "add", "-f", ".gitignore", "schema.sql")
-    run("/usr/bin/git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "seed")
+    git_version = run(git, "--version").stdout.decode().strip()
+    print(f"Claude cache recovery fixture Git: {git_version}", file=sys.stderr)
+    run(git, "init", "-q")
+    run(git, "add", "-f", ".gitignore", "schema.sql")
+    run(git, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "seed")
+    assert run(git, "status", "--porcelain=v1", "--untracked-files=all").stdout == b""
     initial_index = json.loads(run(target, "index", "--record", "--json").stdout)
     assert initial_index["verification"]["recorded"] and initial_index["verification"]["report"]["verdict"] == "PASS"
     state = workspace / "verification-state.json"
@@ -128,6 +136,7 @@ def observe(args):
         assert "the analyzed content changed" in refusal_text and "verify diff --record" in refusal_text
     assert snapshot() == stale_before
     return {"scope": "private-cache-layout-guard-and-cli", "platform": "darwin-arm64",
+            "gitVersion": git_version, "gitSha256": digest(git),
             "sourceHead": receipt["payloadHead"], "lockSha256": receipt["selectorLockSha256"],
             "archiveSha256": receipt["archiveSha256"], "payloadSha256": payload["sha256"],
             "guardStatesEqualBun": ["missing", "current", "stale"], "cliVersionAndStatusEqualBun": True,
@@ -139,7 +148,7 @@ def observe(args):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    for name in ("scratch", "marketplace", "node", "reference-bun", "reference-guard", "archive-receipt", "out"):
+    for name in ("scratch", "marketplace", "node", "git", "reference-bun", "reference-guard", "archive-receipt", "out"):
         parser.add_argument("--" + name, type=Path, required=True)
     arguments = parser.parse_args()
     evidence = observe(arguments)

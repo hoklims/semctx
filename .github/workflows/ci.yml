@@ -1674,7 +1674,7 @@ jobs:
             --output "$scratch/cache candidate"
           python -I packages/mcp-server/test/claude-private-cache-cli-recovery-witness.py \
             --scratch "$scratch" --marketplace "$scratch/cache candidate/marketplace" \
-            --node "$scratch/native/node" --reference-bun "$scratch/reference/bun" \
+            --node "$scratch/native/node" --git "$(command -v git)" --reference-bun "$scratch/reference/bun" \
             --reference-guard "$scratch/reference/semctx-guard.mjs" --archive-receipt "$archive/receipt.json" \
             --out "$scratch/recovery.json"
           cp "$scratch/recovery.json" "$RUNNER_TEMP/semctx-native-rehearsal-evidence/claude-cache-recovery.json"
