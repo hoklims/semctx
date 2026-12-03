@@ -33,7 +33,9 @@ def read_archive_member(archive, name, limit=64 * 1024 * 1024):
         return source.read()
 
 
-def assemble(source, lock_dir, lock_sha, head, output, *, include_windows_payload=False, windows_provider_fixture=False):
+def assemble(source, lock_dir, lock_sha, head, output, *, include_windows_payload=False, windows_provider_fixture=False, windows_recovery_fixture=False):
+    if windows_recovery_fixture and not windows_provider_fixture:
+        raise ValueError("Windows recovery fixture requires Windows provider fixture")
     if windows_provider_fixture and not include_windows_payload:
         raise ValueError("Windows provider fixture requires Windows payload inclusion")
     if not re.fullmatch(r"[a-f0-9]{40}", head) or output.exists() or output.is_symlink():
@@ -125,6 +127,7 @@ def assemble(source, lock_dir, lock_sha, head, output, *, include_windows_payloa
         if windows_provider_fixture:
             shutil.copyfile(templates / "measure-win32.mjs", plugin / "omp/native-measure-win32.mjs")
         (plugin / "omp/native-payloads.mjs").write_text(
+            f"export const windowsRecoveryFixture = {json.dumps(windows_recovery_fixture)};\n"
             f"export const windowsProviderFixture = {json.dumps(windows_provider_fixture)};\n"
             f"export const head = {json.dumps(head)};\nexport const payloads = {json.dumps(payloads, indent=2)};\n"
         )
@@ -135,6 +138,10 @@ def assemble(source, lock_dir, lock_sha, head, output, *, include_windows_payloa
         if body.count(anchor) != 1 or body.count(imports) != 1:
             raise ValueError("unrecognized guard recovery seam")
         recovery = (templates/"recovery.mjs").read_text()
+        if windows_recovery_fixture:
+            (plugin/"omp/native-recovery-unix.mjs").write_text(
+                recovery.replace("__ASSEMBLED_HEAD__", head).replace("__VERSION__", version))
+            recovery = (templates/"recovery-win32.mjs").read_text()
         guard.write_text(body.replace(imports, imports + '\nimport { packagedRecovery } from "../omp/native-recovery.mjs";')
                          .replace(anchor, '  if (packagedRecovery) return packagedRecovery(ownRoot, required, targetRoot, qualify, shellQuote);\n' + anchor))
         (plugin/"omp/native-recovery.mjs").write_text(recovery.replace("__ASSEMBLED_HEAD__", head).replace("__VERSION__", version))
@@ -154,7 +161,9 @@ if __name__ == "__main__":
     parser.add_argument("--lock-sha256", required=True)
     parser.add_argument("--include-windows-payload", action="store_true")
     parser.add_argument("--windows-provider-fixture", action="store_true")
+    parser.add_argument("--windows-recovery-fixture", action="store_true")
     args = parser.parse_args()
     assemble(args.source, args.lock_directory, args.lock_sha256, args.source_head, args.output,
              include_windows_payload=args.include_windows_payload,
-             windows_provider_fixture=args.windows_provider_fixture)
+             windows_provider_fixture=args.windows_provider_fixture,
+             windows_recovery_fixture=args.windows_recovery_fixture)

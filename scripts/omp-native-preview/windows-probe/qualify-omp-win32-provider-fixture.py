@@ -7,6 +7,7 @@ import os
 import platform
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import tempfile
 import threading
@@ -118,7 +119,11 @@ def observe(args, root, server):
     assert sentinel.read_bytes() == (args.installed_npm / "semctx.exe").read_bytes()
     assert executable.read_bytes() == (args.installed_npm / "semctx-mcp.exe").read_bytes()
     expected_version = run(sentinel, "--version")
-    before = {path.relative_to(project).as_posix():digest(path) for path in project.rglob("*") if path.is_file()}
+    def snapshot():
+        return {path.relative_to(project).as_posix():digest(path) for path in project.rglob("*") if path.is_file()}
+
+    before = snapshot()
+    recovery = None
     child = subprocess.Popen([args.omp, "--mode", "rpc", "--no-session", "--model", "offline-fixture/disconnected"],
                              env=env, cwd=project, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     pipe = RpcPipe(child)
@@ -170,22 +175,66 @@ def observe(args, root, server):
         assert raw.split("\n\nWall time:", 1)[0].strip() == expected_version, output
         assert guard["toolName"] == "bash" and guard["isError"], guard
         guard_text = guard["result"]["content"][0]["text"]
-        assert "no verification on record" in guard_text and "Recovery unavailable" in guard_text, guard
+        assert "no verification on record" in guard_text, guard
         assert server.request_count == 5, server.request_count
+        assert snapshot() == before
+        if args.replay_windows_recovery:
+            proposal, = [line.strip() for line in guard_text.splitlines() if line.startswith("  cd ")]
+            tokens = shlex.split(proposal)
+            assert len(tokens) == 9 and tokens[:1] == ["cd"] and tokens[2] == "&&", tokens
+            assert Path(tokens[1]).samefile(cache_root) and Path(tokens[3]).samefile(sentinel), tokens
+            assert tokens[4:8] == ["verify", "diff", "--record", "--root"] and Path(tokens[8]).samefile(project), tokens
+            (project / ".gitignore").write_text(".semctx/\n.omp/\n", encoding="utf-8")
+            (project / "fixture.sql").write_text("CREATE TABLE fixture (id integer);\n", encoding="utf-8")
+            run(args.git, "add", "-f", ".gitignore", "fixture.sql")
+            run(args.git, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                "-c", "commit.gpgsign=false", "commit", "-qm", "seed")
+            run(sentinel, "index", "--record", "--json", "--root", str(project))
+            state_file = project / ".semctx/verification-state.json"
+            assert state_file.is_file()
+            state_file.unlink()
+            before_recovery = snapshot()
+            deadline = time.monotonic() + 35
+            events = ancestry.BoundedEvents()
+            response = leaf.exchange(child, pipe, "recovery-session", {"type": "new_session"}, deadline, events)
+            assert response["data"] == {"cancelled": False}, response
+            server.commands = [("bash", {"command": proposal})]
+            server.request_count = 0
+            leaf.exchange(child, pipe, "recovery", {
+                "type": "prompt", "message": "Run the exact local fixture recovery command only."},
+                deadline, events)
+            while not any(event.get("type") == "agent_end" for event in events):
+                event = json.loads(pipe.frame(deadline))
+                if event.get("id") == "recovery":
+                    assert event.get("success") is not False and event.get("agentInvoked") is not False, event
+                events.append(event)
+            reply, = [event for event in events if event.get("type") == "tool_execution_end"]
+            assert reply["toolName"] == "bash" and not reply["isError"], reply
+            assert server.request_count == 2, server.request_count
+            after_recovery = snapshot()
+            changed = sorted(name for name in before_recovery.keys() | after_recovery.keys()
+                             if before_recovery.get(name) != after_recovery.get(name))
+            assert changed == [".semctx/verification-state.json"], changed
+            verification = json.loads(state_file.read_text(encoding="utf-8"))
+            assert verification["verdict"] == "PASS" and verification["version"] == 3, verification
+            recovery = {"command": tokens, "tool": reply["toolName"], "changed": changed,
+                        "stateSha256": digest(state_file)}
+            before = after_recovery
+        else:
+            assert "Recovery unavailable" in guard_text, guard
     finally:
         try: stop_fixture(child, env)
         finally: pipe.close()
     diagnostics = stderr.finish()
     assert "Semctx OMP preview:" not in diagnostics, diagnostics
-    after = {path.relative_to(project).as_posix():digest(path) for path in project.rglob("*") if path.is_file()}
-    assert after == before
+    assert snapshot() == before
     cli_digest = digest(sentinel)
     assert "Uninstalled" in run(args.omp, "plugin", "uninstall", PLUGIN, "--scope", "project")
     assert not cache_root.exists()
     return {"host": "omp/18.1.11", "assetSha256": leaf.OMP_SHA256, "mcp": proc, "toolCount": len(uris),
             "skillVersion": expected_version, "cliSha256": cli_digest, "loopbackRequests": server.request_count,
             "fixtureUnchanged": True, "installScope": "project", "userInstallationAbsent": True, "status": "UNSEALED", "crossedScope": "REPOSITORY_ROOT_MISMATCH",
-            "missingProofGuardBlocked": True, "nativeRecoveryQualified": False, "cacheRemovedOnUninstall": True, "compiledBinariesMatchOfflineNpm": True}
+            "missingProofGuardBlocked": True, "nativeRecoveryReplay": recovery, "cacheRemovedOnUninstall": True, "compiledBinariesMatchOfflineNpm": True}
 
 
 def main():
@@ -199,6 +248,7 @@ def main():
     parser.add_argument("--lock-sha256", required=True)
     parser.add_argument("--marketplace", type=Path, required=True)
     parser.add_argument("--installed-npm", type=Path, required=True)
+    parser.add_argument("--replay-windows-recovery", action="store_true")
     args = parser.parse_args()
     assert platform.system() == "Windows" and platform.machine().lower() in {"amd64", "x86_64"}
     args.omp = args.omp.resolve(strict=True)
@@ -208,6 +258,7 @@ def main():
     coordinates = (args.marketplace / "plugins/claude-code/omp/native-payloads.mjs").read_text(encoding="utf-8")
     assert f'export const head = "{args.source_head}";' in coordinates.splitlines()
     assert "export const windowsProviderFixture = true;" in coordinates.splitlines()
+    assert f"export const windowsRecoveryFixture = {json.dumps(args.replay_windows_recovery)};" in coordinates.splitlines()
     assert args.omp.name == "omp-windows-x64.exe" and not args.out.exists()
     with args.omp.open("rb") as source:
         assert hashlib.file_digest(source, "sha256").hexdigest() == leaf.OMP_SHA256

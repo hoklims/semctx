@@ -125,10 +125,18 @@ function measurement(ffi, nt, api) {
   };
 }
 
-export async function openWindowsMeasurement() {
+export async function loadWindowsMeasurementFactory() {
   assert.equal(process.platform, "win32");
   assert.equal(process.arch, "x64");
   const ffi = await import("bun:ffi");
+  return () => openMeasurement(ffi);
+}
+
+export async function openWindowsMeasurement() {
+  return (await loadWindowsMeasurementFactory())();
+}
+
+function openMeasurement(ffi) {
   const kernel = ffi.dlopen("kernel32.dll", {
     GetDriveTypeW: { args: ["ptr"], returns: "u32" },
     QueryDosDeviceW: { args: ["ptr", "ptr", "u32"], returns: "u32" },
