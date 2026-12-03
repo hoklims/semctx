@@ -36,6 +36,8 @@ pub(super) struct Sources {
     pub(super) typescript_sources: Vec<Value>,
     pub(super) root_package: Option<String>,
     pub(super) root_tsconfig: Option<String>,
+    #[cfg(all(feature = "pyproject-root-experiment", feature = "pinned-lezer"))]
+    pub(super) root_pyproject: Option<String>,
     entries: usize,
     captured_bytes: u64,
 }
@@ -74,6 +76,8 @@ fn file_role(path: &str, name: &str) -> PythonGraphRole {
 pub(super) enum Selection {
     PythonOnly,
     SetupPolyglot,
+    #[cfg(all(feature = "pyproject-root-experiment", feature = "pinned-lezer"))]
+    WorkspaceLedgerProbe,
 }
 
 const POLYGLOT_INCLUDES: &[&str] = &[
@@ -87,6 +91,14 @@ const POLYGLOT_INCLUDES: &[&str] = &[
 ];
 
 impl Selection {
+    pub(super) fn workspace_ledger_probe(self) -> bool {
+        #[cfg(all(feature = "pyproject-root-experiment", feature = "pinned-lezer"))]
+        if self == Self::WorkspaceLedgerProbe {
+            return true;
+        }
+        false
+    }
+
     fn accepts_config(self, config: &Value) -> bool {
         config["selectionMode"] == "globs-v1"
             && config["languages"]["python"] == "on"
@@ -94,6 +106,10 @@ impl Selection {
             && config.get("rust").is_none()
             && match self {
                 Self::PythonOnly => {
+                    config["include"] == json!(["**/*.py"]) && config["exclude"] == json!([])
+                }
+                #[cfg(all(feature = "pyproject-root-experiment", feature = "pinned-lezer"))]
+                Self::WorkspaceLedgerProbe => {
                     config["include"] == json!(["**/*.py"]) && config["exclude"] == json!([])
                 }
                 Self::SetupPolyglot => {
@@ -110,6 +126,8 @@ impl Selection {
     fn selects_python(self, path: &str) -> bool {
         match self {
             Self::PythonOnly => true,
+            #[cfg(all(feature = "pyproject-root-experiment", feature = "pinned-lezer"))]
+            Self::WorkspaceLedgerProbe => true,
             Self::SetupPolyglot => path.split_once('/').is_some_and(|(directory, _)| {
                 matches!(directory, "src" | "test" | "tests" | "migrations")
             }),
@@ -156,7 +174,9 @@ fn capture_files(
         } else {
             format!("{prefix}/{name}")
         };
-        if name == "pyproject.toml"
+        let workspace_probe = selection.workspace_ledger_probe();
+        if (name == "pyproject.toml" && (!workspace_probe || !prefix.is_empty()))
+            || workspace_probe && matches!(name, "package.json" | "tsconfig.json" | "Cargo.toml")
             || name == "package.json" && (selection == Selection::PythonOnly || !prefix.is_empty())
             || name == "tsconfig.json"
                 && selection == Selection::SetupPolyglot
@@ -171,12 +191,25 @@ fn capture_files(
                 }
                 let child = directory.child(name)?;
                 match child.entry(".git") {
+                    Ok(_) if workspace_probe => return Err("unsupported nested Git scope".into()),
                     Ok(Entry::Regular | Entry::Link) => continue,
                     Ok(_) => {}
                     Err(error) if error.kind() == io::ErrorKind::NotFound => {}
                     Err(error) => return Err(error.into()),
                 }
                 capture_files(sources, &child, &path, depth + 1, selection)?;
+            }
+            #[cfg(all(feature = "pyproject-root-experiment", feature = "pinned-lezer"))]
+            Entry::Regular if workspace_probe && name == "pyproject.toml" => {
+                let mut budget = MAX_CAPTURE_BYTES - sources.captured_bytes;
+                sources.root_pyproject = Some(regular_text(directory, name, &mut budget)?);
+                sources.captured_bytes = MAX_CAPTURE_BYTES - budget;
+                sources.excluded_paths.push((path, "unknown"));
+            }
+            Entry::Regular
+                if workspace_probe && (name.ends_with(".md") || name.ends_with(".mdx")) =>
+            {
+                sources.excluded_paths.push((path, "markdown"));
             }
             Entry::Regular if name.ends_with(".py") && selection.selects_python(&path) => {
                 let mut budget = MAX_CAPTURE_BYTES - sources.captured_bytes;

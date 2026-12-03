@@ -369,6 +369,63 @@ pub(crate) fn record_first(
     Ok(prepared.verification)
 }
 
+#[cfg(all(
+    feature = "python-index-workspace-first-probe",
+    any(
+        unix,
+        all(
+            windows,
+            feature = "native-only",
+            feature = "python-index-windows-first-record-proof"
+        )
+    )
+))]
+pub(crate) fn record_first_workspace(
+    anchor: &semctx_index_write::FirstIndexWorkspace,
+    before: &(Value, Vec<u8>),
+    recovered_seal: &Value,
+    revalidate_staged: impl FnOnce(&Path) -> Result<(), Box<dyn std::error::Error>>,
+) -> Result<semctx_verify_diff::LegacyVerification, Box<dyn std::error::Error>> {
+    let prepare = || {
+        prepare_record_with(
+            anchor,
+            before,
+            Some(recovered_seal),
+            None,
+            index_read::observe_python_workspace_index,
+        )
+    };
+    let prepared = prepare()?;
+    let validate = || {
+        let revalidate = || -> Result<(), Box<dyn std::error::Error>> {
+            revalidate_staged(anchor.root_path())?;
+            let final_record = prepare()?;
+            if final_record.input != prepared.input
+                || final_record.verification.report != prepared.verification.report
+            {
+                return Err("Python workspace verification changed before recording".into());
+            }
+            #[cfg(unix)]
+            anchor.current_workspace()?;
+            Ok(())
+        };
+        revalidate().map_err(|error| std::io::Error::other(error.to_string()))
+    };
+    #[cfg(unix)]
+    semctx_verification_state_native::publish_first_in_workspace_if(
+        anchor.current_workspace()?,
+        &prepared.input,
+        validate,
+    )?;
+    #[cfg(windows)]
+    semctx_verification_state_native::publish_first_if(
+        anchor.root_path(),
+        &prepared.input,
+        |_| validate(),
+    )?;
+    Ok(prepared.verification)
+}
+
 #[cfg(all(windows, feature = "python-index-windows-first-record-proof"))]
 pub(crate) fn require_current_record(
     anchor: &semctx_index_write::FirstIndexWorkspace,
@@ -595,10 +652,37 @@ fn prepare_record(
     recovered_seal: Option<&Value>,
     incumbent: Option<&semctx_verification_state_native::PriorBaseline>,
 ) -> Result<PreparedRecord, Box<dyn std::error::Error>> {
+    prepare_record_with(
+        anchor,
+        before,
+        recovered_seal,
+        incumbent,
+        index_read::observe_python_index,
+    )
+}
+
+#[cfg(any(
+    all(unix, feature = "python-index-first-record-preview"),
+    all(windows, feature = "python-index-windows-first-record-proof")
+))]
+type ObserveCleanPythonIndex =
+    fn(&Path, &str) -> Result<index_read::PythonIndexObservation, Box<dyn std::error::Error>>;
+
+#[cfg(any(
+    all(unix, feature = "python-index-first-record-preview"),
+    all(windows, feature = "python-index-windows-first-record-proof")
+))]
+fn prepare_record_with(
+    anchor: &semctx_index_write::FirstIndexWorkspace,
+    before: &(Value, Vec<u8>),
+    recovered_seal: Option<&Value>,
+    incumbent: Option<&semctx_verification_state_native::PriorBaseline>,
+    clean_observe: ObserveCleanPythonIndex,
+) -> Result<PreparedRecord, Box<dyn std::error::Error>> {
     let root = anchor.root_path();
     #[cfg(unix)]
     let observe_index = if before.1.is_empty() {
-        index_read::observe_python_index
+        clean_observe
     } else if incumbent.is_some() && recovered_seal.is_none() {
         index_read::observe_python_verification_replacements
     } else {
@@ -609,7 +693,7 @@ fn prepare_record(
         if !before.1.is_empty() || incumbent.is_some() && recovered_seal.is_none() {
             return Err("first Python evidence requires a clean working tree".into());
         }
-        index_read::observe_python_index
+        clean_observe
     };
     let version = index_read::tool_version().ok_or("missing application version")?;
     let indexed = observe_index(root, &version)?;

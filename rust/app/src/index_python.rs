@@ -28,6 +28,52 @@ const FIRST_INDEX_LAYOUT_REFUSAL: &str =
 pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     let args: Vec<_> = args.iter().map(|arg| arg.to_str()).collect::<Option<_>>()?;
     let parsed = semctx_cli_args::parse_args(&args);
+    #[cfg(all(
+        feature = "python-index-workspace-first-probe",
+        any(
+            unix,
+            all(
+                windows,
+                feature = "native-only",
+                feature = "python-index-windows-first-record-proof"
+            )
+        )
+    ))]
+    if parsed
+        .flags()
+        .iter()
+        .any(|(name, _)| *name == "python-workspace-preview")
+    {
+        if parsed.positionals() != ["index"]
+            || !parsed.duplicate_flags().is_empty()
+            || !parsed.flag_bool("python-workspace-preview")
+            || !parsed.flag_bool("record")
+            || !parsed.flag_bool("json")
+            || parsed.flags().iter().any(|(name, _)| {
+                !matches!(
+                    *name,
+                    "root" | "json" | "record" | "python-workspace-preview"
+                )
+            })
+        {
+            return Some(refuse(
+                "expected first Python workspace recording with --record --json",
+            ));
+        }
+        let anchor = match parsed.flag_string("root") {
+            Some(root) if !root.is_empty() && !root.starts_with('-') => {
+                FirstIndexWorkspace::from_root(Path::new(root))
+            }
+            None if !parsed.flags().iter().any(|(name, _)| *name == "root") => {
+                FirstIndexWorkspace::from_current_dir()
+            }
+            _ => return Some(refuse("invalid Python workspace root")),
+        };
+        return Some(match anchor {
+            Ok(anchor) => index_and_record_workspace(&anchor, |_| Ok(())),
+            Err(error) => refuse(&error.to_string()),
+        });
+    }
     if parsed.positionals() != ["index"]
         || !parsed.duplicate_flags().is_empty()
         || parsed
@@ -145,6 +191,39 @@ fn index_and_record(anchor: &FirstIndexWorkspace, json: bool) -> i32 {
         &payload["freshnessSeal"],
     );
     finish_recovery(root, payload, computed, json)
+}
+
+#[cfg(all(
+    feature = "python-index-workspace-first-probe",
+    any(
+        unix,
+        all(
+            windows,
+            feature = "native-only",
+            feature = "python-index-windows-first-record-proof"
+        )
+    )
+))]
+fn index_and_record_workspace(
+    anchor: &FirstIndexWorkspace,
+    revalidate_staged: impl FnOnce(&Path) -> Result<(), Box<dyn Error>>,
+) -> i32 {
+    let root = anchor.root_path();
+    let before = match capture_clean_git_state(root) {
+        Ok(state) => (state, Vec::new()),
+        Err(error) => return refuse(&error.to_string()),
+    };
+    let payload = match write_with(anchor, reconstruct_workspace) {
+        Ok(payload) => payload,
+        Err(error) => return refuse(&error.to_string()),
+    };
+    let computed = super::verify_clean::record_first_python_workspace_verification(
+        anchor,
+        &before,
+        &payload["freshnessSeal"],
+        revalidate_staged,
+    );
+    finish_recovery(root, payload, computed, true)
 }
 
 #[cfg(all(windows, feature = "python-index-windows-first-record-proof"))]
@@ -861,6 +940,10 @@ fn bound_claimless_inputs(
         return Err("too many committed paths for bounded Python source checks".into());
     }
     let tracked = paths.keys().copied().collect::<BTreeSet<_>>();
+    let workspace = is_workspace_probe(input);
+    if workspace && !changed_paths.is_empty() {
+        return Err("Python workspace fixture requires a clean committed scope".into());
+    }
     let candidates = input["sidecar"]["discoveryLedger"]
         .as_array()
         .ok_or("missing candidate ledger")?;
@@ -874,8 +957,26 @@ fn bound_claimless_inputs(
                 return Err("expected single-file Python scope");
             };
             let path = path.as_str().ok_or("invalid candidate path")?;
-            if path == ".gitignore" && candidate["selectionDecision"] == "excluded"
+            let excluded_workspace_input = workspace
+                && candidate["selectionDecision"] == "excluded"
+                && candidate["analysisOutcome"] == "not_applicable"
+                && candidate["selectionReasons"] == json!(["INCLUDE_MISS"])
+                && candidate["analysisReasons"] == json!(["INCLUDE_MISS"])
+                && !path.ends_with(".py")
+                && candidate["scope"]["language"]
+                    == if path.ends_with(".md") || path.ends_with(".mdx") {
+                        "markdown"
+                    } else {
+                        "unknown"
+                    };
+            if excluded_workspace_input
+                || !workspace
+                    && path == ".gitignore"
+                    && candidate["selectionDecision"] == "excluded"
                 || path.ends_with(".py")
+                    && (!workspace
+                        || (candidate["selectionDecision"] == "selected"
+                            && candidate["scope"]["workspaceUnitId"] == "workspace:."))
                     && candidate["scope"]["language"] == "python"
                     && candidate["analysisOutcome"] == "analyzed"
             {
@@ -896,11 +997,24 @@ fn bound_claimless_inputs(
     let captured = input["sourceDigests"]
         .as_object()
         .ok_or("missing captured Python source digests")?;
-    if captured.len() + 1 != paths.len() {
+    let consumed = paths
+        .keys()
+        .copied()
+        .filter(|path| {
+            if workspace {
+                path.ends_with(".py") || *path == "pyproject.toml"
+            } else {
+                *path != ".gitignore"
+            }
+        })
+        .collect::<BTreeSet<_>>();
+    if captured.keys().map(String::as_str).collect::<BTreeSet<_>>() != consumed
+        || workspace && (!consumed.contains("pyproject.toml") || consumed.len() < 2)
+    {
         return Err("captured Python sources differ from the committed tree".into());
     }
     for (path, oid) in paths.into_iter().filter(|(path, _)| {
-        *path != ".gitignore" && !changed_paths.iter().any(|changed| changed == *path)
+        consumed.contains(path) && !changed_paths.iter().any(|changed| changed == *path)
     }) {
         let blob = semctx_git_observation::read_local_git_blob(root, oid, 1024 * 1024 + 1)?;
         let digest = format!("{:x}", Sha256::digest(blob));
@@ -909,6 +1023,9 @@ fn bound_claimless_inputs(
         }
     }
 
+    if workspace && input["rows"]["claims"] != json!([]) {
+        return Err("unsupported Python workspace claims".into());
+    }
     let nodes = input["rows"]["graph"]["nodes"]
         .as_array()
         .ok_or("missing nodes")?;
@@ -918,10 +1035,17 @@ fn bound_claimless_inputs(
     let ids = nodes
         .iter()
         .map(|node| {
-            if !matches!(
+            if !(matches!(
                 node["kind"].as_str(),
                 Some("repository" | "module" | "function" | "class")
-            ) {
+            ) || workspace
+                && node["kind"] == "test"
+                && node["filePath"].as_str().is_some_and(|path| {
+                    consumed.contains(path)
+                        && path.ends_with(".py")
+                        && node["id"] == format!("test:{path}")
+                }))
+            {
                 return Err("node may contribute unsupported Python claims");
             }
             node["id"].as_str().ok_or("missing node id")
@@ -947,6 +1071,57 @@ fn bound_claimless_inputs(
         return Err("duplicate Python fact IDs".into());
     }
     Ok(())
+}
+
+fn is_workspace_probe(input: &Value) -> bool {
+    cfg!(all(
+        feature = "python-index-workspace-first-probe",
+        any(
+            unix,
+            all(
+                windows,
+                feature = "native-only",
+                feature = "python-index-windows-first-record-proof"
+            )
+        )
+    )) && input["workspaceFirstProbe"] == true
+}
+
+fn recapture_input(root: &Path, expected: &Value) -> Result<Value, Box<dyn Error>> {
+    #[cfg(all(
+        feature = "python-index-workspace-first-probe",
+        any(
+            unix,
+            all(
+                windows,
+                feature = "native-only",
+                feature = "python-index-windows-first-record-proof"
+            )
+        )
+    ))]
+    if is_workspace_probe(expected) {
+        return workspace_input(root);
+    }
+    let _ = expected;
+    python_index_inputs(root)
+}
+
+#[cfg(all(
+    feature = "python-index-workspace-first-probe",
+    any(
+        unix,
+        all(
+            windows,
+            feature = "native-only",
+            feature = "python-index-windows-first-record-proof"
+        )
+    )
+))]
+fn workspace_input(root: &Path) -> Result<Value, Box<dyn Error>> {
+    let mut analyzed = semctx_python_extract::workspace_ledger_probe(root)?;
+    analyzed["sourceDigests"] = analyzed["consumed"].take();
+    analyzed["workspaceFirstProbe"] = json!(true);
+    Ok(analyzed)
 }
 
 pub(crate) fn strict_config(text: &str) -> bool {
@@ -1040,7 +1215,7 @@ impl InputObservation {
     }
 
     pub(crate) fn revalidate_local(&self, root: &Path) -> Result<(), Box<dyn Error>> {
-        if python_index_inputs(root)? != self.analyzed
+        if recapture_input(root, &self.analyzed)? != self.analyzed
             || observe_empty_model(root).map_err(|_| "unsupported semantic inputs")?
                 != self.semantic
         {
@@ -1055,13 +1230,41 @@ pub(crate) fn reconstruct(
     captured_at: &str,
     tool_version: &str,
 ) -> Result<(PreparedIndex, InputObservation), Box<dyn Error>> {
+    reconstruct_clean(root, captured_at, tool_version, python_index_inputs)
+}
+
+#[cfg(all(
+    feature = "python-index-workspace-first-probe",
+    any(
+        unix,
+        all(
+            windows,
+            feature = "native-only",
+            feature = "python-index-windows-first-record-proof"
+        )
+    )
+))]
+pub(crate) fn reconstruct_workspace(
+    root: &Path,
+    captured_at: &str,
+    tool_version: &str,
+) -> Result<(PreparedIndex, InputObservation), Box<dyn Error>> {
+    reconstruct_clean(root, captured_at, tool_version, workspace_input)
+}
+
+fn reconstruct_clean(
+    root: &Path,
+    captured_at: &str,
+    tool_version: &str,
+    capture: fn(&Path) -> Result<Value, Box<dyn Error>>,
+) -> Result<(PreparedIndex, InputObservation), Box<dyn Error>> {
     let git = capture_clean_git_state(root)?;
     let status = git_status(root)?;
     let head = observe_clean_status(&status).map_err(|_| "expected clean Git status")?;
     if git["headCommit"] != head {
         return Err("Git head changed".into());
     }
-    reconstruct_sources(root, captured_at, tool_version, git, status, None)
+    reconstruct_sources_with(root, captured_at, tool_version, git, status, None, capture)
 }
 
 #[cfg(all(
@@ -1265,6 +1468,14 @@ fn capture_staged_subset(
     Ok(staged)
 }
 
+#[cfg(any(
+    all(unix, feature = "python-index-first-record-preview"),
+    all(
+        windows,
+        feature = "native-only",
+        feature = "python-index-windows-first-record-proof"
+    )
+))]
 fn reconstruct_sources(
     root: &Path,
     captured_at: &str,
@@ -1273,9 +1484,29 @@ fn reconstruct_sources(
     status: Vec<u8>,
     replacement: Option<PythonReplacement>,
 ) -> Result<(PreparedIndex, InputObservation), Box<dyn Error>> {
+    reconstruct_sources_with(
+        root,
+        captured_at,
+        tool_version,
+        git,
+        status,
+        replacement,
+        python_index_inputs,
+    )
+}
+
+fn reconstruct_sources_with(
+    root: &Path,
+    captured_at: &str,
+    tool_version: &str,
+    git: Value,
+    status: Vec<u8>,
+    replacement: Option<PythonReplacement>,
+    capture: fn(&Path) -> Result<Value, Box<dyn Error>>,
+) -> Result<(PreparedIndex, InputObservation), Box<dyn Error>> {
     let head = git["headCommit"].as_str().ok_or("missing committed head")?;
     let semantic = observe_empty_model(root).map_err(|_| "expected empty semantic inputs")?;
-    let analyzed = python_index_inputs(root)?;
+    let analyzed = capture(root)?;
     let changed_paths = replacement
         .as_ref()
         .map_or(&[][..], |replacement| replacement.paths.as_slice());
@@ -1371,9 +1602,16 @@ fn build_observed_index(
 }
 
 fn write(anchor: &FirstIndexWorkspace) -> Result<Value, Box<dyn Error>> {
+    write_with(anchor, reconstruct)
+}
+
+fn write_with(
+    anchor: &FirstIndexWorkspace,
+    reconstruct: Reconstruct,
+) -> Result<Value, Box<dyn Error>> {
     let root = anchor.root_path();
     layout(root, None)?;
-    let (observed, report, snapshot) = prepare(root)?;
+    let (observed, report, snapshot) = prepare_index(root, reconstruct)?;
     anchor.publish_first_if(&snapshot, |staging| {
         observed.revalidate(root)?;
         layout(root, Some(staging))
@@ -1532,6 +1770,127 @@ fn prepare_index(
 mod tests {
     use super::*;
     use semctx_index_write::{IndexSnapshot, initialize_pristine_index};
+
+    #[cfg(all(
+        feature = "python-index-workspace-first-probe",
+        any(
+            unix,
+            all(
+                windows,
+                feature = "native-only",
+                feature = "python-index-windows-first-record-proof"
+            )
+        )
+    ))]
+    #[test]
+    fn workspace_first_revalidates_after_staging() {
+        for case in ["manifest", "source", "excluded", "sidecar", "conflict"] {
+            let temporary = tempfile::tempdir().unwrap();
+            let root = temporary.path().join("fixture");
+            let workspace = root.join(".semctx");
+            fs::create_dir_all(&workspace).unwrap();
+            fs::write(workspace.join("config.json"), json!({
+                "version":2, "selectionMode":"globs-v1", "languages":{"python":"on"}, "include":["**/*.py"],
+                "exclude":[], "docsDirs":[], "migrationsDirs":[], "testGlobs":[], "semanticProvider":"none",
+                "blockingRules":[],
+            }).to_string()).unwrap();
+            let manifest = root.join("pyproject.toml");
+            let source = root.join("fixture.py");
+            let excluded = root.join("README.md");
+            fs::write(root.join(".gitignore"), ".semctx/\n").unwrap();
+            fs::write(&manifest, "[project]\nname = \"fixture\"\n").unwrap();
+            fs::write(&source, "def selected(value):\n    return value\n").unwrap();
+            fs::write(&excluded, "# Outside the Python selection\n").unwrap();
+            let hooks = temporary.path().join("disabled-hooks");
+            fs::create_dir(&hooks).unwrap();
+            let git = |args: &[&str]| {
+                let output = std::process::Command::new("git")
+                    .current_dir(&root)
+                    .args([
+                        "-c",
+                        &format!("core.hooksPath={}", hooks.display()),
+                        "-c",
+                        "commit.gpgsign=false",
+                    ])
+                    .args(args)
+                    .output()
+                    .unwrap();
+                assert!(output.status.success(), "{args:?}: {output:?}");
+            };
+            git(&["init", "-qb", "main"]);
+            git(&["config", "core.autocrlf", "false"]);
+            git(&[
+                "add",
+                "-f",
+                "--",
+                ".gitignore",
+                "pyproject.toml",
+                "fixture.py",
+                "README.md",
+            ]);
+            git(&[
+                "-c",
+                "user.email=fixture@example.test",
+                "-c",
+                "user.name=Fixture",
+                "commit",
+                "-qm",
+                "fixture",
+            ]);
+            let anchor = FirstIndexWorkspace::from_root(&root).unwrap();
+            let database = workspace.join("semctx.db");
+            let baseline = workspace.join("verification-state.json");
+            let sidecar = workspace.join("semctx.db-wal");
+            let index = root.join(".git").join("index");
+            let index_before = fs::read(&index).unwrap();
+            let target = match case {
+                "manifest" => &manifest,
+                "source" => &source,
+                "excluded" => &excluded,
+                "sidecar" => &sidecar,
+                "conflict" => &baseline,
+                _ => unreachable!(),
+            };
+            let mut changed = fs::read(target).unwrap_or_default();
+            changed.extend_from_slice(b"\n# late verification fixture mutation\n");
+            let mut committed = None;
+            let result = index_and_record_workspace(&anchor, |_| {
+                committed = Some(fs::read(&database)?);
+                assert!(!baseline.exists(), "{case}");
+                let staging = fs::read_dir(&workspace)?
+                    .filter_map(Result::ok)
+                    .find(|entry| {
+                        entry
+                            .file_name()
+                            .to_string_lossy()
+                            .starts_with(".verification-state-")
+                    })
+                    .expect("v3 staged before mutation");
+                let v3: Value = serde_json::from_slice(&fs::read(staging.path())?)?;
+                assert_eq!(v3["version"], 3, "{case}");
+                fs::write(target, &changed)?;
+                Ok(())
+            });
+            assert_eq!(result, 1, "{case}");
+            assert_eq!(
+                fs::read(&database).unwrap(),
+                committed.expect("SQLite committed"),
+                "{case}"
+            );
+            assert_eq!(fs::read(target).unwrap(), changed, "{case}");
+            assert_eq!(fs::read(&index).unwrap(), index_before, "{case}");
+            assert_eq!(baseline.exists(), case == "conflict", "{case}");
+            let files = fs::read_dir(&workspace)
+                .unwrap()
+                .map(|file| file.unwrap().file_name().into_string().unwrap())
+                .collect::<BTreeSet<_>>();
+            let mut expected = BTreeSet::from(["config.json".to_owned(), "semctx.db".to_owned()]);
+            if matches!(case, "sidecar" | "conflict") {
+                expected.insert(target.file_name().unwrap().to_string_lossy().into_owned());
+            }
+            assert_eq!(files, expected, "{case}");
+        }
+    }
 
     #[cfg(all(windows, feature = "python-index-windows-first-record-proof"))]
     #[test]

@@ -172,7 +172,7 @@ pub fn publish_first(root: &std::path::Path, input: &str) -> io::Result<()> {
     let directory = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW;
     let root = open(root, directory, Mode::empty())?;
     let workspace = openat(&root, ".semctx", directory, Mode::empty())?;
-    publish_first_bytes_in_workspace(workspace.as_fd(), &bytes)?.cleanup
+    publish_first_bytes_in_workspace(workspace.as_fd(), &bytes, || Ok(()))?.cleanup
 }
 
 #[cfg(unix)]
@@ -180,8 +180,17 @@ pub fn publish_first_in_workspace(
     workspace: std::os::fd::BorrowedFd<'_>,
     input: &str,
 ) -> io::Result<()> {
+    publish_first_in_workspace_if(workspace, input, || Ok(()))
+}
+
+#[cfg(unix)]
+pub fn publish_first_in_workspace_if(
+    workspace: std::os::fd::BorrowedFd<'_>,
+    input: &str,
+    validate: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
     let bytes = verification_state_bytes(input)?;
-    let published = publish_first_bytes_in_workspace(workspace, &bytes)?;
+    let published = publish_first_bytes_in_workspace(workspace, &bytes, validate)?;
     if let Err(error) = published.cleanup {
         eprintln!("semctx: published verification state; staging cleanup failed: {error}");
     }
@@ -197,6 +206,7 @@ struct FirstPublication {
 fn publish_first_bytes_in_workspace(
     workspace: std::os::fd::BorrowedFd<'_>,
     bytes: &[u8],
+    validate: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<FirstPublication> {
     use rustix::fs::{AtFlags, Mode, OFlags, linkat, openat, unlinkat};
     use std::io::Write;
@@ -213,6 +223,7 @@ fn publish_first_bytes_in_workspace(
         let mut file = std::fs::File::from(descriptor);
         file.write_all(bytes)?;
         drop(file);
+        validate()?;
         linkat(
             workspace,
             temporary.as_str(),

@@ -14,6 +14,18 @@ pub(crate) mod range;
     all(windows, feature = "python-index-windows-first-record-proof")
 ))]
 pub(crate) use python::record_first as record_first_python_index_verification;
+#[cfg(all(
+    feature = "python-index-workspace-first-probe",
+    any(
+        unix,
+        all(
+            windows,
+            feature = "native-only",
+            feature = "python-index-windows-first-record-proof"
+        )
+    )
+))]
+pub(crate) use python::record_first_workspace as record_first_python_workspace_verification;
 #[cfg(all(unix, feature = "python-index-first-record-preview"))]
 pub(crate) use python::{
     provided_python_report, record_prior as record_prior_python_index_verification,

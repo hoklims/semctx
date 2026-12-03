@@ -28,6 +28,7 @@ tempfile = "3"
 
 [features]
 pinned-lezer = ["dep:rquickjs"]
+pyproject-root-experiment = []
 
 [build-dependencies]
 sha2 = "=0.10.9"

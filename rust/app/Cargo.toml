@@ -81,4 +81,5 @@ resume-v2-preview = []
 python-index-preview = ["dep:semctx-python-extract", "semctx-index-write/anchored-first"]
 
 python-index-first-record-preview = ["python-index-preview"]
+python-index-workspace-first-probe = ["python-index-first-record-preview", "semctx-python-extract/pyproject-root-experiment"]
 python-index-windows-first-record-proof = ["python-index-preview"]

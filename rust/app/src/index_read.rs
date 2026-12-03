@@ -43,6 +43,17 @@ pub(crate) fn run(args: &[OsString]) -> Option<(String, Option<String>, i32)> {
             feature = "native-only",
             feature = "python-index-windows-first-record-proof"
         )),
+        "python-workspace-preview" => !cfg!(all(
+            feature = "python-index-workspace-first-probe",
+            any(
+                unix,
+                all(
+                    windows,
+                    feature = "native-only",
+                    feature = "python-index-windows-first-record-proof"
+                )
+            )
+        )),
         "summary" | "section" | "cursor" | "limit" => *command != "index-health",
         _ => true,
     }) {
@@ -118,13 +129,71 @@ pub(crate) fn run(args: &[OsString]) -> Option<(String, Option<String>, i32)> {
         feature = "python-index-windows-first-record-proof"
     )))]
     let python_assessment: Option<(Value, Value)> = None;
+    #[cfg(all(
+        feature = "python-index-workspace-first-probe",
+        any(
+            unix,
+            all(
+                windows,
+                feature = "native-only",
+                feature = "python-index-windows-first-record-proof"
+            )
+        )
+    ))]
+    let python_assessment = if has("python-workspace-preview") {
+        if !args.flag_bool("python-workspace-preview")
+            || !as_json
+            || flags
+                .iter()
+                .any(|(name, _)| !matches!(*name, "json" | "root" | "python-workspace-preview"))
+        {
+            return None;
+        }
+        let anchor = if has("root") {
+            semctx_index_write::FirstIndexWorkspace::from_root(root)
+        } else {
+            semctx_index_write::FirstIndexWorkspace::from_current_dir()
+        }
+        .ok()?;
+        Some(observe_recorded_python_workspace_index(&anchor, &version).ok()?)
+    } else {
+        python_assessment
+    };
     if *command == "index-health" {
         let (status, plane) = python_assessment.or_else(|| {
             assess_index(root, &version)
                 .or_else(|_| assess_markdown_relations(root, &version))
                 .ok()
         })?;
-        let health = index_health(&status, &plane).ok()?;
+        #[cfg(all(
+            feature = "python-index-workspace-first-probe",
+            any(
+                unix,
+                all(
+                    windows,
+                    feature = "native-only",
+                    feature = "python-index-windows-first-record-proof"
+                )
+            )
+        ))]
+        let producer = if has("python-workspace-preview") {
+            HealthProducer::PythonWorkspace
+        } else {
+            HealthProducer::Standard
+        };
+        #[cfg(not(all(
+            feature = "python-index-workspace-first-probe",
+            any(
+                unix,
+                all(
+                    windows,
+                    feature = "native-only",
+                    feature = "python-index-windows-first-record-proof"
+                )
+            )
+        )))]
+        let producer = HealthProducer::Standard;
+        let health = index_health_projection(&status, &plane, producer).ok()?;
         let exit = match health["coverage"]["status"].as_str()? {
             "complete" => 0,
             "partial" => 2,
@@ -1024,6 +1093,92 @@ pub(crate) fn observe_python_index(
     observe_current_python_generation(root, tool_version, super::index_python::reconstruct)
 }
 
+#[cfg(all(
+    feature = "python-index-workspace-first-probe",
+    any(
+        unix,
+        all(
+            windows,
+            feature = "native-only",
+            feature = "python-index-windows-first-record-proof"
+        )
+    )
+))]
+pub(crate) fn observe_python_workspace_index(
+    root: &Path,
+    tool_version: &str,
+) -> Result<PythonIndexObservation, Failure> {
+    observe_current_python_generation(
+        root,
+        tool_version,
+        super::index_python::reconstruct_workspace,
+    )
+}
+
+#[cfg(all(
+    feature = "python-index-workspace-first-probe",
+    any(
+        unix,
+        all(
+            windows,
+            feature = "native-only",
+            feature = "python-index-windows-first-record-proof"
+        )
+    )
+))]
+fn observe_recorded_python_workspace_index(
+    anchor: &semctx_index_write::FirstIndexWorkspace,
+    tool_version: &str,
+) -> Result<(Value, Value), Failure> {
+    use semctx_verification_state_native::{
+        capture_baseline, fingerprint_verification_source, verification_state_bytes,
+    };
+
+    let root = anchor.root_path();
+    #[cfg(unix)]
+    anchor.current_workspace()?;
+    let baseline = capture_baseline(root)?;
+    let (snapshot, indexed) = read_index(root)?;
+    let (expected, observed) =
+        super::index_python::reconstruct_workspace(root, &indexed.captured_at, tool_version)?;
+    let git = &observed.git;
+    let (seal, plane) = assess_checkpointed_index(snapshot, indexed, &expected, git)?;
+    if seal != expected.seal {
+        return Err("Python workspace index differs from its clean repository".into());
+    }
+    let status = status_report(seal.clone())?;
+    let head = git["headCommit"].as_str().ok_or("missing committed head")?;
+    let recorded_at = seal["indexedAt"].as_str().ok_or("missing index time")?;
+    let verification = semctx_verify_diff::compute_verified_python_diff(
+        &[],
+        &expected.rows,
+        &observed.configuration()?,
+        &[],
+    )?;
+    if status["verdict"] != "FRESH" || verification.report["verdict"] != "PASS" {
+        return Err("unsupported recorded Python workspace verdict".into());
+    }
+    let input = json!({
+        "before": git, "after": git, "analyzedSourceHash": fingerprint_verification_source(head, &[]),
+        "verdict": verification.report["verdict"], "recordedAt": recorded_at,
+    });
+    if verification_state_bytes(&input.to_string())? != baseline.bytes() {
+        return Err("Python workspace baseline differs from its clean verification".into());
+    }
+    observed.revalidate(root)?;
+    let (snapshot, indexed) = read_index(root)?;
+    let (final_seal, final_plane) = assess_checkpointed_index(snapshot, indexed, &expected, git)?;
+    if final_seal != seal || final_plane != plane {
+        return Err("Python workspace index changed during capture".into());
+    }
+    baseline.revalidate(root)?;
+    semctx_index_snapshot::checkpointed_database_path(root)
+        .map_err(|error| format!("{error:?}"))?;
+    #[cfg(unix)]
+    anchor.current_workspace()?;
+    Ok((status, plane))
+}
+
 #[cfg(all(unix, feature = "python-index-first-record-preview"))]
 pub(crate) fn observe_python_recovery_replacements(
     root: &Path,
@@ -1423,6 +1578,18 @@ pub(crate) fn rust_index_health(status: &Value, plane: &Value) -> Result<Value, 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum HealthProducer {
     Standard,
+    #[cfg(all(
+        feature = "python-index-workspace-first-probe",
+        any(
+            unix,
+            all(
+                windows,
+                feature = "native-only",
+                feature = "python-index-windows-first-record-proof"
+            )
+        )
+    ))]
+    PythonWorkspace,
     #[cfg(all(unix, feature = "rust-index-preview"))]
     Rust,
     #[cfg(all(
@@ -1437,11 +1604,28 @@ fn index_health_projection(
     plane: &Value,
     producer: HealthProducer,
 ) -> Result<Value, Failure> {
-    #[cfg(all(unix, feature = "rust-index-preview"))]
-    let rust = producer == HealthProducer::Rust;
-    #[cfg(not(all(unix, feature = "rust-index-preview")))]
-    let rust = false;
-    let legacy_typescript = producer != HealthProducer::Standard && !rust;
+    let (legacy_typescript, rust, workspace_python) = match producer {
+        HealthProducer::Standard => (false, false, false),
+        #[cfg(all(unix, feature = "rust-index-preview"))]
+        HealthProducer::Rust => (false, true, false),
+        #[cfg(all(
+            feature = "python-index-workspace-first-probe",
+            any(
+                unix,
+                all(
+                    windows,
+                    feature = "native-only",
+                    feature = "python-index-windows-first-record-proof"
+                )
+            )
+        ))]
+        HealthProducer::PythonWorkspace => (false, false, true),
+        #[cfg(all(
+            feature = "legacy-typescript-index-preview",
+            any(target_os = "macos", target_os = "linux")
+        ))]
+        HealthProducer::LegacyTypescript => (true, false, false),
+    };
     let control_runnable = status["canRunHighRiskControl"] == true;
     if legacy_typescript {
         let fresh = status["verdict"] == "FRESH" && control_runnable;
@@ -1540,7 +1724,7 @@ fn index_health_projection(
         candidates.push(json!({
             "candidateIdentity": entry["candidateIdentity"], "path": path,
             "language": scope["language"],
-            "workspaceUnitId": if ordered { &scope["workspaceUnitId"] } else { &Value::Null },
+            "workspaceUnitId": if ordered || workspace_python { &scope["workspaceUnitId"] } else { &Value::Null },
             "selectionDecision": entry["selectionDecision"], "analysisOutcome": entry["analysisOutcome"],
             "selectionReasons": entry["selectionReasons"], "analysisReasons": entry["analysisReasons"],
             "producer": entry["selectedProducer"], "negativeEvidenceEligible": false,

@@ -82,6 +82,10 @@ fn analyze_repository(root: &Path, selection: Selection) -> Result<Value, Failur
         build_sidecar(root, config, sources, selection)?;
     Ok(match selection {
         Selection::PythonOnly => json!({"sidecar": sidecar, "workspaceProjection": workspace}),
+        #[cfg(all(feature = "pyproject-root-experiment", feature = "pinned-lezer"))]
+        Selection::WorkspaceLedgerProbe => {
+            return Err("use the dedicated workspace ledger probe".into());
+        }
         Selection::SetupPolyglot => {
             let graph_rows = python_graph_rows(&sidecar, false)?;
             json!({"sidecarFragment": sidecar, "workspaceFragment": workspace,
@@ -106,9 +110,19 @@ fn build_sidecar(
     let identity = format!("repo:{root_name}");
     let package_name = match selection {
         Selection::PythonOnly => None,
+        #[cfg(all(feature = "pyproject-root-experiment", feature = "pinned-lezer"))]
+        Selection::WorkspaceLedgerProbe => {
+            return Err("use the dedicated workspace ledger probe".into());
+        }
         Selection::SetupPolyglot => Some(bound_companions(&sources)?),
     };
-    let workspace = workspace_fragment(&identity, package_name.as_deref(), &sources.files);
+    let workspace = workspace_fragment(
+        &identity,
+        package_name
+            .as_deref()
+            .map(|name| (name, "package.json", "name")),
+        &sources.files,
+    );
     let (sidecar, analysis_input_hash) =
         sidecar_rows(&identity, root_name, root_path, &config, sources, selection)?;
     Ok((sidecar, workspace, analysis_input_hash))
@@ -132,6 +146,7 @@ struct Producer<'a> {
     configuration_digest: &'a str,
     schema_digest: &'a str,
     repository: bool,
+    workspace_probe: bool,
 }
 
 impl SidecarRows {
@@ -171,14 +186,26 @@ impl SidecarRows {
             } else {
                 "python-static-local-imports-v1"
             };
-            self.capability_profiles.push(json!({
+            let mut profile = json!({
                 "profileId": profile_id, "factKind": kind, "scope": scope, "producer": producer.identity,
                 "producerConfigurationDigest": producer.configuration_digest, "factSchemaDigest": producer.schema_digest,
                 "evidenceContract": "source-lines-v1", "resolutionSemantics": semantics,
-                "soundnessClaim": "best-effort-static", "negativeEvidenceEligible": false,
-                "completenessClaim": if partial { "partial" } else { "producer-declared" },
-                "label": if partial { "partial" } else { "structural" }
-            }));
+                "soundnessClaim": "best-effort-static"
+            });
+            let completeness = json!(if partial {
+                "partial"
+            } else {
+                "producer-declared"
+            });
+            if producer.workspace_probe {
+                profile["completenessClaim"] = completeness;
+                profile["negativeEvidenceEligible"] = json!(false);
+            } else {
+                profile["negativeEvidenceEligible"] = json!(false);
+                profile["completenessClaim"] = completeness;
+            }
+            profile["label"] = json!(if partial { "partial" } else { "structural" });
+            self.capability_profiles.push(profile);
             profile_ids.push(profile_id);
         }
         let source_digest = text(scope, "sourceStateDigest")?;
@@ -187,12 +214,21 @@ impl SidecarRows {
             "producerConfigurationDigest": producer.configuration_digest, "factSchemaDigest": producer.schema_digest,
             "facts": facts
         }))?;
-        self.fact_batches.push(json!({
+        let mut batch = json!({
             "schemaVersion": 1, "batchId": batch_id, "scope": scope, "producer": producer.identity,
-            "producerConfigurationDigest": producer.configuration_digest, "factSchemaDigest": producer.schema_digest,
-            "evidenceContract": "source-lines-v1", "sourceDigest": source_digest,
-            "factKinds": fact_kinds, "capabilityProfileIds": profile_ids, "facts": facts
-        }));
+            "producerConfigurationDigest": producer.configuration_digest, "factSchemaDigest": producer.schema_digest
+        });
+        if !producer.workspace_probe {
+            batch["evidenceContract"] = json!("source-lines-v1");
+        }
+        batch["sourceDigest"] = json!(source_digest);
+        batch["factKinds"] = json!(fact_kinds);
+        batch["capabilityProfileIds"] = json!(profile_ids);
+        if producer.workspace_probe {
+            batch["evidenceContract"] = json!("source-lines-v1");
+        }
+        batch["facts"] = json!(facts);
+        self.fact_batches.push(batch);
         let result_id = digest_canonical(&json!({
             "batchId": batch_id, "sourceDigest": source_digest,
             "producerConfigurationDigest": producer.configuration_digest, "factSchemaDigest": producer.schema_digest
@@ -244,7 +280,7 @@ fn scope(
     Ok(scope)
 }
 
-fn python_facts(facts: &[Value]) -> Result<Vec<Value>, Failure> {
+fn python_facts(facts: &[Value], workspace_probe: bool) -> Result<Vec<Value>, Failure> {
     let mut keyed = Vec::with_capacity(facts.len());
     for fact in facts {
         let identity = if fact["factType"] == "node" {
@@ -257,8 +293,19 @@ fn python_facts(facts: &[Value]) -> Result<Vec<Value>, Failure> {
                 text(fact, "to")?
             )
         };
-        let mut fact = fact.clone();
-        fact["ordinal"] = json!(0);
+        let fact = if workspace_probe {
+            let mut ordered = json!({"factType": fact["factType"], "ordinal": 0});
+            for (field, value) in fact.as_object().ok_or("expected Python fact object")? {
+                if field != "factType" && field != "ordinal" {
+                    ordered[field] = value.clone();
+                }
+            }
+            ordered
+        } else {
+            let mut fact = fact.clone();
+            fact["ordinal"] = json!(0);
+            fact
+        };
         keyed.push((identity, digest_canonical(&fact)?, fact));
     }
     keyed.sort_by(|left, right| compare(&left.0, &right.0).then(left.1.cmp(&right.1)));
@@ -292,11 +339,35 @@ fn sidecar_rows(
     let mut runtime_schema = legacy_schema;
     runtime_schema["languages"] = json!(["typescript", "python", "rust", "markdown", "sql"]);
     let schema_digest = digest_canonical(&runtime_schema)?;
+    let workspace_probe = selection.workspace_ledger_probe();
+    let scoped = |language: &str, paths: &[&str], source_digest: &str, workspace: bool| {
+        if workspace_probe {
+            let mut output = json!({
+                "repositoryIdentity": repository, "sourceStateDigest": source_digest,
+                "selectedPathSetDigest": digest_canonical(&json!(paths))?, "selectedPaths": paths,
+            });
+            if workspace {
+                output["workspaceUnitId"] = json!("workspace:.");
+            }
+            output["language"] = json!(language);
+            if language == "python" {
+                output["dialectVersion"] = json!("<=3.12");
+            }
+            Ok(output)
+        } else {
+            let mut output = scope(repository, language, paths, source_digest)?;
+            if workspace {
+                output["workspaceUnitId"] = json!("workspace:.");
+            }
+            Ok::<Value, Failure>(output)
+        }
+    };
     let legacy = Producer {
         identity: producer_identity(include_str!("../../../packages/ts-analyzer/package.json"))?,
         configuration_digest: &configuration_digest,
         schema_digest: &legacy_schema_digest,
         repository: true,
+        workspace_probe,
     };
     let python = Producer {
         identity: producer_identity(include_str!(
@@ -305,6 +376,7 @@ fn sidecar_rows(
         configuration_digest: &configuration_digest,
         schema_digest: &schema_digest,
         repository: false,
+        workspace_probe,
     };
     let graph_input = PythonGraphInput {
         repository_identity: Cow::Borrowed(repository),
@@ -314,6 +386,10 @@ fn sidecar_rows(
         Selection::PythonOnly => {
             python_sidecar_facts(&graph_input, crate::ExtractionPolicy::ReadOnlyPreview)?
         }
+        #[cfg(all(feature = "pyproject-root-experiment", feature = "pinned-lezer"))]
+        Selection::WorkspaceLedgerProbe => {
+            python_sidecar_facts(&graph_input, crate::ExtractionPolicy::Strict)?
+        }
         Selection::SetupPolyglot => {
             python_sidecar_facts(&graph_input, crate::ExtractionPolicy::Strict)?
         }
@@ -322,7 +398,7 @@ fn sidecar_rows(
     let empty_source_digest = digest_canonical(&json!([]))?;
     rows.append(
         &legacy,
-        &scope(repository, "repository", &[], &empty_source_digest)?,
+        &scoped("repository", &[], &empty_source_digest, false)?,
         &[
             json!({"factType": "node", "ordinal": 0, "id": repository, "kind": "repository",
             "name": name, "metadata": {"root": root}, "evidence": [], "tags": []}),
@@ -337,10 +413,12 @@ fn sidecar_rows(
             "relPath": path, "role": file.role, "language": "python",
             "content": file.content.replace("\r\n", "\n")
         });
-        let mut file_scope = scope(repository, "python", &[path], &digest_canonical(&source)?)?;
-        if selection == Selection::SetupPolyglot {
-            file_scope["workspaceUnitId"] = json!("workspace:.");
-        }
+        let file_scope = scoped(
+            "python",
+            &[path],
+            &digest_canonical(&source)?,
+            selection == Selection::SetupPolyglot || workspace_probe,
+        )?;
         source_inputs.push(source);
         let data = facts["factsByPath"][path]
             .as_array()
@@ -349,7 +427,12 @@ fn sidecar_rows(
             .get(path)
             .cloned()
             .unwrap_or_else(|| json!([]));
-        rows.append(&python, &file_scope, &python_facts(data)?, &reasons)?;
+        rows.append(
+            &python,
+            &file_scope,
+            &python_facts(data, workspace_probe)?,
+            &reasons,
+        )?;
         rows.discovery_ledger.push(json!({
             "candidateIdentity": format!("python:{path}"), "scope": file_scope,
             "selectionDecision": "selected", "analysisOutcome": "analyzed", "selectionReasons": [],
@@ -361,11 +444,11 @@ fn sidecar_rows(
             "relPath": path, "language": language, "selectionDecision": "excluded",
             "analysisOutcome": "not_applicable", "reason": "INCLUDE_MISS"
         });
-        let file_scope = scope(
-            repository,
-            "unknown",
+        let file_scope = scoped(
+            if workspace_probe { language } else { "unknown" },
             &[path],
             &digest_canonical(&candidate)?,
+            false,
         )?;
         rows.discovery_ledger.push(json!({
             "candidateIdentity": format!("{language}:{path}"), "scope": file_scope,
@@ -387,9 +470,21 @@ fn sidecar_rows(
     let source_digest = digest_canonical(&json!(source_inputs))?;
     let analysis_input_hash =
         analysis_input_hash(config, &source_inputs, sources.root_tsconfig.as_deref())?;
+    let output_scope = scoped("repository", &selected_paths, &source_digest, false)?;
+    if workspace_probe {
+        return Ok((
+            json!({
+                "schemaVersion": 1, "scope": output_scope, "producerConfigurationDigest": configuration_digest,
+                "factSchemaDigest": schema_digest, "sourceDigest": source_digest,
+                "capabilityProfiles": rows.capability_profiles, "discoveryLedger": rows.discovery_ledger,
+                "producerResults": rows.producer_results, "factBatches": rows.fact_batches,
+            }),
+            analysis_input_hash,
+        ));
+    }
     let mut sidecar = serde_json::to_value(rows)?;
     sidecar["schemaVersion"] = json!(1);
-    sidecar["scope"] = scope(repository, "repository", &selected_paths, &source_digest)?;
+    sidecar["scope"] = output_scope;
     sidecar["producerConfigurationDigest"] = json!(configuration_digest);
     sidecar["factSchemaDigest"] = json!(schema_digest);
     sidecar["sourceDigest"] = json!(source_digest);
@@ -430,14 +525,14 @@ fn bound_companions(sources: &Sources) -> Result<String, Failure> {
 
 fn workspace_fragment(
     repository: &str,
-    package: Option<&str>,
+    package: Option<(&str, &str, &str)>,
     files: &[PythonGraphFile<'_>],
 ) -> Value {
     let mut workspace = json!({"schemaVersion": 1, "repositoryId": repository, "nodes": [], "edges": [], "candidates": [], "diagnostics": []});
-    let Some(package) = package else {
+    let Some((package, manifest, field)) = package else {
         return workspace;
     };
-    let evidence = json!([{"manifestPath": "package.json", "field": "name", "value": package}]);
+    let evidence = json!([{"manifestPath": manifest, "field": field, "value": package}]);
     workspace["nodes"] = json!([{"id": "workspace:.", "kind": "package", "root": ".", "identity": package, "evidence": evidence}]);
     let mut edges = files.iter().map(|file| {
         let prefix = match file.role { PythonGraphRole::Source => "mod", PythonGraphRole::Test => "test" };
@@ -546,4 +641,108 @@ fn python_graph_rows(sidecar: &Value, full: bool) -> Result<Value, Failure> {
         result["claims"] = json!([]);
     }
     Ok(result)
+}
+
+#[cfg(all(feature = "pyproject-root-experiment", feature = "pinned-lezer"))]
+fn root_pyproject_name(manifest: &str) -> Result<&str, Failure> {
+    if manifest.contains(['\0', '\r']) || manifest.contains("\"\"\"") || manifest.contains("'''") {
+        return Err("unsupported pyproject text shape".into());
+    }
+    let section = regex::Regex::new(r"^\s*\[([^\]]+)\]\s*(?:#.*)?$")?;
+    let assignment = regex::Regex::new(r"^\s*name\s*=")?;
+    let value = regex::Regex::new(
+        r#"^\s*name\s*=\s*(?:"([A-Za-z0-9][A-Za-z0-9._-]{0,63})"|'([A-Za-z0-9][A-Za-z0-9._-]{0,63})')\s*(?:#.*)?$"#,
+    )?;
+    let mut project_seen = false;
+    let mut project_open = false;
+    let mut name = None;
+    for line in manifest.lines() {
+        if let Some(header) = section.captures(line) {
+            let header = header.get(1).ok_or("missing pyproject section")?.as_str();
+            if header.trim().starts_with("tool.uv") {
+                return Err("unsupported uv workspace manifest".into());
+            }
+            if header != "project" && header.trim() == "project" {
+                return Err("unsupported pyproject project section".into());
+            }
+            project_open = header == "project";
+            if project_open && std::mem::replace(&mut project_seen, true) {
+                return Err("duplicate pyproject project section".into());
+            }
+        } else if project_open && assignment.is_match(line) {
+            if name.is_some() {
+                return Err("duplicate pyproject project.name".into());
+            }
+            let parsed = value
+                .captures(line)
+                .ok_or("unsupported pyproject project.name")?;
+            name = Some(
+                parsed
+                    .get(1)
+                    .or_else(|| parsed.get(2))
+                    .ok_or("missing pyproject project.name")?
+                    .as_str(),
+            );
+        }
+    }
+    name.ok_or_else(|| "missing pyproject project.name".into())
+}
+
+#[cfg(all(feature = "pyproject-root-experiment", feature = "pinned-lezer"))]
+pub fn workspace_ledger_probe(root: &Path) -> Result<Value, Failure> {
+    let selection = Selection::WorkspaceLedgerProbe;
+    let (canonical_root, config, sources, raw_config) = acquire(root, selection)?;
+    let raw: Value = serde_json::from_str(&raw_config)?;
+    if raw
+        != json!({
+            "version":2, "selectionMode":"globs-v1", "languages":{"python":"on"}, "include":["**/*.py"],
+            "exclude":[], "docsDirs":[], "migrationsDirs":[], "testGlobs":[], "semanticProvider":"none",
+            "blockingRules":[],
+        })
+    {
+        return Err("unsupported ordinary Python configuration".into());
+    }
+    let repository = canonical_root
+        .file_name()
+        .and_then(|component| component.to_str())
+        .ok_or("missing repository name")?;
+    let root = canonical_root
+        .to_str()
+        .ok_or("repository root is not UTF-8")?;
+    let identity = format!("repo:{repository}");
+    let manifest = sources
+        .root_pyproject
+        .as_deref()
+        .ok_or("missing root pyproject capture")?;
+    let name = root_pyproject_name(manifest)?;
+    let workspace = workspace_fragment(
+        &identity,
+        Some((name, "pyproject.toml", "project.name")),
+        &sources.files,
+    );
+    let mut consumed = sources
+        .files
+        .iter()
+        .map(|file| {
+            (
+                file.rel_path.to_string(),
+                format!("{:x}", Sha256::digest(file.content.as_bytes())),
+            )
+        })
+        .collect::<BTreeMap<_, _>>();
+    consumed.insert(
+        "pyproject.toml".into(),
+        format!("{:x}", Sha256::digest(manifest.as_bytes())),
+    );
+    let (sidecar, analysis_input_hash) =
+        sidecar_rows(&identity, repository, root, &config, sources, selection)?;
+    Ok(json!({
+        "ledger": sidecar["discoveryLedger"],
+        "rows": python_graph_rows(&sidecar, true)?,
+        "sidecar": sidecar,
+        "workspace": workspace,
+        "analysisInputHash": analysis_input_hash,
+        "consumed": consumed,
+        "rawConfig": raw_config,
+    }))
 }

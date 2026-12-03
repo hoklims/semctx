@@ -131,3 +131,31 @@ fn parent_components_are_refused_before_windows_normalization() {
     );
     assert_eq!(fs::read_dir(workspace).unwrap().count(), 0);
 }
+
+#[cfg(unix)]
+#[test]
+fn anchored_first_publication_preserves_a_winner_after_staging() {
+    use std::os::fd::AsFd;
+
+    let temp = tempfile::tempdir().unwrap();
+    let workspace = temp.path().join(".semctx");
+    fs::create_dir(&workspace).unwrap();
+    let directory = fs::File::open(&workspace).unwrap();
+    let (input, expected) = input_and_output();
+    let replacement = input.replace("PASS", "WARN");
+    let error = semctx_verification_state_native::publish_first_in_workspace_if(
+        directory.as_fd(),
+        &replacement,
+        || {
+            assert_eq!(fs::read_dir(&workspace)?.count(), 1);
+            publish_first(temp.path(), &input)
+        },
+    )
+    .unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+    assert_eq!(
+        fs::read(workspace.join("verification-state.json")).unwrap(),
+        expected
+    );
+    assert_eq!(fs::read_dir(workspace).unwrap().count(), 1);
+}
