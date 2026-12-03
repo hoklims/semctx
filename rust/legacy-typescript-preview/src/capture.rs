@@ -244,7 +244,12 @@ fn unix_inventory_only(path: &str) -> bool {
     (cfg!(unix)
         && matches!(
             path,
-            ".editorconfig" | ".gitattributes" | ".npmignore" | "LICENSE" | "pnpm-lock.yaml"
+            ".editorconfig"
+                | ".gitattributes"
+                | ".github/workflows/main.yml"
+                | ".npmignore"
+                | "LICENSE"
+                | "pnpm-lock.yaml"
         ))
         || unix_binary_asset(path)
 }

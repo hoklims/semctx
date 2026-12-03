@@ -262,6 +262,31 @@ try {
   succeeds([...commit,"restore explicit LF checkout policy"],fixture);
   console.log("ordinary root Git attributes: no discovery entry or graph change; exact Bun SQLite and byte drift or unknown checkout policy refused without writes");
 
+  const workflows=join(fixture,".github/workflows");
+  const workflowPath=join(workflows,"main.yml");
+  const workflow=Buffer.from("name: Fixture\n");
+  mkdirSync(workflows,{recursive:true});
+  writeFileSync(workflowPath,workflow);
+  succeeds([git,"add","-f","--",".github/workflows/main.yml"],fixture);
+  succeeds([...commit,"add ordinary workflow fixture"],fixture);
+  const withWorkflow=compareFirstIndex(join(root,"reference-git-workflow.db"));
+  assert.equal(withWorkflow.freshnessSeal.analysisInputHash,withAttributes.freshnessSeal.analysisInputHash);
+  assert.equal(withWorkflow.freshnessSeal.repositoryGraphHash,withAttributes.freshnessSeal.repositoryGraphHash);
+  const workflowPlane=JSON.parse(readDatabase(dbPath).metadata.plane_a_index_snapshot_v1);
+  assert(!workflowPlane.sidecar.discoveryLedger.some(entry=>entry.scope.selectedPaths.includes(".github/workflows/main.yml")));
+  renameSync(dbPath,join(root,"git-workflow-index.db"));
+  writeFileSync(workflowPath,"name: Changed fixture\n");
+  refusesAuxiliary(/tracked content differs from the observed Git diff|CRLF bytes differ from the indexed Git blob/u);
+  writeFileSync(workflowPath,workflow);
+  const adjacent=join(fixture,".github/dependabot.yml");
+  writeFileSync(adjacent,"version: 2\n");
+  succeeds([git,"add","-f","--",".github/dependabot.yml"],fixture);
+  succeeds([...commit,"add an adjacent GitHub policy"],fixture);
+  refusesAuxiliary(/repository paths or modes outside bounded TypeScript scope/u);
+  succeeds([git,"rm","-q","--",".github/dependabot.yml"],fixture);
+  succeeds([...commit,"remove the adjacent GitHub policy"],fixture);
+  console.log("ordinary root workflow inventory: no discovery entry or graph change, exact Bun SQLite, and adjacent path or byte drift refused without writes");
+
   const lockPath=join(fixture,"pnpm-lock.yaml");
   const lockBytes=Buffer.from("lockfileVersion: '9.0'\n");
   writeFileSync(lockPath,lockBytes);
