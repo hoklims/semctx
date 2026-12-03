@@ -1532,7 +1532,7 @@ jobs:
           printf '%s  %s\n' 493de2d788c6ff01de222307c767231c1e6c802d5dd808523550fad6d972f4d3 "$pkg" | shasum -a 256 -c
           codex_member=package/vendor/aarch64-apple-darwin/bin/codex
           tar -xzf "$pkg" -C "$probe" "$codex_member"
-          python -I scripts/assemble-codex-native-marketplace.py --checkout "$GITHUB_WORKSPACE" \
+          python -I scripts/assemble-native-plugin-marketplace.py --checkout "$GITHUB_WORKSPACE" \
             --package "${packages[0]}" --receipt "$archive/receipt.json" --head "$EXPECTED_HEAD" \
             --lock-sha256 "$SELECTOR_LOCK_SHA256" --archive-sha256 "$EMBEDDED_SHA256" --output "$probe/catalogue"
           python -E -s packages/mcp-server/test/codex-stock-native-marketplace-witness.py \
@@ -1987,7 +1987,7 @@ jobs:
           [[ ${#packages[@]} == 1 && -f "${packages[0]}" ]]
           scratch=$(mktemp -d "$RUNNER_TEMP/semctx-claude-stock.XXXXXX")
           trap 'rm -r -- "$scratch"' EXIT
-          python3 -I scripts/assemble-codex-native-marketplace.py --host claude --checkout "$GITHUB_WORKSPACE" \
+          python3 -I scripts/assemble-native-plugin-marketplace.py --host claude --checkout "$GITHUB_WORKSPACE" \
             --package "${packages[0]}" --receipt "$archive/receipt.json" --head "$EXPECTED_HEAD" \
             --lock-sha256 "$SELECTOR_LOCK_SHA256" --archive-sha256 "$EMBEDDED_SHA256" --output "$scratch/catalogue"
           docker run --rm --pull never --platform linux/arm64 --network none --read-only \
