@@ -157,8 +157,9 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
             || args.flag_string("format") != Some("json")
             || args.flag_string("output").is_none_or(str::is_empty)
             || args.flags().iter().any(|(name, _)| {
-                !matches!(*name, "format" | "root" | "output")
-                    || (*name == "root" && args.flag_string("root").is_none())
+                !matches!(*name, "format" | "root" | "output" | "base" | "head")
+                    || (matches!(*name, "root" | "base" | "head")
+                        && args.flag_string(name).is_none())
             }))
     {
         return None;
@@ -326,6 +327,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
                     format,
                     fail_on,
                     true,
+                    None,
                 );
             }
             if args
@@ -437,6 +439,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
             format,
             fail_on,
             args.flag_bool("record"),
+            args.flag_string("output").map(Path::new),
         );
     }
     if args
@@ -557,7 +560,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
     #[cfg(all(unix, feature = "native-only"))]
     if let Some(destination) = output_destination {
         let exit = if verdict == "BLOCK" { 3 } else { 0 };
-        return destination.publish(&before, stdout, exit);
+        return destination.publish(&before, stdout, exit, |_| true);
     }
     if let Some(baseline) = baseline {
         let recorded_at = time::OffsetDateTime::now_utc()

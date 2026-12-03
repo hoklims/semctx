@@ -203,6 +203,123 @@ fn explicit_sql_range_observes_commit_history_without_writing() {
         })
     );
 
+    #[cfg(feature = "native-only")]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        let destination = tempfile::tempdir().unwrap();
+        let directory = destination.path().canonicalize().unwrap();
+        let path = directory.join("report.json");
+        let index = fs::read(root.join(".git/index")).unwrap();
+        let command = || {
+            let mut command = Command::new(env!("CARGO_BIN_EXE_semctx"));
+            command
+                .current_dir(&root)
+                .args([
+                    "verify", "diff", "--base", &base, "--head", &head, "--format", "json",
+                ])
+                .env("PATH", "/usr/bin:/bin")
+                .env("NO_COLOR", "1");
+            command
+        };
+        let expected = command().output().unwrap();
+        assert!(expected.status.success(), "{expected:?}");
+        let written = command().arg("--output").arg(&path).output().unwrap();
+        assert_eq!(written.status, expected.status);
+        assert_eq!(written.stdout, expected.stdout);
+        assert_eq!(written.stderr, expected.stderr);
+        assert_eq!(fs::read(&path).unwrap(), expected.stdout);
+        assert_eq!(workspace_bytes(), before);
+        assert_eq!(fs::read(root.join(".git/index")).unwrap(), index);
+        fs::remove_file(&path).unwrap();
+
+        let tools = tempfile::tempdir().unwrap();
+        let shim = tools.path().join("git");
+        fs::write(
+            &shim,
+            r#"#!/bin/sh
+for arg do
+    if [ "$arg" = merge-base ]; then
+        for stage in "$SEMCTX_TEST_OUTPUT_PARENT"/.semctx-report-*.tmp; do
+            if [ -f "$stage" ]; then
+                if [ -n "$SEMCTX_TEST_NEW_HEAD" ]; then
+                    /usr/bin/git update-ref HEAD "$SEMCTX_TEST_NEW_HEAD" "$SEMCTX_TEST_OLD_HEAD" || exit 91
+                else
+                    printf '%s\n' "$SEMCTX_TEST_GRAFT" > .git/info/grafts
+                fi
+                break
+            fi
+        done
+        break
+    fi
+done
+exec /usr/bin/git "$@"
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&shim, fs::Permissions::from_mode(0o755)).unwrap();
+        let staged = || {
+            let mut command = command();
+            command
+                .arg("--output")
+                .arg(&path)
+                .env("PATH", format!("{}:/usr/bin:/bin", tools.path().display()))
+                .env("SEMCTX_TEST_OUTPUT_PARENT", &directory);
+            command
+        };
+        let assert_refused = |refused: Output| {
+            assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+            assert!(refused.stdout.is_empty());
+            assert!(
+                String::from_utf8_lossy(&refused.stderr)
+                    .contains("verification inputs changed before report publication")
+            );
+            assert_eq!(fs::read_dir(&directory).unwrap().count(), 0);
+            assert_eq!(workspace_bytes(), before);
+            assert_eq!(fs::read(root.join(".git/index")).unwrap(), index);
+        };
+
+        let refused = staged()
+            .env("SEMCTX_TEST_GRAFT", format!("{head} {original}"))
+            .env_remove("SEMCTX_TEST_NEW_HEAD")
+            .output()
+            .unwrap();
+        let graft = root.join(".git/info/grafts");
+        assert_eq!(
+            fs::read_to_string(&graft).unwrap(),
+            format!("{head} {original}\n")
+        );
+        assert_refused(refused);
+        fs::remove_file(graft).unwrap();
+
+        let tree = git_text(&root, &["rev-parse", "HEAD^{tree}"]);
+        let next_head = git_text(
+            &root,
+            &[
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.test",
+                "commit-tree",
+                &tree,
+                "-p",
+                &head,
+                "-m",
+                "Same tree, different current HEAD",
+            ],
+        );
+        let refused = staged()
+            .env("SEMCTX_TEST_OLD_HEAD", &head)
+            .env("SEMCTX_TEST_NEW_HEAD", &next_head)
+            .output()
+            .unwrap();
+        assert_eq!(git_text(&root, &["rev-parse", "HEAD"]), next_head);
+        assert_eq!(git_text(&root, &["rev-parse", "HEAD^{tree}"]), tree);
+        assert_eq!(git_text(&root, &["merge-base", &base, &head]), base);
+        assert_refused(refused);
+        git(&root, &["update-ref", "HEAD", &head, &next_head]);
+    }
+
     let graft = root.join(".git/info/grafts");
     fs::write(&graft, format!("{head} {original}\n")).unwrap();
     assert_eq!(git_text(&root, &["merge-base", "base", "tip"]), original);

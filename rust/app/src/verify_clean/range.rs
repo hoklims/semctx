@@ -44,6 +44,7 @@ pub(super) fn verify(
     format: Format,
     fail_on: &str,
     record: bool,
+    output_path: Option<&Path>,
 ) -> Option<Outcome> {
     if record {
         return Some(Refusal {
@@ -52,8 +53,26 @@ pub(super) fn verify(
             details: json!({"sourceKind":"range"}),
         }.outcome());
     }
+    #[cfg(not(all(unix, feature = "native-only")))]
+    if output_path.is_some() {
+        return None;
+    }
+    #[cfg(all(unix, feature = "native-only"))]
+    let output = match output_path {
+        Some(path)
+            if matches!(format, Format::Json) && full_commit_id(base) && full_commit_id(head) =>
+        {
+            Some(super::output::Destination::observe(root, path)?)
+        }
+        Some(_) => return None,
+        None => None,
+    };
     require_local_history(root)?;
     let before = VerificationInputs::observe(root)?;
+    #[cfg(all(unix, feature = "native-only"))]
+    if output.is_some() && !super::output::ordinary_clean_sql(&before) {
+        return None;
+    }
     let Binding::Current(seal) = &before.binding else {
         return None;
     };
@@ -65,6 +84,10 @@ pub(super) fn verify(
         Ok(range) => range,
         Err(refusal) => return Some(refusal.outcome()),
     };
+    #[cfg(all(unix, feature = "native-only"))]
+    if output.is_some() && (range.base != base || range.head != head) {
+        return None;
+    }
     if before.git.0["headCommit"] != range.head
         || seal["indexedHeadCommit"] != range.head
         || seal["headAtCapture"] != range.head
@@ -115,12 +138,30 @@ pub(super) fn verify(
             index_read::color_enabled(),
         )?,
     };
+    let exit = if failed { 3 } else { 0 };
+    #[cfg(all(unix, feature = "native-only"))]
+    if let Some(output) = output {
+        return output.publish(&before, stdout, exit, |root| {
+            require_local_history(root).is_some()
+                && observe(root, base, head).and_then(Result::ok).as_ref() == Some(&range)
+                && self::co_changes(root, &files, &range.head).as_ref() == Some(&co_changes)
+                && require_local_history(root).is_some()
+        });
+    }
     Some(Outcome::Report {
         stdout,
         stderr,
         recorded_line: None,
-        exit: if failed { 3 } else { 0 },
+        exit,
     })
+}
+
+#[cfg(all(unix, feature = "native-only"))]
+fn full_commit_id(reference: &str) -> bool {
+    matches!(reference.len(), 40 | 64)
+        && reference
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 pub(crate) fn co_changes(

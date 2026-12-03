@@ -128,6 +128,7 @@ impl Destination {
         observed: &VerificationInputs,
         report: String,
         exit: i32,
+        additional_git_check: impl FnOnce(&Path) -> bool,
     ) -> Option<Outcome> {
         if !self.paths_match() {
             return None;
@@ -152,14 +153,15 @@ impl Destination {
             &self.path,
             bytes.as_bytes(),
             || {
-                let matches = VerificationInputs::observe_with_index(&self.root.path).is_some_and(
-                    |(current, prepared)| {
-                        &current == observed
-                            && prepared
-                                .is_some_and(|index| inputs_after_git(&self, observed, &index))
-                            && self.paths_match()
-                    },
-                );
+                let matches = additional_git_check(&self.root.path)
+                    && VerificationInputs::observe_with_index(&self.root.path).is_some_and(
+                        |(current, prepared)| {
+                            &current == observed
+                                && prepared
+                                    .is_some_and(|index| inputs_after_git(&self, observed, &index))
+                                && self.paths_match()
+                        },
+                    );
                 if !matches {
                     return Err(io::Error::other(
                         "verification inputs changed before report publication",
