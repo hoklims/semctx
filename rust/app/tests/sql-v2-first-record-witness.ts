@@ -121,25 +121,37 @@ try {
     renameSync(join(temporary, "native-state.json"), state);
 
     const originalCli = new URL("../../../apps/cli/src/index.ts", import.meta.url);
-    const commands = ["status", "index-health"] as const;
+    const commands = [["status"], ["index-health"], ["verify", "diff"]] as const;
     const stableFiles = () => readdirSync(workspace).sort().map(name => [name, readFileSync(join(workspace, name))]);
-    const readNative = (command: (typeof commands)[number]) =>
-      Bun.spawnSync([resolve(binary), command, "--json", "--root", root, "--sql-v2-first-record-preview"], {
+    const readNative = (command: (typeof commands)[number], ...flags: string[]) =>
+      Bun.spawnSync([resolve(binary), ...command, "--json", "--root", root, "--sql-v2-first-record-preview", ...flags], {
         cwd: temporary, env: { ...process.env, PATH: gitOnly }, stdout: "pipe", stderr: "pipe", timeout: 30_000,
       });
     const first = stableFiles();
     for (const command of commands) {
-      const expected = Bun.spawnSync([process.execPath, originalCli.pathname, command, "--json", "--root", root], {
+      const expected = Bun.spawnSync([process.execPath, originalCli.pathname, ...command, "--json", "--root", root], {
         cwd: temporary, env: { ...process.env, PATH: gitOnly }, stdout: "pipe", stderr: "pipe", timeout: 30_000,
       });
       const readback = readNative(command);
-      assert.equal(expected.exitCode, command === "status" ? 0 : 2, expected.stderr.toString());
+      assert.equal(expected.exitCode, command[0] === "index-health" ? 2 : 0, expected.stderr.toString());
       assert.equal(readback.exitCode, expected.exitCode, readback.stderr.toString());
       assert.equal(readback.stderr.toString(), expected.stderr.toString());
       const report = JSON.parse(readback.stdout.toString());
       assert.deepEqual(report, JSON.parse(expected.stdout.toString()));
-      if (command === "status") assert.equal(report.verdict, "FRESH");
-      else assert.equal(report.coverage.status, "partial");
+      if (command[0] === "status") assert.equal(report.verdict, "FRESH");
+      else if (command[0] === "index-health") assert.equal(report.coverage.status, "partial");
+      else {
+        assert.equal(report.verdict, "PASS");
+        assert.deepEqual(readback.stdout, expected.stdout);
+      }
+      assert.deepEqual(stableFiles(), first);
+    }
+
+    for (const flags of [["--record"], ["--staged"], ["--base", "HEAD"]]) {
+      const refused = readNative(["verify", "diff"], ...flags);
+      assert.equal(refused.exitCode, 2, refused.stderr.toString());
+      assert.equal(refused.stdout.toString(), "");
+      assert.match(refused.stderr.toString(), /outside native preview scope/);
       assert.deepEqual(stableFiles(), first);
     }
 

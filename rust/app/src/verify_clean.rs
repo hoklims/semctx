@@ -130,6 +130,36 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
         .map(|arg| arg.to_str())
         .collect::<Option<Vec<_>>>()?;
     let args = parse_args(&utf8);
+    #[cfg(all(unix, feature = "native-only"))]
+    if args.positionals() == ["verify", "diff"]
+        && args
+            .flags()
+            .iter()
+            .any(|(name, _)| *name == "sql-v2-first-record-preview")
+    {
+        if !args.duplicate_flags().is_empty()
+            || !args.flag_bool("sql-v2-first-record-preview")
+            || !args.flag_bool("json")
+            || args
+                .flags()
+                .iter()
+                .any(|(name, _)| !matches!(*name, "json" | "root" | "sql-v2-first-record-preview"))
+        {
+            return None;
+        }
+        let root = match args.flag_string("root") {
+            Some(root) if !root.is_empty() && !root.starts_with('-') => Path::new(root),
+            None if !args.flags().iter().any(|(name, _)| *name == "root") => Path::new("."),
+            _ => return None,
+        };
+        let observed = index_read::sql_v2::assess(root, &index_read::tool_version()?).ok()?;
+        return Some(Outcome::Report {
+            stdout: serde_json::to_string_pretty(&observed.report).ok()?,
+            stderr: None,
+            recorded_line: None,
+            exit: 0,
+        });
+    }
     #[cfg(all(
         feature = "python-index-workspace-first-probe",
         any(

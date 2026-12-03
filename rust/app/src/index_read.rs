@@ -28,7 +28,7 @@ const REMEDY: &str = "semctx index --record";
 type Failure = Box<dyn std::error::Error>;
 
 #[cfg(all(unix, feature = "native-only"))]
-mod sql_v2;
+pub(crate) mod sql_v2;
 
 pub(crate) fn run(args: &[OsString]) -> Option<(String, Option<String>, i32)> {
     let utf8 = args
@@ -114,7 +114,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<(String, Option<String>, i32)> {
         {
             return None;
         }
-        let (status, plane) = sql_v2::assess(root, &version).ok()?;
+        let sql_v2::Assessment { status, plane, .. } = sql_v2::assess(root, &version).ok()?;
         if *command == "status" {
             return render_status(&status, true);
         }

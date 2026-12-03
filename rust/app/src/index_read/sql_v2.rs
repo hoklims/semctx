@@ -10,7 +10,13 @@ use std::path::Path;
 
 use super::{Failure, canonical_recorded_time, parse_meta, status_report};
 
-pub(super) fn assess(root: &Path, version: &str) -> Result<(Value, Value), Failure> {
+pub(crate) struct Assessment {
+    pub(super) status: Value,
+    pub(super) plane: Value,
+    pub(crate) report: Value,
+}
+
+pub(crate) fn assess(root: &Path, version: &str) -> Result<Assessment, Failure> {
     let anchor = FirstIndexWorkspace::from_root(root)?;
     let root = anchor.root_path();
     let baseline = capture_baseline(root)?;
@@ -58,5 +64,9 @@ pub(super) fn assess(root: &Path, version: &str) -> Result<(Value, Value), Failu
     validate_sql_v2_generation(&metadata, raw, &expected)?;
     baseline.revalidate(root)?;
     anchor.current_workspace()?;
-    Ok((status_report(expected.seal)?, plane))
+    Ok(Assessment {
+        status: status_report(expected.seal)?,
+        plane,
+        report,
+    })
 }
