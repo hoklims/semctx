@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { serializeControlReport } from "../packages/control-model/src/canonical";
@@ -16,7 +16,8 @@ const source = resolve(import.meta.dir, "..");
 const host = "x86_64-pc-windows-msvc";
 assert.match(runPinnedPythonBuild(["rustc", "-vV"], source), /^host: x86_64-pc-windows-msvc$/mu);
 const scratch = realpathSync(mkdtempSync(join(tmpdir(), "semctx-win-python-record-")));
-const root = join(scratch, "repository");
+const fixtureParent = join(scratch, "fixture parent");
+const root = join(fixtureParent, "repository");
 const workspace = join(root, ".semctx");
 const database = join(workspace, "semctx.db");
 const statePath = join(workspace, "verification-state.json");
@@ -95,8 +96,8 @@ try {
   env["NO_COLOR"] = "1";
   env["PATH"] = gitPath;
 
-  function run(argv: string[], code: number, environment = env) {
-    const result = Bun.spawnSync(argv, { cwd: root, env: environment, timeout: 30_000 });
+  function run(argv: string[], code: number, environment = env, cwd = root) {
+    const result = Bun.spawnSync(argv, { cwd, env: environment, timeout: 30_000 });
     const output = { stdout: result.stdout.toString(), stderr: result.stderr.toString() };
     assert.equal(result.exitCode, code, output.stderr + output.stdout);
     return output;
@@ -228,6 +229,87 @@ try {
     assert.match(run([native, ...verify, ...flags], 2).stderr, /outside native preview scope/u);
   }
   writeFileSync(python, editedPython);
+  const oldDatabase = readFileSync(database);
+  const oldV3 = readFileSync(statePath);
+  const generated = record(JSON.parse(reference(rebuild).stdout));
+  assert.equal(record(record(generated["verification"])["report"])["verdict"], "WARN");
+  const bunRows = stored();
+  {
+    using normalized = new Database(database);
+    assert.deepEqual(normalized.query("PRAGMA journal_mode = DELETE").get(), { journal_mode: "delete" });
+  }
+  assert.deepEqual(stored(), bunRows);
+  const recordedDb = readFileSync(database);
+  const recordedV3 = readFileSync(statePath);
+  const gitIndex = join(root, ".git", "index");
+  const reports = [["status", 0], ["index-health", 2], ["verify diff", 0]] as const;
+  const previewFlag = "--python-index-preview";
+  const compareDirty = () => {
+    for (const [command, code] of reports) {
+      const flags = [...command.split(" "), "--json"];
+      const expected = record(JSON.parse(reference(flags, code).stdout));
+      assert.match(run([native, ...flags], 2).stderr, /outside native preview scope/u);
+      utimesSync(join(root, ".gitignore"), 1_600_000_000, 1_600_000_000);
+      const identity = readFileSync(gitIndex);
+      assert.deepEqual(JSON.parse(run([native, ...flags, previewFlag], code).stdout), expected);
+      assert.deepEqual(JSON.parse(run([native, ...flags, previewFlag, "--root", root], code, env, scratch).stdout), expected);
+      assert.deepEqual(readFileSync(gitIndex), identity);
+      assert.deepEqual(readFileSync(database), recordedDb);
+      assert.deepEqual(readFileSync(statePath), recordedV3);
+    }
+  };
+  compareDirty();
+  for (const [command] of reports) {
+    const identity = readFileSync(gitIndex);
+    const outOfScope = run([native, ...command.split(" "), previewFlag], 2);
+    assert.match(outOfScope.stderr, /outside native preview scope/u);
+    assert.equal(outOfScope.stdout, "");
+    assert.deepEqual(readFileSync(gitIndex), identity);
+    assert.deepEqual(readFileSync(database), recordedDb);
+    assert.deepEqual(readFileSync(statePath), recordedV3);
+  }
+  const directAlias = join(scratch, "direct alias");
+  const parentAlias = join(scratch, "parent alias");
+  symlinkSync(root, directAlias, "junction");
+  symlinkSync(fixtureParent, parentAlias, "junction");
+  for (const [command] of reports) {
+    const args = [...command.split(" "), "--json"];
+    for (const alias of [directAlias, join(parentAlias, "repository")]) {
+      const identity = readFileSync(gitIndex);
+      assert.match(run([native, ...args, previewFlag, "--root", alias], 2, env, scratch).stderr, /outside native preview scope/u);
+      assert.deepEqual(readFileSync(gitIndex), identity);
+      assert.deepEqual(readFileSync(database), recordedDb);
+      assert.deepEqual(readFileSync(statePath), recordedV3);
+    }
+  }
+  rmSync(directAlias);
+  rmSync(parentAlias);
+  const assertDirtyRefusal = (scope: string) => {
+    const identity = readFileSync(gitIndex);
+    const db = readFileSync(database);
+    const v3 = readFileSync(statePath);
+    for (const [command] of reports) {
+      assert.match(run([native, ...command.split(" "), "--json", previewFlag], 2).stderr, /outside native preview scope/u, scope);
+    }
+    assert.deepEqual(readFileSync(gitIndex), identity, scope);
+    assert.deepEqual(readFileSync(database), db);
+    assert.deepEqual(readFileSync(statePath), v3);
+  };
+  const changedV3 = record(JSON.parse(recordedV3.toString("utf8")));
+  changedV3["verdict"] = "PASS";
+  writeFileSync(statePath, JSON.stringify(changedV3, null, 2) + "\n");
+  assertDirtyRefusal("v3 verdict");
+  writeFileSync(statePath, recordedV3);
+  const wal = database + "-wal";
+  writeFileSync(wal, "");
+  assertDirtyRefusal("WAL");
+  assert.equal(readFileSync(wal).length, 0);
+  rmSync(wal);
+  runGit(["add", "--", "fixture.py"]);
+  assertDirtyRefusal("staged index");
+  runGit(["reset", "HEAD", "--", "fixture.py"]);
+  writeFileSync(database, oldDatabase);
+  writeFileSync(statePath, oldV3);
   const stale = record(JSON.parse(run([native, ...verify], 3).stdout));
   assert.equal(stale["verdict"], "BLOCK");
   assert.deepEqual(stale, JSON.parse(reference(verify, 3).stdout));
@@ -253,6 +335,23 @@ try {
   assert.deepEqual(readFileSync(database), bytes);
   assert.equal(readFileSync(statePath, "utf8"), baseline);
   assert.deepEqual(readdirSync(workspace).sort(), expectedFiles);
+  const configPath = join(workspace, "config.json");
+  const originalConfig = readFileSync(configPath);
+  const twoHunkSource = "def first(): return 1\n" + "# gap\n".repeat(12) + "def second(): return 1\n";
+  writeFileSync(python, twoHunkSource);
+  runGit(["add", "--", "fixture.py"]);
+  runGit(["-c", "user.email=fixture@example.test", "-c", "user.name=Fixture", "commit", "-qm", "two hunk base"]);
+  reference(rebuild);
+  writeFileSync(python, twoHunkSource.replaceAll("return 1", "return 2"));
+  assert.equal(record(record(record(JSON.parse(reference(rebuild).stdout))["verification"])["report"])["verdict"], "WARN");
+  {
+    using checkpointed = new Database(database);
+    assert.deepEqual(checkpointed.query("PRAGMA journal_mode = DELETE").get(), { journal_mode: "delete" });
+  }
+  assertDirtyRefusal("two genuine recorded hunks");
+  writeFileSync(configPath, originalConfig.toString("utf8").replace('"**/*.py"', '"fixture.py"'));
+  assertDirtyRefusal("outside strict Python selection");
+  writeFileSync(configPath, originalConfig);
   console.log("Windows Python verified-read parity and immutable refusals passed");
   const lateRefusals = runPinnedPythonBuild([
     "cargo", "test", "--locked", "--release", "--manifest-path", manifest,

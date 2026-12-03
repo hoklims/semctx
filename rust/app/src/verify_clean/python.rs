@@ -41,6 +41,37 @@ pub(super) fn verify_current_recorded(
     )
 }
 
+#[cfg(all(
+    windows,
+    feature = "native-only",
+    feature = "python-index-windows-first-record-proof"
+))]
+pub(super) fn verify_windows_dirty_recorded(
+    anchor: &semctx_index_write::FirstIndexWorkspace,
+    format: Format,
+    fail_on: &str,
+) -> Option<Outcome> {
+    let version = index_read::tool_version()?;
+    let before = index_read::observe_windows_recorded_python_replacement(anchor, &version).ok()?;
+    let computed = compute(
+        anchor.root_path(),
+        &before,
+        before.inputs.replacement_patch()?,
+    )
+    .ok()?;
+    if before != index_read::observe_windows_recorded_python_replacement(anchor, &version).ok()? {
+        return None;
+    }
+    render(
+        computed.report,
+        computed.impacted_nodes,
+        format,
+        fail_on,
+        None,
+        "working tree",
+    )
+}
+
 #[cfg(all(windows, feature = "python-index-windows-first-record-proof"))]
 pub(super) fn verify_staged_recorded(
     root: &Path,
@@ -254,7 +285,14 @@ fn compute(
         Some("FRESH") => {
             compute_verified_python_diff(patch, &before.rows, &before.config, &co_changes)
         }
-        #[cfg(all(unix, feature = "python-index-first-record-preview"))]
+        #[cfg(any(
+            all(unix, feature = "python-index-first-record-preview"),
+            all(
+                windows,
+                feature = "native-only",
+                feature = "python-index-windows-first-record-proof"
+            )
+        ))]
         Some("DIRTY_KNOWN") if before.inputs.replacement_patch() == Some(patch) => {
             semctx_verify_diff::compute_verified_python_replacements(
                 patch,

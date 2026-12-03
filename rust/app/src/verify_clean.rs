@@ -88,6 +88,13 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
     if args.positionals() != ["verify", "diff"]
         || !args.duplicate_flags().is_empty()
         || args.flags().iter().any(|(name, _)| {
+            if *name == "python-index-preview" {
+                return !cfg!(all(
+                    windows,
+                    feature = "native-only",
+                    feature = "python-index-windows-first-record-proof"
+                ));
+            }
             !matches!(
                 *name,
                 "json"
@@ -157,6 +164,40 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
                 .map_or_else(|| anchor.root_path(), Path::new);
             return python::record_direct(&anchor, display_root, format, fail_on);
         }
+    }
+    #[cfg(all(
+        windows,
+        feature = "native-only",
+        feature = "python-index-windows-first-record-proof"
+    ))]
+    if args
+        .flags()
+        .iter()
+        .any(|(name, _)| *name == "python-index-preview")
+    {
+        if !args.flag_bool("python-index-preview")
+            || !matches!(&format, Format::Json)
+            || args.flags().iter().any(|(name, _)| {
+                !matches!(*name, "json" | "format" | "root" | "python-index-preview")
+            })
+        {
+            return None;
+        }
+        let anchor = match args.flag_string("root") {
+            Some(root) if !root.is_empty() && !root.starts_with('-') => {
+                semctx_index_write::FirstIndexWorkspace::from_root(Path::new(root))
+            }
+            None if !args.flags().iter().any(|(name, _)| *name == "root") => {
+                semctx_index_write::FirstIndexWorkspace::from_current_dir()
+            }
+            _ => return None,
+        }
+        .ok()?;
+        let config = semctx_python_extract::python_index_config(anchor.root_path()).ok()?;
+        if !super::index_python::strict_config(&config) {
+            return None;
+        }
+        return python::verify_windows_dirty_recorded(&anchor, format, fail_on);
     }
     let root = match args.flag_string("root") {
         Some(root) if !root.is_empty() && !root.starts_with('-') => PathBuf::from(root),

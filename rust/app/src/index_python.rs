@@ -741,6 +741,8 @@ fn tracked_patch(root: &Path) -> Result<Vec<u8>, Box<dyn Error>> {
         root,
         &[
             "--no-optional-locks",
+            "-c",
+            "diff.autoRefreshIndex=false",
             "diff",
             "--binary",
             "--full-index",
@@ -905,7 +907,14 @@ struct PythonReplacement {
 }
 
 impl InputObservation {
-    #[cfg(all(unix, feature = "python-index-first-record-preview"))]
+    #[cfg(any(
+        all(unix, feature = "python-index-first-record-preview"),
+        all(
+            windows,
+            feature = "native-only",
+            feature = "python-index-windows-first-record-proof"
+        )
+    ))]
     pub(crate) fn replacement_patch(&self) -> Option<&[u8]> {
         self.replacement
             .as_ref()
@@ -985,6 +994,44 @@ pub(crate) fn reconstruct(
         return Err("Git head changed".into());
     }
     reconstruct_sources(root, captured_at, tool_version, git, status, None)
+}
+
+#[cfg(all(
+    windows,
+    feature = "native-only",
+    feature = "python-index-windows-first-record-proof"
+))]
+pub(crate) fn reconstruct_windows_dirty_recorded(
+    root: &Path,
+    captured_at: &str,
+    tool_version: &str,
+) -> Result<(PreparedIndex, InputObservation), Box<dyn Error>> {
+    let (git, patch) = capture_dirty_git_observation(root)?;
+    let hunks = semctx_verify_diff::legacy_modified_hunks(&patch)?;
+    let paths = semctx_verify_diff::python_replacement_paths(
+        &hunks,
+        semctx_verify_diff::PythonReplacementScope::SingleHunk,
+    )?;
+    let full_patch = tracked_patch(root)?;
+    if git["indexStateHash"] != git["headTreeHash"]
+        || semctx_verify_diff::legacy_changed_files(&full_patch)? != paths
+    {
+        return Err("unsupported recorded Windows Python patch scope".into());
+    }
+    let status = git_status(root)?;
+    reconstruct_sources(
+        root,
+        captured_at,
+        tool_version,
+        git,
+        status,
+        Some(PythonReplacement {
+            paths: paths.iter().map(|path| (*path).to_owned()).collect(),
+            patch,
+            full_patch,
+            staged_subset: None,
+        }),
+    )
 }
 
 #[cfg(all(unix, feature = "python-index-first-record-preview"))]

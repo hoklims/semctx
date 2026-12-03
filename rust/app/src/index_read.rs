@@ -38,6 +38,11 @@ pub(crate) fn run(args: &[OsString]) -> Option<(String, Option<String>, i32)> {
     let has = |name| flags.iter().any(|(key, _)| *key == name);
     if flags.iter().any(|(flag, _)| match *flag {
         "json" | "root" => false,
+        "python-index-preview" => !cfg!(all(
+            windows,
+            feature = "native-only",
+            feature = "python-index-windows-first-record-proof"
+        )),
         "summary" | "section" | "cursor" | "limit" => *command != "index-health",
         _ => true,
     }) {
@@ -78,10 +83,47 @@ pub(crate) fn run(args: &[OsString]) -> Option<(String, Option<String>, i32)> {
         return None;
     }
     let version = tool_version()?;
+    #[cfg(all(
+        windows,
+        feature = "native-only",
+        feature = "python-index-windows-first-record-proof"
+    ))]
+    let python_assessment = if has("python-index-preview") {
+        if !args.flag_bool("python-index-preview")
+            || !as_json
+            || flags
+                .iter()
+                .any(|(name, _)| !matches!(*name, "json" | "root" | "python-index-preview"))
+        {
+            return None;
+        }
+        let anchor = if has("root") {
+            semctx_index_write::FirstIndexWorkspace::from_root(root)
+        } else {
+            semctx_index_write::FirstIndexWorkspace::from_current_dir()
+        }
+        .ok()?;
+        let config = semctx_python_extract::python_index_config(anchor.root_path()).ok()?;
+        if !super::index_python::strict_config(&config) {
+            return None;
+        }
+        let observation = observe_windows_recorded_python_replacement(&anchor, &version).ok()?;
+        Some((observation.status, observation.plane))
+    } else {
+        None
+    };
+    #[cfg(not(all(
+        windows,
+        feature = "native-only",
+        feature = "python-index-windows-first-record-proof"
+    )))]
+    let python_assessment: Option<(Value, Value)> = None;
     if *command == "index-health" {
-        let (status, plane) = assess_index(root, &version)
-            .or_else(|_| assess_markdown_relations(root, &version))
-            .ok()?;
+        let (status, plane) = python_assessment.or_else(|| {
+            assess_index(root, &version)
+                .or_else(|_| assess_markdown_relations(root, &version))
+                .ok()
+        })?;
         let health = index_health(&status, &plane).ok()?;
         let exit = match health["coverage"]["status"].as_str()? {
             "complete" => 0,
@@ -98,9 +140,11 @@ pub(crate) fn run(args: &[OsString]) -> Option<(String, Option<String>, i32)> {
         };
         return Some((rendered, None, exit));
     }
-    let status = status_at(root, &version)
-        .or_else(|_| assess_markdown_relations(root, &version).map(|(status, _)| status))
-        .ok()?;
+    let status = python_assessment.map(|(status, _)| status).or_else(|| {
+        status_at(root, &version)
+            .or_else(|_| assess_markdown_relations(root, &version).map(|(status, _)| status))
+            .ok()
+    })?;
     render_status(&status, as_json)
 }
 
@@ -1004,7 +1048,58 @@ pub(crate) fn observe_python_verification_replacements(
     )
 }
 
-#[cfg(all(unix, feature = "python-index-first-record-preview"))]
+#[cfg(all(
+    windows,
+    feature = "native-only",
+    feature = "python-index-windows-first-record-proof"
+))]
+pub(crate) fn observe_windows_recorded_python_replacement(
+    anchor: &semctx_index_write::FirstIndexWorkspace,
+    tool_version: &str,
+) -> Result<PythonIndexObservation, Failure> {
+    let observation = observe_python_replacement_generation(
+        anchor.root_path(),
+        tool_version,
+        super::index_python::reconstruct_windows_dirty_recorded,
+    )?;
+    let patch = observation
+        .inputs
+        .replacement_patch()
+        .ok_or("missing recorded Python patch")?;
+    let verification = semctx_verify_diff::compute_verified_python_replacement(
+        patch,
+        &observation.rows,
+        &observation.config,
+        &[],
+    )?;
+    let time = observation.status["freshnessSeal"]["indexedAt"]
+        .as_str()
+        .ok_or("missing recorded index time")?;
+    let input = json!({
+        "before": observation.inputs.git, "after": observation.inputs.git,
+        "analyzedSourceHash": observation.inputs.git["analyzedSourceHash"],
+        "verdict": verification.report["verdict"], "recordedAt": time,
+    });
+    if verification.report["verdict"] != "WARN"
+        || observation.baseline.as_deref()
+            != Some(
+                semctx_verification_state_native::verification_state_bytes(&input.to_string())?
+                    .as_slice(),
+            )
+    {
+        return Err("recorded Python v3 differs from its verified replacement".into());
+    }
+    Ok(observation)
+}
+
+#[cfg(any(
+    all(unix, feature = "python-index-first-record-preview"),
+    all(
+        windows,
+        feature = "native-only",
+        feature = "python-index-windows-first-record-proof"
+    )
+))]
 fn observe_python_replacement_generation(
     root: &Path,
     tool_version: &str,
