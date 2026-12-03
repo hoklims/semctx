@@ -373,6 +373,39 @@ try {
   refusesAuxiliary(/compiler operation on inert build manifest: .*package\.json/u);
   console.log("inert build manifest: exact Bun outputs and SQLite; alternate manifests and a compiler package operation refused without writes");
 
+  const historicalConfig={
+    compilerOptions:{target:"es6",module:"commonjs",strict:true,esModuleInterop:true,skipLibCheck:true,
+      forceConsistentCasingInFileNames:true,outDir:"./dist",declaration:true,declarationDir:"./dist"},
+    include:["src/**/*.ts"],exclude:["node_modules","dist"],
+  };
+  const historicalPath=join(fixture,"tsconfig.json");
+  function trackHistoricalConfig(config,message) {
+    writeFileSync(historicalPath,JSON.stringify(config)+"\n");
+    succeeds([git,"add","-f","--","tsconfig.json"],fixture);
+    succeeds([...commit,message],fixture);
+  }
+  writeFileSync(cartPath,directCart);
+  mkdirSync(join(fixture,"example"));
+  writeFileSync(join(fixture,"example/demo.ts"),'import { cartTotal } from "../src/cart";\nexport function demo() { return cartTotal(); }\n');
+  succeeds([git,"add","-f","--","src/cart.ts","example/demo.ts"],fixture);
+  trackHistoricalConfig(historicalConfig,"add historical build-only compiler configuration");
+  compareFirstIndex(join(root,"reference-historical-config.db"));
+  assert(readDatabase(dbPath).rows.nodes.some(node=>node.id==="mod:example/demo.ts"));
+  assert(!readdirSync(fixture).includes("dist"));
+  renameSync(dbPath,join(root,"historical-config-index.db"));
+  for (const config of [
+    {...historicalConfig,compilerOptions:{...historicalConfig.compilerOptions,baseUrl:".",paths:{"@domain/*":["src/*"]}}},
+    {...historicalConfig,compilerOptions:{...historicalConfig.compilerOptions,types:["node"]}},
+    {...historicalConfig,compilerOptions:{...historicalConfig.compilerOptions,outDir:"../dist"}},
+    {...historicalConfig,compilerOptions:{...historicalConfig.compilerOptions,module:"nodenext"}},
+    {...historicalConfig,include:["example/*.ts"]},
+    {...historicalConfig,extends:"other/package.json"},
+  ]) {
+    trackHistoricalConfig(config,"vary the historical compiler configuration");
+    refusesAuxiliary(/unobserved TypeScript compiler option/u);
+  }
+  console.log("historical build tsconfig: exact Bun outputs and SQLite, source outside include indexed; changed options refused without writes");
+
 } finally {
   rmSync(root,{recursive:true,force:true});
 }

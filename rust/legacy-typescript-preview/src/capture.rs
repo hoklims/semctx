@@ -384,6 +384,18 @@ fn check_inputs(
         let object = value
             .as_object()
             .ok_or("expected TypeScript configuration object")?;
+        let historical_build_config = inert_build_manifest
+            && value
+                == json!({
+                    "compilerOptions": {
+                        "target": "es6", "module": "commonjs", "strict": true,
+                        "esModuleInterop": true, "skipLibCheck": true,
+                        "forceConsistentCasingInFileNames": true, "outDir": "./dist",
+                        "declaration": true, "declarationDir": "./dist",
+                    },
+                    "include": ["src/**/*.ts"],
+                    "exclude": ["node_modules", "dist"],
+                });
         for (key, value) in object {
             match key.as_str() {
                 "files" | "include" | "exclude" => {
@@ -395,6 +407,7 @@ fn check_inputs(
                         "TypeScript config paths must stay within the captured repository",
                     )?;
                 }
+                "compilerOptions" if historical_build_config => (),
                 "compilerOptions" => check_compiler_options(value)?,
                 "extends" if cfg!(unix) => {
                     let path = value
