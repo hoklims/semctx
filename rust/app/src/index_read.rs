@@ -204,6 +204,24 @@ pub(crate) fn run(args: &[OsString]) -> Option<(String, Option<String>, i32)> {
     } else {
         python_assessment
     };
+    #[cfg(all(unix, feature = "python-workspace-unflagged-preview"))]
+    let profiled_workspace = flags
+        .iter()
+        .all(|(name, value)| {
+            *name == "root" || *name == "json" && *value == semctx_cli_args::FlagValue::Present
+        })
+        .then(|| crate::index_python::profiled_workspace_anchor(root))
+        .flatten()
+        .and_then(|anchor| {
+            semctx_python_extract::with_workspace_extraction_reuse(|| {
+                observe_current_recorded_python_workspace_index(&anchor, &version).ok()
+            })
+        });
+    #[cfg(all(unix, feature = "python-workspace-unflagged-preview"))]
+    let workspace_profile_matched = profiled_workspace.is_some();
+    #[cfg(all(unix, feature = "python-workspace-unflagged-preview"))]
+    let python_assessment = python_assessment
+        .or_else(|| profiled_workspace.map(|observation| (observation.status, observation.plane)));
     #[cfg(all(unix, feature = "native-only"))]
     let excluded_python = || {
         if !as_json
@@ -235,10 +253,14 @@ pub(crate) fn run(args: &[OsString]) -> Option<(String, Option<String>, i32)> {
                 )
             )
         ))]
-        let producer = if has("python-workspace-preview") {
-            HealthProducer::PythonWorkspace
-        } else {
-            HealthProducer::Standard
+        let producer = {
+            #[cfg(not(all(unix, feature = "python-workspace-unflagged-preview")))]
+            let workspace_profile_matched = false;
+            if has("python-workspace-preview") || workspace_profile_matched {
+                HealthProducer::PythonWorkspace
+            } else {
+                HealthProducer::Standard
+            }
         };
         #[cfg(not(all(
             feature = "python-index-workspace-first-probe",

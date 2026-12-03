@@ -190,6 +190,10 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
     {
         return Some(python::verify_recorded_workspace(&args));
     }
+    #[cfg(all(unix, feature = "python-workspace-unflagged-preview"))]
+    if let Some(outcome) = python::verify_profiled_workspace(&args) {
+        return Some(outcome);
+    }
     if args.positionals() != ["verify", "diff"]
         || !args.duplicate_flags().is_empty()
         || args.flags().iter().any(|(name, _)| {

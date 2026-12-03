@@ -105,7 +105,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
                 || matches!(*name, "record" | "json")
                     && *value == semctx_cli_args::FlagValue::Present
         })
-        && fs::symlink_metadata(root.join("pyproject.toml")).is_ok_and(|entry| entry.is_file())
+        && workspace_manifest_present(root)
     {
         return Some(semctx_python_extract::with_workspace_extraction_reuse(
             || index_and_record_workspace(&anchor, parsed.flag_bool("json"), |_| Ok(())),
@@ -1368,6 +1368,21 @@ fn workspace_input(mut analyzed: Value) -> Value {
     analyzed
 }
 
+#[cfg(all(unix, feature = "python-workspace-unflagged-preview"))]
+fn workspace_manifest_present(root: &Path) -> bool {
+    fs::symlink_metadata(root.join("pyproject.toml")).is_ok_and(|entry| entry.is_file())
+}
+
+#[cfg(all(unix, feature = "python-workspace-unflagged-preview"))]
+pub(crate) fn profiled_workspace_anchor(root: &Path) -> Option<FirstIndexWorkspace> {
+    let anchor = FirstIndexWorkspace::from_root(root).ok()?;
+    let root = anchor.root_path();
+    if !workspace_manifest_present(root) || !strict_config(&python_index_config(root).ok()?) {
+        return None;
+    }
+    Some(anchor)
+}
+
 pub(crate) fn strict_config(text: &str) -> bool {
     serde_json::from_str::<Value>(text).is_ok_and(|config| config == json!({
         "version":2, "selectionMode":"globs-v1", "languages":{"python":"on"}, "include":["**/*.py"],
@@ -2118,50 +2133,48 @@ mod tests {
             let mut changed = fs::read(target).unwrap_or_default();
             changed.extend_from_slice(b"\n# late verification fixture mutation\n");
             let mut committed = None;
-            let record = || {
-                index_and_record_workspace(&anchor, true, |_| {
+            let mutate = |_: &Path| -> Result<(), Box<dyn Error>> {
+                committed = Some(fs::read(&database)?);
+                assert_eq!(fs::read(&baseline).ok(), incumbent, "{case}");
+                let staging = fs::read_dir(&workspace)?
+                    .filter_map(Result::ok)
+                    .find(|entry| {
+                        entry
+                            .file_name()
+                            .to_string_lossy()
+                            .starts_with(".verification-state-")
+                    })
+                    .expect("v3 staged before mutation");
+                let v3: Value = serde_json::from_slice(&fs::read(staging.path())?)?;
+                assert_eq!(v3["version"], 3, "{case}");
+                #[cfg(unix)]
+                if case == "dirty-metadata" {
+                    let generation = capture_index_generation(&database)?;
+                    let time = &generation.metadata()["indexed_at"];
+                    let version =
+                        crate::index_read::tool_version().ok_or("missing tool version")?;
+                    let (mut prepared, _) =
+                        reconstruct_workspace_replacement(&root, time, &version)?;
+                    prepared
+                        .metadata
+                        .insert("foreign".to_owned(), "staged metadata drift".to_owned());
+                    prepared.rows["metadata"] = serde_json::to_value(prepared.metadata)?;
+                    let snapshot: IndexSnapshot = serde_json::from_value(prepared.rows)?;
+                    semctx_index_write::replace_index_generation(
+                        &database,
+                        &generation,
+                        &snapshot,
+                    )?;
                     committed = Some(fs::read(&database)?);
-                    assert_eq!(fs::read(&baseline).ok(), incumbent, "{case}");
-                    let staging = fs::read_dir(&workspace)?
-                        .filter_map(Result::ok)
-                        .find(|entry| {
-                            entry
-                                .file_name()
-                                .to_string_lossy()
-                                .starts_with(".verification-state-")
-                        })
-                        .expect("v3 staged before mutation");
-                    let v3: Value = serde_json::from_slice(&fs::read(staging.path())?)?;
-                    assert_eq!(v3["version"], 3, "{case}");
-                    #[cfg(unix)]
-                    if case == "dirty-metadata" {
-                        let generation = capture_index_generation(&database)?;
-                        let time = &generation.metadata()["indexed_at"];
-                        let version =
-                            crate::index_read::tool_version().ok_or("missing tool version")?;
-                        let (mut prepared, _) =
-                            reconstruct_workspace_replacement(&root, time, &version)?;
-                        prepared
-                            .metadata
-                            .insert("foreign".to_owned(), "staged metadata drift".to_owned());
-                        prepared.rows["metadata"] = serde_json::to_value(prepared.metadata)?;
-                        let snapshot: IndexSnapshot = serde_json::from_value(prepared.rows)?;
-                        semctx_index_write::replace_index_generation(
-                            &database,
-                            &generation,
-                            &snapshot,
-                        )?;
-                        committed = Some(fs::read(&database)?);
-                        return Ok(());
-                    }
-                    fs::write(target, &changed)?;
-                    Ok(())
-                })
+                    return Ok(());
+                }
+                fs::write(target, &changed)?;
+                Ok(())
             };
+            let record = || index_and_record_workspace(&anchor, true, mutate);
             let result = if cfg!(all(unix, feature = "python-workspace-unflagged-preview")) {
                 semctx_python_extract::with_workspace_extraction_reuse(record)
             } else {
-                let mut record = record;
                 record()
             };
             assert_eq!(result, 1, "{case}");

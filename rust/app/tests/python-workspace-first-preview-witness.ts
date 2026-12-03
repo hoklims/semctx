@@ -157,6 +157,9 @@ try {
   const unflagged = process.env.SEMCTX_WITNESS_PYTHON_UNFLAGGED === "1";
   assert(!windows || !unflagged);
   const nativeRecord = unflagged ? record : [...record, flag];
+  const unflaggedReaders = process.env.SEMCTX_WITNESS_PYTHON_UNFLAGGED_READERS === "1";
+  assert(!unflaggedReaders || unflagged);
+  const readFlags = unflaggedReaders ? [] : [flag];
   const run = (args: string[], code: number) => observeSemctx([native, ...args], code);
   const expectRefusal = (args: string[], pattern: RegExp) => {
     const reply = run(args, 1);
@@ -246,13 +249,14 @@ try {
     [["verify", "diff"], 0, /expected a current clean recorded Python workspace/u],
   ] as const;
   const nativeReads = commands.map(([command, code]) => {
-    const implicit = run([...command, "--json", flag], code);
+    const implicit = run([...command, "--json", ...readFlags], code);
     const explicit = observeSemctx(
-      [native, ...command, "--json", flag, "--root", root], code, baseEnvironment, temporary,
+      [native, ...command, "--json", ...readFlags, "--root", root], code, baseEnvironment, temporary,
     );
     assert.deepEqual(explicit, implicit);
     return implicit;
   });
+  const nativeReadText = unflaggedReaders ? commands.map(([command, code]) => run([...command], code)) : undefined;
   assert.deepEqual(effects(), installed);
   expectRefusal(["verify", "diff", "--json", "--record", flag], /expected read-only verify diff --json/u);
   assert.deepEqual(effects(), installed);
@@ -302,6 +306,9 @@ try {
   const referenceEffects = effects();
   for (const [index, [command, code]] of commands.entries()) {
     assert.deepEqual(nativeReads[index], observeSemctx([process.execPath, reference, ...command, "--json"], code));
+    if (nativeReadText) {
+      assert.deepEqual(nativeReadText[index], observeSemctx([process.execPath, reference, ...command], code));
+    }
     assert.deepEqual(effects(), referenceEffects);
   }
   if (!windows) {
@@ -381,12 +388,14 @@ try {
     assert.deepEqual(readDatabase(), replacedRows);
     const dirtyEffects = effects();
     for (const [command, code] of commands) {
-      const expected = observeSemctx([process.execPath, reference, ...command, "--json"], code);
-      assert.deepEqual(run([...command, "--json", flag], code), expected);
-      assert.deepEqual(observeSemctx(
-        [native, ...command, "--json", flag, "--root", root], code, baseEnvironment, temporary,
-      ), expected);
-      assert.deepEqual(effects(), dirtyEffects);
+      for (const format of unflaggedReaders ? [[], ["--json"]] : [["--json"]]) {
+        const expected = observeSemctx([process.execPath, reference, ...command, ...format], code);
+        assert.deepEqual(run([...command, ...format, ...readFlags], code), expected);
+        assert.deepEqual(observeSemctx(
+          [native, ...command, ...format, ...readFlags, "--root", root], code, baseEnvironment, temporary,
+        ), expected);
+        assert.deepEqual(effects(), dirtyEffects);
+      }
     }
     const warn = z.record(z.unknown()).parse(JSON.parse(replacedState.toString()));
     assert.equal(warn["verdict"], "WARN");

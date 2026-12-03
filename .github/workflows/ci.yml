@@ -506,7 +506,7 @@ jobs:
             cmp "$preview/$executable" "$installed/$executable"
             cmp "$installed/$executable" "${packages[0]}/$executable"
           done
-          SEMCTX_WITNESS_PYTHON_UNFLAGGED=1 bun rust/app/tests/python-workspace-first-preview-witness.ts "${packages[0]}/semctx"
+          SEMCTX_WITNESS_PYTHON_UNFLAGGED=1 SEMCTX_WITNESS_PYTHON_UNFLAGGED_READERS=1 bun rust/app/tests/python-workspace-first-preview-witness.ts "${packages[0]}/semctx"
           proof="$RUNNER_TEMP/semctx-python-workspace-publication"
           mkdir "$proof"
           inputs=$(bun -e '
