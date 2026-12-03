@@ -1,4 +1,5 @@
 import argparse
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -80,17 +81,82 @@ def fixture(root, work):
     assert (root / ACTIVE).parent.is_dir()
     assert not (root / CONTRACT).exists() and not (root / ACTIVE).exists()
 
-def protect(directory, enabled):
+def probe_windows_directory(directory):
+    sibling = directory / "acl-create-probe.tmp"
+    rename_source = directory.parent / "acl-rename-probe.tmp"
+    rename_destination = directory / "acl-rename-probe.tmp"
+    rename_source.write_bytes(b"fixture")
+    script = """import { closeSync, openSync, renameSync, writeFileSync } from "node:fs";
+const [sibling, source, destination] = process.argv.slice(1);
+const result = {};
+try {
+  const descriptor = openSync(sibling, "wx", 0o644);
+  try { writeFileSync(descriptor, "fixture", "utf8"); } finally { closeSync(descriptor); }
+  result.stage = "succeeded";
+} catch (error) { result.stage = error.code; }
+try { renameSync(source, destination); result.rename = "succeeded"; }
+catch (error) { result.rename = error.code; }
+console.log(JSON.stringify(result));
+"""
+    result = run([bun, "-e", script, "--", str(sibling), str(rename_source), str(rename_destination)], directory.parent)
+    return json.loads(result.stdout)
+
+@contextmanager
+def protected_working(directory):
     if not windows:
-        directory.chmod(0o555 if enabled else 0o755)
+        previous_mode = directory.stat().st_mode & 0o777
+        directory.chmod(0o555)
+        try:
+            yield None
+        finally:
+            directory.chmod(previous_mode)
         return
+
     system = Path(os.environ["SystemRoot"]) / "System32"
     sid_script = "[System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value"
     powershell = system / "WindowsPowerShell/v1.0/powershell.exe"
     sid = run([str(powershell), "-NoProfile", "-NonInteractive", "-Command", sid_script], directory.parent).stdout.decode("ascii").strip()
     assert sid.startswith("S-1-"), sid
-    args = ["/deny", f"*{sid}:(WD)"] if enabled else ["/remove:d", f"*{sid}"]
-    run([str(system / "icacls.exe"), str(directory), *args], directory.parent)
+    icacls = str(system / "icacls.exe")
+
+    def change(*args):
+        return run([icacls, str(directory), *args], directory.parent).stdout.decode(errors="replace").strip()
+
+    mask = "(WD,AD,WEA,WA)"
+    before = change()
+    probes = [
+        directory / "acl-create-probe.tmp",
+        directory.parent / "acl-rename-probe.tmp",
+        directory / "acl-rename-probe.tmp",
+    ]
+
+    def clean_probes():
+        for path in probes:
+            path.unlink(missing_ok=True)
+
+    try:
+        allowed = probe_windows_directory(directory)
+        assert allowed == {"stage": "succeeded", "rename": "succeeded"}, (before, allowed)
+        assert probes[0].read_bytes() == probes[2].read_bytes() == b"fixture"
+    finally:
+        clean_probes()
+
+    applied = change("/deny", f"*{sid}:{mask}")
+    try:
+        shown = change()
+        acl = {"mask": mask, "before": before, "apply": applied, "restricted": shown}
+        assert shown != before, acl
+        observed = probe_windows_directory(directory)
+        denial = {"EACCES", "EPERM"}
+        assert observed["stage"] in denial and observed["rename"] in denial, (acl, observed)
+        assert not probes[0].exists() and not probes[2].exists()
+        assert probes[1].read_bytes() == b"fixture"
+        probes[1].unlink()
+        yield observed
+    finally:
+        change("/remove:d", f"*{sid}")
+        clean_probes()
+
 
 cases = ["active", "draft", "incumbent", "config-drift", "second-file-denied"]
 report = {}
@@ -112,14 +178,12 @@ with tempfile.TemporaryDirectory(prefix="semctx-change-open-oracle-") as directo
         args += [cli, "change", "open", "account", "--statement", MARKER, "--json"]
         if case == "draft":
             args.append("--draft")
+        permission_probe = None
         if case == "second-file-denied":
             if not windows:
                 assert os.geteuid() != 0, "POSIX read-only-directory control needs an ordinary account"
-            protect((root / ACTIVE).parent, True)
-            try:
+            with protected_working((root / ACTIVE).parent) as permission_probe:
                 output = run(args, root, ok=False)
-            finally:
-                protect((root / ACTIVE).parent, False)
         else:
             output = run(args, root, ok=False)
         after = snap(root)
@@ -144,6 +208,8 @@ with tempfile.TemporaryDirectory(prefix="semctx-change-open-oracle-") as directo
         report[case] = {"exitCode": output.returncode, "stdout": output.stdout.decode(),
                         "stderr": output.stderr.decode(), "changed": changed,
                         "before": before, "after": after}
+        if permission_probe is not None:
+            report[case]["permissionProbe"] = permission_probe
         if options.native is None or case == "config-drift":
             continue
         native_root = work / f"{case}-native"
@@ -155,11 +221,10 @@ with tempfile.TemporaryDirectory(prefix="semctx-change-open-oracle-") as directo
         if case == "draft":
             command.insert(-1, "--draft")
         if case == "second-file-denied":
-            protect((native_root / ACTIVE).parent, True)
-            try:
+            with protected_working((native_root / ACTIVE).parent) as native_permission_probe:
                 candidate = run(command, native_root, ok=False, env=native_environment)
-            finally:
-                protect((native_root / ACTIVE).parent, False)
+            if native_permission_probe is not None:
+                report[case]["nativePermissionProbe"] = native_permission_probe
         else:
             candidate = run(command, native_root, ok=False, env=native_environment)
         native_after = snap(native_root)
