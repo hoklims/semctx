@@ -59,7 +59,8 @@ const changeOpenFeature = changeOpenPreview ? "unix-mcp-change-open-proof" : und
 const feature = pythonFeature === "python-workspace-unflagged-preview"
   ? `${pythonFeature},sql-python-ordinary-record-preview`
   : pythonFeature ?? reconcileFeature ?? continuationFeatures ?? changeOpenFeature;
-const nativeFeatures = feature ? `native-only,${feature}` : "native-only";
+const nativeFeatures = ["native-only", windowsX64 ? "windows-support-preview" : undefined, feature]
+  .filter(Boolean).join(",");
 const cargoFeatures = native ? ["--features", nativeFeatures] : hybridCli ? ["--features", "packaged-fallback"] : [];
 try {
   const python = pinnedPython

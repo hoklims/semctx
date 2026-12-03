@@ -431,7 +431,10 @@ jobs:
             bun scripts/check-installed-native-preview-selector.ts "$preview"
           fi
           native_cli="${packages[0]}/semctx"
-          if [ "$RUNNER_OS" = Windows ]; then native_cli="$native_cli.exe"; fi
+          if [ "$RUNNER_OS" = Windows ]; then
+            native_cli="$native_cli.exe"
+            bun rust/app/tests/support-windows-preview-witness.ts "$native_cli"
+          fi
           bun scripts/check-installed-mcp-parity.ts "$native_cli"
           if [ "$RUNNER_OS" != Windows ]; then
             bun scripts/check-installed-pre-commit-parity.ts "$native_cli"
