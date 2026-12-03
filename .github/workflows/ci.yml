@@ -1041,6 +1041,7 @@ jobs:
           test "$RUNNER_OS/$RUNNER_ARCH" = Windows/X64
           test "$(bun --version)" = 1.4.3
           cargo test --locked --manifest-path rust/app/Cargo.toml --features native-only --test feedback_read_windows -- --nocapture
+          cargo test --locked --manifest-path rust/app/Cargo.toml --features native-only --bin semctx inherited_directory_requires_the_named_root_even_when_the_store_is_missing
 
       - name: Compare the private Windows support report and its local output
         if: matrix.preview == 'support-report'

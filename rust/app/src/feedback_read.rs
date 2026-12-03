@@ -83,7 +83,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
     }
     #[cfg(windows)]
     if !parsed.flag_bool("windows-feedback-preview")
-        || !parsed.flag_bool("json")
+        || (parsed.flags().iter().any(|(name, _)| *name == "json") && !parsed.flag_bool("json"))
         || !matches!(
             parsed.positionals(),
             ["feedback", "list"] | ["feedback", "show", ..]
@@ -118,8 +118,18 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
         return None;
     }
     #[cfg(windows)]
-    let root = {
-        let supplied = Path::new(parsed.flag_string("root")?);
+    let (root, inherited) = {
+        use crate::anchored_local_read::windows::InheritedDirectory;
+
+        let inherited = if parsed.flags().iter().all(|(name, _)| *name != "root") {
+            Some(InheritedDirectory::open().ok()?)
+        } else {
+            None
+        };
+        let supplied = match &inherited {
+            Some(directory) => directory.root(),
+            None => Path::new(parsed.flag_string("root")?),
+        };
         if !supplied.is_absolute() || !crate::readiness::ordinary_path(supplied) {
             return None;
         }
@@ -127,7 +137,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
         if supplied.as_os_str() != root.as_os_str() {
             return None;
         }
-        root
+        (root, inherited)
     };
     let json_output = parsed.flags().iter().any(|(flag, _)| *flag == "json");
     #[cfg(all(unix, feature = "native-only"))]
@@ -176,7 +186,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
         Ok((records, raw, anchor))
     });
     #[cfg(windows)]
-    let records = read_windows_records(&root);
+    let records = read_windows_records(&root, inherited.as_ref());
     let records = match records {
         Ok(records) => records,
         #[cfg(unix)]
@@ -311,16 +321,20 @@ fn read_anchored_store(
 }
 
 #[cfg(windows)]
-fn read_windows_records(root: &Path) -> Result<Vec<Value>, StoreError> {
+fn read_windows_records(
+    root: &Path,
+    inherited: Option<&crate::anchored_local_read::windows::InheritedDirectory>,
+) -> Result<Vec<Value>, StoreError> {
     use crate::anchored_local_read::windows::{Refusal, read_bounded};
 
-    let path = root.join(".semctx").join("feedback").join("records.json");
-    match read_bounded(
-        root,
-        &[".semctx", "feedback"],
-        "records.json",
-        MAX_STORE_BYTES,
-    ) {
+    let directories = &[".semctx", "feedback"];
+    let name = "records.json";
+    let path = root.join(".semctx").join("feedback").join(name);
+    let bytes = match inherited {
+        Some(directory) => directory.read_bounded(directories, name, MAX_STORE_BYTES),
+        None => read_bounded(root, directories, name, MAX_STORE_BYTES),
+    };
+    match bytes {
         Ok(Some(bytes)) => decode_records(&bytes, &path),
         Ok(None) => Ok(Vec::new()),
         Err(Refusal::Changed) => Err(StoreError::Changed(path)),

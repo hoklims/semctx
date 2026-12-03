@@ -308,6 +308,14 @@ struct Capture {
 
 impl Capture {
     fn open(path: &RelativeRead<'_>, query: DriveQuery) -> Result<Self, Refusal> {
+        Self::open_at(path, query, None)
+    }
+
+    fn open_at(
+        path: &RelativeRead<'_>,
+        query: DriveQuery,
+        cwd: Option<&File>,
+    ) -> Result<Self, Refusal> {
         let mut dirs = vec![Directory::from_drive(path.drive, query)?];
         for &name in &path.root {
             let next = dirs
@@ -316,6 +324,11 @@ impl Capture {
                 .directory(name)?
                 .ok_or(Refusal::NotOrdinary)?;
             dirs.push(next);
+        }
+        if let Some(cwd) = cwd
+            && identity(cwd, false)? != identity(&dirs[path.root.len()].0, false)?
+        {
+            return Err(Refusal::Changed);
         }
         for &name in path.directories {
             let Some(next) = dirs.last().ok_or(Refusal::NotOrdinary)?.directory(name)? else {
@@ -447,7 +460,7 @@ pub fn read_bounded(
     name: &str,
     limit: u64,
 ) -> Result<Option<Vec<u8>>, Refusal> {
-    read_bounded_with_drive_query(root, directories, name, limit, DriveQuery::Win32)
+    read_bounded_with_drive_query(root, directories, name, limit, DriveQuery::Win32, None)
 }
 
 #[cfg(feature = "windows-change-open-preview")]
@@ -463,7 +476,56 @@ pub(crate) fn read_change_open_input(
         name,
         limit,
         DriveQuery::DriveLinkOnAccessDenied,
+        None,
     )
+}
+
+pub(crate) struct InheritedDirectory {
+    root: std::path::PathBuf,
+    held: File,
+}
+
+impl InheritedDirectory {
+    pub(crate) fn open() -> Result<Self, Refusal> {
+        let held = open_directory_anchor(Path::new("."))?;
+        let root = std::env::current_dir().map_err(|_| Refusal::Unavailable)?;
+        Ok(Self { root, held })
+    }
+
+    pub(crate) fn root(&self) -> &Path {
+        &self.root
+    }
+
+    pub(crate) fn read_bounded(
+        &self,
+        directories: &[&str],
+        name: &str,
+        limit: u64,
+    ) -> Result<Option<Vec<u8>>, Refusal> {
+        read_bounded_with_drive_query(
+            &self.root,
+            directories,
+            name,
+            limit,
+            DriveQuery::Win32,
+            Some(&self.held),
+        )
+    }
+}
+
+fn open_directory_anchor(path: &Path) -> Result<File, Refusal> {
+    use std::{fs::OpenOptions, os::windows::fs::OpenOptionsExt};
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+    };
+    let file = OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+        .map_err(|_| Refusal::Unavailable)?;
+    require_kind(&file, &Kind::Directory)?;
+    Ok(file)
 }
 
 fn read_bounded_with_drive_query(
@@ -472,12 +534,17 @@ fn read_bounded_with_drive_query(
     name: &str,
     limit: u64,
     query: DriveQuery,
+    cwd: Option<&File>,
 ) -> Result<Option<Vec<u8>>, Refusal> {
     let path = RelativeRead::new(root, directories, name)?;
-    let before = Capture::open(&path, query)?;
+    let capture = || match cwd {
+        Some(_) => Capture::open_at(&path, query, cwd),
+        None => Capture::open(&path, query),
+    };
+    let before = capture()?;
     let identities = before.identities()?;
     let bytes = before.bytes(limit)?;
-    let after = Capture::open(&path, query)?;
+    let after = capture()?;
     if after.identities()? != identities
         || after.bytes(limit)? != bytes
         || before.identities()? != identities
@@ -581,22 +648,7 @@ impl HeldTarget {
         cwd: Option<&Path>,
         limit: u64,
     ) -> Result<Self, Refusal> {
-        use std::{fs::OpenOptions, os::windows::fs::OpenOptionsExt};
-        use windows_sys::Win32::Storage::FileSystem::{
-            FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-        };
-        let cwd = cwd
-            .map(|path| {
-                let file = OpenOptions::new()
-                    .read(true)
-                    .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
-                    .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-                    .open(path)
-                    .map_err(|_| Refusal::Unavailable)?;
-                require_kind(&file, &Kind::Directory)?;
-                Ok(file)
-            })
-            .transpose()?;
+        let cwd = cwd.map(open_directory_anchor).transpose()?;
         let path = RelativeRead::new(root, directories, name)?;
         let capture = Self::open_target(&path, cwd.as_ref())?;
         let identities = capture.identities()?;
@@ -639,14 +691,9 @@ impl HeldTarget {
     }
 
     fn open_target(path: &RelativeRead<'_>, cwd: Option<&File>) -> Result<Capture, Refusal> {
-        let capture = Capture::open(path, DriveQuery::Win32)?;
+        let capture = Capture::open_at(path, DriveQuery::Win32, cwd)?;
         if capture.dirs.len() != 1 + path.root.len() + path.directories.len() {
             return Err(Refusal::NotOrdinary);
-        }
-        if let Some(cwd) = cwd
-            && identity(cwd, false)? != identity(&capture.dirs[path.root.len()].0, false)?
-        {
-            return Err(Refusal::Changed);
         }
         Ok(capture)
     }
@@ -868,6 +915,32 @@ mod held_target_tests {
         assert!(matches!(
             HeldTarget::open(root.path(), &[], "sample.json", None, 1024),
             Err(Refusal::NotOrdinary)
+        ));
+    }
+}
+
+#[cfg(test)]
+mod inherited_directory_tests {
+    use super::{InheritedDirectory, Refusal, open_directory_anchor};
+
+    #[test]
+    fn inherited_directory_requires_the_named_root_even_when_the_store_is_missing() {
+        let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+        let other = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+        let read = |held| {
+            InheritedDirectory {
+                root: root.path().to_owned(),
+                held,
+            }
+            .read_bounded(&[".semctx", "feedback"], "records.json", 1024)
+        };
+        assert!(matches!(
+            read(open_directory_anchor(root.path()).unwrap()),
+            Ok(None)
+        ));
+        assert!(matches!(
+            read(open_directory_anchor(other.path()).unwrap()),
+            Err(Refusal::Changed)
         ));
     }
 }

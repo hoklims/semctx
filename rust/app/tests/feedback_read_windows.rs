@@ -56,9 +56,15 @@ fn feedback_json_preview_matches_bun_without_touching_the_local_store() {
     let native =
         |arguments: &[&str]| run(&mut Command::new(env!("CARGO_BIN_EXE_semctx")), arguments);
     let flag = "--windows-feedback-preview";
-    let compare = |command: &[&str], code| {
+    let compare_variant = |command: &[&str], code, explicit, json| {
         let before = state();
-        let arguments = [&["feedback"][..], command, &["--json", "--root", root]].concat();
+        let mut arguments = [&["feedback"][..], command].concat();
+        if explicit {
+            arguments.extend_from_slice(&["--root", root]);
+        }
+        if json {
+            arguments.push("--json");
+        }
         let wanted = run(Command::new(&bun).arg(&reference), &arguments);
         assert_eq!(wanted.status.code(), Some(code), "{command:?} {wanted:?}");
         assert_eq!(state(), before);
@@ -68,6 +74,13 @@ fn feedback_json_preview_matches_bun_without_touching_the_local_store() {
         assert_eq!(got.stderr, wanted.stderr, "{command:?}");
         assert_eq!(state(), before);
         got
+    };
+    let compare = |command: &[&str], code| {
+        for explicit in [false, true] {
+            compare_variant(command, code, explicit, false);
+        }
+        compare_variant(command, code, false, true);
+        compare_variant(command, code, true, true)
     };
     assert_eq!(compare(&["list"], 0).stdout, b"{\n  \"records\": []\n}\n");
     assert!(compare(&["show", "missing"], 1).stdout.is_empty());
@@ -105,7 +118,9 @@ fn feedback_json_preview_matches_bun_without_touching_the_local_store() {
     let before = state();
     for args in [
         &["feedback", "list", "--json", "--root", root][..],
-        &["feedback", "list", "--json", flag],
+        &["feedback", "list", "--json", "--root", flag],
+        &["feedback", "list", "--json=false", flag],
+        &["feedback", "list", "--root", root],
         &["feedback", "list", "--json=false", "--root", root, flag],
         &["feedback", "remove", &id, "--json", "--root", root, flag],
         &["feedback", "export", "--json", "--root", root, flag],
