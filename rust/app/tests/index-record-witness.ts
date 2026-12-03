@@ -78,7 +78,7 @@ for (const initialized of markdownOnly ? [] : sqlFirstOnly ? [false] : [false, t
     assert.equal(Bun.which("bun", { PATH: executableDirectory }), null);
 
     function runGit(...args: string[]) {
-      const result = Bun.spawnSync([git, ...args], { cwd: root, stdout: "pipe", stderr: "pipe" });
+      const result = Bun.spawnSync([git, "-c", "maintenance.auto=false", ...args], { cwd: root, stdout: "pipe", stderr: "pipe" });
       assert.equal(result.exitCode, 0, result.stderr.toString());
     }
     const env = Object.fromEntries(Object.entries(process.env)
@@ -242,7 +242,7 @@ if (!sqlFirstOnly && (process.platform !== "win32" || markdownOnly)) {
   const launch = (executable: string, args: string[], env: Record<string, string | undefined> = {}) =>
     Bun.spawnSync([executable, ...args], { cwd: root, env: { ...isolatedGit, NO_COLOR: "1", ...env },
       stdout: "pipe", stderr: "pipe", timeout: 30_000 });
-  const runGit = (...args: string[]) => assert.equal(launch(git, args).exitCode, 0);
+  const runGit = (...args: string[]) => assert.equal(launch(git, ["-c", "maintenance.auto=false", ...args]).exitCode, 0);
   const native = (...args: string[]) => launch(binary, args, { PATH: bin });
   const recordArgs = ["index", "--record", "--json"];
   const reads = [["status", "--json"], ["index-health", "--json"], ["verify", "diff", "--json"]];
