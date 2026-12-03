@@ -245,6 +245,7 @@ fn unix_inventory_only(path: &str) -> bool {
         && matches!(
             path,
             ".editorconfig"
+                | ".npmrc"
                 | ".gitattributes"
                 | ".github/workflows/main.yml"
                 | ".npmignore"
@@ -454,6 +455,12 @@ fn check_inputs(
         require(
             attributes.as_bytes() == b"* text=auto eol=lf\n",
             "unsupported root Git attributes policy",
+        )?;
+    }
+    if let Some(npm_config) = files.get(".npmrc") {
+        require(
+            npm_config.as_bytes() == b"package-lock=false\n",
+            "unsupported root npm configuration",
         )?;
     }
     let mut historical_build_manifest = false;

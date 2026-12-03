@@ -361,6 +361,28 @@ try {
   succeeds([...commit,"restore exact npm packing exclusions name"],fixture);
   console.log("ordinary root .npmignore inventory: Bun SQLite parity; changed bytes, symlink, directory and case variant refused without writes");
 
+  const npmConfig=join(fixture,".npmrc");
+  writeFileSync(npmConfig,"package-lock=false\n");
+  succeeds([git,"add","-f","--",".npmrc"],fixture);
+  succeeds([...commit,"add observed npm config"],fixture);
+  const npmConfigured=compareFirstIndex(join(root,"reference-npm-config.db"));
+  assert.equal(npmConfigured.freshnessSeal.analysisInputHash,npmIgnored.freshnessSeal.analysisInputHash);
+  assert.equal(npmConfigured.freshnessSeal.repositoryGraphHash,npmIgnored.freshnessSeal.repositoryGraphHash);
+  const npmPlane=JSON.parse(readDatabase(dbPath).metadata.plane_a_index_snapshot_v1);
+  const npmEntry=npmPlane.sidecar.discoveryLedger.find(entry=>entry.candidateIdentity==="unknown:.npmrc");
+  assert.deepEqual(npmEntry.scope.selectedPaths,[".npmrc"]);
+  assert.equal(npmEntry.selectionDecision,"excluded");
+  assert.deepEqual(npmEntry.selectionReasons,["LEGACY_UNSUPPORTED_EXTENSION"]);
+  renameSync(dbPath,join(root,"npm-config-index.db"));
+  writeFileSync(npmConfig,"package-lock=true\n");
+  refusesAuxiliary(/tracked content differs from the observed Git diff|CRLF bytes differ from the indexed Git blob/u);
+  succeeds([git,"add","--",".npmrc"],fixture);
+  succeeds([...commit,"change npm config"],fixture);
+  refusesAuxiliary(/unsupported root npm configuration/u);
+  succeeds([git,"rm","-q","--",".npmrc"],fixture);
+  succeeds([...commit,"remove the unsupported npm config"],fixture);
+  console.log("ordinary root npm config: exact excluded Bun ledger entry, unchanged graph, and other config bytes refused without writes");
+
   const packagePath=join(fixture,"package.json");
   const originalPackage=JSON.parse(files["package.json"]);
   const descriptivePackage={...originalPackage,description:"A cart utility.",license:"MIT",keywords:["cart","utility"]};
