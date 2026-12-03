@@ -1938,6 +1938,16 @@ jobs:
           python scripts/omp-native-preview/windows-probe/qualify-omp-win32-ancestry.py --omp $omp --git $git --out $receipt
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Get-Content -LiteralPath $receipt
+      - name: Observe the installed OMP cache entry and skill locator
+        shell: pwsh
+        run: |
+          $scratch = Join-Path $env:RUNNER_TEMP 'semctx-omp-win32-leaf'
+          $omp = Join-Path $scratch 'omp-windows-x64.exe'
+          $git = (Get-Command 'git.exe' -CommandType Application | Select-Object -First 1).Path
+          $receipt = Join-Path $scratch 'installed-entry-receipt.json'
+          python scripts/omp-native-preview/windows-probe/qualify-omp-win32-installed-entry.py --omp $omp --git $git --out $receipt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-Content -LiteralPath $receipt
 
   semctx-required:
     name: semctx-required
