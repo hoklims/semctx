@@ -13,7 +13,8 @@ const unixTraversalCases = process.platform === "win32" ? [] : [
 const installedWitnesses = [
   ["control-traversal", "COVERAGE", "TRAVERSAL", ["fresh", "seal-mismatch-outside-hop", ...unixTraversalCases], ["coverage"]],
   ["control-traversal", "TRAVERSAL", "TRAVERSAL", unixTraversalCases, []],
-  ["control-traversal", "TRAVERSAL", "TRAVERSAL", process.platform === "win32" ? [] : ["fresh", "stale", "catalogue"], ["graph"]],
+  ...["graph", "resume"].map(surface =>
+    ["control-traversal", "TRAVERSAL", "TRAVERSAL", process.platform === "win32" ? [] : ["fresh", "stale", "catalogue"], [surface]] as const),
   ["control-architecture", "ARCHITECTURE", "ARCHITECTURE", ["authored-change"], []],
   ["control-impact", "IMPACT", "IMPACT", ["mixed"], []],
   ["control-explorer-native", "EXPLORER", "EXPLORER", ["edge-limit"], []],

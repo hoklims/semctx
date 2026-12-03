@@ -178,13 +178,16 @@ pub(crate) fn mcp_report(root: &Path) -> Option<Value> {
         Ok(None) => {
             let observed = match ObservedModel::read(root) {
                 Ok(model) => model,
+                Err(crate::semantic_slice::ModelError::Unsupported) => {
+                    crate::semantic_slice::refinement::observe(root)?;
+                    return matches!(read_handoff(root), Ok(None)).then(empty_resume);
+                }
                 Err(error) => return error.report(),
             };
             if observed.has_active_change() {
                 return rebuild_active_capsule(root, &observed);
             }
-            inputs_still_match(root, &observed)
-                .then(|| json!({"message":"no handoff on record and no active change to resume"}))
+            inputs_still_match(root, &observed).then(empty_resume)
         }
         Err(
             HandoffReadError::InvalidEntry
@@ -193,6 +196,10 @@ pub(crate) fn mcp_report(root: &Path) -> Option<Value> {
         ) => Some(json!({"readinessError":"CONFIG_INVALID"})),
         Err(HandoffReadError::Unsupported) => None,
     }
+}
+
+fn empty_resume() -> Value {
+    json!({"message":"no handoff on record and no active change to resume"})
 }
 
 fn read(root: &Path) -> Result<Option<Value>, HandoffReadError> {

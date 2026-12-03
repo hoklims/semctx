@@ -10,6 +10,7 @@ import { dirname, join } from "node:path";
 
 const [era, scenario, surface] = process.argv.slice(2);
 const graph = surface === "graph";
+const resume = surface === "resume";
 const coverage = surface === "coverage" || surface === "coverage-cli";
 const cliMode = surface === "cli" || surface === "coverage-cli";
 const binary = coverage ? process.env.SEMCTX_CONTROL_COVERAGE_NATIVE : process.env.SEMCTX_CONTROL_TRAVERSAL_NATIVE;
@@ -21,7 +22,7 @@ const clock = join(scratch, "clock.js");
 const git = Bun.which("git");
 const cli = join(import.meta.dir, "../../../apps/cli/src/index.ts");
 const database = join(directory, ".semctx/semctx.db");
-const tool = graph ? "semctx_control_graph" : coverage ? "semctx_control_refinement_coverage" : "semctx_control_traversal";
+const tool = resume ? "semctx_resume" : graph ? "semctx_control_graph" : coverage ? "semctx_control_refinement_coverage" : "semctx_control_traversal";
 const sameLevel = ["same-level-lower", "same-level-lift", "same-level-low"].includes(scenario ?? "");
 const wrongDirection = ["wrong-direction", "wrong-direction-range"].includes(scenario ?? "");
 const sourceId = ["lift", "same-level-low"].includes(scenario ?? "")
@@ -232,7 +233,7 @@ try {
       if (scenario === "catalogue") {
         console.log(JSON.stringify((await client.listTools()).tools.filter(({ name }) => name === tool)));
       } else {
-        const coordinates = graph ? { repositoryRoot: directory }
+        const coordinates = graph || resume ? { repositoryRoot: directory }
           : { repositoryRoot: directory, sourceId, direction, targetLevel, maxDepth, maxResults: 1 };
         let sealArguments = {};
         if (coverage && scenario === "seal-match") {
