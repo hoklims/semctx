@@ -23,7 +23,7 @@ const authorizationAdditions = [
   authorizationTool, "control_authorize_transition", "control_authorize_step", "control_authorize_deletion",
 ];
 const continuationAdditions = ["semctx_control_handoff_explain", "semctx_control_reconcile_diff"];
-if (process.platform !== "win32") continuationAdditions.push("semctx_control_resume", "semctx_change_open");
+if (process.platform !== "win32" || windowsProduct) continuationAdditions.push("semctx_control_resume", "semctx_change_open");
 const additions = [
   ...(windowsProduct ? [authorizationTool] : authorization ? authorizationAdditions : []),
   ...(!authorization || product ? continuationAdditions : []),

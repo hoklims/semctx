@@ -55,6 +55,8 @@ const windowsProductFeatures = [
   "windows-rust-ordinary-status-preview",
   "windows-handoff-explain-preview",
   "windows-reconcile-diff-preview",
+  "windows-resume-v2-read-proof",
+  "windows-mcp-change-open-proof",
   "mcp-verify-authorization-proof",
 ].join(",");
 

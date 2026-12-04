@@ -80,6 +80,44 @@ function witness(path: string, args: string[], env = process.env): void {
   assert.equal(result.exitCode, 0, path + " " + args.join(" "));
 }
 
+function compareWindowsProductMcp(): void {
+  const scratch = mkdtempSync(join(tmpdir(), "semctx-product-mcp-"));
+  const cases = [
+    { witness: "control-resume-v2-witness.ts", prefix: "SEMCTX_CONTROL_RESUME_V2",
+      scenarios: ["current"], args: [] },
+    { witness: "change-open-witness.ts", prefix: "SEMCTX_CHANGE_OPEN",
+      scenarios: ["active", "draft", "invalid", "cancelled", "after"], args: ["windows-proof"] },
+  ];
+  try {
+    for (const { witness, prefix, scenarios, args } of cases) {
+      const fixture = prefix + "_FIXTURE";
+      const native = prefix + "_NATIVE";
+      const environment = Object.fromEntries(Object.entries(process.env)
+        .filter(([key]) => ![fixture, native].includes(key.toUpperCase())));
+      const execute = (era: string, scenario: string, installed?: string) => {
+        const label = `${witness} ${era}/${scenario} (${installed ? "npm" : "Bun"})`;
+        const result = Bun.spawnSync([process.execPath, join(root, "packages/mcp-server/test", witness),
+          era, scenario, ...args], {
+          cwd: root, env: { ...environment, [fixture]: join(scratch, "fixture"),
+            ...(installed ? { [native]: installed } : {}) },
+          stdout: "pipe", stderr: "pipe", timeout: 60_000,
+        });
+        assert.equal(result.exitCode, 0, `${label}: ${result.stderr.toString().slice(-4096)}`);
+        assert(result.stdout.length > 0, label);
+        return result.stdout;
+      };
+      for (const era of ["legacy", "modern"]) {
+        for (const scenario of scenarios) {
+          const expected = execute(era, scenario);
+          assert.deepEqual(execute(era, scenario, mcp), expected, `${witness} ${era}/${scenario}`);
+        }
+      }
+    }
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
 function compareWindowsAliases(): void {
   const node = Bun.which("node");
   const git = Bun.which("git");
@@ -133,6 +171,7 @@ if (windows) {
   witness(app + "support-windows-preview-witness.ts", [semctx]);
   witness("packages/mcp-server/test/continuation-catalogue-witness.ts", [mcp, "--product"]);
   witness("scripts/check-installed-authorization-wire.ts", [mcp]);
+  compareWindowsProductMcp();
   witness("scripts/check-installed-mcp-parity.ts", [mcp]);
   witness("scripts/check-installed-mcp-parity.ts", [mcp, "--handoff-explain"]);
   const reconcile = Bun.spawnSync(["pwsh", "-NoProfile", "-NonInteractive", "-File",
