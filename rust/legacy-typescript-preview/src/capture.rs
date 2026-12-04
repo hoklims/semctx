@@ -79,7 +79,12 @@ struct Blob {
     oid: String,
 }
 
-fn inventory(listing: &[u8], index: bool) -> io::Result<BTreeMap<String, Blob>> {
+fn inventory(
+    listing: &[u8],
+    index: bool,
+    version: CaptureVersion,
+) -> io::Result<BTreeMap<String, Blob>> {
+    let pinned_package = version.pinned_windows_package();
     let listing = std::str::from_utf8(listing).map_err(io::Error::other)?;
     let mut result = BTreeMap::new();
     let mut root_spellings = BTreeMap::new();
@@ -106,6 +111,7 @@ fn inventory(listing: &[u8], index: bool) -> io::Result<BTreeMap<String, Blob>> 
         require(
             unix_root_document(path)
                 || (cfg!(unix) && path == "LICENSE")
+                || (pinned_package && matches!(path, "LICENSE" | "README.md"))
                 || path.split('/').all(|part| {
                     !part.is_empty()
                         && !matches!(part, "." | "..")
@@ -117,7 +123,7 @@ fn inventory(listing: &[u8], index: bool) -> io::Result<BTreeMap<String, Blob>> 
                 }),
             format!("unsupported or case-ambiguous Git path: {path}"),
         )?;
-        if cfg!(unix) {
+        if cfg!(unix) || pinned_package {
             let name = path.split('/').next().unwrap_or(path);
             require(
                 root_spellings
@@ -755,6 +761,16 @@ pub(crate) enum CaptureVersion {
     DirtyHead,
 }
 
+impl CaptureVersion {
+    fn pinned_windows_package(self) -> bool {
+        match self {
+            #[cfg(all(windows, feature = "windows-pinned-package-observation-witness"))]
+            Self::WindowsPinnedPackage => true,
+            _ => false,
+        }
+    }
+}
+
 #[cfg(all(unix, feature = "dirty-worktree-witness"))]
 fn validate_single_dirty_path(
     root: &Path,
@@ -956,7 +972,7 @@ fn observe_inputs_guarded(
     let head = String::from_utf8(git(root, &["rev-parse", "HEAD"])?)?
         .trim_end()
         .to_owned();
-    let tracked = inventory(&git(root, &["ls-tree", "-r", "-z", &head])?, false)?;
+    let tracked = inventory(&git(root, &["ls-tree", "-r", "-z", &head])?, false, version)?;
     #[cfg(unix)]
     let admit_migration = matches!(version, CaptureVersion::CleanOneMigration);
     #[cfg(not(unix))]
@@ -965,10 +981,7 @@ fn observe_inputs_guarded(
     let admit_python = matches!(version, CaptureVersion::CleanTypeScriptPythonV2);
     #[cfg(not(all(unix, feature = "typescript-python-observation-witness")))]
     let admit_python = false;
-    #[cfg(all(windows, feature = "windows-pinned-package-observation-witness"))]
-    let pinned_package = matches!(version, CaptureVersion::WindowsPinnedPackage);
-    #[cfg(not(all(windows, feature = "windows-pinned-package-observation-witness")))]
-    let pinned_package = false;
+    let pinned_package = version.pinned_windows_package();
     #[cfg(all(windows, feature = "windows-pinned-package-observation-witness"))]
     if pinned_package {
         windows::pinned_package::require_git_inventory(&head, &tracked)?;
@@ -989,7 +1002,7 @@ fn observe_inputs_guarded(
                 .any(|path| path.ends_with(".ts") || path.ends_with(".tsx")),
         "repository paths or modes outside bounded TypeScript scope",
     )?;
-    let index = || inventory(&git(root, &["ls-files", "--stage", "-z"])?, true);
+    let index = || inventory(&git(root, &["ls-files", "--stage", "-z"])?, true, version);
     require(
         !tracked.is_empty() && index()? == tracked,
         "staged paths differ from Git HEAD",
@@ -1395,7 +1408,11 @@ mod tests {
             let tree = String::from_utf8(git(root, &["mktree"], upper.as_bytes())).unwrap();
             let exact = git(root, &["ls-tree", "-r", "-z", tree.trim_end()], b"");
             assert_eq!(
-                inventory(&exact, false).unwrap().keys().next().unwrap(),
+                inventory(&exact, false, CaptureVersion::Clean)
+                    .unwrap()
+                    .keys()
+                    .next()
+                    .unwrap(),
                 upper_name
             );
 
@@ -1403,8 +1420,50 @@ mod tests {
             let tree = String::from_utf8(git(root, &["mktree"], both.as_bytes())).unwrap();
             let exact = git(root, &["ls-tree", "-r", "-z", tree.trim_end()], b"");
             assert_eq!(
-                inventory(&exact, false).err().unwrap().to_string(),
+                inventory(&exact, false, CaptureVersion::Clean)
+                    .err()
+                    .unwrap()
+                    .to_string(),
                 format!("case-colliding Git root path: {lower_name}")
+            );
+        }
+    }
+}
+
+#[cfg(all(test, windows, feature = "windows-pinned-package-observation-witness"))]
+#[test]
+fn admits_pinned_root_spellings_for_tree_and_index_without_widening_clean_capture() {
+    let oid = "0".repeat(40);
+    for coordinates in [format!("100644 blob {oid}"), format!("100644 {oid} 0")] {
+        let index = coordinates.ends_with(" 0");
+        for (name, alias) in [("LICENSE", "license"), ("README.md", "readme.md")] {
+            let listing = format!("{coordinates}\t{name}\0");
+            assert!(inventory(listing.as_bytes(), index, CaptureVersion::Clean).is_err());
+            assert!(
+                inventory(
+                    listing.as_bytes(),
+                    index,
+                    CaptureVersion::WindowsPinnedPackage
+                )
+                .is_ok()
+            );
+            let ambiguous = format!("{listing}{coordinates}\t{alias}\0");
+            assert!(
+                inventory(
+                    ambiguous.as_bytes(),
+                    index,
+                    CaptureVersion::WindowsPinnedPackage
+                )
+                .is_err()
+            );
+            let nested = format!("{coordinates}\tsrc/{name}\0");
+            assert!(
+                inventory(
+                    nested.as_bytes(),
+                    index,
+                    CaptureVersion::WindowsPinnedPackage
+                )
+                .is_err()
             );
         }
     }

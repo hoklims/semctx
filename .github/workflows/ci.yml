@@ -1306,6 +1306,7 @@ jobs:
           test "$(git -C "$fixture" rev-parse 'HEAD^{tree}')" = "$tree"
           test "$(git -C "$fixture" rev-parse --is-shallow-repository)" = false
           export SEMCTX_LEGACY_TS_BUILD_INPUT="$(cygpath -aw "$input")"
+          cargo test --locked --offline --release --manifest-path rust/legacy-typescript-preview/Cargo.toml --features windows-pinned-package-observation-witness --target x86_64-pc-windows-msvc --target-dir "$witness_target" --lib admits_pinned_root_spellings_for_tree_and_index_without_widening_clean_capture
           cargo build --locked --offline --release --manifest-path rust/legacy-typescript-preview/Cargo.toml --features windows-pinned-package-observation-witness --target x86_64-pc-windows-msvc --target-dir "$witness_target" --example windows-pinned-package-observation
           bun rust/legacy-typescript-preview/tests/windows-pinned-package-observation.mjs "$witness_target/x86_64-pc-windows-msvc/release/examples/windows-pinned-package-observation.exe" "$fixture" "$input/typescript.js"
       - name: Observe the resolved TypeScript corpus with private native V8
