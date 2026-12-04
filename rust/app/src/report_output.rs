@@ -60,6 +60,15 @@ pub(crate) fn create(destination: &Path, contents: &[u8]) -> Result<(), OutputEr
     )
 ))]
 pub(crate) use platform::OutputParent;
+#[cfg(all(unix, feature = "native-only"))]
+pub(crate) fn create_at(
+    directory: &rustix::fd::OwnedFd,
+    destination: &Path,
+    contents: &[u8],
+) -> Result<(), OutputError> {
+    platform::create_at(directory, destination, contents)
+}
+
 #[cfg(all(windows, feature = "windows-change-open-preview"))]
 pub(crate) use platform::{OutputIdentity, hold_published};
 
@@ -341,7 +350,6 @@ mod platform {
     #[cfg(feature = "native-only")]
     pub(super) fn create(target: &Path, contents: &[u8]) -> Result<(), OutputError> {
         let parent = target.parent().ok_or_else(unsupported_path)?;
-        let name = target.file_name().ok_or_else(unsupported_path)?;
         let mut components = parent.components();
         if components.next() != Some(std::path::Component::RootDir) {
             return Err(unsupported_path());
@@ -357,16 +365,26 @@ mod platform {
             no_link(&directory, entry, &resolved)?;
             directory = openat(&directory, entry, nofollow, Mode::empty())?;
         }
-        no_link(&directory, name, target)?;
+        create_at(&directory, target, contents)
+    }
+
+    #[cfg(feature = "native-only")]
+    pub(super) fn create_at(
+        directory: &OwnedFd,
+        target: &Path,
+        contents: &[u8],
+    ) -> Result<(), OutputError> {
+        let name = target.file_name().ok_or_else(unsupported_path)?;
+        no_link(directory, name, target)?;
         let descriptor = match openat(
-            &directory,
+            directory,
             name,
             OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
             Mode::from_bits_truncate(0o666),
         ) {
             Ok(descriptor) => descriptor,
             Err(error @ Errno::EXIST) => {
-                no_link(&directory, name, target)?;
+                no_link(directory, name, target)?;
                 return Err(error.into());
             }
             Err(error) => return Err(error.into()),

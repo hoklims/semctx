@@ -91,9 +91,11 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
     {
         return None;
     }
+    let export_output_preview =
+        parsed.flag_bool("unix-feedback-export-preview") && parsed.flag_string("output").is_some();
     let export = cfg!(all(unix, feature = "native-only"))
         && parsed.positionals() == ["feedback", "export"]
-        && parsed.flag_string("output").is_none();
+        && (parsed.flag_string("output").is_none() || export_output_preview);
     let remove_preview = cfg!(all(unix, feature = "native-only"))
         && matches!(parsed.positionals(), ["feedback", "remove", ..])
         && parsed.flag_bool("unix-feedback-remove-preview")
@@ -106,7 +108,9 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
         || parsed.flags().iter().any(|(name, _)| {
             !(matches!(*name, "json" | "root")
                 || cfg!(windows) && *name == "windows-feedback-preview"
-                || export && *name == "output"
+                || export
+                    && (*name == "output"
+                        || export_output_preview && *name == "unix-feedback-export-preview")
                 || remove_preview && *name == "unix-feedback-remove-preview"
                 || update_preview
                     && matches!(
@@ -180,6 +184,16 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
         }
         _ => return None,
     };
+    #[cfg(all(unix, feature = "native-only"))]
+    let output = if export {
+        parsed
+            .flag_string("output")
+            .map(|path| export::OutsideDestination::prepare(&root, path))
+            .transpose()
+            .ok()?
+    } else {
+        None
+    };
     #[cfg(unix)]
     let records = StoreAnchor::capture(&root, cwd.as_ref()).and_then(|anchor| {
         let (records, raw) = read_anchored_store(&anchor, &root, cwd.as_ref())?;
@@ -224,14 +238,18 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
     let (records, _raw, _anchor) = records;
     #[cfg(all(unix, feature = "native-only"))]
     if export {
-        if parsed.flags().iter().any(|(name, _)| *name == "output") {
+        if output.is_none() && parsed.flags().iter().any(|(name, _)| *name == "output") {
             return Some(Outcome::failure(
                 "[INVALID_TASK_INPUT] --output requires a new local file path",
                 None,
             ));
         }
         let aggregate = export::aggregate(&records, time::OffsetDateTime::now_utc())?;
-        return Some(Outcome::success(format!("{aggregate:#}")));
+        let serialized = format!("{aggregate:#}");
+        return match output {
+            Some(destination) => destination.publish(_anchor.repository_directory()?, serialized),
+            None => Some(Outcome::success(serialized)),
+        };
     }
     let stdout = if let Some(id) = id {
         let Some(index) = records.iter().position(|record| record["recordId"] == id) else {
@@ -439,6 +457,12 @@ impl StoreAnchor {
             FileType::RegularFile,
         )?;
         Ok(anchor)
+    }
+
+    #[cfg(feature = "native-only")]
+    fn repository_directory(&self) -> Option<&OwnedFd> {
+        self.directories
+            .get(self.physical.components().count().checked_sub(1)?)
     }
 
     fn parent(&self) -> Result<&OwnedFd, StoreError> {

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { digestCanonical } from "../../../packages/core/src/canonical";
@@ -39,13 +39,20 @@ function snapshot(path: string): unknown {
   return [stat.dev, stat.ino, stat.mode, stat.mtimeNs, stat.ctimeNs, readFileSync(path)];
 }
 
-function observe(command: string[], code: number) {
+function observe(command: string[], code: number, cwd = root, output?: string) {
   const before = snapshot(scratch);
   const process = Bun.spawnSync(command, {
-    cwd: root, env: { PATH: "", NO_COLOR: "1", SEMCTX_FIXTURE_CAPTURED_AT: stamp }, timeout: 30_000,
+    cwd, env: { PATH: "", NO_COLOR: "1", SEMCTX_FIXTURE_CAPTURED_AT: stamp }, timeout: 30_000,
   });
   const reply = { code: process.exitCode, stdout: process.stdout.toString(), stderr: process.stderr.toString() };
   assert.equal(reply.code, code, JSON.stringify(reply));
+  if (output !== undefined) {
+    const stat = lstatSync(output);
+    assert(stat.isFile() && !stat.isSymbolicLink());
+    assert.equal(stat.mode & 0o777, 0o640);
+    assert.deepEqual(readFileSync(output), Buffer.from(reply.stdout));
+    unlinkSync(output);
+  }
   assert.deepEqual(snapshot(scratch), before);
   for (const stream of [reply.stdout, reply.stderr]) assert(!stream.includes("FIXTURE_PRIVATE"));
   return reply;
@@ -65,6 +72,37 @@ function compare(flags: string[], code: number) {
   assert(Date.parse(aggregate.generatedAt) >= started && Date.parse(aggregate.generatedAt) <= finished);
   assert(!native.stdout.includes(root));
   assert.deepEqual({ ...native, stdout: native.stdout.replace(aggregate.generatedAt, stamp) }, original);
+}
+
+function compareOutsideExport() {
+  const cwd = join(scratch, "invocation");
+  mkdirSync(cwd);
+  const output = join(cwd, "report.json");
+  const preview = "--unix-feedback-export-preview";
+  const common = [...args, "--root", root];
+  const original = [process.execPath, "--preload", join(source, "rust/rust-extract/sealed-reader/tests/clock.mjs"),
+    join(source, "apps/cli/src/index.ts"), ...common];
+  const previous = process.umask(0o027);
+  try {
+    for (const supplied of ["report.json", output, "absent/../report.json"]) {
+      const flags = ["--output", supplied];
+      const native = observe([candidate, ...common, ...flags, preview], 0, cwd, output);
+      const bun = observe([...original, ...flags], 0, cwd, output);
+      const aggregate = FeedbackAggregateExportSchema.parse(JSON.parse(native.stdout));
+      assert.deepEqual({ ...native, stdout: native.stdout.replace(aggregate.generatedAt, stamp) }, bun);
+    }
+    writeFileSync(output, "incumbent");
+    const linked = join(scratch, "external-link");
+    symlinkSync(cwd, linked);
+    for (const destination of [output, join(linked, "new.json"), join(root, "preview.json"),
+      join(store, "records.json.lock"), join(cwd, "missing/report.json")]) {
+      const refusal = observe([candidate, ...common, "--output", destination, preview], 2, cwd);
+      assert.equal(refusal.stdout, "");
+      assert.match(refusal.stderr, /outside native preview scope/u);
+    }
+  } finally {
+    process.umask(previous);
+  }
 }
 
 function writeStore(path: string, records: unknown[]) {
@@ -87,6 +125,7 @@ try {
   ];
   writeStore(store, mixed);
   compare([], 0);
+  compareOutsideExport();
   writeFileSync(join(store, "records.json.lock"), "FIXTURE_PRIVATE_LOCK");
   compare(["--root", root, "--json"], 0);
   observe([candidate, ...args, "--output", join(scratch, "report.json")], 2);
