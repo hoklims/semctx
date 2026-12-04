@@ -48,7 +48,7 @@ function invoke(command, args, cwd = fixture) {
 
 function invokeGit(cwd, ...args) {
   const result = invoke(git, ["-c", "core.autocrlf=false", "-c", "maintenance.auto=false", ...args], cwd);
-  assert.equal(result.code, 0, result.err);
+  assert.equal(result.code, 0, `fixture git ${args.slice(0, 2).join(" ")}: ${result.err || result.out || "no output"}`);
   return result.out;
 }
 
@@ -87,12 +87,22 @@ function refusal(reason, root) {
 const oldCwd = process.cwd();
 try {
   writeFileSync(env.GIT_CONFIG_GLOBAL, "");
-  invokeGit(scratch, "clone", "--no-local", "--no-checkout", "--", upstream, fixture);
+  assert.equal(invokeGit(upstream, "rev-parse", "HEAD").trim(), head);
+  assert.equal(invokeGit(upstream, "rev-parse", "HEAD^{tree}").trim(), tree);
+  assert.equal(invokeGit(upstream, "rev-parse", "--is-shallow-repository").trim(), "false");
+  const bundle = join(scratch, "pinned-typescript.bundle");
+  invokeGit(upstream, "bundle", "create", bundle, "HEAD");
+  invokeGit(scratch, "init", "--quiet", "--template=", fixture);
+  assert.equal(invokeGit(fixture, "bundle", "list-heads", bundle).trim(), `${head} HEAD`);
+  invokeGit(fixture, "bundle", "verify", bundle);
+  invokeGit(fixture, "bundle", "unbundle", bundle);
   invokeGit(fixture, "checkout", "--detach", head);
+  invokeGit(fixture, "fsck", "--connectivity-only");
   assert.equal(invokeGit(fixture, "rev-parse", "HEAD").trim(), head);
   assert.equal(invokeGit(fixture, "rev-parse", "HEAD^{tree}").trim(), tree);
   assert.equal(invokeGit(fixture, "rev-parse", "--is-shallow-repository").trim(), "false");
   assert.deepEqual(invokeGit(fixture, "ls-files", "-z").split("\0").filter(Boolean), paths);
+  mkdirSync(join(fixture, ".git", "info"), { recursive: true });
   writeFileSync(join(fixture, ".git", "info", "exclude"), "/.semctx/\n");
   mkdirSync(workspace);
   copyFileSync(resolve(import.meta.dir, "../../../packages/core/src/config-defaults-v1.json"), join(workspace, "config.json"));

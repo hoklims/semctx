@@ -4,12 +4,14 @@ import { spawnSync, which } from "bun";
 import { createHash } from "node:crypto";
 import { copyFileSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 
-const [binary, checkout, mode, featureOffPath, ...extra] = process.argv.slice(2);
-const ordinary = mode === "--ordinary";
-assert(binary && checkout && extra.length === 0 && (ordinary ? featureOffPath : mode === undefined && featureOffPath === undefined),
-  "expected <semctx> <pinned public Git checkout> [--ordinary <feature-off semctx>]");
+const [binary, checkout, mode, featureOffPath, manifestSha256, ...extra] = process.argv.slice(2);
+const product = mode === "--ordinary-product";
+const ordinary = product || mode === "--ordinary";
+assert(binary && checkout && extra.length === 0 && (ordinary ? featureOffPath : mode === undefined && featureOffPath === undefined)
+  && (product ? /^[a-f0-9]{64}$/u.test(manifestSha256 ?? "") : manifestSha256 === undefined),
+  "expected <semctx> <pinned public Git checkout> [--ordinary <feature-off semctx> | --ordinary-product <feature-off semctx> <verified manifest SHA-256>]");
 assert.equal(process.versions.bun, "1.4.3");
 const windows = process.platform === "win32" && process.arch === "x64";
 assert(windows || process.platform === "darwin" && process.arch === "arm64", "expected Windows x64 or the macOS ARM64 model");
@@ -22,12 +24,23 @@ const upstream = realpathSync.native(checkout);
 const featureOff = ordinary ? realpathSync.native(featureOffPath) : null;
 if (ordinary) {
   assert(windows, "ordinary installed proof requires Windows x64");
-  const installed = JSON.parse(readFileSync(join(dirname(native), "package.json"), "utf8"));
-  assert.equal(installed.name, "semctx-private-legacy-typescript-record");
+  const manifest = readFileSync(join(dirname(native), "package.json"));
+  const installed = JSON.parse(manifest.toString("utf8"));
+  if (product) {
+    assert.equal(createHash("sha256").update(manifest).digest("hex"), manifestSha256);
+    assert.equal(installed.name, "semctx-native-preview-win32-x64");
+    assert.equal(basename(dirname(native)), installed.name);
+    assert.equal(basename(native), "semctx.exe");
+    assert.equal(installed.semctxProductPreview?.target, "x86_64-pc-windows-msvc");
+  } else {
+    assert.equal(installed.name, "semctx-private-legacy-typescript-record");
+  }
   assert.equal(installed.private, true);
   assert.deepEqual(installed.os, ["win32"]);
   assert.deepEqual(installed.cpu, ["x64"]);
-  assert.deepEqual(installed.bin, { semctx: "semctx.exe" });
+  assert.deepEqual(installed.bin, product
+    ? { semctx: "semctx.exe", "semctx-mcp": "semctx-mcp.exe" }
+    : { semctx: "semctx.exe" });
 }
 const repo = resolve(import.meta.dir, "../../..");
 const git = which("git");

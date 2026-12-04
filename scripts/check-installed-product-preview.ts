@@ -125,7 +125,8 @@ if (windows) {
     SEMCTX_WITNESS_PYTHON_UNFLAGGED_VERIFY_RECORD: "0",
   });
   witness("rust/legacy-typescript-preview/tests/windows-pinned-first-record-witness.mjs",
-    [semctx, checkout, "--ordinary", realpathSync.native(featureOffPath)]);
+    [semctx, checkout, "--ordinary-product", realpathSync.native(featureOffPath),
+      new Bun.CryptoHasher("sha256").update(builtManifest).digest("hex")]);
   const rust = "rust/rust-extract/sealed-reader/tests/windows-private-reader-witness.ts";
   witness(rust, [semctx, "--ordinary-record-app", "--rust-only"]);
   witness(rust, [semctx, "--ordinary-record-app"]);
