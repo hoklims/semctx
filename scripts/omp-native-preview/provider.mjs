@@ -13,6 +13,11 @@ export default function semctxNativeProviders() {
     console.error(`Semctx OMP preview: unsupported target ${target}`);
     return;
   }
+  const trace = windows && process.env.SEMCTX_OMP_WINDOWS_PROVIDER_DIAGNOSTIC === "1";
+  const mark = phase => {
+    if (trace) console.error(`Semctx OMP Windows fixture: ${phase}`);
+  };
+  mark("factory");
   const root = resolve(fileURLToPath(new URL("../", import.meta.url)));
   const payload = resolve(root, "native", target);
   const suffix = windows ? ".exe" : "";
@@ -36,6 +41,7 @@ export default function semctxNativeProviders() {
     return measuredFile(skill, expected.skill, 256 * 1024).toString("utf8");
   };
   const reportFailure = error => {
+    mark("activation-rejected");
     console.error(`Semctx OMP preview: ${String(error)}`);
   };
   const activate = readPayload => {
@@ -47,10 +53,16 @@ export default function semctxNativeProviders() {
     }
     const findInstallation = async context => {
       const { roots } = await listClaudePluginRoots(context.home, context.cwd);
-      return roots.find(entry =>
+      const installation = roots.find(entry =>
         entry.origin === "omp" && (entry.scope === "project" || entry.scope === "user") &&
         entry.id === "semctx@semctx-stable" && entry.path === root
       );
+      if (trace) {
+        const candidate = roots.find(entry => entry.origin === "omp" && entry.id === "semctx@semctx-stable");
+        mark(installation ? "installation-match" : !candidate ? "installation-absent"
+          : candidate.path.toLowerCase() === root.toLowerCase() ? "installation-case-or-scope" : "installation-path-or-scope");
+      }
+      return installation;
     };
     registerProvider("mcps", {
       ...provider,
@@ -74,9 +86,11 @@ export default function semctxNativeProviders() {
         }] };
       },
     });
+    mark("providers-registered");
   };
   if (windows) {
     return import("./native-measure-win32.mjs").then(async ({ openWindowsMeasurement }) => {
+      mark("measurement-module-loaded");
       const readWindowsPayload = async () => {
         const measurement = await openWindowsMeasurement();
         try {
@@ -88,6 +102,7 @@ export default function semctxNativeProviders() {
         }
       };
       await readWindowsPayload();
+      mark("payload-measured");
       activate(readWindowsPayload);
     }).catch(reportFailure);
   }

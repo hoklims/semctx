@@ -122,12 +122,62 @@ def await_provider_inventory(child, pipe, deadline, events):
         raise
 
 
+def runtime_linkage(project, cache):
+    runtime = project / ".omp/plugins"
+    link = runtime / "node_modules/semctx"
+    result = {"runtimeJunction": link.is_junction(), "runtimePackageMatchesCache": False, "runtimeLockEnabled": None}
+    try:
+        result["runtimePackageMatchesCache"] = link.samefile(cache)
+        lock = json.loads((runtime / "omp-plugins.lock.json").read_text(encoding="utf-8"))
+        result["runtimeLockEnabled"] = lock.get("plugins", {}).get("semctx", {}).get("enabled")
+    except (OSError, ValueError, AttributeError):
+        pass
+    return result
+
+
+def provider_failure_diagnostic(home, pid, stderr, linkage):
+    phases = set()
+    errors = set()
+    records = [stderr]
+    logs = home / ".omp/logs"
+    for path in sorted(logs.glob(f"omp.*.{pid}.log*"))[:5]:
+        try:
+            if path.is_symlink() or not path.is_file():
+                continue
+            with path.open("rb") as stream:
+                stream.seek(max(0, path.stat().st_size - 65536))
+                records.append(stream.read(65536).decode(errors="replace"))
+        except OSError:
+            continue
+    for text in records:
+        phases.update(re.findall(
+            r"Semctx OMP Windows fixture: (factory|measurement-module-loaded|payload-measured|"
+            r"providers-registered|activation-rejected|installation-match|installation-absent|"
+            r"installation-case-or-scope|installation-path-or-scope)\b", text))
+        for line in text.splitlines():
+            try:
+                entry = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(entry, dict):
+                continue
+            message = entry.get("message")
+            if message == "plugins: skipping stale lockfile entry not declared in package.json" and entry.get("name") == "semctx":
+                errors.add("runtime-link-skipped")
+            if message != "Failed to load extension" or not str(entry.get("path", "")).endswith("native-provider.ts"):
+                continue
+            failure = str(entry.get("error", "")).lower()
+            errors.add("module-resolution" if "cannot find module" in failure or "module not found" in failure else "extension-load")
+    return {**linkage, "providerPhases": sorted(phases), "hostErrors": sorted(errors)}
+
+
 def observe(args, root, server):
     home, agent, project = (root / part for part in ("home", "agent", "project with spaces"))
     for directory in (home, agent, project):
         directory.mkdir()
     env = native_environment(args.git, home, agent, root)
     env["SEMCTX_GUARD"] = "on"
+    env["SEMCTX_OMP_WINDOWS_PROVIDER_DIAGNOSTIC"] = "1"
     market = args.marketplace.resolve(strict=True)
     source = market / "plugins/claude-code/omp/native-provider.ts"
     outside = root / "outside project"
@@ -174,6 +224,7 @@ def observe(args, root, server):
     assert sentinel.read_bytes() == (args.installed_npm / "semctx.exe").read_bytes()
     assert executable.read_bytes() == (args.installed_npm / "semctx-mcp.exe").read_bytes()
     expected_version = run(sentinel, "--version")
+    linkage = runtime_linkage(project, cache_root)
     def snapshot():
         return {path.relative_to(project).as_posix():digest(path) for path in project.rglob("*") if path.is_file()}
 
@@ -274,6 +325,7 @@ def observe(args, root, server):
         finally: pipe.close()
         diagnostics = stderr.finish()
         if failure is not None:
+            failure.add_note(repr(provider_failure_diagnostic(home, child.pid, diagnostics, linkage)))
             failure.add_note(f"OMP stderr: {diagnostics[-4096:]!r}")
     assert "Semctx OMP preview:" not in diagnostics, diagnostics
     assert snapshot() == before
