@@ -180,8 +180,11 @@ try {
     const platform = z.object({
       name: z.literal(name), version: z.literal(version), private: z.literal(true), license: z.literal(product.license),
       os: z.tuple([z.literal(os)]), cpu: z.tuple([z.literal(cpu)]), libc, files: z.array(z.string()),
-      ...(productInput ? { bin: z.object({ semctx: z.literal(executable), "semctx-mcp": z.literal(alias) }).strict(),
-        semctxProductPreview: productReceiptSchema } : {}),
+      ...(productInput ? {
+        description: z.literal("Local Semctx native preview"),
+        bin: z.object({ semctx: z.literal(executable), "semctx-mcp": z.literal(alias) }).strict(),
+        semctxProductPreview: productReceiptSchema,
+      } : {}),
     }).strict().parse(JSON.parse((await member(files, "package.json")).toString()));
     assert.deepEqual([...platform.files].sort(), [...manifestFiles].sort());
     assert.deepEqual(await member(files, "LICENSE"), license);
