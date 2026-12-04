@@ -93,6 +93,7 @@ try {
       assert.equal(result.exit, 0, result.stderr.toString());
     };
     gitCommand("init", "--template=", "-q");
+    gitCommand("config", "maintenance.auto", "false");
     gitCommand("config", "core.autocrlf", "false");
     writeFileSync(join(root, ".gitignore"), ".semctx/\n");
     writeFileSync(join(root, "schema.sql"), "CREATE TABLE account (id integer);\n");
