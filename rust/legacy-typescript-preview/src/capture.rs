@@ -12,6 +12,12 @@ use unix::{Directory, open_root};
 mod mixed_v2;
 #[cfg(all(unix, feature = "typescript-python-observation-witness"))]
 pub use mixed_v2::RetainedTypeScriptPythonV2;
+#[cfg(all(
+    feature = "v8-overlay-shadow-witness",
+    target_os = "linux",
+    target_arch = "aarch64"
+))]
+pub(crate) mod v8_overlay;
 #[cfg(windows)]
 mod windows;
 #[cfg(all(windows, feature = "windows-observation-witness"))]
@@ -128,7 +134,14 @@ fn inventory(
             require(
                 root_spellings
                     .insert(name.to_ascii_lowercase(), name)
-                    .is_none_or(|retained| retained == name),
+                    .is_none_or(|retained| {
+                        retained == name
+                            || (version.exact_overlay()
+                                && matches!(
+                                    (retained, name),
+                                    ("LICENSE", "license") | ("license", "LICENSE")
+                                ))
+                    }),
                 format!("case-colliding Git root path: {name}"),
             )?;
         }
@@ -184,6 +197,7 @@ struct Capture<'a> {
     files: BTreeMap<String, CapturedFile>,
     expected_dirs: BTreeSet<String>,
     budget: usize,
+    exact_overlay: bool,
 }
 
 impl Capture<'_> {
@@ -200,7 +214,10 @@ impl Capture<'_> {
                 format!("{prefix}/{name}")
             };
             let kind = current.entry(name)?;
-            if prefix.is_empty() && matches!(name, ".git" | ".semctx") {
+            if prefix.is_empty()
+                && (matches!(name, ".git" | ".semctx")
+                    || (self.exact_overlay && name == "node_modules"))
+            {
                 require(
                     kind == Entry::Directory,
                     format!("nonordinary boundary directory: {name}"),
@@ -683,6 +700,7 @@ pub struct LocalSourceFence {
     expected_dirs: BTreeSet<String>,
     digests: BTreeMap<String, [u8; 32]>,
     config: String,
+    exact_overlay: bool,
 }
 
 #[cfg(unix)]
@@ -696,6 +714,7 @@ impl LocalSourceFence {
             expected_dirs: self.expected_dirs.clone(),
             files: BTreeMap::new(),
             budget: REPOSITORY_LIMIT,
+            exact_overlay: self.exact_overlay,
         };
         current.walk(&directory, "")?;
         let workspace = directory.child(".semctx")?;
@@ -743,12 +762,19 @@ fn local_source_fence(capture: &Capture<'_>, config: &str) -> LocalSourceFence {
             .map(|(path, contents)| (path.clone(), Sha256::digest(contents.as_bytes()).into()))
             .collect(),
         config: config.to_owned(),
+        exact_overlay: capture.exact_overlay,
     }
 }
 
 #[derive(Clone, Copy)]
 pub(crate) enum CaptureVersion {
     Clean,
+    #[cfg(all(
+        feature = "v8-overlay-shadow-witness",
+        target_os = "linux",
+        target_arch = "aarch64"
+    ))]
+    ExactOverlay(v8_overlay::OverlayAdmission),
     #[cfg(all(windows, feature = "windows-pinned-package-observation-witness"))]
     WindowsPinnedPackage,
     #[cfg(unix)]
@@ -762,6 +788,18 @@ pub(crate) enum CaptureVersion {
 }
 
 impl CaptureVersion {
+    fn exact_overlay(self) -> bool {
+        match self {
+            #[cfg(all(
+                feature = "v8-overlay-shadow-witness",
+                target_os = "linux",
+                target_arch = "aarch64"
+            ))]
+            Self::ExactOverlay(_) => true,
+            _ => false,
+        }
+    }
+
     fn pinned_windows_package(self) -> bool {
         match self {
             #[cfg(all(windows, feature = "windows-pinned-package-observation-witness"))]
@@ -972,6 +1010,14 @@ fn observe_inputs_guarded(
     let head = String::from_utf8(git(root, &["rev-parse", "HEAD"])?)?
         .trim_end()
         .to_owned();
+    #[cfg(all(
+        feature = "v8-overlay-shadow-witness",
+        target_os = "linux",
+        target_arch = "aarch64"
+    ))]
+    if version.exact_overlay() {
+        v8_overlay::check_git(root, &head)?;
+    }
     let tracked = inventory(&git(root, &["ls-tree", "-r", "-z", &head])?, false, version)?;
     #[cfg(unix)]
     let admit_migration = matches!(version, CaptureVersion::CleanOneMigration);
@@ -993,6 +1039,7 @@ fn observe_inputs_guarded(
                 permits_input(path)
                     || (pinned_package
                         && matches!(path.as_str(), ".npmignore" | "LICENSE" | "README.md"))
+                    || version.exact_overlay()
                     || (admit_migration && path.ends_with(".sql"))
                     || (admit_python && path.ends_with(".py"))
             })
@@ -1019,6 +1066,7 @@ fn observe_inputs_guarded(
         files: BTreeMap::new(),
         expected_dirs,
         budget: REPOSITORY_LIMIT,
+        exact_overlay: version.exact_overlay(),
     };
     capture.walk(&root_guard, "")?;
     require(
@@ -1043,6 +1091,14 @@ fn observe_inputs_guarded(
             }
             #[cfg(all(windows, feature = "windows-pinned-package-observation-witness"))]
             CaptureVersion::WindowsPinnedPackage => {
+                return Err(format!("worktree bytes differ from Git blob: {path}").into());
+            }
+            #[cfg(all(
+                feature = "v8-overlay-shadow-witness",
+                target_os = "linux",
+                target_arch = "aarch64"
+            ))]
+            CaptureVersion::ExactOverlay(_) => {
                 return Err(format!("worktree bytes differ from Git blob: {path}").into());
             }
             #[cfg(unix)]
@@ -1085,6 +1141,7 @@ fn observe_inputs_guarded(
         files: BTreeMap::new(),
         expected_dirs: capture.expected_dirs.clone(),
         budget: REPOSITORY_LIMIT,
+        exact_overlay: version.exact_overlay(),
     };
     after.walk(&root_guard, "")?;
     require(
@@ -1110,7 +1167,14 @@ fn observe_inputs_guarded(
                 .insert(path, CapturedFile::Text(String::from_utf8(old)?));
         }
     }
-    let inert_build_manifest = if admit_python {
+    let inert_build_manifest = if version.exact_overlay() {
+        require(
+            config.as_bytes()
+                == include_bytes!("../../../packages/core/src/config-defaults-v1.json"),
+            "unexpected exact overlay configuration",
+        )?;
+        false
+    } else if admit_python {
         check_repository_inputs(&capture.files, cfg!(unix))?
     } else if pinned_package {
         check_config(&config)?;

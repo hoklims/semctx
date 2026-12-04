@@ -9,6 +9,7 @@ windows-capture-witness = ["dep:serde_json", "dep:semctx-git-observation", "dep:
 windows-observation-witness = ["windows-capture-witness", "dep:rquickjs"]
 windows-pinned-package-observation-witness = ["windows-observation-witness"]
 embedded-legacy-typescript = ["dep:serde_json", "dep:rustix", "dep:semctx-git-observation", "dep:rquickjs"]
+v8-overlay-shadow-witness = ["embedded-legacy-typescript"]
 dirty-worktree-witness = ["embedded-legacy-typescript", "dep:sha1"]
 typescript-python-observation-witness = ["embedded-legacy-typescript"]
 

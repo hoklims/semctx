@@ -1,0 +1,375 @@
+use super::{
+    CaptureVersion, Directory, Entry, LocalSourceFence, git, local_source_fence,
+    observe_inputs_guarded, open_root, require,
+};
+use rustix::fs::{Mode, OFlags, open};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::{File, Metadata};
+use std::io;
+use std::os::unix::fs::{FileExt, MetadataExt};
+use std::path::{Path, PathBuf};
+
+type Failure = Box<dyn std::error::Error>;
+
+const HEAD: &str = "3ad702542b620506aef816470dda55973d222e3d";
+const TREE: &str = "1d429160f9c58b1244eb61dad794358ce83c7c51";
+pub(crate) const LEDGER_SHA256: &str =
+    "25c5b5920b5f9075aca0009335f0b11b52fc86fa5624db7cda1e5be548c0ece2";
+const SDK_SHA256: &str = "93ed51ef63177ec3469656890b6d8788280dd5022473db4a86c53d95e3d21fdc";
+const REQUEST_LIMIT: usize = 17 * 1024 * 1024;
+
+#[derive(Clone, Copy)]
+pub(crate) struct OverlayAdmission(());
+
+pub(super) fn check_git(root: &Path, head: &str) -> Result<(), Failure> {
+    require(
+        head == HEAD
+            && std::str::from_utf8(&git(root, &["rev-parse", "HEAD^{tree}"])?)?.trim_end() == TREE
+            && git(
+                root,
+                &["status", "--porcelain=v1", "--untracked-files=all", "-z"],
+            )?
+            .is_empty(),
+        "expected the pinned clean TypeScript overlay checkout",
+    )?;
+    Ok(())
+}
+
+pub(crate) struct CapturedOverlay {
+    root: PathBuf,
+    root_handle: File,
+    held: Vec<HeldFile>,
+    source_fence: LocalSourceFence,
+    ledger: Ledger,
+    request: Vec<u8>,
+}
+
+impl CapturedOverlay {
+    pub(crate) fn root(&self) -> &Path {
+        &self.root
+    }
+
+    pub(crate) fn request(&self) -> &[u8] {
+        &self.request
+    }
+
+    pub(crate) fn git_coordinates(&self) -> (&'static str, &'static str) {
+        (HEAD, TREE)
+    }
+
+    pub(crate) fn revalidate(&self) -> Result<(), Failure> {
+        check_git(
+            &self.root,
+            std::str::from_utf8(&git(&self.root, &["rev-parse", "HEAD"])?)?.trim_end(),
+        )?;
+        let (_, directory) = open_root(&self.root)?;
+        self.ledger.check_tree(&directory)?;
+        self.source_fence.revalidate(&self.root)?;
+        for input in &self.held {
+            input.check(&directory)?;
+        }
+        let current = root_handle(&self.root)?.metadata()?;
+        let retained = self.root_handle.metadata()?;
+        require(
+            (current.dev(), current.ino()) == (retained.dev(), retained.ino()),
+            "TypeScript overlay root replaced",
+        )?;
+        Ok(())
+    }
+}
+
+pub(crate) fn capture(
+    root: &Path,
+    captured_at: &str,
+    sdk: &[u8],
+    canonical_ledger: &str,
+) -> Result<CapturedOverlay, Failure> {
+    let (root, directory) = open_root(root)?;
+    let root_handle = root_handle(&root)?;
+    let ledger = Ledger::parse(canonical_ledger)?;
+    require(hash(sdk) == SDK_SHA256, "unexpected overlay SDK")?;
+    ledger.check_tree(&directory)?;
+    let mut held = Vec::new();
+    let mut contents = BTreeMap::new();
+    for (name, (size, digest)) in &ledger.files {
+        let (input, bytes) = HeldFile::open(&directory, name)?;
+        require(
+            bytes.len() as u64 == *size && hash(&bytes) == *digest,
+            format!("dependency differs from pinned overlay ledger: {name}"),
+        )?;
+        if readable_dependency(name) {
+            contents.insert(name, String::from_utf8(bytes)?);
+        }
+        held.push(input);
+    }
+    for name in [".git/HEAD", ".git/index", ".semctx/config.json"] {
+        held.push(HeldFile::open(&directory, name)?.0);
+    }
+    let mut fence = None;
+    let mut projection = observe_inputs_guarded(
+        &root,
+        captured_at,
+        sdk,
+        CaptureVersion::ExactOverlay(OverlayAdmission(())),
+        |_, _, sources| {
+            for (name, source) in &sources.files {
+                let (input, bytes) = HeldFile::open(&directory, name)?;
+                require(
+                    bytes == source.as_bytes(),
+                    format!("retained tracked input differs: {name}"),
+                )?;
+                held.push(input);
+            }
+            Ok(())
+        },
+        |sources, config| fence = Some(local_source_fence(sources, config)),
+    )?;
+    projection["bareObservationWitness"] = json!(true);
+    projection["retainedDependencyInventory"] = json!({
+        "files": ledger.files.keys().collect::<Vec<_>>(),
+        "dirs": ledger.dirs,
+    });
+    let request = serde_json::to_vec(&json!({
+        "capture": projection,
+        "overlay": { "metadata": canonical_ledger, "contents": contents },
+    }))?;
+    require(
+        request.len() <= REQUEST_LIMIT,
+        "overlay request exceeds byte limit",
+    )?;
+    let capture = CapturedOverlay {
+        root,
+        root_handle,
+        held,
+        source_fence: fence.ok_or("missing source fence for exact overlay")?,
+        ledger,
+        request,
+    };
+    capture.revalidate()?;
+    Ok(capture)
+}
+
+fn readable_dependency(path: &str) -> bool {
+    [
+        "/package.json",
+        "/tsconfig.json",
+        ".d.ts",
+        ".d.mts",
+        ".d.cts",
+    ]
+    .iter()
+    .any(|suffix| path.ends_with(*suffix))
+}
+
+struct Ledger {
+    files: BTreeMap<String, (u64, String)>,
+    dirs: BTreeSet<String>,
+}
+
+impl Ledger {
+    fn parse(source: &str) -> Result<Self, Failure> {
+        require(
+            hash(source.as_bytes()) == LEDGER_SHA256,
+            "unexpected overlay ledger",
+        )?;
+        let mut value: Value = serde_json::from_str(source)?;
+        Ok(Self {
+            files: serde_json::from_value(value["files"].take())?,
+            dirs: serde_json::from_value(value["directories"].take())?,
+        })
+    }
+
+    fn check_tree(&self, root: &Directory) -> io::Result<()> {
+        let mut files = self
+            .files
+            .keys()
+            .map(String::as_str)
+            .collect::<BTreeSet<_>>();
+        let mut dirs = self
+            .dirs
+            .iter()
+            .map(String::as_str)
+            .collect::<BTreeSet<_>>();
+        visit(
+            &root.child("node_modules")?,
+            "node_modules",
+            &mut files,
+            &mut dirs,
+        )?;
+        require(
+            files.is_empty() && dirs.is_empty(),
+            "incomplete overlay dependency tree",
+        )
+    }
+}
+
+fn visit(
+    dir: &Directory,
+    prefix: &str,
+    files: &mut BTreeSet<&str>,
+    dirs: &mut BTreeSet<&str>,
+) -> io::Result<()> {
+    require(
+        dirs.remove(prefix),
+        "unexpected overlay dependency directory",
+    )?;
+    for entry in dir.entries()? {
+        let name = entry?;
+        if matches!(name.as_str(), "." | "..") {
+            continue;
+        }
+        let path = format!("{prefix}/{name}");
+        match dir.entry(&name)? {
+            Entry::Directory => visit(&dir.child(&name)?, &path, files, dirs)?,
+            Entry::Regular if files.remove(path.as_str()) => {}
+            _ => {
+                return Err(io::Error::other(format!(
+                    "unexpected overlay dependency member: {path}"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn root_handle(path: &Path) -> io::Result<File> {
+    Ok(open(
+        path,
+        OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+        Mode::empty(),
+    )?
+    .into())
+}
+
+fn relative_file(dir: &Directory, path: &str) -> io::Result<File> {
+    match path.split_once('/') {
+        Some((parent, rest)) => relative_file(&dir.child(parent)?, rest),
+        None => dir.read_file(path),
+    }
+}
+
+struct HeldFile {
+    name: String,
+    file: File,
+    identity: Metadata,
+    digest: String,
+}
+
+impl HeldFile {
+    fn open(root: &Directory, name: &str) -> io::Result<(Self, Vec<u8>)> {
+        let file = relative_file(root, name)?;
+        let identity = file.metadata()?;
+        let bytes = sample(&file, &identity)?;
+        let digest = hash(&bytes);
+        Ok((
+            Self {
+                name: name.into(),
+                file,
+                identity,
+                digest,
+            },
+            bytes,
+        ))
+    }
+
+    fn check(&self, root: &Directory) -> io::Result<()> {
+        let named = relative_file(root, &self.name)?;
+        require(
+            same_snapshot(&self.identity, &self.file.metadata()?)
+                && hash(&sample(&named, &self.identity)?) == self.digest,
+            format!("retained overlay input changed: {}", self.name),
+        )
+    }
+}
+
+fn sample(file: &File, expected: &Metadata) -> io::Result<Vec<u8>> {
+    require(
+        expected.nlink() == 1
+            && expected.len() <= 12 * 1024 * 1024
+            && same_snapshot(expected, &file.metadata()?),
+        "unexpected retained overlay file",
+    )?;
+    let mut bytes = vec![0; expected.len() as usize];
+    file.read_exact_at(&mut bytes, 0)?;
+    require(
+        same_snapshot(expected, &file.metadata()?),
+        "overlay file changed during capture",
+    )?;
+    Ok(bytes)
+}
+
+fn same_snapshot(left: &Metadata, right: &Metadata) -> bool {
+    left.dev() == right.dev()
+        && left.ino() == right.ino()
+        && left.mode() == right.mode()
+        && left.nlink() == right.nlink()
+        && left.len() == right.len()
+        && (left.mtime(), left.mtime_nsec()) == (right.mtime(), right.mtime_nsec())
+        && (left.ctime(), left.ctime_nsec()) == (right.ctime(), right.ctime_nsec())
+}
+
+fn hash(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn exact_overlay_license_pair_does_not_change_ordinary_inventory() {
+        let listing = format!(
+            "100644 blob {}\tLICENSE\u{0}100644 blob {}\tlicense\0",
+            "a".repeat(40),
+            "b".repeat(40),
+        );
+        assert!(super::super::inventory(listing.as_bytes(), false, CaptureVersion::Clean).is_err());
+        assert_eq!(
+            super::super::inventory(
+                listing.as_bytes(),
+                false,
+                CaptureVersion::ExactOverlay(OverlayAdmission(()))
+            )
+            .unwrap()
+            .len(),
+            2,
+        );
+        let other_case = listing.replace("\tLICENSE", "\tPACKAGE.JSON");
+        assert!(
+            super::super::inventory(
+                other_case.as_bytes(),
+                false,
+                CaptureVersion::ExactOverlay(OverlayAdmission(()))
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn pinned_inventory_and_held_file_reject_distinct_late_changes() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        fs::create_dir(root.join("node_modules")).unwrap();
+        let name = "node_modules/opaque";
+        fs::write(root.join(name), b"opaque").unwrap();
+        let (_, directory) = open_root(root).unwrap();
+        let ledger = Ledger {
+            files: BTreeMap::from([(name.into(), (6, hash(b"opaque")))]),
+            dirs: BTreeSet::from(["node_modules".into()]),
+        };
+        ledger.check_tree(&directory).unwrap();
+        let (held, _) = HeldFile::open(&directory, name).unwrap();
+
+        fs::create_dir(root.join("node_modules/unlisted")).unwrap();
+        assert!(ledger.check_tree(&directory).is_err());
+        fs::remove_dir(root.join("node_modules/unlisted")).unwrap();
+
+        fs::write(root.join("node_modules/replacement"), b"opaque").unwrap();
+        fs::rename(root.join("node_modules/replacement"), root.join(name)).unwrap();
+        ledger.check_tree(&directory).unwrap();
+        assert!(held.check(&directory).is_err());
+    }
+}

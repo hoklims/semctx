@@ -1808,6 +1808,7 @@ jobs:
         shell: bash
         env:
           SEMCTX_MUSL_TS_OVERLAY: ${{ contains(github.event.pull_request.labels.*.name, 'native-v8-musl-overlay') && '1' || '0' }}
+          SEMCTX_MUSL_TS_DIRECT_SHADOW: ${{ contains(github.event.pull_request.labels.*.name, 'native-v8-musl-overlay') && '1' || '0' }}
         run: |
           bash rust/legacy-typescript-preview/tests/native-v8-musl-arm64/observe.sh "$RUNNER_TEMP/semctx-v8-musl-arm64"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

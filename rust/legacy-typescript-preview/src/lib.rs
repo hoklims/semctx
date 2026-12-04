@@ -11,11 +11,11 @@ pub use frozen_input::read_frozen_input;
 ))]
 mod capture;
 
+#[cfg(all(windows, feature = "windows-observation-witness"))]
+pub use capture::WindowsStatusRoot;
 #[cfg(all(windows, feature = "windows-capture-witness"))]
 #[doc(hidden)]
 pub use capture::observe as capture_windows_witness;
-#[cfg(all(windows, feature = "windows-observation-witness"))]
-pub use capture::WindowsStatusRoot;
 #[cfg(any(
     all(
         feature = "embedded-legacy-typescript",
@@ -24,3 +24,10 @@ pub use capture::WindowsStatusRoot;
     all(windows, feature = "windows-observation-witness")
 ))]
 pub mod observation;
+
+#[cfg(all(
+    feature = "v8-overlay-shadow-witness",
+    target_os = "linux",
+    target_arch = "aarch64"
+))]
+mod v8_worker;

@@ -87,26 +87,34 @@ def require_publication_claims(candidate):
 
 def publication_observation(native, reference):
     candidate = json.loads(native.stdout)
-    assert candidate.pop('claimVerdict') == 'direct-types'
+    verdict = candidate.pop('claimVerdict')
+    assert verdict == 'direct-types'
     assert json.dumps(candidate, sort_keys=True) == json.dumps(json.loads(reference.stdout), sort_keys=True)
     rows = candidate['rows']
     assert set(rows) == {'graph', 'evidence', 'claims'}
     assert rows['graph']['nodes'] and rows['evidence']
-    return candidate
+    return candidate, verdict
 
 def shadow_sqlite(worker_response, stock, seal, revalidate, dependency, *, replace_dependency):
     adapter = Path(os.environ['SEMCTX_MUSL_TS_SQLITE_SHADOW'])
     at, = [row['value'] for row in stock['tables']['meta'] if row['key'] == 'indexed_at']
+    direct = os.environ.get('SEMCTX_MUSL_TS_DIRECT_SHADOW') == '1'
+    environment = git_env
+    if direct:
+        environment = {**git_env, 'SEMCTX_SHADOW_V8_MEMBER': str(binary),
+                       'SEMCTX_SHADOW_V8_LENGTH': str(binary.stat().st_size), 'SEMCTX_SHADOW_V8_SHA256': binary_sha,
+                       'SEMCTX_SHADOW_V8_LEDGER': str(probe / 'inventory.json'), 'SEMCTX_SHADOW_V8_FROZEN': str(frozen)}
     with tempfile.TemporaryDirectory(dir=evidence, prefix='sqlite-shadow-') as scratch:
         shadow = Path(scratch)
         workspace = shadow / '.semctx'
         workspace.mkdir()
-        with subprocess.Popen([adapter, fixture, shadow, at], cwd=fixture, env=git_env,
+        with subprocess.Popen([adapter, fixture, shadow, at], cwd=fixture, env=environment,
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
             try:
-                process.stdin.write(worker_response.rstrip(b'\n') + b'\n')
-                process.stdin.flush()
-                assert select.select([process.stdout], [], [], 30)[0], 'SQLite shadow stage timed out'
+                if not direct:
+                    process.stdin.write(worker_response.rstrip(b'\n') + b'\n')
+                    process.stdin.flush()
+                assert select.select([process.stdout], [], [], 60 if direct else 30)[0], 'SQLite shadow stage timed out'
                 line = process.stdout.readline()
                 if not line:
                     _, stderr = process.communicate(timeout=10)
@@ -131,7 +139,7 @@ def shadow_sqlite(worker_response, stock, seal, revalidate, dependency, *, repla
                 else:
                     assert repository_snapshot(physical=True) == before
                     revalidate()
-                stdout, stderr = process.communicate(b'refuse\n' if replace_dependency else b'approve\n', timeout=30)
+                stdout, stderr = process.communicate(b'refuse\n' if replace_dependency and not direct else b'approve\n', timeout=30)
                 assert not stdout
                 if replace_dependency:
                     assert process.returncode == 1 and b'retained input changed' in stderr
@@ -311,7 +319,7 @@ if held_proof:
         native, native_wall = observe('native', overlay, 0)
         revalidate()
         if physical_proof:
-            candidate = publication_observation(native, reference)
+            candidate, claim_verdict = publication_observation(native, reference)
             rows = candidate['rows']
             assert [
                 len(rows['graph']['nodes']), len(rows['graph']['edges']), len(rows['evidence']), len(rows['claims'])
@@ -348,7 +356,8 @@ assert native_trace['engine'] == '15.8.62.23-rusty'
 assert native_trace['reads'] == expected_reads
 assert native_trace['wasmGlobalAbsent'] is True
 if publication and not physical_proof:
-    require_publication_claims(publication_observation(native, reference))
+    candidate, claim_verdict = publication_observation(native, reference)
+    require_publication_claims(candidate)
     assert repository_snapshot(physical=physical_proof) == before
 receipt = {'platform': 'Linux ARM64 musl', 'engine': native_trace['engine'], 'compiler': '5.9.3',
            'fixtureHead': fixture_head, 'readPaths': len(expected_reads), 'stdoutSha256': digest(native.stdout),
@@ -356,6 +365,7 @@ receipt = {'platform': 'Linux ARM64 musl', 'engine': native_trace['engine'], 'co
            'analyzerSha256': pins['analyzer.js'], 'overlaySha256': overlay_pin,
            'nativeSeconds': native_wall, 'referenceSeconds': reference_wall}
 if publication:
+    rows = candidate['rows']
     receipt['publicationDto'] = {
         'bunStdoutSha256': digest(reference.stdout), 'claimVerdict': claim_verdict,
         'nodes': len(rows['graph']['nodes']), 'edges': len(rows['graph']['edges']),

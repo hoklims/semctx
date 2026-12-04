@@ -21,15 +21,66 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let mut input = io::stdin().lock();
-    let mut response = Vec::new();
-    let limit = 17 * 1024 * 1024;
-    (&mut input)
-        .take(limit + 1)
-        .read_until(b'\n', &mut response)?;
-    if response.len() as u64 > limit || response.last() != Some(&b'\n') {
-        return Err("worker response exceeds input bound or is incomplete".into());
-    }
-    let observed: Value = serde_json::from_slice(&response)?;
+    let read_response =
+        |input: &mut io::StdinLock<'_>| -> Result<Value, Box<dyn std::error::Error>> {
+            let mut response = Vec::new();
+            let limit = 17 * 1024 * 1024;
+            input.take(limit + 1).read_until(b'\n', &mut response)?;
+            if response.len() as u64 > limit || response.last() != Some(&b'\n') {
+                return Err("worker response exceeds input bound or is incomplete".into());
+            }
+            Ok(serde_json::from_slice(&response)?)
+        };
+    #[cfg(all(
+        feature = "typescript-v8-overlay-shadow-witness",
+        target_os = "linux",
+        target_arch = "aarch64"
+    ))]
+    let retained = match std::env::var_os("SEMCTX_SHADOW_V8_MEMBER") {
+        Some(worker) => {
+            let path = |name| {
+                std::env::var_os(name)
+                    .map(PathBuf::from)
+                    .ok_or("missing V8 shadow path")
+            };
+            let ledger = std::fs::read_to_string(path("SEMCTX_SHADOW_V8_LEDGER")?)?;
+            let ledger = ledger
+                .strip_suffix('\n')
+                .ok_or("invalid V8 shadow ledger")?;
+            Some(
+                semctx_legacy_ts_observe::observation::observe_overlay_shadow(
+                    &root,
+                    &at,
+                    &PathBuf::from(worker),
+                    std::env::var("SEMCTX_SHADOW_V8_LENGTH")?.parse()?,
+                    &std::env::var("SEMCTX_SHADOW_V8_SHA256")?,
+                    &path("SEMCTX_SHADOW_V8_FROZEN")?,
+                    ledger,
+                )?,
+            )
+        }
+        None => None,
+    };
+    #[cfg(all(
+        feature = "typescript-v8-overlay-shadow-witness",
+        target_os = "linux",
+        target_arch = "aarch64"
+    ))]
+    let observed = match &retained {
+        Some(observation) => observation.observation().clone(),
+        None => read_response(&mut input)?,
+    };
+    #[cfg(not(all(
+        feature = "typescript-v8-overlay-shadow-witness",
+        target_os = "linux",
+        target_arch = "aarch64"
+    )))]
+    let observed = {
+        if std::env::var_os("SEMCTX_SHADOW_V8_MEMBER").is_some() {
+            return Err("direct V8 overlay shadow unavailable".into());
+        }
+        read_response(&mut input)?
+    };
     let string = |value: &Value| {
         value
             .as_str()
@@ -96,7 +147,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let control = prepare_publication(
         &root,
         PublicationInput {
-            captured_at: at,
+            captured_at: at.clone(),
             repository_identity: string(&capture["workspace"]["repositoryId"])?,
             git_status: before.clone(),
             repository_graph_hash: plane.graph_hash,
@@ -128,6 +179,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         (&mut input).take(16).read_line(&mut decision)?;
         if decision != "approve\n" {
             return Err("retained input changed".into());
+        }
+        #[cfg(all(
+            feature = "typescript-v8-overlay-shadow-witness",
+            target_os = "linux",
+            target_arch = "aarch64"
+        ))]
+        if let Some(observation) = &retained {
+            observation
+                .revalidate(head)
+                .map_err(|error| format!("retained input changed: {error}"))?;
         }
         Ok(())
     })?;

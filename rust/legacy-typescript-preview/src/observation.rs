@@ -439,3 +439,143 @@ fn observe_input(
     })?;
     Ok(observation)
 }
+
+#[cfg(all(
+    feature = "v8-overlay-shadow-witness",
+    target_os = "linux",
+    target_arch = "aarch64"
+))]
+mod v8_shadow {
+    use crate::{
+        capture::v8_overlay,
+        v8_worker::{VerifiedMember, observe_publication},
+    };
+    use serde_json::Value;
+    use std::{error::Error, fs, path::Path, time::Duration};
+
+    const LIMIT: usize = 17 * 1024 * 1024;
+
+    pub struct OverlayShadowObservation {
+        retained: v8_overlay::CapturedOverlay,
+        decoded: Value,
+    }
+
+    impl OverlayShadowObservation {
+        pub fn observation(&self) -> &Value {
+            &self.decoded
+        }
+
+        pub fn revalidate(&self, head: &str) -> Result<(), Box<dyn Error>> {
+            if head != self.retained.git_coordinates().0 {
+                return Err("overlay publication Git coordinate changed".into());
+            }
+            self.retained.revalidate()
+        }
+    }
+
+    fn digest_bytes(pin: &str) -> Result<[u8; 32], Box<dyn Error>> {
+        if pin.len() != 64 || !pin.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Err("invalid V8 digest coordinate".into());
+        }
+        let mut digest = [0; 32];
+        for (byte, offset) in digest.iter_mut().zip((0..64).step_by(2)) {
+            *byte = u8::from_str_radix(&pin[offset..offset + 2], 16)?;
+        }
+        Ok(digest)
+    }
+
+    fn decode(stdout: &[u8], stderr: &[u8], at: &str) -> Result<Value, Box<dyn Error>> {
+        let trace: Value = serde_json::from_slice(stderr)?;
+        let expected_reads: Value = serde_json::from_str(include_str!(
+            "../tests/native-v8-windows/expected-read-paths.json"
+        ))?;
+        if trace["engine"] != "15.8.62.23-rusty"
+            || trace["wasmGlobalAbsent"] != true
+            || trace["reads"] != expected_reads
+        {
+            return Err("V8 dependency trace differs from pinned overlay".into());
+        }
+        let dto: Value = serde_json::from_slice(stdout)?;
+        if dto["claimVerdict"] != "direct-types"
+            || dto["snapshot"]["capturedAt"] != at
+            || dto["repositoryGraphHash"]
+                .as_str()
+                .is_none_or(str::is_empty)
+            || dto["analysisInputHash"].as_str().is_none_or(str::is_empty)
+            || !dto["rows"]["graph"]["nodes"].is_array()
+            || !dto["rows"]["graph"]["edges"].is_array()
+            || !dto["rows"]["evidence"].is_array()
+            || dto["rows"]["claims"].as_array().is_none_or(Vec::is_empty)
+        {
+            return Err("invalid V8 publication observation".into());
+        }
+        Ok(dto)
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn decoder_refuses_a_trace_from_a_different_dependency_observation() {
+        let expected_reads: Value = serde_json::from_str(include_str!(
+            "../tests/native-v8-windows/expected-read-paths.json"
+        ))
+        .unwrap();
+        let mut trace = serde_json::json!({
+            "engine": "15.8.62.23-rusty",
+            "wasmGlobalAbsent": true,
+            "reads": expected_reads,
+        });
+        let dto = br#"{
+            "claimVerdict":"direct-types",
+            "snapshot":{"capturedAt":"clock"},
+            "repositoryGraphHash":"graph",
+            "analysisInputHash":"input",
+            "rows":{"graph":{"nodes":[],"edges":[]},"evidence":[],"claims":[{}]}
+        }"#;
+        assert!(decode(dto, &serde_json::to_vec(&trace).unwrap(), "clock").is_ok());
+        trace["reads"].as_array_mut().unwrap().pop().unwrap();
+        assert_eq!(
+            decode(dto, &serde_json::to_vec(&trace).unwrap(), "clock")
+                .unwrap_err()
+                .to_string(),
+            "V8 dependency trace differs from pinned overlay",
+        );
+    }
+
+    pub fn observe_overlay_shadow(
+        root: &Path,
+        at: &str,
+        worker: &Path,
+        length: u64,
+        worker_pin: &str,
+        frozen: &Path,
+        ledger: &str,
+    ) -> Result<OverlayShadowObservation, Box<dyn Error>> {
+        let retained = v8_overlay::capture(root, at, &fs::read(frozen.join("sdk.json"))?, ledger)?;
+        let output = observe_publication(
+            VerifiedMember {
+                path: worker,
+                length,
+                sha256: digest_bytes(worker_pin)?,
+            },
+            retained.root(),
+            frozen,
+            digest_bytes(v8_overlay::LEDGER_SHA256)?,
+            retained.request().to_vec(),
+            Duration::from_secs(30),
+            LIMIT,
+        )?;
+        if !output.status.success() {
+            return Err("pinned V8 worker refused overlay observation".into());
+        }
+        let decoded = decode(&output.stdout, &output.stderr, at)?;
+        retained.revalidate()?;
+        Ok(OverlayShadowObservation { retained, decoded })
+    }
+}
+
+#[cfg(all(
+    feature = "v8-overlay-shadow-witness",
+    target_os = "linux",
+    target_arch = "aarch64"
+))]
+pub use v8_shadow::{OverlayShadowObservation, observe_overlay_shadow};
