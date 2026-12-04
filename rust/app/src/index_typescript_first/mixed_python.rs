@@ -80,7 +80,7 @@ pub(super) fn record(anchor: &FirstIndexWorkspace, as_json: bool) -> Result<Outc
         let directory = chain.last().ok_or("missing TypeScript and Python stage")?;
         let database = RetainedInput::open(directory.as_fd(), name)?;
         decode_record_rows(
-            read_guarded_stage(staging, &database, &metadata)?,
+            read_guarded_stage(staging, database.opened_file(), &metadata)?,
             graph_hash,
         )?;
         unchanged_inputs()?;
