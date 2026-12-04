@@ -123,8 +123,17 @@ export default function semctxNativeProviders() {
           if (!other) return "unavailable";
           try {
             return measurement.sameOrdinaryDirectory(root, other) ? "same" : "different";
-          } catch {
-            return "unavailable";
+          } catch (error) {
+            switch (error?.message) {
+              case "ordinary fixed-drive path required": return "grammar";
+              case "ordinary fixed drive required":
+              case "ordinary fixed volume required": return "volume";
+              case "missing directory": return "missing";
+              case "reparse directory": return "reparse";
+              case "file attributes unavailable":
+              case "file identity unavailable": return "identity";
+              default: return /^NtCreateFile status 0x[0-9a-f]{8}$/u.test(error?.message ?? "") ? "ntstatus" : "unavailable";
+            }
           }
         };
         return openWindowsMeasurement().then(measurement => {
@@ -137,6 +146,14 @@ export default function semctxNativeProviders() {
             const sourceIdentity = compare(measurement, process.env.SEMCTX_OMP_WINDOWS_FIXTURE_SOURCE);
             const shape = path => /^[a-z]:\\/iu.test(path) ? "drive" : path.includes("/") ? "slash" : "other";
             mark(`installation-identity registry=${registryIdentity} source=${sourceIdentity} location=${location} rootShape=${shape(root)} registryShape=${shape(registry)}`);
+            const physicalCache = process.env.SEMCTX_OMP_WINDOWS_FIXTURE_PHYSICAL_CACHE;
+            const physicalScratch = process.env.SEMCTX_OMP_WINDOWS_FIXTURE_PHYSICAL_SCRATCH;
+            const physicalRelative = physicalScratch ? relative(physicalScratch, root) : null;
+            const physicalLocation = physicalRelative !== null && !isAbsolute(physicalRelative) &&
+              physicalRelative !== ".." && !physicalRelative.startsWith(`..${sep}`) ? "scratch" : "other";
+            const relation = root === physicalCache ? "exact" :
+              physicalCache && root.toLowerCase() === physicalCache.toLowerCase() ? "case" : "different";
+            mark(`installation-physical cache=${compare(measurement, physicalCache)} relation=${relation} location=${physicalLocation} registryTilde=${registry.includes("~")}`);
           } finally {
             measurement.close();
           }

@@ -3008,9 +3008,10 @@ jobs:
           $receipt = Join-Path $scratch 'installed-provider-receipt.json'
           python -I scripts/assemble-omp-native-preview.py --source $source --source-head $env:EXPECTED_HEAD --lock-directory $lock --lock-sha256 $env:SELECTOR_LOCK_SHA256 --output $output --include-windows-payload --windows-provider-fixture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python -E -s scripts/omp-native-preview/windows-probe/qualify-omp-win32-provider-fixture.py --omp $omp --git $git --marketplace (Join-Path $output 'marketplace') --installed-npm $installed --source-head $env:EXPECTED_HEAD --lock-sha256 $env:SELECTOR_LOCK_SHA256 --out $receipt
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Get-Content -LiteralPath $receipt
+          python -E -s scripts/omp-native-preview/windows-probe/qualify-omp-win32-provider-fixture.py --omp $omp --git $git --marketplace (Join-Path $output 'marketplace') --installed-npm $installed --source-head $env:EXPECTED_HEAD --lock-sha256 $env:SELECTOR_LOCK_SHA256 --out $receipt --compare-root-spellings
+          $probeExit = $LASTEXITCODE
+          if (Test-Path -LiteralPath $receipt -PathType Leaf) { Get-Content -LiteralPath $receipt }
+          if ($probeExit -ne 0) { exit $probeExit }
 
       - name: Replay the Windows OMP guard recovery command in its own fixture
         if: success() && needs.native-selector-lock.result == 'success'

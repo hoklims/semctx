@@ -1,4 +1,5 @@
 import argparse
+from builtins import ExceptionGroup
 import hashlib
 from http.server import ThreadingHTTPServer
 from importlib import import_module
@@ -139,6 +140,7 @@ def provider_failure_diagnostic(home, pid, stderr, linkage):
     phases = set()
     observations = set()
     identities = set()
+    physical = set()
     errors = set()
     records = [stderr]
     logs = home / ".omp/logs"
@@ -161,9 +163,13 @@ def provider_failure_diagnostic(home, pid, stderr, linkage):
             r"registry=(cache|runtime|other) scope=(project|user|other) relation=(exact|normalized|different)\b",
             text))
         identities.update(re.findall(
-            r"Semctx OMP Windows fixture: installation-identity registry=(same|different|unavailable) "
-            r"source=(same|different|unavailable) location=(scratch|other) "
+            r"Semctx OMP Windows fixture: installation-identity registry=(same|different|unavailable|grammar|volume|missing|reparse|identity|ntstatus) "
+            r"source=(same|different|unavailable|grammar|volume|missing|reparse|identity|ntstatus) location=(scratch|other) "
             r"rootShape=(drive|slash|other) registryShape=(drive|slash|other)\b", text))
+        physical.update(re.findall(
+            r"Semctx OMP Windows fixture: installation-physical "
+            r"cache=(same|different|unavailable|grammar|volume|missing|reparse|identity|ntstatus) "
+            r"relation=(exact|case|different) location=(scratch|other) registryTilde=(true|false)\b", text))
         for line in text.splitlines():
             try:
                 entry = json.loads(line)
@@ -179,7 +185,7 @@ def provider_failure_diagnostic(home, pid, stderr, linkage):
             failure = str(entry.get("error", "")).lower()
             errors.add("module-resolution" if "cannot find module" in failure or "module not found" in failure else "extension-load")
     return {**linkage, "providerPhases": sorted(phases), "installationObservations": sorted(observations),
-            "installationIdentities": sorted(identities), "hostErrors": sorted(errors)}
+            "installationIdentities": sorted(identities), "physicalCache": sorted(physical), "hostErrors": sorted(errors)}
 
 
 def observe(args, root, server):
@@ -237,6 +243,8 @@ def observe(args, root, server):
     expected_version = run(sentinel, "--version")
     linkage = runtime_linkage(project, cache_root)
     env["SEMCTX_OMP_WINDOWS_FIXTURE_CACHE"] = str(cache_root)
+    env["SEMCTX_OMP_WINDOWS_FIXTURE_PHYSICAL_CACHE"] = str(cache_root.resolve(strict=True))
+    env["SEMCTX_OMP_WINDOWS_FIXTURE_PHYSICAL_SCRATCH"] = str(root.resolve(strict=True))
     env["SEMCTX_OMP_WINDOWS_FIXTURE_SOURCE"] = str(source.parent.parent)
     env["SEMCTX_OMP_WINDOWS_FIXTURE_SCRATCH"] = str(root)
     env["SEMCTX_OMP_WINDOWS_FIXTURE_RUNTIME"] = str(project / ".omp/plugins/node_modules/semctx")
@@ -360,6 +368,46 @@ def observe(args, root, server):
             "missingProofGuardBlocked": True, "nativeRecoveryReplay": recovery, "cacheRemovedOnUninstall": True, "compiledBinariesMatchOfflineNpm": True}
 
 
+def observe_once(args, root):
+    with ThreadingHTTPServer(("127.0.0.1", 0), FixtureModel) as server:
+        server.request_count = 0
+        worker = threading.Thread(target=server.serve_forever)
+        worker.start()
+        try:
+            return observe(args, root, server)
+        finally:
+            server.shutdown()
+            worker.join()
+
+
+def compare_root_spellings(args, directory):
+    physical = directory.resolve(strict=True)
+    spelling_changed = str(directory) != str(physical)
+    assert directory.samefile(physical)
+    attempts = [("raw", directory)]
+    if spelling_changed:
+        attempts.append(("physical", physical))
+    reports = {}
+    failures = []
+    for mode, base in attempts:
+        root = base / mode
+        root.mkdir()
+        try:
+            reports[mode] = {"outcome": "passed", "receipt": observe_once(args, root)}
+        except Exception as failure:
+            reports[mode] = {"outcome": "failed", "errorType": type(failure).__name__}
+            failure.add_note(f"fixture root spelling: {mode}")
+            failures.append(failure)
+    if not spelling_changed:
+        reports["physical"] = {"outcome": "equivalent-spelling"}
+    report = {"sourceHead": args.source_head, "lockSha256": args.lock_sha256,
+              "rootSpellingChanged": spelling_changed, "rootSpellingAttempts": reports}
+    print(json.dumps({mode: attempt["outcome"] for mode, attempt in reports.items()}, sort_keys=True))
+    args.out.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    if failures:
+        raise ExceptionGroup("Windows OMP fixture root spelling comparison", failures)
+
+
 def main():
     if not __debug__:
         raise RuntimeError("Run qualification with Python assertions enabled")
@@ -372,6 +420,7 @@ def main():
     parser.add_argument("--marketplace", type=Path, required=True)
     parser.add_argument("--installed-npm", type=Path, required=True)
     parser.add_argument("--replay-windows-recovery", action="store_true")
+    parser.add_argument("--compare-root-spellings", action="store_true")
     args = parser.parse_args()
     assert platform.system() == "Windows" and platform.machine().lower() in {"amd64", "x86_64"}
     args.omp = args.omp.resolve(strict=True)
@@ -385,15 +434,11 @@ def main():
     assert args.omp.name == "omp-windows-x64.exe" and not args.out.exists()
     with args.omp.open("rb") as source:
         assert hashlib.file_digest(source, "sha256").hexdigest() == leaf.OMP_SHA256
-    with tempfile.TemporaryDirectory(prefix="semctx-omp-locator-") as directory, ThreadingHTTPServer(("127.0.0.1", 0), FixtureModel) as server:
-        server.request_count = 0
-        worker = threading.Thread(target=server.serve_forever)
-        worker.start()
-        try:
-            report = observe(args, Path(directory), server)
-        finally:
-            server.shutdown()
-            worker.join()
+    with tempfile.TemporaryDirectory(prefix="semctx-omp-locator-") as directory:
+        if args.compare_root_spellings:
+            compare_root_spellings(args, Path(directory))
+            return
+        report = observe_once(args, Path(directory))
     report.update(sourceHead=args.source_head, lockSha256=args.lock_sha256)
     args.out.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
 
