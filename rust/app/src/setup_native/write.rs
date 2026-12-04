@@ -48,18 +48,36 @@ impl FreshSetup {
     fn publish_scaffold(
         &self,
         validate_publication: impl FnOnce() -> io::Result<()>,
+        progress: Option<&SetupText>,
     ) -> io::Result<()> {
         let (next, changed) = gitignore::compute_gitignore(&self.gitignore);
-        crate::init::publish_setup_scaffold(
-            &self.root,
-            crate::init::SetupScaffold {
-                policy: &self.policy,
-                templates: &self.templates,
-                gitignore_before: Some(&self.gitignore),
-                gitignore_after: changed.then_some(&next),
-            },
-            validate_publication,
-        )
+        let scaffold = crate::init::SetupScaffold {
+            policy: &self.policy,
+            templates: &self.templates,
+            gitignore_before: Some(&self.gitignore),
+            gitignore_after: changed.then_some(&next),
+        };
+        #[cfg(unix)]
+        if let Some(progress) = progress {
+            return crate::init::publish_setup_scaffold_with_progress(
+                &self.root,
+                scaffold,
+                validate_publication,
+                |phase| {
+                    use crate::init::SetupScaffoldPhase;
+                    match phase {
+                        SetupScaffoldPhase::Started => progress.heading(&self.root),
+                        SetupScaffoldPhase::Configured => {
+                            progress.success("config    ", "written", true)
+                        }
+                    }
+                    let _ = std::io::Write::flush(&mut io::stdout());
+                },
+            );
+        }
+        #[cfg(not(unix))]
+        let _ = progress;
+        crate::init::publish_setup_scaffold(&self.root, scaffold, validate_publication)
     }
 
     fn complete(&self, index: Value, health: Value) -> Option<(Value, i32)> {
@@ -307,8 +325,48 @@ pub(super) fn run_setup_after_confirmation(
     workers: Value,
     allow_publication: impl FnOnce() -> bool,
 ) -> Option<(Value, i32)> {
+    run_fresh_setup(root, workers, allow_publication, None)
+}
+
+#[cfg(unix)]
+pub(super) fn run_fresh_text(root: PathBuf) -> Option<i32> {
+    if let Some((report, 1)) = plan_fresh(&root) {
+        let message = report["conflict"]["message"].as_str()?;
+        if matches!(
+            message,
+            "workspace entry must be a directory" | "linked .semctx entries are unsupported"
+        ) {
+            return Some(crate::control_explain_cli::control_error(
+                "CONFIG_INVALID",
+                message,
+                report["conflict"].get("details"),
+                1,
+            ));
+        }
+        return None;
+    }
+    run_fresh_setup(root, json!(1), || true, Some(SetupText::new())).map(|(_, code)| code)
+}
+
+fn run_fresh_setup(
+    root: PathBuf,
+    workers: Value,
+    allow_publication: impl FnOnce() -> bool,
+    progress: Option<SetupText>,
+) -> Option<(Value, i32)> {
     let plan = FreshSetup::prepare(root)?;
     let root = plan.root();
+    let text_selection = if progress.is_some() {
+        let count = plan.report["selection"]["selectedByLanguage"]["sql"].as_u64()?;
+        if plan.report["selection"]["selectedFiles"].as_u64()? != count
+            || plan.report["scope"]["counts"]["observed"] != 0
+        {
+            return None;
+        }
+        Some(count)
+    } else {
+        None
+    };
     let before = semctx_verification_state_native::capture_clean_git_state(root).ok()?;
     let ignore = semctx_git_observation::git_output(
         root,
@@ -355,19 +413,25 @@ pub(super) fn run_setup_after_confirmation(
     let mut publication_allowed = true;
     let mut phase = "scaffold";
     let completed = (|| -> Result<(Value, i32), Box<dyn std::error::Error>> {
-        plan.publish_scaffold(|| {
-            if FreshSetup::prepare(root.to_path_buf()).as_ref() != Some(&plan) {
-                return Err(io::Error::other(
-                    "setup scaffold inputs changed before publication",
-                ));
-            }
-            semctx_sql_index::revalidate_setup_inputs(root, &inputs)?;
-            publication_allowed = allow_publication();
-            if !publication_allowed {
-                return Err(io::ErrorKind::Interrupted.into());
-            }
-            Ok(())
-        })?;
+        plan.publish_scaffold(
+            || {
+                if FreshSetup::prepare(root.to_path_buf()).as_ref() != Some(&plan) {
+                    return Err(io::Error::other(
+                        "setup scaffold inputs changed before publication",
+                    ));
+                }
+                semctx_sql_index::revalidate_setup_inputs(root, &inputs)?;
+                publication_allowed = allow_publication();
+                if !publication_allowed {
+                    return Err(io::ErrorKind::Interrupted.into());
+                }
+                Ok(())
+            },
+            progress.as_ref(),
+        )?;
+        if let (Some(text), Some(count)) = (&progress, text_selection) {
+            text.after_scaffold(plan.templates.len(), count);
+        }
         phase = "index";
         let current = semctx_sql_index::capture_for_setup(root, None)?;
         for field in [
@@ -404,8 +468,13 @@ pub(super) fn run_setup_after_confirmation(
             &before,
             &crate::index_record::Baseline::Absent,
         )?;
-        plan.complete(payload, health)
-            .ok_or_else(|| "setup could not validate the published index or semantic inputs".into())
+        let report = plan
+            .complete(payload, health)
+            .ok_or("setup could not validate the published index or semantic inputs")?;
+        if let Some(text) = &progress {
+            text.complete(root, &report.0);
+        }
+        Ok(report)
     })();
     if !publication_allowed {
         return None;
@@ -418,6 +487,29 @@ pub(super) fn run_setup_after_confirmation(
             };
             let config_present = present(".semctx/config.json");
             let index_present = present(".semctx/semctx.db");
+            #[cfg(unix)]
+            if progress.is_some()
+                && let Some(conflict) = error
+                    .downcast_ref::<io::Error>()
+                    .and_then(io::Error::get_ref)
+                    .and_then(|cause| cause.downcast_ref::<crate::init::SetupSemanticConflict>())
+            {
+                use crate::init::SetupSemanticConflict;
+                let path = root.join(".semctx/semantic");
+                let details = match conflict {
+                    SetupSemanticConflict::Linked => json!({"path":path}),
+                    SetupSemanticConflict::NotDirectory => {
+                        json!({"path":path,"expected":"directory"})
+                    }
+                };
+                let code = crate::control_explain_cli::control_error(
+                    "CONFIG_INVALID",
+                    &conflict.to_string(),
+                    Some(&details),
+                    1,
+                );
+                return Some((Value::Null, code));
+            }
             eprintln!("ERROR [STORE_ERROR] native setup stopped during {phase}: {error}");
             (
                 json!({"configPresent":config_present, "indexPresent":index_present, "phase":phase}),
@@ -425,6 +517,135 @@ pub(super) fn run_setup_after_confirmation(
             )
         }
     })
+}
+
+struct SetupText {
+    color: bool,
+}
+
+impl SetupText {
+    #[cfg(unix)]
+    fn new() -> Self {
+        Self {
+            color: crate::index_read::color_enabled(),
+        }
+    }
+
+    fn paint(&self, text: &str, code: u8) -> String {
+        crate::index_read::paint(text, code, self.color)
+    }
+
+    #[cfg(unix)]
+    fn heading(&self, root: &Path) {
+        let heading = format!("semctx setup  {}  {}", self.paint("·", 2), root.display());
+        println!("\n{}", self.paint(&heading, 1));
+    }
+
+    fn success(&self, area: &str, message: &str, dim: bool) {
+        let message = if dim {
+            self.paint(message, 2)
+        } else {
+            message.to_owned()
+        };
+        println!("  {} {area}{message}", self.paint("ok", 32));
+    }
+
+    fn after_scaffold(&self, created: usize, selected: u64) {
+        self.success(
+            "semantic  ",
+            &format!(
+                "{created} file(s) scaffolded {}",
+                self.paint("(.semctx/semantic/, versioned)", 2)
+            ),
+            false,
+        );
+        println!(
+            "  {} index     analyzing {} selected file(s){}…",
+            self.paint("··", 2),
+            self.paint(&selected.to_string(), 1),
+            self.paint(&format!(" (sql:{selected})"), 2)
+        );
+    }
+
+    fn complete(&self, root: &Path, report: &Value) {
+        let count = |field: &str| self.paint(&report[field].to_string(), 1);
+        self.success(
+            "index     ",
+            &format!(
+                "{} nodes, {} edges, {} claims",
+                count("nodes"),
+                count("edges"),
+                count("claims")
+            ),
+            false,
+        );
+        self.success("check     ", "model consistent", false);
+        let coverage = report["indexHealth"]["coverage"]["status"]
+            .as_str()
+            .unwrap_or("insufficient");
+        let ready = report["setupReady"] == true;
+        let (marker, color) = if !ready {
+            ("!!", 31)
+        } else if coverage == "complete" {
+            ("ok", 32)
+        } else {
+            ("!!", 33)
+        };
+        println!(
+            "  {} analysis  {}",
+            self.paint(marker, color),
+            self.paint(coverage, color)
+        );
+        println!("\n  scope     observed TS/Python: 0 selected, 0 excluded, 0 unavailable");
+        println!("{}", self.paint("  Observed selection only; excluded files were not read and this does not establish semantic coverage or task readiness.", 2));
+        if let Some(parallelism) = report.get("parallelism")
+            && let (Some(used), Some(mode)) =
+                (parallelism["used"].as_u64(), parallelism["mode"].as_str())
+        {
+            println!(
+                "{}",
+                self.paint(&format!("TypeScript analysis: {used} worker(s), {mode}"), 2)
+            );
+        }
+        if !ready {
+            eprintln!(
+                "{} setup completed, but analysis is not ready — run 'semctx index-health --json' for the exact gates and reasons.",
+                self.paint("ERROR", 31)
+            );
+            let reasons = report["indexHealth"]["reasonSummary"].as_array();
+            if let Some(reasons) = reasons.filter(|reasons| !reasons.is_empty()) {
+                let reasons = reasons
+                    .iter()
+                    .map(|reason| reason.as_str().unwrap_or("[object Object]"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                println!("{}", self.paint(&format!("  reasons: {reasons}"), 2));
+            }
+            return;
+        }
+        let qualification = if coverage == "complete" {
+            String::new()
+        } else {
+            format!(" (analysis {coverage})")
+        };
+        println!("{} ready{qualification}", self.paint("OK", 32));
+        if coverage != "complete" {
+            eprintln!(
+                "{} setup succeeded, but incomplete analysis cannot justify negative conclusions; run 'semctx index-health --json' for the exact gates and reasons.",
+                self.paint("WARN", 33)
+            );
+        }
+        let base =
+            crate::index_record::default_branch_base(root).unwrap_or_else(|| "<ref>".to_owned());
+        for line in [
+            "Next: open a change and verify it —",
+            "  semctx change open change.my-change --preserves <invariant-ids>",
+            &format!("  # edit code, then:  semctx change verify change.my-change --base {base}"),
+            "Plugin path: MCP semctx_setup { repositoryRoot, confirm: true }",
+        ] {
+            println!("{}", self.paint(line, 2));
+        }
+    }
 }
 
 #[cfg(test)]
@@ -445,6 +666,54 @@ mod tests {
             "create table totals (amount int);\n",
         )?;
         Ok(temporary)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn text_keeps_config_when_semantic_publication_is_refused() -> io::Result<()> {
+        use crate::init::{SetupScaffoldPhase, SetupSemanticConflict};
+        let fixture = fixture()?;
+        let root = fixture.path().canonicalize()?;
+        let plan = FreshSetup::prepare(root.clone()).expect("fresh SQL fixture");
+        let semantic = root.join(".semctx/semantic");
+        let config = root.join(".semctx/config.json");
+        let database = root.join(".semctx/semctx.db");
+        let mut phases = Vec::new();
+        let error = crate::init::publish_setup_scaffold_with_progress(
+            &root,
+            crate::init::SetupScaffold {
+                policy: plan.policy(),
+                templates: &plan.templates,
+                gitignore_before: Some(".semctx/\n"),
+                gitignore_after: None,
+            },
+            || Ok(()),
+            |phase| match phase {
+                SetupScaffoldPhase::Started => {
+                    assert!(!config.exists());
+                    phases.push("started");
+                }
+                SetupScaffoldPhase::Configured => {
+                    assert!(config.is_file());
+                    assert!(!database.exists());
+                    assert!(!semantic.exists());
+                    fs::write(&semantic, "actor file").unwrap();
+                    phases.push("configured");
+                }
+            },
+        )
+        .unwrap_err();
+        assert_eq!(phases, ["started", "configured"]);
+        assert!(matches!(
+            error
+                .get_ref()
+                .and_then(|error| error.downcast_ref::<SetupSemanticConflict>()),
+            Some(SetupSemanticConflict::NotDirectory)
+        ));
+        assert_eq!(fs::read_to_string(config)?, plan.policy());
+        assert_eq!(fs::read_to_string(semantic)?, "actor file");
+        assert!(!database.exists());
+        Ok(())
     }
 
     #[test]
@@ -582,7 +851,7 @@ mod tests {
         let temporary = fixture()?;
         let root = semctx_index_publication::canonical_repository_path(temporary.path())?;
         let plan = FreshSetup::prepare(root.clone()).unwrap();
-        plan.publish_scaffold(|| Ok(()))?;
+        plan.publish_scaffold(|| Ok(()), None)?;
         let workspace = root.join(".semctx");
         assert_eq!(
             fs::read_to_string(workspace.join("config.json"))?,
@@ -604,7 +873,7 @@ mod tests {
             fs::read_to_string(root.join(".gitignore"))?,
             gitignore::compute_gitignore(".semctx/\n").0
         );
-        assert!(plan.publish_scaffold(|| Ok(())).is_err());
+        assert!(plan.publish_scaffold(|| Ok(()), None).is_err());
         assert_eq!(
             fs::read_to_string(workspace.join("config.json"))?,
             plan.policy()
@@ -618,7 +887,7 @@ mod tests {
         let root = semctx_index_publication::canonical_repository_path(temporary.path())?;
         let plan = FreshSetup::prepare(root.clone()).unwrap();
         fs::write(root.join(".gitignore"), "concurrent edit\n")?;
-        assert!(plan.publish_scaffold(|| Ok(())).is_err());
+        assert!(plan.publish_scaffold(|| Ok(()), None).is_err());
         assert!(!root.join(".semctx").exists());
         assert_eq!(
             fs::read_to_string(root.join(".gitignore"))?,

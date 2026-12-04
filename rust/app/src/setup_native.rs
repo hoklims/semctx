@@ -83,8 +83,7 @@ fn parse_options(args: &[OsString]) -> Option<(semctx_cli_args::ParsedArgs<'_>, 
 pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     let (args, root) = parse_options(args)?;
     if !args.flag_bool("json") {
-        if !args.flag_bool("dry-run")
-            || !root.is_absolute()
+        if !root.is_absolute()
             || args.flags().iter().any(|(name, value)| {
                 !matches!(*name, "dry-run" | "root")
                     || (*name == "root" && !matches!(value, semctx_cli_args::FlagValue::Text(_)))
@@ -92,7 +91,13 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
         {
             return None;
         }
-        return render_text_dry_run(&root);
+        if args.flag_bool("dry-run") {
+            return render_text_dry_run(&root);
+        }
+        #[cfg(all(unix, feature = "native-only"))]
+        return write::run_fresh_text(root);
+        #[cfg(not(all(unix, feature = "native-only")))]
+        return None;
     }
     let (report, code) = plan_or_write(&args, root)?;
     println!("{report:#}");

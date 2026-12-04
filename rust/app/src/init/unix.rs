@@ -22,6 +22,52 @@ pub(crate) fn publish_setup_scaffold(
     scaffold: super::SetupScaffold<'_>,
     validate_publication: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<()> {
+    publish_setup_scaffold_inner(root, scaffold, validate_publication, None)
+}
+
+#[cfg(feature = "native-only")]
+pub(crate) enum SetupScaffoldPhase {
+    Started,
+    Configured,
+}
+
+#[cfg(feature = "native-only")]
+#[derive(Debug)]
+pub(crate) enum SetupSemanticConflict {
+    Linked,
+    NotDirectory,
+}
+
+#[cfg(feature = "native-only")]
+impl std::fmt::Display for SetupSemanticConflict {
+    fn fmt(&self, output: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        output.write_str(match self {
+            Self::Linked => "semantic model symlinks are unsupported",
+            Self::NotDirectory => "semantic model entry must be a directory",
+        })
+    }
+}
+
+#[cfg(feature = "native-only")]
+impl Error for SetupSemanticConflict {}
+
+#[cfg(feature = "native-only")]
+pub(crate) fn publish_setup_scaffold_with_progress(
+    root: &Path,
+    scaffold: super::SetupScaffold<'_>,
+    validate_publication: impl FnOnce() -> io::Result<()>,
+    mut progress: impl FnMut(SetupScaffoldPhase),
+) -> io::Result<()> {
+    publish_setup_scaffold_inner(root, scaffold, validate_publication, Some(&mut progress))
+}
+
+#[cfg(feature = "native-only")]
+fn publish_setup_scaffold_inner(
+    root: &Path,
+    scaffold: super::SetupScaffold<'_>,
+    validate_publication: impl FnOnce() -> io::Result<()>,
+    progress: Option<&mut dyn FnMut(SetupScaffoldPhase)>,
+) -> io::Result<()> {
     let directory = open(root, DIRECTORY, Mode::empty())?;
     let repository_root = root.canonicalize()?;
     if !ordinary_git_root(&repository_root, &directory)
@@ -34,15 +80,41 @@ pub(crate) fn publish_setup_scaffold(
     }
     validate_publication()?;
     let folder_mode = Mode::from_bits_truncate(0o777);
+    let text_order = progress.is_some();
+    let mut progress = progress;
+    if let Some(notify) = progress.as_deref_mut() {
+        notify(SetupScaffoldPhase::Started);
+    }
     mkdirat(&directory, ".semctx", folder_mode)?;
     let workspace = openat(&directory, ".semctx", DIRECTORY, Mode::empty())?;
-    for folder in ["context-packs", "semantic", "working"] {
-        mkdirat(&workspace, folder, folder_mode)?;
+    mkdirat(&workspace, "context-packs", folder_mode)?;
+    let write_config = || {
+        write_file(&workspace, "config.json", false, |file| {
+            file.write_all(scaffold.policy.as_bytes())
+        })
+    };
+    if let Some(notify) = progress {
+        write_config()?;
+        notify(SetupScaffoldPhase::Configured);
+        let occupied = match entry_type(&workspace, "semantic")? {
+            Some(FileType::Symlink) => Some(SetupSemanticConflict::Linked),
+            Some(kind) if kind != FileType::Directory => Some(SetupSemanticConflict::NotDirectory),
+            _ => None,
+        };
+        if let Some(error) = occupied {
+            return Err(io::Error::other(error));
+        }
     }
-    write_file(&workspace, "config.json", false, |file| {
-        file.write_all(scaffold.policy.as_bytes())
-    })?;
-    publish_semantic_templates(&workspace, scaffold.templates)?;
+    mkdirat(&workspace, "semantic", folder_mode)?;
+    if text_order {
+        let semantic = open_semantic_changes(&workspace)?;
+        mkdirat(&workspace, "working", folder_mode)?;
+        write_semantic_templates(&semantic, scaffold.templates)?;
+    } else {
+        mkdirat(&workspace, "working", folder_mode)?;
+        write_config()?;
+        publish_semantic_templates(&workspace, scaffold.templates)?;
+    }
     if !same_gitignore(&directory, scaffold.gitignore_before)? {
         return Err(io::Error::other(".gitignore changed during setup"));
     }
@@ -62,10 +134,20 @@ fn publish_semantic_templates(
     workspace: &OwnedFd,
     templates: &[(String, String)],
 ) -> io::Result<()> {
+    write_semantic_templates(&open_semantic_changes(workspace)?, templates)
+}
+
+#[cfg(feature = "native-only")]
+fn open_semantic_changes(workspace: &OwnedFd) -> io::Result<OwnedFd> {
     let semantic = openat(workspace, "semantic", DIRECTORY, Mode::empty())?;
     mkdirat(&semantic, "changes", Mode::from_bits_truncate(0o777))?;
+    Ok(semantic)
+}
+
+#[cfg(feature = "native-only")]
+fn write_semantic_templates(semantic: &OwnedFd, templates: &[(String, String)]) -> io::Result<()> {
     for (name, contents) in templates {
-        write_file(&semantic, name, false, |file| {
+        write_file(semantic, name, false, |file| {
             file.write_all(contents.as_bytes())
         })?;
     }
