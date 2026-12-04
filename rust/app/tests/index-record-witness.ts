@@ -273,6 +273,36 @@ for (const initialized of markdownOnly ? [] : sqlFirstOnly || windowsVerifyOutpu
         assert.deepEqual(readdirSync(reportDirectory), []);
       }
 
+      const incumbent = join(reportDirectory, "existing report.json");
+      const sibling = join(reportDirectory, "unrelated sibling.txt");
+      const reportBefore = Buffer.from([0x00, 0x41, 0xff]);
+      writeFileSync(sibling, reportBefore, { mode: 0o600 });
+      const siblingBefore = fixtureFiles(reportDirectory);
+      const oldMask = process.umask(0o027);
+      try {
+        const replace = (command: string[]) => {
+          writeFileSync(incumbent, reportBefore, { flag: "wx", mode: 0o600 });
+          const previous = statSync(incumbent, { bigint: true });
+          const run = launchVerify(command, incumbent, []);
+          assert.equal(run.exitCode, 0, run.stderr.toString());
+          const current = statSync(incumbent, { bigint: true });
+          assert.notEqual(current.ino, previous.ino);
+          assert.equal(current.mode & 0o777n, 0o640n);
+          assert.deepEqual(readFileSync(incumbent), run.stdout);
+          assert.deepEqual(fixtureFiles(root), before);
+          rmSync(incumbent);
+          assert.deepEqual(fixtureFiles(reportDirectory), siblingBefore);
+          return run;
+        };
+        const bun = replace([process.execPath, originalCli]);
+        const rust = replace([binary]);
+        assert.deepEqual(rust.stdout, bun.stdout);
+        assert.deepEqual(rust.stderr, bun.stderr);
+      } finally {
+        process.umask(oldMask);
+        rmSync(sibling);
+      }
+
       const target = join(reportDirectory, "git-controlled.json");
       const alias = join(reportDirectory, "dangling-config");
       const guard = (destination: string, diagnostic = /verification report would change a Git input/u, exit = 1) => {

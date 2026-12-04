@@ -64,7 +64,7 @@ pub(crate) use platform::OutputParent;
 pub(crate) use platform::{OutputIdentity, hold_published};
 
 #[cfg(all(unix, feature = "native-only"))]
-pub(crate) use platform::publish_fresh_observed;
+pub(crate) use platform::{ReportIncumbent, publish_observed};
 
 #[cfg(all(unix, feature = "native-only"))]
 #[derive(Debug)]
@@ -79,6 +79,8 @@ mod platform {
     use rustix::fd::OwnedFd;
     use rustix::fs::{AtFlags, FileType, Mode, OFlags, open, openat, renameat, statat, unlinkat};
     use rustix::io::Errno;
+    #[cfg(feature = "native-only")]
+    use std::os::fd::AsFd;
     use std::{ffi::OsStr, fs::File, io, io::Write};
 
     const DIRECTORY: OFlags = OFlags::RDONLY
@@ -138,16 +140,60 @@ mod platform {
     }
 
     #[cfg(feature = "native-only")]
-    pub(crate) fn publish_fresh_observed(
+    pub(crate) struct ReportIncumbent {
+        input: crate::anchored_local_read::RetainedInput,
+        observed: rustix::fs::Stat,
+    }
+
+    #[cfg(feature = "native-only")]
+    impl ReportIncumbent {
+        pub(crate) fn capture(
+            directory: &OwnedFd,
+            name: &OsStr,
+            observed: rustix::fs::Stat,
+        ) -> io::Result<Self> {
+            let input = crate::anchored_local_read::RetainedInput::open(directory.as_fd(), name)?;
+            if !same_incumbent(&observed, &rustix::fs::fstat(input.opened_file())?) {
+                return Err(destination_changed());
+            }
+            Ok(Self { input, observed })
+        }
+
+        fn matches(&self, directory: &OwnedFd, name: &OsStr) -> bool {
+            use crate::anchored_local_read::RetainedInput;
+            RetainedInput::open(directory.as_fd(), name)
+                .and_then(|current| self.input.matches(current))
+                .unwrap_or(false)
+                && rustix::fs::fstat(self.input.opened_file())
+                    .is_ok_and(|held| same_incumbent(&self.observed, &held))
+        }
+    }
+
+    #[cfg(feature = "native-only")]
+    fn same_incumbent(before: &rustix::fs::Stat, current: &rustix::fs::Stat) -> bool {
+        before.st_mode == current.st_mode
+            && before.st_nlink == current.st_nlink
+            && crate::anchored_local_read::same_snapshot(before, current)
+    }
+
+    #[cfg(feature = "native-only")]
+    fn destination_changed() -> io::Error {
+        io::Error::other("report destination changed before publication")
+    }
+
+    #[cfg(feature = "native-only")]
+    pub(crate) fn publish_observed(
         directory: &OwnedFd,
         target: &Path,
         contents: &[u8],
+        incumbent: Option<&ReportIncumbent>,
         revalidate: impl FnOnce() -> io::Result<()>,
     ) -> Result<(), super::ObservedPublicationError> {
-        publish_fresh_with_cleanup(
+        publish_with_cleanup(
             directory,
             target,
             contents,
+            incumbent,
             revalidate,
             cleanup_observed_stage,
         )
@@ -173,10 +219,11 @@ mod platform {
     }
 
     #[cfg(feature = "native-only")]
-    fn publish_fresh_with_cleanup(
+    fn publish_with_cleanup(
         directory: &OwnedFd,
         target: &Path,
         contents: &[u8],
+        incumbent: Option<&ReportIncumbent>,
         revalidate: impl FnOnce() -> io::Result<()>,
         cleanup: impl FnOnce(&OwnedFd, &str, &rustix::fs::Stat) -> io::Result<()>,
     ) -> Result<(), super::ObservedPublicationError> {
@@ -202,12 +249,13 @@ mod platform {
             stage.write_all(contents)?;
             let staged = fstat(&stage)?;
             revalidate()?;
+            let matches_incumbent = incumbent.is_some_and(|prior| prior.matches(directory, name));
             let current_stage = statat(directory, temporary.as_str(), AtFlags::SYMLINK_NOFOLLOW)?;
             if !same_snapshot(&staged, &current_stage) {
                 return Err(io::Error::other("staged report changed before publication").into());
             }
             match statat(directory, name, AtFlags::SYMLINK_NOFOLLOW) {
-                Err(Errno::NOENT) => linkat(
+                Err(Errno::NOENT) if incumbent.is_none() => linkat(
                     directory,
                     temporary.as_str(),
                     directory,
@@ -217,11 +265,14 @@ mod platform {
                 Ok(current) if FileType::from_raw_mode(current.st_mode) == FileType::Symlink => {
                     return Err(OutputError::Linked(target.to_owned()));
                 }
-                _ => {
-                    return Err(
-                        io::Error::other("report destination changed before publication").into(),
-                    );
+                Ok(current)
+                    if matches_incumbent
+                        && incumbent
+                            .is_some_and(|prior| same_incumbent(&prior.observed, &current)) =>
+                {
+                    renameat(directory, temporary.as_str(), directory, name)?;
                 }
+                _ => return Err(destination_changed().into()),
             }
             Ok(())
         })();
@@ -242,10 +293,11 @@ mod platform {
         let temp = tempfile::tempdir()?;
         let target = temp.path().join("report.json");
         let directory = open(temp.path(), DIRECTORY | OFlags::NOFOLLOW, Mode::empty())?;
-        let result = publish_fresh_with_cleanup(
+        let result = publish_with_cleanup(
             &directory,
             &target,
             b"report",
+            None,
             || Ok(()),
             |_, _, _| {
                 assert_eq!(std::fs::read(&target)?, b"report");
@@ -258,6 +310,31 @@ mod platform {
         );
         assert_eq!(std::fs::read(target)?, b"report");
         assert_eq!(std::fs::read_dir(temp.path())?.count(), 2);
+        Ok(())
+    }
+
+    #[cfg(all(test, feature = "native-only"))]
+    #[test]
+    fn refuses_changed_report_incumbent_after_staging() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let target = temp.path().join("report.json");
+        let competitor = temp.path().join("foreign.json");
+        std::fs::write(&target, b"old report")?;
+        std::fs::write(&competitor, b"foreign report")?;
+        let directory = open(temp.path(), DIRECTORY | OFlags::NOFOLLOW, Mode::empty())?;
+        let name = target.file_name().unwrap();
+        let observed = statat(&directory, name, AtFlags::SYMLINK_NOFOLLOW)?;
+        let incumbent = ReportIncumbent::capture(&directory, name, observed)?;
+        let refused =
+            publish_observed(&directory, &target, b"our report", Some(&incumbent), || {
+                std::fs::rename(competitor, &target)
+            });
+        assert!(
+            matches!(refused, Err(super::ObservedPublicationError::BeforePublication(OutputError::Io(error)))
+            if error.to_string() == "report destination changed before publication")
+        );
+        assert_eq!(std::fs::read(&target)?, b"foreign report");
+        assert_eq!(std::fs::read_dir(temp.path())?.count(), 1);
         Ok(())
     }
 

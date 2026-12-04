@@ -63,6 +63,7 @@ pub(super) struct Destination {
     parent: Directory,
     path: PathBuf,
     linked: Option<Stat>,
+    incumbent: Option<report_output::ReportIncumbent>,
     database: Database,
 }
 
@@ -87,13 +88,20 @@ impl Destination {
                 return None;
             }
         }
-        let linked = match statat(
-            parent.descriptor(),
-            path.file_name()?,
-            AtFlags::SYMLINK_NOFOLLOW,
-        ) {
-            Ok(stat) if FileType::from_raw_mode(stat.st_mode) == FileType::Symlink => Some(stat),
-            Err(Errno::NOENT) => None,
+        let name = path.file_name()?;
+        let (linked, incumbent) = match statat(parent.descriptor(), name, AtFlags::SYMLINK_NOFOLLOW)
+        {
+            Ok(stat) if FileType::from_raw_mode(stat.st_mode) == FileType::Symlink => {
+                (Some(stat), None)
+            }
+            Ok(stat) if FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile => (
+                None,
+                Some(
+                    report_output::ReportIncumbent::capture(parent.descriptor(), name, stat)
+                        .ok()?,
+                ),
+            ),
+            Err(Errno::NOENT) => (None, None),
             _ => return None,
         };
         let workspace = openat(
@@ -114,6 +122,7 @@ impl Destination {
             parent,
             path,
             linked,
+            incumbent,
             database,
         })
     }
@@ -206,10 +215,11 @@ impl Destination {
             });
         }
         let bytes = format!("{report}\n");
-        match report_output::publish_fresh_observed(
+        match report_output::publish_observed(
             self.parent.descriptor(),
             &self.path,
             bytes.as_bytes(),
+            self.incumbent.as_ref(),
             || {
                 self.require_external_to_git()?;
                 let matches = additional_git_check(&self.root.path)
@@ -525,10 +535,11 @@ mod tests {
             let destination = Destination::observe(&root, &target).unwrap();
             let replaced = if replace_root { &root } else { &parent };
             let old = replaced.with_extension("before");
-            let output = report_output::publish_fresh_observed(
+            let output = report_output::publish_observed(
                 destination.parent.descriptor(),
                 &target,
                 b"report",
+                None,
                 || {
                     fs::rename(replaced, &old).unwrap();
                     fs::create_dir(replaced).unwrap();
@@ -585,10 +596,11 @@ mod tests {
             "candidates":[{"relPath":"schema.sql","language":"sql","selectionDecision":"selected","reason":"SELECTED"}],
         });
         assert!(local_sql_inputs_match(&root, &retained));
-        let result = report_output::publish_fresh_observed(
+        let result = report_output::publish_observed(
             destination.parent.descriptor(),
             &target,
             b"report",
+            None,
             || {
                 fs::write(root.join("next.sql"), "CREATE TABLE item (id integer);\n").unwrap();
                 if local_sql_inputs_match(&root, &retained) {
@@ -610,10 +622,11 @@ mod tests {
         let (_temporary, root, parent) = fixture();
         let target = parent.join("report.json");
         let destination = Destination::observe(&root, &target).unwrap();
-        let output = report_output::publish_fresh_observed(
+        let output = report_output::publish_observed(
             destination.parent.descriptor(),
             &target,
             b"report",
+            None,
             || {
                 fs::write(&target, b"concurrent report").unwrap();
                 Ok(())
