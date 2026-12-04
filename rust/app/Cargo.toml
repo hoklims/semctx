@@ -38,13 +38,13 @@ sha2 = "=0.10.9"
 time = { version = "=0.3.47", features = ["formatting", "macros"] }
 
 [target.'cfg(any(unix, windows))'.dependencies]
+getrandom = "=0.4.3"
 semctx-python-extract = { path = "../python-extract", optional = true, features = ["pinned-lezer"] }
 
 semctx-observed-diff = { path = "../observed-diff", optional = true }
 
 [target.'cfg(unix)'.dependencies]
 semctx-rust-markdown-observe = { path = "../rust-extract/sealed-reader", optional = true, features = ["sealed-first-index"] }
-getrandom = "=0.4.3"
 rustix = { version = "=1.1.6", features = ["fs"] }
 tempfile = "=3.27.0"
 
@@ -97,6 +97,7 @@ unix-change-update-proof = ["native-only"]
 unix-mcp-change-update-proof = ["unix-change-update-proof"]
 windows-mcp-change-update-proof = ["native-only"]
 unix-mcp-target-propose-proof = ["native-only", "dep:serde"]
+windows-mcp-target-propose-proof = ["native-only", "dep:serde"]
 unix-mcp-deletion-authorization-proof = ["native-only"]
 unix-mcp-step-authorization-proof = ["unix-mcp-transition-authorization-proof"]
 unix-mcp-transition-authorization-proof = ["native-only"]

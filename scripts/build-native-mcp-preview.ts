@@ -29,17 +29,21 @@ const authorizationPreview = nativeMcp && finalOption === "--authorization-verif
 const productProducer = nativeMcp && finalOption === gnu217ProductPreviewFlag ? gnu217ProductPreviewFlag : undefined;
 const productPreview = (nativeMcp && finalOption === "--product-preview") || productProducer !== undefined;
 const windowsSqlV2Preview = nativeMcp && finalOption === "--windows-sql-v2-first-record-preview";
-const targetArgs = windowsSqlV2Preview || pinnedPython || reconcilePreview || continuationPreview || changeOpenPreview || authorizationPreview || productPreview ? extra.slice(0, -1) : extra;
+const windowsTargetProposePreview = nativeMcp && finalOption === "--windows-target-propose-preview";
+const targetArgs = windowsTargetProposePreview || windowsSqlV2Preview || pinnedPython || reconcilePreview || continuationPreview || changeOpenPreview || authorizationPreview || productPreview ? extra.slice(0, -1) : extra;
 const target = nativeMcp && targetArgs.length === 2 && targetArgs[0] === "--target" ? targetArgs[1] : undefined;
 const nativeTarget = /^(?:x86_64|aarch64)(?:-apple-darwin|-pc-windows-msvc|-unknown-linux-gnu)$/;
 if (!requestedOutput || (targetArgs.length > 0 && !nativeTarget.test(target ?? ""))) {
-  throw new Error("usage: bun scripts/build-native-mcp-preview.ts [--hybrid-cli | --native-cli | --native] <new-directory> [--target rust-triple with --native] [--python-index-preview | --python-index-first-record-preview | --python-index-workspace-first-probe | --python-workspace-unflagged-preview | --reconcile-diff-preview | --continuation-preview | --change-open-preview | --authorization-verifier-preview | --product-preview | --gnu217-product-preview | --windows-sql-v2-first-record-preview with --native]");
+  throw new Error("usage: bun scripts/build-native-mcp-preview.ts [--hybrid-cli | --native-cli | --native] <new-directory> [--target rust-triple with --native] [--python-index-preview | --python-index-first-record-preview | --python-index-workspace-first-probe | --python-workspace-unflagged-preview | --reconcile-diff-preview | --continuation-preview | --change-open-preview | --authorization-verifier-preview | --product-preview | --gnu217-product-preview | --windows-sql-v2-first-record-preview | --windows-target-propose-preview with --native]");
 }
 const windowsBuild = process.platform === "win32" || target?.endsWith("-windows-msvc");
 const windowsX64 = target === "x86_64-pc-windows-msvc"
   || (target === undefined && process.platform === "win32" && process.arch === "x64");
 if (windowsSqlV2Preview && !(process.platform === "win32" && process.arch === "x64" && windowsX64)) {
   throw new Error("WINDOWS_SQL_V2_FIRST_RECORD_PREVIEW_UNSUPPORTED_PLATFORM");
+}
+if (windowsTargetProposePreview && !(process.platform === "win32" && process.arch === "x64" && windowsX64)) {
+  throw new Error("WINDOWS_TARGET_PROPOSE_PREVIEW_UNSUPPORTED_PLATFORM");
 }
 if (continuationPreview && windowsBuild && !windowsX64) {
   throw new Error("CONTINUATION_PREVIEW_UNSUPPORTED_PLATFORM");
@@ -75,6 +79,7 @@ const nativeFeatures = [
   "native-only", windowsX64 && !productPreview ? "windows-support-preview" : undefined, feature,
   ...(authorizationPreview ? authorizationPreviewFeatures : []),
   windowsSqlV2Preview ? "sql-v2-windows-ordinary-first-record-preview" : undefined,
+  windowsTargetProposePreview ? "windows-mcp-target-propose-proof" : undefined,
 ]
   .filter(Boolean).join(",");
 const cargoFeatures = native ? ["--features", nativeFeatures] : hybridCli ? ["--features", "packaged-fallback"] : [];

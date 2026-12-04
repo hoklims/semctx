@@ -3,12 +3,13 @@ import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import assert from "node:assert/strict";
 import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { indexRepository, loadControlState, proposeTargetArchitecture } from "@semantic-context/app-services";
 import { serializeControlReport } from "@semantic-context/control-model";
 import { initWorkspace } from "@semantic-context/repository-store";
 
 const [era, scenario] = process.argv.slice(2);
+const windows = process.platform === "win32";
 const fixed = process.env.SEMCTX_TARGET_FIXTURE;
 if (fixed !== undefined) mkdirSync(fixed);
 const scratch = realpathSync.native(fixed ?? mkdtempSync(join(tmpdir(), "semctx-target-proposal-")));
@@ -116,16 +117,18 @@ try {
     if (candidate !== undefined) {
       const gitExecutable = Bun.which("git");
       assert.ok(gitExecutable);
-      const gitOnly = join(scratch, "git-only");
-      mkdirSync(gitOnly);
-      symlinkSync(realpathSync.native(gitExecutable), join(gitOnly, "git"));
+      const gitOnly = windows ? dirname(realpathSync.native(gitExecutable)) : join(scratch, "git-only");
+      if (!windows) {
+        mkdirSync(gitOnly);
+        symlinkSync(realpathSync.native(gitExecutable), join(gitOnly, "git"));
+      }
       assert.equal(Bun.which("bun", { PATH: gitOnly }), null);
       env.PATH = gitOnly;
     }
     await client.connect(new StdioClientTransport({
       command: candidate ?? process.execPath,
       args: candidate === undefined ? [join(import.meta.dir, "../src/index.ts")]
-        : basename(candidate) === "semctx-mcp" ? [] : ["--semctx-mcp-native-preview"],
+        : basename(candidate) === (windows ? "semctx-mcp.exe" : "semctx-mcp") ? [] : ["--semctx-mcp-native-preview"],
       cwd: root, stderr: "pipe", env,
     }));
     const response = await client.callTool({ name: "semctx_control_target_propose",
@@ -174,7 +177,7 @@ try {
       assert.deepEqual(new Map([...after].filter(([path]) => before.has(path))), before);
       assert.equal(status, "");
       assert.deepEqual(addedGitEntries, [`!! ${artifactPath}`]);
-      const modes = additions.map((path) => lstatSync(join(root, path)).mode & 0o777);
+      const modes = windows ? undefined : additions.map((path) => lstatSync(join(root, path)).mode & 0o777);
       console.log(serializeControlReport({ response, descriptor, freshness, status, addedGitEntries, additions, modes, artifactBytes: after.get(artifactPath) }));
     }
   } finally { await client.close(); }

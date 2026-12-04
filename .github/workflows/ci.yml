@@ -1652,6 +1652,27 @@ jobs:
           SEMCTX_NATIVE_CHANGE_UPDATE="$native" SEMCTX_NATIVE_CHANGE_CLOSE="$native" \
             bun test --test-name-pattern '^native change ' packages/mcp-server/test/mcp-semantic-publication-cancel.test.ts
 
+      - name: Compare the installed Windows first MCP target proposal with Bun
+        if: ${{ !cancelled() && matrix.preview == 'support-report' }}
+        run: |
+          set -euo pipefail
+          test "$RUNNER_OS/$RUNNER_ARCH" = Windows/X64
+          test "$(bun --version)" = 1.4.3
+          rustc -Vv | grep -Fx 'host: x86_64-pc-windows-msvc'
+          proof="$(mktemp -d "$RUNNER_TEMP/semctx-windows-target-propose.XXXXXX")"
+          preview="$proof/package"
+          consumer="$proof/consumer"
+          target="$RUNNER_TEMP/semctx-windows-support-proof"
+          cargo test --locked --manifest-path rust/app/Cargo.toml --features windows-support-preview,windows-mcp-target-propose-proof --target-dir "$target" --target x86_64-pc-windows-msvc --bin semctx windows_first_target_tree_
+          bun scripts/build-native-preview-package.ts "$(cygpath -aw "$preview")" --windows-target-propose-preview
+          mkdir "$consumer"
+          npm pack --offline --ignore-scripts --json --pack-destination "$consumer" "$preview" > "$consumer/npm-pack.json"
+          bun scripts/prepare-preview-consumer.ts native "$(cygpath -aw "$preview")" "$(cygpath -aw "$consumer")"
+          (cd "$consumer" && npm ci --offline --ignore-scripts --no-audit --no-fund)
+          alias="$consumer/node_modules/semctx-native-preview-win32-x64/semctx-mcp.exe"
+          cmp "$preview/semctx-mcp.exe" "$alias"
+          bun scripts/check-installed-mcp-parity.ts "$(cygpath -aw "$alias")" --windows-target-propose
+
       - name: Compare the private Windows SQL v1 external verification report with Bun
         if: ${{ !cancelled() && matrix.preview == 'support-report' }}
         run: |

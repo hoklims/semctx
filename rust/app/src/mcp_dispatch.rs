@@ -66,9 +66,16 @@ pub(crate) mod control_impact;
 pub(crate) mod control_plan;
 pub(crate) mod control_trace;
 pub(crate) mod control_traversal;
-#[cfg(all(
-    any(target_os = "linux", target_os = "macos"),
-    feature = "unix-mcp-target-propose-proof"
+#[cfg(any(
+    all(
+        any(target_os = "linux", target_os = "macos"),
+        feature = "unix-mcp-target-propose-proof"
+    ),
+    all(
+        windows,
+        target_arch = "x86_64",
+        feature = "windows-mcp-target-propose-proof"
+    )
 ))]
 mod target_propose;
 
@@ -149,9 +156,16 @@ fn serve_stdio() -> io::Result<()> {
         ))?);
         catalogue
     };
-    #[cfg(all(
-        any(target_os = "linux", target_os = "macos"),
-        feature = "unix-mcp-target-propose-proof"
+    #[cfg(any(
+        all(
+            any(target_os = "linux", target_os = "macos"),
+            feature = "unix-mcp-target-propose-proof"
+        ),
+        all(
+            windows,
+            target_arch = "x86_64",
+            feature = "windows-mcp-target-propose-proof"
+        )
     ))]
     let catalogue = {
         let mut catalogue = catalogue;
@@ -276,9 +290,16 @@ fn serve_stdio() -> io::Result<()> {
                 return Some(authorization_verifier::call(&arguments));
             }
 
-            #[cfg(all(
-                any(target_os = "linux", target_os = "macos"),
-                feature = "unix-mcp-target-propose-proof"
+            #[cfg(any(
+                all(
+                    any(target_os = "linux", target_os = "macos"),
+                    feature = "unix-mcp-target-propose-proof"
+                ),
+                all(
+                    windows,
+                    target_arch = "x86_64",
+                    feature = "windows-mcp-target-propose-proof"
+                )
             ))]
             if name == "semctx_control_target_propose" {
                 return Some(target_propose::call(

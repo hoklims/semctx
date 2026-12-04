@@ -568,6 +568,7 @@ fn read_bounded_with_drive_query(
         target_arch = "x86_64",
         any(
             feature = "windows-change-close-verification-proof",
+            feature = "windows-mcp-target-propose-proof",
             feature = "windows-rust-ordinary-first-record-preview",
             feature = "windows-sql-verify-output-preview",
             feature = "legacy-typescript-windows-ordinary-first-record-preview"
@@ -588,6 +589,7 @@ pub(crate) struct HeldRegular {
         target_arch = "x86_64",
         any(
             feature = "windows-change-close-verification-proof",
+            feature = "windows-mcp-target-propose-proof",
             feature = "windows-rust-ordinary-first-record-preview",
             feature = "windows-sql-verify-output-preview",
             feature = "legacy-typescript-windows-ordinary-first-record-preview"
@@ -967,7 +969,10 @@ mod resume_readiness;
     feature = "windows-resume-v2-read-proof",
     all(
         target_arch = "x86_64",
-        feature = "windows-change-close-verification-proof"
+        any(
+            feature = "windows-change-close-verification-proof",
+            feature = "windows-mcp-target-propose-proof"
+        )
     ),
     all(test, feature = "windows-handoff-explain-preview")
 ))]

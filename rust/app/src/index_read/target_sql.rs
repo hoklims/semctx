@@ -1,16 +1,29 @@
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+pub(crate) use windows::TargetSqlObservation;
+
+#[cfg(unix)]
 use std::os::fd::OwnedFd;
+#[cfg(unix)]
 use std::path::Path;
 
+#[cfg(unix)]
 use rustix::fs::{AtFlags, FileType, Mode, OFlags, Stat, fstat, openat, statat};
+#[cfg(unix)]
 use semctx_index_publication::TargetSemanticRead;
+#[cfg(unix)]
 use serde_json::Value;
 
+#[cfg(unix)]
 use super::{
     Failure, assess_checkpointed_index, check_baseline, observe_empty_model, optional_baseline,
     prepare_observed_sql, read_index, status_report, tool_version,
 };
+#[cfg(unix)]
 use crate::anchored_local_read::{open_nofollow_directory_chain, same_node, same_snapshot};
 
+#[cfg(unix)]
 pub(crate) struct TargetSqlObservation {
     pub(crate) status: Value,
     git: (Value, Vec<u8>),
@@ -20,6 +33,7 @@ pub(crate) struct TargetSqlObservation {
     database: Database,
 }
 
+#[cfg(unix)]
 impl TargetSqlObservation {
     pub(crate) fn read(root: &Path) -> Result<Self, Failure> {
         let version = tool_version().ok_or("missing tool version")?;
@@ -64,12 +78,14 @@ impl TargetSqlObservation {
     }
 }
 
+#[cfg(unix)]
 struct Database {
     chain: Vec<OwnedFd>,
     descriptor: OwnedFd,
     status: Stat,
 }
 
+#[cfg(unix)]
 impl Database {
     fn capture(root: &Path) -> Result<Self, Failure> {
         let chain = open_nofollow_directory_chain(&root.join(".semctx"))?;

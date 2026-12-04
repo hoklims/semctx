@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 
 const [binaryPath, mode, ...extra] = process.argv.slice(2);
 
@@ -52,6 +52,9 @@ const targetWitnesses = [
       "malformed-unknown", "malformed-relation", "malformed-unsafe-revision"], []],
   ["target-proposal-cancellation", "TARGET", "TARGET", ["before", "after"], []],
 ] as const;
+const windowsTargetWitnesses = [
+  ["target-proposal-native", "TARGET", "TARGET", ["zero-elements", "one-element", "invalid-id", "stale"], []],
+] as const;
 const changeOpenWitnesses = [
   ["change-open", "CHANGE_OPEN", "CHANGE_OPEN", ["active", "draft", "invalid", "cancelled"], []],
 ] as const;
@@ -70,13 +73,18 @@ const modes = {
   "--product-change-open": { witnesses: productChangeOpenWitnesses, envPrefix: "SEMCTX_", subject: "Native product MCP change open" },
   "--change-open": { witnesses: changeOpenWitnesses, envPrefix: "SEMCTX_", subject: "Native MCP change open" },
   "--target-propose": { witnesses: targetWitnesses, envPrefix: "SEMCTX_", subject: "Native MCP target proposals" },
+  "--windows-target-propose": { witnesses: windowsTargetWitnesses, envPrefix: "SEMCTX_", subject: "Installed Windows MCP first target proposal" },
 };
 const selected = mode ?? "installed";
 assert.ok(binaryPath && extra.length === 0 && (mode === undefined || mode.startsWith("--"))
   && Object.hasOwn(modes, selected),
-"Pass the semctx binary path, optionally with --handoff-explain, --reconcile-diff, --resume-v2, --change-open, --continuation-change-open, --product-change-open or --target-propose");
-assert.ok(mode === undefined || mode === "--handoff-explain" || process.platform !== "win32",
-  "Only the handoff explanation preview is supported by this Windows parity runner");
+"Pass the semctx binary path, optionally with --handoff-explain, --reconcile-diff, --resume-v2, --change-open, --continuation-change-open, --product-change-open, --target-propose or --windows-target-propose");
+assert.ok(mode === undefined || mode === "--handoff-explain" || mode === "--windows-target-propose" || process.platform !== "win32",
+  "This MCP parity mode is unsupported on Windows");
+if (mode === "--windows-target-propose") {
+  assert.equal(`${process.platform}/${process.arch}`, "win32/x64");
+  assert.equal(basename(realpathSync.native(binaryPath)).toLowerCase(), "semctx-mcp.exe");
+}
 assert.equal(Bun.version, "1.4.3");
 const binary = realpathSync.native(binaryPath);
 const git = Bun.which("git");

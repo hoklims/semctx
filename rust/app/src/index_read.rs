@@ -1,6 +1,13 @@
-#[cfg(all(
-    any(target_os = "linux", target_os = "macos"),
-    feature = "unix-mcp-target-propose-proof"
+#[cfg(any(
+    all(
+        any(target_os = "linux", target_os = "macos"),
+        feature = "unix-mcp-target-propose-proof"
+    ),
+    all(
+        windows,
+        target_arch = "x86_64",
+        feature = "windows-mcp-target-propose-proof"
+    )
 ))]
 pub(crate) mod target_sql;
 

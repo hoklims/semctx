@@ -1,4 +1,8 @@
 mod model;
+#[cfg(unix)]
+mod store;
+#[cfg(windows)]
+#[path = "target_propose/windows_store.rs"]
 mod store;
 
 use std::io;
@@ -36,6 +40,10 @@ pub(super) fn call(
         Ok(root) => root,
         Err(error) => return root_error(error),
     };
+    #[cfg(windows)]
+    if Path::new(requested_root) != root || !crate::readiness::ordinary_path(root) {
+        return error_result("UNSUPPORTED", "Operation is unsupported");
+    }
     match propose(root, command, cancellation) {
         Ok(result) => result,
         Err(Failure::ControlInputsUnsafe) => {
