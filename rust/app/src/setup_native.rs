@@ -94,9 +94,9 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
         if args.flag_bool("dry-run") {
             return render_text_dry_run(&root);
         }
-        #[cfg(all(unix, feature = "native-only"))]
+        #[cfg(all(any(unix, windows), feature = "native-only"))]
         return write::run_fresh_text(root);
-        #[cfg(not(all(unix, feature = "native-only")))]
+        #[cfg(not(all(any(unix, windows), feature = "native-only")))]
         return None;
     }
     let (report, code) = plan_or_write(&args, root)?;

@@ -39,10 +39,34 @@ pub(crate) struct SetupScaffold<'a> {
 #[cfg(feature = "native-only")]
 pub(crate) use platform::publish_setup_scaffold;
 
-#[cfg(all(unix, feature = "native-only"))]
-pub(crate) use platform::{
-    SetupScaffoldPhase, SetupSemanticConflict, publish_setup_scaffold_with_progress,
-};
+#[cfg(feature = "native-only")]
+pub(crate) use platform::publish_setup_scaffold_with_progress;
+
+#[cfg(feature = "native-only")]
+pub(crate) enum SetupScaffoldPhase {
+    Started,
+    Configured,
+}
+
+#[cfg(feature = "native-only")]
+#[derive(Debug)]
+pub(crate) enum SetupSemanticConflict {
+    Linked,
+    NotDirectory,
+}
+
+#[cfg(feature = "native-only")]
+impl std::fmt::Display for SetupSemanticConflict {
+    fn fmt(&self, output: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        output.write_str(match self {
+            Self::Linked => "semantic model symlinks are unsupported",
+            Self::NotDirectory => "semantic model entry must be a directory",
+        })
+    }
+}
+
+#[cfg(feature = "native-only")]
+impl std::error::Error for SetupSemanticConflict {}
 
 #[cfg(all(any(unix, windows), feature = "native-only"))]
 pub(crate) use platform::semantic_scaffold;

@@ -1,4 +1,6 @@
 use super::{Outcome, completed, git_top_level, gitignore, init_report, workspace_refusal};
+#[cfg(feature = "native-only")]
+use super::{SetupScaffoldPhase, SetupSemanticConflict};
 use rustix::fd::OwnedFd;
 use rustix::fs::{
     AtFlags, FileType, Mode, OFlags, fstat, linkat, mkdirat, open, openat, renameat, statat,
@@ -24,32 +26,6 @@ pub(crate) fn publish_setup_scaffold(
 ) -> io::Result<()> {
     publish_setup_scaffold_inner(root, scaffold, validate_publication, None)
 }
-
-#[cfg(feature = "native-only")]
-pub(crate) enum SetupScaffoldPhase {
-    Started,
-    Configured,
-}
-
-#[cfg(feature = "native-only")]
-#[derive(Debug)]
-pub(crate) enum SetupSemanticConflict {
-    Linked,
-    NotDirectory,
-}
-
-#[cfg(feature = "native-only")]
-impl std::fmt::Display for SetupSemanticConflict {
-    fn fmt(&self, output: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        output.write_str(match self {
-            Self::Linked => "semantic model symlinks are unsupported",
-            Self::NotDirectory => "semantic model entry must be a directory",
-        })
-    }
-}
-
-#[cfg(feature = "native-only")]
-impl Error for SetupSemanticConflict {}
 
 #[cfg(feature = "native-only")]
 pub(crate) fn publish_setup_scaffold_with_progress(

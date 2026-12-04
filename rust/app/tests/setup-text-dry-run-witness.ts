@@ -90,6 +90,7 @@ try {
       assert.equal(result.exit, 0, result.stderr.toString());
     };
     gitCommand("init", "--template=", "-q");
+    gitCommand("config", "core.autocrlf", "false");
     writeFileSync(join(root, ".gitignore"), ".semctx/\n");
     writeFileSync(join(root, "schema.sql"), "CREATE TABLE account (id integer);\n");
     gitCommand("add", "-f", ".gitignore", "schema.sql");
@@ -104,37 +105,35 @@ try {
     assert.deepEqual(run([native, ...args]), reference);
     assert.deepEqual(snapshot(root), before);
 
-    if (process.platform !== "win32") {
-      const setup = ["setup", "--root", root];
-      const gitIndex = readFileSync(join(root, ".git", "index"));
-      const trackedSource = readFileSync(join(root, "schema.sql"));
-      const reference = run([process.execPath, cli, ...setup]);
-      assert.equal(reference.exit, conflict ? 1 : 0, reference.stderr.toString());
-      if (conflict) {
-        assert.deepEqual(snapshot(root), before);
-        assert.deepEqual(run([native, ...setup]), reference);
-        assert.deepEqual(snapshot(root), before);
-        continue;
-      }
-      const workspace = join(root, ".semctx");
-      const observe = () => ({
-        index: indexContents(join(workspace, "semctx.db")),
-        workspace: snapshot(workspace, true),
-        ignore: readFileSync(join(root, ".gitignore")),
-        gitIndex: readFileSync(join(root, ".git", "index")),
-        source: readFileSync(join(root, "schema.sql")),
-      });
-      const expected = observe();
-      assert.deepEqual(expected.gitIndex, gitIndex);
-      assert.deepEqual(expected.source, trackedSource);
-      assert.equal(expected.workspace.some(row => Array.isArray(row) && row[0] === "verification-state.json"), false);
-      rmSync(workspace, { recursive: true });
-      writeFileSync(join(root, ".gitignore"), ".semctx/\n");
-      assert.deepEqual(run([native, ...setup]), reference);
-      assert.deepEqual(observe(), expected);
-      assert.deepEqual(readFileSync(join(root, ".git", "index")), gitIndex);
-      assert.deepEqual(readFileSync(join(root, "schema.sql")), trackedSource);
+    const setup = ["setup", "--root", root];
+    const gitIndex = readFileSync(join(root, ".git", "index"));
+    const trackedSource = readFileSync(join(root, "schema.sql"));
+    const referenceSetup = run([process.execPath, cli, ...setup]);
+    assert.equal(referenceSetup.exit, conflict ? 1 : 0, referenceSetup.stderr.toString());
+    if (conflict) {
+      assert.deepEqual(snapshot(root), before);
+      assert.deepEqual(run([native, ...setup]), referenceSetup);
+      assert.deepEqual(snapshot(root), before);
+      continue;
     }
+    const workspace = join(root, ".semctx");
+    const observe = () => ({
+      index: indexContents(join(workspace, "semctx.db")),
+      workspace: snapshot(workspace, true),
+      ignore: readFileSync(join(root, ".gitignore")),
+      gitIndex: readFileSync(join(root, ".git", "index")),
+      source: readFileSync(join(root, "schema.sql")),
+    });
+    const expected = observe();
+    assert.deepEqual(expected.gitIndex, gitIndex);
+    assert.deepEqual(expected.source, trackedSource);
+    assert.equal(expected.workspace.some(row => Array.isArray(row) && row[0] === "verification-state.json"), false);
+    rmSync(workspace, { recursive: true });
+    writeFileSync(join(root, ".gitignore"), ".semctx/\n");
+    assert.deepEqual(run([native, ...setup]), referenceSetup);
+    assert.deepEqual(observe(), expected);
+    assert.deepEqual(readFileSync(join(root, ".git", "index")), gitIndex);
+    assert.deepEqual(readFileSync(join(root, "schema.sql")), trackedSource);
   }
 } finally {
   rmSync(scratch, { recursive: true, force: true });

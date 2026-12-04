@@ -1,5 +1,7 @@
 use super::gitignore::compute_gitignore;
 use super::{Outcome, completed, git_top_level, init_report, workspace_refusal};
+#[cfg(feature = "native-only")]
+use super::{SetupScaffoldPhase, SetupSemanticConflict};
 use std::error::Error;
 use std::fs::{self, File, Metadata, OpenOptions};
 use std::io::{self, Read, Write};
@@ -19,6 +21,26 @@ pub(crate) fn publish_setup_scaffold(
     scaffold: super::SetupScaffold<'_>,
     validate_publication: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<()> {
+    publish_setup_scaffold_inner(root, scaffold, validate_publication, None)
+}
+
+#[cfg(feature = "native-only")]
+pub(crate) fn publish_setup_scaffold_with_progress(
+    root: &Path,
+    scaffold: super::SetupScaffold<'_>,
+    validate_publication: impl FnOnce() -> io::Result<()>,
+    mut progress: impl FnMut(SetupScaffoldPhase),
+) -> io::Result<()> {
+    publish_setup_scaffold_inner(root, scaffold, validate_publication, Some(&mut progress))
+}
+
+#[cfg(feature = "native-only")]
+fn publish_setup_scaffold_inner(
+    root: &Path,
+    scaffold: super::SetupScaffold<'_>,
+    validate_publication: impl FnOnce() -> io::Result<()>,
+    mut progress: Option<&mut dyn FnMut(SetupScaffoldPhase)>,
+) -> io::Result<()> {
     let repository = Repository::open(root)?;
     if repository.entry(".git")? != Some(Entry::Directory)
         || !git_top_level(repository.path()).is_some_and(|path| repository.matches_git_root(&path))
@@ -30,7 +52,22 @@ pub(crate) fn publish_setup_scaffold(
         ));
     }
     validate_publication()?;
+    if let Some(notify) = progress.as_deref_mut() {
+        notify(SetupScaffoldPhase::Started);
+    }
     let workspace = repository.create_workspace(scaffold.policy)?;
+    if let Some(notify) = progress {
+        notify(SetupScaffoldPhase::Configured);
+        match fs::symlink_metadata(workspace.directory.join("semantic")) {
+            Ok(metadata) => match entry_kind(&metadata) {
+                Entry::Directory => (),
+                Entry::Reparse => return Err(io::Error::other(SetupSemanticConflict::Linked)),
+                _ => return Err(io::Error::other(SetupSemanticConflict::NotDirectory)),
+            },
+            Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+            Err(error) => return Err(error),
+        }
+    }
     publish_semantic_templates(&workspace.directory, scaffold.templates)?;
     if !same_gitignore(&repository, scaffold.gitignore_before)? {
         return Err(io::Error::other(".gitignore changed during setup"));

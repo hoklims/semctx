@@ -57,7 +57,6 @@ impl FreshSetup {
             gitignore_before: Some(&self.gitignore),
             gitignore_after: changed.then_some(&next),
         };
-        #[cfg(unix)]
         if let Some(progress) = progress {
             return crate::init::publish_setup_scaffold_with_progress(
                 &self.root,
@@ -75,8 +74,6 @@ impl FreshSetup {
                 },
             );
         }
-        #[cfg(not(unix))]
-        let _ = progress;
         crate::init::publish_setup_scaffold(&self.root, scaffold, validate_publication)
     }
 
@@ -328,7 +325,6 @@ pub(super) fn run_setup_after_confirmation(
     run_fresh_setup(root, workers, allow_publication, None)
 }
 
-#[cfg(unix)]
 pub(super) fn run_fresh_text(root: PathBuf) -> Option<i32> {
     if let Some((report, 1)) = plan_fresh(&root) {
         let message = report["conflict"]["message"].as_str()?;
@@ -487,7 +483,6 @@ fn run_fresh_setup(
             };
             let config_present = present(".semctx/config.json");
             let index_present = present(".semctx/semctx.db");
-            #[cfg(unix)]
             if progress.is_some()
                 && let Some(conflict) = error
                     .downcast_ref::<io::Error>()
@@ -524,7 +519,6 @@ struct SetupText {
 }
 
 impl SetupText {
-    #[cfg(unix)]
     fn new() -> Self {
         Self {
             color: crate::index_read::color_enabled(),
@@ -535,7 +529,6 @@ impl SetupText {
         crate::index_read::paint(text, code, self.color)
     }
 
-    #[cfg(unix)]
     fn heading(&self, root: &Path) {
         let heading = format!("semctx setup  {}  {}", self.paint("·", 2), root.display());
         println!("\n{}", self.paint(&heading, 1));
@@ -668,7 +661,6 @@ mod tests {
         Ok(temporary)
     }
 
-    #[cfg(unix)]
     #[test]
     fn text_keeps_config_when_semantic_publication_is_refused() -> io::Result<()> {
         use crate::init::{SetupScaffoldPhase, SetupSemanticConflict};
