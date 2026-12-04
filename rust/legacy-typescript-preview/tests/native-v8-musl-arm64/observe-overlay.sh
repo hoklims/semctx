@@ -11,7 +11,7 @@ checkout="$(git rev-parse --show-toplevel)"
 source_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 producer="$checkout/rust/legacy-typescript-preview"
 frozen="$work/frozen"
-assets="$work/assets"
+assets="$work/driver/host-assets"
 probe="$work/overlay"
 fixture="$work/ts-extras"
 head=3ad702542b620506aef816470dda55973d222e3d
@@ -54,9 +54,9 @@ if grep -Eq '(^[[:space:]]+INTERP|\(NEEDED\)|GLIBC_)' "$overlay_evidence/elf.txt
   echo 'Unexpected dynamic loader dependency' >&2
   exit 1
 fi
-sha256sum "$binary" "$frozen/"* "$probe/inventory.json" > "$overlay_evidence/inputs.sha256"
+sha256sum "$binary" "$frozen/"* "$assets/"* "$probe/inventory.json" > "$overlay_evidence/inputs.sha256"
 SEMCTX_MUSL_TS_PUBLICATION_DTO=0 python3 "$source_dir/run-overlay.py" \
-  "$checkout" "$frozen" "$fixture" "$compiler" "$probe" "$assets" "$binary" "$overlay_evidence" "$old_userspace" "$binary_sha"
+  "$checkout" "$frozen" "$fixture" "$compiler" "$probe" "$binary" "$overlay_evidence" "$old_userspace" "$binary_sha"
 publication_evidence="$evidence/publication-dto"
 mkdir -- "$publication_evidence"
 cargo build --locked --manifest-path "$checkout/rust/app/Cargo.toml" --target-dir "$work/shadow-target" \
@@ -64,4 +64,4 @@ cargo build --locked --manifest-path "$checkout/rust/app/Cargo.toml" --target-di
 SEMCTX_MUSL_TS_PUBLICATION_DTO=1 SEMCTX_MUSL_TS_HELD_CAPTURE=1 SEMCTX_MUSL_TS_PHYSICAL_CAPTURE=1 \
   SEMCTX_MUSL_TS_SQLITE_SHADOW="$work/shadow-target/debug/examples/typescript_overlay_shadow" \
   python3 -B "$source_dir/run-overlay.py" \
-  "$checkout" "$frozen" "$fixture" "$compiler" "$probe" "$assets" "$binary" "$publication_evidence" "$old_userspace" "$binary_sha"
+  "$checkout" "$frozen" "$fixture" "$compiler" "$probe" "$binary" "$publication_evidence" "$old_userspace" "$binary_sha"

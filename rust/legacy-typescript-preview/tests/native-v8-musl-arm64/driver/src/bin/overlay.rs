@@ -19,7 +19,7 @@ struct Retained {
     reads: BTreeSet<String>,
 }
 
-fn read_fixture() -> Result<(String, Retained), Box<dyn std::error::Error>> {
+fn read_fixture(sdk: &Value) -> Result<(String, Retained), Box<dyn std::error::Error>> {
     let mut input = Vec::new();
     io::stdin()
         .lock()
@@ -35,8 +35,11 @@ fn read_fixture() -> Result<(String, Retained), Box<dyn std::error::Error>> {
             .as_str()
             .ok_or("missing exact fixture root")?,
     );
-    if Some(root.as_os_str()) != std::env::args_os().nth(3).as_deref() {
+    if Some(root.as_os_str()) != std::env::args_os().nth(2).as_deref() {
         return Err("unexpected fixture root".into());
+    }
+    if capture.get("libraries") != Some(sdk) {
+        return Err("wrong SDK in capture".into());
     }
     let overlay = &mut input["overlay"];
     let meta = overlay["metadata"]
@@ -44,7 +47,7 @@ fn read_fixture() -> Result<(String, Retained), Box<dyn std::error::Error>> {
         .ok_or("missing archive metadata")?;
     if digest(meta.as_bytes())
         != std::env::args()
-            .nth(2)
+            .nth(1)
             .ok_or("missing expected metadata pin")?
     {
         return Err("wrong archive metadata hash".into());
@@ -272,18 +275,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if std::env::args().nth(1).as_deref() == Some("--probe-wasm") {
         return probe_wasm();
     }
-    let script_assets = PathBuf::from(std::env::args().nth(1).ok_or("missing fixed host assets")?);
     let frozen = PathBuf::from(
         std::env::args_os()
-            .nth(4)
+            .nth(3)
             .ok_or("missing exact compiler directory")?,
     );
-    let publication = match std::env::args().nth(5).as_deref() {
+    let publication = match std::env::args().nth(4).as_deref() {
         None => false,
         Some("--publication-dto") => true,
         Some(_) => return Err("unsupported observation mode".into()),
     };
-    let asset = |path: &str| std::fs::read_to_string(script_assets.join(path));
     let pinned = |name: &str, want: &str| -> Result<String, Box<dyn std::error::Error>> {
         let data = std::fs::read(frozen.join(name))?;
         if digest(&data) != want {
@@ -295,20 +296,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "typescript.js",
         "3ae902c92cc44dace175c0e69e13a4b0899f6983c6121d76b9ab8dd5795e7675",
     )?;
-    let analyzer_pin = include_str!("../../producer-inputs")
-        .lines()
-        .find_map(|line| line.strip_suffix(" analyzer.js"))
-        .ok_or("missing analyzer producer pin")?;
-    let analyzer = pinned("analyzer.js", analyzer_pin)?;
-    let modules=[
-        ("node:path",asset("posix.js")?),("node:fs",asset("fs.js")?),("node:crypto",asset("crypto.js")?),("typescript",asset("compiler.js")?),
-        ("node:fs/promises","const deny=()=>refuseHost('node:fs/promises'); export {deny as lstat,deny as readFile,deny as readdir};".into()),
-        ("node:os","export function tmpdir(){return refuseHost('node:os.tmpdir');}".into()),
-        ("node:child_process","const deny=()=>refuseHost('node:child_process'); export {deny as execFileSync,deny as spawnSync,deny as spawn};".into()),
-        ("bun:sqlite","export class Database{constructor(){refuseHost('bun:sqlite');}}".into()),
-        ("node:module","export const builtinModules=Object.freeze(JSON.parse(hostBuiltinModules)); export const isBuiltin=()=>refuseHost('node:module.isBuiltin');".into()),
+    let producer_pin = |name: &str| {
+        include_str!("../../producer-inputs")
+            .lines()
+            .filter_map(|line| line.split_once(' '))
+            .find_map(|(digest, asset)| (asset == name).then_some(digest))
+            .ok_or("missing producer pin")
+    };
+    let analyzer = pinned("analyzer.js", producer_pin("analyzer.js")?)?;
+    let sdk = serde_json::from_str(&pinned("sdk.json", producer_pin("sdk.json")?)?)?;
+    let modules = [
+        ("node:path", include_str!("../../host-assets/posix.js")),
+        ("node:fs", include_str!("../../host-assets/fs.js")),
+        ("node:crypto", include_str!("../../host-assets/crypto.js")),
+        ("typescript", include_str!("../../host-assets/compiler.js")),
+        ("node:fs/promises","const deny=()=>refuseHost('node:fs/promises'); export {deny as lstat,deny as readFile,deny as readdir};"),
+        ("node:os","export function tmpdir(){return refuseHost('node:os.tmpdir');}"),
+        ("node:child_process","const deny=()=>refuseHost('node:child_process'); export {deny as execFileSync,deny as spawnSync,deny as spawn};"),
+        ("bun:sqlite","export class Database{constructor(){refuseHost('bun:sqlite');}}"),
+        ("node:module","export const builtinModules=Object.freeze(JSON.parse(hostBuiltinModules)); export const isBuiltin=()=>refuseHost('node:module.isBuiltin');"),
     ];
-    let (capture, retained) = read_fixture()?;
+    let (capture, retained) = read_fixture(&sdk)?;
+    drop(sdk);
     init_v8()?;
     let mut isolate = v8::Isolate::new(Default::default());
     isolate.set_allow_wasm_code_generation_callback(deny_wasm);
@@ -332,7 +341,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     for (key, value) in [
         ("fixtureText", capture.as_str()),
         ("hostPlatform", "linux"),
-        ("hostBuiltinModules", &asset("builtin-modules.json")?),
+        ("hostBuiltinModules", include_str!("../../host-assets/builtin-modules.json")),
     ] {
         if install_text(scope, global, key, value) != Some(true) {
             return Err("cannot install exact host text".into());
@@ -361,14 +370,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "globalThis.capturedEvaluation=false;globalThis.publicationRows={publication};globalThis.publicationRootAdr={publication};globalThis.publicationDirectTypeClaims={publication};globalThis.publicationIncludeRetainedTests={publication};"
         ),
     )?;
-    evaluate(scope, &asset("runtime-setup.js")?)?;
-    evaluate(scope, &asset("globals.js")?)?;
+    evaluate(scope, include_str!("../../host-assets/runtime-setup.js"))?;
+    evaluate(scope, include_str!("../../host-assets/globals.js"))?;
     evaluate(scope, &compiler)?;
     let compiler_elapsed = started.elapsed();
     let imports = modules
         .into_iter()
         .map(|(name, text)| {
-            let result = compile(scope, &text, name)
+            let result = compile(scope, text, name)
                 .ok_or(format!("cannot compile retained module {name}"))?;
             Ok::<_, String>((name, Global::new(scope, result)))
         })

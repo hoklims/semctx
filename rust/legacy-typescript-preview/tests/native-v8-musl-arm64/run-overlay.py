@@ -13,7 +13,7 @@ import tempfile
 import time
 import uuid
 
-checkout, frozen, fixture, compiler, probe, assets, binary, evidence = [Path(arg).resolve(strict=True) for arg in sys.argv[1:-2]]
+checkout, frozen, fixture, compiler, probe, binary, evidence = [Path(arg).resolve(strict=True) for arg in sys.argv[1:-2]]
 image, binary_sha = sys.argv[-2:]
 
 def digest(data):
@@ -220,21 +220,20 @@ capture = {
     'repositoryInventory': inventory, 'inventoryOnly': inventory_only, 'bareObservationWitness': True,
     'retainedDependencyInventory': {'files': sorted(metadata['files']), 'dirs': metadata['directories']},
 }
-def observe(name, overlay_input, expected, retain=True, probe_wasm=False, member=binary):
-    request = b'' if probe_wasm else json.dumps({'capture': capture, 'overlay': overlay_input}, ensure_ascii=False, separators=(',', ':')).encode()
+def observe(name, overlay_input, expected, retain=True, probe_wasm=False, member=binary, capture_input=capture):
+    request = b'' if probe_wasm else json.dumps({'capture': capture_input, 'overlay': overlay_input}, ensure_ascii=False, separators=(',', ':')).encode()
     assert len(request) <= 17 * 1024 * 1024
     assert stat.S_ISREG(member.lstat().st_mode)
     container = 'semctx-v158-replay-' + uuid.uuid4().hex
     argv = ['docker', 'run', '--name', container, '--rm', '--pull=never', '-i', '--platform=linux/arm64',
             '--network=none', '--read-only', '--memory=1536m', '--memory-swap=1536m',
             '--mount', f'type=bind,src={member},dst=/v8-overlay,readonly',
-            '--mount', f'type=bind,src={assets},dst=/assets,readonly',
             '--mount', f'type=bind,src={frozen},dst=/frozen,readonly', image,
             'sh', '-ec', 'test ! -e "$1"; test "$(getconf GNU_LIBC_VERSION)" = "glibc 2.17"; '
             'printf "%s  /v8-overlay\\n" "$4" | sha256sum --check --status || '
             '{ echo "worker package member digest mismatch" >&2; exit 65; }; '
             'if test "$3" = wasm; then exec env -i PATH= LC_ALL=C TZ=UTC /v8-overlay --probe-wasm; fi; '
-            'root=$1; pin=$2; shift 4; exec env -i PATH= LC_ALL=C TZ=UTC /v8-overlay /assets "$pin" "$root" /frozen "$@"',
+            'root=$1; pin=$2; shift 4; exec env -i PATH= LC_ALL=C TZ=UTC /v8-overlay "$pin" "$root" /frozen "$@"',
             'sh', root, overlay_pin, 'wasm' if probe_wasm else 'overlay', binary_sha,
             *(['--publication-dto'] if publication else [])]
     result = stage(name, argv, stdin=request, expected=expected, retain=retain, container=container)
@@ -249,6 +248,12 @@ altered['contents'][key] = ('#' if original[0] != '#' else '*') + original[1:]
 invalid, _ = observe('altered-content', altered, 1)
 assert invalid.stdout == b'' and b'wrong dependency content' in invalid.stderr
 del altered
+altered_sdk = dict(capture['libraries'])
+library = next(iter(altered_sdk))
+altered_sdk[library] += '\n'
+invalid_sdk, _ = observe('altered-sdk', overlay, 1, capture_input={**capture, 'libraries': altered_sdk})
+assert invalid_sdk.stdout == b'' and b'wrong SDK in capture' in invalid_sdk.stderr
+del altered_sdk
 wasm, _ = observe('wasm-policy', None, 0, probe_wasm=True)
 assert wasm.stderr == b''
 assert json.loads(wasm.stdout) == {'compileBeforePolicy': True, 'compileDeniedByPolicy': True, 'wasmGlobalAbsent': True}
