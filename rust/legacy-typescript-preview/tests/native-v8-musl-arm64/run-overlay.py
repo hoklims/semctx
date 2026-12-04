@@ -64,7 +64,7 @@ def sqlite_observation(database):
         for table in ('nodes', 'edges', 'evidence', 'claims', 'meta', 'task_frames', 'context_packs'):
             tables[table] = [dict(row) for row in db.execute(f'SELECT * FROM {table} ORDER BY 1')]
         return {
-            'schema': [dict(row) for row in db.execute("SELECT name,sql FROM sqlite_master WHERE type='table' ORDER BY name")],
+            'schema': [dict(row) for row in db.execute("SELECT type,name,tbl_name,sql FROM sqlite_master ORDER BY type,name")],
             'tables': tables,
         }
 
@@ -129,8 +129,8 @@ def shadow_sqlite(worker_response, stock, seal, revalidate, dependency, *, repla
                     else:
                         raise AssertionError('late dependency replacement admitted')
                 else:
-                    revalidate()
                     assert repository_snapshot(physical=True) == before
+                    revalidate()
                 stdout, stderr = process.communicate(b'refuse\n' if replace_dependency else b'approve\n', timeout=30)
                 assert not stdout
                 if replace_dependency:

@@ -116,6 +116,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let snapshot: IndexSnapshot = serde_json::from_value(snapshot)?;
 
     FirstIndexWorkspace::from_root(&shadow)?.publish_first_if(&snapshot, |stage| {
+        if git_status()? != before {
+            return Err("retained Git status changed".into());
+        }
         println!(
             "{}",
             json!({"database": stage.join("semctx.db"), "seal": control.seal})
@@ -123,7 +126,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         io::stdout().flush()?;
         let mut decision = String::new();
         (&mut input).take(16).read_line(&mut decision)?;
-        if decision != "approve\n" || git_status()? != before {
+        if decision != "approve\n" {
             return Err("retained input changed".into());
         }
         Ok(())
