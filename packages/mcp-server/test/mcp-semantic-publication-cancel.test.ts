@@ -275,6 +275,7 @@ if (installedHandoff !== undefined) {
 for (const [operation, nativeChange] of [
   ["update", process.env.SEMCTX_NATIVE_CHANGE_UPDATE],
   ["close", process.env.SEMCTX_NATIVE_CHANGE_CLOSE],
+  ["supersede", process.env.SEMCTX_NATIVE_CHANGE_CLOSE],
 ] as const) {
   if (nativeChange === undefined) continue;
   if (!isAbsolute(nativeChange)) throw new Error("expected an absolute native MCP executable");
@@ -290,10 +291,12 @@ for (const [operation, nativeChange] of [
       const fixture = fs.realpathSync.native(fs.mkdtempSync(join(tmpdir(), "semctx-native-change-")));
       const gitConfig = join(fixture, "gitconfig");
       fs.writeFileSync(gitConfig, "");
-      const close = operation === "close";
+      const verified = operation === "close";
+      const superseded = operation === "supersede";
+      const close = verified || superseded;
       async function observe(root: string, command: string, args: string[], env: Record<string, string | undefined>) {
         fs.mkdirSync(root);
-        if (close) seedVerifiedChange(root, gitConfig);
+        if (verified) seedVerifiedChange(root, gitConfig);
         else openChange(root, { id: "fixture", statement: "Before", provenance: "author" });
         const changes = join(root, ".semctx/semantic/changes");
         const working = join(root, ".semctx/working");
@@ -308,11 +311,14 @@ for (const [operation, nativeChange] of [
         const proof = () => [".git/index", ".semctx/semctx.db", ".semctx/verification-state.json"]
           .map(relative => fs.readFileSync(join(root, relative)));
         const before = snapshot();
-        const beforeProof = close ? proof() : undefined;
+        const beforeProof = verified ? proof() : undefined;
         const { meta, initialize } = wireProtocol(era);
         const input = {
           name: close ? "semctx_change_close" : "semctx_change_update",
-          arguments: { repositoryRoot: root, id: "fixture", ...(close ? {} : { statement: "Verified text: café" }) },
+          arguments: {
+            repositoryRoot: root, id: "fixture",
+            ...(superseded ? { superseded: true } : verified ? {} : { statement: "Verified text: café" }),
+          },
         };
         await cancelBeforePublication(root, initialize, era === "legacy",
           { id: 2, method: "tools/call", params: { _meta: meta, ...input } },
@@ -324,9 +330,9 @@ for (const [operation, nativeChange] of [
         expect(after.declarations).toEqual(before.declarations);
         if (close) {
           expect(after.working).toEqual(before.working.filter(name => name !== "active-change.sem"));
-          expect(after.contract).toContain("status: verified");
+          expect(after.contract).toContain(superseded ? "status: superseded" : "status: verified");
           expect(after.pointer).toBeNull();
-          expect(proof()).toEqual(beforeProof);
+          if (verified) expect(proof()).toEqual(beforeProof);
         } else {
           expect(after.working).toEqual(before.working);
           expect(after.contract).toContain("Verified text: café");

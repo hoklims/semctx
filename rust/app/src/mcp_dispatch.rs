@@ -807,18 +807,19 @@ fn call(
         all(windows, feature = "windows-mcp-change-close-proof")
     ))]
     if let Some(id) = close_change_id {
-        if arguments["superseded"] == true
-            || arguments.get("gitDiff").is_some()
+        use crate::semantic_slice::change_verify_cli::{CloseMode, mcp_close_ordinary};
+        let mode = if arguments["superseded"] == true {
+            CloseMode::Superseded
+        } else {
+            CloseMode::Verified
+        };
+        if (matches!(mode, CloseMode::Verified) && arguments.get("gitDiff").is_some())
             || Path::new(requested_root) != root
             || !crate::readiness::ordinary_path(Path::new(requested_root))
         {
             return error_result("UNSUPPORTED", "Operation is unsupported");
         }
-        return match crate::semantic_slice::change_verify_cli::mcp_close_ordinary(
-            root,
-            id,
-            cancellation,
-        ) {
+        return match mcp_close_ordinary(root, id, mode, cancellation) {
             Some(Ok(contract)) => ordinary_result(contract),
             Some(Err("INVALID_TASK_INPUT")) => {
                 error_result("INVALID_TASK_INPUT", "Tool input is invalid")

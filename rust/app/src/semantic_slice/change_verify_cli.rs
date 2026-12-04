@@ -259,7 +259,7 @@ fn close_verified(
         feature = "windows-mcp-change-close-proof"
     )
 ))]
-struct VerifiedContract<'a> {
+struct ClosingContract<'a> {
     contract: Value,
     filename: String,
     versioned: &'a str,
@@ -275,14 +275,15 @@ struct VerifiedContract<'a> {
         feature = "windows-mcp-change-close-proof"
     )
 ))]
-fn verified_contract<'a>(
+fn closing_contract<'a>(
     observed: &'a super::ObservedModel,
     id: &str,
-) -> Option<VerifiedContract<'a>> {
+    basis: CloseBasis<'_>,
+) -> Option<ClosingContract<'a>> {
     let mut contract = observed.active_change()?.clone();
     if contract["id"] != id
         || contract["lifecycle"] != "active"
-        || contract["provenance"] != "author"
+        || (basis.requires_recording() && contract["provenance"] != "author")
     {
         return None;
     }
@@ -294,15 +295,92 @@ fn verified_contract<'a>(
         .iter()
         .find(|(path, _)| path == &relative)?;
     let active = observed.inputs.active.as_deref()?;
-    contract["lifecycle"] = json!("verified");
+    if !basis.requires_recording() {
+        let declarations = super::parse_document(&relative, versioned)?;
+        let [(true, prior)] = declarations.as_slice() else {
+            return None;
+        };
+        if prior["id"] != id || prior["lifecycle"] != "active" {
+            return None;
+        }
+    }
+    contract["lifecycle"] = json!(basis.lifecycle());
     let replacement = super::format_cli::canonical_source(vec![(true, contract.clone())]);
-    Some(VerifiedContract {
+    Some(ClosingContract {
         contract,
         filename,
         versioned,
         active,
         replacement,
     })
+}
+
+#[cfg(any(
+    unix,
+    all(
+        windows,
+        target_arch = "x86_64",
+        feature = "windows-mcp-change-close-proof"
+    )
+))]
+#[derive(Clone, Copy)]
+enum CloseBasis<'a> {
+    Verified(&'a Value),
+    #[cfg(any(
+        all(unix, feature = "unix-mcp-change-close-proof"),
+        all(
+            windows,
+            target_arch = "x86_64",
+            feature = "windows-mcp-change-close-proof"
+        )
+    ))]
+    Superseded,
+}
+
+#[cfg(any(
+    unix,
+    all(
+        windows,
+        target_arch = "x86_64",
+        feature = "windows-mcp-change-close-proof"
+    )
+))]
+impl CloseBasis<'_> {
+    fn lifecycle(self) -> &'static str {
+        match self {
+            Self::Verified(_) => "verified",
+            #[cfg(any(
+                all(unix, feature = "unix-mcp-change-close-proof"),
+                all(
+                    windows,
+                    target_arch = "x86_64",
+                    feature = "windows-mcp-change-close-proof"
+                )
+            ))]
+            Self::Superseded => "superseded",
+        }
+    }
+
+    fn requires_recording(self) -> bool {
+        matches!(self, Self::Verified(_))
+    }
+
+    fn still_matches(self, root: &std::path::Path, id: &str) -> bool {
+        match self {
+            Self::Verified(report) => {
+                verify::report_with_clean_recording(root, id).as_ref() == Some(report)
+            }
+            #[cfg(any(
+                all(unix, feature = "unix-mcp-change-close-proof"),
+                all(
+                    windows,
+                    target_arch = "x86_64",
+                    feature = "windows-mcp-change-close-proof"
+                )
+            ))]
+            Self::Superseded => true,
+        }
+    }
 }
 
 #[cfg(unix)]
@@ -313,18 +391,33 @@ fn publish_verified_contract(
     cutoff: impl FnOnce(&mut dyn FnMut() -> std::io::Result<()>) -> std::io::Result<()>,
 ) -> Option<Result<Value, crate::change_open::ClosePublication>> {
     let observed = super::ObservedModel::read(root).ok()?;
-    let contract = verified_contract(&observed, id)?;
+    publish_closing_contract(root, id, &observed, CloseBasis::Verified(report), cutoff)
+}
+
+#[cfg(unix)]
+fn publish_closing_contract(
+    root: &std::path::Path,
+    id: &str,
+    observed: &super::ObservedModel,
+    basis: CloseBasis<'_>,
+    cutoff: impl FnOnce(&mut dyn FnMut() -> std::io::Result<()>) -> std::io::Result<()>,
+) -> Option<Result<Value, crate::change_open::ClosePublication>> {
+    let contract = closing_contract(observed, id, basis)?;
     Some(
-        crate::change_open::publish_verified_close(
+        crate::change_open::publish_close(
             root,
-            &contract.filename,
-            contract.versioned,
-            contract.active,
-            &contract.replacement,
-            || {
-                observed.still_matches(root)
-                    && verify::report_with_clean_recording(root, id).as_ref() == Some(report)
+            crate::change_open::CloseTarget {
+                filename: &contract.filename,
+                versioned: contract.versioned,
+                active: contract.active,
+                stage: match basis {
+                    CloseBasis::Verified(_) => crate::change_open::CloseStage::GitIgnored,
+                    #[cfg(feature = "unix-mcp-change-close-proof")]
+                    CloseBasis::Superseded => crate::change_open::CloseStage::Local,
+                },
             },
+            &contract.replacement,
+            || observed.still_matches(root) && basis.still_matches(root, id),
             cutoff,
         )
         .map(|()| contract.contract),
@@ -336,7 +429,20 @@ fn publish_verified_contract(
     target_arch = "x86_64",
     feature = "windows-mcp-change-close-proof"
 ))]
-use windows_close::publish_verified_contract;
+use windows_close::publish_closing_contract;
+
+#[cfg(any(
+    all(unix, feature = "unix-mcp-change-close-proof"),
+    all(
+        windows,
+        target_arch = "x86_64",
+        feature = "windows-mcp-change-close-proof"
+    )
+))]
+pub(crate) enum CloseMode {
+    Verified,
+    Superseded,
+}
 
 #[cfg(any(
     all(unix, feature = "unix-mcp-change-close-proof"),
@@ -349,6 +455,7 @@ use windows_close::publish_verified_contract;
 pub(crate) fn mcp_close_ordinary(
     root: &std::path::Path,
     id: &str,
+    mode: CloseMode,
     cancellation: &semctx_mcp_stdio::Cancellation,
 ) -> Option<Result<Value, &'static str>> {
     #[cfg(unix)]
@@ -362,30 +469,42 @@ pub(crate) fn mcp_close_ordinary(
     let Some(Some(id)) = change_id(id) else {
         return Some(Err("INVALID_TASK_INPUT"));
     };
-    let report = verify::report_with_clean_recording(root, &id)?;
-    match report["readinessError"].as_str() {
-        Some("INVALID_TASK_INPUT") => return Some(Err("INVALID_TASK_INPUT")),
-        Some("STORE_WAL_ACTIVE") => return Some(Err("STORE_ERROR")),
-        Some(_) => return None,
-        None => {}
-    }
-    if report["changeId"] != id {
-        return None;
-    }
-    match report["verdict"].as_str()? {
-        "PARTIAL" => Some(Err("INVALID_TASK_INPUT")),
-        "VERIFIED" if !cancellation.is_cancelled() => {
-            match publish_verified_contract(root, &id, &report, |publish| {
-                cancellation
-                    .publish_if_active(publish)
-                    .unwrap_or_else(|| Err(std::io::Error::from(std::io::ErrorKind::Interrupted)))
-            })? {
-                Ok(contract) => Some(Ok(contract)),
-                Err(ClosePublication::Unsupported) => None,
-                Err(_) => Some(Err("INTERNAL_ERROR")),
+    let report;
+    let basis = match mode {
+        CloseMode::Superseded => CloseBasis::Superseded,
+        CloseMode::Verified => {
+            report = verify::report_with_clean_recording(root, &id)?;
+            match report["readinessError"].as_str() {
+                Some("INVALID_TASK_INPUT") => return Some(Err("INVALID_TASK_INPUT")),
+                Some("STORE_WAL_ACTIVE") => return Some(Err("STORE_ERROR")),
+                Some(_) => return None,
+                None => {}
+            }
+            if report["changeId"] != id {
+                return None;
+            }
+            match report["verdict"].as_str()? {
+                "PARTIAL" => return Some(Err("INVALID_TASK_INPUT")),
+                "VERIFIED" => CloseBasis::Verified(&report),
+                _ => return None,
             }
         }
-        _ => None,
+    };
+    if cancellation.is_cancelled() {
+        return None;
+    }
+    let observed = super::ObservedModel::read(root).ok()?;
+    if !observed.model.changes.contains_key(&id) && observed.still_matches(root) {
+        return Some(Err("INVALID_TASK_INPUT"));
+    }
+    match publish_closing_contract(root, &id, &observed, basis, |publish| {
+        cancellation
+            .publish_if_active(publish)
+            .unwrap_or_else(|| Err(std::io::Error::from(std::io::ErrorKind::Interrupted)))
+    })? {
+        Ok(contract) => Some(Ok(contract)),
+        Err(ClosePublication::Unsupported) => None,
+        Err(_) => Some(Err("INTERNAL_ERROR")),
     }
 }
 
@@ -445,4 +564,76 @@ fn render(report: &Value, color: bool) -> Option<()> {
         eprintln!("{} unproven / open: {remaining}", paint("WARN", 33, color));
     }
     Some(())
+}
+
+#[cfg(all(
+    test,
+    any(
+        all(unix, feature = "unix-mcp-change-close-proof"),
+        all(
+            windows,
+            target_arch = "x86_64",
+            feature = "windows-mcp-change-close-proof"
+        )
+    )
+))]
+#[test]
+fn superseded_close_without_git_or_recording_uses_only_the_authored_model() -> std::io::Result<()> {
+    use std::{cell::Cell, fs, io};
+
+    for (provenance, cancel_before) in [("agent", true), ("agent", false), ("author", false)] {
+        let scratch = tempfile::tempdir()?;
+        let root = semctx_index_publication::canonical_repository_path(scratch.path())?;
+        let workspace = root.join(".semctx");
+        let target = workspace
+            .join("semantic")
+            .join("changes")
+            .join("change.fixture.sem");
+        let active = workspace.join("working").join("active-change.sem");
+        let declaration = format!(
+            "change change.fixture\n  statement: Before\n  status: active\n  provenance: {provenance}\n"
+        );
+        for path in [&target, &active] {
+            fs::create_dir_all(path.parent().unwrap())?;
+            fs::write(path, &declaration)?;
+        }
+        let model = super::ObservedModel::read(&root).ok().unwrap();
+        let reached = Cell::new(false);
+        let result = publish_closing_contract(
+            &root,
+            "change.fixture",
+            &model,
+            CloseBasis::Superseded,
+            |publish| {
+                reached.set(true);
+                assert_eq!(fs::read_to_string(&target)?, declaration);
+                assert_eq!(fs::read_to_string(&active)?, declaration);
+                if cancel_before {
+                    return Err(io::Error::from(io::ErrorKind::Interrupted));
+                }
+                publish()?;
+                assert_eq!(fs::read_to_string(&active)?, declaration);
+                Ok(())
+            },
+        );
+        assert!(reached.get(), "{provenance}: {result:?}");
+        if cancel_before {
+            assert!(result.unwrap().is_err());
+            assert_eq!(fs::read_to_string(&target)?, declaration);
+            assert_eq!(fs::read_to_string(&active)?, declaration);
+        } else {
+            let contract = result.unwrap().unwrap();
+            assert_eq!(contract["lifecycle"], "superseded");
+            assert_eq!(contract["provenance"], provenance);
+            assert_eq!(
+                fs::read_to_string(&target)?,
+                declaration.replace("status: active", "status: superseded")
+            );
+            assert!(!active.exists());
+        }
+        assert!(!workspace.join("semctx.db").exists());
+        assert!(!workspace.join("verification-state.json").exists());
+        assert_eq!(fs::read_dir(&workspace)?.count(), 2);
+    }
+    Ok(())
 }

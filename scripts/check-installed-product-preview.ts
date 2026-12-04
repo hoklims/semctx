@@ -216,7 +216,7 @@ function verifyUnixProduct(): void {
     const mcpWitness = "packages/mcp-server/test/";
     witness(mcpWitness + "continuation-catalogue-witness.ts", [mcp, "--product"]);
     const publications = Bun.spawnSync([process.execPath, "test", "--test-name-pattern",
-      "^(installed legacy handoff |native change (update|close) )",
+      "^(installed legacy handoff |native change (update|close|supersede) )",
       join(root, mcpWitness, "mcp-semantic-publication-cancel.test.ts")], {
       cwd: root, env: { ...process.env, SEMCTX_INSTALLED_LEGACY_HANDOFF: mcp,
         SEMCTX_NATIVE_CHANGE_UPDATE: mcp, SEMCTX_NATIVE_CHANGE_CLOSE: mcp },

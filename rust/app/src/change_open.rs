@@ -384,13 +384,24 @@ fn remove_owned_close_stage(
     }
 }
 
-pub(crate) fn publish_verified_close(
+pub(crate) enum CloseStage {
+    GitIgnored,
+    #[cfg(feature = "unix-mcp-change-close-proof")]
+    Local,
+}
+
+pub(crate) struct CloseTarget<'a> {
+    pub(crate) filename: &'a str,
+    pub(crate) versioned: &'a str,
+    pub(crate) active: &'a str,
+    pub(crate) stage: CloseStage,
+}
+
+pub(crate) fn publish_close(
     root: &Path,
-    filename: &str,
-    versioned: &str,
-    active: &str,
+    target: CloseTarget<'_>,
     replacement: &str,
-    still_verified: impl FnOnce() -> bool,
+    unchanged_model: impl FnOnce() -> bool,
     at_replacement: impl FnOnce(&mut dyn FnMut() -> io::Result<()>) -> io::Result<()>,
 ) -> Result<(), ClosePublication> {
     use crate::anchored_local_read::{open_nofollow_directory_chain, same_snapshot};
@@ -399,6 +410,12 @@ pub(crate) fn publish_verified_close(
     use std::io::Write;
 
     const POINTER: &str = "active-change.sem";
+    let CloseTarget {
+        filename,
+        versioned,
+        active,
+        stage,
+    } = target;
     let anchor = open_nofollow_directory_chain(root)
         .map_err(|_| Unsupported)?
         .pop()
@@ -415,7 +432,9 @@ pub(crate) fn publish_verified_close(
         };
     let nonce = getrandom::u64().map_err(|error| Replace(io::Error::other(error)))?;
     let temporary = format!(".semctx-close-{nonce:016x}.tmp");
-    if ignored(root, &format!(".semctx/{temporary}")) != Some(true) {
+    if matches!(stage, CloseStage::GitIgnored)
+        && ignored(root, &format!(".semctx/{temporary}")) != Some(true)
+    {
         return Err(Unsupported);
     }
     let descriptor = openat(
@@ -433,7 +452,7 @@ pub(crate) fn publish_verified_close(
     let outcome = (|| {
         file.write_all(replacement.as_bytes()).map_err(Replace)?;
         let staged = fstat(&file).map_err(|error| Replace(error.into()))?;
-        if !still_verified()
+        if !unchanged_model()
             || !scaffold.current(root)
             || !unchanged(&scaffold.working, POINTER, active, &active_stat)
             || !unchanged(&scaffold.changes, filename, versioned, &versioned_stat)
@@ -499,11 +518,14 @@ fn verified_close_refuses_same_byte_active_pointer_replacement_before_rename() -
     fs::write(&versioned, "before")?;
     fs::write(&active, "active")?;
 
-    let result = publish_verified_close(
+    let result = publish_close(
         &root,
-        filename,
-        "before",
-        "active",
+        CloseTarget {
+            filename,
+            versioned: "before",
+            active: "active",
+            stage: CloseStage::GitIgnored,
+        },
         "after",
         || {
             fs::rename(&active, working.join("old-pointer")).unwrap();
@@ -546,11 +568,14 @@ fn verified_close_retains_a_replacement_stage_and_reports_cleanup_failure() -> i
     fs::write(&active, "active")?;
 
     let mut staged = None;
-    let result = publish_verified_close(
+    let result = publish_close(
         &root,
-        filename,
-        "before",
-        "active",
+        CloseTarget {
+            filename,
+            versioned: "before",
+            active: "active",
+            stage: CloseStage::GitIgnored,
+        },
         "after",
         || {
             let stage = fs::read_dir(&workspace)

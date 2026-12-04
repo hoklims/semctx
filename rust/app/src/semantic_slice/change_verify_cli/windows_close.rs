@@ -4,7 +4,7 @@ use std::path::Path;
 
 use serde_json::Value;
 
-use super::{verified_contract, verify};
+use super::{CloseBasis, closing_contract};
 use crate::report_output::OutputParent;
 
 #[derive(Debug)]
@@ -13,10 +13,11 @@ pub(super) enum ClosePublication {
     Publication,
 }
 
-pub(super) fn publish_verified_contract(
+pub(super) fn publish_closing_contract(
     root: &Path,
     id: &str,
-    report: &Value,
+    model: &super::super::ObservedModel,
+    basis: CloseBasis<'_>,
     cutoff: impl FnOnce(&mut dyn FnMut() -> io::Result<()>) -> io::Result<()>,
 ) -> Option<Result<Value, ClosePublication>> {
     let workspace_path = root.join(".semctx");
@@ -25,8 +26,7 @@ pub(super) fn publish_verified_contract(
     let workspace = OutputParent::open(&workspace_path).ok()?;
     let changes = OutputParent::open(&changes_path).ok()?;
     let working = OutputParent::open(&working_path).ok()?;
-    let model = super::super::ObservedModel::read(root).ok()?;
-    let contract = verified_contract(&model, id)?;
+    let contract = closing_contract(model, id, basis)?;
     let target = changes_path.join(&contract.filename);
     let active = working_path.join("active-change.sem");
     let prior = changes.capture_incumbent(&target).ok()??;
@@ -39,7 +39,7 @@ pub(super) fn publish_verified_contract(
     let refused = Cell::new(false);
     let published = changes.replace_identified_with_stage_cutoff(
         (&workspace, |stage| {
-            if !ignored_stage(root, stage)? {
+            if basis.requires_recording() && !ignored_stage(root, stage)? {
                 refused.set(true);
                 return Err(io::Error::other("change close stage is not ignored by Git"));
             }
@@ -50,11 +50,11 @@ pub(super) fn publish_verified_contract(
         contract.replacement.as_bytes(),
         || {
             if !model.still_matches(root)
-                || verify::report_with_clean_recording(root, id).as_ref() != Some(report)
+                || !basis.still_matches(root, id)
                 || working.revalidate_incumbent(&active, &pointer).is_err()
             {
                 refused.set(true);
-                return Err(io::Error::other("verified change inputs changed before close").into());
+                return Err(io::Error::other("change inputs changed before close").into());
             }
             Ok(())
         },
@@ -104,7 +104,7 @@ fn ignored_stage(root: &Path, path: &Path) -> io::Result<bool> {
 fn windows_verified_close_cutoff_and_identified_pointer_clear() -> io::Result<()> {
     use std::fs;
 
-    let (_temporary, root, report) = verify::windows_clean_recording::seed_verified_change();
+    let (_temporary, root, report) = super::verify::windows_clean_recording::seed_verified_change();
     let workspace = root.join(".semctx");
     let versioned = workspace
         .join("semantic")
@@ -119,14 +119,23 @@ fn windows_verified_close_cutoff_and_identified_pointer_clear() -> io::Result<()
     let stored = fs::read(&database)?;
     let before_entries = fs::read_dir(&workspace)?.count();
 
+    let model = super::super::ObservedModel::read(&root)
+        .ok()
+        .expect("fixture semantic model is readable");
     let reached = Cell::new(false);
-    let result = publish_verified_contract(&root, "change.fixture", &report, |_| {
-        reached.set(true);
-        assert_eq!(fs::read(&versioned)?, versioned_before);
-        assert_eq!(fs::read(&active)?, active_before);
-        assert_eq!(fs::read_dir(&workspace)?.count(), before_entries + 1);
-        Err(io::Error::from(io::ErrorKind::Interrupted))
-    });
+    let result = publish_closing_contract(
+        &root,
+        "change.fixture",
+        &model,
+        CloseBasis::Verified(&report),
+        |_| {
+            reached.set(true);
+            assert_eq!(fs::read(&versioned)?, versioned_before);
+            assert_eq!(fs::read(&active)?, active_before);
+            assert_eq!(fs::read_dir(&workspace)?.count(), before_entries + 1);
+            Err(io::Error::from(io::ErrorKind::Interrupted))
+        },
+    );
     assert!(reached.get(), "{result:?}");
     assert!(matches!(result, Some(Err(ClosePublication::Publication))));
     assert_eq!(fs::read(&versioned)?, versioned_before);
@@ -134,12 +143,18 @@ fn windows_verified_close_cutoff_and_identified_pointer_clear() -> io::Result<()
     assert_eq!(fs::read_dir(&workspace)?.count(), before_entries);
 
     let after_cutoff = Cell::new(false);
-    let result = publish_verified_contract(&root, "change.fixture", &report, |publish| {
-        publish()?;
-        assert_eq!(fs::read(&active)?, active_before);
-        after_cutoff.set(true);
-        Ok(())
-    });
+    let result = publish_closing_contract(
+        &root,
+        "change.fixture",
+        &model,
+        CloseBasis::Verified(&report),
+        |publish| {
+            publish()?;
+            assert_eq!(fs::read(&active)?, active_before);
+            after_cutoff.set(true);
+            Ok(())
+        },
+    );
     assert!(after_cutoff.get(), "{result:?}");
     assert_eq!(result.unwrap().unwrap()["lifecycle"], "verified");
     assert!(!active.exists());
@@ -151,11 +166,17 @@ fn windows_verified_close_cutoff_and_identified_pointer_clear() -> io::Result<()
     fs::write(&versioned, &versioned_before)?;
     fs::write(&active, &active_before)?;
     let retired = active.with_file_name("previous-change.sem");
-    let result = publish_verified_contract(&root, "change.fixture", &report, |publish| {
-        publish()?;
-        fs::rename(&active, &retired)?;
-        fs::write(&active, &active_before)
-    });
+    let result = publish_closing_contract(
+        &root,
+        "change.fixture",
+        &model,
+        CloseBasis::Verified(&report),
+        |publish| {
+            publish()?;
+            fs::rename(&active, &retired)?;
+            fs::write(&active, &active_before)
+        },
+    );
     assert!(matches!(result, Some(Err(ClosePublication::Publication))));
     assert_eq!(fs::read(&active)?, active_before);
     assert_eq!(fs::read(&retired)?, active_before);
