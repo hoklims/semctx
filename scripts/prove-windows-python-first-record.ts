@@ -113,9 +113,13 @@ function prove() {
   env["PATH"] = gitPath;
 
   function run(argv: string[], code: number, environment = env, cwd = root) {
-    const result = Bun.spawnSync(argv, { cwd, env: environment, timeout: 30_000 });
+    const timeout = 30_000;
+    const started = performance.now();
+    const result = Bun.spawnSync(argv, { cwd, env: environment, timeout });
     const output = { stdout: result.stdout.toString(), stderr: result.stderr.toString() };
-    assert.equal(result.exitCode, code, output.stderr + output.stdout);
+    assert.equal(result.exitCode, code,
+      `${JSON.stringify(argv)} after ${Math.round(performance.now() - started)} ms (limit ${timeout} ms, signal ${result.signalCode ?? "none"})\n`
+      + output.stderr + output.stdout);
     return output;
   }
   function runGit(args: string[]) {
