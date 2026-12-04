@@ -42,6 +42,35 @@ def run_git(checkout, *argv, **kwargs):
     return subprocess.run(["git", "-C", checkout, *argv], timeout=30, check=True, **kwargs)
 
 
+PRODUCT_HOST = "darwin-arm64"
+PRODUCT_MEMBER = "dist/native/darwin-arm64/semctx"
+PRODUCT_COORDINATE = "node_modules/semctx-native-preview-darwin-arm64"
+
+
+def product_metadata(args, receipt, meta):
+    if args.host != "codex" or args.claude_cli_recovery_fixture:
+        raise ValueError("the single-target product fixture requires Codex")
+    if (receipt["head"], receipt["target"], receipt["npmLockSha256"], digest(args.product_lock)) != (
+        args.head, "aarch64-apple-darwin", args.lock_sha256, args.lock_sha256
+    ):
+        raise ValueError("product package coordinates mismatch")
+    if meta["name"] != PRODUCT_COORDINATE.split("/")[1] or meta["private"] is not True:
+        raise ValueError("expected private macOS ARM64 product package")
+    if meta["os"] != ["darwin"] or meta["cpu"] != ["arm64"] or meta["bin"] != {"semctx": "semctx", "semctx-mcp": "semctx-mcp"}:
+        raise ValueError("invalid product package platform or aliases")
+    expected = {key: receipt[key] for key in ("head", "target", "cargoLockSha256", "rustVersion", "features", "artifactSha256")}
+    if meta["semctxProductPreview"] != expected or not re.fullmatch(r"[a-f0-9]{64}", expected["artifactSha256"]):
+        raise ValueError("product build and installed receipts disagree")
+    lock = json.loads(args.product_lock.read_text(encoding="utf-8"))
+    if lock["lockfileVersion"] != 3 or set(lock["packages"]) != {"", PRODUCT_COORDINATE}:
+        raise ValueError("installed product npm lock mismatch")
+    entry = lock["packages"][PRODUCT_COORDINATE]
+    if (entry.get("version"), entry.get("resolved"), entry.get("integrity")) != (
+        meta["version"], "file:" + args.package.name, receipt["npmIntegrity"],
+    ):
+        raise ValueError("installed product npm lock entry mismatch")
+
+
 def assemble(args):
     if args.claude_cli_recovery_fixture and args.host != "claude":
         raise ValueError("the private CLI and recovery fixture requires Claude")
@@ -51,7 +80,10 @@ def assemble(args):
     if not all(re.fullmatch(r"[a-f0-9]{64}", digest_value)
                for digest_value in (args.lock_sha256, args.archive_sha256)):
         raise ValueError("invalid input digest")
-    if (receipt["payloadHead"], receipt["selectorLockSha256"], receipt["archiveSha256"], digest(args.package)) != (
+    product = args.product_lock is not None
+    if product and digest(args.package) != args.archive_sha256:
+        raise ValueError("product archive SHA-256 mismatch")
+    if not product and (receipt["payloadHead"], receipt["selectorLockSha256"], receipt["archiveSha256"], digest(args.package)) != (
         args.head, args.lock_sha256, args.archive_sha256, args.archive_sha256
     ):
         raise ValueError("embedded archive coordinates mismatch")
@@ -61,7 +93,7 @@ def assemble(args):
         raise ValueError("checkout does not match the candidate head")
     with args.package.open("rb") as stream:
         integrity = "sha512-" + base64.b64encode(hashlib.file_digest(stream, "sha512").digest()).decode()
-    if integrity != receipt["integrity"]:
+    if integrity != receipt["npmIntegrity" if product else "integrity"]:
         raise ValueError("embedded archive integrity mismatch")
     with tempfile.TemporaryDirectory(prefix=".private-native-market-", dir=args.output.parent) as temp:
         stage = Path(temp)
@@ -77,31 +109,40 @@ def assemble(args):
         market.mkdir()
         with tarfile.open(source) as bundle:
             bundle.extractall(market, filter="data")
-        targets = {entry["host"]: entry for entry in receipt["payloads"]}
-        if len(receipt["payloads"]) != len(TARGETS) or set(targets) != set(TARGETS):
+        targets = {PRODUCT_HOST: {"path": PRODUCT_MEMBER, "sha256": receipt["artifactSha256"]}} if product else {
+            entry["host"]: entry for entry in receipt["payloads"]
+        }
+        if not product and (len(receipt["payloads"]) != len(TARGETS) or set(targets) != set(TARGETS)):
             raise ValueError("incomplete or duplicate embedded targets")
         runtime = {}
         plugin = market / plugin_path
         dist = plugin / "dist"
         with tarfile.open(args.package, "r:gz") as archive:
             meta = json.loads(member(archive, "package.json", 128 * 1024))
-            if meta["name"] != "semctx" or meta["private"] is not True or meta["gitHead"] != args.head:
+            if product:
+                product_metadata(args, receipt, meta)
+                alias = member(archive, "semctx-mcp", 64 * 1024 * 1024)
+                if hashlib.sha256(alias).hexdigest() != receipt["artifactSha256"]:
+                    raise ValueError("wrong installed MCP alias digest")
+                del alias
+            elif meta["name"] != "semctx" or meta["private"] is not True or meta["gitHead"] != args.head:
                 raise ValueError("expected private rehearsal package")
-            launch = member(archive, "dist/launch.mjs", 128 * 1024)
             retained_launcher = run_git(args.checkout, "show", f"{args.head}:scripts/native-preview-selector.mjs",
                                         stdout=subprocess.PIPE).stdout
-            if hashlib.sha256(launch).hexdigest() != receipt["launcherSha256"] or launch != retained_launcher:
-                raise ValueError("wrong embedded launcher")
-            for notice, key in (("LICENSE", "licenseSha256"), ("NOTICE", "noticeSha256")):
-                if hashlib.sha256(member(archive, notice, 1024 * 1024)).hexdigest() != receipt[key]:
-                    raise ValueError("embedded package notice mismatch")
-            for target in TARGETS:
+            launch = retained_launcher if product else member(archive, "dist/launch.mjs", 128 * 1024)
+            if not product:
+                if hashlib.sha256(launch).hexdigest() != receipt["launcherSha256"] or launch != retained_launcher:
+                    raise ValueError("wrong embedded launcher")
+                for notice, key in (("LICENSE", "licenseSha256"), ("NOTICE", "noticeSha256")):
+                    if hashlib.sha256(member(archive, notice, 1024 * 1024)).hexdigest() != receipt[key]:
+                        raise ValueError("embedded package notice mismatch")
+            for target in (PRODUCT_HOST,) if product else TARGETS:
                 executable = "semctx.exe" if target == "win32-x64" else "semctx"
                 path = f"native/{target}/{executable}"
                 expected = targets[target]
                 if expected["path"] != "dist/" + path:
                     raise ValueError("wrong embedded payload path")
-                data = member(archive, expected["path"], 64 * 1024 * 1024)
+                data = member(archive, executable if product else expected["path"], 64 * 1024 * 1024)
                 if hashlib.sha256(data).hexdigest() != expected["sha256"]:
                     raise ValueError("embedded executable digest mismatch")
                 original = dist / path
@@ -158,6 +199,7 @@ if __name__ == "__main__":
         parser.add_argument("--" + path, type=Path, required=True)
     for value in ("head", "lock-sha256", "archive-sha256"):
         parser.add_argument("--" + value, required=True)
+    parser.add_argument("--product-lock", type=Path)
     parser.add_argument("--host", choices=HOSTS, default="codex")
     parser.add_argument("--claude-cli-recovery-fixture", action="store_true")
     assemble(parser.parse_args())

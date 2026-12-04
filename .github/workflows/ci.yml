@@ -886,6 +886,7 @@ jobs:
           test "$(git -C "$fixture" rev-parse 'HEAD^{tree}')" = "$tree"
       - name: Build once and compare the installed native product preview
         run: |
+          set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           df -Pk "$RUNNER_TEMP"
           preview="$RUNNER_TEMP/semctx-product-package"
@@ -896,8 +897,54 @@ jobs:
           npm pack --offline --ignore-scripts --json --pack-destination "$consumer" "$preview" > "$consumer/npm-pack.json"
           bun scripts/prepare-preview-consumer.ts native "$preview" "$consumer"
           (cd "$consumer" && npm ci --offline --ignore-scripts --no-audit --no-fund)
-          bun scripts/check-installed-product-preview.ts "$preview" "$consumer" "$RUNNER_TEMP/semctx-product-public-ts"
+          bun scripts/check-installed-product-preview.ts "$preview" "$consumer" "$RUNNER_TEMP/semctx-product-public-ts" | tee "$consumer/product-check.log"
+          tail -n 1 "$consumer/product-check.log" > "$consumer/product.json"
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
+        if: matrix.arch == 'arm64'
+        with:
+          python-version: "3.13.5"
+          architecture: arm64
+      - name: Observe the exact private product payload through stock Codex
+        if: matrix.arch == 'arm64'
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse --verify HEAD)" = "$EXPECTED_HEAD"
+          test "$(node -p 'require("./compatibility.json").hosts.codex.version')" = 0.147.0
+          consumer="$RUNNER_TEMP/semctx-product-consumer"
+          receipt="$consumer/product.json"
+          lock="$consumer/package-lock.json"
+          packages=("$consumer"/semctx-native-preview-darwin-arm64-*.tgz)
+          [[ ${#packages[@]} == 1 && -f "${packages[0]}" ]]
+          package="${packages[0]}"
+          archive_sha=$(shasum -a 256 "$package" | cut -d ' ' -f1)
+          lock_sha=$(bun -e 'console.log(JSON.parse(await Bun.file(process.argv[1]).text()).npmLockSha256)' "$receipt")
+          [[ "$lock_sha" =~ ^[0-9a-f]{64}$ ]]
+          probe=$(mktemp -d /private/tmp/semctx-native-codex-product.XXXXXX)
+          trap 'rm -r -- "$probe"' EXIT
+          setup_node=$(command -v node)
+          cp "$setup_node" "$probe/node"
+          cmp "$setup_node" "$probe/node"
+          npm pack --ignore-scripts --pack-destination "$probe" '@openai/codex@0.147.0-darwin-arm64'
+          pkg="$probe/openai-codex-0.147.0-darwin-arm64.tgz"
+          printf '%s  %s\n' 493de2d788c6ff01de222307c767231c1e6c802d5dd808523550fad6d972f4d3 "$pkg" | shasum -a 256 -c
+          codex_member=package/vendor/aarch64-apple-darwin/bin/codex
+          tar -xzf "$pkg" -C "$probe" "$codex_member"
+          python -I scripts/assemble-native-plugin-marketplace.py --checkout "$GITHUB_WORKSPACE" \
+            --package "$package" --receipt "$receipt" --head "$EXPECTED_HEAD" --product-lock "$lock" \
+            --lock-sha256 "$lock_sha" --archive-sha256 "$archive_sha" --output "$probe/catalogue"
+          python -E -s packages/mcp-server/test/codex-stock-native-marketplace-witness.py \
+            --marketplace "$probe/catalogue/marketplace" --archive-receipt "$receipt" \
+            --product-archive-sha256 "$archive_sha" --codex "$probe/$codex_member" --node "$probe/node" --out "$probe/witness"
+          cp "$probe/witness/receipt.json" "$RUNNER_TEMP/semctx-product-codex.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: matrix.arch == 'arm64'
+        with:
+          name: native-product-preview-codex-darwin-arm64-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/semctx-product-codex.json
+          if-no-files-found: error
+          retention-days: 7
 
   native-product-preview-linux:
     name: Optional installed native product preview (Debian 12 ${{ matrix.runner-arch }})

@@ -1,6 +1,7 @@
 import argparse
 from importlib import import_module
 import json
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -8,7 +9,11 @@ import subprocess
 parser = argparse.ArgumentParser()
 for name in ("marketplace", "codex", "node", "archive-receipt", "out"):
     parser.add_argument("--" + name, type=Path, required=True)
+parser.add_argument("--product-archive-sha256")
 args = parser.parse_args()
+product = args.product_archive_sha256 is not None
+if product and not re.fullmatch(r"[a-f0-9]{64}", args.product_archive_sha256):
+    parser.error("invalid private product archive SHA-256")
 assert __debug__
 market = args.marketplace.resolve(strict=True)
 plugin = market / "plugins/semctx-control"
@@ -58,8 +63,12 @@ item,=inventory["installed"]
 assert item["installed"] and item["enabled"] and Path(item["source"]["path"]).samefile(plugin)
 assert Path(item["marketplaceSource"]["source"]).samefile(market)
 targets={path.relative_to(plugin).as_posix():witness.digest(path) for path in (plugin/"dist/native").glob("*/*")}
-assert targets == {entry["path"]:entry["sha256"] for entry in archive_receipt["payloads"]}
-assert len(targets) == 5
+if product:
+    assert archive_receipt["target"] == "aarch64-apple-darwin"
+    assert targets == {"dist/native/darwin-arm64/semctx": archive_receipt["artifactSha256"]}
+else:
+    assert targets == {entry["path"]:entry["sha256"] for entry in archive_receipt["payloads"]}
+    assert len(targets) == 5
 for name,hash_value in targets.items():
     assert not (plugin/name).samefile(cache/name) and witness.digest(cache/name)==hash_value
 for name in (".mcp.json","dist/semctx-native-mcp.mjs","dist/launch.mjs","dist/native-payloads.json","hooks/hooks.json"):
@@ -98,9 +107,16 @@ status=rpc([
     lambda results: {"id":4,"method":"mcpServer/tool/call","params":{
         "threadId":results[3]["thread"]["id"],"server":"semctx","tool":"semctx_control_status",
         "arguments":{"repositoryRoot":str(project)}}},
+    *([lambda results: {"id":5,"method":"mcpServer/tool/call","params":{
+        "threadId":results[3]["thread"]["id"],"server":"semctx","tool":"semctx_change_update",
+        "arguments":{"repositoryRoot":str(project),"id":"","statement":"Qualification fixture"}}}] if product else []),
 ])
 server,=status[2]["data"]
-assert server["name"]=="semctx" and len(server["tools"])==26
+tool_count = 39 if product else 26
+assert server["name"]=="semctx" and len(server["tools"])==tool_count
+if product:
+    assert set(server["tools"]) >= {"semctx_handoff", "semctx_change_update", "semctx_change_close", "semctx_control_handoff"}
+    assert status[5]["isError"] and "INVALID_ARGUMENTS" in json.dumps(status[5]), status[5]
 assert not status[4].get("isError") and status[4]["structuredContent"]["verdict"]=="UNSEALED",status[4]
 selected=cache/"dist/native/darwin-arm64/semctx"
 backup=selected.with_suffix(".backup")
@@ -113,12 +129,16 @@ finally:
 assert snapshot() == before
 assert sorted(path.name for path in (project / ".semctx").iterdir()) == ["config.json"]
 report={"host":"codex-cli 0.147.0","hostSha256":witness.digest(host),"platform":"darwin-arm64","node":"22.12.0",
-        "sourceHead":archive_receipt["payloadHead"],"lockSha256":archive_receipt["selectorLockSha256"],
-        "archiveSha256":archive_receipt["archiveSha256"],
+        "sourceHead":archive_receipt["head" if product else "payloadHead"],
+        "lockSha256":archive_receipt["npmLockSha256" if product else "selectorLockSha256"],
+        "archiveSha256":args.product_archive_sha256 if product else archive_receipt["archiveSha256"],
         "source":str(plugin),"cache":str(cache),"manifestSha256":witness.digest(cache/".mcp.json"),
         "launcherSha256":witness.digest(cache/"dist/semctx-native-mcp.mjs"),"targets":targets,
         "installedOutOfSource":True,"networkDenied":True,"sourceDistReadDeniedDuringRpc":True,
-        "bunOnPath":False,"tools":26,"status":"UNSEALED","missingCacheTools":0,"fixtureUnchanged":True,"qualification":"private-stock-mcp-manifest-only"}
+        "bunOnPath":False,"tools":tool_count,"status":"UNSEALED","missingCacheTools":0,"fixtureUnchanged":True,"qualification":"private-stock-mcp-manifest-only"}
+if product:
+    report.update(qualification="private-stock-product-mcp-manifest-only", productFeatures=archive_receipt["features"],
+                  productNpmIntegrity=archive_receipt["npmIntegrity"], updateRefusal="INVALID_ARGUMENTS")
 (work/"receipt.json").write_text(json.dumps(report,indent=2)+"\n")
 assert cache.is_relative_to(home/"plugins/cache") and witness.digest(selected)==targets["dist/native/darwin-arm64/semctx"]
 shutil.rmtree(cache)
