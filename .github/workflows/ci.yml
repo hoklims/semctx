@@ -664,7 +664,12 @@ jobs:
         if: runner.os != 'Windows' && !matrix.intelSelectorOnly
         run: |
           cargo test --locked --manifest-path rust/app/Cargo.toml --features native-only,unix-mcp-change-open-proof --test mcp_change_open
-          cargo test --locked --manifest-path rust/app/Cargo.toml --features native-only,unix-mcp-change-open-proof --bin semctx cancellation_cutoff_is_after_staging_and_before_first_link
+      - name: Replay native MCP publication boundaries
+        if: runner.os != 'Windows' && !matrix.intelSelectorOnly
+        run: >-
+          cargo test --locked --manifest-path rust/app/Cargo.toml
+          --features native-only,unix-mcp-change-open-proof,unix-mcp-change-update-proof,unix-mcp-change-close-proof,unix-mcp-legacy-handoff-proof,unix-mcp-control-handoff-capture-proof
+          --bin semctx
       - name: Compare the private native MCP authorization advisory
         if: runner.os == 'Linux'
         run: cargo test --locked --manifest-path rust/app/Cargo.toml --features mcp-verify-authorization-proof --test mcp_native_preview authorization
