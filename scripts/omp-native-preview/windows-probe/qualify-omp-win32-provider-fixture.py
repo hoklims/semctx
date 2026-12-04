@@ -138,6 +138,7 @@ def runtime_linkage(project, cache):
 def provider_failure_diagnostic(home, pid, stderr, linkage):
     phases = set()
     observations = set()
+    identities = set()
     errors = set()
     records = [stderr]
     logs = home / ".omp/logs"
@@ -159,6 +160,10 @@ def provider_failure_diagnostic(home, pid, stderr, linkage):
             r"Semctx OMP Windows fixture: installation-observation root=(cache|runtime|other) "
             r"registry=(cache|runtime|other) scope=(project|user|other) relation=(exact|normalized|different)\b",
             text))
+        identities.update(re.findall(
+            r"Semctx OMP Windows fixture: installation-identity registry=(same|different|unavailable) "
+            r"source=(same|different|unavailable) location=(scratch|other) "
+            r"rootShape=(drive|slash|other) registryShape=(drive|slash|other)\b", text))
         for line in text.splitlines():
             try:
                 entry = json.loads(line)
@@ -174,7 +179,7 @@ def provider_failure_diagnostic(home, pid, stderr, linkage):
             failure = str(entry.get("error", "")).lower()
             errors.add("module-resolution" if "cannot find module" in failure or "module not found" in failure else "extension-load")
     return {**linkage, "providerPhases": sorted(phases), "installationObservations": sorted(observations),
-            "hostErrors": sorted(errors)}
+            "installationIdentities": sorted(identities), "hostErrors": sorted(errors)}
 
 
 def observe(args, root, server):
@@ -232,6 +237,8 @@ def observe(args, root, server):
     expected_version = run(sentinel, "--version")
     linkage = runtime_linkage(project, cache_root)
     env["SEMCTX_OMP_WINDOWS_FIXTURE_CACHE"] = str(cache_root)
+    env["SEMCTX_OMP_WINDOWS_FIXTURE_SOURCE"] = str(source.parent.parent)
+    env["SEMCTX_OMP_WINDOWS_FIXTURE_SCRATCH"] = str(root)
     env["SEMCTX_OMP_WINDOWS_FIXTURE_RUNTIME"] = str(project / ".omp/plugins/node_modules/semctx")
     registry = json.loads((project / ".omp/plugins/installed_plugins.json").read_text(encoding="utf-8"))
     registered, = registry["plugins"][PLUGIN]

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { resolve } from "node:path";
+import { isAbsolute, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { getCapability, registerProvider } from "@oh-my-pi/pi-coding-agent/capability";
 import { listClaudePluginRoots } from "@oh-my-pi/pi-coding-agent/discovery/helpers";
@@ -44,7 +44,7 @@ export default function semctxNativeProviders() {
     mark("activation-rejected");
     console.error(`Semctx OMP preview: ${String(error)}`);
   };
-  const activate = readPayload => {
+  const activate = (readPayload, observeWindowsRoot) => {
     if (
       getCapability("mcps")?.providers.some(item => item.id === providerId) ||
       getCapability("skills")?.providers.some(item => item.id === providerId)
@@ -73,6 +73,7 @@ export default function semctxNativeProviders() {
           const scope = ["project", "user"].includes(candidate.scope) ? candidate.scope : "other";
           const relation = candidate.path === root ? "exact" : key(candidate.path) === key(root) ? "normalized" : "different";
           mark(`installation-observation root=${label(root)} registry=${label(candidate.path)} scope=${scope} relation=${relation}`);
+          await observeWindowsRoot(candidate.path);
         }
       }
       return installation;
@@ -116,7 +117,32 @@ export default function semctxNativeProviders() {
       };
       await readWindowsPayload();
       mark("payload-measured");
-      activate(readWindowsPayload);
+      const observeWindowsRoot = registry => {
+        if (!trace) return;
+        const compare = (measurement, other) => {
+          if (!other) return "unavailable";
+          try {
+            return measurement.sameOrdinaryDirectory(root, other) ? "same" : "different";
+          } catch {
+            return "unavailable";
+          }
+        };
+        return openWindowsMeasurement().then(measurement => {
+          try {
+            const scratch = process.env.SEMCTX_OMP_WINDOWS_FIXTURE_SCRATCH;
+            const relativeRoot = scratch ? relative(scratch, root) : null;
+            const location = relativeRoot !== null && !isAbsolute(relativeRoot) &&
+              relativeRoot !== ".." && !relativeRoot.startsWith(`..${sep}`) ? "scratch" : "other";
+            const registryIdentity = compare(measurement, registry);
+            const sourceIdentity = compare(measurement, process.env.SEMCTX_OMP_WINDOWS_FIXTURE_SOURCE);
+            const shape = path => /^[a-z]:\\/iu.test(path) ? "drive" : path.includes("/") ? "slash" : "other";
+            mark(`installation-identity registry=${registryIdentity} source=${sourceIdentity} location=${location} rootShape=${shape(root)} registryShape=${shape(registry)}`);
+          } finally {
+            measurement.close();
+          }
+        }).catch(() => mark("installation-identity-unavailable"));
+      };
+      activate(readWindowsPayload, observeWindowsRoot);
     }).catch(reportFailure);
   }
   try {

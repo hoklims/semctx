@@ -73,7 +73,7 @@ function measurement(ffi, nt, api) {
       size: directory ? 0 : attributes.readUInt32LE(32) * 2 ** 32 + attributes.readUInt32LE(36),
       lastWrite: directory ? null : attributes.readBigUInt64LE(20).toString() };
   };
-  const capture = (drive, parts, operation, beforeLeaf = () => {}) => {
+  const capture = (drive, parts, operation, { beforeLeaf = () => {}, leafDirectory = false } = {}) => {
     const held = [];
     function hold(parent, name, directory) {
       const handle = open(parent, name, directory);
@@ -88,8 +88,8 @@ function measurement(ffi, nt, api) {
         identities.push(inspect(parent, true).id);
       }
       beforeLeaf();
-      const leaf = hold(parent, parts.at(-1), false);
-      const leafInfo = inspect(leaf, false);
+      const leaf = hold(parent, parts.at(-1), leafDirectory);
+      const leafInfo = inspect(leaf, leafDirectory);
       return operation({ held, leaf, identities, leafInfo });
     } finally {
       const closed = held.reverse().map((handle) => api.CloseHandle(handle));
@@ -104,7 +104,7 @@ function measurement(ffi, nt, api) {
     assert.equal(count.readUInt32LE(), leafInfo.size);
     return bytes.subarray(0, leafInfo.size);
   };
-  return (path, expected, limit, during = () => {}, compare = path) => {
+  const measure = (path, expected, limit, during = () => {}, compare = path) => {
     const [drive, parts] = components(path);
     const [otherDrive, otherParts] = components(compare);
     return capture(drive, parts, (before) => {
@@ -121,8 +121,19 @@ function measurement(ffi, nt, api) {
         if (digest !== expected) throw new Error("payload digest mismatch");
         return { digest, bytes };
       });
-    }, during);
+    }, { beforeLeaf: during });
   };
+  const sameOrdinaryDirectory = (left, right) => {
+    const [leftDrive, leftParts] = components(left);
+    const [rightDrive, rightParts] = components(right);
+    return capture(leftDrive, leftParts, before =>
+      capture(rightDrive, rightParts, after =>
+        before.leafInfo.id === after.leafInfo.id &&
+        before.identities.join("/") === after.identities.join("/"),
+      { leafDirectory: true }),
+    { leafDirectory: true });
+  };
+  return { measure, sameOrdinaryDirectory };
 }
 
 export async function loadWindowsMeasurementFactory() {
@@ -155,9 +166,10 @@ function openMeasurement(ffi) {
     kernel.close();
     throw error;
   }
-  const measure = measurement(ffi, ntdll.symbols, kernel.symbols);
+  const { measure, sameOrdinaryDirectory } = measurement(ffi, ntdll.symbols, kernel.symbols);
   return {
     measure,
+    sameOrdinaryDirectory,
     measurePayload(cacheRoot, kind, expected) {
       if (!Object.hasOwn(payloads, kind) || !/^[0-9a-f]{64}$/u.test(expected) || expected.length !== 64) {
         throw new Error("invalid Windows payload measurement input");
