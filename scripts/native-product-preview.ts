@@ -35,6 +35,7 @@ const unixProductFeatures = [
   "reconcile-diff-preview",
   "resume-v2-preview",
   "control-handoff-capture-cli-preview",
+  "init-preset-dry-run-preview",
   "unix-mcp-change-open-proof",
   ...authorizationPreviewFeatures,
   "unix-mcp-target-propose-proof",

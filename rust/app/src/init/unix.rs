@@ -174,13 +174,29 @@ fn entry_type(directory: &OwnedFd, name: &str) -> io::Result<Option<FileType>> {
     }
 }
 
-enum Gitignore {
+pub(super) enum Gitignore {
     Missing,
     Existing(String),
     Refused(&'static str),
 }
 
 fn observe_gitignore(directory: &OwnedFd) -> io::Result<Gitignore> {
+    read_gitignore(directory, |bytes| {
+        String::from_utf8(bytes).map_err(io::Error::other)
+    })
+}
+
+#[cfg(feature = "init-preset-dry-run-preview")]
+pub(super) fn observe_preset_gitignore(directory: &OwnedFd) -> io::Result<Gitignore> {
+    read_gitignore(directory, |bytes| {
+        Ok(String::from_utf8_lossy(&bytes).into_owned())
+    })
+}
+
+fn read_gitignore(
+    directory: &OwnedFd,
+    decode: impl FnOnce(Vec<u8>) -> io::Result<String>,
+) -> io::Result<Gitignore> {
     match entry_type(directory, ".gitignore")? {
         None => return Ok(Gitignore::Missing),
         Some(FileType::Symlink) => {
@@ -205,9 +221,7 @@ fn observe_gitignore(directory: &OwnedFd) -> io::Result<Gitignore> {
     if bytes.len() as u64 > GITIGNORE_LIMIT {
         return Err(io::Error::other(".gitignore exceeds native init scope"));
     }
-    String::from_utf8(bytes)
-        .map(Gitignore::Existing)
-        .map_err(io::Error::other)
+    decode(bytes).map(Gitignore::Existing)
 }
 
 fn initialize(

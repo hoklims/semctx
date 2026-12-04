@@ -6,6 +6,9 @@ mod platform;
 #[cfg(windows)]
 #[path = "init/windows.rs"]
 mod platform;
+#[cfg(all(unix, feature = "init-preset-dry-run-preview"))]
+#[path = "init/preset_preview.rs"]
+mod preset_preview;
 
 #[cfg(all(
     windows,
@@ -70,6 +73,8 @@ pub(crate) enum Outcome {
         payload: Value,
         json: bool,
     },
+    #[cfg(all(unix, feature = "init-preset-dry-run-preview"))]
+    Preview(Value),
     Invalid {
         message: &'static str,
         details: Value,
@@ -80,6 +85,11 @@ pub(crate) enum Outcome {
 impl Outcome {
     pub(crate) fn write(self) -> i32 {
         match self {
+            #[cfg(all(unix, feature = "init-preset-dry-run-preview"))]
+            Self::Preview(payload) => {
+                println!("{payload:#}");
+                0
+            }
             Self::Initialized {
                 payload,
                 json: true,
@@ -129,6 +139,10 @@ fn paint(text: &str, code: u8) -> String {
 pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
     let utf8: Vec<_> = args.iter().map(|arg| arg.to_str()).collect::<Option<_>>()?;
     let parsed = semctx_cli_args::parse_args(&utf8);
+    #[cfg(all(unix, feature = "init-preset-dry-run-preview"))]
+    if let Some(outcome) = preset_preview::run(&parsed) {
+        return Some(outcome);
+    }
     if parsed.positionals() != ["init"]
         || !parsed.duplicate_flags().is_empty()
         || parsed
