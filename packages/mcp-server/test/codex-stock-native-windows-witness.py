@@ -1,5 +1,7 @@
 import argparse
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
+import ctypes
+from ctypes import wintypes
 from datetime import datetime, timezone
 from importlib import import_module
 import json
@@ -32,10 +34,104 @@ def absent(path):
         backup.rename(path)
 
 
+class ProcessEntry(ctypes.Structure):
+    _fields_ = [
+        ("size", wintypes.DWORD), ("usage", wintypes.DWORD), ("pid", wintypes.DWORD),
+        ("heap_id", ctypes.c_size_t), ("module_id", wintypes.DWORD), ("threads", wintypes.DWORD),
+        ("parent", wintypes.DWORD), ("priority", wintypes.LONG), ("flags", wintypes.DWORD),
+        ("name", wintypes.WCHAR * 260),
+    ]
+
+
+def windows_process_observer(handles):
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+
+    def bind(name, result, *arguments):
+        function = getattr(kernel, name)
+        function.restype = result
+        function.argtypes = arguments
+        return function
+
+    dword, handle, boolean = wintypes.DWORD, wintypes.HANDLE, wintypes.BOOL
+    entry_ptr = ctypes.POINTER(ProcessEntry)
+    time_ptr = ctypes.POINTER(wintypes.FILETIME)
+    snapshot = bind("CreateToolhelp32Snapshot", handle, dword, dword)
+    first = bind("Process32FirstW", boolean, handle, entry_ptr)
+    next_entry = bind("Process32NextW", boolean, handle, entry_ptr)
+    close = bind("CloseHandle", boolean, handle)
+    open_process = bind("OpenProcess", handle, dword, boolean, dword)
+    image = bind("QueryFullProcessImageNameW", boolean, handle, dword, wintypes.LPWSTR, ctypes.POINTER(dword))
+    times = bind("GetProcessTimes", boolean, handle, time_ptr, time_ptr, time_ptr, time_ptr)
+    wait = bind("WaitForSingleObject", dword, handle, dword)
+    terminate = bind("TerminateProcess", boolean, handle, wintypes.UINT)
+
+    def process_table():
+        table = {}
+        view = snapshot(0x00000002, 0)
+        if view == ctypes.c_void_p(-1).value:
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            row = ProcessEntry()
+            row.size = ctypes.sizeof(row)
+            if not first(view, ctypes.byref(row)):
+                raise ctypes.WinError(ctypes.get_last_error())
+            while True:
+                table[row.pid] = (row.parent, row.name)
+                if not next_entry(view, ctypes.byref(row)):
+                    error = ctypes.get_last_error()
+                    if error != 18:
+                        raise ctypes.WinError(error)
+                    return table
+        finally:
+            close(view)
+
+    def identify(process_id, parent, executable, cleanup=True):
+        query_limited_information, synchronize, process_terminate = 0x1000, 0x100000, 0x0001
+        rights = query_limited_information | synchronize | (process_terminate if cleanup else 0)
+        process = open_process(rights, False, process_id)
+        if not process:
+            raise ctypes.WinError(ctypes.get_last_error())
+        handles.callback(close, process)
+        path = ctypes.create_unicode_buffer(32768)
+        length = dword(len(path))
+        if not image(process, 0, path, ctypes.byref(length)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        file_times = [wintypes.FILETIME() for _ in range(4)]
+        if not times(process, *(ctypes.byref(value) for value in file_times)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        result = wait(process, 0)
+        if result == 0xffffffff:
+            raise ctypes.WinError(ctypes.get_last_error())
+        assert result == 258 and Path(path.value).samefile(executable), (process_id, path.value)
+        created = (file_times[0].dwHighDateTime << 32) | file_times[0].dwLowDateTime
+        return process, {"ProcessId": process_id, "ParentProcessId": parent, "ExecutablePath": path.value,
+                         "CreationFiletime": created}
+
+    def attest_exited(descendants):
+        deadline = time.monotonic() + 8
+        overdue = []
+        for process, observed in descendants:
+            remaining = max(0, int((deadline - time.monotonic()) * 1000))
+            result = wait(process, remaining)
+            if result == 0:
+                continue
+            if result != 258:
+                raise ctypes.WinError(ctypes.get_last_error())
+            error = None
+            if not terminate(process, 1):
+                error = ctypes.get_last_error()
+                if wait(process, 0) == 0:
+                    error = None
+            overdue.append((observed, error))
+        if overdue:
+            raise RuntimeError(f"Observed children remained after RPC EOF: {overdue}")
+
+    return process_table, identify, attest_exited
+
+
 def observe(args, closed_proxy):
     assert __debug__ and platform.system() == "Windows" and platform.machine().lower() in {"amd64", "x86_64"}
     system = Path(os.environ["SystemRoot"]).resolve(strict=True)
-    powershell = system / "System32/WindowsPowerShell/v1.0/powershell.exe"
     market = args.marketplace.resolve(strict=True)
     host, node, git = (path.resolve(strict=True) for path in (args.codex, args.node, args.git))
     assert witness.digest(host) == CODEX_SHA256 and node.name.lower() == "node.exe"
@@ -111,42 +207,24 @@ def observe(args, closed_proxy):
     stock_node = node
     stock_environment = environment
 
-    def query(field, pid):
-        command = (
-            f"@(Get-CimInstance Win32_Process -Filter '{field}={int(pid)}' | "
-            "Select-Object ProcessId,ParentProcessId,ExecutablePath,CreationDate) | ConvertTo-Json -Compress"
-        )
-        output = run(powershell, "-NoProfile", "-NonInteractive", "-Command", command)
-        found = json.loads(output) if output else []
-        return [found] if isinstance(found, dict) else found
-
-    def observe_tree(pid):
-        parent, = query("ProcessId", pid)
-        assert Path(parent["ExecutablePath"]).samefile(host), parent
-        launcher, = [row for row in query("ParentProcessId", pid)
-                     if row["ExecutablePath"] and Path(row["ExecutablePath"]).name.lower() == "node.exe"]
-        assert Path(launcher["ExecutablePath"]).samefile(stock_node), launcher
-        child, = [row for row in query("ParentProcessId", launcher["ProcessId"])
-                  if row["ExecutablePath"] and Path(row["ExecutablePath"]).name.lower() == "semctx.exe"]
-        assert Path(child["ExecutablePath"]).samefile(selected) and witness.digest(selected) == ids[chosen], child
-        processes.update(launcher=launcher, native=child)
-
-        def after_eof():
-            deadline = time.monotonic() + 8
-            for observed in (child, launcher):
-                while True:
-                    still_live = any(row["CreationDate"] == observed["CreationDate"] for row in
-                                     query("ProcessId", observed["ProcessId"]))
-                    if not still_live:
-                        break
-                    if time.monotonic() >= deadline:
-                        taskkill = system / "System32/taskkill.exe"
-                        subprocess.run([taskkill, "/PID", str(observed["ProcessId"]), "/T", "/F"],
-                                       env=environment, capture_output=True, timeout=5, check=False)
-                        raise RuntimeError(f"Observed child remained after RPC EOF: {observed}")
-                    time.sleep(0.1)
-
-        return after_eof
+    def observe_tree(pid, handles):
+        process_table, identify, attest_exited = windows_process_observer(handles)
+        table = process_table()
+        _, parent = identify(pid, table[pid][0], host, cleanup=False)
+        descendants = []
+        launchers = [child for child, (owner, name) in table.items() if owner == pid and name.lower() == "node.exe"]
+        assert launchers, "Stock Codex MCP had no live Node launcher"
+        for launcher_pid in sorted(launchers):
+            launcher = identify(launcher_pid, pid, stock_node)
+            child_pid, = [child for child, (owner, name) in table.items()
+                          if owner == launcher_pid and name.lower() == "semctx.exe"]
+            native = identify(child_pid, launcher_pid, selected)
+            assert parent["CreationFiletime"] <= launcher[1]["CreationFiletime"] <= native[1]["CreationFiletime"]
+            descendants.extend((native, launcher))
+            processes.setdefault("pairs", []).append({"launcher": launcher[1], "native": native[1]})
+        assert witness.digest(selected) == ids[chosen]
+        processes["parent"] = parent
+        return lambda: attest_exited(descendants)
 
     before = snapshot()
     initialize = [
@@ -274,10 +352,11 @@ try {
             assert not any(shutil.which(name, path=stock_environment["PATH"]) for name in ("bun.exe", "semctx.exe", "semctx.cmd"))
         else:
             check_direct_launcher(original)
-        active = witness.rpc(command, project, stock_environment, [
-            *initialize, require_inventory,
-            status_request(4, project), status_request(5, other),
-        ], observe_process=observe_tree)
+        with ExitStack() as handles:
+            active = witness.rpc(command, project, stock_environment, [
+                *initialize, require_inventory,
+                status_request(4, project), status_request(5, other),
+            ], observe_process=lambda pid: observe_tree(pid, handles))
         server, = active[2]["data"]
         assert server["name"] == "semctx" and len(server["tools"]) == 26 and processes
         assert not active[4].get("isError") and active[4]["structuredContent"]["verdict"] == "UNSEALED", active[4]
