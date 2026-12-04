@@ -6,7 +6,7 @@ import {
   nativeMcpBundleManifest,
 } from "../packages/mcp-server/src/native-mcp-bundle";
 import { cargoExecutable, preparePinnedPythonAssets } from "./native-python-assets";
-import { authorizationPreviewFeatures, fileDigest, prepareProductPreview, productPreviewFeatures, productReceiptName, productSource, requireProductPreviewHost } from "./native-product-preview";
+import { authorizationPreviewFeatures, fileDigest, gnu217ProductPreviewFlag, gnu217ProductSource, prepareProductPreview, productPreviewFeatures, productReceiptName, productSource, requireGnu217Artifact, requireProductPreviewHost } from "./native-product-preview";
 import { buildPortablePluginArtifacts, writePortableTypeScriptLibs } from "./build-plugin-runtime";
 
 const root = resolve(import.meta.dir, "..");
@@ -26,13 +26,14 @@ const reconcilePreview = nativeMcp && finalOption === "--reconcile-diff-preview"
 const continuationPreview = nativeMcp && finalOption === "--continuation-preview";
 const changeOpenPreview = nativeMcp && finalOption === "--change-open-preview";
 const authorizationPreview = nativeMcp && finalOption === "--authorization-verifier-preview";
-const productPreview = nativeMcp && finalOption === "--product-preview";
+const productProducer = nativeMcp && finalOption === gnu217ProductPreviewFlag ? gnu217ProductPreviewFlag : undefined;
+const productPreview = (nativeMcp && finalOption === "--product-preview") || productProducer !== undefined;
 const windowsSqlV2Preview = nativeMcp && finalOption === "--windows-sql-v2-first-record-preview";
 const targetArgs = windowsSqlV2Preview || pinnedPython || reconcilePreview || continuationPreview || changeOpenPreview || authorizationPreview || productPreview ? extra.slice(0, -1) : extra;
 const target = nativeMcp && targetArgs.length === 2 && targetArgs[0] === "--target" ? targetArgs[1] : undefined;
 const nativeTarget = /^(?:x86_64|aarch64)(?:-apple-darwin|-pc-windows-msvc|-unknown-linux-gnu)$/;
 if (!requestedOutput || (targetArgs.length > 0 && !nativeTarget.test(target ?? ""))) {
-  throw new Error("usage: bun scripts/build-native-mcp-preview.ts [--hybrid-cli | --native-cli | --native] <new-directory> [--target rust-triple with --native] [--python-index-preview | --python-index-first-record-preview | --python-index-workspace-first-probe | --python-workspace-unflagged-preview | --reconcile-diff-preview | --continuation-preview | --change-open-preview | --authorization-verifier-preview | --product-preview | --windows-sql-v2-first-record-preview with --native]");
+  throw new Error("usage: bun scripts/build-native-mcp-preview.ts [--hybrid-cli | --native-cli | --native] <new-directory> [--target rust-triple with --native] [--python-index-preview | --python-index-first-record-preview | --python-index-workspace-first-probe | --python-workspace-unflagged-preview | --reconcile-diff-preview | --continuation-preview | --change-open-preview | --authorization-verifier-preview | --product-preview | --gnu217-product-preview | --windows-sql-v2-first-record-preview with --native]");
 }
 const windowsBuild = process.platform === "win32" || target?.endsWith("-windows-msvc");
 const windowsX64 = target === "x86_64-pc-windows-msvc"
@@ -52,7 +53,7 @@ const windowsPlainPython = pythonFeature === "python-index-preview" && process.p
 if (pinnedPython && windowsBuild && !windowsPlainPython) {
   throw new Error("PYTHON_INDEX_PREVIEW_UNSUPPORTED_PLATFORM");
 }
-const productTarget = productPreview ? requireProductPreviewHost(target) : undefined;
+const productTarget = productPreview ? requireProductPreviewHost(target, productProducer) : undefined;
 const output = resolve(requestedOutput);
 if (existsSync(output)) throw new Error("output already exists");
 
@@ -81,7 +82,7 @@ try {
   const python = pinnedPython
     ? preparePinnedPythonAssets(root, staging, "rust/app/Cargo.toml", nativeFeatures, target)
     : undefined;
-  const product = productPreview ? prepareProductPreview(root, staging, nativeFeatures, target) : undefined;
+  const product = productPreview ? prepareProductPreview(root, staging, nativeFeatures, target, productProducer) : undefined;
   const expectedPackage = product ?? python;
   const built = Bun.spawnSync(
     ["cargo", "build", "--release", "--locked", "--manifest-path", "rust/app/Cargo.toml",
@@ -108,10 +109,12 @@ try {
     throw new Error("Cargo did not emit the exact expected product preview binary");
   }
   if (product) {
-    const current = productSource(root);
-    if (product.receipt.head !== current.head || product.receipt.cargoLockSha256 !== current.cargoLockSha256) {
+    const current = productProducer ? gnu217ProductSource(root) : productSource(root);
+    if (Object.entries(current).some(([key, value]) => !(key in product.receipt) ||
+      product.receipt[key as keyof typeof product.receipt] !== value)) {
       throw new Error("product preview source changed during Cargo build");
     }
+    if (productProducer) requireGnu217Artifact(executable, root);
     const artifactSha256 = await fileDigest(executable, "sha256", "hex");
     writeFileSync(join(dist, productReceiptName), JSON.stringify({ ...product.receipt, artifactSha256 }) + "\n", { flag: "wx" });
   }

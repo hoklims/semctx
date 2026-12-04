@@ -62,8 +62,11 @@ export function productPreviewFeatures(target: string) {
 }
 
 const sha256 = z.string().regex(/^[a-f0-9]{64}$/u);
-export const productReceiptSchema = z.object({
-  head: z.string().regex(/^[a-f0-9]{40}$/u),
+const gitHead = z.string().regex(/^[a-f0-9]{40}$/u);
+export const gnu217ProductPreviewFlag = "--gnu217-product-preview";
+
+const productReceiptFields = z.object({
+  head: gitHead,
   cargoLockSha256: sha256,
   artifactSha256: sha256,
   target: z.enum([
@@ -72,15 +75,32 @@ export const productReceiptSchema = z.object({
   ]),
   rustVersion: z.string().regex(/^release: 1\.95\.0$/mu),
   features: z.string(),
-}).refine(({ target, rustVersion, features }) =>
-  rustVersion.split(/\r?\n/u).includes("host: " + target) && features === "native-only," + productPreviewFeatures(target),
-  "product preview Rust host and features must match the receipt target");
+});
 
-export function requireProductPreviewHost(target: string | undefined) {
+function matchingProduct({target, rustVersion, features}: z.infer<typeof productReceiptFields>): boolean {
+  return rustVersion.split(/\r?\n/u).includes("host: " + target) && features === "native-only," + productPreviewFeatures(target);
+}
+
+export const productReceiptSchema = productReceiptFields.extend({ producerLibc: z.undefined() })
+  .refine(matchingProduct, "product preview Rust host and features must match the receipt target");
+export const gnu217ProductReceiptSchema = productReceiptFields.extend({
+  target: z.literal(productTargets["linux-arm64"]),
+  producerLibc: z.literal("glibc 2.17"),
+  bunLockSha256: sha256,
+  tree: gitHead,
+}).strict().refine(matchingProduct, "GNU 2.17 product receipt must match the pinned ARM64 features");
+
+export function requireProductPreviewHost(target: string | undefined, producer?: typeof gnu217ProductPreviewFlag) {
   const platform = productPreviewPlatform();
   const nativeTarget = productTargets[platform];
   if (target !== nativeTarget || Bun.version !== "1.4.3") {
     throw new Error("product preview requires pinned Bun 1.4.3 for " + nativeTarget);
+  }
+  if (producer === gnu217ProductPreviewFlag) {
+    if (platform !== "linux-arm64" || output(["getconf", "GNU_LIBC_VERSION"], "/") !== "glibc 2.17") {
+      throw new Error("GNU 2.17 product preview requires its native Linux ARM64 producer");
+    }
+    return nativeTarget;
   }
   if (platform === "linux-arm64" || platform === "linux-x64") {
     const os = readFileSync("/etc/os-release", "utf8");
@@ -112,10 +132,43 @@ export function productSource(root: string) {
   return { head, cargoLockSha256 };
 }
 
-export function prepareProductPreview(root: string, staging: string, features: string, target: string | undefined) {
-  const nativeTarget = requireProductPreviewHost(target);
+export function gnu217ProductSource(root: string, expectedHead = process.env.SEMCTX_GNU217_PRODUCT_HEAD) {
   const source = productSource(root);
-  const rustc = output(["rustup", "which", "--toolchain", productRust, "rustc"], root);
+  if (source.head !== gitHead.parse(expectedHead)
+    || output(["git", "rev-parse", "--show-toplevel"], root) !== root) {
+    throw new Error("GNU 2.17 product preview requires the expected source checkout");
+  }
+  return {
+    ...source,
+    tree: gitHead.parse(output(["git", "rev-parse", "HEAD^{tree}"], root)),
+    bunLockSha256: new Bun.CryptoHasher("sha256").update(readFileSync(join(root, "bun.lock"))).digest("hex"),
+    producerLibc: "glibc 2.17" as const,
+  };
+}
+
+export function requireGnu217Artifact(binary: string, root: string): void {
+  if (!/Machine:\s+AArch64/u.test(output(["readelf", "-W", "-h", binary], root))
+    || !output(["readelf", "-W", "-l", binary], root).includes("Requesting program interpreter: /lib/ld-linux-aarch64.so.1")) {
+    throw new Error("GNU 2.17 product preview requires the expected ARM64 loader");
+  }
+  const versions = [...output(["readelf", "-W", "-V", binary], root).matchAll(/Name: (GLIBC_\S+)/gu)];
+  if (versions.length === 0 || versions.some(([,version]) => !/^GLIBC_2\.(?:[0-9]|1[0-6])(?:\.[0-9]+)?$|^GLIBC_2\.17(?:\.0)?$/u.test(version ?? ""))) {
+    throw new Error("GNU 2.17 product preview requires a compatible GLIBC symbol ceiling");
+  }
+  const loader = Bun.spawnSync(["ldd", "-r", binary], { cwd: root, env: { ...process.env, LC_ALL: "C" } });
+  if (loader.exitCode !== 0 || /not found|undefined symbol/u.test(loader.stdout.toString() + loader.stderr.toString())) {
+    throw new Error("GNU 2.17 product preview did not resolve on the producer loader");
+  }
+}
+
+export function prepareProductPreview(root: string, staging: string, features: string, target: string | undefined, producer?: typeof gnu217ProductPreviewFlag) {
+  const nativeTarget = requireProductPreviewHost(target, producer);
+  const source = producer ? gnu217ProductSource(root) : productSource(root);
+  const rustc = producer ? Bun.which("rustc") : output(["rustup", "which", "--toolchain", productRust, "rustc"], root);
+  if (!rustc) throw new Error("product preview requires the selected rustc");
+  if (producer && !output(["cargo", "-V"], root).startsWith("cargo 1.95.0 ")) {
+    throw new Error("GNU 2.17 product preview requires pinned Cargo 1.95.0");
+  }
   const rustVersion = output([rustc, "-vV"], root);
   if (!rustVersion.split(/\r?\n/u).includes("host: " + nativeTarget) || !/^release: 1\.95\.0$/mu.test(rustVersion)) {
     throw new Error("product preview requires Rust 1.95.0 with native host " + nativeTarget);
