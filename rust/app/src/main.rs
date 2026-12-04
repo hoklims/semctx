@@ -299,14 +299,14 @@ fn main() {
     if let Some(code) = control_architecture_cli::run(&args) {
         process::exit(code);
     }
-    #[cfg(all(
-        feature = "native-only",
-        any(unix, all(windows, feature = "windows-control-plan-preview"))
-    ))]
     #[cfg(all(unix, feature = "control-handoff-capture-cli-preview"))]
     if let Some(code) = control_handoff_capture_cli::run(&args) {
         process::exit(code);
     }
+    #[cfg(all(
+        feature = "native-only",
+        any(unix, all(windows, feature = "windows-control-plan-preview"))
+    ))]
     if let Some(code) = control_plan_cli::run(&args) {
         process::exit(code);
     }
