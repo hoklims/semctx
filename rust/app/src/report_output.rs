@@ -511,17 +511,34 @@ mod platform {
             contents: &[u8],
             validate: impl FnOnce() -> Result<(), OutputError>,
         ) -> Result<(), OutputError> {
-            self.publish_inspecting(target, contents, validate, |_| Ok(()))
+            self.publish_inspecting(target, contents, validate, |_| Ok(()), |publish| publish())
         }
 
-        #[cfg(feature = "windows-change-open-preview")]
+        #[cfg(all(test, feature = "windows-change-open-preview"))]
         pub(crate) fn publish_identified(
             &self,
             target: &Path,
             contents: &[u8],
             validate: impl FnOnce() -> Result<(), OutputError>,
         ) -> Result<OutputIdentity, OutputError> {
-            self.publish_inspecting(target, contents, validate, |file| Ok(file_identity(file)?))
+            self.publish_identified_with_cutoff(target, contents, validate, |publish| publish())
+        }
+
+        #[cfg(feature = "windows-change-open-preview")]
+        pub(crate) fn publish_identified_with_cutoff(
+            &self,
+            target: &Path,
+            contents: &[u8],
+            validate: impl FnOnce() -> Result<(), OutputError>,
+            publish: impl FnOnce(&mut dyn FnMut() -> io::Result<()>) -> io::Result<()>,
+        ) -> Result<OutputIdentity, OutputError> {
+            self.publish_inspecting(
+                target,
+                contents,
+                validate,
+                |file| Ok(file_identity(file)?),
+                publish,
+            )
         }
 
         fn publish_inspecting<T>(
@@ -530,6 +547,7 @@ mod platform {
             contents: &[u8],
             validate: impl FnOnce() -> Result<(), OutputError>,
             inspect: impl FnOnce(&File) -> Result<T, OutputError>,
+            publish: impl FnOnce(&mut dyn FnMut() -> io::Result<()>) -> io::Result<()>,
         ) -> Result<T, OutputError> {
             use windows_sys::Win32::Foundation::GENERIC_WRITE;
             use windows_sys::Win32::Storage::FileSystem::DELETE;
@@ -567,8 +585,17 @@ mod platform {
                 validate()?;
                 self.revalidate()?;
                 no_existing_entry(target)?;
-                rename_for_first_report(stage.file.as_file(), target)?;
-                stage.published = true;
+                publish(&mut || {
+                    if stage.published {
+                        return Err(io::Error::from(io::ErrorKind::AlreadyExists));
+                    }
+                    rename_for_first_report(stage.file.as_file(), target)?;
+                    stage.published = true;
+                    Ok(())
+                })?;
+                if !stage.published {
+                    return Err(io::Error::from(io::ErrorKind::Interrupted).into());
+                }
                 return Ok(observed);
             }
             Err(unsupported_path())

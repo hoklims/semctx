@@ -1516,6 +1516,34 @@ jobs:
             --out "$(cygpath -aw "$RUNNER_TEMP/semctx-windows-change-open-admission.json")" \
             --diagnose-admission
 
+      - name: Compare the private Windows MCP first change publication
+        if: ${{ !cancelled() && matrix.preview == 'support-report' }}
+        run: |
+          set -euo pipefail
+          test "$RUNNER_OS/$RUNNER_ARCH" = Windows/X64
+          test "$(bun --version)" = 1.4.3
+          rustc -Vv | grep -Fx 'host: x86_64-pc-windows-msvc'
+          target="$RUNNER_TEMP/semctx-windows-support-proof"
+          flags=(--locked --manifest-path rust/app/Cargo.toml --features windows-mcp-change-open-proof --target x86_64-pc-windows-msvc --target-dir "$target" --bin semctx)
+          cargo test "${flags[@]}" windows_agent_cutoff_after_staging_leaves_no_publication
+          cargo build "${flags[@]}"
+          proof="$(mktemp -d "$RUNNER_TEMP/semctx-windows-mcp-change-open.XXXXXX")"
+          alias="$proof/semctx-mcp.exe"
+          cp "$target/x86_64-pc-windows-msvc/debug/semctx.exe" "$alias"
+          native="$(cygpath -aw "$alias")"
+          witness=packages/mcp-server/test/change-open-witness.ts
+          for era in legacy modern; do
+            for scenario in active draft invalid cancelled after; do
+              env -u SEMCTX_CHANGE_OPEN_NATIVE bun "$witness" "$era" "$scenario" windows-proof > "$proof/bun-$era-$scenario.json"
+              SEMCTX_CHANGE_OPEN_NATIVE="$native" bun "$witness" "$era" "$scenario" windows-proof > "$proof/native-$era-$scenario.json"
+              if ! cmp -s "$proof/bun-$era-$scenario.json" "$proof/native-$era-$scenario.json"; then
+                echo "Windows MCP change_open mismatch: $era/$scenario" >&2
+                exit 1
+              fi
+              echo "Windows MCP change_open matched: $era/$scenario"
+            done
+          done
+
       - name: Compare the private Windows SQL v1 external verification report with Bun
         if: ${{ !cancelled() && matrix.preview == 'support-report' }}
         run: |

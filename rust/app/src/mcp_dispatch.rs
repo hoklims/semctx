@@ -77,7 +77,10 @@ fn serve_stdio() -> io::Result<()> {
     let mut resolver = RepositoryRootResolver::new(process_root.as_deref())
         .map_err(|error| io::Error::other(error.code()))?;
     let mut catalogue: Vec<Value> = serde_json::from_str(include_str!("mcp_dispatch/tools.json"))?;
-    #[cfg(all(unix, feature = "native-only", feature = "unix-mcp-change-open-proof"))]
+    #[cfg(any(
+        all(unix, feature = "native-only", feature = "unix-mcp-change-open-proof"),
+        all(windows, feature = "windows-mcp-change-open-proof")
+    ))]
     catalogue.push(serde_json::from_str(include_str!(
         "mcp_dispatch/change_open_tool.json"
     ))?);
@@ -262,7 +265,10 @@ fn serve_stdio() -> io::Result<()> {
                 "semctx_verify_change" => Tool::VerifyChange,
                 "semctx_semantic_check" => Tool::SemanticCheck,
                 "semctx_change_verify" => Tool::ChangeVerify,
-                #[cfg(all(unix, feature = "native-only", feature = "unix-mcp-change-open-proof"))]
+                #[cfg(any(
+                    all(unix, feature = "native-only", feature = "unix-mcp-change-open-proof"),
+                    all(windows, feature = "windows-mcp-change-open-proof")
+                ))]
                 "semctx_change_open" => Tool::ChangeOpen,
                 "semctx_resume" => Tool::Resume,
                 "semctx_semantic_slice" => Tool::SemanticSlice,
@@ -340,7 +346,10 @@ enum Tool {
     PrepareTask,
     SemanticCheck,
     ChangeVerify,
-    #[cfg(all(unix, feature = "native-only", feature = "unix-mcp-change-open-proof"))]
+    #[cfg(any(
+        all(unix, feature = "native-only", feature = "unix-mcp-change-open-proof"),
+        all(windows, feature = "windows-mcp-change-open-proof")
+    ))]
     ChangeOpen,
     Resume,
     SemanticSlice,
@@ -359,7 +368,10 @@ fn call(
     arguments: &Value,
     cancellation: &Cancellation,
 ) -> Value {
-    #[cfg(all(unix, feature = "native-only", feature = "unix-mcp-change-open-proof"))]
+    #[cfg(any(
+        all(unix, feature = "native-only", feature = "unix-mcp-change-open-proof"),
+        all(windows, feature = "windows-mcp-change-open-proof")
+    ))]
     if tool == Tool::ChangeOpen && !crate::change_open::valid_agent_shape(arguments) {
         return invalid_arguments();
     }
@@ -500,7 +512,10 @@ fn call(
     } else {
         None
     };
-    #[cfg(all(unix, feature = "native-only", feature = "unix-mcp-change-open-proof"))]
+    #[cfg(any(
+        all(unix, feature = "native-only", feature = "unix-mcp-change-open-proof"),
+        all(windows, feature = "windows-mcp-change-open-proof")
+    ))]
     if tool == Tool::ChangeOpen {
         if Path::new(requested_root) != root
             || !crate::readiness::ordinary_path(Path::new(requested_root))
@@ -508,15 +523,31 @@ fn call(
             return error_result("UNSUPPORTED", "Operation is unsupported");
         }
         use crate::change_open::{PreflightError, open_agent};
-        return match open_agent(root, arguments, || cancellation.is_cancelled()) {
+        #[cfg(unix)]
+        let opened = open_agent(root, arguments, || cancellation.is_cancelled());
+        #[cfg(windows)]
+        let opened = open_agent(root, arguments, |publish| {
+            cancellation
+                .publish_if_active(publish)
+                .unwrap_or_else(|| Err(io::Error::from(io::ErrorKind::Interrupted)))
+        });
+        return match opened {
             Ok(contract) => ordinary_result(contract),
             Err(PreflightError::Unsupported) => {
                 error_result("UNSUPPORTED", "Operation is unsupported")
             }
+            #[cfg(unix)]
             Err(PreflightError::Named { message, .. }) => error_result("CONFIG_INVALID", &message),
+            #[cfg(windows)]
+            Err(PreflightError::Named { .. }) => {
+                error_result("UNSUPPORTED", "Operation is unsupported")
+            }
+            #[cfg(unix)]
             Err(PreflightError::Publication(_)) => {
                 error_result("STORE_ERROR", "Repository state is unavailable")
             }
+            #[cfg(windows)]
+            Err(PreflightError::Publication(_)) => internal_error(),
         };
     }
     if tool == Tool::Setup {

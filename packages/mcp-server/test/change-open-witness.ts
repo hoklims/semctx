@@ -2,12 +2,13 @@ import { canonicalJson } from "@semantic-context/core";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, dirname, join, relative, sep } from "node:path";
 
 const [era, scenario, profile] = process.argv.slice(2);
-assert.ok(profile === undefined || profile === "continuation" || profile === "product");
+const windowsProof = profile === "windows-proof";
+assert.ok(profile === undefined || profile === "continuation" || profile === "product" || windowsProof);
 assert.ok(era === "legacy" || era === "modern");
-assert.ok(["active", "draft", "invalid", "cancelled"].includes(scenario ?? ""));
+assert.ok(["active", "draft", "invalid", "cancelled", "after"].includes(scenario ?? ""));
 const binary = process.env.SEMCTX_CHANGE_OPEN_NATIVE;
 const fixed = process.env.SEMCTX_CHANGE_OPEN_FIXTURE;
 if (fixed !== undefined) mkdirSync(fixed);
@@ -27,7 +28,7 @@ function run(command: string, ...args: string[]) {
 function snapshot() {
   const entries = readdirSync(root, { recursive: true, withFileTypes: true })
     .map(entry => join(entry.parentPath, entry.name))
-    .filter(path => !path.startsWith(join(root, ".git/")) && path !== join(root, ".git"));
+    .filter(path => relative(root, path).split(sep)[0] !== ".git");
   return new Map([...entries, join(root, ".git", "index")].sort().map(path => {
     const stat = statSync(path, { bigint: true });
     return [path, stat.isDirectory() ? null : [stat.ino, stat.mtimeNs, readFileSync(path).toString("base64")]];
@@ -40,20 +41,31 @@ try {
   mkdirSync(home);
   run(git, "init", "-qb", "main");
   run(git, "config", "core.autocrlf", "false");
-  run(git, "config", "core.excludesfile", "/dev/null");
+  if (windowsProof) {
+    const excludes = join(scratch, "empty-excludes");
+    writeFileSync(excludes, "");
+    run(git, "config", "core.excludesfile", excludes);
+    writeFileSync(join(root, "fixture.sql"), "CREATE TABLE account (id integer primary key);\n");
+    run(git, "add", "-f", "fixture.sql");
+  } else run(git, "config", "core.excludesfile", "/dev/null");
   run(process.execPath, cli, "init", "--json");
   run(process.execPath, cli, "semantic", "init");
   writeFileSync(join(root, ".gitignore"), ".semctx/*\n!.semctx/semantic/\n!.semctx/semantic/**\n!.semctx/config.json\n");
   run(git, "add", "-f", ".gitignore", ".semctx/config.json", ".semctx/semantic");
   run(git, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "workspace");
+  if (windowsProof) {
+    assert.equal(Bun.version, "1.4.3");
+    run(process.execPath, cli, "index", "--record", "--json");
+  }
   assert.equal(run(git, "status", "--porcelain", "--untracked-files=all"), "");
-  if (binary !== undefined) assert.equal(Bun.which("bun"), null);
+  const nativePath = windowsProof ? dirname(realpathSync.native(git)) : process.env.PATH;
+  if (binary !== undefined) assert.equal(Bun.which("bun", { PATH: nativePath }), null);
   const before = snapshot();
 
   const command = binary === undefined ? [process.execPath, join(import.meta.dir, "../src/index.ts")]
-    : basename(binary) === "semctx-mcp" ? [binary] : [binary, "--semctx-mcp-native-preview"];
+    : ["semctx-mcp", "semctx-mcp.exe"].includes(basename(binary)) ? [binary] : [binary, "--semctx-mcp-native-preview"];
   const child = Bun.spawn(command, {
-    cwd: root, env, stdin: "pipe", stdout: "pipe",
+    cwd: root, env: binary === undefined ? env : { ...env, PATH: nativePath }, stdin: "pipe", stdout: "pipe",
     stderr: "ignore", signal: AbortSignal.timeout(10_000),
   });
   const reader = child.stdout.pipeThrough(new TextDecoderStream()).getReader();
@@ -111,12 +123,20 @@ try {
       response = await next();
       assert.equal(response?.id, 2);
     }
+    if (scenario === "after") {
+      const published = snapshot();
+      assert.equal(published.size, before.size + 2);
+      await send({ method: "notifications/cancelled", params: { requestId: 2, reason: "after publication" } },
+        { id: 4, method: "ping", params: { _meta: meta } });
+      assert.equal((await next())?.id, 4);
+      assert.deepEqual(snapshot(), published);
+    }
     await child.stdin.end();
     assert.equal(await next(), undefined);
     assert.equal(await child.exited, 0);
     const after = snapshot();
     let contract: string | null = null;
-    if (scenario === "active" || scenario === "draft") {
+    if (scenario === "active" || scenario === "draft" || scenario === "after") {
       assert.equal(response?.result?.structuredContent?.provenance, "agent", JSON.stringify(response));
       const versioned = join(root, ".semctx/semantic/changes/change.account.sem");
       const active = join(root, ".semctx/working/active-change.sem");

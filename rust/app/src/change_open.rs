@@ -20,39 +20,9 @@ const POLICY: &str = ".semctx/*\n!.semctx/semantic/\n!.semctx/semantic/**\n!.sem
 mod cli;
 pub(crate) use cli::run;
 #[cfg(feature = "unix-mcp-change-open-proof")]
-use cli::{ordinary_statement, slug};
-
+mod agent;
 #[cfg(feature = "unix-mcp-change-open-proof")]
-pub(crate) fn valid_agent_shape(arguments: &Value) -> bool {
-    let Some(input) = arguments.as_object() else {
-        return false;
-    };
-    ["repositoryRoot", "id", "statement"]
-        .into_iter()
-        .all(|name| {
-            input
-                .get(name)
-                .and_then(Value::as_str)
-                .is_some_and(|value| !value.is_empty())
-        })
-        && input.get("draft").is_none_or(Value::is_boolean)
-        && [
-            "serves",
-            "preserves",
-            "requires",
-            "unknowns",
-            "links",
-            "tags",
-        ]
-        .into_iter()
-        .all(|name| {
-            input.get(name).is_none_or(|value| {
-                value
-                    .as_array()
-                    .is_some_and(|items| items.iter().all(Value::is_string))
-            })
-        })
-}
+pub(crate) use agent::valid_agent_shape;
 
 #[cfg(feature = "unix-mcp-change-open-proof")]
 pub(crate) fn open_agent(
@@ -60,44 +30,11 @@ pub(crate) fn open_agent(
     arguments: &Value,
     cancelled: impl FnOnce() -> bool,
 ) -> Result<Value, PreflightError> {
-    use PreflightError::Unsupported;
-    let input = arguments.as_object().ok_or(Unsupported)?;
-    for (name, value) in input {
-        match name.as_str() {
-            "repositoryRoot" | "id" | "statement" if value.is_string() => {}
-            "draft" if value.is_boolean() => {}
-            "serves" | "preserves" | "requires" | "unknowns" | "links" | "tags"
-                if value.as_array().is_some_and(Vec::is_empty) => {}
-            _ => return Err(Unsupported),
-        }
-    }
-    let raw = input.get("id").and_then(Value::as_str).ok_or(Unsupported)?;
-    let id = format!("change.{}", slug(raw).ok_or(Unsupported)?);
-    let statement = input
-        .get("statement")
-        .and_then(Value::as_str)
-        .filter(|value| {
-            value.len() <= 512
-                && ordinary_statement(value)
-                && !value.contains(['\u{2028}', '\u{2029}', '\u{feff}'])
-        })
-        .ok_or(Unsupported)?;
-    let lifecycle = if arguments["draft"] == true {
-        "draft"
-    } else {
-        "active"
-    };
-    let filename = format!("{id}.sem");
-    let relative = format!(".semctx/semantic/changes/{filename}");
-    let contract = json!({
-        "id": id, "statement": statement, "lifecycle": lifecycle, "provenance": "agent",
-        "sourceRefs": [{"file": relative, "line": 1}],
-        "serves": [], "preserves": [], "requiresEvidence": [], "openUnknowns": [],
-        "repositoryLinks": [], "tags": [],
-    });
-    let text = format!(
-        "change {id}\n  statement: {statement}\n  status: {lifecycle}\n  provenance: agent\n"
-    );
+    let agent::PreparedAgentChange {
+        filename,
+        text,
+        contract,
+    } = agent::prepare(arguments).ok_or(PreflightError::Unsupported)?;
     publish_first_if(root, &filename, &text, |scaffold| {
         if !effective_policy(&scaffold.root) {
             return Err(io::Error::other(

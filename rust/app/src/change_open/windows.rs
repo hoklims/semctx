@@ -14,14 +14,34 @@ use crate::report_output::{OutputError, OutputIdentity, OutputParent, hold_publi
 #[path = "cli.rs"]
 mod cli;
 pub(crate) use cli::run;
+#[cfg(feature = "windows-mcp-change-open-proof")]
+#[path = "agent.rs"]
+mod agent;
+#[cfg(feature = "windows-mcp-change-open-proof")]
+pub(crate) use agent::valid_agent_shape;
 
 const POLICY: &[u8] =
     b".semctx/*\n!.semctx/semantic/\n!.semctx/semantic/**\n!.semctx/config.json\n";
 
-enum PreflightError {
+pub(crate) enum PreflightError {
     Unsupported,
     Named { message: String, details: Value },
     Publication(io::Error),
+}
+
+#[cfg(feature = "windows-mcp-change-open-proof")]
+pub(crate) fn open_agent(
+    root: &Path,
+    arguments: &Value,
+    publish: impl FnOnce(&mut dyn FnMut() -> io::Result<()>) -> io::Result<()>,
+) -> Result<Value, PreflightError> {
+    let agent::PreparedAgentChange {
+        filename,
+        text,
+        contract,
+    } = agent::prepare(arguments).ok_or(PreflightError::Unsupported)?;
+    publish_first_if(root, &filename, &text, Some(root), publish)?;
+    Ok(contract)
 }
 
 fn refuse(code: &str, message: &str, details: Option<&Value>) -> i32 {
@@ -50,6 +70,16 @@ fn publish_first(
     name: &str,
     source: &str,
     explicit_root: Option<&Path>,
+) -> Result<(), PreflightError> {
+    publish_first_if(root, name, source, explicit_root, |publish| publish())
+}
+
+fn publish_first_if(
+    root: &Path,
+    name: &str,
+    source: &str,
+    explicit_root: Option<&Path>,
+    before_first: impl FnOnce(&mut dyn FnMut() -> io::Result<()>) -> io::Result<()>,
 ) -> Result<(), PreflightError> {
     use semctx_index_write::FirstIndexWorkspace;
 
@@ -178,14 +208,19 @@ fn publish_first(
     let active = working_parent.join("active-change.sem");
     let declaration = declaration_parent.join(name);
     let identity = changes
-        .publish_identified(&declaration, source.as_bytes(), || {
-            validate()?;
-            match fs::symlink_metadata(&active) {
-                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-                Ok(_) => Err(io::Error::from(io::ErrorKind::AlreadyExists).into()),
-                Err(error) => Err(error.into()),
-            }
-        })
+        .publish_identified_with_cutoff(
+            &declaration,
+            source.as_bytes(),
+            || {
+                validate()?;
+                match fs::symlink_metadata(&active) {
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+                    Ok(_) => Err(io::Error::from(io::ErrorKind::AlreadyExists).into()),
+                    Err(error) => Err(error.into()),
+                }
+            },
+            before_first,
+        )
         .map_err(publication_error)?;
     publish_pointer(
         &working,
@@ -279,6 +314,104 @@ mod tests {
         Unchanged,
         Edited,
         Replaced,
+    }
+
+    #[cfg(feature = "windows-mcp-change-open-proof")]
+    #[test]
+    fn windows_agent_cutoff_after_staging_leaves_no_publication() {
+        use std::{io, process::Command};
+
+        use super::{POLICY, PreflightError, open_agent};
+        use serde_json::json;
+
+        let fixture = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+        let mut resolver = semctx_mcp_root::RepositoryRootResolver::new(None).unwrap();
+        let root = resolver.resolve(fixture.path().to_str().unwrap()).unwrap();
+        let workspace = root.join(".semctx");
+        let changes = workspace.join("semantic").join("changes");
+        let working = workspace.join("working");
+        fs::create_dir_all(&changes).unwrap();
+        fs::create_dir_all(&working).unwrap();
+        fs::write(root.join(".gitignore"), POLICY).unwrap();
+        fs::write(
+            workspace.join("config.json"),
+            include_bytes!("../../../../packages/core/src/config-defaults-v1.json"),
+        )
+        .unwrap();
+        fs::write(
+            root.join("fixture.sql"),
+            "CREATE TABLE account (id integer);\n",
+        )
+        .unwrap();
+        let git = |args: &[&str]| {
+            let output = Command::new("git")
+                .current_dir(root)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{args:?}: {:?}", output.stderr);
+        };
+        git(&["init", "-qb", "main"]);
+        git(&["config", "core.autocrlf", "false"]);
+        git(&[
+            "add",
+            "-f",
+            ".gitignore",
+            ".semctx/config.json",
+            "fixture.sql",
+        ]);
+        git(&[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "ordinary scaffold",
+        ]);
+        let input = json!({"repositoryRoot":root, "id":"account", "statement":"Account identity"});
+        let declaration = changes.join("change.account.sem");
+        let active = working.join("active-change.sem");
+        let count = std::cell::Cell::new(0);
+        let refused = open_agent(root, &input, |_| {
+            count.set(count.get() + 1);
+            let staged = fs::read_dir(&changes)
+                .unwrap()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap();
+            assert_eq!(staged.len(), 1);
+            assert!(
+                staged[0]
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(".semctx-report-")
+            );
+            assert!(!declaration.exists() && !active.exists());
+            Err(io::Error::from(io::ErrorKind::Interrupted))
+        });
+        assert!(
+            matches!(refused, Err(PreflightError::Publication(error)) if error.kind() == io::ErrorKind::Interrupted)
+        );
+        assert_eq!(count.get(), 1);
+        assert_eq!(fs::read_dir(&changes).unwrap().count(), 0);
+        assert_eq!(fs::read_dir(&working).unwrap().count(), 0);
+        let late_cancelled = std::cell::Cell::new(false);
+        let opened = open_agent(root, &input, |publish| {
+            count.set(count.get() + 1);
+            assert!(!late_cancelled.get());
+            publish()?;
+            assert!(declaration.is_file() && !active.exists());
+            late_cancelled.set(true);
+            Ok(())
+        })
+        .ok()
+        .unwrap();
+        assert!(late_cancelled.get());
+        assert_eq!(opened["provenance"], "agent");
+        assert_eq!(count.get(), 2);
+        assert_eq!(fs::read(declaration).unwrap(), fs::read(active).unwrap());
     }
 
     #[test]
