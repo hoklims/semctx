@@ -54,7 +54,9 @@ const targetWitnesses = [
 ] as const;
 const windowsTargetWitnesses = [
   ["target-proposal-native", "TARGET", "TARGET",
-    ["zero-elements", "one-element", "invalid-id", "stale", "zero-elements-post-setup", "one-element-post-setup"], []],
+    ["zero-elements", "one-element", "invalid-id", "stale", "zero-elements-post-setup", "one-element-post-setup",
+      "recorded", "recorded-clock", "recorded-warn", "recorded-analysis-digest", "recorded-content-hash",
+      "recorded-repository-hash"], []],
 ] as const;
 const changeOpenWitnesses = [
   ["change-open", "CHANGE_OPEN", "CHANGE_OPEN", ["active", "draft", "invalid", "cancelled"], []],

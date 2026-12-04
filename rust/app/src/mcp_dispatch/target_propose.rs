@@ -49,6 +49,10 @@ pub(super) fn call(
         Err(Failure::ControlInputsUnsafe) => {
             error_result("CONTROL_INPUTS_UNSAFE", "Control inputs are unsafe")
         }
+        #[cfg(windows)]
+        Err(Failure::ConfigInvalid) => {
+            error_result("CONFIG_INVALID", "Semctx configuration is invalid")
+        }
         Err(Failure::Unsupported) => error_result("UNSUPPORTED", "Operation is unsupported"),
         Err(Failure::Io) => {
             error_result("IO_ERROR", "Repository data could not be read or written")
@@ -60,6 +64,8 @@ pub(super) fn call(
 }
 
 enum Failure {
+    #[cfg(windows)]
+    ConfigInvalid,
     ControlInputsUnsafe,
     Unsupported,
     Io,
@@ -79,6 +85,10 @@ fn propose(
     let canonical_root = root.to_str().ok_or(Failure::Unsupported)?;
     let observation = match TargetSqlObservation::read(root) {
         Ok(observation) => observation,
+        #[cfg(windows)]
+        Err(error) if error.is::<crate::index_read::target_sql::StaleTargetBaseline>() => {
+            return Err(Failure::ConfigInvalid);
+        }
         Err(_) => {
             let status = crate::index_read::mcp_status(root);
             return match status

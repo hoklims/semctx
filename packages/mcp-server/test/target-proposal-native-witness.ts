@@ -4,12 +4,19 @@ import assert from "node:assert/strict";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { indexRepository, loadControlState, proposeTargetArchitecture, setupRepository } from "@semantic-context/app-services";
+import { indexRepository, loadControlState, proposeTargetArchitecture, recoverIndexEvidence, setupRepository } from "@semantic-context/app-services";
 import { serializeControlReport } from "@semantic-context/control-model";
 import { initWorkspace } from "@semantic-context/repository-store";
 
 const [era, requestedScenario] = process.argv.slice(2);
-const afterSetup = requestedScenario?.endsWith("-post-setup") === true;
+const recordingVariants = [
+  "recorded", "recorded-clock", "recorded-warn", "recorded-analysis-digest",
+  "recorded-content-hash", "recorded-repository-hash",
+];
+const recorded = recordingVariants.includes(requestedScenario ?? "");
+const mismatchedBaseline = requestedScenario === "recorded-content-hash" ||
+  requestedScenario === "recorded-repository-hash";
+const afterSetup = recorded || requestedScenario?.endsWith("-post-setup") === true;
 const scenario = requestedScenario?.replace(/-post-setup$/u, "");
 const windows = process.platform === "win32";
 const fixed = process.env.SEMCTX_TARGET_FIXTURE;
@@ -18,7 +25,7 @@ const scratch = realpathSync.native(fixed ?? mkdtempSync(join(tmpdir(), "semctx-
 const root = join(scratch, "repository");
 assert.equal(Bun.version, "1.4.3");
 assert.ok(["legacy", "modern"].includes(era ?? ""));
-assert.ok(["zero-elements", "one-element", "invalid-id", "stale", "collision", "malformed-unknown", "malformed-relation", "malformed-unsafe-revision"].includes(scenario ?? ""));
+assert.ok([...recordingVariants, "zero-elements", "one-element", "invalid-id", "stale", "collision", "malformed-unknown", "malformed-relation", "malformed-unsafe-revision"].includes(scenario ?? ""));
 for (const name of Object.keys(process.env)) {
   if (/^(?:GIT$|GIT_|GCM_)/iu.test(name)) delete process.env[name];
 }
@@ -60,9 +67,23 @@ function seed() {
     run("add", "-f", ".gitignore", ".semctx/semantic");
     run(...commitAsFixture, "commit", "-qm", "record setup scaffold");
     assert.equal(run("status", "--porcelain", "--untracked-files=all"), "");
-    assert.equal(setupRepository(root, { now: indexedAt }).kind, "setup");
-    assert.equal(loadControlState(root).freshnessStatus.verdict, "FRESH");
-    assert.equal(existsSync(join(root, ".semctx/verification-state.json")), false);
+    const baseline = join(root, ".semctx", "verification-state.json");
+    if (recorded) {
+      assert.equal(recoverIndexEvidence(root, indexedAt).verification.report.verdict, "PASS");
+      const state = JSON.parse(readFileSync(baseline, "utf8"));
+      assert.equal(state.recordedAt, indexedAt);
+      assert.equal(state.headCommit, run("rev-parse", "HEAD").trim());
+      const digest = "sha256:" + "0".repeat(64);
+      if (scenario === "recorded-clock") state.recordedAt = "2000-01-01T00:00:00.000Z";
+      if (scenario === "recorded-warn") state.verdict = "WARN";
+      if (scenario === "recorded-analysis-digest") state.analyzedSourceHash = digest;
+      if (scenario === "recorded-content-hash") state.contentStateHash = digest;
+      if (scenario === "recorded-repository-hash") state.repositoryStateHash = digest;
+      if (scenario !== "recorded") writeFileSync(baseline, JSON.stringify(state, null, 2) + "\n");
+    } else {
+      assert.equal(setupRepository(root, { now: indexedAt }).kind, "setup");
+      assert.equal(existsSync(baseline), false);
+    }
     assert.deepEqual(readdirSync(join(root, ".semctx/working")), []);
     assert.deepEqual(readdirSync(join(root, ".semctx/semantic/changes")), []);
     assert.equal(existsSync(join(root, ".semctx/semantic/targets")), false);
@@ -107,8 +128,16 @@ try {
   ];
   if (scenario === "malformed-unsafe-revision") request.revision = Number.MAX_SAFE_INTEGER + 1;
   if (scenario === "collision") command.statement = "Do not replace an existing proposal";
-  const freshness = loadControlState(root).freshnessStatus.verdict;
-  assert.equal(freshness, stale ? "STALE" : "FRESH");
+  const statusCommand = mismatchedBaseline ? Bun.spawnSync([
+    process.execPath, join(import.meta.dir, "../../../apps/cli/src/index.ts"), "status", "--json",
+  ], { cwd: root, env: process.env, timeout: 15_000 }) : undefined;
+  if (statusCommand) {
+    assert.equal(statusCommand.exitCode, 3, statusCommand.stderr.toString());
+    assert.deepEqual(JSON.parse(statusCommand.stdout.toString()).reasons, ["SEMANTIC_LIFECYCLE_INVALID"]);
+  }
+  const freshness = statusCommand
+    ? JSON.parse(statusCommand.stdout.toString()).verdict : loadControlState(root).freshnessStatus.verdict;
+  assert.equal(freshness, mismatchedBaseline ? "UNSEALED" : stale ? "STALE" : "FRESH");
   const before = contents();
   const index = readFileSync(join(root, ".git/index"));
   const head = git("rev-parse", "HEAD").trim();
@@ -169,9 +198,10 @@ try {
     const addedGitEntries = ignored.split("\n").filter((line) => line && !ignoreBefore.split("\n").includes(line));
     assert.equal(git("rev-parse", "HEAD").trim(), head);
     assert.deepEqual(readFileSync(join(root, ".git/index")), index);
-    if (scenario === "invalid-id" || stale || scenario === "collision") {
+    if (scenario === "invalid-id" || stale || scenario === "collision" || mismatchedBaseline) {
       assert.equal(response.isError, true);
-      assert.equal(report.code, scenario === "invalid-id" || malformed ? "INVALID_ARGUMENTS" : "CONTROL_INPUTS_UNSAFE");
+      assert.equal(report.code, mismatchedBaseline ? "CONFIG_INVALID"
+        : scenario === "invalid-id" || malformed ? "INVALID_ARGUMENTS" : "CONTROL_INPUTS_UNSAFE");
       assert.deepEqual(after, before);
       assert.equal(status, "");
       assert.deepEqual(addedGitEntries, []);
@@ -189,8 +219,8 @@ try {
       const additions = [...after.keys()].filter(path => !before.has(path));
       assert.deepEqual(additions.filter(path => !path.endsWith("/")), [artifactPath]);
       assert.deepEqual(new Map([...after].filter(([path]) => before.has(path))), before);
-      assert.equal(status, "");
-      assert.deepEqual(addedGitEntries, [`!! ${artifactPath}`]);
+      assert.equal(status, afterSetup ? `?? ${artifactPath}\n` : "");
+      assert.deepEqual(addedGitEntries, [`${afterSetup ? "??" : "!!"} ${artifactPath}`]);
       const modes = windows ? undefined : additions.map((path) => lstatSync(join(root, path)).mode & 0o777);
       console.log(serializeControlReport({ response, descriptor, freshness, status, addedGitEntries, additions, modes, artifactBytes: after.get(artifactPath) }));
     }

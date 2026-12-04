@@ -4,11 +4,12 @@ use std::path::Path;
 
 use semctx_config_projection::{ConfigProjection, ConfigVersion, project_config};
 use semctx_index_write::FirstIndexWorkspace;
+use semctx_sql_index::PreparedIndex;
 use serde_json::{Value, json};
 
 use super::super::{
-    Failure, assess_checkpointed_index, observe_empty_model, read_index, status_report,
-    tool_version,
+    Failure, assess_checkpointed_index, check_baseline, observe_empty_model, optional_baseline,
+    read_index, status_report, tool_version, valid_baseline,
 };
 use crate::anchored_local_read::windows::{
     HeldRegular, read_bounded, resume_database::HeldDatabase,
@@ -16,6 +17,7 @@ use crate::anchored_local_read::windows::{
 use crate::report_output::OutputParent;
 
 const WORKSPACE: &[&str] = &[".semctx"];
+const BASELINE: &str = "verification-state.json";
 const LIMIT: u64 = 1024 * 1024;
 const REPARSE_POINT: u32 = 0x400;
 
@@ -29,6 +31,7 @@ pub(crate) struct TargetSqlObservation {
     sql: Vec<(Vec<String>, HeldRegular)>,
     database: HeldDatabase,
     model: WorkspaceModel,
+    recording: Option<RecordedGeneration>,
 }
 
 impl TargetSqlObservation {
@@ -37,6 +40,14 @@ impl TargetSqlObservation {
         let root = anchor.root_path();
         require_bounded_inventory(root)?;
         let model = WorkspaceModel::capture(root)?;
+        let baseline = if absent(&root.join(".semctx").join(BASELINE)) {
+            None
+        } else {
+            let held = HeldRegular::open(root, WORKSPACE, BASELINE).map_err(refused)?;
+            let bytes =
+                optional_baseline(root)?.ok_or("held target verification state disappeared")?;
+            Some((held, bytes))
+        };
         let database = HeldDatabase::open(root)?;
         let config = HeldRegular::open(root, WORKSPACE, "config.json").map_err(refused)?;
         let config_bytes = read_bounded(root, WORKSPACE, "config.json", LIMIT)
@@ -55,6 +66,10 @@ impl TargetSqlObservation {
         let git = semctx_verification_state_native::capture_recordable_git_observation(root)?;
         if !git.1.is_empty() {
             return Err("expected a clean SQL target".into());
+        }
+        if let Some((_, bytes)) = &baseline {
+            valid_baseline(bytes)?;
+            check_baseline(Some(bytes), &git.0).map_err(|_| StaleTargetBaseline)?;
         }
         let sources = semctx_sql_index::capture(root)?;
         if sources["config"] != policy {
@@ -100,6 +115,11 @@ impl TargetSqlObservation {
             sql,
             database,
             model,
+            recording: baseline.map(|(held, bytes)| RecordedGeneration {
+                held,
+                bytes,
+                prepared,
+            }),
         };
         observation.revalidate(observation.anchor.root_path())?;
         Ok(observation)
@@ -111,6 +131,14 @@ impl TargetSqlObservation {
                 != self.git
         {
             return Err("target Git evidence changed".into());
+        }
+        if let Some(recording) = &self.recording {
+            let (snapshot, indexed) = self.database.read(root, || read_index(root))?;
+            let (seal, _) =
+                assess_checkpointed_index(snapshot, indexed, &recording.prepared, &self.git.0)?;
+            if status_report(seal)? != self.status {
+                return Err("target recorded SQLite generation changed".into());
+            }
         }
         require_bounded_inventory(root)?;
         semctx_sql_index::revalidate_ordinary_local(root, &self.sources)?;
@@ -130,9 +158,37 @@ impl TargetSqlObservation {
             let directories = directories.iter().map(String::as_str).collect::<Vec<_>>();
             held.revalidate(root, &directories, name).map_err(refused)?;
         }
+        if let Some(recording) = &self.recording {
+            recording
+                .held
+                .revalidate(root, WORKSPACE, BASELINE)
+                .map_err(refused)?;
+            if optional_baseline(root)?.as_deref() != Some(recording.bytes.as_slice()) {
+                return Err("target verification state changed".into());
+            }
+        } else {
+            require_absent(&root.join(".semctx").join(BASELINE))?;
+        }
         self.database.read(root, || Ok(()))
     }
 }
+
+struct RecordedGeneration {
+    held: HeldRegular,
+    bytes: Vec<u8>,
+    prepared: PreparedIndex,
+}
+
+#[derive(Debug)]
+pub(crate) struct StaleTargetBaseline;
+
+impl std::fmt::Display for StaleTargetBaseline {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("target verification state hashes changed")
+    }
+}
+
+impl std::error::Error for StaleTargetBaseline {}
 
 const SEMANTIC: &[&str] = &[".semctx", "semantic"];
 const SCAFFOLD: [&str; 6] = [
@@ -156,7 +212,6 @@ enum WorkspaceModel {
 impl WorkspaceModel {
     fn capture(root: &Path) -> Result<Self, Failure> {
         let workspace = root.join(".semctx");
-        require_absent(&workspace.join("verification-state.json"))?;
         let semantic = workspace.join("semantic");
         let working = workspace.join("working");
         let observed = if absent(&semantic) && absent(&working) {
@@ -180,7 +235,6 @@ impl WorkspaceModel {
 
     fn revalidate(&self, root: &Path) -> Result<(), Failure> {
         let workspace = root.join(".semctx");
-        require_absent(&workspace.join("verification-state.json"))?;
         match self {
             Self::Uninitialized => {
                 require_absent(&workspace.join("semantic"))?;
@@ -216,7 +270,7 @@ fn require_absent(path: &Path) -> Result<(), Failure> {
 }
 
 #[test]
-fn windows_target_setup_scaffold_refuses_late_model_entries_and_v3() -> Result<(), Failure> {
+fn windows_target_setup_scaffold_refuses_late_model_entries() -> Result<(), Failure> {
     use std::fs;
 
     let fixture = tempfile::tempdir()?;
@@ -236,7 +290,6 @@ fn windows_target_setup_scaffold_refuses_late_model_entries_and_v3() -> Result<(
     assert!(model.revalidate(&root).is_err());
     fs::remove_dir(&targets)?;
     for path in [
-        workspace.join("verification-state.json"),
         semantic.join("unexpected.sem"),
         working.join("active-change.sem"),
         changes.join("change.example.sem"),
