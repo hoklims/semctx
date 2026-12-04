@@ -1559,6 +1559,28 @@ jobs:
           cargo build "${flags[@]}"
           bun rust/app/tests/index-record-witness.ts "$target/x86_64-pc-windows-msvc/debug/semctx.exe" --windows-verify-output
 
+      - name: Compare the private Windows current MCP resume with Bun
+        if: ${{ !cancelled() && matrix.preview == 'mcp-handoff-boundary' }}
+        run: |
+          set -euo pipefail
+          test "$RUNNER_OS/$RUNNER_ARCH" = Windows/X64
+          test "$(bun --version)" = 1.4.3
+          rustc -Vv | grep -Fx 'host: x86_64-pc-windows-msvc'
+          features=windows-resume-v2-read-proof
+          target="$RUNNER_TEMP/semctx-windows-resume-proof"
+          flags=(--locked --manifest-path rust/app/Cargo.toml --features "$features" --target x86_64-pc-windows-msvc --target-dir "$target" --bin semctx)
+          cargo test "${flags[@]}" held_resume_database_refuses_initial_and_late_sidecars
+          cargo build "${flags[@]}"
+          binary="$(cygpath -aw "$target/x86_64-pc-windows-msvc/debug/semctx.exe")"
+          witness=packages/mcp-server/test/control-resume-v2-witness.ts
+          proof="$(mktemp -d "$RUNNER_TEMP/semctx-windows-resume-wire.XXXXXX")"
+          export SEMCTX_CONTROL_RESUME_V2_FIXTURE="$(cygpath -aw "$proof/fixture")"
+          for era in legacy modern; do
+            env -u SEMCTX_CONTROL_RESUME_V2_NATIVE bun "$witness" "$era" current > "$proof/bun-$era.json"
+            SEMCTX_CONTROL_RESUME_V2_NATIVE="$binary" bun "$witness" "$era" current > "$proof/native-$era.json"
+            cmp "$proof/bun-$era.json" "$proof/native-$era.json"
+          done
+
       - name: Compare the private Windows control architecture and plan CLIs
         if: matrix.preview == 'control-architecture'
         run: |

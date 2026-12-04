@@ -28,6 +28,17 @@ pub(crate) fn valid_arguments(arguments: &Value) -> bool {
 
 #[cfg(all(feature = "handoff-explain-preview", feature = "resume-v2-preview"))]
 pub(crate) fn report(root: &Path, request: &Value) -> Option<Value> {
+    #[cfg(windows)]
+    return windows::read_current(root, request, || report_inner(root, request));
+    #[cfg(unix)]
+    report_inner(root, request)
+}
+
+#[cfg(windows)]
+mod windows;
+
+#[cfg(all(feature = "handoff-explain-preview", feature = "resume-v2-preview"))]
+fn report_inner(root: &Path, request: &Value) -> Option<Value> {
     use reader::ReadRefusal;
     let marker = root.join(".semctx");
     if !ordinary(&marker, true)? {
@@ -93,6 +104,9 @@ pub(crate) fn report(root: &Path, request: &Value) -> Option<Value> {
     }
     let expected_token = match state_token::observe(root) {
         Some(token) => token,
+        #[cfg(windows)]
+        None => return None,
+        #[cfg(unix)]
         None => {
             let facts = super::handoff_explain::dirty::reconstruct_resume_facts(root)?;
             let baseline = &bundle["baseline"];

@@ -561,6 +561,7 @@ fn read_bounded_with_drive_query(
 
 #[cfg(any(
     feature = "sql-v2-windows-first-record-proof",
+    feature = "windows-resume-v2-read-proof",
     all(
         target_arch = "x86_64",
         any(
@@ -577,6 +578,7 @@ pub(crate) struct HeldRegular {
 
 #[cfg(any(
     feature = "sql-v2-windows-first-record-proof",
+    feature = "windows-resume-v2-read-proof",
     all(
         target_arch = "x86_64",
         any(
@@ -955,8 +957,11 @@ mod inherited_directory_tests {
 #[cfg(all(test, feature = "windows-handoff-explain-preview"))]
 mod resume_readiness;
 
-#[cfg(all(test, feature = "windows-handoff-explain-preview"))]
-mod resume_database;
+#[cfg(any(
+    feature = "windows-resume-v2-read-proof",
+    all(test, feature = "windows-handoff-explain-preview")
+))]
+pub(crate) mod resume_database;
 
 #[cfg(all(target_arch = "x86_64", feature = "native-only"))]
 pub(crate) struct FeedbackExport {

@@ -6,13 +6,13 @@ const WORKSPACE: &[&str] = &[".semctx"];
 const DATABASE: &str = "semctx.db";
 const SIDECARS: [&str; 3] = ["semctx.db-wal", "semctx.db-shm", "semctx.db-journal"];
 
-struct HeldDatabase {
+pub(crate) struct HeldDatabase {
     capture: Capture,
     identities: Vec<(u64, [u8; 16])>,
 }
 
 impl HeldDatabase {
-    fn open(root: &Path) -> Result<Self, Box<dyn Error>> {
+    pub(crate) fn open(root: &Path) -> Result<Self, Box<dyn Error>> {
         let path = RelativeRead::new(root, WORKSPACE, DATABASE).map_err(ordinary)?;
         let capture = Capture::open(&path, DriveQuery::Win32).map_err(ordinary)?;
         let database = capture.file.as_ref().ok_or("resume database is absent")?;
@@ -56,7 +56,7 @@ impl HeldDatabase {
         Ok(())
     }
 
-    fn read<T>(
+    pub(crate) fn read<T>(
         &self,
         root: &Path,
         observe: impl FnOnce() -> Result<T, Box<dyn Error>>,

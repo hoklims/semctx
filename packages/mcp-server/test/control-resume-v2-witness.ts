@@ -3,7 +3,7 @@ import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import assert from "node:assert/strict";
 import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { captureControlHandoffV2, indexRepository } from "@semantic-context/app-services";
 import type { TaskFrame } from "@semantic-context/core";
 import { initWorkspace, openStore } from "@semantic-context/repository-store";
@@ -11,13 +11,15 @@ import { newChangeContract, writeChangeFile, writeKindFile } from "@semantic-con
 import { buildPlanningBundle } from "../../app-services/src/reconciliation-index";
 
 const [era, scenario] = process.argv.slice(2);
+const windows = process.platform === "win32";
+if (windows) assert.equal(scenario, "current");
 const binary = process.env.SEMCTX_CONTROL_RESUME_V2_NATIVE;
 const fixed = process.env.SEMCTX_CONTROL_RESUME_V2_FIXTURE;
 if (fixed !== undefined) mkdirSync(fixed);
 const scratch = realpathSync.native(fixed ?? mkdtempSync(join(tmpdir(), "semctx-control-resume-v2-")));
 const root = join(scratch, "repository");
 for (const name of Object.keys(process.env)) {
-  if (name.startsWith("GIT_") || name.startsWith("GCM_")) delete process.env[name];
+  if (/^(?:GIT$|GIT_|GCM_)/iu.test(name)) delete process.env[name];
 }
 const gitConfig = join(scratch, "gitconfig");
 writeFileSync(gitConfig, "");
@@ -134,10 +136,13 @@ try {
   };
   const git = Bun.which("git");
   assert.ok(git);
-  const pathOnly = join(scratch, "git-only");
-  mkdirSync(pathOnly);
+  const pathOnly = windows ? dirname(git) : join(scratch, "git-only");
+  if (!windows) mkdirSync(pathOnly);
+  const inherited = windows ? Object.fromEntries(Object.entries(process.env)
+    .filter((entry): entry is [string, string] => entry[1] !== undefined
+      && !["PATH", "SEMCTX_ROOT"].includes(entry[0].toUpperCase()))) : {};
   const environment: Record<string, string> = {
-    PATH: pathOnly, GIT_CONFIG_GLOBAL: gitConfig, GIT_CONFIG_NOSYSTEM: "1",
+    ...inherited, PATH: pathOnly, GIT_CONFIG_GLOBAL: gitConfig, GIT_CONFIG_NOSYSTEM: "1",
   };
   if ((lateSource || lateIndex) && binary !== undefined) {
     environment.SEMCTX_RESUME_LATE_COUNTER = join(scratch, "capture-count");
@@ -158,10 +163,10 @@ case " $* " in
 esac
 exec "$SEMCTX_RESUME_REAL_GIT" "$@"
 `, { mode: 0o755 });
-  } else {
+  } else if (!windows) {
     symlinkSync(realpathSync.native(git), join(pathOnly, "git"));
   }
-  assert.deepEqual(readdirSync(pathOnly), ["git"]);
+  if (!windows) assert.deepEqual(readdirSync(pathOnly), ["git"]);
   assert.equal(Bun.which("bun", { PATH: pathOnly }), null);
   const mode = era === "modern" ? { pin: "2026-07-28" as const } : "legacy" as const;
   const client = new Client({ name: "resume-fixture", version: "0.1.0" },
@@ -171,7 +176,7 @@ exec "$SEMCTX_RESUME_REAL_GIT" "$@"
       command: binary ?? process.execPath,
       args: binary === undefined
         ? [...(lateSource || lateIndex ? ["--preload", preload] : []), join(import.meta.dir, "../src/index.ts")]
-        : basename(binary) === "semctx-mcp" ? [] : ["--semctx-mcp-native-preview"],
+        : /^semctx-mcp(?:\.exe)?$/iu.test(basename(binary)) ? [] : ["--semctx-mcp-native-preview"],
       cwd: root, stderr: "pipe", env: environment,
     }));
     if (scenario === "catalogue") {

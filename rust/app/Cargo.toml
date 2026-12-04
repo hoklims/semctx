@@ -107,6 +107,7 @@ windows-change-open-admission-witness = ["windows-change-open-preview"]
 handoff-explain-preview = ["dep:semctx-observed-diff"]
 windows-handoff-explain-preview = ["native-only", "handoff-explain-preview"]
 resume-v2-preview = []
+windows-resume-v2-read-proof = ["windows-handoff-explain-preview", "resume-v2-preview"]
 control-handoff-capture-cli-preview = ["native-only"]
 init-preset-dry-run-preview = ["native-only"]
 

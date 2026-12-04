@@ -658,11 +658,16 @@ mod tests {
 }
 
 #[cfg(all(
-    unix,
     feature = "native-only",
     any(
-        feature = "control-handoff-capture-cli-preview",
-        all(feature = "handoff-explain-preview", feature = "resume-v2-preview")
+        all(
+            unix,
+            any(
+                feature = "control-handoff-capture-cli-preview",
+                all(feature = "handoff-explain-preview", feature = "resume-v2-preview")
+            )
+        ),
+        all(windows, feature = "windows-resume-v2-read-proof")
     )
 ))]
 pub(crate) mod resume_v2;

@@ -100,10 +100,10 @@ fn serve_stdio() -> io::Result<()> {
         ))?);
     }
     #[cfg(all(
-        unix,
         feature = "native-only",
         feature = "handoff-explain-preview",
-        feature = "resume-v2-preview"
+        feature = "resume-v2-preview",
+        any(unix, all(windows, feature = "windows-resume-v2-read-proof"))
     ))]
     let catalogue = {
         let mut catalogue = catalogue;
@@ -240,10 +240,10 @@ fn serve_stdio() -> io::Result<()> {
                 ))]
                 "semctx_control_handoff_explain" => Tool::HandoffExplain,
                 #[cfg(all(
-                    unix,
                     feature = "native-only",
                     feature = "handoff-explain-preview",
-                    feature = "resume-v2-preview"
+                    feature = "resume-v2-preview",
+                    any(unix, all(windows, feature = "windows-resume-v2-read-proof"))
                 ))]
                 "semctx_control_resume" => Tool::ResumeV2,
                 "semctx_control_reconcile_diff" if reconcile_preview_enabled() => {
@@ -327,10 +327,10 @@ enum Tool {
     ))]
     HandoffExplain,
     #[cfg(all(
-        unix,
         feature = "native-only",
         feature = "handoff-explain-preview",
-        feature = "resume-v2-preview"
+        feature = "resume-v2-preview",
+        any(unix, all(windows, feature = "windows-resume-v2-read-proof"))
     ))]
     ResumeV2,
     ControlReconcileDiff,
@@ -424,14 +424,36 @@ fn call(
         return invalid_arguments();
     }
     #[cfg(all(
-        unix,
         feature = "native-only",
         feature = "handoff-explain-preview",
-        feature = "resume-v2-preview"
+        feature = "resume-v2-preview",
+        any(unix, all(windows, feature = "windows-resume-v2-read-proof"))
     ))]
     if tool == Tool::ResumeV2 && !crate::semantic_slice::resume_v2::valid_arguments(arguments) {
         return invalid_arguments();
     }
+    #[cfg(all(windows, feature = "windows-resume-v2-read-proof"))]
+    let _resume_anchor = if tool == Tool::ResumeV2 {
+        let raw = Path::new(requested_root);
+        let anchor = raw
+            .is_absolute()
+            .then(|| semctx_index_write::FirstIndexWorkspace::from_root(raw))
+            .and_then(Result::ok);
+        if anchor.is_none()
+            || !crate::anchored_local_read::windows::read_bounded(
+                raw,
+                &[".semctx"],
+                "config.json",
+                1024 * 1024,
+            )
+            .is_ok_and(|config| config.is_some())
+        {
+            return error_result("UNSUPPORTED", "Operation is unsupported");
+        }
+        anchor
+    } else {
+        None
+    };
     let reconcile_admission = if tool == Tool::ControlReconcileDiff {
         let admission = reconciliation_input::admit(&arguments["input"]);
         if matches!(admission, reconciliation_input::Admission::Invalid) {
@@ -620,10 +642,10 @@ fn call(
         };
     }
     #[cfg(all(
-        unix,
         feature = "native-only",
         feature = "handoff-explain-preview",
-        feature = "resume-v2-preview"
+        feature = "resume-v2-preview",
+        any(unix, all(windows, feature = "windows-resume-v2-read-proof"))
     ))]
     if tool == Tool::ResumeV2 {
         return match bounded_report(
