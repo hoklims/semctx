@@ -935,14 +935,7 @@ mod platform {
                     parent.revalidate()?;
                 }
                 destination.check()?;
-                publish(&mut || {
-                    if stage.published {
-                        return Err(io::Error::from(io::ErrorKind::AlreadyExists));
-                    }
-                    destination.rename(stage.file.as_file())?;
-                    stage.published = true;
-                    Ok(())
-                })?;
+                publish(&mut || stage.publish(&destination))?;
                 if !stage.published {
                     return Err(io::Error::from(io::ErrorKind::Interrupted).into());
                 }
@@ -1283,6 +1276,15 @@ mod platform {
         feature = "windows-sql-verify-output-preview"
     ))]
     impl CreationStage {
+        fn publish(&mut self, destination: &Destination<'_>) -> io::Result<()> {
+            if self.published {
+                return Err(io::Error::from(io::ErrorKind::AlreadyExists));
+            }
+            destination.rename(self.file.as_file())?;
+            self.published = true;
+            Ok(())
+        }
+
         fn discard(&mut self) -> io::Result<()> {
             use std::{mem::size_of, os::windows::io::AsRawHandle};
             use windows_sys::Win32::Storage::FileSystem::{
