@@ -9,12 +9,18 @@ export default async function observeWin32Ancestry() {
   const fixture = process.env.SEMCTX_OMP_WIN32_FIXTURE;
   const expected = process.env.SEMCTX_OMP_WIN32_SHA256;
   assert.ok(fixture && expected);
-  const { measure, measurePayload, close } = await openWindowsMeasurement();
+  const { measure, measurePayload, sameRegistryAliasDirectory, close } = await openWindowsMeasurement();
   try {
     const native = (...parts) => win32.join(fixture, ...parts);
     const file = (directory) => native(directory, "payload");
     const original = native("ordinary");
     const moved = native("renamed");
+    assert.equal(sameRegistryAliasDirectory(original, native("alternate")), false);
+    assert.equal(sameRegistryAliasDirectory(original, native("OTHER~1")), false);
+    assert.throws(() => sameRegistryAliasDirectory(original, native("GONE~1")), /^Error: missing directory$/u);
+    assert.throws(() => sameRegistryAliasDirectory(original, native("LINKED~1")), /^Error: reparse directory$/u);
+    assert.throws(() => sameRegistryAliasDirectory(original, native("OTHER~1:stream")), /^Error: ordinary fixed-drive path required$/u);
+    assert.throws(() => measure(file("OTHER~1"), expected, 1024), /^Error: ordinary fixed-drive path required$/u);
     const { digest: sha256 } = measure(file("ordinary"), expected, 1024, () => {
       assert.throws(() => renameSync(original, moved), { code: /^(EACCES|EPERM|EBUSY)$/u });
       assert.ok(lstatSync(original).isDirectory());

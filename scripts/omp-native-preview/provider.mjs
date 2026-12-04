@@ -44,7 +44,7 @@ export default function semctxNativeProviders() {
     mark("activation-rejected");
     console.error(`Semctx OMP preview: ${String(error)}`);
   };
-  const activate = (readPayload, observeWindowsRoot) => {
+  const activate = (readPayload, observeWindowsRoot, matchWindowsRegistryAlias) => {
     if (
       getCapability("mcps")?.providers.some(item => item.id === providerId) ||
       getCapability("skills")?.providers.some(item => item.id === providerId)
@@ -53,12 +53,19 @@ export default function semctxNativeProviders() {
     }
     const findInstallation = async context => {
       const { roots } = await listClaudePluginRoots(context.home, context.cwd);
-      const installation = roots.find(entry =>
-        entry.origin === "omp" && (entry.scope === "project" || entry.scope === "user") &&
-        entry.id === "semctx@semctx-stable" && entry.path === root
+      const candidates = roots.filter(entry => entry.origin === "omp" && entry.id === "semctx@semctx-stable");
+      let installation = candidates.find(entry =>
+        (entry.scope === "project" || entry.scope === "user") && entry.path === root
       );
+      const shortProjectPath = windows && !installation
+        ? candidates.find(entry => entry.scope === "project" && entry.path.includes("~"))
+        : undefined;
+      if (shortProjectPath && await matchWindowsRegistryAlias(shortProjectPath.path)) {
+        installation = shortProjectPath;
+        mark("installation-short-alias-match");
+      }
       if (trace) {
-        const candidate = roots.find(entry => entry.origin === "omp" && entry.id === "semctx@semctx-stable");
+        const candidate = candidates[0];
         mark(installation ? "installation-match" : !candidate ? "installation-absent"
           : candidate.path.toLowerCase() === root.toLowerCase() ? "installation-case-or-scope" : "installation-path-or-scope");
         if (candidate) {
@@ -159,7 +166,19 @@ export default function semctxNativeProviders() {
           }
         }).catch(() => mark("installation-identity-unavailable"));
       };
-      activate(readWindowsPayload, observeWindowsRoot);
+      const matchWindowsRegistryAlias = async registry => {
+        try {
+          const measurement = await openWindowsMeasurement();
+          try {
+            return measurement.sameRegistryAliasDirectory(root, registry);
+          } finally {
+            measurement.close();
+          }
+        } catch {
+          return false;
+        }
+      };
+      activate(readWindowsPayload, observeWindowsRoot, matchWindowsRegistryAlias);
     }).catch(reportFailure);
   }
   try {

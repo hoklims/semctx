@@ -8,11 +8,14 @@ const payloads = Object.freeze({
   skill: ["skills", "semctx-control", "SKILL.md"],
 });
 
-function components(path) {
+const shortRegistryComponent = /^[A-Za-z0-9_]{1,6}~[1-9][0-9]{0,5}(?:\.[A-Za-z0-9_]{1,3})?$/u;
+
+function components(path, { registryAlias = false } = {}) {
   const match = /^([a-z]:)\\(.+)$/iu.exec(path);
   if (!match || match[0] !== path) throw new Error("ordinary fixed-drive path required");
   const parts = match[2].split("\\");
   for (const part of parts) {
+    if (registryAlias && part.split(".", 1)[0].length <= 8 && shortRegistryComponent.exec(part)?.[0] === part) continue;
     if (!part || part.length > 255 || /[^a-zA-Z0-9_. -]/u.test(part) || /[. ]$/u.test(part) ||
         /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/iu.test(part.split(".")[0].trimEnd())) {
       throw new Error("ordinary fixed-drive path required");
@@ -123,17 +126,18 @@ function measurement(ffi, nt, api) {
       });
     }, { beforeLeaf: during });
   };
-  const sameOrdinaryDirectory = (left, right) => {
-    const [leftDrive, leftParts] = components(left);
-    const [rightDrive, rightParts] = components(right);
-    return capture(leftDrive, leftParts, before =>
+  const sameDirectory = ([leftDrive, leftParts], [rightDrive, rightParts]) =>
+    capture(leftDrive, leftParts, before =>
       capture(rightDrive, rightParts, after =>
         before.leafInfo.id === after.leafInfo.id &&
         before.identities.join("/") === after.identities.join("/"),
       { leafDirectory: true }),
     { leafDirectory: true });
-  };
-  return { measure, sameOrdinaryDirectory };
+  const sameOrdinaryDirectory = (left, right) => sameDirectory(components(left), components(right));
+  const sameRegistryAliasDirectory = (ordinary, registry) =>
+    registry.includes("~") &&
+    sameDirectory(components(ordinary), components(registry, { registryAlias: true }));
+  return { measure, sameOrdinaryDirectory, sameRegistryAliasDirectory };
 }
 
 export async function loadWindowsMeasurementFactory() {
@@ -166,10 +170,11 @@ function openMeasurement(ffi) {
     kernel.close();
     throw error;
   }
-  const { measure, sameOrdinaryDirectory } = measurement(ffi, ntdll.symbols, kernel.symbols);
+  const { measure, sameOrdinaryDirectory, sameRegistryAliasDirectory } = measurement(ffi, ntdll.symbols, kernel.symbols);
   return {
     measure,
     sameOrdinaryDirectory,
+    sameRegistryAliasDirectory,
     measurePayload(cacheRoot, kind, expected) {
       if (!Object.hasOwn(payloads, kind) || !/^[0-9a-f]{64}$/u.test(expected) || expected.length !== 64) {
         throw new Error("invalid Windows payload measurement input");

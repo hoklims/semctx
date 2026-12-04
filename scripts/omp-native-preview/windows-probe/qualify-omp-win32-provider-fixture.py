@@ -156,7 +156,7 @@ def provider_failure_diagnostic(home, pid, stderr, linkage):
     for text in records:
         phases.update(re.findall(
             r"Semctx OMP Windows fixture: (factory|measurement-module-loaded|payload-measured|"
-            r"providers-registered|activation-rejected|installation-match|installation-absent|"
+            r"providers-registered|activation-rejected|installation-match|installation-absent|installation-short-alias-match|"
             r"installation-case-or-scope|installation-path-or-scope)\b", text))
         observations.update(re.findall(
             r"Semctx OMP Windows fixture: installation-observation root=(cache|runtime|other) "
@@ -358,12 +358,17 @@ def observe(args, root, server):
             failure.add_note(repr(provider_failure_diagnostic(home, child.pid, diagnostics, linkage)))
             failure.add_note(f"OMP stderr: {diagnostics[-4096:]!r}")
     assert "Semctx OMP preview:" not in diagnostics, diagnostics
+    short_alias_match = "Semctx OMP Windows fixture: installation-short-alias-match" in diagnostics
+    if "~" in str(registered_path) and "~" not in str(cache_root.resolve(strict=True)):
+        assert short_alias_match, "stock registry short alias did not take the verified identity branch"
+
     assert snapshot() == before
     cli_digest = digest(sentinel)
     assert "Uninstalled" in run(args.omp, "plugin", "uninstall", PLUGIN, "--scope", "project")
     assert not cache_root.exists()
     return {"host": "omp/18.1.11", "assetSha256": leaf.OMP_SHA256, "mcp": proc, "toolCount": len(uris),
             "skillVersion": expected_version, "cliSha256": cli_digest, "loopbackRequests": server.request_count,
+            "shortRegistryAliasMatch": short_alias_match,
             "fixtureUnchanged": True, "installScope": "project", "userInstallationAbsent": True, "status": "UNSEALED", "crossedScope": "REPOSITORY_ROOT_MISMATCH",
             "missingProofGuardBlocked": True, "nativeRecoveryReplay": recovery, "cacheRemovedOnUninstall": True, "compiledBinariesMatchOfflineNpm": True}
 

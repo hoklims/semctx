@@ -68,7 +68,9 @@ def exercise(args, workspace, server):
     ordinary, alternate, removed = (files / name for name in ("ordinary", "alternate", "removed"))
     for directory in (ordinary, alternate, removed):
         directory.mkdir()
-    for directory in (ordinary, alternate):
+    unrelated = files / "OTHER~1"
+    unrelated.mkdir()
+    for directory in (ordinary, alternate, unrelated):
         (directory / "payload").write_bytes(contents)
     cache = files / "native" / "win32-x64"
     skill = cache / "skills" / "semctx-control"
@@ -80,7 +82,7 @@ def exercise(args, workspace, server):
     (ordinary / "dangling").symlink_to(ordinary / "absent")
     assert (ordinary / "live").is_symlink() and (ordinary / "dangling").is_symlink()
     cmd = Path(os.environ["SystemRoot"]) / "System32" / "cmd.exe"
-    for name, target in (("junction-live", ordinary), ("junction-dangling", removed)):
+    for name, target in (("junction-live", ordinary), ("junction-dangling", removed), ("LINKED~1", ordinary)):
         result = subprocess.run([cmd, "/d", "/c", "mklink", "/J", files / name, target],
                                 cwd=files, timeout=10, capture_output=True)
         assert result.returncode == 0, (name, result.stdout, result.stderr)
