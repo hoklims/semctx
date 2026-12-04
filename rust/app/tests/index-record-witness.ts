@@ -12,7 +12,9 @@ import { recoverIndexEvidenceAsync } from "../../../packages/app-services/src/in
 const binaryArgument = process.argv[2];
 assert.ok(binaryArgument, "expected path to the native-only semctx binary");
 const [mode, ...extra] = process.argv.slice(3);
-assert(extra.length === 0 && (mode === undefined || mode === "--markdown-only" || mode === "--sql-first-only"));
+assert(extra.length === 0 && (mode === undefined || mode === "--markdown-only" || mode === "--sql-first-only" || mode === "--windows-verify-output"));
+const windowsVerifyOutput = mode === "--windows-verify-output";
+if (windowsVerifyOutput) assert.equal(`${process.platform}/${process.arch}`, "win32/x64");
 const markdownOnly = mode === "--markdown-only";
 const sqlFirstOnly = mode === "--sql-first-only";
 const binary = resolve(binaryArgument);
@@ -58,7 +60,7 @@ function frequencies(entries: readonly { kind: string }[]) {
   return Object.fromEntries(counts);
 }
 
-for (const initialized of markdownOnly ? [] : sqlFirstOnly ? [false] : [false, true]) {
+for (const initialized of markdownOnly ? [] : sqlFirstOnly || windowsVerifyOutput ? [false] : [false, true]) {
   const temporary = realpathSync.native(mkdtempSync(join(tmpdir(), "semctx-native-index-record-")));
   const root = join(temporary, "fixture repository");
   const schema = join(root, "migrations", "schema.sql");
@@ -107,6 +109,61 @@ for (const initialized of markdownOnly ? [] : sqlFirstOnly ? [false] : [false, t
     writeFileSync(join(root, ".gitignore"), ".semctx/\n");
     runGit("add", ".gitignore");
     runGit("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "--allow-empty", "-qm", "initialize");
+    if (windowsVerifyOutput) {
+      const reports = join(temporary, "reports");
+      mkdirSync(reports);
+      const destination = join(reports, "verification report.json");
+      const isolated = Object.fromEntries(Object.entries(env)
+        .filter(([name]) => !["PATH", "NO_COLOR", "GIT_OPTIONAL_LOCKS"].includes(name.toUpperCase())));
+      const opts = { cwd: temporary, env: { ...isolated, PATH: executableDirectory, NO_COLOR: "1", GIT_OPTIONAL_LOCKS: "0" },
+        stdout: "pipe", stderr: "pipe", timeout: 30_000 } as const;
+      const reference = [process.execPath, originalCli];
+      const index = Bun.spawnSync([...reference, "index", "--record", "--json", "--root", root], opts);
+      assert.equal(index.exitCode, 0, index.stderr.toString());
+      assert.equal(JSON.parse(readFileSync(state, "utf8")).version, 3);
+      assert.equal(JSON.parse(index.stdout.toString()).verification.report.verdict, "PASS");
+      const run = (command: string[], output?: string) =>
+        Bun.spawnSync([...command, "verify", "diff", "--root", root, "--format", "json",
+          ...(output ? ["--output", output] : [])], opts);
+      const before = fixtureFiles(root);
+      const expected = run(reference, destination);
+      assert.equal(expected.exitCode, 0, expected.stderr.toString());
+      assert.deepEqual(expected.stdout, readFileSync(destination));
+      rmSync(destination);
+      const native = run([binary], destination);
+      assert.equal(native.exitCode, 0, native.stderr.toString());
+      assert.deepEqual(native.stdout, expected.stdout);
+      assert.deepEqual(native.stderr, expected.stderr);
+      assert.deepEqual(readFileSync(destination), expected.stdout);
+      assert.deepEqual(fixtureFiles(root), before);
+      const refuse = (status: number, diagnostic?: RegExp) => {
+        const repository = fixtureFiles(root);
+        const external = fixtureFiles(reports);
+        const result = run([binary], destination);
+        assert.equal(result.exitCode, status, result.stderr.toString());
+        assert.equal(result.stdout.toString(), "");
+        if (diagnostic) assert.match(result.stderr.toString(), diagnostic);
+        assert.deepEqual(fixtureFiles(root), repository);
+        assert.deepEqual(fixtureFiles(reports), external);
+      };
+      refuse(1);
+      rmSync(destination);
+      const defaultOutput = run([binary]);
+      assert.equal(defaultOutput.exitCode, 0, defaultOutput.stderr.toString());
+      assert.deepEqual(defaultOutput.stdout, expected.stdout);
+      assert.deepEqual(readdirSync(reports), []);
+      const alias = join(reports, "REPORT~1.JSO");
+      runGit("config", "--local", "--add", "include.path", alias);
+      refuse(1, /shares a Git input parent/u);
+      runGit("config", "--local", "--unset-all", "include.path");
+      for (const suffix of ["-wal", "-shm", "-journal"]) {
+        writeFileSync(database + suffix, "late sidecar");
+        refuse(2, /outside native preview scope/u);
+        rmSync(database + suffix);
+      }
+      console.log("Windows x64 SQL v1 external JSON report matches Bun with no extra repository effects");
+      continue;
+    }
     if (initialized) copyFileSync(database, pristine);
     else rmSync(database);
 

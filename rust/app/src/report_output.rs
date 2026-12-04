@@ -52,7 +52,13 @@ pub(crate) fn create(destination: &Path, contents: &[u8]) -> Result<(), OutputEr
     platform::create(destination, contents)
 }
 
-#[cfg(all(windows, feature = "windows-change-open-preview"))]
+#[cfg(all(
+    windows,
+    any(
+        feature = "windows-change-open-preview",
+        feature = "windows-sql-verify-output-preview"
+    )
+))]
 pub(crate) use platform::OutputParent;
 #[cfg(all(windows, feature = "windows-change-open-preview"))]
 pub(crate) use platform::{OutputIdentity, hold_published};
@@ -328,7 +334,8 @@ mod platform {
 
     #[cfg(any(
         feature = "windows-support-preview",
-        feature = "windows-change-open-preview"
+        feature = "windows-change-open-preview",
+        feature = "windows-sql-verify-output-preview"
     ))]
     pub(crate) struct OutputParent {
         path: std::path::PathBuf,
@@ -337,7 +344,8 @@ mod platform {
 
     #[cfg(any(
         feature = "windows-support-preview",
-        feature = "windows-change-open-preview"
+        feature = "windows-change-open-preview",
+        feature = "windows-sql-verify-output-preview"
     ))]
     impl OutputParent {
         pub(crate) fn open(path: &Path) -> Result<Self, OutputError> {
@@ -364,6 +372,42 @@ mod platform {
                 }
             }
             Ok(())
+        }
+
+        #[cfg(feature = "windows-sql-verify-output-preview")]
+        pub(crate) fn same_directory(&self, other: &Self) -> Result<bool, OutputError> {
+            let identity = |parent: &Self| {
+                parent
+                    .ancestors
+                    .last()
+                    .ok_or_else(unsupported_path)
+                    .and_then(|file| Ok(file_identity(file)?))
+            };
+            Ok(identity(self)? == identity(other)?)
+        }
+
+        #[cfg(feature = "windows-sql-verify-output-preview")]
+        pub(crate) fn is_within(&self, root: &Self) -> Result<bool, OutputError> {
+            let drive_root = |parent: &Self| {
+                parent
+                    .ancestors
+                    .first()
+                    .ok_or_else(unsupported_path)
+                    .and_then(|file| Ok(file_identity(file)?))
+            };
+            let output_drive = drive_root(self)?;
+            let source_drive = drive_root(root)?;
+            if output_drive.0 == source_drive.0 && output_drive != source_drive {
+                return Err(io::Error::other("different drive roots on the same volume").into());
+            }
+            let root = root.ancestors.last().ok_or_else(unsupported_path)?;
+            let root = file_identity(root)?;
+            for ancestor in &self.ancestors {
+                if file_identity(ancestor)? == root {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
         }
 
         pub(crate) fn publish(
@@ -438,13 +482,15 @@ mod platform {
 
     #[cfg(any(
         feature = "windows-support-preview",
-        feature = "windows-change-open-preview"
+        feature = "windows-change-open-preview",
+        feature = "windows-sql-verify-output-preview"
     ))]
     pub(crate) type OutputIdentity = (u64, [u8; 16]);
 
     #[cfg(any(
         feature = "windows-support-preview",
-        feature = "windows-change-open-preview"
+        feature = "windows-change-open-preview",
+        feature = "windows-sql-verify-output-preview"
     ))]
     pub(crate) fn file_identity(file: &File) -> io::Result<OutputIdentity> {
         use std::{mem::size_of, os::windows::io::AsRawHandle};
@@ -467,6 +513,32 @@ mod platform {
         Ok((id.VolumeSerialNumber, id.FileId.Identifier))
     }
 
+    #[cfg(all(test, feature = "windows-sql-verify-output-preview"))]
+    #[test]
+    fn compares_held_output_ancestry_by_identity() {
+        let scratch = tempfile::tempdir().unwrap();
+        let root = scratch.path().join("repo");
+        let nested = root.join("reports");
+        let sibling = scratch.path().join("repo-other");
+        fs::create_dir_all(&nested).unwrap();
+        fs::create_dir(&sibling).unwrap();
+
+        let anchored = OutputParent::open(&root).unwrap();
+        assert!(anchored.is_within(&anchored).unwrap());
+        let nested = OutputParent::open(&nested).unwrap();
+        assert!(nested.is_within(&anchored).unwrap());
+        assert!(!anchored.is_within(&nested).unwrap());
+        assert!(
+            !OutputParent::open(&sibling)
+                .unwrap()
+                .is_within(&anchored)
+                .unwrap()
+        );
+
+        let canonical_root = OutputParent::open(&fs::canonicalize(root).unwrap()).unwrap();
+        assert!(nested.is_within(&canonical_root).unwrap());
+    }
+
     #[cfg(feature = "windows-change-open-preview")]
     pub(crate) fn hold_published(path: &Path, expected: OutputIdentity) -> io::Result<File> {
         let handle = OpenOptions::new()
@@ -483,7 +555,8 @@ mod platform {
 
     #[cfg(any(
         feature = "windows-support-preview",
-        feature = "windows-change-open-preview"
+        feature = "windows-change-open-preview",
+        feature = "windows-sql-verify-output-preview"
     ))]
     fn no_existing_entry(path: &Path) -> Result<(), OutputError> {
         match fs::symlink_metadata(path) {
@@ -496,7 +569,8 @@ mod platform {
 
     #[cfg(any(
         feature = "windows-support-preview",
-        feature = "windows-change-open-preview"
+        feature = "windows-change-open-preview",
+        feature = "windows-sql-verify-output-preview"
     ))]
     fn rename_for_first_report(file: &File, target: &Path) -> io::Result<()> {
         use std::mem::{offset_of, size_of};
@@ -539,7 +613,8 @@ mod platform {
 
     #[cfg(any(
         feature = "windows-support-preview",
-        feature = "windows-change-open-preview"
+        feature = "windows-change-open-preview",
+        feature = "windows-sql-verify-output-preview"
     ))]
     struct CreationStage {
         file: tempfile::NamedTempFile,
@@ -548,7 +623,8 @@ mod platform {
 
     #[cfg(any(
         feature = "windows-support-preview",
-        feature = "windows-change-open-preview"
+        feature = "windows-change-open-preview",
+        feature = "windows-sql-verify-output-preview"
     ))]
     impl Drop for CreationStage {
         fn drop(&mut self) {

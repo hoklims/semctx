@@ -565,6 +565,7 @@ fn read_bounded_with_drive_query(
         target_arch = "x86_64",
         any(
             feature = "windows-rust-ordinary-first-record-preview",
+            feature = "windows-sql-verify-output-preview",
             feature = "legacy-typescript-windows-ordinary-first-record-preview"
         )
     )
@@ -580,6 +581,7 @@ pub(crate) struct HeldRegular {
         target_arch = "x86_64",
         any(
             feature = "windows-rust-ordinary-first-record-preview",
+            feature = "windows-sql-verify-output-preview",
             feature = "legacy-typescript-windows-ordinary-first-record-preview"
         )
     )

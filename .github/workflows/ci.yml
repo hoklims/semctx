@@ -1412,6 +1412,21 @@ jobs:
             --out "$(cygpath -aw "$RUNNER_TEMP/semctx-windows-change-open-admission.json")" \
             --diagnose-admission
 
+      - name: Compare the private Windows SQL v1 external verification report with Bun
+        if: ${{ !cancelled() && matrix.preview == 'support-report' }}
+        run: |
+          set -euo pipefail
+          test "$RUNNER_OS/$RUNNER_ARCH" = Windows/X64
+          test "$(bun --version)" = 1.4.3
+          rustc -Vv | grep -Fx 'host: x86_64-pc-windows-msvc'
+          git --version
+          target="$RUNNER_TEMP/semctx-windows-support-proof"
+          flags=(--locked --manifest-path rust/app/Cargo.toml --features windows-sql-verify-output-preview --target x86_64-pc-windows-msvc --target-dir "$target" --bin semctx)
+          cargo test "${flags[@]}" windows_report_ -- --nocapture
+          cargo test "${flags[@]}" compares_held_output_ancestry_by_identity -- --nocapture
+          cargo build "${flags[@]}"
+          bun rust/app/tests/index-record-witness.ts "$target/x86_64-pc-windows-msvc/debug/semctx.exe" --windows-verify-output
+
       - name: Compare the private Windows control architecture and plan CLIs
         if: matrix.preview == 'control-architecture'
         run: |

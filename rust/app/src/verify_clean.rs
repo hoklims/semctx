@@ -5,6 +5,20 @@ pub(crate) mod sql_v2;
 #[cfg(all(unix, feature = "native-only"))]
 #[path = "verify_clean/stale_parent.rs"]
 mod stale_parent;
+#[cfg(all(
+    windows,
+    target_arch = "x86_64",
+    feature = "windows-sql-verify-output-preview"
+))]
+#[path = "verify_clean/windows_git_directories.rs"]
+mod windows_git_directories;
+#[cfg(all(
+    windows,
+    target_arch = "x86_64",
+    feature = "windows-sql-verify-output-preview"
+))]
+#[path = "verify_clean/windows_output_inputs.rs"]
+mod windows_output_inputs;
 
 #[cfg(any(
     all(unix, feature = "python-index-preview"),
@@ -53,7 +67,14 @@ pub(crate) use python::{
     require_current_record as require_current_python_index_verification,
 };
 
-#[cfg(all(unix, feature = "native-only"))]
+#[cfg(any(
+    all(unix, feature = "native-only"),
+    all(
+        windows,
+        target_arch = "x86_64",
+        feature = "windows-sql-verify-output-preview"
+    )
+))]
 #[path = "verify_clean/git_report_paths.rs"]
 mod git_report_paths;
 #[cfg(all(unix, feature = "native-only"))]
@@ -83,6 +104,15 @@ pub(crate) enum Outcome {
     OutputError {
         destination: PathBuf,
         error: crate::report_output::ObservedPublicationError,
+    },
+    #[cfg(all(
+        windows,
+        target_arch = "x86_64",
+        feature = "windows-sql-verify-output-preview"
+    ))]
+    WindowsOutputError {
+        destination: PathBuf,
+        error: crate::report_output::OutputError,
     },
     WriteFailed(io::Error),
     #[cfg(all(
@@ -134,6 +164,14 @@ impl Outcome {
             }
             #[cfg(all(unix, feature = "native-only"))]
             Self::OutputError { destination, error } => output::write_error(&destination, error),
+            #[cfg(all(
+                windows,
+                target_arch = "x86_64",
+                feature = "windows-sql-verify-output-preview"
+            ))]
+            Self::WindowsOutputError { destination, error } => {
+                windows_output_inputs::write_error(&destination, error)
+            }
             Self::WriteFailed(error) => {
                 let label = if io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none()
                 {
@@ -155,6 +193,14 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
         .collect::<Option<Vec<_>>>()?;
     let args = parse_args(&utf8);
     let has_output = args.flags().iter().any(|(name, _)| *name == "output");
+    #[cfg(all(
+        windows,
+        target_arch = "x86_64",
+        feature = "windows-sql-verify-output-preview"
+    ))]
+    if has_output {
+        return windows_output_inputs::run(&args);
+    }
     if has_output
         && (!cfg!(all(unix, feature = "native-only"))
             || args.flag_string("format") != Some("json")
