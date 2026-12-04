@@ -157,7 +157,7 @@ if publication:
     original = json.loads(reference.stdout)
     candidate = json.loads(native.stdout)
     claim_verdict = candidate.pop('claimVerdict')
-    assert claim_verdict in {'claimless', 'direct-types', 'direct-types-and-root-adr', 'refused'}
+    assert claim_verdict == 'direct-types'
     assert json.dumps(candidate, sort_keys=True) == json.dumps(original, sort_keys=True)
     rows = candidate['rows']
     assert set(rows) == {'graph', 'evidence', 'claims'}
@@ -168,6 +168,11 @@ native_trace = json.loads(native.stderr)
 assert native_trace['engine'] == '15.8.62.23-rusty'
 assert native_trace['reads'] == expected_reads
 assert native_trace['wasmGlobalAbsent'] is True
+if publication:
+    claim_input = json.dumps({'retained': capture['files'], 'observation': candidate}, separators=(',', ':')).encode()
+    stage('publication-claims', [bun, '--no-install', Path(__file__).with_name('check-publication-claim-admission.ts')],
+          cwd=checkout, stdin=claim_input)
+    assert repository_snapshot() == before
 receipt = {'platform': 'Linux ARM64 musl', 'engine': native_trace['engine'], 'compiler': '5.9.3',
            'fixtureHead': fixture_head, 'readPaths': len(expected_reads), 'stdoutSha256': digest(native.stdout),
            'wasmGlobalAbsent': native_trace['wasmGlobalAbsent'],

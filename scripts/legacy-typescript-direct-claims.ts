@@ -13,6 +13,7 @@ interface TypeScriptText {
 }
 
 const normativeKinds = new Set(["contract", "invariant", "capability", "risk", "decision"]);
+const flatTestPath = /^test\/[A-Za-z0-9-]+[.]ts$/u;
 const equal = (left: unknown, right: unknown) => serializeControlReport(left) === serializeControlReport(right);
 
 type DirectTypeClaimVerdict = "claimless" | "direct-types" | "refused";
@@ -23,11 +24,14 @@ export function verifyRetainedDirectTypeClaims(
   graph: RepositoryGraph,
   evidence: readonly EvidenceRecord[],
   claims: readonly Claim[],
+  options?: { includeRetainedTests: boolean },
 ): DirectTypeClaimVerdict {
   const claimless = (): DirectTypeClaimVerdict => claims.length === 0 && buildClaims(new GraphIndex(graph)).length === 0
     ? "claimless" : "refused";
   const retainedText = new Map(retained.map(file => [file.relPath, file.content]));
   let closed = retainedText.size === retained.length && !graph.nodes.some(node => normativeKinds.has(node.kind));
+  const includeRetainedTests = options?.includeRetainedTests === true;
+  const testPaths = new Set(includeRetainedTests ? [...retainedText.keys()].filter(path => flatTestPath.test(path)) : []);
   let hasDirectType = false;
   const expectedSubjects = new Map<string, RepositoryNode>();
   const seen = new Set<string>();
@@ -35,7 +39,9 @@ export function verifyRetainedDirectTypeClaims(
     if (/\.(?:tsx|mts|cts|[cm]?jsx?)$/.test(file.relPath)) closed = false;
     if (!file.relPath.endsWith(".ts")) continue;
     const content = retainedText.get(file.relPath);
-    if (file.role !== "source" || file.relPath.endsWith(".d.ts") || seen.has(file.relPath) || content === undefined) {
+    const test = testPaths.has(file.relPath);
+    if (file.role !== (test ? "test" : "source") || file.relPath.endsWith(".d.ts") ||
+        seen.has(file.relPath) || content === undefined) {
       closed = false;
       continue;
     }
@@ -44,6 +50,13 @@ export function verifyRetainedDirectTypeClaims(
     const source = ts.createSourceFile(file.relPath, content, ts.ScriptTarget.ES2022, true, ts.ScriptKind.TS);
     const diagnostics = (source as ts.SourceFile & { parseDiagnostics?: readonly ts.Diagnostic[] }).parseDiagnostics;
     if (diagnostics === undefined || diagnostics.length > 0) closed = false;
+    if (test) {
+      if (source.statements.some(statement => ts.isExportDeclaration(statement) || ts.isExportAssignment(statement) ||
+        (ts.canHaveModifiers(statement) && ts.getModifiers(statement)?.some(modifier => modifier.kind === ts.SyntaxKind.ExportKeyword)))) {
+        closed = false;
+      }
+      continue;
+    }
     const lineOf = (position: number) => source.getLineAndCharacterOfPosition(position).line + 1;
     for (const statement of source.statements) {
       if (!ts.isTypeAliasDeclaration(statement) || !statement.modifiers?.some(modifier => modifier.kind === ts.SyntaxKind.ExportKeyword)) continue;
@@ -58,6 +71,11 @@ export function verifyRetainedDirectTypeClaims(
   }
   if (!hasDirectType) return claimless();
   if (!closed || seen.size !== retainedText.size) return "refused";
+  if (includeRetainedTests && (
+    (testPaths.size > 0 && graph.edges.some(edge => edge.kind === "covers")) ||
+    graph.nodes.some(node => node.filePath !== undefined && flatTestPath.test(node.filePath) &&
+      (!seen.has(node.filePath) || node.exported === true))
+  )) return "refused";
   const actualTypes = graph.nodes.filter(node => (node.kind === "type" || node.kind === "interface") && node.exported === true);
   if (actualTypes.length !== expectedSubjects.size || new Set(actualTypes.map(node => node.id)).size !== actualTypes.length) return "refused";
   const byEvidence = new Map(evidence.map(row => [row.id, row]));

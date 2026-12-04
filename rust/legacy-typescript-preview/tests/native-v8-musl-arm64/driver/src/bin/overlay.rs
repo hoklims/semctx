@@ -358,7 +358,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     evaluate(
         scope,
         &format!(
-            "globalThis.capturedEvaluation=false;globalThis.publicationRows={publication};globalThis.publicationRootAdr={publication};globalThis.publicationDirectTypeClaims={publication};"
+            "globalThis.capturedEvaluation=false;globalThis.publicationRows={publication};globalThis.publicationRootAdr={publication};globalThis.publicationDirectTypeClaims={publication};globalThis.publicationIncludeRetainedTests={publication};"
         ),
     )?;
     evaluate(scope, &asset("runtime-setup.js")?)?;

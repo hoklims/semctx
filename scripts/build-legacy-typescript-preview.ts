@@ -43,7 +43,8 @@ if (globalThis.capturedEvaluation) {
 } else {
 const claims = buildClaims(new GraphIndex(indexed.analysis.graph));
 const typeClaims = globalThis.publicationRows && globalThis.publicationDirectTypeClaims
-  ? verifyRetainedDirectTypeClaims(input.files, discovery.files, indexed.analysis.graph, indexed.analysis.evidence, claims)
+  ? verifyRetainedDirectTypeClaims(input.files, discovery.files, indexed.analysis.graph, indexed.analysis.evidence, claims,
+      { includeRetainedTests: globalThis.publicationIncludeRetainedTests === true })
   : undefined;
 const claimVerdict = globalThis.publicationRootAdr && typeClaims === "refused"
   ? verifyRetainedDirectTypeAndRootAdrClaims(input.files, input.fixtureReads, discovery.files, indexed.analysis.graph, indexed.analysis.evidence, claims)
