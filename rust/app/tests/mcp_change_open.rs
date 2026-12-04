@@ -1,4 +1,7 @@
-#![cfg(all(unix, feature = "native-only", feature = "unix-mcp-change-open-proof"))]
+#![cfg(any(
+    all(unix, feature = "native-only", feature = "unix-mcp-change-open-proof"),
+    all(windows, feature = "windows-mcp-legacy-handoff-proof")
+))]
 
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
@@ -10,6 +13,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
+#[cfg(unix)]
 #[test]
 fn malformed_change_open_does_not_bind_the_first_repository() {
     let temporary = tempfile::tempdir().unwrap();
@@ -113,11 +117,28 @@ fn malformed_change_open_does_not_bind_the_first_repository() {
     server.finish();
 }
 
-#[cfg(feature = "unix-mcp-legacy-handoff-proof")]
+#[cfg(any(
+    feature = "unix-mcp-legacy-handoff-proof",
+    feature = "windows-mcp-legacy-handoff-proof"
+))]
 #[test]
 fn legacy_handoff_matches_bun_after_a_cancelled_request() {
+    compare_handoff(false);
+    compare_handoff(true);
+}
+
+#[cfg(any(
+    feature = "unix-mcp-legacy-handoff-proof",
+    feature = "windows-mcp-legacy-handoff-proof"
+))]
+fn compare_handoff(modern: bool) {
     let temporary = tempfile::tempdir().unwrap();
     let roots = temporary.path().canonicalize().unwrap();
+    #[cfg(windows)]
+    let roots = {
+        let text = roots.to_str().unwrap();
+        std::path::PathBuf::from(text.strip_prefix("\\\\?\\").unwrap_or(text))
+    };
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut outcomes = Vec::new();
     for (name, mut command) in [
@@ -143,15 +164,38 @@ fn legacy_handoff_matches_bun_after_a_cancelled_request() {
         assert!(init.status.success(), "{init:?}");
         let working = root.join(".semctx/working");
         let mut server = McpProcess::start(&mut command, &root);
-        server.initialize();
-        let descriptor = server.descriptor("semctx_handoff");
+        let meta = if modern {
+            let meta = json!({
+                "io.modelcontextprotocol/protocolVersion":"2026-07-28",
+                "io.modelcontextprotocol/clientCapabilities":{}
+            });
+            let discovery = server.request(json!({
+                "jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":meta}
+            }));
+            assert_eq!(discovery["id"], 1);
+            assert!(discovery["result"].is_object(), "{discovery}");
+            Some(meta)
+        } else {
+            server.initialize();
+            None
+        };
+        let catalogue = |id| {
+            mcp_params(
+                json!({"jsonrpc":"2.0","id":id,"method":"tools/list"}),
+                meta.as_ref(),
+            )
+        };
+        let descriptor = tool_descriptor(server.request(catalogue(4)), 4, "semctx_handoff");
         let call = |id| {
-            json!({
-                "jsonrpc":"2.0","id":id,"method":"tools/call",
-                "params":{"name":"semctx_handoff","arguments":{
-                    "repositoryRoot":root,"note":"Café\nfollow-up"
-                }}
-            })
+            mcp_params(
+                json!({
+                    "jsonrpc":"2.0","id":id,"method":"tools/call",
+                    "params":{"name":"semctx_handoff","arguments":{
+                        "repositoryRoot":root,"note":"Café\nfollow-up"
+                    }}
+                }),
+                meta.as_ref(),
+            )
         };
         let cancel = json!({
             "jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":5}
@@ -161,7 +205,10 @@ fn legacy_handoff_matches_bun_after_a_cancelled_request() {
             .write_all(format!("{}\n{cancel}\n", call(5)).as_bytes())
             .unwrap();
         input.flush().unwrap();
-        assert_eq!(server.descriptor("semctx_handoff"), descriptor);
+        assert_eq!(
+            tool_descriptor(server.request(catalogue(7)), 7, "semctx_handoff"),
+            descriptor
+        );
         assert_eq!(fs::read_dir(&working).unwrap().count(), 0);
         let reply = server.request(call(6));
         assert_eq!(reply["id"], 6);
@@ -181,6 +228,29 @@ fn legacy_handoff_matches_bun_after_a_cancelled_request() {
         ));
     }
     assert_eq!(outcomes[0], outcomes[1]);
+}
+
+#[cfg(any(
+    feature = "unix-mcp-legacy-handoff-proof",
+    feature = "windows-mcp-legacy-handoff-proof"
+))]
+fn mcp_params(mut request: Value, meta: Option<&Value>) -> Value {
+    if let Some(meta) = meta {
+        request["params"]["_meta"] = meta.clone();
+    }
+    request
+}
+
+fn tool_descriptor(reply: Value, id: u64, name: &str) -> Value {
+    assert_eq!(reply["id"], id);
+    let mut tools = reply["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|tool| tool["name"] == name);
+    let entry = tools.next().expect("MCP tool descriptor");
+    assert!(tools.next().is_none());
+    entry.clone()
 }
 
 const SERVER_TIMEOUT: Duration = Duration::from_secs(10);
@@ -241,17 +311,10 @@ impl McpProcess {
             .expect("bounded MCP reply")
     }
 
+    #[cfg(unix)]
     fn descriptor(&mut self, name: &str) -> Value {
         let result = self.request(json!({"jsonrpc":"2.0","id":4,"method":"tools/list"}));
-        assert_eq!(result["id"], 4);
-        let mut tools = result["result"]["tools"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|tool| tool["name"] == name);
-        let entry = tools.next().expect("MCP tool descriptor");
-        assert!(tools.next().is_none());
-        entry.clone()
+        tool_descriptor(result, 4, name)
     }
 
     fn bounded_wait(&mut self) -> Option<ExitStatus> {
@@ -287,6 +350,7 @@ impl Drop for McpProcess {
     }
 }
 
+#[cfg(unix)]
 fn git(root: &Path, args: &[&str]) {
     let output = Command::new("git")
         .current_dir(root)

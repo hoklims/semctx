@@ -1587,6 +1587,17 @@ jobs:
             done
           done
 
+      - name: Compare Windows MCP handoff publication with Bun
+        if: ${{ !cancelled() && matrix.preview == 'support-report' }}
+        run: |
+          set -euo pipefail
+          test "$RUNNER_OS/$RUNNER_ARCH" = Windows/X64
+          test "$(bun --version)" = 1.4.3
+          target="$RUNNER_TEMP/semctx-windows-support-proof"
+          flags=(--locked --manifest-path rust/app/Cargo.toml --features windows-mcp-legacy-handoff-proof --target-dir "$target" --target x86_64-pc-windows-msvc)
+          cargo test "${flags[@]}" --bin semctx windows_legacy_handoff_
+          cargo test "${flags[@]}" --test mcp_change_open
+
       - name: Compare the private Windows SQL v1 external verification report with Bun
         if: ${{ !cancelled() && matrix.preview == 'support-report' }}
         run: |

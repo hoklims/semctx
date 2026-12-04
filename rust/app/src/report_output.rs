@@ -56,6 +56,7 @@ pub(crate) fn create(destination: &Path, contents: &[u8]) -> Result<(), OutputEr
     windows,
     any(
         feature = "windows-change-open-preview",
+        feature = "windows-mcp-legacy-handoff-proof",
         feature = "windows-sql-verify-output-preview"
     )
 ))]
@@ -430,6 +431,7 @@ mod platform {
     #[cfg(any(
         feature = "windows-support-preview",
         feature = "windows-change-open-preview",
+        feature = "windows-mcp-legacy-handoff-proof",
         feature = "windows-sql-verify-output-preview"
     ))]
     pub(crate) struct OutputParent {
@@ -440,6 +442,7 @@ mod platform {
     #[cfg(any(
         feature = "windows-support-preview",
         feature = "windows-change-open-preview",
+        feature = "windows-mcp-legacy-handoff-proof",
         feature = "windows-sql-verify-output-preview"
     ))]
     impl OutputParent {
@@ -511,7 +514,14 @@ mod platform {
             contents: &[u8],
             validate: impl FnOnce() -> Result<(), OutputError>,
         ) -> Result<(), OutputError> {
-            self.publish_inspecting(target, contents, validate, |_| Ok(()), |publish| publish())
+            self.publish_inspecting(
+                None,
+                target,
+                contents,
+                validate,
+                |_| Ok(()),
+                |publish| publish(),
+            )
         }
 
         #[cfg(all(test, feature = "windows-change-open-preview"))]
@@ -533,6 +543,7 @@ mod platform {
             publish: impl FnOnce(&mut dyn FnMut() -> io::Result<()>) -> io::Result<()>,
         ) -> Result<OutputIdentity, OutputError> {
             self.publish_inspecting(
+                None,
                 target,
                 contents,
                 validate,
@@ -541,8 +552,31 @@ mod platform {
             )
         }
 
+        #[cfg(feature = "windows-mcp-legacy-handoff-proof")]
+        pub(crate) fn publish_from_parent_with_cutoff(
+            &self,
+            stage_parent: &Self,
+            target: &Path,
+            contents: &[u8],
+            validate: impl FnOnce() -> Result<(), OutputError>,
+            publish: impl FnOnce(&mut dyn FnMut() -> io::Result<()>) -> io::Result<()>,
+        ) -> Result<(), OutputError> {
+            if self.path.parent() != Some(stage_parent.path.as_path()) {
+                return Err(unsupported_path());
+            }
+            self.publish_inspecting(
+                Some(stage_parent),
+                target,
+                contents,
+                validate,
+                |_| Ok(()),
+                publish,
+            )
+        }
+
         fn publish_inspecting<T>(
             &self,
+            stage_parent: Option<&Self>,
             target: &Path,
             contents: &[u8],
             validate: impl FnOnce() -> Result<(), OutputError>,
@@ -558,13 +592,16 @@ mod platform {
             target.file_name().ok_or_else(unsupported_path)?;
             self.revalidate()?;
             no_existing_entry(target)?;
+            if let Some(parent) = stage_parent {
+                parent.revalidate()?;
+            }
 
             let file = tempfile::Builder::new()
                 .prefix(".semctx-report-")
                 .rand_bytes(18)
                 .suffix(".tmp")
                 .disable_cleanup(true)
-                .make_in(&self.path, |path| {
+                .make_in(&stage_parent.unwrap_or(self).path, |path| {
                     OpenOptions::new()
                         .write(true)
                         .access_mode(GENERIC_WRITE | DELETE)
@@ -584,6 +621,9 @@ mod platform {
                 stage.file.as_file().sync_all()?;
                 validate()?;
                 self.revalidate()?;
+                if let Some(parent) = stage_parent {
+                    parent.revalidate()?;
+                }
                 no_existing_entry(target)?;
                 publish(&mut || {
                     if stage.published {
@@ -605,6 +645,7 @@ mod platform {
     #[cfg(any(
         feature = "windows-support-preview",
         feature = "windows-change-open-preview",
+        feature = "windows-mcp-legacy-handoff-proof",
         feature = "windows-sql-verify-output-preview"
     ))]
     pub(crate) type OutputIdentity = (u64, [u8; 16]);
@@ -612,6 +653,7 @@ mod platform {
     #[cfg(any(
         feature = "windows-support-preview",
         feature = "windows-change-open-preview",
+        feature = "windows-mcp-legacy-handoff-proof",
         feature = "windows-sql-verify-output-preview"
     ))]
     pub(crate) fn file_identity(file: &File) -> io::Result<OutputIdentity> {
@@ -678,6 +720,7 @@ mod platform {
     #[cfg(any(
         feature = "windows-support-preview",
         feature = "windows-change-open-preview",
+        feature = "windows-mcp-legacy-handoff-proof",
         feature = "windows-sql-verify-output-preview"
     ))]
     fn no_existing_entry(path: &Path) -> Result<(), OutputError> {
@@ -692,6 +735,7 @@ mod platform {
     #[cfg(any(
         feature = "windows-support-preview",
         feature = "windows-change-open-preview",
+        feature = "windows-mcp-legacy-handoff-proof",
         feature = "windows-sql-verify-output-preview"
     ))]
     fn rename_for_first_report(file: &File, target: &Path) -> io::Result<()> {
@@ -736,6 +780,7 @@ mod platform {
     #[cfg(any(
         feature = "windows-support-preview",
         feature = "windows-change-open-preview",
+        feature = "windows-mcp-legacy-handoff-proof",
         feature = "windows-sql-verify-output-preview"
     ))]
     struct CreationStage {
@@ -746,6 +791,7 @@ mod platform {
     #[cfg(any(
         feature = "windows-support-preview",
         feature = "windows-change-open-preview",
+        feature = "windows-mcp-legacy-handoff-proof",
         feature = "windows-sql-verify-output-preview"
     ))]
     impl Drop for CreationStage {

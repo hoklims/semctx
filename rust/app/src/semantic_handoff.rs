@@ -3,7 +3,9 @@ use std::ffi::OsString;
 use serde_json::{Value, json};
 
 #[cfg(unix)]
-use crate::change_open::{PreflightError, publish_first_handoff};
+pub(crate) use crate::change_open::PreflightError;
+#[cfg(unix)]
+use crate::change_open::publish_first_handoff;
 #[cfg(unix)]
 use crate::context_artifacts::AbsentPublicationError;
 #[cfg(windows)]
@@ -11,7 +13,9 @@ mod windows;
 use crate::index_read::{color_enabled, paint};
 use crate::semantic_resume::render;
 #[cfg(windows)]
-use windows::{PreflightError, publish_first_handoff};
+pub(crate) use windows::PreflightError;
+#[cfg(windows)]
+use windows::publish_first_handoff;
 
 const ISO_MILLISECONDS: &[time::format_description::BorrowedFormatItem<'static>] = time::macros::format_description!(
     "[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond digits:3]Z"
@@ -95,7 +99,10 @@ fn capsule(note: &str) -> Option<Value> {
     Some(capsule)
 }
 
-#[cfg(all(unix, feature = "unix-mcp-legacy-handoff-proof"))]
+#[cfg(any(
+    all(unix, feature = "unix-mcp-legacy-handoff-proof"),
+    all(windows, feature = "windows-mcp-legacy-handoff-proof")
+))]
 pub(crate) fn capture_mcp(
     root: &std::path::Path,
     note: &str,
@@ -105,15 +112,14 @@ pub(crate) fn capture_mcp(
     let capsule = capsule(note).ok_or(PreflightError::Unsupported)?;
     let json = serde_json::to_string_pretty(&capsule).map_err(|_| PreflightError::Unsupported)?;
     let markdown = render(&capsule).ok_or(PreflightError::Unsupported)?;
-    crate::change_open::publish_first_handoff_cutoff(
-        root,
-        &format!("{json}\n"),
-        &markdown,
-        |publish| {
-            cancellation
-                .publish_if_active(publish)
-                .unwrap_or_else(|| Err(io::Error::from(io::ErrorKind::Interrupted)))
-        },
-    )?;
+    #[cfg(unix)]
+    use crate::change_open::publish_first_handoff_cutoff;
+    #[cfg(windows)]
+    use windows::publish_first_handoff_cutoff;
+    publish_first_handoff_cutoff(root, &format!("{json}\n"), &markdown, |publish| {
+        cancellation
+            .publish_if_active(publish)
+            .unwrap_or_else(|| Err(io::Error::from(io::ErrorKind::Interrupted)))
+    })?;
     Ok(capsule)
 }

@@ -215,7 +215,10 @@ fn serve_stdio() -> io::Result<()> {
         );
         catalogue
     };
-    #[cfg(all(unix, feature = "unix-mcp-legacy-handoff-proof"))]
+    #[cfg(any(
+        all(unix, feature = "unix-mcp-legacy-handoff-proof"),
+        all(windows, feature = "windows-mcp-legacy-handoff-proof")
+    ))]
     let catalogue = {
         let mut catalogue = catalogue;
         let before_resume = catalogue
@@ -350,7 +353,10 @@ fn serve_stdio() -> io::Result<()> {
                     all(windows, feature = "windows-mcp-change-open-proof")
                 ))]
                 "semctx_change_open" => Tool::ChangeOpen,
-                #[cfg(all(unix, feature = "unix-mcp-legacy-handoff-proof"))]
+                #[cfg(any(
+                    all(unix, feature = "unix-mcp-legacy-handoff-proof"),
+                    all(windows, feature = "windows-mcp-legacy-handoff-proof")
+                ))]
                 "semctx_handoff" => Tool::LegacyHandoff,
                 "semctx_resume" => Tool::Resume,
                 "semctx_semantic_slice" => Tool::SemanticSlice,
@@ -437,7 +443,10 @@ enum Tool {
         all(windows, feature = "windows-mcp-change-open-proof")
     ))]
     ChangeOpen,
-    #[cfg(all(unix, feature = "unix-mcp-legacy-handoff-proof"))]
+    #[cfg(any(
+        all(unix, feature = "unix-mcp-legacy-handoff-proof"),
+        all(windows, feature = "windows-mcp-legacy-handoff-proof")
+    ))]
     LegacyHandoff,
     Resume,
     SemanticSlice,
@@ -463,7 +472,10 @@ fn call(
     if tool == Tool::ChangeOpen && !crate::change_open::valid_agent_shape(arguments) {
         return invalid_arguments();
     }
-    #[cfg(all(unix, feature = "unix-mcp-legacy-handoff-proof"))]
+    #[cfg(any(
+        all(unix, feature = "unix-mcp-legacy-handoff-proof"),
+        all(windows, feature = "windows-mcp-legacy-handoff-proof")
+    ))]
     if tool == Tool::LegacyHandoff && arguments.get("note").is_some_and(|note| !note.is_string()) {
         return invalid_arguments();
     }
@@ -688,14 +700,17 @@ fn call(
             Err(PreflightError::Publication(_)) => internal_error(),
         };
     }
-    #[cfg(all(unix, feature = "unix-mcp-legacy-handoff-proof"))]
+    #[cfg(any(
+        all(unix, feature = "unix-mcp-legacy-handoff-proof"),
+        all(windows, feature = "windows-mcp-legacy-handoff-proof")
+    ))]
     if tool == Tool::LegacyHandoff {
         if Path::new(requested_root) != root
             || !crate::readiness::ordinary_path(Path::new(requested_root))
         {
             return error_result("UNSUPPORTED", "Operation is unsupported");
         }
-        use crate::change_open::PreflightError;
+        use crate::semantic_handoff::PreflightError;
         return match crate::semantic_handoff::capture_mcp(
             root,
             arguments["note"].as_str().unwrap_or_default(),
