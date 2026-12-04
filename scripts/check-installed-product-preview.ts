@@ -80,14 +80,8 @@ function witness(path: string, args: string[], env = process.env): void {
   assert.equal(result.exitCode, 0, path + " " + args.join(" "));
 }
 
-function compareWindowsProductMcp(): void {
+function compareProductMcp(cases: { witness: string; prefix: string; scenarios: string[]; args: string[] }[]): void {
   const scratch = mkdtempSync(join(tmpdir(), "semctx-product-mcp-"));
-  const cases = [
-    { witness: "control-resume-v2-witness.ts", prefix: "SEMCTX_CONTROL_RESUME_V2",
-      scenarios: ["current"], args: [] },
-    { witness: "change-open-witness.ts", prefix: "SEMCTX_CHANGE_OPEN",
-      scenarios: ["active", "draft", "invalid", "cancelled", "after"], args: ["windows-product"] },
-  ];
   try {
     for (const { witness, prefix, scenarios, args } of cases) {
       const fixture = prefix + "_FIXTURE";
@@ -171,7 +165,12 @@ if (windows) {
   witness(app + "support-windows-preview-witness.ts", [semctx]);
   witness("packages/mcp-server/test/continuation-catalogue-witness.ts", [mcp, "--product"]);
   witness("scripts/check-installed-authorization-wire.ts", [mcp]);
-  compareWindowsProductMcp();
+  compareProductMcp([
+    { witness: "control-resume-v2-witness.ts", prefix: "SEMCTX_CONTROL_RESUME_V2",
+      scenarios: ["current"], args: [] },
+    { witness: "change-open-witness.ts", prefix: "SEMCTX_CHANGE_OPEN",
+      scenarios: ["active", "draft", "invalid", "cancelled", "after"], args: ["windows-product"] },
+  ]);
   for (const scenario of [[], ["--step"], ["--deletion"]]) {
     witness("packages/mcp-server/test/transition-authorization-native-witness.ts", [mcp, "--windows-product-transition", ...scenario]);
   }
@@ -216,12 +215,18 @@ function verifyUnixProduct(): void {
     witness("scripts/smoke-native-preview.ts", [pkg, "--npm-installed"]);
     const mcpWitness = "packages/mcp-server/test/";
     witness(mcpWitness + "continuation-catalogue-witness.ts", [mcp, "--product"]);
-    const handoff = Bun.spawnSync([process.execPath, "test", "--test-name-pattern", "^installed legacy handoff ",
+    const publications = Bun.spawnSync([process.execPath, "test", "--test-name-pattern",
+      "^(installed legacy handoff |native change (update|close) )",
       join(root, mcpWitness, "mcp-semantic-publication-cancel.test.ts")], {
-      cwd: root, env: { ...process.env, SEMCTX_INSTALLED_LEGACY_HANDOFF: mcp },
-      stdout: "inherit", stderr: "inherit", timeout: 120_000,
+      cwd: root, env: { ...process.env, SEMCTX_INSTALLED_LEGACY_HANDOFF: mcp,
+        SEMCTX_NATIVE_CHANGE_UPDATE: mcp, SEMCTX_NATIVE_CHANGE_CLOSE: mcp },
+      stdout: "inherit", stderr: "inherit", timeout: 360_000,
     });
-    assert.equal(handoff.exitCode, 0, "installed Unix MCP legacy handoff parity");
+    assert.equal(publications.exitCode, 0, "installed Unix MCP semantic publication parity");
+    compareProductMcp([
+      { witness: "control-resume-v2-witness.ts", prefix: "SEMCTX_CONTROL_RESUME_V2",
+        scenarios: ["capture"], args: [] },
+    ]);
     witness("scripts/check-installed-authorization-wire.ts", [mcp]);
     for (const scenario of [[], ["--deletion"], ["--step"]]) {
       witness(mcpWitness + "transition-authorization-native-witness.ts", [mcp, "--product", ...scenario]);

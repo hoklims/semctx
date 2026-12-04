@@ -44,6 +44,9 @@ const unixProductFeatures = [
   "init-preset-dry-run-preview",
   "unix-mcp-change-open-proof",
   "unix-mcp-legacy-handoff-proof",
+  "unix-mcp-change-update-proof",
+  "unix-mcp-change-close-proof",
+  "unix-mcp-control-handoff-capture-proof",
   ...authorizationPreviewFeatures,
   "unix-mcp-target-propose-proof",
 ].join(",");
