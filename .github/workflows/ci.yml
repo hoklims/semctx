@@ -1055,7 +1055,7 @@ jobs:
           bun scripts/build-native-preview-package.ts "$preview" --product-preview
           elf_machine=$(readelf -W -h "$preview/semctx" | sed -n 's/^ *Machine: *//p')
           test "$elf_machine" = "$PRODUCT_ELF_MACHINE"
-          printf 'elfMachine=%s\n' "$elf_machine" > /proof/receipts/host.txt
+          printf 'elfMachine=%s\n' "$elf_machine" > /proof/elf-machine.txt
           mkdir "$consumer"
           npm pack --offline --ignore-scripts --json --pack-destination "$consumer" "$preview" > "$consumer/npm-pack.json"
           bun scripts/prepare-preview-consumer.ts native "$preview" "$consumer"
@@ -1065,9 +1065,10 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           REPLAY
           {
+            cat "$state/elf-machine.txt"
             printf 'runnerArch=%s\nociImage=%s\nociPlatform=%s\ncmakeImage=%s\n' "$PRODUCT_RUNNER_ARCH" "$image" "$PRODUCT_PLATFORM" "$PRODUCT_CMAKE_IMAGE"
             sha256sum "$bun_path" "$node_root/bin/node" "$node_root/lib/node_modules/npm/bin/npm-cli.js" "$state/cmake/bin/cmake" "$bundle"
-          } >> "$state/receipts/host.txt"
+          } > "$state/receipts/host.txt"
           printf 'receipts=%s\n' "$state/receipts" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
