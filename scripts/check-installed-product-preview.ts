@@ -130,7 +130,8 @@ if (windows) {
   witness(rust, [semctx, "--ordinary-record-app", "--rust-only"]);
   witness(rust, [semctx, "--ordinary-record-app"]);
   witness(app + "support-windows-preview-witness.ts", [semctx]);
-  witness("packages/mcp-server/test/continuation-catalogue-witness.ts", [mcp]);
+  witness("packages/mcp-server/test/continuation-catalogue-witness.ts", [mcp, "--product"]);
+  witness("scripts/check-installed-authorization-wire.ts", [mcp]);
   witness("scripts/check-installed-mcp-parity.ts", [mcp]);
   witness("scripts/check-installed-mcp-parity.ts", [mcp, "--handoff-explain"]);
   const reconcile = Bun.spawnSync(["pwsh", "-NoProfile", "-NonInteractive", "-File",

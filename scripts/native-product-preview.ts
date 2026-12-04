@@ -55,6 +55,7 @@ const windowsProductFeatures = [
   "windows-rust-ordinary-status-preview",
   "windows-handoff-explain-preview",
   "windows-reconcile-diff-preview",
+  "mcp-verify-authorization-proof",
 ].join(",");
 
 export function productPreviewFeatures(target: string) {

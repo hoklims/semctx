@@ -8,6 +8,7 @@ import common from "../../../rust/app/src/mcp_dispatch/tools.json";
 
 const [binary, profile, priorBinary] = process.argv.slice(2);
 const product = profile === "--product";
+const windowsProduct = product && process.platform === "win32";
 const authorization = product || profile === "--authorization-verifier";
 const authorizationTool = "semctx_control_verify_authorization";
 assert.ok(profile === undefined || product || (authorization && priorBinary));
@@ -24,9 +25,9 @@ const authorizationAdditions = [
 const continuationAdditions = ["semctx_control_handoff_explain", "semctx_control_reconcile_diff"];
 if (process.platform !== "win32") continuationAdditions.push("semctx_control_resume", "semctx_change_open");
 const additions = [
-  ...(authorization ? authorizationAdditions : []),
+  ...(windowsProduct ? [authorizationTool] : authorization ? authorizationAdditions : []),
   ...(!authorization || product ? continuationAdditions : []),
-  ...(product ? ["semctx_control_target_propose"] : []),
+  ...(product && !windowsProduct ? ["semctx_control_target_propose"] : []),
 ];
 
 const emptyWorkspace = authorization ? mkdtempSync(join(tmpdir(), "semctx-authorization-preview-")) : undefined;
