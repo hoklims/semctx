@@ -13,6 +13,10 @@ import { initWorkspace, openReader, openStore } from "@semantic-context/reposito
 const [binary, featureOff, proofMode] = process.argv.slice(2);
 const seedOnly = binary === "--seed-step";
 const product = featureOff === "--product";
+const windowsTransition = featureOff === "--windows-transition";
+const referenceOnly = binary === "--bun-transition-reference";
+if (windowsTransition) assert(!proofMode && (referenceOnly || process.platform === "win32"));
+assert(!referenceOnly || windowsTransition);
 assert(binary && featureOff && (proofMode === undefined || proofMode === "--deletion" || proofMode === "--step"));
 assert(!seedOnly || (proofMode === undefined && readdirSync(featureOff).length === 0));
 assert.equal(Bun.version, "1.4.3");
@@ -147,6 +151,46 @@ if (seedOnly) {
 
 try {
   const fresh = fixture("bound v2 index");
+  if (windowsTransition) {
+    for (const mode of ["legacy", { pin: "2026-07-28" }] as const) {
+      const inspect = async (command: string, args: string[]) => {
+        const client = new Client({ name: "semctx-control-authorization-proof", version: "1" },
+          { versionNegotiation: { mode, probe: { timeoutMs: 10_000 } } });
+        try {
+          await client.connect(new StdioClientTransport({
+            command, args, stderr: "pipe", env: { ...env, SEMCTX_ROOT: fresh.root },
+          }));
+          const tool = (await client.listTools()).tools.find(tool => tool.name === alias);
+          assert(tool);
+          const request = {
+            repositoryRoot: fresh.root, ...transitionFields, subject: "change.synthetic",
+            planningCommit: fresh.commit, evaluatedAt: "2026-07-23T12:00:00.000Z",
+          };
+          const replies = [];
+          for (const attestationRequests of [[{ schemaVersion: 1, attestationRef: fresh.attestationRef }], []]) {
+            const reply = await client.callTool({ name: alias, arguments: { ...request, attestationRequests } },
+              { timeout: 20_000 });
+            assert.equal(reply.isError, undefined);
+            const report = ControlQueryEnvelopeV1Schema.parse(reply.structuredContent);
+            assert(report.payload && "decision" in report.payload);
+            assert.equal(report.payload.decision, attestationRequests.length ? "ALLOW" : "DENY");
+            if (!attestationRequests.length) assert.match(JSON.stringify(reply), /proof_missing/u);
+            replies.push(reply);
+          }
+          return { tool, replies };
+        } finally { await client.close(); }
+      };
+      const before = snapshot(scratch);
+      const expected = await inspect(process.execPath, [source]);
+      assert.deepEqual(snapshot(scratch), before);
+      if (!referenceOnly) {
+        assert.deepEqual(await inspect(binaryPath, binaryArgs), expected);
+        assert.deepEqual(snapshot(scratch), before);
+      }
+      console.log(JSON.stringify(expected));
+    }
+    process.exitCode = 0;
+  } else {
   const legacy = fixture("legacy snapshot variant");
   const mismatched = fixture("different attestation set");
   const stale = fixture("older index");
@@ -288,5 +332,6 @@ try {
       } finally { await bun.close(); await native.close(); }
     }
     console.log(`${alias} MCP proof matched ${mode === "legacy" ? "legacy" : "modern"}`);
+  }
   }
 } finally { rmSync(scratch, { recursive: true, force: true }); }

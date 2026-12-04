@@ -49,6 +49,24 @@ pub(super) fn call(
     else {
         return super::invalid_arguments();
     };
+    #[cfg(all(windows, feature = "windows-mcp-transition-authorization-proof"))]
+    let _anchor = {
+        let path = Path::new(requested_root);
+        let Ok(anchor) = semctx_index_write::FirstIndexWorkspace::from_root(path) else {
+            return super::error_result("UNSUPPORTED", "Operation is unsupported");
+        };
+        if !crate::anchored_local_read::windows::read_bounded(
+            path,
+            &[".semctx"],
+            "config.json",
+            1024 * 1024,
+        )
+        .is_ok_and(|config| config.is_some())
+        {
+            return super::error_result("UNSUPPORTED", "Operation is unsupported");
+        }
+        anchor
+    };
     let root = match resolver.resolve(requested_root) {
         Ok(root) => root,
         Err(error) => return super::root_error(error),

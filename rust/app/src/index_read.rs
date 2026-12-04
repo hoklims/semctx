@@ -1282,13 +1282,17 @@ fn assess_sql(root: &Path, tool_version: &str) -> Result<(Value, Value), Failure
     Ok((status_report(seal)?, plane))
 }
 
-#[cfg(all(
-    unix,
-    any(
-        feature = "unix-mcp-transition-authorization-proof",
-        feature = "unix-mcp-deletion-authorization-proof"
-    )
+#[cfg(any(
+    all(
+        unix,
+        any(
+            feature = "unix-mcp-transition-authorization-proof",
+            feature = "unix-mcp-deletion-authorization-proof"
+        )
+    ),
+    all(windows, feature = "windows-mcp-transition-authorization-proof")
 ))]
+#[derive(PartialEq)]
 pub(crate) struct ControlAttestationSqlObservation {
     pub(crate) status: Value,
     pub(crate) attestation_set_hash: Option<String>,
@@ -1347,7 +1351,54 @@ pub(crate) fn observe_control_attestation_sql(
     if capture["config"] != config_projection {
         return None;
     }
-    let mut snapshot = read_checkpointed_index_health_snapshot(root).ok()?;
+    let observed = assess_control_attestation_sql(
+        root,
+        &capture,
+        &git.0,
+        read_checkpointed_index_health_snapshot(root).ok()?,
+    )?;
+    if semctx_verification_state_native::capture_recordable_git_observation(root).ok()? != git
+        || semctx_sql_index::capture(root).ok()? != capture
+        || optional_baseline(root).ok()? != baseline
+        || !semantic.still_matches_at(anchor.current_workspace().ok()?)
+        || !config
+            .matches(RetainedInput::open(anchor.current_workspace().ok()?, config_name).ok()?)
+            .ok()?
+        || !same_snapshot(&checkpoint, &fstat(&handle).ok()?)
+        || !same_snapshot(
+            &checkpoint,
+            &statat(workspace, "semctx.db", AtFlags::SYMLINK_NOFOLLOW).ok()?,
+        )
+    {
+        return None;
+    }
+    semctx_index_snapshot::checkpointed_database_path(root).ok()?;
+    anchor.current_workspace().ok()?;
+    Some(observed)
+}
+
+#[cfg(all(windows, feature = "windows-mcp-transition-authorization-proof"))]
+#[path = "index_read/windows_control_attestation.rs"]
+mod windows_control_attestation;
+#[cfg(all(windows, feature = "windows-mcp-transition-authorization-proof"))]
+pub(crate) use windows_control_attestation::observe_control_attestation_sql;
+
+#[cfg(any(
+    all(
+        unix,
+        any(
+            feature = "unix-mcp-transition-authorization-proof",
+            feature = "unix-mcp-deletion-authorization-proof"
+        )
+    ),
+    all(windows, feature = "windows-mcp-transition-authorization-proof")
+))]
+fn assess_control_attestation_sql(
+    root: &Path,
+    capture: &Value,
+    git: &Value,
+    mut snapshot: IndexHealthSnapshot,
+) -> Option<ControlAttestationSqlObservation> {
     let indexed: Value = parse_meta(snapshot.control_index_snapshot.as_deref()).ok()?;
     let (status, attestation_set_hash, attestation_index, evidence) = if indexed["schemaVersion"]
         == 1
@@ -1376,30 +1427,13 @@ pub(crate) fn observe_control_attestation_sql(
         }
         let attestation_index = snapshot.attestation_index.take();
         let expected =
-            semctx_sql_index::prepare_index(root, &capture, &indexed.captured_at, &tool_version()?)
+            semctx_sql_index::prepare_index(root, capture, &indexed.captured_at, &tool_version()?)
                 .ok()?;
-        let (seal, _) = assess_checkpointed_index(snapshot, indexed, &expected, &git.0).ok()?;
+        let (seal, _) = assess_checkpointed_index(snapshot, indexed, &expected, git).ok()?;
         let status = status_report(seal).ok()?;
         let evidence = control_attestation_evidence(&status, &expected)?;
         (status, attestation_set_hash, attestation_index, evidence)
     };
-    if semctx_verification_state_native::capture_recordable_git_observation(root).ok()? != git
-        || semctx_sql_index::capture(root).ok()? != capture
-        || optional_baseline(root).ok()? != baseline
-        || !semantic.still_matches_at(anchor.current_workspace().ok()?)
-        || !config
-            .matches(RetainedInput::open(anchor.current_workspace().ok()?, config_name).ok()?)
-            .ok()?
-        || !same_snapshot(&checkpoint, &fstat(&handle).ok()?)
-        || !same_snapshot(
-            &checkpoint,
-            &statat(workspace, "semctx.db", AtFlags::SYMLINK_NOFOLLOW).ok()?,
-        )
-    {
-        return None;
-    }
-    semctx_index_snapshot::checkpointed_database_path(root).ok()?;
-    anchor.current_workspace().ok()?;
     Some(ControlAttestationSqlObservation {
         status,
         attestation_set_hash,
@@ -1408,12 +1442,15 @@ pub(crate) fn observe_control_attestation_sql(
     })
 }
 
-#[cfg(all(
-    unix,
-    any(
-        feature = "unix-mcp-transition-authorization-proof",
-        feature = "unix-mcp-deletion-authorization-proof"
-    )
+#[cfg(any(
+    all(
+        unix,
+        any(
+            feature = "unix-mcp-transition-authorization-proof",
+            feature = "unix-mcp-deletion-authorization-proof"
+        )
+    ),
+    all(windows, feature = "windows-mcp-transition-authorization-proof")
 ))]
 fn control_attestation_evidence(
     status: &Value,

@@ -36,7 +36,10 @@ pub(crate) fn preview_worker(operation: &OsStr, root: &Path, request: &OsStr) ->
             return None;
         }
         match operation.to_str()? {
-            #[cfg(all(unix, feature = "unix-mcp-transition-authorization-proof"))]
+            #[cfg(any(
+                all(unix, feature = "unix-mcp-transition-authorization-proof"),
+                all(windows, feature = "windows-mcp-transition-authorization-proof")
+            ))]
             "preview_control_authorize_transition" => Some(
                 crate::mcp_dispatch::control_authorize_transition::report(root, &request)
                     .unwrap_or(Value::Null),

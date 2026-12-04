@@ -20,19 +20,25 @@ mod binding_input;
 #[path = "mcp_cli_compatibility.rs"]
 pub(crate) mod cli_compatibility;
 pub(crate) mod control_architecture;
-#[cfg(all(
-    unix,
-    any(
-        feature = "unix-mcp-transition-authorization-proof",
-        feature = "unix-mcp-deletion-authorization-proof"
-    )
+#[cfg(any(
+    all(
+        unix,
+        any(
+            feature = "unix-mcp-transition-authorization-proof",
+            feature = "unix-mcp-deletion-authorization-proof"
+        )
+    ),
+    all(windows, feature = "windows-mcp-transition-authorization-proof")
 ))]
 mod control_attestation_sql;
 #[cfg(all(unix, feature = "unix-mcp-deletion-authorization-proof"))]
 pub(crate) mod control_authorize_deletion;
 #[cfg(all(unix, feature = "unix-mcp-step-authorization-proof"))]
 pub(crate) mod control_authorize_step;
-#[cfg(all(unix, feature = "unix-mcp-transition-authorization-proof"))]
+#[cfg(any(
+    all(unix, feature = "unix-mcp-transition-authorization-proof"),
+    all(windows, feature = "windows-mcp-transition-authorization-proof")
+))]
 pub(crate) mod control_authorize_transition;
 pub(crate) mod control_coverage;
 pub(crate) mod control_explain;
@@ -131,7 +137,10 @@ fn serve_stdio() -> io::Result<()> {
         ))?);
         catalogue
     };
-    #[cfg(all(unix, feature = "unix-mcp-transition-authorization-proof"))]
+    #[cfg(any(
+        all(unix, feature = "unix-mcp-transition-authorization-proof"),
+        all(windows, feature = "windows-mcp-transition-authorization-proof")
+    ))]
     let catalogue = {
         let mut catalogue = catalogue;
         let before_plan = catalogue
@@ -202,7 +211,10 @@ fn serve_stdio() -> io::Result<()> {
                     cancellation,
                 ));
             }
-            #[cfg(all(unix, feature = "unix-mcp-transition-authorization-proof"))]
+            #[cfg(any(
+                all(unix, feature = "unix-mcp-transition-authorization-proof"),
+                all(windows, feature = "windows-mcp-transition-authorization-proof")
+            ))]
             if name == "control_authorize_transition" {
                 return Some(control_authorize_transition::call(
                     &mut resolver,
