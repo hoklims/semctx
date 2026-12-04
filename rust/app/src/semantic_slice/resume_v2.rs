@@ -294,15 +294,16 @@ pub(crate) fn capture(
     request: &Value,
 ) -> Option<Result<Value, CaptureError>> {
     let shape = record_shape()?;
+    let progress = &request["progress"];
+    let not_started = progress["state"] == "not_started";
     if shape.validate(request, "/properties/request").is_err()
-        || request["progress"]["state"] != "not_started"
         || !contract::valid_capture_plan(&request["planningBundle"])
     {
         return None;
     }
     let marker = root.join(".semctx");
     if !ordinary(&marker, true)? {
-        return Some(Ok(capture_result(
+        return not_started.then_some(Ok(capture_result(
             "NO_OP",
             Some("NON_SEMCTX_REPOSITORY"),
             Value::Null,
@@ -311,20 +312,20 @@ pub(crate) fn capture(
     let has_config = ordinary(&marker.join("config.json"), false)?;
     let has_semantic = ordinary(&marker.join("semantic"), true)?;
     if !has_config && !has_semantic {
-        return Some(Ok(capture_result(
+        return not_started.then_some(Ok(capture_result(
             "NO_OP",
             Some("NON_SEMCTX_REPOSITORY"),
             Value::Null,
         )));
     }
     if !has_config || !ordinary(&marker.join("semctx.db"), false)? {
-        return Some(Ok(capture_result(
+        return not_started.then_some(Ok(capture_result(
             "REFUSED",
             Some("SEMCTX_REPOSITORY_UNREADY"),
             Value::Null,
         )));
     }
-    let coordinate = request["progress"]["currentCoordinateId"].as_str()?;
+    let coordinate = progress["currentCoordinateId"].as_str()?;
     let token = state_token::observe(root)?;
     let (capsule, exists) = rebuild_not_started(root, &request["planningBundle"], coordinate)?;
     if state_token::observe(root).as_ref() != Some(&token) {
@@ -343,6 +344,18 @@ pub(crate) fn capture(
     }
     if capsule["progress"]["currentCoordinateId"] != coordinate {
         return None;
+    }
+    if !not_started {
+        let step_id = progress["completedRefinementStepId"].as_str()?;
+        let steps = request["planningBundle"]["semanticChangeSet"]["refinementSteps"].as_array()?;
+        let reason = if !steps.iter().any(|step| step["stepId"] == step_id) {
+            "PROGRESS_STEP_UNKNOWN"
+        } else if capsule["reconciliationTerminalStatus"] == "VIOLATED" {
+            "PROGRESS_STEP_NOT_COMPLETE"
+        } else {
+            return None;
+        };
+        return Some(Ok(capture_result("REFUSED", Some(reason), Value::Null)));
     }
     let record = json!({"schemaVersion":2,"kind":"control_handoff_record","request":request,"capsule":capsule});
     let hash = capsule["capsuleHash"].as_str()?;

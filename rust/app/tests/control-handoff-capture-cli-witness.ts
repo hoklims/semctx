@@ -143,6 +143,28 @@ try {
   assert.deepEqual(output(candidate, repository), unknown);
   assert(!existsSync(working));
 
+  const step = request.planningBundle.semanticChangeSet.refinementSteps
+    .find((step) => step.repositoryEditIds.length > 0);
+  assert(step);
+  const knownCoordinate = request.progress.currentCoordinateId;
+  const unknownCoordinate = "semantic:goal.missing";
+  const unknownStep = "step.missing";
+  for (const [currentCoordinateId, completedRefinementStepId, reason] of [
+    [knownCoordinate, step.stepId, "PROGRESS_STEP_NOT_COMPLETE"],
+    [knownCoordinate, unknownStep, "PROGRESS_STEP_UNKNOWN"],
+    [unknownCoordinate, step.stepId, "PROGRESS_COORDINATE_UNKNOWN"],
+    [unknownCoordinate, unknownStep, "PROGRESS_COORDINATE_UNKNOWN"],
+  ] as const) {
+    writeFileSync(input, JSON.stringify({
+      ...request, progress: { state: "step_completed", currentCoordinateId, completedRefinementStepId },
+    }));
+    const refusal = output(reference, repository);
+    assert.equal(expectStatus(refusal, 3, "REFUSED", [reason]).capsule, null);
+    assert(!existsSync(working));
+    assert.deepEqual(output(candidate, repository), refusal);
+    assert(!existsSync(working));
+  }
+
   writeFileSync(input, JSON.stringify(request));
   const captured = output(reference, repository);
   const capsule = expectStatus(captured, 0, "CAPTURED").capsule;
