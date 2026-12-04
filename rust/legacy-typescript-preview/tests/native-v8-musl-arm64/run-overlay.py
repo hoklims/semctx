@@ -123,8 +123,8 @@ capture = {
     'repositoryInventory': inventory, 'inventoryOnly': inventory_only, 'bareObservationWitness': True,
     'retainedDependencyInventory': {'files': sorted(metadata['files']), 'dirs': metadata['directories']},
 }
-def observe(name, overlay_input, expected, retain=True):
-    request = json.dumps({'capture': capture, 'overlay': overlay_input}, ensure_ascii=False, separators=(',', ':')).encode()
+def observe(name, overlay_input, expected, retain=True, probe_wasm=False):
+    request = b'' if probe_wasm else json.dumps({'capture': capture, 'overlay': overlay_input}, ensure_ascii=False, separators=(',', ':')).encode()
     assert len(request) <= 17 * 1024 * 1024
     container = 'semctx-v158-replay-' + uuid.uuid4().hex
     argv = ['docker', 'run', '--name', container, '--rm', '--pull=never', '-i', '--platform=linux/arm64',
@@ -133,7 +133,9 @@ def observe(name, overlay_input, expected, retain=True):
             '--mount', f'type=bind,src={assets},dst=/assets,readonly',
             '--mount', f'type=bind,src={frozen},dst=/frozen,readonly', image,
             'sh', '-ec', 'test ! -e "$1"; test "$(getconf GNU_LIBC_VERSION)" = "glibc 2.17"; '
-            'exec env -i PATH= LC_ALL=C TZ=UTC /v8-overlay /assets "$2" "$1" /frozen', 'sh', root, overlay_pin]
+            'if test "$3" = wasm; then exec env -i PATH= LC_ALL=C TZ=UTC /v8-overlay --probe-wasm; fi; '
+            'exec env -i PATH= LC_ALL=C TZ=UTC /v8-overlay /assets "$2" "$1" /frozen', 'sh', root, overlay_pin,
+            'wasm' if probe_wasm else 'overlay']
     return stage(name, argv, stdin=request, expected=expected, retain=retain, container=container)
 
 altered = json.loads(overlay_stage.stdout)
@@ -143,14 +145,20 @@ altered['contents'][key] = ('#' if original[0] != '#' else '*') + original[1:]
 invalid, _ = observe('altered-content', altered, 1)
 assert invalid.stdout == b'' and b'wrong dependency content' in invalid.stderr
 del altered
+wasm, _ = observe('wasm-policy', None, 0, probe_wasm=True)
+assert wasm.stderr == b''
+assert json.loads(wasm.stdout) == {'compileBeforePolicy': True, 'compileDeniedByPolicy': True, 'wasmGlobalAbsent': True}
+
 native, native_wall = observe('native', overlay, 0)
 assert repository_snapshot() == before
 assert native.stdout == reference.stdout
 native_trace = json.loads(native.stderr)
 assert native_trace['engine'] == '15.8.62.23-rusty'
 assert native_trace['reads'] == expected_reads
+assert native_trace['wasmGlobalAbsent'] is True
 receipt = {'platform': 'Linux ARM64 musl', 'engine': native_trace['engine'], 'compiler': '5.9.3',
            'fixtureHead': fixture_head, 'readPaths': len(expected_reads), 'stdoutSha256': digest(native.stdout),
+           'wasmGlobalAbsent': native_trace['wasmGlobalAbsent'],
            'analyzerSha256': pins['analyzer.js'], 'overlaySha256': overlay_pin,
            'nativeSeconds': native_wall, 'referenceSeconds': reference_wall}
 (evidence / 'receipt.json').write_text(json.dumps(receipt, indent=2) + '\n')

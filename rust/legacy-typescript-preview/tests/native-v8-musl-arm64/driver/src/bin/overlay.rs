@@ -208,7 +208,7 @@ static ICU_DATA: AlignedIcu<ICU_DATA_LENGTH> = AlignedIcu(*include_bytes!("../..
 fn init_v8() -> Result<(), Box<dyn std::error::Error>> {
     v8::icu::set_common_data_78(&ICU_DATA.0)
         .map_err(|status| format!("ICU registration refused with {status}"))?;
-    v8::V8::set_flags_from_string("--max-old-space-size=768 --no-expose-wasm");
+    v8::V8::set_flags_from_string("--max-old-space-size=768");
     v8::V8::initialize_platform(v8::new_default_platform(2, false).make_shared());
     v8::V8::initialize();
     if v8::V8::get_version() != "15.8.62.23-rusty" {
@@ -217,7 +217,61 @@ fn init_v8() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+unsafe extern "C" fn deny_wasm(_: Local<Context>, _: Local<v8::String>) -> bool {
+    false
+}
+
+fn wasm_global_absent(scope: &PinScope, global: Local<v8::Object>) -> Result<(), &'static str> {
+    let name = v8::String::new(scope, "WebAssembly").ok_or("cannot construct Wasm global key")?;
+    if global.has(scope, name.into()) != Some(false) {
+        return Err("WebAssembly global is still available");
+    }
+    Ok(())
+}
+
+fn hide_wasm(scope: &PinScope, global: Local<v8::Object>) -> Result<(), &'static str> {
+    let name = v8::String::new(scope, "WebAssembly").ok_or("cannot construct Wasm global key")?;
+    if global.delete(scope, name.into()) != Some(true) {
+        return Err("cannot remove WebAssembly global");
+    }
+    wasm_global_absent(scope, global)
+}
+
+fn probe_wasm() -> Result<(), Box<dyn std::error::Error>> {
+    init_v8()?;
+    let mut isolate = v8::Isolate::new(Default::default());
+    v8::scope!(let handle_scope, &mut isolate);
+    let context = Context::new(handle_scope, Default::default());
+    let scope = &mut ContextScope::new(handle_scope, context);
+    let global = context.global(scope);
+    evaluate(
+        scope,
+        "new WebAssembly.Module(new Uint8Array([0,97,115,109,1,0,0,0]));",
+    )?;
+    scope.set_allow_wasm_code_generation_callback(deny_wasm);
+    evaluate(
+        scope,
+        r#"
+let denied = false;
+try {
+  new WebAssembly.Module(new Uint8Array([0,97,115,109,1,0,0,0]));
+} catch (error) {
+  denied = error instanceof WebAssembly.CompileError;
+}
+if (!denied) throw Error("valid Wasm compiled with policy");
+"#,
+    )?;
+    hide_wasm(scope, global)?;
+    println!(
+        r#"{{"compileBeforePolicy":true,"compileDeniedByPolicy":true,"wasmGlobalAbsent":true}}"#
+    );
+    Ok(())
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    if std::env::args().nth(1).as_deref() == Some("--probe-wasm") {
+        return probe_wasm();
+    }
     let script_assets = PathBuf::from(std::env::args().nth(1).ok_or("missing fixed host assets")?);
     let frozen = PathBuf::from(
         std::env::args_os()
@@ -252,6 +306,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (capture, retained) = read_fixture()?;
     init_v8()?;
     let mut isolate = v8::Isolate::new(Default::default());
+    isolate.set_allow_wasm_code_generation_callback(deny_wasm);
     let terminator = isolate.thread_safe_handle();
     let (finish, wait) = std::sync::mpsc::channel::<()>();
     let watchdog = std::thread::spawn(move || {
@@ -268,6 +323,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     context.set_allow_generation_from_strings(false);
     let scope = &mut ContextScope::new(handle_scope, context);
     let global = context.global(scope);
+    hide_wasm(scope, global)?;
     for (key, value) in [
         ("fixtureText", capture.as_str()),
         ("hostPlatform", "linux"),
@@ -333,11 +389,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         return Err(reason.into());
     }
+    wasm_global_absent(tc, global)?;
     let output = global_text(tc, global, "analysis").ok_or("no analyzer output")?;
     let retained = tc.get_slot::<Retained>().ok_or("lost retained contents")?;
     eprintln!(
         "{}",
-        serde_json::json!({"engine":v8::V8::get_version(),"compilerLoadMs":compiler_elapsed.as_millis(),"elapsedMs":started.elapsed().as_millis(),"reads":retained.reads})
+        serde_json::json!({"engine":v8::V8::get_version(),"compilerLoadMs":compiler_elapsed.as_millis(),"elapsedMs":started.elapsed().as_millis(),"reads":retained.reads,"wasmGlobalAbsent":true})
     );
     println!("{output}");
     Ok(())
