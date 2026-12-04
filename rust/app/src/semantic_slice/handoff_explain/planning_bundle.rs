@@ -14,7 +14,9 @@ pub enum PlanningBindingError {
     CapsuleBinding,
 }
 
-pub(super) fn verify_capture_planning_bindings(bundle: &Value) -> Result<(), PlanningBindingError> {
+pub(in crate::semantic_slice) fn verify_capture_planning_bindings(
+    bundle: &Value,
+) -> Result<(), PlanningBindingError> {
     use PlanningBindingError::*;
     let envelope = &bundle["taskEnvelope"];
     let change_set = &bundle["semanticChangeSet"];

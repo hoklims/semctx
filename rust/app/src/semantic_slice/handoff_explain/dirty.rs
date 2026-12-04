@@ -118,9 +118,12 @@ fn dirty_current_diff(root: &Path) -> Option<Value> {
         .collect::<Vec<_>>();
     identities.sort_unstable();
     identities.dedup();
+    let changes = json!([{
+        "kind":"modify","path":path,"oldSourceDigest":sha256(&old),"newSourceDigest":sha256(current),
+    }]);
     let payload = json!({
         "domain":"SEMCTX_CANDIDATE_DIFF_V1",
-        "changes":[{"kind":"modify","path":path,"oldSourceDigest":sha256(&old),"newSourceDigest":sha256(current)}],
+        "changes":changes,
         "observedHunkIds":identities,
     });
     let working_diff = digest_canonical(&payload).ok()?;
@@ -130,13 +133,26 @@ fn dirty_current_diff(root: &Path) -> Option<Value> {
     {
         return None;
     }
-    Some(
-        json!({"repositoryIdentity":identity,"headCommit":head,"workingDiffHash":working_diff,"changedPath":path,"previousContent":std::str::from_utf8(&old).ok()?}),
-    )
+    let mut observation = json!({"repositoryIdentity":identity,"headCommit":head,"workingDiffHash":working_diff,
+        "changedPath":path,"previousContent":std::str::from_utf8(&old).ok()?});
+    if let [hunk] = hunks.as_slice() {
+        observation["singleHunk"] = json!({
+            "schemaVersion":1,"repositoryIdentity":identity,"normalizedPath":hunk.path,
+            "oldRange":{"start":hunk.range.old.start,"lines":hunk.range.old.lines},
+            "newRange":{"start":hunk.range.new.start,"lines":hunk.range.new.lines},
+            "oldBlobId":hunk.old_blob,"newBlobId":hunk.new_blob,"rawHunkBytes":hunk.raw_bytes,"identity":hunk.identity,
+        });
+        observation["changes"] = changes;
+    }
+    Some(observation)
 }
 
 fn git_bytes(root: &Path, args: &[&str]) -> Option<Vec<u8>> {
-    let result = git_object_output(root, args, LIMIT).ok()?;
+    let args: Vec<_> = ["-c", "diff.autoRefreshIndex=false"]
+        .into_iter()
+        .chain(args.iter().copied())
+        .collect();
+    let result = git_object_output(root, &args, LIMIT).ok()?;
     (result.status.success() && result.stderr.is_empty()).then_some(result.stdout)
 }
 
@@ -151,13 +167,51 @@ pub(super) fn reconstruct(root: &Path) -> Option<Value> {
     reconstruct_resume_facts(root).map(|facts| facts["current"].clone())
 }
 
+fn no_verification_state(root: &Path) -> bool {
+    root.join(".semctx/verification-state.json")
+        .symlink_metadata()
+        .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+}
+
+enum GenerationCheck {
+    Read,
+    #[cfg(all(unix, feature = "control-handoff-capture-cli-preview"))]
+    Capture,
+}
+
+impl GenerationCheck {
+    fn matches(
+        self,
+        root: &Path,
+        expected: &semctx_sql_index::PreparedIndex,
+        held_rows: &Value,
+    ) -> bool {
+        let checked = match self {
+            Self::Read => crate::index_record::check_rebuilt_index(root, expected),
+            #[cfg(all(unix, feature = "control-handoff-capture-cli-preview"))]
+            Self::Capture => {
+                semctx_index_snapshot::read_immutable_checkpointed_index(root, |database| {
+                    let (metadata, raw) =
+                        semctx_index_write::read_checkpointed_generation(database)?;
+                    crate::index_record::validate_sql_v2_generation(&metadata, raw, expected)
+                })
+            }
+        };
+        checked.as_ref().is_ok_and(|rows| rows == held_rows)
+    }
+}
+
 pub(in crate::semantic_slice) fn reconstruct_resume_facts(root: &Path) -> Option<Value> {
-    let no_baseline = || {
-        root.join(".semctx/verification-state.json")
-            .symlink_metadata()
-            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
-    };
-    if !no_baseline() {
+    reconstruct_facts(root, GenerationCheck::Read)
+}
+
+#[cfg(all(unix, feature = "control-handoff-capture-cli-preview"))]
+pub(in crate::semantic_slice) fn reconstruct_capture_facts(root: &Path) -> Option<Value> {
+    reconstruct_facts(root, GenerationCheck::Capture)
+}
+
+fn reconstruct_facts(root: &Path, generation: GenerationCheck) -> Option<Value> {
+    if !no_verification_state(root) {
         return None;
     }
     let patch = dirty_current_diff(root)?;
@@ -286,8 +340,8 @@ pub(in crate::semantic_slice) fn reconstruct_resume_facts(root: &Path) -> Option
         return None;
     }
     let mut fresh_values = trusted_index.clone();
-    fresh_values["analysisInputHash"] =
-        json!(semctx_sql_index::analysis_input_hash(&current).ok()?);
+    let analysis_input_hash = semctx_sql_index::analysis_input_hash(&current).ok()?;
+    fresh_values["analysisInputHash"] = json!(analysis_input_hash);
     fresh_values["workingDiffHash"] = json!(working.working_diff_hash);
     let inputs_for_seal: semctx_index_publication::SealInput =
         serde_json::from_value(json!({"current":fresh_values,"indexed":trusted_index})).ok()?;
@@ -295,15 +349,13 @@ pub(in crate::semantic_slice) fn reconstruct_resume_facts(root: &Path) -> Option
     let status = crate::index_read::status_report(seal).ok()?;
     if status["verdict"] != "STALE"
         || status["reasons"] != json!(["ANALYSIS_INPUT_MISMATCH", "WORKING_DIFF_MISMATCH"])
-        || !no_baseline()
-        || source_tree::capture(root).ok().as_ref() != Some(&inputs)
         || capture_dirty_git_observation(root).ok().as_ref() != Some(&git)
         || semctx_sql_index::capture(root).ok().as_ref() != Some(&current)
-        || crate::index_record::check_rebuilt_index(root, &stored)
-            .ok()
-            .as_ref()
-            != Some(&rows)
         || dirty_current_diff(root).as_ref() != Some(&patch)
+        || !generation.matches(root, &stored, &rows)
+        || semctx_sql_index::revalidate_ordinary_local(root, &current).is_err()
+        || source_tree::capture(root).ok().as_ref() != Some(&inputs)
+        || !no_verification_state(root)
     {
         return None;
     }
@@ -332,6 +384,12 @@ pub(in crate::semantic_slice) fn reconstruct_resume_facts(root: &Path) -> Option
             "attestationSetHash":indexed["attestationSetHash"],
         },
         "indexSeal":index_seal,"graphSeal":graph_seal,"graph":graph,
+        "singleHunk":patch["singleHunk"],"changes":patch["changes"],
+        "stateCapture":{
+            "git":{"headCommit":working.head_commit,"workingDiffHash":working.working_diff_hash},
+            "graphSeal":graph_seal,"indexSeal":index_seal,"semanticModelHash":indexed["semanticModelHash"],
+            "analysisInputHash":analysis_input_hash,"analyzerConfigHash":analyzer_config_hash,"indexedSnapshot":indexed,
+        },
         "changeId":model["changes"][0]["id"],"changedPath":patch["changedPath"],
     }))
 }

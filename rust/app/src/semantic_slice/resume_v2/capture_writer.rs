@@ -12,6 +12,7 @@ use serde_json::Value;
 use super::{SchemaShape, state_token};
 use crate::anchored_local_read::{open_nofollow_directory_chain, same_node, same_snapshot};
 
+pub(super) const MAX_RECORD_BYTES: usize = 1024 * 1024;
 const PATH: [&str; 4] = [".semctx", "working", "handoffs", "v2"];
 const DIRECTORY: OFlags = OFlags::RDONLY
     .union(OFlags::DIRECTORY)
@@ -119,6 +120,7 @@ fn read_current(
     leaf: &str,
     shape: &SchemaShape,
     expected: Option<&Stat>,
+    validate: &dyn Fn(&Value, &str, &str) -> bool,
 ) -> Result<String, &'static str> {
     destination.recheck()?;
     let parent = destination.parent()?;
@@ -140,16 +142,16 @@ fn read_current(
     }
     let mut bytes = String::new();
     (&file)
-        .take(1024 * 1024 + 1)
+        .take(MAX_RECORD_BYTES as u64 + 1)
         .read_to_string(&mut bytes)
         .map_err(|_| INVALID)?;
-    if bytes.len() > 1024 * 1024 {
+    if bytes.len() > MAX_RECORD_BYTES {
         return Err(INVALID);
     }
     let record: Value = serde_json::from_str(&bytes).map_err(|_| INVALID)?;
     let addressed = record["capsule"]["capsuleHash"].as_str().ok_or(INVALID)?;
     if shape.validate(&record, "").is_err()
-        || !super::contract::valid(&record, addressed)
+        || !validate(&record, &bytes, addressed)
         || semctx_canonical::canonical_json(&record).as_deref() != Ok(bytes.as_str())
     {
         return Err(INVALID);
@@ -195,13 +197,41 @@ pub(super) fn publish(
     expected_token: &str,
     shape: &SchemaShape,
 ) -> Result<(), PublishError> {
+    let validate = |record: &Value, _bytes: &str, hash: &str| super::contract::valid(record, hash);
+    let check = || check_token(root, expected_token);
+    publish_checked(
+        root,
+        root_anchor,
+        bytes,
+        capsule_hash,
+        shape,
+        Validation {
+            record: &validate,
+            token: &check,
+        },
+    )
+}
+
+pub(super) struct Validation<'a> {
+    pub(super) record: &'a dyn Fn(&Value, &str, &str) -> bool,
+    pub(super) token: &'a dyn Fn() -> Result<(), &'static str>,
+}
+
+pub(super) fn publish_checked(
+    root: &Path,
+    root_anchor: &[OwnedFd],
+    bytes: &str,
+    capsule_hash: &str,
+    shape: &SchemaShape,
+    validation: Validation<'_>,
+) -> Result<(), PublishError> {
     let digest = capsule_hash.strip_prefix("sha256:").ok_or(INVALID)?;
-    if !super::super::handoff_explain::valid_hash(capsule_hash) || bytes.len() > 1024 * 1024 {
+    if !super::super::handoff_explain::valid_hash(capsule_hash) || bytes.len() > MAX_RECORD_BYTES {
         return Err(INVALID.into());
     }
     let record: Value = serde_json::from_str(bytes).map_err(|_| INVALID)?;
     if shape.validate(&record, "").is_err()
-        || !super::contract::valid(&record, capsule_hash)
+        || !(validation.record)(&record, bytes, capsule_hash)
         || semctx_canonical::canonical_json(&record).as_deref() != Ok(bytes)
     {
         return Err(INVALID.into());
@@ -216,12 +246,12 @@ pub(super) fn publish(
     let parent = destination.parent()?;
     if entry(parent, &leaf)?.is_some() {
         let require_bytes = || {
-            (read_current(&destination, &leaf, shape, None)? == bytes)
+            (read_current(&destination, &leaf, shape, None, validation.record)? == bytes)
                 .then_some(())
                 .ok_or("HANDOFF_HASH_MISMATCH")
         };
         require_bytes()?;
-        check_token(root, expected_token)?;
+        (validation.token)()?;
         return require_bytes().map_err(PublishError::from);
     }
 
@@ -239,7 +269,7 @@ pub(super) fn publish(
             .and_then(|()| file.sync_all())
             .map_err(|_| FAILED)?;
         let staged = fstat(&file).map_err(|_| FAILED)?;
-        check_token(root, expected_token)?;
+        (validation.token)()?;
         destination.recheck()?;
         if entry(parent, &leaf)?.is_some() {
             return Err(INVALID);
@@ -276,7 +306,7 @@ pub(super) fn publish(
             Err(PublishError::Refused(reason))
         }
         Ok(staged) => finish_link(cleanup, || {
-            (read_current(&destination, &leaf, shape, Some(&staged))? == bytes)
+            (read_current(&destination, &leaf, shape, Some(&staged), validation.record)? == bytes)
                 .then_some(())
                 .ok_or(INVALID)
         }),
@@ -376,5 +406,72 @@ mod tests {
         assert!(matches!(result, Err(PublishError::AfterPublication)));
         assert_eq!(fs::read(&record).unwrap(), b"changed");
         assert!(!stage.exists());
+    }
+}
+
+#[cfg(all(test, unix))]
+mod recapture_tests {
+    use super::*;
+    use std::{fs, process::Command};
+
+    #[test]
+    fn rejects_live_change_after_staging_before_linking() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path().canonicalize().unwrap();
+        assert!(
+            Command::new("git")
+                .args(["init", "--template=", "-q"])
+                .current_dir(&root)
+                .status()
+                .unwrap()
+                .success()
+        );
+        fs::create_dir(root.join(".semctx")).unwrap();
+        fs::write(root.join(".gitignore"), "/.semctx/\n").unwrap();
+        let source = root.join("value.sql");
+        fs::write(&source, "CREATE TABLE account (id integer);\n").unwrap();
+        let expected = fs::read(&source).unwrap();
+        let anchor = open_nofollow_directory_chain(&root).unwrap();
+        let shape = SchemaShape::from_schema(serde_json::json!({
+            "type":"object","properties":{
+                "capsule":{"type":"object","properties":{"capsuleHash":{"type":"string"}}}
+            },"required":["capsule"]
+        }))
+        .unwrap();
+        let hash = format!("sha256:{}", "a".repeat(64));
+        let record = format!("{{\"capsule\":{{\"capsuleHash\":\"{hash}\"}}}}");
+        let directory = root.join(".semctx/working/handoffs/v2");
+        let check = || {
+            let entries = fs::read_dir(&directory)
+                .unwrap()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap();
+            assert_eq!(entries.len(), 1);
+            let staged = entries[0].path();
+            assert_eq!(staged.extension().unwrap(), "tmp");
+            assert_eq!(fs::read_to_string(staged).unwrap(), record);
+            fs::write(&source, "CREATE TABLE account (id integer, label text);\n").unwrap();
+            (fs::read(&source).unwrap() == expected)
+                .then_some(())
+                .ok_or(CHANGED)
+        };
+        let observed = publish_checked(
+            &root,
+            &anchor,
+            &record,
+            &hash,
+            &shape,
+            Validation {
+                record: &|_, _, _| true,
+                token: &check,
+            },
+        );
+        match observed {
+            Err(PublishError::Refused(CHANGED)) => {}
+            Err(PublishError::Refused(reason)) => panic!("unexpected refusal: {reason}"),
+            Err(PublishError::AfterPublication) => panic!("unexpected incomplete publication"),
+            Ok(()) => panic!("published despite distinct state"),
+        }
+        assert_eq!(fs::read_dir(directory).unwrap().count(), 0);
     }
 }

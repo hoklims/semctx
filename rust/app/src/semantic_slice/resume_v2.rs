@@ -293,6 +293,12 @@ fn refusal(status: &str, reason: &str) -> Value {
     })
 }
 
+#[cfg(all(
+    unix,
+    feature = "handoff-explain-preview",
+    feature = "control-handoff-capture-cli-preview"
+))]
+mod capture_dirty;
 #[cfg(feature = "control-handoff-capture-cli-preview")]
 mod capture_writer;
 
@@ -310,9 +316,10 @@ pub(crate) fn capture(
     let shape = record_shape()?;
     let progress = &request["progress"];
     let not_started = progress["state"] == "not_started";
-    if shape.validate(request, "/properties/request").is_err()
-        || !contract::valid_capture_plan(&request["planningBundle"])
-    {
+    if shape.validate(request, "/properties/request").is_err() {
+        return None;
+    }
+    if not_started && !contract::valid_capture_plan(&request["planningBundle"]) {
         return None;
     }
     let marker = root.join(".semctx");
@@ -340,6 +347,55 @@ pub(crate) fn capture(
         )));
     }
     let coordinate = progress["currentCoordinateId"].as_str()?;
+    #[cfg(feature = "handoff-explain-preview")]
+    if !not_started {
+        use super::handoff_explain::planning_bundle;
+        if let Some(result) = capture_dirty::completed_record(root, request) {
+            let built = match result {
+                Ok(built) => built,
+                Err(reason) => {
+                    return Some(Ok(capture_result("REFUSED", Some(reason), Value::Null)));
+                }
+            };
+            let token = built["stateToken"].as_str()?;
+            if let Err(reason) = capture_dirty::stable_record(root, token) {
+                return Some(Ok(capture_result("REFUSED", Some(reason), Value::Null)));
+            }
+            let record = &built["record"];
+            let capsule = &record["capsule"];
+            let hash = capsule["capsuleHash"].as_str()?;
+            let bytes = canonical_json(record).ok()?;
+            let validate = |record: &Value, bytes: &str, hash: &str| {
+                receipt::verify_handoff_v2_hashes(bytes.as_bytes(), hash).is_ok()
+                    && planning_bundle::verify_persisted_planning_bindings(record).is_ok()
+            };
+            let recheck = || capture_dirty::stable_record(root, token);
+            return Some(
+                match capture_writer::publish_checked(
+                    root,
+                    root_anchor,
+                    &bytes,
+                    hash,
+                    shape,
+                    capture_writer::Validation {
+                        record: &validate,
+                        token: &recheck,
+                    },
+                ) {
+                    Ok(()) => Ok(capture_result("CAPTURED", None, capsule.clone())),
+                    Err(capture_writer::PublishError::Refused(reason)) => {
+                        Ok(capture_result("REFUSED", Some(reason), Value::Null))
+                    }
+                    Err(capture_writer::PublishError::AfterPublication) => {
+                        Err(CaptureError::AfterPublication)
+                    }
+                },
+            );
+        }
+    }
+    if !contract::valid_capture_plan(&request["planningBundle"]) {
+        return None;
+    }
     let token = state_token::observe(root)?;
     let (capsule, exists) = rebuild_not_started(root, &request["planningBundle"], coordinate)?;
     if state_token::observe(root).as_ref() != Some(&token) {

@@ -1,9 +1,11 @@
+import { Database } from "bun:sqlite";
 import assert from "node:assert/strict";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { indexRepository } from "../../../packages/app-services/src/index";
-import { buildPlanningBundle } from "../../../packages/app-services/src/reconciliation-index";
+import { buildPlanningBundle, reconcileWorkingTreeDetailed } from "../../../packages/app-services/src/reconciliation-index";
+import { kindFilePath } from "../../../packages/semantic-engine/src/paths";
 import type { TaskFrame } from "../../../packages/core/src/index";
 import { initWorkspace, openStore } from "../../../packages/repository-store/src/index";
 import { newChangeContract, writeChangeFile, writeKindFile } from "../../../packages/semantic-engine/src/index";
@@ -44,7 +46,7 @@ function expectStatus(result: ReturnType<typeof output>, exit: number, status: s
   return report;
 }
 
-function seed() {
+function seed(editOnly = false) {
   const sql = "src/value.sql";
   const run = (...args: string[]) => {
     const result = Bun.spawnSync([git!, "-c", "core.hooksPath=/dev/null", ...args], {
@@ -58,6 +60,7 @@ function seed() {
   writeFileSync(join(repository, sql), "CREATE TABLE account (id integer);\n");
   writeFileSync(join(repository, ".gitignore"), "/.semctx/\n");
   run("init", "--template=", "-q");
+  run("config", "core.autocrlf", "false");
   initWorkspace(repository);
   writeChangeFile(repository, newChangeContract({
     id: "change.fixture", statement: "Adjust SQL identity", lifecycle: "draft",
@@ -89,13 +92,13 @@ function seed() {
         coordinateId, repositoryPath: sql, evidenceId: "discovery:account",
         evidenceProvenance: "test", scope: { kind: "file", path: sql },
       }],
-      semanticExpectations: [{
+      semanticExpectations: editOnly ? [] : [{
         schemaVersion: 1, expectationId: "expectation.account", kind: "goal", level: 2,
         required: true, subjectId: "goal.fixture", statement: "Preserve account identity", acceptanceEvidenceIds: [],
       }],
       repositoryEditExpectations: [{
         schemaVersion: 1, editId: "edit.account", kind: "modify", path: sql, coordinateIds: [coordinateId],
-        required: true, expectedLiftedExpectationIds: ["expectation.account"], acceptanceEvidenceIds: [],
+        required: true, expectedLiftedExpectationIds: editOnly ? [] : ["expectation.account"], acceptanceEvidenceIds: [],
       }],
     }),
     progress: { state: "not_started", currentCoordinateId: "semantic:goal.fixture" },
@@ -109,6 +112,135 @@ function record(path: string) {
   assert.equal(state.nlink, 1n);
   assert.deepEqual(readdirSync(handoffs), [basename(path)]);
   return { bytes: readFileSync(path), inode: state.ino, modified: state.mtimeNs };
+}
+
+function exerciseFinalGitMutation(
+  captured: ReturnType<typeof output>, target: string, original: Buffer, pending: string,
+) {
+  const wrapper = join(gitOnly, "git");
+  const actualGit = realpathSync.native(git!);
+  const trace = join(temporary, "git-at-staged-record");
+  const quoted = (text: string) => "'" + text.replaceAll("'", "'\\''") + "'";
+  const names = [trace, target, pending].map(quoted);
+  rmSync(wrapper);
+  try {
+    writeFileSync(wrapper, `#!/bin/sh
+${quoted(actualGit)} "$@"
+result=$?
+for stage in .semctx/working/handoffs/v2/*.tmp; do
+    if [ -f "$stage" ]; then
+        count=0
+        while IFS= read -r line; do count=$((count+1)); done < ${names[0]}
+        count=$((count+1))
+        printf '%s\\n' "$*" >> ${names[0]}
+        if [ "$count" = "${"$SEMCTX_TEST_CHANGE_DURING_GIT"}" ]; then
+            /bin/cp ${names[2]} ${names[1]} || exit 98
+        fi
+        break
+    fi
+done
+exit "$result"
+`, { mode: 0o700 });
+    writeFileSync(trace, "");
+    assert.deepEqual(output(candidate, repository), captured);
+    const stagedGit = readFileSync(trace, "utf8").trimEnd().split("\n");
+    assert(stagedGit.length > 1);
+    assert.match(stagedGit.at(-1)!, /diff .*--no-renames HEAD -- \.$/u);
+    rmSync(working, { recursive: true });
+    writeFileSync(trace, "");
+    process.env.SEMCTX_TEST_CHANGE_DURING_GIT = String(stagedGit.length);
+    const changed = output(candidate, repository);
+    assert.deepEqual(readFileSync(trace, "utf8").trimEnd().split("\n"), stagedGit);
+    assert.deepEqual(readFileSync(target), readFileSync(pending));
+    assert.equal(expectStatus(changed, 3, "REFUSED", ["CAPTURE_STATE_CHANGED"]).capsule, null);
+    assert.deepEqual(readdirSync(handoffs), []);
+  } finally {
+    delete process.env.SEMCTX_TEST_CHANGE_DURING_GIT;
+    writeFileSync(target, original);
+    rmSync(wrapper, { force: true });
+    symlinkSync(actualGit, wrapper);
+  }
+}
+
+function exerciseCompletedSqlEdit() {
+  rmSync(repository, { recursive: true });
+  const request = seed(true);
+  const completed = request.planningBundle.semanticChangeSet.refinementSteps
+    .find((step) => step.repositoryEditIds.length > 0);
+  assert(completed);
+  const descriptive = request.planningBundle.semanticChangeSet.refinementSteps[0];
+  assert(descriptive);
+  const sql = join(repository, "src/value.sql");
+  for (const content of [
+    "CREATE TABLE account (id integer, label text);\n",
+    "CREATE TABLE customers (id integer);\n",
+  ]) {
+    writeFileSync(sql, content);
+    const snapshot = reconcileWorkingTreeDetailed(repository, {
+      schemaVersion: 1, planningBundle: request.planningBundle,
+    });
+    assert.equal(snapshot.report.terminalStatus, "REALIZED");
+    const [hunkId] = snapshot.report.observedHunkIds;
+    assert(hunkId);
+    for (const [currentCoordinateId, completedRefinementStepId, reason] of [
+      ["semantic:goal.missing", "step.missing", "PROGRESS_COORDINATE_UNKNOWN"],
+      ["repo:mig:src/value.sql", "step.missing", "PROGRESS_COORDINATE_UNMAPPED"],
+      [hunkId, "step.missing", "PROGRESS_STEP_UNKNOWN"],
+      [hunkId, descriptive.stepId, "PROGRESS_STEP_NOT_COMPLETE"],
+      ["semantic:goal.fixture", completed.stepId, "PROGRESS_COORDINATE_MISMATCH"],
+    ] as const) {
+      writeFileSync(input, JSON.stringify({
+        ...request, progress: { state: "step_completed", currentCoordinateId, completedRefinementStepId },
+      }));
+      const refusal = output(reference, repository);
+      assert.equal(expectStatus(refusal, 3, "REFUSED", [reason]).capsule, null);
+      assert.deepEqual(output(candidate, repository), refusal);
+      assert(!existsSync(working));
+    }
+    writeFileSync(input, JSON.stringify({
+      ...request, progress: {
+        state: "step_completed", currentCoordinateId: hunkId, completedRefinementStepId: completed.stepId,
+      },
+    }));
+    const captured = output(reference, repository);
+    const capsule = expectStatus(captured, 0, "CAPTURED").capsule;
+    assert.equal(capsule.executionAuthority, "none");
+    assert.equal(capsule.reconciliationTerminalStatus, "REALIZED");
+    assert.equal(capsule.seals.reconciliationReportHash, snapshot.report.reportHash);
+    const path = join(handoffs, `${capsule.capsuleHash.slice("sha256:".length)}.json`);
+    const original = record(path);
+    rmSync(working, { recursive: true });
+    assert.deepEqual(output(candidate, repository), captured);
+    const replay = record(path);
+    assert.deepEqual(replay.bytes, original.bytes);
+    assert.deepEqual(output(candidate, repository), captured);
+    assert.deepEqual(record(path), replay);
+    rmSync(working, { recursive: true });
+    if (content.startsWith("CREATE TABLE customers")) {
+      const database = join(repository, ".semctx/semctx.db");
+      const originalDatabase = readFileSync(database);
+      const pendingDatabase = join(temporary, "pending-database.sqlite");
+      writeFileSync(pendingDatabase, originalDatabase);
+      const mutate = new Database(pendingDatabase, { strict: true });
+      try {
+        assert.equal(mutate.run("UPDATE meta SET value = ? WHERE key = 'indexed_at'", "2026-03-05T05:06:07.000Z").changes, 1);
+      } finally {
+        mutate.close();
+      }
+      assert.notDeepEqual(readFileSync(pendingDatabase), originalDatabase);
+      exerciseFinalGitMutation(captured, database, originalDatabase, pendingDatabase);
+      rmSync(working, { recursive: true });
+
+      const model = kindFilePath(repository, "goal");
+      const originalModel = readFileSync(model);
+      const altered = originalModel.toString().replace("Keep account identity explicit", "Change goal during final Git observation");
+      assert.notEqual(altered, originalModel.toString());
+      const pendingModel = join(temporary, "pending-model");
+      writeFileSync(pendingModel, altered);
+      exerciseFinalGitMutation(captured, model, originalModel, pendingModel);
+      rmSync(working, { recursive: true });
+    }
+  }
 }
 
 try {
@@ -189,6 +321,7 @@ try {
   assert.deepEqual(record(path), invalid);
   assert.deepEqual(output(candidate, repository), incumbent);
   assert.deepEqual(record(path), invalid);
+  exerciseCompletedSqlEdit();
 } finally {
   rmSync(temporary, { recursive: true, force: true });
 }

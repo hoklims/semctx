@@ -12,7 +12,7 @@ pub(super) mod contract;
 mod coordinates;
 #[cfg(feature = "handoff-explain-preview")]
 pub(super) mod dirty;
-mod planning_bundle;
+pub(super) mod planning_bundle;
 #[cfg(feature = "handoff-explain-preview")]
 mod project;
 #[cfg(feature = "handoff-explain-preview")]

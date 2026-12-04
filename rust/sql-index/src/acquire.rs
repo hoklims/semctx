@@ -319,6 +319,34 @@ fn capture_with(root: &Path, mode: CaptureMode<'_>) -> Result<Value, Box<dyn std
     Ok(result)
 }
 
+pub fn revalidate_ordinary_local(
+    root: &Path,
+    observed: &Value,
+) -> Result<(), Box<dyn std::error::Error>> {
+    if !root.symlink_metadata()?.is_dir()
+        || !root.join(".git").symlink_metadata()?.is_dir()
+        || !root.join(".semctx").symlink_metadata()?.is_dir()
+    {
+        return Err("unsupported local worktree".into());
+    }
+    match root.join(".semctx/context-packs").symlink_metadata() {
+        Ok(metadata) if metadata.is_dir() => (),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+        _ => return Err("unsupported context packs workspace entry".into()),
+    }
+    require_empty_workspace_projection(root, root)?;
+    let config = read_workspace_config(root)?;
+    let (files, candidates) = observe_files(root)?;
+    if config != observed["config"]
+        || observed["files"].as_array() != Some(&files)
+        || observed["candidates"].as_array() != Some(&candidates)
+        || read_workspace_config(root)? != config
+    {
+        return Err("local workspace changed during capture".into());
+    }
+    Ok(())
+}
+
 fn project_workspace_config(
     root: &Path,
     captured: &str,
