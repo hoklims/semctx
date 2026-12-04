@@ -50,8 +50,16 @@ def observe(args):
     node = args.node.resolve(strict=True)
     market = args.marketplace.resolve(strict=True)
     source = market / claude_fixture.PLUGIN_ROOT
-    receipt = json.loads(args.archive_receipt.read_text(encoding="utf-8"))
     digest = claude_fixture.digest
+    receipt = json.loads(args.archive_receipt.read_text(encoding="utf-8"))
+    tool_count = 26
+    if args.product_receipt_sha256:
+        assert digest(args.archive_receipt) == args.product_receipt_sha256
+        assert (receipt["archiveSha256"], receipt["payloadHead"]) == (args.product_archive_sha256, args.source_head)
+        input_identity = {"productReceiptSha256": args.product_receipt_sha256}
+        tool_count = 39
+    else:
+        input_identity = {"lockSha256": receipt["selectorLockSha256"]}
     assert digest(host) == "ba53130acbda3ddb00b3dd5641f11733867f5d837a258b7e6ccef4927cc1a509"
     profile, project, temporary, tools = (root / part for part in ("profile", "project with spaces", "temp", "tools"))
     for directory in (profile, project, temporary, tools):
@@ -142,13 +150,16 @@ def observe(args):
         {"jsonrpc": "2.0", "id": 3, "method": "tools/call",
          "params": {"name": "semctx_control_status", "arguments": {"repositoryRoot": str(project)}}},
     ])
-    assert len(result[2]["tools"]) == 26 and result[3]["structuredContent"]["verdict"] == "UNSEALED"
+    tool_names = sorted(tool["name"] for tool in result[2]["tools"])
+    assert len(set(tool_names)) == len(tool_names) == tool_count
+    assert result[3]["structuredContent"]["verdict"] == "UNSEALED"
     assert snapshot() == before and list(workspace.iterdir()) == [workspace / "config.json"]
     return {"host": "Claude Code 2.1.229", "hostSha256": digest(host), "platform": "linux-arm64",
-            "sourceHead": receipt["payloadHead"], "lockSha256": receipt["selectorLockSha256"],
+            "sourceHead": receipt["payloadHead"], **input_identity,
             "archiveSha256": receipt["archiveSha256"], "fixtureHead": fixture_head,
             "transport": "private-HTTPS-source-rewritten-to-local-git", "scope": "user",
-            "hostConnectedToCache": True, "hostFailedWithoutCacheBinary": True, "directCacheTools": 26,
+            "hostConnectedToCache": True, "hostFailedWithoutCacheBinary": True, "directCacheTools": tool_count,
+            **({"directCacheToolNames": tool_names} if args.product_receipt_sha256 else {}),
             "directCacheStatus": "UNSEALED", "hostComponentInventory": details, "fixtureUnchanged": True}
 
 
@@ -156,6 +167,11 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     for name in ("claude", "node", "marketplace", "archive-receipt", "out"):
         parser.add_argument("--" + name, type=Path, required=True)
+    for name in ("product-receipt-sha256", "product-archive-sha256", "source-head"):
+        parser.add_argument("--" + name)
     args = parser.parse_args()
+    product = (args.product_receipt_sha256, args.product_archive_sha256, args.source_head)
+    if any(product) and not all(product):
+        parser.error("provide the product receipt digest, archive digest and source head together")
     evidence = observe(args)
     (args.out / "receipt.json").write_text(json.dumps(evidence, indent=2) + "\n", encoding="utf-8")

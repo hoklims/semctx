@@ -2511,7 +2511,7 @@ jobs:
     needs: [native-selector-lock, native-embedded-preview-archive, native-product-preview-monotar]
     if: ${{ !cancelled() && needs.native-selector-lock.result == 'success' }}
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 20
+    timeout-minutes: ${{ needs.native-product-preview-monotar.result == 'success' && 25 || 20 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -2557,7 +2557,7 @@ jobs:
             plugins/semctx-control plugins/claude-code packages/core/src/config-defaults-v1.json
           cp packages/mcp-server/test/{codex,claude,omp}-installed-native-witness.py "$input/"
           cp packages/mcp-server/test/omp-native-provider-witness.py "$input/"
-          cp scripts/assemble-omp-native-preview.py "$input/"
+          cp scripts/assemble-omp-native-preview.py scripts/native-product-preview-archive.py "$input/"
           cp -R scripts/omp-native-preview "$input/"
           docker pull --platform linux/arm64 'rust@sha256:7a5c6db0baa0e43a98d399abde801eab592df26b7fa6314897c9c8c451ee82f8'
       - name: Install the exact lock and exercise Codex, Claude and OMP without network
@@ -2804,6 +2804,7 @@ jobs:
           retention-days: 7
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        id: product-archive
         if: ${{ success() && needs.native-product-preview-monotar.result == 'success' }}
         with:
           name: native-product-monotar-${{ github.run_attempt }}
@@ -2817,13 +2818,13 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$PRODUCT_ARCHIVE_SHA256" =~ ^[0-9a-f]{64}$ && "$PRODUCT_RECEIPT_SHA256" =~ ^[0-9a-f]{64}$ ]]
-          mkdir "$RUNNER_TEMP/semctx-omp-product-receipts"
+          mkdir "$RUNNER_TEMP/semctx-plugin-product-receipts"
           docker run --rm --pull never --platform linux/arm64 --network none \
             --user "$(id -u):$(id -g)" -i \
             --env PRODUCT_ARCHIVE_SHA256 --env PRODUCT_RECEIPT_SHA256 \
             -v "$RUNNER_TEMP/semctx-plugin-input:/input:ro" \
             -v "$RUNNER_TEMP/semctx-product-monotar:/product:ro" \
-            -v "$RUNNER_TEMP/semctx-omp-product-receipts:/output" \
+            -v "$RUNNER_TEMP/semctx-plugin-product-receipts:/output" \
             'rust@sha256:7a5c6db0baa0e43a98d399abde801eab592df26b7fa6314897c9c8c451ee82f8' bash -se <<'OFFLINE'
           set -euo pipefail
           export PATH=/usr/bin:/bin
@@ -2846,11 +2847,55 @@ jobs:
             --marketplace-archive /input/marketplace.tar --source-commit "$commit" --out "$scratch/proof"
           cp "$scratch/proof/receipt.json" /output/omp-product.json
           OFFLINE
+      - name: Replay the exact private product archive through stock Claude installation
+        if: ${{ !cancelled() && steps.product-archive.outcome == 'success' }}
+        timeout-minutes: 5
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+          PRODUCT_ARCHIVE_SHA256: ${{ needs.native-product-preview-monotar.outputs.sha256 }}
+          PRODUCT_RECEIPT_SHA256: ${{ needs.native-product-preview-monotar.outputs.receipt_sha256 }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse --verify HEAD)" = "$EXPECTED_HEAD"
+          input="$RUNNER_TEMP/semctx-plugin-input"
+          test "$(cat "$input/commit")" = "$EXPECTED_HEAD"
+          archive="$RUNNER_TEMP/semctx-product-monotar"
+          packages=("$archive"/semctx-*.tgz)
+          [[ ${#packages[@]} == 1 && -f "${packages[0]}" ]]
+          scratch=$(mktemp -d "$RUNNER_TEMP/semctx-claude-product.XXXXXX")
+          trap 'rm -r -- "$scratch"' EXIT
+          mkdir "$scratch/replay"
+          mkdir -p "$RUNNER_TEMP/semctx-plugin-product-receipts"
+          python3 -I scripts/assemble-native-plugin-marketplace.py --host claude --checkout "$GITHUB_WORKSPACE" \
+            --package "${packages[0]}" --receipt "$archive/product-receipt.json" --head "$EXPECTED_HEAD" \
+            --product-receipt-sha256 "$PRODUCT_RECEIPT_SHA256" --archive-sha256 "$PRODUCT_ARCHIVE_SHA256" \
+            --output "$scratch/catalogue"
+          docker run --rm --pull never --platform linux/arm64 --network none --read-only \
+            --user "$(id -u):$(id -g)" -i --tmpfs /hosts:exec,size=480m,mode=1777 \
+            --env EXPECTED_HEAD --env PRODUCT_ARCHIVE_SHA256 --env PRODUCT_RECEIPT_SHA256 \
+            -v "$scratch/replay:/tmp" -v "$scratch/catalogue/marketplace:/catalogue:ro" -v "$input/claude.tgz:/claude.tgz:ro" \
+            -v "$input/node.tar.xz:/node.tar.xz:ro" -v "$archive/product-receipt.json:/archive-receipt.json:ro" \
+            -v "$GITHUB_WORKSPACE/packages/mcp-server/test:/witness:ro" \
+            'rust@sha256:7a5c6db0baa0e43a98d399abde801eab592df26b7fa6314897c9c8c451ee82f8' \
+            bash -se <<'CLAUDE_PRODUCT'
+          set -euo pipefail
+          test "$(uname -m)" = aarch64
+          test "$(ls /sys/class/net)" = lo
+          export HOME=/tmp PATH=/usr/bin:/bin
+          cp -R /catalogue /tmp/marketplace
+          tar -xzf /claude.tgz -C /hosts package/claude
+          tar -xJf /node.tar.xz -C /hosts node-v22.12.0-linux-arm64/bin/node
+          python3 -E -s -B /witness/claude-stock-native-marketplace-witness.py \
+            --marketplace /tmp/marketplace --archive-receipt /archive-receipt.json --source-head "$EXPECTED_HEAD" \
+            --product-archive-sha256 "$PRODUCT_ARCHIVE_SHA256" --product-receipt-sha256 "$PRODUCT_RECEIPT_SHA256" \
+            --claude /hosts/package/claude --node /hosts/node-v22.12.0-linux-arm64/bin/node --out /tmp/claude-stock
+          CLAUDE_PRODUCT
+          cp "$scratch/replay/claude-stock/receipt.json" "$RUNNER_TEMP/semctx-plugin-product-receipts/claude-product.json"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: ${{ !cancelled() && needs.native-product-preview-monotar.result == 'success' }}
         with:
           name: native-selector-real-plugin-linux-arm64-product-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/semctx-omp-product-receipts/
+          path: ${{ runner.temp }}/semctx-plugin-product-receipts/
           if-no-files-found: warn
           retention-days: 7
 
