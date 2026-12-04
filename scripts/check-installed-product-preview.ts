@@ -101,15 +101,16 @@ function compareWindowsAliases(): void {
   const observe = (command: string[], stdin?: string) => {
     const result = Bun.spawnSync(command, { cwd: checkout, env, stdin: stdin === undefined ? "ignore" : Buffer.from(stdin), timeout: 10_000 });
     assert.equal(result.exitCode, 0, result.stderr.toString());
-    assert.equal(result.stderr.toString(), "");
-    return result.stdout.toString();
+    return { stdout: result.stdout.toString(), stderr: result.stderr.toString() };
   };
   const version = observe([semctx, "--version"]);
-  assert.match(version, /\d+\.\d+\.\d+/u);
-  assert.equal(observe([node, helper, cmd, join(bin, "semctx.cmd"), "--version"]), version);
-  const mcpReply = observe([node, helper, cmd, join(bin, "semctx-mcp.cmd")], initialize);
-  assert.equal(mcpReply, observe([mcp], initialize));
-  z.object({result: z.object({protocolVersion: z.literal("2025-11-25")})}).parse(JSON.parse(mcpReply));
+  assert.equal(version.stderr, "");
+  assert.match(version.stdout, /\d+\.\d+\.\d+/u);
+  assert.deepEqual(observe([node, helper, cmd, join(bin, "semctx.cmd"), "--version"]), version);
+  const mcpReply = observe([mcp], initialize);
+  assert.equal(mcpReply.stderr, "semctx MCP server ready (root: pin-on-first-request)\n");
+  assert.deepEqual(observe([node, helper, cmd, join(bin, "semctx-mcp.cmd")], initialize), mcpReply);
+  z.object({result: z.object({protocolVersion: z.literal("2025-11-25")})}).parse(JSON.parse(mcpReply.stdout));
 }
 
 const app = "rust/app/tests/";
