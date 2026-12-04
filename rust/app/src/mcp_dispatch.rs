@@ -28,10 +28,19 @@ pub(crate) mod control_architecture;
             feature = "unix-mcp-deletion-authorization-proof"
         )
     ),
-    all(windows, feature = "windows-mcp-transition-authorization-proof")
+    all(
+        windows,
+        any(
+            feature = "windows-mcp-transition-authorization-proof",
+            feature = "windows-mcp-deletion-authorization-proof"
+        )
+    )
 ))]
 mod control_attestation_sql;
-#[cfg(all(unix, feature = "unix-mcp-deletion-authorization-proof"))]
+#[cfg(any(
+    all(unix, feature = "unix-mcp-deletion-authorization-proof"),
+    all(windows, feature = "windows-mcp-deletion-authorization-proof")
+))]
 pub(crate) mod control_authorize_deletion;
 #[cfg(any(
     all(unix, feature = "unix-mcp-step-authorization-proof"),
@@ -172,7 +181,10 @@ fn serve_stdio() -> io::Result<()> {
         );
         catalogue
     };
-    #[cfg(all(unix, feature = "unix-mcp-deletion-authorization-proof"))]
+    #[cfg(any(
+        all(unix, feature = "unix-mcp-deletion-authorization-proof"),
+        all(windows, feature = "windows-mcp-deletion-authorization-proof")
+    ))]
     let catalogue = {
         let mut catalogue = catalogue;
         let before_plan = catalogue
@@ -228,7 +240,10 @@ fn serve_stdio() -> io::Result<()> {
                     cancellation,
                 ));
             }
-            #[cfg(all(unix, feature = "unix-mcp-deletion-authorization-proof"))]
+            #[cfg(any(
+                all(unix, feature = "unix-mcp-deletion-authorization-proof"),
+                all(windows, feature = "windows-mcp-deletion-authorization-proof")
+            ))]
             if name == "control_authorize_deletion" {
                 return Some(control_authorize_deletion::call(
                     &mut resolver,

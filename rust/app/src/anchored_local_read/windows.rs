@@ -563,6 +563,7 @@ fn read_bounded_with_drive_query(
     feature = "sql-v2-windows-first-record-proof",
     feature = "windows-resume-v2-read-proof",
     feature = "windows-mcp-transition-authorization-proof",
+    feature = "windows-mcp-deletion-authorization-proof",
     all(
         target_arch = "x86_64",
         any(
@@ -581,6 +582,7 @@ pub(crate) struct HeldRegular {
     feature = "sql-v2-windows-first-record-proof",
     feature = "windows-resume-v2-read-proof",
     feature = "windows-mcp-transition-authorization-proof",
+    feature = "windows-mcp-deletion-authorization-proof",
     all(
         target_arch = "x86_64",
         any(

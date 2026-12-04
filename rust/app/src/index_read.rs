@@ -1290,7 +1290,13 @@ fn assess_sql(root: &Path, tool_version: &str) -> Result<(Value, Value), Failure
             feature = "unix-mcp-deletion-authorization-proof"
         )
     ),
-    all(windows, feature = "windows-mcp-transition-authorization-proof")
+    all(
+        windows,
+        any(
+            feature = "windows-mcp-transition-authorization-proof",
+            feature = "windows-mcp-deletion-authorization-proof"
+        )
+    )
 ))]
 #[derive(PartialEq)]
 pub(crate) struct ControlAttestationSqlObservation {
@@ -1377,10 +1383,22 @@ pub(crate) fn observe_control_attestation_sql(
     Some(observed)
 }
 
-#[cfg(all(windows, feature = "windows-mcp-transition-authorization-proof"))]
+#[cfg(all(
+    windows,
+    any(
+        feature = "windows-mcp-transition-authorization-proof",
+        feature = "windows-mcp-deletion-authorization-proof"
+    )
+))]
 #[path = "index_read/windows_control_attestation.rs"]
 mod windows_control_attestation;
-#[cfg(all(windows, feature = "windows-mcp-transition-authorization-proof"))]
+#[cfg(all(
+    windows,
+    any(
+        feature = "windows-mcp-transition-authorization-proof",
+        feature = "windows-mcp-deletion-authorization-proof"
+    )
+))]
 pub(crate) use windows_control_attestation::observe_control_attestation_sql;
 
 #[cfg(any(
@@ -1391,7 +1409,13 @@ pub(crate) use windows_control_attestation::observe_control_attestation_sql;
             feature = "unix-mcp-deletion-authorization-proof"
         )
     ),
-    all(windows, feature = "windows-mcp-transition-authorization-proof")
+    all(
+        windows,
+        any(
+            feature = "windows-mcp-transition-authorization-proof",
+            feature = "windows-mcp-deletion-authorization-proof"
+        )
+    )
 ))]
 fn assess_control_attestation_sql(
     root: &Path,
@@ -1450,7 +1474,13 @@ fn assess_control_attestation_sql(
             feature = "unix-mcp-deletion-authorization-proof"
         )
     ),
-    all(windows, feature = "windows-mcp-transition-authorization-proof")
+    all(
+        windows,
+        any(
+            feature = "windows-mcp-transition-authorization-proof",
+            feature = "windows-mcp-deletion-authorization-proof"
+        )
+    )
 ))]
 fn control_attestation_evidence(
     status: &Value,

@@ -15,14 +15,15 @@ const seedOnly = binary === "--seed-step";
 const product = featureOff === "--product";
 const windowsProduct = featureOff === "--windows-product-transition";
 const windowsStep = featureOff === "--windows-step";
-const windowsTransition = featureOff === "--windows-transition" || windowsProduct || windowsStep;
+const windowsDeletion = featureOff === "--windows-deletion";
+const windowsAuthorization = featureOff === "--windows-transition" || windowsProduct || windowsStep || windowsDeletion;
 const referenceOnly = binary === "--bun-transition-reference";
-if (windowsTransition) assert(!proofMode && (referenceOnly || process.platform === "win32"));
-assert(!referenceOnly || windowsTransition);
+if (windowsAuthorization) assert(!proofMode && (referenceOnly || process.platform === "win32"));
+assert(!referenceOnly || windowsAuthorization);
 assert(binary && featureOff && (proofMode === undefined || proofMode === "--deletion" || proofMode === "--step"));
 assert(!seedOnly || (proofMode === undefined && readdirSync(featureOff).length === 0));
 assert.equal(Bun.version, "1.4.3");
-const deletion = proofMode === "--deletion";
+const deletion = proofMode === "--deletion" || windowsDeletion;
 const stepMode = seedOnly || proofMode === "--step" || windowsStep;
 const alias = deletion ? "control_authorize_deletion" : stepMode ? "control_authorize_step" : "control_authorize_transition";
 const binaryPath = resolve(binary);
@@ -159,7 +160,7 @@ if (seedOnly) {
 
 try {
   const fresh = fixture("bound v2 index");
-  if (windowsTransition) {
+  if (windowsAuthorization) {
     for (const mode of ["legacy", { pin: "2026-07-28" }] as const) {
       const inspect = async (command: string, args: string[]) => {
         const client = new Client({ name: "semctx-control-authorization-proof", version: "1" },
@@ -186,7 +187,15 @@ try {
             assert.equal(reply.isError, undefined);
             const report = ControlQueryEnvelopeV1Schema.parse(reply.structuredContent);
             assert(report.payload && "decision" in report.payload);
-            assert.equal(report.payload.decision, attestationRequests.length ? "ALLOW" : "DENY");
+            assert.equal(report.payload.decision, !windowsDeletion && attestationRequests.length ? "ALLOW" : "DENY");
+            if (windowsDeletion) {
+              assert.equal(report.kind, "authorize_deletion");
+              assert.match(JSON.stringify(reply), /human_approval_missing/u);
+              assert.deepEqual(report.payload.acceptedAttestations.map(entry => entry.id),
+                attestationRequests.length ? [fresh.attestationRef] : []);
+              assert.deepEqual(report.payload.proofEvaluations.filter(entry => entry.satisfied).map(entry => entry.obligation),
+                attestationRequests.length ? ["replacement_present"] : []);
+            }
             if (!attestationRequests.length) assert.match(JSON.stringify(reply), /proof_missing/u);
             replies.push(reply);
           }

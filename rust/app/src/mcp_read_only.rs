@@ -44,7 +44,10 @@ pub(crate) fn preview_worker(operation: &OsStr, root: &Path, request: &OsStr) ->
                 crate::mcp_dispatch::control_authorize_transition::report(root, &request)
                     .unwrap_or(Value::Null),
             ),
-            #[cfg(all(unix, feature = "unix-mcp-deletion-authorization-proof"))]
+            #[cfg(any(
+                all(unix, feature = "unix-mcp-deletion-authorization-proof"),
+                all(windows, feature = "windows-mcp-deletion-authorization-proof")
+            ))]
             "preview_control_authorize_deletion" => Some(
                 crate::mcp_dispatch::control_authorize_deletion::report(root, &request)
                     .unwrap_or(Value::Null),

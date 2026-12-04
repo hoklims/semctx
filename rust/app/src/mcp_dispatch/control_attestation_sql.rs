@@ -49,7 +49,13 @@ pub(super) fn call(
     else {
         return super::invalid_arguments();
     };
-    #[cfg(all(windows, feature = "windows-mcp-transition-authorization-proof"))]
+    #[cfg(all(
+        windows,
+        any(
+            feature = "windows-mcp-transition-authorization-proof",
+            feature = "windows-mcp-deletion-authorization-proof"
+        )
+    ))]
     let _anchor = {
         let path = Path::new(requested_root);
         let Ok(anchor) = semctx_index_write::FirstIndexWorkspace::from_root(path) else {
