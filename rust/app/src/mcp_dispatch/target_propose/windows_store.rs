@@ -97,7 +97,7 @@ fn publish_with_cutoff(
         return Err(Refusal::OutsideProfile);
     }
     let workspace = root.join(".semctx");
-    let destination = workspace.join("semantic");
+    let semantic = workspace.join("semantic");
     if cancelled() {
         return Err(Refusal::Cancelled);
     }
@@ -105,6 +105,21 @@ fn publish_with_cutoff(
     let parent = anchor
         .held_directory()
         .map_err(|_| Refusal::OutsideProfile)?;
+    let semantic_anchor = match semantic.symlink_metadata() {
+        Ok(_) => Some(OutputParent::open(&semantic).map_err(|_| Refusal::OutsideProfile)?),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(_) => return Err(Refusal::OutsideProfile),
+    };
+    let scaffold_names = [target, leaf];
+    let first_tree_names = ["targets", target, leaf];
+    let (destination_anchor, destination, names) = match &semantic_anchor {
+        Some(semantic_anchor) => (
+            semantic_anchor,
+            semantic.join("targets"),
+            &scaffold_names[..],
+        ),
+        None => (&anchor, semantic, &first_tree_names[..]),
+    };
     require_absent(&destination).map_err(|_| Refusal::OutsideProfile)?;
 
     let nonce = getrandom::u64().map_err(|_| Refusal::Unavailable)?;
@@ -125,7 +140,6 @@ fn publish_with_cutoff(
     if cancelled() {
         return Err(Refusal::Cancelled);
     }
-    let names = ["targets", target, leaf];
     let mut stage = Stage::default();
     let mut closed = None;
     let result = (|| {
@@ -134,9 +148,9 @@ fn publish_with_cutoff(
                 "could not acquire target staging directory: {error}"
             ))
         })?;
-        stage.append("targets", true)?;
-        stage.append(target, true)?;
-        stage.append(leaf, false)?;
+        for (index, name) in names.iter().enumerate() {
+            stage.append(name, index + 1 < names.len())?;
+        }
         let file = stage
             .files
             .last_mut()
@@ -147,14 +161,17 @@ fn publish_with_cutoff(
         anchor
             .revalidate()
             .map_err(|_| io::Error::other("target parent changed"))?;
-        stage.verify(&stage_path, target, leaf, bytes)?;
+        destination_anchor
+            .revalidate()
+            .map_err(|_| io::Error::other("target destination parent changed"))?;
+        stage.verify(&stage_path, names, bytes)?;
         require_absent(&destination)?;
         let identities = closed.insert(stage.close_descendants()?);
         cutoff(&mut || {
             if stage.published {
                 return Err(io::ErrorKind::AlreadyExists.into());
             }
-            anchor.rename_first_child(&stage.files[0], &destination)?;
+            destination_anchor.rename_first_child(&stage.files[0], &destination)?;
             stage.published = true;
             Ok(())
         })?;
@@ -162,7 +179,7 @@ fn publish_with_cutoff(
             return Err(io::ErrorKind::Interrupted.into());
         }
         stage.reopen_descendants(names, identities, StageAccess::Read)?;
-        stage.verify(&destination, target, leaf, bytes)?;
+        stage.verify(&destination, names, bytes)?;
         require_absent(&stage_path)
     })();
 
@@ -214,10 +231,15 @@ impl Stage {
         Ok(())
     }
 
-    fn verify(&self, base: &Path, target: &str, leaf: &str, bytes: &[u8]) -> io::Result<()> {
+    fn verify(&self, base: &Path, names: &[&str], bytes: &[u8]) -> io::Result<()> {
         verify_named(base, &self.files[0], true)?;
-        for (index, name) in ["targets", target, leaf].into_iter().enumerate() {
-            verify_only_child(&self.files[index], &self.files[index + 1], name, index < 2)?;
+        for (index, name) in names.iter().enumerate() {
+            verify_only_child(
+                &self.files[index],
+                &self.files[index + 1],
+                name,
+                index + 1 < names.len(),
+            )?;
         }
         let held = self.files.last().ok_or_else(io::Error::last_os_error)?;
         let mut file_information = BY_HANDLE_FILE_INFORMATION::default();
@@ -247,13 +269,13 @@ impl Stage {
 
     fn reopen_descendants(
         &mut self,
-        names: [&str; 3],
+        names: &[&str],
         expected: &[(u64, [u8; 16])],
         access: StageAccess,
     ) -> io::Result<()> {
-        for (index, (name, identity)) in names.into_iter().zip(expected).enumerate() {
+        for (index, (name, identity)) in names.iter().zip(expected).enumerate() {
             let parent = self.files.last().ok_or_else(io::Error::last_os_error)?;
-            let child = open_relative(parent, name, index < 2, access)?;
+            let child = open_relative(parent, name, index + 1 < names.len(), access)?;
             if file_identity(&child)? != *identity {
                 return Err(io::Error::other(
                     "target descendant changed during publication",
@@ -591,7 +613,12 @@ mod tests {
 
     #[test]
     fn windows_first_target_tree_publication_cutoff() {
-        for scenario in ["cancelled", "drift", "collision", "published"] {
+        let scenarios = ["cancelled", "drift", "collision", "published"];
+        for (scaffold, scenario) in scenarios
+            .map(|scenario| (false, scenario))
+            .into_iter()
+            .chain(scenarios.map(|scenario| (true, scenario)))
+        {
             let temp = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
             let mut resolver = semctx_mcp_root::RepositoryRootResolver::new(None).unwrap();
             let root = resolver.resolve(temp.path().to_str().unwrap()).unwrap();
@@ -605,6 +632,16 @@ mod tests {
                 .unwrap();
             assert!(git.status.success(), "{git:?}");
             let semantic = workspace.join("semantic");
+            let template = semantic.join("goals.sem");
+            if scaffold {
+                fs::create_dir(&semantic).unwrap();
+                fs::write(&template, b"# retained template\n").unwrap();
+            }
+            let destination = if scaffold {
+                semantic.join("targets")
+            } else {
+                semantic.clone()
+            };
             let leaf = "r1.target.json";
             let artifact = semantic.join("targets/target.account").join(leaf);
             let bytes = br#"{"schemaVersion":1,"targetId":"target.account","revision":1}"#;
@@ -616,18 +653,18 @@ mod tests {
                 bytes,
                 || false,
                 || {
-                    assert!(!semantic.exists());
-                    assert_eq!(fs::read_dir(&workspace)?.count(), 1);
+                    assert!(!destination.exists());
+                    assert_eq!(fs::read_dir(&workspace)?.count(), 1 + usize::from(scaffold));
                     if scenario == "drift" {
                         return Err(io::Error::other("late input refusal"));
                     }
                     Ok(())
                 },
                 |rename| {
-                    assert!(!semantic.exists());
+                    assert!(!destination.exists());
                     match scenario {
                         "cancelled" => return Err(io::ErrorKind::Interrupted.into()),
-                        "collision" => fs::create_dir(&semantic)?,
+                        "collision" => fs::create_dir(&destination)?,
                         _ => {}
                     }
                     rename()?;
@@ -640,7 +677,7 @@ mod tests {
                 "drift" => assert!(matches!(result, Err(Refusal::Unavailable)), "{result:?}"),
                 "collision" => {
                     assert!(matches!(result, Err(Refusal::RevisionExists)), "{result:?}");
-                    assert!(fs::read_dir(&semantic).unwrap().next().is_none());
+                    assert!(fs::read_dir(&destination).unwrap().next().is_none());
                 }
                 _ => {
                     result.unwrap();
@@ -648,9 +685,16 @@ mod tests {
                     assert_eq!(fs::read(&artifact).unwrap(), bytes);
                 }
             }
+            if scaffold {
+                assert_eq!(fs::read(&template).unwrap(), b"# retained template\n");
+                assert_eq!(
+                    destination.exists(),
+                    matches!(scenario, "collision" | "published")
+                );
+            }
             assert_eq!(
                 fs::read_dir(&workspace).unwrap().count(),
-                usize::from(matches!(scenario, "collision" | "published"))
+                usize::from(scaffold || matches!(scenario, "collision" | "published"))
             );
         }
     }

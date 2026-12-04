@@ -53,7 +53,8 @@ const targetWitnesses = [
   ["target-proposal-cancellation", "TARGET", "TARGET", ["before", "after"], []],
 ] as const;
 const windowsTargetWitnesses = [
-  ["target-proposal-native", "TARGET", "TARGET", ["zero-elements", "one-element", "invalid-id", "stale"], []],
+  ["target-proposal-native", "TARGET", "TARGET",
+    ["zero-elements", "one-element", "invalid-id", "stale", "zero-elements-post-setup", "one-element-post-setup"], []],
 ] as const;
 const changeOpenWitnesses = [
   ["change-open", "CHANGE_OPEN", "CHANGE_OPEN", ["active", "draft", "invalid", "cancelled"], []],

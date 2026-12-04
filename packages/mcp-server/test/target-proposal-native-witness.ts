@@ -1,14 +1,16 @@
 import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import assert from "node:assert/strict";
-import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { indexRepository, loadControlState, proposeTargetArchitecture } from "@semantic-context/app-services";
+import { indexRepository, loadControlState, proposeTargetArchitecture, setupRepository } from "@semantic-context/app-services";
 import { serializeControlReport } from "@semantic-context/control-model";
 import { initWorkspace } from "@semantic-context/repository-store";
 
-const [era, scenario] = process.argv.slice(2);
+const [era, requestedScenario] = process.argv.slice(2);
+const afterSetup = requestedScenario?.endsWith("-post-setup") === true;
+const scenario = requestedScenario?.replace(/-post-setup$/u, "");
 const windows = process.platform === "win32";
 const fixed = process.env.SEMCTX_TARGET_FIXTURE;
 if (fixed !== undefined) mkdirSync(fixed);
@@ -52,7 +54,19 @@ function seed() {
   run("add", "-f", ".gitignore", ".semctx/config.json", "src");
   run("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "workspace");
   assert.equal(run("status", "--porcelain", "--untracked-files=all"), "");
-  indexRepository(root, indexedAt);
+  if (afterSetup) {
+    assert.equal(setupRepository(root, { now: indexedAt }).kind, "setup");
+    assert.equal(loadControlState(root).freshnessStatus.verdict, "DIRTY_KNOWN");
+    run("add", "-f", ".gitignore", ".semctx/semantic");
+    run(...commitAsFixture, "commit", "-qm", "record setup scaffold");
+    assert.equal(run("status", "--porcelain", "--untracked-files=all"), "");
+    assert.equal(setupRepository(root, { now: indexedAt }).kind, "setup");
+    assert.equal(loadControlState(root).freshnessStatus.verdict, "FRESH");
+    assert.equal(existsSync(join(root, ".semctx/verification-state.json")), false);
+    assert.deepEqual(readdirSync(join(root, ".semctx/working")), []);
+    assert.deepEqual(readdirSync(join(root, ".semctx/semantic/changes")), []);
+    assert.equal(existsSync(join(root, ".semctx/semantic/targets")), false);
+  } else indexRepository(root, indexedAt);
   if (scenario === "collision") {
     const initial = proposeTargetArchitecture(root, proposal([]));
     assert.equal(initial.relativePath, artifactPath);

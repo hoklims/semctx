@@ -13,6 +13,7 @@ use super::super::{
 use crate::anchored_local_read::windows::{
     HeldRegular, read_bounded, resume_database::HeldDatabase,
 };
+use crate::report_output::OutputParent;
 
 const WORKSPACE: &[&str] = &[".semctx"];
 const LIMIT: u64 = 1024 * 1024;
@@ -27,6 +28,7 @@ pub(crate) struct TargetSqlObservation {
     config_bytes: Vec<u8>,
     sql: Vec<(Vec<String>, HeldRegular)>,
     database: HeldDatabase,
+    model: WorkspaceModel,
 }
 
 impl TargetSqlObservation {
@@ -34,7 +36,7 @@ impl TargetSqlObservation {
         let anchor = FirstIndexWorkspace::from_root(root)?;
         let root = anchor.root_path();
         require_bounded_inventory(root)?;
-        require_uninitialized_model(root)?;
+        let model = WorkspaceModel::capture(root)?;
         let database = HeldDatabase::open(root)?;
         let config = HeldRegular::open(root, WORKSPACE, "config.json").map_err(refused)?;
         let config_bytes = read_bounded(root, WORKSPACE, "config.json", LIMIT)
@@ -97,6 +99,7 @@ impl TargetSqlObservation {
             config_bytes,
             sql,
             database,
+            model,
         };
         observation.revalidate(observation.anchor.root_path())?;
         Ok(observation)
@@ -111,7 +114,7 @@ impl TargetSqlObservation {
         }
         require_bounded_inventory(root)?;
         semctx_sql_index::revalidate_ordinary_local(root, &self.sources)?;
-        require_uninitialized_model(root)?;
+        self.model.revalidate(root)?;
         self.config
             .revalidate(root, WORKSPACE, "config.json")
             .map_err(refused)?;
@@ -131,18 +134,119 @@ impl TargetSqlObservation {
     }
 }
 
-fn require_uninitialized_model(root: &Path) -> Result<(), Failure> {
-    let workspace = root.join(".semctx");
-    for name in ["verification-state.json", "semantic", "working"] {
-        if !workspace
-            .join(name)
-            .symlink_metadata()
-            .is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
-        {
-            return Err("target v3 or model exists outside first-proposal scope".into());
-        }
+const SEMANTIC: &[&str] = &[".semctx", "semantic"];
+const SCAFFOLD: [&str; 6] = [
+    "assumptions.sem",
+    "decisions.sem",
+    "evidence.sem",
+    "goals.sem",
+    "invariants.sem",
+    "unknowns.sem",
+];
+
+enum WorkspaceModel {
+    Uninitialized,
+    Scaffold {
+        changes: OutputParent,
+        working: OutputParent,
+        files: Vec<HeldRegular>,
+    },
+}
+
+impl WorkspaceModel {
+    fn capture(root: &Path) -> Result<Self, Failure> {
+        let workspace = root.join(".semctx");
+        require_absent(&workspace.join("verification-state.json"))?;
+        let semantic = workspace.join("semantic");
+        let working = workspace.join("working");
+        let observed = if absent(&semantic) && absent(&working) {
+            Self::Uninitialized
+        } else {
+            let changes = OutputParent::open(&semantic.join("changes")).map_err(refused)?;
+            let working = OutputParent::open(&working).map_err(refused)?;
+            let files = SCAFFOLD
+                .into_iter()
+                .map(|name| HeldRegular::open(root, SEMANTIC, name).map_err(refused))
+                .collect::<Result<Vec<_>, _>>()?;
+            Self::Scaffold {
+                changes,
+                working,
+                files,
+            }
+        };
+        observed.revalidate(root)?;
+        Ok(observed)
     }
-    observe_empty_model(root).map_err(|error| format!("{error:?}"))?;
+
+    fn revalidate(&self, root: &Path) -> Result<(), Failure> {
+        let workspace = root.join(".semctx");
+        require_absent(&workspace.join("verification-state.json"))?;
+        match self {
+            Self::Uninitialized => {
+                require_absent(&workspace.join("semantic"))?;
+                require_absent(&workspace.join("working"))?;
+            }
+            Self::Scaffold {
+                changes,
+                working,
+                files,
+            } => {
+                changes.revalidate().map_err(refused)?;
+                working.revalidate().map_err(refused)?;
+                for (file, name) in files.iter().zip(SCAFFOLD) {
+                    file.revalidate(root, SEMANTIC, name).map_err(refused)?;
+                }
+            }
+        }
+        observe_empty_model(root).map_err(refused)?;
+        Ok(())
+    }
+}
+
+fn absent(path: &Path) -> bool {
+    path.symlink_metadata()
+        .is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+}
+
+fn require_absent(path: &Path) -> Result<(), Failure> {
+    if !absent(path) {
+        return Err("target v3 or model exists outside first-proposal scope".into());
+    }
+    Ok(())
+}
+
+#[test]
+fn windows_target_setup_scaffold_refuses_late_model_entries_and_v3() -> Result<(), Failure> {
+    use std::fs;
+
+    let fixture = tempfile::tempdir()?;
+    let root = semctx_index_publication::canonical_repository_path(fixture.path())?;
+    let workspace = root.join(".semctx");
+    let semantic = workspace.join("semantic");
+    let changes = semantic.join("changes");
+    let working = workspace.join("working");
+    fs::create_dir_all(&changes)?;
+    fs::create_dir(&working)?;
+    for name in SCAFFOLD {
+        fs::write(semantic.join(name), "# setup fixture\n")?;
+    }
+    let model = WorkspaceModel::capture(&root)?;
+    let targets = semantic.join("targets");
+    fs::create_dir(&targets)?;
+    assert!(model.revalidate(&root).is_err());
+    fs::remove_dir(&targets)?;
+    for path in [
+        workspace.join("verification-state.json"),
+        semantic.join("unexpected.sem"),
+        working.join("active-change.sem"),
+        changes.join("change.example.sem"),
+    ] {
+        fs::write(&path, "late input")?;
+        assert!(model.revalidate(&root).is_err(), "{}", path.display());
+        assert_eq!(fs::read_to_string(&path)?, "late input");
+        fs::remove_file(&path)?;
+        model.revalidate(&root)?;
+    }
     Ok(())
 }
 
