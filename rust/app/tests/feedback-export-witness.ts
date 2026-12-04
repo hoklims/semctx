@@ -98,7 +98,7 @@ function compareOutsideExport() {
     const linked = join(scratch, "external-link");
     symlinkSync(cwd, linked);
     for (const destination of [output, join(linked, "new.json"), join(root, "preview.json"),
-      join(store, "records.json.lock"), join(cwd, "missing/report.json")]) {
+      join(cwd, "missing/report.json")]) {
       const refusal = observe([candidate, ...common, "--output", destination, preview], 2, cwd);
       assert.equal(refusal.stdout, "");
       assert.match(refusal.stderr, /outside native preview scope/u);
@@ -141,7 +141,7 @@ function compareWindowsOutsideExport() {
   symlinkSync(missingTarget, linkedLeaf, "junction");
   rmSync(missingTarget, { recursive: true });
   for (const destination of [output, linkedLeaf, join(linked, "new.json"), join(root, "preview.json"),
-    join(root.toUpperCase(), "alias.json"), join(store, "records.json.lock"),
+    join(root.toUpperCase(), "alias.json"),
     ".\\report.json", "..\\report.json", join(cwd, "missing", "report.json")]) {
     const refusal = observe([candidate, ...common, "--output", destination, preview], 2, cwd);
     assert.equal(refusal.stdout, "");
@@ -156,8 +156,26 @@ function writeStore(path: string, records: unknown[]) {
   writeFileSync(join(path, "records.json"), JSON.stringify({ schemaVersion: 1, records }) + "\n");
 }
 
+function compareReservedJournal() {
+  const flag = windows ? "--windows-feedback-export-preview" : "--unix-feedback-export-preview";
+  const original = [process.execPath, join(source, "apps/cli/src/index.ts")];
+  for (const stage of ["missing-directory", "missing-leaf", "existing-journal"]) {
+    if (stage === "missing-leaf") mkdirSync(store, { recursive: true });
+    if (stage === "existing-journal") writeStore(store, []);
+    for (const leaf of ["records.json", "records.json.lock"]) {
+      const request = [...args, "--root", root, "--output", join(store, leaf)];
+      const bun = observe([...original, ...request], 1);
+      assert.equal(bun.stdout, "");
+      assert.match(bun.stderr, /refusing to write a report to the feedback journal/u);
+      assert.deepEqual(observe([candidate, ...request, flag], 1), bun);
+    }
+  }
+  rmSync(join(root, ".semctx"), { recursive: true });
+}
+
 try {
   mkdirSync(root);
+  compareReservedJournal();
   if (windows) {
     compareWindowsOutsideExport();
     console.log("Windows external feedback output matches Bun and preserves private local files under empty PATH");

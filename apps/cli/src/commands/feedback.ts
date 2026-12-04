@@ -1,5 +1,5 @@
-import { existsSync, readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { existsSync, lstatSync, readFileSync } from "node:fs";
+import { basename, dirname, resolve } from "node:path";
 import {
   exportFeedbackAggregate,
   listFeedback,
@@ -17,6 +17,7 @@ import {
   VerifyReportSchema,
   type VerifyReport,
 } from "@semantic-context/core";
+import { FEEDBACK_FILE_NAME, feedbackDir } from "@semantic-context/repository-store";
 import type { ParsedArgs } from "../args";
 import { flagString } from "../args";
 import { fail, heading, info, json, nowIso, success } from "../output";
@@ -173,6 +174,36 @@ function runRemove(root: string, args: ParsedArgs): number {
   return 0;
 }
 
+function assertOutsideFeedbackJournal(root: string, destination: string): void {
+  const name = basename(destination);
+  const windows = process.platform === "win32";
+  const leaf = (windows ? (name.split(":", 1)[0] ?? "").replace(/[ .]+$/u, "") : name).toUpperCase().toLowerCase();
+  if (leaf !== FEEDBACK_FILE_NAME && leaf !== `${FEEDBACK_FILE_NAME}.lock`) return;
+
+  const journalPath = feedbackDir(root);
+  const parentPath = dirname(destination);
+  const refuse = () => {
+    throw new SemctxError("IO_ERROR", "failed to write feedback export: refusing to write a report to the feedback journal");
+  };
+  if (windows ? journalPath.toLowerCase() === parentPath.toLowerCase() : journalPath === parentPath) refuse();
+  const journal = directoryEntry(journalPath);
+  const destinationParent = directoryEntry(parentPath);
+  if (journal === undefined || destinationParent === undefined) return;
+  if (!journal.isDirectory() || !destinationParent.isDirectory() || journal.ino === 0n || destinationParent.ino === 0n) {
+    throw new SemctxError("IO_ERROR", "failed to identify feedback export destination");
+  }
+  if (journal.dev === destinationParent.dev && journal.ino === destinationParent.ino) refuse();
+}
+
+function directoryEntry(path: string) {
+  try {
+    return lstatSync(path, { bigint: true });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
+  }
+}
+
 function runExport(root: string, args: ParsedArgs): number {
   const aggregate = exportFeedbackAggregate(root, nowIso);
   const outputPath = flagString(args, "output");
@@ -180,7 +211,9 @@ function runExport(root: string, args: ParsedArgs): number {
     throw new SemctxError("INVALID_TASK_INPUT", "--output requires a new local file path");
   }
   if (outputPath !== undefined) {
-    writeNewLocalReportFile(resolve(process.cwd(), outputPath), `${JSON.stringify(aggregate, null, 2)}\n`);
+    const destination = resolve(process.cwd(), outputPath);
+    writeNewLocalReportFile(destination, `${JSON.stringify(aggregate, null, 2)}\n`,
+      () => assertOutsideFeedbackJournal(root, destination));
   }
   json(aggregate);
   return 0;

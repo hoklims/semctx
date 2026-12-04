@@ -20,8 +20,9 @@ function assertNoLinkedAncestor(path: string): void {
 }
 
 /** Create a new report file; refuses an existing destination instead of overwriting it. */
-export function writeNewLocalReportFile(path: string, content: string): void {
+export function writeNewLocalReportFile(path: string, content: string, beforeCreate?: () => void): void {
   assertNoLinkedAncestor(path);
+  beforeCreate?.();
   try {
     writeFileSync(path, content, { encoding: "utf8", flag: "wx" });
   } catch (error) {

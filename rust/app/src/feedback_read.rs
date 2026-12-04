@@ -242,7 +242,13 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
         _ => return None,
     };
     #[cfg(all(unix, feature = "native-only"))]
-    let output = if export {
+    let reserved_output = export
+        && parsed.flag_string("output").is_some_and(|output| {
+            crate::report_output::absolute(Path::new(output))
+                .is_ok_and(|output| names_feedback_journal(&root, &output))
+        });
+    #[cfg(all(unix, feature = "native-only"))]
+    let output = if export && !reserved_output {
         parsed
             .flag_string("output")
             .map(|path| export::OutsideDestination::prepare(&root, path))
@@ -295,6 +301,9 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
     let (records, _raw, _anchor) = records;
     #[cfg(all(unix, feature = "native-only"))]
     if export {
+        if reserved_output {
+            return Some(reserved_feedback_output());
+        }
         if output.is_none() && parsed.flags().iter().any(|(name, _)| *name == "output") {
             return Some(Outcome::failure(
                 "[INVALID_TASK_INPUT] --output requires a new local file path",
@@ -413,6 +422,21 @@ fn windows_export(parsed: &semctx_cli_args::ParsedArgs<'_>) -> Option<Outcome> {
     }
     let root = Path::new(parsed.flag_string("root")?);
     let output = Path::new(parsed.flag_string("output")?);
+    if names_feedback_journal(root, output) {
+        return match read_windows_records(root, None) {
+            Ok(_) => Some(reserved_feedback_output()),
+            Err(StoreError::Corrupted(path)) => {
+                let path = path.to_str()?;
+                Some(Outcome::failure(
+                    format!(
+                        "[STORE_ERROR] feedback store is malformed at {path}; inspect or remove it manually before continuing"
+                    ),
+                    Some(json!({"path": path})),
+                ))
+            }
+            Err(_) => None,
+        };
+    }
     let capture = FeedbackExport::open(root, output).ok()?;
     let path = root.join(".semctx").join("feedback").join("records.json");
     let records = match decode_records(&capture.read(MAX_STORE_BYTES).ok()?, &path) {
@@ -489,6 +513,53 @@ fn decode_records(bytes: &[u8], path: &Path) -> Result<Vec<Value>, StoreError> {
         return Err(StoreError::Unsupported);
     }
     Ok(records)
+}
+
+#[cfg(all(
+    feature = "native-only",
+    any(unix, all(windows, target_arch = "x86_64"))
+))]
+fn names_feedback_journal(root: &Path, output: &Path) -> bool {
+    let journal = root.join(".semctx").join("feedback");
+    let Some(parent) = output.parent() else {
+        return false;
+    };
+    let Some(leaf) = output.file_name().and_then(|leaf| leaf.to_str()) else {
+        return false;
+    };
+    let folded = leaf.to_uppercase().to_lowercase();
+    #[cfg(unix)]
+    let leaf = folded.as_str();
+    #[cfg(windows)]
+    let leaf = folded
+        .split(':')
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches([' ', '.']);
+    if !matches!(leaf, "records.json" | "records.json.lock") {
+        return false;
+    }
+    #[cfg(unix)]
+    let named_journal = parent == journal;
+    #[cfg(windows)]
+    let named_journal = root.is_absolute()
+        && crate::readiness::ordinary_path(root)
+        && parent
+            .to_str()
+            .zip(journal.to_str())
+            .is_some_and(|(parent, journal)| parent.eq_ignore_ascii_case(journal));
+    named_journal
+}
+
+#[cfg(all(
+    feature = "native-only",
+    any(unix, all(windows, target_arch = "x86_64"))
+))]
+fn reserved_feedback_output() -> Outcome {
+    Outcome::failure(
+        "[IO_ERROR] failed to write feedback export: refusing to write a report to the feedback journal",
+        None,
+    )
 }
 
 fn parse_store(source: &str, path: &Path) -> Result<Value, StoreError> {
