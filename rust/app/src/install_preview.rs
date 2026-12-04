@@ -76,7 +76,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
         && !std::io::IsTerminal::is_terminal(&std::io::stdout());
     if parsed.positionals() != ["install"]
         || (!json_output && !claude_text)
-        || ((cfg!(windows) || !dry_run) && !skip_setup)
+        || (cfg!(windows) && !skip_setup)
         || !parsed.duplicate_flags().is_empty()
         || parsed
             .flags()

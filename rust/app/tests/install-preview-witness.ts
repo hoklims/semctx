@@ -125,6 +125,33 @@ try {
     assert.deepEqual(observe([candidate, ...args], cwd, path), original, label);
     assert.deepEqual(snapshot(scratch), snapshots, label);
   }
+  const setupRequest = [title, "--json"];
+  const sentinel = observe([process.execPath, "-p", 'Bun.which("codex")'], conflicted, presentPath);
+  assert.deepEqual(sentinel, { code: 0, stdout: join(present, "codex") + "\n", stderr: "" });
+  for (const [label, cwd, path, extra, status] of [
+    ["real-setup-auto", repository, gitOnly, [], "planned"],
+    ["real-setup-explicit-false", repository, gitOnly, ["--dry-run=false"], "planned"],
+    ["real-setup-all", repository, gitOnly, ["--host=all"], "planned"],
+    ["real-setup-nonrepository", nonRepository, emptyPath, [], "not-a-repository"],
+    ["real-setup-conflict-before-host-read", conflicted, presentPath, ["--host=all"], "failed"],
+    ["real-setup-invalid-omp", repository, gitOnly, ["--host=omp"], null],
+  ] as const) {
+    const args = [...setupRequest, ...extra];
+    const original = observe([...reference, ...args], cwd, path);
+    assert.equal(original.code, 1, label);
+    assert.equal(original.stderr, "", label);
+    const report = JSON.parse(original.stdout);
+    if (status === null) {
+      assert.equal(report.error.code, "INVALID_TASK_INPUT", label);
+    } else {
+      assert.equal(report.dryRun, false, label);
+      assert.equal(report.workspace.status, status, label);
+      assert(!report.next.includes("re-run without --dry-run to apply this plan"), label);
+    }
+    assert.deepEqual(snapshot(scratch), snapshots, label);
+    assert.deepEqual(observe([candidate, ...args], cwd, path), original, label);
+    assert.deepEqual(snapshot(scratch), snapshots, label);
+  }
   const ordinaryPresent = observe([...reference, ...request, "--skip-setup"], repository, presentPath);
   assert(ordinaryPresent.code === 0 || ordinaryPresent.code === 1);
   z.object({ hosts: z.object({ codex: z.object({
@@ -136,9 +163,8 @@ try {
   for (const [label, path, args] of [
     ["present-host", presentPath, [...request, "--skip-setup"]],
     ["arbitrary PATH alias", alias, request],
-    ["real-install-with-setup", gitOnly, [title, "--json"]],
+    ["real-install-with-setup-present-host", presentPath, setupRequest],
     ["real-install-present-host", presentPath, realRequest],
-    ["explicit false dry run", gitOnly, [title, "--dry-run=false", "--json"]],
   ] as const) {
     const refusal = observe([candidate, ...args], repository, path);
     assert.equal(refusal.code, 2, label);
@@ -146,7 +172,7 @@ try {
     assert.match(refusal.stderr, /outside native preview scope/u, label);
     assert.deepEqual(snapshot(scratch), snapshots, label);
   }
-  console.log(`Install dry-run and absent-host skip-setup parity passed on ${process.platform}/${process.arch}`);
+  console.log(`Install dry-run and absent-host apply parity passed on ${process.platform}/${process.arch}`);
 } finally {
   rmSync(scratch, { recursive: true, force: true });
 }
