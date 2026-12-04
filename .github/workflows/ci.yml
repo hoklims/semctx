@@ -1251,6 +1251,8 @@ jobs:
     needs: [native-product-preview, native-product-preview-linux, native-product-preview-windows-x64]
     runs-on: ubuntu-24.04
     timeout-minutes: 12
+    outputs:
+      sha256: ${{ steps.assemble.outputs.sha256 }}
     env:
       EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
     steps:
@@ -1273,6 +1275,7 @@ jobs:
           pattern: native-product-input-${{ github.run_attempt }}-*
           path: ${{ runner.temp }}/semctx-product-inputs/
       - name: Assemble and verify the private product tarball
+        id: assemble
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
@@ -1292,6 +1295,7 @@ jobs:
           digest=$(node -p 'require(process.argv[1]).archiveSha256' "$assembled/product-receipt.json")
           [[ "$digest" =~ ^[a-f0-9]{64}$ ]]
           printf '%s  %s\n' "$digest" "${packages[0]}" | sha256sum --check
+          printf 'sha256=%s\n' "$digest" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: native-product-monotar-${{ github.run_attempt }}
@@ -2158,9 +2162,10 @@ jobs:
           compression-level: 0
 
   native-embedded-preview-installed:
-    needs: [native-selector-lock, native-embedded-preview-archive]
+    needs: [native-selector-lock, native-embedded-preview-archive, native-product-preview-monotar]
+    if: ${{ always() && !cancelled() && needs.native-selector-lock.result == 'success' && needs.native-embedded-preview-archive.result == 'success' }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 10
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -2284,6 +2289,39 @@ jobs:
         with:
           name: native-public-metadata-evidence-${{ github.run_attempt }}-${{ matrix.platform }}
           path: ${{ runner.temp }}/semctx-native-rehearsal-evidence/
+          if-no-files-found: error
+          retention-days: 1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        if: success() && needs.native-product-preview-monotar.result == 'success' && contains(github.event.pull_request.labels.*.name, 'native-product-preview-smoke')
+        with:
+          name: native-product-monotar-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/semctx-product-monotar/
+      - name: Replay the exact product tarball through offline npm and the selected native payload
+        id: installed_product
+        if: success() && needs.native-product-preview-monotar.result == 'success' && contains(github.event.pull_request.labels.*.name, 'native-product-preview-smoke')
+        env:
+          SELECTOR_PLATFORM: ${{ matrix.platform }}
+          PRODUCT_SHA256: ${{ needs.native-product-preview-monotar.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          [[ "$PRODUCT_SHA256" =~ ^[a-f0-9]{64}$ ]]
+          set --
+          if [[ "$SELECTOR_PLATFORM" == win32-x64 ]]; then
+            npm_probe="$RUNNER_TEMP/semctx-embedded-npm"
+            npm_cli=$(npm --prefix "$npm_probe" run --silent npm-cli-path)
+            set -- "$npm_cli"
+          fi
+          archive="$RUNNER_TEMP/semctx-product-monotar"
+          evidence="$RUNNER_TEMP/semctx-native-product-replay"
+          mkdir "$evidence"
+          bun scripts/check-installed-embedded-native-cli-preview.ts --product-rehearsal \
+            "$archive" "$(git rev-parse --verify HEAD)" "$PRODUCT_SHA256" "$SELECTOR_PLATFORM" "$@" | tee "$evidence/installed.json"
+          cp "$archive/product-receipt.json" "$evidence/product-receipt.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: ${{ !cancelled() && steps.installed_product.outcome == 'success' }}
+        with:
+          name: native-product-replay-${{ github.run_attempt }}-${{ matrix.platform }}
+          path: ${{ runner.temp }}/semctx-native-product-replay/
           if-no-files-found: error
           retention-days: 1
 
