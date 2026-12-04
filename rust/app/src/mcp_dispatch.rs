@@ -923,6 +923,9 @@ fn bounded_report(
     cap: usize,
     cancellation: &Cancellation,
 ) -> io::Result<Value> {
+    let reconcile = operation == "preview_control_reconcile_diff";
+    let diagnostic = (reconcile && std::env::var_os("SEMCTX_MCP_RECONCILE_DIAGNOSTIC").is_some())
+        .then(Instant::now);
     let executable = std::env::current_exe()?;
     let mut command = Command::new(executable);
     command
@@ -930,7 +933,7 @@ fn bounded_report(
         .arg(root);
     let payload = request.to_string();
     let timeout = Duration::from_millis(budget);
-    let output = if operation == "preview_control_reconcile_diff" {
+    let output = if reconcile {
         if payload.len() > semctx_mcp_stdio::MAX_MESSAGE_BYTES {
             return Err(io::Error::from(io::ErrorKind::FileTooLarge));
         }
@@ -941,7 +944,7 @@ fn bounded_report(
             cap,
             payload.into_bytes(),
             || cancellation.is_cancelled(),
-        )?
+        )
     } else {
         command.arg(payload);
         semctx_git_observation::command_output_with_start_ack_cancellable(
@@ -949,12 +952,37 @@ fn bounded_report(
             timeout,
             cap,
             || cancellation.is_cancelled(),
-        )?
+        )
     };
+    if let (Some(started), Err(error)) = (diagnostic, &output) {
+        eprintln!(
+            "semctx MCP reconcile capture failed: kind={:?} elapsed_ms={} budget_ms={budget}",
+            error.kind(),
+            started.elapsed().as_millis()
+        );
+    }
+    let output = output?;
     if !output.status.success() || !output.stderr.is_empty() {
+        if let Some(started) = diagnostic {
+            eprintln!(
+                "semctx MCP reconcile worker failed: exit={:?} stderr_bytes={} elapsed_ms={}",
+                output.status.code(),
+                output.stderr.len(),
+                started.elapsed().as_millis()
+            );
+        }
         return Err(io::Error::other("native preflight failed"));
     }
-    Ok(serde_json::from_slice(&output.stdout)?)
+    let report = serde_json::from_slice::<Value>(&output.stdout);
+    if let Some(started) = diagnostic {
+        eprintln!(
+            "semctx MCP reconcile worker reply: json={} stdout_bytes={} elapsed_ms={}",
+            report.is_ok(),
+            output.stdout.len(),
+            started.elapsed().as_millis()
+        );
+    }
+    Ok(report?)
 }
 
 fn ordinary_result(report: Value) -> Value {

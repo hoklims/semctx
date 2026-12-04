@@ -86,17 +86,23 @@ try {
   ));
   delete environment.SEMCTX_ROOT;
   environment.PATH = gitOnly;
+  if (binary !== undefined) environment.SEMCTX_MCP_RECONCILE_DIAGNOSTIC = "1";
   if (scenario === "process-bound") environment.SEMCTX_ROOT = root;
 
   const nativeAlias = binary !== undefined && basename(binary) === (windows ? "semctx-mcp.exe" : "semctx-mcp");
   const client = new Client({ name: "reconcile-fixture", version: "0.1.0" },
     { versionNegotiation: { mode, probe: { timeoutMs: 10_000 } } });
+  const transport = new StdioClientTransport({
+    command: binary ?? process.execPath,
+    args: binary === undefined ? [join(import.meta.dir, "../src/index.ts")] : nativeAlias ? [] : ["--semctx-mcp-native-preview"],
+    cwd: root, stderr: "pipe", env: environment,
+  });
+  let diagnostics = "";
+  transport.stderr?.on("data", (chunk: Buffer) => {
+    diagnostics = (diagnostics + chunk.toString()).slice(-4096);
+  });
   try {
-    await client.connect(new StdioClientTransport({
-      command: binary ?? process.execPath,
-      args: binary === undefined ? [join(import.meta.dir, "../src/index.ts")] : nativeAlias ? [] : ["--semctx-mcp-native-preview"],
-      cwd: root, stderr: "pipe", env: environment,
-    }));
+    await client.connect(transport);
     if (scenario === "reconcile-catalogue") {
       console.log(JSON.stringify((await client.listTools()).tools.filter((tool: { name: string }) => tool.name === "semctx_control_reconcile_diff")));
     } else {
@@ -164,7 +170,13 @@ try {
         }
         assert.equal(readdirSync(first).length, 0);
       }
+      const started = performance.now();
       const result = await client.callTool({ name: reconcileTool, arguments: { repositoryRoot: requested, input } });
+      if (binary !== undefined && result.isError && JSON.stringify(result).includes("INTERNAL_ERROR")) {
+        const worker = diagnostics.split("\n").filter(line =>
+          /^semctx MCP reconcile (?:capture failed: kind=\w+ elapsed_ms=\d+ budget_ms=\d+|worker failed: exit=(?:Some\(-?\d+\)|None) stderr_bytes=\d+ elapsed_ms=\d+|worker reply: json=(?:true|false) stdout_bytes=\d+ elapsed_ms=\d+)$/u.test(line));
+        console.error(JSON.stringify({ reconcileReplyMs: Math.round(performance.now() - started), worker }));
+      }
       if (scenario?.startsWith("valid-")) {
         assert.match(JSON.stringify(result), binary === undefined ? /MISSING_PLANNED_EDIT/ : /UNSUPPORTED/);
         console.log(JSON.stringify({ validOutOfPreview: true }));
