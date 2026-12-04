@@ -220,6 +220,100 @@ pub(crate) fn publish_first_handoff(
     json: &str,
     markdown: &str,
 ) -> Result<(), PreflightError> {
+    publish_first_handoff_with(root, markdown, |scaffold| {
+        publish_absent(&scaffold.working, "handoff.json", json.as_bytes())
+            .map_err(PreflightError::Publication)
+    })
+}
+
+#[cfg(feature = "unix-mcp-legacy-handoff-proof")]
+pub(crate) fn publish_first_handoff_cutoff(
+    root: &Path,
+    json: &str,
+    markdown: &str,
+    cutoff: impl FnOnce(&mut dyn FnMut() -> io::Result<()>) -> io::Result<()>,
+) -> Result<(), PreflightError> {
+    use crate::context_artifacts::publish_absent_if_with_cutoff;
+    publish_first_handoff_with(root, markdown, |scaffold| {
+        if entry_type(&scaffold.working, "handoff.json")?.is_some()
+            || entry_type(&scaffold.working, "handoff.md")?.is_some()
+        {
+            return Err(PreflightError::Unsupported);
+        }
+        publish_absent_if_with_cutoff(
+            &scaffold.workspace,
+            &scaffold.working,
+            "handoff.json",
+            json.as_bytes(),
+            || {
+                if semctx_index_publication::observe_empty_model(root).is_err()
+                    || !scaffold.current(root)
+                {
+                    return Err(io::Error::other(
+                        "handoff inputs changed before first publication",
+                    ));
+                }
+                Ok(())
+            },
+            cutoff,
+        )
+        .map_err(PreflightError::Publication)
+    })
+}
+
+#[cfg(all(test, feature = "unix-mcp-legacy-handoff-proof"))]
+#[test]
+fn legacy_handoff_cutoff_applies_only_to_the_first_file() -> io::Result<()> {
+    use std::fs;
+    let temporary = tempfile::tempdir()?;
+    let root = temporary.path();
+    let workspace = root.join(".semctx");
+    let semantic = workspace.join("semantic");
+    let working = workspace.join("working");
+    fs::create_dir_all(semantic.join("changes"))?;
+    fs::create_dir(&working)?;
+    for item in [
+        "assumptions",
+        "decisions",
+        "evidence",
+        "goals",
+        "invariants",
+        "unknowns",
+    ] {
+        fs::write(semantic.join(format!("{item}.sem")), b"")?;
+    }
+    let publish = || {
+        publish_first_handoff_cutoff(root, "{}\n", "# handoff\n", |publish| {
+            assert!(!working.join("handoff.json").exists());
+            assert!(!working.join("handoff.md").exists());
+            publish()?;
+            assert_eq!(fs::read(working.join("handoff.json"))?, b"{}\n");
+            assert!(!working.join("handoff.md").exists());
+            Ok(())
+        })
+    };
+    let cancelled = publish_first_handoff_cutoff(root, "{}\n", "# handoff\n", |_| {
+        Err(io::Error::from(io::ErrorKind::Interrupted))
+    });
+    assert!(matches!(cancelled, Err(PreflightError::Publication(
+        crate::context_artifacts::AbsentPublicationError::Other(error)
+    )) if error.kind() == io::ErrorKind::Interrupted));
+    assert_eq!(fs::read_dir(&working)?.count(), 0);
+    assert_eq!(fs::read_dir(&workspace)?.count(), 2);
+
+    assert!(publish().is_ok());
+    assert_eq!(fs::read(working.join("handoff.json"))?, b"{}\n");
+    assert_eq!(fs::read(working.join("handoff.md"))?, b"# handoff\n");
+    assert_eq!(fs::read_dir(&workspace)?.count(), 2);
+    assert!(matches!(publish(), Err(PreflightError::Unsupported)));
+    Ok(())
+}
+
+fn publish_first_handoff_with(
+    root: &Path,
+    markdown: &str,
+    first: impl FnOnce(&Scaffold) -> Result<(), PreflightError>,
+) -> Result<(), PreflightError> {
     use PreflightError::{Publication, Unsupported};
     let anchor = open(root, DIRECTORY, Mode::empty()).map_err(|_| Unsupported)?;
     let scaffold = Scaffold::open_semantic(root, anchor)?;
@@ -227,7 +321,7 @@ pub(crate) fn publish_first_handoff(
     if !scaffold.current(root) {
         return Err(Unsupported);
     }
-    publish_absent(&scaffold.working, "handoff.json", json.as_bytes()).map_err(Publication)?;
+    first(&scaffold)?;
     if !scaffold.current(root) {
         return Err(Publication(
             io::Error::other("handoff directory moved after JSON publication").into(),

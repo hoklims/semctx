@@ -106,7 +106,7 @@ fn serve_stdio() -> io::Result<()> {
     ))?);
     #[cfg(all(unix, feature = "unix-mcp-change-update-proof"))]
     catalogue.push(serde_json::from_str(include_str!(
-        "mcp_dispatch/change_update_scratch_tool.json"
+        "mcp_dispatch/change_update_tool.json"
     ))?);
     #[cfg(all(unix, feature = "native-only", feature = "unix-mcp-change-close-proof"))]
     catalogue.push(serde_json::from_str(include_str!(
@@ -212,6 +212,19 @@ fn serve_stdio() -> io::Result<()> {
         catalogue.insert(
             before_plan,
             serde_json::from_str(control_authorize_deletion::TOOL)?,
+        );
+        catalogue
+    };
+    #[cfg(all(unix, feature = "unix-mcp-legacy-handoff-proof"))]
+    let catalogue = {
+        let mut catalogue = catalogue;
+        let before_resume = catalogue
+            .iter()
+            .position(|tool| tool["name"] == "semctx_resume")
+            .ok_or_else(|| io::Error::other("missing native legacy resume catalogue entry"))?;
+        catalogue.insert(
+            before_resume,
+            serde_json::from_str(include_str!("mcp_dispatch/legacy_handoff_tool.json"))?,
         );
         catalogue
     };
@@ -337,6 +350,8 @@ fn serve_stdio() -> io::Result<()> {
                     all(windows, feature = "windows-mcp-change-open-proof")
                 ))]
                 "semctx_change_open" => Tool::ChangeOpen,
+                #[cfg(all(unix, feature = "unix-mcp-legacy-handoff-proof"))]
+                "semctx_handoff" => Tool::LegacyHandoff,
                 "semctx_resume" => Tool::Resume,
                 "semctx_semantic_slice" => Tool::SemanticSlice,
                 "semctx_semantic_inspect" => Tool::SemanticInspect,
@@ -422,6 +437,8 @@ enum Tool {
         all(windows, feature = "windows-mcp-change-open-proof")
     ))]
     ChangeOpen,
+    #[cfg(all(unix, feature = "unix-mcp-legacy-handoff-proof"))]
+    LegacyHandoff,
     Resume,
     SemanticSlice,
     SemanticInspect,
@@ -444,6 +461,10 @@ fn call(
         all(windows, feature = "windows-mcp-change-open-proof")
     ))]
     if tool == Tool::ChangeOpen && !crate::change_open::valid_agent_shape(arguments) {
+        return invalid_arguments();
+    }
+    #[cfg(all(unix, feature = "unix-mcp-legacy-handoff-proof"))]
+    if tool == Tool::LegacyHandoff && arguments.get("note").is_some_and(|note| !note.is_string()) {
         return invalid_arguments();
     }
     #[cfg(all(unix, feature = "unix-mcp-change-update-proof"))]
@@ -664,6 +685,29 @@ fn call(
                 error_result("STORE_ERROR", "Repository state is unavailable")
             }
             #[cfg(windows)]
+            Err(PreflightError::Publication(_)) => internal_error(),
+        };
+    }
+    #[cfg(all(unix, feature = "unix-mcp-legacy-handoff-proof"))]
+    if tool == Tool::LegacyHandoff {
+        if Path::new(requested_root) != root
+            || !crate::readiness::ordinary_path(Path::new(requested_root))
+        {
+            return error_result("UNSUPPORTED", "Operation is unsupported");
+        }
+        use crate::change_open::PreflightError;
+        return match crate::semantic_handoff::capture_mcp(
+            root,
+            arguments["note"].as_str().unwrap_or_default(),
+            cancellation,
+        ) {
+            Ok(capsule) => ordinary_result(capsule),
+            Err(PreflightError::Unsupported) => {
+                error_result("UNSUPPORTED", "Operation is unsupported")
+            }
+            Err(PreflightError::Named { .. }) => {
+                error_result("CONFIG_INVALID", "Semctx configuration is invalid")
+            }
             Err(PreflightError::Publication(_)) => internal_error(),
         };
     }

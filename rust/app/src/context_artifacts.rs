@@ -66,6 +66,8 @@ pub(crate) use platform::replace_if_with_cutoff;
 pub(crate) use platform::publish_absent;
 #[cfg(all(unix, feature = "native-only"))]
 pub(crate) use platform::publish_absent_if;
+#[cfg(all(unix, feature = "unix-mcp-legacy-handoff-proof"))]
+pub(crate) use platform::publish_absent_if_with_cutoff;
 
 #[cfg(all(unix, feature = "native-only"))]
 pub(crate) enum AbsentPublicationError {
@@ -348,10 +350,29 @@ mod platform {
         bytes: &[u8],
         before_publish: impl FnOnce() -> io::Result<()>,
     ) -> Result<(), AbsentPublicationError> {
+        publish_absent_if_with_cutoff(
+            directory,
+            directory,
+            filename,
+            bytes,
+            before_publish,
+            |publish| publish(),
+        )
+    }
+
+    #[cfg(feature = "native-only")]
+    pub(crate) fn publish_absent_if_with_cutoff(
+        staging_directory: &OwnedFd,
+        directory: &OwnedFd,
+        filename: &str,
+        bytes: &[u8],
+        before_publish: impl FnOnce() -> io::Result<()>,
+        cutoff: impl FnOnce(&mut dyn FnMut() -> io::Result<()>) -> io::Result<()>,
+    ) -> Result<(), AbsentPublicationError> {
         let nonce = getrandom::u64().map_err(io::Error::other)?;
         let temporary = format!(".semctx-change-{nonce:016x}.tmp");
         let descriptor = openat(
-            directory,
+            staging_directory,
             temporary.as_str(),
             OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
             Mode::from_bits_truncate(0o644),
@@ -359,8 +380,12 @@ mod platform {
         .map_err(io::Error::from)?;
         let file_id = fstat(&descriptor).map_err(io::Error::from)?;
         let owns_temporary = || {
-            statat(directory, temporary.as_str(), AtFlags::SYMLINK_NOFOLLOW)
-                .is_ok_and(|entry| entry.st_dev == file_id.st_dev && entry.st_ino == file_id.st_ino)
+            statat(
+                staging_directory,
+                temporary.as_str(),
+                AtFlags::SYMLINK_NOFOLLOW,
+            )
+            .is_ok_and(|entry| entry.st_dev == file_id.st_dev && entry.st_ino == file_id.st_ino)
         };
         let result = (|| {
             let mut file = File::from(descriptor);
@@ -370,18 +395,20 @@ mod platform {
                 return Err(io::Error::other("authored change staging entry changed").into());
             }
             before_publish()?;
-            linkat(
-                directory,
-                temporary.as_str(),
-                directory,
-                filename,
-                AtFlags::empty(),
-            )
-            .map_err(io::Error::from)?;
+            cutoff(&mut || {
+                linkat(
+                    staging_directory,
+                    temporary.as_str(),
+                    directory,
+                    filename,
+                    AtFlags::empty(),
+                )
+                .map_err(io::Error::from)
+            })?;
             Ok(())
         })();
         if owns_temporary() {
-            let _ = unlinkat(directory, temporary.as_str(), AtFlags::empty());
+            let _ = unlinkat(staging_directory, temporary.as_str(), AtFlags::empty());
         }
         result
     }

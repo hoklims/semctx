@@ -1,6 +1,6 @@
 use std::ffi::OsString;
 
-use serde_json::json;
+use serde_json::{Value, json};
 
 #[cfg(unix)]
 use crate::change_open::{PreflightError, publish_first_handoff};
@@ -37,23 +37,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
         _ => return None,
     };
     let root = std::env::current_dir().ok()?;
-    let now = time::OffsetDateTime::now_utc()
-        .format(ISO_MILLISECONDS)
-        .ok()?;
-    let mut capsule = json!({
-        "version": 1,
-        "createdAt": now,
-        "touchedInvariants": [],
-        "proofsObtained": [],
-        "pendingProofs": [],
-        "activeAssumptions": [],
-        "exploredLinks": [],
-        "openUnknowns": [],
-        "nextValidations": [],
-    });
-    if !note.is_empty() {
-        capsule["note"] = json!(note);
-    }
+    let capsule = capsule(note)?;
     let json = serde_json::to_string_pretty(&capsule).ok()?;
     let markdown = render(&capsule)?;
     let color = color_enabled();
@@ -88,4 +72,48 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
         }
     }
     Some(0)
+}
+
+fn capsule(note: &str) -> Option<Value> {
+    let now = time::OffsetDateTime::now_utc()
+        .format(ISO_MILLISECONDS)
+        .ok()?;
+    let mut capsule = json!({
+        "version": 1,
+        "createdAt": now,
+        "touchedInvariants": [],
+        "proofsObtained": [],
+        "pendingProofs": [],
+        "activeAssumptions": [],
+        "exploredLinks": [],
+        "openUnknowns": [],
+        "nextValidations": [],
+    });
+    if !note.is_empty() {
+        capsule["note"] = json!(note);
+    }
+    Some(capsule)
+}
+
+#[cfg(all(unix, feature = "unix-mcp-legacy-handoff-proof"))]
+pub(crate) fn capture_mcp(
+    root: &std::path::Path,
+    note: &str,
+    cancellation: &semctx_mcp_stdio::Cancellation,
+) -> Result<Value, PreflightError> {
+    use std::io;
+    let capsule = capsule(note).ok_or(PreflightError::Unsupported)?;
+    let json = serde_json::to_string_pretty(&capsule).map_err(|_| PreflightError::Unsupported)?;
+    let markdown = render(&capsule).ok_or(PreflightError::Unsupported)?;
+    crate::change_open::publish_first_handoff_cutoff(
+        root,
+        &format!("{json}\n"),
+        &markdown,
+        |publish| {
+            cancellation
+                .publish_if_active(publish)
+                .unwrap_or_else(|| Err(io::Error::from(io::ErrorKind::Interrupted)))
+        },
+    )?;
+    Ok(capsule)
 }
