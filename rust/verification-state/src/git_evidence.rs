@@ -256,7 +256,7 @@ fn capture_diffs(root: &Path, head: &str, expectation: ExpectedWorktree) -> io::
     let diff = |args: &[&str]| {
         if !matches!(
             expectation,
-            ExpectedWorktree::Clean | ExpectedWorktree::Unstaged
+            ExpectedWorktree::Clean | ExpectedWorktree::Unstaged | ExpectedWorktree::Either
         ) {
             return git(root, args);
         }
@@ -289,7 +289,7 @@ fn capture_diffs(root: &Path, head: &str, expectation: ExpectedWorktree) -> io::
     ])?;
     let unstaged_paths = if matches!(
         expectation,
-        ExpectedWorktree::Unstaged | ExpectedWorktree::Staged
+        ExpectedWorktree::Unstaged | ExpectedWorktree::Staged | ExpectedWorktree::Either
     ) {
         let stats = git(
             root,

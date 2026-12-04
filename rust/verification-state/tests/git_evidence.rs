@@ -87,6 +87,14 @@ fn captures_clean_evidence_without_refreshing_the_git_index() {
     let before = fs::read(&path).unwrap();
 
     assert_eq!(capture_clean_git_state(root).unwrap(), expected);
+    assert!(
+        fs::read(&path).unwrap() == before,
+        "Git index bytes changed"
+    );
+    assert_eq!(
+        capture_recordable_git_observation(root).unwrap(),
+        (expected, Vec::new())
+    );
     assert!(fs::read(path).unwrap() == before, "Git index bytes changed");
 }
 
