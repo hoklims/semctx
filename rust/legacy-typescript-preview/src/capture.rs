@@ -16,6 +16,8 @@ pub use mixed_v2::RetainedTypeScriptPythonV2;
 mod windows;
 #[cfg(all(windows, feature = "windows-observation-witness"))]
 pub use windows::WindowsStatusRoot;
+#[cfg(all(windows, feature = "windows-pinned-package-observation-witness"))]
+pub(crate) use windows::pinned_package::PinnedPackage;
 #[cfg(windows)]
 use windows::{Directory, open_root};
 
@@ -479,11 +481,12 @@ fn check_inputs(
     config: &str,
 ) -> Result<bool, Box<dyn std::error::Error>> {
     check_config(config)?;
-    check_repository_inputs(files)
+    check_repository_inputs(files, cfg!(unix))
 }
 
 fn check_repository_inputs(
     files: &BTreeMap<String, CapturedFile>,
+    allow_closed_npm: bool,
 ) -> Result<bool, Box<dyn std::error::Error>> {
     if let Some(attributes) = files.get(".gitattributes") {
         require(
@@ -509,7 +512,7 @@ fn check_repository_inputs(
             && object.get("scripts") == Some(&json!({"build": "tsc"}))
             && object.get("devDependencies") == Some(&json!({"typescript": "^5.3.3"}))
             && !files.keys().any(|path| path.starts_with("dist/"));
-        let closed_output = cfg!(unix)
+        let closed_output = allow_closed_npm
             .then(|| closed_npm_build_output(object, files))
             .flatten();
         let closed_npm_build = closed_output.is_some();
@@ -524,8 +527,8 @@ fn check_repository_inputs(
                 "type" if !closed_npm_build => {
                     matches!(value.as_str(), Some("module" | "commonjs"))
                 }
-                "description" | "license" if cfg!(unix) => value.is_string(),
-                "keywords" if cfg!(unix) => value
+                "description" | "license" if allow_closed_npm => value.is_string(),
+                "keywords" if allow_closed_npm => value
                     .as_array()
                     .is_some_and(|keywords| keywords.iter().all(Value::is_string)),
                 "main" | "scripts" | "devDependencies" => inert_build_manifest,
@@ -740,6 +743,8 @@ fn local_source_fence(capture: &Capture<'_>, config: &str) -> LocalSourceFence {
 #[derive(Clone, Copy)]
 pub(crate) enum CaptureVersion {
     Clean,
+    #[cfg(all(windows, feature = "windows-pinned-package-observation-witness"))]
+    WindowsPinnedPackage,
     #[cfg(unix)]
     CleanOneMigration,
     #[cfg(all(unix, feature = "typescript-python-observation-witness"))]
@@ -840,6 +845,21 @@ pub fn observe(
         captured_at,
         sdk_json,
         CaptureVersion::Clean,
+        |_, _| (),
+    )
+}
+
+#[cfg(all(windows, feature = "windows-pinned-package-observation-witness"))]
+pub(crate) fn observe_pinned_package(
+    package: &PinnedPackage,
+    captured_at: &str,
+    sdk_json: &[u8],
+) -> Result<Value, Box<dyn std::error::Error>> {
+    observe_inputs(
+        package.root(),
+        captured_at,
+        sdk_json,
+        CaptureVersion::WindowsPinnedPackage,
         |_, _| (),
     )
 }
@@ -945,11 +965,21 @@ fn observe_inputs_guarded(
     let admit_python = matches!(version, CaptureVersion::CleanTypeScriptPythonV2);
     #[cfg(not(all(unix, feature = "typescript-python-observation-witness")))]
     let admit_python = false;
+    #[cfg(all(windows, feature = "windows-pinned-package-observation-witness"))]
+    let pinned_package = matches!(version, CaptureVersion::WindowsPinnedPackage);
+    #[cfg(not(all(windows, feature = "windows-pinned-package-observation-witness")))]
+    let pinned_package = false;
+    #[cfg(all(windows, feature = "windows-pinned-package-observation-witness"))]
+    if pinned_package {
+        windows::pinned_package::require_git_inventory(&head, &tracked)?;
+    }
     require(
         (!admit_migration || tracked.keys().filter(|path| path.ends_with(".sql")).count() == 1)
             && (!admit_python || tracked.keys().filter(|path| path.ends_with(".py")).count() == 1)
             && tracked.keys().all(|path| {
                 permits_input(path)
+                    || (pinned_package
+                        && matches!(path.as_str(), ".npmignore" | "LICENSE" | "README.md"))
                     || (admit_migration && path.ends_with(".sql"))
                     || (admit_python && path.ends_with(".py"))
             })
@@ -996,6 +1026,10 @@ fn observe_inputs_guarded(
         }
         match version {
             CaptureVersion::Clean => {
+                return Err(format!("worktree bytes differ from Git blob: {path}").into());
+            }
+            #[cfg(all(windows, feature = "windows-pinned-package-observation-witness"))]
+            CaptureVersion::WindowsPinnedPackage => {
                 return Err(format!("worktree bytes differ from Git blob: {path}").into());
             }
             #[cfg(unix)]
@@ -1064,7 +1098,14 @@ fn observe_inputs_guarded(
         }
     }
     let inert_build_manifest = if admit_python {
-        check_repository_inputs(&capture.files)?
+        check_repository_inputs(&capture.files, cfg!(unix))?
+    } else if pinned_package {
+        check_config(&config)?;
+        require(
+            check_repository_inputs(&capture.files, true)?,
+            "pinned TypeScript package must have an inert build manifest",
+        )?;
+        true
     } else {
         check_inputs(&capture.files, &config)?
     };
@@ -1084,8 +1125,10 @@ fn observe_inputs_guarded(
     for (path, content) in capture.files {
         let absolute = coordinate(&path);
         inventory.push(absolute.clone());
+        let inventory_auxiliary = unix_inventory_only(&path)
+            || (pinned_package && matches!(path.as_str(), ".npmignore" | "LICENSE"));
         match content {
-            CapturedFile::Text(content) if !unix_inventory_only(&path) => {
+            CapturedFile::Text(content) if !inventory_auxiliary => {
                 if path.ends_with(".ts") {
                     files.push(json!({"absPath":absolute, "relPath":path, "content":content}));
                 } else {

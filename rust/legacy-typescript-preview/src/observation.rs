@@ -171,6 +171,42 @@ pub enum Request<'a> {
     CapturedEvaluation,
 }
 
+#[cfg(all(windows, feature = "windows-pinned-package-observation-witness"))]
+#[doc(hidden)]
+pub enum PinnedPackageObservation {
+    Rows,
+    CompilerSystem,
+}
+
+#[cfg(all(windows, feature = "windows-pinned-package-observation-witness"))]
+#[doc(hidden)]
+pub fn observe_pinned_windows_package(
+    root: &Path,
+    timestamp: &str,
+    mode: PinnedPackageObservation,
+) -> Result<Observation, Box<dyn std::error::Error>> {
+    let package = capture::PinnedPackage::open(root)?;
+    let sdk = include_bytes!(concat!(env!("OUT_DIR"), "/sdk.json"));
+    let observation = observe_input(
+        capture::observe_pinned_package(&package, timestamp, sdk)?,
+        ObservationMode {
+            system_witness: matches!(mode, PinnedPackageObservation::CompilerSystem),
+            captured_evaluation: false,
+            publication_rows: matches!(mode, PinnedPackageObservation::Rows),
+            publication_root_adr: false,
+            publication_direct_type_claims: true,
+            mixed_v2: false,
+        },
+    )?;
+    let after = serde_json::to_string(&capture::observe_pinned_package(&package, timestamp, sdk)?)?;
+    let after_digest: [u8; 32] = Sha256::digest(after.as_bytes()).into();
+    if after_digest != observation.source_digest {
+        return Err("pinned TypeScript package changed during observation".into());
+    }
+    package.revalidate()?;
+    Ok(observation)
+}
+
 pub struct Observation {
     pub json: String,
     pub trace: String,

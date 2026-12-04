@@ -1289,6 +1289,25 @@ jobs:
           installed="$consumer/node_modules/semctx-private-legacy-typescript-record/semctx.exe"
           cmp "$installed" "$preview/semctx.exe"
           bun rust/legacy-typescript-preview/tests/windows-pinned-first-record-witness.mjs "$installed" "$fixture" --ordinary "$explicit"
+      - name: Observe the pinned TypeScript package without publication on Windows x64
+        if: ${{ !cancelled() && matrix.preview == 'legacy-typescript' }}
+        run: |
+          set -euo pipefail
+          test "$RUNNER_OS/$RUNNER_ARCH" = Windows/X64
+          fixture="$RUNNER_TEMP/semctx-windows-pinned-sort-array-objects"
+          input="$RUNNER_TEMP/semctx-windows-typescript-observation-input"
+          witness_target="$RUNNER_TEMP/semctx-windows-typescript-observation-target"
+          head=03eb2100fc59b8f6e57c7e8f205a19a0634a3708
+          tree=0d6294653ea793f5d1e047f56ed0e62ded0e80a5
+          git -c maintenance.auto=false init --quiet --template= "$fixture"
+          GIT_ALLOW_PROTOCOL=https git -C "$fixture" -c maintenance.auto=false -c transfer.fsckObjects=true fetch --no-tags https://github.com/SanichKotikov/sort-array-objects.git "$head"
+          git -C "$fixture" -c maintenance.auto=false -c core.autocrlf=false checkout --quiet --detach FETCH_HEAD
+          test "$(git -C "$fixture" rev-parse HEAD)" = "$head"
+          test "$(git -C "$fixture" rev-parse 'HEAD^{tree}')" = "$tree"
+          test "$(git -C "$fixture" rev-parse --is-shallow-repository)" = false
+          export SEMCTX_LEGACY_TS_BUILD_INPUT="$(cygpath -aw "$input")"
+          cargo build --locked --offline --release --manifest-path rust/legacy-typescript-preview/Cargo.toml --features windows-pinned-package-observation-witness --target x86_64-pc-windows-msvc --target-dir "$witness_target" --example windows-pinned-package-observation
+          bun rust/legacy-typescript-preview/tests/windows-pinned-package-observation.mjs "$witness_target/x86_64-pc-windows-msvc/release/examples/windows-pinned-package-observation.exe" "$fixture" "$input/typescript.js"
       - name: Observe the resolved TypeScript corpus with private native V8
         id: v8_windows_observer
         if: matrix.preview == 'legacy-typescript'

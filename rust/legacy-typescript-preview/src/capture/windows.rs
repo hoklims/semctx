@@ -1,3 +1,6 @@
+#[cfg(feature = "windows-pinned-package-observation-witness")]
+pub(super) mod pinned_package;
+
 use super::Entry;
 use std::fs::{File, Metadata, OpenOptions, symlink_metadata};
 use std::io;
