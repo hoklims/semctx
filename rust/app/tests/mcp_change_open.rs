@@ -85,8 +85,8 @@ fn malformed_change_open_does_not_bind_the_first_repository() {
     let mut oracle = McpProcess::start(&mut bun, &roots);
     oracle.initialize();
     assert_eq!(
-        server.change_open_descriptor(),
-        oracle.change_open_descriptor()
+        server.descriptor("semctx_change_open"),
+        oracle.descriptor("semctx_change_open")
     );
     oracle.finish();
 
@@ -111,6 +111,76 @@ fn malformed_change_open_does_not_bind_the_first_repository() {
         fs::read(workspace.join("working/active-change.sem")).unwrap()
     );
     server.finish();
+}
+
+#[cfg(feature = "unix-mcp-legacy-handoff-proof")]
+#[test]
+fn legacy_handoff_matches_bun_after_a_cancelled_request() {
+    let temporary = tempfile::tempdir().unwrap();
+    let roots = temporary.path().canonicalize().unwrap();
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut outcomes = Vec::new();
+    for (name, mut command) in [
+        ("bun", {
+            let mut command = Command::new("bun");
+            command.arg(source.join("packages/mcp-server/src/index.ts"));
+            command
+        }),
+        ("native", {
+            let mut command = Command::new(env!("CARGO_BIN_EXE_semctx"));
+            command.arg("--semctx-mcp-native-preview");
+            command
+        }),
+    ] {
+        let root = roots.join(name);
+        fs::create_dir(&root).unwrap();
+        let init = Command::new("bun")
+            .arg(source.join("apps/cli/src/index.ts"))
+            .args(["semantic", "init"])
+            .current_dir(&root)
+            .output()
+            .unwrap();
+        assert!(init.status.success(), "{init:?}");
+        let working = root.join(".semctx/working");
+        let mut server = McpProcess::start(&mut command, &root);
+        server.initialize();
+        let descriptor = server.descriptor("semctx_handoff");
+        let call = |id| {
+            json!({
+                "jsonrpc":"2.0","id":id,"method":"tools/call",
+                "params":{"name":"semctx_handoff","arguments":{
+                    "repositoryRoot":root,"note":"Café\nfollow-up"
+                }}
+            })
+        };
+        let cancel = json!({
+            "jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":5}
+        });
+        let input = server.child.stdin.as_mut().unwrap();
+        input
+            .write_all(format!("{}\n{cancel}\n", call(5)).as_bytes())
+            .unwrap();
+        input.flush().unwrap();
+        assert_eq!(server.descriptor("semctx_handoff"), descriptor);
+        assert_eq!(fs::read_dir(&working).unwrap().count(), 0);
+        let reply = server.request(call(6));
+        assert_eq!(reply["id"], 6);
+        assert_ne!(reply["result"]["isError"], true, "{reply}");
+        server.finish();
+
+        assert_eq!(fs::read_dir(&working).unwrap().count(), 2);
+        let capsule = fs::read_to_string(working.join("handoff.json")).unwrap();
+        let receipt: Value = serde_json::from_str(&capsule).unwrap();
+        let created_at = receipt["createdAt"].as_str().unwrap();
+        let markdown = fs::read_to_string(working.join("handoff.md")).unwrap();
+        outcomes.push((
+            descriptor,
+            reply.to_string().replace(created_at, "<createdAt>"),
+            capsule.replace(created_at, "<createdAt>"),
+            markdown.replace(created_at, "<createdAt>"),
+        ));
+    }
+    assert_eq!(outcomes[0], outcomes[1]);
 }
 
 const SERVER_TIMEOUT: Duration = Duration::from_secs(10);
@@ -171,15 +241,15 @@ impl McpProcess {
             .expect("bounded MCP reply")
     }
 
-    fn change_open_descriptor(&mut self) -> Value {
+    fn descriptor(&mut self, name: &str) -> Value {
         let result = self.request(json!({"jsonrpc":"2.0","id":4,"method":"tools/list"}));
         assert_eq!(result["id"], 4);
         let mut tools = result["result"]["tools"]
             .as_array()
             .unwrap()
             .iter()
-            .filter(|tool| tool["name"] == "semctx_change_open");
-        let entry = tools.next().expect("change open descriptor");
+            .filter(|tool| tool["name"] == name);
+        let entry = tools.next().expect("MCP tool descriptor");
         assert!(tools.next().is_none());
         entry.clone()
     }
