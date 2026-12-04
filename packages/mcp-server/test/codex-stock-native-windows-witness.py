@@ -1,5 +1,6 @@
 import argparse
 from contextlib import contextmanager
+from datetime import datetime, timezone
 from importlib import import_module
 import json
 import os
@@ -158,7 +159,7 @@ def observe(args, closed_proxy):
         )
         return {"id": 3, "method": "thread/start", "params": {"cwd": str(project), "ephemeral": True}}
 
-    def check_direct_launcher():
+    def run_direct_launcher(runtime):
         client = {"name": "cached-launcher-preflight", "version": "1"}
         requests = [
             {"jsonrpc": "2.0", "id": 1, "method": "initialize",
@@ -166,11 +167,13 @@ def observe(args, closed_proxy):
             {"jsonrpc": "2.0", "method": "notifications/initialized"},
             {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
         ]
-        run_result = subprocess.run(
-            [node, "./dist/semctx-native-mcp.mjs"], cwd=cache, env=environment,
+        return subprocess.run(
+            [runtime, "./dist/semctx-native-mcp.mjs"], cwd=cache, env=environment,
             input="".join(json.dumps(message) + "\n" for message in requests).encode(),
             capture_output=True, timeout=20,
         )
+
+    def check_direct_launcher(run_result):
         assert run_result.returncode == 0 and not run_result.stderr, (
             "cached Node launcher did not initialize and exit cleanly at EOF",
             run_result.returncode, run_result.stdout[:4096], run_result.stderr[:4096],
@@ -180,9 +183,79 @@ def observe(args, closed_proxy):
         assert inventory["id"] == 2 and len(inventory["result"]["tools"]) == 26, inventory
         print("Exact cached Node launcher direct stdio initialization and EOF exit succeeded", file=sys.stderr)
 
+    def compare_node_versions(candidate):
+        pins = [
+            (node, "v22.12.0", "1.49.1", "b3b117a08ee61efee09e6fd523ab33c0c018da1b570bde08e4fd914dc1170ed6"),
+            (candidate, "v22.23.5", "1.51.0", "247e9693d316da9857e44990e5e11709f596f18112251b8026ec6eed80bdf38a"),
+        ]
+        for runtime, version, _, digest in pins:
+            assert runtime.name.lower() == "node.exe" and witness.digest(runtime) == digest
+            assert run(runtime, "--version", cwd=cache) == version
+        measured_paths = [selected, *(cache / "dist" / file for file in (
+            "semctx-native-mcp.mjs", "launch.mjs", "native-measure.mjs", "native-payloads.json"))]
+        assert not (plugin / chosen).exists()
+        before = [witness.digest(path) for path in measured_paths]
+        assert before[0] == ids[chosen]
+        assert before[1:] == [witness.digest(plugin / path.relative_to(cache)) for path in measured_paths[1:]]
+        program = """
+const fs = require('node:fs');
+const path = process.argv[1];
+const byName = fs.lstatSync(path, {bigint: true});
+const fd = fs.openSync(path, 'r');
+try {
+  const byHandle = fs.fstatSync(fd, {bigint: true});
+  const after = fs.lstatSync(path, {bigint: true});
+  console.log(JSON.stringify({
+    node: process.version, uv: process.versions.uv,
+    ordinaryFiles: byName.isFile() && byHandle.isFile() && after.isFile(),
+    inodeMatches: byName.ino === byHandle.ino,
+    deviceMatches: byName.dev === byHandle.dev,
+    low32Matches: BigInt.asUintN(32, byName.dev) === BigInt.asUintN(32, byHandle.dev),
+    pathDeviceZero: byName.dev === 0n, handleDeviceZero: byHandle.dev === 0n,
+    sizesMatch: byName.size === byHandle.size,
+    laterPathIdentityMatches: byName.ino === after.ino && byName.dev === after.dev && byName.size === after.size,
+  }));
+} finally {
+  fs.closeSync(fd);
+}
+"""
+        observations = []
+        original = None
+        for runtime, version, uv, node_sha256 in pins:
+            stat = json.loads(run(runtime, "-e", program, str(selected), cwd=cache))
+            assert stat["node"] == version and stat["uv"] == uv
+            result = run_direct_launcher(runtime)
+            if runtime == node:
+                original = result
+            replies = result.stdout.splitlines()
+            inventory = None
+            if result.returncode == 0 and not result.stderr and len(replies) == 2:
+                response, listed = map(json.loads, replies)
+                assert response["id"] == 1 and response["result"]["serverInfo"]["name"] == "semctx"
+                assert listed["id"] == 2
+                inventory = len(listed["result"]["tools"])
+            observations.append({
+                **stat, "nodeSha256": node_sha256, "wrapperExit": result.returncode, "wrapperResponseLines": len(replies),
+                "wrapperToolCount": inventory,
+                "wrapperHasStderr": bool(result.stderr),
+                "wrapperRejectedHandleIdentity": b"opened handle identity differs" in result.stderr,
+            })
+        assert [witness.digest(path) for path in measured_paths] == before
+        assert original is not None
+        (work / "node-stat-pair.json").write_text(json.dumps({
+            "observedAtUtc": datetime.now(timezone.utc).isoformat(),
+            "sourceHead": receipt["payloadHead"], "payloadSha256": before[0], "wrapperSha256": before[1],
+            "observations": observations,
+        }, indent=2) + "\n", encoding="utf-8")
+        return original
+
     command = [str(host), "app-server", "--stdio"]
     with absent(plugin / chosen):
-        check_direct_launcher()
+        if args.diagnostic_node:
+            original = compare_node_versions(args.diagnostic_node.resolve(strict=True))
+        else:
+            original = run_direct_launcher(node)
+        check_direct_launcher(original)
         active = witness.rpc(command, project, environment, [
             *initialize, require_inventory,
             status_request(4, project), status_request(5, other),
@@ -210,6 +283,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     for name in ("codex", "node", "git", "marketplace", "archive-receipt", "out"):
         parser.add_argument("--" + name, type=Path, required=True)
+    parser.add_argument("--diagnostic-node", type=Path)
     args = parser.parse_args()
     with socket.socket() as proxy:
         proxy.bind(("127.0.0.1", 0))
