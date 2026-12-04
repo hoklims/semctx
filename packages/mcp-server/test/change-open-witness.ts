@@ -5,7 +5,9 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, sep } from "node:path";
 
 const [era, scenario, profile] = process.argv.slice(2);
-const windowsProof = profile === "windows-proof";
+const windowsProduct = profile === "windows-product";
+const windowsProof = profile === "windows-proof" || windowsProduct;
+if (windowsProduct) assert.equal(process.platform, "win32");
 assert.ok(profile === undefined || profile === "continuation" || profile === "product" || windowsProof);
 assert.ok(era === "legacy" || era === "modern");
 assert.ok(["active", "draft", "invalid", "cancelled", "after"].includes(scenario ?? ""));
@@ -116,7 +118,8 @@ try {
     const tools = listed?.result?.tools;
     const descriptors = tools?.filter(tool => tool.name === name);
     assert.equal(descriptors?.length, 1);
-    if (binary !== undefined) assert.equal(tools?.length, profile === "product" ? 35 : profile === "continuation" ? 30 : 27);
+    const expectedTools = windowsProduct ? 31 : profile === "product" ? 35 : profile === "continuation" ? 30 : 27;
+    if (binary !== undefined) assert.equal(tools?.length, expectedTools);
     let response: Awaited<ReturnType<typeof next>>;
     if (scenario !== "cancelled") {
       await send(call);

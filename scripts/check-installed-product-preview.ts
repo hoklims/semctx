@@ -86,7 +86,7 @@ function compareWindowsProductMcp(): void {
     { witness: "control-resume-v2-witness.ts", prefix: "SEMCTX_CONTROL_RESUME_V2",
       scenarios: ["current"], args: [] },
     { witness: "change-open-witness.ts", prefix: "SEMCTX_CHANGE_OPEN",
-      scenarios: ["active", "draft", "invalid", "cancelled", "after"], args: ["windows-proof"] },
+      scenarios: ["active", "draft", "invalid", "cancelled", "after"], args: ["windows-product"] },
   ];
   try {
     for (const { witness, prefix, scenarios, args } of cases) {
