@@ -8,8 +8,13 @@ use super::{
     canonical_control_result, error_result, input_within_public_budget, internal_error,
     invalid_arguments, root_error,
 };
+#[cfg(unix)]
 use crate::anchored_local_read::open_nofollow_directory_chain;
-use crate::semantic_slice::resume_v2::{capture_if, valid_capture_request_shape};
+#[cfg(unix)]
+use crate::semantic_slice::resume_v2::capture_if;
+use crate::semantic_slice::resume_v2::valid_capture_request_shape;
+#[cfg(windows)]
+use crate::semantic_slice::resume_v2::windows_capture;
 
 pub(super) fn call(
     resolver: &mut RepositoryRootResolver,
@@ -36,13 +41,16 @@ pub(super) fn call(
         Ok(root) => root,
         Err(error) => return root_error(error),
     };
-    if let Ok(anchor) = open_nofollow_directory_chain(root) {
-        match capture_if(root, &anchor, request, Some(cancellation)) {
-            Some(Ok(report)) => return canonical_control_result(report),
-            Some(Err(_)) => return internal_error(),
-            None if cancellation.is_cancelled() => return Value::Null,
-            None => {}
-        }
+    #[cfg(unix)]
+    let report = open_nofollow_directory_chain(root)
+        .ok()
+        .and_then(|anchor| capture_if(root, &anchor, request, Some(cancellation)));
+    #[cfg(windows)]
+    let report = windows_capture::capture(root, request, cancellation);
+    match report {
+        Some(Ok(report)) => canonical_control_result(report),
+        Some(Err(_)) => internal_error(),
+        None if cancellation.is_cancelled() => Value::Null,
+        None => error_result("UNSUPPORTED", "Operation is unsupported"),
     }
-    error_result("UNSUPPORTED", "Operation is unsupported")
 }

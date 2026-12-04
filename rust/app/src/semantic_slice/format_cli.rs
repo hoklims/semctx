@@ -120,7 +120,10 @@ pub(super) fn canonical_source(mut blocks: Vec<(bool, Value)>) -> String {
     format!("{text}\n")
 }
 
-#[cfg(all(unix, feature = "unix-change-update-proof"))]
+#[cfg(any(
+    all(unix, feature = "unix-change-update-proof"),
+    all(windows, feature = "windows-mcp-change-update-proof")
+))]
 pub(super) fn canonical_change_source(contract: &Value) -> String {
     format!("{}\n", canonical_block(true, contract))
 }

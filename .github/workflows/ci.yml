@@ -1587,16 +1587,19 @@ jobs:
             done
           done
 
-      - name: Compare Windows MCP handoff publication with Bun
+      - name: Compare Windows MCP handoff and change updates with Bun
         if: ${{ !cancelled() && matrix.preview == 'support-report' }}
         run: |
           set -euo pipefail
           test "$RUNNER_OS/$RUNNER_ARCH" = Windows/X64
           test "$(bun --version)" = 1.4.3
           target="$RUNNER_TEMP/semctx-windows-support-proof"
-          flags=(--locked --manifest-path rust/app/Cargo.toml --features windows-mcp-legacy-handoff-proof --target-dir "$target" --target x86_64-pc-windows-msvc)
+          flags=(--locked --manifest-path rust/app/Cargo.toml --features windows-mcp-legacy-handoff-proof,windows-mcp-change-update-proof --target-dir "$target" --target x86_64-pc-windows-msvc)
           cargo test "${flags[@]}" --bin semctx windows_legacy_handoff_
+          cargo test "${flags[@]}" --bin semctx windows_change_update_
           cargo test "${flags[@]}" --test mcp_change_open
+          SEMCTX_NATIVE_CHANGE_UPDATE="$(cygpath -aw "$target/x86_64-pc-windows-msvc/debug/semctx.exe")" \
+            bun test --test-name-pattern '^native change update ' packages/mcp-server/test/mcp-semantic-publication-cancel.test.ts
 
       - name: Compare the private Windows SQL v1 external verification report with Bun
         if: ${{ !cancelled() && matrix.preview == 'support-report' }}
@@ -1613,26 +1616,29 @@ jobs:
           cargo build "${flags[@]}"
           bun rust/app/tests/index-record-witness.ts "$target/x86_64-pc-windows-msvc/debug/semctx.exe" --windows-verify-output
 
-      - name: Compare the private Windows current MCP resume with Bun
+      - name: Compare the private Windows current MCP resume and first handoff capture with Bun
         if: ${{ !cancelled() && matrix.preview == 'mcp-handoff-boundary' }}
         run: |
           set -euo pipefail
           test "$RUNNER_OS/$RUNNER_ARCH" = Windows/X64
           test "$(bun --version)" = 1.4.3
           rustc -Vv | grep -Fx 'host: x86_64-pc-windows-msvc'
-          features=windows-resume-v2-read-proof
+          features=windows-control-handoff-capture-proof
           target="$RUNNER_TEMP/semctx-windows-resume-proof"
           flags=(--locked --manifest-path rust/app/Cargo.toml --features "$features" --target x86_64-pc-windows-msvc --target-dir "$target" --bin semctx)
           cargo test "${flags[@]}" held_resume_database_refuses_initial_and_late_sidecars
+          cargo test "${flags[@]}" windows_handoff_stage_is_checked_then_removed_on_cancellation
           cargo build "${flags[@]}"
           binary="$(cygpath -aw "$target/x86_64-pc-windows-msvc/debug/semctx.exe")"
           witness=packages/mcp-server/test/control-resume-v2-witness.ts
           proof="$(mktemp -d "$RUNNER_TEMP/semctx-windows-resume-wire.XXXXXX")"
           export SEMCTX_CONTROL_RESUME_V2_FIXTURE="$(cygpath -aw "$proof/fixture")"
           for era in legacy modern; do
-            env -u SEMCTX_CONTROL_RESUME_V2_NATIVE bun "$witness" "$era" current > "$proof/bun-$era.json"
-            SEMCTX_CONTROL_RESUME_V2_NATIVE="$binary" bun "$witness" "$era" current > "$proof/native-$era.json"
-            cmp "$proof/bun-$era.json" "$proof/native-$era.json"
+            for scenario in current capture; do
+              env -u SEMCTX_CONTROL_RESUME_V2_NATIVE bun "$witness" "$era" "$scenario" > "$proof/bun-$era-$scenario.json"
+              SEMCTX_CONTROL_RESUME_V2_NATIVE="$binary" bun "$witness" "$era" "$scenario" > "$proof/native-$era-$scenario.json"
+              cmp "$proof/bun-$era-$scenario.json" "$proof/native-$era-$scenario.json"
+            done
           done
 
       - name: Compare the private Windows control architecture and plan CLIs

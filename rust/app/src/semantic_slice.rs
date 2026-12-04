@@ -9,7 +9,10 @@ use crate::semantic_check::{compare_semantic_text, relation_kind, valid_status};
 
 #[cfg(all(any(unix, windows), feature = "native-only"))]
 pub(crate) mod change_inspect;
-#[cfg(all(unix, feature = "unix-change-update-proof"))]
+#[cfg(any(
+    all(unix, feature = "unix-change-update-proof"),
+    all(windows, feature = "windows-mcp-change-update-proof")
+))]
 pub(crate) mod change_update;
 #[cfg(all(
     feature = "native-only",

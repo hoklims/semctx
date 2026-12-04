@@ -4,7 +4,7 @@ import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { expect, spyOn, test } from "bun:test";
 import * as fs from "node:fs";
 import { tmpdir } from "node:os";
-import { isAbsolute, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { createSemctxServer } from "../src/server";
 
 function seedVerifiedChange(root: string) {
@@ -41,6 +41,39 @@ const commands = [
 ] as const;
 
 const bunServer = [process.execPath, resolve(import.meta.dir, "../src/index.ts")];
+
+type ProtocolEra = "legacy" | "modern";
+
+function wireProtocol(era: ProtocolEra) {
+  const meta = era === "modern" ? {
+    "io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {},
+  } : undefined;
+  const initialize = era === "modern"
+    ? { id: 1, method: "server/discover", params: { _meta: meta } }
+    : { id: 1, method: "initialize", params: { protocolVersion: "2025-03-26",
+      capabilities: {}, clientInfo: { name: "fixture", version: "1" } } };
+  return { meta, initialize };
+}
+
+async function callNativeParityTool(command: string, args: string[], root: string, era: ProtocolEra,
+  env: Record<string, string | undefined>, input: { name: string; arguments: Record<string, unknown> }) {
+  const client = new Client({ name: "publication-witness", version: "1" },
+    { versionNegotiation: { mode: era === "legacy" ? "legacy" : { pin: "2026-07-28" }, probe: { timeoutMs: 10_000 } } });
+  const transport = new StdioClientTransport({ command, args, cwd: root, stderr: "pipe",
+    env: { ...Object.fromEntries(Object.entries(env).filter(
+      (entry): entry is [string, string] => entry[1] !== undefined,
+    )), SEMCTX_ROOT: root } });
+  try {
+    await client.connect(transport);
+    const advertised = (await client.listTools()).tools.filter(tool => tool.name === input.name);
+    expect(advertised).toHaveLength(1);
+    const result = await client.callTool(input, { timeout: 10_000 });
+    expect(result.isError).not.toBe(true);
+    return { descriptor: advertised[0], result };
+  } finally {
+    await client.close();
+  }
+}
 
 async function cancelBeforePublication(root: string, initialize: object, legacy: boolean, call: object, cancel: object, list: object,
   command = bunServer, env = process.env) {
@@ -198,13 +231,7 @@ if (installedHandoff !== undefined) {
         const workspace = join(root, ".semctx");
         const workspaceEntries = fs.readdirSync(workspace).sort();
         expect(fs.readdirSync(working)).toEqual([]);
-        const meta = era === "modern" ? {
-          "io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {},
-        } : undefined;
-        const initialize = era === "modern"
-          ? { id: 1, method: "server/discover", params: { _meta: meta } }
-          : { id: 1, method: "initialize", params: { protocolVersion: "2025-03-26",
-            capabilities: {}, clientInfo: { name: "fixture", version: "1" } } };
+        const { meta, initialize } = wireProtocol(era);
         const input = { name: "semctx_handoff", arguments: { repositoryRoot: root, note: "Café\nfollow-up" } };
         await cancelBeforePublication(root, initialize, era === "legacy",
           { id: 2, method: "tools/call", params: { _meta: meta, ...input } },
@@ -213,36 +240,22 @@ if (installedHandoff !== undefined) {
         expect(fs.readdirSync(working)).toEqual([]);
         expect(fs.readdirSync(workspace).sort()).toEqual(workspaceEntries);
 
-        const client = new Client({ name: "installed-handoff-witness", version: "1" },
-          { versionNegotiation: { mode: era === "legacy" ? "legacy" : { pin: "2026-07-28" }, probe: { timeoutMs: 10_000 } } });
-        const transport = new StdioClientTransport({ command, args, cwd: root, stderr: "pipe",
-          env: { ...Object.fromEntries(Object.entries(env).filter(
-            (entry): entry is [string, string] => entry[1] !== undefined,
-          )), SEMCTX_ROOT: root } });
-        try {
-          await client.connect(transport);
-          const advertised = (await client.listTools()).tools.filter(tool => tool.name === input.name);
-          expect(advertised).toHaveLength(1);
-          const result = await client.callTool(input, { timeout: 10_000 });
-          expect(result.isError).not.toBe(true);
-          const capsule = result.structuredContent;
-          if (capsule === null || typeof capsule !== "object" || !("createdAt" in capsule) || typeof capsule.createdAt !== "string") {
-            throw new Error("handoff reply did not contain createdAt");
-          }
-          const timestamp = capsule.createdAt;
-          expect(timestamp).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u);
-          const normalize = (value: string) => value.replaceAll(timestamp, "<createdAt>");
-          expect(fs.readdirSync(working).sort()).toEqual(["handoff.json", "handoff.md"]);
-          expect(fs.readdirSync(workspace).sort()).toEqual(workspaceEntries);
-          return {
-            descriptor: advertised[0],
-            reply: normalize(JSON.stringify(result)),
-            json: normalize(fs.readFileSync(join(working, "handoff.json"), "utf8")),
-            markdown: normalize(fs.readFileSync(join(working, "handoff.md"), "utf8")),
-          };
-        } finally {
-          await client.close();
+        const { descriptor, result } = await callNativeParityTool(command, args, root, era, env, input);
+        const capsule = result.structuredContent;
+        if (capsule === null || typeof capsule !== "object" || !("createdAt" in capsule) || typeof capsule.createdAt !== "string") {
+          throw new Error("handoff reply did not contain createdAt");
         }
+        const timestamp = capsule.createdAt;
+        expect(timestamp).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u);
+        const normalize = (value: string) => value.replaceAll(timestamp, "<createdAt>");
+        expect(fs.readdirSync(working).sort()).toEqual(["handoff.json", "handoff.md"]);
+        expect(fs.readdirSync(workspace).sort()).toEqual(workspaceEntries);
+        return {
+          descriptor,
+          reply: normalize(JSON.stringify(result)),
+          json: normalize(fs.readFileSync(join(working, "handoff.json"), "utf8")),
+          markdown: normalize(fs.readFileSync(join(working, "handoff.md"), "utf8")),
+        };
       }
       try {
         const path = join(fixture, "tools");
@@ -252,6 +265,62 @@ if (installedHandoff !== undefined) {
         expect(Bun.which("node", { PATH: path })).toBeNull();
         const expected = await observe(join(fixture, "bun"), process.execPath, bunServer.slice(1), process.env);
         expect(await observe(join(fixture, "native"), installedHandoff, [], { ...process.env, PATH: path })).toEqual(expected);
+      } finally {
+        fs.rmSync(fixture, { recursive: true, force: true });
+      }
+    }, 60_000);
+  }
+}
+
+const nativeChangeUpdate = process.env.SEMCTX_NATIVE_CHANGE_UPDATE;
+if (nativeChangeUpdate !== undefined) {
+  if (!isAbsolute(nativeChangeUpdate)) throw new Error("expected an absolute native MCP executable");
+  const git = Bun.which("git");
+  if (!git) throw new Error("Git is required for the change update witness");
+  const path = dirname(git);
+  if (Bun.which("bun", { PATH: path }) || Bun.which("node", { PATH: path })) {
+    throw new Error("the native witness requires a Git directory without Bun or Node");
+  }
+  for (const era of ["legacy", "modern"] as const) {
+    test(`native change update ${era}`, async () => {
+      const fixture = fs.realpathSync.native(fs.mkdtempSync(join(tmpdir(), "semctx-native-change-update-")));
+      async function observe(root: string, command: string, args: string[], env: Record<string, string | undefined>) {
+        fs.mkdirSync(root);
+        openChange(root, { id: "fixture", statement: "Before", provenance: "author" });
+        const changes = join(root, ".semctx/semantic/changes");
+        const working = join(root, ".semctx/working");
+        const contract = join(changes, "change.fixture.sem");
+        const pointer = join(working, "active-change.sem");
+        const snapshot = () => ({
+          declarations: fs.readdirSync(changes).sort(),
+          working: fs.readdirSync(working).sort(),
+          contract: fs.readFileSync(contract, "utf8"),
+          pointer: fs.readFileSync(pointer, "utf8"),
+        });
+        const before = snapshot();
+        const { meta, initialize } = wireProtocol(era);
+        const input = {
+          name: "semctx_change_update",
+          arguments: { repositoryRoot: root, id: "fixture", statement: "Verified text: café" },
+        };
+        await cancelBeforePublication(root, initialize, era === "legacy",
+          { id: 2, method: "tools/call", params: { _meta: meta, ...input } },
+          { method: "notifications/cancelled", params: { requestId: 2 } },
+          { id: 3, method: "tools/list", params: { _meta: meta } }, [command, ...args], env);
+        expect(snapshot()).toEqual(before);
+        const response = await callNativeParityTool(command, args, root, era, env, input);
+        const after = snapshot();
+        expect(after.declarations).toEqual(before.declarations);
+        expect(after.working).toEqual(before.working);
+        expect(after.contract).toContain("Verified text: café");
+        expect(after.pointer).toEqual(after.contract);
+        return { response, after };
+      }
+      try {
+        const expected = await observe(join(fixture, "bun"), process.execPath, bunServer.slice(1), process.env);
+        const actual = await observe(join(fixture, "native"), nativeChangeUpdate, ["--semctx-mcp-native-preview"],
+          { ...process.env, PATH: path });
+        expect(actual).toEqual(expected);
       } finally {
         fs.rmSync(fixture, { recursive: true, force: true });
       }

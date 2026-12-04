@@ -57,6 +57,8 @@ pub(crate) fn create(destination: &Path, contents: &[u8]) -> Result<(), OutputEr
     any(
         feature = "windows-change-open-preview",
         feature = "windows-mcp-legacy-handoff-proof",
+        feature = "windows-mcp-change-update-proof",
+        feature = "windows-control-handoff-capture-proof",
         feature = "windows-sql-verify-output-preview"
     )
 ))]
@@ -428,10 +430,97 @@ mod platform {
         parent.publish(target, contents, || Ok(()))
     }
 
+    #[cfg(feature = "windows-mcp-change-update-proof")]
+    pub(crate) struct OutputIncumbent {
+        file: File,
+        bytes: Vec<u8>,
+    }
+
+    #[cfg(feature = "windows-mcp-change-update-proof")]
+    impl OutputIncumbent {
+        pub(crate) fn bytes(&self) -> &[u8] {
+            &self.bytes
+        }
+
+        fn matches(&self, current: &Self) -> io::Result<bool> {
+            Ok(self.bytes == current.bytes
+                && file_identity(&self.file)? == file_identity(&current.file)?)
+        }
+    }
+
     #[cfg(any(
         feature = "windows-support-preview",
         feature = "windows-change-open-preview",
         feature = "windows-mcp-legacy-handoff-proof",
+        feature = "windows-mcp-change-update-proof",
+        feature = "windows-control-handoff-capture-proof",
+        feature = "windows-sql-verify-output-preview"
+    ))]
+    enum Destination<'a> {
+        Fresh(&'a Path),
+        #[cfg(feature = "windows-mcp-change-update-proof")]
+        Replace(&'a Path, &'a OutputIncumbent),
+    }
+
+    #[cfg(any(
+        feature = "windows-support-preview",
+        feature = "windows-change-open-preview",
+        feature = "windows-mcp-legacy-handoff-proof",
+        feature = "windows-mcp-change-update-proof",
+        feature = "windows-control-handoff-capture-proof",
+        feature = "windows-sql-verify-output-preview"
+    ))]
+    impl Destination<'_> {
+        fn path(&self) -> &Path {
+            match self {
+                Self::Fresh(path) => path,
+                #[cfg(feature = "windows-mcp-change-update-proof")]
+                Self::Replace(path, _) => path,
+            }
+        }
+
+        fn check(&self) -> Result<(), OutputError> {
+            match self {
+                Self::Fresh(path) => no_existing_entry(path),
+                #[cfg(feature = "windows-mcp-change-update-proof")]
+                Self::Replace(path, prior) => {
+                    let current = read_incumbent(path)?.ok_or_else(incumbent_changed)?;
+                    if !prior.matches(&current)? {
+                        return Err(incumbent_changed());
+                    }
+                    Ok(())
+                }
+            }
+        }
+
+        fn rename(&self, stage: &File) -> io::Result<()> {
+            match self {
+                Self::Fresh(path) => rename_for_first_report(stage, path),
+                #[cfg(feature = "windows-mcp-change-update-proof")]
+                Self::Replace(path, _) => {
+                    self.check().map_err(|error| match error {
+                        OutputError::Io(error) => error,
+                        OutputError::Linked(path) => io::Error::other(format!(
+                            "replacement incumbent became a link: {}",
+                            path.display()
+                        )),
+                    })?;
+                    rename_stage(
+                        stage,
+                        path,
+                        FILE_RENAME_REPLACE_IF_EXISTS | FILE_RENAME_POSIX_SEMANTICS,
+                    )
+                }
+            }
+        }
+    }
+
+    #[cfg(any(
+        feature = "windows-support-preview",
+        feature = "windows-change-open-preview",
+        feature = "windows-mcp-legacy-handoff-proof",
+        feature = "windows-mcp-change-update-proof",
+        feature = "windows-control-handoff-capture-proof",
         feature = "windows-sql-verify-output-preview"
     ))]
     pub(crate) struct OutputParent {
@@ -443,6 +532,8 @@ mod platform {
         feature = "windows-support-preview",
         feature = "windows-change-open-preview",
         feature = "windows-mcp-legacy-handoff-proof",
+        feature = "windows-mcp-change-update-proof",
+        feature = "windows-control-handoff-capture-proof",
         feature = "windows-sql-verify-output-preview"
     ))]
     impl OutputParent {
@@ -515,8 +606,8 @@ mod platform {
             validate: impl FnOnce() -> Result<(), OutputError>,
         ) -> Result<(), OutputError> {
             self.publish_inspecting(
-                None,
-                target,
+                (None, |_| Ok(())),
+                Destination::Fresh(target),
                 contents,
                 validate,
                 |_| Ok(()),
@@ -543,8 +634,8 @@ mod platform {
             publish: impl FnOnce(&mut dyn FnMut() -> io::Result<()>) -> io::Result<()>,
         ) -> Result<OutputIdentity, OutputError> {
             self.publish_inspecting(
-                None,
-                target,
+                (None, |_| Ok(())),
+                Destination::Fresh(target),
                 contents,
                 validate,
                 |file| Ok(file_identity(file)?),
@@ -565,8 +656,8 @@ mod platform {
                 return Err(unsupported_path());
             }
             self.publish_inspecting(
-                Some(stage_parent),
-                target,
+                (Some(stage_parent), |_| Ok(())),
+                Destination::Fresh(target),
                 contents,
                 validate,
                 |_| Ok(()),
@@ -574,10 +665,103 @@ mod platform {
             )
         }
 
+        #[cfg(feature = "windows-control-handoff-capture-proof")]
+        pub(crate) fn publish_identified_with_stage_cutoff(
+            &self,
+            target: &Path,
+            contents: &[u8],
+            validate_stage: impl Fn(&Path) -> io::Result<()>,
+            validate: impl FnOnce() -> Result<(), OutputError>,
+            publish: impl FnOnce(&mut dyn FnMut() -> io::Result<()>) -> io::Result<()>,
+        ) -> Result<OutputIdentity, OutputError> {
+            self.publish_inspecting(
+                (None, validate_stage),
+                Destination::Fresh(target),
+                contents,
+                validate,
+                |file| Ok(file_identity(file)?),
+                publish,
+            )
+        }
+
+        fn validate_target(&self, target: &Path) -> Result<(), OutputError> {
+            if !ordinary(target)
+                || target.parent() != Some(self.path.as_path())
+                || target.file_name().is_none()
+            {
+                return Err(unsupported_path());
+            }
+            Ok(())
+        }
+
+        #[cfg(feature = "windows-mcp-change-update-proof")]
+        pub(crate) fn capture_incumbent(
+            &self,
+            target: &Path,
+        ) -> Result<Option<OutputIncumbent>, OutputError> {
+            self.validate_target(target)?;
+            self.revalidate()?;
+            read_incumbent(target)
+        }
+
+        #[cfg(feature = "windows-mcp-change-update-proof")]
+        pub(crate) fn replace_from_ancestor_with_cutoff(
+            &self,
+            stage_parent: &Self,
+            target: &Path,
+            expected: Option<&OutputIncumbent>,
+            contents: &[u8],
+            validate: impl FnOnce() -> Result<(), OutputError>,
+            publish: impl FnOnce(&mut dyn FnMut() -> io::Result<()>) -> io::Result<()>,
+        ) -> Result<(), OutputError> {
+            use std::os::windows::io::AsRawHandle;
+            use windows_sys::Win32::Storage::FileSystem::LockFile;
+
+            if self.path == stage_parent.path || !self.path.starts_with(&stage_parent.path) {
+                return Err(unsupported_path());
+            }
+            let lock = if let Some(prior) = expected {
+                let current = self
+                    .capture_incumbent(target)?
+                    .ok_or_else(incumbent_changed)?;
+                if !prior.matches(&current)? {
+                    return Err(incumbent_changed());
+                }
+                if unsafe {
+                    LockFile(
+                        current.file.as_raw_handle(),
+                        INCUMBENT_LIMIT as u32,
+                        0,
+                        1,
+                        0,
+                    )
+                } == 0
+                {
+                    return Err(io::Error::last_os_error().into());
+                }
+                Some(current)
+            } else {
+                None
+            };
+            let destination = expected.map_or(Destination::Fresh(target), |prior| {
+                Destination::Replace(target, prior)
+            });
+            let result = self.publish_inspecting(
+                (Some(stage_parent), |_| Ok(())),
+                destination,
+                contents,
+                validate,
+                |_| Ok(()),
+                publish,
+            );
+            drop(lock);
+            result
+        }
+
         fn publish_inspecting<T>(
             &self,
-            stage_parent: Option<&Self>,
-            target: &Path,
+            stage: (Option<&Self>, impl Fn(&Path) -> io::Result<()>),
+            destination: Destination<'_>,
             contents: &[u8],
             validate: impl FnOnce() -> Result<(), OutputError>,
             inspect: impl FnOnce(&File) -> Result<T, OutputError>,
@@ -586,12 +770,10 @@ mod platform {
             use windows_sys::Win32::Foundation::GENERIC_WRITE;
             use windows_sys::Win32::Storage::FileSystem::DELETE;
 
-            if !ordinary(target) || target.parent() != Some(self.path.as_path()) {
-                return Err(unsupported_path());
-            }
-            target.file_name().ok_or_else(unsupported_path)?;
+            let (stage_parent, validate_stage) = stage;
+            self.validate_target(destination.path())?;
             self.revalidate()?;
-            no_existing_entry(target)?;
+            destination.check()?;
             if let Some(parent) = stage_parent {
                 parent.revalidate()?;
             }
@@ -602,6 +784,7 @@ mod platform {
                 .suffix(".tmp")
                 .disable_cleanup(true)
                 .make_in(&stage_parent.unwrap_or(self).path, |path| {
+                    validate_stage(path)?;
                     OpenOptions::new()
                         .write(true)
                         .access_mode(GENERIC_WRITE | DELETE)
@@ -613,9 +796,13 @@ mod platform {
             let mut stage = CreationStage {
                 file,
                 published: false,
+                discarded: false,
             };
-            let metadata = stage.file.as_file().metadata()?;
-            if metadata.is_file() && !reparse(&metadata) {
+            let result = (|| {
+                let metadata = stage.file.as_file().metadata()?;
+                if !metadata.is_file() || reparse(&metadata) {
+                    return Err(unsupported_path());
+                }
                 let observed = inspect(stage.file.as_file())?;
                 stage.file.write_all(contents)?;
                 stage.file.as_file().sync_all()?;
@@ -624,21 +811,29 @@ mod platform {
                 if let Some(parent) = stage_parent {
                     parent.revalidate()?;
                 }
-                no_existing_entry(target)?;
+                destination.check()?;
                 publish(&mut || {
                     if stage.published {
                         return Err(io::Error::from(io::ErrorKind::AlreadyExists));
                     }
-                    rename_for_first_report(stage.file.as_file(), target)?;
+                    destination.rename(stage.file.as_file())?;
                     stage.published = true;
                     Ok(())
                 })?;
                 if !stage.published {
                     return Err(io::Error::from(io::ErrorKind::Interrupted).into());
                 }
-                return Ok(observed);
+                Ok(observed)
+            })();
+            if let Err(error) = &result
+                && let Err(cleanup) = stage.discard()
+            {
+                return Err(io::Error::other(format!(
+                    "publication error: {error:?}; stage cleanup failed: {cleanup}"
+                ))
+                .into());
             }
-            Err(unsupported_path())
+            result
         }
     }
 
@@ -646,6 +841,8 @@ mod platform {
         feature = "windows-support-preview",
         feature = "windows-change-open-preview",
         feature = "windows-mcp-legacy-handoff-proof",
+        feature = "windows-mcp-change-update-proof",
+        feature = "windows-control-handoff-capture-proof",
         feature = "windows-sql-verify-output-preview"
     ))]
     pub(crate) type OutputIdentity = (u64, [u8; 16]);
@@ -654,6 +851,8 @@ mod platform {
         feature = "windows-support-preview",
         feature = "windows-change-open-preview",
         feature = "windows-mcp-legacy-handoff-proof",
+        feature = "windows-mcp-change-update-proof",
+        feature = "windows-control-handoff-capture-proof",
         feature = "windows-sql-verify-output-preview"
     ))]
     pub(crate) fn file_identity(file: &File) -> io::Result<OutputIdentity> {
@@ -703,6 +902,35 @@ mod platform {
         assert!(nested.is_within(&canonical_root).unwrap());
     }
 
+    #[cfg(all(test, feature = "windows-control-handoff-capture-proof"))]
+    #[test]
+    fn windows_handoff_stage_is_checked_then_removed_on_cancellation() -> io::Result<()> {
+        let scratch = tempfile::tempdir()?;
+        let parent = OutputParent::open(scratch.path()).unwrap();
+        let target = scratch.path().join("capsule.json");
+        let stage = std::cell::RefCell::new(None);
+        let result = parent.publish_identified_with_stage_cutoff(
+            &target,
+            b"capsule",
+            |path| {
+                assert!(!path.exists());
+                assert!(stage.replace(Some(path.to_path_buf())).is_none());
+                Ok(())
+            },
+            || {
+                assert!(!target.exists());
+                assert!(stage.borrow().as_ref().is_some_and(|path| path.is_file()));
+                Ok(())
+            },
+            |_| Err(io::Error::from(io::ErrorKind::Interrupted)),
+        );
+        assert!(
+            matches!(result, Err(OutputError::Io(error)) if error.kind() == io::ErrorKind::Interrupted)
+        );
+        assert_eq!(fs::read_dir(scratch.path())?.count(), 0);
+        Ok(())
+    }
+
     #[cfg(feature = "windows-change-open-preview")]
     pub(crate) fn hold_published(path: &Path, expected: OutputIdentity) -> io::Result<File> {
         let handle = OpenOptions::new()
@@ -717,10 +945,71 @@ mod platform {
         Ok(handle)
     }
 
+    #[cfg(feature = "windows-mcp-change-update-proof")]
+    const INCUMBENT_LIMIT: u64 = 1024 * 1024;
+    #[cfg(feature = "windows-mcp-change-update-proof")]
+    const FILE_RENAME_REPLACE_IF_EXISTS: u32 = 1;
+    #[cfg(feature = "windows-mcp-change-update-proof")]
+    const FILE_RENAME_POSIX_SEMANTICS: u32 = 2;
+
+    #[cfg(feature = "windows-mcp-change-update-proof")]
+    fn incumbent_changed() -> OutputError {
+        io::Error::other("replacement incumbent changed").into()
+    }
+
+    #[cfg(feature = "windows-mcp-change-update-proof")]
+    fn read_incumbent(path: &Path) -> Result<Option<OutputIncumbent>, OutputError> {
+        use std::{io::Read, mem::size_of, os::windows::io::AsRawHandle};
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_SHARE_DELETE, FILE_STANDARD_INFO, FileStandardInfo, GetFileInformationByHandleEx,
+        };
+
+        let file = match OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)
+        {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
+        let metadata = file.metadata()?;
+        if reparse(&metadata) {
+            return Err(OutputError::Linked(path.to_owned()));
+        }
+        if !metadata.is_file() || metadata.len() > INCUMBENT_LIMIT {
+            return Err(unsupported_path());
+        }
+        let mut standard = FILE_STANDARD_INFO::default();
+        if unsafe {
+            GetFileInformationByHandleEx(
+                file.as_raw_handle(),
+                FileStandardInfo,
+                std::ptr::from_mut(&mut standard).cast(),
+                size_of::<FILE_STANDARD_INFO>() as u32,
+            )
+        } == 0
+        {
+            return Err(io::Error::last_os_error().into());
+        }
+        if standard.NumberOfLinks != 1 {
+            return Err(unsupported_path());
+        }
+        let mut bytes = Vec::new();
+        (&file).take(INCUMBENT_LIMIT + 1).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > INCUMBENT_LIMIT {
+            return Err(unsupported_path());
+        }
+        Ok(Some(OutputIncumbent { file, bytes }))
+    }
+
     #[cfg(any(
         feature = "windows-support-preview",
         feature = "windows-change-open-preview",
         feature = "windows-mcp-legacy-handoff-proof",
+        feature = "windows-mcp-change-update-proof",
+        feature = "windows-control-handoff-capture-proof",
         feature = "windows-sql-verify-output-preview"
     ))]
     fn no_existing_entry(path: &Path) -> Result<(), OutputError> {
@@ -736,9 +1025,23 @@ mod platform {
         feature = "windows-support-preview",
         feature = "windows-change-open-preview",
         feature = "windows-mcp-legacy-handoff-proof",
+        feature = "windows-mcp-change-update-proof",
+        feature = "windows-control-handoff-capture-proof",
         feature = "windows-sql-verify-output-preview"
     ))]
     fn rename_for_first_report(file: &File, target: &Path) -> io::Result<()> {
+        rename_stage(file, target, 0)
+    }
+
+    #[cfg(any(
+        feature = "windows-support-preview",
+        feature = "windows-change-open-preview",
+        feature = "windows-mcp-legacy-handoff-proof",
+        feature = "windows-mcp-change-update-proof",
+        feature = "windows-control-handoff-capture-proof",
+        feature = "windows-sql-verify-output-preview"
+    ))]
+    fn rename_stage(file: &File, target: &Path, flags: u32) -> io::Result<()> {
         use std::mem::{offset_of, size_of};
         use std::os::windows::{ffi::OsStrExt, io::AsRawHandle};
         use windows_sys::Win32::Storage::FileSystem::{
@@ -755,7 +1058,7 @@ mod platform {
         let storage = buffer.as_mut_ptr().cast::<u8>();
         let info = storage.cast::<FILE_RENAME_INFO>();
         let result = unsafe {
-            (*info).Anonymous.Flags = 0;
+            (*info).Anonymous.Flags = flags;
             (*info).RootDirectory = std::ptr::null_mut();
             (*info).FileNameLength = name_bytes;
             std::ptr::copy_nonoverlapping(
@@ -781,39 +1084,63 @@ mod platform {
         feature = "windows-support-preview",
         feature = "windows-change-open-preview",
         feature = "windows-mcp-legacy-handoff-proof",
+        feature = "windows-mcp-change-update-proof",
+        feature = "windows-control-handoff-capture-proof",
         feature = "windows-sql-verify-output-preview"
     ))]
     struct CreationStage {
         file: tempfile::NamedTempFile,
         published: bool,
+        discarded: bool,
     }
 
     #[cfg(any(
         feature = "windows-support-preview",
         feature = "windows-change-open-preview",
         feature = "windows-mcp-legacy-handoff-proof",
+        feature = "windows-mcp-change-update-proof",
+        feature = "windows-control-handoff-capture-proof",
         feature = "windows-sql-verify-output-preview"
     ))]
     impl Drop for CreationStage {
         fn drop(&mut self) {
+            let _ = self.discard();
+        }
+    }
+
+    #[cfg(any(
+        feature = "windows-support-preview",
+        feature = "windows-change-open-preview",
+        feature = "windows-mcp-legacy-handoff-proof",
+        feature = "windows-mcp-change-update-proof",
+        feature = "windows-control-handoff-capture-proof",
+        feature = "windows-sql-verify-output-preview"
+    ))]
+    impl CreationStage {
+        fn discard(&mut self) -> io::Result<()> {
             use std::{mem::size_of, os::windows::io::AsRawHandle};
             use windows_sys::Win32::Storage::FileSystem::{
                 FILE_DISPOSITION_INFO, FileDispositionInfo, SetFileInformationByHandle,
             };
 
-            if self.published {
-                return;
+            if self.published || self.discarded {
+                return Ok(());
             }
             let mut disposition = FILE_DISPOSITION_INFO { DeleteFile: true };
             // FileDispositionInfo removes the staged entry through its live DELETE handle when it closes.
-            unsafe {
+            if unsafe {
                 SetFileInformationByHandle(
                     self.file.as_file().as_raw_handle(),
                     FileDispositionInfo,
                     std::ptr::from_mut(&mut disposition).cast(),
                     size_of::<FILE_DISPOSITION_INFO>() as u32,
-                );
+                )
+            } == 0
+            {
+                return Err(io::Error::last_os_error());
             }
+            self.discarded = true;
+            Ok(())
         }
     }
 

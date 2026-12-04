@@ -36,6 +36,8 @@ pub(crate) fn report(root: &Path, request: &Value) -> Option<Value> {
 
 #[cfg(windows)]
 mod windows;
+#[cfg(all(windows, feature = "windows-control-handoff-capture-proof"))]
+pub(crate) mod windows_capture;
 
 #[cfg(all(feature = "handoff-explain-preview", feature = "resume-v2-preview"))]
 fn report_inner(root: &Path, request: &Value) -> Option<Value> {
@@ -302,7 +304,10 @@ mod capture_dirty;
 #[cfg(feature = "control-handoff-capture-cli-preview")]
 mod capture_writer;
 
-#[cfg(feature = "control-handoff-capture-cli-preview")]
+#[cfg(any(
+    feature = "control-handoff-capture-cli-preview",
+    all(windows, feature = "windows-control-handoff-capture-proof")
+))]
 pub(crate) enum CaptureError {
     AfterPublication,
 }
@@ -316,7 +321,10 @@ pub(crate) fn capture(
     capture_if(root, root_anchor, request, None)
 }
 
-#[cfg(all(unix, feature = "unix-mcp-control-handoff-capture-proof"))]
+#[cfg(any(
+    all(unix, feature = "unix-mcp-control-handoff-capture-proof"),
+    all(windows, feature = "windows-control-handoff-capture-proof")
+))]
 pub(crate) fn valid_capture_request_shape(request: &Value) -> bool {
     record_shape().is_some_and(|shape| shape.validate(request, "/properties/request").is_ok())
 }
@@ -416,25 +424,10 @@ pub(crate) fn capture_if(
     if !contract::valid_capture_plan(&request["planningBundle"]) {
         return None;
     }
-    let token = state_token::observe(root)?;
-    let (capsule, exists) = rebuild_not_started(root, &request["planningBundle"], coordinate)?;
-    if state_token::observe(root).as_ref() != Some(&token) {
-        return Some(Ok(capture_result(
-            "REFUSED",
-            Some("CAPTURE_STATE_CHANGED"),
-            Value::Null,
-        )));
-    }
-    if !exists {
-        return Some(Ok(capture_result(
-            "REFUSED",
-            Some("PROGRESS_COORDINATE_UNKNOWN"),
-            Value::Null,
-        )));
-    }
-    if capsule["progress"]["currentCoordinateId"] != coordinate {
-        return None;
-    }
+    let (token, capsule) = match derive_capture(root, &request["planningBundle"], coordinate)? {
+        Ok(facts) => facts,
+        Err(reason) => return Some(Ok(capture_result("REFUSED", Some(reason), Value::Null))),
+    };
     if !not_started {
         let step_id = progress["completedRefinementStepId"].as_str()?;
         let steps = request["planningBundle"]["semanticChangeSet"]["refinementSteps"].as_array()?;
@@ -465,7 +458,30 @@ pub(crate) fn capture_if(
     )
 }
 
-#[cfg(feature = "control-handoff-capture-cli-preview")]
+#[cfg(any(
+    feature = "control-handoff-capture-cli-preview",
+    all(windows, feature = "windows-control-handoff-capture-proof")
+))]
+fn derive_capture(
+    root: &Path,
+    bundle: &Value,
+    coordinate: &str,
+) -> Option<Result<(String, Value), &'static str>> {
+    let token = state_token::observe(root)?;
+    let (capsule, exists) = rebuild_not_started(root, bundle, coordinate)?;
+    if state_token::observe(root).as_ref() != Some(&token) {
+        return Some(Err("CAPTURE_STATE_CHANGED"));
+    }
+    if !exists {
+        return Some(Err("PROGRESS_COORDINATE_UNKNOWN"));
+    }
+    (capsule["progress"]["currentCoordinateId"] == coordinate).then_some(Ok((token, capsule)))
+}
+
+#[cfg(any(
+    feature = "control-handoff-capture-cli-preview",
+    all(windows, feature = "windows-control-handoff-capture-proof")
+))]
 fn capture_result(status: &str, reason: Option<&str>, capsule: Value) -> Value {
     json!({
         "schemaVersion":2,"kind":"control_handoff_result","operation":"capture","status":status,

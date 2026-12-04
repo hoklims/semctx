@@ -1,29 +1,47 @@
 mod model;
+#[cfg(windows)]
+mod windows;
 
+#[cfg(unix)]
 use std::ffi::OsString;
+#[cfg(unix)]
 use std::fs::File;
-use std::io::{self, Read};
-use std::path::{Path, PathBuf};
+use std::io;
+#[cfg(unix)]
+use std::io::Read;
+use std::path::Path;
+#[cfg(unix)]
+use std::path::PathBuf;
 
+#[cfg(unix)]
 use rustix::fd::OwnedFd;
+#[cfg(unix)]
 use rustix::fs::{AtFlags, FileType, Mode, OFlags, Stat, fstat, openat, statat};
+#[cfg(unix)]
 use rustix::io::Errno;
+#[cfg(unix)]
 use semctx_cli_args::parse_args;
 use serde_json::{Value, json};
 
 use super::{ObservedModel, change_inspect::change_id, parse_document};
+#[cfg(unix)]
 use crate::anchored_local_read::{open_nofollow_directory_chain, same_node, same_snapshot};
+#[cfg(unix)]
 use crate::{
     context_artifacts::{replace_if, replace_if_with_cutoff},
     control_explain_cli::control_error,
     readiness,
 };
 use model::{Input, Patch, Refusal};
+#[cfg(windows)]
+use windows::update;
 
 const CHANGES: &str = ".semctx/semantic/changes";
+#[cfg(unix)]
 const WORKING: &str = ".semctx/working";
 const ACTIVE: &str = "active-change.sem";
 
+#[cfg(unix)]
 pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     let utf8 = args
         .iter()
@@ -101,7 +119,10 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     }
 }
 
-#[cfg(feature = "unix-mcp-change-update-proof")]
+#[cfg(any(
+    feature = "unix-mcp-change-update-proof",
+    feature = "windows-mcp-change-update-proof"
+))]
 const PATCH_LISTS: [&str; 7] = [
     "addServes",
     "addPreserves",
@@ -112,7 +133,10 @@ const PATCH_LISTS: [&str; 7] = [
     "addTags",
 ];
 
-#[cfg(feature = "unix-mcp-change-update-proof")]
+#[cfg(any(
+    feature = "unix-mcp-change-update-proof",
+    feature = "windows-mcp-change-update-proof"
+))]
 pub(crate) fn valid_mcp_shape(arguments: &Value) -> bool {
     arguments["id"].as_str().is_some_and(|id| !id.is_empty())
         && arguments.get("statement").is_none_or(Value::is_string)
@@ -131,7 +155,10 @@ pub(crate) fn valid_mcp_shape(arguments: &Value) -> bool {
         })
 }
 
-#[cfg(feature = "unix-mcp-change-update-proof")]
+#[cfg(any(
+    feature = "unix-mcp-change-update-proof",
+    feature = "windows-mcp-change-update-proof"
+))]
 pub(crate) fn mcp_report(
     root: &Path,
     arguments: &Value,
@@ -168,7 +195,9 @@ pub(crate) fn mcp_report(
 #[derive(Debug)]
 struct Failure {
     code: &'static str,
+    #[cfg_attr(windows, allow(dead_code))]
     message: String,
+    #[cfg_attr(windows, allow(dead_code))]
     details: Option<Value>,
 }
 
@@ -197,31 +226,26 @@ impl Failure {
     }
 }
 
-fn update(
-    root: &Path,
+fn prepare_update(
+    observed: &ObservedModel,
     id: &str,
     patch: Patch,
     provenance: &str,
-    cutoff: impl FnOnce(&mut dyn FnMut() -> io::Result<()>) -> io::Result<()>,
-    after_versioned: impl FnOnce(),
-) -> Option<Result<Value, Failure>> {
-    let observed = ObservedModel::read(root).ok()?;
-    let prepared = match model::prepare(Input {
+) -> Result<model::Prepared, Refusal> {
+    model::prepare(Input {
         id,
         patch,
         provenance,
         change: observed.model.changes.get(id).cloned(),
         nodes: &observed.model.nodes,
-    }) {
-        Ok(prepared) => prepared,
-        Err(error) => return Some(Err(Failure::from_model(error)?)),
-    };
-    let filename = format!("{id}.sem");
-    let path = root.join(CHANGES);
-    let anchor = open_nofollow_directory_chain(&path).ok()?;
-    let directory = anchor.last()?;
-    let workspace = &anchor[..anchor.len().checked_sub(2)?];
-    let existing = ordinary_entry(directory, &filename).ok()?;
+    })
+}
+
+fn versioned_source<'a>(
+    observed: &'a ObservedModel,
+    id: &str,
+    filename: &str,
+) -> Option<Option<&'a str>> {
     let relative = format!("{CHANGES}/{filename}");
     if let Some((_, source)) = observed
         .inputs
@@ -233,10 +257,32 @@ fn update(
         let [(true, contract)] = declarations.as_slice() else {
             return None;
         };
-        if contract["id"] != id || existing.is_none() {
-            return None;
-        }
-    } else if existing.is_some() || !observed.inputs.versioned.is_empty() {
+        return (contract["id"] == id).then_some(Some(source.as_str()));
+    }
+    observed.inputs.versioned.is_empty().then_some(None)
+}
+
+#[cfg(unix)]
+fn update(
+    root: &Path,
+    id: &str,
+    patch: Patch,
+    provenance: &str,
+    cutoff: impl FnOnce(&mut dyn FnMut() -> io::Result<()>) -> io::Result<()>,
+    after_versioned: impl FnOnce(),
+) -> Option<Result<Value, Failure>> {
+    let observed = ObservedModel::read(root).ok()?;
+    let prepared = match prepare_update(&observed, id, patch, provenance) {
+        Ok(prepared) => prepared,
+        Err(error) => return Some(Err(Failure::from_model(error)?)),
+    };
+    let filename = format!("{id}.sem");
+    let path = root.join(CHANGES);
+    let anchor = open_nofollow_directory_chain(&path).ok()?;
+    let directory = anchor.last()?;
+    let workspace = &anchor[..anchor.len().checked_sub(2)?];
+    let existing = ordinary_entry(directory, &filename).ok()?;
+    if versioned_source(&observed, id, &filename)?.is_some() != existing.is_some() {
         return None;
     }
     if !observed.still_matches(root) {
@@ -265,6 +311,7 @@ fn update(
     )
 }
 
+#[cfg(unix)]
 fn update_active(
     root: &Path,
     workspace: &[OwnedFd],
@@ -338,6 +385,7 @@ fn update_active(
     .map_err(|_| Failure::publication())
 }
 
+#[cfg(unix)]
 fn ordinary_entry(directory: &OwnedFd, name: &str) -> io::Result<Option<Stat>> {
     match statat(directory, name, AtFlags::SYMLINK_NOFOLLOW) {
         Ok(stat)
@@ -351,6 +399,7 @@ fn ordinary_entry(directory: &OwnedFd, name: &str) -> io::Result<Option<Stat>> {
     }
 }
 
+#[cfg(unix)]
 fn current_entry(directory: &OwnedFd, name: &str, expected: Option<&Stat>) -> io::Result<()> {
     let current = ordinary_entry(directory, name)?;
     match (expected, current) {
@@ -362,6 +411,7 @@ fn current_entry(directory: &OwnedFd, name: &str, expected: Option<&Stat>) -> io
     }
 }
 
+#[cfg(unix)]
 fn current_directory(path: &Path, expected: &[OwnedFd]) -> io::Result<()> {
     let current = open_nofollow_directory_chain(path)?;
     if current.len() == expected.len()
@@ -378,7 +428,7 @@ fn current_directory(path: &Path, expected: &[OwnedFd]) -> io::Result<()> {
     ))
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::fs;

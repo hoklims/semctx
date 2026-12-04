@@ -11,7 +11,10 @@ pub fn valid(record: &Value, requested_hash: &str) -> bool {
         && known_plan(&record["request"]["planningBundle"])
 }
 
-#[cfg(feature = "control-handoff-capture-cli-preview")]
+#[cfg(any(
+    feature = "control-handoff-capture-cli-preview",
+    all(windows, feature = "windows-control-handoff-capture-proof")
+))]
 pub(in crate::semantic_slice) fn valid_capture_plan(bundle: &Value) -> bool {
     known_plan(bundle) && super::planning_bundle::verify_capture_planning_bindings(bundle).is_ok()
 }

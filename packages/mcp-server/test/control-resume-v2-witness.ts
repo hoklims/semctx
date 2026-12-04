@@ -12,7 +12,7 @@ import { buildPlanningBundle } from "../../app-services/src/reconciliation-index
 
 const [era, scenario] = process.argv.slice(2);
 const windows = process.platform === "win32";
-if (windows) assert.equal(scenario, "current");
+if (windows) assert(scenario === "current" || scenario === "capture");
 const binary = process.env.SEMCTX_CONTROL_RESUME_V2_NATIVE;
 const fixed = process.env.SEMCTX_CONTROL_RESUME_V2_FIXTURE;
 if (fixed !== undefined) mkdirSync(fixed);
@@ -26,7 +26,7 @@ writeFileSync(gitConfig, "");
 process.env.GIT_CONFIG_GLOBAL = gitConfig;
 process.env.GIT_CONFIG_NOSYSTEM = "1";
 const path = "src/value.sql";
-const tool = "semctx_control_resume";
+const tool = scenario === "capture" ? "semctx_control_handoff" : "semctx_control_resume";
 
 function snapshot(directory: string): unknown[] {
   return readdirSync(directory).sort().flatMap((name): unknown[] => {
@@ -38,7 +38,7 @@ function snapshot(directory: string): unknown[] {
   });
 }
 
-function capsule(): string {
+function capsule() {
   const git = Bun.which("git");
   assert.ok(git);
   const run = (...args: string[]) => {
@@ -83,19 +83,22 @@ function capsule(): string {
       coordinateIds: [`repo:mig:${path}`], required: true, expectedLiftedExpectationIds: ["expectation.account"],
       acceptanceEvidenceIds: [] }],
   });
-  const result = captureControlHandoffV2(root, { schemaVersion: 2, planningBundle,
-    progress: { state: "not_started", currentCoordinateId: "semantic:goal.fixture" } });
+  const request = { schemaVersion: 2, planningBundle,
+    progress: { state: "not_started", currentCoordinateId: "semantic:goal.fixture" } } as const;
+  const result = captureControlHandoffV2(root, request);
   assert.equal(result.status, "CAPTURED", JSON.stringify(result));
   assert.ok(result.capsule);
-  return result.capsule.capsuleHash;
+  return { hash: result.capsule.capsuleHash, request };
 }
 
 
 try {
-  const hash = capsule();
+  const { hash, request: captureRequest } = capsule();
   const first = join(scratch, "first");
   mkdirSync(first);
   const target = () => join(root, ".semctx/working/handoffs/v2", hash.slice(7) + ".json");
+  const captureBytes = scenario === "capture" ? readFileSync(target()) : undefined;
+  if (captureBytes) rmSync(target());
   const source = join(root, path);
   const replacementHash = "sha256:" + "0".repeat(64);
   if (scenario === "dirty") writeFileSync(source, "CREATE TABLE account (id integer, label text);\n");
@@ -130,7 +133,7 @@ try {
   }
   const snapshots = () => [snapshot(first), snapshot(root)];
   const before = snapshots();
-  const request = {
+  const request = scenario === "capture" ? captureRequest : {
     schemaVersion: 2,
     capsuleHash: ["missing", "legacy-only", "wrong-address"].includes(scenario ?? "") ? replacementHash : hash,
   };
@@ -179,7 +182,22 @@ exec "$SEMCTX_RESUME_REAL_GIT" "$@"
         : /^semctx-mcp(?:\.exe)?$/iu.test(basename(binary)) ? [] : ["--semctx-mcp-native-preview"],
       cwd: root, stderr: "pipe", env: environment,
     }));
-    if (scenario === "catalogue") {
+    if (captureBytes) {
+      const input = { name: tool, arguments: { repositoryRoot: root, request } };
+      const result = await client.callTool(input);
+      assert.equal(result.isError, undefined);
+      assert.match(JSON.stringify(result), /"CAPTURED"/u);
+      assert.deepEqual(readFileSync(target()), captureBytes);
+      assert.deepEqual(readdirSync(dirname(target())), [basename(target())]);
+      const published = lstatSync(target(), { bigint: true });
+      assert.deepEqual(await client.callTool(input), result);
+      const repeated = lstatSync(target(), { bigint: true });
+      assert.equal(repeated.ino, published.ino);
+      assert.equal(repeated.mtimeNs, published.mtimeNs);
+      rmSync(target());
+      assert.deepEqual(snapshots(), before);
+      console.log(JSON.stringify(result));
+    } else if (scenario === "catalogue") {
       console.log(JSON.stringify((await client.listTools()).tools.filter((entry: { name: string }) => entry.name === tool)));
     } else {
       if (scenario === "invalid-before-root") {

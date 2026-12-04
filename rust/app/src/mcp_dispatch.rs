@@ -57,7 +57,10 @@ pub(crate) mod control_explain;
 pub(crate) mod control_explorer;
 mod control_frame_task;
 pub(crate) mod control_graph;
-#[cfg(all(unix, feature = "unix-mcp-control-handoff-capture-proof"))]
+#[cfg(any(
+    all(unix, feature = "unix-mcp-control-handoff-capture-proof"),
+    all(windows, feature = "windows-control-handoff-capture-proof")
+))]
 mod control_handoff_capture;
 pub(crate) mod control_impact;
 pub(crate) mod control_plan;
@@ -104,7 +107,10 @@ fn serve_stdio() -> io::Result<()> {
     catalogue.push(serde_json::from_str(include_str!(
         "mcp_dispatch/change_open_tool.json"
     ))?);
-    #[cfg(all(unix, feature = "unix-mcp-change-update-proof"))]
+    #[cfg(any(
+        all(unix, feature = "unix-mcp-change-update-proof"),
+        all(windows, feature = "windows-mcp-change-update-proof")
+    ))]
     catalogue.push(serde_json::from_str(include_str!(
         "mcp_dispatch/change_update_tool.json"
     ))?);
@@ -151,7 +157,10 @@ fn serve_stdio() -> io::Result<()> {
         ))?);
         catalogue
     };
-    #[cfg(all(unix, feature = "unix-mcp-control-handoff-capture-proof"))]
+    #[cfg(any(
+        all(unix, feature = "unix-mcp-control-handoff-capture-proof"),
+        all(windows, feature = "windows-control-handoff-capture-proof")
+    ))]
     let catalogue = {
         let mut catalogue = catalogue;
         catalogue.push(serde_json::from_str(include_str!(
@@ -247,7 +256,10 @@ fn serve_stdio() -> io::Result<()> {
         env!("SEMCTX_CLI_VERSION"),
         &catalogue,
         |name, arguments, cancellation| {
-            #[cfg(all(unix, feature = "unix-mcp-control-handoff-capture-proof"))]
+            #[cfg(any(
+                all(unix, feature = "unix-mcp-control-handoff-capture-proof"),
+                all(windows, feature = "windows-control-handoff-capture-proof")
+            ))]
             if name == "semctx_control_handoff" {
                 return Some(control_handoff_capture::call(
                     &mut resolver,
@@ -344,7 +356,10 @@ fn serve_stdio() -> io::Result<()> {
                 "semctx_verify_change" => Tool::VerifyChange,
                 "semctx_semantic_check" => Tool::SemanticCheck,
                 "semctx_change_verify" => Tool::ChangeVerify,
-                #[cfg(all(unix, feature = "unix-mcp-change-update-proof"))]
+                #[cfg(any(
+                    all(unix, feature = "unix-mcp-change-update-proof"),
+                    all(windows, feature = "windows-mcp-change-update-proof")
+                ))]
                 "semctx_change_update" => Tool::ChangeUpdate,
                 #[cfg(all(unix, feature = "native-only", feature = "unix-mcp-change-close-proof"))]
                 "semctx_change_close" => Tool::ChangeClose,
@@ -434,7 +449,10 @@ enum Tool {
     PrepareTask,
     SemanticCheck,
     ChangeVerify,
-    #[cfg(all(unix, feature = "unix-mcp-change-update-proof"))]
+    #[cfg(any(
+        all(unix, feature = "unix-mcp-change-update-proof"),
+        all(windows, feature = "windows-mcp-change-update-proof")
+    ))]
     ChangeUpdate,
     #[cfg(all(unix, feature = "native-only", feature = "unix-mcp-change-close-proof"))]
     ChangeClose,
@@ -479,7 +497,10 @@ fn call(
     if tool == Tool::LegacyHandoff && arguments.get("note").is_some_and(|note| !note.is_string()) {
         return invalid_arguments();
     }
-    #[cfg(all(unix, feature = "unix-mcp-change-update-proof"))]
+    #[cfg(any(
+        all(unix, feature = "unix-mcp-change-update-proof"),
+        all(windows, feature = "windows-mcp-change-update-proof")
+    ))]
     if tool == Tool::ChangeUpdate
         && !crate::semantic_slice::change_update::valid_mcp_shape(arguments)
     {
@@ -726,7 +747,10 @@ fn call(
             Err(PreflightError::Publication(_)) => internal_error(),
         };
     }
-    #[cfg(all(unix, feature = "unix-mcp-change-update-proof"))]
+    #[cfg(any(
+        all(unix, feature = "unix-mcp-change-update-proof"),
+        all(windows, feature = "windows-mcp-change-update-proof")
+    ))]
     if tool == Tool::ChangeUpdate {
         if Path::new(requested_root) != root
             || !crate::readiness::ordinary_path(Path::new(requested_root))
