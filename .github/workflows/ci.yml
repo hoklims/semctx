@@ -2288,7 +2288,7 @@ jobs:
             -v "$GITHUB_WORKSPACE:/source:ro" -v "$proof/registry:/cargo" \
             -e CARGO_HOME=/cargo -e HOME=/tmp -e RUSTC="$toolchain/rustc" "$image" \
             "$toolchain/cargo" fetch --locked --target aarch64-unknown-linux-gnu --manifest-path /source/rust/app/Cargo.toml
-          docker run "${host[@]}" --network none --tmpfs /scratch:exec,size=760m,mode=1777 --tmpfs /tmp:exec,size=64m,mode=1777 \
+          docker run --interactive "${host[@]}" --network none --tmpfs /scratch:exec,size=760m,mode=1777 --tmpfs /tmp:exec,size=64m,mode=1777 \
             -v "$GITHUB_WORKSPACE:/source:ro" -v "$proof/registry/registry:/registry:ro" -v "$proof/candidate:/output" \
             -e TOOLCHAIN="$toolchain" "$image" bash -se <<'COMPILE'
           set -euo pipefail
@@ -2309,7 +2309,7 @@ jobs:
             if [ "$mode" = candidate ]; then
               mounts=(-v "$proof/candidate:/candidate:ro")
             fi
-            docker run "${host[@]}" --network none --tmpfs /tmp:exec,size=320m,mode=1777 --tmpfs /hosts:exec,size=300m,mode=1777 \
+            docker run --interactive "${host[@]}" --network none --tmpfs /tmp:exec,size=320m,mode=1777 --tmpfs /hosts:exec,size=300m,mode=1777 \
               "${mounts[@]}" -v "$proof/checkout:/readonly-root:ro" -v "$proof/stable.git:/stable:ro" \
               -v "$proof/witness:/witness:ro" -v "$proof/semctx-mcp:/native-payload:ro" -v "$input/codex.tgz:/codex.tgz:ro" \
               -e MODE="$mode" -e CODEX_SHA="$codex_sha" -e BUN_SHA="$bun_sha" \
@@ -2357,7 +2357,7 @@ jobs:
             if [ "$mode" = candidate ]; then
               mounts=(-v "$proof/candidate:/candidate:ro")
             fi
-            docker run "${host[@]}" --network none --tmpfs /tmp:exec,size=220m,mode=1777 --tmpfs /hosts:exec,size=300m,mode=1777 \
+            docker run --interactive "${host[@]}" --network none --tmpfs /tmp:exec,size=220m,mode=1777 --tmpfs /hosts:exec,size=300m,mode=1777 \
               "${mounts[@]}" -v "$proof/checkout:/readonly-root:ro" -v "$proof/disabled-checkout:/disabled-root:ro" \
               -v "$proof/stable.git:/stable:ro" -v "$proof/witness:/witness:ro" \
               -v "$proof/semctx-mcp:/native-payload:ro" -v "$input/claude.tgz:/claude.tgz:ro" \
