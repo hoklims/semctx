@@ -43,6 +43,7 @@ const unixProductFeatures = [
   "control-handoff-capture-cli-preview",
   "init-preset-dry-run-preview",
   "unix-mcp-change-open-proof",
+  "unix-mcp-legacy-handoff-proof",
   ...authorizationPreviewFeatures,
   "unix-mcp-target-propose-proof",
 ].join(",");

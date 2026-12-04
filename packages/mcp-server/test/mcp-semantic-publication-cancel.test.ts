@@ -1,9 +1,10 @@
 import { openChange } from "@semantic-context/app-services";
-import { InMemoryTransport } from "@modelcontextprotocol/client";
+import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
+import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { expect, spyOn, test } from "bun:test";
 import * as fs from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 import { createSemctxServer } from "../src/server";
 
 function seedVerifiedChange(root: string) {
@@ -39,9 +40,12 @@ const commands = [
   ["semctx_handoff", { note: "Captured" }],
 ] as const;
 
-async function cancelBeforePublication(root: string, initialize: object, legacy: boolean, call: object, cancel: object, list: object) {
-  const child = Bun.spawn([process.execPath, resolve(import.meta.dir, "../src/index.ts")], {
-    cwd: root, env: { ...process.env, SEMCTX_ROOT: root },
+const bunServer = [process.execPath, resolve(import.meta.dir, "../src/index.ts")];
+
+async function cancelBeforePublication(root: string, initialize: object, legacy: boolean, call: object, cancel: object, list: object,
+  command = bunServer, env = process.env) {
+  const child = Bun.spawn(command, {
+    cwd: root, env: { ...env, SEMCTX_ROOT: root },
     stdin: "pipe", stdout: "pipe", stderr: "ignore", signal: AbortSignal.timeout(10_000),
   });
   const reader = child.stdout.pipeThrough(new TextDecoderStream()).getReader();
@@ -171,5 +175,86 @@ for (const era of ["legacy", "modern"] as const) {
         }
       }, 10_000);
     }
+  }
+}
+
+
+const installedHandoff = process.env.SEMCTX_INSTALLED_LEGACY_HANDOFF;
+if (installedHandoff !== undefined) {
+  if (process.platform === "win32" || !isAbsolute(installedHandoff)) {
+    throw new Error("expected an absolute Unix native MCP alias");
+  }
+  const git = Bun.which("git");
+  if (!git) throw new Error("Git is required for the installed handoff witness");
+  for (const era of ["legacy", "modern"] as const) {
+    test(`installed legacy handoff ${era}`, async () => {
+      const fixture = fs.realpathSync.native(fs.mkdtempSync(join(tmpdir(), "semctx-installed-handoff-")));
+      async function observe(root: string, command: string, args: string[], env: Record<string, string | undefined>) {
+        fs.mkdirSync(root);
+        const cli = resolve(import.meta.dir, "../../../apps/cli/src/index.ts");
+        const init = Bun.spawnSync([process.execPath, cli, "semantic", "init"], { cwd: root, env, timeout: 10_000 });
+        expect(init.exitCode, init.stderr.toString()).toBe(0);
+        const working = join(root, ".semctx/working");
+        const workspace = join(root, ".semctx");
+        const workspaceEntries = fs.readdirSync(workspace).sort();
+        expect(fs.readdirSync(working)).toEqual([]);
+        const meta = era === "modern" ? {
+          "io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {},
+        } : undefined;
+        const initialize = era === "modern"
+          ? { id: 1, method: "server/discover", params: { _meta: meta } }
+          : { id: 1, method: "initialize", params: { protocolVersion: "2025-03-26",
+            capabilities: {}, clientInfo: { name: "fixture", version: "1" } } };
+        const input = { name: "semctx_handoff", arguments: { repositoryRoot: root, note: "Café\nfollow-up" } };
+        await cancelBeforePublication(root, initialize, era === "legacy",
+          { id: 2, method: "tools/call", params: { _meta: meta, ...input } },
+          { method: "notifications/cancelled", params: { requestId: 2 } },
+          { id: 3, method: "tools/list", params: { _meta: meta } }, [command, ...args], env);
+        expect(fs.readdirSync(working)).toEqual([]);
+        expect(fs.readdirSync(workspace).sort()).toEqual(workspaceEntries);
+
+        const client = new Client({ name: "installed-handoff-witness", version: "1" },
+          { versionNegotiation: { mode: era === "legacy" ? "legacy" : { pin: "2026-07-28" }, probe: { timeoutMs: 10_000 } } });
+        const transport = new StdioClientTransport({ command, args, cwd: root, stderr: "pipe",
+          env: { ...Object.fromEntries(Object.entries(env).filter(
+            (entry): entry is [string, string] => entry[1] !== undefined,
+          )), SEMCTX_ROOT: root } });
+        try {
+          await client.connect(transport);
+          const advertised = (await client.listTools()).tools.filter(tool => tool.name === input.name);
+          expect(advertised).toHaveLength(1);
+          const result = await client.callTool(input, { timeout: 10_000 });
+          expect(result.isError).not.toBe(true);
+          const capsule = result.structuredContent;
+          if (capsule === null || typeof capsule !== "object" || !("createdAt" in capsule) || typeof capsule.createdAt !== "string") {
+            throw new Error("handoff reply did not contain createdAt");
+          }
+          const timestamp = capsule.createdAt;
+          expect(timestamp).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u);
+          const normalize = (value: string) => value.replaceAll(timestamp, "<createdAt>");
+          expect(fs.readdirSync(working).sort()).toEqual(["handoff.json", "handoff.md"]);
+          expect(fs.readdirSync(workspace).sort()).toEqual(workspaceEntries);
+          return {
+            descriptor: advertised[0],
+            reply: normalize(JSON.stringify(result)),
+            json: normalize(fs.readFileSync(join(working, "handoff.json"), "utf8")),
+            markdown: normalize(fs.readFileSync(join(working, "handoff.md"), "utf8")),
+          };
+        } finally {
+          await client.close();
+        }
+      }
+      try {
+        const path = join(fixture, "tools");
+        fs.mkdirSync(path);
+        fs.symlinkSync(git, join(path, "git"));
+        expect(Bun.which("bun", { PATH: path })).toBeNull();
+        expect(Bun.which("node", { PATH: path })).toBeNull();
+        const expected = await observe(join(fixture, "bun"), process.execPath, bunServer.slice(1), process.env);
+        expect(await observe(join(fixture, "native"), installedHandoff, [], { ...process.env, PATH: path })).toEqual(expected);
+      } finally {
+        fs.rmSync(fixture, { recursive: true, force: true });
+      }
+    }, 60_000);
   }
 }

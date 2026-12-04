@@ -216,6 +216,12 @@ function verifyUnixProduct(): void {
     witness("scripts/smoke-native-preview.ts", [pkg, "--npm-installed"]);
     const mcpWitness = "packages/mcp-server/test/";
     witness(mcpWitness + "continuation-catalogue-witness.ts", [mcp, "--product"]);
+    const handoff = Bun.spawnSync([process.execPath, "test", "--test-name-pattern", "^installed legacy handoff ",
+      join(root, mcpWitness, "mcp-semantic-publication-cancel.test.ts")], {
+      cwd: root, env: { ...process.env, SEMCTX_INSTALLED_LEGACY_HANDOFF: mcp },
+      stdout: "inherit", stderr: "inherit", timeout: 120_000,
+    });
+    assert.equal(handoff.exitCode, 0, "installed Unix MCP legacy handoff parity");
     witness("scripts/check-installed-authorization-wire.ts", [mcp]);
     for (const scenario of [[], ["--deletion"], ["--step"]]) {
       witness(mcpWitness + "transition-authorization-native-witness.ts", [mcp, "--product", ...scenario]);
