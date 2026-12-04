@@ -152,6 +152,27 @@ try {
   assert.deepEqual(run([native, ...healthArgs]), bunHealth);
   assert.deepEqual(inventory(true), statusBefore);
 
+  const statusTextArgs = ["status"];
+  const healthTextArgs = ["index-health"];
+  const healthSummaryArgs = ["index-health", "--json", "--summary"];
+  const addedFormats = [statusTextArgs, healthTextArgs, healthSummaryArgs];
+  for (const [args, code] of [[statusTextArgs, 0], [healthTextArgs, 2], [healthSummaryArgs, 2]] as const) {
+    const expected = run([process.execPath, join(base, "apps/cli/src/index.ts"), ...args]);
+    assert.equal(expected.code, code, expected.err);
+    assert.equal(expected.err, "");
+    assert.notEqual(expected.out, "");
+    assert.deepEqual(inventory(true), statusBefore);
+    assert.deepEqual(run([native, ...args]), expected);
+    assert.deepEqual(inventory(true), statusBefore);
+  }
+  const invalidSummary = ["index-health", "--summary"];
+  const bunInvalidSummary = run([process.execPath, join(base, "apps/cli/src/index.ts"), ...invalidSummary]);
+  assert.deepEqual(bunInvalidSummary, {
+    code: 1, out: "", err: "ERROR [INVALID_TASK_INPUT] index-health --summary and --section require --json\n",
+  });
+  assert.deepEqual(run([native, ...invalidSummary]), bunInvalidSummary);
+  assert.deepEqual(inventory(true), statusBefore);
+
   utimesSync(python, 978307200, 978307200);
   const gitIndex = join(repository, ".git/index");
   const staleIndex = readFileSync(gitIndex);
@@ -173,6 +194,7 @@ try {
   const missingCheckpoint = inventory(true);
   assert.deepEqual(run([native, ...statusArgs]), statusRefusal);
   assert.deepEqual(run([native, ...healthArgs]), statusRefusal);
+  for (const args of addedFormats) assert.deepEqual(run([native, ...args]), statusRefusal);
   assert.deepEqual(inventory(true), missingCheckpoint);
   writeFileSync(state, actualState);
 
@@ -207,7 +229,7 @@ esac`);
     assert.deepEqual(unaffected(inventory(true)), unaffected(snapshot));
   }
   const wal = database + "-wal";
-  for (const args of [statusArgs, healthArgs]) {
+  for (const args of [statusArgs, healthArgs, ...addedFormats]) {
     const beforeJournal = inventory(true);
     assert.deepEqual(readActor(args, `printf %s actor > ${shellQuote(wal)}`), statusRefusal);
     assert.equal(readFileSync(wal, "utf8"), "actor");

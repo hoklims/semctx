@@ -4,9 +4,12 @@ use super::{
     tool_version, verification_time,
 };
 use crate::anchored_local_read::{RetainedInput, same_snapshot};
-use crate::index_read::typescript_python_index_health;
+use crate::index_read::{
+    color_enabled, render_health_text, render_status_text, typescript_python_index_health,
+};
 use crate::index_typescript_first::{prepare, record_metadata};
 use rustix::fs::fstat;
+use semctx_index_health_projection::project_index_health_data;
 use semctx_index_snapshot::checkpointed_database_path;
 use semctx_index_write::{FirstIndexWorkspace, IndexSnapshot};
 use semctx_legacy_ts_observe::observation::{
@@ -18,8 +21,14 @@ use std::ffi::OsStr;
 use std::path::Path;
 
 pub(super) enum Report {
-    Status,
-    Health,
+    Status { json: bool },
+    Health(HealthFormat),
+}
+
+pub(super) enum HealthFormat {
+    Text,
+    Json,
+    Summary,
 }
 
 pub(super) struct Candidate {
@@ -101,14 +110,28 @@ impl Candidate {
             "requires a fresh TypeScript and Python index",
         )?;
         let output = match report {
-            Report::Status => (canonical_json(&status)?, 0),
-            Report::Health => (
-                serde_json::to_string_pretty(&typescript_python_index_health(
-                    &status,
-                    &disk.plane,
-                )?)?,
-                2,
+            Report::Status { json: true } => (canonical_json(&status)?, 0),
+            Report::Status { json: false } => (
+                render_status_text(&status).ok_or("invalid status report")?,
+                0,
             ),
+            Report::Health(format) => {
+                let health = typescript_python_index_health(&status, &disk.plane)?;
+                let output = match format {
+                    HealthFormat::Json => serde_json::to_string_pretty(&health)?,
+                    HealthFormat::Summary => {
+                        let projected = project_index_health_data(health, json!({}))?;
+                        canonical_json(
+                            projected
+                                .get("report")
+                                .ok_or("missing index-health summary")?,
+                        )?
+                    }
+                    HealthFormat::Text => render_health_text(&health, color_enabled())
+                        .ok_or("invalid index-health report")?,
+                };
+                (output, 2)
+            }
         };
 
         expect(

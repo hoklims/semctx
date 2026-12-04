@@ -96,13 +96,6 @@ pub(crate) fn run(args: &[OsString]) -> Option<(String, Option<String>, i32)> {
         return None;
     }
     let json = parsed.flag_bool("json");
-    if (health_requested
-        && !json
-        && (profile == ReadProfile::Explicit || parsed.flag_bool("summary")))
-        || (cfg!(windows) && (health_requested || !json))
-    {
-        return None;
-    }
     let root = if parsed.flags().iter().any(|(name, _)| *name == "root") {
         parsed
             .flag_string("root")
@@ -112,18 +105,29 @@ pub(crate) fn run(args: &[OsString]) -> Option<(String, Option<String>, i32)> {
     };
     #[cfg(all(unix, feature = "typescript-python-ordinary-first-record-preview"))]
     if profile == ReadProfile::Ordinary
-        && parsed.flag_bool("json")
         && parsed.flags().iter().all(|(name, value)| match *name {
-            "json" => *value == semctx_cli_args::FlagValue::Present,
+            "json" | "summary" => *value == semctx_cli_args::FlagValue::Present,
             "root" => true,
             _ => false,
         })
         && let Some(candidate) = mixed_python::Candidate::open(Path::new(root))
     {
-        let report = if health_requested {
-            mixed_python::Report::Health
-        } else {
-            mixed_python::Report::Status
+        use mixed_python::{HealthFormat, Report};
+        let report = match (health_requested, json, parsed.flag_bool("summary")) {
+            (false, _, _) => Report::Status { json },
+            (true, false, false) => Report::Health(HealthFormat::Text),
+            (true, true, false) => Report::Health(HealthFormat::Json),
+            (true, true, true) => Report::Health(HealthFormat::Summary),
+            (true, false, true) => {
+                let prefix = crate::index_read::paint("ERROR", 31, color_enabled());
+                return Some((
+                    String::new(),
+                    Some(format!(
+                        "{prefix} [INVALID_TASK_INPUT] index-health --summary and --section require --json"
+                    )),
+                    1,
+                ));
+            }
         };
         return Some(match candidate.read(report) {
             Ok((output, exit)) => (output, None, exit),
@@ -133,6 +137,13 @@ pub(crate) fn run(args: &[OsString]) -> Option<(String, Option<String>, i32)> {
                 2,
             ),
         });
+    }
+    if (health_requested
+        && !json
+        && (profile == ReadProfile::Explicit || parsed.flag_bool("summary")))
+        || (cfg!(windows) && (health_requested || !json))
+    {
+        return None;
     }
     #[cfg(not(windows))]
     let root = canonical_repository_path(Path::new(root)).ok()?;
