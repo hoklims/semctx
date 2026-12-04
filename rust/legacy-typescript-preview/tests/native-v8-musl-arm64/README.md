@@ -13,3 +13,11 @@ receipt records the host kernel. Qualification of a specific older kernel
 requires a runner or system VM that boots that kernel.
 
 This diagnostic covers the standalone V8 and ICU startup and collation checks.
+
+Apply the additional `native-v8-musl-overlay` label to replay the resolved
+TypeScript observation after the bootstrap. The reference runs Bun 1.4.3
+and TypeScript 5.9.3 with the current frozen producer. The worker receives
+a bounded capture of a pinned public repository and seven authenticated
+archives. It runs without a repository mount. Its stdout and 463
+dependency reads must match the reference. A changed retained byte must be
+refused before evaluation.

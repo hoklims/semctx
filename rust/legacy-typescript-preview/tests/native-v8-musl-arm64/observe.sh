@@ -58,7 +58,7 @@ docker run "${build_env[@]}" --network=none --read-only --tmpfs /tmp \
   test -f "$compiler_runtime"
   sha256sum "$compiler_runtime"
   nm -g --defined-only "$compiler_runtime" | grep -E "[[:space:]]T[[:space:]]+__clear_cache$"
-  cargo rustc --locked --offline --release --target aarch64-unknown-linux-musl -- -C "link-arg=$compiler_runtime"
+  cargo rustc --locked --offline --release --target aarch64-unknown-linux-musl --bin semctx-v8-musl-arm64-diagnostic -- -C "link-arg=$compiler_runtime"
   cp target/aarch64-unknown-linux-musl/release/semctx-v8-musl-arm64-diagnostic /work/payload/v8-smoke
 '
 binary="$work/payload/v8-smoke"
@@ -89,3 +89,7 @@ docker run --rm --pull=never --platform linux/arm64 --network=none --read-only \
   test "$status" = 1
   test "$negative" = "ICU data rejected"
 ' | tee "$evidence/observation.txt"
+
+if [[ "${SEMCTX_MUSL_TS_OVERLAY:-0}" == 1 ]]; then
+  bash "$source_dir/observe-overlay.sh" "$work" "$evidence" "$builder" "$old_userspace" "$archive_name" "$bindings_name"
+fi

@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+work="$1"
+evidence="$2"
+builder="$3"
+old_userspace="$4"
+archive_name="$5"
+bindings_name="$6"
+checkout="$(git rev-parse --show-toplevel)"
+source_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
+producer="$checkout/rust/legacy-typescript-preview"
+frozen="$work/frozen"
+assets="$work/assets"
+probe="$work/overlay"
+fixture="$work/ts-extras"
+head=3ad702542b620506aef816470dda55973d222e3d
+overlay_evidence="$evidence/overlay"
+mkdir -- "$overlay_evidence"
+
+bun install --frozen-lockfile --ignore-scripts
+bun "$checkout/scripts/build-legacy-typescript-preview.ts" "$checkout" "$frozen" --prepare-inputs
+compiler="$(bun -e 'console.log(Bun.resolveSync("typescript", process.argv.at(-1)))' "$checkout/packages/ts-analyzer/src")"
+cp -- "$producer/producer-inputs" "$work/driver/producer-inputs"
+python3 "$source_dir/prepare-posix-overlay.py" "$producer/tests/native-v8-windows" "$probe"
+python3 "$probe/prepare-host-assets.py" "$producer" "$assets"
+python3 "$probe/overlay.py" --acquire
+git -c maintenance.auto=false init -q --template= "$fixture"
+git -C "$fixture" -c maintenance.auto=false -c transfer.fsckObjects=true fetch --depth=1 --no-tags https://github.com/sindresorhus/ts-extras.git "$head"
+git -C "$fixture" -c maintenance.auto=false -c core.autocrlf=false checkout --detach --quiet FETCH_HEAD
+test "$(git -C "$fixture" rev-parse --verify HEAD)" = "$head"
+mkdir -p -- "$fixture/.git/info" "$fixture/.semctx"
+cp -- "$checkout/packages/core/src/config-defaults-v1.json" "$fixture/.semctx/config.json"
+printf '\n.semctx/\n' >> "$fixture/.git/info/exclude"
+
+docker run --rm --pull=never --platform linux/arm64 --network=none --read-only --tmpfs /tmp \
+  --mount "type=bind,src=$work,dst=/work" --workdir /work/driver -e CARGO_HOME=/work/cache \
+  -e "RUSTY_V8_ARCHIVE=/work/$archive_name" -e "RUSTY_V8_SRC_BINDING_PATH=/work/$bindings_name" \
+  -e 'RUSTFLAGS=-C target-feature=+crt-static' "$builder" sh -ec '
+  compiler_runtime=$(cc -print-libgcc-file-name)
+  cargo rustc --locked --offline --release --target aarch64-unknown-linux-musl --bin overlay -- -C "link-arg=$compiler_runtime"
+  cp target/aarch64-unknown-linux-musl/release/overlay /work/payload/v8-overlay
+'
+binary="$work/payload/v8-overlay"
+readelf -h -l -d -V "$binary" > "$overlay_evidence/elf.txt"
+grep -Eq 'Machine:[[:space:]]+AArch64' "$overlay_evidence/elf.txt"
+if grep -Eq '(^[[:space:]]+INTERP|\(NEEDED\)|GLIBC_)' "$overlay_evidence/elf.txt"; then
+  echo 'Unexpected dynamic loader dependency' >&2
+  exit 1
+fi
+sha256sum "$binary" "$frozen/"* "$probe/inventory.json" > "$overlay_evidence/inputs.sha256"
+python3 "$source_dir/run-overlay.py" "$checkout" "$frozen" "$fixture" "$compiler" \
+  "$probe" "$assets" "$binary" "$overlay_evidence" "$old_userspace"
