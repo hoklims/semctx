@@ -354,7 +354,6 @@ fn observe_input(
     runtime.set_memory_limit(192 * 1024 * 1024);
     runtime.set_max_stack_size(4 * 1024 * 1024);
     let analysis_budget = if cfg!(all(target_os = "macos", target_arch = "x86_64"))
-        && publication_rows
         && !system_witness
         && !captured_evaluation
     {
