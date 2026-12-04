@@ -34,6 +34,7 @@ function wiringProblems(text: string): string[] {
   const native = jobs["rust-gates"] ?? {};
   const required = jobs["semctx-required"] ?? {};
   const preview = jobs["native-preview-smoke"] ?? {};
+  const macosPython = jobs["native-preview-python-workspace-macos"] ?? {};
   const previewSelected = "github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'native-preview-smoke')";
   const normalized = (run: string | undefined): string[] => (run ?? "").split("\n")
     .map(line => line.trim()).filter(line => line !== "" && !line.startsWith("#"));
@@ -74,21 +75,23 @@ function wiringProblems(text: string): string[] {
   if (!commands(gates).includes("ci-run --root")) problems.push("Rust executor is missing");
   if (gates.needs !== "plan" || native.needs !== "plan") problems.push("producers must consume the plan");
   const dependencies = Array.isArray(required.needs) ? [...required.needs].sort() : [];
-  if (JSON.stringify(dependencies) !== JSON.stringify(["gates", "native-preview-smoke", "plan", "rust-gates"])) problems.push("required producers are incomplete");
+  if (JSON.stringify(dependencies) !== JSON.stringify(["gates", "native-preview-python-workspace-macos", "native-preview-smoke", "plan", "rust-gates"])) problems.push("required producers are incomplete");
   if (required.if !== "always()") problems.push("aggregate must run after failures");
   for (const field of ["PLAN_RESULT", "GATES_RESULT", "RUST_RESULT"]) {
     if (!commands(required).includes(`test "$${field}" = "success"`)) problems.push(`missing strict ${field}`);
   }
-  if (preview.if !== previewSelected || preview.needs !== "plan") problems.push("preview selection has changed");
+  if ([preview, macosPython].some(job => job.if !== previewSelected || job.needs !== "plan")) problems.push("preview selection has changed");
   if (JSON.stringify([...(preview.strategy?.matrix?.os ?? [])].sort()) !== JSON.stringify(["macos-15", "ubuntu-latest", "windows-latest"])) problems.push("preview OS coverage is incomplete");
   enforceStep(required, "Require all producers to succeed", [
     'test "$PLAN_RESULT" = "success"',
     'test "$GATES_RESULT" = "success"',
     'test "$RUST_RESULT" = "success"',
     'test "$PREVIEW_RESULT" = "$EXPECTED_PREVIEW_RESULT"',
+    'test "$PYTHON_WORKSPACE_MACOS_RESULT" = "$EXPECTED_PREVIEW_RESULT"',
   ]);
   const admission = required.steps?.find(step => step.name === "Require all producers to succeed");
   if (admission?.env?.PREVIEW_RESULT !== "${{ needs.native-preview-smoke.result }}"
+    || admission?.env?.PYTHON_WORKSPACE_MACOS_RESULT !== "${{ needs.native-preview-python-workspace-macos.result }}"
     || admission?.env?.EXPECTED_PREVIEW_RESULT !== `\${{ ${previewSelected} && 'success' || 'skipped' }}`) {
     problems.push("preview admission must require success when selected and exactly skipped otherwise");
   }
@@ -174,8 +177,9 @@ describe("Rust gate invocation and admission", () => {
 
   test("rejects omissions and compile-only substitutions in the real workflow", () => {
     const replacements: [string, string][] = [
-      ["needs: [plan, gates, rust-gates, native-preview-smoke]", "needs: [plan, gates, native-preview-smoke]"],
-      ["needs: [plan, gates, rust-gates, native-preview-smoke]", "needs: [plan, gates, rust-gates]"],
+      ["needs: [plan, gates, rust-gates, native-preview-smoke, native-preview-python-workspace-macos]", "needs: [plan, gates, native-preview-smoke, native-preview-python-workspace-macos]"],
+      ["needs: [plan, gates, rust-gates, native-preview-smoke, native-preview-python-workspace-macos]", "needs: [plan, gates, rust-gates, native-preview-python-workspace-macos]"],
+      ["needs: [plan, gates, rust-gates, native-preview-smoke, native-preview-python-workspace-macos]", "needs: [plan, gates, rust-gates, native-preview-smoke]"],
       ["aggregate --root", "aggregate-disabled --root"],
       ["semctx-qualification verify --reports", "semctx-qualification report-only --reports"],
       ['test "$RUST_RESULT" = "success"', "true"],
