@@ -99,11 +99,16 @@ def shadow_sqlite(worker_response, stock, seal, revalidate, dependency, *, repla
     adapter = Path(os.environ['SEMCTX_MUSL_TS_SQLITE_SHADOW'])
     at, = [row['value'] for row in stock['tables']['meta'] if row['key'] == 'indexed_at']
     direct = os.environ.get('SEMCTX_MUSL_TS_DIRECT_SHADOW') == '1'
+    record = os.environ.get('SEMCTX_MUSL_TS_RECORD_SHADOW') == '1'
+    if record:
+        assert direct and stock_record is not None
     environment = git_env
     if direct:
         environment = {**git_env, 'SEMCTX_SHADOW_V8_MEMBER': str(binary),
                        'SEMCTX_SHADOW_V8_LENGTH': str(binary.stat().st_size), 'SEMCTX_SHADOW_V8_SHA256': binary_sha,
                        'SEMCTX_SHADOW_V8_LEDGER': str(probe / 'inventory.json'), 'SEMCTX_SHADOW_V8_FROZEN': str(frozen)}
+    if record:
+        environment['SEMCTX_SHADOW_V8_RECORD'] = '1'
     with tempfile.TemporaryDirectory(dir=evidence, prefix='sqlite-shadow-') as scratch:
         shadow = Path(scratch)
         workspace = shadow / '.semctx'
@@ -126,6 +131,18 @@ def shadow_sqlite(worker_response, stock, seal, revalidate, dependency, *, repla
                 assert not (workspace / 'semctx.db').exists()
                 assert normalize_sqlite(sqlite_observation(database)) == normalize_sqlite(stock)
                 staged_digest = digest(database.read_bytes())
+                if record:
+                    process.stdin.write(b'approve\n')
+                    process.stdin.flush()
+                    assert select.select([process.stdout], [], [], 30)[0], 'verification stage timed out'
+                    line = process.stdout.readline()
+                    if not line:
+                        _, stderr = process.communicate(timeout=10)
+                        raise AssertionError(stderr.decode())
+                    assert json.loads(line)['verification'] == stock_record['verification']
+                    assert not (workspace / 'verification-state.json').exists()
+                    assert digest((workspace / 'semctx.db').read_bytes()) == staged_digest
+
                 if replace_dependency:
                     with tempfile.NamedTemporaryFile(dir=dependency.parent, delete=False) as replacement:
                         replacement.write(dependency.read_bytes())
@@ -143,10 +160,19 @@ def shadow_sqlite(worker_response, stock, seal, revalidate, dependency, *, repla
                 assert not stdout
                 if replace_dependency:
                     assert process.returncode == 1 and b'retained input changed' in stderr
-                    assert not list(workspace.iterdir())
+                    if record:
+                        assert list(workspace.iterdir()) == [workspace / 'semctx.db']
+                    else:
+                        assert not list(workspace.iterdir())
                 else:
                     assert process.returncode == 0 and not stderr
-                    assert list(workspace.iterdir()) == [workspace / 'semctx.db']
+                    expected = {workspace / 'semctx.db'}
+                    if record:
+                        state = workspace / 'verification-state.json'
+                        assert state.read_bytes() == (evidence / 'stock-v3.json').read_bytes()
+                        expected.add(state)
+                    assert set(workspace.iterdir()) == expected
+                if record or not replace_dependency:
                     assert digest((workspace / 'semctx.db').read_bytes()) == staged_digest
                 return staged_digest
             finally:
@@ -178,6 +204,8 @@ before = repository_snapshot()
 publication = os.environ.get('SEMCTX_MUSL_TS_PUBLICATION_DTO') == '1'
 held_proof = os.environ.get('SEMCTX_MUSL_TS_HELD_CAPTURE') == '1'
 physical_proof = held_proof and os.environ.get('SEMCTX_MUSL_TS_PHYSICAL_CAPTURE') == '1'
+record_proof = physical_proof and os.environ.get('SEMCTX_MUSL_TS_RECORD_SHADOW') == '1'
+stock_record = None
 root = str(fixture)
 timestamp = '2026-12-03T14:51:28.238Z'
 bun = shutil.which('bun')
@@ -291,13 +319,24 @@ if held_proof:
             database = fixture / '.semctx/semctx.db'
             assert not database.exists()
             stock_index, _ = stage(
-                'stock-index', [bun, '--no-install', checkout / 'apps/cli/src/index.ts', 'index', '--json'],
+                'stock-index', [bun, '--no-install', checkout / 'apps/cli/src/index.ts', 'index', '--json',
+                                *(['--record'] if record_proof else [])],
                 cwd=fixture, env={**git_env, 'BUN_RUNTIME_TRANSPILER_CACHE_PATH': '0'},
             )
             assert database.is_file()
-            assert {path.relative_to(fixture).as_posix() for path in database.parent.iterdir()} == {
-                '.semctx/config.json', '.semctx/semctx.db',
-            }
+            expected = {'.semctx/config.json', '.semctx/semctx.db'}
+            if record_proof:
+                state = database.parent / 'verification-state.json'
+                stock_record = {
+                    'verification': json.loads(stock_index.stdout)['verification'],
+                    'state': json.loads(state.read_bytes()),
+                }
+                (evidence / 'stock-verification.json').write_text(json.dumps(stock_record) + '\n')
+                (evidence / 'stock-v3.json').write_bytes(state.read_bytes())
+                expected.add('.semctx/verification-state.json')
+            assert {path.relative_to(fixture).as_posix() for path in database.parent.iterdir()} == expected
+            if record_proof:
+                state.unlink()
             result = sqlite_observation(database)
             stock_seal = json.loads(stock_index.stdout)['freshnessSeal']
             assert len(result['tables']['meta']) == 10
