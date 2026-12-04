@@ -332,7 +332,7 @@ for (const [operation, nativeChange] of [
           expect(after.working).toEqual(before.working.filter(name => name !== "active-change.sem"));
           expect(after.contract).toContain(superseded ? "status: superseded" : "status: verified");
           expect(after.pointer).toBeNull();
-          if (verified) expect(proof()).toEqual(beforeProof);
+          if (beforeProof) expect(proof()).toEqual(beforeProof);
         } else {
           expect(after.working).toEqual(before.working);
           expect(after.contract).toContain("Verified text: café");
