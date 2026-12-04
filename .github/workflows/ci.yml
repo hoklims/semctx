@@ -1571,7 +1571,7 @@ jobs:
           rustc -Vv | grep -Fx 'host: x86_64-pc-windows-msvc'
           target="$RUNNER_TEMP/semctx-windows-support-proof"
           features=windows-support-preview,windows-change-open-preview
-          cargo test --locked --manifest-path rust/app/Cargo.toml --features "$features" --target x86_64-pc-windows-msvc --target-dir "$target" --bin semctx report_output::platform::create_tests::
+          cargo test --locked --manifest-path rust/app/Cargo.toml --features "$features" --target x86_64-pc-windows-msvc --target-dir "$target" --bin semctx report_output::platform::create_tests:: -- --nocapture
           cargo build --locked --manifest-path rust/app/Cargo.toml --features "$features" --target x86_64-pc-windows-msvc --target-dir "$target" --bin semctx
           bun rust/app/tests/support-windows-preview-witness.ts "$target/x86_64-pc-windows-msvc/debug/semctx.exe"
 

@@ -1483,50 +1483,117 @@ mod platform {
         }
 
         #[test]
-        fn first_target_tree_rename_preserves_descendants_and_refuses_a_directory_collision()
-        -> io::Result<()> {
-            use super::{file_identity, open_directory, rename_for_first_report};
+        fn first_target_tree_rename_preserves_descendants_and_refuses_a_directory_collision() {
+            const POSIX_ONLY: u32 = 2;
+            for flags in [0, POSIX_ONLY] {
+                for leaf_access in ["data", "metadata", "closed"] {
+                    inspect_target_tree_rename(flags, leaf_access);
+                }
+            }
+        }
+
+        fn inspect_target_tree_rename(flags: u32, leaf_access: &str) {
+            use super::{file_identity, open_directory, rename_stage};
             use std::os::windows::fs::OpenOptionsExt;
             use windows_sys::Win32::Storage::FileSystem::{
                 DELETE, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-                FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+                FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
             };
 
-            let temporary = tempfile::tempdir()?;
+            let temporary = tempfile::tempdir().expect("diagnostic fixture");
             let root = temporary.path();
-            let _parent = open_directory(root).unwrap();
+            let _parent = open_directory(root).expect("diagnostic parent anchor");
             let stage = root.join("stage");
-            let destination = root.join("semantic");
-            let collision = root.join("incumbent");
+            let target = root.join("semantic");
             let leaf = "targets/target.account/r1.target.json";
-            fs::create_dir_all(stage.join("targets/target.account"))?;
-            fs::create_dir(&collision)?;
-            fs::write(stage.join(leaf), b"proposal")?;
+            fs::create_dir_all(stage.join("targets/target.account")).expect("diagnostic stage");
+            fs::write(stage.join(leaf), b"proposal").expect("diagnostic stage write");
             let source = fs::OpenOptions::new()
-                .access_mode(DELETE)
+                .access_mode(DELETE | FILE_READ_ATTRIBUTES)
                 .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
                 .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-                .open(&stage)?;
-            let held = fs::OpenOptions::new()
+                .open(&stage)
+                .expect("diagnostic stage handle");
+            let mut leaf_options = fs::OpenOptions::new();
+            if leaf_access == "metadata" {
+                leaf_options.access_mode(FILE_READ_ATTRIBUTES);
+            } else {
+                leaf_options.read(true);
+            }
+            let retained = leaf_options
+                .share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE)
+                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(stage.join(leaf))
+                .expect("diagnostic leaf handle");
+            let source_id = file_identity(&source).expect("diagnostic stage identity");
+            let leaf_id = file_identity(&retained).expect("diagnostic leaf identity");
+            let retained = (leaf_access != "closed").then_some(retained);
+
+            let collision = root.join("incumbent");
+            fs::create_dir(&collision).expect("diagnostic collision setup");
+            let incumbent =
+                file_identity(&open_directory(&collision).expect("diagnostic incumbent"))
+                    .expect("diagnostic incumbent identity");
+            let collision_error = rename_stage(&source, &collision, flags)
+                .expect_err("diagnostic no-replace collision");
+            let current =
+                file_identity(&open_directory(&collision).expect("diagnostic incumbent reopen"))
+                    .expect("diagnostic incumbent identity reread");
+            assert_eq!(current, incumbent);
+            assert!(
+                fs::read_dir(&collision)
+                    .expect("diagnostic incumbent inventory")
+                    .next()
+                    .is_none()
+            );
+
+            let outcome = rename_stage(&source, &target, flags);
+            eprintln!(
+                "target tree rename flags={flags} leaf_access={leaf_access} collision_os={:?} rename_os={:?} renamed={}",
+                collision_error.raw_os_error(),
+                outcome.as_ref().err().and_then(io::Error::raw_os_error),
+                outcome.is_ok()
+            );
+            if flags == 0 && leaf_access == "closed" {
+                outcome
+                    .as_ref()
+                    .expect("flags-zero publication after closing the leaf");
+            }
+            let location = if outcome.is_ok() {
+                assert!(
+                    !stage.exists(),
+                    "diagnostic stage remains named after rename"
+                );
+                target
+            } else {
+                assert!(!target.exists(), "diagnostic refusal created a destination");
+                stage
+            };
+            let root_file = fs::OpenOptions::new()
+                .read(true)
+                .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(&location)
+                .expect("diagnostic tree reopen");
+            assert_eq!(
+                file_identity(&root_file).expect("diagnostic tree identity reread"),
+                source_id
+            );
+            let reopened = fs::OpenOptions::new()
                 .read(true)
                 .share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE)
                 .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-                .open(stage.join(leaf))?;
-            let incumbent = file_identity(&open_directory(&collision).unwrap())?;
-            assert!(rename_for_first_report(&source, &collision).is_err());
+                .open(location.join(leaf))
+                .expect("diagnostic leaf reopen");
             assert_eq!(
-                file_identity(&open_directory(&collision).unwrap())?,
-                incumbent
+                file_identity(&reopened).expect("diagnostic leaf identity reread"),
+                leaf_id
             );
-            assert_eq!(fs::read(stage.join(leaf))?, b"proposal");
-            rename_for_first_report(&source, &destination)?;
-            assert!(!stage.exists());
-            assert_eq!(fs::read(destination.join(leaf))?, b"proposal");
             assert_eq!(
-                file_identity(&fs::File::open(destination.join(leaf))?)?,
-                file_identity(&held)?
+                fs::read(location.join(leaf)).expect("diagnostic leaf bytes"),
+                b"proposal"
             );
-            Ok(())
+            drop(retained);
         }
 
         #[test]

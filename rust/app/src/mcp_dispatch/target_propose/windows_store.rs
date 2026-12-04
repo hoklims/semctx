@@ -10,8 +10,8 @@ use semctx_mcp_stdio::Cancellation;
 use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
 use windows_sys::Wdk::Storage::FileSystem::{
     FILE_CREATE, FILE_DIRECTORY_FILE, FILE_ID_EXTD_DIR_INFORMATION, FILE_NON_DIRECTORY_FILE,
-    FILE_OPEN_REPARSE_POINT, FILE_SYNCHRONOUS_IO_NONALERT, FileIdExtdDirectoryInformation,
-    NtCreateFile, NtQueryDirectoryFile,
+    FILE_OPEN, FILE_OPEN_REPARSE_POINT, FILE_SYNCHRONOUS_IO_NONALERT,
+    FileIdExtdDirectoryInformation, NtCreateFile, NtQueryDirectoryFile,
 };
 use windows_sys::Win32::Foundation::{
     GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE, STATUS_NO_MORE_FILES,
@@ -125,7 +125,9 @@ fn publish_with_cutoff(
     if cancelled() {
         return Err(Refusal::Cancelled);
     }
+    let names = ["targets", target, leaf];
     let mut stage = Stage::default();
+    let mut closed = None;
     let result = (|| {
         stage.push(parent, &stage_name, true).map_err(|error| {
             io::Error::other(format!(
@@ -147,6 +149,7 @@ fn publish_with_cutoff(
             .map_err(|_| io::Error::other("target parent changed"))?;
         stage.verify(&stage_path, target, leaf, bytes)?;
         require_absent(&destination)?;
+        let identities = closed.insert(stage.close_descendants()?);
         cutoff(&mut || {
             if stage.published {
                 return Err(io::ErrorKind::AlreadyExists.into());
@@ -158,6 +161,7 @@ fn publish_with_cutoff(
         if !stage.published {
             return Err(io::ErrorKind::Interrupted.into());
         }
+        stage.reopen_descendants(names, identities, StageAccess::Read)?;
         stage.verify(&destination, target, leaf, bytes)?;
         require_absent(&stage_path)
     })();
@@ -166,12 +170,25 @@ fn publish_with_cutoff(
         return result.map_err(|_| Refusal::Unavailable);
     }
     let acquired_stage = !stage.files.is_empty();
-    if stage.discard().is_err() || acquired_stage && require_absent(&stage_path).is_err() {
+    let reacquire = closed.as_ref().map_or(Ok(()), |identities| {
+        stage.reopen_descendants(names, identities, StageAccess::Discard)
+    });
+    let cleanup = stage.discard();
+    if reacquire.is_err()
+        || cleanup.is_err()
+        || acquired_stage && require_absent(&stage_path).is_err()
+    {
         return Err(Refusal::CleanupIncomplete);
     }
+    let destination_exists = || {
+        require_absent(&destination)
+            .is_err_and(|error| error.kind() == io::ErrorKind::AlreadyExists)
+    };
     match result {
         Err(error) if error.kind() == io::ErrorKind::Interrupted => Err(Refusal::Cancelled),
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Err(Refusal::RevisionExists),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists || destination_exists() => {
+            Err(Refusal::RevisionExists)
+        }
         Err(_) => Err(Refusal::Unavailable),
         Ok(()) => Err(Refusal::Cancelled),
     }
@@ -185,13 +202,14 @@ struct Stage {
 
 impl Stage {
     fn push(&mut self, parent: &File, name: &str, directory: bool) -> io::Result<()> {
-        self.files.push(create_relative(parent, name, directory)?);
+        self.files
+            .push(open_relative(parent, name, directory, StageAccess::Create)?);
         Ok(())
     }
 
     fn append(&mut self, name: &str, directory: bool) -> io::Result<()> {
         let parent = self.files.last().ok_or_else(io::Error::last_os_error)?;
-        let child = create_relative(parent, name, directory)?;
+        let child = open_relative(parent, name, directory, StageAccess::Create)?;
         self.files.push(child);
         Ok(())
     }
@@ -214,6 +232,34 @@ impl Stage {
             || &observed[..bytes.len()] != bytes
         {
             return Err(io::Error::other("staged proposal changed"));
+        }
+        Ok(())
+    }
+
+    fn close_descendants(&mut self) -> io::Result<Vec<(u64, [u8; 16])>> {
+        let identities = self.files[1..]
+            .iter()
+            .map(file_identity)
+            .collect::<io::Result<_>>()?;
+        self.files.truncate(1);
+        Ok(identities)
+    }
+
+    fn reopen_descendants(
+        &mut self,
+        names: [&str; 3],
+        expected: &[(u64, [u8; 16])],
+        access: StageAccess,
+    ) -> io::Result<()> {
+        for (index, (name, identity)) in names.into_iter().zip(expected).enumerate() {
+            let parent = self.files.last().ok_or_else(io::Error::last_os_error)?;
+            let child = open_relative(parent, name, index < 2, access)?;
+            if file_identity(&child)? != *identity {
+                return Err(io::Error::other(
+                    "target descendant changed during publication",
+                ));
+            }
+            self.files.push(child);
         }
         Ok(())
     }
@@ -388,7 +434,19 @@ fn open_ordinary(path: &Path, directory: bool, share: u32) -> io::Result<File> {
     Ok(handle)
 }
 
-fn create_relative(parent: &File, name: &str, directory: bool) -> io::Result<File> {
+#[derive(Clone, Copy)]
+enum StageAccess {
+    Create,
+    Read,
+    Discard,
+}
+
+fn open_relative(
+    parent: &File,
+    name: &str,
+    directory: bool,
+    operation: StageAccess,
+) -> io::Result<File> {
     let mut wide = name.encode_utf16().collect::<Vec<_>>();
     let length = u16::try_from(size_of_val(wide.as_slice())).map_err(io::Error::other)?;
     let unicode = UNICODE_STRING {
@@ -407,20 +465,28 @@ fn create_relative(parent: &File, name: &str, directory: bool) -> io::Result<Fil
     let (access, kind) = if directory {
         (FILE_TRAVERSE | FILE_LIST_DIRECTORY, FILE_DIRECTORY_FILE)
     } else {
-        (GENERIC_READ | GENERIC_WRITE, FILE_NON_DIRECTORY_FILE)
+        (GENERIC_READ, FILE_NON_DIRECTORY_FILE)
+    };
+    let (additional_access, disposition) = match operation {
+        StageAccess::Create => (
+            DELETE | if directory { 0 } else { GENERIC_WRITE },
+            FILE_CREATE,
+        ),
+        StageAccess::Read => (0, FILE_OPEN),
+        StageAccess::Discard => (DELETE, FILE_OPEN),
     };
     let mut handle = null_mut();
     let mut status_block = IO_STATUS_BLOCK::default();
     let status = unsafe {
         NtCreateFile(
             &mut handle,
-            access | FILE_READ_ATTRIBUTES | SYNCHRONIZE | DELETE,
+            access | FILE_READ_ATTRIBUTES | SYNCHRONIZE | additional_access,
             &attributes,
             &mut status_block,
             null(),
             0,
-            FILE_SHARE_READ | FILE_SHARE_DELETE,
-            FILE_CREATE,
+            FILE_SHARE_READ,
+            disposition,
             FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_REPARSE_POINT | kind,
             null(),
             0,
@@ -435,7 +501,13 @@ fn create_relative(parent: &File, name: &str, directory: bool) -> io::Result<Fil
             status as u32
         )));
     }
-    Ok(unsafe { File::from_raw_handle(handle) })
+    let file = unsafe { File::from_raw_handle(handle) };
+    if !matches!(operation, StageAccess::Create)
+        && file.metadata()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+    {
+        return Err(io::Error::other("ordinary target stage entry required"));
+    }
+    Ok(file)
 }
 #[cfg(test)]
 mod tests {
@@ -463,6 +535,58 @@ mod tests {
             "{refused:?}"
         );
         assert!(fs::read_dir(other.path()).unwrap().next().is_none());
+    }
+
+    #[test]
+    fn windows_first_target_tree_cleanup_preserves_a_replaced_leaf() {
+        let temp = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+        let mut resolver = semctx_mcp_root::RepositoryRootResolver::new(None).unwrap();
+        let root = resolver.resolve(temp.path().to_str().unwrap()).unwrap();
+        let workspace = root.join(".semctx");
+        fs::create_dir(&workspace).unwrap();
+        fs::write(root.join(".gitignore"), b".semctx/\n").unwrap();
+        assert!(
+            Command::new("git")
+                .current_dir(root)
+                .args(["init", "-q", "--template="])
+                .status()
+                .unwrap()
+                .success()
+        );
+        let replacement_path = std::cell::OnceCell::new();
+        let result = publish_with_cutoff(
+            root,
+            "target.account",
+            "r1.target.json",
+            b"proposal",
+            || false,
+            || Ok(()),
+            |_| {
+                let staged = fs::read_dir(&workspace)?
+                    .next()
+                    .unwrap()?
+                    .path()
+                    .join("targets/target.account/r1.target.json");
+                let former = root.join("retained-original.json");
+                fs::rename(&staged, &former)?;
+                fs::write(&staged, b"concurrent")?;
+                replacement_path.set(staged).unwrap();
+                Err(io::ErrorKind::Interrupted.into())
+            },
+        );
+        assert!(
+            matches!(result, Err(Refusal::CleanupIncomplete)),
+            "{result:?}"
+        );
+        assert_eq!(
+            fs::read(replacement_path.get().unwrap()).unwrap(),
+            b"concurrent"
+        );
+        assert_eq!(
+            fs::read(root.join("retained-original.json")).unwrap(),
+            b"proposal"
+        );
+        assert!(!workspace.join("semantic").exists());
     }
 
     #[test]
