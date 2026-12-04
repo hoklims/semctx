@@ -182,13 +182,14 @@ function exerciseCompletedSqlEdit() {
     assert.equal(snapshot.report.terminalStatus, "REALIZED");
     const [hunkId] = snapshot.report.observedHunkIds;
     assert(hunkId);
-    for (const [currentCoordinateId, completedRefinementStepId, reason] of [
+    const refusedProgress: readonly (readonly [string, string, string])[] = [
       ["semantic:goal.missing", "step.missing", "PROGRESS_COORDINATE_UNKNOWN"],
       ["repo:mig:src/value.sql", "step.missing", "PROGRESS_COORDINATE_UNMAPPED"],
       [hunkId, "step.missing", "PROGRESS_STEP_UNKNOWN"],
       [hunkId, descriptive.stepId, "PROGRESS_STEP_NOT_COMPLETE"],
       ["semantic:goal.fixture", completed.stepId, "PROGRESS_COORDINATE_MISMATCH"],
-    ] as const) {
+    ];
+    for (const [currentCoordinateId, completedRefinementStepId, reason] of refusedProgress) {
       writeFileSync(input, JSON.stringify({
         ...request, progress: { state: "step_completed", currentCoordinateId, completedRefinementStepId },
       }));
@@ -223,7 +224,7 @@ function exerciseCompletedSqlEdit() {
       writeFileSync(pendingDatabase, originalDatabase);
       const mutate = new Database(pendingDatabase, { strict: true });
       try {
-        assert.equal(mutate.run("UPDATE meta SET value = ? WHERE key = 'indexed_at'", "2026-03-05T05:06:07.000Z").changes, 1);
+        assert.equal(mutate.query("UPDATE meta SET value = ? WHERE key = 'indexed_at'").run("2026-03-05T05:06:07.000Z").changes, 1);
       } finally {
         mutate.close();
       }
