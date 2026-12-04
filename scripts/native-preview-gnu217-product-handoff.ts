@@ -3,10 +3,9 @@ import { constants, copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSyn
 import { dirname, join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { nativePreviewPackageManifest } from "./build-native-preview-package";
-import { fileDigest, gnu217ProductPreviewFlag, gnu217ProductReceiptSchema, gnu217ProductSource, requireProductPreviewHost } from "./native-product-preview";
+import { fileDigest, gnu217ProductPreviewFlag, gnu217ProductReceiptSchema, gnu217ProductSource, gnu217ProductTarget, requireProductPreviewHost } from "./native-product-preview";
 
 const source = resolve(import.meta.dir, "..");
-const target = "aarch64-unknown-linux-gnu";
 const members = [...nativePreviewPackageManifest.files, "package.json"];
 const sortedMembers = [...members].sort();
 const receiptName = "producer.json";
@@ -33,6 +32,7 @@ async function measure(pkg: string, expected: Source): Promise<string> {
   assert(manifest && typeof manifest === "object" && "semctxGnu217ProductPreview" in manifest,
     "GNU 2.17 handoff manifest has no product receipt");
   const product = gnu217ProductReceiptSchema.parse(manifest.semctxGnu217ProductPreview);
+  assert.equal(product.target, gnu217ProductTarget(), "GNU 2.17 handoff target differs");
   for (const field of ["head", "tree", "cargoLockSha256", "bunLockSha256", "producerLibc"] as const) {
     assert.equal(product[field], expected[field], "GNU 2.17 handoff source coordinate differs: " + field);
   }
@@ -87,7 +87,7 @@ if (import.meta.main) {
   assert(head && /^[a-f0-9]{40}$/u.test(head) && output && extra.length === 0 &&
     ((mode === "build" && !input) || (mode === "copy" && input)),
   "expected build <head> <new-handoff> or copy <head> <new-package> <handoff>");
-  requireProductPreviewHost(target, mode === "build" ? gnu217ProductPreviewFlag : undefined);
+  requireProductPreviewHost(gnu217ProductTarget(), mode === "build" ? gnu217ProductPreviewFlag : undefined);
   const expected = gnu217ProductSource(source, head);
   const destination = resolve(output);
   owned(dirname(destination), true);

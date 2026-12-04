@@ -2068,6 +2068,128 @@ jobs:
           retention-days: 1
           compression-level: 0
 
+  native-product-preview-linux-gnu217-x64:
+    name: Optional installed native product preview (glibc 2.17 X64)
+    if: github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'native-product-preview-smoke')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+      GNU217_PLATFORM: linux/amd64
+      GNU217_IMAGE: quay.io/pypa/manylinux2014_x86_64@sha256:e41a4e96b1e908740d0664bcaba34455a81c7219f0c0b3e093abdc058a52f551
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.EXPECTED_HEAD }}
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: 1.4.3
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: "22.12.0"
+          architecture: x64
+          package-manager-cache: false
+      - name: Fetch locked build dependencies on the supported host
+        run: |
+          set -euo pipefail
+          test "$RUNNER_OS/$RUNNER_ARCH" = Linux/X64
+          rustup toolchain install 1.95.0 --profile minimal
+          CARGO_HOME="$RUNNER_TEMP/semctx-gnu217-cargo" cargo +1.95.0 fetch --locked --target x86_64-unknown-linux-gnu --manifest-path rust/app/Cargo.toml
+          bun install --frozen-lockfile
+      - name: Qualify the private x64 full product on glibc 2.17
+        run: |
+          set -euo pipefail
+          proof="$(mktemp -d "$RUNNER_TEMP/semctx-gnu217-product.XXXXXX")"
+          mkdir "$proof/consumer" "$proof/summary"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          toolchain="$(dirname "$(dirname "$(rustup which --toolchain 1.95.0 rustc)")")"
+          node_root="$(dirname "$(dirname "$(realpath "$(command -v node)")")")"
+          debian=rust@sha256:6258907abe69656e41cd992e0b705cdcfabcbbe3db374f92ed2d47121282d4a1
+          docker pull --platform "$GNU217_PLATFORM" "$debian"
+          docker pull --platform "$GNU217_PLATFORM" "$GNU217_IMAGE"
+          curl --fail --silent --show-error --location --proto '=https' --connect-timeout 15 --max-time 120 \
+            --output "$proof/bun.zip" https://github.com/oven-sh/bun/releases/download/bun-v1.4.3/bun-linux-x64-baseline.zip
+          printf '%s  %s\n' 1fc2edac843102909e3a1be1d8d9802cc6071cf074e67e88231f4ffe0f8b397b "$proof/bun.zip" | sha256sum --check
+          unzip -p "$proof/bun.zip" bun-linux-x64-baseline/bun > "$proof/bun"
+          chmod 0755 "$proof/bun"
+          common=(--rm -i --pull=never --platform "$GNU217_PLATFORM" --network none
+            --user "$(id -u):$(id -g)" -e EXPECTED_HEAD -v "$GITHUB_WORKSPACE:/checkout:ro"
+            -v "$proof:/proof" -v "$proof/bun:/run/bun:ro")
+          docker run "${common[@]}" -v "$toolchain:/toolchain:ro" \
+            -v "$RUNNER_TEMP/semctx-gnu217-cargo:/cargo-fetch:ro" "$GNU217_IMAGE" bash -se <<'PRODUCT_BUILD'
+          set -euo pipefail
+          test "$(ls /sys/class/net)" = lo
+          test "$(uname -m):$(getconf GNU_LIBC_VERSION)" = 'x86_64:glibc 2.17'
+          scratch="$(mktemp -d)"
+          mkdir "$scratch/home" "$scratch/cargo" "$scratch/bin"
+          ln -s /run/bun "$scratch/bin/bun"
+          cp -R /cargo-fetch/. "$scratch/cargo/"
+          cmake=/opt/_internal/pipx/venvs/cmake/lib/python3.14/site-packages/cmake/data/bin
+          printf '%s  %s\n' 7ea6e681a679e5e635b059765467a9830e142feaea4cd49af01615cf4c11882f "$cmake/cmake" | sha256sum --check
+          export HOME="$scratch/home" CARGO_HOME="$scratch/cargo" CARGO_NET_OFFLINE=true
+          export GIT_OPTIONAL_LOCKS=0 BUN_RUNTIME_TRANSPILER_CACHE_PATH=0
+          export PATH="$cmake:$scratch/bin:/toolchain/bin:$PATH"
+          test "$(bun --version)" = 1.4.3
+          test "$(rustc -vV | sed -n 's/^host: //p')" = x86_64-unknown-linux-gnu
+          cmake --version
+          cc --version
+          cd /checkout
+          bun scripts/native-preview-gnu217-product-handoff.ts build "$EXPECTED_HEAD" /proof/handoff
+          PRODUCT_BUILD
+          docker run "${common[@]}" -v "$node_root:/opt/node:ro" "$debian" bash -se <<'PRODUCT_PACK'
+          set -euo pipefail
+          test "$(ls /sys/class/net)" = lo
+          test "$(uname -m):$(getconf GNU_LIBC_VERSION)" = 'x86_64:glibc 2.36'
+          export GIT_OPTIONAL_LOCKS=0 BUN_RUNTIME_TRANSPILER_CACHE_PATH=0
+          export PATH="/opt/node/bin:$PATH" HOME="$(mktemp -d)"
+          test "$(node --version)" = v22.12.0
+          test "$(npm --version)" = 10.9.0
+          printf '%s  %s\n' \
+            177208bfc4a9403121a40c72d038c670f4fd937fa16ca7df0a720e90be0fe2d9 /opt/node/bin/node \
+            8e5f6f3429f8cdbe693cdc29904e9d5a7b127a494bd15c804bd54c7403bfcbe7 /opt/node/lib/node_modules/npm/bin/npm-cli.js | sha256sum --check
+          cd /proof/consumer
+          /run/bun /checkout/scripts/native-preview-gnu217-product-handoff.ts copy "$EXPECTED_HEAD" "$PWD/copied" /proof/handoff
+          npm pack ./copied --offline --ignore-scripts --json > /proof/summary/npm-pack.json
+          npm install ./*.tgz --offline --ignore-scripts --no-audit --no-fund
+          node -e 'const fs=require("node:fs"), c=require("node:crypto"); const lock=require("./package-lock.json"), tar=process.argv[1]; const actual="sha512-"+c.createHash("sha512").update(fs.readFileSync(tar)).digest("base64"); if(lock.packages["node_modules/semctx-native-preview-linux-x64"]?.integrity!==actual) process.exit(1);' ./*.tgz
+          sha256sum ./*.tgz package-lock.json > /proof/summary/npm.sha256
+          PRODUCT_PACK
+          docker run "${common[@]}" "$GNU217_IMAGE" bash -se <<'PRODUCT_REPLAY'
+          set -euo pipefail
+          test "$(ls /sys/class/net)" = lo
+          test "$(uname -m):$(getconf GNU_LIBC_VERSION)" = 'x86_64:glibc 2.17'
+          test -z "$(command -v node || true)"
+          scratch="$(mktemp -d)"
+          export HOME="$scratch/home" GIT_OPTIONAL_LOCKS=0 BUN_RUNTIME_TRANSPILER_CACHE_PATH=0
+          mkdir "$HOME" "$scratch/git-only" "$scratch/fixtures"
+          ln -s "$(command -v git)" "$scratch/git-only/git"
+          (cd /proof/consumer && sha256sum --check /proof/summary/npm.sha256)
+          installed=/proof/consumer/node_modules/.bin
+          for executable in semctx semctx-mcp; do
+            cmp "$installed/$executable" "/proof/handoff/package/$executable"
+            sha256sum "$installed/$executable"
+          done > /proof/summary/installed.sha256
+          readelf -W -h -l -V "$installed/semctx" > /proof/summary/installed-elf.txt
+          LC_ALL=C ldd -r "$installed/semctx" > /proof/summary/installed-ldd.txt
+          ! grep -Eq 'not found|undefined symbol' /proof/summary/installed-ldd.txt
+          env -i PATH="$scratch/git-only" "$installed/semctx" --version
+          cd /checkout
+          /run/bun rust/app/tests/index-record-witness.ts "$installed/semctx" --sql-first-only > /proof/summary/sql.json
+          SEMCTX_ORIGINAL_CHECKOUT=/checkout SEMCTX_WITNESS_FIXTURE_ROOT="$scratch/fixtures" \
+            /run/bun rust/rust-extract/sealed-reader/tests/record-composition.ts direct "$installed/semctx" --ordinary > /proof/summary/rust-mdx.json
+          /run/bun packages/mcp-server/test/continuation-catalogue-witness.ts "$installed/semctx-mcp" --product > /proof/summary/mcp.log
+          PRODUCT_REPLAY
+          cp "$proof/handoff/producer.json" "$proof/summary/"
+          mv "$proof/summary" "$RUNNER_TEMP/semctx-gnu217-product-summary"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: native-product-preview-gnu217-x64-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/semctx-gnu217-product-summary/
+          if-no-files-found: error
+          retention-days: 1
+
+
   native-selector-lock:
     needs: [native-selector-archives, native-selector-linux-archives]
     runs-on: ubuntu-latest

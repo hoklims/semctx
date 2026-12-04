@@ -97,12 +97,18 @@ function matchingProduct({target, rustVersion, features}: z.infer<typeof product
 
 export const productReceiptSchema = productReceiptFields.extend({ producerLibc: z.undefined() })
   .refine(matchingProduct, "product preview Rust host and features must match the receipt target");
+const gnu217Targets = z.enum([productTargets["linux-arm64"], productTargets["linux-x64"]]);
+
+export function gnu217ProductTarget() {
+  return gnu217Targets.parse(productTargets[productPreviewPlatform()]);
+}
+
 export const gnu217ProductReceiptSchema = productReceiptFields.extend({
-  target: z.literal(productTargets["linux-arm64"]),
+  target: gnu217Targets,
   producerLibc: z.literal("glibc 2.17"),
   bunLockSha256: sha256,
   tree: gitHead,
-}).strict().refine(matchingProduct, "GNU 2.17 product receipt must match the pinned ARM64 features");
+}).strict().refine(matchingProduct, "GNU 2.17 product receipt must match the pinned Linux target and features");
 
 export function requireProductPreviewHost(target: string | undefined, producer?: typeof gnu217ProductPreviewFlag) {
   const platform = productPreviewPlatform();
@@ -111,8 +117,8 @@ export function requireProductPreviewHost(target: string | undefined, producer?:
     throw new Error("product preview requires pinned Bun 1.4.3 for " + nativeTarget);
   }
   if (producer === gnu217ProductPreviewFlag) {
-    if (platform !== "linux-arm64" || output(["getconf", "GNU_LIBC_VERSION"], "/") !== "glibc 2.17") {
-      throw new Error("GNU 2.17 product preview requires its native Linux ARM64 producer");
+    if ((platform !== "linux-arm64" && platform !== "linux-x64") || output(["getconf", "GNU_LIBC_VERSION"], "/") !== "glibc 2.17") {
+      throw new Error("GNU 2.17 product preview requires its native Linux producer");
     }
     return nativeTarget;
   }
@@ -161,9 +167,15 @@ export function gnu217ProductSource(root: string, expectedHead = process.env.SEM
 }
 
 export function requireGnu217Artifact(binary: string, root: string): void {
-  if (!/Machine:\s+AArch64/u.test(output(["readelf", "-W", "-h", binary], root))
-    || !output(["readelf", "-W", "-l", binary], root).includes("Requesting program interpreter: /lib/ld-linux-aarch64.so.1")) {
-    throw new Error("GNU 2.17 product preview requires the expected ARM64 loader");
+  const target = gnu217ProductTarget();
+  const [machine, interpreter] = target === productTargets["linux-arm64"]
+    ? ["AArch64", "/lib/ld-linux-aarch64.so.1"]
+    : ["Advanced Micro Devices X86-64", "/lib64/ld-linux-x86-64.so.2"];
+  const header = output(["readelf", "-W", "-h", binary], root);
+  const loaderRequest = `[Requesting program interpreter: ${interpreter}]`;
+  if (!header.split("\n").some((line) => /^\s*Machine:/u.test(line) && line.split(":")[1]?.trim() === machine)
+    || !output(["readelf", "-W", "-l", binary], root).includes(loaderRequest)) {
+    throw new Error("GNU 2.17 product preview requires the expected loader for " + target);
   }
   const versions = [...output(["readelf", "-W", "-V", binary], root).matchAll(/Name: (GLIBC_\S+)/gu)];
   if (versions.length === 0 || versions.some(([,version]) => !/^GLIBC_2\.(?:[0-9]|1[0-6])(?:\.[0-9]+)?$|^GLIBC_2\.17(?:\.0)?$/u.test(version ?? ""))) {
