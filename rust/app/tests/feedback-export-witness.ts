@@ -13,7 +13,9 @@ const windows = process.platform === "win32";
 assert(windows || process.platform === "darwin" || process.platform === "linux");
 
 const source = resolve(import.meta.dir, "../../..");
-const scratch = realpathSync(mkdtempSync(join(tmpdir(), "semctx-feedback-export-")));
+const scratch = windows
+  ? mkdtempSync(join(source, "semctx-feedback-export-"))
+  : realpathSync(mkdtempSync(join(tmpdir(), "semctx-feedback-export-")));
 const root = join(scratch, "fixture");
 const store = join(root, ".semctx/feedback");
 const stamp = "2026-09-08T00:00:00.123Z";
@@ -46,7 +48,7 @@ function observe(command: string[], code: number, cwd = root, output?: string) {
     cwd, env: { PATH: "", NO_COLOR: "1", SEMCTX_FIXTURE_CAPTURED_AT: stamp }, timeout: 30_000,
   });
   const reply = { code: process.exitCode, stdout: process.stdout.toString(), stderr: process.stderr.toString() };
-  assert.equal(reply.code, code, JSON.stringify(reply));
+  assert.equal(reply.code, code, JSON.stringify({ ...reply, cwd, root, args: command.slice(1) }));
   if (output !== undefined) {
     const stat = lstatSync(output);
     assert(stat.isFile() && !stat.isSymbolicLink());
