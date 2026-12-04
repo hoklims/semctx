@@ -169,10 +169,12 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
         && matches!(parsed.positionals(), ["feedback", "remove", ..])
         && parsed.flag_bool("unix-feedback-remove-preview")
         && parsed.flag_bool("json");
-    let update_preview = cfg!(all(unix, feature = "native-only"))
+    let update = cfg!(all(unix, feature = "native-only"))
         && matches!(parsed.positionals(), ["feedback", "update", _])
-        && parsed.flag_bool("unix-feedback-update-preview")
-        && parsed.flag_bool("json");
+        && (parsed
+            .flags()
+            .contains(&("json", semctx_cli_args::FlagValue::Present))
+            || parsed.flag_bool("unix-feedback-update-preview") && parsed.flag_bool("json"));
     if !parsed.duplicate_flags().is_empty()
         || parsed.flags().iter().any(|(name, _)| {
             !(matches!(*name, "json" | "root")
@@ -181,11 +183,10 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
                     && (*name == "output"
                         || export_output_preview && *name == "unix-feedback-export-preview")
                 || remove_preview && *name == "unix-feedback-remove-preview"
-                || update_preview
-                    && matches!(
-                        *name,
-                        "unix-feedback-update-preview" | "outcome" | "reason" | "note"
-                    ))
+                || update
+                    && (matches!(*name, "outcome" | "reason" | "note")
+                        || *name == "unix-feedback-update-preview"
+                            && parsed.flag_bool("unix-feedback-update-preview")))
         })
     {
         return None;
@@ -214,7 +215,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
     };
     let json_output = parsed.flags().iter().any(|(flag, _)| *flag == "json");
     #[cfg(all(unix, feature = "native-only"))]
-    let update_answer = if update_preview {
+    let update_answer = if update {
         match first_record::update_answer(&parsed) {
             Ok(answer) => Some(answer),
             Err(outcome) => return Some(outcome),
@@ -226,7 +227,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
         ["feedback", "list"] => (None, false),
         ["feedback", "export"] if export => (None, false),
         ["feedback", "show", id] => (Some(*id), false),
-        ["feedback", "update", id] if update_preview => (Some(*id), false),
+        ["feedback", "update", id] if update => (Some(*id), false),
         ["feedback", "remove", id] if json_output => (Some(*id), true),
         ["feedback", command @ ("show" | "remove")] if *command == "show" || json_output => {
             return Some(Outcome::failure(

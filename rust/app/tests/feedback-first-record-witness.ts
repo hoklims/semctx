@@ -180,21 +180,23 @@ try {
     { args: updateArgs("useful", "--note="), outcome: "useful", reason: undefined, note: "" },
   ];
   for (const root of [updateReferenceRoot, updateNativeRoot]) writeFileSync(join(root, store), updateSeed);
-  refused(updateNativeRoot, updateCases[0]!.args);
+  refused(updateNativeRoot, updateCases[0]!.args.filter((arg) => arg !== "--json"));
   writeFileSync(join(updateNativeRoot, store + ".lock"), '{"schemaVersion":1,"pid":999999,"startedAt":"2026-04-04T07:15:00.123Z"}\n');
-  compareRefusal(updateNativeRoot, updateArgs("invalid-outcome", "--reason", "invalid-reason"), "--outcome must be one of", updatePreview);
-  compareRefusal(updateNativeRoot, updateArgs("useful", "--reason", "invalid-reason"), "--reason must be one of", updatePreview);
-  compareRefusal(updateNativeRoot, ["feedback", "update", updateTarget, "--json"], "usage: semctx feedback update", updatePreview);
-  compareRefusal(updateNativeRoot, updateArgs("useful", "--note", "😀".repeat(251)), "--note must be at most 500 characters", updatePreview);
-  compareRefusal(updateNativeRoot, updateCases[0]!.args, "feedback writer lock exists", updatePreview);
-  compareRefusal(updateNativeRoot, updateArgs("suspected-error", "--reason", "false-positive", "--note", "SYNTHETIC LOCAL NOTE"), "feedback writer lock exists", updatePreview);
+  compareRefusal(updateNativeRoot, updateArgs("invalid-outcome", "--reason", "invalid-reason"), "--outcome must be one of", null);
+  compareRefusal(updateNativeRoot, updateArgs("useful", "--reason", "invalid-reason"), "--reason must be one of", null);
+  compareRefusal(updateNativeRoot, ["feedback", "update", updateTarget, "--json"], "usage: semctx feedback update", null);
+  compareRefusal(updateNativeRoot, updateArgs("useful", "--note", "😀".repeat(251)), "--note must be at most 500 characters", null);
+  compareRefusal(updateNativeRoot, updateCases[0]!.args, "feedback writer lock exists", null);
+  compareRefusal(updateNativeRoot, updateArgs("suspected-error", "--reason", "false-positive", "--note", "SYNTHETIC LOCAL NOTE"), "feedback writer lock exists", null);
+  compareRefusal(updateNativeRoot, ["feedback", "update", "absent", "--outcome", "useful", "--json"], "feedback record was not found", null);
   rmSync(join(updateNativeRoot, store + ".lock"));
   const unaffectedByUpdate = snapshot(updateNativeRoot).filter(([name]) => name !== store);
   for (const { args, outcome, reason, note } of updateCases) {
     for (const root of [updateReferenceRoot, updateNativeRoot]) chmodSync(join(root, store), 0o600);
     const expected = run(reference, updateReferenceRoot, args);
     const started = Date.now();
-    const actual = run([native], updateNativeRoot, [...args, updatePreview]);
+    const nativeArgs = note === "" ? [...args, updatePreview] : args;
+    const actual = run([native], updateNativeRoot, nativeArgs);
     const ended = Date.now();
     assert.equal(expected.code, 0, expected.err);
     assert.equal(actual.code, 0, actual.err);
@@ -217,7 +219,7 @@ try {
     }
   }
   writeFileSync(join(updateNativeRoot, store), "{");
-  compareRefusal(updateNativeRoot, updateCases[0]!.args, "feedback store is malformed", updatePreview);
+  compareRefusal(updateNativeRoot, updateCases[0]!.args, "feedback store is malformed", null);
   const remove = (id: string) => ["feedback", "remove", id, "--json"];
   const middle = remove(ordered[1].recordId);
   refused(noncanonical, remove(firstRecord.recordId));

@@ -220,6 +220,7 @@ function verifyUnixProduct(): void {
     witness(app + "control-handoff-capture-cli-witness.ts", [semctx]);
     witness(app + "init-preset-dry-run-witness.ts", [semctx]);
     witness(app + "setup-text-dry-run-witness.ts", [semctx]);
+    witness(app + "feedback-first-record-witness.ts", [semctx]);
     witness(app + "reserved-verify-output-witness.ts", [semctx]);
     for (const variant of ["rust-only", "direct"]) {
       witness("rust/rust-extract/sealed-reader/tests/record-composition.ts", [variant, semctx, "--ordinary"], {
