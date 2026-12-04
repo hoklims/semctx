@@ -16,6 +16,18 @@ use crate::anchored_local_read::{
 };
 use crate::report_output::{self, ObservedPublicationError, OutputError};
 
+const RESERVED_REPORT: &str = ".semctx/reports/verify.json";
+
+pub(super) fn is_reserved_path(root: &Path, requested: &Path) -> bool {
+    match (
+        report_output::absolute(root),
+        report_output::absolute(requested),
+    ) {
+        (Ok(root), Ok(path)) => path == root.join(RESERVED_REPORT),
+        _ => false,
+    }
+}
+
 pub(super) fn ordinary_clean_sql(inputs: &VerificationInputs) -> bool {
     matches!(&inputs.binding, Binding::Current(_))
         && inputs.git.1.is_empty()
@@ -62,6 +74,7 @@ pub(super) struct Destination {
     baseline: crate::index_record::Baseline,
     parent: Directory,
     path: PathBuf,
+    reserved: bool,
     linked: Option<Stat>,
     incumbent: Option<report_output::ReportIncumbent>,
     database: Database,
@@ -70,8 +83,11 @@ pub(super) struct Destination {
 impl Destination {
     pub(super) fn observe(root: &Path, requested: &Path) -> Option<Self> {
         let path = report_output::absolute(requested).ok()?;
+        let root_path = report_output::absolute(root).ok()?;
+        let reserved = path == root_path.join(RESERVED_REPORT);
+        let checked_path = if reserved { &root_path } else { &path };
         if path.extension()?.to_str()? != "json"
-            || path.components().any(|component| {
+            || checked_path.components().any(|component| {
                 matches!(component, Component::Normal(name) if {
                     let bytes = name.as_encoded_bytes();
                     !bytes.is_ascii() || bytes.eq_ignore_ascii_case(b".git") || bytes.eq_ignore_ascii_case(b".semctx")
@@ -80,27 +96,33 @@ impl Destination {
         {
             return None;
         }
-        let root = Directory::open(report_output::absolute(root).ok()?).ok()?;
+        let root = Directory::open(root_path).ok()?;
         let root_node = fstat(root.descriptor()).ok()?;
         let parent = Directory::open(path.parent()?.to_owned()).ok()?;
-        for entry in &parent.chain {
-            if same_node(&root_node, &fstat(entry).ok()?) {
-                return None;
+        if !reserved {
+            for entry in &parent.chain {
+                if same_node(&root_node, &fstat(entry).ok()?) {
+                    return None;
+                }
             }
         }
         let name = path.file_name()?;
         let (linked, incumbent) = match statat(parent.descriptor(), name, AtFlags::SYMLINK_NOFOLLOW)
         {
-            Ok(stat) if FileType::from_raw_mode(stat.st_mode) == FileType::Symlink => {
+            Ok(stat) if !reserved && FileType::from_raw_mode(stat.st_mode) == FileType::Symlink => {
                 (Some(stat), None)
             }
-            Ok(stat) if FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile => (
-                None,
-                Some(
-                    report_output::ReportIncumbent::capture(parent.descriptor(), name, stat)
-                        .ok()?,
-                ),
-            ),
+            Ok(stat)
+                if !reserved && FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile =>
+            {
+                (
+                    None,
+                    Some(
+                        report_output::ReportIncumbent::capture(parent.descriptor(), name, stat)
+                            .ok()?,
+                    ),
+                )
+            }
             Err(Errno::NOENT) => (None, None),
             _ => return None,
         };
@@ -111,6 +133,12 @@ impl Destination {
             Mode::empty(),
         )
         .ok()?;
+        if reserved {
+            let parent_workspace = parent.chain.get(parent.chain.len().checked_sub(2)?)?;
+            if !same_node(&fstat(&workspace).ok()?, &fstat(parent_workspace).ok()?) {
+                return None;
+            }
+        }
         let config = RetainedInput::open(workspace.as_fd(), "config.json".as_ref()).ok()?;
         let baseline = crate::index_record::Baseline::capture(&root.path)?;
         let database = Database::observe(&workspace)?;
@@ -121,6 +149,7 @@ impl Destination {
             baseline,
             parent,
             path,
+            reserved,
             linked,
             incumbent,
             database,
@@ -136,9 +165,27 @@ impl Destination {
             && self.parent.current()
     }
 
-    fn require_external_to_git(&self) -> io::Result<()> {
+    fn require_disjoint_from_git(&self) -> io::Result<()> {
         let parent = fstat(self.parent.descriptor())?;
         let name = self.path.file_name().ok_or_else(ambiguous_git_input)?;
+        if self.reserved {
+            let git = |args: &[&str]| {
+                semctx_git_observation::git_object_output(&self.root.path, args, 4096)
+            };
+            let ignored = git(&["check-ignore", "--no-index", "--", ".semctx/"])?;
+            let tracked = git(&["ls-files", "-z", "--", ".semctx/reports/"])?;
+            if !ignored.status.success()
+                || !ignored.stderr.is_empty()
+                || ignored.stdout != b".semctx/\n"
+                || !tracked.status.success()
+                || !tracked.stderr.is_empty()
+                || !tracked.stdout.is_empty()
+            {
+                return Err(io::Error::other(
+                    "reserved verification report requires an ignored, untracked namespace",
+                ));
+            }
+        }
         let git_dir = git_directory(&self.root.path, &["rev-parse", "--absolute-git-dir"])?;
         let common = git_directory(
             &self.root.path,
@@ -208,7 +255,7 @@ impl Destination {
                 destination: self.path,
             });
         }
-        if let Err(error) = self.require_external_to_git() {
+        if let Err(error) = self.require_disjoint_from_git() {
             return Some(Outcome::OutputError {
                 destination: self.path,
                 error: ObservedPublicationError::BeforePublication(error.into()),
@@ -221,7 +268,7 @@ impl Destination {
             bytes.as_bytes(),
             self.incumbent.as_ref(),
             || {
-                self.require_external_to_git()?;
+                self.require_disjoint_from_git()?;
                 let matches = additional_git_check(&self.root.path)
                     && VerificationInputs::observe_with_index(&self.root.path).is_some_and(
                         |(current, prepared)| {

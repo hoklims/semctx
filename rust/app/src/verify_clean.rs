@@ -206,9 +206,11 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
             || args.flag_string("format") != Some("json")
             || args.flag_string("output").is_none_or(str::is_empty)
             || args.flags().iter().any(|(name, _)| {
-                !matches!(*name, "format" | "root" | "output" | "base" | "head")
-                    || (matches!(*name, "root" | "base" | "head")
-                        && args.flag_string(name).is_none())
+                !matches!(
+                    *name,
+                    "format" | "root" | "output" | "base" | "head" | "fail-on"
+                ) || (matches!(*name, "root" | "base" | "head") && args.flag_string(name).is_none())
+                    || (*name == "fail-on" && args.flag_string(name) != Some("none"))
             }))
     {
         return None;
@@ -432,6 +434,16 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
         _ => return None,
     };
     let root = root.as_path();
+    #[cfg(all(unix, feature = "native-only"))]
+    if let Some(output) = args.flag_string("output") {
+        let reserved = output::is_reserved_path(root, Path::new(output));
+        let requested_fail_on = args.flag_string("fail-on");
+        if (reserved && (requested_fail_on != Some("none") || args.flag_string("base").is_none()))
+            || (!reserved && requested_fail_on.is_some())
+        {
+            return None;
+        }
+    }
     #[cfg(all(windows, feature = "python-index-windows-first-record-proof"))]
     if semctx_python_extract::python_index_config(root)
         .is_ok_and(|config| super::index_python::strict_config(&config))
