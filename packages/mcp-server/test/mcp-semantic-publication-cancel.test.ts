@@ -212,6 +212,18 @@ for (const era of ["legacy", "modern"] as const) {
 }
 
 
+function isolatedGitPath(fixture: string, git: string): string {
+  const executable = fs.realpathSync.native(git);
+  const path = process.platform === "win32" ? dirname(executable) : join(fixture, "git-only");
+  if (process.platform !== "win32") {
+    fs.mkdirSync(path);
+    fs.symlinkSync(executable, join(path, "git"));
+  }
+  expect(Bun.which("bun", { PATH: path })).toBeNull();
+  expect(Bun.which("node", { PATH: path })).toBeNull();
+  return path;
+}
+
 const installedHandoff = process.env.SEMCTX_INSTALLED_LEGACY_HANDOFF;
 if (installedHandoff !== undefined) {
   if (!isAbsolute(installedHandoff)) {
@@ -258,13 +270,7 @@ if (installedHandoff !== undefined) {
         };
       }
       try {
-        const path = process.platform === "win32" ? dirname(fs.realpathSync.native(git)) : join(fixture, "tools");
-        if (process.platform !== "win32") {
-          fs.mkdirSync(path);
-          fs.symlinkSync(git, join(path, "git"));
-        }
-        expect(Bun.which("bun", { PATH: path })).toBeNull();
-        expect(Bun.which("node", { PATH: path })).toBeNull();
+        const path = isolatedGitPath(fixture, git);
         const expected = await observe(join(fixture, "bun"), process.execPath, bunServer.slice(1), process.env);
         expect(await observe(join(fixture, "native"), installedHandoff, [], { ...process.env, PATH: path })).toEqual(expected);
       } finally {
@@ -283,10 +289,6 @@ for (const [operation, nativeChange] of [
   if (!isAbsolute(nativeChange)) throw new Error("expected an absolute native MCP executable");
   const git = Bun.which("git");
   if (!git) throw new Error("Git is required for the change update witness");
-  const path = dirname(git);
-  if (Bun.which("bun", { PATH: path }) || Bun.which("node", { PATH: path })) {
-    throw new Error("the native witness requires a Git directory without Bun or Node");
-  }
   const nativeArgs = /^semctx-mcp(?:\.exe)?$/iu.test(basename(nativeChange)) ? [] : ["--semctx-mcp-native-preview"];
   for (const era of ["legacy", "modern"] as const) {
     test(`native change ${operation} ${era}`, async () => {
@@ -343,6 +345,7 @@ for (const [operation, nativeChange] of [
         return { response, after };
       }
       try {
+        const path = isolatedGitPath(fixture, git);
         const env = { ...process.env, GIT_CONFIG_GLOBAL: gitConfig, GIT_CONFIG_NOSYSTEM: "1", GIT_OPTIONAL_LOCKS: "0" };
         const expected = await observe(join(fixture, "bun"), process.execPath, bunServer.slice(1), env);
         const actual = await observe(join(fixture, "native"), nativeChange, nativeArgs, { ...env, PATH: path });
