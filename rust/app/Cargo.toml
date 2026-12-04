@@ -112,6 +112,7 @@ windows-handoff-explain-preview = ["native-only", "handoff-explain-preview"]
 resume-v2-preview = []
 windows-resume-v2-read-proof = ["windows-handoff-explain-preview", "resume-v2-preview"]
 control-handoff-capture-cli-preview = ["native-only"]
+unix-mcp-control-handoff-capture-proof = ["control-handoff-capture-cli-preview"]
 init-preset-dry-run-preview = ["native-only"]
 
 sql-python-first-record-preview = ["native-only", "dep:semctx-python-extract"]

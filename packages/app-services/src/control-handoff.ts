@@ -103,8 +103,9 @@ export function captureControlHandoffV2ForCli(
 export function captureControlHandoffV2(
   root: string,
   request: unknown,
-  options: { requireStableIndexedMetadata?: boolean } = {},
+  options: { requireStableIndexedMetadata?: boolean; signal?: AbortSignal } = {},
 ): ControlHandoffCaptureResultV2 {
+  options.signal?.throwIfAborted();
   if (!hasSemctxMarker(root)) return captureResult("NO_OP", ["NON_SEMCTX_REPOSITORY"]);
   if (!isInitialized(root)) return captureResult("REFUSED", ["SEMCTX_REPOSITORY_UNREADY"]);
   if (!existsSync(dbPath(root))) return captureResult("REFUSED", ["SEMCTX_REPOSITORY_UNREADY"]);
@@ -130,7 +131,7 @@ export function captureControlHandoffV2(
     request: parsed.data,
     capsule: built.capsule,
   });
-  const persistence = persistRecord(root, record, built.stateToken, metadata);
+  const persistence = persistRecord(root, record, built.stateToken, metadata, options.signal);
   if (persistence !== null) return captureResult("REFUSED", [persistence]);
   return captureResult("CAPTURED", [], built.capsule);
 }
@@ -509,7 +510,9 @@ function persistRecord(
   record: ControlHandoffRecordV2,
   expectedStateToken: Sha256Hash,
   expectedIndexedMetadata?: string,
+  signal?: AbortSignal,
 ): ControlHandoffReasonCodeV2 | null {
+  signal?.throwIfAborted();
   const stateMatches = () =>
     captureReconciliationStateToken(root, record.request.planningBundle) === expectedStateToken
     && (expectedIndexedMetadata === undefined || captureIndexedMetadata(root) === expectedIndexedMetadata);
@@ -582,6 +585,11 @@ function persistRecord(
   if (validateRecordTarget(root, target) !== "missing") {
     cleanupTemporary();
     return "HANDOFF_RECORD_INVALID";
+  }
+
+  if (signal?.aborted) {
+    cleanupTemporary();
+    signal.throwIfAborted();
   }
 
   try {

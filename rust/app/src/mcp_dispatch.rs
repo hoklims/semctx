@@ -57,6 +57,8 @@ pub(crate) mod control_explain;
 pub(crate) mod control_explorer;
 mod control_frame_task;
 pub(crate) mod control_graph;
+#[cfg(all(unix, feature = "unix-mcp-control-handoff-capture-proof"))]
+mod control_handoff_capture;
 pub(crate) mod control_impact;
 pub(crate) mod control_plan;
 pub(crate) mod control_trace;
@@ -141,6 +143,14 @@ fn serve_stdio() -> io::Result<()> {
         ))?);
         catalogue
     };
+    #[cfg(all(unix, feature = "unix-mcp-control-handoff-capture-proof"))]
+    let catalogue = {
+        let mut catalogue = catalogue;
+        catalogue.push(serde_json::from_str(include_str!(
+            "mcp_dispatch/control_handoff_capture_tool.json"
+        ))?);
+        catalogue
+    };
     #[cfg(feature = "mcp-verify-authorization-proof")]
     let catalogue = {
         let mut catalogue = catalogue;
@@ -213,6 +223,15 @@ fn serve_stdio() -> io::Result<()> {
         env!("SEMCTX_CLI_VERSION"),
         &catalogue,
         |name, arguments, cancellation| {
+            #[cfg(all(unix, feature = "unix-mcp-control-handoff-capture-proof"))]
+            if name == "semctx_control_handoff" {
+                return Some(control_handoff_capture::call(
+                    &mut resolver,
+                    &arguments,
+                    cancellation,
+                ));
+            }
+
             #[cfg(feature = "mcp-verify-authorization-proof")]
             if name == "semctx_control_verify_authorization" {
                 return Some(authorization_verifier::call(&arguments));

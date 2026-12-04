@@ -313,6 +313,45 @@ describe("Control Handoff v2 application service", () => {
     });
   });
 
+  it("removes staged capture bytes on cancellation and retains already linked bytes", () => {
+    const fixture = preparedRepository();
+    const directory = join(fixture.root, ".semctx", "working", "handoffs", "v2");
+    const request = {
+      schemaVersion: 2,
+      planningBundle: fixture.bundle,
+      progress: { state: "not_started", currentCoordinateId: fixture.currentCoordinateId },
+    };
+    const hooks = globalThis as Record<PropertyKey, unknown>;
+    const before = new AbortController();
+    const cancelled = new Error("cancelled capture");
+    let staged = false;
+    hooks[CONTROL_HANDOFF_TEST_HOOK] = (stage: string) => {
+      if (stage !== "before_state_validation") return;
+      const names = readdirSync(directory);
+      staged = names.length === 1 && names[0]!.endsWith(".tmp");
+      before.abort(cancelled);
+    };
+    expect(() => captureControlHandoffV2(fixture.root, request, { signal: before.signal }))
+      .toThrow(cancelled);
+    expect(staged).toBe(true);
+    expect(readdirSync(directory)).toEqual([]);
+
+    const after = new AbortController();
+    let published: { name: string; bytes: string } | undefined;
+    hooks[CONTROL_HANDOFF_TEST_HOOK] = (stage: string) => {
+      if (stage !== "after_publish_before_validation") return;
+      const name = must(readdirSync(directory).find((entry) => entry.endsWith(".json")));
+      published = { name, bytes: readFileSync(join(directory, name), "utf8") };
+      after.abort(cancelled);
+    };
+    expect(captureControlHandoffV2(fixture.root, request, { signal: after.signal }).status)
+      .toBe("CAPTURED");
+    const retained = must(published);
+    expect(after.signal.aborted).toBe(true);
+    expect(readdirSync(directory)).toEqual([retained.name]);
+    expect(readFileSync(join(directory, retained.name), "utf8")).toBe(retained.bytes);
+  });
+
   it("does not publish a record when state changes at the final visibility gate", () => {
     const fixture = preparedRepository();
     (globalThis as Record<PropertyKey, unknown>)[CONTROL_HANDOFF_TEST_HOOK] = (

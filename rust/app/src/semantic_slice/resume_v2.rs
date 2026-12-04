@@ -313,9 +313,27 @@ pub(crate) fn capture(
     root_anchor: &[rustix::fd::OwnedFd],
     request: &Value,
 ) -> Option<Result<Value, CaptureError>> {
+    capture_if(root, root_anchor, request, None)
+}
+
+#[cfg(all(unix, feature = "unix-mcp-control-handoff-capture-proof"))]
+pub(crate) fn valid_capture_request_shape(request: &Value) -> bool {
+    record_shape().is_some_and(|shape| shape.validate(request, "/properties/request").is_ok())
+}
+
+#[cfg(feature = "control-handoff-capture-cli-preview")]
+pub(crate) fn capture_if(
+    root: &Path,
+    root_anchor: &[rustix::fd::OwnedFd],
+    request: &Value,
+    cancellation: Option<&semctx_mcp_stdio::Cancellation>,
+) -> Option<Result<Value, CaptureError>> {
     let shape = record_shape()?;
     let progress = &request["progress"];
     let not_started = progress["state"] == "not_started";
+    if cancellation.is_some_and(|token| !not_started || token.is_cancelled()) {
+        return None;
+    }
     if shape.validate(request, "/properties/request").is_err() {
         return None;
     }
@@ -380,12 +398,14 @@ pub(crate) fn capture(
                     capture_writer::Validation {
                         record: &validate,
                         token: &recheck,
+                        cancellation: None,
                     },
                 ) {
                     Ok(()) => Ok(capture_result("CAPTURED", None, capsule.clone())),
                     Err(capture_writer::PublishError::Refused(reason)) => {
                         Ok(capture_result("REFUSED", Some(reason), Value::Null))
                     }
+                    Err(capture_writer::PublishError::Cancelled) => return None,
                     Err(capture_writer::PublishError::AfterPublication) => {
                         Err(CaptureError::AfterPublication)
                     }
@@ -431,11 +451,13 @@ pub(crate) fn capture(
     let hash = capsule["capsuleHash"].as_str()?;
     let bytes = canonical_json(&record).ok()?;
     Some(
-        match capture_writer::publish(root, root_anchor, &bytes, hash, &token, shape) {
+        match capture_writer::publish(root, root_anchor, &bytes, hash, &token, shape, cancellation)
+        {
             Ok(()) => Ok(capture_result("CAPTURED", None, capsule)),
             Err(capture_writer::PublishError::Refused(reason)) => {
                 Ok(capture_result("REFUSED", Some(reason), Value::Null))
             }
+            Err(capture_writer::PublishError::Cancelled) => return None,
             Err(capture_writer::PublishError::AfterPublication) => {
                 Err(CaptureError::AfterPublication)
             }

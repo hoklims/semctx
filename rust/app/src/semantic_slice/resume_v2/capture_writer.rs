@@ -95,6 +95,7 @@ impl<'a> Destination<'a> {
 
 #[derive(Debug)]
 pub(super) enum PublishError {
+    Cancelled,
     Refused(&'static str),
     AfterPublication,
 }
@@ -196,6 +197,7 @@ pub(super) fn publish(
     capsule_hash: &str,
     expected_token: &str,
     shape: &SchemaShape,
+    cancellation: Option<&semctx_mcp_stdio::Cancellation>,
 ) -> Result<(), PublishError> {
     let validate = |record: &Value, _bytes: &str, hash: &str| super::contract::valid(record, hash);
     let check = || check_token(root, expected_token);
@@ -208,6 +210,7 @@ pub(super) fn publish(
         Validation {
             record: &validate,
             token: &check,
+            cancellation,
         },
     )
 }
@@ -215,6 +218,7 @@ pub(super) fn publish(
 pub(super) struct Validation<'a> {
     pub(super) record: &'a dyn Fn(&Value, &str, &str) -> bool,
     pub(super) token: &'a dyn Fn() -> Result<(), &'static str>,
+    pub(super) cancellation: Option<&'a semctx_mcp_stdio::Cancellation>,
 }
 
 pub(super) fn publish_checked(
@@ -242,6 +246,12 @@ pub(super) fn publish_checked(
     let directory = PATH.join("/");
     require_ignored(root, &format!("{directory}/{leaf}"))?;
     require_ignored(root, &format!("{directory}/{stage}"))?;
+    if validation
+        .cancellation
+        .is_some_and(semctx_mcp_stdio::Cancellation::is_cancelled)
+    {
+        return Err(PublishError::Cancelled);
+    }
     let destination = Destination::open(root, root_anchor)?;
     let parent = destination.parent()?;
     if entry(parent, &leaf)?.is_some() {
@@ -272,7 +282,7 @@ pub(super) fn publish_checked(
         (validation.token)()?;
         destination.recheck()?;
         if entry(parent, &leaf)?.is_some() {
-            return Err(INVALID);
+            return Err(INVALID.into());
         }
         let held = fstat(&file).map_err(|_| FAILED)?;
         let named = entry(parent, &stage)?.ok_or(FAILED)?;
@@ -282,15 +292,23 @@ pub(super) fn publish_checked(
             || !same_snapshot(&staged, &held)
             || !same_snapshot(&staged, &named)
         {
-            return Err(FAILED);
+            return Err(FAILED.into());
         }
-        linkat(
-            parent,
-            stage.as_str(),
-            parent,
-            leaf.as_str(),
-            AtFlags::empty(),
-        )
+        let link = || {
+            linkat(
+                parent,
+                stage.as_str(),
+                parent,
+                leaf.as_str(),
+                AtFlags::empty(),
+            )
+        };
+        match validation.cancellation {
+            Some(cancellation) => cancellation
+                .publish_if_active(link)
+                .ok_or(PublishError::Cancelled)?,
+            None => link(),
+        }
         .map_err(|_| FAILED)?;
         Ok(staged)
     })();
@@ -303,7 +321,7 @@ pub(super) fn publish_checked(
     match linked {
         Err(reason) => {
             let _ = cleanup();
-            Err(PublishError::Refused(reason))
+            Err(reason)
         }
         Ok(staged) => finish_link(cleanup, || {
             (read_current(&destination, &leaf, shape, Some(&staged), validation.record)? == bytes)
@@ -464,12 +482,14 @@ mod recapture_tests {
             Validation {
                 record: &|_, _, _| true,
                 token: &check,
+                cancellation: None,
             },
         );
         match observed {
             Err(PublishError::Refused(CHANGED)) => {}
             Err(PublishError::Refused(reason)) => panic!("unexpected refusal: {reason}"),
             Err(PublishError::AfterPublication) => panic!("unexpected incomplete publication"),
+            Err(PublishError::Cancelled) => panic!("unexpected cancellation"),
             Ok(()) => panic!("published despite distinct state"),
         }
         assert_eq!(fs::read_dir(directory).unwrap().count(), 0);
