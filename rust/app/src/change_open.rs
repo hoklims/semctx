@@ -297,6 +297,7 @@ pub(crate) fn publish_verified_close(
     active: &str,
     replacement: &str,
     still_verified: impl FnOnce() -> bool,
+    at_replacement: impl FnOnce(&mut dyn FnMut() -> io::Result<()>) -> io::Result<()>,
 ) -> Result<(), ClosePublication> {
     use crate::anchored_local_read::{open_nofollow_directory_chain, same_snapshot};
     use ClosePublication::{Cleanup, Clear, Replace, StageIdentity, Unsupported};
@@ -346,13 +347,16 @@ pub(crate) fn publish_verified_close(
         {
             return Err(Unsupported);
         }
-        renameat(
-            &scaffold.workspace,
-            temporary.as_str(),
-            &scaffold.changes,
-            filename,
-        )
-        .map_err(|error| Replace(error.into()))
+        at_replacement(&mut || {
+            renameat(
+                &scaffold.workspace,
+                temporary.as_str(),
+                &scaffold.changes,
+                filename,
+            )
+            .map_err(Into::into)
+        })
+        .map_err(Replace)
     })();
     if let Err(primary) = outcome {
         return match remove_owned_close_stage(&scaffold.workspace, &temporary, &temporary_stat) {
@@ -401,11 +405,19 @@ fn verified_close_refuses_same_byte_active_pointer_replacement_before_rename() -
     fs::write(&versioned, "before")?;
     fs::write(&active, "active")?;
 
-    let result = publish_verified_close(&root, filename, "before", "active", "after", || {
-        fs::rename(&active, working.join("old-pointer")).unwrap();
-        fs::write(&active, "active").unwrap();
-        true
-    });
+    let result = publish_verified_close(
+        &root,
+        filename,
+        "before",
+        "active",
+        "after",
+        || {
+            fs::rename(&active, working.join("old-pointer")).unwrap();
+            fs::write(&active, "active").unwrap();
+            true
+        },
+        |publish| publish(),
+    );
     assert!(matches!(result, Err(ClosePublication::Unsupported)));
     assert_eq!(fs::read_to_string(versioned)?, "before");
     assert_eq!(fs::read_to_string(active)?, "active");
@@ -440,23 +452,31 @@ fn verified_close_retains_a_replacement_stage_and_reports_cleanup_failure() -> i
     fs::write(&active, "active")?;
 
     let mut staged = None;
-    let result = publish_verified_close(&root, filename, "before", "active", "after", || {
-        let stage = fs::read_dir(&workspace)
-            .unwrap()
-            .filter_map(Result::ok)
-            .map(|entry| entry.path())
-            .find(|path| {
-                path.file_name()
-                    .unwrap()
-                    .to_string_lossy()
-                    .starts_with(".semctx-close-")
-            })
-            .unwrap();
-        fs::rename(&stage, working.join("moved-stage")).unwrap();
-        fs::write(&stage, "after").unwrap();
-        staged = Some(stage);
-        false
-    });
+    let result = publish_verified_close(
+        &root,
+        filename,
+        "before",
+        "active",
+        "after",
+        || {
+            let stage = fs::read_dir(&workspace)
+                .unwrap()
+                .filter_map(Result::ok)
+                .map(|entry| entry.path())
+                .find(|path| {
+                    path.file_name()
+                        .unwrap()
+                        .to_string_lossy()
+                        .starts_with(".semctx-close-")
+                })
+                .unwrap();
+            fs::rename(&stage, working.join("moved-stage")).unwrap();
+            fs::write(&stage, "after").unwrap();
+            staged = Some(stage);
+            false
+        },
+        |publish| publish(),
+    );
     let outcome = result.unwrap_err();
     assert!(matches!(&outcome, ClosePublication::Cleanup { primary, .. }
         if matches!(primary.as_ref(), ClosePublication::Unsupported)));

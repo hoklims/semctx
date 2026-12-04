@@ -108,6 +108,10 @@ fn serve_stdio() -> io::Result<()> {
     catalogue.push(serde_json::from_str(include_str!(
         "mcp_dispatch/change_update_scratch_tool.json"
     ))?);
+    #[cfg(all(unix, feature = "native-only", feature = "unix-mcp-change-close-proof"))]
+    catalogue.push(serde_json::from_str(include_str!(
+        "mcp_dispatch/change_close_tool.json"
+    ))?);
     if reconcile_preview_enabled() {
         catalogue.push(serde_json::from_str(include_str!(
             "mcp_dispatch/reconcile_diff_tool.json"
@@ -326,6 +330,8 @@ fn serve_stdio() -> io::Result<()> {
                 "semctx_change_verify" => Tool::ChangeVerify,
                 #[cfg(all(unix, feature = "unix-mcp-change-update-proof"))]
                 "semctx_change_update" => Tool::ChangeUpdate,
+                #[cfg(all(unix, feature = "native-only", feature = "unix-mcp-change-close-proof"))]
+                "semctx_change_close" => Tool::ChangeClose,
                 #[cfg(any(
                     all(unix, feature = "native-only", feature = "unix-mcp-change-open-proof"),
                     all(windows, feature = "windows-mcp-change-open-proof")
@@ -409,6 +415,8 @@ enum Tool {
     ChangeVerify,
     #[cfg(all(unix, feature = "unix-mcp-change-update-proof"))]
     ChangeUpdate,
+    #[cfg(all(unix, feature = "native-only", feature = "unix-mcp-change-close-proof"))]
+    ChangeClose,
     #[cfg(any(
         all(unix, feature = "native-only", feature = "unix-mcp-change-open-proof"),
         all(windows, feature = "windows-mcp-change-open-proof")
@@ -444,6 +452,24 @@ fn call(
     {
         return invalid_arguments();
     }
+    #[cfg(all(unix, feature = "native-only", feature = "unix-mcp-change-close-proof"))]
+    let close_change_id = if tool == Tool::ChangeClose {
+        let Some(id) = arguments["id"].as_str().filter(|id| !id.is_empty()) else {
+            return invalid_arguments();
+        };
+        if arguments
+            .get("superseded")
+            .is_some_and(|value| !value.is_boolean())
+            || arguments
+                .get("gitDiff")
+                .is_some_and(|value| !value.is_string())
+        {
+            return invalid_arguments();
+        }
+        Some(id)
+    } else {
+        None
+    };
     let Some(requested_root) = arguments["repositoryRoot"]
         .as_str()
         .filter(|root| Path::new(root).has_root())
@@ -680,6 +706,31 @@ fn call(
     }
     if tool == Tool::Inspect {
         return inspect_result(root, arguments);
+    }
+    #[cfg(all(unix, feature = "native-only", feature = "unix-mcp-change-close-proof"))]
+    if let Some(id) = close_change_id {
+        if arguments["superseded"] == true
+            || arguments.get("gitDiff").is_some()
+            || Path::new(requested_root) != root
+            || !crate::readiness::ordinary_path(Path::new(requested_root))
+        {
+            return error_result("UNSUPPORTED", "Operation is unsupported");
+        }
+        return match crate::semantic_slice::change_verify_cli::mcp_close_ordinary(
+            root,
+            id,
+            cancellation,
+        ) {
+            Some(Ok(contract)) => ordinary_result(contract),
+            Some(Err("INVALID_TASK_INPUT")) => {
+                error_result("INVALID_TASK_INPUT", "Tool input is invalid")
+            }
+            Some(Err("STORE_ERROR")) => {
+                error_result("STORE_ERROR", "Repository state is unavailable")
+            }
+            Some(Err(_)) => internal_error(),
+            None => error_result("UNSUPPORTED", "Operation is unsupported"),
+        };
     }
     if tool == Tool::ChangeVerify {
         if arguments.get("gitDiff").is_some() {

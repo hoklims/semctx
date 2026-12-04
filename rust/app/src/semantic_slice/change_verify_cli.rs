@@ -194,31 +194,10 @@ fn close_verified(
     report: &Value,
     output: CloseOutput,
 ) -> Option<i32> {
-    use crate::change_open::{ClosePublication, publish_verified_close};
+    use crate::change_open::ClosePublication;
 
-    let observed = super::ObservedModel::read(root).ok()?;
-    let mut contract = observed.active_change()?.clone();
-    if contract["id"] != id
-        || contract["lifecycle"] != "active"
-        || contract["provenance"] != "author"
-    {
-        return None;
-    }
-    let filename = format!("{id}.sem");
-    let relative = format!(".semctx/semantic/changes/{filename}");
-    let (_, versioned) = observed
-        .inputs
-        .versioned
-        .iter()
-        .find(|(path, _)| path == &relative)?;
-    let active = observed.inputs.active.as_deref()?;
-    contract["lifecycle"] = json!("verified");
-    let replacement = super::format_cli::canonical_source(vec![(true, contract)]);
-    match publish_verified_close(root, &filename, versioned, active, &replacement, || {
-        observed.still_matches(root)
-            && verify::report_with_clean_recording(root, id).as_ref() == Some(report)
-    }) {
-        Ok(()) => {
+    match publish_verified_contract(root, id, report, |publish| publish())? {
+        Ok(_) => {
             match output {
                 CloseOutput::Json => {
                     println!("{:#}", json!({"closed": id, "lifecycle": "verified"}))
@@ -263,6 +242,88 @@ fn close_verified(
             None,
             1,
         )),
+    }
+}
+
+#[cfg(unix)]
+fn publish_verified_contract(
+    root: &std::path::Path,
+    id: &str,
+    report: &Value,
+    cutoff: impl FnOnce(&mut dyn FnMut() -> std::io::Result<()>) -> std::io::Result<()>,
+) -> Option<Result<Value, crate::change_open::ClosePublication>> {
+    use crate::change_open::publish_verified_close;
+
+    let observed = super::ObservedModel::read(root).ok()?;
+    let mut contract = observed.active_change()?.clone();
+    if contract["id"] != id
+        || contract["lifecycle"] != "active"
+        || contract["provenance"] != "author"
+    {
+        return None;
+    }
+    let filename = format!("{id}.sem");
+    let relative = format!(".semctx/semantic/changes/{filename}");
+    let (_, versioned) = observed
+        .inputs
+        .versioned
+        .iter()
+        .find(|(path, _)| path == &relative)?;
+    let active = observed.inputs.active.as_deref()?;
+    contract["lifecycle"] = json!("verified");
+    let replacement = super::format_cli::canonical_source(vec![(true, contract.clone())]);
+    Some(
+        publish_verified_close(
+            root,
+            &filename,
+            versioned,
+            active,
+            &replacement,
+            || {
+                observed.still_matches(root)
+                    && verify::report_with_clean_recording(root, id).as_ref() == Some(report)
+            },
+            cutoff,
+        )
+        .map(|()| contract),
+    )
+}
+
+#[cfg(all(unix, feature = "unix-mcp-change-close-proof"))]
+pub(crate) fn mcp_close_ordinary(
+    root: &std::path::Path,
+    id: &str,
+    cancellation: &semctx_mcp_stdio::Cancellation,
+) -> Option<Result<Value, &'static str>> {
+    use crate::change_open::ClosePublication;
+
+    if cancellation.is_cancelled() {
+        return None;
+    }
+    let report = verify::report_with_clean_recording(root, id)?;
+    match report["readinessError"].as_str() {
+        Some("INVALID_TASK_INPUT") => return Some(Err("INVALID_TASK_INPUT")),
+        Some("STORE_WAL_ACTIVE") => return Some(Err("STORE_ERROR")),
+        Some(_) => return None,
+        None => {}
+    }
+    if report["changeId"] != id {
+        return None;
+    }
+    match report["verdict"].as_str()? {
+        "PARTIAL" => Some(Err("INVALID_TASK_INPUT")),
+        "VERIFIED" if !cancellation.is_cancelled() => {
+            match publish_verified_contract(root, id, &report, |publish| {
+                cancellation
+                    .publish_if_active(publish)
+                    .unwrap_or_else(|| Err(std::io::Error::from(std::io::ErrorKind::Interrupted)))
+            })? {
+                Ok(contract) => Some(Ok(contract)),
+                Err(ClosePublication::Unsupported) => None,
+                Err(_) => Some(Err("INTERNAL_ERROR")),
+            }
+        }
+        _ => None,
     }
 }
 
