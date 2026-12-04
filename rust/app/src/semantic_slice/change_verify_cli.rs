@@ -1,6 +1,12 @@
 #[cfg(unix)]
 use super::change_inspect::invalid_active;
 use super::{change_inspect::change_id, string, values, verify};
+#[cfg(all(
+    windows,
+    target_arch = "x86_64",
+    feature = "windows-mcp-change-close-proof"
+))]
+mod windows_close;
 #[cfg(unix)]
 use crate::readiness;
 use crate::{
@@ -245,16 +251,34 @@ fn close_verified(
     }
 }
 
-#[cfg(unix)]
-fn publish_verified_contract(
-    root: &std::path::Path,
-    id: &str,
-    report: &Value,
-    cutoff: impl FnOnce(&mut dyn FnMut() -> std::io::Result<()>) -> std::io::Result<()>,
-) -> Option<Result<Value, crate::change_open::ClosePublication>> {
-    use crate::change_open::publish_verified_close;
+#[cfg(any(
+    unix,
+    all(
+        windows,
+        target_arch = "x86_64",
+        feature = "windows-mcp-change-close-proof"
+    )
+))]
+struct VerifiedContract<'a> {
+    contract: Value,
+    filename: String,
+    versioned: &'a str,
+    active: &'a str,
+    replacement: String,
+}
 
-    let observed = super::ObservedModel::read(root).ok()?;
+#[cfg(any(
+    unix,
+    all(
+        windows,
+        target_arch = "x86_64",
+        feature = "windows-mcp-change-close-proof"
+    )
+))]
+fn verified_contract<'a>(
+    observed: &'a super::ObservedModel,
+    id: &str,
+) -> Option<VerifiedContract<'a>> {
     let mut contract = observed.active_change()?.clone();
     if contract["id"] != id
         || contract["lifecycle"] != "active"
@@ -272,35 +296,73 @@ fn publish_verified_contract(
     let active = observed.inputs.active.as_deref()?;
     contract["lifecycle"] = json!("verified");
     let replacement = super::format_cli::canonical_source(vec![(true, contract.clone())]);
+    Some(VerifiedContract {
+        contract,
+        filename,
+        versioned,
+        active,
+        replacement,
+    })
+}
+
+#[cfg(unix)]
+fn publish_verified_contract(
+    root: &std::path::Path,
+    id: &str,
+    report: &Value,
+    cutoff: impl FnOnce(&mut dyn FnMut() -> std::io::Result<()>) -> std::io::Result<()>,
+) -> Option<Result<Value, crate::change_open::ClosePublication>> {
+    let observed = super::ObservedModel::read(root).ok()?;
+    let contract = verified_contract(&observed, id)?;
     Some(
-        publish_verified_close(
+        crate::change_open::publish_verified_close(
             root,
-            &filename,
-            versioned,
-            active,
-            &replacement,
+            &contract.filename,
+            contract.versioned,
+            contract.active,
+            &contract.replacement,
             || {
                 observed.still_matches(root)
                     && verify::report_with_clean_recording(root, id).as_ref() == Some(report)
             },
             cutoff,
         )
-        .map(|()| contract),
+        .map(|()| contract.contract),
     )
 }
 
-#[cfg(all(unix, feature = "unix-mcp-change-close-proof"))]
+#[cfg(all(
+    windows,
+    target_arch = "x86_64",
+    feature = "windows-mcp-change-close-proof"
+))]
+use windows_close::publish_verified_contract;
+
+#[cfg(any(
+    all(unix, feature = "unix-mcp-change-close-proof"),
+    all(
+        windows,
+        target_arch = "x86_64",
+        feature = "windows-mcp-change-close-proof"
+    )
+))]
 pub(crate) fn mcp_close_ordinary(
     root: &std::path::Path,
     id: &str,
     cancellation: &semctx_mcp_stdio::Cancellation,
 ) -> Option<Result<Value, &'static str>> {
+    #[cfg(unix)]
     use crate::change_open::ClosePublication;
+    #[cfg(windows)]
+    use windows_close::ClosePublication;
 
     if cancellation.is_cancelled() {
         return None;
     }
-    let report = verify::report_with_clean_recording(root, id)?;
+    let Some(Some(id)) = change_id(id) else {
+        return Some(Err("INVALID_TASK_INPUT"));
+    };
+    let report = verify::report_with_clean_recording(root, &id)?;
     match report["readinessError"].as_str() {
         Some("INVALID_TASK_INPUT") => return Some(Err("INVALID_TASK_INPUT")),
         Some("STORE_WAL_ACTIVE") => return Some(Err("STORE_ERROR")),
@@ -313,7 +375,7 @@ pub(crate) fn mcp_close_ordinary(
     match report["verdict"].as_str()? {
         "PARTIAL" => Some(Err("INVALID_TASK_INPUT")),
         "VERIFIED" if !cancellation.is_cancelled() => {
-            match publish_verified_contract(root, id, &report, |publish| {
+            match publish_verified_contract(root, &id, &report, |publish| {
                 cancellation
                     .publish_if_active(publish)
                     .unwrap_or_else(|| Err(std::io::Error::from(std::io::ErrorKind::Interrupted)))

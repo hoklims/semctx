@@ -114,7 +114,10 @@ fn serve_stdio() -> io::Result<()> {
     catalogue.push(serde_json::from_str(include_str!(
         "mcp_dispatch/change_update_tool.json"
     ))?);
-    #[cfg(all(unix, feature = "native-only", feature = "unix-mcp-change-close-proof"))]
+    #[cfg(any(
+        all(unix, feature = "native-only", feature = "unix-mcp-change-close-proof"),
+        all(windows, feature = "windows-mcp-change-close-proof")
+    ))]
     catalogue.push(serde_json::from_str(include_str!(
         "mcp_dispatch/change_close_tool.json"
     ))?);
@@ -361,7 +364,10 @@ fn serve_stdio() -> io::Result<()> {
                     all(windows, feature = "windows-mcp-change-update-proof")
                 ))]
                 "semctx_change_update" => Tool::ChangeUpdate,
-                #[cfg(all(unix, feature = "native-only", feature = "unix-mcp-change-close-proof"))]
+                #[cfg(any(
+                    all(unix, feature = "native-only", feature = "unix-mcp-change-close-proof"),
+                    all(windows, feature = "windows-mcp-change-close-proof")
+                ))]
                 "semctx_change_close" => Tool::ChangeClose,
                 #[cfg(any(
                     all(unix, feature = "native-only", feature = "unix-mcp-change-open-proof"),
@@ -454,7 +460,10 @@ enum Tool {
         all(windows, feature = "windows-mcp-change-update-proof")
     ))]
     ChangeUpdate,
-    #[cfg(all(unix, feature = "native-only", feature = "unix-mcp-change-close-proof"))]
+    #[cfg(any(
+        all(unix, feature = "native-only", feature = "unix-mcp-change-close-proof"),
+        all(windows, feature = "windows-mcp-change-close-proof")
+    ))]
     ChangeClose,
     #[cfg(any(
         all(unix, feature = "native-only", feature = "unix-mcp-change-open-proof"),
@@ -506,7 +515,10 @@ fn call(
     {
         return invalid_arguments();
     }
-    #[cfg(all(unix, feature = "native-only", feature = "unix-mcp-change-close-proof"))]
+    #[cfg(any(
+        all(unix, feature = "native-only", feature = "unix-mcp-change-close-proof"),
+        all(windows, feature = "windows-mcp-change-close-proof")
+    ))]
     let close_change_id = if tool == Tool::ChangeClose {
         let Some(id) = arguments["id"].as_str().filter(|id| !id.is_empty()) else {
             return invalid_arguments();
@@ -790,7 +802,10 @@ fn call(
     if tool == Tool::Inspect {
         return inspect_result(root, arguments);
     }
-    #[cfg(all(unix, feature = "native-only", feature = "unix-mcp-change-close-proof"))]
+    #[cfg(any(
+        all(unix, feature = "native-only", feature = "unix-mcp-change-close-proof"),
+        all(windows, feature = "windows-mcp-change-close-proof")
+    ))]
     if let Some(id) = close_change_id {
         if arguments["superseded"] == true
             || arguments.get("gitDiff").is_some()

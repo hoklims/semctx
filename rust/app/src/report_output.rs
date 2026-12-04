@@ -58,6 +58,7 @@ pub(crate) fn create(destination: &Path, contents: &[u8]) -> Result<(), OutputEr
         feature = "windows-change-open-preview",
         feature = "windows-mcp-legacy-handoff-proof",
         feature = "windows-mcp-change-update-proof",
+        feature = "windows-mcp-change-close-proof",
         feature = "windows-control-handoff-capture-proof",
         feature = "windows-sql-verify-output-preview"
     )
@@ -430,13 +431,19 @@ mod platform {
         parent.publish(target, contents, || Ok(()))
     }
 
-    #[cfg(feature = "windows-mcp-change-update-proof")]
+    #[cfg(any(
+        feature = "windows-mcp-change-update-proof",
+        feature = "windows-mcp-change-close-proof"
+    ))]
     pub(crate) struct OutputIncumbent {
         file: File,
         bytes: Vec<u8>,
     }
 
-    #[cfg(feature = "windows-mcp-change-update-proof")]
+    #[cfg(any(
+        feature = "windows-mcp-change-update-proof",
+        feature = "windows-mcp-change-close-proof"
+    ))]
     impl OutputIncumbent {
         pub(crate) fn bytes(&self) -> &[u8] {
             &self.bytes
@@ -453,12 +460,16 @@ mod platform {
         feature = "windows-change-open-preview",
         feature = "windows-mcp-legacy-handoff-proof",
         feature = "windows-mcp-change-update-proof",
+        feature = "windows-mcp-change-close-proof",
         feature = "windows-control-handoff-capture-proof",
         feature = "windows-sql-verify-output-preview"
     ))]
     enum Destination<'a> {
         Fresh(&'a Path),
-        #[cfg(feature = "windows-mcp-change-update-proof")]
+        #[cfg(any(
+            feature = "windows-mcp-change-update-proof",
+            feature = "windows-mcp-change-close-proof"
+        ))]
         Replace(&'a Path, &'a OutputIncumbent),
     }
 
@@ -467,6 +478,7 @@ mod platform {
         feature = "windows-change-open-preview",
         feature = "windows-mcp-legacy-handoff-proof",
         feature = "windows-mcp-change-update-proof",
+        feature = "windows-mcp-change-close-proof",
         feature = "windows-control-handoff-capture-proof",
         feature = "windows-sql-verify-output-preview"
     ))]
@@ -474,7 +486,10 @@ mod platform {
         fn path(&self) -> &Path {
             match self {
                 Self::Fresh(path) => path,
-                #[cfg(feature = "windows-mcp-change-update-proof")]
+                #[cfg(any(
+                    feature = "windows-mcp-change-update-proof",
+                    feature = "windows-mcp-change-close-proof"
+                ))]
                 Self::Replace(path, _) => path,
             }
         }
@@ -482,7 +497,10 @@ mod platform {
         fn check(&self) -> Result<(), OutputError> {
             match self {
                 Self::Fresh(path) => no_existing_entry(path),
-                #[cfg(feature = "windows-mcp-change-update-proof")]
+                #[cfg(any(
+                    feature = "windows-mcp-change-update-proof",
+                    feature = "windows-mcp-change-close-proof"
+                ))]
                 Self::Replace(path, prior) => {
                     let current = read_incumbent(path)?.ok_or_else(incumbent_changed)?;
                     if !prior.matches(&current)? {
@@ -496,7 +514,10 @@ mod platform {
         fn rename(&self, stage: &File) -> io::Result<()> {
             match self {
                 Self::Fresh(path) => rename_for_first_report(stage, path),
-                #[cfg(feature = "windows-mcp-change-update-proof")]
+                #[cfg(any(
+                    feature = "windows-mcp-change-update-proof",
+                    feature = "windows-mcp-change-close-proof"
+                ))]
                 Self::Replace(path, _) => {
                     self.check().map_err(|error| match error {
                         OutputError::Io(error) => error,
@@ -520,6 +541,7 @@ mod platform {
         feature = "windows-change-open-preview",
         feature = "windows-mcp-legacy-handoff-proof",
         feature = "windows-mcp-change-update-proof",
+        feature = "windows-mcp-change-close-proof",
         feature = "windows-control-handoff-capture-proof",
         feature = "windows-sql-verify-output-preview"
     ))]
@@ -533,6 +555,7 @@ mod platform {
         feature = "windows-change-open-preview",
         feature = "windows-mcp-legacy-handoff-proof",
         feature = "windows-mcp-change-update-proof",
+        feature = "windows-mcp-change-close-proof",
         feature = "windows-control-handoff-capture-proof",
         feature = "windows-sql-verify-output-preview"
     ))]
@@ -694,7 +717,10 @@ mod platform {
             Ok(())
         }
 
-        #[cfg(feature = "windows-mcp-change-update-proof")]
+        #[cfg(any(
+            feature = "windows-mcp-change-update-proof",
+            feature = "windows-mcp-change-close-proof"
+        ))]
         pub(crate) fn capture_incumbent(
             &self,
             target: &Path,
@@ -714,9 +740,34 @@ mod platform {
             validate: impl FnOnce() -> Result<(), OutputError>,
             publish: impl FnOnce(&mut dyn FnMut() -> io::Result<()>) -> io::Result<()>,
         ) -> Result<(), OutputError> {
+            self.replace_identified_with_stage_cutoff(
+                (stage_parent, |_| Ok(())),
+                target,
+                expected,
+                contents,
+                validate,
+                publish,
+            )
+            .map(|_| ())
+        }
+
+        #[cfg(any(
+            feature = "windows-mcp-change-update-proof",
+            feature = "windows-mcp-change-close-proof"
+        ))]
+        pub(crate) fn replace_identified_with_stage_cutoff(
+            &self,
+            stage: (&Self, impl Fn(&Path) -> io::Result<()>),
+            target: &Path,
+            expected: Option<&OutputIncumbent>,
+            contents: &[u8],
+            validate: impl FnOnce() -> Result<(), OutputError>,
+            publish: impl FnOnce(&mut dyn FnMut() -> io::Result<()>) -> io::Result<()>,
+        ) -> Result<OutputIdentity, OutputError> {
             use std::os::windows::io::AsRawHandle;
             use windows_sys::Win32::Storage::FileSystem::LockFile;
 
+            let (stage_parent, validate_stage) = stage;
             if self.path == stage_parent.path || !self.path.starts_with(&stage_parent.path) {
                 return Err(unsupported_path());
             }
@@ -747,15 +798,87 @@ mod platform {
                 Destination::Replace(target, prior)
             });
             let result = self.publish_inspecting(
-                (Some(stage_parent), |_| Ok(())),
+                (Some(stage_parent), validate_stage),
                 destination,
                 contents,
                 validate,
-                |_| Ok(()),
+                |file| Ok(file_identity(file)?),
                 publish,
             );
             drop(lock);
             result
+        }
+
+        #[cfg(feature = "windows-mcp-change-close-proof")]
+        pub(crate) fn require_published(
+            &self,
+            target: &Path,
+            identity: OutputIdentity,
+            expected: &[u8],
+        ) -> Result<File, OutputError> {
+            use std::io::Read;
+
+            self.validate_target(target)?;
+            self.revalidate()?;
+            let held = hold_published(target, identity)?;
+            let mut observed = Vec::new();
+            (&held)
+                .take(INCUMBENT_LIMIT + 1)
+                .read_to_end(&mut observed)?;
+            if observed != expected {
+                return Err(incumbent_changed());
+            }
+            Ok(held)
+        }
+
+        #[cfg(feature = "windows-mcp-change-close-proof")]
+        pub(crate) fn revalidate_incumbent(
+            &self,
+            target: &Path,
+            expected: &OutputIncumbent,
+        ) -> Result<(), OutputError> {
+            let current = self
+                .capture_incumbent(target)?
+                .ok_or_else(incumbent_changed)?;
+            if !expected.matches(&current)? {
+                return Err(incumbent_changed());
+            }
+            Ok(())
+        }
+
+        #[cfg(feature = "windows-mcp-change-close-proof")]
+        pub(crate) fn remove_incumbent(
+            &self,
+            target: &Path,
+            expected: &OutputIncumbent,
+        ) -> Result<(), OutputError> {
+            use std::{mem::size_of, os::windows::io::AsRawHandle};
+            use windows_sys::Win32::Storage::FileSystem::{
+                DELETE, FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_POSIX_SEMANTICS,
+                FILE_DISPOSITION_INFO_EX, FileDispositionInfoEx, SetFileInformationByHandle,
+            };
+
+            self.validate_target(target)?;
+            self.revalidate()?;
+            let current = open_incumbent(target, DELETE)?.ok_or_else(incumbent_changed)?;
+            if !expected.matches(&current)? {
+                return Err(incumbent_changed());
+            }
+            let mut disposition = FILE_DISPOSITION_INFO_EX {
+                Flags: FILE_DISPOSITION_FLAG_DELETE | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS,
+            };
+            if unsafe {
+                SetFileInformationByHandle(
+                    current.file.as_raw_handle(),
+                    FileDispositionInfoEx,
+                    std::ptr::from_mut(&mut disposition).cast(),
+                    size_of::<FILE_DISPOSITION_INFO_EX>() as u32,
+                )
+            } == 0
+            {
+                return Err(io::Error::last_os_error().into());
+            }
+            Ok(())
         }
 
         fn publish_inspecting<T>(
@@ -842,6 +965,7 @@ mod platform {
         feature = "windows-change-open-preview",
         feature = "windows-mcp-legacy-handoff-proof",
         feature = "windows-mcp-change-update-proof",
+        feature = "windows-mcp-change-close-proof",
         feature = "windows-control-handoff-capture-proof",
         feature = "windows-sql-verify-output-preview"
     ))]
@@ -852,6 +976,7 @@ mod platform {
         feature = "windows-change-open-preview",
         feature = "windows-mcp-legacy-handoff-proof",
         feature = "windows-mcp-change-update-proof",
+        feature = "windows-mcp-change-close-proof",
         feature = "windows-control-handoff-capture-proof",
         feature = "windows-sql-verify-output-preview"
     ))]
@@ -931,7 +1056,10 @@ mod platform {
         Ok(())
     }
 
-    #[cfg(feature = "windows-change-open-preview")]
+    #[cfg(any(
+        feature = "windows-change-open-preview",
+        feature = "windows-mcp-change-close-proof"
+    ))]
     pub(crate) fn hold_published(path: &Path, expected: OutputIdentity) -> io::Result<File> {
         let handle = OpenOptions::new()
             .read(true)
@@ -945,28 +1073,60 @@ mod platform {
         Ok(handle)
     }
 
-    #[cfg(feature = "windows-mcp-change-update-proof")]
+    #[cfg(any(
+        feature = "windows-mcp-change-update-proof",
+        feature = "windows-mcp-change-close-proof"
+    ))]
     const INCUMBENT_LIMIT: u64 = 1024 * 1024;
-    #[cfg(feature = "windows-mcp-change-update-proof")]
+    #[cfg(any(
+        feature = "windows-mcp-change-update-proof",
+        feature = "windows-mcp-change-close-proof"
+    ))]
     const FILE_RENAME_REPLACE_IF_EXISTS: u32 = 1;
-    #[cfg(feature = "windows-mcp-change-update-proof")]
+    #[cfg(any(
+        feature = "windows-mcp-change-update-proof",
+        feature = "windows-mcp-change-close-proof"
+    ))]
     const FILE_RENAME_POSIX_SEMANTICS: u32 = 2;
 
-    #[cfg(feature = "windows-mcp-change-update-proof")]
+    #[cfg(any(
+        feature = "windows-mcp-change-update-proof",
+        feature = "windows-mcp-change-close-proof"
+    ))]
     fn incumbent_changed() -> OutputError {
         io::Error::other("replacement incumbent changed").into()
     }
 
-    #[cfg(feature = "windows-mcp-change-update-proof")]
+    #[cfg(any(
+        feature = "windows-mcp-change-update-proof",
+        feature = "windows-mcp-change-close-proof"
+    ))]
     fn read_incumbent(path: &Path) -> Result<Option<OutputIncumbent>, OutputError> {
+        open_incumbent(path, 0)
+    }
+
+    #[cfg(any(
+        feature = "windows-mcp-change-update-proof",
+        feature = "windows-mcp-change-close-proof"
+    ))]
+    fn open_incumbent(
+        path: &Path,
+        extra_access: u32,
+    ) -> Result<Option<OutputIncumbent>, OutputError> {
         use std::{io::Read, mem::size_of, os::windows::io::AsRawHandle};
+        use windows_sys::Win32::Foundation::GENERIC_READ;
         use windows_sys::Win32::Storage::FileSystem::{
             FILE_SHARE_DELETE, FILE_STANDARD_INFO, FileStandardInfo, GetFileInformationByHandleEx,
         };
 
         let file = match OpenOptions::new()
             .read(true)
-            .share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE)
+            .access_mode(GENERIC_READ | extra_access)
+            .share_mode(if extra_access == 0 {
+                FILE_SHARE_READ | FILE_SHARE_DELETE
+            } else {
+                FILE_SHARE_READ
+            })
             .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
             .open(path)
         {
@@ -1009,6 +1169,7 @@ mod platform {
         feature = "windows-change-open-preview",
         feature = "windows-mcp-legacy-handoff-proof",
         feature = "windows-mcp-change-update-proof",
+        feature = "windows-mcp-change-close-proof",
         feature = "windows-control-handoff-capture-proof",
         feature = "windows-sql-verify-output-preview"
     ))]
@@ -1026,6 +1187,7 @@ mod platform {
         feature = "windows-change-open-preview",
         feature = "windows-mcp-legacy-handoff-proof",
         feature = "windows-mcp-change-update-proof",
+        feature = "windows-mcp-change-close-proof",
         feature = "windows-control-handoff-capture-proof",
         feature = "windows-sql-verify-output-preview"
     ))]
@@ -1038,6 +1200,7 @@ mod platform {
         feature = "windows-change-open-preview",
         feature = "windows-mcp-legacy-handoff-proof",
         feature = "windows-mcp-change-update-proof",
+        feature = "windows-mcp-change-close-proof",
         feature = "windows-control-handoff-capture-proof",
         feature = "windows-sql-verify-output-preview"
     ))]
@@ -1085,6 +1248,7 @@ mod platform {
         feature = "windows-change-open-preview",
         feature = "windows-mcp-legacy-handoff-proof",
         feature = "windows-mcp-change-update-proof",
+        feature = "windows-mcp-change-close-proof",
         feature = "windows-control-handoff-capture-proof",
         feature = "windows-sql-verify-output-preview"
     ))]
@@ -1099,6 +1263,7 @@ mod platform {
         feature = "windows-change-open-preview",
         feature = "windows-mcp-legacy-handoff-proof",
         feature = "windows-mcp-change-update-proof",
+        feature = "windows-mcp-change-close-proof",
         feature = "windows-control-handoff-capture-proof",
         feature = "windows-sql-verify-output-preview"
     ))]
@@ -1113,6 +1278,7 @@ mod platform {
         feature = "windows-change-open-preview",
         feature = "windows-mcp-legacy-handoff-proof",
         feature = "windows-mcp-change-update-proof",
+        feature = "windows-mcp-change-close-proof",
         feature = "windows-control-handoff-capture-proof",
         feature = "windows-sql-verify-output-preview"
     ))]

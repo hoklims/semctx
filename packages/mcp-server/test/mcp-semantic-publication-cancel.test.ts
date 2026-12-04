@@ -4,13 +4,13 @@ import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { expect, spyOn, test } from "bun:test";
 import * as fs from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { createSemctxServer } from "../src/server";
 
-function seedVerifiedChange(root: string) {
+function seedVerifiedChange(root: string, gitConfig = "/dev/null") {
   const run = (argv: string[]) => {
     const result = Bun.spawnSync(argv, { cwd: root, env: { ...process.env, NO_COLOR: "1",
-      GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" } });
+      GIT_CONFIG_GLOBAL: gitConfig, GIT_CONFIG_NOSYSTEM: "1" } });
     expect(result.exitCode, result.stderr.toString()).toBe(0);
     return JSON.parse(result.stdout.toString() || "null");
   };
@@ -68,7 +68,7 @@ async function callNativeParityTool(command: string, args: string[], root: strin
     const advertised = (await client.listTools()).tools.filter(tool => tool.name === input.name);
     expect(advertised).toHaveLength(1);
     const result = await client.callTool(input, { timeout: 10_000 });
-    expect(result.isError).not.toBe(true);
+    expect(result.isError, JSON.stringify(result)).not.toBe(true);
     return { descriptor: advertised[0], result };
   } finally {
     await client.close();
@@ -272,21 +272,29 @@ if (installedHandoff !== undefined) {
   }
 }
 
-const nativeChangeUpdate = process.env.SEMCTX_NATIVE_CHANGE_UPDATE;
-if (nativeChangeUpdate !== undefined) {
-  if (!isAbsolute(nativeChangeUpdate)) throw new Error("expected an absolute native MCP executable");
+for (const [operation, nativeChange] of [
+  ["update", process.env.SEMCTX_NATIVE_CHANGE_UPDATE],
+  ["close", process.env.SEMCTX_NATIVE_CHANGE_CLOSE],
+] as const) {
+  if (nativeChange === undefined) continue;
+  if (!isAbsolute(nativeChange)) throw new Error("expected an absolute native MCP executable");
   const git = Bun.which("git");
   if (!git) throw new Error("Git is required for the change update witness");
   const path = dirname(git);
   if (Bun.which("bun", { PATH: path }) || Bun.which("node", { PATH: path })) {
     throw new Error("the native witness requires a Git directory without Bun or Node");
   }
+  const nativeArgs = /^semctx-mcp(?:\.exe)?$/iu.test(basename(nativeChange)) ? [] : ["--semctx-mcp-native-preview"];
   for (const era of ["legacy", "modern"] as const) {
-    test(`native change update ${era}`, async () => {
-      const fixture = fs.realpathSync.native(fs.mkdtempSync(join(tmpdir(), "semctx-native-change-update-")));
+    test(`native change ${operation} ${era}`, async () => {
+      const fixture = fs.realpathSync.native(fs.mkdtempSync(join(tmpdir(), "semctx-native-change-")));
+      const gitConfig = join(fixture, "gitconfig");
+      fs.writeFileSync(gitConfig, "");
+      const close = operation === "close";
       async function observe(root: string, command: string, args: string[], env: Record<string, string | undefined>) {
         fs.mkdirSync(root);
-        openChange(root, { id: "fixture", statement: "Before", provenance: "author" });
+        if (close) seedVerifiedChange(root, gitConfig);
+        else openChange(root, { id: "fixture", statement: "Before", provenance: "author" });
         const changes = join(root, ".semctx/semantic/changes");
         const working = join(root, ".semctx/working");
         const contract = join(changes, "change.fixture.sem");
@@ -295,13 +303,16 @@ if (nativeChangeUpdate !== undefined) {
           declarations: fs.readdirSync(changes).sort(),
           working: fs.readdirSync(working).sort(),
           contract: fs.readFileSync(contract, "utf8"),
-          pointer: fs.readFileSync(pointer, "utf8"),
+          pointer: fs.existsSync(pointer) ? fs.readFileSync(pointer, "utf8") : null,
         });
+        const proof = () => [".git/index", ".semctx/semctx.db", ".semctx/verification-state.json"]
+          .map(relative => fs.readFileSync(join(root, relative)));
         const before = snapshot();
+        const beforeProof = close ? proof() : undefined;
         const { meta, initialize } = wireProtocol(era);
         const input = {
-          name: "semctx_change_update",
-          arguments: { repositoryRoot: root, id: "fixture", statement: "Verified text: café" },
+          name: close ? "semctx_change_close" : "semctx_change_update",
+          arguments: { repositoryRoot: root, id: "fixture", ...(close ? {} : { statement: "Verified text: café" }) },
         };
         await cancelBeforePublication(root, initialize, era === "legacy",
           { id: 2, method: "tools/call", params: { _meta: meta, ...input } },
@@ -311,15 +322,22 @@ if (nativeChangeUpdate !== undefined) {
         const response = await callNativeParityTool(command, args, root, era, env, input);
         const after = snapshot();
         expect(after.declarations).toEqual(before.declarations);
-        expect(after.working).toEqual(before.working);
-        expect(after.contract).toContain("Verified text: café");
-        expect(after.pointer).toEqual(after.contract);
+        if (close) {
+          expect(after.working).toEqual(before.working.filter(name => name !== "active-change.sem"));
+          expect(after.contract).toContain("status: verified");
+          expect(after.pointer).toBeNull();
+          expect(proof()).toEqual(beforeProof);
+        } else {
+          expect(after.working).toEqual(before.working);
+          expect(after.contract).toContain("Verified text: café");
+          expect(after.pointer).toEqual(after.contract);
+        }
         return { response, after };
       }
       try {
-        const expected = await observe(join(fixture, "bun"), process.execPath, bunServer.slice(1), process.env);
-        const actual = await observe(join(fixture, "native"), nativeChangeUpdate, ["--semctx-mcp-native-preview"],
-          { ...process.env, PATH: path });
+        const env = { ...process.env, GIT_CONFIG_GLOBAL: gitConfig, GIT_CONFIG_NOSYSTEM: "1", GIT_OPTIONAL_LOCKS: "0" };
+        const expected = await observe(join(fixture, "bun"), process.execPath, bunServer.slice(1), env);
+        const actual = await observe(join(fixture, "native"), nativeChange, nativeArgs, { ...env, PATH: path });
         expect(actual).toEqual(expected);
       } finally {
         fs.rmSync(fixture, { recursive: true, force: true });

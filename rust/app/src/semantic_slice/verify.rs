@@ -7,10 +7,24 @@ use serde_json::{Value, json};
 use super::{ObservedModel, parse_document, string, values};
 use crate::{index_read, index_record};
 
+#[cfg(all(
+    windows,
+    target_arch = "x86_64",
+    feature = "windows-change-close-verification-proof"
+))]
+pub(super) mod windows_clean_recording;
+
 #[derive(Clone, Copy)]
 enum BaselineScope {
     Missing,
-    #[cfg(all(unix, feature = "native-only"))]
+    #[cfg(any(
+        all(unix, feature = "native-only"),
+        all(
+            windows,
+            target_arch = "x86_64",
+            feature = "windows-change-close-verification-proof"
+        )
+    ))]
     SameIndexRecording,
     #[cfg(all(unix, feature = "native-only"))]
     VerifiedWithoutPointer,
@@ -20,7 +34,14 @@ pub(crate) fn report(root: &Path, raw_id: &str) -> Option<Value> {
     report_in_scope(root, raw_id, BaselineScope::Missing)
 }
 
-#[cfg(all(unix, feature = "native-only"))]
+#[cfg(any(
+    all(unix, feature = "native-only"),
+    all(
+        windows,
+        target_arch = "x86_64",
+        feature = "windows-change-close-verification-proof"
+    )
+))]
 pub(super) fn report_with_clean_recording(root: &Path, raw_id: &str) -> Option<Value> {
     report_in_scope(root, raw_id, BaselineScope::SameIndexRecording)
 }
@@ -47,11 +68,20 @@ fn report_in_scope(root: &Path, raw_id: &str, baseline_scope: BaselineScope) -> 
         _ => "active",
     };
     let (versioned, evidence) = admitted_semantics(&observed, &id, lifecycle)?;
-    #[cfg(all(unix, feature = "native-only"))]
-    if matches!(
-        baseline_scope,
-        BaselineScope::SameIndexRecording | BaselineScope::VerifiedWithoutPointer
-    ) {
+    #[cfg(any(
+        all(unix, feature = "native-only"),
+        all(
+            windows,
+            target_arch = "x86_64",
+            feature = "windows-change-close-verification-proof"
+        )
+    ))]
+    if match baseline_scope {
+        BaselineScope::SameIndexRecording => true,
+        #[cfg(unix)]
+        BaselineScope::VerifiedWithoutPointer => true,
+        BaselineScope::Missing => false,
+    } {
         use semctx_index_snapshot::{ReadinessError, check_no_active_wal_sidecars};
 
         let wal_blocks_read = || {
@@ -65,6 +95,16 @@ fn report_in_scope(root: &Path, raw_id: &str, baseline_scope: BaselineScope) -> 
                 .then(|| json!({"readinessError":"STORE_WAL_ACTIVE"}));
         }
     }
+    #[cfg(all(
+        windows,
+        target_arch = "x86_64",
+        feature = "windows-change-close-verification-proof"
+    ))]
+    let custody = if matches!(baseline_scope, BaselineScope::SameIndexRecording) {
+        Some(windows_clean_recording::Custody::hold(root)?)
+    } else {
+        None
+    };
     let binding =
         AuthoredSqlBinding::observe(root, &observed.inputs, &versioned, false, baseline_scope)?;
     let underlying =
@@ -74,7 +114,14 @@ fn report_in_scope(root: &Path, raw_id: &str, baseline_scope: BaselineScope) -> 
     if underlying["verdict"] != "PASS" {
         return None;
     }
-    #[cfg(unix)]
+    #[cfg(any(
+        unix,
+        all(
+            windows,
+            target_arch = "x86_64",
+            feature = "windows-change-close-verification-proof"
+        )
+    ))]
     binding.require_recorded_pass(&underlying)?;
     let proved = evidence["status"] == "tested";
     let finding = (!proved).then(|| json!({
@@ -94,7 +141,18 @@ fn report_in_scope(root: &Path, raw_id: &str, baseline_scope: BaselineScope) -> 
         "pendingEvidence": if proved { vec![] } else { vec![state] },
         "openUnknowns": [], "stale": [], "findings": finding.into_iter().collect::<Vec<_>>(),
     });
-    (binding.still_matches(root) && observed.still_matches(root)).then_some(report)
+    if !binding.still_matches(root) || !observed.still_matches(root) {
+        return None;
+    }
+    #[cfg(all(
+        windows,
+        target_arch = "x86_64",
+        feature = "windows-change-close-verification-proof"
+    ))]
+    if let Some(custody) = custody {
+        custody.require_current(root, &binding.capture, &observed)?;
+    }
+    Some(report)
 }
 
 pub(crate) struct PlanningObservation {
@@ -137,7 +195,14 @@ pub(super) struct AuthoredSqlBinding {
     reconstructed: semctx_sql_index::PreparedIndex,
     rows: Value,
     stale: Option<Value>,
-    #[cfg(unix)]
+    #[cfg(any(
+        unix,
+        all(
+            windows,
+            target_arch = "x86_64",
+            feature = "windows-change-close-verification-proof"
+        )
+    ))]
     baseline: Option<semctx_verification_state_native::PriorBaseline>,
 }
 
@@ -169,20 +234,44 @@ impl AuthoredSqlBinding {
         allow_head_mismatch: bool,
         baseline_scope: BaselineScope,
     ) -> Option<Self> {
-        #[cfg(unix)]
+        #[cfg(any(
+            unix,
+            all(
+                windows,
+                target_arch = "x86_64",
+                feature = "windows-change-close-verification-proof"
+            )
+        ))]
         let baseline = match baseline_scope {
-            #[cfg(feature = "native-only")]
+            #[cfg(all(unix, feature = "native-only"))]
             BaselineScope::VerifiedWithoutPointer => {
                 Some(semctx_verification_state_native::capture_baseline(root).ok()?)
             }
+            #[cfg(unix)]
             _ if baseline_missing(root) => None,
-            #[cfg(feature = "native-only")]
+            #[cfg(any(
+                all(unix, feature = "native-only"),
+                all(
+                    windows,
+                    target_arch = "x86_64",
+                    feature = "windows-change-close-verification-proof"
+                )
+            ))]
             BaselineScope::SameIndexRecording => {
                 Some(semctx_verification_state_native::capture_baseline(root).ok()?)
             }
+            #[cfg(windows)]
+            BaselineScope::Missing if baseline_missing(root) => None,
             BaselineScope::Missing => return None,
         };
-        #[cfg(not(unix))]
+        #[cfg(not(any(
+            unix,
+            all(
+                windows,
+                target_arch = "x86_64",
+                feature = "windows-change-close-verification-proof"
+            )
+        )))]
         match baseline_scope {
             BaselineScope::Missing if baseline_missing(root) => (),
             _ => return None,
@@ -223,12 +312,26 @@ impl AuthoredSqlBinding {
             reconstructed,
             rows,
             stale,
-            #[cfg(unix)]
+            #[cfg(any(
+                unix,
+                all(
+                    windows,
+                    target_arch = "x86_64",
+                    feature = "windows-change-close-verification-proof"
+                )
+            ))]
             baseline,
         })
     }
 
-    #[cfg(unix)]
+    #[cfg(any(
+        unix,
+        all(
+            windows,
+            target_arch = "x86_64",
+            feature = "windows-change-close-verification-proof"
+        )
+    ))]
     fn require_recorded_pass(&self, report: &Value) -> Option<()> {
         let Some(baseline) = &self.baseline else {
             return Some(());
@@ -247,7 +350,14 @@ impl AuthoredSqlBinding {
     }
 
     fn baseline_still_matches(&self, root: &Path) -> bool {
-        #[cfg(unix)]
+        #[cfg(any(
+            unix,
+            all(
+                windows,
+                target_arch = "x86_64",
+                feature = "windows-change-close-verification-proof"
+            )
+        ))]
         if let Some(baseline) = &self.baseline {
             return baseline.revalidate(root).is_ok();
         }
