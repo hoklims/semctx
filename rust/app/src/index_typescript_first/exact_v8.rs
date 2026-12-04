@@ -1,0 +1,250 @@
+use super::{
+    Error, FirstIndexWorkspace, GuardedDatabaseInput, GuardedTypeScriptDatabase, IndexSnapshot,
+    Path, PathBuf, PublicationObservation, RecordedInputs, TIMESTAMP, capture_clean_git,
+    decode_record_rows, json, layout, observe_clean_status, open_nofollow_directory_chain, prepare,
+    read_guarded_stage, record, record_metadata, refuse, require_overlay_model, tool_version,
+};
+use crate::index_record::{Outcome, index_payload};
+use rustix::fs::{AtFlags, FileType, Mode, OFlags, fstat, openat, statat};
+use semctx_cli_args::{FlagValue, ParsedArgs};
+use semctx_legacy_ts_observe::observation::observe_overlay_shadow;
+use std::fs::File;
+use std::io::Read;
+use std::os::fd::{AsFd, BorrowedFd};
+
+pub(super) struct Database {
+    file: File,
+    initial: rustix::fs::Stat,
+    published: bool,
+}
+
+impl Database {
+    fn open(parent: BorrowedFd<'_>) -> std::io::Result<Self> {
+        let file = File::from(openat(
+            parent,
+            "semctx.db",
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            Mode::empty(),
+        )?);
+        let initial = fstat(&file)?;
+        if FileType::from_raw_mode(initial.st_mode) != FileType::RegularFile
+            || initial.st_nlink != 1
+        {
+            return Err(std::io::Error::other(
+                "expected an ordinary V8 SQLite database",
+            ));
+        }
+        Ok(Self {
+            file,
+            initial,
+            published: false,
+        })
+    }
+
+    pub(super) fn matches_named(&self, parent: BorrowedFd<'_>) -> std::io::Result<bool> {
+        let named = Self::open(parent)?;
+        let held = fstat(&self.file)?;
+        Ok([&named.initial, &held].into_iter().all(|current| {
+            let initial = &self.initial;
+            current.st_dev == initial.st_dev
+                && current.st_ino == initial.st_ino
+                && current.st_nlink == 1
+                && current.st_size == initial.st_size
+                && (current.st_mtime, current.st_mtime_nsec)
+                    == (initial.st_mtime, initial.st_mtime_nsec)
+                && (!self.published
+                    || (current.st_ctime, current.st_ctime_nsec)
+                        == (initial.st_ctime, initial.st_ctime_nsec))
+        }))
+    }
+
+    fn keep_published(&mut self, parent: BorrowedFd<'_>) -> std::io::Result<()> {
+        if !self.matches_named(parent)? {
+            return Err(std::io::Error::other(
+                "published V8 TypeScript SQLite replaced",
+            ));
+        }
+        self.initial = fstat(&self.file)?;
+        self.published = true;
+        Ok(())
+    }
+}
+
+pub(super) fn run(args: &ParsedArgs<'_>) -> i32 {
+    if args.positionals() != ["index"]
+        || !args.flag_bool("record")
+        || !args.flag_bool("json")
+        || !args.duplicate_flags().is_empty()
+        || !args.flags().iter().all(|(name, value)| match *name {
+            "legacy-typescript-v8-record-preview" | "record" | "json" => {
+                *value == FlagValue::Present
+            }
+            "root" => args
+                .flag_string("root")
+                .is_some_and(|path| !path.is_empty() && !path.starts_with('-')),
+            _ => false,
+        })
+    {
+        return refuse("requires the private V8 first index --record --json");
+    }
+    let anchor = args
+        .flag_string("root")
+        .map_or_else(FirstIndexWorkspace::from_current_dir, |root| {
+            FirstIndexWorkspace::from_root(Path::new(root))
+        });
+    let result = anchor
+        .map_err(Box::<dyn Error>::from)
+        .and_then(|anchor| first_record(&anchor));
+    match result {
+        Ok(outcome) => outcome.write(),
+        Err(error) => refuse(&error.to_string()),
+    }
+}
+
+fn first_record(anchor: &FirstIndexWorkspace) -> Result<Outcome, Box<dyn Error>> {
+    let root = anchor.root_path();
+    layout(root, None, false, false)?;
+    let assets = installed_assets()?;
+    let before = capture_clean_git(root)?;
+    let head = observe_clean_status(&before.1).map_err(|error| format!("{error:?}"))?;
+    let at = time::OffsetDateTime::now_utc().format(TIMESTAMP)?;
+    let retained = observe_overlay_shadow(
+        root,
+        &at,
+        &assets.worker,
+        assets.length,
+        assets.pin,
+        &assets.frozen,
+        &assets.ledger,
+    )?;
+    let version = tool_version().ok_or("missing tool version")?;
+    let prepared = prepare(
+        root,
+        PublicationObservation::from(retained.observation()),
+        &at,
+        &version,
+        head,
+        &before.1,
+        &[],
+    )?;
+    let report = index_payload(&prepared, json!(1))?;
+    let mut rows = prepared.rows.clone();
+    rows["metadata"] = serde_json::to_value(&prepared.metadata)?;
+    let snapshot: IndexSnapshot = serde_json::from_value(rows)?;
+
+    let mut guarded = None;
+    anchor.publish_first_if(&snapshot, |stage| {
+        if capture_clean_git(root)? != before {
+            return Err("V8 TypeScript Git coordinates changed".into());
+        }
+        let chain = open_nofollow_directory_chain(stage)?;
+        let directory = chain.last().ok_or("missing V8 TypeScript index stage")?;
+        let database = Database::open(directory.as_fd())?;
+        decode_record_rows(
+            read_guarded_stage(stage, &database.file, &record_metadata(&snapshot))?,
+            report["freshnessSeal"]["repositoryGraphHash"]
+                .as_str()
+                .ok_or("missing V8 TypeScript graph binding")?,
+        )?;
+        retained.revalidate_local()?;
+        require_overlay_model(root, &report["freshnessSeal"]["semanticModelHash"])?;
+        layout(root, Some(stage), false, false)?;
+        anchor.current_workspace()?;
+        if !database.matches_named(directory.as_fd())? {
+            return Err("staged V8 TypeScript SQLite changed".into());
+        }
+        for name in ["semctx.db-wal", "semctx.db-shm", "semctx.db-journal"] {
+            match statat(directory.as_fd(), name, AtFlags::SYMLINK_NOFOLLOW) {
+                Err(rustix::io::Errno::NOENT) => (),
+                _ => return Err("unexpected staged V8 TypeScript SQLite sidecar".into()),
+            }
+        }
+        guarded = Some(GuardedTypeScriptDatabase {
+            profile: None,
+            input: GuardedDatabaseInput::Overlay(database),
+        });
+        Ok(())
+    })?;
+
+    let result = (|| {
+        let database = guarded
+            .as_mut()
+            .ok_or("missing published V8 TypeScript index")?;
+        if let GuardedDatabaseInput::Overlay(input) = &mut database.input {
+            input.keep_published(anchor.current_workspace()?)?;
+        }
+        record(
+            anchor,
+            None,
+            &snapshot,
+            root,
+            &before,
+            RecordedInputs {
+                at: &at,
+                source: retained.request_digest(),
+                guarded_database: Some(database),
+                overlay_local_inputs: Some(&|| retained.revalidate_local()),
+            },
+            report,
+        )
+    })();
+    Ok(match result {
+        Ok(payload) => Outcome::Recorded {
+            payload,
+            destination: root.join(".semctx/verification-state.json"),
+            json: true,
+        },
+        Err(error) => Outcome::Rebuilt(error.to_string()),
+    })
+}
+
+struct InstalledAssets {
+    worker: PathBuf,
+    length: u64,
+    pin: &'static str,
+    frozen: PathBuf,
+    ledger: String,
+}
+
+fn installed_assets() -> Result<InstalledAssets, Box<dyn Error>> {
+    let pin =
+        option_env!("SEMCTX_PRIVATE_V8_WORKER_SHA256").ok_or("missing package V8 worker pin")?;
+    let length = option_env!("SEMCTX_PRIVATE_V8_WORKER_LENGTH")
+        .ok_or("missing package V8 worker length")?
+        .parse()?;
+    let executable = std::env::current_exe()?.canonicalize()?;
+    let libexec = executable
+        .parent()
+        .ok_or("missing V8 package directory")?
+        .join("libexec");
+    let frozen = libexec.join("v8-inputs");
+    if !libexec.symlink_metadata()?.is_dir() || !frozen.symlink_metadata()?.is_dir() {
+        return Err("expected ordinary V8 package directories".into());
+    }
+    let parents = open_nofollow_directory_chain(&frozen)?;
+    let directory = parents.last().ok_or("missing V8 package inputs")?;
+    let ledger = File::from(openat(
+        directory,
+        "inventory.json",
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?);
+    if !ledger.metadata()?.is_file() {
+        return Err("expected ordinary V8 dependency ledger".into());
+    }
+    let mut contents = String::new();
+    ledger.take(1024 * 1024 + 1).read_to_string(&mut contents)?;
+    if contents.len() > 1024 * 1024 {
+        return Err("V8 dependency ledger exceeds its byte limit".into());
+    }
+    let canonical = contents
+        .strip_suffix('\n')
+        .ok_or("invalid V8 dependency ledger encoding")?;
+    Ok(InstalledAssets {
+        worker: libexec.join("v8-overlay"),
+        length,
+        pin,
+        frozen,
+        ledger: canonical.to_owned(),
+    })
+}

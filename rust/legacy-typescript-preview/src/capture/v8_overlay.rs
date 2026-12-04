@@ -64,6 +64,10 @@ impl CapturedOverlay {
             &self.root,
             std::str::from_utf8(&git(&self.root, &["rev-parse", "HEAD"])?)?.trim_end(),
         )?;
+        self.revalidate_local()
+    }
+
+    pub(crate) fn revalidate_local(&self) -> Result<(), Failure> {
         let (_, directory) = open_root(&self.root)?;
         self.ledger.check_tree(&directory)?;
         self.source_fence.revalidate(&self.root)?;

@@ -70,3 +70,23 @@ SEMCTX_MUSL_TS_PUBLICATION_DTO=1 SEMCTX_MUSL_TS_HELD_CAPTURE=1 SEMCTX_MUSL_TS_PH
   SEMCTX_MUSL_TS_SQLITE_SHADOW="$work/shadow-target/debug/examples/typescript_overlay_shadow" \
   python3 -B "$source_dir/run-overlay.py" \
   "$checkout" "$frozen" "$fixture" "$compiler" "$probe" "$binary" "$publication_evidence" "$old_userspace" "$binary_sha"
+
+if [[ "${SEMCTX_MUSL_TS_RECORD_CLI:-0}" == 1 ]]; then
+  [[ "${SEMCTX_MUSL_TS_DIRECT_SHADOW:-0}" == 1 && "${SEMCTX_MUSL_TS_RECORD_SHADOW:-0}" == 1 ]]
+  test -s "$publication_evidence/receipt.json"
+  test -s "$publication_evidence/stock-v3.json"
+  worker_length="$(stat -c %s "$binary")"
+  SEMCTX_PRIVATE_V8_WORKER_SHA256="$binary_sha" \
+    SEMCTX_PRIVATE_V8_WORKER_LENGTH="$worker_length" \
+    SEMCTX_LEGACY_TS_BUILD_INPUT="$frozen" \
+    cargo build --offline --locked --manifest-path "$checkout/rust/app/Cargo.toml" \
+      --target-dir "$work/shadow-target" --features "$shadow_features" --bin semctx
+  bundle="$work/private-worker-package"
+  ln -- "$work/shadow-target/debug/semctx" "$bundle/semctx"
+  mkdir -- "$bundle/libexec/v8-inputs"
+  ln -- "$frozen/"{analyzer.js,sdk.json,typescript.js} "$probe/inventory.json" "$bundle/libexec/v8-inputs"
+  cli_evidence="$evidence/record-cli"
+  mkdir -- "$cli_evidence"
+  sha256sum "$bundle/semctx" "$binary" "$bundle/libexec/v8-inputs/"* > "$cli_evidence/package.sha256"
+  python3 -B "$source_dir/record-cli-witness.py" "$bundle" "$fixture" "$publication_evidence" "$cli_evidence"
+fi

@@ -465,6 +465,15 @@ mod v8_shadow {
             &self.decoded
         }
 
+        pub fn request_digest(&self) -> [u8; 32] {
+            use sha2::{Digest, Sha256};
+            Sha256::digest(self.retained.request()).into()
+        }
+
+        pub fn revalidate_local(&self) -> Result<(), Box<dyn Error>> {
+            self.retained.revalidate_local()
+        }
+
         pub fn revalidate(&self, head: &str) -> Result<(), Box<dyn Error>> {
             if head != self.retained.git_coordinates().0 {
                 return Err("overlay publication Git coordinate changed".into());

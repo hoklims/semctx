@@ -39,6 +39,13 @@ mod ordinary_windows;
 #[cfg(all(unix, feature = "typescript-python-ordinary-first-record-preview"))]
 mod mixed_python;
 
+#[cfg(all(
+    feature = "typescript-v8-overlay-shadow-witness",
+    target_os = "linux",
+    target_arch = "aarch64"
+))]
+mod exact_v8;
+
 const ROOT_ADR_CLAIMS: &str = "direct-types-and-root-adr";
 
 #[cfg(unix)]
@@ -94,8 +101,37 @@ impl GuardedTypeScriptProfile {
 
 #[cfg(unix)]
 struct GuardedTypeScriptDatabase {
-    profile: GuardedTypeScriptProfile,
-    input: RetainedInput,
+    profile: Option<GuardedTypeScriptProfile>,
+    input: GuardedDatabaseInput,
+}
+
+#[cfg(unix)]
+enum GuardedDatabaseInput {
+    Bounded(RetainedInput),
+    #[cfg(all(
+        feature = "typescript-v8-overlay-shadow-witness",
+        target_os = "linux",
+        target_arch = "aarch64"
+    ))]
+    Overlay(exact_v8::Database),
+}
+
+#[cfg(unix)]
+impl GuardedDatabaseInput {
+    fn matches_named(&self, parent: std::os::fd::BorrowedFd<'_>) -> Result<bool, Box<dyn Error>> {
+        match self {
+            Self::Bounded(input) => Ok(input.matches(RetainedInput::open(
+                parent,
+                std::ffi::OsStr::new("semctx.db"),
+            )?)?),
+            #[cfg(all(
+                feature = "typescript-v8-overlay-shadow-witness",
+                target_os = "linux",
+                target_arch = "aarch64"
+            ))]
+            Self::Overlay(input) => Ok(input.matches_named(parent)?),
+        }
+    }
 }
 
 #[cfg(unix)]
@@ -114,6 +150,14 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
         .map(|arg| arg.to_str())
         .collect::<Option<Vec<_>>>()?;
     let parsed = parse_args(&utf8);
+    #[cfg(all(
+        feature = "typescript-v8-overlay-shadow-witness",
+        target_os = "linux",
+        target_arch = "aarch64"
+    ))]
+    if parsed.flag_bool("legacy-typescript-v8-record-preview") {
+        return Some(exact_v8::run(&parsed));
+    }
     #[cfg(all(unix, feature = "legacy-typescript-dirty-worktree-preview"))]
     if parsed.flag_bool("legacy-typescript-dirty-preview") {
         return Some(dirty::run(&parsed));
@@ -624,6 +668,8 @@ fn publish(
                     source: observed.1,
                     #[cfg(unix)]
                     guarded_database: guarded_database.as_ref(),
+                    #[cfg(unix)]
+                    overlay_local_inputs: None,
                 },
                 report,
                 #[cfg(all(
@@ -693,7 +739,7 @@ fn publish_first(
             let graph_hash = observed.0["repositoryGraphHash"]
                 .as_str()
                 .ok_or("missing guarded TypeScript graph binding")?;
-            let raw = read_guarded_stage(staging, &database, &metadata)?;
+            let raw = read_guarded_stage(staging, database.opened_file(), &metadata)?;
             profile.decode_rows(raw, graph_hash)?;
             sources.revalidate(root)?;
             layout(root, Some(staging), false, false)?;
@@ -702,8 +748,8 @@ fn publish_first(
                 return Err("staged TypeScript SQLite changed before publication".into());
             }
             *fence.published = Some(GuardedTypeScriptDatabase {
-                profile,
-                input: database,
+                profile: Some(profile),
+                input: GuardedDatabaseInput::Bounded(database),
             });
         }
         layout(root, Some(staging), false, false)
@@ -713,13 +759,11 @@ fn publish_first(
 #[cfg(unix)]
 fn read_guarded_stage(
     staging: &Path,
-    database: &RetainedInput,
+    database: &File,
     metadata: &std::collections::BTreeMap<String, String>,
 ) -> Result<semctx_index_write::IndexRows, Box<dyn Error>> {
-    let (persisted, raw) = semctx_index_snapshot::read_immutable_staged_index(
-        staging,
-        database.opened_file(),
-        |connection| {
+    let (persisted, raw) =
+        semctx_index_snapshot::read_immutable_staged_index(staging, database, |connection| {
             let extra: bool = connection.query_row(
                 "SELECT EXISTS(SELECT 1 FROM task_frames) OR EXISTS(SELECT 1 FROM context_packs)",
                 [],
@@ -729,8 +773,7 @@ fn read_guarded_stage(
                 return Err("staged TypeScript SQLite contains unexpected workspace rows".into());
             }
             semctx_index_write::read_checkpointed_generation(connection)
-        },
-    )?;
+        })?;
     if &persisted != metadata {
         return Err("staged TypeScript metadata differs from the analyzed generation".into());
     }
@@ -746,6 +789,8 @@ struct RecordedInputs<'a> {
     source: [u8; 32],
     #[cfg(unix)]
     guarded_database: Option<&'a GuardedTypeScriptDatabase>,
+    #[cfg(unix)]
+    overlay_local_inputs: Option<&'a dyn Fn() -> Result<(), Box<dyn Error>>>,
 }
 
 #[cfg(any(
@@ -774,6 +819,8 @@ fn record(
     let source = captured.source;
     #[cfg(unix)]
     let guarded_database = captured.guarded_database;
+    #[cfg(unix)]
+    let overlay_local_inputs = captured.overlay_local_inputs;
 
     #[cfg(unix)]
     workspace.current_workspace()?;
@@ -801,10 +848,14 @@ fn record(
     layout(root, None, true, false)?;
     #[cfg(unix)]
     let checked_sources = || -> Result<Option<semctx_legacy_ts_observe::observation::LocalSourceFence>, Box<dyn Error>> {
-        if let Some(database) = guarded_database
-            && matches!(database.profile, GuardedTypeScriptProfile::SingleMigration)
+        if let Some(revalidate) = overlay_local_inputs {
+            revalidate()?;
+            return Ok(None);
+        }
+        if guarded_database
+            .is_some_and(|database| matches!(database.profile, Some(GuardedTypeScriptProfile::SingleMigration)))
         {
-            return database.profile.retain_sources(root, at, source).map(Some);
+            return GuardedTypeScriptProfile::SingleMigration.retain_sources(root, at, source).map(Some);
         }
         if source_digest(root, at)? != source {
             return Err("the rebuilt index inputs changed during recovery verification".into());
@@ -825,18 +876,18 @@ fn record(
     #[cfg(unix)]
     let require_guarded_database =
         |database: &GuardedTypeScriptDatabase| -> Result<(), Box<dyn Error>> {
-            let current = RetainedInput::open(
-                workspace.current_workspace()?,
-                std::ffi::OsStr::new("semctx.db"),
-            )?;
-            if !database.input.matches(current)? {
+            if !database
+                .input
+                .matches_named(workspace.current_workspace()?)?
+            {
                 return Err(match database.profile {
-                    GuardedTypeScriptProfile::RootAdr => {
+                    Some(GuardedTypeScriptProfile::RootAdr) => {
                         "TypeScript SQLite changed before root ADR verification publication"
                     }
-                    GuardedTypeScriptProfile::SingleMigration => {
+                    Some(GuardedTypeScriptProfile::SingleMigration) => {
                         "TypeScript and SQL SQLite changed before verification publication"
                     }
+                    None => "V8 TypeScript SQLite changed before verification publication",
                 }
                 .into());
             }
@@ -858,7 +909,10 @@ fn record(
                 );
             }
             if let Some(database) = guarded_database {
-                let rows = database.profile.decode_rows(raw, &graph_hash)?;
+                let rows = match database.profile {
+                    Some(profile) => profile.decode_rows(raw, &graph_hash)?,
+                    None => decode_record_rows(raw, &graph_hash)?,
+                };
                 require_guarded_database(database)?;
                 return Ok(rows);
             }
@@ -890,7 +944,8 @@ fn record(
             let guarded_sources = match checked_sources()? {
                 Some(sources) => Some(sources),
                 None => guarded_database
-                    .map(|database| database.profile.retain_sources(root, at, source))
+                    .and_then(|database| database.profile)
+                    .map(|profile| profile.retain_sources(root, at, source))
                     .transpose()?,
             };
             #[cfg(windows)]
@@ -938,6 +993,14 @@ fn record(
                     sources.revalidate(root)?;
                     require_guarded_database(database)?;
                 }
+                if let Some(revalidate) = overlay_local_inputs {
+                    let staging = staging.ok_or("V8 TypeScript replacement is unsupported")?;
+                    let database = guarded_database.ok_or("missing retained V8 SQLite database")?;
+                    revalidate()?;
+                    require_overlay_model(root, &report["freshnessSeal"]["semanticModelHash"])?;
+                    layout(root, Some(staging), true, false)?;
+                    require_guarded_database(database)?;
+                }
                 workspace.current_workspace()?;
             }
             Ok(())
@@ -964,6 +1027,16 @@ fn record(
         validate_publication(Some(staging))
     })?;
     Ok(report)
+}
+
+#[cfg(unix)]
+fn require_overlay_model(root: &Path, expected: &Value) -> Result<(), Box<dyn Error>> {
+    let observed = semctx_index_publication::observe_empty_model(root)
+        .map_err(|error| format!("{error:?}"))?;
+    if observed != *expected {
+        return Err("the V8 TypeScript semantic model changed".into());
+    }
+    Ok(())
 }
 
 #[cfg(any(
