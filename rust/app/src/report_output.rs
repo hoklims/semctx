@@ -1435,6 +1435,53 @@ mod platform {
         }
 
         #[test]
+        fn first_target_tree_rename_preserves_descendants_and_refuses_a_directory_collision()
+        -> io::Result<()> {
+            use super::{file_identity, open_directory, rename_for_first_report};
+            use std::os::windows::fs::OpenOptionsExt;
+            use windows_sys::Win32::Storage::FileSystem::{
+                DELETE, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+                FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+            };
+
+            let temporary = tempfile::tempdir()?;
+            let root = temporary.path();
+            let _parent = open_directory(root).unwrap();
+            let stage = root.join("stage");
+            let destination = root.join("semantic");
+            let collision = root.join("incumbent");
+            let leaf = "targets/target.account/r1.target.json";
+            fs::create_dir_all(stage.join("targets/target.account"))?;
+            fs::create_dir(&collision)?;
+            fs::write(stage.join(leaf), b"proposal")?;
+            let source = fs::OpenOptions::new()
+                .access_mode(DELETE)
+                .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(&stage)?;
+            let held = fs::OpenOptions::new()
+                .read(true)
+                .share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE)
+                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(stage.join(leaf))?;
+            let incumbent = file_identity(&open_directory(&collision).unwrap())?;
+            assert!(rename_for_first_report(&source, &collision).is_err());
+            assert_eq!(
+                file_identity(&open_directory(&collision).unwrap())?,
+                incumbent
+            );
+            assert_eq!(fs::read(stage.join(leaf))?, b"proposal");
+            rename_for_first_report(&source, &destination)?;
+            assert!(!stage.exists());
+            assert_eq!(fs::read(destination.join(leaf))?, b"proposal");
+            assert_eq!(
+                file_identity(&fs::File::open(destination.join(leaf))?)?,
+                file_identity(&held)?
+            );
+            Ok(())
+        }
+
+        #[test]
         fn refuses_a_junction_parent_without_creating_its_target_file() {
             let temporary = tempfile::tempdir().unwrap();
             let ordinary = temporary.path().join("ordinary");
