@@ -85,6 +85,15 @@ def require_publication_claims(candidate):
     stage('publication-claims', [bun, '--no-install', Path(__file__).with_name('check-publication-claim-admission.ts')],
           cwd=checkout, stdin=claim_input)
 
+def publication_observation(native, reference):
+    candidate = json.loads(native.stdout)
+    assert candidate.pop('claimVerdict') == 'direct-types'
+    assert json.dumps(candidate, sort_keys=True) == json.dumps(json.loads(reference.stdout), sort_keys=True)
+    rows = candidate['rows']
+    assert set(rows) == {'graph', 'evidence', 'claims'}
+    assert rows['graph']['nodes'] and rows['evidence']
+    return candidate
+
 def shadow_sqlite(worker_response, stock, seal, revalidate, dependency, *, replace_dependency):
     adapter = Path(os.environ['SEMCTX_MUSL_TS_SQLITE_SHADOW'])
     at, = [row['value'] for row in stock['tables']['meta'] if row['key'] == 'indexed_at']
@@ -297,7 +306,12 @@ if held_proof:
         native, native_wall = observe('native', overlay, 0)
         revalidate()
         if physical_proof:
-            require_publication_claims(json.loads(native.stdout))
+            candidate = publication_observation(native, reference)
+            rows = candidate['rows']
+            assert [
+                len(rows['graph']['nodes']), len(rows['graph']['edges']), len(rows['evidence']), len(rows['claims'])
+            ] == [len(result['tables'][table]) for table in ('nodes', 'edges', 'evidence', 'claims')]
+            require_publication_claims(candidate)
             stable_stage = shadow_sqlite(native.stdout, result, stock_seal, revalidate, dependency,
                                          replace_dependency=False)
             rejected_stage = shadow_sqlite(native.stdout, result, stock_seal, revalidate, dependency,
@@ -322,27 +336,14 @@ else:
 assert repository_snapshot(physical=physical_proof) == before
 if physical_proof:
     assert not git('status', '--porcelain=v1', '--untracked-files=all')
-if publication:
-    original = json.loads(reference.stdout)
-    candidate = json.loads(native.stdout)
-    claim_verdict = candidate.pop('claimVerdict')
-    assert claim_verdict == 'direct-types'
-    assert json.dumps(candidate, sort_keys=True) == json.dumps(original, sort_keys=True)
-    rows = candidate['rows']
-    assert set(rows) == {'graph', 'evidence', 'claims'}
-    assert rows['graph']['nodes'] and rows['evidence']
-    if physical_proof:
-        assert [len(rows['graph']['nodes']), len(rows['graph']['edges']), len(rows['evidence']), len(rows['claims'])] == [
-            len(result['tables'][table]) for table in ('nodes', 'edges', 'evidence', 'claims')
-        ]
-else:
+if not publication:
     assert native.stdout == reference.stdout
 native_trace = json.loads(native.stderr)
 assert native_trace['engine'] == '15.8.62.23-rusty'
 assert native_trace['reads'] == expected_reads
 assert native_trace['wasmGlobalAbsent'] is True
 if publication and not physical_proof:
-    require_publication_claims(candidate)
+    require_publication_claims(publication_observation(native, reference))
     assert repository_snapshot(physical=physical_proof) == before
 receipt = {'platform': 'Linux ARM64 musl', 'engine': native_trace['engine'], 'compiler': '5.9.3',
            'fixtureHead': fixture_head, 'readPaths': len(expected_reads), 'stdoutSha256': digest(native.stdout),
