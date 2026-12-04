@@ -1,3 +1,4 @@
+import { setImmediate } from "node:timers/promises";
 import { nativeReadOnly } from "./native-read-only";
 import { McpServer } from "@modelcontextprotocol/server";
 import packageJson from "../package.json";
@@ -115,6 +116,12 @@ interface TextResult {
 
 function ok(value: unknown): TextResult {
   return { content: [{ type: "text", text: JSON.stringify(value, null, 2) }] };
+}
+
+async function admitSemanticPublication<T>(signal: AbortSignal, publish: () => T): Promise<T> {
+  await setImmediate();
+  signal.throwIfAborted();
+  return publish();
 }
 
 /** Build the semctx MCP server bound to a repository root. */
@@ -306,7 +313,8 @@ export function createSemctxServer(
         addTags: z.array(z.string()).optional(),
       },
     },
-    (input) => ok(changeUpdateTool(rootResolver.resolve(input.repositoryRoot), input)),
+    (input, ctx) => admitSemanticPublication(ctx.mcpReq.signal, () =>
+      ok(changeUpdateTool(rootResolver.resolve(input.repositoryRoot), input, ctx.mcpReq.signal))),
   );
 
   tools.registerTool(
@@ -338,11 +346,12 @@ export function createSemctxServer(
         gitDiff: z.string().optional().describe("a unified diff; if omitted, the current 'git diff HEAD' is used"),
       },
     },
-    ({ repositoryRoot, id, superseded, gitDiff }) => ok(changeCloseTool(rootResolver.resolve(repositoryRoot), {
-      id,
-      ...(superseded !== undefined ? { superseded } : {}),
-      ...(gitDiff !== undefined ? { gitDiff } : {}),
-    })),
+    ({ repositoryRoot, id, superseded, gitDiff }, ctx) => admitSemanticPublication(ctx.mcpReq.signal, () =>
+      ok(changeCloseTool(rootResolver.resolve(repositoryRoot), {
+        id,
+        ...(superseded !== undefined ? { superseded } : {}),
+        ...(gitDiff !== undefined ? { gitDiff } : {}),
+      }, ctx.mcpReq.signal))),
   );
 
   tools.registerTool(
@@ -370,8 +379,8 @@ export function createSemctxServer(
         note: z.string().optional().describe("an optional free-text note to carry across the handoff"),
       },
     },
-    ({ repositoryRoot, note }) =>
-      ok(handoffTool(rootResolver.resolve(repositoryRoot), note !== undefined ? { note } : {})),
+    ({ repositoryRoot, note }, ctx) => admitSemanticPublication(ctx.mcpReq.signal, () =>
+      ok(handoffTool(rootResolver.resolve(repositoryRoot), note !== undefined ? { note } : {}, ctx.mcpReq.signal))),
   );
 
   tools.registerTool(

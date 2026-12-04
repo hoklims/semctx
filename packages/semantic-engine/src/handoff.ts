@@ -114,9 +114,10 @@ export function renderHandoffMarkdown(capsule: HandoffCapsule): string {
 }
 
 /** Capture and persist a handoff capsule to `.semctx/working/`. Returns the capsule. */
-export function captureHandoff(args: CaptureArgs): HandoffCapsule {
+export function captureHandoff(args: CaptureArgs, signal?: AbortSignal): HandoffCapsule {
   const capsule = buildHandoffCapsule(args);
   assertUnlinkedSemanticTree(args.root);
+  signal?.throwIfAborted();
   mkdirSync(workingDir(args.root), { recursive: true });
   writeFileNoFollow(args.root, handoffJsonPath(args.root), `${JSON.stringify(capsule, null, 2)}\n`);
   writeFileNoFollow(args.root, handoffMarkdownPath(args.root), renderHandoffMarkdown(capsule));
