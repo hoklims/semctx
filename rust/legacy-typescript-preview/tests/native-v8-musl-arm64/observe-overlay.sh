@@ -41,7 +41,13 @@ docker run --rm --pull=never --platform linux/arm64 --network=none --read-only -
   cargo rustc --locked --offline --release --target aarch64-unknown-linux-musl --bin overlay -- -C "link-arg=$compiler_runtime"
   cp target/aarch64-unknown-linux-musl/release/overlay /work/payload/v8-overlay
 '
-binary="$work/payload/v8-overlay"
+built="$work/payload/v8-overlay"
+binary_sha="$(sha256sum "$built" | cut -d ' ' -f 1)"
+mkdir -p -- "$work/package-stage/libexec"
+install -m 0555 -- "$built" "$work/package-stage/libexec/v8-overlay"
+mv -- "$work/package-stage" "$work/private-worker-package"
+binary="$work/private-worker-package/libexec/v8-overlay"
+printf '%s  %s\n' "$binary_sha" "$binary" | sha256sum --check
 readelf -h -l -d -V "$binary" > "$overlay_evidence/elf.txt"
 grep -Eq 'Machine:[[:space:]]+AArch64' "$overlay_evidence/elf.txt"
 if grep -Eq '(^[[:space:]]+INTERP|\(NEEDED\)|GLIBC_)' "$overlay_evidence/elf.txt"; then
@@ -50,8 +56,8 @@ if grep -Eq '(^[[:space:]]+INTERP|\(NEEDED\)|GLIBC_)' "$overlay_evidence/elf.txt
 fi
 sha256sum "$binary" "$frozen/"* "$probe/inventory.json" > "$overlay_evidence/inputs.sha256"
 SEMCTX_MUSL_TS_PUBLICATION_DTO=0 python3 "$source_dir/run-overlay.py" \
-  "$checkout" "$frozen" "$fixture" "$compiler" "$probe" "$assets" "$binary" "$overlay_evidence" "$old_userspace"
+  "$checkout" "$frozen" "$fixture" "$compiler" "$probe" "$assets" "$binary" "$overlay_evidence" "$old_userspace" "$binary_sha"
 publication_evidence="$evidence/publication-dto"
 mkdir -- "$publication_evidence"
 SEMCTX_MUSL_TS_PUBLICATION_DTO=1 SEMCTX_MUSL_TS_HELD_CAPTURE=1 python3 -B "$source_dir/run-overlay.py" \
-  "$checkout" "$frozen" "$fixture" "$compiler" "$probe" "$assets" "$binary" "$publication_evidence" "$old_userspace"
+  "$checkout" "$frozen" "$fixture" "$compiler" "$probe" "$assets" "$binary" "$publication_evidence" "$old_userspace" "$binary_sha"

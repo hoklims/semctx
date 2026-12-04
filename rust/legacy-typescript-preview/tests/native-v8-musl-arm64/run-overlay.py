@@ -9,8 +9,8 @@ import sys
 import time
 import uuid
 
-checkout, frozen, fixture, compiler, probe, assets, binary, evidence = [Path(arg).resolve(strict=True) for arg in sys.argv[1:-1]]
-image = sys.argv[-1]
+checkout, frozen, fixture, compiler, probe, assets, binary, evidence = [Path(arg).resolve(strict=True) for arg in sys.argv[1:-2]]
+image, binary_sha = sys.argv[-2:]
 
 def digest(data):
     return hashlib.sha256(data).hexdigest()
@@ -125,19 +125,22 @@ capture = {
     'repositoryInventory': inventory, 'inventoryOnly': inventory_only, 'bareObservationWitness': True,
     'retainedDependencyInventory': {'files': sorted(metadata['files']), 'dirs': metadata['directories']},
 }
-def observe(name, overlay_input, expected, retain=True, probe_wasm=False):
+def observe(name, overlay_input, expected, retain=True, probe_wasm=False, member=binary):
     request = b'' if probe_wasm else json.dumps({'capture': capture, 'overlay': overlay_input}, ensure_ascii=False, separators=(',', ':')).encode()
     assert len(request) <= 17 * 1024 * 1024
+    assert stat.S_ISREG(member.lstat().st_mode)
     container = 'semctx-v158-replay-' + uuid.uuid4().hex
     argv = ['docker', 'run', '--name', container, '--rm', '--pull=never', '-i', '--platform=linux/arm64',
             '--network=none', '--read-only', '--memory=1536m', '--memory-swap=1536m',
-            '--mount', f'type=bind,src={binary},dst=/v8-overlay,readonly',
+            '--mount', f'type=bind,src={member},dst=/v8-overlay,readonly',
             '--mount', f'type=bind,src={assets},dst=/assets,readonly',
             '--mount', f'type=bind,src={frozen},dst=/frozen,readonly', image,
             'sh', '-ec', 'test ! -e "$1"; test "$(getconf GNU_LIBC_VERSION)" = "glibc 2.17"; '
+            'printf "%s  /v8-overlay\\n" "$4" | sha256sum --check --status || '
+            '{ echo "worker package member digest mismatch" >&2; exit 65; }; '
             'if test "$3" = wasm; then exec env -i PATH= LC_ALL=C TZ=UTC /v8-overlay --probe-wasm; fi; '
-            'root=$1; pin=$2; shift 3; exec env -i PATH= LC_ALL=C TZ=UTC /v8-overlay /assets "$pin" "$root" /frozen "$@"',
-            'sh', root, overlay_pin, 'wasm' if probe_wasm else 'overlay',
+            'root=$1; pin=$2; shift 4; exec env -i PATH= LC_ALL=C TZ=UTC /v8-overlay /assets "$pin" "$root" /frozen "$@"',
+            'sh', root, overlay_pin, 'wasm' if probe_wasm else 'overlay', binary_sha,
             *(['--publication-dto'] if publication else [])]
     result = stage(name, argv, stdin=request, expected=expected, retain=retain, container=container)
     if held_proof and name == 'native':
@@ -159,6 +162,17 @@ if held_proof:
     assert publication
     from held_overlay import retain
     with retain(capture, overlay, probe) as (revalidate, dependency):
+        altered_member = evidence / 'altered-v8-overlay'
+        shutil.copyfile(binary, altered_member)
+        try:
+            with altered_member.open('ab') as stream:
+                stream.write(b'\0')
+            altered_member.chmod(0o555)
+            rejected, _ = observe('altered-worker-member', overlay, 65, member=altered_member)
+            assert rejected.stdout == b'' and rejected.stderr == b'worker package member digest mismatch\n'
+            revalidate()
+        finally:
+            altered_member.unlink()
         native, native_wall = observe('native', overlay, 0)
         revalidate()
         original = dependency.read_bytes()
@@ -212,6 +226,7 @@ if publication:
     }
 if held_proof:
     receipt['heldCapture'] = {
+        'workerMemberSha256': binary_sha, 'modifiedWorkerRefusedBeforeExec': True,
         'requestSha256': (evidence / 'held-request.sha256').read_text().strip(),
         'readableDependencies': len(overlay['contents']), 'sameByteReplacementRefused': True,
     }
