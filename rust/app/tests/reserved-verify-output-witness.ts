@@ -40,6 +40,11 @@ for arg do
                 case "$SEMCTX_FIXTURE_ACTOR" in
                     include) "$SEMCTX_FIXTURE_GIT" config --local --add include.path "$PWD/.semctx/reports/verify.json" || exit 91 ;;
                     report) printf '%s\\n' 'foreign report' > .semctx/reports/verify.json ;;
+                    substitute)
+                        if [ -f .semctx/reports/replacement ]; then
+                            /bin/mv -f .semctx/reports/replacement .semctx/reports/verify.json || exit 92
+                        fi
+                        ;;
                 esac
                 break
             fi
@@ -86,12 +91,29 @@ exec "$SEMCTX_FIXTURE_GIT" "$@"
   assert.equal(runGit("status", "--porcelain"), "");
   rmSync(report);
 
-  const refuse = (diagnostic: RegExp, actor = "") => {
-    const result = launch(binary, args, { SEMCTX_FIXTURE_ACTOR: actor });
+  for (const [command, wrappers] of [[process.execPath, [cli]], [binary, []]] as const) {
+    writeFileSync(report, Buffer.from([0x00, 0x41, 0xff]), { flag: "wx", mode: 0o600 });
+    const displaced = statSync(report, { bigint: true });
+    const replaced = launch(command, [...wrappers, ...args]);
+    assert.equal(replaced.exitCode, bun.exitCode, replaced.stderr.toString());
+    assert.deepEqual(replaced.stdout, bun.stdout);
+    assert.deepEqual(replaced.stderr, bun.stderr);
+    assert.deepEqual(readFileSync(report), bun.stdout);
+    const current = statSync(report, { bigint: true });
+    assert.notEqual(current.ino, displaced.ino);
+    assert.equal(current.mode & 0o777n, 0o640n);
+    assert.deepEqual(snapshot(), before);
+    assert.equal(runGit("status", "--porcelain"), "");
+    rmSync(report);
+    assert.deepEqual(readdirSync(reports), []);
+  }
+
+  const refuse = (diagnostic: RegExp, actor = "", request = args, expected = before) => {
+    const result = launch(binary, request, { SEMCTX_FIXTURE_ACTOR: actor });
     assert.equal(result.exitCode, 1, result.stderr.toString());
     assert.equal(result.stdout.toString(), "");
-    assert.match(result.stderr.toString(), diagnostic);
-    assert.deepEqual(snapshot(), before);
+    assert.match(result.stderr.toString(), diagnostic, actor || diagnostic.source);
+    assert.deepEqual(snapshot(), expected);
   };
   runGit("config", "--local", "--add", "include.path", report);
   refuse(/verification report would change a Git input/u);
@@ -104,7 +126,25 @@ exec "$SEMCTX_FIXTURE_GIT" "$@"
   refuse(/report destination changed before publication/u, "report");
   assert.deepEqual(readdirSync(reports), ["verify.json"]);
   assert.equal(readFileSync(report, "utf8"), "foreign report\n");
-  console.log("Reserved fresh ignored report matches Bun. Existing and late Git inputs and late report creation refused.");
+  writeFileSync(join(reports, "replacement"), "competing replacement\n");
+  const competitor = statSync(join(reports, "replacement"), { bigint: true });
+  refuse(/report destination changed before publication/u, "substitute");
+  assert.deepEqual(readdirSync(reports), ["verify.json"]);
+  assert.equal(readFileSync(report, "utf8"), "competing replacement\n");
+  assert.equal(statSync(report, { bigint: true }).ino, competitor.ino);
+
+  runGit("add", "--force", ".semctx/reports/verify.json");
+  runGit("commit", "-qm", "Track incumbent despite ignore");
+  const trackedBase = runGit("rev-parse", "HEAD");
+  writeFileSync(schema, sql + "CREATE TABLE invoice (id integer);\nCREATE TABLE audit (id integer);\n");
+  runGit("commit", "-qam", "Add audit table");
+  const reindexed = launch(process.execPath, [cli, "index", "--root", root, "--record", "--json"]);
+  assert.equal(reindexed.exitCode, 0, reindexed.stderr.toString());
+  const trackedArgs = args.map(value => value === base ? trackedBase : value);
+  refuse(/reserved verification report requires an ignored, untracked namespace/u, "", trackedArgs, snapshot());
+  assert.equal(readFileSync(report, "utf8"), "competing replacement\n");
+  assert.equal(runGit("status", "--porcelain"), "");
+  console.log("Reserved fresh and replacement reports match Bun. Git inputs, tracked incumbents and late incumbent substitution refused.");
 } finally {
   process.umask(mask);
   rmSync(temporary, { recursive: true, force: true });

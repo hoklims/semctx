@@ -112,17 +112,13 @@ impl Destination {
             Ok(stat) if !reserved && FileType::from_raw_mode(stat.st_mode) == FileType::Symlink => {
                 (Some(stat), None)
             }
-            Ok(stat)
-                if !reserved && FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile =>
-            {
-                (
-                    None,
-                    Some(
-                        report_output::ReportIncumbent::capture(parent.descriptor(), name, stat)
-                            .ok()?,
-                    ),
-                )
-            }
+            Ok(stat) if FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile => (
+                None,
+                Some(
+                    report_output::ReportIncumbent::capture(parent.descriptor(), name, stat)
+                        .ok()?,
+                ),
+            ),
             Err(Errno::NOENT) => (None, None),
             _ => return None,
         };
