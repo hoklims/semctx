@@ -353,7 +353,16 @@ fn observe_input(
     let runtime = Runtime::new()?;
     runtime.set_memory_limit(192 * 1024 * 1024);
     runtime.set_max_stack_size(4 * 1024 * 1024);
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+    let analysis_budget = if cfg!(all(target_os = "macos", target_arch = "x86_64"))
+        && publication_rows
+        && !system_witness
+        && !captured_evaluation
+    {
+        std::time::Duration::from_secs(16)
+    } else {
+        std::time::Duration::from_secs(8)
+    };
+    let deadline = std::time::Instant::now() + analysis_budget;
     runtime.set_interrupt_handler(Some(Box::new(move || {
         std::time::Instant::now() >= deadline
     })));
