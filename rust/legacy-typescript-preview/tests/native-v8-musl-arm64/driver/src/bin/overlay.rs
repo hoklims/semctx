@@ -278,6 +278,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .nth(4)
             .ok_or("missing exact compiler directory")?,
     );
+    let publication = match std::env::args().nth(5).as_deref() {
+        None => false,
+        Some("--publication-dto") => true,
+        Some(_) => return Err("unsupported observation mode".into()),
+    };
     let asset = |path: &str| std::fs::read_to_string(script_assets.join(path));
     let pinned = |name: &str, want: &str| -> Result<String, Box<dyn std::error::Error>> {
         let data = std::fs::read(frozen.join(name))?;
@@ -352,7 +357,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     evaluate(
         scope,
-        "globalThis.capturedEvaluation=false;globalThis.publicationRows=false;globalThis.publicationRootAdr=false;",
+        &format!(
+            "globalThis.capturedEvaluation=false;globalThis.publicationRows={publication};globalThis.publicationRootAdr={publication};globalThis.publicationDirectTypeClaims={publication};"
+        ),
     )?;
     evaluate(scope, &asset("runtime-setup.js")?)?;
     evaluate(scope, &asset("globals.js")?)?;

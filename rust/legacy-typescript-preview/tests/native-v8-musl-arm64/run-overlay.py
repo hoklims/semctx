@@ -73,6 +73,7 @@ assert pins['typescript.js'] == '3ae902c92cc44dace175c0e69e13a4b0899f6983c6121d7
 assert pins['sdk.json'] == '93ed51ef63177ec3469656890b6d8788280dd5022473db4a86c53d95e3d21fdc'
 before = repository_snapshot()
 
+publication = os.environ.get('SEMCTX_MUSL_TS_PUBLICATION_DTO') == '1'
 root = str(fixture)
 timestamp = '2026-12-03T14:51:28.238Z'
 bun = shutil.which('bun')
@@ -134,8 +135,9 @@ def observe(name, overlay_input, expected, retain=True, probe_wasm=False):
             '--mount', f'type=bind,src={frozen},dst=/frozen,readonly', image,
             'sh', '-ec', 'test ! -e "$1"; test "$(getconf GNU_LIBC_VERSION)" = "glibc 2.17"; '
             'if test "$3" = wasm; then exec env -i PATH= LC_ALL=C TZ=UTC /v8-overlay --probe-wasm; fi; '
-            'exec env -i PATH= LC_ALL=C TZ=UTC /v8-overlay /assets "$2" "$1" /frozen', 'sh', root, overlay_pin,
-            'wasm' if probe_wasm else 'overlay']
+            'root=$1; pin=$2; shift 3; exec env -i PATH= LC_ALL=C TZ=UTC /v8-overlay /assets "$pin" "$root" /frozen "$@"',
+            'sh', root, overlay_pin, 'wasm' if probe_wasm else 'overlay',
+            *(['--publication-dto'] if publication else [])]
     return stage(name, argv, stdin=request, expected=expected, retain=retain, container=container)
 
 altered = json.loads(overlay_stage.stdout)
@@ -151,7 +153,17 @@ assert json.loads(wasm.stdout) == {'compileBeforePolicy': True, 'compileDeniedBy
 
 native, native_wall = observe('native', overlay, 0)
 assert repository_snapshot() == before
-assert native.stdout == reference.stdout
+if publication:
+    original = json.loads(reference.stdout)
+    candidate = json.loads(native.stdout)
+    claim_verdict = candidate.pop('claimVerdict')
+    assert claim_verdict in {'claimless', 'direct-types', 'direct-types-and-root-adr', 'refused'}
+    assert json.dumps(candidate, sort_keys=True) == json.dumps(original, sort_keys=True)
+    rows = candidate['rows']
+    assert set(rows) == {'graph', 'evidence', 'claims'}
+    assert rows['graph']['nodes'] and rows['evidence']
+else:
+    assert native.stdout == reference.stdout
 native_trace = json.loads(native.stderr)
 assert native_trace['engine'] == '15.8.62.23-rusty'
 assert native_trace['reads'] == expected_reads
@@ -161,5 +173,13 @@ receipt = {'platform': 'Linux ARM64 musl', 'engine': native_trace['engine'], 'co
            'wasmGlobalAbsent': native_trace['wasmGlobalAbsent'],
            'analyzerSha256': pins['analyzer.js'], 'overlaySha256': overlay_pin,
            'nativeSeconds': native_wall, 'referenceSeconds': reference_wall}
+if publication:
+    receipt['publicationDto'] = {
+        'bunStdoutSha256': digest(reference.stdout), 'claimVerdict': claim_verdict,
+        'nodes': len(rows['graph']['nodes']), 'edges': len(rows['graph']['edges']),
+        'evidence': len(rows['evidence']), 'claims': len(rows['claims']),
+        'references': len(candidate['references']['references']),
+        'workspaceDiagnostics': len(candidate['snapshot']['workspace']['diagnostics']),
+    }
 (evidence / 'receipt.json').write_text(json.dumps(receipt, indent=2) + '\n')
 print(json.dumps(receipt))

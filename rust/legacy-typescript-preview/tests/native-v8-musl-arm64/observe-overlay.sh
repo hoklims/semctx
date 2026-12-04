@@ -49,5 +49,9 @@ if grep -Eq '(^[[:space:]]+INTERP|\(NEEDED\)|GLIBC_)' "$overlay_evidence/elf.txt
   exit 1
 fi
 sha256sum "$binary" "$frozen/"* "$probe/inventory.json" > "$overlay_evidence/inputs.sha256"
-python3 "$source_dir/run-overlay.py" "$checkout" "$frozen" "$fixture" "$compiler" \
-  "$probe" "$assets" "$binary" "$overlay_evidence" "$old_userspace"
+SEMCTX_MUSL_TS_PUBLICATION_DTO=0 python3 "$source_dir/run-overlay.py" \
+  "$checkout" "$frozen" "$fixture" "$compiler" "$probe" "$assets" "$binary" "$overlay_evidence" "$old_userspace"
+publication_evidence="$evidence/publication-dto"
+mkdir -- "$publication_evidence"
+SEMCTX_MUSL_TS_PUBLICATION_DTO=1 python3 "$source_dir/run-overlay.py" \
+  "$checkout" "$frozen" "$fixture" "$compiler" "$probe" "$assets" "$binary" "$publication_evidence" "$old_userspace"
