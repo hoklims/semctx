@@ -1,5 +1,6 @@
 import argparse
 import hashlib
+from itertools import islice
 import json
 import os
 import platform
@@ -115,6 +116,100 @@ def observe_filesystem_cli(child, pending, project, market, env, executable, int
     assert not (fixture / ".semctx/semctx.db").exists()
     assert not (fixture / ".semctx/verification-state.json").exists()
     return observations
+
+
+def startup_snapshot(child):
+    tasks = Path(f"/proc/{child.pid}/task")
+    children = set()
+    try:
+        for thread in islice(tasks.iterdir(), 64):
+            try:
+                children.update(int(pid) for pid in (thread / "children").read_text().split())
+            except OSError:
+                continue
+    except OSError:
+        pass
+    children = sorted(children)
+    processes = []
+    for pid in [child.pid, *children[:16]]:
+        proc = Path("/proc") / str(pid)
+        try:
+            state = (proc / "stat").read_text().rsplit(")", 1)[1].split()[0]
+            wait_channel = (proc / "wchan").read_text().strip()
+        except (OSError, IndexError):
+            state, wait_channel = None, None
+        try:
+            executable = (proc / "exe").readlink().name
+        except OSError:
+            executable = None
+        processes.append({"pid": pid, "state": state, "exec": executable, "wait": wait_channel})
+    return processes
+
+
+def legacy_transport_snapshot(reference_bin, market, project, env, version, target):
+    home = Path(env["HOME"])
+    bun = reference_bin / "bun"
+    cache = home / ".omp/plugins/cache/plugins" / f"semctx-stable___semctx___{version}"
+    bundle = cache / "dist/semctx-mcp.js"
+    try:
+        if shutil.which("bun", path=env["PATH"]) != str(bun) or bun.resolve(strict=True) != bun:
+            return {"status": "unexpected-bun"}
+        for path in (cache / "mcp.json", bundle, bundle.with_name("semctx-shared.js")):
+            if path.resolve(strict=True) != path:
+                return {"status": "linked-cache"}
+            source = market / PLUGIN_ROOT / path.relative_to(cache)
+            if path.stat().st_size != source.stat().st_size or digest(path) != digest(source):
+                return {"status": "cache-bytes-mismatch", "file": path.name}
+        if target == "linux-arm64" and digest(bun) != "029ece746ac9f970c76d8f48bdd1b1d0c52f3636b74d19f546f5e7c1165c0abe":
+            return {"status": "bun-bytes-mismatch"}
+        return read_legacy_transport([bun, "--cwd", cache, bundle], project, env)
+    except FileNotFoundError as error:
+        return {"status": "missing-cache-or-launcher", "file": Path(error.filename or "unknown").name}
+    except Exception as error:
+        return {"status": "diagnostic-error", "error": type(error).__name__}
+
+
+def read_legacy_transport(command, project, env):
+    messages = [
+        {"id": 1, "method": "initialize",
+         "params": {"protocolVersion": "2025-11-25", "capabilities": {},
+                    "clientInfo": {"name": "omp-legacy-transport-diagnostic", "version": "1"}}},
+        {"method": "notifications/initialized"},
+        {"id": 2, "method": "tools/list", "params": {}},
+    ]
+    process = subprocess.Popen(
+        command, cwd=project, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL, start_new_session=True,
+    )
+    deadline = time.monotonic() + 5
+    pending = bytearray()
+    with process.stdout, process.stdin:
+        try:
+            for message in messages:
+                process.stdin.write(json.dumps({"jsonrpc": "2.0", **message}).encode() + b"\n")
+                process.stdin.flush()
+                if "id" not in message:
+                    continue
+                reply = read_rpc_reply(process, deadline, message["id"], pending)
+                if "result" not in reply:
+                    code = reply.get("error", {}).get("code")
+                    return {"status": "rpc-error", "method": message["method"], "code": code if isinstance(code, int) else None}
+                if message["id"] == 1 and reply["result"]["serverInfo"]["name"] != "semctx":
+                    return {"status": "unexpected-server"}
+            names = {tool["name"] for tool in reply["result"]["tools"]}
+            return {"status": "tools-listed", "count": len(names), "hasControlStatus": "semctx_control_status" in names}
+        except (OSError, ValueError, AssertionError, KeyError) as error:
+            return {"status": "transport-failed", "method": message["method"], "error": type(error).__name__}
+        finally:
+            try:
+                process.stdin.close()
+            except BrokenPipeError:
+                pass
+            try:
+                process.wait(timeout=1)
+            except subprocess.TimeoutExpired:
+                os.killpg(process.pid, signal.SIGKILL)
+                process.wait(timeout=1)
 
 
 def observe(label, host, reference_bin, native, native_hash, cli_hash, archive, out, commit, version):
@@ -236,7 +331,13 @@ def observe(label, host, reference_bin, native, native_hash, cli_hash, archive, 
         except Exception as error:
             with (lane / "rpc.stderr").open("rb") as stderr:
                 details = stderr.read(4096).decode(errors="replace")
-            raise RuntimeError(f"OMP {label}: {error}; fixture RPC stderr: {details!r}") from error
+            observation = ""
+            if isinstance(error, TimeoutError):
+                observation = f"; fixture process state: {startup_snapshot(child)}"
+                if label == "legacy":
+                    transport = legacy_transport_snapshot(reference_bin, market, project, env, version, "linux-arm64")
+                    observation += f"; direct cached legacy transport: {transport}"
+            raise RuntimeError(f"OMP {label}: {error}; fixture RPC stderr: {details!r}{observation}") from error
         finally:
             if child.poll() is None:
                 try:
