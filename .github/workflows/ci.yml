@@ -1440,7 +1440,7 @@ jobs:
           test -f "$binary"
           bun rust/app/tests/sql-v2-first-record-witness.ts "$binary" --windows-ordinary-first-proof
 
-      - name: Compare the private Windows feedback reader
+      - name: Compare the private Windows feedback reader and external export
         if: matrix.preview == 'feedback-read'
         run: |
           set -euo pipefail
@@ -1448,6 +1448,9 @@ jobs:
           test "$(bun --version)" = 1.4.3
           cargo test --locked --manifest-path rust/app/Cargo.toml --features native-only --test feedback_read_windows -- --nocapture
           cargo test --locked --manifest-path rust/app/Cargo.toml --features native-only --bin semctx inherited_directory_requires_the_named_root_even_when_the_store_is_missing
+          cargo test --locked --manifest-path rust/app/Cargo.toml --features native-only --bin semctx anchored_local_read::windows::feedback_export_ -- --nocapture
+          cargo build --locked --manifest-path rust/app/Cargo.toml --features native-only --bin semctx
+          bun rust/app/tests/feedback-export-witness.ts "$(cygpath -am rust/app/target/debug/semctx.exe)"
 
       - name: Compare the private Windows support report and its local output
         if: matrix.preview == 'support-report'

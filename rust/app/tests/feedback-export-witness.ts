@@ -9,7 +9,8 @@ const [candidatePath, ...extra] = process.argv.slice(2);
 assert(candidatePath && isAbsolute(candidatePath) && extra.length === 0);
 const candidate = candidatePath;
 assert.equal(Bun.version, "1.4.3");
-assert(process.platform === "darwin" || process.platform === "linux");
+const windows = process.platform === "win32";
+assert(windows || process.platform === "darwin" || process.platform === "linux");
 
 const source = resolve(import.meta.dir, "../../..");
 const scratch = realpathSync(mkdtempSync(join(tmpdir(), "semctx-feedback-export-")));
@@ -49,7 +50,7 @@ function observe(command: string[], code: number, cwd = root, output?: string) {
   if (output !== undefined) {
     const stat = lstatSync(output);
     assert(stat.isFile() && !stat.isSymbolicLink());
-    assert.equal(stat.mode & 0o777, 0o640);
+    if (!windows) assert.equal(stat.mode & 0o777, 0o640);
     assert.deepEqual(readFileSync(output), Buffer.from(reply.stdout));
     unlinkSync(output);
   }
@@ -105,6 +106,49 @@ function compareOutsideExport() {
   }
 }
 
+function compareWindowsOutsideExport() {
+  const cwd = join(scratch, "invocation");
+  mkdirSync(cwd);
+  const output = join(cwd, "report.json");
+  const common = [...args, "--root", root];
+  const preview = "--windows-feedback-export-preview";
+  const original = [process.execPath, "--preload", join(source, "rust/rust-extract/sealed-reader/tests/clock.mjs"),
+    join(source, "apps/cli/src/index.ts"), ...common];
+  const withOutput = [...common, "--output", output];
+  observe([candidate, ...withOutput], 2, cwd);
+  observe([candidate, ...withOutput, preview], 2, cwd);
+  mkdirSync(store, { recursive: true });
+  observe([candidate, ...withOutput, preview], 2, cwd);
+  writeFileSync(join(store, "records.json"), "{\n");
+  assert.deepEqual(
+    observe([candidate, ...withOutput, preview], 1, cwd),
+    observe([...original, "--output", output], 1, cwd),
+  );
+  writeStore(store, [record(0, standard[0]!, "useful", "confirmed-correct")]);
+  const native = observe([candidate, ...withOutput, preview], 0, cwd, output);
+  const actual = FeedbackAggregateExportSchema.parse(JSON.parse(native.stdout));
+  const bun = observe([...original, "--output", output], 0, cwd, output);
+  assert.deepEqual({ ...native, stdout: native.stdout.replace(actual.generatedAt, stamp) }, bun);
+
+  writeFileSync(output, "incumbent");
+  const linked = join(scratch, "external-link");
+  symlinkSync(cwd, linked, "junction");
+  const linkedLeaf = join(cwd, "linked-leaf");
+  const missingTarget = join(scratch, "missing-target");
+  mkdirSync(missingTarget);
+  symlinkSync(missingTarget, linkedLeaf, "junction");
+  rmSync(missingTarget, { recursive: true });
+  for (const destination of [output, linkedLeaf, join(linked, "new.json"), join(root, "preview.json"),
+    join(root.toUpperCase(), "alias.json"), join(store, "records.json.lock"),
+    ".\\report.json", "..\\report.json", join(cwd, "missing", "report.json")]) {
+    const refusal = observe([candidate, ...common, "--output", destination, preview], 2, cwd);
+    assert.equal(refusal.stdout, "");
+    assert.match(refusal.stderr, /outside native preview scope/u);
+  }
+  rmSync(linkedLeaf);
+  rmSync(linked);
+}
+
 function writeStore(path: string, records: unknown[]) {
   mkdirSync(path, { recursive: true });
   writeFileSync(join(path, "records.json"), JSON.stringify({ schemaVersion: 1, records }) + "\n");
@@ -112,39 +156,44 @@ function writeStore(path: string, records: unknown[]) {
 
 try {
   mkdirSync(root);
-  compare([], 0);
-  compare(["--output"], 1);
-  writeStore(store, []);
-  compare(["--json"], 0);
-  const mixed = [
-    ...standard.map((rule, index) => record(index, rule, "useful", "confirmed-correct")),
-    record(8, standard[0]!, "useful"), record(9, "FIXTURE_PRIVATE_CUSTOM", "ignored", "too-noisy"),
-    record(10, "FIXTURE_PRIVATE_CUSTOM::unclear", "ignored", "too-noisy"),
-    record(11, "other", "unclear", "not-relevant"),
-    record(12, standard[1]!, "suspected-error", "false-positive"),
-  ];
-  writeStore(store, mixed);
-  compare([], 0);
-  compareOutsideExport();
-  writeFileSync(join(store, "records.json.lock"), "FIXTURE_PRIVATE_LOCK");
-  compare(["--root", root, "--json"], 0);
-  observe([candidate, ...args, "--output", join(scratch, "report.json")], 2);
+  if (windows) {
+    compareWindowsOutsideExport();
+    console.log("Windows external feedback output matches Bun and preserves private local files under empty PATH");
+  } else {
+    compare([], 0);
+    compare(["--output"], 1);
+    writeStore(store, []);
+    compare(["--json"], 0);
+    const mixed = [
+      ...standard.map((rule, index) => record(index, rule, "useful", "confirmed-correct")),
+      record(8, standard[0]!, "useful"), record(9, "FIXTURE_PRIVATE_CUSTOM", "ignored", "too-noisy"),
+      record(10, "FIXTURE_PRIVATE_CUSTOM::unclear", "ignored", "too-noisy"),
+      record(11, "other", "unclear", "not-relevant"),
+      record(12, standard[1]!, "suspected-error", "false-positive"),
+    ];
+    writeStore(store, mixed);
+    compare([], 0);
+    compareOutsideExport();
+    writeFileSync(join(store, "records.json.lock"), "FIXTURE_PRIVATE_LOCK");
+    compare(["--root", root, "--json"], 0);
+    observe([candidate, ...args, "--output", join(scratch, "report.json")], 2);
 
-  for (const corrupt of [
-    [...mixed, { ...mixed[0], recordId: "fb:" + "0".repeat(64) }],
-    [...mixed, mixed[0]],
-    [...mixed.slice(1), { ...mixed[0], unknown: "FIXTURE_PRIVATE_UNKNOWN" }],
-  ]) {
-    writeStore(store, corrupt);
+    for (const corrupt of [
+      [...mixed, { ...mixed[0], recordId: "fb:" + "0".repeat(64) }],
+      [...mixed, mixed[0]],
+      [...mixed.slice(1), { ...mixed[0], unknown: "FIXTURE_PRIVATE_UNKNOWN" }],
+    ]) {
+      writeStore(store, corrupt);
+      compare([], 1);
+    }
+    compare(["--output"], 1);
+    rmSync(store, { recursive: true });
+    const outside = join(scratch, "outside");
+    writeStore(outside, mixed);
+    symlinkSync(outside, store);
     compare([], 1);
+    console.log("feedback export stdout matches Bun and preserves private local files under empty PATH");
   }
-  compare(["--output"], 1);
-  rmSync(store, { recursive: true });
-  const outside = join(scratch, "outside");
-  writeStore(outside, mixed);
-  symlinkSync(outside, store);
-  compare([], 1);
-  console.log("feedback export stdout matches Bun and preserves private local files under empty PATH");
 } finally {
   rmSync(scratch, { recursive: true, force: true });
 }

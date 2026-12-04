@@ -957,3 +957,229 @@ mod resume_readiness;
 
 #[cfg(all(test, feature = "windows-handoff-explain-preview"))]
 mod resume_database;
+
+#[cfg(all(target_arch = "x86_64", feature = "native-only"))]
+pub(crate) struct FeedbackExport {
+    journal: Capture,
+    destination: Capture,
+    basename: String,
+}
+
+#[cfg(all(target_arch = "x86_64", feature = "native-only"))]
+impl FeedbackExport {
+    pub(crate) fn open(root: &Path, output: &Path) -> Result<Self, Refusal> {
+        if [root, output].into_iter().any(|path| {
+            path.components()
+                .collect::<std::path::PathBuf>()
+                .as_os_str()
+                != path.as_os_str()
+        }) {
+            return Err(Refusal::Component);
+        }
+        let journal_path = RelativeRead::new(root, &[".semctx", "feedback"], "records.json")?;
+        let journal = Capture::open(&journal_path, DriveQuery::Win32)?;
+        let repository = identity(&journal.dirs[journal_path.root.len()].0, false)?;
+        if journal.file.is_none() {
+            return Err(Refusal::NotOrdinary);
+        }
+        journal.identities()?;
+        let basename = output
+            .file_name()
+            .and_then(|leaf| leaf.to_str())
+            .ok_or(Refusal::Component)?;
+        let destination_path =
+            RelativeRead::new(output.parent().ok_or(Refusal::Component)?, &[], basename)?;
+        let destination = Capture::open(&destination_path, DriveQuery::Win32)?;
+        if destination.file.is_some() {
+            return Err(Refusal::NotOrdinary);
+        }
+        let destination_ancestors = destination.identities()?;
+        if destination_ancestors.contains(&repository) {
+            return Err(Refusal::NotOrdinary);
+        }
+        Ok(Self {
+            journal,
+            destination,
+            basename: basename.to_owned(),
+        })
+    }
+
+    pub(crate) fn read(&self, limit: u64) -> Result<Vec<u8>, Refusal> {
+        self.journal.bytes(limit)?.ok_or(Refusal::NotOrdinary)
+    }
+
+    pub(crate) fn revalidate(&self, root: &Path, output: &Path) -> Result<(), Refusal> {
+        let current = Self::open(root, output)?;
+        if current.journal.identities()? != self.journal.identities()?
+            || current.destination.identities()? != self.destination.identities()?
+        {
+            return Err(Refusal::Changed);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn publish(self, bytes: &[u8]) -> std::io::Result<()> {
+        use std::io::Write;
+
+        self.publish_with(|file| file.write_all(bytes))
+    }
+
+    fn publish_with(
+        self,
+        write: impl FnOnce(&mut File) -> std::io::Result<()>,
+    ) -> std::io::Result<()> {
+        use std::io;
+        use windows_sys::Wdk::Storage::FileSystem::FILE_CREATE;
+        use windows_sys::Win32::Foundation::{GENERIC_WRITE, STATUS_OBJECT_NAME_COLLISION};
+        use windows_sys::Win32::Storage::FileSystem::{
+            DELETE, FILE_DISPOSITION_INFO, FileDispositionInfo, SetFileInformationByHandle,
+        };
+
+        let parent = &self
+            .destination
+            .dirs
+            .last()
+            .ok_or_else(|| io::Error::other("output parent unavailable"))?
+            .0;
+        let mut name: Vec<_> = self.basename.encode_utf16().collect();
+        let length = u16::try_from(size_of_val(name.as_slice())).map_err(io::Error::other)?;
+        let name = UNICODE_STRING {
+            Length: length,
+            MaximumLength: length,
+            Buffer: name.as_mut_ptr(),
+        };
+        let attributes = OBJECT_ATTRIBUTES {
+            Length: size_of::<OBJECT_ATTRIBUTES>() as u32,
+            RootDirectory: parent.as_raw_handle(),
+            ObjectName: &name,
+            Attributes: OBJ_CASE_INSENSITIVE,
+            SecurityDescriptor: null(),
+            SecurityQualityOfService: null(),
+        };
+        let mut handle = null_mut();
+        let mut status_block = IO_STATUS_BLOCK::default();
+        let status = unsafe {
+            NtCreateFile(
+                &mut handle,
+                GENERIC_WRITE | SYNCHRONIZE | DELETE,
+                &attributes,
+                &mut status_block,
+                null(),
+                0,
+                FILE_SHARE_READ,
+                FILE_CREATE,
+                FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_REPARSE_POINT | FILE_NON_DIRECTORY_FILE,
+                null(),
+                0,
+            )
+        };
+        if status == STATUS_OBJECT_NAME_COLLISION {
+            return Err(io::ErrorKind::AlreadyExists.into());
+        }
+        if status < 0 || handle.is_null() || handle == INVALID_HANDLE_VALUE {
+            return Err(io::Error::other(format!(
+                "NtCreateFile status 0x{:08x}",
+                status as u32
+            )));
+        }
+        let mut file = unsafe { File::from_raw_handle(handle) };
+        if let Err(error) = write(&mut file) {
+            let disposition = FILE_DISPOSITION_INFO { DeleteFile: true };
+            let removed = unsafe {
+                SetFileInformationByHandle(
+                    file.as_raw_handle(),
+                    FileDispositionInfo,
+                    (&raw const disposition).cast(),
+                    size_of_val(&disposition) as u32,
+                )
+            };
+            if removed == 0 {
+                return Err(io::Error::other(format!(
+                    "{error}; could not remove partial export: {}",
+                    io::Error::last_os_error()
+                )));
+            }
+            return Err(error);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(all(test, target_arch = "x86_64", feature = "native-only"))]
+#[test]
+fn feedback_export_holds_the_journal_and_output_ancestors() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path().join("repo");
+    let store = root.join(".semctx").join("feedback");
+    let ancestor = scratch.path().join("external");
+    let directory = ancestor.join("reports");
+    let output = directory.join("report.json");
+    std::fs::create_dir_all(&store).unwrap();
+    std::fs::create_dir_all(&directory).unwrap();
+    let records = store.join("records.json");
+    std::fs::write(&records, b"journal").unwrap();
+    let captured = FeedbackExport::open(&root, &output).unwrap();
+    let moved = root.join("moved");
+    assert!(std::fs::rename(&ancestor, &moved).is_err());
+    assert!(directory.is_dir());
+    assert!(std::fs::write(&records, b"modified").is_err());
+    captured.revalidate(&root, &output).unwrap();
+    std::fs::write(&output, b"incumbent").unwrap();
+    assert_eq!(
+        captured.publish(b"forbidden").unwrap_err().kind(),
+        std::io::ErrorKind::AlreadyExists,
+    );
+    assert_eq!(std::fs::read(&output).unwrap(), b"incumbent");
+    std::fs::remove_file(&output).unwrap();
+    let captured = FeedbackExport::open(&root, &output).unwrap();
+    captured.revalidate(&root, &output).unwrap();
+    captured.publish(b"expected").unwrap();
+    assert_eq!(std::fs::read(output).unwrap(), b"expected");
+    assert_eq!(std::fs::read(records).unwrap(), b"journal");
+    assert!(!moved.exists());
+}
+
+#[cfg(all(test, target_arch = "x86_64", feature = "native-only"))]
+#[test]
+fn feedback_export_removes_only_the_created_output_on_write_failure() {
+    use std::io::{self, Write};
+
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path().join("repo");
+    let store = root.join(".semctx").join("feedback");
+    let external = scratch.path().join("external");
+    let output = external.join("report.json");
+    std::fs::create_dir_all(&store).unwrap();
+    std::fs::create_dir(&external).unwrap();
+    std::fs::write(store.join("records.json"), b"journal").unwrap();
+    let neighbor = external.join("neighbor.json");
+    std::fs::write(&neighbor, b"neighbor").unwrap();
+
+    let captured = FeedbackExport::open(&root, &output).unwrap();
+    captured.revalidate(&root, &output).unwrap();
+    let error = captured
+        .publish_with(|file| {
+            file.write_all(b"partial output")?;
+            Err(io::Error::other("injected write failure"))
+        })
+        .unwrap_err();
+    assert_eq!(error.to_string(), "injected write failure");
+    assert_eq!(
+        std::fs::symlink_metadata(&output).unwrap_err().kind(),
+        io::ErrorKind::NotFound,
+    );
+    assert_eq!(std::fs::read(&neighbor).unwrap(), b"neighbor");
+    assert_eq!(
+        std::fs::read(store.join("records.json")).unwrap(),
+        b"journal"
+    );
+
+    let captured = FeedbackExport::open(&root, &output).unwrap();
+    captured.revalidate(&root, &output).unwrap();
+    std::fs::write(&output, b"late incumbent").unwrap();
+    let error = captured
+        .publish_with(|_| panic!("write attempted after a create collision"))
+        .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+    assert_eq!(std::fs::read(&output).unwrap(), b"late incumbent");
+}

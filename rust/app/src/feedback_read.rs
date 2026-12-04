@@ -56,6 +56,57 @@ impl Outcome {
     }
 }
 
+#[cfg(all(
+    feature = "native-only",
+    any(unix, all(windows, target_arch = "x86_64"))
+))]
+fn aggregate_export(records: &[Value], now: time::OffsetDateTime) -> Option<Value> {
+    use semctx_config_projection::blocking_condition;
+    use std::collections::BTreeMap;
+
+    let timestamp = time::macros::format_description!(
+        "[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond digits:3]Z"
+    );
+    let generated_at = now.format(timestamp).ok()?;
+    let mut known = 0;
+    let mut outcomes = BTreeMap::<_, usize>::new();
+    let mut rule_outcomes = BTreeMap::<_, usize>::new();
+    let mut reasons = BTreeMap::<_, usize>::new();
+    for record in records {
+        let condition = blocking_condition(record["finding"]["rule"].as_str()?);
+        known += usize::from(condition.is_some());
+        let outcome = record["outcome"].as_str()?;
+        *outcomes.entry(outcome).or_default() += 1;
+        *rule_outcomes
+            .entry((condition.unwrap_or("other"), outcome))
+            .or_default() += 1;
+        if let Some(reason) = record.get("reason") {
+            *reasons.entry(reason.as_str()?).or_default() += 1;
+        }
+    }
+    let by_outcome: Vec<_> = outcomes
+        .into_iter()
+        .map(|(outcome, count)| json!({"outcome": outcome, "count": count}))
+        .collect();
+    let by_rule_outcome: Vec<_> = rule_outcomes
+        .into_iter()
+        .map(|((rule, outcome), count)| json!({"rule": rule, "outcome": outcome, "count": count}))
+        .collect();
+    let by_reason: Vec<_> = reasons
+        .into_iter()
+        .map(|(reason, count)| json!({"reason": reason, "count": count}))
+        .collect();
+    Some(json!({
+        "schemaVersion": 1,
+        "kind": "feedback_aggregate",
+        "generatedAt": generated_at,
+        "totals": { "total": records.len(), "known": known, "absent": records.len() - known },
+        "byOutcome": by_outcome,
+        "byRuleOutcome": by_rule_outcome,
+        "byReason": by_reason,
+    }))
+}
+
 enum StoreError {
     #[cfg(unix)]
     MissingRoot,
@@ -80,6 +131,12 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
     #[cfg(all(unix, feature = "native-only"))]
     if parsed.positionals() == ["feedback", "record"] {
         return first_record::run(&parsed);
+    }
+    #[cfg(all(windows, target_arch = "x86_64", feature = "native-only"))]
+    if parsed.positionals() == ["feedback", "export"]
+        && parsed.flag_bool("windows-feedback-export-preview")
+    {
+        return windows_export(&parsed);
     }
     #[cfg(windows)]
     if !parsed.flag_bool("windows-feedback-preview")
@@ -244,7 +301,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
                 None,
             ));
         }
-        let aggregate = export::aggregate(&records, time::OffsetDateTime::now_utc())?;
+        let aggregate = aggregate_export(&records, time::OffsetDateTime::now_utc())?;
         let serialized = format!("{aggregate:#}");
         return match output {
             Some(destination) => destination.publish(_anchor.repository_directory()?, serialized),
@@ -336,6 +393,59 @@ fn read_anchored_store(
     }
     anchor.require_current(root, cwd, Some(&file))?;
     Ok((decode_records(&bytes, &path)?, bytes))
+}
+
+#[cfg(all(windows, target_arch = "x86_64", feature = "native-only"))]
+fn windows_export(parsed: &semctx_cli_args::ParsedArgs<'_>) -> Option<Outcome> {
+    use crate::anchored_local_read::windows::FeedbackExport;
+    use std::io;
+
+    if !parsed.duplicate_flags().is_empty()
+        || parsed.flags().iter().any(|(name, _)| {
+            !matches!(
+                *name,
+                "root" | "output" | "json" | "windows-feedback-export-preview"
+            )
+        })
+        || parsed.flags().iter().any(|(name, _)| *name == "json") && !parsed.flag_bool("json")
+    {
+        return None;
+    }
+    let root = Path::new(parsed.flag_string("root")?);
+    let output = Path::new(parsed.flag_string("output")?);
+    let capture = FeedbackExport::open(root, output).ok()?;
+    let path = root.join(".semctx").join("feedback").join("records.json");
+    let records = match decode_records(&capture.read(MAX_STORE_BYTES).ok()?, &path) {
+        Ok(records) => records,
+        Err(StoreError::Corrupted(path)) => {
+            return Some(Outcome::failure(
+                format!(
+                    "[STORE_ERROR] feedback store is malformed at {}; inspect or remove it manually before continuing",
+                    path.display()
+                ),
+                Some(json!({"path": path.to_str()?})),
+            ));
+        }
+        Err(_) => return None,
+    };
+    let aggregate = aggregate_export(&records, time::OffsetDateTime::now_utc())?;
+    let serialized = format!("{aggregate:#}");
+    let payload = format!("{serialized}\n");
+    capture.revalidate(root, output).ok()?;
+    Some(match capture.publish(payload.as_bytes()) {
+        Ok(()) => Outcome::success(serialized),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            let path = output.display().to_string();
+            Outcome::failure(
+                format!("[IO_ERROR] refusing to overwrite an existing file: {path}"),
+                Some(json!({"path": path})),
+            )
+        }
+        Err(error) => Outcome::failure(
+            format!("[IO_ERROR] failed to write feedback export: {error}"),
+            None,
+        ),
+    })
 }
 
 #[cfg(windows)]
