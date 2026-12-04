@@ -58,6 +58,8 @@ const windowsProductFeatures = [
   "windows-resume-v2-read-proof",
   "windows-mcp-change-open-proof",
   "windows-mcp-transition-authorization-proof",
+  "windows-mcp-step-authorization-proof",
+  "windows-mcp-deletion-authorization-proof",
   "mcp-verify-authorization-proof",
 ].join(",");
 
