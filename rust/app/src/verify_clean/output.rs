@@ -5,7 +5,7 @@ use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
 
-use rustix::fs::{AtFlags, FileType, Mode, OFlags, Stat, fstat, openat, statat};
+use rustix::fs::{AtFlags, FileType, Mode, OFlags, Stat, fstat, mkdirat, openat, statat};
 use rustix::io::Errno;
 use serde_json::{Value, json};
 
@@ -72,7 +72,7 @@ pub(super) struct Destination {
     workspace: OwnedFd,
     config: RetainedInput,
     baseline: crate::index_record::Baseline,
-    parent: Directory,
+    parent: Option<Directory>,
     path: PathBuf,
     reserved: bool,
     linked: Option<Stat>,
@@ -98,30 +98,6 @@ impl Destination {
         }
         let root = Directory::open(root_path).ok()?;
         let root_node = fstat(root.descriptor()).ok()?;
-        let parent = Directory::open(path.parent()?.to_owned()).ok()?;
-        if !reserved {
-            for entry in &parent.chain {
-                if same_node(&root_node, &fstat(entry).ok()?) {
-                    return None;
-                }
-            }
-        }
-        let name = path.file_name()?;
-        let (linked, incumbent) = match statat(parent.descriptor(), name, AtFlags::SYMLINK_NOFOLLOW)
-        {
-            Ok(stat) if !reserved && FileType::from_raw_mode(stat.st_mode) == FileType::Symlink => {
-                (Some(stat), None)
-            }
-            Ok(stat) if FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile => (
-                None,
-                Some(
-                    report_output::ReportIncumbent::capture(parent.descriptor(), name, stat)
-                        .ok()?,
-                ),
-            ),
-            Err(Errno::NOENT) => (None, None),
-            _ => return None,
-        };
         let workspace = openat(
             root.descriptor(),
             ".semctx",
@@ -129,12 +105,53 @@ impl Destination {
             Mode::empty(),
         )
         .ok()?;
-        if reserved {
-            let parent_workspace = parent.chain.get(parent.chain.len().checked_sub(2)?)?;
-            if !same_node(&fstat(&workspace).ok()?, &fstat(parent_workspace).ok()?) {
-                return None;
+        let parent_path = path.parent()?.to_owned();
+        let parent = match Directory::open(parent_path) {
+            Ok(parent) => Some(parent),
+            Err(error)
+                if reserved
+                    && error.kind() == io::ErrorKind::NotFound
+                    && std::env::var("SEMCTX_RESERVED_REPORT_MKDIR_PREVIEW").as_deref()
+                        == Ok("1")
+                    && reports_absent(&workspace) =>
+            {
+                None
+            }
+            Err(_) => return None,
+        };
+        if let Some(parent) = &parent
+            && !reserved
+        {
+            for entry in &parent.chain {
+                if same_node(&root_node, &fstat(entry).ok()?) {
+                    return None;
+                }
             }
         }
+        let name = path.file_name()?;
+        let (linked, incumbent) = if let Some(parent) = &parent {
+            if reserved && !parent_in_workspace(parent, &workspace) {
+                return None;
+            }
+            match statat(parent.descriptor(), name, AtFlags::SYMLINK_NOFOLLOW) {
+                Ok(stat)
+                    if !reserved && FileType::from_raw_mode(stat.st_mode) == FileType::Symlink =>
+                {
+                    (Some(stat), None)
+                }
+                Ok(stat) if FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile => (
+                    None,
+                    Some(
+                        report_output::ReportIncumbent::capture(parent.descriptor(), name, stat)
+                            .ok()?,
+                    ),
+                ),
+                Err(Errno::NOENT) => (None, None),
+                _ => return None,
+            }
+        } else {
+            (None, None)
+        };
         let config = RetainedInput::open(workspace.as_fd(), "config.json".as_ref()).ok()?;
         let baseline = crate::index_record::Baseline::capture(&root.path)?;
         let database = Database::observe(&workspace)?;
@@ -158,12 +175,20 @@ impl Destination {
                 (fstat(&self.workspace), statat(self.root.descriptor(), ".semctx", AtFlags::SYMLINK_NOFOLLOW)),
                 (Ok(held), Ok(named)) if same_node(&held, &named)
             )
-            && self.parent.current()
+            && self
+                .parent
+                .as_ref()
+                .map_or_else(|| reports_absent(&self.workspace), Directory::current)
     }
 
     fn require_disjoint_from_git(&self) -> io::Result<()> {
-        let parent = fstat(self.parent.descriptor())?;
-        let name = self.path.file_name().ok_or_else(ambiguous_git_input)?;
+        let (parent, name) = match &self.parent {
+            Some(parent) => (
+                fstat(parent.descriptor())?,
+                self.path.file_name().ok_or_else(ambiguous_git_input)?,
+            ),
+            None => (fstat(&self.workspace)?, OsStr::new("reports")),
+        };
         if self.reserved {
             let git = |args: &[&str]| {
                 semctx_git_observation::git_object_output(&self.root.path, args, 4096)
@@ -194,7 +219,14 @@ impl Destination {
         }
         for directory in [git_dir, common, objects] {
             let directory = rustix::fs::stat(directory)?;
-            for ancestor in &self.parent.chain {
+            let chain = self
+                .parent
+                .as_ref()
+                .map_or(&self.root.chain, |parent| &parent.chain);
+            if same_node(&directory, &fstat(&self.workspace)?) {
+                return Err(protected_git_input());
+            }
+            for ancestor in chain {
                 if same_node(&directory, &fstat(ancestor)?) {
                     return Err(protected_git_input());
                 }
@@ -227,19 +259,49 @@ impl Destination {
         Ok(())
     }
 
+    fn create_reports_directory(&mut self) -> io::Result<()> {
+        if !self.paths_match() {
+            return Err(io::Error::other(
+                "reserved report parent changed before creation",
+            ));
+        }
+        mkdirat(&self.workspace, "reports", Mode::from_bits_truncate(0o777))?;
+        let parent_path = self.path.parent().ok_or_else(ambiguous_git_input)?;
+        let parent = Directory::open(parent_path.to_owned())?;
+        if !parent_in_workspace(&parent, &self.workspace) {
+            return Err(io::Error::other(
+                "reserved report parent changed while opening",
+            ));
+        }
+        if !matches!(
+            statat(
+                parent.descriptor(),
+                "verify.json",
+                AtFlags::SYMLINK_NOFOLLOW
+            ),
+            Err(Errno::NOENT)
+        ) {
+            return Err(io::Error::other(
+                "report destination changed before publication",
+            ));
+        }
+        self.parent = Some(parent);
+        self.require_disjoint_from_git()
+    }
+
     pub(super) fn publish(
-        self,
+        mut self,
         observed: &VerificationInputs,
         report: String,
         exit: i32,
-        additional_git_check: impl FnOnce(&Path) -> bool,
+        additional_git_check: impl Fn(&Path) -> bool,
     ) -> Option<Outcome> {
         if !self.paths_match() {
             return None;
         }
         if let Some(linked) = &self.linked {
             let current = statat(
-                self.parent.descriptor(),
+                self.parent.as_ref()?.descriptor(),
                 self.path.file_name()?,
                 AtFlags::SYMLINK_NOFOLLOW,
             )
@@ -251,7 +313,31 @@ impl Destination {
                 destination: self.path,
             });
         }
-        if let Err(error) = self.require_disjoint_from_git() {
+        let revalidate = |destination: &Self| {
+            destination.require_disjoint_from_git()?;
+            let changed =
+                || io::Error::other("verification inputs changed before report publication");
+            if !additional_git_check(&destination.root.path) {
+                return Err(changed());
+            }
+            let (current, prepared) =
+                VerificationInputs::observe_with_index(&destination.root.path)
+                    .ok_or_else(changed)?;
+            let index = prepared
+                .filter(|_| &current == observed)
+                .ok_or_else(changed)?;
+            destination.require_disjoint_from_git()?;
+            if !inputs_after_git(destination, observed, &index) || !destination.paths_match() {
+                return Err(changed());
+            }
+            Ok(())
+        };
+        let prepare = if self.parent.is_none() {
+            revalidate(&self).and_then(|()| self.create_reports_directory())
+        } else {
+            self.require_disjoint_from_git()
+        };
+        if let Err(error) = prepare {
             return Some(Outcome::OutputError {
                 destination: self.path,
                 error: ObservedPublicationError::BeforePublication(error.into()),
@@ -259,28 +345,11 @@ impl Destination {
         }
         let bytes = format!("{report}\n");
         match report_output::publish_observed(
-            self.parent.descriptor(),
+            self.parent.as_ref()?.descriptor(),
             &self.path,
             bytes.as_bytes(),
             self.incumbent.as_ref(),
-            || {
-                self.require_disjoint_from_git()?;
-                let matches = additional_git_check(&self.root.path)
-                    && VerificationInputs::observe_with_index(&self.root.path).is_some_and(
-                        |(current, prepared)| {
-                            &current == observed
-                                && prepared
-                                    .is_some_and(|index| inputs_after_git(&self, observed, &index))
-                                && self.paths_match()
-                        },
-                    );
-                if !matches {
-                    return Err(io::Error::other(
-                        "verification inputs changed before report publication",
-                    ));
-                }
-                Ok(())
-            },
+            || revalidate(&self),
         ) {
             Ok(()) => Some(Outcome::Report {
                 stdout: report,
@@ -294,6 +363,19 @@ impl Destination {
             }),
         }
     }
+}
+
+fn reports_absent(workspace: &OwnedFd) -> bool {
+    matches!(
+        statat(workspace, "reports", AtFlags::SYMLINK_NOFOLLOW),
+        Err(Errno::NOENT)
+    )
+}
+
+fn parent_in_workspace(parent: &Directory, workspace: &OwnedFd) -> bool {
+    parent.chain.len().checked_sub(2)
+        .and_then(|index| parent.chain.get(index))
+        .is_some_and(|ancestor| matches!((fstat(ancestor), fstat(workspace)), (Ok(a), Ok(b)) if same_node(&a, &b)))
 }
 
 fn git_directory(root: &Path, args: &[&str]) -> io::Result<PathBuf> {
@@ -579,7 +661,7 @@ mod tests {
             let replaced = if replace_root { &root } else { &parent };
             let old = replaced.with_extension("before");
             let output = report_output::publish_observed(
-                destination.parent.descriptor(),
+                destination.parent.as_ref().unwrap().descriptor(),
                 &target,
                 b"report",
                 None,
@@ -640,7 +722,7 @@ mod tests {
         });
         assert!(local_sql_inputs_match(&root, &retained));
         let result = report_output::publish_observed(
-            destination.parent.descriptor(),
+            destination.parent.as_ref().unwrap().descriptor(),
             &target,
             b"report",
             None,
@@ -666,7 +748,7 @@ mod tests {
         let target = parent.join("report.json");
         let destination = Destination::observe(&root, &target).unwrap();
         let output = report_output::publish_observed(
-            destination.parent.descriptor(),
+            destination.parent.as_ref().unwrap().descriptor(),
             &target,
             b"report",
             None,

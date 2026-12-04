@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -33,8 +33,41 @@ try {
   mkdirSync(tools);
   mkdirSync(user);
   writeFileSync(join(tools, "git"), `#!/bin/sh
+phase=
+case "$SEMCTX_FIXTURE_ACTOR" in
+    late-mkdir-include)
+        if [ ! -e .semctx/reports ]; then phase=before-mkdir; fi
+        ;;
+    late-stage-include)
+        for stage in .semctx/reports/.semctx-report-*.tmp; do
+            if [ -f "$stage" ]; then phase=after-stage; break; fi
+        done
+        ;;
+esac
+if [ -n "$phase" ]; then
+    for arg do
+        if [ "$arg" = check-ignore ]; then
+            if [ ! -f "$SEMCTX_FIXTURE_MARKER" ]; then printf '%s\\n' armed > "$SEMCTX_FIXTURE_MARKER"; fi
+            break
+        fi
+        if [ "$arg" = --full-index ] && [ -f "$SEMCTX_FIXTURE_MARKER" ]; then
+            read -r state < "$SEMCTX_FIXTURE_MARKER"
+            if [ "$state" = armed ]; then
+                "$SEMCTX_FIXTURE_GIT" "$@" || exit $?
+                "$SEMCTX_FIXTURE_GIT" config --local --add include.path "$PWD/.semctx/reports/verify.json" || exit 95
+                printf 'injected-%s\\n' "$phase" > "$SEMCTX_FIXTURE_MARKER"
+                exit 0
+            fi
+            break
+        fi
+    done
+fi
 for arg do
     if [ "$arg" = check-ignore ]; then
+        if [ "$SEMCTX_FIXTURE_ACTOR" = mkdir-actor ] && [ ! -e .semctx/reports ]; then
+            /bin/mkdir -m 700 .semctx/reports || exit 93
+            printf '%s\\n' 'actor before mkdir' > .semctx/reports/verify.json
+        fi
         for stage in .semctx/reports/.semctx-report-*.tmp; do
             if [ -f "$stage" ]; then
                 case "$SEMCTX_FIXTURE_ACTOR" in
@@ -70,16 +103,87 @@ exec "$SEMCTX_FIXTURE_GIT" "$@"
   runGit("commit", "-qam", "Head");
   const index = launch(binary, ["index", "--root", root, "--record", "--json"]);
   assert.equal(index.exitCode, 0, index.stderr.toString());
-  mkdirSync(reports);
   const watched = [".git/index", ".semctx/config.json", ".semctx/semctx.db", ".semctx/verification-state.json", "schema.sql"];
   const snapshot = () => watched.map(path => readFileSync(join(root, path)));
   const before = snapshot();
   const args = ["verify", "diff", "--root", root, "--base", base, "--head", "HEAD", "--format", "json", "--output", report, "--fail-on", "none"];
+  const featureOff = launch(binary, args);
+  assert.equal(featureOff.exitCode, 2, featureOff.stderr.toString());
+  assert.equal(existsSync(reports), false);
+  assert.deepEqual(snapshot(), before);
+
   const bun = launch(process.execPath, [cli, ...args]);
   assert.equal(bun.exitCode, 0, bun.stderr.toString());
   assert.deepEqual(readFileSync(report), bun.stdout);
   assert.equal(statSync(report).mode & 0o777, 0o640);
   assert.deepEqual(snapshot(), before);
+  assert.equal(statSync(reports).mode & 0o777, 0o750);
+  rmSync(reports, { recursive: true });
+
+  const provision = { SEMCTX_RESERVED_REPORT_MKDIR_PREVIEW: "1" };
+  const declaredAlias = join(temporary, "reserved alias");
+  symlinkSync(reports, declaredAlias);
+  for (const configured of [report, join(declaredAlias, "verify.json")]) {
+    runGit("config", "--local", "--add", "include.path", configured);
+    const refused = launch(binary, args, provision);
+    assert.equal(refused.exitCode, 1, refused.stderr.toString());
+    assert.match(refused.stderr.toString(), /verification report would change a Git input/u);
+    assert.equal(refused.stdout.toString(), "");
+    assert.equal(existsSync(reports), false);
+    assert.deepEqual(snapshot(), before);
+    runGit("config", "--local", "--unset-all", "include.path");
+  }
+  rmSync(declaredAlias);
+
+  const refuseLateGitInput = (phase: "before-mkdir" | "after-stage", actor: string) => {
+    const marker = join(temporary, phase);
+    const lateInclude = launch(binary, args, {
+      ...provision, SEMCTX_FIXTURE_ACTOR: actor, SEMCTX_FIXTURE_MARKER: marker,
+    });
+    assert.equal(readFileSync(marker, "utf8"), `injected-${phase}\n`);
+    assert.equal(lateInclude.exitCode, 1, `late Git input ${phase}: ${lateInclude.stderr.toString()}`);
+    assert.equal(lateInclude.stdout.toString(), "");
+    assert.match(lateInclude.stderr.toString(), /verification report would change a Git input/u);
+    assert.equal(existsSync(report), false, "late Git input must not be published");
+    if (phase === "before-mkdir") assert.equal(existsSync(reports), false, "late Git input must be refused before mkdir");
+    else assert.deepEqual(readdirSync(reports), []);
+    assert.equal(runGit("config", "--no-includes", "--file", join(root, ".git", "config"), "--get", "include.path"), report);
+    assert.deepEqual(snapshot(), before);
+    runGit("config", "--local", "--unset-all", "include.path");
+  };
+  refuseLateGitInput("before-mkdir", "late-mkdir-include");
+  mkdirSync(reports);
+  refuseLateGitInput("after-stage", "late-stage-include");
+  rmSync(reports, { recursive: true });
+
+  const contested = launch(binary, args, { ...provision, SEMCTX_FIXTURE_ACTOR: "mkdir-actor" });
+  assert.equal(contested.exitCode, 1, contested.stderr.toString());
+  assert.equal(contested.stdout.toString(), "");
+  assert.match(contested.stderr.toString(), /verification inputs changed before report publication/u);
+  assert.equal(readFileSync(report, "utf8"), "actor before mkdir\n");
+  assert.equal(statSync(reports).mode & 0o777, 0o700);
+  assert.deepEqual(snapshot(), before);
+  rmSync(reports, { recursive: true });
+
+  const stagedActor = launch(binary, args, { ...provision, SEMCTX_FIXTURE_ACTOR: "report" });
+  assert.equal(stagedActor.exitCode, 1, stagedActor.stderr.toString());
+  assert.equal(stagedActor.stdout.toString(), "");
+  assert.match(stagedActor.stderr.toString(), /report destination changed before publication/u);
+  assert.deepEqual(readdirSync(reports), ["verify.json"]);
+  assert.equal(readFileSync(report, "utf8"), "foreign report\n");
+  assert.equal(statSync(reports).mode & 0o777, 0o750);
+  assert.deepEqual(snapshot(), before);
+  rmSync(reports, { recursive: true });
+
+  const provisioned = launch(binary, args, provision);
+  assert.equal(provisioned.exitCode, bun.exitCode, provisioned.stderr.toString());
+  assert.deepEqual(provisioned.stdout, bun.stdout);
+  assert.deepEqual(provisioned.stderr, bun.stderr);
+  assert.deepEqual(readFileSync(report), provisioned.stdout);
+  assert.equal(statSync(reports).mode & 0o777, 0o750);
+  assert.equal(statSync(report).mode & 0o777, 0o640);
+  assert.deepEqual(snapshot(), before);
+  assert.equal(runGit("status", "--porcelain"), "");
   rmSync(report);
   const native = launch(binary, args);
   assert.equal(native.exitCode, bun.exitCode, native.stderr.toString());
@@ -144,7 +248,7 @@ exec "$SEMCTX_FIXTURE_GIT" "$@"
   refuse(/reserved verification report requires an ignored, untracked namespace/u, "", trackedArgs, snapshot());
   assert.equal(readFileSync(report, "utf8"), "competing replacement\n");
   assert.equal(runGit("status", "--porcelain"), "");
-  console.log("Reserved fresh and replacement reports match Bun. Git inputs, tracked incumbents and late incumbent substitution refused.");
+  console.log("Reserved reports with absent, existing, and incumbent destinations match Bun. Git inputs, tracked incumbents and late incumbent substitution refused.");
 } finally {
   process.umask(mask);
   rmSync(temporary, { recursive: true, force: true });
