@@ -139,14 +139,26 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
         return windows_export(&parsed);
     }
     #[cfg(windows)]
-    if !parsed.flag_bool("windows-feedback-preview")
-        || (parsed.flags().iter().any(|(name, _)| *name == "json") && !parsed.flag_bool("json"))
-        || !matches!(
-            parsed.positionals(),
-            ["feedback", "list"] | ["feedback", "show", ..]
-        )
     {
-        return None;
+        let ordinary_json_list = cfg!(target_arch = "x86_64")
+            && parsed.positionals() == ["feedback", "list"]
+            && parsed
+                .flags()
+                .contains(&("json", semctx_cli_args::FlagValue::Present))
+            && parsed
+                .flags()
+                .iter()
+                .all(|(name, _)| matches!(*name, "json" | "root"));
+        let explicit_preview = parsed.flag_bool("windows-feedback-preview")
+            && (!parsed.flags().iter().any(|(name, _)| *name == "json")
+                || parsed.flag_bool("json"))
+            && matches!(
+                parsed.positionals(),
+                ["feedback", "list"] | ["feedback", "show", ..]
+            );
+        if !ordinary_json_list && !explicit_preview {
+            return None;
+        }
     }
     let export_output_preview =
         parsed.flag_bool("unix-feedback-export-preview") && parsed.flag_string("output").is_some();

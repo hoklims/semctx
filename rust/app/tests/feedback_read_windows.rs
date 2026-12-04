@@ -73,6 +73,17 @@ fn feedback_json_preview_matches_bun_without_touching_the_local_store() {
         assert_eq!(got.stdout, wanted.stdout, "{command:?}");
         assert_eq!(got.stderr, wanted.stderr, "{command:?}");
         assert_eq!(state(), before);
+        if cfg!(target_arch = "x86_64") && command == ["list"] && json {
+            let ordinary = native(&arguments);
+            assert_eq!(
+                ordinary.status.code(),
+                wanted.status.code(),
+                "{arguments:?}"
+            );
+            assert_eq!(ordinary.stdout, wanted.stdout, "{arguments:?}");
+            assert_eq!(ordinary.stderr, wanted.stderr, "{arguments:?}");
+            assert_eq!(state(), before);
+        }
         got
     };
     let compare = |command: &[&str], code| {
@@ -117,7 +128,19 @@ fn feedback_json_preview_matches_bun_without_touching_the_local_store() {
 
     let before = state();
     for args in [
-        &["feedback", "list", "--json", "--root", root][..],
+        &["feedback", "list", "--json=false", "--root", root][..],
+        &["feedback", "list", "--json=true", "--root", root],
+        &["feedback", "list", "--json", "--json", "--root", root],
+        &[
+            "feedback",
+            "list",
+            "--json",
+            "--output",
+            "report.json",
+            "--root",
+            root,
+        ],
+        &["feedback", "show", &id, "--json", "--root", root],
         &["feedback", "list", "--json", "--root", flag],
         &["feedback", "list", "--json=false", flag],
         &["feedback", "list", "--root", root],
@@ -174,31 +197,31 @@ fn feedback_json_preview_refuses_a_workspace_junction_without_exposing_its_targe
         .output()
         .unwrap();
     assert!(created.status.success(), "{created:?}");
-    let result = Command::new(env!("CARGO_BIN_EXE_semctx"))
-        .current_dir(&repo)
-        .env("HOME", &profile)
-        .env("USERPROFILE", &profile)
-        .env("APPDATA", &profile)
-        .env("LOCALAPPDATA", &profile)
-        .env("PATH", &empty_path)
-        .args([
-            "feedback",
-            "list",
-            "--json",
-            "--windows-feedback-preview",
-            "--root",
-        ])
-        .arg(&repo)
-        .output();
+    for preview in [true, false] {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_semctx"));
+        command
+            .current_dir(&repo)
+            .env("HOME", &profile)
+            .env("USERPROFILE", &profile)
+            .env("APPDATA", &profile)
+            .env("LOCALAPPDATA", &profile)
+            .env("PATH", &empty_path)
+            .args(["feedback", "list", "--json", "--root"])
+            .arg(&repo);
+        if preview {
+            command.arg("--windows-feedback-preview");
+        }
+        let result = command.output().unwrap();
+        assert_eq!(result.status.code(), Some(2), "{result:?}");
+        assert!(result.stdout.is_empty(), "{result:?}");
+        assert_eq!(
+            result.stderr,
+            b"semctx: command or repository outside native preview scope\n",
+        );
+        assert_eq!(fs::read(&sibling_records).unwrap(), sentinel);
+    }
     fs::remove_dir(&junction).unwrap();
 
-    let result = result.unwrap();
-    assert_eq!(result.status.code(), Some(2), "{result:?}");
-    assert!(result.stdout.is_empty(), "{result:?}");
-    assert_eq!(
-        result.stderr,
-        b"semctx: command or repository outside native preview scope\n",
-    );
     assert_eq!(fs::read(&sibling_records).unwrap(), sentinel);
     assert_eq!(fs::read_dir(&sibling).unwrap().count(), 1);
     assert_eq!(fs::read_dir(&sibling_workspace).unwrap().count(), 1);
