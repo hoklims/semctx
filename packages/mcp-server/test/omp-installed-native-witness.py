@@ -54,9 +54,9 @@ def read_rpc_reply(process, deadline, request_id, pending):
             pending.extend(chunk)
 
 
-def observe_inventory(child, label, pending):
+def observe_inventory(child, label, pending, native_tool_count=26):
     deadline = time.monotonic() + 30
-    expected = {"legacy": 39, "native": 26, "absolute-refusal": 0}
+    expected = {"legacy": 39, "native": native_tool_count, "absolute-refusal": 0}
     ordinal = 0
     counts = None
     while time.monotonic() < deadline:

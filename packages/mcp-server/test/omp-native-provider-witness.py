@@ -157,7 +157,7 @@ def require_child_exit(pids, handles):
                 selector.unregister(key.fileobj)
 
 
-def observe(label, host, reference_bin, native, native_hash, cli_hash, archive, out, commit, version, native_marketplace, sandbox, mode):
+def observe(label, host, reference_bin, native, native_hash, cli_hash, archive, out, commit, version, native_marketplace, sandbox, mode, native_tool_count):
     lane = out / label
     home, agent, project, market = (lane / name for name in ("home", "agent", "project", "market"))
     for directory in (home, agent, project, market):
@@ -243,7 +243,7 @@ def observe(label, host, reference_bin, native, native_hash, cli_hash, archive, 
         )
         try:
             pending = bytearray()
-            tools, readiness = observe_inventory(child, label, pending)
+            tools, readiness = observe_inventory(child, label, pending, native_tool_count)
             children = children_of(child.pid)
             commands, executables = [], []
             for pid in children:
@@ -277,7 +277,7 @@ def observe(label, host, reference_bin, native, native_hash, cli_hash, archive, 
                 shim = Path(argv[2]) / "skills/semctx-control/scripts/omp-cli.mjs"
                 cli = observe_filesystem_cli(child, pending, project, market, env, shim, "bun")
             else:
-                assert not legacy_processes, commands
+                assert not legacy_processes and all(executable.name != "node" for executable in executables), commands
                 if label == "native":
                     executable = mcp_processes[0].parent / "skills/semctx-control/scripts/semctx"
                     assert digest(executable) == cli_hash
@@ -301,7 +301,7 @@ def observe(label, host, reference_bin, native, native_hash, cli_hash, archive, 
                 assert str(skill_root) in json.dumps(model.requests[0])
             lifecycle = {}
             if label == "native":
-                assert len(set(tools)) == 26 and len(mcp_processes) == 1
+                assert len(set(tools)) == native_tool_count and len(mcp_processes) == 1
                 cache = mcp_processes[0].parents[2]
                 assert digest(cache/"omp/semctx-guard.ts") == original_guard
                 installed_policy = (cache/"hooks/semctx-guard.mjs").read_text()
@@ -309,7 +309,7 @@ def observe(label, host, reference_bin, native, native_hash, cli_hash, archive, 
                     '  if (packagedRecovery) return packagedRecovery(ownRoot, required, targetRoot, qualify, shellQuote);\n',"")
                 assert restored_policy == original_policy
                 assert rpc(child, time.monotonic()+10, "new-session", pending, "new_session") == {"cancelled":False}
-                after_session, _ = observe_inventory(child, label, pending)
+                after_session, _ = observe_inventory(child, label, pending, native_tool_count)
                 assert after_session == tools
                 live_children = children_of(child.pid)
                 assert live_children == children
@@ -413,7 +413,7 @@ def observe(label, host, reference_bin, native, native_hash, cli_hash, archive, 
                                 stderr=error_log) as fresh:
                             try:
                                 if expected:
-                                    actual, _ = observe_inventory(fresh, "native", bytearray())
+                                    actual, _ = observe_inventory(fresh, "native", bytearray(), native_tool_count)
                                     assert actual == tools
                                     pids = children_of(fresh.pid)
                                     assert len(pids) == 1 and executable_for(pids[0]) == executable
@@ -446,29 +446,30 @@ def observe(label, host, reference_bin, native, native_hash, cli_hash, archive, 
                 assert lifecycle["uninstalled"]["tools"] == 0
 
 
-def main():
-    if not __debug__:
-        raise RuntimeError("run the installed OMP witness with Python assertions enabled")
-    parser = argparse.ArgumentParser()
-    for name in ("omp", "reference-bun", "installed-native-package", "marketplace-archive", "native-marketplace", "lock-directory", "out"):
-        parser.add_argument(f"--{name}", type=Path, required=True)
-    parser.add_argument("--mode", choices=("rpc", "rpc-ui"), default="rpc")
-    parser.add_argument("--source-commit", required=True)
-    parser.add_argument("--lock-sha256", required=True)
-    args = parser.parse_args()
-    assert TARGET, (platform.system(), platform.machine())
-    if TARGET.startswith("linux-"):
-        assert {entry.name for entry in Path("/sys/class/net").iterdir()} == {"lo"}
-    for command in ("bun", "node", "semctx"):
-        assert shutil.which(command, path=PATH) is None, command
-    assert digest(args.omp) == HOST_SHA256
+def product_payload(args):
+    assert TARGET == "linux-arm64" and args.mode == "rpc"
+    assert digest(args.product_archive) == args.product_archive_sha256
+    assert digest(args.product_receipt) == args.product_receipt_sha256
+    receipt = json.loads(args.product_receipt.read_bytes())
+    assert (receipt["payloadHead"], receipt["archiveSha256"]) == (args.source_commit, args.product_archive_sha256)
+    member, = [payload for payload in receipt["payloads"] if payload["host"] == TARGET]
+    with tarfile.open(args.product_archive, "r:gz") as archive:
+        manifest = archive.extractfile("package/package.json")
+        assert manifest is not None
+        with manifest:
+            version = json.load(manifest)["version"]
+    root = args.native_marketplace / PLUGIN_ROOT / "native" / TARGET
+    payload = root / "semctx-mcp"
+    cli = root / "skills/semctx-control/scripts/semctx"
+    for executable in (payload, cli):
+        assert executable.is_file() and not executable.is_symlink()
+        assert digest(executable) == member["sha256"]
+    return payload, member["sha256"], member["sha256"], version
+
+
+def lock_payload(args):
     lock_path = args.lock_directory / "package-lock.json"
     assert digest(lock_path) == args.lock_sha256
-    with args.marketplace_archive.open("rb") as archive:
-        provenance = subprocess.check_output(
-            ["/usr/bin/git", "get-tar-commit-id"], stdin=archive, text=True, timeout=30,
-        ).strip()
-    assert provenance == args.source_commit
     package = args.installed_native_package.resolve(strict=True)
     manifest = json.loads((package / "package.json").read_text())
     name, version = manifest["name"], manifest["version"]
@@ -490,6 +491,46 @@ def main():
             cli_hash = hashlib.file_digest(actual_cli, "sha256").hexdigest()
     assert digest(payload) == native_hash
     assert digest(payload.with_name("semctx")) == cli_hash
+    return payload, native_hash, cli_hash, version
+
+
+def main():
+    if not __debug__:
+        raise RuntimeError("run the installed OMP witness with Python assertions enabled")
+    parser = argparse.ArgumentParser()
+    for name in ("omp", "reference-bun", "marketplace-archive", "native-marketplace", "out"):
+        parser.add_argument(f"--{name}", type=Path, required=True)
+    parser.add_argument("--mode", choices=("rpc", "rpc-ui"), default="rpc")
+    parser.add_argument("--source-commit", required=True)
+    for name in ("installed-native-package", "lock-directory", "product-archive", "product-receipt"):
+        parser.add_argument(f"--{name}", type=Path)
+    for name in ("lock-sha256", "product-archive-sha256", "product-receipt-sha256"):
+        parser.add_argument(f"--{name}")
+    args = parser.parse_args()
+    lock = (args.installed_native_package, args.lock_directory, args.lock_sha256)
+    product = (args.product_archive, args.product_receipt, args.product_archive_sha256, args.product_receipt_sha256)
+    if not ((all(lock) and not any(product)) or (all(product) and not any(lock))):
+        parser.error("provide either complete selector-lock inputs or complete product archive inputs")
+    assert TARGET, (platform.system(), platform.machine())
+    if TARGET.startswith("linux-"):
+        assert {entry.name for entry in Path("/sys/class/net").iterdir()} == {"lo"}
+    for command in ("bun", "node", "semctx"):
+        assert shutil.which(command, path=PATH) is None, command
+    assert digest(args.omp) == HOST_SHA256
+    with args.marketplace_archive.open("rb") as archive:
+        provenance = subprocess.check_output(
+            ["/usr/bin/git", "get-tar-commit-id"], stdin=archive, text=True, timeout=30,
+        ).strip()
+    assert provenance == args.source_commit
+    if args.product_archive:
+        payload, native_hash, cli_hash, version = product_payload(args)
+        native_tool_count = 39
+        inputs = {"productArchiveSha256": args.product_archive_sha256,
+                  "productReceiptSha256": args.product_receipt_sha256}
+    else:
+        payload, native_hash, cli_hash, version = lock_payload(args)
+        native_tool_count = 26
+        inputs = {"lockSha256": args.lock_sha256}
     args.out.mkdir(exist_ok=False)
     sandbox = macos_sandbox(args.out) if TARGET.startswith("darwin-") else []
     with tempfile.TemporaryDirectory(prefix="semctx-omp-", dir=args.out.parent) as temporary:
@@ -499,10 +540,12 @@ def main():
         shutil.copy2(args.reference_bun, reference_bin / "bun")
         reports = {
             label: observe(label, args.omp, reference_bin, payload, native_hash, cli_hash, args.marketplace_archive,
-                           root, args.source_commit, version, args.native_marketplace, sandbox, args.mode)
+                           root, args.source_commit, version, args.native_marketplace, sandbox, args.mode, native_tool_count)
             for label in ("legacy", "native", "absolute-refusal")
         }
         assert set(reports["native"]["tools"]) <= set(reports["legacy"]["tools"])
+        if args.product_archive:
+            assert set(reports["native"]["tools"]) == set(reports["legacy"]["tools"])
         assert reports["native"]["cliFilesystem"] == reports["legacy"]["cliFilesystem"]
         for label in ("legacy", "native"):
             observed = reports[label]["agentTools"]
@@ -519,7 +562,7 @@ def main():
         assert all(name.startswith("semctx_") for name in native_tools), native_tools
         assert reports["absolute-refusal"]["readiness"] == [name.removeprefix("semctx_") for name in native_tools]
         receipt = {"host": "omp/18.1.11", "mode": args.mode, "platform": TARGET,
-                   "lockSha256": args.lock_sha256, "cases": reports}
+                   **inputs, "cases": reports}
         (args.out / "receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")
         shutil.copyfile(root/"native/recovery.json", args.out/"native-recovery.json")
         for label in reports:

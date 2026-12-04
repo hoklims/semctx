@@ -1253,6 +1253,7 @@ jobs:
     timeout-minutes: 12
     outputs:
       sha256: ${{ steps.assemble.outputs.sha256 }}
+      receipt_sha256: ${{ steps.assemble.outputs.receipt_sha256 }}
     env:
       EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
     steps:
@@ -1296,6 +1297,9 @@ jobs:
           [[ "$digest" =~ ^[a-f0-9]{64}$ ]]
           printf '%s  %s\n' "$digest" "${packages[0]}" | sha256sum --check
           printf 'sha256=%s\n' "$digest" >> "$GITHUB_OUTPUT"
+          receipt_digest=$(sha256sum "$assembled/product-receipt.json" | cut -d ' ' -f1)
+          [[ "$receipt_digest" =~ ^[a-f0-9]{64}$ ]]
+          printf 'receipt_sha256=%s\n' "$receipt_digest" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: native-product-monotar-${{ github.run_attempt }}
@@ -2504,7 +2508,7 @@ jobs:
           bun scripts/check-installed-native-preview-selector.ts --replay-matrix "$consumer"
 
   native-selector-real-plugin-linux-arm64:
-    needs: [native-selector-lock, native-embedded-preview-archive]
+    needs: [native-selector-lock, native-embedded-preview-archive, native-product-preview-monotar]
     if: ${{ !cancelled() && needs.native-selector-lock.result == 'success' }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 20
@@ -2796,6 +2800,57 @@ jobs:
         with:
           name: native-selector-real-plugin-linux-arm64-${{ github.run_attempt }}
           path: ${{ runner.temp }}/semctx-plugin-receipts/
+          if-no-files-found: warn
+          retention-days: 7
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        if: ${{ success() && needs.native-product-preview-monotar.result == 'success' }}
+        with:
+          name: native-product-monotar-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/semctx-product-monotar/
+      - name: Replay the exact private product archive with installed OMP on Linux ARM64
+        if: ${{ success() && needs.native-product-preview-monotar.result == 'success' }}
+        timeout-minutes: 5
+        env:
+          PRODUCT_ARCHIVE_SHA256: ${{ needs.native-product-preview-monotar.outputs.sha256 }}
+          PRODUCT_RECEIPT_SHA256: ${{ needs.native-product-preview-monotar.outputs.receipt_sha256 }}
+        run: |
+          set -euo pipefail
+          [[ "$PRODUCT_ARCHIVE_SHA256" =~ ^[0-9a-f]{64}$ && "$PRODUCT_RECEIPT_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          mkdir "$RUNNER_TEMP/semctx-omp-product-receipts"
+          docker run --rm --pull never --platform linux/arm64 --network none \
+            --user "$(id -u):$(id -g)" -i \
+            --env PRODUCT_ARCHIVE_SHA256 --env PRODUCT_RECEIPT_SHA256 \
+            -v "$RUNNER_TEMP/semctx-plugin-input:/input:ro" \
+            -v "$RUNNER_TEMP/semctx-product-monotar:/product:ro" \
+            -v "$RUNNER_TEMP/semctx-omp-product-receipts:/output" \
+            'rust@sha256:7a5c6db0baa0e43a98d399abde801eab592df26b7fa6314897c9c8c451ee82f8' bash -se <<'OFFLINE'
+          set -euo pipefail
+          export PATH=/usr/bin:/bin
+          test "$(uname -m)" = aarch64
+          test "$(ls /sys/class/net)" = lo
+          scratch=$(mktemp -d /tmp/semctx-omp-product.XXXXXX)
+          mkdir -p "$scratch"/{home,reference}
+          export HOME="$scratch/home"
+          tar -xzf /input/bun.tgz -C "$scratch/reference" package/bin/bun
+          commit=$(cat /input/commit)
+          packages=(/product/semctx-*.tgz)
+          [[ ${#packages[@]} == 1 && -f "${packages[0]}" ]]
+          product=(--product-archive "${packages[0]}" --product-receipt /product/product-receipt.json
+            --product-archive-sha256 "$PRODUCT_ARCHIVE_SHA256" --product-receipt-sha256 "$PRODUCT_RECEIPT_SHA256")
+          python3 -I /input/assemble-omp-native-preview.py --source /input/marketplace.tar \
+            --source-head "$commit" "${product[@]}" --include-windows-payload --output "$scratch/native-provider"
+          python3 -E -s /input/omp-native-provider-witness.py \
+            --native-marketplace "$scratch/native-provider/marketplace" \
+            --omp /input/omp --reference-bun "$scratch/reference/package/bin/bun" "${product[@]}" \
+            --marketplace-archive /input/marketplace.tar --source-commit "$commit" --out "$scratch/proof"
+          cp "$scratch/proof/receipt.json" /output/omp-product.json
+          OFFLINE
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: ${{ !cancelled() && needs.native-product-preview-monotar.result == 'success' }}
+        with:
+          name: native-selector-real-plugin-linux-arm64-product-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/semctx-omp-product-receipts/
           if-no-files-found: warn
           retention-days: 7
 
