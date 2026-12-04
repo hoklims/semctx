@@ -6,8 +6,9 @@ use std::process::{Command, Output};
 use std::time::Duration;
 
 pub use capture::{
-    await_start_ack, await_start_request, command_output, command_output_with_request_cancellable,
-    command_output_with_start_ack, command_output_with_start_ack_cancellable,
+    await_start_ack, await_start_request, command_output, command_output_with_raw_request,
+    command_output_with_request_cancellable, command_output_with_start_ack,
+    command_output_with_start_ack_cancellable,
 };
 
 #[cfg(unix)]
@@ -304,6 +305,13 @@ mod tests {
                 println!("request received");
                 return;
             }
+            "raw-request" => {
+                let mut request = Vec::new();
+                std::io::Read::read_to_end(&mut io::stdin().lock(), &mut request).unwrap();
+                assert_eq!(request, vec![b'x'; 128 * 1024]);
+                println!("raw request received");
+                return;
+            }
             "request-limit" => {
                 let error = await_start_request(4096).unwrap_err();
                 assert_eq!(error.kind(), io::ErrorKind::FileTooLarge);
@@ -449,6 +457,19 @@ mod tests {
         )
         .unwrap();
         assert_eq!(refusal.status.code(), Some(9));
+    }
+
+    #[test]
+    fn raw_body_reaches_worker_without_start_ack() {
+        let output = command_output_with_raw_request(
+            &mut fixture_command("raw-request"),
+            Duration::from_secs(5),
+            4096,
+            vec![b'x'; 128 * 1024],
+        )
+        .unwrap();
+        assert!(output.status.success());
+        assert!(String::from_utf8_lossy(&output.stdout).contains("raw request received"));
     }
 
     #[test]

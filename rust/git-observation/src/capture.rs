@@ -12,6 +12,7 @@ const START_ACK: u8 = b'!';
 enum Startup {
     ClosedStdin,
     Acknowledged(Option<Vec<u8>>),
+    RawRequest(Vec<u8>),
 }
 
 pub fn command_output(
@@ -70,6 +71,21 @@ pub fn command_output_with_request_cancellable(
         max_stream_bytes,
         Startup::Acknowledged(Some(request)),
         Some(&should_cancel),
+    )
+}
+
+pub fn command_output_with_raw_request(
+    command: &mut Command,
+    timeout: Duration,
+    max_stream_bytes: usize,
+    request: Vec<u8>,
+) -> io::Result<Output> {
+    capture_command(
+        command,
+        timeout,
+        max_stream_bytes,
+        Startup::RawRequest(request),
+        None,
     )
 }
 
@@ -141,7 +157,7 @@ fn capture_command(
     }
     let stdin = match startup {
         Startup::ClosedStdin => Stdio::null(),
-        Startup::Acknowledged(_) => Stdio::piped(),
+        Startup::Acknowledged(_) | Startup::RawRequest(_) => Stdio::piped(),
     };
     let child = command
         .stdin(stdin)
@@ -149,7 +165,12 @@ fn capture_command(
         .stderr(Stdio::piped())
         .spawn()?;
     let mut owned = OwnedChild::attach(child)?;
-    let request_writer = if let Startup::Acknowledged(request) = startup {
+    let (ack, request) = match startup {
+        Startup::ClosedStdin => (false, None),
+        Startup::Acknowledged(request) => (true, request),
+        Startup::RawRequest(request) => (false, Some(request)),
+    };
+    let request_writer = if ack || request.is_some() {
         check_cancellation(should_cancel)?;
         if started.elapsed() >= timeout {
             return Err(timed_out());
@@ -159,7 +180,9 @@ fn capture_command(
             .stdin
             .take()
             .ok_or_else(|| io::Error::other("missing subprocess start pipe"))?;
-        stdin.write_all(&[START_ACK])?;
+        if ack {
+            stdin.write_all(&[START_ACK])?;
+        }
         if let Some(request) = request {
             let (finished, result) = mpsc::channel();
             thread::Builder::new()
