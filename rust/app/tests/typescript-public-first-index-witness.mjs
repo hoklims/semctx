@@ -261,10 +261,14 @@ try {
     gitOutput(fixture,"update-index","--refresh");
     const mixedGit = join(gitOnly,"git");
     const lateSqlMarker = join(root,"mixed-first-late-sql");
+    const lateSqlPhase = join(root,"mixed-first-late-sql-phase");
     rmSync(mixedGit);
     writeFileSync(mixedGit,`#!/bin/sh
+phase=${shellQuote(lateSqlPhase)}
+if ! test -f "$phase"; then printf %s git-started > "$phase" || exit 77; fi
 for staged in .semctx/.verification-state-*; do
   if test -f "$staged" && ! test -f ${shellQuote(lateSqlMarker)}; then
+    printf %s checkpoint-staged > "$phase" || exit 77
     test -f .semctx/semctx.db && ! test -f .semctx/verification-state.json || exit 78
     printf '%s\n' '-- changed after checkpoint staging' >> ${shellQuote(migrationFile)} || exit 79
     printf %s 'updated tracked migration with v3 staged' > ${shellQuote(lateSqlMarker)}
@@ -275,8 +279,16 @@ exec ${shellQuote(git)} "$@"
     const lateMixed = run([native,...mixedArgs]);
     rmSync(mixedGit);
     symlinkSync(git,mixedGit);
+    const lateSqlDiagnostic = JSON.stringify({
+      phase: existsSync(lateSqlPhase) ? readFileSync(lateSqlPhase,"utf8") : "git-not-started",
+      database: existsSync(database),
+      checkpoint: existsSync(verificationState),
+      workspace: readdirSync(workspace).sort(),
+      native: lateMixed,
+    });
+    assert(existsSync(lateSqlMarker), `late SQL actor did not mutate the fixture: ${lateSqlDiagnostic}`);
     assert.equal(readFileSync(lateSqlMarker,"utf8"),"updated tracked migration with v3 staged");
-    assert.equal(lateMixed.code,1,lateMixed.out+lateMixed.err);
+    assert.equal(lateMixed.code,1,lateSqlDiagnostic);
     assert.match(lateMixed.err,/index rebuilt but evidence was not recorded/u);
     assert.equal(JSON.parse(lateMixed.out).indexRebuilt,true);
     assert.equal(JSON.parse(lateMixed.out).evidenceRecorded,false);
