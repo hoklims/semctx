@@ -338,7 +338,11 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
         };
         if remove {
             #[cfg(all(unix, feature = "native-only"))]
-            if remove_preview {
+            if remove_preview
+                || parsed
+                    .flags()
+                    .contains(&("json", semctx_cli_args::FlagValue::Present))
+            {
                 return first_record::remove(&_anchor, &root, cwd.as_ref(), records, &_raw, index);
             }
             return None;

@@ -99,12 +99,12 @@ try {
   const locked = fixture("protected lock");
   const lock = join(locked, store + ".lock");
   writeFileSync(lock, '{"schemaVersion":1,"pid":999999,"startedAt":"2026-04-04T07:15:00.123Z"}\n');
-  const compareRefusal = (root: string, args: string[], diagnostic: string, previewFlag = preview) => {
+  const compareRefusal = (root: string, args: string[], diagnostic: string, previewFlag: string | null = preview) => {
     const before = snapshot(root);
     const expected = run(reference, root, args);
     assert.equal(expected.code, 1, expected.err);
     assert(expected.err.includes(diagnostic), expected.err);
-    assert.deepEqual(run([native], root, [...args, previewFlag]), expected);
+    assert.deepEqual(run([native], root, previewFlag === null ? args : [...args, previewFlag]), expected);
     assert.deepEqual(snapshot(root), before);
   };
   const nextReport = JSON.stringify({
@@ -220,9 +220,11 @@ try {
   compareRefusal(updateNativeRoot, updateCases[0]!.args, "feedback store is malformed", updatePreview);
   const remove = (id: string) => ["feedback", "remove", id, "--json"];
   const middle = remove(ordered[1].recordId);
-  refused(nativeRoot, middle);
+  refused(noncanonical, remove(firstRecord.recordId));
+  refused(hardlinked, remove(firstRecord.recordId));
   writeFileSync(join(nativeRoot, store + ".lock"), '{"schemaVersion":1,"pid":999999,"startedAt":"2026-04-04T07:15:00.123Z"}\n');
-  compareRefusal(nativeRoot, middle, "feedback writer lock exists", removePreview);
+  compareRefusal(nativeRoot, middle, "feedback writer lock exists", null);
+  compareRefusal(nativeRoot, remove("absent"), "feedback record was not found", null);
   rmSync(join(nativeRoot, store + ".lock"));
   const unaffected = snapshot(nativeRoot).filter(([name]) => name !== store);
   const retained = [...ordered];
@@ -232,7 +234,8 @@ try {
     for (const root of [nativeRoot, bunRoot]) chmodSync(join(root, store), 0o600);
     const referenceResult = run(reference, bunRoot, args);
     assert.deepEqual(referenceResult, { code: 0, out: JSON.stringify({ removed: target.recordId }, null, 2) + "\n", err: "" });
-    assert.deepEqual(run([native], nativeRoot, [...args, removePreview]), referenceResult);
+    const nativeArgs = index === 1 ? args : [...args, removePreview];
+    assert.deepEqual(run([native], nativeRoot, nativeArgs), referenceResult);
     assert.deepEqual(readFileSync(join(nativeRoot, store)), readFileSync(join(bunRoot, store)));
     assert.deepEqual(JSON.parse(readFileSync(join(nativeRoot, store), "utf8")).records, retained);
     for (const root of [nativeRoot, bunRoot]) {
@@ -240,11 +243,11 @@ try {
       assert.deepEqual(snapshot(root).filter(([name]) => name !== store), unaffected);
     }
   }
-  compareRefusal(nativeRoot, middle, "feedback record was not found", removePreview);
+  compareRefusal(nativeRoot, middle, "feedback record was not found", null);
   const missingStore = fixture("remove missing store");
-  compareRefusal(missingStore, middle, "feedback record was not found", removePreview);
+  compareRefusal(missingStore, middle, "feedback record was not found", null);
   writeFileSync(join(missingStore, store), "{");
-  compareRefusal(missingStore, middle, "feedback store is malformed", removePreview);
+  compareRefusal(missingStore, middle, "feedback store is malformed", null);
   assert.deepEqual(snapshot(profile), []);
   console.log("feedback record, append, update and remove: Bun and native output, registry, permissions and refusals under empty PATH");
 } finally {
