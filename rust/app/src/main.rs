@@ -1,3 +1,7 @@
+#[cfg(feature = "native-only")]
+const NATIVE_PREVIEW_SCOPE_REFUSAL: &str =
+    "semctx: command or repository outside native preview scope";
+
 #[cfg(all(not(any(unix, windows)), feature = "python-index-preview"))]
 compile_error!("PYTHON_INDEX_PREVIEW_UNSUPPORTED_PLATFORM: requires anchored SQLite publication");
 
@@ -211,7 +215,9 @@ fn main() {
         )
     ))]
     if let Some((report, warning, exit_code)) = index_typescript_status::run(&args) {
-        println!("{report}");
+        if !report.is_empty() {
+            println!("{report}");
+        }
         if let Some(warning) = warning {
             eprintln!("{warning}");
         }
@@ -468,7 +474,7 @@ fn main() {
 
     #[cfg(feature = "native-only")]
     {
-        eprintln!("semctx: command or repository outside native preview scope");
+        eprintln!("{NATIVE_PREVIEW_SCOPE_REFUSAL}");
         process::exit(2);
     }
     #[cfg(not(feature = "native-only"))]

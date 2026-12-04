@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { Database } from "bun:sqlite";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import defaults from "../../../packages/core/src/config-defaults-v1.json";
@@ -42,9 +42,9 @@ function gitOutput(...args: string[]) {
   return result.out.trim();
 }
 
-function inventory() {
+function inventory(includeWorkspace = false) {
   return readdirSync(repository, { recursive: true }).map(String).sort()
-    .filter(path => path !== ".semctx" && !path.startsWith(".semctx/"))
+    .filter(path => includeWorkspace || (path !== ".semctx" && !path.startsWith(".semctx/")))
     .map(path => {
       const file = join(repository, path);
       const stat = lstatSync(file, { bigint: true });
@@ -62,24 +62,29 @@ function snapshot() {
 
 const shellQuote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
 
-function withStageActor(stage: string, operation: string) {
+function withGitActor(command: string[], script: (marker: string) => string) {
   const marker = join(temporary, "actor-observed");
   rmSync(gitEntry);
   writeFileSync(gitEntry, `#!/bin/sh
-for stage in ${stage}; do
-  if test -f "$stage" && ! test -f ${shellQuote(marker)}; then
-    ${operation} || exit 78
-    printf %s mutated > ${shellQuote(marker)}
-  fi
-done
+${script(shellQuote(marker))}
 exec ${shellQuote(git)} "$@"
 `, { mode: 0o755 });
-  const result = run([native, ...args]);
+  const result = run([native, ...command]);
   rmSync(gitEntry);
   symlinkSync(git, gitEntry);
   assert.equal(readFileSync(marker, "utf8"), "mutated");
   rmSync(marker);
   return result;
+}
+
+function withStageActor(stage: string, operation: string) {
+  return withGitActor(args, marker => `
+for stage in ${stage}; do
+  if test -f "$stage" && ! test -f ${marker}; then
+    ${operation} || exit 78
+    printf %s mutated > ${marker}
+  fi
+done`);
 }
 
 try {
@@ -100,7 +105,7 @@ try {
     languages: { typescript: "on", python: "on", markdown: "off", sql: "off" },
   }));
 
-  const before = inventory();
+  let before = inventory();
   const nativeResult = run([native, ...args]);
   assert.equal(nativeResult.code, 0, nativeResult.err);
   const output = JSON.parse(nativeResult.out);
@@ -114,6 +119,78 @@ try {
   assert.equal(actual.claims?.length, 1);
   assert.deepEqual(readdirSync(workspace).sort(), ["config.json", "semctx.db", "verification-state.json"]);
   assert.deepEqual(inventory(), before);
+
+  const statusArgs = ["status", "--json"];
+  const statusBefore = inventory(true);
+  const bunStatus = run([process.execPath, join(base, "apps/cli/src/index.ts"), ...statusArgs]);
+  assert.equal(bunStatus.code, 0, bunStatus.err);
+  assert.equal(JSON.parse(bunStatus.out)?.verdict, "FRESH");
+  assert.deepEqual(inventory(true), statusBefore);
+  assert.deepEqual(run([native, ...statusArgs]), bunStatus);
+  assert.deepEqual(inventory(true), statusBefore);
+
+  utimesSync(python, 978307200, 978307200);
+  const gitIndex = join(repository, ".git/index");
+  const staleIndex = readFileSync(gitIndex);
+  const disposableIndex = join(temporary, "disposable-git-index");
+  copyFileSync(gitIndex, disposableIndex);
+  const refreshed = run([git, "status", "--porcelain"], repository, {
+    GIT_OPTIONAL_LOCKS: "1", GIT_INDEX_FILE: disposableIndex,
+  });
+  assert.deepEqual(refreshed, {code:0,out:"",err:""});
+  assert.notDeepEqual(readFileSync(disposableIndex), staleIndex);
+  const staleStatBefore = inventory(true);
+  assert.deepEqual(run([native, ...statusArgs], repository, {GIT_OPTIONAL_LOCKS:"1"}), bunStatus);
+  assert.deepEqual(inventory(true), staleStatBefore);
+  assert.deepEqual(readFileSync(gitIndex), staleIndex);
+
+  const statusRefusal = {code:2,out:"",err:"semctx: command or repository outside native preview scope\n"};
+  rmSync(state);
+  const missingCheckpoint = inventory(true);
+  assert.deepEqual(run([native, ...statusArgs]), statusRefusal);
+  assert.deepEqual(inventory(true), missingCheckpoint);
+  writeFileSync(state, actualState);
+
+  const swap = join(temporary, "status-same-bytes");
+  const firstDiff = join(temporary, "status-first-diff-observed");
+  const statusActor = (operation: string) => {
+    const result = withGitActor(statusArgs, marker => `
+case " $* " in
+  *" diff --binary --full-index "*)
+    ${shellQuote(git)} "$@" || exit $?
+    if test -f ${shellQuote(firstDiff)} && ! test -f ${marker}; then
+      ${operation} || exit 78
+      printf %s mutated > ${marker}
+    fi
+    printf %s observed > ${shellQuote(firstDiff)}
+    exit 0
+    ;;
+esac`);
+    rmSync(firstDiff);
+    return result;
+  };
+  for (const target of [python, database, state]) {
+    const bytes = readFileSync(target);
+    const snapshot = inventory(true);
+    assert.deepEqual(statusActor(`/bin/cp ${shellQuote(target)} ${shellQuote(swap)} && /bin/mv ${shellQuote(swap)} ${shellQuote(target)}`), statusRefusal);
+    assert.deepEqual(readFileSync(target), bytes);
+    const parent = target.slice(0, target.lastIndexOf("/"));
+    const unaffected = (rows: ReturnType<typeof inventory>) => rows.filter(([path]) => {
+      const file = join(repository, String(path));
+      return file !== target && file !== parent;
+    });
+    assert.deepEqual(unaffected(inventory(true)), unaffected(snapshot));
+  }
+  const wal = database + "-wal";
+  const beforeJournal = inventory(true);
+  assert.deepEqual(statusActor(`printf %s actor > ${shellQuote(wal)}`), statusRefusal);
+  assert.equal(readFileSync(wal, "utf8"), "actor");
+  const withoutSidecar = (rows: ReturnType<typeof inventory>) =>
+    rows.filter(([name]) => name !== ".semctx" && !String(name).endsWith("semctx.db-wal"));
+  assert.deepEqual(withoutSidecar(inventory(true)), withoutSidecar(beforeJournal));
+  rmSync(wal);
+  gitOutput("update-index", "--refresh");
+  before = inventory();
 
   const repeatedDatabase = readFileSync(database);
   const repeated = run([native, ...args]);
@@ -217,7 +294,7 @@ if (changes !== 1) process.exit(1);
   assert.equal(partiallyAnalyzed.out, "");
   assert.deepEqual(readdirSync(workspace).sort(), ["config.json"]);
   assert.deepEqual(inventory(), malformed);
-  console.log("First native TypeScript and Python v2 record matches Bun with staged SQLite and v3 refusals");
+  console.log("First native TypeScript and Python v2 record and current status match Bun with publication and read refusals");
 } finally {
   rmSync(temporary, { recursive: true, force: true });
 }

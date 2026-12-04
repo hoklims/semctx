@@ -35,6 +35,9 @@ use super::index_read::{
 
 type Failure = Box<dyn std::error::Error>;
 
+#[cfg(all(unix, feature = "typescript-python-ordinary-first-record-preview"))]
+mod mixed_python;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ReadProfile {
     Explicit,
@@ -107,6 +110,24 @@ pub(crate) fn run(args: &[OsString]) -> Option<(String, Option<String>, i32)> {
     } else {
         "."
     };
+    #[cfg(all(unix, feature = "typescript-python-ordinary-first-record-preview"))]
+    if profile == ReadProfile::Ordinary
+        && *command == "status"
+        && parsed
+            .flags()
+            .iter()
+            .any(|(name, value)| *name == "json" && *value == semctx_cli_args::FlagValue::Present)
+        && let Some(candidate) = mixed_python::Candidate::open(Path::new(root))
+    {
+        return Some(match candidate.status() {
+            Ok(output) => (output, None, 0),
+            Err(_) => (
+                String::new(),
+                Some(crate::NATIVE_PREVIEW_SCOPE_REFUSAL.to_owned()),
+                2,
+            ),
+        });
+    }
     #[cfg(not(windows))]
     let root = canonical_repository_path(Path::new(root)).ok()?;
     #[cfg(windows)]

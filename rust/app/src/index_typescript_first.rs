@@ -970,7 +970,9 @@ fn record(
     unix,
     all(windows, feature = "legacy-typescript-windows-verify-preview")
 ))]
-fn record_metadata(snapshot: &IndexSnapshot) -> std::collections::BTreeMap<String, String> {
+pub(super) fn record_metadata(
+    snapshot: &IndexSnapshot,
+) -> std::collections::BTreeMap<String, String> {
     let mut metadata = snapshot.metadata.clone();
     metadata.extend([
         ("schema_version".to_owned(), SCHEMA_VERSION.to_owned()),
@@ -1110,7 +1112,7 @@ enum ClaimsAdmission {
     WindowsOrdinaryFirstRecord,
 }
 
-struct PublicationObservation<'a> {
+pub(super) struct PublicationObservation<'a> {
     facts: &'a Value,
     claims: ClaimsAdmission,
 }
@@ -1124,7 +1126,7 @@ impl<'a> From<&'a Value> for PublicationObservation<'a> {
     }
 }
 
-fn prepare<'a>(
+pub(super) fn prepare<'a>(
     root: &Path,
     observation: impl Into<PublicationObservation<'a>>,
     at: &str,
