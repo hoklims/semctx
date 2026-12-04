@@ -900,6 +900,23 @@ jobs:
           bun scripts/check-installed-product-preview.ts "$preview" "$consumer" "$RUNNER_TEMP/semctx-product-public-ts" | tee "$consumer/product-check.log"
           tail -n 1 "$consumer/product-check.log" > "$consumer/product.json"
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          packages=("$consumer"/semctx-native-preview-*.tgz)
+          [[ ${#packages[@]} == 1 && -f "${packages[0]}" && ! -L "${packages[0]}" ]]
+          test "$(wc -c < "${packages[0]}")" -le 67108864
+          for member in package-lock.json product.json; do
+            test -f "$consumer/$member" && test ! -L "$consumer/$member"
+            test "$(wc -c < "$consumer/$member")" -le 65536
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: native-product-input-${{ github.run_attempt }}-darwin-${{ matrix.arch }}
+          path: |
+            ${{ runner.temp }}/semctx-product-consumer/semctx-native-preview-*.tgz
+            ${{ runner.temp }}/semctx-product-consumer/package-lock.json
+            ${{ runner.temp }}/semctx-product-consumer/product.json
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
 
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
         if: matrix.arch == 'arm64'
@@ -1109,9 +1126,18 @@ jobs:
           bun scripts/prepare-preview-consumer.ts native "$preview" "$consumer"
           (cd "$consumer" && npm ci --offline --ignore-scripts --no-audit --no-fund)
           bun scripts/check-installed-product-preview.ts "$preview" "$consumer" "$fixture" | tee /proof/product-check.log
-          tail -n 1 /proof/product-check.log > /proof/receipts/product.json
+          tail -n 1 /proof/product-check.log > "$consumer/product.json"
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          packages=("$consumer"/semctx-native-preview-*.tgz)
+          [[ ${#packages[@]} == 1 && -f "${packages[0]}" && ! -L "${packages[0]}" ]]
+          test "$(wc -c < "${packages[0]}")" -le 67108864
+          for member in package-lock.json product.json; do
+            test -f "$consumer/$member" && test ! -L "$consumer/$member"
+            test "$(wc -c < "$consumer/$member")" -le 65536
+          done
           REPLAY
+          cp "$state/product-consumer/product.json" "$state/receipts/product.json"
+          printf 'consumer=%s\n' "$state/product-consumer" >> "$GITHUB_OUTPUT"
           {
             cat "$state/elf-machine.txt"
             printf 'runnerArch=%s\nociImage=%s\nociPlatform=%s\ncmakeImage=%s\n' "$PRODUCT_RUNNER_ARCH" "$image" "$PRODUCT_PLATFORM" "$PRODUCT_CMAKE_IMAGE"
@@ -1124,6 +1150,16 @@ jobs:
           path: ${{ steps.bookworm.outputs.receipts }}
           if-no-files-found: error
           retention-days: 7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: native-product-input-${{ github.run_attempt }}-linux-${{ matrix.node-arch }}
+          path: |
+            ${{ steps.bookworm.outputs.consumer }}/semctx-native-preview-*.tgz
+            ${{ steps.bookworm.outputs.consumer }}/package-lock.json
+            ${{ steps.bookworm.outputs.consumer }}/product.json
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
 
   native-product-preview-windows-x64:
     name: Optional installed native product preview (Windows x64)
@@ -1188,8 +1224,81 @@ jobs:
           bun scripts/prepare-preview-consumer.ts native "$(cygpath -aw "$preview")" "$(cygpath -aw "$consumer")"
           (cd "$consumer" && npm ci --offline --ignore-scripts --no-audit --no-fund)
           bun scripts/check-installed-product-preview.ts "$(cygpath -aw "$preview")" "$(cygpath -aw "$consumer")" \
-            "$(cygpath -aw "$RUNNER_TEMP/semctx-product-public-ts")" "$(cygpath -aw "$target/x86_64-pc-windows-msvc/debug/semctx.exe")"
+            "$(cygpath -aw "$RUNNER_TEMP/semctx-product-public-ts")" "$(cygpath -aw "$target/x86_64-pc-windows-msvc/debug/semctx.exe")" | tee "$consumer/product-check.log"
+          tail -n 1 "$consumer/product-check.log" > "$consumer/product.json"
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          packages=("$consumer"/semctx-native-preview-*.tgz)
+          [[ ${#packages[@]} == 1 && -f "${packages[0]}" && ! -L "${packages[0]}" ]]
+          test "$(wc -c < "${packages[0]}")" -le 67108864
+          for member in package-lock.json product.json; do
+            test -f "$consumer/$member" && test ! -L "$consumer/$member"
+            test "$(wc -c < "$consumer/$member")" -le 65536
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: native-product-input-${{ github.run_attempt }}-win32-x64
+          path: |
+            ${{ runner.temp }}/semctx-product-consumer/semctx-native-preview-*.tgz
+            ${{ runner.temp }}/semctx-product-consumer/package-lock.json
+            ${{ runner.temp }}/semctx-product-consumer/product.json
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+  native-product-preview-monotar:
+    name: Optional private product package from five installed archives
+    if: github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'native-product-preview-smoke')
+    needs: [native-product-preview, native-product-preview-linux, native-product-preview-windows-x64]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.EXPECTED_HEAD }}
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: 1.4.3
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: "22.12.0"
+          architecture: x64
+          package-manager-cache: false
+      - run: bun install --frozen-lockfile --ignore-scripts
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: native-product-input-${{ github.run_attempt }}-*
+          path: ${{ runner.temp }}/semctx-product-inputs/
+      - name: Assemble and verify the private product tarball
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(bun --version)" = 1.4.3
+          test "$(node --version)" = v22.12.0
+          test "$(npm --version)" = 10.9.0
+          inputs="$RUNNER_TEMP/semctx-product-inputs"
+          assembled="$RUNNER_TEMP/semctx-product-monotar"
+          for platform in darwin-arm64 darwin-x64 linux-arm64 linux-x64 win32-x64; do
+            mv "$inputs/native-product-input-$GITHUB_RUN_ATTEMPT-$platform" "$inputs/$platform"
+          done
+          bun scripts/build-embedded-native-cli-preview.ts --product-rehearsal "$inputs" "$GITHUB_WORKSPACE" "$EXPECTED_HEAD" "$assembled"
+          packages=("$assembled"/semctx-*.tgz)
+          [[ ${#packages[@]} == 1 && -f "${packages[0]}" ]]
+          test "$(wc -c < "${packages[0]}")" -le 335544320
+          test "$(wc -c < "$assembled/product-receipt.json")" -le 65536
+          digest=$(node -p 'require(process.argv[1]).archiveSha256' "$assembled/product-receipt.json")
+          [[ "$digest" =~ ^[a-f0-9]{64}$ ]]
+          printf '%s  %s\n' "$digest" "${packages[0]}" | sha256sum --check
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: native-product-monotar-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/semctx-product-monotar/
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
 
   native-windows-observers:
     if: github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'native-preview-smoke')
