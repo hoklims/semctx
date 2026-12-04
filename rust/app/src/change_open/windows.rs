@@ -23,6 +23,7 @@ pub(crate) use agent::valid_agent_shape;
 const POLICY: &[u8] =
     b".semctx/*\n!.semctx/semantic/\n!.semctx/semantic/**\n!.semctx/config.json\n";
 
+#[cfg_attr(test, derive(Debug))]
 pub(crate) enum PreflightError {
     Unsupported,
     Named { message: String, details: Value },
@@ -332,6 +333,14 @@ mod tests {
         let working = workspace.join("working");
         fs::create_dir_all(&changes).unwrap();
         fs::create_dir_all(&working).unwrap();
+        let scaffold: std::collections::BTreeMap<String, String> = serde_json::from_slice(
+            include_bytes!("../../../../packages/semantic-engine/src/scaffold-files.json"),
+        )
+        .unwrap();
+        for (name, source) in scaffold {
+            fs::write(workspace.join("semantic").join(name), source).unwrap();
+        }
+        semctx_index_publication::observe_empty_model(root).expect("canonical empty scaffold");
         fs::write(root.join(".gitignore"), POLICY).unwrap();
         fs::write(
             workspace.join("config.json"),
@@ -358,6 +367,7 @@ mod tests {
             "-f",
             ".gitignore",
             ".semctx/config.json",
+            ".semctx/semantic",
             "fixture.sql",
         ]);
         git(&[
@@ -392,7 +402,8 @@ mod tests {
             Err(io::Error::from(io::ErrorKind::Interrupted))
         });
         assert!(
-            matches!(refused, Err(PreflightError::Publication(error)) if error.kind() == io::ErrorKind::Interrupted)
+            matches!(&refused, Err(PreflightError::Publication(error)) if error.kind() == io::ErrorKind::Interrupted),
+            "expected the cutoff refusal after staging, got {refused:?}"
         );
         assert_eq!(count.get(), 1);
         assert_eq!(fs::read_dir(&changes).unwrap().count(), 0);
@@ -406,8 +417,7 @@ mod tests {
             late_cancelled.set(true);
             Ok(())
         })
-        .ok()
-        .unwrap();
+        .expect("complete pointer publication after the first rename");
         assert!(late_cancelled.get());
         assert_eq!(opened["provenance"], "agent");
         assert_eq!(count.get(), 2);

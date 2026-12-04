@@ -1114,16 +1114,18 @@ impl FeedbackExport {
 #[test]
 fn feedback_export_holds_the_journal_and_output_ancestors() {
     let scratch = tempfile::tempdir().unwrap();
-    let root = scratch.path().join("repo");
+    let fixture = semctx_index_publication::canonical_repository_path(scratch.path()).unwrap();
+    let root = fixture.join("repo");
     let store = root.join(".semctx").join("feedback");
-    let ancestor = scratch.path().join("external");
+    let ancestor = fixture.join("external");
     let directory = ancestor.join("reports");
     let output = directory.join("report.json");
     std::fs::create_dir_all(&store).unwrap();
     std::fs::create_dir_all(&directory).unwrap();
     let records = store.join("records.json");
     std::fs::write(&records, b"journal").unwrap();
-    let captured = FeedbackExport::open(&root, &output).unwrap();
+    let captured = FeedbackExport::open(&root, &output)
+        .unwrap_or_else(|error| panic!("fixture {fixture:?}: {error:?}"));
     let moved = root.join("moved");
     assert!(std::fs::rename(&ancestor, &moved).is_err());
     assert!(directory.is_dir());
@@ -1150,9 +1152,10 @@ fn feedback_export_removes_only_the_created_output_on_write_failure() {
     use std::io::{self, Write};
 
     let scratch = tempfile::tempdir().unwrap();
-    let root = scratch.path().join("repo");
+    let fixture = semctx_index_publication::canonical_repository_path(scratch.path()).unwrap();
+    let root = fixture.join("repo");
     let store = root.join(".semctx").join("feedback");
-    let external = scratch.path().join("external");
+    let external = fixture.join("external");
     let output = external.join("report.json");
     std::fs::create_dir_all(&store).unwrap();
     std::fs::create_dir(&external).unwrap();
@@ -1160,7 +1163,8 @@ fn feedback_export_removes_only_the_created_output_on_write_failure() {
     let neighbor = external.join("neighbor.json");
     std::fs::write(&neighbor, b"neighbor").unwrap();
 
-    let captured = FeedbackExport::open(&root, &output).unwrap();
+    let captured = FeedbackExport::open(&root, &output)
+        .unwrap_or_else(|error| panic!("fixture {fixture:?}: {error:?}"));
     captured.revalidate(&root, &output).unwrap();
     let error = captured
         .publish_with(|file| {
