@@ -819,15 +819,33 @@ jobs:
             cargo test --locked --offline --manifest-path rust/rust-extract/sealed-reader/Cargo.toml --features sealed-first-index --lib refuses_same_inode_mutation_after_staged_evidence_readback
 
   native-product-preview:
-    name: Optional installed native product preview (macOS ARM64)
+    name: Optional installed native product preview (macOS ${{ matrix.runner-arch }})
     if: github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'native-product-preview-smoke')
-    runs-on: macos-15
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            runner-arch: ARM64
+            machine: arm64
+            arch: arm64
+            target: aarch64-apple-darwin
+          - runner: macos-15-intel
+            runner-arch: X64
+            machine: x86_64
+            arch: x64
+            target: x86_64-apple-darwin
     timeout-minutes: 90
     defaults:
       run:
         shell: bash
     env:
       EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+      EXPECTED_RUNNER_ARCH: ${{ matrix.runner-arch }}
+      EXPECTED_MACHINE: ${{ matrix.machine }}
+      EXPECTED_ARCH: ${{ matrix.arch }}
+      EXPECTED_RUST_TARGET: ${{ matrix.target }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -840,21 +858,22 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "22.12.0"
-          architecture: arm64
+          architecture: ${{ matrix.arch }}
           package-manager-cache: false
       - name: Provision pinned build inputs and public TypeScript checkout
         run: |
-          test "$RUNNER_OS/$RUNNER_ARCH" = macOS/ARM64
-          test "$(uname -m)" = arm64
+          test "$RUNNER_OS/$RUNNER_ARCH" = "macOS/$EXPECTED_RUNNER_ARCH"
+          test "$(uname -m)" = "$EXPECTED_MACHINE"
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test "$(bun --version)" = 1.4.3
           test "$(node --version)" = v22.12.0
-          test "$(node -p 'process.platform + "-" + process.arch')" = darwin-arm64
+          test "$(bun -e 'console.log(process.platform + "-" + process.arch)')" = "darwin-$EXPECTED_ARCH"
+          test "$(node -p 'process.platform + "-" + process.arch')" = "darwin-$EXPECTED_ARCH"
           test "$(npm --version)" = 10.9.0
           rustup toolchain install 1.95.0 --profile minimal
-          rustc +1.95.0 -vV | grep -Fx 'host: aarch64-apple-darwin'
+          rustc +1.95.0 -vV | grep -Fx "host: $EXPECTED_RUST_TARGET"
           bun install --frozen-lockfile
-          cargo +1.95.0 fetch --locked --target aarch64-apple-darwin --manifest-path rust/app/Cargo.toml
+          cargo +1.95.0 fetch --locked --target "$EXPECTED_RUST_TARGET" --manifest-path rust/app/Cargo.toml
           fixture="$RUNNER_TEMP/semctx-product-public-ts"
           head=03eb2100fc59b8f6e57c7e8f205a19a0634a3708
           tree=0d6294653ea793f5d1e047f56ed0e62ded0e80a5
@@ -871,6 +890,7 @@ jobs:
           preview="$RUNNER_TEMP/semctx-product-package"
           consumer="$RUNNER_TEMP/semctx-product-consumer"
           bun scripts/build-native-preview-package.ts "$preview" --product-preview
+          test "$(lipo -archs "$preview/semctx")" = "$EXPECTED_MACHINE"
           mkdir "$consumer"
           npm pack --offline --ignore-scripts --json --pack-destination "$consumer" "$preview" > "$consumer/npm-pack.json"
           bun scripts/prepare-preview-consumer.ts native "$preview" "$consumer"

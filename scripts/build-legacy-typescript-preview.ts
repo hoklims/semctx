@@ -76,12 +76,13 @@ const feature = windowsOrdinary ? "legacy-typescript-windows-ordinary-first-reco
 const manifest = join(app ? join(root, "rust/app") : join(root, "rust/legacy-typescript-preview"), "Cargo.toml");
 const packageName = ordinaryRecordApp ? "semctx-private-legacy-typescript-record"
   : statusApp ? "semctx-private-legacy-typescript-status" : "semctx-private-legacy-typescript-observer";
+const macosX64 = process.platform === "darwin" && process.arch === "x64";
 const linuxArm64 = process.platform === "linux" && process.arch === "arm64";
 const windowsX64 = process.platform === "win32" && process.arch === "x64";
 const target = windowsOrdinary && windowsX64 ? "x86_64-pc-windows-msvc" : unixTarget;
 const executableName = windowsOrdinary ? binary + ".exe" : binary;
-if (Bun.version !== "1.4.3" || (windowsOrdinary && !windowsX64) || (target === undefined && !(inputsOnly && (windowsX64 || linuxArm64)))) {
-  throw new Error("expected Bun 1.4.3 on macOS ARM64, Linux x64, or Linux ARM64 or Windows x64 for input preparation");
+if (Bun.version !== "1.4.3" || (windowsOrdinary && !windowsX64) || (target === undefined && !(inputsOnly && (macosX64 || windowsX64 || linuxArm64)))) {
+  throw new Error("expected Bun 1.4.3 on macOS ARM64 or Linux x64, with input preparation also supported on macOS x64, Linux ARM64 and Windows x64");
 }
 const reference = realpathSync(requestedReference);
 const output = resolve(requestedOutput);

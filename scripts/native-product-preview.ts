@@ -8,6 +8,7 @@ export const productReceiptName = "semctx-product-preview.json";
 const productRust = "1.95.0";
 const productTargets = {
   "darwin-arm64": "aarch64-apple-darwin",
+  "darwin-x64": "x86_64-apple-darwin",
   "linux-arm64": "aarch64-unknown-linux-gnu",
   "win32-x64": "x86_64-pc-windows-msvc",
 } as const;
@@ -17,8 +18,11 @@ export function productPreviewPlatform() {
     if (process.platform === "darwin") return "darwin-arm64";
     if (process.platform === "linux") return "linux-arm64";
   }
-  if (process.platform === "win32" && process.arch === "x64") return "win32-x64";
-  throw new Error("product preview requires native macOS ARM64, Debian 12 ARM64, or Windows x64");
+  if (process.arch === "x64") {
+    if (process.platform === "darwin") return "darwin-x64";
+    if (process.platform === "win32") return "win32-x64";
+  }
+  throw new Error("product preview requires native macOS ARM64 or x64, Debian 12 ARM64, or Windows x64");
 }
 export const authorizationPreviewFeatures = [
   "mcp-verify-authorization-proof",
@@ -60,7 +64,10 @@ export const productReceiptSchema = z.object({
   head: z.string().regex(/^[a-f0-9]{40}$/u),
   cargoLockSha256: sha256,
   artifactSha256: sha256,
-  target: z.enum([productTargets["darwin-arm64"], productTargets["linux-arm64"], productTargets["win32-x64"]]),
+  target: z.enum([
+    productTargets["darwin-arm64"], productTargets["darwin-x64"],
+    productTargets["linux-arm64"], productTargets["win32-x64"],
+  ]),
   rustVersion: z.string().regex(/^release: 1\.95\.0$/mu),
   features: z.string(),
 }).refine(({ target, rustVersion, features }) =>
