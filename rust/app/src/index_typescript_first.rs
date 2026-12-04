@@ -514,6 +514,12 @@ fn publish(
     };
     #[cfg(windows)]
     let request = Request::PublicationAt(&at);
+    #[cfg(all(
+        windows,
+        target_arch = "x86_64",
+        feature = "legacy-typescript-windows-ordinary-first-record-preview"
+    ))]
+    let request = retained.map_or(request, |_| Request::WindowsOrdinaryFirstRecordAt(&at));
     let observed = observe_rows(root, request)?;
     #[cfg(unix)]
     let guarded_profile = if publication == UnixPublication::SingleMigration {
@@ -536,8 +542,22 @@ fn publish(
             );
         }
     }
+    let publication = PublicationObservation::from(&observed.0);
+    #[cfg(all(
+        windows,
+        target_arch = "x86_64",
+        feature = "legacy-typescript-windows-ordinary-first-record-preview"
+    ))]
+    let publication = if retained.is_some() {
+        PublicationObservation {
+            claims: ClaimsAdmission::WindowsOrdinaryFirstRecord,
+            ..publication
+        }
+    } else {
+        publication
+    };
     let version = tool_version().ok_or("missing tool version")?;
-    let prepared = prepare(root, &observed.0, &at, &version, head, &before.1, &[])?;
+    let prepared = prepare(root, publication, &at, &version, head, &before.1, &[])?;
     let report = super::index_record::index_payload(&prepared, json!(1))?;
     let mut rows = prepared.rows.clone();
     rows["metadata"] = serde_json::to_value(&prepared.metadata)?;
@@ -643,6 +663,12 @@ fn publish_first(
             .map_or(Request::PublicationAt(at), |profile| profile.request(at));
         #[cfg(windows)]
         let request = Request::PublicationAt(at);
+        #[cfg(all(
+            windows,
+            target_arch = "x86_64",
+            feature = "legacy-typescript-windows-ordinary-first-record-preview"
+        ))]
+        let request = retained.map_or(request, |_| Request::WindowsOrdinaryFirstRecordAt(at));
         if capture_clean_git(root)? != *before || observe_rows(root, request)? != *observed {
             return Err("TypeScript analysis inputs changed before first publication".into());
         }
@@ -1074,28 +1100,60 @@ pub(super) fn verify_migration_profile(
     )
 }
 
-fn prepare(
+enum ClaimsAdmission {
+    Legacy,
+    #[cfg(all(
+        windows,
+        target_arch = "x86_64",
+        feature = "legacy-typescript-windows-ordinary-first-record-preview"
+    ))]
+    WindowsOrdinaryFirstRecord,
+}
+
+struct PublicationObservation<'a> {
+    facts: &'a Value,
+    claims: ClaimsAdmission,
+}
+
+impl<'a> From<&'a Value> for PublicationObservation<'a> {
+    fn from(facts: &'a Value) -> Self {
+        Self {
+            facts,
+            claims: ClaimsAdmission::Legacy,
+        }
+    }
+}
+
+fn prepare<'a>(
     root: &Path,
-    observed: &Value,
+    observation: impl Into<PublicationObservation<'a>>,
     at: &str,
     version: &str,
     head: &str,
     git_status: &[u8],
     tracked_patch: &[u8],
 ) -> Result<PreparedIndex, Box<dyn Error>> {
+    let PublicationObservation {
+        facts: observed,
+        claims,
+    } = observation.into();
     let captured = &observed["snapshot"];
     let rows = &observed["rows"];
     let references = &observed["references"]["references"];
     let claimless = rows["claims"] == json!([]);
-    let claims_admitted = if cfg!(unix) {
-        (claimless && observed["claimVerdict"] == "claimless")
-            || (!claimless
-                && matches!(
-                    observed["claimVerdict"].as_str(),
-                    Some("direct-types" | ROOT_ADR_CLAIMS)
-                ))
-    } else {
-        claimless
+    let verdict = observed["claimVerdict"].as_str();
+    let claims_admitted = match claims {
+        ClaimsAdmission::Legacy if cfg!(unix) => {
+            (claimless && verdict == Some("claimless"))
+                || (!claimless && matches!(verdict, Some("direct-types" | ROOT_ADR_CLAIMS)))
+        }
+        ClaimsAdmission::Legacy => claimless,
+        #[cfg(all(
+            windows,
+            target_arch = "x86_64",
+            feature = "legacy-typescript-windows-ordinary-first-record-preview"
+        ))]
+        ClaimsAdmission::WindowsOrdinaryFirstRecord => claimless || verdict == Some("direct-types"),
     };
     if !claims_admitted
         || references != &json!([])

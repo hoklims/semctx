@@ -13,8 +13,10 @@ use semctx_index_snapshot::{
     IndexHealthSnapshot, ReadinessError, decode_index_facts,
     read_checkpointed_index_health_snapshot,
 };
+#[cfg(unix)]
+use semctx_legacy_ts_observe::observation::verified_config;
 use semctx_legacy_ts_observe::observation::{
-    Request, observe, source_digest, verified_config, verified_config_source,
+    Request, observe, source_digest, verified_config_source,
 };
 use semctx_verification_state_native::capture_clean_git_state;
 use serde_json::{Value, json};

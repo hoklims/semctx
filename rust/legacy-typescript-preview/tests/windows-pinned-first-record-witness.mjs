@@ -225,6 +225,86 @@ try {
   assert.match(retry.err, /LEGACY_TYPESCRIPT_INDEX_PREVIEW_REFUSED/u);
   assert.deepEqual(inventory(), published);
   console.log(`${windows ? "Windows x64" : "macOS ARM64 companion"}: public pinned hello-world.ts first Rust --record agrees with Bun on report, seven SQLite tables, ten metadata values and v3; FRESH reader and repeated record refusal preserve bytes`);
+  if (ordinary) {
+    rmSync(database);
+    rmSync(state);
+    const ordinaryArgs = ["index", "--record", "--json"];
+    const sourcePath = join(fixture, source);
+    const direct = "export type Scope =\n  | 1\n  | -1;\nexport type Generic<T> = { value: T };\n";
+    const commitSource = (text, message) => {
+      writeFileSync(sourcePath, text);
+      invokeGit(fixture, "add", "--", source);
+      invokeGit(fixture, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-qm", message);
+    };
+    const refusal = (executable, args, code, diagnostic) => {
+      const before = inventory();
+      const refused = run([executable, ...args]);
+      assert.equal(refused.code, code, refused.err);
+      assert.equal(refused.out, "");
+      assert.match(refused.err, diagnostic);
+      assert.deepEqual(inventory(), before);
+    };
+
+    commitSource(direct + "export interface Other { value: number }\n", "Mix direct and other type claims");
+    refusal(native, ordinaryArgs, 1, /unsupported legacy TypeScript first-index facts/u);
+    commitSource(direct, "Keep two directly exported type contracts");
+    refusal(featureOff, ordinaryArgs, 2, /outside native preview scope/u);
+    refusal(native, argv.slice(1), 1, /unsupported legacy TypeScript first-index facts/u);
+    const directAlias = join(scratch, "direct-claim-source-hardlink");
+    linkSync(sourcePath, directAlias);
+    try {
+      refusal(native, ordinaryArgs, 2, /outside native preview scope/u);
+    } finally { rmSync(directAlias); }
+    writeFileSync(sourcePath, direct + "// uncommitted\n");
+    refusal(native, ordinaryArgs, 1, /LEGACY_TYPESCRIPT_INDEX_PREVIEW_REFUSED/u);
+    invokeGit(fixture, "restore", "--", source);
+    assert.deepEqual(readdirSync(workspace), ["config.json"]);
+
+    const incumbentFiles = nonPublicationFiles();
+    const indexed = run([native, ...ordinaryArgs]);
+    assert.equal(indexed.code, 0, indexed.err);
+    assert.equal(indexed.err, "");
+    const report = JSON.parse(indexed.out);
+    assert.equal(report.claims, 2);
+    assert.equal(report.verification.report.verdict, "PASS");
+    const directRows = readIndex(database);
+    assert.equal(directRows.meta.length, 10);
+    assert.deepEqual(directRows.claims.map(row => [
+      row.kind,
+      JSON.parse(row.subject_node_ids),
+      JSON.parse(row.evidence_ids),
+      row.verification_status,
+      JSON.parse(row.tags),
+    ]), [
+      ["contract", [`sym:type:${source}:Generic`], [`ev:code:${source}:4:4`], "statically_verified", ["contract", "exported"]],
+      ["contract", [`sym:type:${source}:Scope`], [`ev:code:${source}:1:3`], "statically_verified", ["contract", "exported"]],
+    ]);
+    const checkpoint = readFileSync(state);
+    const recorded = JSON.parse(checkpoint.toString());
+    assert.equal(recorded.version, 3);
+    assert.equal(recorded.headCommit, invokeGit(fixture, "rev-parse", "HEAD").trim());
+    assert.equal(recorded.verdict, "PASS");
+    assert.deepEqual(nonPublicationFiles(), incumbentFiles);
+    assert.deepEqual(readdirSync(workspace).sort(), ["config.json", "semctx.db", "verification-state.json"]);
+
+    const beforeRead = inventory();
+    const fresh = run([native, ...statusFlags]);
+    assert.equal(fresh.code, 0, fresh.err);
+    assert.equal(JSON.parse(fresh.out).verdict, "FRESH");
+    assert.deepEqual(inventory(), beforeRead);
+    refusal(native, ordinaryArgs, 1, /LEGACY_TYPESCRIPT_INDEX_PREVIEW_REFUSED/u);
+    renameSync(database, join(scratch, "direct-claims-native.db"));
+    renameSync(state, join(scratch, "direct-claims-native.json"));
+    const [bun, cli] = referenceCli;
+    const clock = join(repo, "rust/rust-extract/sealed-reader/tests/clock.mjs");
+    const oracle = run([bun, "--preload", clock, cli, ...ordinaryArgs], fixture,
+      { ...env, SEMCTX_FIXTURE_CAPTURED_AT: recorded.recordedAt });
+    assert.deepEqual(indexed, oracle);
+    assert.deepEqual(readIndex(database), directRows);
+    assert.deepEqual(readFileSync(state), checkpoint);
+    assert.deepEqual(fresh, run([...referenceCli, "status", "--json"]));
+    console.log("Windows x64 installed private TypeScript: first directly exported type contracts match Bun report, SQLite and v3; readback and refusal effects passed");
+  }
 } finally {
   rmSync(scratch, { recursive: true, force: true });
 }

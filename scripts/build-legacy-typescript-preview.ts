@@ -42,7 +42,7 @@ if (globalThis.capturedEvaluation) {
   ));
 } else {
 const claims = buildClaims(new GraphIndex(indexed.analysis.graph));
-const typeClaims = globalThis.publicationRows && process.platform !== "win32"
+const typeClaims = globalThis.publicationRows && globalThis.publicationDirectTypeClaims
   ? verifyRetainedDirectTypeClaims(input.files, discovery.files, indexed.analysis.graph, indexed.analysis.evidence, claims)
   : undefined;
 const claimVerdict = globalThis.publicationRootAdr && typeClaims === "refused"

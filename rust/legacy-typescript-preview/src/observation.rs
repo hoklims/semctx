@@ -157,6 +157,8 @@ pub enum Request<'a> {
     #[cfg(unix)]
     OrdinarySnapshotAt(&'a str),
     PublicationAt(&'a str),
+    #[cfg(windows)]
+    WindowsOrdinaryFirstRecordAt(&'a str),
     #[cfg(unix)]
     OrdinaryPublicationAt(&'a str),
     #[cfg(unix)]
@@ -193,7 +195,17 @@ pub fn observe_retained_typescript_python_v2(
         captured_at,
         include_bytes!(concat!(env!("OUT_DIR"), "/sdk.json")),
     )?;
-    let observation = observe_input(input, (false, false, true, false), true)?;
+    let observation = observe_input(
+        input,
+        ObservationMode {
+            system_witness: false,
+            captured_evaluation: false,
+            publication_rows: true,
+            publication_root_adr: false,
+            publication_direct_type_claims: true,
+            mixed_v2: true,
+        },
+    )?;
     retained.bind_observation(&serde_json::from_str(&observation.json)?)?;
     retained.revalidate()?;
     Ok((observation, retained))
@@ -212,6 +224,11 @@ pub fn observe(
     let publication_root_adr = matches!(request, Request::OrdinaryFirstRecordAt(_));
     #[cfg(not(unix))]
     let publication_root_adr = false;
+    #[cfg(windows)]
+    let publication_direct_type_claims =
+        matches!(request, Request::WindowsOrdinaryFirstRecordAt(_));
+    #[cfg(not(windows))]
+    let publication_direct_type_claims = true;
     let (timestamp, system_witness, captured_evaluation, publication_rows) = match request {
         Request::SnapshotAt(time) => (time, false, false, false),
         #[cfg(all(unix, feature = "dirty-worktree-witness"))]
@@ -219,6 +236,8 @@ pub fn observe(
         #[cfg(unix)]
         Request::OrdinarySnapshotAt(time) => (time, false, false, false),
         Request::PublicationAt(time) => (time, false, false, true),
+        #[cfg(windows)]
+        Request::WindowsOrdinaryFirstRecordAt(time) => (time, false, false, true),
         #[cfg(unix)]
         Request::OrdinaryPublicationAt(time)
         | Request::OrdinaryFirstRecordAt(time)
@@ -260,25 +279,36 @@ pub fn observe(
     }
     observe_input(
         input,
-        (
+        ObservationMode {
             system_witness,
             captured_evaluation,
             publication_rows,
             publication_root_adr,
-        ),
-        false,
+            publication_direct_type_claims,
+            mixed_v2: false,
+        },
     )
+}
+
+struct ObservationMode {
+    system_witness: bool,
+    captured_evaluation: bool,
+    publication_rows: bool,
+    publication_root_adr: bool,
+    publication_direct_type_claims: bool,
+    mixed_v2: bool,
 }
 
 fn observe_input(
     input: serde_json::Value,
-    (system_witness, captured_evaluation, publication_rows, publication_root_adr): (
-        bool,
-        bool,
-        bool,
-        bool,
-    ),
-    mixed_v2: bool,
+    ObservationMode {
+        system_witness,
+        captured_evaluation,
+        publication_rows,
+        publication_root_adr,
+        publication_direct_type_claims,
+        mixed_v2,
+    }: ObservationMode,
 ) -> Result<Observation, Box<dyn std::error::Error>> {
     #[cfg(not(all(unix, feature = "typescript-python-observation-witness")))]
     let _ = mixed_v2;
@@ -328,6 +358,7 @@ fn observe_input(
         ctx.globals().set("capturedEvaluation",captured_evaluation)?;
         ctx.globals().set("publicationRows",publication_rows)?;
         ctx.globals().set("publicationRootAdr",publication_root_adr)?;
+        ctx.globals().set("publicationDirectTypeClaims",publication_direct_type_claims)?;
         ctx.globals().set("hostPlatform",platform)?;
         ctx.globals().set("hostBuiltinModules",include_str!("../assets/builtin-modules.json"))?;
         ctx.globals().set("hostSha", Function::new(ctx.clone(), |text: String| format!("{:x}", Sha256::digest(text.as_bytes())))?)?;
