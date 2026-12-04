@@ -65,7 +65,7 @@ impl FreshSetup {
                 |phase| {
                     use crate::init::SetupScaffoldPhase;
                     match phase {
-                        SetupScaffoldPhase::Started => progress.heading(&self.root),
+                        SetupScaffoldPhase::Started => progress.heading(),
                         SetupScaffoldPhase::Configured => {
                             progress.success("config    ", "written", true)
                         }
@@ -341,7 +341,8 @@ pub(super) fn run_fresh_text(root: PathBuf) -> Option<i32> {
         }
         return None;
     }
-    run_fresh_setup(root, json!(1), || true, Some(SetupText::new())).map(|(_, code)| code)
+    let absolute = std::path::absolute(&root).ok()?;
+    run_fresh_setup(absolute, json!(1), || true, Some(SetupText::new(root))).map(|(_, code)| code)
 }
 
 fn run_fresh_setup(
@@ -483,14 +484,14 @@ fn run_fresh_setup(
             };
             let config_present = present(".semctx/config.json");
             let index_present = present(".semctx/semctx.db");
-            if progress.is_some()
+            if let Some(progress) = &progress
                 && let Some(conflict) = error
                     .downcast_ref::<io::Error>()
                     .and_then(io::Error::get_ref)
                     .and_then(|cause| cause.downcast_ref::<crate::init::SetupSemanticConflict>())
             {
                 use crate::init::SetupSemanticConflict;
-                let path = root.join(".semctx/semantic");
+                let path = entry_path(&progress.root, ".semctx/semantic");
                 let details = match conflict {
                     SetupSemanticConflict::Linked => json!({"path":path}),
                     SetupSemanticConflict::NotDirectory => {
@@ -516,12 +517,14 @@ fn run_fresh_setup(
 
 struct SetupText {
     color: bool,
+    root: PathBuf,
 }
 
 impl SetupText {
-    fn new() -> Self {
+    fn new(root: PathBuf) -> Self {
         Self {
             color: crate::index_read::color_enabled(),
+            root,
         }
     }
 
@@ -529,8 +532,12 @@ impl SetupText {
         crate::index_read::paint(text, code, self.color)
     }
 
-    fn heading(&self, root: &Path) {
-        let heading = format!("semctx setup  {}  {}", self.paint("·", 2), root.display());
+    fn heading(&self) {
+        let heading = format!(
+            "semctx setup  {}  {}",
+            self.paint("·", 2),
+            self.root.display()
+        );
         println!("\n{}", self.paint(&heading, 1));
     }
 

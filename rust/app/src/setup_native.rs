@@ -83,12 +83,10 @@ fn parse_options(args: &[OsString]) -> Option<(semctx_cli_args::ParsedArgs<'_>, 
 pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     let (args, root) = parse_options(args)?;
     if !args.flag_bool("json") {
-        if !root.is_absolute()
-            || args.flags().iter().any(|(name, value)| {
-                !matches!(*name, "dry-run" | "root")
-                    || (*name == "root" && !matches!(value, semctx_cli_args::FlagValue::Text(_)))
-            })
-        {
+        if args.flags().iter().any(|(name, value)| {
+            !matches!(*name, "dry-run" | "root")
+                || (*name == "root" && !matches!(value, semctx_cli_args::FlagValue::Text(_)))
+        }) {
             return None;
         }
         if args.flag_bool("dry-run") {

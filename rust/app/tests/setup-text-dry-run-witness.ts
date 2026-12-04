@@ -77,11 +77,14 @@ try {
     GIT_CONFIG_GLOBAL: gitConfig, GIT_CONFIG_NOSYSTEM: "1", GIT_OPTIONAL_LOCKS: "0",
   };
   assert.equal(Bun.which("bun", env), null);
-  for (const conflict of [false, true]) {
-    const root = join(scratch, conflict ? "fixture conflict" : "fixture clean");
+  for (const [conflict, relative] of [[false, false], [true, false], [false, true], [true, true]]) {
+    const name = `fixture ${conflict ? "conflict" : "clean"}${relative ? " relative" : ""}`;
+    const root = join(scratch, name);
+    const setupRoot = relative ? name : root;
+    const setupCwd = relative ? scratch : root;
     mkdirSync(root);
-    function run(command: string[]) {
-      const result = Bun.spawnSync(command, { cwd: root, env, stdout: "pipe", stderr: "pipe", timeout: 15_000 });
+    function run(command: string[], cwd = root) {
+      const result = Bun.spawnSync(command, { cwd, env, stdout: "pipe", stderr: "pipe", timeout: 15_000 });
       assert.equal(result.signalCode, undefined, command.join(" "));
       return { exit: result.exitCode, stdout: result.stdout, stderr: result.stderr };
     }
@@ -98,21 +101,21 @@ try {
       "-c", "commit.gpgsign=false", "commit", "-qm", "seed");
     if (conflict) writeFileSync(join(root, ".semctx"), "fixture conflict");
     const before = snapshot(root);
-    const args = ["setup", "--dry-run", "--root", root];
-    const reference = run([process.execPath, cli, ...args]);
+    const args = ["setup", "--dry-run", "--root", setupRoot];
+    const reference = run([process.execPath, cli, ...args], setupCwd);
     assert.equal(reference.exit, conflict ? 1 : 0, reference.stderr.toString());
     assert.deepEqual(snapshot(root), before);
-    assert.deepEqual(run([native, ...args]), reference);
+    assert.deepEqual(run([native, ...args], setupCwd), reference);
     assert.deepEqual(snapshot(root), before);
 
-    const setup = ["setup", "--root", root];
+    const setup = ["setup", "--root", setupRoot];
     const gitIndex = readFileSync(join(root, ".git", "index"));
     const trackedSource = readFileSync(join(root, "schema.sql"));
-    const referenceSetup = run([process.execPath, cli, ...setup]);
+    const referenceSetup = run([process.execPath, cli, ...setup], setupCwd);
     assert.equal(referenceSetup.exit, conflict ? 1 : 0, referenceSetup.stderr.toString());
     if (conflict) {
       assert.deepEqual(snapshot(root), before);
-      assert.deepEqual(run([native, ...setup]), referenceSetup);
+      assert.deepEqual(run([native, ...setup], setupCwd), referenceSetup);
       assert.deepEqual(snapshot(root), before);
       continue;
     }
@@ -130,7 +133,7 @@ try {
     assert.equal(expected.workspace.some(row => Array.isArray(row) && row[0] === "verification-state.json"), false);
     rmSync(workspace, { recursive: true });
     writeFileSync(join(root, ".gitignore"), ".semctx/\n");
-    assert.deepEqual(run([native, ...setup]), referenceSetup);
+    assert.deepEqual(run([native, ...setup], setupCwd), referenceSetup);
     assert.deepEqual(observe(), expected);
     assert.deepEqual(readFileSync(join(root, ".git", "index")), gitIndex);
     assert.deepEqual(readFileSync(join(root, "schema.sql")), trackedSource);
