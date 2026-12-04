@@ -137,6 +137,7 @@ def runtime_linkage(project, cache):
 
 def provider_failure_diagnostic(home, pid, stderr, linkage):
     phases = set()
+    observations = set()
     errors = set()
     records = [stderr]
     logs = home / ".omp/logs"
@@ -154,6 +155,10 @@ def provider_failure_diagnostic(home, pid, stderr, linkage):
             r"Semctx OMP Windows fixture: (factory|measurement-module-loaded|payload-measured|"
             r"providers-registered|activation-rejected|installation-match|installation-absent|"
             r"installation-case-or-scope|installation-path-or-scope)\b", text))
+        observations.update(re.findall(
+            r"Semctx OMP Windows fixture: installation-observation root=(cache|runtime|other) "
+            r"registry=(cache|runtime|other) scope=(project|user|other) relation=(exact|normalized|different)\b",
+            text))
         for line in text.splitlines():
             try:
                 entry = json.loads(line)
@@ -168,7 +173,8 @@ def provider_failure_diagnostic(home, pid, stderr, linkage):
                 continue
             failure = str(entry.get("error", "")).lower()
             errors.add("module-resolution" if "cannot find module" in failure or "module not found" in failure else "extension-load")
-    return {**linkage, "providerPhases": sorted(phases), "hostErrors": sorted(errors)}
+    return {**linkage, "providerPhases": sorted(phases), "installationObservations": sorted(observations),
+            "hostErrors": sorted(errors)}
 
 
 def observe(args, root, server):
@@ -225,6 +231,15 @@ def observe(args, root, server):
     assert executable.read_bytes() == (args.installed_npm / "semctx-mcp.exe").read_bytes()
     expected_version = run(sentinel, "--version")
     linkage = runtime_linkage(project, cache_root)
+    env["SEMCTX_OMP_WINDOWS_FIXTURE_CACHE"] = str(cache_root)
+    env["SEMCTX_OMP_WINDOWS_FIXTURE_RUNTIME"] = str(project / ".omp/plugins/node_modules/semctx")
+    registry = json.loads((project / ".omp/plugins/installed_plugins.json").read_text(encoding="utf-8"))
+    registered, = registry["plugins"][PLUGIN]
+    registered_path = Path(registered["installPath"])
+    try:
+        linkage["registryPathMatchesCache"] = registered_path.samefile(cache_root)
+    except OSError:
+        linkage["registryPathMatchesCache"] = False
     def snapshot():
         return {path.relative_to(project).as_posix():digest(path) for path in project.rglob("*") if path.is_file()}
 

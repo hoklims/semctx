@@ -61,6 +61,19 @@ export default function semctxNativeProviders() {
         const candidate = roots.find(entry => entry.origin === "omp" && entry.id === "semctx@semctx-stable");
         mark(installation ? "installation-match" : !candidate ? "installation-absent"
           : candidate.path.toLowerCase() === root.toLowerCase() ? "installation-case-or-scope" : "installation-path-or-scope");
+        if (candidate) {
+          const key = path => resolve(path).toLowerCase();
+          const label = path => {
+            const paths = [
+              ["cache", process.env.SEMCTX_OMP_WINDOWS_FIXTURE_CACHE],
+              ["runtime", process.env.SEMCTX_OMP_WINDOWS_FIXTURE_RUNTIME],
+            ];
+            return paths.find(([, expected]) => expected && key(path) === key(expected))?.[0] ?? "other";
+          };
+          const scope = ["project", "user"].includes(candidate.scope) ? candidate.scope : "other";
+          const relation = candidate.path === root ? "exact" : key(candidate.path) === key(root) ? "normalized" : "different";
+          mark(`installation-observation root=${label(root)} registry=${label(candidate.path)} scope=${scope} relation=${relation}`);
+        }
       }
       return installation;
     };
