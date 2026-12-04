@@ -265,8 +265,10 @@ struct TimedPipe<P> {
 }
 
 #[cfg(unix)]
-impl<P: Read> Read for TimedPipe<P> {
+impl<P: Read + std::os::fd::AsFd> Read for TimedPipe<P> {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        use rustix::event::{PollFd, PollFlags, Timespec, poll};
+
         loop {
             let remaining = self.timeout.saturating_sub(self.started.elapsed());
             if remaining.is_zero() {
@@ -274,7 +276,15 @@ impl<P: Read> Read for TimedPipe<P> {
             }
             match self.pipe.read(buffer) {
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                    thread::sleep(POLL.min(remaining))
+                    let timeout = Timespec {
+                        tv_sec: 0,
+                        tv_nsec: POLL.min(remaining).subsec_nanos().into(),
+                    };
+                    let mut pipes = [PollFd::new(&self.pipe, PollFlags::IN)];
+                    match poll(&mut pipes, Some(&timeout)) {
+                        Ok(_) | Err(rustix::io::Errno::INTR) => (),
+                        Err(error) => return Err(error.into()),
+                    }
                 }
                 result => return result,
             }
