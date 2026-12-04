@@ -898,16 +898,51 @@ jobs:
           bun scripts/check-installed-product-preview.ts "$preview" "$consumer" "$RUNNER_TEMP/semctx-product-public-ts"
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
 
-  native-product-preview-linux-arm64:
-    name: Optional installed native product preview (Debian 12 ARM64)
+  native-product-preview-linux:
+    name: Optional installed native product preview (Debian 12 ${{ matrix.runner-arch }})
     if: github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'native-product-preview-smoke')
-    runs-on: ubuntu-24.04-arm
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04-arm
+            runner-arch: ARM64
+            node-arch: arm64
+            docker-platform: linux/arm64
+            machine: aarch64
+            elf-machine: AArch64
+            rust-target: aarch64-unknown-linux-gnu
+            cmake-image: quay.io/pypa/manylinux2014_aarch64@sha256:d89ab181c09f5a25372e3c4afa0e2d08e17f0a9feb5d94d94194b5fd9f5dcace
+            cmake-sha256: 7bae5c00361a0788c66f63d478c2f7fcfd97a36ff2d8146f5c9a1a1be3f06d18
+            node-sha256: f220994a9cd62983cdf538dc638dbc29c7e600fecd3c79828a4bd81ab34e19bf
+            bun-sha256: 029ece746ac9f970c76d8f48bdd1b1d0c52f3636b74d19f546f5e7c1165c0abe
+          - os: ubuntu-24.04
+            runner-arch: X64
+            node-arch: x64
+            docker-platform: linux/amd64
+            machine: x86_64
+            elf-machine: Advanced Micro Devices X86-64
+            rust-target: x86_64-unknown-linux-gnu
+            cmake-image: quay.io/pypa/manylinux2014_x86_64@sha256:e41a4e96b1e908740d0664bcaba34455a81c7219f0c0b3e093abdc058a52f551
+            cmake-sha256: 7ea6e681a679e5e635b059765467a9830e142feaea4cd49af01615cf4c11882f
+            node-sha256: 177208bfc4a9403121a40c72d038c670f4fd937fa16ca7df0a720e90be0fe2d9
+            bun-sha256: 7ce7d6b654eddeec20afddf2396317fba6dc19ab52788a27e894e1806bf8f24b
     defaults:
       run:
         shell: bash
     env:
       EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+      PRODUCT_RUNNER_ARCH: ${{ matrix.runner-arch }}
+      PRODUCT_MACHINE: ${{ matrix.machine }}
+      PRODUCT_ELF_MACHINE: ${{ matrix.elf-machine }}
+      PRODUCT_PLATFORM: ${{ matrix.docker-platform }}
+      PRODUCT_RUST_TARGET: ${{ matrix.rust-target }}
+      PRODUCT_CMAKE_IMAGE: ${{ matrix.cmake-image }}
+      PRODUCT_CMAKE_SHA256: ${{ matrix.cmake-sha256 }}
+      PRODUCT_NODE_SHA256: ${{ matrix.node-sha256 }}
+      PRODUCT_BUN_SHA256: ${{ matrix.bun-sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -915,29 +950,40 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        if: matrix.node-arch == 'arm64'
         with:
           bun-version: 1.4.3
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "22.12.0"
-          architecture: arm64
+          architecture: ${{ matrix.node-arch }}
           package-manager-cache: false
       - name: Provision pinned inputs and replay without network on Debian 12
+        id: bookworm
         run: |
           set -euo pipefail
-          test "$RUNNER_OS/$RUNNER_ARCH" = Linux/ARM64
-          test "$(uname -m)" = aarch64
+          test "$RUNNER_OS/$RUNNER_ARCH" = "Linux/$PRODUCT_RUNNER_ARCH"
+          test "$(uname -m)" = "$PRODUCT_MACHINE"
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           state=$(mktemp -d "$RUNNER_TEMP/semctx-product-bookworm.XXXXXX")
           image=rust@sha256:6258907abe69656e41cd992e0b705cdcfabcbbe3db374f92ed2d47121282d4a1
-          cmake_image=quay.io/pypa/manylinux2014_aarch64@sha256:d89ab181c09f5a25372e3c4afa0e2d08e17f0a9feb5d94d94194b5fd9f5dcace
-          docker pull "$image"
-          cmake_container=$(docker create "$cmake_image")
+          docker pull --platform "$PRODUCT_PLATFORM" "$image"
+          cmake_container=$(docker create --platform "$PRODUCT_PLATFORM" "$PRODUCT_CMAKE_IMAGE")
           trap 'docker rm "$cmake_container" >/dev/null' EXIT
           docker cp "$cmake_container:/opt/_internal/pipx/venvs/cmake/lib/python3.14/site-packages/cmake/data" "$state/cmake"
           node_root=$(dirname "$(dirname "$(realpath "$(command -v node)")")")
-          bun_path=$(realpath "$(command -v bun)")
-          mkdir "$state/registry" "$state/cargo-git" "$state/tmp"
+          if [[ "$PRODUCT_RUNNER_ARCH" = X64 ]]; then
+            bun_archive="$state/bun-linux-x64-baseline.zip"
+            curl --fail --silent --show-error --location --proto '=https' --connect-timeout 15 --max-time 120 \
+              --output "$bun_archive" https://github.com/oven-sh/bun/releases/download/bun-v1.4.3/bun-linux-x64-baseline.zip
+            printf '%s  %s\n' 1fc2edac843102909e3a1be1d8d9802cc6071cf074e67e88231f4ffe0f8b397b "$bun_archive" | sha256sum --check
+            bun_path="$state/bun"
+            unzip -p "$bun_archive" bun-linux-x64-baseline/bun > "$bun_path"
+            chmod 0755 "$bun_path"
+          else
+            bun_path=$(realpath "$(command -v bun)")
+          fi
+          mkdir "$state/registry" "$state/cargo-git" "$state/tmp" "$state/receipts"
           fixture_input=$(mktemp -d "$RUNNER_TEMP/semctx-product-ts-input.XXXXXX")
           fixture="$fixture_input/sort-array-objects"
           head=03eb2100fc59b8f6e57c7e8f205a19a0634a3708
@@ -953,7 +999,7 @@ jobs:
           bundle="$fixture_input/sort-array-objects.bundle"
           git -C "$fixture" bundle create "$bundle" HEAD
           verify=(
-            --rm --platform linux/arm64
+            --rm --platform "$PRODUCT_PLATFORM"
             --mount "type=bind,source=$GITHUB_WORKSPACE,target=/source"
             --mount "type=bind,source=$state,target=/proof"
             --mount "type=bind,source=$state/registry,target=/usr/local/cargo/registry"
@@ -961,30 +1007,31 @@ jobs:
             --mount "type=bind,source=$node_root,target=/opt/product-node,readonly"
             --mount "type=bind,source=$bun_path,target=/usr/local/bin/bun,readonly"
             --workdir /source
-            --env EXPECTED_HEAD
+            --env EXPECTED_HEAD --env PRODUCT_MACHINE --env PRODUCT_ELF_MACHINE --env PRODUCT_RUST_TARGET
+            --env PRODUCT_CMAKE_SHA256 --env PRODUCT_NODE_SHA256 --env PRODUCT_BUN_SHA256
             --env PATH=/opt/product-node/bin:/proof/cmake/bin:/usr/local/cargo/bin:/usr/local/bin:/usr/bin:/bin
           )
           docker run -i "${verify[@]}" "$image" bash -se <<'PROVISION'
           set -euo pipefail
-          test "$(uname -m)" = aarch64
+          test "$(uname -m)" = "$PRODUCT_MACHINE"
           . /etc/os-release
           test "$ID:$VERSION_ID" = debian:12
           test "$(getconf GNU_LIBC_VERSION)" = 'glibc 2.36'
           git config --global --add safe.directory /source
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          sha256sum --check <<'PINS'
-          f220994a9cd62983cdf538dc638dbc29c7e600fecd3c79828a4bd81ab34e19bf  /opt/product-node/bin/node
+          sha256sum --check <<PINS
+          $PRODUCT_NODE_SHA256  /opt/product-node/bin/node
           8e5f6f3429f8cdbe693cdc29904e9d5a7b127a494bd15c804bd54c7403bfcbe7  /opt/product-node/lib/node_modules/npm/bin/npm-cli.js
-          7bae5c00361a0788c66f63d478c2f7fcfd97a36ff2d8146f5c9a1a1be3f06d18  /proof/cmake/bin/cmake
-          029ece746ac9f970c76d8f48bdd1b1d0c52f3636b74d19f546f5e7c1165c0abe  /usr/local/bin/bun
+          $PRODUCT_CMAKE_SHA256  /proof/cmake/bin/cmake
+          $PRODUCT_BUN_SHA256  /usr/local/bin/bun
           PINS
           test "$(node --version)" = v22.12.0
           test "$(npm --version)" = 10.9.0
           test "$(bun --version)" = 1.4.3
-          rustc +1.95.0 -vV | grep -Fx 'host: aarch64-unknown-linux-gnu'
+          rustc +1.95.0 -vV | grep -Fx "host: $PRODUCT_RUST_TARGET"
           cmake --version
           bun install --frozen-lockfile --ignore-scripts
-          cargo +1.95.0 fetch --locked --target aarch64-unknown-linux-gnu --manifest-path rust/app/Cargo.toml
+          cargo +1.95.0 fetch --locked --target "$PRODUCT_RUST_TARGET" --manifest-path rust/app/Cargo.toml
           PROVISION
           docker run -i --network none "${verify[@]}" \
             --mount "type=bind,source=$bundle,target=/product-fixture.bundle,readonly" \
@@ -1006,14 +1053,28 @@ jobs:
           preview=/proof/product-preview
           consumer=/proof/product-consumer
           bun scripts/build-native-preview-package.ts "$preview" --product-preview
-          readelf -h "$preview/semctx" | grep -E 'Machine:.*AArch64'
+          elf_machine=$(readelf -W -h "$preview/semctx" | sed -n 's/^ *Machine: *//p')
+          test "$elf_machine" = "$PRODUCT_ELF_MACHINE"
+          printf 'elfMachine=%s\n' "$elf_machine" > /proof/receipts/host.txt
           mkdir "$consumer"
           npm pack --offline --ignore-scripts --json --pack-destination "$consumer" "$preview" > "$consumer/npm-pack.json"
           bun scripts/prepare-preview-consumer.ts native "$preview" "$consumer"
           (cd "$consumer" && npm ci --offline --ignore-scripts --no-audit --no-fund)
-          bun scripts/check-installed-product-preview.ts "$preview" "$consumer" "$fixture"
+          bun scripts/check-installed-product-preview.ts "$preview" "$consumer" "$fixture" | tee /proof/product-check.log
+          tail -n 1 /proof/product-check.log > /proof/receipts/product.json
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           REPLAY
+          {
+            printf 'runnerArch=%s\nociImage=%s\nociPlatform=%s\ncmakeImage=%s\n' "$PRODUCT_RUNNER_ARCH" "$image" "$PRODUCT_PLATFORM" "$PRODUCT_CMAKE_IMAGE"
+            sha256sum "$bun_path" "$node_root/bin/node" "$node_root/lib/node_modules/npm/bin/npm-cli.js" "$state/cmake/bin/cmake" "$bundle"
+          } >> "$state/receipts/host.txt"
+          printf 'receipts=%s\n' "$state/receipts" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: native-product-preview-debian12-${{ matrix.node-arch }}-${{ github.run_attempt }}
+          path: ${{ steps.bookworm.outputs.receipts }}
+          if-no-files-found: error
+          retention-days: 7
 
   native-product-preview-windows-x64:
     name: Optional installed native product preview (Windows x64)

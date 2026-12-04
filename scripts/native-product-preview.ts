@@ -10,6 +10,7 @@ const productTargets = {
   "darwin-arm64": "aarch64-apple-darwin",
   "darwin-x64": "x86_64-apple-darwin",
   "linux-arm64": "aarch64-unknown-linux-gnu",
+  "linux-x64": "x86_64-unknown-linux-gnu",
   "win32-x64": "x86_64-pc-windows-msvc",
 } as const;
 
@@ -20,9 +21,10 @@ export function productPreviewPlatform() {
   }
   if (process.arch === "x64") {
     if (process.platform === "darwin") return "darwin-x64";
+    if (process.platform === "linux") return "linux-x64";
     if (process.platform === "win32") return "win32-x64";
   }
-  throw new Error("product preview requires native macOS ARM64 or x64, Debian 12 ARM64, or Windows x64");
+  throw new Error("product preview requires native macOS or Debian 12 on ARM64 or x64, or Windows x64");
 }
 export const authorizationPreviewFeatures = [
   "mcp-verify-authorization-proof",
@@ -66,7 +68,7 @@ export const productReceiptSchema = z.object({
   artifactSha256: sha256,
   target: z.enum([
     productTargets["darwin-arm64"], productTargets["darwin-x64"],
-    productTargets["linux-arm64"], productTargets["win32-x64"],
+    productTargets["linux-arm64"], productTargets["linux-x64"], productTargets["win32-x64"],
   ]),
   rustVersion: z.string().regex(/^release: 1\.95\.0$/mu),
   features: z.string(),
@@ -80,10 +82,10 @@ export function requireProductPreviewHost(target: string | undefined) {
   if (target !== nativeTarget || Bun.version !== "1.4.3") {
     throw new Error("product preview requires pinned Bun 1.4.3 for " + nativeTarget);
   }
-  if (platform === "linux-arm64") {
+  if (platform === "linux-arm64" || platform === "linux-x64") {
     const os = readFileSync("/etc/os-release", "utf8");
     if (!/^ID=debian$/mu.test(os) || !/^VERSION_ID="12"$/mu.test(os)) {
-      throw new Error("product preview requires Debian 12 on Linux ARM64");
+      throw new Error("product preview requires Debian 12 on Linux");
     }
   }
   return nativeTarget;
