@@ -214,8 +214,8 @@ for (const era of ["legacy", "modern"] as const) {
 
 const installedHandoff = process.env.SEMCTX_INSTALLED_LEGACY_HANDOFF;
 if (installedHandoff !== undefined) {
-  if (process.platform === "win32" || !isAbsolute(installedHandoff)) {
-    throw new Error("expected an absolute Unix native MCP alias");
+  if (!isAbsolute(installedHandoff)) {
+    throw new Error("expected an absolute native MCP alias");
   }
   const git = Bun.which("git");
   if (!git) throw new Error("Git is required for the installed handoff witness");
@@ -258,9 +258,11 @@ if (installedHandoff !== undefined) {
         };
       }
       try {
-        const path = join(fixture, "tools");
-        fs.mkdirSync(path);
-        fs.symlinkSync(git, join(path, "git"));
+        const path = process.platform === "win32" ? dirname(fs.realpathSync.native(git)) : join(fixture, "tools");
+        if (process.platform !== "win32") {
+          fs.mkdirSync(path);
+          fs.symlinkSync(git, join(path, "git"));
+        }
         expect(Bun.which("bun", { PATH: path })).toBeNull();
         expect(Bun.which("node", { PATH: path })).toBeNull();
         const expected = await observe(join(fixture, "bun"), process.execPath, bunServer.slice(1), process.env);

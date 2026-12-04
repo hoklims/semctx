@@ -165,10 +165,11 @@ if (windows) {
   witness(app + "support-windows-preview-witness.ts", [semctx]);
   witness(app + "setup-text-dry-run-witness.ts", [semctx]);
   witness("packages/mcp-server/test/continuation-catalogue-witness.ts", [mcp, "--product"]);
+  compareInstalledSemanticPublications();
   witness("scripts/check-installed-authorization-wire.ts", [mcp]);
   compareProductMcp([
     { witness: "control-resume-v2-witness.ts", prefix: "SEMCTX_CONTROL_RESUME_V2",
-      scenarios: ["current"], args: [] },
+      scenarios: ["current", "capture"], args: [] },
     { witness: "change-open-witness.ts", prefix: "SEMCTX_CHANGE_OPEN",
       scenarios: ["active", "draft", "invalid", "cancelled", "after"], args: ["windows-product"] },
   ]);
@@ -183,6 +184,17 @@ if (windows) {
   assert.equal(reconcile.exitCode, 0, "installed Windows MCP reconcile parity");
 } else {
   verifyUnixProduct();
+}
+
+function compareInstalledSemanticPublications(): void {
+  const publications = Bun.spawnSync([process.execPath, "test", "--test-name-pattern",
+    "^(installed legacy handoff |native change (update|close|supersede) )",
+    join(root, "packages/mcp-server/test/mcp-semantic-publication-cancel.test.ts")], {
+    cwd: root, env: { ...process.env, SEMCTX_INSTALLED_LEGACY_HANDOFF: mcp,
+      SEMCTX_NATIVE_CHANGE_UPDATE: mcp, SEMCTX_NATIVE_CHANGE_CLOSE: mcp },
+    stdout: "inherit", stderr: "inherit", timeout: 360_000,
+  });
+  assert.equal(publications.exitCode, 0, "installed MCP semantic publication parity");
 }
 
 function verifyUnixProduct(): void {
@@ -217,14 +229,7 @@ function verifyUnixProduct(): void {
     witness("scripts/smoke-native-preview.ts", [pkg, "--npm-installed"]);
     const mcpWitness = "packages/mcp-server/test/";
     witness(mcpWitness + "continuation-catalogue-witness.ts", [mcp, "--product"]);
-    const publications = Bun.spawnSync([process.execPath, "test", "--test-name-pattern",
-      "^(installed legacy handoff |native change (update|close|supersede) )",
-      join(root, mcpWitness, "mcp-semantic-publication-cancel.test.ts")], {
-      cwd: root, env: { ...process.env, SEMCTX_INSTALLED_LEGACY_HANDOFF: mcp,
-        SEMCTX_NATIVE_CHANGE_UPDATE: mcp, SEMCTX_NATIVE_CHANGE_CLOSE: mcp },
-      stdout: "inherit", stderr: "inherit", timeout: 360_000,
-    });
-    assert.equal(publications.exitCode, 0, "installed Unix MCP semantic publication parity");
+    compareInstalledSemanticPublications();
     compareProductMcp([
       { witness: "control-resume-v2-witness.ts", prefix: "SEMCTX_CONTROL_RESUME_V2",
         scenarios: ["capture"], args: [] },

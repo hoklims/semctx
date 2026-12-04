@@ -45,7 +45,7 @@ const productInputs = product ? z.object({
 const receipt = product
   ? archiveSchema.extend({ productInputs: z.array(z.unknown()) }).strict().parse(rawReceipt)
   : archiveSchema.extend({ selectorLockSha256: z.literal(lockSha256) }).strict().parse(rawReceipt);
-const targetToolCount = product ? (windows ? 34 : 39) : 26;
+const targetToolCount = product ? (windows ? 38 : 39) : 26;
 if (productInputs) {
   assert.deepEqual(productInputs.map(({ host }) => host).sort(), [...nativePreviewPlatforms].sort());
   for (const productInput of productInputs) {
