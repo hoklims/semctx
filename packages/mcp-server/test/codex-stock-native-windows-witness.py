@@ -14,6 +14,11 @@ import time
 
 witness = import_module("codex-installed-native-witness")
 CODEX_SHA256 = "935a1911ed2556e4ffcec995f4886ac2ac425863ba26fed264df62e30272ad9d"
+MCP_READY = b"semctx MCP server ready (root: pin-on-first-request)\n"
+OLD_IDENTITY_REFUSAL = (
+    b"semctx: invalid native plugin payload for win32-x64: opened handle identity differs "
+    b"(inode matches: true, device matches: false, low-32 volume serial matches: false)\n"
+)
 
 
 @contextmanager
@@ -103,6 +108,8 @@ def observe(args, closed_proxy):
     chosen = "dist/native/win32-x64/semctx.exe"
     selected = cache / chosen
     processes = {}
+    stock_node = node
+    stock_environment = environment
 
     def query(field, pid):
         command = (
@@ -118,7 +125,7 @@ def observe(args, closed_proxy):
         assert Path(parent["ExecutablePath"]).samefile(host), parent
         launcher, = [row for row in query("ParentProcessId", pid)
                      if row["ExecutablePath"] and Path(row["ExecutablePath"]).name.lower() == "node.exe"]
-        assert Path(launcher["ExecutablePath"]).samefile(node), launcher
+        assert Path(launcher["ExecutablePath"]).samefile(stock_node), launcher
         child, = [row for row in query("ParentProcessId", launcher["ProcessId"])
                   if row["ExecutablePath"] and Path(row["ExecutablePath"]).name.lower() == "semctx.exe"]
         assert Path(child["ExecutablePath"]).samefile(selected) and witness.digest(selected) == ids[chosen], child
@@ -174,7 +181,7 @@ def observe(args, closed_proxy):
         )
 
     def check_direct_launcher(run_result):
-        assert run_result.returncode == 0 and not run_result.stderr, (
+        assert run_result.returncode == 0 and run_result.stderr == MCP_READY, (
             "cached Node launcher did not initialize and exit cleanly at EOF",
             run_result.returncode, run_result.stdout[:4096], run_result.stderr[:4096],
         )
@@ -220,16 +227,15 @@ try {
 }
 """
         observations = []
-        original = None
+        results = []
         for runtime, version, uv, node_sha256 in pins:
             stat = json.loads(run(runtime, "-e", program, str(selected), cwd=cache))
             assert stat["node"] == version and stat["uv"] == uv
             result = run_direct_launcher(runtime)
-            if runtime == node:
-                original = result
+            results.append(result)
             replies = result.stdout.splitlines()
             inventory = None
-            if result.returncode == 0 and not result.stderr and len(replies) == 2:
+            if result.returncode == 0 and result.stderr == MCP_READY and len(replies) == 2:
                 response, listed = map(json.loads, replies)
                 assert response["id"] == 1 and response["result"]["serverInfo"]["name"] == "semctx"
                 assert listed["id"] == 2
@@ -238,25 +244,37 @@ try {
                 **stat, "nodeSha256": node_sha256, "wrapperExit": result.returncode, "wrapperResponseLines": len(replies),
                 "wrapperToolCount": inventory,
                 "wrapperHasStderr": bool(result.stderr),
+                "wrapperReadinessBannerMatches": result.stderr == MCP_READY,
                 "wrapperRejectedHandleIdentity": b"opened handle identity differs" in result.stderr,
             })
         assert [witness.digest(path) for path in measured_paths] == before
-        assert original is not None
         (work / "node-stat-pair.json").write_text(json.dumps({
             "observedAtUtc": datetime.now(timezone.utc).isoformat(),
             "sourceHead": receipt["payloadHead"], "payloadSha256": before[0], "wrapperSha256": before[1],
             "observations": observations,
         }, indent=2) + "\n", encoding="utf-8")
-        return original
+        return results
 
     command = [str(host), "app-server", "--stdio"]
     with absent(plugin / chosen):
         if args.diagnostic_node:
-            original = compare_node_versions(args.diagnostic_node.resolve(strict=True))
+            candidate = args.diagnostic_node.resolve(strict=True)
+            original, candidate_result = compare_node_versions(candidate)
         else:
             original = run_direct_launcher(node)
-        check_direct_launcher(original)
-        active = witness.rpc(command, project, environment, [
+        if args.prove_new_node_stock:
+            assert original.returncode == 1 and original.stdout == b"" and original.stderr == OLD_IDENTITY_REFUSAL, (
+                "expected the pinned old Node to refuse cache handle identity", original.returncode, original.stdout[:4096],
+                original.stderr[:4096],
+            )
+            check_direct_launcher(candidate_result)
+            stock_node = candidate
+            stock_environment = {**environment, "PATH": os.pathsep.join(map(str, (candidate.parent, git.parent)))}
+            assert Path(shutil.which("node.exe", path=stock_environment["PATH"])).samefile(stock_node)
+            assert not any(shutil.which(name, path=stock_environment["PATH"]) for name in ("bun.exe", "semctx.exe", "semctx.cmd"))
+        else:
+            check_direct_launcher(original)
+        active = witness.rpc(command, project, stock_environment, [
             *initialize, require_inventory,
             status_request(4, project), status_request(5, other),
         ], observe_process=observe_tree)
@@ -265,13 +283,14 @@ try {
         assert not active[4].get("isError") and active[4]["structuredContent"]["verdict"] == "UNSEALED", active[4]
         assert active[5]["isError"] and "REPOSITORY_ROOT_MISMATCH" in json.dumps(active[5]), active[5]
         with absent(selected):
-            denied = witness.rpc(command, project, environment, initialize)[2]
+            denied = witness.rpc(command, project, stock_environment, initialize)[2]
             empty, = denied["data"]
             assert empty["name"] == "semctx" and not empty["tools"] and empty["serverInfo"] is None, denied
     assert snapshot() == before and not (project / ".mcp.json").exists()
     assert "\n[mcp_servers" not in (home / "config.toml").read_text(encoding="utf-8")
     return {"host": "codex-cli 0.147.0", "hostSha256": CODEX_SHA256, "platform": "win32-x64",
-            "node": "22.12.0", "nodeSha256": witness.digest(node), "sourceHead": receipt["payloadHead"],
+            "node": "22.23.5" if args.prove_new_node_stock else "22.12.0", "nodeSha256": witness.digest(stock_node),
+            "oldNodeHandleIdentityRefusal": args.prove_new_node_stock, "sourceHead": receipt["payloadHead"],
             "lockSha256": receipt["selectorLockSha256"], "archiveSha256": receipt["archiveSha256"],
             "scope": "private-stock-mcp-manifest-only", "networkIsolation": "network-accessible-runner",
             "processes": processes, "appServerCompletedAtEof": True, "descendantsAbsentAfterAppServerExit": True,
@@ -284,7 +303,10 @@ if __name__ == "__main__":
     for name in ("codex", "node", "git", "marketplace", "archive-receipt", "out"):
         parser.add_argument("--" + name, type=Path, required=True)
     parser.add_argument("--diagnostic-node", type=Path)
+    parser.add_argument("--prove-new-node-stock", action="store_true")
     args = parser.parse_args()
+    if args.prove_new_node_stock and not args.diagnostic_node:
+        parser.error("--prove-new-node-stock requires --diagnostic-node")
     with socket.socket() as proxy:
         proxy.bind(("127.0.0.1", 0))
         result = observe(args, f"http://127.0.0.1:{proxy.getsockname()[1]}")

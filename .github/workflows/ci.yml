@@ -2712,7 +2712,7 @@ jobs:
             }
             & $python -I scripts/assemble-native-plugin-marketplace.py --checkout $env:GITHUB_WORKSPACE --package ($packages[0].FullName) --receipt $receipt --head $head --lock-sha256 $env:SELECTOR_LOCK_SHA256 --archive-sha256 $env:EMBEDDED_SHA256 --output $catalogue
             if ($LASTEXITCODE -ne 0) { throw 'Private Windows native catalogue assembly failed' }
-            & $python -E -s -B packages/mcp-server/test/codex-stock-native-windows-witness.py --codex (Join-Path $scratch $member) --node $node --git $git --marketplace (Join-Path $catalogue 'marketplace') --archive-receipt $receipt --out $proof --diagnostic-node $candidate
+            & $python -E -s -B packages/mcp-server/test/codex-stock-native-windows-witness.py --codex (Join-Path $scratch $member) --node $node --git $git --marketplace (Join-Path $catalogue 'marketplace') --archive-receipt $receipt --out $proof --diagnostic-node $candidate --prove-new-node-stock
             if ($LASTEXITCODE -ne 0) { throw 'Private Windows native catalogue witness failed' }
             Copy-Item -LiteralPath (Join-Path $proof 'receipt.json') -Destination (Join-Path $env:RUNNER_TEMP 'semctx-codex-receipts/codex-stock-mcp.json')
           }
