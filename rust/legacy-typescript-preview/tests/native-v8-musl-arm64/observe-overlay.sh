@@ -59,5 +59,9 @@ SEMCTX_MUSL_TS_PUBLICATION_DTO=0 python3 "$source_dir/run-overlay.py" \
   "$checkout" "$frozen" "$fixture" "$compiler" "$probe" "$assets" "$binary" "$overlay_evidence" "$old_userspace" "$binary_sha"
 publication_evidence="$evidence/publication-dto"
 mkdir -- "$publication_evidence"
-SEMCTX_MUSL_TS_PUBLICATION_DTO=1 SEMCTX_MUSL_TS_HELD_CAPTURE=1 python3 -B "$source_dir/run-overlay.py" \
+cargo build --locked --manifest-path "$checkout/rust/app/Cargo.toml" --target-dir "$work/shadow-target" \
+  --features native-only --example typescript_overlay_shadow
+SEMCTX_MUSL_TS_PUBLICATION_DTO=1 SEMCTX_MUSL_TS_HELD_CAPTURE=1 SEMCTX_MUSL_TS_PHYSICAL_CAPTURE=1 \
+  SEMCTX_MUSL_TS_SQLITE_SHADOW="$work/shadow-target/debug/examples/typescript_overlay_shadow" \
+  python3 -B "$source_dir/run-overlay.py" \
   "$checkout" "$frozen" "$fixture" "$compiler" "$probe" "$assets" "$binary" "$publication_evidence" "$old_userspace" "$binary_sha"

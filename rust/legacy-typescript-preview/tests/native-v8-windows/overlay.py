@@ -9,6 +9,10 @@ records_bytes = records_file.read_bytes()
 assert hashlib.sha256(records_bytes).hexdigest() == "c256747a95f4ce1db4e74bd360c6fcbb760f064cbec131db780df156b7051840"
 records = json.loads(records_bytes)
 assert len(records) == 7
+materialize = Path(sys.argv[2]).resolve(strict=True) if len(sys.argv) == 3 and sys.argv[1] == "--materialize" else None
+if materialize is not None:
+    assert not (materialize / "node_modules").exists()
+physical_files = {}
 archives = root / "archives"
 archives.mkdir(exist_ok=True)
 directories = {"node_modules"}
@@ -67,6 +71,8 @@ for package, pin in records.items():
             data = reader.extractfile(member).read()
             assert len(data) == member.size
             inventory[virtual] = [len(data), hashlib.sha256(data).hexdigest()]
+            if materialize is not None:
+                physical_files[virtual] = data
             if virtual.endswith((".ts", ".mts", ".cts", ".json")):
                 files[virtual] = base64.b64encode(data).decode("ascii")
     assert total == pin["bytes"], (total, pin["bytes"], archive)
@@ -80,7 +86,14 @@ assert not set(inventory).intersection(directories)
 receipt = {"archives": records, "files": inventory, "directories": sorted(directories), "readable": sorted(files)}
 canonical = json.dumps(receipt, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
 assert hashlib.sha256((canonical+"\n").encode()).hexdigest()=="a2d475bcbd42fb2aadd831ebdaffccc4c565eac5c75a4cea19a3b78b3e33d4ff"
-if sys.argv[1:] == ["--acquire"]:
+if materialize is not None:
+    assert (root / "inventory.json").read_bytes() == (canonical + "\n").encode("ascii")
+    for path in sorted(directories, key=lambda value: (value.count("/"), value)):
+        (materialize / path).mkdir()
+    for path, data in physical_files.items():
+        with (materialize / path).open("xb") as member:
+            member.write(data)
+elif sys.argv[1:] == ["--acquire"]:
     (root / "inventory.json").write_bytes((canonical + "\n").encode("ascii"))
 else:
     assert sys.argv[1:] in ([], ["--declarations"], ["--rust"]) and (root / "inventory.json").read_bytes() == (canonical + "\n").encode("ascii")

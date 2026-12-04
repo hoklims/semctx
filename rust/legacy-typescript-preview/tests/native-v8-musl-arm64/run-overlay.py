@@ -1,11 +1,15 @@
+from contextlib import closing
 from pathlib import Path
 import hashlib
 import json
 import os
+import select
 import shutil
+import sqlite3
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 
@@ -33,7 +37,7 @@ def stage(name, argv, *, cwd=probe, stdin=None, env=None, expected=0, retain=Tru
     assert proc.returncode == expected, (name, proc.returncode)
     return proc, time.monotonic() - started
 
-def repository_snapshot():
+def repository_snapshot(*, physical=False):
     entries = {}
     pending = [fixture]
     observed_bytes = 0
@@ -42,7 +46,8 @@ def repository_snapshot():
         assert len(entries) < 4096
         mode = path.lstat().st_mode
         if stat.S_ISDIR(mode):
-            pending.extend(path.iterdir())
+            pending.extend(child for child in path.iterdir()
+                           if not (physical and child == fixture / 'node_modules'))
             value = None
         else:
             assert stat.S_ISREG(mode), path
@@ -51,6 +56,86 @@ def repository_snapshot():
             value = digest(path.read_bytes())
         entries[path.relative_to(fixture).as_posix()] = (mode, value)
     return entries
+
+def sqlite_observation(database):
+    with closing(sqlite3.connect(database.as_uri() + '?mode=ro&immutable=1', uri=True)) as db:
+        db.row_factory = sqlite3.Row
+        tables = {}
+        for table in ('nodes', 'edges', 'evidence', 'claims', 'meta', 'task_frames', 'context_packs'):
+            tables[table] = [dict(row) for row in db.execute(f'SELECT * FROM {table} ORDER BY 1')]
+        return {
+            'schema': [dict(row) for row in db.execute("SELECT name,sql FROM sqlite_master WHERE type='table' ORDER BY name")],
+            'tables': tables,
+        }
+
+def normalize_sqlite(observation):
+    fields = {'tags', 'evidence', 'metadata', 'subject_node_ids', 'evidence_ids'}
+    return {
+        'schema': observation['schema'],
+        'tables': {
+            table: [{key: json.loads(value) if key in fields or
+                     (table == 'meta' and key == 'value' and row['key'].startswith(('control_', 'plane_a_')))
+                     else value for key, value in row.items()} for row in rows]
+            for table, rows in observation['tables'].items()
+        },
+    }
+
+def require_publication_claims(candidate):
+    claim_input = json.dumps({'retained': capture['files'], 'observation': candidate}, separators=(',', ':')).encode()
+    stage('publication-claims', [bun, '--no-install', Path(__file__).with_name('check-publication-claim-admission.ts')],
+          cwd=checkout, stdin=claim_input)
+
+def shadow_sqlite(worker_response, stock, seal, revalidate, dependency, *, replace_dependency):
+    adapter = Path(os.environ['SEMCTX_MUSL_TS_SQLITE_SHADOW'])
+    at, = [row['value'] for row in stock['tables']['meta'] if row['key'] == 'indexed_at']
+    with tempfile.TemporaryDirectory(dir=evidence, prefix='sqlite-shadow-') as scratch:
+        shadow = Path(scratch)
+        workspace = shadow / '.semctx'
+        workspace.mkdir()
+        with subprocess.Popen([adapter, fixture, shadow, at], cwd=fixture, env=git_env,
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
+            try:
+                process.stdin.write(worker_response.rstrip(b'\n') + b'\n')
+                process.stdin.flush()
+                assert select.select([process.stdout], [], [], 30)[0], 'SQLite shadow stage timed out'
+                line = process.stdout.readline()
+                if not line:
+                    _, stderr = process.communicate(timeout=10)
+                    raise AssertionError(stderr.decode())
+                reply = json.loads(line)
+                assert reply['seal'] == seal
+                database = Path(reply['database'])
+                assert database.parent.parent == workspace
+                assert not (workspace / 'semctx.db').exists()
+                assert normalize_sqlite(sqlite_observation(database)) == normalize_sqlite(stock)
+                staged_digest = digest(database.read_bytes())
+                if replace_dependency:
+                    with tempfile.NamedTemporaryFile(dir=dependency.parent, delete=False) as replacement:
+                        replacement.write(dependency.read_bytes())
+                    os.replace(replacement.name, dependency)
+                    try:
+                        revalidate()
+                    except ValueError as error:
+                        assert str(error) == f'late retained input: {dependency}'
+                    else:
+                        raise AssertionError('late dependency replacement admitted')
+                else:
+                    revalidate()
+                    assert repository_snapshot(physical=True) == before
+                stdout, stderr = process.communicate(b'refuse\n' if replace_dependency else b'approve\n', timeout=30)
+                assert not stdout
+                if replace_dependency:
+                    assert process.returncode == 1 and b'retained input changed' in stderr
+                    assert not list(workspace.iterdir())
+                else:
+                    assert process.returncode == 0 and not stderr
+                    assert list(workspace.iterdir()) == [workspace / 'semctx.db']
+                    assert digest((workspace / 'semctx.db').read_bytes()) == staged_digest
+                return staged_digest
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                    process.wait()
 
 fixture_head = '3ad702542b620506aef816470dda55973d222e3d'
 git_env = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
@@ -75,6 +160,7 @@ before = repository_snapshot()
 
 publication = os.environ.get('SEMCTX_MUSL_TS_PUBLICATION_DTO') == '1'
 held_proof = os.environ.get('SEMCTX_MUSL_TS_HELD_CAPTURE') == '1'
+physical_proof = held_proof and os.environ.get('SEMCTX_MUSL_TS_PHYSICAL_CAPTURE') == '1'
 root = str(fixture)
 timestamp = '2026-12-03T14:51:28.238Z'
 bun = shutil.which('bun')
@@ -158,10 +244,45 @@ wasm, _ = observe('wasm-policy', None, 0, probe_wasm=True)
 assert wasm.stderr == b''
 assert json.loads(wasm.stdout) == {'compileBeforePolicy': True, 'compileDeniedByPolicy': True, 'wasmGlobalAbsent': True}
 
+if physical_proof:
+    assert repository_snapshot() == before
+    stage('materialize', [sys.executable, probe / 'overlay.py', '--materialize', fixture])
+    assert repository_snapshot(physical=True) == before
+    assert not git('status', '--porcelain=v1', '--untracked-files=all')
+
 if held_proof:
     assert publication
     from held_overlay import retain
-    with retain(capture, overlay, probe) as (revalidate, dependency):
+    with retain(capture, overlay, probe, physical=physical_proof) as (revalidate, dependency):
+        if physical_proof:
+            unexpected = fixture / 'node_modules/.unexpected-directory'
+            unexpected.mkdir()
+            try:
+                revalidate()
+            except ValueError as error:
+                assert str(error) == 'unexpected dependency member: node_modules/.unexpected-directory'
+            else:
+                raise AssertionError('unlisted dependency directory admitted')
+            finally:
+                unexpected.rmdir()
+            revalidate()
+            database = fixture / '.semctx/semctx.db'
+            assert not database.exists()
+            stock_index, _ = stage(
+                'stock-index', [bun, '--no-install', checkout / 'apps/cli/src/index.ts', 'index', '--json'],
+                cwd=fixture, env={**git_env, 'BUN_RUNTIME_TRANSPILER_CACHE_PATH': '0'},
+            )
+            assert database.is_file()
+            assert {path.relative_to(fixture).as_posix() for path in database.parent.iterdir()} == {
+                '.semctx/config.json', '.semctx/semctx.db',
+            }
+            result = sqlite_observation(database)
+            stock_seal = json.loads(stock_index.stdout)['freshnessSeal']
+            assert len(result['tables']['meta']) == 10
+            (evidence / 'stock-sqlite.json').write_text(json.dumps(result) + '\n')
+            database.unlink()
+            assert repository_snapshot(physical=True) == before
+            revalidate()
         altered_member = evidence / 'altered-v8-overlay'
         shutil.copyfile(binary, altered_member)
         try:
@@ -175,22 +296,32 @@ if held_proof:
             altered_member.unlink()
         native, native_wall = observe('native', overlay, 0)
         revalidate()
-        original = dependency.read_bytes()
-        previous = dependency.stat().st_ino
-        replacement = dependency.with_suffix('.replacement')
-        with replacement.open('xb') as file:
-            file.write(original)
-        replacement.replace(dependency)
-        assert dependency.read_bytes() == original and dependency.stat().st_ino != previous
-        try:
-            revalidate()
-        except ValueError as error:
-            assert str(error) == f'late retained input: {dependency}'
+        if physical_proof:
+            require_publication_claims(json.loads(native.stdout))
+            stable_stage = shadow_sqlite(native.stdout, result, stock_seal, revalidate, dependency,
+                                         replace_dependency=False)
+            rejected_stage = shadow_sqlite(native.stdout, result, stock_seal, revalidate, dependency,
+                                           replace_dependency=True)
+            assert stable_stage == rejected_stage
         else:
-            raise AssertionError('late dependency replacement admitted')
+            original = dependency.read_bytes()
+            previous = dependency.stat().st_ino
+            replacement = dependency.with_suffix('.replacement')
+            with replacement.open('xb') as file:
+                file.write(original)
+            replacement.replace(dependency)
+            assert dependency.read_bytes() == original and dependency.stat().st_ino != previous
+            try:
+                revalidate()
+            except ValueError as error:
+                assert str(error) == f'late retained input: {dependency}'
+            else:
+                raise AssertionError('late dependency replacement admitted')
 else:
     native, native_wall = observe('native', overlay, 0)
-assert repository_snapshot() == before
+assert repository_snapshot(physical=physical_proof) == before
+if physical_proof:
+    assert not git('status', '--porcelain=v1', '--untracked-files=all')
 if publication:
     original = json.loads(reference.stdout)
     candidate = json.loads(native.stdout)
@@ -200,17 +331,19 @@ if publication:
     rows = candidate['rows']
     assert set(rows) == {'graph', 'evidence', 'claims'}
     assert rows['graph']['nodes'] and rows['evidence']
+    if physical_proof:
+        assert [len(rows['graph']['nodes']), len(rows['graph']['edges']), len(rows['evidence']), len(rows['claims'])] == [
+            len(result['tables'][table]) for table in ('nodes', 'edges', 'evidence', 'claims')
+        ]
 else:
     assert native.stdout == reference.stdout
 native_trace = json.loads(native.stderr)
 assert native_trace['engine'] == '15.8.62.23-rusty'
 assert native_trace['reads'] == expected_reads
 assert native_trace['wasmGlobalAbsent'] is True
-if publication:
-    claim_input = json.dumps({'retained': capture['files'], 'observation': candidate}, separators=(',', ':')).encode()
-    stage('publication-claims', [bun, '--no-install', Path(__file__).with_name('check-publication-claim-admission.ts')],
-          cwd=checkout, stdin=claim_input)
-    assert repository_snapshot() == before
+if publication and not physical_proof:
+    require_publication_claims(candidate)
+    assert repository_snapshot(physical=physical_proof) == before
 receipt = {'platform': 'Linux ARM64 musl', 'engine': native_trace['engine'], 'compiler': '5.9.3',
            'fixtureHead': fixture_head, 'readPaths': len(expected_reads), 'stdoutSha256': digest(native.stdout),
            'wasmGlobalAbsent': native_trace['wasmGlobalAbsent'],
@@ -230,5 +363,9 @@ if held_proof:
         'requestSha256': (evidence / 'held-request.sha256').read_text().strip(),
         'readableDependencies': len(overlay['contents']), 'sameByteReplacementRefused': True,
     }
+if physical_proof:
+    receipt['physicalCapture'] = {'stockSqliteSha256': digest((evidence / 'stock-sqlite.json').read_bytes()),
+                                  'dependencyFiles': len(metadata['files']), 'fixture': root,
+                                  'privateSqliteSha256': stable_stage, 'latePublicationRefused': True}
 (evidence / 'receipt.json').write_text(json.dumps(receipt, indent=2) + '\n')
 print(json.dumps(receipt))
