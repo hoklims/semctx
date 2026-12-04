@@ -16,21 +16,28 @@ class RpcPipe:
 
     def read(self, stream):
         while not self.stop.is_set():
-            line = stream.readline(4 * 1024 * 1024 + 1)
-            if not line:
-                return
+            try:
+                line = stream.readline(4 * 1024 * 1024 + 1)
+                if not line:
+                    line = EOFError("OMP RPC stdout closed before response")
+            except OSError:
+                line = OSError("OMP RPC stdout read failed")
             while not self.stop.is_set():
                 try:
                     self.queue.put(line, timeout=0.1)
                     break
                 except queue.Full:
                     continue
+            if isinstance(line, Exception):
+                return
 
     def frame(self, deadline):
         try:
             frame = self.queue.get(timeout=max(0, deadline - time.monotonic()))
         except queue.Empty as error:
             raise TimeoutError("OMP RPC stdout frame deadline exceeded") from error
+        if isinstance(frame, Exception):
+            raise frame
         if not frame.endswith(b"\n") or len(frame) > 4 * 1024 * 1024:
             raise ValueError("Invalid or oversized OMP RPC frame")
         return frame

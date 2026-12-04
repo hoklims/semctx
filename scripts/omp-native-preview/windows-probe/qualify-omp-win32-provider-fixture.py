@@ -73,6 +73,55 @@ def installed_child(parent, expected):
     return {"pid": item["ProcessId"], "image": str(observed), "sha256": digest(observed)}
 
 
+def provider_skills(commands):
+    return [item for item in commands if item["source"] == "skill"
+            and item["description"] == "Semctx repository control plane"]
+
+
+def await_provider_inventory(child, pipe, deadline, events):
+    progress = {"pending": "startup-commands", "stateReplies": 0, "commandsReplies": 0,
+                "mappedTools": 0, "matchingSkills": 0}
+    try:
+        while True:
+            update = json.loads(pipe.frame(deadline))
+            events.append(update)
+            if update.get("type") == "available_commands_update":
+                startup = provider_skills(update["commands"])
+                assert len(startup) <= 1, [item["name"][:120] for item in startup[:12]]
+                progress["startupMatchingSkills"] = len(startup)
+                break
+        ordinal = 0
+        while time.monotonic() < deadline:
+            progress["pending"] = f"inventory-{ordinal}"
+            state = leaf.exchange(child, pipe, progress["pending"], {"type": "get_state"}, deadline, events)["data"]
+            uris = {line.split(" — ", 1)[0] for line in "\n".join(state["systemPrompt"]).splitlines()
+                    if line.startswith("- xd://mcp__semctx_")}
+            progress["stateReplies"] += 1
+            progress["mappedTools"] = len(uris)
+            if uris:
+                progress["pending"] = f"commands-{ordinal}"
+                listing = leaf.exchange(child, pipe, progress["pending"],
+                                        {"type": "get_available_commands"}, deadline, events)["data"]["commands"]
+                listed = provider_skills(listing)
+                progress["commandsReplies"] += 1
+                progress["matchingSkills"] = len(listed)
+                assert len(listed) <= 1, [item["name"][:120] for item in listed[:12]]
+                if listed:
+                    return uris, listed
+            progress["pending"] = None
+            ordinal += 1
+            time.sleep(min(0.1, max(0, deadline - time.monotonic())))
+        raise TimeoutError("Native fixture capabilities absent")
+    except (TimeoutError, EOFError, OSError, ValueError) as error:
+        error.add_note(repr({
+            **progress,
+            "readyEvent": any(event.get("type") == "ready" for event in events),
+            "ompExit": child.poll(),
+            "readerActive": pipe.thread.is_alive(),
+        }))
+        raise
+
+
 def observe(args, root, server):
     home, agent, project = (root / part for part in ("home", "agent", "project with spaces"))
     for directory in (home, agent, project):
@@ -137,20 +186,7 @@ def observe(args, root, server):
     try:
         deadline = time.monotonic() + 35
         events = ancestry.BoundedEvents()
-        while True:
-            state = leaf.exchange(child, pipe, "inventory", {"type": "get_state"}, deadline, events)["data"]
-            uris = {line.split(" — ", 1)[0] for line in "\n".join(state["systemPrompt"]).splitlines()
-                    if line.startswith("- xd://mcp__semctx_")}
-            listing = leaf.exchange(child, pipe, "commands", {"type": "get_available_commands"}, deadline, events)["data"]["commands"]
-            skills = [item for item in listing if item["source"] == "skill"]
-            listed = [item for item in skills if item["description"] == "Semctx repository control plane"]
-            assert len(listed) <= 1, [item["name"][:120] for item in listed[:12]]
-            if uris and listed:
-                break
-            if time.monotonic() >= deadline:
-                raise TimeoutError(("Native fixture capabilities absent",
-                                    len(uris), [item["name"][:120] for item in skills[:12]]))
-            time.sleep(0.1)
+        uris, listed = await_provider_inventory(child, pipe, deadline, events)
         listed, = listed
         assert listed["name"].startswith("skill:")
         registered = listed["name"].removeprefix("skill:")
