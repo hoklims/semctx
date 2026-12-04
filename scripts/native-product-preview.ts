@@ -57,6 +57,7 @@ const windowsProductFeatures = [
   "windows-reconcile-diff-preview",
   "windows-resume-v2-read-proof",
   "windows-mcp-change-open-proof",
+  "windows-mcp-transition-authorization-proof",
   "mcp-verify-authorization-proof",
 ].join(",");
 

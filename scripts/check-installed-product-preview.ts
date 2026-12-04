@@ -172,6 +172,7 @@ if (windows) {
   witness("packages/mcp-server/test/continuation-catalogue-witness.ts", [mcp, "--product"]);
   witness("scripts/check-installed-authorization-wire.ts", [mcp]);
   compareWindowsProductMcp();
+  witness("packages/mcp-server/test/transition-authorization-native-witness.ts", [mcp, "--windows-product-transition"]);
   witness("scripts/check-installed-mcp-parity.ts", [mcp]);
   witness("scripts/check-installed-mcp-parity.ts", [mcp, "--handoff-explain"]);
   const reconcile = Bun.spawnSync(["pwsh", "-NoProfile", "-NonInteractive", "-File",

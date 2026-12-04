@@ -13,7 +13,8 @@ import { initWorkspace, openReader, openStore } from "@semantic-context/reposito
 const [binary, featureOff, proofMode] = process.argv.slice(2);
 const seedOnly = binary === "--seed-step";
 const product = featureOff === "--product";
-const windowsTransition = featureOff === "--windows-transition";
+const windowsProduct = featureOff === "--windows-product-transition";
+const windowsTransition = featureOff === "--windows-transition" || windowsProduct;
 const referenceOnly = binary === "--bun-transition-reference";
 if (windowsTransition) assert(!proofMode && (referenceOnly || process.platform === "win32"));
 assert(!referenceOnly || windowsTransition);
@@ -34,7 +35,13 @@ if (installedAlias) {
   assert(lstatSync(member).isFile());
 }
 assert(!product || installedAlias);
-const binaryArgs = installedAlias ? [] : ["--semctx-mcp-native-preview"];
+if (windowsProduct) {
+  assert.equal(process.platform + "/" + process.arch, "win32/x64");
+  assert.equal(basename(binaryPath), "semctx-mcp.exe");
+  assert.equal(basename(dirname(binaryPath)), "semctx-native-preview-win32-x64");
+  assert(lstatSync(binaryPath).isFile());
+}
+const binaryArgs = installedAlias || windowsProduct ? [] : ["--semctx-mcp-native-preview"];
 const obligation = deletion ? "replacement_present" : "baseline_captured";
 const transitionFields = deletion || stepMode ? {} : {
   fromState: "OBSERVED", toState: "MODELED", risk: "R0",
