@@ -429,8 +429,7 @@ fn main() {
         process::exit(exit_code);
     }
 
-    if let Some((report, exit_code)) = setup_native::run(&args) {
-        println!("{report:#}");
+    if let Some(exit_code) = setup_native::run(&args) {
         process::exit(exit_code);
     }
 

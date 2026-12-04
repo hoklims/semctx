@@ -304,7 +304,7 @@ fn workspace_report(root: &Path, paths: &[PathBuf]) -> Option<Value> {
         OsString::from("--json"),
         OsString::from("--dry-run"),
     ];
-    let (report, code) = setup_native::run(&arguments)?;
+    let (report, code) = setup_native::json_report(&arguments)?;
     if code == 0 {
         return Some(json!({ "status": "planned", "root": path, "report": report }));
     }

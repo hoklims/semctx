@@ -49,14 +49,13 @@ pub(crate) fn templates() -> Option<Vec<(String, String)>> {
         .collect()
 }
 
-pub(crate) fn run(args: &[OsString]) -> Option<(Value, i32)> {
+fn parse_options(args: &[OsString]) -> Option<(semctx_cli_args::ParsedArgs<'_>, PathBuf)> {
     let tokens = args
         .iter()
         .map(|token| token.to_str())
         .collect::<Option<Vec<_>>>()?;
     let args = parse_args(&tokens);
     if args.positionals() != ["setup"]
-        || !args.flag_bool("json")
         || !args.duplicate_flags().is_empty()
         || args
             .flags()
@@ -78,6 +77,36 @@ pub(crate) fn run(args: &[OsString]) -> Option<(Value, i32)> {
         Some(_) => return None,
         None => std::env::current_dir().ok()?,
     };
+    Some((args, root))
+}
+
+pub(crate) fn run(args: &[OsString]) -> Option<i32> {
+    let (args, root) = parse_options(args)?;
+    if !args.flag_bool("json") {
+        if !args.flag_bool("dry-run")
+            || !root.is_absolute()
+            || args.flags().iter().any(|(name, value)| {
+                !matches!(*name, "dry-run" | "root")
+                    || (*name == "root" && !matches!(value, semctx_cli_args::FlagValue::Text(_)))
+            })
+        {
+            return None;
+        }
+        return render_text_dry_run(&root);
+    }
+    let (report, code) = plan_or_write(&args, root)?;
+    println!("{report:#}");
+    Some(code)
+}
+
+#[cfg(all(unix, feature = "native-only"))]
+pub(crate) fn json_report(args: &[OsString]) -> Option<(Value, i32)> {
+    let (args, root) = parse_options(args)?;
+    args.flag_bool("json").then_some(())?;
+    plan_or_write(&args, root)
+}
+
+fn plan_or_write(args: &semctx_cli_args::ParsedArgs<'_>, root: PathBuf) -> Option<(Value, i32)> {
     if args.flag_bool("dry-run") {
         return plan_fresh(&root);
     }
@@ -92,6 +121,53 @@ pub(crate) fn run(args: &[OsString]) -> Option<(Value, i32)> {
     }
     #[cfg(not(feature = "native-only"))]
     None
+}
+
+fn render_text_dry_run(root: &Path) -> Option<i32> {
+    let (plan, code) = plan_fresh(root)?;
+    let color = crate::index_read::color_enabled();
+    let paint = |text: &str, code| crate::index_read::paint(text, code, color);
+    let dot = paint("·", 2);
+    let heading = paint(&format!("semctx setup  {dot}  {}", root.display()), 1);
+    if plan["kind"] == "setup_conflict" {
+        let conflict = &plan["conflict"];
+        let message = conflict["message"].as_str()?;
+        if message != "workspace entry must be a directory"
+            && message != "linked .semctx entries are unsupported"
+        {
+            return None;
+        }
+        println!("\n{heading}");
+        eprintln!("{} [CONFIG_INVALID] {message}", paint("ERROR", 31));
+        println!("{}", paint(&format!("{:#}", conflict["details"]), 2));
+        return Some(code);
+    }
+    let selected = plan["selection"]["selectedFiles"].as_u64()?;
+    if selected == 0
+        || plan["selection"]["selectedByLanguage"]["sql"].as_u64()? != selected
+        || plan["scope"]["counts"]["observed"] != 0
+    {
+        return None;
+    }
+    semctx_verification_state_native::capture_clean_git_state(root).ok()?;
+    let changes = plan["plannedChanges"].as_array()?.len();
+    println!("\n{heading}");
+    println!("{}", paint("  config    create", 2));
+    println!(
+        "{}",
+        paint(&format!("  semantic  {changes} tracked change(s)"), 2)
+    );
+    println!("{}", paint("  index     not run (dry-run)", 2));
+    println!("  scope     observed TS/Python: 0 selected, 0 excluded, 0 unavailable");
+    println!(
+        "{}",
+        paint(
+            "  Observed selection only; excluded files were not read and this does not establish semantic coverage or task readiness.",
+            2
+        )
+    );
+    println!("{} setup plan is ready; nothing written", paint("OK", 32));
+    Some(code)
 }
 
 fn plan_fresh(root: &Path) -> Option<(Value, i32)> {

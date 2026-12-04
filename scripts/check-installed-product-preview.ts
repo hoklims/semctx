@@ -163,6 +163,7 @@ if (windows) {
   witness(rust, [semctx, "--ordinary-record-app", "--rust-only"]);
   witness(rust, [semctx, "--ordinary-record-app"]);
   witness(app + "support-windows-preview-witness.ts", [semctx]);
+  witness(app + "setup-text-dry-run-witness.ts", [semctx]);
   witness("packages/mcp-server/test/continuation-catalogue-witness.ts", [mcp, "--product"]);
   witness("scripts/check-installed-authorization-wire.ts", [mcp]);
   compareProductMcp([
@@ -206,6 +207,7 @@ function verifyUnixProduct(): void {
     witness(app + "sql-python-first-record-witness.ts", [semctx, "--ordinary-preview"]);
     witness(app + "control-handoff-capture-cli-witness.ts", [semctx]);
     witness(app + "init-preset-dry-run-witness.ts", [semctx]);
+    witness(app + "setup-text-dry-run-witness.ts", [semctx]);
     witness(app + "reserved-verify-output-witness.ts", [semctx]);
     for (const variant of ["rust-only", "direct"]) {
       witness("rust/rust-extract/sealed-reader/tests/record-composition.ts", [variant, semctx, "--ordinary"], {
