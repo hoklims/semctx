@@ -74,6 +74,7 @@ assert pins['sdk.json'] == '93ed51ef63177ec3469656890b6d8788280dd5022473db4a86c5
 before = repository_snapshot()
 
 publication = os.environ.get('SEMCTX_MUSL_TS_PUBLICATION_DTO') == '1'
+held_proof = os.environ.get('SEMCTX_MUSL_TS_HELD_CAPTURE') == '1'
 root = str(fixture)
 timestamp = '2026-12-03T14:51:28.238Z'
 bun = shutil.which('bun')
@@ -138,7 +139,10 @@ def observe(name, overlay_input, expected, retain=True, probe_wasm=False):
             'root=$1; pin=$2; shift 3; exec env -i PATH= LC_ALL=C TZ=UTC /v8-overlay /assets "$pin" "$root" /frozen "$@"',
             'sh', root, overlay_pin, 'wasm' if probe_wasm else 'overlay',
             *(['--publication-dto'] if publication else [])]
-    return stage(name, argv, stdin=request, expected=expected, retain=retain, container=container)
+    result = stage(name, argv, stdin=request, expected=expected, retain=retain, container=container)
+    if held_proof and name == 'native':
+        (evidence / 'held-request.sha256').write_text(digest(request) + '\n')
+    return result
 
 altered = json.loads(overlay_stage.stdout)
 key = 'node_modules/@sindresorhus/tsconfig/tsconfig.json'
@@ -151,7 +155,27 @@ wasm, _ = observe('wasm-policy', None, 0, probe_wasm=True)
 assert wasm.stderr == b''
 assert json.loads(wasm.stdout) == {'compileBeforePolicy': True, 'compileDeniedByPolicy': True, 'wasmGlobalAbsent': True}
 
-native, native_wall = observe('native', overlay, 0)
+if held_proof:
+    assert publication
+    from held_overlay import retain
+    with retain(capture, overlay, probe) as (revalidate, dependency):
+        native, native_wall = observe('native', overlay, 0)
+        revalidate()
+        original = dependency.read_bytes()
+        previous = dependency.stat().st_ino
+        replacement = dependency.with_suffix('.replacement')
+        with replacement.open('xb') as file:
+            file.write(original)
+        replacement.replace(dependency)
+        assert dependency.read_bytes() == original and dependency.stat().st_ino != previous
+        try:
+            revalidate()
+        except ValueError as error:
+            assert str(error) == f'late retained input: {dependency}'
+        else:
+            raise AssertionError('late dependency replacement admitted')
+else:
+    native, native_wall = observe('native', overlay, 0)
 assert repository_snapshot() == before
 if publication:
     original = json.loads(reference.stdout)
@@ -185,6 +209,11 @@ if publication:
         'evidence': len(rows['evidence']), 'claims': len(rows['claims']),
         'references': len(candidate['references']['references']),
         'workspaceDiagnostics': len(candidate['snapshot']['workspace']['diagnostics']),
+    }
+if held_proof:
+    receipt['heldCapture'] = {
+        'requestSha256': (evidence / 'held-request.sha256').read_text().strip(),
+        'readableDependencies': len(overlay['contents']), 'sameByteReplacementRefused': True,
     }
 (evidence / 'receipt.json').write_text(json.dumps(receipt, indent=2) + '\n')
 print(json.dumps(receipt))
