@@ -59,6 +59,8 @@ pub(crate) fn publish(
 
 #[cfg(all(unix, feature = "unix-change-update-proof"))]
 pub(crate) use platform::replace_if;
+#[cfg(all(unix, feature = "unix-change-update-proof"))]
+pub(crate) use platform::replace_if_with_cutoff;
 
 #[cfg(all(unix, feature = "native-only"))]
 pub(crate) use platform::publish_absent;
@@ -163,6 +165,24 @@ mod platform {
         bytes: &[u8],
         revalidate: impl FnOnce() -> io::Result<()>,
     ) -> Result<(), PublicationError> {
+        replace_if_with_cutoff(
+            directory,
+            absolute,
+            filename,
+            bytes,
+            revalidate,
+            |publish| publish(),
+        )
+    }
+
+    pub(crate) fn replace_if_with_cutoff(
+        directory: &OwnedFd,
+        absolute: &Path,
+        filename: &str,
+        bytes: &[u8],
+        revalidate: impl FnOnce() -> io::Result<()>,
+        cutoff: impl FnOnce(&mut dyn FnMut() -> io::Result<()>) -> io::Result<()>,
+    ) -> Result<(), PublicationError> {
         let target = absolute.join(filename);
         no_link(directory, filename, &target)?;
         let nonce = getrandom::u64().map_err(io::Error::other)?;
@@ -175,24 +195,25 @@ mod platform {
         )?;
         replace_staged(
             directory,
-            &temporary,
+            (&temporary, File::from(descriptor)),
             filename,
             &target,
-            File::from(descriptor),
             bytes,
             revalidate,
+            cutoff,
         )
     }
 
     fn replace_staged(
         directory: &OwnedFd,
-        temporary: &str,
+        stage: (&str, File),
         filename: &str,
         target: &Path,
-        mut file: File,
         bytes: &[u8],
         revalidate: impl FnOnce() -> io::Result<()>,
+        cutoff: impl FnOnce(&mut dyn FnMut() -> io::Result<()>) -> io::Result<()>,
     ) -> Result<(), PublicationError> {
+        let (temporary, mut file) = stage;
         let owned = fstat(&file).map_err(|error| {
             io::Error::other(format!(
                 "could not confirm the identity of staged {temporary}: {error}; inspect the temporary entry"
@@ -211,7 +232,9 @@ mod platform {
             {
                 return Err(io::Error::other("staged replacement identity changed").into());
             }
-            renameat(directory, temporary, directory, filename)?;
+            cutoff(&mut || {
+                renameat(directory, temporary, directory, filename).map_err(Into::into)
+            })?;
             Ok(())
         })();
         if let Err(primary) = result {
@@ -270,12 +293,12 @@ mod platform {
 
         let error = replace_staged(
             &directory,
-            "named-stage",
+            ("named-stage", retained),
             "destination",
             &target_path,
-            retained,
             b"same bytes",
             || Ok(()),
+            |publish| publish(),
         )
         .expect_err("the held stage must authorize replacement and cleanup");
         assert!(
@@ -293,12 +316,12 @@ mod platform {
         let retained = File::options().write(true).open(root.join("held-stage"))?;
         replace_staged(
             &directory,
-            "held-stage",
+            ("held-stage", retained),
             "destination",
             &target_path,
-            retained,
             b"same bytes",
             || Ok(()),
+            |publish| publish(),
         )
         .expect("the matching stage may be published");
         assert_eq!(fs::read(&target_path)?, b"same bytes");

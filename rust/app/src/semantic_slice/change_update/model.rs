@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 pub(super) struct Input<'a> {
     pub(super) id: &'a str,
     pub(super) patch: Patch,
+    pub(super) provenance: &'a str,
     pub(super) change: Option<Value>,
     pub(super) nodes: &'a BTreeMap<String, Value>,
 }
@@ -62,7 +63,7 @@ pub fn prepare(input: Input<'_>) -> Result<Prepared, Refusal> {
     if let Some(lifecycle) = patch.lifecycle {
         contract["lifecycle"] = json!(lifecycle);
     }
-    contract["provenance"] = json!("author");
+    contract["provenance"] = json!(input.provenance);
 
     for (field, additions, removals) in [
         ("serves", patch.add_serves.as_slice(), &[][..]),

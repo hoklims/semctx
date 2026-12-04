@@ -104,6 +104,10 @@ fn serve_stdio() -> io::Result<()> {
     catalogue.push(serde_json::from_str(include_str!(
         "mcp_dispatch/change_open_tool.json"
     ))?);
+    #[cfg(all(unix, feature = "unix-mcp-change-update-proof"))]
+    catalogue.push(serde_json::from_str(include_str!(
+        "mcp_dispatch/change_update_scratch_tool.json"
+    ))?);
     if reconcile_preview_enabled() {
         catalogue.push(serde_json::from_str(include_str!(
             "mcp_dispatch/reconcile_diff_tool.json"
@@ -320,6 +324,8 @@ fn serve_stdio() -> io::Result<()> {
                 "semctx_verify_change" => Tool::VerifyChange,
                 "semctx_semantic_check" => Tool::SemanticCheck,
                 "semctx_change_verify" => Tool::ChangeVerify,
+                #[cfg(all(unix, feature = "unix-mcp-change-update-proof"))]
+                "semctx_change_update" => Tool::ChangeUpdate,
                 #[cfg(any(
                     all(unix, feature = "native-only", feature = "unix-mcp-change-open-proof"),
                     all(windows, feature = "windows-mcp-change-open-proof")
@@ -401,6 +407,8 @@ enum Tool {
     PrepareTask,
     SemanticCheck,
     ChangeVerify,
+    #[cfg(all(unix, feature = "unix-mcp-change-update-proof"))]
+    ChangeUpdate,
     #[cfg(any(
         all(unix, feature = "native-only", feature = "unix-mcp-change-open-proof"),
         all(windows, feature = "windows-mcp-change-open-proof")
@@ -428,6 +436,12 @@ fn call(
         all(windows, feature = "windows-mcp-change-open-proof")
     ))]
     if tool == Tool::ChangeOpen && !crate::change_open::valid_agent_shape(arguments) {
+        return invalid_arguments();
+    }
+    #[cfg(all(unix, feature = "unix-mcp-change-update-proof"))]
+    if tool == Tool::ChangeUpdate
+        && !crate::semantic_slice::change_update::valid_mcp_shape(arguments)
+    {
         return invalid_arguments();
     }
     let Some(requested_root) = arguments["repositoryRoot"]
@@ -625,6 +639,26 @@ fn call(
             }
             #[cfg(windows)]
             Err(PreflightError::Publication(_)) => internal_error(),
+        };
+    }
+    #[cfg(all(unix, feature = "unix-mcp-change-update-proof"))]
+    if tool == Tool::ChangeUpdate {
+        if Path::new(requested_root) != root
+            || !crate::readiness::ordinary_path(Path::new(requested_root))
+        {
+            return error_result("UNSUPPORTED", "Operation is unsupported");
+        }
+        return match crate::semantic_slice::change_update::mcp_report(root, arguments, |publish| {
+            cancellation
+                .publish_if_active(publish)
+                .unwrap_or_else(|| Err(io::Error::from(io::ErrorKind::Interrupted)))
+        }) {
+            Some(Ok(report)) => ordinary_result(report),
+            Some(Err("INVALID_TASK_INPUT")) => {
+                error_result("INVALID_TASK_INPUT", "Tool input is invalid")
+            }
+            Some(Err(_)) => internal_error(),
+            None => error_result("UNSUPPORTED", "Operation is unsupported"),
         };
     }
     if tool == Tool::Setup {

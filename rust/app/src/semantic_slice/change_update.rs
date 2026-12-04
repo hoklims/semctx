@@ -13,7 +13,11 @@ use serde_json::{Value, json};
 
 use super::{ObservedModel, change_inspect::change_id, parse_document};
 use crate::anchored_local_read::{open_nofollow_directory_chain, same_node, same_snapshot};
-use crate::{context_artifacts::replace_if, control_explain_cli::control_error, readiness};
+use crate::{
+    context_artifacts::{replace_if, replace_if_with_cutoff},
+    control_explain_cli::control_error,
+    readiness,
+};
 use model::{Input, Patch, Refusal};
 
 const CHANGES: &str = ".semctx/semantic/changes";
@@ -83,7 +87,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
         add_links: list("link"),
         add_tags: list("tag"),
     };
-    match update(&root, &id, patch, || ())? {
+    match update(&root, &id, patch, "author", |publish| publish(), || ())? {
         Ok(report) => {
             println!("{report:#}");
             Some(0)
@@ -95,6 +99,70 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
             1,
         )),
     }
+}
+
+#[cfg(feature = "unix-mcp-change-update-proof")]
+const PATCH_LISTS: [&str; 7] = [
+    "addServes",
+    "addPreserves",
+    "addRequires",
+    "addUnknowns",
+    "resolveUnknowns",
+    "addLinks",
+    "addTags",
+];
+
+#[cfg(feature = "unix-mcp-change-update-proof")]
+pub(crate) fn valid_mcp_shape(arguments: &Value) -> bool {
+    arguments["id"].as_str().is_some_and(|id| !id.is_empty())
+        && arguments.get("statement").is_none_or(Value::is_string)
+        && arguments.get("status").is_none_or(|value| {
+            matches!(
+                value.as_str(),
+                Some("draft" | "active" | "partial" | "blocked" | "stale" | "superseded")
+            )
+        })
+        && PATCH_LISTS.into_iter().all(|field| {
+            arguments.get(field).is_none_or(|value| {
+                value
+                    .as_array()
+                    .is_some_and(|items| items.iter().all(Value::is_string))
+            })
+        })
+}
+
+#[cfg(feature = "unix-mcp-change-update-proof")]
+pub(crate) fn mcp_report(
+    root: &Path,
+    arguments: &Value,
+    cutoff: impl FnOnce(&mut dyn FnMut() -> io::Result<()>) -> io::Result<()>,
+) -> Option<Result<Value, &'static str>> {
+    let id = change_id(arguments["id"].as_str()?)??;
+    let list = |field| {
+        arguments[field]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect()
+    };
+    let patch = Patch {
+        statement: arguments["statement"].as_str().map(str::to_owned),
+        lifecycle: arguments["status"].as_str().map(str::to_owned),
+        add_serves: list("addServes"),
+        add_preserves: list("addPreserves"),
+        add_requires: list("addRequires"),
+        add_unknowns: list("addUnknowns"),
+        resolve_unknowns: list("resolveUnknowns"),
+        add_links: list("addLinks"),
+        add_tags: list("addTags"),
+    };
+    update(root, &id, patch, "agent", cutoff, || ()).map(|result| {
+        result
+            .map(|mut report| report["contract"].take())
+            .map_err(|error| error.code)
+    })
 }
 
 #[derive(Debug)]
@@ -133,12 +201,15 @@ fn update(
     root: &Path,
     id: &str,
     patch: Patch,
+    provenance: &str,
+    cutoff: impl FnOnce(&mut dyn FnMut() -> io::Result<()>) -> io::Result<()>,
     after_versioned: impl FnOnce(),
 ) -> Option<Result<Value, Failure>> {
     let observed = ObservedModel::read(root).ok()?;
     let prepared = match model::prepare(Input {
         id,
         patch,
+        provenance,
         change: observed.model.changes.get(id).cloned(),
         nodes: &observed.model.nodes,
     }) {
@@ -171,7 +242,7 @@ fn update(
     if !observed.still_matches(root) {
         return None;
     }
-    if replace_if(
+    if replace_if_with_cutoff(
         directory,
         &path,
         &filename,
@@ -180,6 +251,7 @@ fn update(
             current_directory(&path, &anchor)?;
             current_entry(directory, &filename, existing.as_ref())
         },
+        cutoff,
     )
     .is_err()
     {
@@ -312,6 +384,57 @@ mod tests {
     use std::fs;
 
     #[test]
+    fn cancellation_cutoff_preserves_or_completes_both_files() {
+        for cancelled_before in [true, false] {
+            let temporary = tempfile::tempdir().unwrap();
+            let root = temporary.path().canonicalize().unwrap();
+            let contract = root.join(CHANGES).join("change.account.sem");
+            let pointer = root.join(WORKING).join(ACTIVE);
+            let original = "change change.account\n  statement: Initial statement\n  status: active\n  provenance: agent\n";
+            for path in [&contract, &pointer] {
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                fs::write(path, original).unwrap();
+            }
+            let cancelled = std::cell::Cell::new(cancelled_before);
+            let projected = std::cell::Cell::new(false);
+            let result = update(
+                &root,
+                "change.account",
+                Patch {
+                    statement: Some("New statement".to_owned()),
+                    ..Patch::default()
+                },
+                "agent",
+                |publish| {
+                    assert_eq!(fs::read_to_string(&contract).unwrap(), original);
+                    assert_eq!(fs::read_to_string(&pointer).unwrap(), original);
+                    assert_eq!(fs::read_dir(root.join(CHANGES)).unwrap().count(), 2);
+                    if cancelled.get() {
+                        return Err(io::Error::from(io::ErrorKind::Interrupted));
+                    }
+                    publish()?;
+                    cancelled.set(true);
+                    assert_ne!(fs::read_to_string(&contract).unwrap(), original);
+                    assert_eq!(fs::read_to_string(&pointer).unwrap(), original);
+                    Ok(())
+                },
+                || {
+                    assert!(cancelled.get());
+                    projected.set(true);
+                },
+            )
+            .expect("admitted ordinary change");
+            assert_eq!(projected.get(), !cancelled_before);
+            assert_eq!(result.is_err(), cancelled_before);
+            let surviving = fs::read_to_string(contract).unwrap();
+            assert_eq!(fs::read_to_string(pointer).unwrap(), surviving);
+            assert_eq!(surviving == original, cancelled_before);
+            assert_eq!(fs::read_dir(root.join(CHANGES)).unwrap().count(), 1);
+            assert_eq!(fs::read_dir(root.join(WORKING)).unwrap().count(), 1);
+        }
+    }
+
+    #[test]
     fn versioned_publication_precedes_active_pointer_reread() {
         for (scenario, receipt) in [
             ("other", include_str!("change_update/fixtures/other.json")),
@@ -335,7 +458,7 @@ mod tests {
             }
             let result = update(&root, "change.account", Patch {
                 statement: Some("New statement".to_owned()), ..Patch::default()
-            }, || {
+            }, "author", |publish| publish(), || {
                 assert_ne!(fs::read_to_string(&contract).unwrap(), original);
                 match scenario {
                     "other" => fs::write(&pointer, "change change.other\n  statement: New active selection\n  status: active\n  provenance: author\n").unwrap(),
