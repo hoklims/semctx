@@ -2509,6 +2509,14 @@ pub(crate) fn legacy_typescript_single_migration_index_health(
     )
 }
 
+#[cfg(all(unix, feature = "typescript-python-ordinary-first-record-preview"))]
+pub(crate) fn typescript_python_index_health(
+    status: &Value,
+    plane: &Value,
+) -> Result<Value, Failure> {
+    index_health_projection(status, plane, HealthProducer::RecordedTypeScriptPython)
+}
+
 #[cfg(all(unix, feature = "legacy-typescript-dirty-worktree-preview"))]
 pub(crate) fn dirty_legacy_typescript_index_health(
     status: &Value,
@@ -2563,6 +2571,8 @@ enum HealthProducer {
         any(target_os = "macos", target_os = "linux")
     ))]
     LegacyTypescriptSingleMigration,
+    #[cfg(all(unix, feature = "typescript-python-ordinary-first-record-preview"))]
+    RecordedTypeScriptPython,
     #[cfg(all(unix, feature = "legacy-typescript-dirty-worktree-preview"))]
     DirtyLegacyTypescript,
 }
@@ -2599,6 +2609,8 @@ fn index_health_projection(
         HealthProducer::LegacyTypescript
         | HealthProducer::LegacyTypescriptRootAdr
         | HealthProducer::LegacyTypescriptSingleMigration => (true, false, false),
+        #[cfg(all(unix, feature = "typescript-python-ordinary-first-record-preview"))]
+        HealthProducer::RecordedTypeScriptPython => (true, false, false),
         #[cfg(all(unix, feature = "legacy-typescript-dirty-worktree-preview"))]
         HealthProducer::DirtyLegacyTypescript => (true, false, false),
     };
@@ -2666,6 +2678,10 @@ fn index_health_projection(
                                 ]))
                 }
                 Some("python") => {
+                    #[cfg(all(unix, feature = "typescript-python-ordinary-first-record-preview"))]
+                    if producer == HealthProducer::RecordedTypeScriptPython {
+                        return entry["analysisOutcome"] != "analyzed";
+                    }
                     #[cfg(all(unix, feature = "sql-python-first-record-preview"))]
                     if producer == HealthProducer::MixedSqlPython {
                         return entry["analysisOutcome"] != "analyzed";
@@ -2898,11 +2914,27 @@ fn validate_legacy_typescript_health_kind(
     fresh: bool,
     _producer: HealthProducer,
 ) -> Result<(), Failure> {
-    let identity = json!({"identity":"@semantic-context/ts-analyzer","version":"0.1.0"});
-    let digest = digest_canonical(&json!({
-        "schemaVersion": 1, "facts": ["node", "edge"], "evidence": "source-lines-v1",
-    }))?;
+    #[cfg(all(unix, feature = "typescript-python-ordinary-first-record-preview"))]
+    let mixed = _producer == HealthProducer::RecordedTypeScriptPython;
+    #[cfg(not(all(unix, feature = "typescript-python-ordinary-first-record-preview")))]
+    let mixed = false;
     let scope = &entry["scope"];
+    let structural_python = mixed && scope["language"] == "python";
+    let identity = if structural_python {
+        let manifest: Value = serde_json::from_str(include_str!(
+            "../../../packages/python-analyzer/package.json"
+        ))?;
+        json!({"identity":manifest["name"],"version":manifest["version"]})
+    } else {
+        json!({"identity":"@semantic-context/ts-analyzer","version":"0.1.0"})
+    };
+    let mut schema = json!({
+        "schemaVersion": 1, "facts": ["node", "edge"], "evidence": "source-lines-v1",
+    });
+    if mixed {
+        schema["languages"] = json!(["typescript", "python", "rust", "markdown", "sql"]);
+    }
+    let digest = digest_canonical(&schema)?;
     let structural_markdown = scope["language"] == "markdown";
     #[cfg(all(
         feature = "legacy-typescript-index-preview",
@@ -2917,7 +2949,16 @@ fn validate_legacy_typescript_health_kind(
         any(target_os = "macos", target_os = "linux")
     )))]
     let (root_adr, structural_sql) = (false, false);
-    let resolution_semantics = if structural_sql {
+    let resolution_semantics = if structural_python {
+        if !fresh
+            || scope["dialectVersion"] != "<=3.12"
+            || scope["workspaceUnitId"] != "workspace:."
+            || batch["factKinds"] != json!(["belongs_to", "declares", "function", "module"])
+        {
+            return Err("unsupported first Python capability requirement".into());
+        }
+        "python-static-local-imports-v1"
+    } else if structural_sql {
         if !fresh
             || scope.get("dialectVersion").is_some()
             || batch["factKinds"] != json!(["belongs_to", "migration"])
@@ -2995,7 +3036,8 @@ fn validate_legacy_typescript_health_kind(
         || profile["factSchemaDigest"] != digest
         || profile["evidenceContract"] != "source-lines-v1"
         || profile["resolutionSemantics"] != resolution_semantics
-        || ((structural_markdown || structural_sql) && profile["label"] != "structural")
+        || ((structural_markdown || structural_sql || structural_python)
+            && profile["label"] != "structural")
         || profile["soundnessClaim"] != "best-effort-static"
         || profile["completenessClaim"] != "producer-declared"
         || profile["negativeEvidenceEligible"] != false

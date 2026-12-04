@@ -112,15 +112,21 @@ pub(crate) fn run(args: &[OsString]) -> Option<(String, Option<String>, i32)> {
     };
     #[cfg(all(unix, feature = "typescript-python-ordinary-first-record-preview"))]
     if profile == ReadProfile::Ordinary
-        && *command == "status"
-        && parsed
-            .flags()
-            .iter()
-            .any(|(name, value)| *name == "json" && *value == semctx_cli_args::FlagValue::Present)
+        && parsed.flag_bool("json")
+        && parsed.flags().iter().all(|(name, value)| match *name {
+            "json" => *value == semctx_cli_args::FlagValue::Present,
+            "root" => true,
+            _ => false,
+        })
         && let Some(candidate) = mixed_python::Candidate::open(Path::new(root))
     {
-        return Some(match candidate.status() {
-            Ok(output) => (output, None, 0),
+        let report = if health_requested {
+            mixed_python::Report::Health
+        } else {
+            mixed_python::Report::Status
+        };
+        return Some(match candidate.read(report) {
+            Ok((output, exit)) => (output, None, exit),
             Err(_) => (
                 String::new(),
                 Some(crate::NATIVE_PREVIEW_SCOPE_REFUSAL.to_owned()),

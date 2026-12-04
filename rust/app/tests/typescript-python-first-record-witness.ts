@@ -129,6 +129,29 @@ try {
   assert.deepEqual(run([native, ...statusArgs]), bunStatus);
   assert.deepEqual(inventory(true), statusBefore);
 
+  const healthArgs = ["index-health", "--json"];
+  const bunHealth = run([process.execPath, join(base, "apps/cli/src/index.ts"), ...healthArgs]);
+  assert.equal(bunHealth.code, 2, bunHealth.err);
+  assert.equal(bunHealth.err, "");
+  const health = JSON.parse(bunHealth.out);
+  assert.equal(health.freshness.verdict, "FRESH");
+  assert.equal(health.binding.status, "valid");
+  assert.equal(health.coverage.status, "partial");
+  const pythonDecisions = health.evaluations.decisions.filter(
+    (decision: {scope: {language: string}}) => decision.scope.language === "python",
+  );
+  assert.deepEqual(
+    pythonDecisions.map(({factKind, admissible, primaryReason}: {
+      factKind: string; admissible: boolean; primaryReason: string;
+    }) => [factKind, admissible, primaryReason]),
+    ["belongs_to", "declares", "function", "module"].map(
+      kind => [kind, false, "NEGATIVE_COMPLETENESS_MISSING"],
+    ),
+  );
+  assert.deepEqual(inventory(true), statusBefore);
+  assert.deepEqual(run([native, ...healthArgs]), bunHealth);
+  assert.deepEqual(inventory(true), statusBefore);
+
   utimesSync(python, 978307200, 978307200);
   const gitIndex = join(repository, ".git/index");
   const staleIndex = readFileSync(gitIndex);
@@ -141,6 +164,7 @@ try {
   assert.notDeepEqual(readFileSync(disposableIndex), staleIndex);
   const staleStatBefore = inventory(true);
   assert.deepEqual(run([native, ...statusArgs], repository, {GIT_OPTIONAL_LOCKS:"1"}), bunStatus);
+  assert.deepEqual(run([native, ...healthArgs], repository, {GIT_OPTIONAL_LOCKS:"1"}), bunHealth);
   assert.deepEqual(inventory(true), staleStatBefore);
   assert.deepEqual(readFileSync(gitIndex), staleIndex);
 
@@ -148,13 +172,14 @@ try {
   rmSync(state);
   const missingCheckpoint = inventory(true);
   assert.deepEqual(run([native, ...statusArgs]), statusRefusal);
+  assert.deepEqual(run([native, ...healthArgs]), statusRefusal);
   assert.deepEqual(inventory(true), missingCheckpoint);
   writeFileSync(state, actualState);
 
   const swap = join(temporary, "status-same-bytes");
   const firstDiff = join(temporary, "status-first-diff-observed");
-  const statusActor = (operation: string) => {
-    const result = withGitActor(statusArgs, marker => `
+  const readActor = (args: string[], operation: string) => {
+    const result = withGitActor(args, marker => `
 case " $* " in
   *" diff --binary --full-index "*)
     ${shellQuote(git)} "$@" || exit $?
@@ -172,7 +197,7 @@ esac`);
   for (const target of [python, database, state]) {
     const bytes = readFileSync(target);
     const snapshot = inventory(true);
-    assert.deepEqual(statusActor(`/bin/cp ${shellQuote(target)} ${shellQuote(swap)} && /bin/mv ${shellQuote(swap)} ${shellQuote(target)}`), statusRefusal);
+    assert.deepEqual(readActor(statusArgs, `/bin/cp ${shellQuote(target)} ${shellQuote(swap)} && /bin/mv ${shellQuote(swap)} ${shellQuote(target)}`), statusRefusal);
     assert.deepEqual(readFileSync(target), bytes);
     const parent = target.slice(0, target.lastIndexOf("/"));
     const unaffected = (rows: ReturnType<typeof inventory>) => rows.filter(([path]) => {
@@ -182,13 +207,15 @@ esac`);
     assert.deepEqual(unaffected(inventory(true)), unaffected(snapshot));
   }
   const wal = database + "-wal";
-  const beforeJournal = inventory(true);
-  assert.deepEqual(statusActor(`printf %s actor > ${shellQuote(wal)}`), statusRefusal);
-  assert.equal(readFileSync(wal, "utf8"), "actor");
-  const withoutSidecar = (rows: ReturnType<typeof inventory>) =>
-    rows.filter(([name]) => name !== ".semctx" && !String(name).endsWith("semctx.db-wal"));
-  assert.deepEqual(withoutSidecar(inventory(true)), withoutSidecar(beforeJournal));
-  rmSync(wal);
+  for (const args of [statusArgs, healthArgs]) {
+    const beforeJournal = inventory(true);
+    assert.deepEqual(readActor(args, `printf %s actor > ${shellQuote(wal)}`), statusRefusal);
+    assert.equal(readFileSync(wal, "utf8"), "actor");
+    const withoutSidecar = (rows: ReturnType<typeof inventory>) =>
+      rows.filter(([name]) => name !== ".semctx" && !String(name).endsWith("semctx.db-wal"));
+    assert.deepEqual(withoutSidecar(inventory(true)), withoutSidecar(beforeJournal));
+    rmSync(wal);
+  }
   gitOutput("update-index", "--refresh");
   before = inventory();
 

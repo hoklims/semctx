@@ -4,6 +4,7 @@ use super::{
     tool_version, verification_time,
 };
 use crate::anchored_local_read::{RetainedInput, same_snapshot};
+use crate::index_read::typescript_python_index_health;
 use crate::index_typescript_first::{prepare, record_metadata};
 use rustix::fs::fstat;
 use semctx_index_snapshot::checkpointed_database_path;
@@ -15,6 +16,11 @@ use semctx_verification_state_native::{capture_baseline, verification_state_byte
 use serde_json::{Value, json};
 use std::ffi::OsStr;
 use std::path::Path;
+
+pub(super) enum Report {
+    Status,
+    Health,
+}
 
 pub(super) struct Candidate {
     anchor: FirstIndexWorkspace,
@@ -33,7 +39,7 @@ impl Candidate {
         Some(Self { anchor, config })
     }
 
-    pub(super) fn status(&self) -> Result<String, Failure> {
+    pub(super) fn read(&self, report: Report) -> Result<(String, i32), Failure> {
         let root = self.anchor.root_path();
         let name = OsStr::new("semctx.db");
         let database = RetainedInput::open(self.anchor.current_workspace()?, name)?;
@@ -74,15 +80,15 @@ impl Candidate {
             "TypeScript and Python metadata differs from the verified index",
         )?;
 
-        let report =
+        let verification =
             semctx_verify_diff::compute_globs_v2_clean_diff(&git.2, &disk.rows, inputs.config())?;
         expect(
-            report["verdict"] == "PASS",
+            verification["verdict"] == "PASS",
             "TypeScript and Python clean verification did not pass",
         )?;
         let prior_input = json!({
             "before":git.0,"after":git.0,"analyzedSourceHash":git.0["analyzedSourceHash"],
-            "verdict":report["verdict"],"recordedAt":indexed_at,
+            "verdict":verification["verdict"],"recordedAt":indexed_at,
         });
         expect(
             prior.bytes() == verification_state_bytes(&prior_input.to_string())?,
@@ -94,7 +100,16 @@ impl Candidate {
             status["verdict"] == "FRESH",
             "requires a fresh TypeScript and Python index",
         )?;
-        let output = canonical_json(&status)?;
+        let output = match report {
+            Report::Status => (canonical_json(&status)?, 0),
+            Report::Health => (
+                serde_json::to_string_pretty(&typescript_python_index_health(
+                    &status,
+                    &disk.plane,
+                )?)?,
+                2,
+            ),
+        };
 
         expect(
             clean_git(root)? == git,
