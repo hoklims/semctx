@@ -2,24 +2,33 @@ use super::{
     ObservedModel, PlanningObservation, admitted_semantics, baseline_missing,
     capture_authored_sql_inputs, index_read,
 };
+#[cfg(unix)]
 use crate::anchored_local_read::{RetainedInput, same_snapshot};
 use crate::index_read::ControlAttestationSqlObservation;
+#[cfg(unix)]
 use rustix::fs::{AtFlags, FileType, Mode, OFlags, Stat, fstat, openat, statat};
 use semctx_index_write::{FirstIndexWorkspace, read_checkpointed_generation};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+#[cfg(unix)]
 use std::ffi::OsStr;
+#[cfg(unix)]
 use std::os::fd::{BorrowedFd, OwnedFd};
 use std::path::Path;
+
+#[cfg(windows)]
+mod windows;
 
 const CONTROL: &str = "control_index_snapshot_v1";
 const ATTESTATIONS: &str = "control_attestation_index_v1";
 
+#[cfg(unix)]
 struct HeldDatabase {
     file: OwnedFd,
     stamp: Stat,
 }
 
+#[cfg(unix)]
 impl HeldDatabase {
     fn open(workspace: BorrowedFd<'_>) -> Option<Self> {
         let file = openat(
@@ -52,11 +61,11 @@ struct Generation {
 
 impl Generation {
     fn read(root: &Path) -> Option<Self> {
-        let (metadata, raw) = semctx_index_snapshot::read_immutable_checkpointed_index(
-            root,
-            read_checkpointed_generation,
-        )
-        .ok()?;
+        #[cfg(unix)]
+        let read = semctx_index_snapshot::read_immutable_checkpointed_index;
+        #[cfg(windows)]
+        let read = semctx_index_snapshot::read_held_immutable_index;
+        let (metadata, raw) = read(root, read_checkpointed_generation).ok()?;
         let facts = semctx_index_snapshot::decode_sql_fact_rows(
             raw.nodes,
             raw.edges,
@@ -101,12 +110,22 @@ pub(crate) fn observe(root: &Path) -> Option<Composition> {
 fn observe_after_final_read(root: &Path, after_read: impl FnOnce()) -> Option<Composition> {
     let anchor = FirstIndexWorkspace::from_root(root).ok()?;
     let root = anchor.root_path();
-    let workspace = anchor.current_workspace().ok()?;
-    let config_name = OsStr::new("config.json");
-    let config = RetainedInput::open(workspace, config_name).ok()?;
-    let database = HeldDatabase::open(workspace)?;
+    #[cfg(unix)]
+    let (config, database) = {
+        let workspace = anchor.current_workspace().ok()?;
+        (
+            RetainedInput::open(workspace, OsStr::new("config.json")).ok()?,
+            HeldDatabase::open(workspace)?,
+        )
+    };
+    #[cfg(windows)]
+    let workspace = windows::Workspace::hold(root)?;
     let original = Generation::read(root)?;
-    if !database.still_matches(anchor.current_workspace().ok()?) || !baseline_missing(root) {
+    #[cfg(unix)]
+    if !database.still_matches(anchor.current_workspace().ok()?) {
+        return None;
+    }
+    if !baseline_missing(root) {
         return None;
     }
 
@@ -117,8 +136,14 @@ fn observe_after_final_read(root: &Path, after_read: impl FnOnce()) -> Option<Co
         return None;
     }
     let (git, capture) = capture_authored_sql_inputs(root, &model.inputs, &versioned)?;
+    #[cfg(windows)]
+    let sources = workspace.hold_sources(&model.inputs, &capture)?;
+    #[cfg(unix)]
+    let config_bytes = &config.bytes;
+    #[cfg(windows)]
+    let config_bytes = &workspace.config_bytes;
     let semctx_config_projection::ConfigProjection::Parsed(projected) =
-        semctx_config_projection::project_config(std::str::from_utf8(&config.bytes).ok()?)
+        semctx_config_projection::project_config(std::str::from_utf8(config_bytes).ok()?)
     else {
         return None;
     };
@@ -174,12 +199,23 @@ fn observe_after_final_read(root: &Path, after_read: impl FnOnce()) -> Option<Co
     if semctx_sql_index::revalidate_setup_inputs(root, &capture).is_err()
         || !model.still_matches(root)
         || !baseline_missing(root)
-        || !config
-            .matches(RetainedInput::open(anchor.current_workspace().ok()?, config_name).ok()?)
-            .ok()?
+    {
+        return None;
+    }
+    #[cfg(unix)]
+    if !config
+        .matches(
+            RetainedInput::open(anchor.current_workspace().ok()?, OsStr::new("config.json"))
+                .ok()?,
+        )
+        .ok()?
         || semctx_index_snapshot::checkpointed_database_path(root).is_err()
         || !database.still_matches(anchor.current_workspace().ok()?)
     {
+        return None;
+    }
+    #[cfg(windows)]
+    if !workspace.still_matches(&sources) {
         return None;
     }
     let evidence = expected.rows["evidence"].clone();
@@ -228,7 +264,7 @@ fn separates_only_the_attestation_fields_from_the_captured_generation() {
     assert_ne!(split_attestation_metadata(&with).unwrap().2, "retained");
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 #[test]
 fn held_database_refuses_a_later_replacement_with_identical_bytes() {
     use std::{fs, os::fd::AsFd};
@@ -243,7 +279,7 @@ fn held_database_refuses_a_later_replacement_with_identical_bytes() {
     assert!(!held.still_matches(directory.as_fd()));
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 #[test]
 fn rejects_authored_input_changed_after_the_final_sqlite_read() {
     use std::{fs, os::unix::fs::MetadataExt};

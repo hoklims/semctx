@@ -33,7 +33,10 @@ pub(crate) mod control_architecture;
 mod control_attestation_sql;
 #[cfg(all(unix, feature = "unix-mcp-deletion-authorization-proof"))]
 pub(crate) mod control_authorize_deletion;
-#[cfg(all(unix, feature = "unix-mcp-step-authorization-proof"))]
+#[cfg(any(
+    all(unix, feature = "unix-mcp-step-authorization-proof"),
+    all(windows, feature = "windows-mcp-step-authorization-proof")
+))]
 pub(crate) mod control_authorize_step;
 #[cfg(any(
     all(unix, feature = "unix-mcp-transition-authorization-proof"),
@@ -153,7 +156,10 @@ fn serve_stdio() -> io::Result<()> {
         );
         catalogue
     };
-    #[cfg(all(unix, feature = "unix-mcp-step-authorization-proof"))]
+    #[cfg(any(
+        all(unix, feature = "unix-mcp-step-authorization-proof"),
+        all(windows, feature = "windows-mcp-step-authorization-proof")
+    ))]
     let catalogue = {
         let mut catalogue = catalogue;
         let before_plan = catalogue
@@ -230,7 +236,10 @@ fn serve_stdio() -> io::Result<()> {
                     cancellation,
                 ));
             }
-            #[cfg(all(unix, feature = "unix-mcp-step-authorization-proof"))]
+            #[cfg(any(
+                all(unix, feature = "unix-mcp-step-authorization-proof"),
+                all(windows, feature = "windows-mcp-step-authorization-proof")
+            ))]
             if name == "control_authorize_step" {
                 return Some(control_authorize_step::call(
                     &mut resolver,

@@ -134,7 +134,10 @@ fn project_observed_plan(
     Some(json!({"schemaVersion":1,"plan":plan,"freshnessSeal":seal,"freshnessStatus":status}))
 }
 
-#[cfg(all(unix, feature = "unix-mcp-step-authorization-proof"))]
+#[cfg(any(
+    all(unix, feature = "unix-mcp-step-authorization-proof"),
+    all(windows, feature = "windows-mcp-step-authorization-proof")
+))]
 pub(super) fn observe_attested_plan(
     root: &Path,
     plan: &Value,

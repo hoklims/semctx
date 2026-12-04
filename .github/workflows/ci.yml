@@ -1373,6 +1373,20 @@ jobs:
           binary="$(cygpath -aw "$target/x86_64-pc-windows-msvc/debug/semctx.exe")"
           bun packages/mcp-server/test/transition-authorization-native-witness.ts "$binary" --windows-transition
 
+      - name: Compare ordinary Windows SQL step authorization with Bun
+        if: ${{ !cancelled() && matrix.preview == 'mcp-reconcile' }}
+        run: |
+          set -euo pipefail
+          test "$RUNNER_OS/$RUNNER_ARCH" = Windows/X64
+          test "$(bun --version)" = 1.4.3
+          rustc -Vv | grep -Fx 'host: x86_64-pc-windows-msvc'
+          target="$RUNNER_TEMP/semctx-windows-transition-authorization"
+          flags=(--locked --manifest-path rust/app/Cargo.toml --features windows-mcp-step-authorization-proof --target x86_64-pc-windows-msvc --target-dir "$target" --bin semctx)
+          cargo test "${flags[@]}" windows_step_rejects_late_authority_inputs_after_final_git_and_sqlite
+          cargo build "${flags[@]}"
+          binary="$(cygpath -aw "$target/x86_64-pc-windows-msvc/debug/semctx.exe")"
+          bun packages/mcp-server/test/transition-authorization-native-witness.ts "$binary" --windows-step
+
       - name: Observe the Bun handoff artifact boundary on Windows
         if: matrix.preview == 'mcp-handoff-boundary'
         shell: pwsh

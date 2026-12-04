@@ -324,7 +324,10 @@ fn capture_authored_sql_inputs(
     Some((git, capture))
 }
 
-#[cfg(all(unix, feature = "unix-mcp-step-authorization-proof"))]
+#[cfg(any(
+    all(unix, feature = "unix-mcp-step-authorization-proof"),
+    all(windows, feature = "windows-mcp-step-authorization-proof")
+))]
 pub(crate) mod authored_attestation;
 
 fn baseline_missing(root: &Path) -> bool {

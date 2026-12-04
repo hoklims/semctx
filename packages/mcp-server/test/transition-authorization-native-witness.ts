@@ -14,7 +14,8 @@ const [binary, featureOff, proofMode] = process.argv.slice(2);
 const seedOnly = binary === "--seed-step";
 const product = featureOff === "--product";
 const windowsProduct = featureOff === "--windows-product-transition";
-const windowsTransition = featureOff === "--windows-transition" || windowsProduct;
+const windowsStep = featureOff === "--windows-step";
+const windowsTransition = featureOff === "--windows-transition" || windowsProduct || windowsStep;
 const referenceOnly = binary === "--bun-transition-reference";
 if (windowsTransition) assert(!proofMode && (referenceOnly || process.platform === "win32"));
 assert(!referenceOnly || windowsTransition);
@@ -22,7 +23,7 @@ assert(binary && featureOff && (proofMode === undefined || proofMode === "--dele
 assert(!seedOnly || (proofMode === undefined && readdirSync(featureOff).length === 0));
 assert.equal(Bun.version, "1.4.3");
 const deletion = proofMode === "--deletion";
-const stepMode = seedOnly || proofMode === "--step";
+const stepMode = seedOnly || proofMode === "--step" || windowsStep;
 const alias = deletion ? "control_authorize_deletion" : stepMode ? "control_authorize_step" : "control_authorize_transition";
 const binaryPath = resolve(binary);
 const installedAlias = basename(binaryPath) === "semctx-mcp";
@@ -169,9 +170,14 @@ try {
           }));
           const tool = (await client.listTools()).tools.find(tool => tool.name === alias);
           assert(tool);
-          const request = {
+          const evaluatedAt = "2026-07-23T12:00:00.000Z";
+          const request = fresh.plan ? {
+            repositoryRoot: fresh.root, evaluatedAt, plan: fresh.plan, step: fresh.plan.steps[0],
+            executionState: { schemaVersion: 1, planId: fresh.plan.id, planningCommit: fresh.plan.planningCommit,
+              currentState: "OBSERVED", recordedAt: evaluatedAt, completedSteps: [] },
+          } : {
             repositoryRoot: fresh.root, ...transitionFields, subject: "change.synthetic",
-            planningCommit: fresh.commit, evaluatedAt: "2026-07-23T12:00:00.000Z",
+            planningCommit: fresh.commit, evaluatedAt,
           };
           const replies = [];
           for (const attestationRequests of [[{ schemaVersion: 1, attestationRef: fresh.attestationRef }], []]) {
