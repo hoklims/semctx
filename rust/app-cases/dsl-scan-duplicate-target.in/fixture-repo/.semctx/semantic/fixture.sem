@@ -1,0 +1,11 @@
+goal goal.checkout
+  statement: Keep [orders, payments] consistent
+  status: declared
+change change.checkout
+  statement: Adopt the checkout architecture
+  status: active
+  provenance: author
+  appliesAtLevel: 5
+  target checkout-v2 3 sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+  target checkout-v3 4 sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+  serves: goal.checkout

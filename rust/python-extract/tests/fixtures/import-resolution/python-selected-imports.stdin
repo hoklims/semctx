@@ -1,0 +1,1 @@
+[{"relPath": "pkg/a.py", "source": "from . import a\nfrom .b import B\nimport pkg.b as B\nfrom pkg import b\nimport external\nimport external\n"}, {"relPath": "pkg/b.py", "source": "class B: pass\n"}, {"relPath": "pkg/__init__.py", "source": "from . import b\n"}]

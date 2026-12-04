@@ -1,0 +1,14 @@
+{
+  "unit": "packages/core/src/config-parity.ts",
+  "files": 2,
+  "fingerprint": "a1393d3f09dade39",
+  "loosened": {
+    "float_tolerance": null,
+    "ignore_key_order": false
+  },
+  "cases": 460,
+  "cases_hash": "59c178a5c5669b16",
+  "generated": 460,
+  "dropped": 0,
+  "inapplicable": 0
+}

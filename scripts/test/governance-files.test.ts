@@ -223,7 +223,7 @@ describe("CI governance", () => {
     expect(ciWorkflow.jobs["semctx-required"]).toMatchObject({
       name: "semctx-required",
       if: "always()",
-      needs: ["plan", "gates", "rust-gates"],
+      needs: ["plan", "gates", "rust-gates", "native-preview-smoke"],
       "runs-on": "ubuntu-latest",
       "timeout-minutes": 10,
     });
@@ -232,8 +232,10 @@ describe("CI governance", () => {
       PLAN_RESULT: "${{ needs.plan.result }}",
       GATES_RESULT: "${{ needs.gates.result }}",
       RUST_RESULT: "${{ needs.rust-gates.result }}",
+      PREVIEW_RESULT: "${{ needs.native-preview-smoke.result }}",
+      EXPECTED_PREVIEW_RESULT: "${{ github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'native-preview-smoke') && 'success' || 'skipped' }}",
     });
-    expect(required?.run).toBe('test "$PLAN_RESULT" = "success"\ntest "$GATES_RESULT" = "success"\ntest "$RUST_RESULT" = "success"\n');
+    expect(required?.run).toBe('test "$PLAN_RESULT" = "success"\ntest "$GATES_RESULT" = "success"\ntest "$RUST_RESULT" = "success"\ntest "$PREVIEW_RESULT" = "$EXPECTED_PREVIEW_RESULT"\n');
     expect(ci).not.toMatch(/uses:\s+\S+@v\d/);
   });
 
@@ -246,12 +248,14 @@ describe("CI governance", () => {
       const workflow = Bun.YAML.parse(source) as Workflow;
       const required = job(workflow, "semctx-required");
       expect(required.if).toBe("always()");
-      expect(required.needs).toEqual(["plan", "gates", "rust-gates"]);
-      expect(required.steps[0]?.run).toBe('test "$PLAN_RESULT" = "success"\ntest "$GATES_RESULT" = "success"\ntest "$RUST_RESULT" = "success"\n');
+      expect(required.needs).toEqual(["plan", "gates", "rust-gates", "native-preview-smoke"]);
+      expect(required.steps[0]?.run).toBe('test "$PLAN_RESULT" = "success"\ntest "$GATES_RESULT" = "success"\ntest "$RUST_RESULT" = "success"\ntest "$PREVIEW_RESULT" = "$EXPECTED_PREVIEW_RESULT"\n');
     };
     assertRequired(ci);
     for (const mutant of [
-      ci.replace("needs: [plan, gates, rust-gates]", "needs: [gates, rust-gates]"),
+      ci.replace("needs: [plan, gates, rust-gates, native-preview-smoke]", "needs: [gates, rust-gates, native-preview-smoke]"),
+      ci.replace("needs: [plan, gates, rust-gates, native-preview-smoke]", "needs: [plan, gates, rust-gates]"),
+      ci.replace('test "$PREVIEW_RESULT" = "$EXPECTED_PREVIEW_RESULT"', "true"),
       ci.replace('test "$GATES_RESULT" = "success"', "true"),
       ci.replace("name: semctx-required\n    if: always()", "name: semctx-required\n    if: success()"),
     ]) {

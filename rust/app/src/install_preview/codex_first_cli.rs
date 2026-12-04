@@ -1,0 +1,136 @@
+use super::codex_first::{FirstInventory, Install};
+use super::codex_first_observation::Observation;
+use super::host_error::redact_error;
+use super::ordinary_directory;
+use rustix::fs::{Access, access};
+use semctx_git_observation::command_output;
+use serde_json::Value;
+use std::cell::RefCell;
+use std::fs;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
+
+pub(super) fn run(
+    root: &Path,
+    paths: &[PathBuf],
+    workspace: Value,
+    version: &str,
+    dry_run: bool,
+) -> Option<i32> {
+    let home = PathBuf::from(std::env::var_os("HOME")?);
+    let profile = PathBuf::from(std::env::var_os("CODEX_HOME")?);
+    let temporary = PathBuf::from(std::env::var_os("TMPDIR")?);
+    let sandbox_root = home.parent()?;
+    let allowed_root = if cfg!(target_os = "macos") {
+        Path::new("/private/tmp")
+    } else {
+        Path::new("/tmp")
+    };
+    if sandbox_root == allowed_root
+        || !sandbox_root.starts_with(allowed_root)
+        || profile.parent()? != sandbox_root
+        || temporary.parent()? != sandbox_root
+        || home == profile
+        || home == temporary
+        || profile == temporary
+        || [root, &home, &profile, &temporary]
+            .iter()
+            .any(|path| !ordinary_directory(path))
+        || [home.as_path(), profile.as_path(), temporary.as_path()]
+            .iter()
+            .any(|path| root.starts_with(path) || path.starts_with(root))
+    {
+        return None;
+    }
+    let input = discover_codex(paths)?;
+    let executable = fs::canonicalize(&input).ok()?;
+    let identity = host_identity(&executable)?;
+    let version_info: Value =
+        serde_json::from_str(include_str!("../../../../compatibility.json")).ok()?;
+    let expected = version_info["hosts"]["codex"]["version"].as_str()?;
+    let version_probe = tempfile::tempdir_in(&temporary).ok()?;
+    let probe_home = version_probe.path().join("home");
+    let probe_profile = version_probe.path().join("profile");
+    let probe_temp = version_probe.path().join("tmp");
+    for path in [&probe_home, &probe_profile, &probe_temp] {
+        fs::create_dir(path).ok()?;
+    }
+    let response = command_output(
+        Command::new(&executable)
+            .current_dir(probe_home.as_path())
+            .arg("--version")
+            .env("HOME", &probe_home)
+            .env("CODEX_HOME", &probe_profile)
+            .env("TMPDIR", &probe_temp),
+        Duration::from_secs(5),
+        1024,
+    )
+    .ok()?;
+    version_probe.close().ok()?;
+    if !response.status.success()
+        || !response.stderr.is_empty()
+        || response.stdout != format!("codex-cli {expected}\n").as_bytes()
+    {
+        return None;
+    }
+    let same_host = || {
+        discover_codex(paths).as_ref() == Some(&input)
+            && fs::canonicalize(&input).ok().as_ref() == Some(&executable)
+            && host_identity(&executable) == Some(identity)
+    };
+    let observation = RefCell::new(Observation::new(root, &home, &profile));
+    let report = Install {
+        root,
+        workspace,
+        version,
+        host: &executable,
+        dry_run,
+    }
+    .run(
+        || {
+            if same_host() {
+                observation.borrow_mut().inventory()
+            } else {
+                FirstInventory::Unreadable
+            }
+        },
+        |source, reference, version| {
+            if same_host() {
+                observation.borrow().after(source, reference, version)
+            } else {
+                Some(
+                    "cannot re-read Codex declarative plugin metadata safely after installation"
+                        .to_owned(),
+                )
+            }
+        },
+        redact_error,
+    )?;
+    println!("{report:#}");
+    Some(i32::from(report["ok"] != true))
+}
+
+fn discover_codex(paths: &[PathBuf]) -> Option<PathBuf> {
+    paths
+        .iter()
+        .map(|directory| directory.join("codex"))
+        .find(|candidate| {
+            fs::metadata(candidate).is_ok_and(|entry| entry.is_file())
+                && access(candidate, Access::EXEC_OK).is_ok()
+        })
+}
+
+fn host_identity(path: &Path) -> Option<(u64, u64, u64, i64, i64)> {
+    let entry = fs::symlink_metadata(path).ok()?;
+    entry.is_file().then(|| {
+        (
+            entry.dev(),
+            entry.ino(),
+            entry.size(),
+            entry.mtime(),
+            entry.mtime_nsec(),
+        )
+    })
+}

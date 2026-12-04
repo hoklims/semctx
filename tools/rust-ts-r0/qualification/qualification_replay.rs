@@ -629,6 +629,37 @@ fn compare(actual: &Value, expected: &Value, mode: &str) -> Result<bool, String>
         _ => Err(format!("unimplemented comparator {mode}")),
     }
 }
+fn validate_source_parsing_projection(observed: &Value, steps: &[Value]) -> Result<(), String> {
+    let Some((field, component)) = steps.split_last() else {
+        return Ok(());
+    };
+    if field != "reasons" || component.last() != Some(&json!("sourceParsingObservation")) {
+        return Ok(());
+    }
+    let dto = select(observed, component)?;
+    let invalid = || "source parsing reasons do not bind the diagnostic codes".to_owned();
+    let reasons = dto["reasons"].as_array().ok_or_else(invalid)?;
+    let codes = dto["diagnosticCodes"].as_array().ok_or_else(invalid)?;
+    let diagnostics = dto["diagnostics"].as_array().ok_or_else(invalid)?;
+    if reasons.len() != diagnostics.len() || codes.len() != diagnostics.len() {
+        return Err(invalid());
+    }
+    for ((reason, code), diagnostic) in reasons.iter().zip(codes).zip(diagnostics) {
+        let reason_code = reason
+            .as_str()
+            .and_then(|reason| reason.strip_prefix("SOURCE_PARSE_ERROR:"))
+            .and_then(|suffix| suffix.split_once(':'))
+            .and_then(|(code, _)| code.parse::<u64>().ok());
+        if reason_code.is_none()
+            || reason_code != code.as_u64()
+            || reason_code != diagnostic["code"].as_u64()
+        {
+            return Err(invalid());
+        }
+    }
+    Ok(())
+}
+
 fn evaluate(observed: &Value, check: &Value) -> Value {
     let result = (|| -> Result<bool, String> {
         let steps = check
@@ -636,6 +667,7 @@ fn evaluate(observed: &Value, check: &Value) -> Value {
             .and_then(Value::as_array)
             .ok_or("missing adapter selector")?;
         validate_reason_routing(check)?;
+        validate_source_parsing_projection(observed, steps)?;
         let actual = select(observed, steps)?;
         let filtered = if let Some(filter) = check.get("actual_filter") {
             let f = filter
@@ -727,6 +759,41 @@ fn join_successful_reads(observed: &Value, request: &Value, sdk: &Value) -> Resu
         json!({"state":"JOINED_REPORTED_SUCCESSFUL_READS_ONLY","read_paths":reads,"supplied_sdk_files":sdk["files"].as_object().unwrap().len(),"all_supplied_sdk_consumed_claimed":false,"os_sandbox_claimed":false}),
     )
 }
+fn support_read_provenance(
+    observed: &Value,
+    request: &Value,
+    sdk: &Value,
+    recipe: &Value,
+) -> Result<Value, String> {
+    let joined = join_successful_reads(observed, request, sdk)?;
+    if recipe["support_id"] != "DIAG::D-config-malformed" {
+        return Ok(joined);
+    }
+
+    let root = value_text(request, "cwd")?;
+    let configuration = format!("{root}/tsconfig.json");
+    if request["roots"] != json!([format!("{root}/entry.ts")])
+        || request["files"][&configuration].as_str().is_none()
+        || sdk["files"].get(&configuration).is_some()
+    {
+        return Err("unbound malformed-configuration support input".into());
+    }
+    let Some([subject]) = observed["subjects"].as_array().map(Vec::as_slice) else {
+        return Err("malformed-configuration support requires one observed subject".into());
+    };
+    if subject["path"] != "entry.ts"
+        || subject["configurationConsumed"] != json!([configuration])
+        || !joined["read_paths"]
+            .as_array()
+            .is_some_and(|paths| paths.iter().any(|path| path == configuration.as_str()))
+    {
+        return Err(
+            "frozen tsconfig.json read is not bound to the observed entry.ts configuration".into(),
+        );
+    }
+    Ok(joined)
+}
+
 fn safe_relative(path: &str) -> bool {
     !path.is_empty()
         && !Path::new(path).is_absolute()
@@ -1382,7 +1449,7 @@ fn run_raw_recipe(
             }
         }
         let capability = native_product_capability(&observed, &request, &scope);
-        let reads = join_successful_reads(&observed, &request, sdk);
+        let reads = support_read_provenance(&observed, &request, sdk, recipe);
         boundaries.push(json!({"observation":index,"native_product_capability":match capability {Ok(v)=>v,Err(e)=>json!({"state":"NATIVE_PRODUCT_CONTEXT_UNKNOWN_OR_UNIMPLEMENTED","error":e})},"read_provenance":match reads {Ok(v)=>v,Err(e)=>json!({"state":"READ_PROVENANCE_REJECTED","error":e})}}));
         // Comparator-only evidence enrichment after the existing request/artifact binding.
         // The native response is neither changed on disk nor credited with a new output field.
@@ -7757,4 +7824,81 @@ fn comparator_native_relation_report_preserves_exact_descriptor_dev() {
             "DESCRIPTOR_MISSING: {field}"
         );
     }
+}
+
+#[test]
+fn comparator_requires_source_parsing_reasons_to_match_observed_diagnostic_codes() {
+    let target = json!(["subjects", {"path":"broken.ts"}, "sourceParsingObservation", "reasons"]);
+    let check = json!({
+        "target":target,
+        "mode":"reason_constraints",
+        "expected":{"contains_prefix":["SOURCE_PARSE_ERROR:"]},
+        "actual_transform":"none",
+        "operation_binding":{
+            "target":target, "status":"VERIFIED_SOURCE_OPERATION",
+            "baseline_operation":"inspectSourceParsing", "authority":"frozen operation",
+        },
+    });
+    let mut observation = json!({"subjects":[{
+        "path":"broken.ts",
+        "sourceParsingObservation":{
+            "executed":true, "unsupported":[],
+            "reasons":["SOURCE_PARSE_ERROR:1005:message text"],
+            "diagnosticCodes":[1005], "diagnostics":[{"code":1005}],
+        },
+    }]});
+    assert_eq!(
+        evaluate(&observation, &check)["state"],
+        "PASS_PROJECTED_PROPERTY"
+    );
+    for (field, invalid) in [
+        ("diagnostics", json!([])),
+        ("diagnosticCodes", json!([1128])),
+        ("reasons", json!(["SOURCE_PARSE_ERROR:1128:message text"])),
+    ] {
+        let cell = &mut observation["subjects"][0]["sourceParsingObservation"][field];
+        let saved = std::mem::replace(cell, invalid);
+        assert_eq!(
+            evaluate(&observation, &check)["state"],
+            "UNKNOWN_UNMAPPED_OR_MALFORMED",
+            "{field}"
+        );
+        observation["subjects"][0]["sourceParsingObservation"][field] = saved;
+    }
+}
+
+#[test]
+fn comparator_malformed_configuration_support_requires_its_frozen_read() {
+    let recipe = json!({"support_id":"DIAG::D-config-malformed"});
+    let request = json!({
+        "cwd":"/proof", "roots":["/proof/entry.ts"],
+        "files":{"/proof/entry.ts":"export const leaf = 1;", "/proof/tsconfig.json":"{\"compilerOptions\":"},
+    });
+    let config_id = identity::digest_bytes(
+        request["files"]["/proof/tsconfig.json"]
+            .as_str()
+            .unwrap()
+            .as_bytes(),
+    );
+    let sdk = json!({"files":{}});
+    let observation = json!({
+        "subjects":[{"path":"entry.ts", "configurationConsumed":["/proof/tsconfig.json"]}],
+        "capture_probes":[{"operation":"read_file","found":true,"path":"/proof/tsconfig.json","content_id":config_id}],
+    });
+    assert!(support_read_provenance(&observation, &request, &sdk, &recipe).is_ok());
+    let mut missing = observation.clone();
+    missing["capture_probes"] = json!([]);
+    assert!(support_read_provenance(&missing, &request, &sdk, &recipe).is_err());
+    let mut wrong_subject = observation;
+    wrong_subject["subjects"][0]["configurationConsumed"] = json!([]);
+    assert!(support_read_provenance(&wrong_subject, &request, &sdk, &recipe).is_err());
+    assert!(
+        support_read_provenance(
+            &missing,
+            &request,
+            &sdk,
+            &json!({"support_id":"another-support"})
+        )
+        .is_ok()
+    );
 }

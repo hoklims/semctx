@@ -1,0 +1,20 @@
+{
+  "schema": "rust-anything-cases/1",
+  "original": {
+    "runtime": "bun 1.4.5"
+  },
+  "cases": {
+    "python-graph-empty": {
+      "digest": "09d3398e65007b476ff9e72601d80d8f0f72646cde98a8a5f429d5aef2c0003e",
+      "wild": []
+    },
+    "python-graph-import-order": {
+      "digest": "556ad6088d1289e4586a4983329ad245411f7fdb3c714ad1f9973a8086aac3cc",
+      "wild": []
+    },
+    "python-graph-scope": {
+      "digest": "7f79c571291fb7f5c6bab6bfcdcee089d1fb732162d521b0f2640040146a71c3",
+      "wild": []
+    }
+  }
+}

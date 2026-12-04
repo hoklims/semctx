@@ -1,0 +1,5 @@
+goal goal.release
+  statement: Release safely
+  requires: [z, , 😀, z]
+  requires_evidence: z
+  depends_on: missing

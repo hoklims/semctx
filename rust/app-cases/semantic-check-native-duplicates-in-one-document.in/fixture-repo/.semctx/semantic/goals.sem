@@ -1,0 +1,4 @@
+goal goal.repeat
+  statement: First
+goal goal.repeat
+  statement: Second

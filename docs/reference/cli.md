@@ -913,9 +913,10 @@ semctx support
 semctx support --output support-report.json
 ```
 
-The command always prints the version-1 JSON payload. Without `--output`, it writes nothing. With
-`--output`, it creates a new file containing exactly the printed payload and refuses an existing
-file or symbolic link. The report contains only tool/runtime versions, platform/architecture, and
+The Bun CLI prints schema version 1 with `bunVersion`. The native CLI preview prints schema version 2
+with `runtime: "native"`. Without `--output`, the command writes nothing. With `--output`, it creates a
+new file containing exactly the printed payload and refuses an existing file or symbolic link.
+The report contains only tool/runtime versions, platform/architecture, and
 bounded workspace/index statuses and reason codes. Missing diagnostics stay `unknown`; raw errors,
 paths, Git data, configuration, environment variables, and stack traces are excluded.
 

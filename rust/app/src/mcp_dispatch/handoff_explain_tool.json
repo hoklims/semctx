@@ -1,0 +1,751 @@
+{
+  "name": "semctx_control_handoff_explain",
+  "title": "Explain a Control Handoff v2 capsule",
+  "description": "Read-only, ephemeral explanation of one intact Control Handoff v2 capsule: its historical planning context plus dependency-by-dependency current applicability. Never mutates the capsule, never indexes or records anything, and grants no execution authority.",
+  "inputSchema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "properties": {
+      "repositoryRoot": {
+        "description": "absolute repository root; required on every call so plugin-cache launch directories cannot become implicit targets",
+        "type": "string",
+        "minLength": 1
+      },
+      "request": {
+        "type": "object",
+        "properties": {
+          "schemaVersion": {
+            "type": "number",
+            "const": 1
+          },
+          "capsuleHash": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$"
+          }
+        },
+        "required": [
+          "schemaVersion",
+          "capsuleHash"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "required": [
+      "repositoryRoot",
+      "request"
+    ],
+    "additionalProperties": false
+  },
+  "outputSchema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "properties": {
+      "schemaVersion": {
+        "type": "number",
+        "const": 1
+      },
+      "kind": {
+        "type": "string",
+        "const": "control_continuation_result"
+      },
+      "operation": {
+        "type": "string",
+        "const": "explain"
+      },
+      "status": {
+        "type": "string",
+        "enum": [
+          "EXPLAINED",
+          "REFUSED"
+        ]
+      },
+      "reasonCode": {
+        "anyOf": [
+          {
+            "type": "string",
+            "enum": [
+              "ARTIFACT_MISSING",
+              "ARTIFACT_INVALID",
+              "UNSUPPORTED_VERSION",
+              "WRONG_REPOSITORY",
+              "BUDGET_EXCEEDED"
+            ]
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "report": {
+        "anyOf": [
+          {
+            "type": "object",
+            "properties": {
+              "schemaVersion": {
+                "type": "number",
+                "const": 1
+              },
+              "kind": {
+                "type": "string",
+                "const": "control_continuation_report"
+              },
+              "executionAuthority": {
+                "type": "string",
+                "const": "none"
+              },
+              "enforcementMode": {
+                "type": "string",
+                "const": "shadow"
+              },
+              "blockingEnabled": {
+                "type": "boolean",
+                "const": false
+              },
+              "sourceContentCollected": {
+                "type": "boolean",
+                "const": false
+              },
+              "gateAdmission": {
+                "type": "string",
+                "const": "NOT_EVALUATED"
+              },
+              "requestedCapsuleHash": {
+                "type": "string",
+                "pattern": "^sha256:[0-9a-f]{64}$"
+              },
+              "historicalSource": {
+                "type": "object",
+                "properties": {
+                  "repositoryIdentity": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "observedCommit": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "observedWorkingDiffHash": {
+                    "type": "string",
+                    "pattern": "^sha256:[0-9a-f]{64}$"
+                  },
+                  "planningCommit": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "planningBundleHash": {
+                    "type": "string",
+                    "pattern": "^sha256:[0-9a-f]{64}$"
+                  },
+                  "envelopeHash": {
+                    "type": "string",
+                    "pattern": "^sha256:[0-9a-f]{64}$"
+                  },
+                  "changeSetHash": {
+                    "type": "string",
+                    "pattern": "^sha256:[0-9a-f]{64}$"
+                  },
+                  "baselineFreshnessSealHash": {
+                    "type": "string",
+                    "pattern": "^sha256:[0-9a-f]{64}$"
+                  }
+                },
+                "required": [
+                  "repositoryIdentity",
+                  "observedCommit",
+                  "observedWorkingDiffHash",
+                  "planningCommit",
+                  "planningBundleHash",
+                  "envelopeHash",
+                  "changeSetHash",
+                  "baselineFreshnessSealHash"
+                ],
+                "additionalProperties": false
+              },
+              "currentCapture": {
+                "type": "object",
+                "properties": {
+                  "repositoryIdentity": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "headCommit": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "workingDiffHash": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "pattern": "^sha256:[0-9a-f]{64}$"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "indexFreshnessVerdict": {
+                    "type": "string",
+                    "enum": [
+                      "FRESH",
+                      "DIRTY_KNOWN",
+                      "STALE",
+                      "UNSEALED"
+                    ]
+                  },
+                  "currentFreshnessSealHash": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "pattern": "^sha256:[0-9a-f]{64}$"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "repositoryIdentity",
+                  "headCommit",
+                  "workingDiffHash",
+                  "indexFreshnessVerdict",
+                  "currentFreshnessSealHash"
+                ],
+                "additionalProperties": false
+              },
+              "captureTime": {
+                "type": "string",
+                "minLength": 1
+              },
+              "completeness": {
+                "type": "string",
+                "enum": [
+                  "complete",
+                  "partial"
+                ]
+              },
+              "sections": {
+                "type": "object",
+                "properties": {
+                  "objective": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "text": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "provenance": {
+                          "type": "string",
+                          "enum": [
+                            "declared",
+                            "historically_observed",
+                            "currently_observed"
+                          ]
+                        },
+                        "sourceArtifactHash": {
+                          "type": "string",
+                          "pattern": "^sha256:[0-9a-f]{64}$"
+                        },
+                        "sourceField": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 200
+                        }
+                      },
+                      "required": [
+                        "text",
+                        "provenance",
+                        "sourceArtifactHash",
+                        "sourceField"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "declaredDecisions": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "text": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "provenance": {
+                          "type": "string",
+                          "enum": [
+                            "declared",
+                            "historically_observed",
+                            "currently_observed"
+                          ]
+                        },
+                        "sourceArtifactHash": {
+                          "type": "string",
+                          "pattern": "^sha256:[0-9a-f]{64}$"
+                        },
+                        "sourceField": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 200
+                        }
+                      },
+                      "required": [
+                        "text",
+                        "provenance",
+                        "sourceArtifactHash",
+                        "sourceField"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "declaredNonGoals": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "text": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "provenance": {
+                          "type": "string",
+                          "enum": [
+                            "declared",
+                            "historically_observed",
+                            "currently_observed"
+                          ]
+                        },
+                        "sourceArtifactHash": {
+                          "type": "string",
+                          "pattern": "^sha256:[0-9a-f]{64}$"
+                        },
+                        "sourceField": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 200
+                        }
+                      },
+                      "required": [
+                        "text",
+                        "provenance",
+                        "sourceArtifactHash",
+                        "sourceField"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "expectedChanges": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "text": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "provenance": {
+                          "type": "string",
+                          "enum": [
+                            "declared",
+                            "historically_observed",
+                            "currently_observed"
+                          ]
+                        },
+                        "sourceArtifactHash": {
+                          "type": "string",
+                          "pattern": "^sha256:[0-9a-f]{64}$"
+                        },
+                        "sourceField": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 200
+                        }
+                      },
+                      "required": [
+                        "text",
+                        "provenance",
+                        "sourceArtifactHash",
+                        "sourceField"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "observedChanges": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "text": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "provenance": {
+                          "type": "string",
+                          "enum": [
+                            "declared",
+                            "historically_observed",
+                            "currently_observed"
+                          ]
+                        },
+                        "sourceArtifactHash": {
+                          "type": "string",
+                          "pattern": "^sha256:[0-9a-f]{64}$"
+                        },
+                        "sourceField": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 200
+                        }
+                      },
+                      "required": [
+                        "text",
+                        "provenance",
+                        "sourceArtifactHash",
+                        "sourceField"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "risks": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "text": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "provenance": {
+                          "type": "string",
+                          "enum": [
+                            "declared",
+                            "historically_observed",
+                            "currently_observed"
+                          ]
+                        },
+                        "sourceArtifactHash": {
+                          "type": "string",
+                          "pattern": "^sha256:[0-9a-f]{64}$"
+                        },
+                        "sourceField": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 200
+                        }
+                      },
+                      "required": [
+                        "text",
+                        "provenance",
+                        "sourceArtifactHash",
+                        "sourceField"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "missingEvidence": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "text": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "provenance": {
+                          "type": "string",
+                          "enum": [
+                            "declared",
+                            "historically_observed",
+                            "currently_observed"
+                          ]
+                        },
+                        "sourceArtifactHash": {
+                          "type": "string",
+                          "pattern": "^sha256:[0-9a-f]{64}$"
+                        },
+                        "sourceField": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 200
+                        }
+                      },
+                      "required": [
+                        "text",
+                        "provenance",
+                        "sourceArtifactHash",
+                        "sourceField"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "nextChecks": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "text": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "provenance": {
+                          "type": "string",
+                          "enum": [
+                            "declared",
+                            "historically_observed",
+                            "currently_observed"
+                          ]
+                        },
+                        "sourceArtifactHash": {
+                          "type": "string",
+                          "pattern": "^sha256:[0-9a-f]{64}$"
+                        },
+                        "sourceField": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 200
+                        }
+                      },
+                      "required": [
+                        "text",
+                        "provenance",
+                        "sourceArtifactHash",
+                        "sourceField"
+                      ],
+                      "additionalProperties": false
+                    }
+                  }
+                },
+                "required": [
+                  "objective",
+                  "declaredDecisions",
+                  "declaredNonGoals",
+                  "expectedChanges",
+                  "observedChanges",
+                  "risks",
+                  "missingEvidence",
+                  "nextChecks"
+                ],
+                "additionalProperties": false
+              },
+              "dependencies": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "obligation": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 200
+                    },
+                    "scope": {
+                      "type": "string",
+                      "enum": [
+                        "repository",
+                        "evidence"
+                      ]
+                    },
+                    "dependencyKind": {
+                      "type": "string",
+                      "enum": [
+                        "repository_identity",
+                        "worktree_identity",
+                        "source_commit",
+                        "diff",
+                        "semantic_index_inputs",
+                        "producer_tool",
+                        "configuration",
+                        "environment",
+                        "policy",
+                        "expiry"
+                      ]
+                    },
+                    "baselineRef": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "maxLength": 200
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "currentRef": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "maxLength": 200
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "provenance": {
+                      "type": "string",
+                      "enum": [
+                        "declared",
+                        "historically_observed",
+                        "currently_observed"
+                      ]
+                    },
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "APPLICABLE",
+                        "STALE",
+                        "UNKNOWN"
+                      ]
+                    },
+                    "closedReason": {
+                      "type": "string",
+                      "enum": [
+                        "MATCH",
+                        "CHANGED",
+                        "EXPIRED",
+                        "DEPENDENCY_MISSING",
+                        "DEPENDENCY_UNREADABLE",
+                        "DEPENDENCY_UNVERIFIED",
+                        "SCOPE_INCOMPLETE",
+                        "CURRENT_STATE_CHANGED",
+                        "WRONG_REPOSITORY",
+                        "WRONG_WORKTREE",
+                        "ARTIFACT_MISSING",
+                        "ARTIFACT_INVALID",
+                        "UNSUPPORTED_VERSION",
+                        "BUDGET_EXCEEDED"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "obligation",
+                    "scope",
+                    "dependencyKind",
+                    "baselineRef",
+                    "currentRef",
+                    "provenance",
+                    "status",
+                    "closedReason"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "omittedSectionCounts": {
+                "type": "object",
+                "properties": {
+                  "objective": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "declaredDecisions": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "declaredNonGoals": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "expectedChanges": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "observedChanges": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "risks": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "missingEvidence": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "nextChecks": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  }
+                },
+                "required": [
+                  "objective",
+                  "declaredDecisions",
+                  "declaredNonGoals",
+                  "expectedChanges",
+                  "observedChanges",
+                  "risks",
+                  "missingEvidence",
+                  "nextChecks"
+                ],
+                "additionalProperties": false
+              },
+              "reportHash": {
+                "type": "string",
+                "pattern": "^sha256:[0-9a-f]{64}$"
+              }
+            },
+            "required": [
+              "schemaVersion",
+              "kind",
+              "executionAuthority",
+              "enforcementMode",
+              "blockingEnabled",
+              "sourceContentCollected",
+              "gateAdmission",
+              "requestedCapsuleHash",
+              "historicalSource",
+              "currentCapture",
+              "captureTime",
+              "completeness",
+              "sections",
+              "dependencies",
+              "omittedSectionCounts",
+              "reportHash"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    "required": [
+      "schemaVersion",
+      "kind",
+      "operation",
+      "status",
+      "reasonCode",
+      "report"
+    ],
+    "additionalProperties": false
+  },
+  "annotations": {
+    "readOnlyHint": true,
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false
+  },
+  "_meta": {
+    "ui": {
+      "visibility": [
+        "model"
+      ]
+    }
+  }
+}

@@ -52,6 +52,7 @@ import {
 import { isSemctxError } from "@semantic-context/core";
 import { configPath, dbPath, isInitialized } from "@semantic-context/repository-store";
 import { controlRepositoryIdentity } from "./freshness";
+import { openReadyRepository } from "./readiness";
 import {
   captureReconciliationStateToken,
   reconcileWorkingTreeDetailed,
@@ -90,16 +91,36 @@ type ProgressBuildResult =
   | { ok: true; receipt: ControlHandoffProgressReceiptV2 }
   | { ok: false; reasonCode: ControlHandoffReasonCodeV2 };
 
+export function captureControlHandoffV2ForCli(
+  root: string,
+  request: ControlHandoffCaptureRequestV2,
+): ControlHandoffCaptureResultV2 {
+  return captureControlHandoffV2(root, request, {
+    requireStableIndexedMetadata: request.progress.state === "step_completed",
+  });
+}
+
 export function captureControlHandoffV2(
   root: string,
   request: unknown,
+  options: { requireStableIndexedMetadata?: boolean; signal?: AbortSignal } = {},
 ): ControlHandoffCaptureResultV2 {
+  options.signal?.throwIfAborted();
   if (!hasSemctxMarker(root)) return captureResult("NO_OP", ["NON_SEMCTX_REPOSITORY"]);
   if (!isInitialized(root)) return captureResult("REFUSED", ["SEMCTX_REPOSITORY_UNREADY"]);
   if (!existsSync(dbPath(root))) return captureResult("REFUSED", ["SEMCTX_REPOSITORY_UNREADY"]);
 
   const parsed = ControlHandoffCaptureRequestV2Schema.safeParse(request);
   if (!parsed.success) return captureResult("REFUSED", ["PLANNING_BUNDLE_INVALID"]);
+
+  let metadata: string | undefined;
+  if (options.requireStableIndexedMetadata) {
+    try {
+      metadata = captureIndexedMetadata(root);
+    } catch {
+      return captureResult("REFUSED", ["RECONCILIATION_REFUSED"]);
+    }
+  }
 
   const built = buildCapsule(root, parsed.data);
   if (!built.ok) return captureResult("REFUSED", [built.reasonCode]);
@@ -110,7 +131,7 @@ export function captureControlHandoffV2(
     request: parsed.data,
     capsule: built.capsule,
   });
-  const persistence = persistRecord(root, record, built.stateToken);
+  const persistence = persistRecord(root, record, built.stateToken, metadata, options.signal);
   if (persistence !== null) return captureResult("REFUSED", [persistence]);
   return captureResult("CAPTURED", [], built.capsule);
 }
@@ -466,11 +487,35 @@ function semanticCoordinateId(expectation: SemanticExpectationV1): QualifiedCoor
     : `semantic:${subject}` as QualifiedCoordinateId;
 }
 
+function captureIndexedMetadata(root: string): string {
+  const path = dbPath(root);
+  const initial = lstatSync(path, { bigint: true });
+  const reader = openReadyRepository(root);
+  try {
+    const metadata = serializeControlReport(reader.loadIndexMetadata());
+    const current = lstatSync(path, { bigint: true });
+    if (!initial.isFile() || !current.isFile() || initial.dev !== current.dev
+      || initial.ino !== current.ino || initial.size !== current.size
+      || initial.mtimeNs !== current.mtimeNs || initial.ctimeNs !== current.ctimeNs) {
+      throw new Error("index generation changed while reading metadata");
+    }
+    return metadata;
+  } finally {
+    reader.close();
+  }
+}
+
 function persistRecord(
   root: string,
   record: ControlHandoffRecordV2,
   expectedStateToken: Sha256Hash,
+  expectedIndexedMetadata?: string,
+  signal?: AbortSignal,
 ): ControlHandoffReasonCodeV2 | null {
+  signal?.throwIfAborted();
+  const stateMatches = () =>
+    captureReconciliationStateToken(root, record.request.planningBundle) === expectedStateToken
+    && (expectedIndexedMetadata === undefined || captureIndexedMetadata(root) === expectedIndexedMetadata);
   const target = recordPath(root, record.capsule.capsuleHash);
   const bytes = serializeControlReport(record);
   try {
@@ -488,9 +533,7 @@ function persistRecord(
     if (existing.bytes !== bytes) return "HANDOFF_HASH_MISMATCH";
     runControlHandoffTestHook("before_state_validation", root);
     try {
-      return captureReconciliationStateToken(root, record.request.planningBundle) === expectedStateToken
-        ? null
-        : "CAPTURE_STATE_CHANGED";
+      return stateMatches() ? null : "CAPTURE_STATE_CHANGED";
     } catch {
       return "CAPTURE_STATE_CHANGED";
     }
@@ -524,8 +567,7 @@ function persistRecord(
 
   try {
     runControlHandoffTestHook("before_state_validation", root);
-    const currentStateToken = captureReconciliationStateToken(root, record.request.planningBundle);
-    if (currentStateToken !== expectedStateToken) {
+    if (!stateMatches()) {
       cleanupTemporary();
       return "CAPTURE_STATE_CHANGED";
     }
@@ -543,6 +585,11 @@ function persistRecord(
   if (validateRecordTarget(root, target) !== "missing") {
     cleanupTemporary();
     return "HANDOFF_RECORD_INVALID";
+  }
+
+  if (signal?.aborted) {
+    cleanupTemporary();
+    signal.throwIfAborted();
   }
 
   try {

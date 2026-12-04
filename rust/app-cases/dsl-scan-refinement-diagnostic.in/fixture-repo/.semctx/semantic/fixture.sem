@@ -1,0 +1,6 @@
+goal goal.checkout
+  statement: Keep [orders, payments] consistent
+  status: declared
+relation rel.bad
+  source semantic goal.checkout
+  target semantic wrong

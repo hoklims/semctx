@@ -1,0 +1,417 @@
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::{self, Read};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+use v8::{
+    Context, ContextScope, FixedArray, Function, FunctionCallbackArguments, Global, Local, Module,
+    PinScope, ReturnValue,
+};
+
+fn digest(data: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(data))
+}
+
+struct Retained {
+    root: PathBuf,
+    contents: BTreeMap<String, String>,
+    reads: BTreeSet<String>,
+}
+
+fn read_fixture(sdk: &Value) -> Result<(String, Retained), Box<dyn std::error::Error>> {
+    let mut input = Vec::new();
+    io::stdin()
+        .lock()
+        .take(17 * 1024 * 1024 + 1)
+        .read_to_end(&mut input)?;
+    if input.len() > 17 * 1024 * 1024 {
+        return Err("fixture input too large".into());
+    }
+    let mut input: Value = serde_json::from_slice(&input)?;
+    let capture = input.get_mut("capture").ok_or("missing capture")?.take();
+    let root = PathBuf::from(
+        capture["root"]
+            .as_str()
+            .ok_or("missing exact fixture root")?,
+    );
+    if Some(root.as_os_str()) != std::env::args_os().nth(2).as_deref() {
+        return Err("unexpected fixture root".into());
+    }
+    if capture.get("libraries") != Some(sdk) {
+        return Err("wrong SDK in capture".into());
+    }
+    let overlay = &mut input["overlay"];
+    let meta = overlay["metadata"]
+        .as_str()
+        .ok_or("missing archive metadata")?;
+    if digest(meta.as_bytes())
+        != std::env::args()
+            .nth(1)
+            .ok_or("missing expected metadata pin")?
+    {
+        return Err("wrong archive metadata hash".into());
+    }
+    let metadata: Value = serde_json::from_str(meta)?;
+    let inventory = metadata["files"]
+        .as_object()
+        .ok_or("wrong archive inventory")?;
+    let contents: BTreeMap<String, String> = serde_json::from_value(overlay["contents"].take())?;
+    if contents.len() != 582
+        || !inventory
+            .keys()
+            .filter(|name| {
+                name.ends_with("/package.json")
+                    || name.ends_with("/tsconfig.json")
+                    || name.ends_with(".d.ts")
+                    || name.ends_with(".d.mts")
+                    || name.ends_with(".d.cts")
+            })
+            .eq(contents.keys())
+    {
+        return Err("unexpected compiler dependency contents".into());
+    }
+    for (path, text) in &contents {
+        let item = &inventory[path];
+        if item[0].as_u64() != Some(text.len() as u64)
+            || item[1].as_str() != Some(digest(text.as_bytes()).as_str())
+        {
+            return Err(format!("wrong dependency content {path}").into());
+        }
+    }
+    Ok((
+        serde_json::to_string(&capture)?,
+        Retained {
+            root,
+            contents,
+            reads: BTreeSet::new(),
+        },
+    ))
+}
+
+fn read_dependency(scope: &mut PinScope, args: FunctionCallbackArguments, mut out: ReturnValue) {
+    let path = args.get(0).to_rust_string_lossy(scope);
+    let Some(retained) = scope.get_slot_mut::<Retained>() else {
+        return;
+    };
+    let Some(key) = Path::new(&path)
+        .strip_prefix(&retained.root)
+        .ok()
+        .and_then(Path::to_str)
+    else {
+        return;
+    };
+    let Some(text) = retained.contents.get(key) else {
+        return;
+    };
+    let data = text
+        .strip_prefix(char::from_u32(0xfeff).unwrap())
+        .unwrap_or(text)
+        .to_owned();
+    retained.reads.insert(key.to_owned());
+    if let Some(value) = v8::String::new(scope, &data) {
+        out.set(value.into());
+    }
+}
+
+fn host_hash(scope: &mut PinScope, args: FunctionCallbackArguments, mut out: ReturnValue) {
+    let text = args.get(0).to_rust_string_lossy(scope);
+    if let Some(value) = v8::String::new(scope, &digest(text.as_bytes())) {
+        out.set(value.into());
+    }
+}
+
+fn compile<'s>(
+    scope: &mut PinScope<'s, '_>,
+    source: &str,
+    label: &str,
+) -> Option<Local<'s, Module>> {
+    let label = v8::String::new(scope, label)?;
+    let empty = v8::undefined(scope);
+    let origin = v8::ScriptOrigin::new(
+        scope,
+        label.into(),
+        0,
+        0,
+        false,
+        0,
+        Some(empty.into()),
+        false,
+        false,
+        true,
+        None,
+    );
+    let text = v8::String::new(scope, source)?;
+    v8::script_compiler::compile_module(
+        scope,
+        &mut v8::script_compiler::Source::new(text, Some(&origin)),
+    )
+}
+
+struct Modules(BTreeMap<&'static str, Global<Module>>);
+
+fn resolve<'s>(
+    context: Local<'s, Context>,
+    specifier: Local<'s, v8::String>,
+    _: Local<'s, FixedArray>,
+    _: Local<'s, Module>,
+) -> Option<Local<'s, Module>> {
+    v8::callback_scope!(unsafe scope, context);
+    let name = specifier.to_rust_string_lossy(scope);
+    if let Some(module) = scope
+        .get_slot::<Modules>()
+        .and_then(|modules| modules.0.get(name.as_str()).cloned())
+    {
+        return Some(Local::new(scope, &module));
+    }
+    let message = v8::String::new(scope, &format!("Unretained module {name}")).expect("diagnostic");
+    scope.throw_exception(message.into());
+    None
+}
+
+fn evaluate(scope: &mut PinScope, source: &str) -> Result<(), String> {
+    v8::tc_scope!(let tc, scope);
+    let result = v8::String::new(tc, source)
+        .and_then(|text| v8::Script::compile(tc, text, None))
+        .and_then(|script| script.run(tc));
+    if result.is_some() {
+        return Ok(());
+    }
+    Err(tc
+        .exception()
+        .map(|value| value.to_rust_string_lossy(tc))
+        .unwrap_or_else(|| "JavaScript script terminated".into()))
+}
+
+fn install_text(
+    scope: &mut PinScope,
+    global: Local<v8::Object>,
+    name: &str,
+    text: &str,
+) -> Option<bool> {
+    let name = v8::String::new(scope, name)?;
+    let text = v8::String::new(scope, text)?;
+    global.set(scope, name.into(), text.into())
+}
+
+fn global_text(scope: &mut PinScope, global: Local<v8::Object>, name: &str) -> Option<String> {
+    let key = v8::String::new(scope, name)?;
+    let value = global.get(scope, key.into())?;
+    if value.is_undefined() {
+        return None;
+    }
+    Some(value.to_rust_string_lossy(scope))
+}
+
+#[repr(align(16))]
+struct AlignedIcu<const N: usize>([u8; N]);
+const ICU_DATA_LENGTH: usize = include_bytes!("../../icu78.dat").len();
+static ICU_DATA: AlignedIcu<ICU_DATA_LENGTH> = AlignedIcu(*include_bytes!("../../icu78.dat"));
+
+fn init_v8() -> Result<(), Box<dyn std::error::Error>> {
+    v8::icu::set_common_data_78(&ICU_DATA.0)
+        .map_err(|status| format!("ICU registration refused with {status}"))?;
+    v8::V8::set_flags_from_string("--max-old-space-size=768");
+    v8::V8::initialize_platform(v8::new_default_platform(2, false).make_shared());
+    v8::V8::initialize();
+    if v8::V8::get_version() != "15.8.62.23-rusty" {
+        return Err("wrong V8 version".into());
+    }
+    Ok(())
+}
+
+unsafe extern "C" fn deny_wasm(_: Local<Context>, _: Local<v8::String>) -> bool {
+    false
+}
+
+fn wasm_global_absent(scope: &PinScope, global: Local<v8::Object>) -> Result<(), &'static str> {
+    let name = v8::String::new(scope, "WebAssembly").ok_or("cannot construct Wasm global key")?;
+    if global.has(scope, name.into()) != Some(false) {
+        return Err("WebAssembly global is still available");
+    }
+    Ok(())
+}
+
+fn hide_wasm(scope: &PinScope, global: Local<v8::Object>) -> Result<(), &'static str> {
+    let name = v8::String::new(scope, "WebAssembly").ok_or("cannot construct Wasm global key")?;
+    if global.delete(scope, name.into()) != Some(true) {
+        return Err("cannot remove WebAssembly global");
+    }
+    wasm_global_absent(scope, global)
+}
+
+fn probe_wasm() -> Result<(), Box<dyn std::error::Error>> {
+    init_v8()?;
+    let mut isolate = v8::Isolate::new(Default::default());
+    v8::scope!(let handle_scope, &mut isolate);
+    let context = Context::new(handle_scope, Default::default());
+    let scope = &mut ContextScope::new(handle_scope, context);
+    let global = context.global(scope);
+    evaluate(
+        scope,
+        "new WebAssembly.Module(new Uint8Array([0,97,115,109,1,0,0,0]));",
+    )?;
+    scope.set_allow_wasm_code_generation_callback(deny_wasm);
+    evaluate(
+        scope,
+        r#"
+let denied = false;
+try {
+  new WebAssembly.Module(new Uint8Array([0,97,115,109,1,0,0,0]));
+} catch (error) {
+  denied = error instanceof WebAssembly.CompileError;
+}
+if (!denied) throw Error("valid Wasm compiled with policy");
+"#,
+    )?;
+    hide_wasm(scope, global)?;
+    println!(
+        r#"{{"compileBeforePolicy":true,"compileDeniedByPolicy":true,"wasmGlobalAbsent":true}}"#
+    );
+    Ok(())
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    if std::env::args().nth(1).as_deref() == Some("--probe-wasm") {
+        return probe_wasm();
+    }
+    let frozen = PathBuf::from(
+        std::env::args_os()
+            .nth(3)
+            .ok_or("missing exact compiler directory")?,
+    );
+    let publication = match std::env::args().nth(4).as_deref() {
+        None => false,
+        Some("--publication-dto") => true,
+        Some(_) => return Err("unsupported observation mode".into()),
+    };
+    let pinned = |name: &str, want: &str| -> Result<String, Box<dyn std::error::Error>> {
+        let data = std::fs::read(frozen.join(name))?;
+        if digest(&data) != want {
+            return Err(format!("wrong producer asset {name}").into());
+        }
+        Ok(String::from_utf8(data)?)
+    };
+    let compiler = pinned(
+        "typescript.js",
+        "3ae902c92cc44dace175c0e69e13a4b0899f6983c6121d76b9ab8dd5795e7675",
+    )?;
+    let producer_pin = |name: &str| {
+        include_str!("../../producer-inputs")
+            .lines()
+            .filter_map(|line| line.split_once(' '))
+            .find_map(|(digest, asset)| (asset == name).then_some(digest))
+            .ok_or("missing producer pin")
+    };
+    let analyzer = pinned("analyzer.js", producer_pin("analyzer.js")?)?;
+    let sdk = serde_json::from_str(&pinned("sdk.json", producer_pin("sdk.json")?)?)?;
+    let modules = [
+        ("node:path", include_str!("../../host-assets/posix.js")),
+        ("node:fs", include_str!("../../host-assets/fs.js")),
+        ("node:crypto", include_str!("../../host-assets/crypto.js")),
+        ("typescript", include_str!("../../host-assets/compiler.js")),
+        ("node:fs/promises","const deny=()=>refuseHost('node:fs/promises'); export {deny as lstat,deny as readFile,deny as readdir};"),
+        ("node:os","export function tmpdir(){return refuseHost('node:os.tmpdir');}"),
+        ("node:child_process","const deny=()=>refuseHost('node:child_process'); export {deny as execFileSync,deny as spawnSync,deny as spawn};"),
+        ("bun:sqlite","export class Database{constructor(){refuseHost('bun:sqlite');}}"),
+        ("node:module","export const builtinModules=Object.freeze(JSON.parse(hostBuiltinModules)); export const isBuiltin=()=>refuseHost('node:module.isBuiltin');"),
+    ];
+    let (capture, retained) = read_fixture(&sdk)?;
+    drop(sdk);
+    init_v8()?;
+    let mut isolate = v8::Isolate::new(Default::default());
+    isolate.set_allow_wasm_code_generation_callback(deny_wasm);
+    let terminator = isolate.thread_safe_handle();
+    let (finish, wait) = std::sync::mpsc::channel::<()>();
+    let watchdog = std::thread::spawn(move || {
+        if wait.recv_timeout(Duration::from_secs(8))
+            == Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+        {
+            terminator.terminate_execution();
+        }
+    });
+    let started = Instant::now();
+    isolate.set_slot(retained);
+    v8::scope!(let handle_scope, &mut isolate);
+    let context = Context::new(handle_scope, Default::default());
+    context.set_allow_generation_from_strings(false);
+    let scope = &mut ContextScope::new(handle_scope, context);
+    let global = context.global(scope);
+    hide_wasm(scope, global)?;
+    for (key, value) in [
+        ("fixtureText", capture.as_str()),
+        ("hostPlatform", "linux"),
+        ("hostBuiltinModules", include_str!("../../host-assets/builtin-modules.json")),
+    ] {
+        if install_text(scope, global, key, value) != Some(true) {
+            return Err("cannot install exact host text".into());
+        }
+    }
+    for (name, callback) in [
+        ("hostSha", Function::new(scope, host_hash)),
+        (
+            "readRetainedDependency",
+            Function::new(scope, read_dependency),
+        ),
+    ] {
+        let key = v8::String::new(scope, name).ok_or("callback name too large")?;
+        if global.set(
+            scope,
+            key.into(),
+            callback.ok_or("cannot create closed host callback")?.into(),
+        ) != Some(true)
+        {
+            return Err("cannot install callback".into());
+        }
+    }
+    evaluate(
+        scope,
+        &format!(
+            "globalThis.capturedEvaluation=false;globalThis.publicationRows={publication};globalThis.publicationRootAdr={publication};globalThis.publicationDirectTypeClaims={publication};globalThis.publicationIncludeRetainedTests={publication};"
+        ),
+    )?;
+    evaluate(scope, include_str!("../../host-assets/runtime-setup.js"))?;
+    evaluate(scope, include_str!("../../host-assets/globals.js"))?;
+    evaluate(scope, &compiler)?;
+    let compiler_elapsed = started.elapsed();
+    let imports = modules
+        .into_iter()
+        .map(|(name, text)| {
+            let result = compile(scope, text, name)
+                .ok_or(format!("cannot compile retained module {name}"))?;
+            Ok::<_, String>((name, Global::new(scope, result)))
+        })
+        .collect::<Result<_, _>>()?;
+    scope.set_slot(Modules(imports));
+    v8::tc_scope!(let tc, scope);
+    let entry = compile(tc, &analyzer, "analyzer").ok_or("cannot compile exact analyzer")?;
+    if entry.instantiate_module(tc, resolve) != Some(true) {
+        return Err(tc
+            .exception()
+            .map(|v| v.to_rust_string_lossy(tc))
+            .unwrap_or_else(|| "cannot link retained analyzer".into())
+            .into());
+    }
+    let result = entry.evaluate(tc).ok_or("analyzer evaluation terminated")?;
+    tc.perform_microtask_checkpoint();
+    let promise = Local::<v8::Promise>::try_from(result)?;
+    if promise.state() != v8::PromiseState::Fulfilled {
+        return Err(promise.result(tc).to_rust_string_lossy(tc).into());
+    }
+    let _ = finish.send(());
+    let _ = watchdog.join();
+    if let Some(reason) = global_text(tc, global, "rejectedHostOperation")
+        .or_else(|| global_text(tc, global, "rejectedCasePath"))
+    {
+        return Err(reason.into());
+    }
+    wasm_global_absent(tc, global)?;
+    let output = global_text(tc, global, "analysis").ok_or("no analyzer output")?;
+    let retained = tc.get_slot::<Retained>().ok_or("lost retained contents")?;
+    eprintln!(
+        "{}",
+        serde_json::json!({"engine":v8::V8::get_version(),"compilerLoadMs":compiler_elapsed.as_millis(),"elapsedMs":started.elapsed().as_millis(),"reads":retained.reads,"wasmGlobalAbsent":true})
+    );
+    println!("{output}");
+    Ok(())
+}

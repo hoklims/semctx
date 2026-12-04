@@ -1,0 +1,26 @@
+{
+  "unit": "packages/context-engine/src/pack-guidance-record.ts",
+  "files": 1,
+  "fingerprint": "a846c29203074333",
+  "loosened": {
+    "float_tolerance": null,
+    "ignore_key_order": false
+  },
+  "cases": 12,
+  "cases_hash": "1a55c65442df7543",
+  "coverage": {
+    "lines": 96,
+    "reached": 96,
+    "files": [
+      {
+        "file": "packages/context-engine/src/pack-guidance-record.ts",
+        "lines": 96,
+        "reached": 96,
+        "missed": ""
+      }
+    ]
+  },
+  "generated": 12,
+  "dropped": 0,
+  "inapplicable": 0
+}

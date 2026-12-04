@@ -1,0 +1,4 @@
+bin.name = "semctx"
+args = ["--help=true"]
+status.code = 0
+fs.sandbox = true

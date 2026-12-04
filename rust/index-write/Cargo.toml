@@ -1,0 +1,23 @@
+[package]
+name = "semctx-index-write"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+publish = false
+
+[dependencies]
+rusqlite = { version = "0.38", features = ["bundled"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+serde = { version = "1", features = ["derive"] }
+
+tempfile = "3"
+
+[features]
+anchored-first = ["dep:getrandom", "dep:rustix", "rusqlite/serialize", "dep:windows-sys"]
+
+[target.'cfg(unix)'.dependencies]
+getrandom = { version = "=0.4.3", optional = true }
+rustix = { version = "=1.1.6", optional = true, features = ["fs"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "=0.61.2", optional = true, features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }

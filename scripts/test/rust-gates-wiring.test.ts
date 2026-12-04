@@ -3,7 +3,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 type Step = { name?: string; uses?: string; run?: string; if?: string; shell?: string; "continue-on-error"?: boolean; "working-directory"?: string; with?: Record<string, unknown>; env?: Record<string, string> };
-type Job = { needs?: string | string[]; if?: string; "continue-on-error"?: boolean; "timeout-minutes"?: number | string; steps?: Step[]; strategy?: { matrix?: { os?: string[] } }; env?: Record<string, string>; defaults?: { run?: { shell?: string } } };
+type Job = { needs?: string | string[]; if?: string; "continue-on-error"?: boolean; steps?: Step[]; strategy?: { matrix?: { os?: string[] } }; env?: Record<string, string>; defaults?: { run?: { shell?: string } } };
 type Workflow = { jobs: Record<string, Job> };
 
 const source = readFileSync(join(import.meta.dir, "../../.github/workflows/ci.yml"), "utf8");
@@ -33,6 +33,8 @@ function wiringProblems(text: string): string[] {
   const gates = jobs.gates ?? {};
   const native = jobs["rust-gates"] ?? {};
   const required = jobs["semctx-required"] ?? {};
+  const preview = jobs["native-preview-smoke"] ?? {};
+  const previewSelected = "github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'native-preview-smoke')";
   const normalized = (run: string | undefined): string[] => (run ?? "").split("\n")
     .map(line => line.trim()).filter(line => line !== "" && !line.startsWith("#"));
   const enforceStep = (job: Job, name: string, expected: string[], firstLineOnly = false): void => {
@@ -72,15 +74,27 @@ function wiringProblems(text: string): string[] {
   if (!commands(gates).includes("ci-run --root")) problems.push("Rust executor is missing");
   if (gates.needs !== "plan" || native.needs !== "plan") problems.push("producers must consume the plan");
   const dependencies = Array.isArray(required.needs) ? [...required.needs].sort() : [];
-  if (JSON.stringify(dependencies) !== JSON.stringify(["gates", "plan", "rust-gates"])) problems.push("required producers are incomplete");
+  if (JSON.stringify(dependencies) !== JSON.stringify(["gates", "native-preview-smoke", "plan", "rust-gates"])) problems.push("required producers are incomplete");
   if (required.if !== "always()") problems.push("aggregate must run after failures");
   for (const field of ["PLAN_RESULT", "GATES_RESULT", "RUST_RESULT"]) {
     if (!commands(required).includes(`test "$${field}" = "success"`)) problems.push(`missing strict ${field}`);
   }
+  if (preview.if !== previewSelected || preview.needs !== "plan") problems.push("preview selection has changed");
+  if (JSON.stringify([...(preview.strategy?.matrix?.os ?? [])].sort()) !== JSON.stringify(["macos-15", "ubuntu-latest", "windows-latest"])) problems.push("preview OS coverage is incomplete");
+  enforceStep(required, "Require all producers to succeed", [
+    'test "$PLAN_RESULT" = "success"',
+    'test "$GATES_RESULT" = "success"',
+    'test "$RUST_RESULT" = "success"',
+    'test "$PREVIEW_RESULT" = "$EXPECTED_PREVIEW_RESULT"',
+  ]);
+  const admission = required.steps?.find(step => step.name === "Require all producers to succeed");
+  if (admission?.env?.PREVIEW_RESULT !== "${{ needs.native-preview-smoke.result }}"
+    || admission?.env?.EXPECTED_PREVIEW_RESULT !== `\${{ ${previewSelected} && 'success' || 'skipped' }}`) {
+    problems.push("preview admission must require success when selected and exactly skipped otherwise");
+  }
   if (!commands(required).includes("aggregate --root")) problems.push("receipt aggregation is missing");
   if (!commands(required).includes("semctx-qualification verify --reports")) problems.push("qualification admission is missing");
   if (JSON.stringify([...(native.strategy?.matrix?.os ?? [])].sort()) !== JSON.stringify(["macos-15", "ubuntu-latest", "windows-latest"])) problems.push("native OS coverage is incomplete");
-  if (native["timeout-minutes"] !== "${{ matrix.os == 'windows-latest' && 75 || matrix.os == 'macos-15' && 65 || 60 }}") problems.push("native timeout must keep the per-OS budget: 75 Windows, 65 macOS, 60 Linux");
   enforceStep(native, "Exercise T00 observer comparators and recipe CLI", [
     "cargo clippy --manifest-path tools/rust-ts-r0/Cargo.toml --locked --features qualification-observer --test qualification_replay -- -D warnings",
     "cargo test --manifest-path tools/rust-ts-r0/Cargo.toml --locked --release --features qualification-observer --test qualification_replay comparator_ -- --skip comparator_native_relation_report_preserves_exact_descriptor_dev",
@@ -105,7 +119,7 @@ function wiringProblems(text: string): string[] {
   }
   if (nativeCommands.includes("--no-run")) problems.push("compilation is not test execution");
   if (!nativeCommands.includes("--cli") || !nativeCommands.includes("--mcp") || !nativeCommands.includes("--plan") || !nativeCommands.includes("--os")) problems.push("artifact qualification inputs are incomplete");
-  for (const [name, job] of Object.entries({ gates, native, required })) {
+  for (const [name, job] of Object.entries({ gates, native, preview, required })) {
     if (job["continue-on-error"] || job.steps?.some(step => step["continue-on-error"])) problems.push(`${name} may ignore failure`);
   }
   const gateUpload = gates.steps?.find(step => step.uses?.startsWith("actions/upload-artifact@") && String(step.with?.name).startsWith("rust-gate-receipt-"));
@@ -160,7 +174,8 @@ describe("Rust gate invocation and admission", () => {
 
   test("rejects omissions and compile-only substitutions in the real workflow", () => {
     const replacements: [string, string][] = [
-      ["needs: [plan, gates, rust-gates]", "needs: [plan, gates]"],
+      ["needs: [plan, gates, rust-gates, native-preview-smoke]", "needs: [plan, gates, native-preview-smoke]"],
+      ["needs: [plan, gates, rust-gates, native-preview-smoke]", "needs: [plan, gates, rust-gates]"],
       ["aggregate --root", "aggregate-disabled --root"],
       ["semctx-qualification verify --reports", "semctx-qualification report-only --reports"],
       ['test "$RUST_RESULT" = "success"', "true"],
@@ -173,6 +188,21 @@ describe("Rust gate invocation and admission", () => {
     for (const [before, after] of replacements) {
       expect(source.includes(before), `mutant requires an actual enforcement target: ${before}`).toBe(true);
       expect(wiringProblems(source.replace(before, after)).length, before).toBeGreaterThan(0);
+    }
+  });
+
+  test("rejects mutants that weaken labeled preview selection or admit the wrong result", () => {
+    const replacements = [
+      ["    if: github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'native-preview-smoke')", "    if: github.event_name == 'pull_request'"],
+      ["&& 'success' || 'skipped'", "&& 'skipped' || 'success'"],
+      ["&& 'success' || 'skipped'", "&& 'success' || 'success'"],
+      ["- name: Require all producers to succeed\n", "- name: Require all producers to succeed\n        if: false\n"],
+      ["needs.native-preview-smoke.result", "needs.rust-gates.result"],
+      ['test "$PREVIEW_RESULT" = "$EXPECTED_PREVIEW_RESULT"', 'test "$PREVIEW_RESULT" != "failure"'],
+    ] as const;
+    for (const [before, after] of replacements) {
+      expect(source.includes(before), before).toBe(true);
+      expect(wiringProblems(source.replace(before, after)), before).not.toEqual([]);
     }
   });
 
@@ -198,26 +228,6 @@ describe("Rust gate invocation and admission", () => {
     const inert = source.replace("run: tools/qualification/target/release/semctx-qualification verify --reports", "run: echo tools/qualification/target/release/semctx-qualification verify --reports");
     expect(inert).not.toBe(source);
     expect(wiringProblems(inert).length).toBeGreaterThan(0);
-  });
-
-  test("rejects a native budget other than the per-OS caps", () => {
-    const timeout = "timeout-minutes: ${{ matrix.os == 'windows-latest' && 75 || matrix.os == 'macos-15' && 65 || 60 }}";
-    expect(source.includes(timeout)).toBe(true);
-    for (const replacement of [
-      "timeout-minutes: 20",
-      "timeout-minutes: 60",
-      "timeout-minutes: 75",
-      "timeout-minutes: ${{ matrix.os == 'windows-latest' && 75 || matrix.os == 'macos-15' && 65 || 40 }}",
-      "timeout-minutes: ${{ matrix.os == 'windows-latest' && 75 || matrix.os == 'macos-15' && 65 || 59 }}",
-      "timeout-minutes: ${{ matrix.os == 'windows-latest' && 75 || matrix.os == 'macos-15' && 65 || 61 }}",
-      "timeout-minutes: ${{ matrix.os == 'windows-latest' && 60 || 20 }}",
-      "timeout-minutes: ${{ matrix.os == 'windows-latest' && 60 || matrix.os == 'macos-15' && 65 || 60 }}",
-      "timeout-minutes: ${{ matrix.os == 'ubuntu-latest' && 60 || 20 }}",
-      "timeout-minutes: ${{ matrix.os == 'ubuntu-latest' && 75 || matrix.os == 'macos-15' && 65 || 60 }}",
-    ]) {
-      expect(source.replace(timeout, replacement), "budget mutant must change the workflow").not.toBe(source);
-      expect(wiringProblems(source.replace(timeout, replacement))).toContain("native timeout must keep the per-OS budget: 75 Windows, 65 macOS, 60 Linux");
-    }
   });
 
   test("skips exactly one test name in the qualification replay target", () => {

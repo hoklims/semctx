@@ -1,0 +1,125 @@
+import { Client } from "@modelcontextprotocol/client";
+import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
+import assert from "node:assert/strict";
+import { Database } from "bun:sqlite";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const [era, scenario] = process.argv.slice(2);
+const binary = process.env.SEMCTX_AUTHORED_VERIFY_NATIVE;
+const directory = realpathSync.native(mkdtempSync(join(tmpdir(), "semctx-change-verify-")));
+const repositoryRoot = join(directory, "repository");
+const tool = "semctx_change_verify";
+const cli = join(import.meta.dir, "../../../apps/cli/src/index.ts");
+const git = Bun.which("git");
+assert.ok(git);
+const environment = Object.fromEntries(Object.entries(process.env).filter(
+  (entry): entry is [string, string] => entry[1] !== undefined,
+));
+function run(command: string, ...args: string[]) {
+  const result = Bun.spawnSync([command, ...args], { cwd: repositoryRoot, stdout: "pipe", stderr: "pipe",
+    env: { ...environment, GIT_AUTHOR_DATE: "2026-01-01T00:00:00Z", GIT_COMMITTER_DATE: "2026-01-01T00:00:00Z" } });
+  assert.equal(result.exitCode, 0, result.stderr.toString());
+  return result.stdout;
+}
+function commit(message: string) {
+  assert.ok(git);
+  run(git, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-qm", message);
+}
+function snapshot(root: string): Array<[string, string | undefined]> {
+  return readdirSync(root).sort().flatMap((name): Array<[string, string | undefined]> => {
+    if (name === ".git") return [];
+    const path = join(root, name);
+    if (statSync(path).isDirectory()) return [[path, undefined], ...snapshot(path)];
+    return [[path, readFileSync(path).toString("base64")]];
+  });
+}
+try {
+  mkdirSync(join(repositoryRoot, "migrations"), { recursive: true });
+  const sql = join(repositoryRoot, "migrations/fixture.sql");
+  writeFileSync(sql, "CREATE TABLE account (id integer);\n");
+  writeFileSync(join(repositoryRoot, ".gitignore"), ".semctx/\n");
+  run(git, "init", "-q");
+  run(git, "config", "core.autocrlf", "false");
+  run(git, "add", "-f", ".gitignore", "migrations/fixture.sql");
+  commit("schema");
+  if (scenario !== "missing" && scenario !== "catalogue") {
+    run(process.execPath, cli, "setup", "--json");
+    writeFileSync(join(repositoryRoot, ".semctx/semantic/evidence.sem"), [
+      "evidence evidence.fixture.account", "  statement: Fixture verifies account integrity",
+      `  status: ${scenario === "partial" ? "proposed" : "tested"}`, "",
+    ].join("\n"));
+    run(process.execPath, cli, "change", "open", "fixture", "--statement", "Account schema", "--json",
+      "--requires", "evidence.fixture.account",
+      ...(scenario === "dangling" ? ["--preserves", "invariant.fixture.required"] : []));
+    const authoredPaths = [".semctx/semantic/changes/change.fixture.sem", ".semctx/semantic/evidence.sem"];
+    if (scenario === "untracked-authorship") {
+      writeFileSync(join(repositoryRoot, ".git/info/exclude"), authoredPaths.join("\n") + "\n");
+    }
+    run(git, "add", "-f", ".gitignore", ".semctx/config.json",
+      ...(scenario === "untracked-authorship" ? [] : authoredPaths));
+
+    commit("repository semantic inputs");
+    for (const local of [".semctx/working/active-change.sem", ".semctx/semctx.db"]) {
+      run(git, "check-ignore", "--", local);
+    }
+    for (const authoredPath of authoredPaths) {
+      const match: ReturnType<typeof Bun.spawnSync> = Bun.spawnSync([git, "cat-file", "blob", `HEAD:${authoredPath}`], {
+        cwd: repositoryRoot, stdout: "pipe", stderr: "pipe",
+      });
+      if (scenario === "untracked-authorship") assert.notEqual(match.exitCode, 0);
+      else {
+        assert.equal(match.exitCode, 0, match.stderr?.toString() ?? "Git blob unavailable");
+        assert.deepEqual(match.stdout, readFileSync(join(repositoryRoot, authoredPath)));
+      }
+    }
+    assert.equal(run(git, "status", "--porcelain", "--untracked-files=all").length, 0);
+    run(process.execPath, cli, "index", "--json");
+    if (scenario === "tampered-index") {
+      const writable = new Database(join(repositoryRoot, ".semctx/semctx.db"));
+      try { assert.ok(writable.run("DELETE FROM evidence").changes > 0); }
+      finally { writable.close(); }
+    }
+    if (scenario === "overlay-drift") {
+      const active = join(repositoryRoot, ".semctx/working/active-change.sem");
+      writeFileSync(active, readFileSync(active, "utf8").replace("Account schema", "Different local objective"));
+    }
+    if (scenario === "evidence-drift") {
+      const evidence = join(repositoryRoot, ".semctx/semantic/evidence.sem");
+      writeFileSync(evidence, readFileSync(evidence, "utf8").replace("tested", "proposed"));
+    }
+    if (scenario === "stale" || scenario === "provided") {
+      writeFileSync(sql, "CREATE TABLE account (id integer, label text);\n");
+      if (scenario === "stale") {
+        run(git, "add", "migrations/fixture.sql");
+        commit("modified schema");
+      }
+    }
+  }
+  const before = snapshot(repositoryRoot);
+  const mode = era === "modern" ? { pin: "2026-07-28" as const } : "legacy" as const;
+  const client = new Client({ name: "semctx-change-verify-authority-witness", version: "0.1.0" },
+    { versionNegotiation: { mode, probe: { timeoutMs: 10_000 } } });
+  try {
+    await client.connect(new StdioClientTransport({ command: binary ?? process.execPath,
+      args: binary === undefined ? [join(import.meta.dir, "../src/index.ts")] : ["--semctx-mcp-native-preview"], cwd: directory, stderr: "pipe",
+      env: { ...environment, SEMCTX_ROOT: repositoryRoot },
+    }));
+    if (scenario === "catalogue") {
+      console.log(JSON.stringify((await client.listTools()).tools.filter(({ name }) => name === tool)));
+    } else {
+      const provided = scenario === "provided" ? {
+        gitDiff: "diff --git a/migrations/fixture.sql b/migrations/fixture.sql\n--- a/migrations/fixture.sql\n+++ b/migrations/fixture.sql\n@@ -1 +1 @@\n-CREATE TABLE account (id integer);\n+CREATE TABLE account (id integer, label text);\n",
+      } : {};
+      const response = await client.callTool({ name: tool, arguments: { repositoryRoot, changeId: "fixture", ...provided } });
+      if (binary !== undefined && ["dangling", "evidence-drift", "overlay-drift", "provided", "stale", "tampered-index", "untracked-authorship"].includes(scenario ?? "")) {
+        assert.equal(response.isError, true);
+        assert.equal(response.structuredContent, undefined);
+        assert.deepEqual(response.content, [{ type: "text", text: JSON.stringify({ code: "UNSUPPORTED", error: "Operation is unsupported" }) }]);
+      }
+      console.log(JSON.stringify(response).replaceAll(repositoryRoot, "<fixture-root>"));
+    }
+  } finally { await client.close(); }
+  assert.deepEqual(snapshot(repositoryRoot), before);
+} finally { rmSync(directory, { recursive: true, force: true }); }

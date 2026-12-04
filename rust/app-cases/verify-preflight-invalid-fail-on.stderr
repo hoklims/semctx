@@ -1,0 +1,1 @@
+ERROR [INVALID_TASK_INPUT] --fail-on must be block|warn|none, got "always"

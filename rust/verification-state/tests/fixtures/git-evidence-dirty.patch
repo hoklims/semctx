@@ -1,0 +1,7 @@
+diff --git a/001.sql b/001.sql
+index 664b284..a8421dd 100644
+--- a/001.sql
++++ b/001.sql
+@@ -1 +1 @@
+-create table initial(id int);
++create table initial(id int, extra text);

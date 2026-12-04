@@ -1,0 +1,5 @@
+bin.name = "semctx"
+args = ["semantic", "check", "--json", "--root", "fixture-repo"]
+status.code = 0
+fs.sandbox = true
+fs.base = "semantic-check-native-crlf-warning.in"

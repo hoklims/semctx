@@ -22,9 +22,9 @@ import {
   activeChangePath,
   handoffJsonPath,
   handoffMarkdownPath,
-  KIND_FILE,
 } from "./paths";
 import { ensureSemanticGitignore } from "./gitignore";
+import SCAFFOLD_FILES from "./scaffold-files.json";
 
 export interface LoadResult {
   model: SemanticModel;
@@ -237,44 +237,6 @@ export interface ScaffoldPlan {
   action: "create" | "skip-exists" | "overwrite";
 }
 
-const SCAFFOLD_FILES: Record<string, string> = {
-  [KIND_FILE.goal]: `# Goals — what the system must achieve. Versioned in Git; edit freely.
-#
-# Add an authored goal only when it is true for this repository:
-#   goal goal.<project>.<slug>
-#     statement: <observable outcome>
-#     status: declared
-`,
-  [KIND_FILE.invariant]: `# Invariants — business rules a change must preserve. Link to code once indexed:
-#   link: inv:<invariant-slug>                    (a repo invariant id from @invariant markers)
-#   link: sym:function:src/path/to/file.ts:name:12
-# Run 'semctx semantic check' to validate links against the indexed graph.
-#
-# Add an authored invariant only after replacing every placeholder:
-#   invariant invariant.<project>.<slug>
-#     statement: <rule that must remain true>
-#     status: declared
-#     serves: goal.<project>.<slug>
-`,
-  [KIND_FILE.decision]: `# Decisions — recorded choices (why the system is shaped as it is).
-#
-# Example syntax (commented out; never part of the active model):
-#   decision decision.<project>.<slug>
-#     statement: <choice and rationale>
-#     status: declared
-`,
-  [KIND_FILE.assumption]: `# Assumptions — believed-but-unproven premises. Kept distinct from established facts.
-`,
-  [KIND_FILE.unknown]: `# Unknowns — open questions that must survive while the system is changed.
-#
-# Example syntax (commented out; never part of the active model):
-#   unknown unknown.<project>.<slug>
-#     statement: <question that remains unresolved>
-#     status: declared
-`,
-  [KIND_FILE.evidence]: `# Evidence — proofs (tests, static checks, runtime observations) that back a claim.
-`,
-};
 
 /**
  * Create `.semctx/semantic/` with a clean, minimal example and `.semctx/working/`. Never overwrites

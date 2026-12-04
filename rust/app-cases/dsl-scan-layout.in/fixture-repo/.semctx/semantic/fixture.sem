@@ -1,0 +1,7 @@
+	outside: 😀
+goal goal.checkout
+  statement: Keep [orders, payments] consistent
+  status: declared
+  serves:
+    - goal.checkout
+  provenance:

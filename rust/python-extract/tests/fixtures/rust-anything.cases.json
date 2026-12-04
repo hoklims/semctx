@@ -1,0 +1,32 @@
+{
+  "schema": "rust-anything-cases/1",
+  "original": {
+    "runtime": "bun 1.4.5"
+  },
+  "cases": {
+    "python-crlf-unicode": {
+      "digest": "16be433db1d6eb156122f5efecb29a0cbd60e3fc95fb42ea137099ccc158528a",
+      "wild": []
+    },
+    "python-import-forms": {
+      "digest": "19fd93762f263527cab4cc709d928f582805d84d429b52b90eeed540a74e4040",
+      "wild": []
+    },
+    "python-marked-decorated-declarations": {
+      "digest": "8ed0196cdc4f9b1abccf98cf10fbbd9c4d2a687c291aca4e97c6ca73643100cc",
+      "wild": []
+    },
+    "python-pluggy-corpus": {
+      "digest": "c36736fdae19f4ab21d8832558dfdd33f409c84b4b047ea79780c50a66a8478d",
+      "wild": []
+    },
+    "python-real-repository": {
+      "digest": "329b5284d7d16938dfeda2b7e0fbdd2ca4229943e93582c9b4c9eb828e11f2cb",
+      "wild": []
+    },
+    "python-reversed-discovery": {
+      "digest": "3cb9c4aa4a0a5d061b2f0c11a16830ab95e806d8ad7f5fcdeb9ba962c5baa876",
+      "wild": []
+    }
+  }
+}

@@ -1,0 +1,125 @@
+import { constants, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import cli from "../apps/cli/package.json";
+import { gnu217ProductPreviewFlag, gnu217ProductReceiptSchema, productReceiptName, productReceiptSchema, requireProductPreviewHost } from "./native-product-preview";
+import { prepareNativeTypeScriptAssets, TYPESCRIPT_PREVIEW_BIN } from "./native-typescript-assets";
+import { installedMcpConfig, MCP_CONFIG_NAME, nativeMcpName, nativePreviewHost, nativePreviewPackageName, nativePreviewTarget } from "./semctx-mcp-config.mjs";
+
+const source = resolve(import.meta.dir, "..");
+if (nativePreviewTarget === undefined) throw new Error(`native preview has no package target for ${nativePreviewHost}`);
+
+const suffix = process.platform === "win32" ? ".exe" : "";
+const cliName = `semctx${suffix}`;
+const manifest = {
+  name: nativePreviewPackageName,
+  version: cli.version,
+  private: true,
+  description: "Local Semctx native preview",
+  license: cli.license,
+  os: [process.platform],
+  cpu: [process.arch],
+  ...(process.platform === "linux" ? { libc: "glibc" } : {}),
+  files: [cliName, nativeMcpName, MCP_CONFIG_NAME, "LICENSE", "NOTICE"],
+  bin: { semctx: cliName, "semctx-mcp": nativeMcpName },
+};
+
+export { manifest as nativePreviewPackageManifest };
+
+type PreviewOption = "--python-index-preview" | "--python-index-first-record-preview"
+  | "--python-index-workspace-first-probe" | "--python-workspace-unflagged-preview" | "--reconcile-diff-preview" | "--continuation-preview" | "--change-open-preview" | "--product-preview"
+  | "--windows-sql-v2-first-record-preview" | "--windows-target-propose-preview" | "--authorization-verifier-preview" | typeof gnu217ProductPreviewFlag;
+
+async function packagePreview(output: string, rustTarget: string, options: { typescriptSdk?: string; preview?: PreviewOption }): Promise<void> {
+  if ((options.preview === "--python-index-first-record-preview" || options.preview === "--python-index-workspace-first-probe"
+    || options.preview === "--python-workspace-unflagged-preview")
+    && process.platform === "win32") {
+    throw new Error("PYTHON_INDEX_PREVIEW_UNSUPPORTED_PLATFORM");
+  }
+  if (options.preview === "--change-open-preview" && process.platform === "win32") {
+    throw new Error("CHANGE_OPEN_PREVIEW_UNSUPPORTED_PLATFORM");
+  }
+  if (options.preview === "--windows-sql-v2-first-record-preview"
+    && (process.platform !== "win32" || process.arch !== "x64" || rustTarget !== "x86_64-pc-windows-msvc")) {
+    throw new Error("WINDOWS_SQL_V2_FIRST_RECORD_PREVIEW_UNSUPPORTED_PLATFORM");
+  }
+  if (options.preview === "--windows-target-propose-preview"
+    && (process.platform !== "win32" || process.arch !== "x64" || rustTarget !== "x86_64-pc-windows-msvc")) {
+    throw new Error("WINDOWS_TARGET_PROPOSE_PREVIEW_UNSUPPORTED_PLATFORM");
+  }
+  if (options.preview === "--authorization-verifier-preview" && !["darwin", "linux"].includes(process.platform)) {
+    throw new Error("AUTHORIZATION_VERIFIER_PREVIEW_UNSUPPORTED_PLATFORM");
+  }
+  const oldProduct = options.preview === gnu217ProductPreviewFlag;
+  if (oldProduct || options.preview === "--product-preview") requireProductPreviewHost(rustTarget, oldProduct ? gnu217ProductPreviewFlag : undefined);
+  if (existsSync(output)) throw new Error("output already exists");
+  const staging = mkdtempSync(join(dirname(output), ".semctx-native-package-"));
+  const packageDirectory = join(staging, "package");
+  const typescriptDirectory = join(staging, "typescript");
+  try {
+    let typescriptFiles: string[] = [];
+    if (options.typescriptSdk !== undefined) {
+      mkdirSync(typescriptDirectory);
+      typescriptFiles = prepareNativeTypeScriptAssets(options.typescriptSdk, rustTarget, typescriptDirectory);
+    }
+    const built = Bun.spawnSync([
+      process.execPath, join(source, "scripts/build-native-mcp-preview.ts"), "--native", packageDirectory, "--target", rustTarget,
+      ...(options.preview ? [options.preview] : []),
+    ], { cwd: source, stdout: "inherit", stderr: "inherit" });
+    if (built.exitCode !== 0) throw new Error("native preview build failed");
+    const config = await Bun.build({ entrypoints: [join(source, "scripts", MCP_CONFIG_NAME)], target: "node" });
+    if (!config.success || config.outputs.length !== 1 || !config.outputs[0]) {
+      throw new Error("native MCP config helper build failed");
+    }
+    await Bun.write(join(packageDirectory, MCP_CONFIG_NAME), config.outputs[0]);
+    const packageManifest = oldProduct ? {
+      ...manifest,
+      semctxGnu217ProductPreview: gnu217ProductReceiptSchema.parse(JSON.parse(readFileSync(join(packageDirectory, productReceiptName), "utf8"))),
+    } : options.preview === "--product-preview" ? {
+      ...manifest,
+      semctxProductPreview: productReceiptSchema.parse(JSON.parse(readFileSync(join(packageDirectory, productReceiptName), "utf8"))),
+    } : typescriptFiles.length === 0 ? manifest : {
+      ...manifest,
+      files: [...manifest.files, ...typescriptFiles],
+      bin: { ...manifest.bin, [TYPESCRIPT_PREVIEW_BIN]: TYPESCRIPT_PREVIEW_BIN + suffix },
+    };
+    mkdirSync(output);
+    try {
+      for (const file of manifest.files) {
+        copyFileSync(join(packageDirectory, file), join(output, file), constants.COPYFILE_EXCL);
+      }
+      for (const file of typescriptFiles) {
+        const destination = join(output, file);
+        mkdirSync(dirname(destination), { recursive: true });
+        copyFileSync(join(typescriptDirectory, file), destination, constants.COPYFILE_EXCL);
+      }
+      writeFileSync(join(output, "package.json"), JSON.stringify(packageManifest, null, 2) + "\n", { flag: "wx" });
+    } catch (error) {
+      rmSync(output, { recursive: true, force: true });
+      throw error;
+    }
+  } finally {
+    rmSync(staging, { recursive: true, force: true });
+  }
+}
+
+if (import.meta.main) {
+  const args = process.argv.slice(2);
+  const finalOption = args.at(-1);
+  const preview = finalOption === "--python-index-preview"
+    || finalOption === "--python-index-first-record-preview" || finalOption === "--python-index-workspace-first-probe"
+    || finalOption === "--python-workspace-unflagged-preview" || finalOption === "--reconcile-diff-preview" || finalOption === "--continuation-preview" || finalOption === "--change-open-preview" || finalOption === "--product-preview"
+    || finalOption === gnu217ProductPreviewFlag || finalOption === "--windows-sql-v2-first-record-preview" || finalOption === "--windows-target-propose-preview" || finalOption === "--authorization-verifier-preview"
+    ? finalOption : undefined;
+  const packageArgs = preview ? args.slice(0, -1) : args;
+  const [output, sdk, descriptor] = packageArgs;
+  if (packageArgs.length === 1 && output && !output.startsWith("-")) {
+    await packagePreview(resolve(output), nativePreviewTarget, preview ? { preview } : {});
+  } else if (preview !== "--reconcile-diff-preview" && preview !== "--continuation-preview" && preview !== "--change-open-preview" && preview !== "--product-preview"
+    && preview !== gnu217ProductPreviewFlag && preview !== "--windows-sql-v2-first-record-preview" && preview !== "--windows-target-propose-preview" && preview !== "--authorization-verifier-preview" && packageArgs.length === 3 && output && !output.startsWith("-") && sdk === "--typescript-sdk" && descriptor) {
+    await packagePreview(resolve(output), nativePreviewTarget, { ...(preview ? { preview } : {}), typescriptSdk: resolve(descriptor) });
+  } else if (!preview && args.length === 3 && args[0] === "--mcp-config" && (args[1] === "claude" || args[1] === "codex") && args[2]) {
+    console.log(JSON.stringify(installedMcpConfig(args[1], resolve(args[2])), null, 2));
+  } else {
+    throw new Error("usage: bun scripts/build-native-preview-package.ts <new-directory> [--typescript-sdk <pinned-descriptor>] [--python-index-preview | --python-index-first-record-preview | --python-index-workspace-first-probe | --python-workspace-unflagged-preview] | <new-directory> [--reconcile-diff-preview | --continuation-preview | --change-open-preview | --authorization-verifier-preview | --product-preview | --gnu217-product-preview | --windows-sql-v2-first-record-preview | --windows-target-propose-preview] | --mcp-config <claude|codex> <installed-package>");
+  }
+}

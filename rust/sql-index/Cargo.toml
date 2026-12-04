@@ -1,0 +1,26 @@
+[package]
+name = "semctx-sql-index"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+publish = false
+
+[features]
+extended-clean-v2-discovery = []
+
+[dependencies]
+context-scoring = { path = "../context-scoring" }
+regex = "1"
+semctx-canonical = { path = "../canonical-json" }
+semctx-config-projection = { path = "../config-projection" }
+semctx-markdown-index = { path = "../markdown-index" }
+semctx-index-write = { path = "../index-write" }
+semctx-index-publication = { path = "../index-publication" }
+semctx-git-observation = { path = "../git-observation" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+sha2 = "0.10"
+unicode-normalization = "0.1"
+
+[dev-dependencies]
+tempfile = "3"

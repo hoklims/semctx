@@ -1,3 +1,5 @@
+import { setImmediate } from "node:timers/promises";
+import { nativeReadOnly } from "./native-read-only";
 import { McpServer } from "@modelcontextprotocol/server";
 import packageJson from "../package.json";
 import type { ZodType, ZodTypeDef } from "zod";
@@ -70,7 +72,7 @@ import { mcpSchema } from "./schema-boundary";
 import { createRepositoryRootResolver } from "./repository-root";
 import { ToolRegistrar, type ToolRegistrarOptions } from "./tool-contract";
 import { registerControlExplorerApp } from "./control-explorer-app";
-import { cliCompatibilityTool } from "./cli-compatibility-tools";
+import { cliCompatibilityReadOnly } from "./cli-compatibility-tools";
 import { SETUP_POLYGLOT_INPUT_DESCRIPTION, setupTool } from "./setup-tools";
 
 const MCP_ATTESTATION_REQUEST_V1 = mcpSchema(AttestationRequestV1Schema);
@@ -114,6 +116,12 @@ interface TextResult {
 
 function ok(value: unknown): TextResult {
   return { content: [{ type: "text", text: JSON.stringify(value, null, 2) }] };
+}
+
+async function admitSemanticPublication<T>(signal: AbortSignal, publish: () => T): Promise<T> {
+  await setImmediate();
+  signal.throwIfAborted();
+  return publish();
 }
 
 /** Build the semctx MCP server bound to a repository root. */
@@ -233,7 +241,10 @@ export function createSemctxServer(
       },
       inputSchema: { repositoryRoot: REPOSITORY_ROOT },
     },
-    ({ repositoryRoot }) => ok(semanticCheckTool(rootResolver.resolve(repositoryRoot))),
+    ({ repositoryRoot }) => {
+      const resolvedRoot = rootResolver.resolve(repositoryRoot);
+      return ok(nativeReadOnly("semantic_check", resolvedRoot) ?? semanticCheckTool(resolvedRoot));
+    },
   );
 
   tools.registerTool(
@@ -279,7 +290,7 @@ export function createSemctxServer(
         draft: z.boolean().optional().describe("open as draft instead of active"),
       },
     },
-    (input) => ok(changeOpenTool(rootResolver.resolve(input.repositoryRoot), input)),
+    (input, ctx) => ok(changeOpenTool(rootResolver.resolve(input.repositoryRoot), input, ctx.mcpReq.signal)),
   );
 
   tools.registerTool(
@@ -302,7 +313,8 @@ export function createSemctxServer(
         addTags: z.array(z.string()).optional(),
       },
     },
-    (input) => ok(changeUpdateTool(rootResolver.resolve(input.repositoryRoot), input)),
+    (input, ctx) => admitSemanticPublication(ctx.mcpReq.signal, () =>
+      ok(changeUpdateTool(rootResolver.resolve(input.repositoryRoot), input, ctx.mcpReq.signal))),
   );
 
   tools.registerTool(
@@ -334,11 +346,12 @@ export function createSemctxServer(
         gitDiff: z.string().optional().describe("a unified diff; if omitted, the current 'git diff HEAD' is used"),
       },
     },
-    ({ repositoryRoot, id, superseded, gitDiff }) => ok(changeCloseTool(rootResolver.resolve(repositoryRoot), {
-      id,
-      ...(superseded !== undefined ? { superseded } : {}),
-      ...(gitDiff !== undefined ? { gitDiff } : {}),
-    })),
+    ({ repositoryRoot, id, superseded, gitDiff }, ctx) => admitSemanticPublication(ctx.mcpReq.signal, () =>
+      ok(changeCloseTool(rootResolver.resolve(repositoryRoot), {
+        id,
+        ...(superseded !== undefined ? { superseded } : {}),
+        ...(gitDiff !== undefined ? { gitDiff } : {}),
+      }, ctx.mcpReq.signal))),
   );
 
   tools.registerTool(
@@ -366,8 +379,8 @@ export function createSemctxServer(
         note: z.string().optional().describe("an optional free-text note to carry across the handoff"),
       },
     },
-    ({ repositoryRoot, note }) =>
-      ok(handoffTool(rootResolver.resolve(repositoryRoot), note !== undefined ? { note } : {})),
+    ({ repositoryRoot, note }, ctx) => admitSemanticPublication(ctx.mcpReq.signal, () =>
+      ok(handoffTool(rootResolver.resolve(repositoryRoot), note !== undefined ? { note } : {}, ctx.mcpReq.signal))),
   );
 
   tools.registerTool(
@@ -431,8 +444,7 @@ export function createSemctxServer(
       inputSchema: { repositoryRoot: REPOSITORY_ROOT },
     },
     ({ repositoryRoot }) => {
-      rootResolver.resolve(repositoryRoot);
-      return ok(cliCompatibilityTool());
+      return ok(cliCompatibilityReadOnly(rootResolver.resolve(repositoryRoot)));
     },
   );
 

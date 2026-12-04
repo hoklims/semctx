@@ -1,0 +1,1916 @@
+{
+  "name": "semctx_control_reconcile_diff",
+  "title": "Reconcile the current diff with a planning bundle",
+  "description": "Read-only reconciliation of the current HEAD/worktree against one strict, versioned PlanningBundle. Returns the shared canonical report and never accepts caller-selected Git refs, applies patches, or grants execution authority.",
+  "inputSchema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "properties": {
+      "repositoryRoot": {
+        "description": "absolute repository root; required on every call so plugin-cache launch directories cannot become implicit targets",
+        "type": "string",
+        "minLength": 1
+      },
+      "input": {
+        "type": "object",
+        "properties": {
+          "schemaVersion": {
+            "type": "number",
+            "const": 1
+          },
+          "planningBundle": {
+            "type": "object",
+            "properties": {
+              "schemaVersion": {
+                "type": "number",
+                "const": 1
+              },
+              "kind": {
+                "type": "string",
+                "const": "planning_bundle"
+              },
+              "executionAuthority": {
+                "type": "string",
+                "const": "none"
+              },
+              "bundleId": {
+                "type": "string",
+                "minLength": 1
+              },
+              "bundleHash": {
+                "type": "string",
+                "pattern": "^sha256:[0-9a-f]{64}$"
+              },
+              "planningCommit": {
+                "type": "string",
+                "minLength": 1
+              },
+              "taskEnvelope": {
+                "type": "object",
+                "properties": {
+                  "schemaVersion": {
+                    "type": "number",
+                    "const": 1
+                  },
+                  "kind": {
+                    "type": "string",
+                    "const": "task_envelope"
+                  },
+                  "executionAuthority": {
+                    "type": "string",
+                    "const": "none"
+                  },
+                  "envelopeId": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "envelopeHash": {
+                    "type": "string",
+                    "pattern": "^sha256:[0-9a-f]{64}$"
+                  },
+                  "planningCommit": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "taskFrameSnapshot": {
+                    "type": "object",
+                    "properties": {
+                      "schemaVersion": {
+                        "type": "number",
+                        "const": 1
+                      },
+                      "taskFrameId": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "rawTaskDigest": {
+                        "type": "string",
+                        "pattern": "^sha256:[0-9a-f]{64}$"
+                      },
+                      "mode": {
+                        "type": "string",
+                        "enum": [
+                          "bugfix",
+                          "feature",
+                          "refactor",
+                          "audit",
+                          "performance",
+                          "security",
+                          "migration"
+                        ]
+                      },
+                      "createdAt": {
+                        "type": "string",
+                        "format": "date-time",
+                        "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z))$"
+                      },
+                      "capabilitySignals": {
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      },
+                      "riskSignals": {
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      },
+                      "descriptiveNonGoals": {
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      },
+                      "profileCandidate": {
+                        "type": "string",
+                        "enum": [
+                          "local_patch",
+                          "refactor",
+                          "feature",
+                          "redesign",
+                          "migration"
+                        ]
+                      },
+                      "altitudeCandidate": {
+                        "anyOf": [
+                          {
+                            "type": "number",
+                            "const": 0
+                          },
+                          {
+                            "type": "number",
+                            "const": 1
+                          },
+                          {
+                            "type": "number",
+                            "const": 2
+                          },
+                          {
+                            "type": "number",
+                            "const": 3
+                          },
+                          {
+                            "type": "number",
+                            "const": 4
+                          },
+                          {
+                            "type": "number",
+                            "const": 5
+                          },
+                          {
+                            "type": "number",
+                            "const": 6
+                          }
+                        ]
+                      }
+                    },
+                    "required": [
+                      "schemaVersion",
+                      "taskFrameId",
+                      "rawTaskDigest",
+                      "mode",
+                      "createdAt",
+                      "capabilitySignals",
+                      "riskSignals"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "taskFrameHash": {
+                    "type": "string",
+                    "pattern": "^sha256:[0-9a-f]{64}$"
+                  },
+                  "changeId": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "changeContractHash": {
+                    "type": "string",
+                    "pattern": "^sha256:[0-9a-f]{64}$"
+                  },
+                  "coordinateGraphSeal": {
+                    "type": "string",
+                    "pattern": "^sha256:[0-9a-f]{64}$"
+                  },
+                  "indexSeal": {
+                    "type": "string",
+                    "pattern": "^sha256:[0-9a-f]{64}$"
+                  },
+                  "baselineFreshnessSeal": {
+                    "type": "string",
+                    "pattern": "^sha256:[0-9a-f]{64}$"
+                  },
+                  "profile": {
+                    "type": "string",
+                    "enum": [
+                      "local_patch",
+                      "refactor",
+                      "feature",
+                      "redesign",
+                      "migration"
+                    ]
+                  },
+                  "risk": {
+                    "type": "string",
+                    "enum": [
+                      "R0",
+                      "R1",
+                      "R2",
+                      "R3"
+                    ]
+                  },
+                  "requiredAltitude": {
+                    "anyOf": [
+                      {
+                        "type": "number",
+                        "const": 0
+                      },
+                      {
+                        "type": "number",
+                        "const": 1
+                      },
+                      {
+                        "type": "number",
+                        "const": 2
+                      },
+                      {
+                        "type": "number",
+                        "const": 3
+                      },
+                      {
+                        "type": "number",
+                        "const": 4
+                      },
+                      {
+                        "type": "number",
+                        "const": 5
+                      },
+                      {
+                        "type": "number",
+                        "const": 6
+                      }
+                    ]
+                  },
+                  "candidateAnchors": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "schemaVersion": {
+                          "type": "number",
+                          "const": 1
+                        },
+                        "anchorId": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "kind": {
+                          "type": "string",
+                          "enum": [
+                            "path",
+                            "symbol",
+                            "coordinate",
+                            "semantic_term"
+                          ]
+                        },
+                        "value": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "provenance": {
+                          "type": "string",
+                          "enum": [
+                            "task_text",
+                            "authored_link",
+                            "caller"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "schemaVersion",
+                        "anchorId",
+                        "kind",
+                        "value",
+                        "provenance"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "resolvedBindings": {
+                    "minItems": 1,
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "schemaVersion": {
+                          "type": "number",
+                          "const": 1
+                        },
+                        "bindingId": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "coordinateId": {
+                          "type": "string",
+                          "pattern": "^repo:.+$"
+                        },
+                        "repositoryPath": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "provenance": {
+                          "type": "string",
+                          "enum": [
+                            "authored_link",
+                            "explicit_discovery"
+                          ]
+                        },
+                        "evidenceId": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "planningCommit": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "graphSeal": {
+                          "type": "string",
+                          "pattern": "^sha256:[0-9a-f]{64}$"
+                        },
+                        "scope": {
+                          "anyOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "kind": {
+                                  "type": "string",
+                                  "const": "exact_coordinate"
+                                },
+                                "coordinateId": {
+                                  "type": "string",
+                                  "pattern": "^repo:.+$"
+                                }
+                              },
+                              "required": [
+                                "kind",
+                                "coordinateId"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "kind": {
+                                  "type": "string",
+                                  "const": "file"
+                                },
+                                "path": {
+                                  "type": "string",
+                                  "minLength": 1
+                                }
+                              },
+                              "required": [
+                                "kind",
+                                "path"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "kind": {
+                                  "type": "string",
+                                  "const": "coordinate_set"
+                                },
+                                "coordinateIds": {
+                                  "minItems": 1,
+                                  "type": "array",
+                                  "items": {
+                                    "type": "string",
+                                    "pattern": "^repo:.+$"
+                                  }
+                                }
+                              },
+                              "required": [
+                                "kind",
+                                "coordinateIds"
+                              ],
+                              "additionalProperties": false
+                            }
+                          ]
+                        }
+                      },
+                      "required": [
+                        "schemaVersion",
+                        "bindingId",
+                        "coordinateId",
+                        "repositoryPath",
+                        "provenance",
+                        "evidenceId",
+                        "planningCommit",
+                        "graphSeal",
+                        "scope"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "parentIntentIds": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
+                  "preservedInvariantIds": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
+                  "nonGoals": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
+                  "expectedBehaviorDelta": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
+                  "declaredReconciliationScope": {
+                    "anyOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "type": "string",
+                            "const": "exact_coordinate"
+                          },
+                          "bindingId": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "coordinateId": {
+                            "type": "string",
+                            "pattern": "^repo:.+$"
+                          }
+                        },
+                        "required": [
+                          "kind",
+                          "bindingId",
+                          "coordinateId"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "type": "string",
+                            "const": "file"
+                          },
+                          "bindingId": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "path": {
+                            "type": "string",
+                            "minLength": 1
+                          }
+                        },
+                        "required": [
+                          "kind",
+                          "bindingId",
+                          "path"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "type": "string",
+                            "const": "coordinate_set"
+                          },
+                          "bindingIds": {
+                            "minItems": 1,
+                            "type": "array",
+                            "items": {
+                              "type": "string",
+                              "minLength": 1
+                            }
+                          },
+                          "coordinateIds": {
+                            "type": "array",
+                            "items": {
+                              "type": "string",
+                              "pattern": "^repo:.+$"
+                            }
+                          },
+                          "filePaths": {
+                            "type": "array",
+                            "items": {
+                              "type": "string",
+                              "minLength": 1
+                            }
+                          }
+                        },
+                        "required": [
+                          "kind",
+                          "bindingIds",
+                          "coordinateIds"
+                        ],
+                        "additionalProperties": false
+                      }
+                    ]
+                  },
+                  "proofObligationIds": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
+                  "authoredTargetBinding": {
+                    "type": "object",
+                    "properties": {
+                      "schemaVersion": {
+                        "type": "number",
+                        "const": 1
+                      },
+                      "targetId": {
+                        "type": "string",
+                        "pattern": "^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$"
+                      },
+                      "revision": {
+                        "type": "integer",
+                        "exclusiveMinimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "artifactHash": {
+                        "type": "string",
+                        "pattern": "^sha256:[0-9a-f]{64}$"
+                      }
+                    },
+                    "required": [
+                      "schemaVersion",
+                      "targetId",
+                      "revision",
+                      "artifactHash"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "advisoryTargetRef": {
+                    "type": "object",
+                    "properties": {
+                      "schemaVersion": {
+                        "type": "number",
+                        "const": 1
+                      },
+                      "targetId": {
+                        "type": "string",
+                        "pattern": "^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$"
+                      },
+                      "revision": {
+                        "type": "integer",
+                        "exclusiveMinimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "artifactHash": {
+                        "type": "string",
+                        "pattern": "^sha256:[0-9a-f]{64}$"
+                      }
+                    },
+                    "required": [
+                      "schemaVersion",
+                      "targetId",
+                      "revision",
+                      "artifactHash"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "compatibilityNotes": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  }
+                },
+                "required": [
+                  "schemaVersion",
+                  "kind",
+                  "executionAuthority",
+                  "envelopeId",
+                  "envelopeHash",
+                  "planningCommit",
+                  "taskFrameSnapshot",
+                  "taskFrameHash",
+                  "changeId",
+                  "changeContractHash",
+                  "coordinateGraphSeal",
+                  "indexSeal",
+                  "baselineFreshnessSeal",
+                  "profile",
+                  "risk",
+                  "requiredAltitude",
+                  "candidateAnchors",
+                  "resolvedBindings",
+                  "parentIntentIds",
+                  "preservedInvariantIds",
+                  "nonGoals",
+                  "expectedBehaviorDelta",
+                  "declaredReconciliationScope",
+                  "proofObligationIds",
+                  "compatibilityNotes"
+                ],
+                "additionalProperties": false
+              },
+              "semanticChangeSet": {
+                "type": "object",
+                "properties": {
+                  "schemaVersion": {
+                    "type": "number",
+                    "const": 1
+                  },
+                  "kind": {
+                    "type": "string",
+                    "const": "semantic_change_set"
+                  },
+                  "executionAuthority": {
+                    "type": "string",
+                    "const": "none"
+                  },
+                  "changeSetId": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "changeSetHash": {
+                    "type": "string",
+                    "pattern": "^sha256:[0-9a-f]{64}$"
+                  },
+                  "envelopeId": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "envelopeHash": {
+                    "type": "string",
+                    "pattern": "^sha256:[0-9a-f]{64}$"
+                  },
+                  "planningCommit": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "profile": {
+                    "type": "string",
+                    "enum": [
+                      "local_patch",
+                      "refactor",
+                      "feature",
+                      "redesign",
+                      "migration"
+                    ]
+                  },
+                  "targetBinding": {
+                    "type": "object",
+                    "properties": {
+                      "schemaVersion": {
+                        "type": "number",
+                        "const": 1
+                      },
+                      "targetId": {
+                        "type": "string",
+                        "pattern": "^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$"
+                      },
+                      "revision": {
+                        "type": "integer",
+                        "exclusiveMinimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "artifactHash": {
+                        "type": "string",
+                        "pattern": "^sha256:[0-9a-f]{64}$"
+                      }
+                    },
+                    "required": [
+                      "schemaVersion",
+                      "targetId",
+                      "revision",
+                      "artifactHash"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "declaredReconciliationScope": {
+                    "anyOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "type": "string",
+                            "const": "exact_coordinate"
+                          },
+                          "bindingId": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "coordinateId": {
+                            "type": "string",
+                            "pattern": "^repo:.+$"
+                          }
+                        },
+                        "required": [
+                          "kind",
+                          "bindingId",
+                          "coordinateId"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "type": "string",
+                            "const": "file"
+                          },
+                          "bindingId": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "path": {
+                            "type": "string",
+                            "minLength": 1
+                          }
+                        },
+                        "required": [
+                          "kind",
+                          "bindingId",
+                          "path"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "type": "string",
+                            "const": "coordinate_set"
+                          },
+                          "bindingIds": {
+                            "minItems": 1,
+                            "type": "array",
+                            "items": {
+                              "type": "string",
+                              "minLength": 1
+                            }
+                          },
+                          "coordinateIds": {
+                            "type": "array",
+                            "items": {
+                              "type": "string",
+                              "pattern": "^repo:.+$"
+                            }
+                          },
+                          "filePaths": {
+                            "type": "array",
+                            "items": {
+                              "type": "string",
+                              "minLength": 1
+                            }
+                          }
+                        },
+                        "required": [
+                          "kind",
+                          "bindingIds",
+                          "coordinateIds"
+                        ],
+                        "additionalProperties": false
+                      }
+                    ]
+                  },
+                  "refinementSteps": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "schemaVersion": {
+                          "type": "number",
+                          "const": 1
+                        },
+                        "stepId": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "order": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "fromExpectationIds": {
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "minLength": 1
+                          }
+                        },
+                        "toExpectationIds": {
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "minLength": 1
+                          }
+                        },
+                        "repositoryEditIds": {
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "minLength": 1
+                          }
+                        },
+                        "completionEvidenceRequirementIds": {
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "minLength": 1
+                          }
+                        }
+                      },
+                      "required": [
+                        "schemaVersion",
+                        "stepId",
+                        "order",
+                        "fromExpectationIds",
+                        "toExpectationIds",
+                        "repositoryEditIds"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "semanticExpectations": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "schemaVersion": {
+                          "type": "number",
+                          "const": 1
+                        },
+                        "expectationId": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "kind": {
+                          "type": "string",
+                          "enum": [
+                            "behavior",
+                            "capability",
+                            "contract",
+                            "invariant",
+                            "goal",
+                            "target_element"
+                          ]
+                        },
+                        "level": {
+                          "anyOf": [
+                            {
+                              "type": "number",
+                              "const": 2
+                            },
+                            {
+                              "type": "number",
+                              "const": 3
+                            },
+                            {
+                              "type": "number",
+                              "const": 4
+                            },
+                            {
+                              "type": "number",
+                              "const": 5
+                            },
+                            {
+                              "type": "number",
+                              "const": 6
+                            }
+                          ]
+                        },
+                        "required": {
+                          "type": "boolean"
+                        },
+                        "subjectId": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "statement": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "acceptanceEvidenceIds": {
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "minLength": 1
+                          }
+                        }
+                      },
+                      "required": [
+                        "schemaVersion",
+                        "expectationId",
+                        "kind",
+                        "level",
+                        "required",
+                        "subjectId",
+                        "statement",
+                        "acceptanceEvidenceIds"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "repositoryEditExpectations": {
+                    "type": "array",
+                    "items": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "schemaVersion": {
+                              "type": "number",
+                              "const": 1
+                            },
+                            "editId": {
+                              "type": "string",
+                              "minLength": 1
+                            },
+                            "required": {
+                              "type": "boolean"
+                            },
+                            "expectedLiftedExpectationIds": {
+                              "type": "array",
+                              "items": {
+                                "type": "string",
+                                "minLength": 1
+                              }
+                            },
+                            "acceptanceEvidenceIds": {
+                              "type": "array",
+                              "items": {
+                                "type": "string",
+                                "minLength": 1
+                              }
+                            },
+                            "kind": {
+                              "type": "string",
+                              "const": "add"
+                            },
+                            "newPath": {
+                              "type": "string",
+                              "minLength": 1
+                            }
+                          },
+                          "required": [
+                            "schemaVersion",
+                            "editId",
+                            "required",
+                            "expectedLiftedExpectationIds",
+                            "acceptanceEvidenceIds",
+                            "kind",
+                            "newPath"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "schemaVersion": {
+                              "type": "number",
+                              "const": 1
+                            },
+                            "editId": {
+                              "type": "string",
+                              "minLength": 1
+                            },
+                            "required": {
+                              "type": "boolean"
+                            },
+                            "expectedLiftedExpectationIds": {
+                              "type": "array",
+                              "items": {
+                                "type": "string",
+                                "minLength": 1
+                              }
+                            },
+                            "acceptanceEvidenceIds": {
+                              "type": "array",
+                              "items": {
+                                "type": "string",
+                                "minLength": 1
+                              }
+                            },
+                            "kind": {
+                              "type": "string",
+                              "const": "modify"
+                            },
+                            "path": {
+                              "type": "string",
+                              "minLength": 1
+                            },
+                            "coordinateIds": {
+                              "minItems": 1,
+                              "type": "array",
+                              "items": {
+                                "type": "string",
+                                "pattern": "^repo:.+$"
+                              }
+                            },
+                            "oldRange": {
+                              "type": "object",
+                              "properties": {
+                                "start": {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 9007199254740991
+                                },
+                                "lines": {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 9007199254740991
+                                }
+                              },
+                              "required": [
+                                "start",
+                                "lines"
+                              ],
+                              "additionalProperties": false
+                            }
+                          },
+                          "required": [
+                            "schemaVersion",
+                            "editId",
+                            "required",
+                            "expectedLiftedExpectationIds",
+                            "acceptanceEvidenceIds",
+                            "kind",
+                            "path",
+                            "coordinateIds"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "schemaVersion": {
+                              "type": "number",
+                              "const": 1
+                            },
+                            "editId": {
+                              "type": "string",
+                              "minLength": 1
+                            },
+                            "required": {
+                              "type": "boolean"
+                            },
+                            "expectedLiftedExpectationIds": {
+                              "type": "array",
+                              "items": {
+                                "type": "string",
+                                "minLength": 1
+                              }
+                            },
+                            "acceptanceEvidenceIds": {
+                              "type": "array",
+                              "items": {
+                                "type": "string",
+                                "minLength": 1
+                              }
+                            },
+                            "kind": {
+                              "type": "string",
+                              "const": "delete"
+                            },
+                            "oldPath": {
+                              "type": "string",
+                              "minLength": 1
+                            },
+                            "coordinateIds": {
+                              "minItems": 1,
+                              "type": "array",
+                              "items": {
+                                "type": "string",
+                                "pattern": "^repo:.+$"
+                              }
+                            }
+                          },
+                          "required": [
+                            "schemaVersion",
+                            "editId",
+                            "required",
+                            "expectedLiftedExpectationIds",
+                            "acceptanceEvidenceIds",
+                            "kind",
+                            "oldPath",
+                            "coordinateIds"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "schemaVersion": {
+                              "type": "number",
+                              "const": 1
+                            },
+                            "editId": {
+                              "type": "string",
+                              "minLength": 1
+                            },
+                            "required": {
+                              "type": "boolean"
+                            },
+                            "expectedLiftedExpectationIds": {
+                              "type": "array",
+                              "items": {
+                                "type": "string",
+                                "minLength": 1
+                              }
+                            },
+                            "acceptanceEvidenceIds": {
+                              "type": "array",
+                              "items": {
+                                "type": "string",
+                                "minLength": 1
+                              }
+                            },
+                            "kind": {
+                              "type": "string",
+                              "const": "rename"
+                            },
+                            "oldPath": {
+                              "type": "string",
+                              "minLength": 1
+                            },
+                            "newPath": {
+                              "type": "string",
+                              "minLength": 1
+                            },
+                            "coordinateIds": {
+                              "minItems": 1,
+                              "type": "array",
+                              "items": {
+                                "type": "string",
+                                "pattern": "^repo:.+$"
+                              }
+                            }
+                          },
+                          "required": [
+                            "schemaVersion",
+                            "editId",
+                            "required",
+                            "expectedLiftedExpectationIds",
+                            "acceptanceEvidenceIds",
+                            "kind",
+                            "oldPath",
+                            "newPath",
+                            "coordinateIds"
+                          ],
+                          "additionalProperties": false
+                        }
+                      ]
+                    }
+                  },
+                  "rollbackDescription": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "testReferences": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
+                  "acceptanceEvidenceIds": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
+                  "proofObligationIds": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  }
+                },
+                "required": [
+                  "schemaVersion",
+                  "kind",
+                  "executionAuthority",
+                  "changeSetId",
+                  "changeSetHash",
+                  "envelopeId",
+                  "envelopeHash",
+                  "planningCommit",
+                  "profile",
+                  "declaredReconciliationScope",
+                  "refinementSteps",
+                  "semanticExpectations",
+                  "repositoryEditExpectations",
+                  "rollbackDescription",
+                  "testReferences",
+                  "acceptanceEvidenceIds",
+                  "proofObligationIds"
+                ],
+                "additionalProperties": false
+              },
+              "baseline": {
+                "type": "object",
+                "properties": {
+                  "schemaVersion": {
+                    "type": "number",
+                    "const": 1
+                  },
+                  "kind": {
+                    "type": "string",
+                    "const": "workspace_baseline"
+                  },
+                  "planningCommit": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "cleanliness": {
+                    "type": "string",
+                    "enum": [
+                      "FRESH",
+                      "DIRTY_KNOWN"
+                    ]
+                  },
+                  "freshnessSealHash": {
+                    "type": "string",
+                    "pattern": "^sha256:[0-9a-f]{64}$"
+                  },
+                  "workingDiffHash": {
+                    "type": "string",
+                    "pattern": "^sha256:[0-9a-f]{64}$"
+                  },
+                  "semanticModelHash": {
+                    "type": "string",
+                    "pattern": "^sha256:[0-9a-f]{64}$"
+                  },
+                  "analyzerConfigHash": {
+                    "type": "string",
+                    "pattern": "^sha256:[0-9a-f]{64}$"
+                  },
+                  "toolVersion": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "storeSchemaVersion": {
+                    "type": "integer",
+                    "exclusiveMinimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "attestationSetHash": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "pattern": "^sha256:[0-9a-f]{64}$"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "schemaVersion",
+                  "kind",
+                  "planningCommit",
+                  "cleanliness",
+                  "freshnessSealHash",
+                  "workingDiffHash",
+                  "semanticModelHash",
+                  "analyzerConfigHash",
+                  "toolVersion",
+                  "storeSchemaVersion",
+                  "attestationSetHash"
+                ],
+                "additionalProperties": false
+              },
+              "acceptedTargetBinding": {
+                "type": "object",
+                "properties": {
+                  "schemaVersion": {
+                    "type": "number",
+                    "const": 1
+                  },
+                  "targetId": {
+                    "type": "string",
+                    "pattern": "^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$"
+                  },
+                  "revision": {
+                    "type": "integer",
+                    "exclusiveMinimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "artifactHash": {
+                    "type": "string",
+                    "pattern": "^sha256:[0-9a-f]{64}$"
+                  }
+                },
+                "required": [
+                  "schemaVersion",
+                  "targetId",
+                  "revision",
+                  "artifactHash"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "schemaVersion",
+              "kind",
+              "executionAuthority",
+              "bundleId",
+              "bundleHash",
+              "planningCommit",
+              "taskEnvelope",
+              "semanticChangeSet",
+              "baseline"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "schemaVersion",
+          "planningBundle"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "required": [
+      "repositoryRoot",
+      "input"
+    ]
+  },
+  "outputSchema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "properties": {
+      "schemaVersion": {
+        "type": "number",
+        "const": 1
+      },
+      "kind": {
+        "type": "string",
+        "const": "reconcile_diff"
+      },
+      "changeSetId": {
+        "type": "string",
+        "minLength": 1
+      },
+      "changeSetHash": {
+        "type": "string",
+        "pattern": "^sha256:[0-9a-f]{64}$"
+      },
+      "envelopeId": {
+        "type": "string",
+        "minLength": 1
+      },
+      "envelopeHash": {
+        "type": "string",
+        "pattern": "^sha256:[0-9a-f]{64}$"
+      },
+      "planningCommit": {
+        "type": "string",
+        "minLength": 1
+      },
+      "observedCommit": {
+        "type": "string",
+        "minLength": 1
+      },
+      "baselineSealHash": {
+        "type": "string",
+        "pattern": "^sha256:[0-9a-f]{64}$"
+      },
+      "observedWorkingDiffHash": {
+        "type": "string",
+        "pattern": "^sha256:[0-9a-f]{64}$"
+      },
+      "terminalStatus": {
+        "type": "string",
+        "enum": [
+          "REALIZED",
+          "VIOLATED",
+          "UNPROVEN",
+          "REFUSED"
+        ]
+      },
+      "primaryReason": {
+        "anyOf": [
+          {
+            "type": "string",
+            "enum": [
+              "INPUT_SCHEMA_INVALID",
+              "SCHEMA_VERSION_UNSUPPORTED",
+              "ENVELOPE_HASH_MISMATCH",
+              "CHANGE_SET_HASH_MISMATCH",
+              "PLANNING_COMMIT_MISMATCH",
+              "TARGET_REVISION_MISMATCH",
+              "SEMANTIC_MODEL_DRIFT",
+              "ANALYZER_CONFIG_DRIFT",
+              "TOOL_VERSION_DRIFT",
+              "STORE_SCHEMA_DRIFT",
+              "ATTESTATION_SET_DRIFT",
+              "SOURCE_SEAL_MISMATCH",
+              "INDEX_STALE",
+              "CONTROL_INPUTS_UNSEALED",
+              "ATTESTATION_UNBOUND",
+              "SCOPE_ESCAPE",
+              "INVARIANT_DRIFT",
+              "UNDECLARED_LIFTED_IMPACT",
+              "MISSING_PLANNED_EDIT",
+              "UNPLANNED_COORDINATE",
+              "TARGET_NOT_REALIZED",
+              "BASELINE_NOT_CLEAN",
+              "OBSERVATION_ANALYSIS_UNAVAILABLE",
+              "REFINEMENT_DISCONNECTED",
+              "BUDGET_EXHAUSTED",
+              "ROUND_TRIP_UNPROVEN",
+              "CONCRETE_EDIT_EXPECTATION_MISSING",
+              "OBSERVATION_ANALYSIS_INCOMPLETE",
+              "REQUIRED_EVIDENCE_UNSATISFIED"
+            ]
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "reasonCodes": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "enum": [
+            "INPUT_SCHEMA_INVALID",
+            "SCHEMA_VERSION_UNSUPPORTED",
+            "ENVELOPE_HASH_MISMATCH",
+            "CHANGE_SET_HASH_MISMATCH",
+            "PLANNING_COMMIT_MISMATCH",
+            "TARGET_REVISION_MISMATCH",
+            "SEMANTIC_MODEL_DRIFT",
+            "ANALYZER_CONFIG_DRIFT",
+            "TOOL_VERSION_DRIFT",
+            "STORE_SCHEMA_DRIFT",
+            "ATTESTATION_SET_DRIFT",
+            "SOURCE_SEAL_MISMATCH",
+            "INDEX_STALE",
+            "CONTROL_INPUTS_UNSEALED",
+            "ATTESTATION_UNBOUND",
+            "SCOPE_ESCAPE",
+            "INVARIANT_DRIFT",
+            "UNDECLARED_LIFTED_IMPACT",
+            "MISSING_PLANNED_EDIT",
+            "UNPLANNED_COORDINATE",
+            "TARGET_NOT_REALIZED",
+            "BASELINE_NOT_CLEAN",
+            "OBSERVATION_ANALYSIS_UNAVAILABLE",
+            "REFINEMENT_DISCONNECTED",
+            "BUDGET_EXHAUSTED",
+            "ROUND_TRIP_UNPROVEN",
+            "CONCRETE_EDIT_EXPECTATION_MISSING",
+            "OBSERVATION_ANALYSIS_INCOMPLETE",
+            "REQUIRED_EVIDENCE_UNSATISFIED"
+          ]
+        }
+      },
+      "requiredPlannedEditIds": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "matchedPlannedEdits": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "editId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "observedHunkIds": {
+              "minItems": 1,
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^sha256:[0-9a-f]{64}$"
+              }
+            }
+          },
+          "required": [
+            "editId",
+            "observedHunkIds"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "missingPlannedEditIds": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "observedHunkIds": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        }
+      },
+      "unplannedCoordinateIds": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "pattern": "^repo:.+$"
+        }
+      },
+      "scopeEscapes": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string",
+              "minLength": 1
+            },
+            "coordinateId": {
+              "type": "string",
+              "pattern": "^repo:.+$"
+            }
+          },
+          "required": [
+            "path"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "invariantDriftIds": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "undeclaredLiftedExpectationIds": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "requiredTargetElementIds": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "targetRealizationFindings": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "targetElementId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "required": {
+              "type": "boolean"
+            },
+            "result": {
+              "type": "string",
+              "enum": [
+                "realized",
+                "not_realized",
+                "unproven"
+              ]
+            },
+            "evidenceIds": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          },
+          "required": [
+            "targetElementId",
+            "required",
+            "result",
+            "evidenceIds"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "requiredEvidenceRequirementIds": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "evidenceEvaluations": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "schemaVersion": {
+              "type": "number",
+              "const": 1
+            },
+            "requirementId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "origin": {
+              "type": "string",
+              "enum": [
+                "change_contract",
+                "semantic_expectation",
+                "repository_edit_expectation",
+                "proof_obligation"
+              ]
+            },
+            "required": {
+              "type": "boolean"
+            },
+            "evidenceId": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "semanticEvidenceDigest": {
+              "type": "string",
+              "pattern": "^sha256:[0-9a-f]{64}$"
+            },
+            "acceptedAttestationDigests": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^sha256:[0-9a-f]{64}$"
+              }
+            },
+            "planningCommit": {
+              "type": "string",
+              "minLength": 1
+            },
+            "observedDiffHash": {
+              "type": "string",
+              "pattern": "^sha256:[0-9a-f]{64}$"
+            },
+            "semanticModelHash": {
+              "type": "string",
+              "pattern": "^sha256:[0-9a-f]{64}$"
+            },
+            "attestationSetHash": {
+              "type": "string",
+              "pattern": "^sha256:[0-9a-f]{64}$"
+            },
+            "observationAnalysisHash": {
+              "type": "string",
+              "pattern": "^sha256:[0-9a-f]{64}$"
+            },
+            "provenance": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": [
+                  "plane_b_authored",
+                  "plane_a_observed",
+                  "canonical_attestation"
+                ]
+              }
+            },
+            "result": {
+              "type": "string",
+              "enum": [
+                "satisfied",
+                "missing",
+                "stale",
+                "unbound",
+                "failing"
+              ]
+            }
+          },
+          "required": [
+            "schemaVersion",
+            "requirementId",
+            "origin",
+            "required",
+            "evidenceId",
+            "acceptedAttestationDigests",
+            "planningCommit",
+            "observedDiffHash",
+            "semanticModelHash",
+            "provenance",
+            "result"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "certifiedRoundTrips": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "expectationId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "coordinateIds": {
+              "minItems": 1,
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^repo:.+$"
+              }
+            },
+            "evidenceIds": {
+              "minItems": 1,
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          },
+          "required": [
+            "expectationId",
+            "coordinateIds",
+            "evidenceIds"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "requiredRoundTripExpectationIds": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "observationAnalysis": {
+        "anyOf": [
+          {
+            "type": "object",
+            "properties": {
+              "analysisHash": {
+                "type": "string",
+                "pattern": "^sha256:[0-9a-f]{64}$"
+              },
+              "completeness": {
+                "type": "string",
+                "enum": [
+                  "complete",
+                  "partial"
+                ]
+              }
+            },
+            "required": [
+              "analysisHash",
+              "completeness"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "advisoryDiagnostics": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "code": {
+              "type": "string",
+              "enum": [
+                "AMBIGUOUS_STEP_MATCH",
+                "ANALYZER_FAILURE",
+                "CANDIDATE_ANCHOR_UNUSED",
+                "HYPOTHETICAL_TARGET",
+                "IMPORT_ONLY_PATH_IGNORED",
+                "LLM_ONLY_PATH_IGNORED",
+                "MULTILEVEL_PATH_IGNORED",
+                "OPTIONAL_EDIT_MISSING",
+                "PROXIMITY_ONLY_PATH_IGNORED",
+                "ROUND_TRIP_ADVISORY_ONLY"
+              ]
+            },
+            "message": {
+              "type": "string",
+              "minLength": 1
+            },
+            "subjectIds": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          },
+          "required": [
+            "code",
+            "message",
+            "subjectIds"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "secondaryInsufficiencies": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "enum": [
+            "BASELINE_NOT_CLEAN",
+            "OBSERVATION_ANALYSIS_UNAVAILABLE",
+            "REFINEMENT_DISCONNECTED",
+            "BUDGET_EXHAUSTED",
+            "ROUND_TRIP_UNPROVEN",
+            "CONCRETE_EDIT_EXPECTATION_MISSING",
+            "OBSERVATION_ANALYSIS_INCOMPLETE",
+            "REQUIRED_EVIDENCE_UNSATISFIED"
+          ]
+        }
+      },
+      "reportHash": {
+        "type": "string",
+        "pattern": "^sha256:[0-9a-f]{64}$"
+      }
+    },
+    "required": [
+      "schemaVersion",
+      "kind",
+      "changeSetId",
+      "changeSetHash",
+      "envelopeId",
+      "envelopeHash",
+      "planningCommit",
+      "observedCommit",
+      "baselineSealHash",
+      "observedWorkingDiffHash",
+      "terminalStatus",
+      "primaryReason",
+      "reasonCodes",
+      "requiredPlannedEditIds",
+      "matchedPlannedEdits",
+      "missingPlannedEditIds",
+      "observedHunkIds",
+      "unplannedCoordinateIds",
+      "scopeEscapes",
+      "invariantDriftIds",
+      "undeclaredLiftedExpectationIds",
+      "requiredTargetElementIds",
+      "targetRealizationFindings",
+      "requiredEvidenceRequirementIds",
+      "evidenceEvaluations",
+      "certifiedRoundTrips",
+      "requiredRoundTripExpectationIds",
+      "observationAnalysis",
+      "advisoryDiagnostics",
+      "secondaryInsufficiencies",
+      "reportHash"
+    ],
+    "additionalProperties": false
+  },
+  "annotations": {
+    "readOnlyHint": true,
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false
+  },
+  "_meta": {
+    "ui": {
+      "visibility": [
+        "model"
+      ]
+    }
+  }
+}

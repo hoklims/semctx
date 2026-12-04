@@ -1,0 +1,590 @@
+use crate::capture;
+use rquickjs::{
+    Context, Function, Module, Runtime,
+    loader::{BuiltinLoader, BuiltinResolver},
+};
+use sha2::{Digest, Sha256};
+use std::path::Path;
+
+pub fn verified_config(root: &Path) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+    capture::verified_config(root).map(|(value, _)| value)
+}
+
+pub fn verified_config_source(root: &Path) -> Result<String, Box<dyn std::error::Error>> {
+    capture::verified_config(root).map(|(_, source)| source)
+}
+
+fn captured_input(
+    root: &Path,
+    timestamp: &str,
+) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+    capture::observe(
+        root,
+        timestamp,
+        include_bytes!(concat!(env!("OUT_DIR"), "/sdk.json")),
+    )
+}
+
+fn retain_sources(root: &Path, timestamp: &str) -> Result<String, Box<dyn std::error::Error>> {
+    Ok(serde_json::to_string(&captured_input(root, timestamp)?)?)
+}
+
+#[cfg(unix)]
+pub fn matches_ordinary_record(root: &Path) -> bool {
+    captured_input(root, "").is_ok_and(|input| ordinary_record_input(root, &input))
+}
+
+#[cfg(unix)]
+pub fn matches_ordinary_migration_record(root: &Path) -> bool {
+    captured_migration_input(root, "").is_ok_and(|input| ordinary_record_input(root, &input))
+}
+
+#[cfg(unix)]
+fn captured_migration_input(
+    root: &Path,
+    timestamp: &str,
+) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+    capture::observe_one_migration(
+        root,
+        timestamp,
+        include_bytes!(concat!(env!("OUT_DIR"), "/sdk.json")),
+    )
+}
+
+#[cfg(unix)]
+fn ordinary_record_input(root: &Path, input: &serde_json::Value) -> bool {
+    let config_path = root.join(".semctx/config.json");
+    let Some(config) = config_path
+        .to_str()
+        .and_then(|path| input["fixtureReads"][path].as_str())
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok())
+    else {
+        return false;
+    };
+    let Some(excludes) = config["exclude"].as_array() else {
+        return false;
+    };
+    input["files"].as_array().is_some_and(|files| {
+        files
+            .iter()
+            .filter_map(|file| file["relPath"].as_str())
+            .any(|path| {
+                path.strip_prefix("src/").is_some_and(|name| {
+                    name.ends_with(".ts")
+                        && !name.ends_with(".d.ts")
+                        && !name.contains('/')
+                        && excludes.iter().all(|pattern| {
+                            pattern
+                                .as_str()
+                                .is_some_and(|pattern| !path.contains(pattern))
+                        })
+                })
+            })
+    })
+}
+
+#[cfg(unix)]
+pub use capture::LocalSourceFence;
+
+#[cfg(unix)]
+pub fn retain_local_sources(
+    root: &Path,
+    timestamp: &str,
+    expected: [u8; 32],
+) -> Result<LocalSourceFence, Box<dyn std::error::Error>> {
+    retain_sources_for_version(root, timestamp, expected, capture::CaptureVersion::Clean)
+}
+
+#[cfg(unix)]
+pub fn retain_migration_sources(
+    root: &Path,
+    timestamp: &str,
+    expected: [u8; 32],
+) -> Result<LocalSourceFence, Box<dyn std::error::Error>> {
+    retain_sources_for_version(
+        root,
+        timestamp,
+        expected,
+        capture::CaptureVersion::CleanOneMigration,
+    )
+}
+
+#[cfg(all(unix, feature = "dirty-worktree-witness"))]
+pub fn retain_dirty_sources(
+    root: &Path,
+    timestamp: &str,
+    expected: [u8; 32],
+) -> Result<LocalSourceFence, Box<dyn std::error::Error>> {
+    retain_sources_for_version(
+        root,
+        timestamp,
+        expected,
+        capture::CaptureVersion::DirtyWorktree,
+    )
+}
+
+#[cfg(unix)]
+fn retain_sources_for_version(
+    root: &Path,
+    timestamp: &str,
+    expected: [u8; 32],
+    version: capture::CaptureVersion,
+) -> Result<LocalSourceFence, Box<dyn std::error::Error>> {
+    let (input, retained) = capture::observe_with_local_fence(
+        root,
+        timestamp,
+        include_bytes!(concat!(env!("OUT_DIR"), "/sdk.json")),
+        version,
+    )?;
+    let actual: [u8; 32] = Sha256::digest(serde_json::to_string(&input)?.as_bytes()).into();
+    if actual != expected {
+        return Err("TypeScript inputs changed before verification recording".into());
+    }
+    Ok(retained)
+}
+
+pub fn source_digest(root: &Path, timestamp: &str) -> Result<[u8; 32], Box<dyn std::error::Error>> {
+    Ok(Sha256::digest(retain_sources(root, timestamp)?.as_bytes()).into())
+}
+
+pub enum Request<'a> {
+    SnapshotAt(&'a str),
+    #[cfg(all(unix, feature = "dirty-worktree-witness"))]
+    DirtySnapshotAt {
+        timestamp: &'a str,
+        from_head: bool,
+    },
+    #[cfg(unix)]
+    OrdinarySnapshotAt(&'a str),
+    PublicationAt(&'a str),
+    #[cfg(windows)]
+    WindowsOrdinaryFirstRecordAt(&'a str),
+    #[cfg(unix)]
+    OrdinaryPublicationAt(&'a str),
+    #[cfg(unix)]
+    OrdinaryFirstRecordAt(&'a str),
+    #[cfg(unix)]
+    OrdinaryFirstMigrationAt(&'a str),
+    #[cfg(all(unix, feature = "typescript-python-observation-witness"))]
+    TypeScriptPythonV2At(&'a str),
+    CompilerSystemAt(&'a str),
+    CapturedEvaluation,
+}
+
+#[cfg(all(windows, feature = "windows-pinned-package-observation-witness"))]
+#[doc(hidden)]
+pub enum PinnedPackageObservation {
+    Rows,
+    CompilerSystem,
+}
+
+#[cfg(all(windows, feature = "windows-pinned-package-observation-witness"))]
+#[doc(hidden)]
+pub fn observe_pinned_windows_package(
+    root: &Path,
+    timestamp: &str,
+    mode: PinnedPackageObservation,
+) -> Result<Observation, Box<dyn std::error::Error>> {
+    let package = capture::PinnedPackage::open(root)?;
+    let sdk = include_bytes!(concat!(env!("OUT_DIR"), "/sdk.json"));
+    let observation = observe_input(
+        capture::observe_pinned_package(&package, timestamp, sdk)?,
+        ObservationMode {
+            system_witness: matches!(mode, PinnedPackageObservation::CompilerSystem),
+            captured_evaluation: false,
+            publication_rows: matches!(mode, PinnedPackageObservation::Rows),
+            publication_root_adr: false,
+            publication_direct_type_claims: true,
+            mixed_v2: false,
+        },
+    )?;
+    let after = serde_json::to_string(&capture::observe_pinned_package(&package, timestamp, sdk)?)?;
+    let after_digest: [u8; 32] = Sha256::digest(after.as_bytes()).into();
+    if after_digest != observation.source_digest {
+        return Err("pinned TypeScript package changed during observation".into());
+    }
+    package.revalidate()?;
+    Ok(observation)
+}
+
+pub struct Observation {
+    pub json: String,
+    pub trace: String,
+    pub source_digest: [u8; 32],
+}
+
+#[cfg(all(unix, feature = "typescript-python-observation-witness"))]
+pub use capture::RetainedTypeScriptPythonV2;
+
+#[cfg(all(unix, feature = "typescript-python-observation-witness"))]
+pub fn matches_typescript_python_v2_config(source: &str) -> bool {
+    capture::matches_typescript_python_v2_config(source)
+}
+
+#[cfg(all(unix, feature = "typescript-python-observation-witness"))]
+pub fn observe_retained_typescript_python_v2(
+    root: &Path,
+    captured_at: &str,
+) -> Result<(Observation, RetainedTypeScriptPythonV2), Box<dyn std::error::Error>> {
+    let (input, retained) = capture::observe_typescript_python_v2(
+        root,
+        captured_at,
+        include_bytes!(concat!(env!("OUT_DIR"), "/sdk.json")),
+    )?;
+    let observation = observe_input(
+        input,
+        ObservationMode {
+            system_witness: false,
+            captured_evaluation: false,
+            publication_rows: true,
+            publication_root_adr: false,
+            publication_direct_type_claims: true,
+            mixed_v2: true,
+        },
+    )?;
+    retained.bind_observation(&serde_json::from_str(&observation.json)?)?;
+    retained.revalidate()?;
+    Ok((observation, retained))
+}
+
+pub fn observe(
+    root: &Path,
+    request: Request<'_>,
+) -> Result<Observation, Box<dyn std::error::Error>> {
+    #[cfg(all(unix, feature = "typescript-python-observation-witness"))]
+    if let Request::TypeScriptPythonV2At(captured_at) = request {
+        return observe_retained_typescript_python_v2(root, captured_at)
+            .map(|(observation, _)| observation);
+    }
+    #[cfg(unix)]
+    let publication_root_adr = matches!(request, Request::OrdinaryFirstRecordAt(_));
+    #[cfg(not(unix))]
+    let publication_root_adr = false;
+    #[cfg(windows)]
+    let publication_direct_type_claims =
+        matches!(request, Request::WindowsOrdinaryFirstRecordAt(_));
+    #[cfg(not(windows))]
+    let publication_direct_type_claims = true;
+    let (timestamp, system_witness, captured_evaluation, publication_rows) = match request {
+        Request::SnapshotAt(time) => (time, false, false, false),
+        #[cfg(all(unix, feature = "dirty-worktree-witness"))]
+        Request::DirtySnapshotAt { timestamp, .. } => (timestamp, false, false, true),
+        #[cfg(unix)]
+        Request::OrdinarySnapshotAt(time) => (time, false, false, false),
+        Request::PublicationAt(time) => (time, false, false, true),
+        #[cfg(windows)]
+        Request::WindowsOrdinaryFirstRecordAt(time) => (time, false, false, true),
+        #[cfg(unix)]
+        Request::OrdinaryPublicationAt(time)
+        | Request::OrdinaryFirstRecordAt(time)
+        | Request::OrdinaryFirstMigrationAt(time) => (time, false, false, true),
+        #[cfg(all(unix, feature = "typescript-python-observation-witness"))]
+        Request::TypeScriptPythonV2At(time) => (time, false, false, true),
+        Request::CompilerSystemAt(time) => (time, true, false, false),
+        Request::CapturedEvaluation => ("", false, true, false),
+    };
+    let input = match request {
+        #[cfg(all(unix, feature = "dirty-worktree-witness"))]
+        Request::DirtySnapshotAt { from_head, .. } => capture::observe_dirty(
+            root,
+            timestamp,
+            include_bytes!(concat!(env!("OUT_DIR"), "/sdk.json")),
+            if from_head {
+                capture::CaptureVersion::DirtyHead
+            } else {
+                capture::CaptureVersion::DirtyWorktree
+            },
+        )?,
+        #[cfg(unix)]
+        Request::OrdinaryFirstMigrationAt(_) => captured_migration_input(root, timestamp)?,
+        _ => captured_input(root, timestamp)?,
+    };
+    #[cfg(unix)]
+    if matches!(
+        request,
+        Request::OrdinaryPublicationAt(_)
+            | Request::OrdinaryFirstRecordAt(_)
+            | Request::OrdinaryFirstMigrationAt(_)
+    ) && !ordinary_record_input(root, &input)
+    {
+        return Err("tracked TypeScript publication inputs changed after route selection".into());
+    }
+    #[cfg(unix)]
+    if matches!(request, Request::OrdinarySnapshotAt(_)) && !ordinary_record_input(root, &input) {
+        return Err("unsupported ordinary TypeScript read inputs".into());
+    }
+    observe_input(
+        input,
+        ObservationMode {
+            system_witness,
+            captured_evaluation,
+            publication_rows,
+            publication_root_adr,
+            publication_direct_type_claims,
+            mixed_v2: false,
+        },
+    )
+}
+
+struct ObservationMode {
+    system_witness: bool,
+    captured_evaluation: bool,
+    publication_rows: bool,
+    publication_root_adr: bool,
+    publication_direct_type_claims: bool,
+    mixed_v2: bool,
+}
+
+fn observe_input(
+    input: serde_json::Value,
+    ObservationMode {
+        system_witness,
+        captured_evaluation,
+        publication_rows,
+        publication_root_adr,
+        publication_direct_type_claims,
+        mixed_v2,
+    }: ObservationMode,
+) -> Result<Observation, Box<dyn std::error::Error>> {
+    #[cfg(not(all(unix, feature = "typescript-python-observation-witness")))]
+    let _ = mixed_v2;
+    let capture = serde_json::to_string(&input)?;
+    let source_digest = Sha256::digest(capture.as_bytes()).into();
+    let runtime = Runtime::new()?;
+    runtime.set_memory_limit(192 * 1024 * 1024);
+    runtime.set_max_stack_size(4 * 1024 * 1024);
+    let analysis_budget = if cfg!(all(target_os = "macos", target_arch = "x86_64"))
+        && !system_witness
+        && !captured_evaluation
+    {
+        std::time::Duration::from_secs(16)
+    } else {
+        std::time::Duration::from_secs(8)
+    };
+    let deadline = std::time::Instant::now() + analysis_budget;
+    runtime.set_interrupt_handler(Some(Box::new(move || {
+        std::time::Instant::now() >= deadline
+    })));
+    let platform = if cfg!(target_os = "macos") {
+        "darwin"
+    } else if cfg!(windows) {
+        "win32"
+    } else {
+        "linux"
+    };
+    let path_module: &[u8] = if cfg!(windows) {
+        include_bytes!("../assets/win32.js")
+    } else {
+        include_bytes!("../assets/posix.js")
+    };
+    let modules: &[(&str, &[u8])] = &[
+        ("node:path", path_module), ("node:fs",include_bytes!("../assets/fs.js")),
+        ("node:crypto",include_bytes!("../assets/crypto.js")), ("typescript",include_bytes!("../assets/compiler.js")),
+        ("node:fs/promises", b"const denied = () => { return refuseHost('node:fs/promises'); }; export { denied as lstat, denied as readFile, denied as readdir };"),
+        ("node:os", b"export function tmpdir() { return refuseHost('node:os.tmpdir'); }"),
+        ("node:child_process", b"const denied = () => { return refuseHost('node:child_process'); }; export { denied as execFileSync, denied as spawnSync, denied as spawn };"),
+        ("bun:sqlite", b"export class Database { constructor() { refuseHost('bun:sqlite'); } }"),
+        ("node:module",b"export const builtinModules = Object.freeze(JSON.parse(hostBuiltinModules)); export const isBuiltin = () => refuseHost('node:module.isBuiltin');"),
+    ];
+    let (resolver, loader) = modules.iter().fold(
+        (BuiltinResolver::default(), BuiltinLoader::default()),
+        |(r, l), (name, code)| (r.with_module(*name), l.with_module(*name, *code)),
+    );
+    #[cfg(windows)]
+    let (resolver, loader) = (
+        resolver.with_module("posix.js"),
+        loader.with_module("posix.js", include_bytes!("../assets/posix.js").as_slice()),
+    );
+    runtime.set_loader(resolver, loader);
+    let context = Context::full(&runtime)?;
+    let observation = context.with(|ctx| -> rquickjs::Result<Observation> {
+        ctx.globals().set("fixtureText",capture)?;
+        ctx.globals().set("capturedEvaluation",captured_evaluation)?;
+        ctx.globals().set("publicationRows",publication_rows)?;
+        ctx.globals().set("publicationRootAdr",publication_root_adr)?;
+        ctx.globals().set("publicationDirectTypeClaims",publication_direct_type_claims)?;
+        ctx.globals().set("hostPlatform",platform)?;
+        ctx.globals().set("hostBuiltinModules",include_str!("../assets/builtin-modules.json"))?;
+        ctx.globals().set("hostSha", Function::new(ctx.clone(), |text: String| format!("{:x}", Sha256::digest(text.as_bytes())))?)?;
+        ctx.eval::<(), _>("globalThis.module = { exports: {} }; globalThis.fixtureInput = JSON.parse(fixtureText); globalThis.process = new Proxy({ platform: hostPlatform, nextTick: undefined, env: new Proxy({}, { get(_target, key) { if (key === \"LOG\") { traceHost(\"process.env.LOG absent\"); return undefined; } return refuseHost(\"process.env.\" + String(key)); } }) }, { get(target,key) { if (Object.hasOwn(target,key)) return target[key]; return refuseHost('process.'+String(key)); } }); globalThis.Bun = new Proxy({ Glob: class { constructor(pattern) { this.pattern=pattern; if (!['**/*.test.ts','**/*.spec.ts','test/**/*.ts'].includes(pattern)) refuseHost('Bun.Glob for '+pattern); } match(path) { if (this.pattern === 'test/**/*.ts') return path.startsWith('test/') && path.endsWith('.ts'); return path.endsWith(this.pattern.slice(4)); } } }, { get(target,key) { if (Object.hasOwn(target,key)) return target[key]; return refuseHost('Bun.'+String(key)); } });")?;
+        #[cfg(all(unix, feature = "typescript-python-observation-witness"))]
+        if mixed_v2 {
+            ctx.eval::<(), _>(include_bytes!("../assets/typescript-python-globs.js").as_slice())?;
+        }
+        if let Err(error) = ctx.eval::<(), _>(include_bytes!("../assets/globals.js").as_slice()) {
+            eprintln!("{:?}", ctx.catch()); return Err(error);
+        }
+        ctx.eval::<(), _>(include_bytes!(concat!(env!("OUT_DIR"), "/typescript.js")).as_slice())?;
+        let entry = if system_witness {
+            include_bytes!("../assets/system-witness.js").as_slice()
+        } else {
+            include_bytes!(concat!(env!("OUT_DIR"), "/analyzer.js")).as_slice()
+        };
+        let p = match Module::evaluate(ctx.clone(), "analyzer", entry) {
+            Ok(promise) => promise, Err(error) => { eprintln!("{:?}",ctx.catch()); return Err(error); }
+        };
+        let outcome = p.finish::<()>();
+        if let Some(reason) = ctx.globals().get::<_, Option<String>>("rejectedHostOperation")? {
+            eprintln!("Unimplemented fixture host operation: {reason}");
+            return Err(rquickjs::Error::Unknown);
+        }
+        if let Some(reason) = ctx.globals().get::<_, Option<String>>("rejectedCasePath")? {
+            eprintln!("{reason}");
+            return Err(rquickjs::Error::Unknown);
+        }
+        if let Err(e) = outcome { eprintln!("{:?}",ctx.catch()); return Err(e); }
+        let trace: String = ctx.eval("JSON.stringify(hostTrace)")?;
+        let json = ctx.globals().get("analysis")?;
+        Ok(Observation { json, trace, source_digest })
+    })?;
+    Ok(observation)
+}
+
+#[cfg(all(
+    feature = "v8-overlay-shadow-witness",
+    target_os = "linux",
+    target_arch = "aarch64"
+))]
+mod v8_shadow {
+    use crate::{
+        capture::v8_overlay,
+        v8_worker::{VerifiedMember, observe_publication},
+    };
+    use serde_json::Value;
+    use std::{error::Error, fs, path::Path, time::Duration};
+
+    const LIMIT: usize = 17 * 1024 * 1024;
+
+    pub struct OverlayShadowObservation {
+        retained: v8_overlay::CapturedOverlay,
+        decoded: Value,
+    }
+
+    impl OverlayShadowObservation {
+        pub fn observation(&self) -> &Value {
+            &self.decoded
+        }
+
+        pub fn request_digest(&self) -> [u8; 32] {
+            use sha2::{Digest, Sha256};
+            Sha256::digest(self.retained.request()).into()
+        }
+
+        pub fn revalidate_local(&self) -> Result<(), Box<dyn Error>> {
+            self.retained.revalidate_local()
+        }
+
+        pub fn revalidate(&self, head: &str) -> Result<(), Box<dyn Error>> {
+            if head != self.retained.git_coordinates().0 {
+                return Err("overlay publication Git coordinate changed".into());
+            }
+            self.retained.revalidate()
+        }
+    }
+
+    fn digest_bytes(pin: &str) -> Result<[u8; 32], Box<dyn Error>> {
+        if pin.len() != 64 || !pin.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Err("invalid V8 digest coordinate".into());
+        }
+        let mut digest = [0; 32];
+        for (byte, offset) in digest.iter_mut().zip((0..64).step_by(2)) {
+            *byte = u8::from_str_radix(&pin[offset..offset + 2], 16)?;
+        }
+        Ok(digest)
+    }
+
+    fn decode(stdout: &[u8], stderr: &[u8], at: &str) -> Result<Value, Box<dyn Error>> {
+        let trace: Value = serde_json::from_slice(stderr)?;
+        let expected_reads: Value = serde_json::from_str(include_str!(
+            "../tests/native-v8-windows/expected-read-paths.json"
+        ))?;
+        if trace["engine"] != "15.8.62.23-rusty"
+            || trace["wasmGlobalAbsent"] != true
+            || trace["reads"] != expected_reads
+        {
+            return Err("V8 dependency trace differs from pinned overlay".into());
+        }
+        let dto: Value = serde_json::from_slice(stdout)?;
+        if dto["claimVerdict"] != "direct-types"
+            || dto["snapshot"]["capturedAt"] != at
+            || dto["repositoryGraphHash"]
+                .as_str()
+                .is_none_or(str::is_empty)
+            || dto["analysisInputHash"].as_str().is_none_or(str::is_empty)
+            || !dto["rows"]["graph"]["nodes"].is_array()
+            || !dto["rows"]["graph"]["edges"].is_array()
+            || !dto["rows"]["evidence"].is_array()
+            || dto["rows"]["claims"].as_array().is_none_or(Vec::is_empty)
+        {
+            return Err("invalid V8 publication observation".into());
+        }
+        Ok(dto)
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn decoder_refuses_a_trace_from_a_different_dependency_observation() {
+        let expected_reads: Value = serde_json::from_str(include_str!(
+            "../tests/native-v8-windows/expected-read-paths.json"
+        ))
+        .unwrap();
+        let mut trace = serde_json::json!({
+            "engine": "15.8.62.23-rusty",
+            "wasmGlobalAbsent": true,
+            "reads": expected_reads,
+        });
+        let dto = br#"{
+            "claimVerdict":"direct-types",
+            "snapshot":{"capturedAt":"clock"},
+            "repositoryGraphHash":"graph",
+            "analysisInputHash":"input",
+            "rows":{"graph":{"nodes":[],"edges":[]},"evidence":[],"claims":[{}]}
+        }"#;
+        assert!(decode(dto, &serde_json::to_vec(&trace).unwrap(), "clock").is_ok());
+        trace["reads"].as_array_mut().unwrap().pop().unwrap();
+        assert_eq!(
+            decode(dto, &serde_json::to_vec(&trace).unwrap(), "clock")
+                .unwrap_err()
+                .to_string(),
+            "V8 dependency trace differs from pinned overlay",
+        );
+    }
+
+    pub fn observe_overlay_shadow(
+        root: &Path,
+        at: &str,
+        worker: &Path,
+        length: u64,
+        worker_pin: &str,
+        frozen: &Path,
+        ledger: &str,
+    ) -> Result<OverlayShadowObservation, Box<dyn Error>> {
+        let retained = v8_overlay::capture(root, at, &fs::read(frozen.join("sdk.json"))?, ledger)?;
+        let output = observe_publication(
+            VerifiedMember {
+                path: worker,
+                length,
+                sha256: digest_bytes(worker_pin)?,
+            },
+            retained.root(),
+            frozen,
+            digest_bytes(v8_overlay::LEDGER_SHA256)?,
+            retained.request().to_vec(),
+            Duration::from_secs(30),
+            LIMIT,
+        )?;
+        if !output.status.success() {
+            return Err("pinned V8 worker refused overlay observation".into());
+        }
+        let decoded = decode(&output.stdout, &output.stderr, at)?;
+        retained.revalidate()?;
+        Ok(OverlayShadowObservation { retained, decoded })
+    }
+}
+
+#[cfg(all(
+    feature = "v8-overlay-shadow-witness",
+    target_os = "linux",
+    target_arch = "aarch64"
+))]
+pub use v8_shadow::{OverlayShadowObservation, observe_overlay_shadow};

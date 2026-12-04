@@ -19,7 +19,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-from index_control import routing_advisory
+from index_control import probe_semctx_consumer, routing_advisory
 
 DEFAULT_CONTROLLER = SCRIPT_DIR / "index_control.py"
 DEFAULT_LAUNCHER = SCRIPT_DIR / "launch_detached.py"
@@ -28,6 +28,7 @@ DEFAULT_WORKER = SCRIPT_DIR / "reconcile_worker.py"
 # expiry exists so a failed launch or a crashed worker can be retried.
 WAKE_LEASE_SECONDS = 5.0
 CCC_INTERACTIVE_TIMEOUT_SECONDS = 2.0
+SEMCTX_INTENT_CALL_TIMEOUT_SECONDS = 30
 CCC_WARMUP_LEASE_SECONDS = 60.0
 
 
@@ -563,13 +564,33 @@ class Gateway:
             edges=edges,
         )
 
-    def _semctx_inspect(self, root: Path, kind: str, query: str) -> dict[str, Any] | None:
-        if self.semctx.suffix.lower() == ".py":
-            command = [str(self.python), str(self.semctx), "--root", str(root), "inspect", kind, query, "--json"]
+    def _native_intent_binding(self, root: Path, route: dict[str, Any]) -> dict[str, Any] | None:
+        if self.controller.resolve() != DEFAULT_CONTROLLER.resolve():
+            return None
+        binding: dict[str, Any] = {}
+        current = routing_advisory(root, host=self.host, verify_expired=True, native_intent=binding)
+        if not binding or any(current.get(key) != route.get(key) for key in ("source_state_id", "generation")):
+            return None
+        observed = probe_semctx_consumer(self.host, root, timeout_seconds=SEMCTX_INTENT_CALL_TIMEOUT_SECONDS)
+        return binding if observed.get("native_intent") == binding else None
+
+    def _semctx_inspect(
+        self, root: Path, kind: str, query: str, native: dict[str, Any] | None = None,
+    ) -> dict[str, Any] | None:
+        args = ["--root", str(root), "inspect", kind, query, "--json"]
+        if native is not None:
+            command = [native["executable"], *args]
+        elif self.semctx.suffix.lower() == ".py":
+            command = [str(self.python), str(self.semctx), *args]
         else:
             bun = os.environ.get("INDEX_CONTROL_GATEWAY_BUN", str(Path.home() / "scoop" / "shims" / "bun.exe"))
-            command = [bun, str(self.semctx), "--root", str(root), "inspect", kind, query, "--json"]
-        completed = _run(command, cwd=root, timeout=30.0)
+            command = [bun, str(self.semctx), *args]
+        try:
+            completed = _run(command, cwd=root, timeout=SEMCTX_INTENT_CALL_TIMEOUT_SECONDS)
+        except (OSError, subprocess.TimeoutExpired):
+            if native is None:
+                raise
+            return None
         if completed.returncode != 0:
             return None
         try:
@@ -593,8 +614,13 @@ class Gateway:
         limit = max(1, min(int(arguments.get("limit", 10)), 50))
         route = self.route(root)
         semctx = route.get("providers", {}).get("semctx", {})
-        if semctx.get("usable") and self.semctx.is_file():
-            payload = self._semctx_inspect(root, "capability", query)
+        native_requested = bool(os.environ.get("INDEX_CONTROL_NATIVE_INTENT_EXECUTABLE"))
+        native = self._native_intent_binding(root, route) if native_requested and semctx.get("usable") else None
+        if semctx.get("usable") and (native is not None if native_requested else self.semctx.is_file()):
+            payload = self._semctx_inspect(root, "capability", query, native)
+            if native is not None and self._native_intent_binding(root, route) != native:
+                payload = None
+                native = None
             if not self._inspect_is_empty(payload):
                 return self.envelope(
                     route,
@@ -610,7 +636,9 @@ class Gateway:
             # An empty authored layer must never be served as an authoritative
             # answer: a caller reads {} as "no invariants" rather than "nothing
             # authored". Fall back to the extracted symbol graph and say so.
-            symbols = self._semctx_inspect(root, "symbol", query)
+            symbols = self._semctx_inspect(root, "symbol", query, native) if not native_requested or native else None
+            if native is not None and self._native_intent_binding(root, route) != native:
+                symbols = None
             if not self._inspect_is_empty(symbols):
                 return self.envelope(
                     route,

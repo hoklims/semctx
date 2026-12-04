@@ -1,0 +1,17 @@
+[
+  {
+    "file": "wrapper-LICENSE",
+    "source": "https://github.com/denoland/rusty_v8/blob/eb849c3b647c46d84f026a18f3523f150f4a132e/LICENSE",
+    "sha256": "1c6356fb751d45f0c53093ebf8a7f5e580e802f51999178e19d60f3ec39e147d"
+  },
+  {
+    "file": "v8-LICENSE",
+    "source": "https://github.com/denoland/v8/blob/c977f60d08cc56299d1c110191de8a9a0993c281/LICENSE",
+    "sha256": "81680185f0cb339021e3b73714499264de72f33b17cfdb0c14f400de6d95cf0e"
+  },
+  {
+    "file": "icu-LICENSE",
+    "source": "https://github.com/denoland/icu/blob/a22a8f24224ddda8b856437d7e8560de1da3f8e1/LICENSE",
+    "sha256": "f3005e195ff74d8812cc1f182a1c446fab678d70a10e3dada497585befee5416"
+  }
+]

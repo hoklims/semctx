@@ -1,0 +1,16 @@
+[package]
+name = "semctx-typescript-index"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+publish = false
+
+[dependencies]
+context-scoring = { path = "../context-scoring" }
+semctx-canonical = { path = "../canonical-json" }
+semctx-config-projection = { path = "../config-projection" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+sha2 = "=0.10.9"
+tempfile = "3"
+unicode-normalization = "0.1"

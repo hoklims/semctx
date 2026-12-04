@@ -1,0 +1,16 @@
+{
+  "schema": "rust-anything-cases/1",
+  "original": {
+    "runtime": "bun 1.4.5"
+  },
+  "cases": {
+    "nested-dangling-change": {
+      "digest": "4e8493c72881fbc8d03e37deea7ecb2f71e011b2c3bc2f9f76c7d317245a9b39",
+      "wild": []
+    },
+    "nested-declarations": {
+      "digest": "e92c64823d9045f71865640b452f547ba2b0e1b1e239798a91cfbf68cb46b36d",
+      "wild": []
+    }
+  }
+}

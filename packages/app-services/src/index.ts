@@ -3,7 +3,7 @@ export { isExactSetupScopeInclude, isSetupScopeDisplayPath, projectSetupScope, S
 export type { SetupScopeCounts, SetupScopeReasonCount, SetupScopeReport, SetupScopeRoot } from "./setup-scope";
 export { controlAgentLifecycleCheckpoint } from "./agent-lifecycle";
 export { captureControlHandoffV2, resumeControlHandoffV2 } from "./control-handoff";
-export { probeCliCompatibility } from "./cli-compatibility";
+export { observeCliCompatibility, probeCliCompatibility, projectCliCompatibility } from "./cli-compatibility";
 export { workspaceHealth, type WorkspaceHealthCheck } from "./doctor";
 export type {
   CliCompatibilityProbeDependencies,

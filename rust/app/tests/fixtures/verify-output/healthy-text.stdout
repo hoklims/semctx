@@ -1,0 +1,16 @@
+
+Verdict: PASS
+  range         : working tree
+  changed files : 0
+  impacted nodes: 0
+
+Recommended tests
+  none
+
+Unknowns
+  ? No changes detected in the diff.
+
+Findings
+  none
+
+OK no blocking violations

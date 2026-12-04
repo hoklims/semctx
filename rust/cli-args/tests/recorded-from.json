@@ -1,0 +1,32 @@
+{
+  "unit": "apps/cli/src/args-reference.ts",
+  "files": 2,
+  "fingerprint": "739658d35cb28411",
+  "loosened": {
+    "float_tolerance": null,
+    "ignore_key_order": false
+  },
+  "cases": 236,
+  "cases_hash": "7664c0afc4ae5d17",
+  "coverage": {
+    "lines": 57,
+    "reached": 57,
+    "files": [
+      {
+        "file": "apps/cli/src/args-reference.ts",
+        "lines": 7,
+        "reached": 7,
+        "missed": ""
+      },
+      {
+        "file": "apps/cli/src/args.ts",
+        "lines": 50,
+        "reached": 50,
+        "missed": ""
+      }
+    ]
+  },
+  "generated": 236,
+  "dropped": 0,
+  "inapplicable": 0
+}

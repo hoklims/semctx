@@ -1,0 +1,28 @@
+{
+  "schemaVersion": 1,
+  "kind": "semantic_check",
+  "ok": true,
+  "reasonCodes": [],
+  "diagnostics": [
+    {
+      "file": ".semctx/semantic/fixture.sem",
+      "line": 2,
+      "column": 1,
+      "severity": "warning",
+      "message": "tabs are not recommended for indentation; use spaces"
+    }
+  ],
+  "duplicateIds": [],
+  "invalidIds": [],
+  "danglingReferences": [],
+  "staleLinks": [],
+  "lifecycleFindings": [],
+  "anchorFindings": [],
+  "graphIndexed": false,
+  "counts": {
+    "nodes": 1,
+    "changes": 0,
+    "errors": 0,
+    "warnings": 1
+  }
+}

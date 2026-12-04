@@ -70,7 +70,7 @@ export interface ChangeOpenInput {
 }
 
 /** semctx_change_open: open an agent-authored change contract and set it active. */
-export function changeOpenTool(root: string, input: ChangeOpenInput): ChangeContract {
+export function changeOpenTool(root: string, input: ChangeOpenInput, signal?: AbortSignal): ChangeContract {
   return openChange(root, {
     id: input.id,
     statement: input.statement,
@@ -82,7 +82,7 @@ export function changeOpenTool(root: string, input: ChangeOpenInput): ChangeCont
     openUnknowns: input.unknowns ?? [],
     links: input.links ?? [],
     tags: input.tags ?? [],
-  });
+  }, signal);
 }
 
 export interface ChangeUpdateInput {
@@ -99,7 +99,7 @@ export interface ChangeUpdateInput {
 }
 
 /** semctx_change_update: patch a change contract additively. */
-export function changeUpdateTool(root: string, input: ChangeUpdateInput): ChangeContract {
+export function changeUpdateTool(root: string, input: ChangeUpdateInput, signal?: AbortSignal): ChangeContract {
   return updateChange(root, {
     id: input.id,
     provenance: "agent",
@@ -112,7 +112,7 @@ export function changeUpdateTool(root: string, input: ChangeUpdateInput): Change
     resolveUnknowns: input.resolveUnknowns ?? [],
     addLinks: input.addLinks ?? [],
     addTags: input.addTags ?? [],
-  });
+  }, signal);
 }
 
 /** semctx_change_verify: compose verify diff with a change contract → VERIFIED/PARTIAL/BLOCKED/STALE. */
@@ -130,9 +130,9 @@ export function semanticInspectTool(root: string, input: { id: string }): Semant
 }
 
 /** semctx_handoff: capture the working delta into .semctx/working/ before a compaction/handoff. */
-export function handoffTool(root: string, input: { note?: string }): HandoffCapsule {
+export function handoffTool(root: string, input: { note?: string }, signal?: AbortSignal): HandoffCapsule {
   const { model } = loadModelWithWorking(root);
-  return captureHandoff({ root, now: nowIso(), model, activeChange: loadActiveChange(root), ...(input.note !== undefined ? { note: input.note } : {}) });
+  return captureHandoff({ root, now: nowIso(), model, activeChange: loadActiveChange(root), ...(input.note !== undefined ? { note: input.note } : {}) }, signal);
 }
 
 /** semctx_resume: re-emit the last handoff capsule (or one rebuilt from the active change). */
@@ -146,9 +146,9 @@ export function resumeTool(root: string): HandoffCapsule | { message: string } {
 }
 
 /** Close a change contract (verified, or superseded). Exposed for symmetry; not a primary tool. */
-export function changeCloseTool(root: string, input: { id: string; superseded?: boolean; gitDiff?: string }): ChangeContract {
+export function changeCloseTool(root: string, input: { id: string; superseded?: boolean; gitDiff?: string }, signal?: AbortSignal): ChangeContract {
   const source = input.gitDiff !== undefined
     ? { kind: "provided" as const, diffText: input.gitDiff }
     : { kind: "working-tree" as const };
-  return closeChange(root, { id: input.id, superseded: input.superseded, source });
+  return closeChange(root, { id: input.id, superseded: input.superseded, source }, signal);
 }

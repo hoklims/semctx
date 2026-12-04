@@ -1,0 +1,12 @@
+{
+  "schema": "rust-anything-cases/1",
+  "original": {
+    "runtime": "python3 Python 3.9.6"
+  },
+  "cases": {
+    "cancellation": {
+      "digest": "a63d88b7f17db473eb9cbfb9ddfc3506b59f8828d28503a74bc4443b8207f9b0",
+      "wild": []
+    }
+  }
+}

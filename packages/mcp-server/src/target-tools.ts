@@ -31,8 +31,9 @@ interface TextResult {
 export function controlTargetProposeTool(
   root: string,
   command: ProposeTargetArchitectureCommandV1,
+  signal?: AbortSignal,
 ): TargetArchitectureProposalResultV1 {
-  return proposeTargetArchitecture(root, command);
+  return proposeTargetArchitecture(root, command, signal);
 }
 
 export function registerTargetTools(
@@ -57,9 +58,10 @@ export function registerTargetTools(
         command: MCP_PROPOSE_TARGET_ARCHITECTURE_COMMAND_V1,
       },
     },
-    ({ repositoryRoot, command }) => canonical(controlTargetProposeTool(
+    ({ repositoryRoot, command }, ctx) => canonical(controlTargetProposeTool(
       rootResolver.resolve(repositoryRoot),
       command as ProposeTargetArchitectureCommandV1,
+      ctx.mcpReq.signal,
     )),
   );
 }

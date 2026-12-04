@@ -1,0 +1,454 @@
+{
+  "schemaVersion": 1,
+  "kind": "index_health",
+  "capturedAt": "2026-11-30T15:21:04.486Z",
+  "binding": {
+    "status": "valid",
+    "sidecarDigest": "sha256:a54ec075de3423c904ed3e0af67c7dc1ea614574db697df9d07799d93a3dfb01",
+    "workspaceDigest": "sha256:c983203227d962c79f95682c86e451208119b759c3dd8612c458124b8c2ff51b"
+  },
+  "freshness": {
+    "verdict": "DIRTY_KNOWN",
+    "canRunHighRiskControl": true,
+    "reasons": [
+      "WORKING_TREE_DIRTY"
+    ]
+  },
+  "coverage": {
+    "status": "partial",
+    "candidates": 4,
+    "selected": 2,
+    "excluded": 2,
+    "analyzed": 2,
+    "disabled": 0,
+    "unsupported": 0,
+    "failed": 0
+  },
+  "candidates": [
+    {
+      "candidateIdentity": "typescript:src/alpha.ts",
+      "path": "src/alpha.ts",
+      "language": "typescript",
+      "workspaceUnitId": "workspace:.",
+      "selectionDecision": "selected",
+      "analysisOutcome": "analyzed",
+      "selectionReasons": [],
+      "analysisReasons": [],
+      "producer": {
+        "identity": "@semantic-context/ts-analyzer",
+        "version": "0.1.0"
+      },
+      "negativeEvidenceEligible": false
+    },
+    {
+      "candidateIdentity": "typescript:src/beta.ts",
+      "path": "src/beta.ts",
+      "language": "typescript",
+      "workspaceUnitId": "workspace:.",
+      "selectionDecision": "selected",
+      "analysisOutcome": "analyzed",
+      "selectionReasons": [],
+      "analysisReasons": [],
+      "producer": {
+        "identity": "@semantic-context/ts-analyzer",
+        "version": "0.1.0"
+      },
+      "negativeEvidenceEligible": false
+    },
+    {
+      "candidateIdentity": "unknown:package.json",
+      "path": "package.json",
+      "language": "unknown",
+      "workspaceUnitId": null,
+      "selectionDecision": "excluded",
+      "analysisOutcome": "not_applicable",
+      "selectionReasons": [
+        "LEGACY_UNSUPPORTED_EXTENSION"
+      ],
+      "analysisReasons": [
+        "LEGACY_UNSUPPORTED_EXTENSION"
+      ],
+      "producer": null,
+      "negativeEvidenceEligible": false
+    },
+    {
+      "candidateIdentity": "unknown:tsconfig.json",
+      "path": "tsconfig.json",
+      "language": "unknown",
+      "workspaceUnitId": null,
+      "selectionDecision": "excluded",
+      "analysisOutcome": "not_applicable",
+      "selectionReasons": [
+        "LEGACY_UNSUPPORTED_EXTENSION"
+      ],
+      "analysisReasons": [
+        "LEGACY_UNSUPPORTED_EXTENSION"
+      ],
+      "producer": null,
+      "negativeEvidenceEligible": false
+    }
+  ],
+  "capabilities": [
+    {
+      "profileId": "repository:repository:sha256:4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945:sha256:473c6a84852bb31d160a1f7b5feaaf43d35eacdeb39687ddc687e84d0550866f",
+      "factKind": "repository",
+      "language": "repository",
+      "producer": {
+        "identity": "@semantic-context/ts-analyzer",
+        "version": "0.1.0"
+      },
+      "completenessClaim": "producer-declared",
+      "negativeEvidenceEligible": false,
+      "label": "structural"
+    },
+    {
+      "profileId": "sha256:49b19f26178b4a1bfcfb3623badd9c1ed91d2f54545f5150bb1f608cc3ee09e1",
+      "factKind": "belongs_to",
+      "language": "typescript",
+      "producer": {
+        "identity": "@semantic-context/ts-analyzer",
+        "version": "0.1.0"
+      },
+      "completenessClaim": "producer-declared",
+      "negativeEvidenceEligible": false,
+      "label": "structural"
+    },
+    {
+      "profileId": "sha256:6b4eb7b13ed8fa9c2feccf38881a5d03c21352a7a9e42c35dbc37255afd332ae",
+      "factKind": "imports",
+      "language": "typescript",
+      "producer": {
+        "identity": "@semantic-context/ts-analyzer",
+        "version": "0.1.0"
+      },
+      "completenessClaim": "producer-declared",
+      "negativeEvidenceEligible": false,
+      "label": "structural"
+    },
+    {
+      "profileId": "sha256:9b5956936583749618dee74b48c6cb9006c1663460b767b77e89510649206bcd",
+      "factKind": "module",
+      "language": "typescript",
+      "producer": {
+        "identity": "@semantic-context/ts-analyzer",
+        "version": "0.1.0"
+      },
+      "completenessClaim": "producer-declared",
+      "negativeEvidenceEligible": false,
+      "label": "structural"
+    },
+    {
+      "profileId": "sha256:9c6b0ef75a1ad9e396820b95e4c53e2bf5a09c6c8155c0206d58060c037fc72e",
+      "factKind": "module",
+      "language": "typescript",
+      "producer": {
+        "identity": "@semantic-context/ts-analyzer",
+        "version": "0.1.0"
+      },
+      "completenessClaim": "producer-declared",
+      "negativeEvidenceEligible": false,
+      "label": "structural"
+    },
+    {
+      "profileId": "sha256:ebfeed13602f6ba1fa26dfb2cebba6c21988306424e78d146526b88874f61778",
+      "factKind": "belongs_to",
+      "language": "typescript",
+      "producer": {
+        "identity": "@semantic-context/ts-analyzer",
+        "version": "0.1.0"
+      },
+      "completenessClaim": "producer-declared",
+      "negativeEvidenceEligible": false,
+      "label": "structural"
+    }
+  ],
+  "workspace": {
+    "schemaVersion": 1,
+    "repositoryId": "repo:semctx-health-cli-fixture-am4kfq",
+    "nodes": [
+      {
+        "id": "workspace:.",
+        "kind": "package",
+        "root": ".",
+        "identity": "health-fixture",
+        "evidence": [
+          {
+            "manifestPath": "package.json",
+            "field": "name",
+            "value": "health-fixture"
+          }
+        ]
+      }
+    ],
+    "edges": [
+      {
+        "id": "contained_in_workspace:mod:src/alpha.ts->workspace:.",
+        "kind": "contained_in_workspace",
+        "from": "mod:src/alpha.ts",
+        "to": "workspace:.",
+        "evidence": [
+          {
+            "manifestPath": "package.json",
+            "field": "name",
+            "value": "health-fixture"
+          }
+        ]
+      },
+      {
+        "id": "contained_in_workspace:mod:src/beta.ts->workspace:.",
+        "kind": "contained_in_workspace",
+        "from": "mod:src/beta.ts",
+        "to": "workspace:.",
+        "evidence": [
+          {
+            "manifestPath": "package.json",
+            "field": "name",
+            "value": "health-fixture"
+          }
+        ]
+      },
+      {
+        "id": "workspace_member_of:workspace:.->repo:semctx-health-cli-fixture-am4kfq",
+        "kind": "workspace_member_of",
+        "from": "workspace:.",
+        "to": "repo:semctx-health-cli-fixture-am4kfq",
+        "evidence": [
+          {
+            "manifestPath": "package.json",
+            "field": "name",
+            "value": "health-fixture"
+          }
+        ]
+      }
+    ],
+    "candidates": [],
+    "diagnostics": []
+  },
+  "evaluations": {
+    "schemaVersion": 1,
+    "decisions": [
+      {
+        "task": "verify",
+        "operation": "change",
+        "factKind": "belongs_to",
+        "requestedScopeDescriptor": "src/alpha.ts",
+        "candidateIdentity": "typescript:src/alpha.ts",
+        "decisionKind": "exact_subject",
+        "scope": {
+          "repositoryIdentity": "repo:semctx-health-cli-fixture-am4kfq",
+          "sourceStateDigest": "sha256:3ae33b8691bf3b986a25a633133f70cace6263774ac5d5ba8889312c2f3e05bc",
+          "selectedPathSetDigest": "sha256:32723236a7abff9e4c0120fb8f317f8f3837f5a5f39851618c5c37580511529a",
+          "selectedPaths": [
+            "src/alpha.ts"
+          ],
+          "workspaceUnitId": "workspace:.",
+          "language": "typescript",
+          "dialectVersion": "5.9.3"
+        },
+        "outcome": "INSUFFICIENT_ANALYSIS",
+        "admissible": false,
+        "normalizedAnalysisOutcome": "analyzed",
+        "reasons": [
+          {
+            "code": "NEGATIVE_COMPLETENESS_MISSING",
+            "details": [
+              {
+                "coordinate": "negativeEvidenceEligible",
+                "expected": true,
+                "actual": false
+              }
+            ]
+          }
+        ],
+        "primaryReason": "NEGATIVE_COMPLETENESS_MISSING",
+        "gates": {
+          "discoveryAndScope": "passed",
+          "bindingAndIntegrity": "passed",
+          "currentFreshness": "passed",
+          "capabilityMatch": "passed",
+          "negativeCompleteness": "failed",
+          "taskRelativeAuthority": "passed"
+        }
+      },
+      {
+        "task": "verify",
+        "operation": "change",
+        "factKind": "belongs_to",
+        "requestedScopeDescriptor": "src/beta.ts",
+        "candidateIdentity": "typescript:src/beta.ts",
+        "decisionKind": "exact_subject",
+        "scope": {
+          "repositoryIdentity": "repo:semctx-health-cli-fixture-am4kfq",
+          "sourceStateDigest": "sha256:22d46137f55158f8e7ed18544545ad158459e42b9e7cde2984bd7a47d5cd054d",
+          "selectedPathSetDigest": "sha256:c79d371fffb821c44b686bae99a580b16fd32cddf358b2f4e6f548b39aa8bf00",
+          "selectedPaths": [
+            "src/beta.ts"
+          ],
+          "workspaceUnitId": "workspace:.",
+          "language": "typescript",
+          "dialectVersion": "5.9.3"
+        },
+        "outcome": "INSUFFICIENT_ANALYSIS",
+        "admissible": false,
+        "normalizedAnalysisOutcome": "analyzed",
+        "reasons": [
+          {
+            "code": "NEGATIVE_COMPLETENESS_MISSING",
+            "details": [
+              {
+                "coordinate": "negativeEvidenceEligible",
+                "expected": true,
+                "actual": false
+              }
+            ]
+          }
+        ],
+        "primaryReason": "NEGATIVE_COMPLETENESS_MISSING",
+        "gates": {
+          "discoveryAndScope": "passed",
+          "bindingAndIntegrity": "passed",
+          "currentFreshness": "passed",
+          "capabilityMatch": "passed",
+          "negativeCompleteness": "failed",
+          "taskRelativeAuthority": "passed"
+        }
+      },
+      {
+        "task": "verify",
+        "operation": "change",
+        "factKind": "imports",
+        "requestedScopeDescriptor": "src/beta.ts",
+        "candidateIdentity": "typescript:src/beta.ts",
+        "decisionKind": "exact_subject",
+        "scope": {
+          "repositoryIdentity": "repo:semctx-health-cli-fixture-am4kfq",
+          "sourceStateDigest": "sha256:22d46137f55158f8e7ed18544545ad158459e42b9e7cde2984bd7a47d5cd054d",
+          "selectedPathSetDigest": "sha256:c79d371fffb821c44b686bae99a580b16fd32cddf358b2f4e6f548b39aa8bf00",
+          "selectedPaths": [
+            "src/beta.ts"
+          ],
+          "workspaceUnitId": "workspace:.",
+          "language": "typescript",
+          "dialectVersion": "5.9.3"
+        },
+        "outcome": "INSUFFICIENT_ANALYSIS",
+        "admissible": false,
+        "normalizedAnalysisOutcome": "analyzed",
+        "reasons": [
+          {
+            "code": "NEGATIVE_COMPLETENESS_MISSING",
+            "details": [
+              {
+                "coordinate": "negativeEvidenceEligible",
+                "expected": true,
+                "actual": false
+              }
+            ]
+          }
+        ],
+        "primaryReason": "NEGATIVE_COMPLETENESS_MISSING",
+        "gates": {
+          "discoveryAndScope": "passed",
+          "bindingAndIntegrity": "passed",
+          "currentFreshness": "passed",
+          "capabilityMatch": "passed",
+          "negativeCompleteness": "failed",
+          "taskRelativeAuthority": "passed"
+        }
+      },
+      {
+        "task": "verify",
+        "operation": "change",
+        "factKind": "module",
+        "requestedScopeDescriptor": "src/alpha.ts",
+        "candidateIdentity": "typescript:src/alpha.ts",
+        "decisionKind": "exact_subject",
+        "scope": {
+          "repositoryIdentity": "repo:semctx-health-cli-fixture-am4kfq",
+          "sourceStateDigest": "sha256:3ae33b8691bf3b986a25a633133f70cace6263774ac5d5ba8889312c2f3e05bc",
+          "selectedPathSetDigest": "sha256:32723236a7abff9e4c0120fb8f317f8f3837f5a5f39851618c5c37580511529a",
+          "selectedPaths": [
+            "src/alpha.ts"
+          ],
+          "workspaceUnitId": "workspace:.",
+          "language": "typescript",
+          "dialectVersion": "5.9.3"
+        },
+        "outcome": "INSUFFICIENT_ANALYSIS",
+        "admissible": false,
+        "normalizedAnalysisOutcome": "analyzed",
+        "reasons": [
+          {
+            "code": "NEGATIVE_COMPLETENESS_MISSING",
+            "details": [
+              {
+                "coordinate": "negativeEvidenceEligible",
+                "expected": true,
+                "actual": false
+              }
+            ]
+          }
+        ],
+        "primaryReason": "NEGATIVE_COMPLETENESS_MISSING",
+        "gates": {
+          "discoveryAndScope": "passed",
+          "bindingAndIntegrity": "passed",
+          "currentFreshness": "passed",
+          "capabilityMatch": "passed",
+          "negativeCompleteness": "failed",
+          "taskRelativeAuthority": "passed"
+        }
+      },
+      {
+        "task": "verify",
+        "operation": "change",
+        "factKind": "module",
+        "requestedScopeDescriptor": "src/beta.ts",
+        "candidateIdentity": "typescript:src/beta.ts",
+        "decisionKind": "exact_subject",
+        "scope": {
+          "repositoryIdentity": "repo:semctx-health-cli-fixture-am4kfq",
+          "sourceStateDigest": "sha256:22d46137f55158f8e7ed18544545ad158459e42b9e7cde2984bd7a47d5cd054d",
+          "selectedPathSetDigest": "sha256:c79d371fffb821c44b686bae99a580b16fd32cddf358b2f4e6f548b39aa8bf00",
+          "selectedPaths": [
+            "src/beta.ts"
+          ],
+          "workspaceUnitId": "workspace:.",
+          "language": "typescript",
+          "dialectVersion": "5.9.3"
+        },
+        "outcome": "INSUFFICIENT_ANALYSIS",
+        "admissible": false,
+        "normalizedAnalysisOutcome": "analyzed",
+        "reasons": [
+          {
+            "code": "NEGATIVE_COMPLETENESS_MISSING",
+            "details": [
+              {
+                "coordinate": "negativeEvidenceEligible",
+                "expected": true,
+                "actual": false
+              }
+            ]
+          }
+        ],
+        "primaryReason": "NEGATIVE_COMPLETENESS_MISSING",
+        "gates": {
+          "discoveryAndScope": "passed",
+          "bindingAndIntegrity": "passed",
+          "currentFreshness": "passed",
+          "capabilityMatch": "passed",
+          "negativeCompleteness": "failed",
+          "taskRelativeAuthority": "passed"
+        }
+      }
+    ],
+    "reasonSummary": [
+      "NEGATIVE_COMPLETENESS_MISSING"
+    ],
+    "primaryReason": "NEGATIVE_COMPLETENESS_MISSING"
+  },
+  "reasonSummary": [
+    "NEGATIVE_COMPLETENESS_MISSING"
+  ]
+}

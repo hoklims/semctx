@@ -1,0 +1,64 @@
+param(
+    [Parameter(Mandatory=$true)][string]$Checkout,
+    [Parameter(Mandatory=$true)][string]$FrozenInputs,
+    [Parameter(Mandatory=$true)][string]$Attempt
+)
+$ErrorActionPreference = 'Stop'
+if ($env:RUNNER_OS -ne 'Windows' -or $env:RUNNER_ARCH -ne 'X64') { throw 'Expected native Windows x64 hosted runner' }
+if (Test-Path -LiteralPath $Attempt) { throw 'Expected a new diagnostic attempt directory' }
+$null = New-Item -ItemType Directory -Path $Attempt
+$Evidence = Join-Path $Attempt 'evidence'
+$null = New-Item -ItemType Directory -Path $Evidence
+$Probe = Join-Path $Attempt 'probe'
+Copy-Item -Recurse -LiteralPath $PSScriptRoot -Destination $Probe
+$Git = (Get-Command git.exe -CommandType Application | Select-Object -First 1).Path
+$Bun = (Get-Command bun.exe -CommandType Application | Select-Object -First 1).Path
+$Python = (Get-Command python.exe -CommandType Application | Select-Object -First 1).Path
+$Fixture = Join-Path $Attempt 'ts-extras'
+$Assets = Join-Path $Attempt 'closed-host-assets'
+$DriverWork = Join-Path $Attempt 'native-build'
+$Expected = '3ad702542b620506aef816470dda55973d222e3d'
+$Producer = Join-Path $Checkout 'rust/legacy-typescript-preview'
+$NoticePin = Get-Content -Raw (Join-Path $Probe 'notice-sources.json') | ConvertFrom-Json
+foreach ($Notice in $NoticePin) {
+    $Path = Join-Path (Join-Path $Probe 'notices') $Notice.file
+    if ((Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant() -ne $Notice.sha256) { throw 'Pinned notice mismatch' }
+}
+Copy-Item -Recurse -LiteralPath (Join-Path $Probe 'notices') -Destination (Join-Path $Evidence 'notices')
+Copy-Item -LiteralPath (Join-Path $Probe 'notice-sources.json') -Destination $Evidence
+Copy-Item -LiteralPath (Join-Path $Probe 'release-pin.json') -Destination $Evidence
+& $Git -c maintenance.auto=false init -q --template= $Fixture
+if ($LASTEXITCODE -ne 0) { throw 'Cannot initialize fixture' }
+& $Git -C $Fixture -c maintenance.auto=false -c transfer.fsckObjects=true fetch --no-tags https://github.com/sindresorhus/ts-extras.git $Expected
+if ($LASTEXITCODE -ne 0) { throw 'Cannot fetch pinned fixture' }
+& $Git -C $Fixture -c maintenance.auto=false -c core.autocrlf=false checkout --detach --quiet FETCH_HEAD
+if ($LASTEXITCODE -ne 0 -or (& $Git -C $Fixture rev-parse --verify HEAD) -ne $Expected) { throw 'Wrong fixture commit' }
+$Workspace = Join-Path $Fixture '.semctx'
+$null = New-Item -ItemType Directory -Path $Workspace
+Copy-Item -LiteralPath (Join-Path $Checkout 'packages/core/src/config-defaults-v1.json') -Destination (Join-Path $Workspace 'config.json')
+$GitInfo = Join-Path $Fixture '.git/info'
+if (!(Test-Path -LiteralPath $GitInfo)) { $null = New-Item -ItemType Directory -Path $GitInfo }
+[System.IO.File]::AppendAllText((Join-Path $GitInfo 'exclude'),"`n.semctx/`n")
+& $Python (Join-Path $Probe 'overlay.py') --acquire
+if ($LASTEXITCODE -ne 0) { throw 'Pinned dependency inventory unavailable' }
+& $Python (Join-Path $Probe 'prepare-host-assets.py') $Producer $Assets
+if ($LASTEXITCODE -ne 0) { throw 'Cannot construct closed host assets' }
+$Compiler = (& $Bun -e 'console.log(Bun.resolveSync("typescript", process.argv.at(-1)))' (Join-Path $Checkout 'packages/ts-analyzer/src'))
+if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $Compiler -PathType Leaf)) { throw 'Cannot resolve pinned Bun reference compiler' }
+& (Join-Path $Probe 'prepare-windows.ps1') -Work $DriverWork -ProducerPins (Join-Path $Producer 'producer-inputs')
+$Candidate = Join-Path $DriverWork 'target/release/semctx-v8-diagnostic.exe'
+if (!(Test-Path -LiteralPath $Candidate -PathType Leaf)) { throw 'PE unavailable' }
+$VsWhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+$VsRoot = & $VsWhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+if ($LASTEXITCODE -ne 0 -or !$VsRoot) { throw 'MSVC tools not registered' }
+$Dumpbin = Get-ChildItem -LiteralPath (Join-Path $VsRoot 'VC/Tools/MSVC') -Directory | Sort-Object Name -Descending |
+    ForEach-Object { Join-Path $_.FullName 'bin/Hostx64/x64/dumpbin.exe' } |
+    Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+if (!$Dumpbin) { throw 'Cannot audit PE imports' }
+& $Dumpbin /HEADERS /DEPENDENTS $Candidate | Set-Content -LiteralPath (Join-Path $Evidence 'pe-imports.txt')
+if ($LASTEXITCODE -ne 0) { throw 'PE inspection failed' }
+$Imports = Get-Content -Raw -LiteralPath (Join-Path $Evidence 'pe-imports.txt')
+if ($Imports -notmatch '(?im)^\s+advapi32\.dll\s*$' -or
+    $Imports -match '(?im)^\s+(?:msvcrt|msvcp[0-9]+|vcruntime[0-9_]+|ucrtbase)\.dll\s*$') { throw 'Unexpected PE imports' }
+& $Python (Join-Path $Probe 'run.windows.py') $Checkout $FrozenInputs $Fixture $Compiler $Bun $Git $Candidate $Evidence $Assets
+if ($LASTEXITCODE -ne 0) { throw 'Resolved Windows diagnostic parity failed' }

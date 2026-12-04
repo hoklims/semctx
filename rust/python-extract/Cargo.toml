@@ -1,0 +1,39 @@
+[package]
+name = "semctx-python-extract"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+publish = false
+
+[dependencies]
+tree-sitter = "=0.27.1"
+tree-sitter-python = "=0.25.0"
+serde = { version = "1", features = ["derive"] }
+regex = "=1.13.2"
+rquickjs = { version = "=0.11.0", default-features = false, features = ["std", "loader"], optional = true }
+serde_json = "1"
+
+semctx-canonical = { path = "../canonical-json" }
+semctx-config-projection = { path = "../config-projection" }
+sha2 = "0.10"
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["fs"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "=0.61.2", features = ["Win32_Storage_FileSystem"] }
+
+[target.'cfg(windows)'.dev-dependencies]
+tempfile = "3"
+
+[features]
+pinned-lezer = ["dep:rquickjs"]
+mixed-source-proof-witness = ["pinned-lezer"]
+pyproject-root-experiment = []
+
+[[example]]
+name = "mixed-source-proof-witness"
+required-features = ["mixed-source-proof-witness"]
+
+[build-dependencies]
+sha2 = "=0.10.9"

@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import {
   FeedbackStoreFileSchema,
   SupportReportSchema,
+  SupportReportV2Schema,
   buildFeedbackRecord,
   type VerifyReport,
 } from "../src";
@@ -58,6 +59,36 @@ describe("local report integrity regressions", () => {
     const reversed = { ...original, updatedAt: "2026-09-07T00:00:00.000Z" };
 
     expect(FeedbackStoreFileSchema.safeParse({ schemaVersion: 1, records: [reversed] }).success).toBe(false);
+  });
+
+  test("support report versions reject mixed runtimes and private details", () => {
+    const common = {
+      kind: "support_report",
+      observedAt: "2026-09-08T00:00:00.000Z",
+      semctxVersion: "0.2.0-rc.1+build.7",
+      platform: "win32",
+      arch: "x64",
+      workspace: { status: "healthy", reasons: [] },
+      index: { status: "unknown", reasons: ["HEALTH_CHECK_UNAVAILABLE"] },
+    };
+    const native = { ...common, schemaVersion: 2, runtime: "native" };
+    const bun = { ...common, schemaVersion: 1, bunVersion: "1.4.3" };
+    expect(SupportReportV2Schema.safeParse(native).success).toBe(true);
+    expect(SupportReportSchema.safeParse(bun).success).toBe(true);
+    expect(SupportReportSchema.safeParse(native).success).toBe(false);
+    expect(SupportReportV2Schema.safeParse(bun).success).toBe(false);
+    for (const invalid of [
+      { ...native, schemaVersion: 1 },
+      { ...native, runtime: undefined },
+      { ...native, runtime: "bun" },
+      { ...native, semctxVersion: "/private/path" },
+      { ...native, bunVersion: "1.4.3" },
+      { ...native, path: "/private/workspace" },
+      { ...native, index: { ...native.index, detail: "private diagnostic" } },
+    ]) {
+      expect(SupportReportV2Schema.safeParse(invalid).success).toBe(false);
+    }
+    expect(SupportReportSchema.safeParse({ ...bun, runtime: "native" }).success).toBe(false);
   });
 
   test("support reports accept SemVer prerelease and build metadata together", () => {

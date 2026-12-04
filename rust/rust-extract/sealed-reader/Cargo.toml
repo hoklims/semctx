@@ -1,0 +1,52 @@
+[package]
+name = "semctx-rust-markdown-observe"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+publish = false
+
+[features]
+sealed-recorded-reader = ["sealed-reader", "dep:semctx-verify-diff"]
+sealed-first-index = ["sealed-recorded-reader", "dep:semctx-index-write", "semctx-index-write/anchored-first", "time/formatting"]
+sealed-reader = [
+  "dep:context-scoring",
+  "dep:semctx-canonical",
+  "dep:semctx-config-projection",
+  "dep:semctx-git-observation",
+  "dep:semctx-markdown-index",
+  "dep:semctx-rust-extract",
+  "dep:semctx-verification-state-native",
+  "dep:semver",
+  "dep:sha2",
+  "dep:time",
+  "dep:toml",
+  "dep:unicode-normalization",
+]
+
+[[bin]]
+name = "semctx-rust-markdown-observe"
+required-features = ["sealed-reader"]
+
+[dependencies]
+context-scoring = { path = "../../context-scoring", optional = true }
+semctx-canonical = { path = "../../canonical-json", optional = true }
+semctx-config-projection = { path = "../../config-projection", optional = true }
+semctx-git-observation = { path = "../../git-observation", optional = true }
+semctx-index-publication = { path = "../../index-publication" }
+semctx-index-write = { path = "../../index-write", optional = true }
+semctx-verify-diff = { path = "../../verify-diff", optional = true }
+semctx-index-snapshot = { path = "../../index-snapshot" }
+semctx-markdown-index = { path = "../../markdown-index", optional = true }
+semctx-rust-extract = { path = "..", features = ["pinned-wasm"], optional = true }
+semctx-verification-state-native = { path = "../../verification-state", optional = true }
+semver = { version = "=1.0.28", optional = true }
+serde_json = { version = "=1.0.151", features = ["preserve_order"] }
+sha2 = { version = "=0.10.9", optional = true }
+time = { version = "=0.3.47", features = ["parsing", "macros"], optional = true }
+toml = { version = "=1.2.3", optional = true }
+unicode-normalization = { version = "=0.1.26", optional = true }
+
+[dev-dependencies]
+semctx-index-write = { path = "../../index-write" }
+rusqlite = { version = "0.38", features = ["bundled"] }
+tempfile = "=3.27.0"

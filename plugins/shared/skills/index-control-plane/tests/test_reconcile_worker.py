@@ -125,7 +125,7 @@ class RepositoryFixture:
             (semctx / "config.json").write_text('{"version":1}\n', encoding="utf-8")
         git(root, "add", ".gitignore", source.name)
         if "semctx" in providers:
-            git(root, "add", ".semctx/config.json")
+            git(root, "add", "-f", ".semctx/config.json")
         git(root, "commit", "-qm", "initial")
 
 

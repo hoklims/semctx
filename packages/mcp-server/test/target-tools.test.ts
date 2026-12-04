@@ -34,6 +34,23 @@ afterEach(async () => {
 });
 
 describe("target proposal MCP transport", () => {
+  for (const era of ["legacy", "modern"]) {
+    for (const timing of ["before", "after"]) {
+      it(`preserves the publication boundary when cancelled ${timing} (${era})`, async () => {
+        const child = Bun.spawn([
+          process.execPath,
+          join(import.meta.dir, "target-proposal-cancellation-witness.ts"),
+          era,
+          timing,
+        ], { stdout: "pipe", stderr: "pipe", signal: AbortSignal.timeout(15_000) });
+        const [exit, stdout, stderr] = await Promise.all([
+          child.exited, new Response(child.stdout).text(), new Response(child.stderr).text(),
+        ]);
+        expect(exit, stdout + stderr).toBe(0);
+      }, 20_000);
+    }
+  }
+
   it("creates the same bounded proposal artifact through the focused tool", async () => {
     const root = preparedRepository();
     server = createSemctxServer(root);

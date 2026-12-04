@@ -1,0 +1,1 @@
+{"repositoryIdentity": "repo:fixture", "files": [{"relPath": "source.py", "role": "source", "content": "import destination\n\n\n\n\n\n\n\n\nfrom destination import x\nimport destination\n"}, {"relPath": "destination.py", "role": "source", "content": "x = 0\n"}]}

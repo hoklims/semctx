@@ -1,0 +1,1 @@
+{"exit": 1, "stdout": "{\n  \"path\": \"<ROOT>/.semctx/working/active-change.sem\",\n  \"expected\": \"file\"\n}\n", "stderr": "ERROR [CONFIG_INVALID] semantic model entry must be a file\n", "contract": "change change.account\n  statement: New statement\n  status: active\n  provenance: author\n", "pointer": "directory", "leftovers": []}

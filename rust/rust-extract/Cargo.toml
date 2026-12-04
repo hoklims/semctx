@@ -1,0 +1,29 @@
+[package]
+name = "semctx-rust-extract"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+publish = false
+
+[features]
+pinned-wasm = ["dep:regex", "dep:serde", "dep:serde_json", "dep:tree-sitter"]
+
+[dependencies]
+tree-sitter = { version = "=0.27.1", features = ["wasm"], optional = true }
+serde_json = { version = "=1.0.151", features = ["preserve_order"], optional = true }
+regex = { version = "=1.13.2", optional = true }
+serde = { version = "=1.0.229", features = ["derive"], optional = true }
+
+[build-dependencies]
+sha2 = "=0.10.9"
+
+[dev-dependencies]
+sha2 = "=0.10.9"
+tempfile = "=3.27.0"
+
+[workspace]
+members = ["sealed-reader"]
+resolver = "3"
+
+[profile.release]
+strip = "symbols"

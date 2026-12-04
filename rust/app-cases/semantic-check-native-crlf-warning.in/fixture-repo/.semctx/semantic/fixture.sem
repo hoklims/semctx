@@ -1,0 +1,2 @@
+goal goal.checkout
+	statement: Keep [orders, payments] consistent

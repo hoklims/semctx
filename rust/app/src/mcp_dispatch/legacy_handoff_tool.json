@@ -1,0 +1,128 @@
+{
+  "name": "semctx_handoff",
+  "title": "Capture a handoff capsule",
+  "description": "Capture the working delta (active change, touched invariants, obtained/pending proofs, open unknowns, explored links, next validations) into a compact capsule, before a context compaction or an agent handoff. Persisted locally in .semctx/working/.",
+  "inputSchema": {
+    "type": "object",
+    "properties": {
+      "repositoryRoot": {
+        "description": "absolute repository root; required on every call so plugin-cache launch directories cannot become implicit targets",
+        "type": "string",
+        "minLength": 1
+      },
+      "note": {
+        "description": "an optional free-text note to carry across the handoff",
+        "type": "string"
+      }
+    },
+    "required": [
+      "repositoryRoot"
+    ],
+    "$schema": "https://json-schema.org/draft/2020-12/schema"
+  },
+  "outputSchema": {
+    "type": "object",
+    "properties": {
+      "version": {
+        "description": "Handoff-capsule schema version.",
+        "type": "number",
+        "const": 1
+      },
+      "createdAt": {
+        "description": "ISO capture timestamp.",
+        "type": "string"
+      },
+      "activeChangeId": {
+        "description": "Optional active change identifier.",
+        "type": "string"
+      },
+      "changeLifecycle": {
+        "description": "Optional active change lifecycle.",
+        "type": "string"
+      },
+      "statement": {
+        "description": "Optional active change statement.",
+        "type": "string"
+      },
+      "touchedInvariants": {
+        "description": "Invariants to preserve.",
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "proofsObtained": {
+        "description": "Evidence already proven.",
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "pendingProofs": {
+        "description": "Evidence still pending.",
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "activeAssumptions": {
+        "description": "Active assumption identifiers.",
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "exploredLinks": {
+        "description": "Repository links already explored.",
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "openUnknowns": {
+        "description": "Open unknown identifiers.",
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "nextValidations": {
+        "description": "Next required validations.",
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "note": {
+        "description": "Optional handoff note.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "version",
+      "createdAt",
+      "touchedInvariants",
+      "proofsObtained",
+      "pendingProofs",
+      "activeAssumptions",
+      "exploredLinks",
+      "openUnknowns",
+      "nextValidations"
+    ],
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false
+  },
+  "annotations": {
+    "readOnlyHint": false,
+    "destructiveHint": false,
+    "idempotentHint": false,
+    "openWorldHint": false
+  },
+  "_meta": {
+    "ui": {
+      "visibility": [
+        "model"
+      ]
+    }
+  }
+}

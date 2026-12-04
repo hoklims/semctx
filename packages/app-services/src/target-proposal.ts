@@ -58,6 +58,7 @@ export interface TargetArchitectureProposalResultV1 {
 export function proposeTargetArchitecture(
   root: string,
   command: ProposeTargetArchitectureCommandV1,
+  signal?: AbortSignal,
 ): TargetArchitectureProposalResultV1 {
   const parsed = ProposeTargetArchitectureCommandV1Schema.parse(
     command,
@@ -93,7 +94,7 @@ export function proposeTargetArchitecture(
     relations: parsed.relations,
     preservedInvariantIds: parsed.preservedInvariantIds,
     authorshipOrigin: "agent",
-  });
+  }, signal);
   const artifactPath = targetArtifactPath(root, artifact.targetId, artifact.revision);
   return {
     schemaVersion: 1,

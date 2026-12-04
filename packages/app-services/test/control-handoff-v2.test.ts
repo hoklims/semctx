@@ -1,7 +1,9 @@
-import { afterEach, describe, expect, it } from "bun:test";
+import { Database } from "bun:sqlite";
+import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import {
   cpSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -11,7 +13,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import type { TaskFrame } from "@semantic-context/core";
 import {
   PlanningBundleV1Schema,
@@ -32,10 +34,11 @@ import {
   newChangeContract,
   writeChangeFile,
 } from "@semantic-context/semantic-engine";
-import { initWorkspace, openStore } from "@semantic-context/repository-store";
+import { dbPath, initWorkspace, openReader, openStore } from "@semantic-context/repository-store";
 import { SAMPLE_REPO, must } from "@semantic-context/test-fixtures";
 import {
   captureControlHandoffV2,
+  captureControlHandoffV2ForCli,
   resumeControlHandoffV2,
 } from "../src/control-handoff";
 import {
@@ -310,6 +313,45 @@ describe("Control Handoff v2 application service", () => {
     });
   });
 
+  it("removes staged capture bytes on cancellation and retains already linked bytes", () => {
+    const fixture = preparedRepository();
+    const directory = join(fixture.root, ".semctx", "working", "handoffs", "v2");
+    const request = {
+      schemaVersion: 2,
+      planningBundle: fixture.bundle,
+      progress: { state: "not_started", currentCoordinateId: fixture.currentCoordinateId },
+    };
+    const hooks = globalThis as Record<PropertyKey, unknown>;
+    const before = new AbortController();
+    const cancelled = new Error("cancelled capture");
+    let staged = false;
+    hooks[CONTROL_HANDOFF_TEST_HOOK] = (stage: string) => {
+      if (stage !== "before_state_validation") return;
+      const names = readdirSync(directory);
+      staged = names.length === 1 && names[0]!.endsWith(".tmp");
+      before.abort(cancelled);
+    };
+    expect(() => captureControlHandoffV2(fixture.root, request, { signal: before.signal }))
+      .toThrow(cancelled);
+    expect(staged).toBe(true);
+    expect(readdirSync(directory)).toEqual([]);
+
+    const after = new AbortController();
+    let published: { name: string; bytes: string } | undefined;
+    hooks[CONTROL_HANDOFF_TEST_HOOK] = (stage: string) => {
+      if (stage !== "after_publish_before_validation") return;
+      const name = must(readdirSync(directory).find((entry) => entry.endsWith(".json")));
+      published = { name, bytes: readFileSync(join(directory, name), "utf8") };
+      after.abort(cancelled);
+    };
+    expect(captureControlHandoffV2(fixture.root, request, { signal: after.signal }).status)
+      .toBe("CAPTURED");
+    const retained = must(published);
+    expect(after.signal.aborted).toBe(true);
+    expect(readdirSync(directory)).toEqual([retained.name]);
+    expect(readFileSync(join(directory, retained.name), "utf8")).toBe(retained.bytes);
+  });
+
   it("does not publish a record when state changes at the final visibility gate", () => {
     const fixture = preparedRepository();
     (globalThis as Record<PropertyKey, unknown>)[CONTROL_HANDOFF_TEST_HOOK] = (
@@ -331,6 +373,106 @@ describe("Control Handoff v2 application service", () => {
     });
     const directory = join(fixture.root, ".semctx", "working", "handoffs", "v2");
     expect(readdirSync(directory).filter((entry) => entry.endsWith(".json"))).toEqual([]);
+  });
+
+  it("refuses completed CLI capture when raw SQLite metadata changes after the final Git observation", () => {
+    const fixture = editOnlyLocalPatchRepository();
+    writeFileSync(fixture.source, `${readFileSync(fixture.source, "utf8")}\n// candidate\n`, "utf8");
+    const snapshot = reconcileWorkingTreeDetailed(fixture.root, {
+      schemaVersion: 1,
+      planningBundle: fixture.bundle,
+    });
+    const [match] = snapshot.report.matchedPlannedEdits;
+    const step = must(fixture.bundle.semanticChangeSet.refinementSteps.find((item) =>
+      item.repositoryEditIds.includes(fixture.editId)));
+    const request = {
+      schemaVersion: 2 as const,
+      planningBundle: fixture.bundle,
+      progress: {
+        state: "step_completed" as const,
+        currentCoordinateId: must(must(match).observedHunkIds[0]),
+        completedRefinementStepId: step.stepId,
+      },
+    };
+
+    const baseline = captureControlHandoffV2ForCli(fixture.root, request);
+    expect(baseline.status, JSON.stringify(baseline)).toBe("CAPTURED");
+    const capsule = must(baseline.capsule);
+    const directory = join(fixture.root, ".semctx", "working", "handoffs", "v2");
+    const receipt = join(directory, `${capsule.capsuleHash.slice(7)}.json`);
+    const bytes = readFileSync(receipt);
+    rmSync(receipt);
+
+    const reader = openReader(fixture.root);
+    let initialIndexedAt: string;
+    try {
+      initialIndexedAt = must(reader.getMeta("indexed_at"));
+    } finally {
+      reader.close();
+    }
+    const changeReceiptTime = (time: string) => {
+      const database = new Database(dbPath(fixture.root), { strict: true });
+      try {
+        expect(database.query<never, [string]>("UPDATE meta SET value = ? WHERE key = 'indexed_at'").run(time).changes).toBe(1);
+      } finally {
+        database.close();
+      }
+    };
+    const race = (incumbent: boolean) => {
+      let validating = false;
+      let mutations = 0;
+      const spawn = Bun.spawnSync;
+      (globalThis as Record<PropertyKey, unknown>)[CONTROL_HANDOFF_TEST_HOOK] = (stage: string) => {
+        if (stage === "before_state_validation") {
+          validating = true;
+          if (!incumbent) {
+            const entries = readdirSync(directory);
+            expect(entries).toHaveLength(1);
+            expect(entries[0]).toEndWith(".tmp");
+          }
+        }
+      };
+      const spy = spyOn(Bun, "spawnSync").mockImplementation(function spawnSynchronously<
+        In extends Bun.SpawnOptions.Writable,
+        Out extends Bun.SpawnOptions.Readable,
+        Err extends Bun.SpawnOptions.Readable,
+      >(
+        command: string[] | (Bun.SpawnOptions.SpawnSyncOptions<In, Out, Err> & { cmd: string[]; onExit?: never }),
+        options?: Bun.SpawnOptions.SpawnSyncOptions<In, Out, Err>,
+      ): Bun.SyncSubprocess<Out, Err> {
+        const result = Array.isArray(command) ? spawn(command, options) : spawn(command);
+        const args = Array.isArray(command) ? command : command.cmd;
+        if (validating && args.includes("status") && args.includes("--porcelain=v2")) {
+          mutations += 1;
+          expect(result.exitCode).toBe(0);
+          changeReceiptTime("2026-03-05T05:06:07.000Z");
+        }
+        return result;
+      });
+      try {
+        const outcome = captureControlHandoffV2ForCli(fixture.root, request);
+        expect(mutations).toBe(1);
+        expect(outcome).toMatchObject({
+          status: "REFUSED", reasonCodes: ["CAPTURE_STATE_CHANGED"], capsule: null,
+        });
+      } finally {
+        spy.mockRestore();
+        delete (globalThis as Record<PropertyKey, unknown>)[CONTROL_HANDOFF_TEST_HOOK];
+      }
+    };
+
+    race(false);
+    expect(readdirSync(directory)).toEqual([]);
+    changeReceiptTime(initialIndexedAt);
+    expect(captureControlHandoffV2ForCli(fixture.root, request)).toEqual(baseline);
+    expect(readFileSync(receipt)).toEqual(bytes);
+    const incumbent = lstatSync(receipt, { bigint: true });
+    race(true);
+    expect(readdirSync(directory)).toEqual([basename(receipt)]);
+    expect(readFileSync(receipt)).toEqual(bytes);
+    const after = lstatSync(receipt, { bigint: true });
+    expect([after.ino, after.mtimeNs, after.mode, after.nlink])
+      .toEqual([incumbent.ino, incumbent.mtimeNs, incumbent.mode, incumbent.nlink]);
   });
 
   it("revalidates state before an idempotent capture returns success", () => {

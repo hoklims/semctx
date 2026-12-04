@@ -1,0 +1,137 @@
+[package]
+name = "semctx"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+publish = false
+default-run = "semctx"
+
+[[bin]]
+name = "launcher-bun-fixture"
+path = "tests/fixtures/bun.rs"
+test = false
+
+[dependencies]
+regex = "=1.13.2"
+base64 = "=0.22.1"
+semctx-index-health-projection = { path = "../index-health-projection" }
+semctx-cli-args = { path = "../cli-args" }
+semctx-canonical = { path = "../canonical-json" }
+semctx-co-change = { path = "../co-change" }
+semctx-config-projection = { path = "../config-projection" }
+semctx-context-pack = { path = "../context-pack" }
+semctx-git-observation = { path = "../git-observation" }
+semctx-index-publication = { path = "../index-publication" }
+semctx-index-snapshot = { path = "../index-snapshot" }
+semctx-index-write = { path = "../index-write" }
+semctx-sql-index = { path = "../sql-index" }
+semctx-setup-selection = { path = "../setup-selection" }
+semctx-mcp-root = { path = "../mcp-root" }
+semctx-mcp-stdio = { path = "../mcp-stdio" }
+semctx-verification-state-native = { path = "../verification-state" }
+semctx-verify-diff = { path = "../verify-diff" }
+semantic-dsl-native = { path = "../semantic-dsl-native" }
+serde = { version = "=1.0.229", features = ["derive"], optional = true }
+serde_json = { version = "=1.0.151", features = ["preserve_order", "raw_value"] }
+serde_json_canonicalizer = { version = "=0.3.2", optional = true }
+sha2 = "=0.10.9"
+time = { version = "=0.3.47", features = ["formatting", "macros"] }
+
+[target.'cfg(any(unix, windows))'.dependencies]
+getrandom = "=0.4.3"
+semctx-python-extract = { path = "../python-extract", optional = true, features = ["pinned-lezer"] }
+
+semctx-observed-diff = { path = "../observed-diff", optional = true }
+
+[target.'cfg(unix)'.dependencies]
+semctx-rust-markdown-observe = { path = "../rust-extract/sealed-reader", optional = true, features = ["sealed-first-index"] }
+rustix = { version = "=1.1.6", features = ["fs"] }
+tempfile = "=3.27.0"
+
+[target.'cfg(windows)'.dependencies]
+semctx-rust-markdown-observe = { path = "../rust-extract/sealed-reader", optional = true, features = ["sealed-first-index"] }
+semctx-legacy-ts-observe = { path = "../legacy-typescript-preview", optional = true, features = ["windows-observation-witness"] }
+tempfile = "=3.27.0"
+windows-sys = { version = "=0.61.2", optional = true, features = ["Wdk_Foundation", "Wdk_Storage_FileSystem", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_WindowsProgramming"] }
+
+[build-dependencies]
+serde_json = "=1.0.151"
+
+[dev-dependencies]
+tempfile = "=3.27.0"
+
+[workspace]
+
+[target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
+toml = { version = "=1.2.3", optional = true }
+semctx-legacy-ts-observe = { path = "../legacy-typescript-preview", optional = true, features = ["embedded-legacy-typescript"] }
+
+[features]
+rust-index-preview = ["dep:semctx-rust-markdown-observe"]
+rust-ordinary-record-preview = ["rust-index-preview", "native-only"]
+windows-rust-ordinary-first-record-preview = ["rust-index-preview", "native-only"]
+windows-rust-ordinary-status-preview = ["windows-rust-ordinary-first-record-preview"]
+legacy-typescript-index-preview = ["dep:semctx-legacy-ts-observe"]
+typescript-v8-overlay-shadow-witness = ["native-only", "legacy-typescript-index-preview", "semctx-legacy-ts-observe/v8-overlay-shadow-witness"]
+legacy-typescript-ordinary-record-preview = ["native-only", "legacy-typescript-index-preview"]
+typescript-python-ordinary-first-record-preview = ["legacy-typescript-ordinary-record-preview", "semctx-legacy-ts-observe/typescript-python-observation-witness", "semctx-python-extract/mixed-source-proof-witness"]
+legacy-typescript-dirty-worktree-preview = ["native-only", "legacy-typescript-index-preview", "semctx-legacy-ts-observe/dirty-worktree-witness"]
+sql-v2-ordinary-record-preview = ["native-only", "semctx-sql-index/extended-clean-v2-discovery"]
+sql-v2-windows-first-record-proof = ["native-only"]
+sql-v2-windows-ordinary-first-record-preview = ["sql-v2-windows-first-record-proof"]
+legacy-typescript-windows-first-preview = ["dep:semctx-legacy-ts-observe"]
+legacy-typescript-windows-status-preview = ["dep:semctx-legacy-ts-observe"]
+legacy-typescript-windows-verify-preview = ["legacy-typescript-windows-status-preview"]
+legacy-typescript-windows-ordinary-first-record-preview = ["native-only", "legacy-typescript-windows-first-preview", "legacy-typescript-windows-verify-preview"]
+packaged-fallback = []
+native-only = ["semctx-index-write/anchored-first", "dep:windows-sys"]
+claude-first-install-proof = ["native-only"]
+codex-first-install-proof = ["native-only", "dep:toml"]
+reconcile-diff-preview = []
+windows-reconcile-diff-preview = []
+windows-semantic-handoff-preview = []
+windows-mcp-legacy-handoff-proof = ["native-only", "windows-semantic-handoff-preview"]
+unix-mcp-change-open-proof = []
+unix-mcp-change-close-proof = []
+unix-mcp-legacy-handoff-proof = ["native-only"]
+unix-change-update-proof = ["native-only"]
+unix-mcp-change-update-proof = ["unix-change-update-proof"]
+windows-mcp-change-update-proof = ["native-only"]
+unix-mcp-target-propose-proof = ["native-only", "dep:serde"]
+windows-mcp-target-propose-proof = ["native-only", "dep:serde"]
+unix-mcp-deletion-authorization-proof = ["native-only"]
+unix-mcp-step-authorization-proof = ["unix-mcp-transition-authorization-proof"]
+unix-mcp-transition-authorization-proof = ["native-only"]
+windows-mcp-transition-authorization-proof = ["native-only"]
+windows-mcp-deletion-authorization-proof = ["native-only"]
+windows-mcp-step-authorization-proof = ["windows-mcp-transition-authorization-proof"]
+mcp-verify-authorization-proof = ["native-only", "dep:serde", "dep:serde_json_canonicalizer", "serde_json/float_roundtrip"]
+windows-change-verify-preview = []
+windows-change-close-verification-proof = ["native-only", "windows-change-verify-preview"]
+windows-mcp-change-close-proof = ["windows-change-close-verification-proof"]
+windows-control-architecture-preview = ["native-only"]
+windows-control-plan-preview = ["native-only"]
+windows-support-preview = ["native-only"]
+windows-sql-verify-output-preview = ["native-only"]
+windows-change-open-preview = ["native-only"]
+windows-mcp-change-open-proof = ["windows-change-open-preview"]
+windows-change-open-admission-witness = ["windows-change-open-preview"]
+handoff-explain-preview = ["dep:semctx-observed-diff"]
+windows-handoff-explain-preview = ["native-only", "handoff-explain-preview"]
+resume-v2-preview = []
+windows-resume-v2-read-proof = ["windows-handoff-explain-preview", "resume-v2-preview"]
+control-handoff-capture-cli-preview = ["native-only"]
+unix-mcp-control-handoff-capture-proof = ["control-handoff-capture-cli-preview"]
+windows-control-handoff-capture-proof = ["windows-resume-v2-read-proof", "windows-change-open-preview"]
+init-preset-dry-run-preview = ["native-only"]
+
+sql-python-first-record-preview = ["native-only", "dep:semctx-python-extract"]
+sql-python-ordinary-record-preview = ["sql-python-first-record-preview"]
+
+python-index-preview = ["dep:semctx-python-extract", "semctx-index-write/anchored-first"]
+
+python-index-first-record-preview = ["python-index-preview"]
+python-index-workspace-first-probe = ["python-index-first-record-preview", "semctx-python-extract/pyproject-root-experiment"]
+python-workspace-unflagged-preview = ["native-only", "python-index-workspace-first-probe"]
+python-index-windows-first-record-proof = ["python-index-preview"]
+windows-python-workspace-unflagged-preview = ["native-only", "python-index-windows-first-record-proof", "python-index-workspace-first-probe"]

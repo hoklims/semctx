@@ -1,0 +1,7 @@
+{"name": "empty-binding", "inputs": ["﻿  ", "first", "second"], "expected": {"start": null, "responses": ["first", "REPOSITORY_ROOT_MISMATCH"]}}
+{"name": "first-valid-pin", "inputs": ["unset", "relative", "missing", "first", "alias", "second", "first"], "expected": {"start": null, "responses": ["REPOSITORY_ROOT_INVALID", "REPOSITORY_ROOT_UNAVAILABLE", "first", "first", "REPOSITORY_ROOT_MISMATCH", "first"]}}
+{"name": "host-placeholder", "inputs": ["﻿ ${CLAUDE_PROJECT_DIR}/suffix", "second", "first"], "expected": {"start": null, "responses": ["second", "REPOSITORY_ROOT_MISMATCH"]}}
+{"name": "plain-file-preserves-transport-policy", "inputs": ["file", "file", "first"], "expected": {"start": "file", "responses": ["file", "REPOSITORY_ROOT_MISMATCH"]}}
+{"name": "prebound-missing", "inputs": ["missing", "first"], "expected": {"start": "REPOSITORY_ROOT_UNAVAILABLE", "responses": []}}
+{"name": "prebound-relative", "inputs": ["relative", "first"], "expected": {"start": "REPOSITORY_ROOT_INVALID", "responses": []}}
+{"name": "prebound-via-alias", "inputs": ["alias", "first", "second", "missing", "alias"], "expected": {"start": "first", "responses": ["first", "REPOSITORY_ROOT_MISMATCH", "REPOSITORY_ROOT_UNAVAILABLE", "first"]}}

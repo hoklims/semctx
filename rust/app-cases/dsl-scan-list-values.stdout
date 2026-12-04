@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "kind": "semantic_check",
+  "ok": true,
+  "reasonCodes": [],
+  "diagnostics": [],
+  "duplicateIds": [],
+  "invalidIds": [],
+  "danglingReferences": [],
+  "staleLinks": [],
+  "lifecycleFindings": [],
+  "anchorFindings": [],
+  "graphIndexed": false,
+  "counts": {
+    "nodes": 3,
+    "changes": 0,
+    "errors": 0,
+    "warnings": 0
+  }
+}
