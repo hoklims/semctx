@@ -830,6 +830,55 @@ pub(crate) fn require_current_record(
     Ok(())
 }
 
+#[cfg(all(
+    windows,
+    target_arch = "x86_64",
+    feature = "windows-python-workspace-unflagged-preview"
+))]
+pub(crate) fn replace_clean_windows_python_workspace_record(
+    anchor: &semctx_index_write::FirstIndexWorkspace,
+    before: &(Value, Vec<u8>),
+    seal: &Value,
+    prior: &semctx_verification_state_native::PriorBaseline,
+) -> Result<semctx_verify_diff::LegacyVerification, Box<dyn std::error::Error>> {
+    let root = anchor.root_path();
+    let version = index_read::tool_version().ok_or("missing application version")?;
+    let time = seal["indexedAt"].as_str().ok_or("missing index time")?;
+    let prepare = || {
+        index_read::observe_with_held_windows_python_database(root, || {
+            let (expected, observed) =
+                crate::index_python::reconstruct_workspace(root, time, &version)?;
+            if &expected.seal != seal || observed.git != before.0 || !before.1.is_empty() {
+                return Err("unsupported rebuilt Windows Python workspace generation".into());
+            }
+            crate::index_python::check_held_windows_workspace_generation(root, &expected)?;
+            let prepared = prepare_record_with(
+                anchor,
+                before,
+                Some(seal),
+                Some(prior),
+                index_read::observe_python_workspace_index,
+            )?;
+            observed.revalidate_local(root)?;
+            prior.revalidate(root)?;
+            Ok(prepared)
+        })
+    };
+    let prepared = prepare()?;
+    semctx_verification_state_native::replace_baseline_if(root, prior, &prepared.input, || {
+        let final_record = prepare().map_err(|error| std::io::Error::other(error.to_string()))?;
+        if final_record.input != prepared.input
+            || final_record.verification.report != prepared.verification.report
+        {
+            return Err(std::io::Error::other(
+                "Python workspace verification changed before recording",
+            ));
+        }
+        Ok(())
+    })?;
+    Ok(prepared.verification)
+}
+
 #[cfg(all(windows, feature = "python-index-windows-first-record-proof"))]
 pub(crate) fn replace_current_record(
     anchor: &semctx_index_write::FirstIndexWorkspace,

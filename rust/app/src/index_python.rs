@@ -141,9 +141,15 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
         }
         #[cfg(windows)]
         if workspace_manifest_present(root) {
+            let json = parsed.flag_bool("json");
+            match fs::symlink_metadata(root.join(".semctx/semctx.db")) {
+                Ok(_) => return Some(repeat_clean_windows_workspace_record(&anchor, json)),
+                Err(error) if error.kind() == ErrorKind::NotFound => {}
+                Err(error) => return Some(refuse(&error.to_string())),
+            }
             return Some(index_and_record_workspace(
                 &anchor,
-                parsed.flag_bool("json"),
+                json,
                 crate::index_read::PythonWorkspaceRecordTime::Indexed,
                 |_| Ok(()),
             ));
@@ -396,6 +402,57 @@ fn validate_linked_first_fence(
     }
     links.revalidate_names()?;
     Ok(())
+}
+
+#[cfg(all(
+    windows,
+    target_arch = "x86_64",
+    feature = "windows-python-workspace-unflagged-preview"
+))]
+fn repeat_clean_windows_workspace_record(anchor: &FirstIndexWorkspace, json: bool) -> i32 {
+    let root = anchor.root_path();
+    let rebuild = || -> Result<_, Box<dyn Error>> {
+        let version = crate::index_read::tool_version().ok_or("missing tool version")?;
+        let before = (capture_clean_git_state(root)?, Vec::new());
+        let prior = semctx_verification_state_native::capture_baseline(root)?;
+        let (bound, git) = crate::index_read::observe_held_clean_windows_python_workspace(
+            anchor, &version, &prior,
+        )?;
+        prior.revalidate(root)?;
+        let replacement =
+            prepare_replacement_with(root, &before, || prepare_index(root, reconstruct_workspace))?;
+        let previous_time = bound.status["freshnessSeal"]["indexedAt"]
+            .as_str()
+            .ok_or("missing prior Python index time")?;
+        let (expected, observed) = reconstruct_workspace(root, previous_time, &version)?;
+        if git != before.0
+            || observed.git != before.0
+            || expected.seal != bound.status["freshnessSeal"]
+        {
+            return Err("workspace changed before rebuilding its recorded index".into());
+        }
+        validate_workspace_generation(
+            replacement.prior.metadata(),
+            replacement.prior.raw_repository_rows()?,
+            &expected,
+        )?;
+        let payload = replacement.publish_checked(anchor, &before, || {
+            prior.revalidate(root)?;
+            Ok(())
+        })?;
+        Ok((payload, prior, before))
+    };
+    let (payload, prior, before) = match rebuild() {
+        Ok(rebuilt) => rebuilt,
+        Err(error) => return refuse(&error.to_string()),
+    };
+    let recorded = crate::verify_clean::replace_clean_windows_python_workspace_record(
+        anchor,
+        &before,
+        &payload["freshnessSeal"],
+        &prior,
+    );
+    finish_recovery(root, payload, recorded, json)
 }
 
 #[cfg(all(unix, feature = "python-index-workspace-first-probe"))]

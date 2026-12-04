@@ -1702,18 +1702,31 @@ pub(crate) fn observe_windows_python_workspace_for_verification(
     anchor: &semctx_index_write::FirstIndexWorkspace,
     tool_version: &str,
 ) -> Result<RecordedPythonWorkspace, Failure> {
+    let baseline = semctx_verification_state_native::capture_baseline(anchor.root_path())?;
+    observe_held_clean_windows_python_workspace(anchor, tool_version, &baseline)
+        .map(|(workspace, _)| workspace)
+}
+
+#[cfg(all(
+    windows,
+    target_arch = "x86_64",
+    feature = "windows-python-workspace-unflagged-preview"
+))]
+pub(crate) fn observe_held_clean_windows_python_workspace(
+    anchor: &semctx_index_write::FirstIndexWorkspace,
+    tool_version: &str,
+    baseline: &semctx_verification_state_native::PriorBaseline,
+) -> Result<(RecordedPythonWorkspace, Value), Failure> {
     let root = anchor.root_path();
     observe_with_held_windows_python_database(root, || {
-        let baseline = semctx_verification_state_native::capture_baseline(root)?;
         observe_clean_python_workspace_with(
             anchor,
             tool_version,
-            &baseline,
+            baseline,
             PythonWorkspaceRecordTime::IndexedWindowsVerification,
             super::index_python::reconstruct_workspace,
             |observed| observed.revalidate(root),
         )
-        .map(|(workspace, _)| workspace)
     })
 }
 
@@ -1722,10 +1735,10 @@ pub(crate) fn observe_windows_python_workspace_for_verification(
     target_arch = "x86_64",
     feature = "windows-python-workspace-unflagged-preview"
 ))]
-fn observe_with_held_windows_python_database(
+pub(crate) fn observe_with_held_windows_python_database<T>(
     root: &Path,
-    observe: impl FnOnce() -> Result<RecordedPythonWorkspace, Failure>,
-) -> Result<RecordedPythonWorkspace, Failure> {
+    observe: impl FnOnce() -> Result<T, Failure>,
+) -> Result<T, Failure> {
     use std::fs::OpenOptions;
     use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
     use windows_sys::Win32::Storage::FileSystem::{

@@ -652,6 +652,39 @@ function prove(originalGit: string) {
     assert.deepEqual(actual, observeSemctx([process.execPath, reference, ...arguments_], code));
     assert.deepEqual(effects(), referenceEffects);
   }
+  if (windowsOrdinaryReads) {
+    {
+      using userRows = new Database(database);
+      userRows.run("INSERT INTO task_frames VALUES (?1, ?2, ?3, ?4)",
+        ["retained-frame", "retained task", "{}", capturedAt]);
+      userRows.run("INSERT INTO context_packs VALUES (?1, ?2, ?3, ?4)",
+        ["retained-pack", "retained-frame", "{}", capturedAt]);
+      assert.deepEqual(userRows.query("PRAGMA journal_mode = DELETE").get(), { journal_mode: "delete" });
+    }
+    const originalDatabase = readFileSync(database);
+    const originalRows = readDatabase();
+    const forged = z.record(z.unknown()).parse(JSON.parse(nativeState.toString()));
+    writeFileSync(state, JSON.stringify({ ...forged, recordedAt: "2000-01-01T00:00:00.000Z" }, null, 2) + "\n");
+    const refused = effects();
+    expectRefusal(nativeRecord, /baseline differs from its clean verification/u);
+    assert.deepEqual(effects(), refused);
+    writeFileSync(state, nativeState);
+    const repeated = run(nativeRecord, 0);
+    const repeatedTime = z.object({ freshnessSeal: z.object({ indexedAt: z.string() }) })
+      .parse(JSON.parse(repeated.stdout)).freshnessSeal.indexedAt;
+    const repeatedState = readFileSync(state);
+    const repeatedRows = readDatabase();
+    assert.notEqual(repeatedTime, capturedAt);
+    assert.deepEqual(repeatedRows.rows, originalRows.rows);
+    assert.deepEqual(readdirSync(workspace).sort(), expectedFiles);
+    writeFileSync(database, originalDatabase);
+    writeFileSync(state, nativeState);
+    const repeatReference = observeSemctx([process.execPath, "--preload", clock, reference, ...record], 0,
+      { ...baseEnvironment, SEMCTX_FIXTURE_CAPTURED_AT: repeatedTime });
+    assert.deepEqual(repeated, repeatReference);
+    assert.deepEqual(readFileSync(state), repeatedState);
+    assert.deepEqual(readDatabase(), repeatedRows);
+  }
   if (!windows) {
     const assertStandaloneRecord = (indexedAt: string, verdict: "PASS" | "WARN") => {
       for (const format of [[], ["--json"]]) {

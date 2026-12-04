@@ -29,6 +29,13 @@ mod python;
 #[cfg(all(test, unix, feature = "python-workspace-unflagged-preview"))]
 pub(crate) use python::record_profiled_workspace;
 
+#[cfg(all(
+    windows,
+    target_arch = "x86_64",
+    feature = "windows-python-workspace-unflagged-preview"
+))]
+pub(crate) use python::replace_clean_windows_python_workspace_record;
+
 #[cfg(all(unix, feature = "python-index-workspace-first-probe"))]
 pub(crate) use python::{replace_current_workspace_record, verify_partial_scope};
 #[path = "verify_clean/range.rs"]
