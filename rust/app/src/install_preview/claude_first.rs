@@ -92,7 +92,7 @@ pub(super) fn run(
     if json_output {
         println!("{report:#}");
     } else {
-        render_text(&report);
+        super::render_text(&report);
     }
     Some(i32::from(report["ok"] != true))
 }
@@ -278,44 +278,4 @@ fn step((action, command): (&str, &[&str]), status: &str) -> Value {
         .chain(command.iter().copied())
         .collect::<Vec<_>>();
     json!({ "action": action, "status": status, "command": command })
-}
-
-pub(super) fn render_text(report: &Value) {
-    let claude = &report["hosts"]["claude"];
-    let status = claude["status"].as_str().unwrap_or_default();
-    let mark = if matches!(status, "planned" | "installed") {
-        "ok"
-    } else {
-        "!!"
-    };
-    let version = report["version"].as_str().unwrap_or_default();
-    let root = report["workspace"]["root"].as_str().unwrap_or_default();
-    println!("\nsemctx install  ·  v{version}");
-    println!("  -- Codex    not-requested");
-    println!("  {mark} Claude   {status}");
-    if let Some(error) = claude["error"].as_str() {
-        println!("             {error}");
-    }
-    for step in claude["steps"].as_array().into_iter().flatten() {
-        let mark = match step["status"].as_str() {
-            Some("failed") => "!!",
-            Some("planned") => "··",
-            _ => "ok",
-        };
-        println!(
-            "      {mark} {}",
-            step["action"].as_str().unwrap_or_default()
-        );
-    }
-    println!("  ok Project  skipped {root}\n");
-    if report["ok"] != true {
-        eprintln!("ERROR installation is incomplete (see the recovery step below)");
-    } else if report["dryRun"] == true {
-        println!("OK installation plan is ready");
-    } else {
-        println!("OK Semctx is ready");
-    }
-    for next in report["next"].as_array().into_iter().flatten() {
-        println!("Next: {}", next.as_str().unwrap_or_default());
-    }
 }

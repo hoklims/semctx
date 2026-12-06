@@ -63,19 +63,8 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     let dry_run = parsed.flag_bool("dry-run");
     let skip_setup = parsed.flag_bool("skip-setup");
     let json_output = parsed.flag_bool("json");
-    let claude_text = !json_output
-        && cfg!(all(
-            any(
-                target_os = "macos",
-                all(target_os = "linux", target_arch = "aarch64")
-            ),
-            feature = "claude-first-install-proof"
-        ))
-        && skip_setup
-        && parsed.flag_string("host") == Some("claude")
-        && !std::io::IsTerminal::is_terminal(&std::io::stdout());
     if parsed.positionals() != ["install"]
-        || (!json_output && !claude_text)
+        || (!json_output && (cfg!(windows) || std::io::IsTerminal::is_terminal(&std::io::stdout())))
         || (cfg!(windows) && !skip_setup)
         || !parsed.duplicate_flags().is_empty()
         || parsed
@@ -90,11 +79,11 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     let version = package["version"].as_str()?;
     let selection = match parsed.flag_string("host") {
         None if parsed.flags().iter().any(|(name, _)| *name == "host") => {
-            return Some(write_report(invalid_host(version, None)));
+            return json_output.then(|| write_report(invalid_host(version, None)));
         }
         None => "auto",
         Some(host @ ("auto" | "all" | "codex" | "claude")) => host,
-        Some(host) => return Some(write_report(invalid_host(version, Some(host)))),
+        Some(host) => return json_output.then(|| write_report(invalid_host(version, Some(host)))),
     };
     let supplied_root = match parsed.flag_string("root") {
         Some(root) => Some(Path::new(root)),
@@ -127,7 +116,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
             any(target_os = "macos", target_os = "linux"),
             feature = "codex-first-install-proof"
         ))]
-        if selection == "codex" && skip_setup && !absent_on_path(&paths, "codex")? {
+        if json_output && selection == "codex" && skip_setup && !absent_on_path(&paths, "codex")? {
             return codex_first_cli::run(&root, &paths, workspace, version, dry_run);
         }
         #[cfg(all(
@@ -147,12 +136,9 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
         workspace
     };
     let report = missing_hosts(workspace, version, selection, dry_run, requested);
-    #[cfg(all(
-        any(target_os = "macos", all(target_os = "linux", target_arch = "aarch64")),
-        feature = "claude-first-install-proof"
-    ))]
-    if claude_text {
-        claude_first::render_text(&report);
+    #[cfg(unix)]
+    if !json_output {
+        render_text(&report);
         return Some(1);
     }
     let serialized = serde_json::to_string_pretty(&report).ok()?;
@@ -160,6 +146,63 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     inputs.require_current()?;
     println!("{serialized}");
     Some(1)
+}
+
+#[cfg(unix)]
+fn render_text(report: &Value) {
+    let version = report["version"].as_str().unwrap_or_default();
+    println!("\nsemctx install  ·  v{version}");
+    for (host, label) in [("codex", "Codex"), ("claude", "Claude")] {
+        let host = &report["hosts"][host];
+        let status = host["status"].as_str().unwrap_or_default();
+        let mark = match status {
+            "installed" | "updated" | "migrated" | "planned" => "ok",
+            status if status.starts_with("not-") => "--",
+            _ => "!!",
+        };
+        let version = host["version"]
+            .as_str()
+            .filter(|value| !value.is_empty())
+            .map_or_else(String::new, |value| format!(" ({value})"));
+        println!("  {mark} {label:<8} {status}{version}");
+        if let Some(error) = host["error"].as_str() {
+            println!("             {error}");
+        }
+        for step in host["steps"].as_array().into_iter().flatten() {
+            let mark = match step["status"].as_str() {
+                Some("failed") => "!!",
+                Some("planned" | "deferred") => "··",
+                _ => "ok",
+            };
+            println!(
+                "      {mark} {}",
+                step["action"].as_str().unwrap_or_default()
+            );
+        }
+    }
+    let workspace = &report["workspace"];
+    let mark = if workspace["status"] == "failed" {
+        "!!"
+    } else {
+        "ok"
+    };
+    let status = workspace["status"].as_str().unwrap_or_default();
+    let root = workspace["root"].as_str().unwrap_or_default();
+    println!("  {mark} Project  {status} {root}");
+    if let Some(error) = workspace["error"].as_str() {
+        println!("             {error}");
+    }
+    println!();
+    if report["ok"] != true {
+        eprintln!("ERROR installation is incomplete (see the recovery step below)");
+    } else if report["dryRun"] == true {
+        println!("OK installation plan is ready");
+    } else {
+        println!("OK Semctx is ready");
+    }
+    for next in report["next"].as_array().into_iter().flatten() {
+        println!("Next: {}", next.as_str().unwrap_or_default());
+    }
 }
 
 fn missing_hosts(

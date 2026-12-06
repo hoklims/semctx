@@ -152,6 +152,22 @@ try {
     assert.deepEqual(observe([candidate, ...args], cwd, path), original, label);
     assert.deepEqual(snapshot(scratch), snapshots, label);
   }
+  for (const [label, cwd, path, extra] of [
+    ["stock-text", repository, gitOnly, []],
+    ["text-all", repository, gitOnly, ["--host=all"]],
+    ["text-dry-run", repository, gitOnly, ["--dry-run"]],
+    ["text-skip-setup", repository, gitOnly, ["--skip-setup"]],
+    ["text-nonrepository", nonRepository, emptyPath, []],
+    ["text-conflict-before-host-read", conflicted, presentPath, ["--host=all"]],
+  ] as const) {
+    const args = [title, ...extra];
+    const original = observe([...reference, ...args], cwd, path);
+    assert.equal(original.code, 1, label);
+    assert.equal(original.stderr, "ERROR installation is incomplete (see the recovery step below)\n", label);
+    assert.deepEqual(snapshot(scratch), snapshots, label);
+    assert.deepEqual(observe([candidate, ...args], cwd, path), original, label);
+    assert.deepEqual(snapshot(scratch), snapshots, label);
+  }
   const ordinaryPresent = observe([...reference, ...request, "--skip-setup"], repository, presentPath);
   assert(ordinaryPresent.code === 0 || ordinaryPresent.code === 1);
   z.object({ hosts: z.object({ codex: z.object({
@@ -164,6 +180,8 @@ try {
     ["present-host", presentPath, [...request, "--skip-setup"]],
     ["arbitrary PATH alias", alias, request],
     ["real-install-with-setup-present-host", presentPath, setupRequest],
+    ["text-with-present-host", presentPath, [title]],
+    ["text-invalid-host", gitOnly, [title, "--host=omp"]],
     ["real-install-present-host", presentPath, realRequest],
   ] as const) {
     const refusal = observe([candidate, ...args], repository, path);
