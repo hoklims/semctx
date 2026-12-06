@@ -8,8 +8,8 @@ use semctx_git_observation::{git_object_output, read_local_git_blob};
 use semctx_index_snapshot::read_immutable_checkpointed_index;
 use semctx_index_write::{FirstIndexWorkspace, read_checkpointed_generation};
 use semctx_verification_state_native::{
-    capture_baseline, capture_staged_git_observation, reconstruct_checked_out_clean_git_state,
-    verification_state_bytes,
+    capture_baseline, capture_mixed_git_observation, capture_staged_git_observation,
+    reconstruct_checked_out_clean_git_state, verification_state_bytes,
 };
 use serde_json::{Value, json};
 use std::{error::Error, ffi::OsStr, os::fd::AsFd, path::Path};
@@ -89,26 +89,29 @@ fn observe(
     let config_file = RetainedInput::open(anchor.current_workspace()?, OsStr::new(CONFIG))?;
     let config = projected_config(root, &config_file.bytes)?;
     let prior = capture_baseline(root)?;
-    let (git, patch) = capture_staged_git_observation(root)?;
-    if git["headTreeHash"] == git["indexStateHash"] {
+    let git = capture_staged_sql_diff(root)?;
+    if git.state["headTreeHash"] == git.state["indexStateHash"] {
         return Err("expected one staged SQL edit".into());
     }
-    let head = git["headCommit"]
+    let head = git.state["headCommit"]
         .as_str()
         .ok_or("missing staged SQL head")?
         .to_owned();
     let (path, capture) = select_head_sql(root, &head, config.clone())?;
-    if semctx_verify_diff::legacy_changed_files(&patch)? != [path.as_str()]
-        || semctx_verify_diff::legacy_modified_hunks(&patch)?
+    if semctx_verify_diff::legacy_changed_files(&git.staged_patch)? != [path.as_str()]
+        || semctx_verify_diff::legacy_modified_hunks(&git.staged_patch)?
             .get(path.as_str())
             .is_none_or(|hunks| hunks.len() != 1)
-        || capture_index_patch(root, &head)? != patch
+        || git.unstaged_path.as_ref().is_some_and(|unstaged| {
+            unstaged != &path
+                || !matches!(semctx_verify_diff::legacy_changed_files(&git.working_patch), Ok(files) if files == [path.as_str()])
+        })
     {
         return Err("expected a single authenticated staged SQL hunk".into());
     }
     let historical = reconstruct_checked_out_clean_git_state(root)?;
-    if historical["headCommit"] != git["headCommit"]
-        || historical["headTreeHash"] != git["headTreeHash"]
+    if historical["headCommit"] != git.state["headCommit"]
+        || historical["headTreeHash"] != git.state["headTreeHash"]
     {
         return Err("historical SQL HEAD differs from staged observation".into());
     }
@@ -138,8 +141,12 @@ fn observe(
 
         let co_changes =
             crate::index_record::worktree_co_changes(root, std::slice::from_ref(&path), &head)?;
-        let mut verification =
-            semctx_verify_diff::compute_legacy_diff(&patch, &rows, &config, &co_changes)?;
+        let mut verification = semctx_verify_diff::compute_legacy_diff(
+            &git.staged_patch,
+            &rows,
+            &config,
+            &co_changes,
+        )?;
         let unknowns = verification.report["unknowns"]
             .as_array_mut()
             .ok_or("missing staged SQL verification unknowns")?;
@@ -149,10 +156,7 @@ fn observe(
         }
 
         before_final_observation()?;
-        let (current_git, current_patch) = capture_staged_git_observation(root)?;
-        if current_git != git
-            || current_patch != patch
-            || capture_index_patch(root, &head)? != patch
+        if capture_staged_sql_diff(root)? != git
             || select_head_sql(root, &head, config.clone())? != (path, capture)
         {
             return Err("staged SQL evidence changed during capture".into());
@@ -268,6 +272,59 @@ fn ordinary_sql_name(path: &str) -> bool {
     })
 }
 
+#[derive(PartialEq, Eq)]
+struct StagedSqlDiff {
+    state: Value,
+    staged_patch: Vec<u8>,
+    working_patch: Vec<u8>,
+    unstaged_path: Option<String>,
+}
+
+fn capture_staged_sql_diff(root: &Path) -> Result<StagedSqlDiff, Box<dyn Error>> {
+    let unstaged = git(
+        root,
+        &[
+            "diff",
+            "--numstat",
+            "-z",
+            "--relative",
+            "--no-renames",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--",
+            ".",
+        ],
+    )?;
+    let (state, working_patch) = if unstaged.is_empty() {
+        capture_staged_git_observation(root)?
+    } else {
+        capture_mixed_git_observation(root)?
+    };
+    let unstaged_path = if unstaged.is_empty() {
+        None
+    } else {
+        let path = std::str::from_utf8(&unstaged)?
+            .strip_suffix('\0')
+            .and_then(|entry| entry.splitn(3, '\t').nth(2))
+            .filter(|path| ordinary_sql_name(path))
+            .ok_or("expected one unstaged ordinary SQL path")?;
+        Some(path.to_owned())
+    };
+    let head = state["headCommit"]
+        .as_str()
+        .ok_or("missing staged SQL head")?;
+    let staged_patch = capture_index_patch(root, head)?;
+    if unstaged_path.is_none() && staged_patch != working_patch {
+        return Err("working patch differs from staged-only SQL input".into());
+    }
+    Ok(StagedSqlDiff {
+        state,
+        staged_patch,
+        working_patch,
+        unstaged_path,
+    })
+}
+
 fn capture_index_patch(root: &Path, head: &str) -> Result<Vec<u8>, Box<dyn Error>> {
     git(
         root,
@@ -286,7 +343,17 @@ fn capture_index_patch(root: &Path, head: &str) -> Result<Vec<u8>, Box<dyn Error
 }
 
 fn git(root: &Path, args: &[&str]) -> Result<Vec<u8>, Box<dyn Error>> {
-    let output = git_object_output(root, args, 1024 * 1024)?;
+    let args: Vec<_> = [
+        "--no-optional-locks",
+        "-c",
+        "core.fsmonitor=false",
+        "-c",
+        "diff.autoRefreshIndex=false",
+    ]
+    .into_iter()
+    .chain(args.iter().copied())
+    .collect();
+    let output = git_object_output(root, &args, 1024 * 1024)?;
     if !output.status.success() || !output.stderr.is_empty() {
         return Err("unsupported bounded staged SQL Git observation".into());
     }
@@ -384,9 +451,23 @@ fn authenticates_staged_sql_head_and_refuses_late_input_drift() -> Result<(), Bo
     });
     assert!(restaged.is_err_and(|e| e.to_string().contains("evidence changed")));
     assert_eq!(fs::read_to_string(&source)?, LATE_SQL);
-    fs::write(&source, STAGED_SQL)?;
+    fs::write(&source, HEAD_SQL)?;
     assert!(observe(&anchor, &version, || Ok(())).is_err());
+    fs::write(&source, STAGED_SQL)?;
     command(&["add", "--", "schema.sql"])?;
+    command(&["config", "diff.autoRefreshIndex", "true"])?;
+    fs::write(&source, LATE_SQL)?;
+    fs::File::open(root.join(".gitignore"))?
+        .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(12_345))?;
+    let mixed_index = read_git_index(&root)?;
+    let mixed = observe(&anchor, &version, || Ok(()))?;
+    assert_eq!(mixed.report, observed.report);
+    assert_eq!(mixed.impacted_nodes, observed.impacted_nodes);
+    assert!(mixed_index.matches(read_git_index(&root)?)?);
+    let late_worktree = observe(&anchor, &version, || fs::write(&source, HEAD_SQL));
+    assert!(late_worktree.is_err());
+    assert!(mixed_index.matches(read_git_index(&root)?)?);
+    fs::write(&source, STAGED_SQL)?;
 
     let forged = v3
         .windows(4)
