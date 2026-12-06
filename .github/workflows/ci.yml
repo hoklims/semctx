@@ -2090,8 +2090,19 @@ jobs:
           retention-days: 1
 
   native-v8-musl-arm64-diagnostic:
-    if: github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'native-v8-musl-diagnostic') && !(contains(github.event.pull_request.labels.*.name, 'native-product-preview-smoke') && contains(github.event.pull_request.labels.*.name, 'native-product-v8-gnu-arm64'))
-    runs-on: ubuntu-24.04-arm
+    if: >-
+      github.event_name == 'pull_request' &&
+      ((contains(github.event.pull_request.labels.*.name, 'native-v8-musl-diagnostic') && !(contains(github.event.pull_request.labels.*.name, 'native-product-preview-smoke') && contains(github.event.pull_request.labels.*.name, 'native-product-v8-gnu-arm64'))) ||
+      contains(github.event.pull_request.labels.*.name, 'native-v8-musl-x64-diagnostic'))
+    name: native-v8-musl-${{ matrix.arch }}-diagnostic
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: >-
+          ${{ fromJSON(contains(github.event.pull_request.labels.*.name, 'native-v8-musl-x64-diagnostic') &&
+          ((contains(github.event.pull_request.labels.*.name, 'native-v8-musl-diagnostic') && !(contains(github.event.pull_request.labels.*.name, 'native-product-preview-smoke') && contains(github.event.pull_request.labels.*.name, 'native-product-v8-gnu-arm64'))) && '["arm64","x64"]' || '["x64"]') ||
+          '["arm64"]') }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -2099,11 +2110,11 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
-        if: contains(github.event.pull_request.labels.*.name, 'native-v8-musl-overlay')
+        if: matrix.arch == 'x64' || contains(github.event.pull_request.labels.*.name, 'native-v8-musl-overlay')
         with:
           bun-version: 1.4.3
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
-        if: contains(github.event.pull_request.labels.*.name, 'native-v8-musl-overlay')
+        if: matrix.arch == 'arm64' && contains(github.event.pull_request.labels.*.name, 'native-v8-musl-overlay')
         with:
           node-version: "22.12.0"
           architecture: arm64
@@ -2111,25 +2122,27 @@ jobs:
       - name: Observe the isolated musl V8 worker
         shell: bash
         env:
-          SEMCTX_MUSL_TS_OVERLAY: ${{ contains(github.event.pull_request.labels.*.name, 'native-v8-musl-overlay') && '1' || '0' }}
-          SEMCTX_MUSL_TS_DIRECT_SHADOW: ${{ contains(github.event.pull_request.labels.*.name, 'native-v8-musl-overlay') && '1' || '0' }}
-          SEMCTX_MUSL_TS_RECORD_SHADOW: ${{ contains(github.event.pull_request.labels.*.name, 'native-v8-musl-overlay') && '1' || '0' }}
-          SEMCTX_MUSL_TS_RECORD_CLI: ${{ contains(github.event.pull_request.labels.*.name, 'native-v8-musl-overlay') && '1' || '0' }}
-          SEMCTX_MUSL_TS_RECORD_NPM: ${{ contains(github.event.pull_request.labels.*.name, 'native-v8-musl-overlay') && '1' || '0' }}
-          SEMCTX_MUSL_TS_CLOSED_CLAIMLESS_RECORD: ${{ contains(github.event.pull_request.labels.*.name, 'native-v8-musl-overlay') && '1' || '0' }}
-          SEMCTX_MUSL_TS_CLOSED_DIRECT_TYPES_RECORD: ${{ contains(github.event.pull_request.labels.*.name, 'native-v8-musl-overlay') && '1' || '0' }}
+          SEMCTX_MUSL_DIAGNOSTIC_ARCH: ${{ matrix.arch }}
+          SEMCTX_MUSL_TS_X64_DIAGNOSTIC: ${{ matrix.arch == 'x64' && '1' || '0' }}
+          SEMCTX_MUSL_TS_OVERLAY: ${{ (matrix.arch == 'x64' || contains(github.event.pull_request.labels.*.name, 'native-v8-musl-overlay')) && '1' || '0' }}
+          SEMCTX_MUSL_TS_DIRECT_SHADOW: ${{ matrix.arch == 'arm64' && contains(github.event.pull_request.labels.*.name, 'native-v8-musl-overlay') && '1' || '0' }}
+          SEMCTX_MUSL_TS_RECORD_SHADOW: ${{ matrix.arch == 'arm64' && contains(github.event.pull_request.labels.*.name, 'native-v8-musl-overlay') && '1' || '0' }}
+          SEMCTX_MUSL_TS_RECORD_CLI: ${{ matrix.arch == 'arm64' && contains(github.event.pull_request.labels.*.name, 'native-v8-musl-overlay') && '1' || '0' }}
+          SEMCTX_MUSL_TS_RECORD_NPM: ${{ matrix.arch == 'arm64' && contains(github.event.pull_request.labels.*.name, 'native-v8-musl-overlay') && '1' || '0' }}
+          SEMCTX_MUSL_TS_CLOSED_CLAIMLESS_RECORD: ${{ matrix.arch == 'arm64' && contains(github.event.pull_request.labels.*.name, 'native-v8-musl-overlay') && '1' || '0' }}
+          SEMCTX_MUSL_TS_CLOSED_DIRECT_TYPES_RECORD: ${{ matrix.arch == 'arm64' && contains(github.event.pull_request.labels.*.name, 'native-v8-musl-overlay') && '1' || '0' }}
         run: |
           if [[ "$SEMCTX_MUSL_TS_DIRECT_SHADOW" == 1 ]]; then
             export SEMCTX_MUSL_TS_INSTALLED_ZOD_ARCHIVE="$RUNNER_TEMP/semctx-v8-zod-4.6.7.tgz"
             curl --fail --silent --show-error --proto '=https' --max-time 120 --max-filesize 2097152 \
               --output "$SEMCTX_MUSL_TS_INSTALLED_ZOD_ARCHIVE" 'https://registry.npmjs.org/zod/-/zod-4.6.7.tgz'
           fi
-          bash rust/legacy-typescript-preview/tests/native-v8-musl-arm64/observe.sh "$RUNNER_TEMP/semctx-v8-musl-arm64"
+          bash rust/legacy-typescript-preview/tests/native-v8-musl-arm64/observe.sh "$RUNNER_TEMP/semctx-v8-musl-$SEMCTX_MUSL_DIAGNOSTIC_ARCH"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: ${{ !cancelled() }}
         with:
-          name: native-v8-musl-arm64-diagnostic-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/semctx-v8-musl-arm64/evidence/
+          name: native-v8-musl-${{ matrix.arch }}-diagnostic-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/semctx-v8-musl-${{ matrix.arch }}/evidence/
           if-no-files-found: warn
           retention-days: 1
 

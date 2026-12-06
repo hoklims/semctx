@@ -15,6 +15,11 @@ assets="$work/driver/host-assets"
 probe="$work/overlay"
 fixture="$work/ts-extras"
 head=3ad702542b620506aef816470dda55973d222e3d
+case "${SEMCTX_MUSL_PLATFORM:-linux/arm64}" in
+  linux/arm64) platform=linux/arm64; target=aarch64-unknown-linux-musl; node_arch=arm64; elf_machine=AArch64 ;;
+  linux/amd64) platform=linux/amd64; target=x86_64-unknown-linux-musl; node_arch=x64; elf_machine='Advanced Micro Devices X86-64' ;;
+  *) exit 1 ;;
+esac
 closed_claimless="${SEMCTX_MUSL_TS_CLOSED_CLAIMLESS_RECORD:-0}"
 if [[ "$closed_claimless" == 1 ]]; then
   [[ "${SEMCTX_MUSL_TS_DIRECT_SHADOW:-0}" == 1 && "${SEMCTX_MUSL_TS_RECORD_CLI:-0}" == 1 ]]
@@ -58,7 +63,7 @@ if [[ -n "$installed_zod_archive" ]]; then
 fi
 compiler="$(bun -e 'console.log(Bun.resolveSync("typescript", process.argv.at(-1)))' "$checkout/packages/ts-analyzer/src")"
 cp -- "$producer/producer-inputs" "$work/driver/producer-inputs"
-python3 "$source_dir/prepare-posix-overlay.py" "$producer/tests/native-v8-windows" "$probe"
+python3 "$source_dir/prepare-posix-overlay.py" "$producer/tests/native-v8-windows" "$probe" "$node_arch"
 python3 "$probe/prepare-host-assets.py" "$producer" "$assets"
 python3 "$probe/overlay.py" --acquire
 git -c maintenance.auto=false init -q --template= "$fixture"
@@ -69,11 +74,11 @@ mkdir -p -- "$fixture/.git/info" "$fixture/.semctx"
 cp -- "$checkout/packages/core/src/config-defaults-v1.json" "$fixture/.semctx/config.json"
 printf '\n.semctx/\n' >> "$fixture/.git/info/exclude"
 
-docker run --rm --pull=never --platform linux/arm64 --network=none --read-only --tmpfs /tmp \
+docker run --rm --pull=never --platform "$platform" --network=none --read-only --tmpfs /tmp \
   --mount "type=bind,src=$work,dst=/work" --workdir /work/driver -e CARGO_HOME=/work/cache \
-  -e "RUSTY_V8_ARCHIVE=/work/$archive_name" -e "RUSTY_V8_SRC_BINDING_PATH=/work/$bindings_name" \
+  -e "SEMCTX_MUSL_TARGET=$target" -e "RUSTY_V8_ARCHIVE=/work/$archive_name" -e "RUSTY_V8_SRC_BINDING_PATH=/work/$bindings_name" \
   -e 'RUSTFLAGS=-C target-feature=+crt-static' "$builder" sh -ec '
-  target=aarch64-unknown-linux-musl
+  target="$SEMCTX_MUSL_TARGET"
   compiler_runtime=$(realpath "$(cc -print-libgcc-file-name)")
   rust_libdir=$(rustc --print target-libdir --target "$target")
   {
@@ -147,12 +152,19 @@ mv -- "$work/package-stage" "$work/private-worker-package"
 binary="$work/private-worker-package/libexec/v8-overlay"
 printf '%s  %s\n' "$binary_sha" "$binary" | sha256sum --check
 readelf -h -l -d -V "$binary" > "$overlay_evidence/elf.txt"
-grep -Eq 'Machine:[[:space:]]+AArch64' "$overlay_evidence/elf.txt"
+grep -Eq "Machine:[[:space:]]+${elf_machine}$" "$overlay_evidence/elf.txt"
 if grep -Eq '(^[[:space:]]+INTERP|\(NEEDED\)|GLIBC_)' "$overlay_evidence/elf.txt"; then
   echo 'Unexpected dynamic loader dependency' >&2
   exit 1
 fi
 sha256sum "$binary" "$frozen/"* "$assets/"* "$probe/inventory.json" > "$overlay_evidence/inputs.sha256"
+if [[ "$platform" == linux/amd64 ]]; then
+  test "$worker_size" -le 67108864
+  SEMCTX_MUSL_TS_PUBLICATION_DTO=1 SEMCTX_MUSL_TS_HELD_CAPTURE=0 SEMCTX_MUSL_TS_PHYSICAL_CAPTURE=0 \
+    python3 -B "$source_dir/run-overlay.py" \
+    "$checkout" "$frozen" "$fixture" "$compiler" "$probe" "$binary" "$overlay_evidence" "$old_userspace" "$binary_sha"
+  exit 0
+fi
 SEMCTX_MUSL_TS_PUBLICATION_DTO=0 python3 "$source_dir/run-overlay.py" \
   "$checkout" "$frozen" "$fixture" "$compiler" "$probe" "$binary" "$overlay_evidence" "$old_userspace" "$binary_sha"
 publication_evidence="$evidence/publication-dto"

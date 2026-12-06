@@ -205,6 +205,8 @@ assert pins['typescript.js'] == '3ae902c92cc44dace175c0e69e13a4b0899f6983c6121d7
 assert pins['sdk.json'] == '93ed51ef63177ec3469656890b6d8788280dd5022473db4a86c53d95e3d21fdc'
 before = repository_snapshot()
 
+platform = os.environ.get('SEMCTX_MUSL_PLATFORM', 'linux/arm64')
+platform_name = {'linux/arm64': 'Linux ARM64 musl', 'linux/amd64': 'Linux x64 musl'}[platform]
 publication = os.environ.get('SEMCTX_MUSL_TS_PUBLICATION_DTO') == '1'
 held_proof = os.environ.get('SEMCTX_MUSL_TS_HELD_CAPTURE') == '1'
 physical_proof = held_proof and os.environ.get('SEMCTX_MUSL_TS_PHYSICAL_CAPTURE') == '1'
@@ -265,7 +267,7 @@ def observe(name, overlay_input, expected, retain=True, probe_wasm=False, member
     assert len(request) <= 17 * 1024 * 1024
     assert stat.S_ISREG(member.lstat().st_mode)
     container = 'semctx-v158-replay-' + uuid.uuid4().hex
-    argv = ['docker', 'run', '--name', container, '--rm', '--pull=never', '-i', '--platform=linux/arm64',
+    argv = ['docker', 'run', '--name', container, '--rm', '--pull=never', '-i', f'--platform={platform}',
             '--network=none', '--read-only', '--memory=1536m', '--memory-swap=1536m',
             '--mount', f'type=bind,src={member},dst=/v8-overlay,readonly',
             '--mount', f'type=bind,src={frozen},dst=/frozen,readonly', image,
@@ -402,7 +404,7 @@ if publication and not physical_proof:
     candidate, claim_verdict = publication_observation(native, reference)
     require_publication_claims(candidate)
     assert repository_snapshot(physical=physical_proof) == before
-receipt = {'platform': 'Linux ARM64 musl', 'engine': native_trace['engine'], 'compiler': '5.9.3',
+receipt = {'platform': platform_name, 'engine': native_trace['engine'], 'compiler': '5.9.3',
            'fixtureHead': fixture_head, 'readPaths': len(expected_reads), 'stdoutSha256': digest(native.stdout),
            'wasmGlobalAbsent': native_trace['wasmGlobalAbsent'],
            'analyzerSha256': pins['analyzer.js'], 'overlaySha256': overlay_pin,
