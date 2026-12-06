@@ -67,3 +67,8 @@ for profile in zod sort hello; do
   python3 -B "$source_dir/dependency-free-overlay.py" "$checkout" "$frozen" "$binary" "$target_dir" "$fixture" "$case_evidence" \
     "$target_dir/debug/examples/macos-retained-v8-launcher" "$binary_sha" "$profile"
 done
+dependency_archive="$work/zod-4.6.7.tgz"
+"${download[@]}" --max-filesize 2097152 --output "$dependency_archive" \
+  https://registry.npmjs.org/zod/-/zod-4.6.7.tgz
+python3 -B "$source_dir/zod-dependency-diagnostic.py" "$checkout" "$work/zod-validation-error" "$frozen" \
+  "$binary" "$target_dir/debug/examples/macos-retained-v8-launcher" "$evidence" "$dependency_archive" "$binary_sha"

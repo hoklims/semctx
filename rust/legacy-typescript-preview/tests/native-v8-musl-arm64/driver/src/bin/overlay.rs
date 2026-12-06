@@ -23,7 +23,13 @@ struct Retained {
     request_sha256: String,
 }
 
-fn read_fixture(sdk: &Value) -> Result<(String, Retained), Box<dyn std::error::Error>> {
+const ZOD_DIAGNOSTIC_LEDGER: &str =
+    "2199e32d18905dace65ccf9ce3b951cd3bd708be187592b76f2de1c9e9c4ba91";
+
+fn read_fixture(
+    sdk: &Value,
+    zod_diagnostic: bool,
+) -> Result<(String, Retained), Box<dyn std::error::Error>> {
     let mut input = Vec::new();
     io::stdin()
         .lock()
@@ -65,7 +71,24 @@ fn read_fixture(sdk: &Value) -> Result<(String, Retained), Box<dyn std::error::E
     let contents: BTreeMap<String, String> = serde_json::from_value(overlay["contents"].take())?;
     let dependency_free =
         ledger_digest == "08f63901379a060ac37780e468dedcedeafef491f59d18f713fab40dc950ca82";
-    if dependency_free {
+    if zod_diagnostic {
+        let directories = metadata["directories"]
+            .as_array()
+            .ok_or("missing Zod diagnostic directories")?;
+        if ledger_digest != ZOD_DIAGNOSTIC_LEDGER
+            || inventory.len() != 840
+            || directories.len() != 31
+            || contents.len() != 258
+            || !inventory
+                .keys()
+                .filter(|name| readable_dependency(name))
+                .eq(contents.keys())
+            || capture["retainedDependencyInventory"]
+                != serde_json::json!({"files": inventory.keys().collect::<Vec<_>>(), "dirs": directories})
+        {
+            return Err("unexpected Zod diagnostic inventory".into());
+        }
+    } else if dependency_free {
         if !inventory.is_empty()
             || !contents.is_empty()
             || metadata["directories"] != serde_json::json!([])
@@ -76,13 +99,7 @@ fn read_fixture(sdk: &Value) -> Result<(String, Retained), Box<dyn std::error::E
     } else if contents.len() != 582
         || !inventory
             .keys()
-            .filter(|name| {
-                name.ends_with("/package.json")
-                    || name.ends_with("/tsconfig.json")
-                    || name.ends_with(".d.ts")
-                    || name.ends_with(".d.mts")
-                    || name.ends_with(".d.cts")
-            })
+            .filter(|name| readable_dependency(name))
             .eq(contents.keys())
     {
         return Err("unexpected compiler dependency contents".into());
@@ -105,6 +122,18 @@ fn read_fixture(sdk: &Value) -> Result<(String, Retained), Box<dyn std::error::E
             request_sha256,
         },
     ))
+}
+
+fn readable_dependency(name: &str) -> bool {
+    [
+        "/package.json",
+        "/tsconfig.json",
+        ".d.ts",
+        ".d.mts",
+        ".d.cts",
+    ]
+    .iter()
+    .any(|suffix| name.ends_with(suffix))
 }
 
 fn read_dependency(scope: &mut PinScope, args: FunctionCallbackArguments, mut out: ReturnValue) {
@@ -298,10 +327,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .nth(3)
             .ok_or("missing exact compiler directory")?,
     );
-    let (publication, claims_shadow) = match std::env::args().nth(4).as_deref() {
-        None => (false, false),
-        Some("--publication-dto") => (true, false),
-        Some("--dependency-free-claim-shadow") => (true, true),
+    let (publication, claims_shadow, zod_diagnostic) = match std::env::args().nth(4).as_deref() {
+        None => (false, false, false),
+        Some("--publication-dto") => (true, false, false),
+        Some("--dependency-free-claim-shadow") => (true, true, false),
+        Some("--zod-dependency-diagnostic") => (true, false, true),
         Some(_) => return Err("unsupported observation mode".into()),
     };
     let pinned = |name: &str, want: &str| -> Result<String, Box<dyn std::error::Error>> {
@@ -335,7 +365,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("bun:sqlite","export class Database{constructor(){refuseHost('bun:sqlite');}}"),
         ("node:module","export const builtinModules=Object.freeze(JSON.parse(hostBuiltinModules)); export const isBuiltin=()=>refuseHost('node:module.isBuiltin');"),
     ];
-    let (capture, retained) = read_fixture(&sdk)?;
+    let (capture, retained) = read_fixture(&sdk, zod_diagnostic)?;
     let claim_proof = if claims_shadow {
         if !retained.dependency_free {
             return Err("claim shadow requires the empty dependency ledger".into());
@@ -466,6 +496,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "partition": claims,
         });
     }
+    let output = if zod_diagnostic {
+        for path in [
+            "node_modules/zod/package.json",
+            "node_modules/zod/v3/ZodError.d.cts",
+        ] {
+            if !retained.reads.contains(path) {
+                return Err(format!("missing Zod diagnostic read {path}").into());
+            }
+        }
+        let observation: Value = serde_json::from_str(&output)?;
+        serde_json::json!({"zodDependencyDiagnostic": observation}).to_string()
+    } else {
+        output
+    };
     eprintln!("{trace}");
     println!("{output}");
     Ok(())
