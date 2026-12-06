@@ -705,6 +705,16 @@ jobs:
           cargo test --locked --manifest-path rust/app/Cargo.toml --bin semctx --features native-only,handoff-explain-preview,reconcile-diff-preview,resume-v2-preview,unix-mcp-target-propose-proof,unix-change-update-proof,sql-v2-ordinary-record-preview verify_clean::sql_v2::tests::local_inputs_are_checked_after_final_git_before_readback
           bun scripts/check-installed-mcp-parity.ts "$GITHUB_WORKSPACE/rust/app/target/debug/semctx" --handoff-explain
           bun scripts/check-installed-mcp-parity.ts "$GITHUB_WORKSPACE/rust/app/target/debug/semctx" --reconcile-diff
+          witness=packages/mcp-server/test/control-bind-scope-witness.ts
+          bind_scope_fixture=$(mktemp -d)
+          for scenario in success unknown-coordinate reserved git-refs; do
+            expected=$(SEMCTX_CONTROL_BIND_SCOPE_FIXTURE="$bind_scope_fixture/repository" bun "$witness" legacy "$scenario" cli)
+            actual=$(SEMCTX_CONTROL_BIND_SCOPE_FIXTURE="$bind_scope_fixture/repository" \
+              SEMCTX_CONTROL_BIND_SCOPE_NATIVE="$GITHUB_WORKSPACE/rust/app/target/debug/semctx" \
+              bun "$witness" legacy "$scenario" cli)
+            test "$expected" = "$actual"
+          done
+          rmdir "$bind_scope_fixture"
           bun scripts/check-installed-mcp-parity.ts "$GITHUB_WORKSPACE/rust/app/target/debug/semctx" --resume-v2
       - name: Compare native MCP target proposals and publication cancellation
         if: runner.os == 'Linux'

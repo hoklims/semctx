@@ -1,7 +1,7 @@
 import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { indexRepository } from "@semantic-context/app-services";
 import type { TaskFrame } from "@semantic-context/core";
@@ -56,65 +56,97 @@ try {
     ".semctx/semantic/changes/change.rust-reconcile.sem"];
   const snapshot = () => paths.map((path) => readFileSync(join(root, path)).toString("base64"));
   const before = snapshot();
-  const environment = Object.fromEntries(Object.entries(process.env).filter(
-    (entry): entry is [string, string] => entry[1] !== undefined,
-  ));
-  delete environment.SEMCTX_ROOT;
-  const pinScenario = ["malformed-discoveries-then-valid", "reserved-provenance-then-valid",
-    "invalid-advisory-then-valid", "malformed-edit-then-valid"].includes(scenario ?? "");
-  const client = new Client({ name: "scope-fixture", version: "0.1.0" },
-    { versionNegotiation: { mode, probe: { timeoutMs: 10_000 } } });
-  const name = surface === "plan" ? "semctx_control_plan_change"
-    : surface === "frame" ? "semctx_control_frame_task" : "semctx_control_bind_scope";
-  try {
-    await client.connect(new StdioClientTransport({
-      command: binary ?? process.execPath,
-      args: binary === undefined ? [join(import.meta.dir, "../src/index.ts")] : ["--semctx-mcp-native-preview"],
-      cwd: root, stderr: "pipe", env: pinScenario ? environment : { ...environment, SEMCTX_ROOT: root },
+  if (surface === "cli") {
+    const path = scenario === "unknown-coordinate" ? "src/missing.sql" : "src/value.sql";
+    const input = join(scratch, "bindings.json");
+    writeFileSync(input, JSON.stringify({
+      ...(scenario === "reserved" ? { changeId: "change.injected" } : {}),
+      explicitDiscoveries: [{ coordinateId: `repo:mig:${path}`, repositoryPath: path,
+        evidenceId: "discovery:rust-value", evidenceProvenance: "test", scope: { kind: "file", path } }],
     }));
-    if (scenario === "catalogue") {
-      console.log(JSON.stringify((await client.listTools()).tools.filter((tool: { name: string }) => tool.name === name)));
-    } else {
-      const path = scenario === "unknown-coordinate" ? "src/missing.sql" : "src/value.sql";
-      const command = {
-        ...(surface === "plan" ? {
-          rollbackDescription: "Restore the committed account definition",
-          repositoryEditExpectations: scenario === "missing-required-edit" ? [] : [{
-            schemaVersion: 1, editId: "edit.account", kind: "modify", path: "src/value.sql",
-            coordinateIds: ["repo:mig:src/value.sql"], expectedLiftedExpectationIds: [],
-            acceptanceEvidenceIds: [], required: scenario !== "optional-edit-only",
-          }],
-        } : {}),
-        ...(scenario === "empty-advisory" ? { taskFrameAdvisory: {} } : {}),
-        ...(scenario === "invalid-advisory" ? { taskFrameAdvisory: { altitudeCandidate: 7 } } : {}),
-        schemaVersion: 1, taskFrameId: "task.rust-reconcile", changeId: "change.rust-reconcile",
-        explicitDiscoveries: [{ coordinateId: `repo:mig:${path}`, repositoryPath: path,
-          evidenceId: scenario === "padded-evidence-id" ? "  discovery:rust-value  " : "discovery:rust-value", evidenceProvenance: scenario === "authored-link-provenance" ? "plane_b_source" : "test", scope: { kind: "file", path } }],
-      };
-      if (pinScenario) {
-        const first = join(scratch, "first");
-        mkdirSync(first);
-        const malformed = scenario === "malformed-edit-then-valid"
-          ? { repositoryEditExpectations: [{ ...command.repositoryEditExpectations?.[0],
-            oldRange: { start: -1, lines: 1 } }] }
-          : scenario === "invalid-advisory-then-valid"
-            ? { taskFrameAdvisory: { altitudeCandidate: 7 } }
-          : { explicitDiscoveries: scenario === "malformed-discoveries-then-valid"
-            ? {} : [{ ...command.explicitDiscoveries[0], evidenceProvenance: "plane_b_source" }] };
-        const invalid = await client.callTool({ name,
-          arguments: { repositoryRoot: first, command: { ...command, ...malformed } },
-        });
-        assert.equal(invalid.isError, true);
-        assert.equal(invalid.content[0]?.type, "text");
-        assert.match(JSON.stringify(invalid), /INVALID_ARGUMENTS/);
-        console.log(JSON.stringify(invalid));
-      }
-      const result = await client.callTool({ name, arguments: { repositoryRoot: root, command } });
-      if (pinScenario) assert.equal(result.isError, undefined);
-      console.log(JSON.stringify(result));
+    const bytes = readFileSync(input);
+    const front = binary === undefined
+      ? [process.execPath, join(import.meta.dir, "../../../apps/cli/src/index.ts")] : [binary];
+    const env = { ...process.env, NO_COLOR: "1" };
+    if (binary !== undefined) {
+      const git = Bun.which("git");
+      assert.ok(git);
+      const bin = join(scratch, "bin");
+      mkdirSync(bin);
+      symlinkSync(realpathSync.native(git), join(bin, "git"));
+      assert.equal(Bun.which("bun", { PATH: bin }), null);
+      env.PATH = bin;
     }
-  } finally {
-    await client.close();
+    const result = Bun.spawnSync([...front, "control", "bind-scope", "change.rust-reconcile",
+      "--task-id", "task.rust-reconcile", "--input", input,
+      ...(scenario === "git-refs" ? ["--head", "HEAD", "--base", "main"] : [])],
+      { cwd: root, env, stdout: "pipe", stderr: "pipe", timeout: 15_000 });
+    assert.equal(result.signalCode, undefined);
+    assert.deepEqual(readFileSync(input), bytes);
     assert.deepEqual(snapshot(), before);
+    console.log(JSON.stringify({ exit: result.exitCode, stdout: result.stdout.toString(), stderr: result.stderr.toString() }));
+  } else {
+
+    const environment = Object.fromEntries(Object.entries(process.env).filter(
+      (entry): entry is [string, string] => entry[1] !== undefined,
+    ));
+    delete environment.SEMCTX_ROOT;
+    const pinScenario = ["malformed-discoveries-then-valid", "reserved-provenance-then-valid",
+      "invalid-advisory-then-valid", "malformed-edit-then-valid"].includes(scenario ?? "");
+    const client = new Client({ name: "scope-fixture", version: "0.1.0" },
+      { versionNegotiation: { mode, probe: { timeoutMs: 10_000 } } });
+    const name = surface === "plan" ? "semctx_control_plan_change"
+      : surface === "frame" ? "semctx_control_frame_task" : "semctx_control_bind_scope";
+    try {
+      await client.connect(new StdioClientTransport({
+        command: binary ?? process.execPath,
+        args: binary === undefined ? [join(import.meta.dir, "../src/index.ts")] : ["--semctx-mcp-native-preview"],
+        cwd: root, stderr: "pipe", env: pinScenario ? environment : { ...environment, SEMCTX_ROOT: root },
+      }));
+      if (scenario === "catalogue") {
+        console.log(JSON.stringify((await client.listTools()).tools.filter((tool: { name: string }) => tool.name === name)));
+      } else {
+        const path = scenario === "unknown-coordinate" ? "src/missing.sql" : "src/value.sql";
+        const command = {
+          ...(surface === "plan" ? {
+            rollbackDescription: "Restore the committed account definition",
+            repositoryEditExpectations: scenario === "missing-required-edit" ? [] : [{
+              schemaVersion: 1, editId: "edit.account", kind: "modify", path: "src/value.sql",
+              coordinateIds: ["repo:mig:src/value.sql"], expectedLiftedExpectationIds: [],
+              acceptanceEvidenceIds: [], required: scenario !== "optional-edit-only",
+            }],
+          } : {}),
+          ...(scenario === "empty-advisory" ? { taskFrameAdvisory: {} } : {}),
+          ...(scenario === "invalid-advisory" ? { taskFrameAdvisory: { altitudeCandidate: 7 } } : {}),
+          schemaVersion: 1, taskFrameId: "task.rust-reconcile", changeId: "change.rust-reconcile",
+          explicitDiscoveries: [{ coordinateId: `repo:mig:${path}`, repositoryPath: path,
+            evidenceId: scenario === "padded-evidence-id" ? "  discovery:rust-value  " : "discovery:rust-value", evidenceProvenance: scenario === "authored-link-provenance" ? "plane_b_source" : "test", scope: { kind: "file", path } }],
+        };
+        if (pinScenario) {
+          const first = join(scratch, "first");
+          mkdirSync(first);
+          const malformed = scenario === "malformed-edit-then-valid"
+            ? { repositoryEditExpectations: [{ ...command.repositoryEditExpectations?.[0],
+              oldRange: { start: -1, lines: 1 } }] }
+            : scenario === "invalid-advisory-then-valid"
+              ? { taskFrameAdvisory: { altitudeCandidate: 7 } }
+            : { explicitDiscoveries: scenario === "malformed-discoveries-then-valid"
+              ? {} : [{ ...command.explicitDiscoveries[0], evidenceProvenance: "plane_b_source" }] };
+          const invalid = await client.callTool({ name,
+            arguments: { repositoryRoot: first, command: { ...command, ...malformed } },
+          });
+          assert.equal(invalid.isError, true);
+          assert.equal(invalid.content[0]?.type, "text");
+          assert.match(JSON.stringify(invalid), /INVALID_ARGUMENTS/);
+          console.log(JSON.stringify(invalid));
+        }
+        const result = await client.callTool({ name, arguments: { repositoryRoot: root, command } });
+        if (pinScenario) assert.equal(result.isError, undefined);
+        console.log(JSON.stringify(result));
+      }
+    } finally {
+      await client.close();
+      assert.deepEqual(snapshot(), before);
+    }
   }
 } finally { rmSync(scratch, { recursive: true, force: true }); }

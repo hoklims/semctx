@@ -5,12 +5,12 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 #[derive(Debug, PartialEq)]
-enum BindingOutcome {
+pub(crate) enum BindingOutcome {
     Report(Value),
     UnknownCoordinate,
 }
 
-fn report(root: &Path, command: &Value) -> Option<BindingOutcome> {
+pub(crate) fn report(root: &Path, command: &Value) -> Option<BindingOutcome> {
     if command["schemaVersion"].as_f64() != Some(1.0) || command.as_object()?.len() != 4 {
         return None;
     }
