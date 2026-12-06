@@ -3055,11 +3055,11 @@ jobs:
           retention-days: 7
 
   native-selector-real-omp:
-    if: github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'native-preview-smoke')
-    needs: native-selector-lock
+    if: always() && !cancelled() && needs.native-selector-lock.result == 'success' && github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'native-preview-smoke')
+    needs: [native-selector-lock, native-product-preview-monotar]
     name: native-selector-real-omp-${{ matrix.label }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: ${{ matrix.platform == 'darwin-arm64' && needs.native-product-preview-monotar.result == 'success' && 20 || 15 }}
     strategy:
       fail-fast: false
       matrix:
@@ -3131,7 +3131,7 @@ jobs:
           printf '%s\n' "$head" > "$input/commit"
           git archive --format=tar --output="$input/marketplace.tar" "$head" -- \
             .omp-plugin/marketplace.json plugins/claude-code packages/core/src/config-defaults-v1.json
-          cp scripts/assemble-omp-native-preview.py packages/mcp-server/test/omp-{installed-native,native-provider}-witness.py "$input/"
+          cp scripts/assemble-omp-native-preview.py scripts/native-product-preview-archive.py packages/mcp-server/test/omp-{installed-native,native-provider}-witness.py "$input/"
           cp -R scripts/omp-native-preview "$input/"
       - name: Install the exact npm lock offline
         run: |
@@ -3242,6 +3242,43 @@ jobs:
         with:
           name: native-selector-real-omp-${{ matrix.label }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/semctx-omp-receipts/
+          if-no-files-found: error
+          retention-days: 7
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        if: success() && matrix.platform == 'darwin-arm64' && needs.native-product-preview-monotar.result == 'success'
+        with:
+          name: native-product-monotar-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/semctx-product-monotar/
+      - name: Replay the exact private product archive with installed OMP on macOS ARM64
+        if: success() && matrix.platform == 'darwin-arm64' && needs.native-product-preview-monotar.result == 'success'
+        timeout-minutes: 5
+        env:
+          PRODUCT_ARCHIVE_SHA256: ${{ needs.native-product-preview-monotar.outputs.sha256 }}
+          PRODUCT_RECEIPT_SHA256: ${{ needs.native-product-preview-monotar.outputs.receipt_sha256 }}
+        run: |
+          set -euo pipefail
+          python_exe=$(command -v python3)
+          input="$RUNNER_TEMP/semctx-omp-input"
+          scratch=$(cd "$RUNNER_TEMP/semctx-omp-consumer" && pwd -P)
+          head=$(cat "$input/commit")
+          archive="$RUNNER_TEMP/semctx-product-monotar"
+          packages=("$archive"/semctx-*.tgz)
+          [[ ${#packages[@]} == 1 && -f "${packages[0]}" ]]
+          product=(--product-archive "${packages[0]}" --product-receipt "$archive/product-receipt.json"
+            --product-archive-sha256 "$PRODUCT_ARCHIVE_SHA256" --product-receipt-sha256 "$PRODUCT_RECEIPT_SHA256")
+          "$python_exe" -I "$input/assemble-omp-native-preview.py" --source "$input/marketplace.tar" \
+            --source-head "$head" "${product[@]}" --include-windows-payload --output "$scratch/native-product-provider"
+          env -i HOME="$scratch/home" PATH=/usr/bin:/bin "$python_exe" -E -s \
+            "$input/omp-native-provider-witness.py" \
+            --native-marketplace "$scratch/native-product-provider/marketplace" \
+            --omp "$input/omp" --reference-bun "$input/bun" "${product[@]}" \
+            --marketplace-archive "$input/marketplace.tar" --source-commit "$head" --out "$scratch/omp-product"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: success() && matrix.platform == 'darwin-arm64' && needs.native-product-preview-monotar.result == 'success'
+        with:
+          name: native-selector-real-omp-macos-arm64-product-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/semctx-omp-consumer/omp-product/receipt.json
           if-no-files-found: error
           retention-days: 7
 
