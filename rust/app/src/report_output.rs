@@ -673,7 +673,12 @@ mod platform {
             Ok(false)
         }
 
-        #[cfg(feature = "windows-support-preview")]
+        #[cfg(any(
+            feature = "windows-support-preview",
+            feature = "windows-change-open-preview",
+            all(feature = "native-only", feature = "windows-semantic-handoff-preview"),
+            all(target_arch = "x86_64", feature = "windows-sql-verify-output-preview")
+        ))]
         pub(crate) fn publish(
             &self,
             target: &Path,
