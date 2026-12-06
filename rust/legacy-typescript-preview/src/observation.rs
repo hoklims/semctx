@@ -1004,12 +1004,41 @@ mod v8_shadow {
         {
             return Err("V8 dependency trace differs from pinned overlay".into());
         }
+        let dto = decode_publication_dto(
+            stdout,
+            at,
+            if dependency_free_request.is_some() {
+                "refused"
+            } else {
+                "direct-types"
+            },
+        )?;
+        if let Some(request) = dependency_free_request {
+            let proof_pin = include_str!(
+                "../tests/native-v8-musl-arm64/driver/dependency-free-claim-proof.sha256"
+            )
+            .trim();
+            let proof = serde_json::json!({
+                "requestSha256": format!("{:x}", Sha256::digest(request)),
+                "stdoutSha256": format!("{:x}", Sha256::digest(stdout)),
+                "proofModuleSha256": proof_pin,
+                "partition": {"contractClaims":20,"behaviorClaims":22,"reciprocalPairs":38},
+            });
+            if trace["dependencyFreeClaimShadow"] != proof {
+                return Err("unbound V8 dependency-free claim proof".into());
+            }
+            require_zod_claim_partition(&dto)?;
+        }
+        Ok(dto)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn decode_publication_dto(
+        stdout: &[u8],
+        at: &str,
+        expected_verdict: &str,
+    ) -> Result<Value, Box<dyn Error>> {
         let dto: Value = serde_json::from_slice(stdout)?;
-        let expected_verdict = if dependency_free_request.is_some() {
-            "refused"
-        } else {
-            "direct-types"
-        };
         if dto["claimVerdict"] != expected_verdict
             || dto["snapshot"]["capturedAt"] != at
             || dto["repositoryGraphHash"]
@@ -1023,40 +1052,31 @@ mod v8_shadow {
         {
             return Err("invalid V8 publication observation".into());
         }
-        if let Some(request) = dependency_free_request {
-            let proof_pin = include_str!(
-                "../tests/native-v8-musl-arm64/driver/dependency-free-claim-proof.sha256"
-            )
-            .trim();
-            let proof = serde_json::json!({
-                "requestSha256": format!("{:x}", Sha256::digest(request)),
-                "stdoutSha256": format!("{:x}", Sha256::digest(stdout)),
-                "proofModuleSha256": proof_pin,
-                "partition": {"contractClaims":20,"behaviorClaims":22,"reciprocalPairs":38},
-            });
-            let claims = dto["rows"]["claims"].as_array().expect("checked above");
-            if trace["dependencyFreeClaimShadow"] != proof
-                || claims.len() != 42
-                || claims
-                    .iter()
-                    .filter(|row| {
-                        row["kind"] == "contract"
-                            && row["verificationStatus"] == "statically_verified"
-                    })
-                    .count()
-                    != 20
-                || claims
-                    .iter()
-                    .filter(|row| {
-                        row["kind"] == "behavior" && row["verificationStatus"] == "tested"
-                    })
-                    .count()
-                    != 22
-            {
-                return Err("unbound V8 dependency-free claim proof".into());
-            }
-        }
         Ok(dto)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn require_zod_claim_partition(dto: &Value) -> Result<(), Box<dyn Error>> {
+        let claims = dto["rows"]["claims"]
+            .as_array()
+            .ok_or("missing Zod claims")?;
+        if claims.len() != 42
+            || [
+                ("contract", "statically_verified", 20),
+                ("behavior", "tested", 22),
+            ]
+            .iter()
+            .any(|(kind, status, count)| {
+                claims
+                    .iter()
+                    .filter(|row| row["kind"] == *kind && row["verificationStatus"] == *status)
+                    .count()
+                    != *count
+            })
+        {
+            return Err("unbound V8 dependency-free claim proof".into());
+        }
+        Ok(())
     }
 
     #[cfg(test)]
@@ -1181,6 +1201,194 @@ mod v8_shadow {
     }
 
     #[cfg(target_os = "linux")]
+    pub fn observe_installed_zod_v8(
+        root: &Path,
+        at: &str,
+        worker: &Path,
+        length: u64,
+        worker_pin: &str,
+        frozen: &Path,
+        ledger: &str,
+    ) -> Result<OverlayShadowObservation, Box<dyn Error>> {
+        let sdk = include_bytes!(concat!(env!("OUT_DIR"), "/sdk.json"));
+        let retained = v8_overlay::capture_installed_zod(root, at, sdk, ledger)?;
+        let output = observe_publication(
+            VerifiedMember {
+                path: worker,
+                length,
+                sha256: digest_bytes(worker_pin)?,
+            },
+            retained.root(),
+            frozen,
+            digest_bytes(v8_overlay::ZOD_INSTALLED_LEDGER_SHA256)?,
+            retained.request().to_vec(),
+            ObservationMode::InstalledZod,
+        )?;
+        if !output.status.success() {
+            return Err("pinned V8 worker refused installed Zod observation".into());
+        }
+        let decoded = decode_installed_zod(&output.stdout, &output.stderr, at, retained.request())?;
+        retained.revalidate()?;
+        Ok(OverlayShadowObservation {
+            retained,
+            decoded,
+            dependency_free_claims_proved: false,
+        })
+    }
+
+    #[cfg(target_os = "linux")]
+    fn decode_installed_zod(
+        stdout: &[u8],
+        stderr: &[u8],
+        at: &str,
+        request: &[u8],
+    ) -> Result<Value, Box<dyn Error>> {
+        let trace: Value = serde_json::from_slice(stderr)?;
+        let proof_pin =
+            include_str!("../tests/native-v8-musl-arm64/driver/installed-zod-claim-proof.sha256")
+                .trim();
+        let ledger_pin = v8_overlay::ZOD_INSTALLED_LEDGER_SHA256;
+        let request_pin = format!("{:x}", Sha256::digest(request));
+        let stdout_pin = format!("{:x}", Sha256::digest(stdout));
+        let proof = serde_json::json!({
+            "requestSha256": request_pin, "stdoutSha256": stdout_pin,
+            "ledgerSha256": ledger_pin, "proofModuleSha256": proof_pin,
+            "partition": {"contractClaims":20,"behaviorClaims":22,"reciprocalPairs":38},
+        });
+        let probes = &trace["zodFilesystemProbeObservation"];
+        if trace["engine"] != "15.8.62.23-rusty"
+            || trace["wasmGlobalAbsent"] != true
+            || trace.get("dependencyFreeClaimShadow").is_some()
+            || trace.get("closedClaimlessProof").is_some()
+            || trace["installedZodClaimProof"] != proof
+            || probes["requestSha256"] != request_pin
+            || probes["stdoutSha256"] != stdout_pin
+            || probes["ledgerSha256"] != ledger_pin
+        {
+            return Err("unbound installed Zod worker observation".into());
+        }
+        let input: Value = serde_json::from_slice(request)?;
+        let metadata = input["overlay"]["metadata"]
+            .as_str()
+            .ok_or("missing Zod ledger bytes")?;
+        if format!("{:x}", Sha256::digest(metadata.as_bytes())) != ledger_pin {
+            return Err("unbound installed Zod ledger".into());
+        }
+        let ledger: Value = serde_json::from_str(metadata)?;
+        verify_zod_probes(
+            probes,
+            &trace["reads"],
+            &ledger,
+            &input["overlay"]["contents"],
+        )?;
+
+        let dto = decode_publication_dto(stdout, at, "refused")?;
+        if dto["references"]["references"] != serde_json::json!([])
+            || dto["snapshot"]["workspace"]["diagnostics"] != serde_json::json!([])
+        {
+            return Err("invalid installed Zod publication observation".into());
+        }
+        require_zod_claim_partition(&dto)?;
+        Ok(dto)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn verify_zod_probes(
+        probes: &Value,
+        trace_reads: &Value,
+        ledger: &Value,
+        contents: &Value,
+    ) -> Result<(), Box<dyn Error>> {
+        use std::collections::BTreeSet;
+        let files = ledger["files"]
+            .as_object()
+            .ok_or("missing Zod file inventory")?;
+        let dirs: BTreeSet<String> = serde_json::from_value(ledger["directories"].clone())?;
+        let contents = contents.as_object().ok_or("missing Zod readable inputs")?;
+        let calls = probes["calls"]
+            .as_array()
+            .filter(|calls| calls.len() <= 4096)
+            .ok_or("invalid installed Zod probe observations")?;
+        let mut seen = BTreeSet::new();
+        let mut operations = BTreeSet::new();
+        let mut reads = BTreeSet::new();
+        let mut observed_missing = false;
+        for call in calls {
+            let tuple = call.as_array().ok_or("invalid Zod probe")?;
+            let [operation, path, outcome] = tuple.as_slice() else {
+                return Err("invalid Zod probe".into());
+            };
+            let operation = operation.as_str().ok_or("invalid Zod probe operation")?;
+            let path = path
+                .as_str()
+                .filter(|path| {
+                    path.len() <= 1024
+                        && (*path == "node_modules/zod" || path.starts_with("node_modules/zod/"))
+                        && !path.contains('\\')
+                        && !path.split('/').any(|name| matches!(name, "" | "." | ".."))
+                })
+                .ok_or("invalid Zod probe path")?;
+            if !seen.insert((operation, path)) {
+                return Err("duplicate installed Zod probe".into());
+            }
+            operations.insert(operation);
+            let valid = match operation {
+                "fileExists" => outcome.as_bool() == Some(files.contains_key(path)),
+                "directoryExists" => outcome.as_bool() == Some(dirs.contains(path)),
+                "realpath" => {
+                    (files.contains_key(path) || dirs.contains(path))
+                        && outcome.as_str() == Some(path)
+                }
+                "readFile" => {
+                    let is_readable = contents.contains_key(path);
+                    if is_readable {
+                        reads.insert(path);
+                    }
+                    outcome.as_bool() == Some(is_readable)
+                }
+                _ => false,
+            };
+            if !valid {
+                return Err("installed Zod probe differs from retained inputs".into());
+            }
+            observed_missing |= operation == "fileExists"
+                && path == "node_modules/zod/v3/ZodError.cts"
+                && outcome.as_bool() == Some(false);
+        }
+        if operations != BTreeSet::from(["directoryExists", "fileExists", "readFile", "realpath"])
+            || !observed_missing
+            || !reads.contains("node_modules/zod/package.json")
+            || !reads.contains("node_modules/zod/v3/ZodError.d.cts")
+            || *trace_reads != serde_json::json!(reads)
+        {
+            return Err("incomplete installed Zod probe observation".into());
+        }
+        Ok(())
+    }
+
+    #[cfg(all(test, target_os = "linux"))]
+    #[test]
+    fn installed_zod_probes_reject_false_resolution_receipt() {
+        let manifest = "node_modules/zod/package.json";
+        let declaration = "node_modules/zod/v3/ZodError.d.cts";
+        let absent = "node_modules/zod/v3/ZodError.cts";
+        let ledger = serde_json::json!({"files":{(manifest):[], (declaration):[]}, "directories":["node_modules/zod"]});
+        let contents =
+            serde_json::json!({(manifest):"{}",(declaration):"declare class ZodError {}"});
+        let reads = serde_json::json!([manifest, declaration]);
+        let mut probes = serde_json::json!({"calls":[
+            ["readFile", manifest, true], ["readFile", declaration, true],
+            ["directoryExists", "node_modules/zod", true], ["realpath", declaration, declaration],
+            ["fileExists", absent, false],
+        ]});
+        verify_zod_probes(&probes, &reads, &ledger, &contents).unwrap();
+        probes["calls"][4][2] = serde_json::json!(true);
+        assert!(verify_zod_probes(&probes, &reads, &ledger, &contents).is_err());
+        probes["calls"].as_array_mut().unwrap().pop();
+        assert!(verify_zod_probes(&probes, &reads, &ledger, &contents).is_err());
+    }
+
+    #[cfg(target_os = "linux")]
     fn observe_retained(
         retained: v8_overlay::CapturedOverlay,
         at: &str,
@@ -1246,7 +1454,8 @@ pub fn private_v8_first_record_head_for_config(bytes: &[u8]) -> Option<&'static 
 ))]
 pub use v8_shadow::{
     ClosedWorkspaceObservation, DEPENDENCY_FREE_V8_HEAD, OverlayShadowObservation,
-    observe_closed_workspace_v8, observe_dependency_free_v8_shadow, observe_overlay_shadow,
+    observe_closed_workspace_v8, observe_dependency_free_v8_shadow, observe_installed_zod_v8,
+    observe_overlay_shadow,
 };
 
 #[cfg(all(

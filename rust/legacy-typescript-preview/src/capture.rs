@@ -200,7 +200,8 @@ fn inventory(
                         && !matches!(part, "." | "..")
                         && part.bytes().all(|c| {
                             c.is_ascii_lowercase()
-                                || (version.dependency_free_overlay() && c.is_ascii_uppercase())
+                                || (version.uses_dependency_free_source_profile()
+                                    && c.is_ascii_uppercase())
                                 || c.is_ascii_digit()
                                 || matches!(c, b'.' | b'_' | b'-')
                         })
@@ -215,6 +216,7 @@ fn inventory(
                     .is_none_or(|retained| {
                         retained == name
                             || (version.exact_overlay()
+                                && !version.uses_dependency_free_source_profile()
                                 && matches!(
                                     (retained, name),
                                     ("LICENSE", "license") | ("license", "LICENSE")
@@ -902,7 +904,7 @@ impl CaptureVersion {
         false
     }
 
-    fn dependency_free_overlay(self) -> bool {
+    fn uses_dependency_free_source_profile(self) -> bool {
         #[cfg(all(
             feature = "v8-overlay-shadow-witness",
             any(
@@ -914,7 +916,7 @@ impl CaptureVersion {
             )
         ))]
         if let Self::ExactOverlay(profile) = self {
-            return profile.dependency_free();
+            return profile.uses_dependency_free_source_profile();
         }
         false
     }
@@ -1286,13 +1288,13 @@ fn observe_inputs_guarded(
                         && matches!(path.as_str(), ".npmignore" | "LICENSE" | "README.md"))
                     || version.exact_overlay()
                     || version.windows_v8()
-                    || version.dependency_free_overlay()
+                    || version.uses_dependency_free_source_profile()
                     || (admit_migration && path.ends_with(".sql"))
                     || (admit_python && path.ends_with(".py"))
             })
             && tracked.iter().all(|(path, blob)| {
                 blob.mode == "100644"
-                    || (version.dependency_free_overlay()
+                    || (version.uses_dependency_free_source_profile()
                         && blob.mode == "100755"
                         && matches!(path.as_str(), ".husky/commit-msg" | ".husky/pre-commit"))
             })
@@ -1432,7 +1434,7 @@ fn observe_inputs_guarded(
     }
     let inert_build_manifest = if version.closed_workspace() {
         check_closed_workspace_inputs(&capture.files, &config)?
-    } else if version.dependency_free_overlay() {
+    } else if version.uses_dependency_free_source_profile() {
         require(
             matches_dependency_free_v8_config(config.as_bytes()),
             "unexpected dependency-free TypeScript overlay configuration",

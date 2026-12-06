@@ -91,9 +91,17 @@ if sys.argv[1:] == ['--self-test-probes']:
     test_probe_comparator()
     sys.exit(0)
 
-checkout, fixture, frozen, worker, launcher, evidence, archive = [
-    Path(value).resolve(strict=True) for value in sys.argv[1:-1]
+installed_claims = sys.argv[1:2] == ['--installed-claims-linux']
+if installed_claims:
+    sys.argv.pop(1)
+    assert sys.platform == 'linux'
+checkout, fixture, frozen, worker, launcher_arg, evidence, archive = [
+    value for value in sys.argv[1:-1]
 ]
+checkout, fixture, frozen, worker, evidence, archive = [
+    Path(value).resolve(strict=True) for value in (checkout, fixture, frozen, worker, evidence, archive)
+]
+launcher = launcher_arg if installed_claims else Path(launcher_arg).resolve(strict=True)
 worker_sha = sys.argv[-1]
 source = Path(__file__).with_name('zod-dependency-ledger.py')
 spec = importlib.util.spec_from_file_location('zod_ledger', source)
@@ -199,15 +207,36 @@ try:
     metadata = json.dumps(inventory, sort_keys=True, separators=(',', ':'))
     request['overlay'] = {'metadata': metadata, 'contents': contents}
     pin = hashlib.sha256(metadata.encode()).hexdigest()
-    argv = [launcher, worker, worker_sha, pin, fixture, frozen, '--zod-dependency-diagnostic']
+    if installed_claims:
+        argv = ['docker', 'run', '--rm', '--pull=never', '-i', '--platform=linux/arm64',
+                '--network=none', '--read-only', '--memory=1536m', '--memory-swap=1536m',
+                '--mount', f'type=bind,src={worker},dst=/v8-overlay,readonly',
+                '--mount', f'type=bind,src={frozen},dst=/frozen,readonly', launcher, 'sh', '-ec',
+                'test ! -e "$1"; test "$(getconf GNU_LIBC_VERSION)" = "glibc 2.17"; '
+                'printf "%s  /v8-overlay\\n" "$3" | sha256sum --check --status; '
+                'exec env -i PATH= LC_ALL=C TZ=UTC /v8-overlay "$2" "$1" /frozen --installed-zod-claim-proof',
+                'sh', fixture, pin, worker_sha]
+    else:
+        argv = [launcher, worker, worker_sha, pin, fixture, frozen, '--zod-dependency-diagnostic']
     before = snapshot()
     request_bytes = json.dumps(request).encode()
     native = run('worker', argv, request_bytes)
-    observed = json.loads(native.stdout)['zodDependencyDiagnostic']
+    native_trace = json.loads(native.stderr)
+    observed = json.loads(native.stdout)
+    if installed_claims:
+        proof_pin = (Path(__file__).parent / 'driver/installed-zod-claim-proof.sha256').read_text().strip()
+        assert native_trace['installedZodClaimProof'] == {
+            'requestSha256': hashlib.sha256(request_bytes).hexdigest(),
+            'stdoutSha256': hashlib.sha256(native.stdout).hexdigest(),
+            'ledgerSha256': pin, 'proofModuleSha256': proof_pin,
+            'partition': {'contractClaims': 20, 'behaviorClaims': 22, 'reciprocalPairs': 38},
+        }
+    else:
+        observed = observed['zodDependencyDiagnostic']
     assert observed == json.loads((evidence / 'worker.stdout').read_bytes())
     assert observed['claimVerdict'] == 'refused'
     probe_count, read_count = compare_probe_observation(
-        trace, json.loads(native.stderr), request_bytes, native.stdout, pin,
+        trace, native_trace, request_bytes, native.stdout, pin,
     )
     declaration = 'node_modules/zod/v3/ZodError.d.cts'
     text = contents.pop(declaration)
@@ -225,4 +254,4 @@ finally:
 assert snapshot() == initial
 assert not git('status', '--porcelain=v1', '-z', '--untracked-files=all')
 (output / 'receipt.json').write_text(json.dumps({'ledgerSha256': pin, 'workerSha256': worker_sha,
-                                                'bunReadPaths': read_count, 'bunResolverProbes': probe_count, 'publication': False}))
+                                                'bunReadPaths': read_count, 'bunResolverProbes': probe_count, 'installedClaimProofCompared': installed_claims, 'publication': False}))

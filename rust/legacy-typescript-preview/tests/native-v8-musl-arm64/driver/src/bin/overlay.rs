@@ -28,7 +28,7 @@ const ZOD_DIAGNOSTIC_LEDGER: &str =
 
 fn read_fixture(
     sdk: &Value,
-    zod_diagnostic: bool,
+    installed_zod: bool,
 ) -> Result<(String, Retained), Box<dyn std::error::Error>> {
     let mut input = Vec::new();
     io::stdin()
@@ -71,7 +71,7 @@ fn read_fixture(
     let contents: BTreeMap<String, String> = serde_json::from_value(overlay["contents"].take())?;
     let dependency_free =
         ledger_digest == "08f63901379a060ac37780e468dedcedeafef491f59d18f713fab40dc950ca82";
-    if zod_diagnostic {
+    if installed_zod {
         let directories = metadata["directories"]
             .as_array()
             .ok_or("missing Zod diagnostic directories")?;
@@ -325,7 +325,10 @@ enum ObservationMode {
     DependencyFreeClaimShadow,
     ClosedClaimless,
     ZodDependencyDiagnostic,
+    InstalledZod,
 }
+
+const INSTALLED_ZOD_PROOF_PIN: &str = include_str!("../../installed-zod-claim-proof.sha256");
 
 const CLOSED_CLAIMLESS_PROOF_PIN: &str = include_str!("../../closed-claimless-proof.sha256");
 
@@ -389,10 +392,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("--dependency-free-claim-shadow") => ObservationMode::DependencyFreeClaimShadow,
         Some("--closed-claimless-proof") => ObservationMode::ClosedClaimless,
         Some("--zod-dependency-diagnostic") => ObservationMode::ZodDependencyDiagnostic,
+        Some("--installed-zod-claim-proof") => ObservationMode::InstalledZod,
         Some(_) => return Err("unsupported observation mode".into()),
     };
     let publication = mode != ObservationMode::Bare;
     let zod_diagnostic = mode == ObservationMode::ZodDependencyDiagnostic;
+    let installed_zod = zod_diagnostic || mode == ObservationMode::InstalledZod;
     let pinned = |name: &str, want: &str| -> Result<String, Box<dyn std::error::Error>> {
         let data = std::fs::read(frozen.join(name))?;
         if digest(&data) != want {
@@ -414,7 +419,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let analyzer = pinned("analyzer.js", producer_pin("analyzer.js")?)?;
     let sdk = serde_json::from_str(&pinned("sdk.json", producer_pin("sdk.json")?)?)?;
     let compiler_host = include_str!("../../host-assets/compiler.js");
-    let traced_host = zod_diagnostic
+    let traced_host = installed_zod
         .then(|| trace_zod_compiler_host(compiler_host))
         .transpose()?;
     let compiler_host = traced_host.as_deref().unwrap_or(compiler_host);
@@ -444,7 +449,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "export const builtinModules=Object.freeze(JSON.parse(hostBuiltinModules)); export const isBuiltin=()=>refuseHost('node:module.isBuiltin');",
         ),
     ];
-    let (capture, retained) = read_fixture(&sdk, zod_diagnostic)?;
+    let (capture, retained) = read_fixture(&sdk, installed_zod)?;
     let proof = match mode {
         ObservationMode::DependencyFreeClaimShadow => Some((
             "dependency-free-claim-proof.js",
@@ -456,10 +461,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             CLOSED_CLAIMLESS_PROOF_PIN.trim(),
             "legacyClosedClaimlessProof",
         )),
+        ObservationMode::InstalledZod => Some((
+            "installed-zod-claim-proof.js",
+            INSTALLED_ZOD_PROOF_PIN.trim(),
+            "legacyInstalledZodClaimsProof",
+        )),
         _ => None,
     };
     let claim_proof = if let Some((asset, pin, global)) = proof {
-        if !retained.dependency_free {
+        if mode != ObservationMode::InstalledZod && !retained.dependency_free {
             return Err("claim shadow requires the empty dependency ledger".into());
         }
         Some((pinned(asset, pin)?, global))
@@ -524,7 +534,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     )?;
     evaluate(scope, include_str!("../../host-assets/runtime-setup.js"))?;
     evaluate(scope, include_str!("../../host-assets/globals.js"))?;
-    if zod_diagnostic {
+    if installed_zod {
         evaluate(scope, ZOD_PROBE_SETUP)?;
     }
     evaluate(scope, &compiler)?;
@@ -581,7 +591,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err(reason.into());
     }
     wasm_global_absent(tc, global)?;
-    let zod_probes = if zod_diagnostic {
+    let zod_probes = if installed_zod {
         evaluate(
             tc,
             "globalThis.zodProbeOutput = globalThis.zodProbeResult()",
@@ -609,6 +619,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "stdoutSha256": stdout_sha256,
                 "proofModuleSha256": CLOSED_CLAIMLESS_PROOF_PIN.trim(),
                 "verdict": "claimless",
+            });
+        } else if mode == ObservationMode::InstalledZod {
+            if claims
+                != serde_json::json!({"contractClaims":20,"behaviorClaims":22,"reciprocalPairs":38})
+            {
+                return Err("installed Zod claim proof refused".into());
+            }
+            trace["installedZodClaimProof"] = serde_json::json!({
+                "requestSha256": request_sha256,
+                "stdoutSha256": stdout_sha256,
+                "ledgerSha256": ZOD_DIAGNOSTIC_LEDGER,
+                "proofModuleSha256": INSTALLED_ZOD_PROOF_PIN.trim(),
+                "partition": claims,
             });
         } else {
             trace["dependencyFreeClaimShadow"] = serde_json::json!({

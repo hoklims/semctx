@@ -19,6 +19,10 @@ closed_claimless="${SEMCTX_MUSL_TS_CLOSED_CLAIMLESS_RECORD:-0}"
 if [[ "$closed_claimless" == 1 ]]; then
   [[ "${SEMCTX_MUSL_TS_DIRECT_SHADOW:-0}" == 1 && "${SEMCTX_MUSL_TS_RECORD_CLI:-0}" == 1 ]]
 fi
+installed_zod_archive="${SEMCTX_MUSL_TS_INSTALLED_ZOD_ARCHIVE:-}"
+if [[ -n "$installed_zod_archive" ]]; then
+  [[ "${SEMCTX_MUSL_TS_DIRECT_SHADOW:-0}" == 1 && -f "$installed_zod_archive" ]]
+fi
 overlay_evidence="$evidence/overlay"
 mkdir -- "$overlay_evidence"
 
@@ -35,6 +39,12 @@ if [[ "$closed_claimless" == 1 ]]; then
   bun build "$source_dir/driver/closed-claimless-proof-entry.ts" \
     --target=node --format=esm --external 'node:*' --external typescript --minify-whitespace --outfile "$closed_proof"
   printf '%s  %s\n' "$(cat "$source_dir/driver/closed-claimless-proof.sha256")" "$closed_proof" | sha256sum --check
+fi
+if [[ -n "$installed_zod_archive" ]]; then
+  installed_zod_proof="$frozen/installed-zod-claim-proof.js"
+  bun build "$source_dir/driver/installed-zod-claim-entry.ts" \
+    --target=node --format=esm --external 'node:*' --external typescript --minify-whitespace --outfile "$installed_zod_proof"
+  printf '%s  %s\n' "$(cat "$source_dir/driver/installed-zod-claim-proof.sha256")" "$installed_zod_proof" | sha256sum --check
 fi
 compiler="$(bun -e 'console.log(Bun.resolveSync("typescript", process.argv.at(-1)))' "$checkout/packages/ts-analyzer/src")"
 cp -- "$producer/producer-inputs" "$work/driver/producer-inputs"
@@ -151,6 +161,11 @@ if [[ "${SEMCTX_MUSL_TS_DIRECT_SHADOW:-0}" == 1 ]]; then
   bash "$source_dir/prepare-dependency-free-overlay.sh" "$checkout" "$zod_fixture"
   python3 -B "$source_dir/dependency-free-overlay.py" \
     "$checkout" "$frozen" "$binary" "$work/shadow-target" "$zod_fixture" "$zod_evidence" "$old_userspace" "$binary_sha"
+  if [[ -n "$installed_zod_archive" ]]; then
+    python3 -B "$source_dir/zod-dependency-diagnostic.py" --installed-claims-linux \
+      "$checkout" "$zod_fixture" "$frozen" "$binary" "$old_userspace" "$zod_evidence" \
+      "$installed_zod_archive" "$binary_sha"
+  fi
 fi
 
 if [[ "${SEMCTX_MUSL_TS_RECORD_CLI:-0}" == 1 ]]; then

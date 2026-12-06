@@ -19,6 +19,9 @@ const HEAD: &str = "3ad702542b620506aef816470dda55973d222e3d";
 const TREE: &str = "1d429160f9c58b1244eb61dad794358ce83c7c51";
 pub(crate) const LEDGER_SHA256: &str =
     "25c5b5920b5f9075aca0009335f0b11b52fc86fa5624db7cda1e5be548c0ece2";
+#[cfg(target_os = "linux")]
+pub(crate) const ZOD_INSTALLED_LEDGER_SHA256: &str =
+    "2199e32d18905dace65ccf9ce3b951cd3bd708be187592b76f2de1c9e9c4ba91";
 const SDK_SHA256: &str = "93ed51ef63177ec3469656890b6d8788280dd5022473db4a86c53d95e3d21fdc";
 const REQUEST_LIMIT: usize = 17 * 1024 * 1024;
 
@@ -42,12 +45,39 @@ pub(crate) enum OverlayAdmission {
     #[cfg(any(target_os = "linux", test))]
     PinnedDependencies,
     DependencyFree,
+    #[cfg(target_os = "linux")]
+    InstalledZod,
     ClosedWorkspace,
 }
 
 impl OverlayAdmission {
     pub(super) fn dependency_free(self) -> bool {
         matches!(self, Self::DependencyFree | Self::ClosedWorkspace)
+    }
+
+    pub(super) fn uses_dependency_free_source_profile(self) -> bool {
+        match self {
+            #[cfg(target_os = "linux")]
+            Self::InstalledZod => true,
+            _ => self.dependency_free(),
+        }
+    }
+
+    fn ledger_pin(self) -> &'static str {
+        match self {
+            #[cfg(target_os = "linux")]
+            Self::InstalledZod => ZOD_INSTALLED_LEDGER_SHA256,
+            _ => LEDGER_SHA256,
+        }
+    }
+
+    fn requires_closed_git_inputs(self) -> bool {
+        match self {
+            #[cfg(target_os = "linux")]
+            Self::InstalledZod => true,
+            Self::ClosedWorkspace => true,
+            _ => false,
+        }
     }
 
     fn git_coordinates(self) -> Option<(&'static str, &'static str)> {
@@ -58,6 +88,8 @@ impl OverlayAdmission {
                 DEPENDENCY_FREE_HEAD,
                 "cc36f7adb538b06b1eea12deccc77ed7eddeace6",
             )),
+            #[cfg(target_os = "linux")]
+            Self::InstalledZod => Self::DependencyFree.git_coordinates(),
             Self::ClosedWorkspace => None,
         }
     }
@@ -66,15 +98,17 @@ impl OverlayAdmission {
         let Some((expected_head, expected_tree)) = self.git_coordinates() else {
             return Ok(());
         };
+        let mut status_args = Vec::new();
+        #[cfg(target_os = "linux")]
+        if matches!(self, Self::InstalledZod) {
+            status_args.extend(["-c", "core.fsmonitor=false"]);
+        }
+        status_args.extend(["status", "--porcelain=v1", "--untracked-files=all", "-z"]);
         require(
             head == expected_head
                 && std::str::from_utf8(&git(root, &["rev-parse", "HEAD^{tree}"])?)?.trim_end()
                     == expected_tree
-                && git(
-                    root,
-                    &["status", "--porcelain=v1", "--untracked-files=all", "-z"],
-                )?
-                .is_empty(),
+                && git(root, &status_args)?.is_empty(),
             "expected the pinned clean TypeScript overlay checkout",
         )?;
         Ok(())
@@ -157,7 +191,7 @@ impl CapturedOverlay {
 
     pub(crate) fn revalidate_local(&self) -> Result<(), Failure> {
         let (_, directory) = open_root(&self.root)?;
-        if self.coordinates.is_some() {
+        if self.profile.requires_closed_git_inputs() {
             require_closed_git_inputs(&directory)?;
         }
         self.profile.check_dependencies(&self.ledger, &directory)?;
@@ -202,6 +236,22 @@ pub(crate) fn capture_dependency_free(
         sdk,
         EMPTY_LEDGER,
         OverlayAdmission::DependencyFree,
+    )
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn capture_installed_zod(
+    root: &Path,
+    captured_at: &str,
+    sdk: &[u8],
+    canonical_ledger: &str,
+) -> Result<CapturedOverlay, Failure> {
+    capture_profile(
+        root,
+        captured_at,
+        sdk,
+        canonical_ledger,
+        OverlayAdmission::InstalledZod,
     )
 }
 
@@ -258,8 +308,10 @@ fn capture_profile(
 ) -> Result<CapturedOverlay, Failure> {
     let (root, directory) = open_root(root)?;
     let root_handle = root_handle(&root)?;
-    let coordinates = if matches!(profile, OverlayAdmission::ClosedWorkspace) {
+    if profile.requires_closed_git_inputs() {
         require_closed_git_inputs(&directory)?;
+    }
+    let coordinates = if matches!(profile, OverlayAdmission::ClosedWorkspace) {
         Some(current_coordinates(&root)?)
     } else {
         None
@@ -270,7 +322,7 @@ fn capture_profile(
             dirs: BTreeSet::new(),
         }
     } else {
-        Ledger::parse(canonical_ledger)?
+        Ledger::parse(canonical_ledger, profile.ledger_pin())?
     };
     require(hash(sdk) == SDK_SHA256, "unexpected overlay SDK")?;
     profile.check_dependencies(&ledger, &directory)?;
@@ -365,11 +417,8 @@ struct Ledger {
 }
 
 impl Ledger {
-    fn parse(source: &str) -> Result<Self, Failure> {
-        require(
-            hash(source.as_bytes()) == LEDGER_SHA256,
-            "unexpected overlay ledger",
-        )?;
+    fn parse(source: &str, pin: &str) -> Result<Self, Failure> {
+        require(hash(source.as_bytes()) == pin, "unexpected overlay ledger")?;
         let mut value: Value = serde_json::from_str(source)?;
         Ok(Self {
             files: serde_json::from_value(value["files"].take())?,
@@ -591,6 +640,54 @@ mod tests {
             overlay.revalidate_local().unwrap_err().to_string(),
             "retained overlay input changed: .semctx/config.json"
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires disposable, physically installed, pinned Zod checkout and canonical ledger"]
+    fn installed_zod_fences_hidden_members_and_materialized_absences() -> Result<(), Failure> {
+        let root = PathBuf::from(std::env::var_os("SEMCTX_ZOD_CHECKOUT").ok_or("missing fixture")?)
+            .canonicalize()?;
+        let ledger =
+            fs::read_to_string(std::env::var_os("SEMCTX_ZOD_LEDGER").ok_or("missing ledger")?)?;
+        let ledger = ledger.strip_suffix('\n').unwrap_or(&ledger);
+        let sdk = include_bytes!(concat!(env!("OUT_DIR"), "/sdk.json"));
+        let at = "2026-12-06T00:00:00.000Z";
+        assert!(capture_dependency_free(&root, at, sdk).is_err());
+        assert!(capture_installed_zod(&root, at, sdk, EMPTY_LEDGER).is_err());
+        let captured = capture_installed_zod(&root, at, sdk, ledger)?;
+        let request: Value = serde_json::from_slice(captured.request())?;
+        let contents = request["overlay"]["contents"]
+            .as_object()
+            .ok_or("missing resolver contents")?;
+        assert_eq!(contents.len(), 258);
+        assert!(contents.contains_key("node_modules/zod/v3/ZodError.d.cts"));
+        assert!(!contents.contains_key("node_modules/zod/v3/ZodError.cts"));
+        assert!(!contents.contains_key("node_modules/zod/LICENSE"));
+        captured.revalidate()?;
+
+        let absent = root.join("node_modules/zod/v3/ZodError.cts");
+        let probe = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&absent)?;
+        drop(probe);
+        let inserted = captured.revalidate_local();
+        fs::remove_file(&absent)?;
+        assert!(inserted.is_err());
+        captured.revalidate_local()?;
+
+        let hidden = root.join("node_modules/zod/LICENSE");
+        let saved = hidden.with_extension("retained-test");
+        assert!(!saved.exists());
+        fs::rename(&hidden, &saved)?;
+        fs::copy(&saved, &hidden)?;
+        let changed = captured.revalidate_local();
+        fs::remove_file(&hidden)?;
+        fs::rename(&saved, &hidden)?;
+        assert!(changed.is_err());
+        capture_installed_zod(&root, at, sdk, ledger)?;
+        Ok(())
     }
 
     #[test]

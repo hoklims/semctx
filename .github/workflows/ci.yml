@@ -2032,6 +2032,11 @@ jobs:
           SEMCTX_MUSL_TS_RECORD_NPM: ${{ contains(github.event.pull_request.labels.*.name, 'native-v8-musl-overlay') && '1' || '0' }}
           SEMCTX_MUSL_TS_CLOSED_CLAIMLESS_RECORD: ${{ contains(github.event.pull_request.labels.*.name, 'native-v8-musl-overlay') && '1' || '0' }}
         run: |
+          if [[ "$SEMCTX_MUSL_TS_DIRECT_SHADOW" == 1 ]]; then
+            export SEMCTX_MUSL_TS_INSTALLED_ZOD_ARCHIVE="$RUNNER_TEMP/semctx-v8-zod-4.6.7.tgz"
+            curl --fail --silent --show-error --proto '=https' --max-time 120 --max-filesize 2097152 \
+              --output "$SEMCTX_MUSL_TS_INSTALLED_ZOD_ARCHIVE" 'https://registry.npmjs.org/zod/-/zod-4.6.7.tgz'
+          fi
           bash rust/legacy-typescript-preview/tests/native-v8-musl-arm64/observe.sh "$RUNNER_TEMP/semctx-v8-musl-arm64"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: ${{ !cancelled() }}

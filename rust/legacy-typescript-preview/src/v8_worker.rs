@@ -61,6 +61,7 @@ pub(super) enum ObservationMode {
     Overlay,
     DependencyFreeClaimShadow,
     ClosedClaimless,
+    InstalledZod,
 }
 
 pub(super) fn observe_publication(
@@ -88,6 +89,7 @@ pub(super) fn observe_publication(
             ObservationMode::Overlay => "--publication-dto",
             ObservationMode::DependencyFreeClaimShadow => "--dependency-free-claim-shadow",
             ObservationMode::ClosedClaimless => "--closed-claimless-proof",
+            ObservationMode::InstalledZod => "--installed-zod-claim-proof",
         })
         .current_dir("/")
         .env_clear()
