@@ -119,6 +119,10 @@ fn fresh_coordinates<'a>(
     let graph_seal = seal["repositoryGraphHash"]
         .as_str()
         .ok_or(Refusal::ControlInputsUnsafe)?;
+    #[cfg(windows)]
+    let portable_root = canonical_root.replace('\\', "/");
+    #[cfg(windows)]
+    let canonical_root = portable_root.as_str();
     if seal["repositoryRoot"].as_str() != Some(canonical_root)
         || seal["indexedRepositoryRoot"].as_str() != Some(canonical_root)
         || seal["indexedHeadCommit"].as_str() != Some(commit)
@@ -229,4 +233,27 @@ fn ecmascript_whitespace(character: char) -> bool {
     matches!(character, '\u{0009}'..='\u{000d}' | ' ' | '\u{00a0}' | '\u{1680}' |
         '\u{2000}'..='\u{200a}' | '\u{2028}' | '\u{2029}' | '\u{202f}' |
         '\u{205f}' | '\u{3000}' | '\u{feff}')
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn windows_first_target_tree_project_checks_portable_seal_root() {
+    let digest = format!("sha256:{}", "a".repeat(64));
+    let status = json!({
+        "verdict": "FRESH",
+        "freshnessSeal": {
+            "repositoryRoot": "D:/ordinary/workspace",
+            "indexedRepositoryRoot": "D:/ordinary/workspace",
+            "headAtCapture": "head",
+            "indexedHeadCommit": "head",
+            "repositoryGraphHash": digest,
+            "indexedRepositoryGraphHash": digest
+        }
+    });
+    let actual = fresh_coordinates(r"D:\ordinary\workspace", Some(&status));
+    assert_eq!(actual.ok(), Some(("head", digest.as_str())));
+    assert!(matches!(
+        fresh_coordinates(r"D:\ordinary\different", Some(&status)),
+        Err(Refusal::ControlInputsUnsafe)
+    ));
 }
