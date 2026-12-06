@@ -1,6 +1,8 @@
 import argparse
 from builtins import ExceptionGroup
 from contextlib import ExitStack
+import ctypes
+from ctypes import wintypes
 import hashlib
 from http.server import ThreadingHTTPServer
 from importlib import import_module
@@ -81,6 +83,60 @@ def provider_skills(commands):
             and item["description"] == "Semctx repository control plane"]
 
 
+class DiagnosticProcessEntry(ctypes.Structure):
+    _fields_ = [
+        ("size", wintypes.DWORD), ("usage", wintypes.DWORD), ("pid", wintypes.DWORD),
+        ("heap_id", ctypes.c_size_t), ("module_id", wintypes.DWORD), ("threads", wintypes.DWORD),
+        ("parent", wintypes.DWORD), ("priority", wintypes.LONG), ("flags", wintypes.DWORD),
+        ("name", wintypes.WCHAR * 260),
+    ]
+
+
+def sample_mcp_children(parent, stop, observation):
+    try:
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+
+        def bind(name, result, *arguments):
+            function = getattr(kernel, name)
+            function.restype = result
+            function.argtypes = arguments
+            return function
+
+        dword, handle, boolean = wintypes.DWORD, wintypes.HANDLE, wintypes.BOOL
+        entry = ctypes.POINTER(DiagnosticProcessEntry)
+        snapshot = bind("CreateToolhelp32Snapshot", handle, dword, dword)
+        first = bind("Process32FirstW", boolean, handle, entry)
+        next_entry = bind("Process32NextW", boolean, handle, entry)
+        close = bind("CloseHandle", boolean, handle)
+        seen = set()
+        while not stop.is_set():
+            view = snapshot(0x00000002, 0)
+            if view == ctypes.c_void_p(-1).value:
+                raise ctypes.WinError(ctypes.get_last_error())
+            try:
+                row = DiagnosticProcessEntry()
+                row.size = ctypes.sizeof(row)
+                if not first(view, ctypes.byref(row)):
+                    raise ctypes.WinError(ctypes.get_last_error())
+                current = set()
+                while True:
+                    if row.parent == parent and row.name.lower() == "semctx-mcp.exe":
+                        current.add(row.pid)
+                    if not next_entry(view, ctypes.byref(row)):
+                        error = ctypes.get_last_error()
+                        if error != 18:
+                            raise ctypes.WinError(error)
+                        break
+            finally:
+                close(view)
+            seen.update(current)
+            observation.update(samples=observation["samples"] + 1, childrenSeen=len(seen),
+                               childrenAbsentAfterSeen=len(seen - current), childrenLive=len(current))
+            stop.wait(0.1)
+    except OSError as error:
+        observation["winerror"] = error.winerror
+
+
 def await_provider_inventory(child, pipe, deadline, events):
     progress = {"pending": "startup-commands", "stateReplies": 0, "commandsReplies": 0,
                 "mappedTools": 0, "matchingSkills": 0}
@@ -97,8 +153,11 @@ def await_provider_inventory(child, pipe, deadline, events):
         while time.monotonic() < deadline:
             progress["pending"] = f"inventory-{ordinal}"
             state = leaf.exchange(child, pipe, progress["pending"], {"type": "get_state"}, deadline, events)["data"]
-            uris = {line.split(" — ", 1)[0] for line in "\n".join(state["systemPrompt"]).splitlines()
-                    if line.startswith("- xd://mcp__semctx_")}
+            listed_uris = {line.split(" — ", 1)[0] for line in "\n".join(state["systemPrompt"]).splitlines()
+                           if line.startswith("- xd://")}
+            uris = {uri for uri in listed_uris if uri.startswith("- xd://mcp__semctx_")}
+            progress["allExtensionUris"] = len(listed_uris)
+            progress["otherMcpUris"] = sum(uri.startswith("- xd://mcp__") and uri not in uris for uri in listed_uris)
             progress["stateReplies"] += 1
             progress["mappedTools"] = len(uris)
             if uris:
@@ -269,10 +328,21 @@ def observe(args, root, server):
                              env=env, cwd=project, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     pipe = RpcPipe(child)
     stderr = ancestry.BoundedStderr(child.stderr)
+    stop_sampling = threading.Event()
+    processes = {"samples": 0, "childrenSeen": 0, "childrenAbsentAfterSeen": 0, "childrenLive": 0}
+    process_sampler = threading.Thread(target=sample_mcp_children, args=(child.pid, stop_sampling, processes), daemon=True)
+    process_sampler.start()
     try:
         deadline = time.monotonic() + 35
         events = ancestry.BoundedEvents()
-        uris, listed = await_provider_inventory(child, pipe, deadline, events)
+        try:
+            uris, listed = await_provider_inventory(child, pipe, deadline, events)
+        except (TimeoutError, EOFError, OSError, ValueError) as error:
+            error.add_note(repr({"mcpChildObservation": dict(processes)}))
+            raise
+        finally:
+            stop_sampling.set()
+            process_sampler.join(timeout=1)
         listed, = listed
         assert listed["name"].startswith("skill:")
         registered = listed["name"].removeprefix("skill:")
