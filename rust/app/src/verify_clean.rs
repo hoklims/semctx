@@ -3,6 +3,9 @@ mod markdown;
 #[cfg(all(unix, feature = "native-only"))]
 pub(crate) mod sql_v2;
 #[cfg(all(unix, feature = "native-only"))]
+#[path = "verify_clean/staged_sql_preimage.rs"]
+mod staged_sql_preimage;
+#[cfg(all(unix, feature = "native-only"))]
 #[path = "verify_clean/stale_parent.rs"]
 mod stale_parent;
 #[cfg(all(
@@ -199,6 +202,14 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
         .map(|arg| arg.to_str())
         .collect::<Option<Vec<_>>>()?;
     let args = parse_args(&utf8);
+    #[cfg(all(unix, feature = "native-only"))]
+    if args
+        .flags()
+        .iter()
+        .any(|(name, _)| *name == "staged-sql-v1-preview")
+    {
+        return staged_sql_preimage::run(&args);
+    }
     let has_output = args.flags().iter().any(|(name, _)| *name == "output");
     #[cfg(all(
         windows,
