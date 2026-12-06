@@ -111,9 +111,13 @@ for name in toolchain.txt cargo-runtime.txt compiler-runtime.sha256 \
   mv -- "$work/overlay-link-$name" "$overlay_evidence/link-$name"
 done
 built="$work/payload/v8-overlay"
-binary_sha="$(sha256sum "$built" | cut -d ' ' -f 1)"
 mkdir -p -- "$work/package-stage/libexec"
-install -m 0555 -- "$built" "$work/package-stage/libexec/v8-overlay"
+staged_worker="$work/package-stage/libexec/v8-overlay"
+strip --strip-unneeded -o "$staged_worker" "$built"
+chmod 0555 -- "$staged_worker"
+worker_size="$(stat -c %s "$staged_worker")"
+printf 'workerBytes=%s\n' "$worker_size" > "$overlay_evidence/worker-bytes.txt"
+binary_sha="$(sha256sum "$staged_worker" | cut -d ' ' -f 1)"
 mv -- "$work/package-stage" "$work/private-worker-package"
 binary="$work/private-worker-package/libexec/v8-overlay"
 printf '%s  %s\n' "$binary_sha" "$binary" | sha256sum --check
