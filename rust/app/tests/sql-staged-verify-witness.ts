@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { chmodSync, copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -10,12 +10,12 @@ assert.equal(Bun.version, "1.4.3");
 const native = realpathSync.native(candidate);
 const gitPath = Bun.which("git");
 assert(gitPath);
-const git = gitPath;
 const checkout = resolve(import.meta.dir, "../../..");
 const original = [process.execPath, join(checkout, "apps/cli/src/index.ts")];
 const scratch = realpathSync.native(mkdtempSync(join(tmpdir(), "semctx-sql-staged-")));
 const root = join(scratch, "fixture");
 const gitOnly = join(scratch, "tools");
+const git = join(gitOnly, "git");
 const workspace = join(root, ".semctx");
 const source = join(root, "schema.sql");
 const environment = Object.fromEntries(Object.entries(process.env)
@@ -35,7 +35,8 @@ function invokeGit(...args: string[]) {
 }
 
 function snapshot() {
-  const paths = [".git/index", ".git/config", ".git/HEAD", ".git/refs/heads/main", ".gitignore", "schema.sql",
+  const paths = [".git/index", ".git/config", ".git/HEAD", ".git/refs/heads/main", ".gitignore",
+    ...readdirSync(root).filter((name) => name.endsWith(".sql")).sort(),
     ...readdirSync(workspace).sort().map((name) => join(".semctx", name))];
   return paths.map((name) => {
     const path = join(root, name);
@@ -61,7 +62,11 @@ function compare(staged: string[], expectedExit: number, preview = false) {
 try {
   mkdirSync(workspace, { recursive: true });
   mkdirSync(gitOnly);
-  symlinkSync(git, join(gitOnly, "git"));
+  const gitExecutable = "'" + gitPath.replaceAll("'", "'\\''") + "'";
+  writeFileSync(git, `#!/bin/sh
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null GIT_CONFIG_NOSYSTEM=1
+exec ${gitExecutable} "$@"
+`, { mode: 0o755 });
   assert.equal(Bun.which("bun", { PATH: gitOnly }), null);
   copyFileSync(join(checkout, "rust/app-cases/status-configured-but-unindexed.in/fixture-repo/.semctx/config.json"),
     join(workspace, "config.json"));
@@ -115,6 +120,22 @@ try {
   assert.equal(unsupported.exit, 2);
   assert.equal(unsupported.stdout, "");
   assert.deepEqual(snapshot(), contentAndMode);
+
+  invokeGit("restore", "--source=HEAD", "--staged", "--worktree", "--", "schema.sql");
+  const second = join(root, "second.sql");
+  const secondBaseline = "CREATE TABLE ledger (entry integer primary key);\n";
+  writeFileSync(second, secondBaseline);
+  invokeGit("add", "-f", "--", "second.sql");
+  invokeGit("-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", "-c", "user.name=Fixture",
+    "-c", "user.email=fixture@example.test", "commit", "-qm", "add second SQL migration");
+  const indexedBoth = run([...original, "index", "--record", "--json"]);
+  assert.equal(indexedBoth.exit, 0, indexedBoth.stderr);
+  writeFileSync(source, changed);
+  invokeGit("add", "--", "schema.sql");
+  compare(["--root", root], 0);
+  writeFileSync(second, secondBaseline.replace("primary key", "primary key, memo text"));
+  invokeGit("add", "--", "second.sql");
+  compare(["--root", root], 0);
 } finally {
   rmSync(scratch, { recursive: true, force: true });
 }

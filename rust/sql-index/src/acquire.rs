@@ -1,7 +1,8 @@
-use crate::facts::{IndexedLanguage, Refusal, discover};
+use crate::facts::{IndexedLanguage, Refusal, discover, legacy_excluded_path};
 use semctx_config_projection::{ConfigProjection, ConfigVersion, project_config};
 use semctx_git_observation::require_no_replacement_refs;
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::io::{self, Read};
 use std::path::Path;
 
@@ -417,11 +418,71 @@ pub(crate) fn observe_files(root: &Path) -> io::Result<(Vec<Value>, Vec<Value>)>
         Refusal::File(error) => error,
     })?;
     paths.sort_by(|left, right| left.encode_utf16().cmp(right.encode_utf16()));
+    project_legacy_files(&paths, |path| read(root, path))
+}
+
+pub fn project_legacy_head_sql_files(
+    root: &Path,
+    sources: BTreeMap<String, &str>,
+) -> io::Result<(Vec<Value>, Vec<Value>)> {
+    if sources.is_empty()
+        || sources.len() > MAX_SQL_SOURCES
+        || sources.iter().any(|(path, object)| {
+            IndexedLanguage::for_path(path) != Some(IndexedLanguage::Sql)
+                || !matches!(object.len(), 40 | 64)
+                || !object
+                    .bytes()
+                    .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+        })
+    {
+        return Err(io::Error::other("unsupported legacy HEAD SQL sources"));
+    }
+    let paths = sources.keys().cloned().collect::<Vec<_>>();
+    if paths.len() > 1 {
+        let local = std::fs::read_dir(root)?
+            .take(paths.len() + 4)
+            .map(|entry| {
+                let entry = entry?;
+                let name = entry
+                    .file_name()
+                    .into_string()
+                    .map_err(|_| io::Error::other("invalid legacy SQL inventory name"))?;
+                let kind = entry.file_type()?;
+                Ok((name, kind))
+            })
+            .collect::<io::Result<BTreeMap<_, _>>>()?;
+        if local.len() != paths.len() + 3
+            || !local.get(".git").is_some_and(std::fs::FileType::is_dir)
+            || !local.get(".semctx").is_some_and(std::fs::FileType::is_dir)
+            || !local
+                .get(".gitignore")
+                .is_some_and(std::fs::FileType::is_file)
+            || paths.iter().any(|path| {
+                legacy_excluded_path(path)
+                    || !local.get(path).is_some_and(std::fs::FileType::is_file)
+            })
+        {
+            return Err(io::Error::other(
+                "legacy SQL discovered inventory differs from HEAD",
+            ));
+        }
+    }
+    project_legacy_files(&paths, |path| {
+        let bytes =
+            semctx_git_observation::read_local_git_blob(root, sources[path], LIMIT as usize)?;
+        String::from_utf8(bytes).map_err(io::Error::other)
+    })
+}
+
+fn project_legacy_files(
+    paths: &[String],
+    mut read_source: impl FnMut(&str) -> io::Result<String>,
+) -> io::Result<(Vec<Value>, Vec<Value>)> {
     let mut files = Vec::new();
     let mut candidates = Vec::new();
-    for path in &paths {
+    for path in paths {
         if let Some(selected) = IndexedLanguage::for_path(path) {
-            files.push(json!({"relPath": path, "role": selected.file_role(), "language": null, "content": read(root,path)?}));
+            files.push(json!({"relPath": path, "role": selected.file_role(), "language": null, "content": read_source(path)?}));
             candidates.push(json!({"relPath": path, "language": selected.name(), "selectionDecision": "selected", "reason": "SELECTED"}));
         } else {
             candidates.push(json!({"relPath":path,"language":language(path),

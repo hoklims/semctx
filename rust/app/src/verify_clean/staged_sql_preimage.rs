@@ -12,7 +12,7 @@ use semctx_verification_state_native::{
     reconstruct_checked_out_clean_git_state, verification_state_bytes,
 };
 use serde_json::{Value, json};
-use std::{error::Error, ffi::OsStr, os::fd::AsFd, path::Path};
+use std::{collections::BTreeMap, error::Error, ffi::OsStr, os::fd::AsFd, path::Path};
 
 const DEFAULT_CONFIG: &str = include_str!("../../../../packages/core/src/config-defaults-v1.json");
 const ANALYZER: &str = include_str!("../../../../packages/ts-analyzer/package.json");
@@ -125,29 +125,34 @@ fn observe(
         .as_str()
         .ok_or("missing staged SQL head")?
         .to_owned();
-    let (path, capture) = select_head_sql(root, &head, config.clone())?;
-    let mode_only = git.state["headTreeHash"] != git.state["indexStateHash"]
+    let (paths, capture) = select_head_sql(root, &head, config.clone())?;
+    let mode_only = matches!(paths.as_slice(), [path]
+    if git.state["headTreeHash"] != git.state["indexStateHash"]
         && git.unstaged_path.is_none()
         && git.staged_patch
-            == format!("diff --git a/{path} b/{path}\nold mode 100644\nnew mode 100755\n")
-                .as_bytes()
+            == format!("diff --git a/{path} b/{path}\nold mode 100644\nnew mode 100755\n").as_bytes()
         && matches!(
             semctx_verify_diff::legacy_changed_files(&git.staged_patch),
             Err(semctx_verify_diff::VerifyDiffError::UnsupportedPatch)
-        );
+        ));
     if (clean || mode_only) && source == StagedSource::Changed {
         return Err("staged SQL Git state is outside the requested scope".into());
     }
-    if !clean
-        && !mode_only
-        && (semctx_verify_diff::legacy_changed_files(&git.staged_patch)? != [path.as_str()]
+    let changed = if clean || mode_only {
+        Vec::new()
+    } else {
+        let changed = semctx_verify_diff::legacy_changed_files(&git.staged_patch)?;
+        if changed.is_empty()
+            || changed.iter().any(|path| !paths.contains(path))
             || git.unstaged_path.as_ref().is_some_and(|unstaged| {
-                unstaged != &path
-                    || !matches!(semctx_verify_diff::legacy_changed_files(&git.working_patch), Ok(files) if files == [path.as_str()])
-            }))
-    {
-        return Err("expected staged changes in one authenticated SQL file".into());
-    }
+                changed.as_slice() != [unstaged.as_str()]
+                    || !matches!(semctx_verify_diff::legacy_changed_files(&git.working_patch), Ok(files) if files == changed)
+            })
+        {
+            return Err("expected staged changes in authenticated SQL files".into());
+        }
+        changed
+    };
     let historical = reconstruct_checked_out_clean_git_state(root)?;
     if historical["headCommit"] != git.state["headCommit"]
         || historical["headTreeHash"] != git.state["headTreeHash"]
@@ -184,8 +189,7 @@ fn observe(
         } else if mode_only {
             None
         } else {
-            let co_changes =
-                crate::index_record::worktree_co_changes(root, std::slice::from_ref(&path), &head)?;
+            let co_changes = crate::index_record::worktree_co_changes(root, &changed, &head)?;
             let mut verification = semctx_verify_diff::compute_legacy_diff(
                 &git.staged_patch,
                 &rows,
@@ -204,7 +208,7 @@ fn observe(
 
         before_final_observation()?;
         if capture_staged_sql_diff(root)? != git
-            || select_head_sql(root, &head, config.clone())? != (path, capture)
+            || select_head_sql(root, &head, config.clone())? != (paths, capture)
         {
             return Err("staged SQL evidence changed during capture".into());
         }
@@ -251,23 +255,29 @@ fn select_head_sql(
     root: &Path,
     head: &str,
     config: Value,
-) -> Result<(String, Value), Box<dyn Error>> {
+) -> Result<(Vec<String>, Value), Box<dyn Error>> {
     let listing = git(root, &["ls-tree", "-r", "-z", "--full-tree", head])?;
     let tree = std::str::from_utf8(&listing)?
         .strip_suffix('\0')
         .ok_or("invalid historical SQL tree")?;
-    let entries: Vec<_> = tree.split('\0').collect();
-    let [ignore, sql] = entries.as_slice() else {
-        return Err("expected one SQL source and a workspace ignore in HEAD".into());
-    };
-    let (ignore_path, ignore_bytes) = ordinary_blob(root, ignore)?;
-    let (path, text) = ordinary_blob(root, sql)?;
+    let mut entries = tree.split('\0');
+    let (ignore_path, ignore_object) =
+        ordinary_blob_entry(entries.next().ok_or("missing HEAD ignore")?)?;
+    let ignore_bytes = read_local_git_blob(root, ignore_object, 1024 * 1024)?;
     if ignore_path != ".gitignore"
-        || !matches!(ignore_bytes.as_str(), "/.semctx/\n" | ".semctx/\n")
-        || !ordinary_sql_name(path)
+        || !matches!(ignore_bytes.as_slice(), b"/.semctx/\n" | b".semctx/\n")
     {
         return Err("unsupported historical SQL selection".into());
     }
+    let mut sources = BTreeMap::new();
+    for entry in entries {
+        let (path, object) = ordinary_blob_entry(entry)?;
+        if !ordinary_sql_name(path) || sources.insert(path.to_owned(), object).is_some() {
+            return Err("unsupported historical SQL selection".into());
+        }
+    }
+    let paths = sources.keys().cloned().collect();
+    let (files, candidates) = semctx_sql_index::project_legacy_head_sql_files(root, sources)?;
     let raw_status = git(root, &["status", "--porcelain=v2", "--branch", "-z"])?;
     let mut fields = raw_status.split(|byte| *byte == 0);
     let head_record = format!("# branch.oid {head}");
@@ -285,11 +295,11 @@ fn select_head_sql(
         .and_then(OsStr::to_str)
         .ok_or("invalid staged SQL repository")?;
     Ok((
-        path.to_owned(),
+        paths,
         json!({
             "config": config,
-            "files": [{"relPath":path,"role":"migration","language":null,"content":text}],
-            "candidates": [{"relPath":path,"language":"sql","selectionDecision":"selected","reason":"SELECTED"}],
+            "files": files,
+            "candidates": candidates,
             "producer": {"identity":analyzer["name"],"version":analyzer["version"]},
             "dialectVersion": analyzer["dependencies"]["typescript"],
             "gitStatus": status,
@@ -299,15 +309,14 @@ fn select_head_sql(
     ))
 }
 
-fn ordinary_blob<'a>(root: &Path, entry: &'a str) -> Result<(&'a str, String), Box<dyn Error>> {
+fn ordinary_blob_entry(entry: &str) -> Result<(&str, &str), Box<dyn Error>> {
     let (metadata, path) = entry
         .split_once('\t')
         .ok_or("invalid historical SQL tree record")?;
     let object = metadata
         .strip_prefix("100644 blob ")
         .ok_or("non-ordinary historical SQL mode")?;
-    let bytes = read_local_git_blob(root, object, 1024 * 1024)?;
-    Ok((path, String::from_utf8(bytes)?))
+    Ok((path, object))
 }
 
 fn ordinary_sql_name(path: &str) -> bool {
@@ -434,6 +443,9 @@ fn authenticates_staged_sql_head_and_refuses_late_input_drift() -> Result<(), Bo
     fs::create_dir(&workspace)?;
     let config_file = workspace.join(CONFIG);
     let source = root.join("schema.sql");
+    let companion = root.join("second.sql");
+    let companion_head = "CREATE TABLE ledger (entry integer primary key);\n";
+    let companion_staged = "CREATE TABLE ledger (entry integer primary key, label text);\n";
     let baseline = workspace.join("verification-state.json");
     let database = workspace.join("semctx.db");
     const HEAD_SQL: &str = "CREATE TABLE account (id integer primary key);\n\n-- next migration\n\nCREATE TABLE invoice (id integer primary key);\n";
@@ -443,10 +455,11 @@ fn authenticates_staged_sql_head_and_refuses_late_input_drift() -> Result<(), Bo
     let version = crate::index_read::tool_version().ok_or("missing tool version")?;
 
     fs::write(&source, HEAD_SQL)?;
+    fs::write(&companion, companion_head)?;
     fs::write(root.join(".gitignore"), "/.semctx/\n")?;
     fs::write(&config_file, DEFAULT_CONFIG)?;
     command(&["init", "--template=", "-qb", "main"])?;
-    command(&["add", "-f", "--", ".gitignore", "schema.sql"])?;
+    command(&["add", "-f", "--", ".gitignore", "schema.sql", "second.sql"])?;
     command(&[
         "-c",
         "user.name=Test",
@@ -518,6 +531,21 @@ fn authenticates_staged_sql_head_and_refuses_late_input_drift() -> Result<(), Bo
     assert!(multi_hunk_index.matches(read_git_index(&root)?)?);
     fs::write(&source, STAGED_SQL)?;
     command(&["add", "--", "schema.sql"])?;
+
+    fs::write(&companion, companion_staged)?;
+    command(&["add", "--", "second.sql"])?;
+    let multi_file = observe(&anchor, &version, StagedSource::Ordinary, || Ok(()))?;
+    assert_eq!(
+        multi_file.report["changedFiles"],
+        json!(["schema.sql", "second.sql"])
+    );
+    let late_second = observe(&anchor, &version, StagedSource::Ordinary, || {
+        fs::write(&companion, companion_staged.replace("label", "late_label"))?;
+        command(&["add", "--", "second.sql"])
+    });
+    assert!(late_second.is_err_and(|e| e.to_string().contains("evidence changed")));
+    fs::write(&companion, companion_head)?;
+    command(&["add", "--", "second.sql"])?;
 
     let db_bytes = fs::read(&database)?;
     let v3 = fs::read(&baseline)?;

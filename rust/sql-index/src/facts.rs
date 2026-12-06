@@ -91,6 +91,12 @@ impl From<io::Error> for Refusal {
     }
 }
 
+pub(crate) fn legacy_excluded_path(relative: &str) -> bool {
+    LEGACY_EXCLUDED_SUBSTRINGS
+        .iter()
+        .any(|needle| relative.contains(needle))
+}
+
 pub(crate) fn discover(
     root: &Path,
     directory: &Path,
@@ -116,10 +122,7 @@ pub(crate) fn discover(
             .collect::<Option<_>>()
             .ok_or(Refusal::Unsupported)?;
         let relative = relative.join("/");
-        if LEGACY_EXCLUDED_SUBSTRINGS
-            .iter()
-            .any(|needle| relative.contains(needle))
-        {
+        if legacy_excluded_path(&relative) {
             continue;
         }
         let kind = entry.file_type()?;
