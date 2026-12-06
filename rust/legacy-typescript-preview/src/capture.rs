@@ -1088,6 +1088,7 @@ pub(crate) fn observe_typescript_python_v2(
 pub fn with_windows_v8_capture<T>(
     root: &Path,
     sdk: &[u8],
+    direct_types_at: Option<&str>,
     run: impl FnOnce(Value) -> Result<T, Box<dyn std::error::Error>>,
 ) -> Result<T, Box<dyn std::error::Error>> {
     require(
@@ -1095,6 +1096,10 @@ pub fn with_windows_v8_capture<T>(
             == "93ed51ef63177ec3469656890b6d8788280dd5022473db4a86c53d95e3d21fdc",
         "unexpected Windows V8 SDK",
     )?;
+    let (version, at) = match direct_types_at {
+        Some(at) => (CaptureVersion::Clean, at),
+        None => (CaptureVersion::WindowsV8, "2026-12-03T14:51:28.238Z"),
+    };
     let (_, directory) = open_root(root)?;
     let workspace = directory.child(".semctx")?;
     let git_directory = directory.child(".git")?;
@@ -1116,10 +1121,19 @@ pub fn with_windows_v8_capture<T>(
     let mut files = Vec::new();
     let capture = observe_inputs_guarded(
         root,
-        "2026-12-03T14:51:28.238Z",
+        at,
         sdk,
-        CaptureVersion::WindowsV8,
+        version,
         |_, directory, inputs| {
+            if direct_types_at.is_some() {
+                require(
+                    inputs.files.len() == 1
+                        && inputs.files.get("hello-world.ts").is_some_and(|source| {
+                            source.as_bytes() == b"export type Scope =\n  | 1\n  | -1;\nexport type Generic<T> = { value: T };\n"
+                        }),
+                    "expected exact Windows V8 direct-type source",
+                )?;
+            }
             for path in &inputs.expected_dirs {
                 let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
                 let child = retained.get(parent).unwrap_or(directory).child(name)?;
@@ -1143,13 +1157,7 @@ pub fn with_windows_v8_capture<T>(
         "Windows V8 fixture identity changed",
     )?;
     require(
-        observe_inputs(
-            root,
-            "2026-12-03T14:51:28.238Z",
-            sdk,
-            CaptureVersion::WindowsV8,
-            |_, _| (),
-        )? == capture,
+        observe_inputs(root, at, sdk, version, |_, _| ())? == capture,
         "Windows V8 fixture changed during observation",
     )?;
     drop((

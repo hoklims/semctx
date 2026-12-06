@@ -19,7 +19,7 @@ struct Retained {
     reads: BTreeSet<String>,
 }
 
-fn read_fixture() -> Result<(String, Retained), Box<dyn std::error::Error>> {
+fn read_fixture(direct_types: bool) -> Result<(String, Retained), Box<dyn std::error::Error>> {
     let mut input = Vec::new();
     io::stdin()
         .lock()
@@ -41,6 +41,22 @@ fn read_fixture() -> Result<(String, Retained), Box<dyn std::error::Error>> {
         .ok_or("missing expected fixture root")?;
     if root != expected_root || !root.is_absolute() {
         return Err("unexpected fixture root".into());
+    }
+    if direct_types {
+        if input.as_object().is_none_or(|fields| fields.len() != 1)
+            || capture.get("retainedDependencyInventory").is_some()
+            || capture.get("bareObservationWitness").is_some()
+        {
+            return Err("unexpected overlay in Windows direct-type request".into());
+        }
+        return Ok((
+            serde_json::to_string(&capture)?,
+            Retained {
+                root,
+                contents: BTreeMap::new(),
+                reads: BTreeSet::new(),
+            },
+        ));
     }
     let overlay = &mut input["overlay"];
     let meta = overlay["metadata"]
@@ -270,7 +286,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("bun:sqlite","export class Database{constructor(){refuseHost('bun:sqlite');}}".into()),
         ("node:module","export const builtinModules=Object.freeze(JSON.parse(hostBuiltinModules)); export const isBuiltin=()=>refuseHost('node:module.isBuiltin');".into()),
     ];
-    let (capture, retained) = read_fixture()?;
+    let direct_types = std::env::args_os()
+        .nth(2)
+        .is_some_and(|profile| profile == "no-overlay-direct-types");
+    let (capture, retained) = read_fixture(direct_types)?;
     init_v8()?;
     let mut isolate = v8::Isolate::new(Default::default());
     let terminator = isolate.thread_safe_handle();
@@ -317,7 +336,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     evaluate(
         scope,
-        "globalThis.capturedEvaluation=false;globalThis.publicationRows=false;globalThis.publicationRootAdr=false;",
+        if direct_types {
+            "globalThis.capturedEvaluation=false;globalThis.publicationRows=true;globalThis.publicationRootAdr=false;globalThis.publicationDirectTypeClaims=true;"
+        } else {
+            "globalThis.capturedEvaluation=false;globalThis.publicationRows=false;globalThis.publicationRootAdr=false;"
+        },
     )?;
     evaluate(scope, &asset("runtime-setup.js")?)?;
     evaluate(scope, &asset("globals.js")?)?;

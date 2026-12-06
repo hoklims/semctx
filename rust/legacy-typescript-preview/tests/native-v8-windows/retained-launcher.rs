@@ -47,7 +47,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
     };
     #[cfg(feature = "windows-v8-capture-witness")]
-    let output = if std::env::var_os("SEMCTX_WINDOWS_CAPTURE_DTO").as_deref()
+    let output = if ledger == "no-overlay-direct-types" {
+        if !input.is_empty() {
+            return Err("direct-type diagnostic requires Rust-owned capture".into());
+        }
+        let sdk = semctx_legacy_ts_observe::read_frozen_input(
+            &Path::new(&frozen).join("sdk.json"),
+            "93ed51ef63177ec3469656890b6d8788280dd5022473db4a86c53d95e3d21fdc",
+        )?;
+        semctx_legacy_ts_observe::with_windows_v8_capture(
+            Path::new(&root),
+            &sdk,
+            Some("2026-12-03T14:51:28.238Z"),
+            |capture| {
+                Ok(run(serde_json::to_vec(
+                    &serde_json::json!({"capture":capture}),
+                )?)?)
+            },
+        )?
+    } else if std::env::var_os("SEMCTX_WINDOWS_CAPTURE_DTO").as_deref()
         == Some(std::ffi::OsStr::new("1"))
     {
         if input.len() > REQUEST_LIMIT {
@@ -58,46 +76,53 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             &Path::new(&frozen).join("sdk.json"),
             "93ed51ef63177ec3469656890b6d8788280dd5022473db4a86c53d95e3d21fdc",
         )?;
-        semctx_legacy_ts_observe::with_windows_v8_capture(Path::new(&root), &sdk, |mut capture| {
-            let metadata: serde_json::Value = serde_json::from_str(
-                oracle["overlay"]["metadata"]
-                    .as_str()
-                    .ok_or("missing archive metadata")?,
-            )?;
-            let inventory = metadata["files"]
-                .as_object()
-                .ok_or("missing archive files")?;
-            capture["retainedDependencyInventory"] = serde_json::json!({
-                "files": inventory.keys().collect::<Vec<_>>(), "dirs": metadata["directories"]
-            });
-            let paths = oracle["capture"]["repositoryInventory"]
-                .as_array_mut()
-                .ok_or("missing oracle inventory")?;
-            paths.sort_by(|left, right| left.as_str().cmp(&right.as_str()));
-            let paths = capture["repositoryInventory"]
-                .as_array_mut()
-                .ok_or("missing Rust inventory")?;
-            paths.sort_by(|left, right| left.as_str().cmp(&right.as_str()));
-            let sources = oracle["capture"]["files"]
-                .as_array_mut()
-                .ok_or("missing oracle sources")?;
-            sources.sort_by(|left, right| left["relPath"].as_str().cmp(&right["relPath"].as_str()));
-            if capture != oracle["capture"] {
-                let expected = oracle["capture"]
+        semctx_legacy_ts_observe::with_windows_v8_capture(
+            Path::new(&root),
+            &sdk,
+            None,
+            |mut capture| {
+                let metadata: serde_json::Value = serde_json::from_str(
+                    oracle["overlay"]["metadata"]
+                        .as_str()
+                        .ok_or("missing archive metadata")?,
+                )?;
+                let inventory = metadata["files"]
                     .as_object()
-                    .ok_or("missing oracle capture")?;
-                let difference = expected
-                    .iter()
-                    .find(|(key, value)| capture[*key] != **value)
-                    .map(|(key, _)| key.as_str())
-                    .unwrap_or("additional field");
-                return Err(
-                    format!("Rust capture differs from Python oracle: {difference}").into(),
-                );
-            }
-            oracle["capture"] = capture;
-            Ok(run(serde_json::to_vec(&oracle)?)?)
-        })?
+                    .ok_or("missing archive files")?;
+                capture["retainedDependencyInventory"] = serde_json::json!({
+                    "files": inventory.keys().collect::<Vec<_>>(), "dirs": metadata["directories"]
+                });
+                let paths = oracle["capture"]["repositoryInventory"]
+                    .as_array_mut()
+                    .ok_or("missing oracle inventory")?;
+                paths.sort_by(|left, right| left.as_str().cmp(&right.as_str()));
+                let paths = capture["repositoryInventory"]
+                    .as_array_mut()
+                    .ok_or("missing Rust inventory")?;
+                paths.sort_by(|left, right| left.as_str().cmp(&right.as_str()));
+                let sources = oracle["capture"]["files"]
+                    .as_array_mut()
+                    .ok_or("missing oracle sources")?;
+                sources.sort_by(|left, right| {
+                    left["relPath"].as_str().cmp(&right["relPath"].as_str())
+                });
+                if capture != oracle["capture"] {
+                    let expected = oracle["capture"]
+                        .as_object()
+                        .ok_or("missing oracle capture")?;
+                    let difference = expected
+                        .iter()
+                        .find(|(key, value)| capture[*key] != **value)
+                        .map(|(key, _)| key.as_str())
+                        .unwrap_or("additional field");
+                    return Err(
+                        format!("Rust capture differs from Python oracle: {difference}").into(),
+                    );
+                }
+                oracle["capture"] = capture;
+                Ok(run(serde_json::to_vec(&oracle)?)?)
+            },
+        )?
     } else {
         run(input)?
     };

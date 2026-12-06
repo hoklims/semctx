@@ -155,6 +155,56 @@ with tempfile.TemporaryDirectory(dir=evidence) as directory:
     assert snapshot(fixture) == before
     assert not list(empty.iterdir()) and not list(temp.iterdir())
 
+    direct = work/'direct-types'
+    direct.mkdir()
+    def direct_git(*args):
+        return subprocess.run([str(git), '-c', 'maintenance.auto=false', *args], cwd=direct,
+                              env={**capture_env, 'GIT_CONFIG_NOSYSTEM':'1', 'GIT_OPTIONAL_LOCKS':'0'},
+                              capture_output=True, check=True).stdout
+    direct_git('init', '--quiet', '--template=')
+    (direct/'.git/info').mkdir(exist_ok=True)
+    (direct/'.git/info/exclude').write_bytes(b'/.semctx/\n')
+    (direct/'.semctx').mkdir()
+    shutil.copyfile(checkout/'packages/core/src/config-defaults-v1.json', direct/'.semctx/config.json')
+    source = direct/'hello-world.ts'
+    direct_bytes = b'export type Scope =\n  | 1\n  | -1;\nexport type Generic<T> = { value: T };\n'
+    source.write_bytes(direct_bytes)
+    direct_git('-c', 'core.autocrlf=false', 'add', '--', 'hello-world.ts')
+    direct_git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', 'commit', '-qm', 'Direct types')
+    assert direct_git('status', '--porcelain', '--untracked-files=all') == b''
+    direct_before = snapshot(direct)
+    direct_ref,_ = stage('direct-types-bun', [bun, '--no-install', scratch/'reference.windows.ts',
+                        direct, timestamp, '--publication-direct-types'], cwd=direct, stdin=b'', env=env)
+    direct_args = [launcher, package_member, exe.stat().st_size, binary_digest, assets, direct, frozen,
+                   'no-overlay-direct-types']
+    direct_native,_ = stage('direct-types-native', direct_args, cwd=work, stdin=b'', env=capture_env)
+    assert direct_native.stdout == direct_ref.stdout
+    direct_rows = json.loads(direct_native.stdout)
+    assert direct_rows['claimVerdict'] == 'direct-types' and len(direct_rows['rows']['claims']) == 2
+    assert json.loads(direct_native.stderr)['reads'] == []
+    assert snapshot(direct) == direct_before
+
+    rejected,_ = stage('direct-types-refuses-caller-dto', direct_args, cwd=work, stdin=b'{}',
+                       env=capture_env, expected=1)
+    assert not rejected.stdout and b'requires Rust-owned capture' in rejected.stderr
+
+    with_overlay = json.loads(capture.stdout)
+    with_overlay['capture']['root'] = str(direct)
+    rejected,_ = stage('direct-types-refuses-overlay', [exe, assets, 'no-overlay-direct-types', direct, frozen],
+                       cwd=work, stdin=json.dumps(with_overlay).encode(), env=candidate_env, expected=1)
+    assert not rejected.stdout and b'unexpected overlay in Windows direct-type request' in rejected.stderr
+    assert snapshot(direct) == direct_before
+    source.write_bytes(direct_bytes + b'// uncommitted\n')
+    changed = snapshot(direct)
+    rejected,_ = stage('direct-types-refuses-changed-source', direct_args, cwd=work, stdin=b'',
+                       env=capture_env, expected=1)
+    assert not rejected.stdout and b'expected exact Windows V8 direct-type source' in rejected.stderr
+    assert snapshot(direct) == changed
+    source.write_bytes(direct_bytes)
+    assert snapshot(direct) == direct_before
+    assert snapshot(fixture) == before
+    assert not list(empty.iterdir()) and not list(temp.iterdir())
+
 receipt={
  'platform':'Windows x64','engine':native_trace['engine'],'compiler':'5.9.3','readPaths':len(native_trace['reads']),
  'nativeStdoutSha256':digest(native.stdout),'referenceStdoutSha256':digest(ref.stdout),
@@ -162,7 +212,8 @@ receipt={
  'nativeWallSeconds':wall,'referenceWallSeconds':reference_time,'runtimeElapsedMs':native_trace['elapsedMs'],
  'retainedLauncherSha256':digest(launcher.read_bytes()),'retainedStdoutSha256':digest(retained.stdout),
  'retainedWorkerWallSeconds':retained_wall,
- 'rustCaptureWallSeconds':rust_capture_wall,'rustCaptureParity':True
+ 'rustCaptureWallSeconds':rust_capture_wall,'rustCaptureParity':True,
+ 'directTypesStdoutSha256':digest(direct_native.stdout),'directTypesRustCaptureParity':True
 }
 (evidence/'receipt.json').write_text(json.dumps(receipt,indent=2)+'\n')
 print(json.dumps(receipt))
