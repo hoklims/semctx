@@ -42,6 +42,7 @@ const snapshot=createPlaneAIndexSnapshot({
   sidecar:indexed.sidecar,workspace:indexed.workspaceProjection,
 });
 const {graph,evidence}=indexed.analysis;
+const publicationRows=publication || process.platform === "linux" && process.env.SEMCTX_MUSL_TS_PUBLICATION_DTO === "1";
 if (publication) {
   assert.deepEqual(references.references,[]);
   assert.deepEqual(snapshot.workspace.diagnostics,[]);
@@ -52,4 +53,5 @@ if (publication) {
 }
 console.log(JSON.stringify({snapshot,references,analysisInputHash:fingerprintAnalysisInputs(config,discovery.files),
   toolVersion:CONTROL_FRESHNESS_TOOL_VERSION,repositoryGraphHash,discovery,
-  ...(publication ? {claimVerdict:"direct-types",rows:{graph,evidence,claims}} : {})}));
+  ...(publication ? {claimVerdict:"direct-types"} : {}),
+  ...(publicationRows ? {rows:{graph,evidence,claims}} : {})}));
