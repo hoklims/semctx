@@ -517,7 +517,7 @@ function prove(originalGit: string) {
   const effects = () => [configuration, database, state].map((path) => readFileSync(path));
   const installed = effects();
   if (windows) {
-    expectRefusal(nativeRecord, /first Python index requires workspace containing only config/u);
+    expectRefusal([...record, flag], /first Python index requires workspace containing only config/u);
     assert.deepEqual(effects(), installed);
   }
 
