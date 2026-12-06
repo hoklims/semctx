@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { z } from "../packages/core/node_modules/zod";
 import { nativePreviewPlatforms } from "./native-preview-selector.mjs";
-import { productReceiptSchema } from "./native-product-preview";
+import { gnu217ProductReceiptSchema, productReceiptSchema } from "./native-product-preview";
 import { nativePreviewTarget } from "./semctx-mcp-config.mjs";
 
 const args = process.argv.slice(2);
@@ -49,7 +49,22 @@ const targetToolCount = product ? 39 : 26;
 if (productInputs) {
   assert.deepEqual(productInputs.map(({ host }) => host).sort(), [...nativePreviewPlatforms].sort());
   for (const productInput of productInputs) {
-    const checked = productReceiptSchema.parse(productInput);
+    const { host: inputHost, npmLockSha256: _lock, npmIntegrity: _integrity, noticePath: _notice, noticeSha256: _noticeSha, ...buildReceipt } = productInput;
+    const checked = "producerLibc" in buildReceipt ? gnu217ProductReceiptSchema.parse(buildReceipt) : productReceiptSchema.parse(buildReceipt);
+    if ("producerLibc" in checked && checked.producerLibc !== undefined) {
+      assert.equal(inputHost, "linux-arm64");
+      assert.equal(checked.target, "aarch64-unknown-linux-gnu");
+      const source = resolve(import.meta.dir, "..");
+      const fromGit = (args: string[]): Buffer => {
+        const observation = Bun.spawnSync([git!, ...args], { cwd: source, stdout: "pipe", stderr: "pipe" });
+        assert.equal(observation.exitCode, 0, observation.stderr.toString());
+        return observation.stdout;
+      };
+      assert.equal(checked.tree, fromGit(["rev-parse", `${head}^{tree}`]).toString().trim());
+      for (const [path, digest] of [["bun.lock", checked.bunLockSha256], ["rust/app/Cargo.lock", checked.cargoLockSha256]] as const) {
+        assert.equal(createHash("sha256").update(fromGit(["show", `${head}:${path}`])).digest("hex"), digest);
+      }
+    }
     const payload = receipt.payloads.find(row => row.host === productInput.host);
     assert(payload);
     assert.equal(checked.head, head);

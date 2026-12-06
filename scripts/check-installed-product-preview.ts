@@ -3,7 +3,7 @@ import { lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
-import { fileDigest, productPreviewPlatform, productReceiptSchema, productSource, requireProductPreviewHost } from "./native-product-preview";
+import { fileDigest, gnu217ProductReceiptSchema, gnu217ProductSource, productPreviewPlatform, productReceiptSchema, productSource, requireProductPreviewHost } from "./native-product-preview";
 import { z } from "../packages/core/node_modules/zod";
 
 const [builtPath, consumerPath, checkoutPath, featureOffPath, ...extra] = process.argv.slice(2);
@@ -19,7 +19,6 @@ const checkout = realpathSync(checkoutPath);
 const manifestSchema = z.object({
   name: z.literal("semctx-native-preview-" + platform),
   version: z.string().regex(/^[0-9A-Za-z.+-]+$/u),
-  semctxProductPreview: productReceiptSchema,
 });
 const lockSchema = z.object({lockfileVersion: z.literal(3), packages: z.record(z.object({
   version: z.string(), resolved: z.string().optional(), integrity: z.string().optional(),
@@ -27,11 +26,21 @@ const lockSchema = z.object({lockfileVersion: z.literal(3), packages: z.record(z
 const packSchema = z.tuple([z.object({filename: z.string(), name: z.string(), version: z.string(), integrity: z.string()})]);
 const json = (path: string): unknown => JSON.parse(readFileSync(path, "utf8"));
 const builtManifest = readFileSync(join(built, "package.json"));
-const {name, version, semctxProductPreview: receipt} = manifestSchema.parse(JSON.parse(builtManifest.toString()));
+const rawManifest: unknown = JSON.parse(builtManifest.toString());
+const {name, version} = manifestSchema.parse(rawManifest);
+const hasGnu217 = typeof rawManifest === "object" && rawManifest !== null && "semctxGnu217ProductPreview" in rawManifest;
+const receipt = hasGnu217
+  ? manifestSchema.extend({ semctxGnu217ProductPreview: gnu217ProductReceiptSchema, semctxProductPreview: z.undefined() })
+    .parse(rawManifest).semctxGnu217ProductPreview
+  : manifestSchema.extend({ semctxProductPreview: productReceiptSchema, semctxGnu217ProductPreview: z.undefined() })
+    .parse(rawManifest).semctxProductPreview;
+if (hasGnu217) assert.equal(platform, "linux-arm64");
 requireProductPreviewHost(receipt.target);
-const source = productSource(root);
-assert.equal(receipt.head, source.head);
-assert.equal(receipt.cargoLockSha256, source.cargoLockSha256);
+const readSource = () => hasGnu217 ? gnu217ProductSource(root, receipt.head) : productSource(root);
+const source = readSource();
+for (const [field, expected] of Object.entries(source)) {
+  assert.equal(Reflect.get(receipt, field), expected, "product preview source differs: " + field);
+}
 
 const [pack] = packSchema.parse(json(join(consumer, "npm-pack.json")));
 assert.equal(pack.name, name);
@@ -263,7 +272,7 @@ function verifyUnixProduct(): void {
   }
 }
 
-assert.deepEqual(productSource(root), source);
+assert.deepEqual(readSource(), source);
 assert.deepEqual(readFileSync(join(consumer, "package-lock.json")), lockBytes);
 assert.equal("sha512-" + await fileDigest(archive, "sha512", "base64"), integrity);
 for (const binary of [semctx, mcp]) assert.equal(await fileDigest(binary, "sha256", "hex"), receipt.artifactSha256);

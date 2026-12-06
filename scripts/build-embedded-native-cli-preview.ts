@@ -5,7 +5,7 @@ import { dirname, join, resolve } from "node:path";
 import { z } from "../packages/core/node_modules/zod";
 import { selectorName } from "./build-native-preview-selector";
 import { nativePreviewPlatforms } from "./native-preview-selector.mjs";
-import { productReceiptSchema } from "./native-product-preview";
+import { gnu217ProductReceiptSchema, productReceiptSchema } from "./native-product-preview";
 import { MCP_CONFIG_NAME } from "./semctx-mcp-config.mjs";
 
 const args = process.argv.slice(2);
@@ -115,19 +115,25 @@ const cargoLock = productRehearsal ? sha256(run([git, "show", `${head}:rust/app/
 function productArchive(directory: string, name: string, os: string, cpu: string) {
   assert(lstatSync(directory).isDirectory(), "expected an ordinary product input directory");
   const raw: unknown = JSON.parse(ordinaryFile(join(directory, "product.json")).toString());
-  const receipt = productReceiptSchema.parse(raw);
-  const npmReceipt = installedFields.parse(raw);
+  const { npmLockSha256, npmIntegrity, ...buildReceipt } = installedFields.passthrough().parse(raw);
+  const gnu217 = "producerLibc" in buildReceipt;
+  const receipt = gnu217 ? gnu217ProductReceiptSchema.parse(buildReceipt) : productReceiptSchema.parse(buildReceipt);
+  if ("producerLibc" in receipt && receipt.producerLibc !== undefined) {
+    assert.equal(`${os}-${cpu}`, "linux-arm64");
+    assert.equal(receipt.tree, run([git!, "rev-parse", `${head}^{tree}`], checkout).toString().trim());
+    assert.equal(receipt.bunLockSha256, sha256(run([git!, "show", `${head}:bun.lock`], checkout)));
+  }
   const arch = cpu === "arm64" ? "aarch64" : "x86_64";
   const family = os === "darwin" ? "apple-darwin" : os === "win32" ? "pc-windows-msvc" : "unknown-linux-gnu";
   assert.equal(receipt.target, arch + "-" + family);
   assert.equal(receipt.head, head);
   assert.equal(receipt.cargoLockSha256, cargoLock);
-  const packages = readLock(directory, npmReceipt.npmLockSha256);
+  const packages = readLock(directory, npmLockSha256);
   const coordinate = "node_modules/" + name;
   assert.deepEqual(Object.keys(packages).sort(), ["", coordinate]);
   const locked = entry.parse(packages[coordinate]);
-  assert.equal(locked.integrity, npmReceipt.npmIntegrity);
-  return { locked, receipt, npmReceipt };
+  assert.equal(locked.integrity, npmIntegrity);
+  return { locked, receipt, npmReceipt: { npmLockSha256, npmIntegrity }, gnu217 };
 }
 
 const expectedIndex = '#!/usr/bin/env node\nimport { launchEmbeddedCli } from "./launch.mjs";\nlaunchEmbeddedCli();\n';
@@ -183,15 +189,16 @@ try {
       ...(productInput ? {
         description: z.literal("Local Semctx native preview"),
         bin: z.object({ semctx: z.literal(executable), "semctx-mcp": z.literal(alias) }).strict(),
-        semctxProductPreview: productReceiptSchema,
+        semctxProductPreview: productInput.gnu217 ? z.undefined() : productReceiptSchema,
+        semctxGnu217ProductPreview: productInput.gnu217 ? gnu217ProductReceiptSchema : z.undefined(),
       } : {}),
     }).strict().parse(JSON.parse((await member(files, "package.json")).toString()));
     assert.deepEqual([...platform.files].sort(), [...manifestFiles].sort());
     assert.deepEqual(await member(files, "LICENSE"), license);
     const suppliedNotice = await member(files, "NOTICE");
     if (productInput) {
-      assert("semctxProductPreview" in platform);
-      assert.deepEqual(platform.semctxProductPreview, productInput.receipt);
+      const receiptField = productInput.gnu217 ? "semctxGnu217ProductPreview" : "semctxProductPreview";
+      assert.deepEqual(Reflect.get(platform, receiptField), productInput.receipt);
       const noticePath = "dist/native/" + host + "/NOTICE";
       mkdirSync(dirname(join(staged, noticePath)), { recursive: true });
       writeFileSync(join(staged, noticePath), suppliedNotice);

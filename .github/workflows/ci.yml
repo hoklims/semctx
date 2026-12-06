@@ -964,7 +964,7 @@ jobs:
           retention-days: 7
 
   native-product-preview-linux:
-    name: Optional installed native product preview (Debian 12 ${{ matrix.runner-arch }})
+    name: Optional installed native product preview (Debian 12 replay ${{ matrix.runner-arch }})
     if: github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'native-product-preview-smoke')
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
@@ -976,6 +976,7 @@ jobs:
             runner-arch: ARM64
             node-arch: arm64
             docker-platform: linux/arm64
+            producer-libc: gnu217-arm64
             machine: aarch64
             elf-machine: AArch64
             rust-target: aarch64-unknown-linux-gnu
@@ -987,6 +988,7 @@ jobs:
             runner-arch: X64
             node-arch: x64
             docker-platform: linux/amd64
+            producer-libc: debian12
             machine: x86_64
             elf-machine: Advanced Micro Devices X86-64
             rust-target: x86_64-unknown-linux-gnu
@@ -999,6 +1001,7 @@ jobs:
         shell: bash
     env:
       EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+      PRODUCT_PRODUCER: ${{ matrix.producer-libc }}
       PRODUCT_RUNNER_ARCH: ${{ matrix.runner-arch }}
       PRODUCT_MACHINE: ${{ matrix.machine }}
       PRODUCT_ELF_MACHINE: ${{ matrix.elf-machine }}
@@ -1072,7 +1075,7 @@ jobs:
             --mount "type=bind,source=$node_root,target=/opt/product-node,readonly"
             --mount "type=bind,source=$bun_path,target=/usr/local/bin/bun,readonly"
             --workdir /source
-            --env EXPECTED_HEAD --env PRODUCT_MACHINE --env PRODUCT_ELF_MACHINE --env PRODUCT_RUST_TARGET
+            --env EXPECTED_HEAD --env PRODUCT_PRODUCER --env PRODUCT_MACHINE --env PRODUCT_ELF_MACHINE --env PRODUCT_RUST_TARGET
             --env PRODUCT_CMAKE_SHA256 --env PRODUCT_NODE_SHA256 --env PRODUCT_BUN_SHA256
             --env PATH=/opt/product-node/bin:/proof/cmake/bin:/usr/local/cargo/bin:/usr/local/bin:/usr/bin:/bin
           )
@@ -1098,6 +1101,37 @@ jobs:
           bun install --frozen-lockfile --ignore-scripts
           cargo +1.95.0 fetch --locked --target "$PRODUCT_RUST_TARGET" --manifest-path rust/app/Cargo.toml
           PROVISION
+          if [[ "$PRODUCT_PRODUCER" = gnu217-arm64 ]]; then
+            rustup toolchain install 1.95.0 --profile minimal
+            toolchain=$(dirname "$(dirname "$(rustup which --toolchain 1.95.0 rustc)")")
+            gnu217=(
+              --rm -i --pull never --platform "$PRODUCT_PLATFORM" --network none
+              --mount "type=bind,source=$GITHUB_WORKSPACE,target=/source,readonly"
+              --mount "type=bind,source=$state,target=/proof"
+              --workdir /source --env EXPECTED_HEAD --env PRODUCT_BUN_SHA256 --env PRODUCT_CMAKE_SHA256
+            )
+            docker run "${gnu217[@]}" --mount "type=bind,source=$toolchain,target=/toolchain,readonly" \
+              --mount "type=bind,source=$bun_path,target=/run/bun,readonly" "$PRODUCT_CMAKE_IMAGE" bash -se <<'GNU217_BUILD'
+          set -euo pipefail
+          test "$(uname -m):$(getconf GNU_LIBC_VERSION)" = 'aarch64:glibc 2.17'
+          test "$(ls /sys/class/net)" = lo
+          mkdir /proof/gnu217-arm64
+          scratch=$(mktemp -d)
+          mkdir "$scratch/home" "$scratch/bin"
+          ln -s /run/bun "$scratch/bin/bun"
+          cmake=/opt/_internal/pipx/venvs/cmake/lib/python3.14/site-packages/cmake/data/bin
+          printf '%s  %s\n' "$PRODUCT_CMAKE_SHA256" "$cmake/cmake" "$PRODUCT_BUN_SHA256" /run/bun | sha256sum --check
+          export HOME="$scratch/home" CARGO_HOME="$scratch/cargo" CARGO_NET_OFFLINE=true
+          export GIT_OPTIONAL_LOCKS=0 BUN_RUNTIME_TRANSPILER_CACHE_PATH=0
+          export PATH="$cmake:$scratch/bin:/toolchain/bin:$PATH"
+          mkdir "$CARGO_HOME"
+          ln -s /proof/registry "$CARGO_HOME/registry"
+          ln -s /proof/cargo-git "$CARGO_HOME/git"
+          git config --global --add safe.directory /source
+          test "$(git rev-parse --verify HEAD)" = "$EXPECTED_HEAD"
+          bun scripts/native-preview-gnu217-product-handoff.ts build "$EXPECTED_HEAD" /proof/gnu217-arm64/handoff
+          GNU217_BUILD
+          fi
           docker run -i --network none "${verify[@]}" \
             --mount "type=bind,source=$bundle,target=/product-fixture.bundle,readonly" \
             --env PRODUCT_FIXTURE_HEAD="$head" --env PRODUCT_FIXTURE_TREE="$tree" \
@@ -1117,7 +1151,12 @@ jobs:
           df -Pk /proof
           preview=/proof/product-preview
           consumer=/proof/product-consumer
-          bun scripts/build-native-preview-package.ts "$preview" --product-preview
+          if [[ "$PRODUCT_PRODUCER" = gnu217-arm64 ]]; then
+            preview=/proof/gnu217-arm64/product-preview
+            bun scripts/native-preview-gnu217-product-handoff.ts copy "$EXPECTED_HEAD" "$preview" /proof/gnu217-arm64/handoff
+          else
+            bun scripts/build-native-preview-package.ts "$preview" --product-preview
+          fi
           elf_machine=$(readelf -W -h "$preview/semctx" | sed -n 's/^ *Machine: *//p')
           test "$elf_machine" = "$PRODUCT_ELF_MACHINE"
           printf 'elfMachine=%s\n' "$elf_machine" > /proof/elf-machine.txt
@@ -1136,11 +1175,27 @@ jobs:
             test "$(wc -c < "$consumer/$member")" -le 65536
           done
           REPLAY
+          if [[ "$PRODUCT_PRODUCER" = gnu217-arm64 ]]; then
+            docker run "${gnu217[@]}" "$PRODUCT_CMAKE_IMAGE" bash -se <<'GNU217_REPLAY'
+          set -euo pipefail
+          test "$(uname -m):$(getconf GNU_LIBC_VERSION)" = 'aarch64:glibc 2.17'
+          test "$(ls /sys/class/net)" = lo
+          scratch=$(mktemp -d)
+          ln -s "$(command -v git)" "$scratch/git"
+          for executable in semctx semctx-mcp; do
+            installed="/proof/product-consumer/node_modules/.bin/$executable"
+            cmp "$installed" "/proof/gnu217-arm64/handoff/package/$executable"
+            sha256sum "$installed"
+            env -i PATH="$scratch" "$installed" --version
+          done > /proof/receipts/gnu217-installed.txt
+          cp /proof/gnu217-arm64/handoff/producer.json /proof/receipts/gnu217-producer.json
+          GNU217_REPLAY
+          fi
           cp "$state/product-consumer/product.json" "$state/receipts/product.json"
           printf 'consumer=%s\n' "$state/product-consumer" >> "$GITHUB_OUTPUT"
           {
             cat "$state/elf-machine.txt"
-            printf 'runnerArch=%s\nociImage=%s\nociPlatform=%s\ncmakeImage=%s\n' "$PRODUCT_RUNNER_ARCH" "$image" "$PRODUCT_PLATFORM" "$PRODUCT_CMAKE_IMAGE"
+            printf 'runnerArch=%s\nociImage=%s\nociPlatform=%s\ncmakeImage=%s\nproducer=%s\n' "$PRODUCT_RUNNER_ARCH" "$image" "$PRODUCT_PLATFORM" "$PRODUCT_CMAKE_IMAGE" "$PRODUCT_PRODUCER"
             sha256sum "$bun_path" "$node_root/bin/node" "$node_root/lib/node_modules/npm/bin/npm-cli.js" "$state/cmake/bin/cmake" "$bundle"
           } > "$state/receipts/host.txt"
           printf 'receipts=%s\n' "$state/receipts" >> "$GITHUB_OUTPUT"
