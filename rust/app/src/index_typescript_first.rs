@@ -602,7 +602,15 @@ fn publish(
         target_arch = "x86_64",
         feature = "legacy-typescript-windows-ordinary-first-record-preview"
     ))]
-    let request = retained.map_or(request, |_| Request::WindowsOrdinaryFirstRecordAt(&at));
+    let observed = match retained {
+        Some(inputs) => inputs.observe(root, &at)?,
+        None => observe_rows(root, request)?,
+    };
+    #[cfg(not(all(
+        windows,
+        target_arch = "x86_64",
+        feature = "legacy-typescript-windows-ordinary-first-record-preview"
+    )))]
     let observed = observe_rows(root, request)?;
     #[cfg(unix)]
     let guarded_profile = if publication == UnixPublication::SingleMigration {
@@ -748,13 +756,25 @@ fn publish_first(
             .map_or(Request::PublicationAt(at), |profile| profile.request(at));
         #[cfg(windows)]
         let request = Request::PublicationAt(at);
+        if capture_clean_git(root)? != *before {
+            return Err("TypeScript analysis inputs changed before first publication".into());
+        }
         #[cfg(all(
             windows,
             target_arch = "x86_64",
             feature = "legacy-typescript-windows-ordinary-first-record-preview"
         ))]
-        let request = retained.map_or(request, |_| Request::WindowsOrdinaryFirstRecordAt(at));
-        if capture_clean_git(root)? != *before || observe_rows(root, request)? != *observed {
+        let matches = match retained {
+            Some(inputs) => inputs.matches_observation(root, at, observed)?,
+            None => observe_rows(root, request)? == *observed,
+        };
+        #[cfg(not(all(
+            windows,
+            target_arch = "x86_64",
+            feature = "legacy-typescript-windows-ordinary-first-record-preview"
+        )))]
+        let matches = observe_rows(root, request)? == *observed;
+        if !matches {
             return Err("TypeScript analysis inputs changed before first publication".into());
         }
         #[cfg(all(

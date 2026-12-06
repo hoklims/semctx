@@ -51,7 +51,22 @@ if ($LASTEXITCODE -ne 0) { throw 'Windows retained V8 inventory test failed' }
 & cargo build --locked --offline --release --manifest-path (Join-Path $Producer 'Cargo.toml') --target x86_64-pc-windows-msvc --target-dir $LauncherTarget --features windows-v8-capture-witness --example windows-retained-v8-launcher
 if ($LASTEXITCODE -ne 0) { throw 'Windows retained V8 launcher unavailable' }
 $Launcher = Join-Path $LauncherTarget 'x86_64-pc-windows-msvc/release/examples/windows-retained-v8-launcher.exe'
-& (Join-Path $Probe 'prepare-windows.ps1') -Work $DriverWork -ProducerPins (Join-Path $Producer 'producer-inputs')
+$CargoVariables = @('CARGO_HOME', 'CARGO_TARGET_DIR', 'RUSTY_V8_ARCHIVE', 'CARGO_NET_OFFLINE', 'CARGO_ENCODED_RUSTFLAGS')
+$AppCargoEnvironment = @{}
+foreach ($Name in $CargoVariables) {
+    $AppCargoEnvironment[$Name] = [Environment]::GetEnvironmentVariable($Name, 'Process')
+}
+try {
+    & (Join-Path $Probe 'prepare-windows.ps1') -Work $DriverWork -ProducerPins (Join-Path $Producer 'producer-inputs')
+} finally {
+    foreach ($Name in $CargoVariables) {
+        if ($null -eq $AppCargoEnvironment[$Name]) {
+            [Environment]::SetEnvironmentVariable($Name, [NullString]::Value, 'Process')
+        } else {
+            [Environment]::SetEnvironmentVariable($Name, $AppCargoEnvironment[$Name], 'Process')
+        }
+    }
+}
 $Candidate = Join-Path $DriverWork 'target/release/semctx-v8-diagnostic.exe'
 if (!(Test-Path -LiteralPath $Candidate -PathType Leaf)) { throw 'PE unavailable' }
 $VsWhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
@@ -68,3 +83,6 @@ if ($Imports -notmatch '(?im)^\s+advapi32\.dll\s*$' -or
     $Imports -match '(?im)^\s+(?:msvcrt|msvcp[0-9]+|vcruntime[0-9_]+|ucrtbase)\.dll\s*$') { throw 'Unexpected PE imports' }
 & $Python (Join-Path $Probe 'run.windows.py') $Checkout $FrozenInputs $Fixture $Compiler $Bun $Git $Candidate $Evidence $Assets $Launcher
 if ($LASTEXITCODE -ne 0) { throw 'Resolved Windows diagnostic parity failed' }
+$RecordWork = Join-Path $Attempt 'first-record'
+& $Python (Join-Path $Probe 'hosted-record-witness.py') $Checkout $FrozenInputs $Assets $Candidate $Evidence $Git $Bun $RecordWork $LauncherTarget
+if ($LASTEXITCODE -ne 0) { throw 'Windows retained V8 first record parity failed' }

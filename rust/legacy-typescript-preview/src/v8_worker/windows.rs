@@ -41,7 +41,7 @@ fn identity(file: &File) -> io::Result<(u64, [u8; 16])> {
     Ok((identity.VolumeSerialNumber, identity.FileId.Identifier))
 }
 
-fn open(path: &Path, directory: bool) -> io::Result<File> {
+pub(super) fn open(path: &Path, directory: bool) -> io::Result<File> {
     let (share, flags) = if directory {
         (
             FILE_SHARE_READ | FILE_SHARE_WRITE,
@@ -70,7 +70,7 @@ fn open(path: &Path, directory: bool) -> io::Result<File> {
     Ok(file)
 }
 
-fn member_directories(path: &Path) -> io::Result<Vec<File>> {
+pub(super) fn member_directories(path: &Path) -> io::Result<Vec<File>> {
     if !path.is_absolute()
         || path.extension().and_then(|value| value.to_str()) != Some("exe")
         || !path.components().all(|part| match part {

@@ -3,17 +3,24 @@ use std::path::{Component, Path, PathBuf};
 
 use semctx_cli_args::{FlagValue, ParsedArgs};
 use semctx_index_write::FirstIndexWorkspace;
-use semctx_legacy_ts_observe::{WindowsStatusRoot, observation::verified_config};
+use semctx_legacy_ts_observe::{
+    WindowsStatusRoot,
+    observation::{Request, verified_config},
+};
 
-use super::{PublicationOutcome, publish, refuse};
+use super::{PublicationOutcome, observe_rows, publish, refuse};
 use crate::anchored_local_read::windows::HeldRegular;
 use crate::index_record::Outcome;
+use serde_json::Value;
 
 pub(super) fn run(args: &ParsedArgs<'_>) -> Option<i32> {
+    let v8 = cfg!(feature = "typescript-v8-windows-direct-record-preview")
+        && args.flag_bool("legacy-typescript-v8-record-preview");
     if !args.flag_bool("record")
         || !args.duplicate_flags().is_empty()
         || !args.flags().iter().all(|(name, value)| match *name {
             "record" | "json" => *value == FlagValue::Present,
+            "legacy-typescript-v8-record-preview" => v8 && *value == FlagValue::Present,
             "root" => value
                 .as_str()
                 .is_some_and(|root| !root.is_empty() && !root.starts_with('-')),
@@ -27,7 +34,7 @@ pub(super) fn run(args: &ParsedArgs<'_>) -> Option<i32> {
     let configuration = WindowsStatusRoot::open(raw).ok()?;
     let anchor = FirstIndexWorkspace::from_root(raw).ok()?;
     let root = configuration.path();
-    let inputs = Inputs::open(root).ok()?;
+    let inputs = Inputs::open(root, v8).ok()?;
 
     Some(match publish(&anchor, root, true, Some(&inputs)) {
         Ok(PublicationOutcome::Recorded(payload)) => Outcome::Recorded {
@@ -55,10 +62,11 @@ pub(super) struct Inputs {
     config: HeldRegular,
     source: HeldRegular,
     name: String,
+    v8: bool,
 }
 
 impl Inputs {
-    fn open(root: &Path) -> io::Result<Self> {
+    fn open(root: &Path, v8: bool) -> io::Result<Self> {
         let config = HeldRegular::open(root, &[".semctx"], "config.json").map_err(refusal)?;
         verified_config(root).map_err(|error| io::Error::other(error.to_string()))?;
         let name = root_source(root)?;
@@ -67,9 +75,51 @@ impl Inputs {
             config,
             source,
             name,
+            v8,
         };
         retained.revalidate(root)?;
         Ok(retained)
+    }
+
+    pub(super) fn observe(
+        &self,
+        root: &Path,
+        at: &str,
+    ) -> Result<(Value, [u8; 32]), Box<dyn std::error::Error>> {
+        #[cfg(feature = "typescript-v8-windows-direct-record-preview")]
+        if self.v8 {
+            let directory = std::env::current_exe()?;
+            let parent = directory
+                .parent()
+                .ok_or("missing installed Windows V8 package directory")?;
+            let member = parent.join("libexec/semctx-v8-diagnostic.exe");
+            let length = option_env!("SEMCTX_PRIVATE_V8_WORKER_LENGTH")
+                .ok_or("missing package Windows V8 worker length")?
+                .parse()?;
+            return semctx_legacy_ts_observe::windows_v8_publication::observe_direct_types(
+                root,
+                at,
+                &member,
+                length,
+                package_digest(option_env!("SEMCTX_PRIVATE_V8_WORKER_SHA256"))?,
+                package_digest(option_env!("SEMCTX_PRIVATE_WINDOWS_V8_ASSETS_SHA256"))?,
+            );
+        }
+        observe_rows(root, Request::WindowsOrdinaryFirstRecordAt(at))
+    }
+
+    pub(super) fn matches_observation(
+        &self,
+        root: &Path,
+        at: &str,
+        observed: &(Value, [u8; 32]),
+    ) -> Result<bool, Box<dyn std::error::Error>> {
+        if self.v8 {
+            return Ok(
+                semctx_legacy_ts_observe::observation::source_digest(root, at)? == observed.1,
+            );
+        }
+        Ok(self.observe(root, at)? == *observed)
     }
 
     pub(super) fn revalidate(&self, root: &Path) -> io::Result<()> {
@@ -116,4 +166,16 @@ fn root_source(root: &Path) -> io::Result<String> {
 
 fn refusal(error: crate::anchored_local_read::windows::Refusal) -> io::Error {
     io::Error::other(format!("unsupported retained TypeScript input: {error:?}"))
+}
+
+#[cfg(feature = "typescript-v8-windows-direct-record-preview")]
+fn package_digest(source: Option<&str>) -> Result<[u8; 32], Box<dyn std::error::Error>> {
+    let source = source
+        .filter(|value| value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .ok_or("invalid Windows V8 package digest")?;
+    let mut digest = [0; 32];
+    for (offset, byte) in digest.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&source[offset * 2..offset * 2 + 2], 16)?;
+    }
+    Ok(digest)
 }

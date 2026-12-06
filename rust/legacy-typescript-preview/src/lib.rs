@@ -37,6 +37,14 @@ mod v8_worker;
 pub use capture::with_windows_v8_capture;
 
 #[cfg(all(
+    windows,
+    target_arch = "x86_64",
+    feature = "windows-v8-publication-preview"
+))]
+#[doc(hidden)]
+pub mod windows_v8_publication;
+
+#[cfg(all(
     target_os = "macos",
     any(
         all(feature = "macos-closed-v8-worker", target_arch = "aarch64"),

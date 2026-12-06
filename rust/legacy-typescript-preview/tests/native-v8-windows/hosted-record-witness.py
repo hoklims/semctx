@@ -1,0 +1,206 @@
+from pathlib import Path
+import hashlib
+import json
+import os
+import shutil
+import sqlite3
+import stat
+import subprocess
+import sys
+import time
+
+assert sys.platform == "win32"
+checkout, frozen, host_assets, worker, observe_evidence, git, bun = [
+    Path(value).resolve(strict=True) for value in sys.argv[1:8]
+]
+assert len(sys.argv) == 10
+out = Path(sys.argv[8]).resolve()
+out.mkdir()
+target = Path(sys.argv[9]).resolve(strict=True)
+evidence = observe_evidence / "first-record"
+evidence.mkdir()
+deadline = time.monotonic() + 480
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+def run(argv, cwd, env, timeout=45):
+    remaining = deadline - time.monotonic()
+    assert remaining > 0, "Windows retained V8 first-record deadline exceeded"
+    return subprocess.run([str(value) for value in argv], cwd=cwd, env=env,
+                          capture_output=True, timeout=min(timeout, remaining))
+
+def save(name, result):
+    (evidence / f"{name}.stdout").write_bytes(result.stdout)
+    (evidence / f"{name}.stderr").write_bytes(result.stderr)
+    (evidence / f"{name}.exit").write_text(f"{result.returncode}\n", encoding="ascii")
+
+def success(argv, cwd, env, *, timeout=45, name=None):
+    result = run(argv, cwd, env, timeout)
+    if name:
+        save(name, result)
+    assert result.returncode == 0, (argv, result.stdout[-2000:], result.stderr[-4000:])
+    return result
+
+receipt = json.loads((observe_evidence / "receipt.json").read_bytes())
+reference_dto = (observe_evidence / "direct-types-bun.stdout").read_bytes()
+assert receipt["directTypesRustCaptureParity"] is True
+assert receipt["directTypesStdoutSha256"] == digest(reference_dto)
+assert receipt["peSha256"] == digest(worker.read_bytes())
+observed = json.loads(reference_dto)
+assert observed["claimVerdict"] == "direct-types" and len(observed["rows"]["claims"]) == 2
+(source,) = observed["discovery"]["files"]
+assert source["relPath"] == "hello-world.ts" and source["role"] == "source"
+
+package = out / "package"
+libexec = package / "libexec"
+libexec.mkdir(parents=True)
+member = libexec / "semctx-v8-diagnostic.exe"
+shutil.copyfile(worker, member)
+assert digest(member.read_bytes()) == receipt["peSha256"]
+assets = libexec / "v8-host-assets"
+shutil.copytree(host_assets, assets)
+hosts = sorted(path.name for path in assets.iterdir())
+assert hosts == ["builtin-modules.json", "compiler.js", "crypto.js", "fs.js",
+                 "globals.js", "posix.js", "runtime-setup.js", "win32.js"]
+manifest = "".join(f"{digest((assets / name).read_bytes())} {name}\n" for name in hosts)
+shutil.copytree(frozen, libexec / "v8-inputs")
+build_env = dict(os.environ, SEMCTX_LEGACY_TS_BUILD_INPUT=str(frozen),
+                 SEMCTX_PRIVATE_V8_WORKER_SHA256=receipt["peSha256"],
+                 SEMCTX_PRIVATE_V8_WORKER_LENGTH=str(member.stat().st_size),
+                 SEMCTX_PRIVATE_WINDOWS_V8_ASSETS_SHA256=digest(manifest.encode("ascii")))
+cargo = shutil.which("cargo")
+assert cargo
+app = checkout / "rust/app/Cargo.toml"
+triple = "x86_64-pc-windows-msvc"
+success([cargo, "fetch", "--locked", "--manifest-path", app, "--target", triple],
+        checkout, build_env, timeout=120, name="cargo-fetch")
+success([cargo, "build", "--release", "--offline", "--locked", "-j", "2",
+         "--manifest-path", app, "--target", triple, "--target-dir", target,
+         "--no-default-features", "--features",
+         "typescript-v8-windows-direct-record-preview", "--bin", "semctx"],
+        checkout, build_env, timeout=360, name="cargo-build")
+native = package / "semctx.exe"
+shutil.copyfile(target / "x86_64-pc-windows-msvc/release/semctx.exe", native)
+
+gitconfig = out / "empty.gitconfig"
+gitconfig.touch()
+env = {name: value for name, value in os.environ.items()
+       if name.upper() in ("SYSTEMROOT", "SYSTEMDRIVE", "TMP", "TEMP")}
+temp = out / "temp"
+temp.mkdir()
+env.update(PATH=str(git.parent), GIT_CONFIG_GLOBAL=str(gitconfig),
+           GIT_CONFIG_NOSYSTEM="1", GIT_OPTIONAL_LOCKS="0", NO_COLOR="1",
+           TEMP=str(temp), TMP=str(temp), BUN_RUNTIME_TRANSPILER_CACHE_PATH="0")
+assert shutil.which("bun", path=env["PATH"]) is None
+assert shutil.which("node", path=env["PATH"]) is None
+
+def fixture(name, text):
+    root = out / name
+    root.mkdir()
+    def git_do(*args):
+        return success([git, "-c", "maintenance.auto=false", *args], root, env).stdout
+    git_do("init", "--quiet", "--template=")
+    git_do("config", "core.autocrlf", "false")
+    (root / ".git/info").mkdir(exist_ok=True)
+    (root / ".git/info/exclude").write_bytes(b"/.semctx/\n")
+    (root / ".semctx").mkdir()
+    shutil.copyfile(checkout / "packages/core/src/config-defaults-v1.json", root / ".semctx/config.json")
+    (root / "hello-world.ts").write_bytes(text.encode("utf-8"))
+    git_do("add", "--", "hello-world.ts")
+    git_do("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
+           "commit", "-qm", "Win32 V8 fixture")
+    assert git_do("status", "--porcelain", "--untracked-files=all") == b""
+    return root
+
+def tree(root):
+    values = {}
+    for path in root.rglob("*"):
+        mode = path.lstat().st_mode
+        assert stat.S_ISDIR(mode) or stat.S_ISREG(mode)
+        values[path.relative_to(root).as_posix()] = (
+            mode, digest(path.read_bytes()) if stat.S_ISREG(mode) else None)
+    return values
+
+def refuse(name, root, message):
+    before = tree(root)
+    result = run([native, "index", "--record", "--json", "--legacy-typescript-v8-record-preview"], root, env)
+    save(name, result)
+    assert result.returncode == 1 and not result.stdout and message in result.stderr, result.stderr
+    assert tree(root) == before
+    assert not list(temp.iterdir())
+
+wrong = fixture("unsupported-ordinary-source", "export const sentinel = 1;\n")
+refuse("unsupported-source", wrong, b"expected exact Windows V8 direct-type source")
+direct = fixture("direct-types", source["content"])
+worker_backup = libexec / "original-member"
+member.rename(worker_backup)
+try:
+    refuse("missing-worker", direct, b"missing Windows V8 worker member")
+finally:
+    worker_backup.rename(member)
+original = member.read_bytes()
+member.write_bytes(bytes([original[0] ^ 1]) + original[1:])
+try:
+    refuse("modified-worker", direct, b"V8 package member digest mismatch")
+finally:
+    member.write_bytes(original)
+shim = assets / "runtime-setup.js"
+original_shim = shim.read_bytes()
+shim.write_bytes(original_shim + b"\n")
+try:
+    refuse("modified-shim", direct, b"Windows V8 host asset digest mismatch")
+finally:
+    shim.write_bytes(original_shim)
+
+state = direct / ".semctx/verification-state.json"
+database = direct / ".semctx/semctx.db"
+before = tree(direct)
+actual = success([native, "index", "--record", "--json", "--legacy-typescript-v8-record-preview"],
+                 direct, env, name="native")
+assert not actual.stderr and not list(temp.iterdir())
+actual_payload = json.loads(actual.stdout)
+assert actual_payload["claims"] == 2 and actual_payload["verification"]["report"]["verdict"] == "PASS"
+actual_state = state.read_bytes()
+at = actual_payload["freshnessSeal"]["indexedAt"]
+assert json.loads(actual_state)["recordedAt"] == at
+assert before == {name: item for name, item in tree(direct).items()
+                  if name not in (".semctx/semctx.db", ".semctx/verification-state.json")}
+refuse("incumbent", direct, b"first index requires .semctx/config.json alone")
+
+tables = ["claims", "context_packs", "edges", "evidence", "meta", "nodes", "task_frames"]
+def rows(path):
+    db = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)
+    try:
+        assert [row[0] for row in db.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")] == tables
+        return {name: db.execute(f'SELECT * FROM "{name}" ORDER BY 1').fetchall() for name in tables}
+    finally:
+        db.close()
+
+actual_rows = rows(database)
+assert len(actual_rows["meta"]) == 10 and len(actual_rows["claims"]) == 2
+database.rename(out / "native.db")
+state.rename(out / "native-state.json")
+cli = checkout / "apps/cli/src/index.ts"
+clock = checkout / "rust/rust-extract/sealed-reader/tests/clock.mjs"
+expected = success([bun, "--preload", clock, cli, "index", "--record", "--json"], direct,
+                   dict(env, SEMCTX_FIXTURE_CAPTURED_AT=at), name="bun")
+assert actual.stdout == expected.stdout and actual.stderr == expected.stderr
+assert rows(database) == actual_rows
+assert state.read_bytes() == actual_state
+(evidence / "verification-state.json").write_bytes(actual_state)
+(evidence / "sqlite-rows.json").write_text(
+    json.dumps(actual_rows, ensure_ascii=False, sort_keys=True) + "\n", encoding="utf-8")
+(evidence / "receipt.json").write_text(json.dumps({
+    "platform": "Windows x64",
+    "workerSha256": receipt["peSha256"],
+    "cliSha256": digest(native.read_bytes()),
+    "assetManifestSha256": digest(manifest.encode("ascii")),
+    "observationStdoutSha256": receipt["directTypesStdoutSha256"],
+    "recordStdoutSha256": digest(actual.stdout),
+    "verificationStateSha256": digest(actual_state),
+    "sqliteTables": tables,
+    "metadataCount": len(actual_rows["meta"]),
+    "verdict": actual_payload["verification"]["report"]["verdict"],
+}, indent=2) + "\n", encoding="utf-8")
+print("Windows x64 retained V8 first record agrees with Bun on stdout, seven SQLite tables and v3")
