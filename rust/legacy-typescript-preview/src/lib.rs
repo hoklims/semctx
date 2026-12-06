@@ -31,3 +31,7 @@ pub mod observation;
     target_arch = "aarch64"
 ))]
 mod v8_worker;
+
+#[cfg(all(windows, feature = "windows-v8-capture-witness"))]
+#[doc(hidden)]
+pub use capture::with_windows_v8_capture;

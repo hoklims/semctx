@@ -30,9 +30,10 @@ pub struct WindowsStatusRoot {
 #[cfg(feature = "windows-observation-witness")]
 impl WindowsStatusRoot {
     pub fn open(root: &Path) -> io::Result<Self> {
-        if root != Path::new(".") && (!root.is_absolute()
-            || !matches!(root.components().next(), Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::Disk(_)))
-            || !ordinary_components(root))
+        if root != Path::new(".")
+            && (!root.is_absolute()
+                || !matches!(root.components().next(), Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::Disk(_)))
+                || !ordinary_components(root))
         {
             return Err(invalid_path());
         }
@@ -68,7 +69,10 @@ impl WindowsStatusRoot {
     }
 }
 
-#[cfg(feature = "windows-observation-witness")]
+#[cfg(any(
+    feature = "windows-observation-witness",
+    feature = "windows-v8-capture-witness"
+))]
 fn directory_id(file: &File) -> io::Result<(u64, [u8; 16])> {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::{
@@ -87,7 +91,10 @@ fn directory_id(file: &File) -> io::Result<(u64, [u8; 16])> {
     if result == 0 {
         return Err(io::Error::last_os_error());
     }
-    Ok((information.VolumeSerialNumber, information.FileId.Identifier))
+    Ok((
+        information.VolumeSerialNumber,
+        information.FileId.Identifier,
+    ))
 }
 
 pub(super) fn open_root(root: &Path) -> io::Result<(PathBuf, Directory)> {
@@ -122,6 +129,11 @@ pub(super) fn open_root(root: &Path) -> io::Result<(PathBuf, Directory)> {
 }
 
 impl Directory {
+    #[cfg(feature = "windows-v8-capture-witness")]
+    pub(super) fn identity(&self) -> io::Result<(u64, [u8; 16])> {
+        directory_id(&self._directory)
+    }
+
     pub(super) fn child(&self, name: &str) -> io::Result<Self> {
         let path = self.path.join(checked_component(name)?);
         let directory = open_directory(&path)?;
@@ -274,5 +286,21 @@ fn invalid_path() -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidInput,
         "expected ordinary Windows path",
+    )
+}
+
+#[cfg(feature = "windows-v8-capture-witness")]
+pub(super) fn require_single_link(file: &File) -> io::Result<()> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
+    };
+    let mut information = BY_HANDLE_FILE_INFORMATION::default();
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut information) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    super::require(
+        information.nNumberOfLinks == 1,
+        "Windows V8 input has multiple links",
     )
 }

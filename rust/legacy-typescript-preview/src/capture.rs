@@ -187,7 +187,8 @@ fn inventory(
         require(
             unix_root_document(path)
                 || (cfg!(unix) && path == "LICENSE")
-                || (pinned_package && matches!(path, "LICENSE" | "README.md"))
+                || ((pinned_package || version.windows_v8())
+                    && matches!(path, "LICENSE" | "README.md"))
                 || path.split('/').all(|part| {
                     !part.is_empty()
                         && !matches!(part, "." | "..")
@@ -269,6 +270,7 @@ struct Capture<'a> {
     expected_dirs: BTreeSet<String>,
     budget: usize,
     exact_overlay: bool,
+    windows_v8: bool,
 }
 
 impl Capture<'_> {
@@ -315,11 +317,12 @@ impl Capture<'_> {
                     .budget
                     .checked_sub(bytes.len())
                     .ok_or_else(|| io::Error::other("repository byte budget exhausted"))?;
-                let content = if unix_binary_asset(&path) {
-                    CapturedFile::Binary(bytes)
-                } else {
-                    CapturedFile::Text(String::from_utf8(bytes).map_err(io::Error::other)?)
-                };
+                let content =
+                    if unix_binary_asset(&path) || (self.windows_v8 && path.ends_with(".jpg")) {
+                        CapturedFile::Binary(bytes)
+                    } else {
+                        CapturedFile::Text(String::from_utf8(bytes).map_err(io::Error::other)?)
+                    };
                 self.files.insert(path, content);
             }
         }
@@ -786,6 +789,7 @@ impl LocalSourceFence {
             files: BTreeMap::new(),
             budget: REPOSITORY_LIMIT,
             exact_overlay: self.exact_overlay,
+            windows_v8: false,
         };
         current.walk(&directory, "")?;
         let workspace = directory.child(".semctx")?;
@@ -848,6 +852,8 @@ pub(crate) enum CaptureVersion {
     ExactOverlay(v8_overlay::OverlayAdmission),
     #[cfg(all(windows, feature = "windows-pinned-package-observation-witness"))]
     WindowsPinnedPackage,
+    #[cfg(all(windows, feature = "windows-v8-capture-witness"))]
+    WindowsV8,
     #[cfg(unix)]
     CleanOneMigration,
     #[cfg(all(unix, feature = "typescript-python-observation-witness"))]
@@ -893,6 +899,14 @@ impl CaptureVersion {
             Self::ExactOverlay(profile) => !profile.dependency_free(),
             _ => false,
         }
+    }
+
+    fn windows_v8(self) -> bool {
+        #[cfg(all(windows, feature = "windows-v8-capture-witness"))]
+        if matches!(self, Self::WindowsV8) {
+            return true;
+        }
+        false
     }
 
     fn pinned_windows_package(self) -> bool {
@@ -1061,6 +1075,87 @@ pub(crate) fn observe_typescript_python_v2(
     Ok((fixture, retained))
 }
 
+#[cfg(all(windows, feature = "windows-v8-capture-witness"))]
+pub fn with_windows_v8_capture<T>(
+    root: &Path,
+    sdk: &[u8],
+    run: impl FnOnce(Value) -> Result<T, Box<dyn std::error::Error>>,
+) -> Result<T, Box<dyn std::error::Error>> {
+    require(
+        format!("{:x}", Sha256::digest(sdk))
+            == "93ed51ef63177ec3469656890b6d8788280dd5022473db4a86c53d95e3d21fdc",
+        "unexpected Windows V8 SDK",
+    )?;
+    let (_, directory) = open_root(root)?;
+    let workspace = directory.child(".semctx")?;
+    let git_directory = directory.child(".git")?;
+    let require_config_only = || {
+        let names = workspace
+            .entries()?
+            .take(2)
+            .collect::<io::Result<Vec<_>>>()?;
+        require(
+            names == ["config.json"],
+            "unexpected Windows V8 workspace material",
+        )
+    };
+    require_config_only()?;
+    let config = workspace.read_file("config.json")?;
+    let index = git_directory.read_file("index")?;
+    let head = git_directory.read_file("HEAD")?;
+    let mut retained = BTreeMap::new();
+    let mut files = Vec::new();
+    let capture = observe_inputs_guarded(
+        root,
+        "2026-12-03T14:51:28.238Z",
+        sdk,
+        CaptureVersion::WindowsV8,
+        |_, directory, inputs| {
+            for path in &inputs.expected_dirs {
+                let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
+                let child = retained.get(parent).unwrap_or(directory).child(name)?;
+                retained.insert(path.to_owned(), child);
+            }
+            for path in inputs.files.keys() {
+                let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
+                let file = retained.get(parent).unwrap_or(directory).read_file(name)?;
+                windows::require_single_link(&file)?;
+                files.push(file);
+            }
+            Ok(())
+        },
+        |_, _| (),
+    )?;
+    windows::require_single_link(&config)?;
+    let result = run(capture.clone())?;
+    require_config_only()?;
+    require(
+        open_root(root)?.1.identity()? == directory.identity()?,
+        "Windows V8 fixture identity changed",
+    )?;
+    require(
+        observe_inputs(
+            root,
+            "2026-12-03T14:51:28.238Z",
+            sdk,
+            CaptureVersion::WindowsV8,
+            |_, _| (),
+        )? == capture,
+        "Windows V8 fixture changed during observation",
+    )?;
+    drop((
+        directory,
+        workspace,
+        git_directory,
+        config,
+        index,
+        head,
+        retained,
+        files,
+    ));
+    Ok(result)
+}
+
 fn observe_inputs(
     root: &Path,
     captured_at: &str,
@@ -1113,6 +1208,10 @@ fn observe_inputs_guarded(
     if let CaptureVersion::ExactOverlay(profile) = version {
         profile.check_git(root, &head)?;
     }
+    require(
+        !version.windows_v8() || head == "3ad702542b620506aef816470dda55973d222e3d",
+        "unexpected Windows V8 fixture HEAD",
+    )?;
     let tracked = inventory(&git(root, &["ls-tree", "-r", "-z", &head])?, false, version)?;
     if version.closed_workspace() {
         check_closed_workspace_inventory(&tracked)?;
@@ -1138,6 +1237,7 @@ fn observe_inputs_guarded(
                     || (pinned_package
                         && matches!(path.as_str(), ".npmignore" | "LICENSE" | "README.md"))
                     || version.exact_overlay()
+                    || version.windows_v8()
                     || version.dependency_free_overlay()
                     || (admit_migration && path.ends_with(".sql"))
                     || (admit_python && path.ends_with(".py"))
@@ -1171,6 +1271,7 @@ fn observe_inputs_guarded(
         expected_dirs,
         budget: REPOSITORY_LIMIT,
         exact_overlay: version.exact_overlay(),
+        windows_v8: version.windows_v8(),
     };
     capture.walk(&root_guard, "")?;
     require(
@@ -1190,6 +1291,10 @@ fn observe_inputs_guarded(
             continue;
         }
         match version {
+            #[cfg(all(windows, feature = "windows-v8-capture-witness"))]
+            CaptureVersion::WindowsV8 => {
+                return Err(format!("worktree bytes differ from Git blob: {path}").into());
+            }
             CaptureVersion::Clean => {
                 return Err(format!("worktree bytes differ from Git blob: {path}").into());
             }
@@ -1246,6 +1351,7 @@ fn observe_inputs_guarded(
         expected_dirs: capture.expected_dirs.clone(),
         budget: REPOSITORY_LIMIT,
         exact_overlay: version.exact_overlay(),
+        windows_v8: version.windows_v8(),
     };
     after.walk(&root_guard, "")?;
     require(
@@ -1280,7 +1386,7 @@ fn observe_inputs_guarded(
             "unexpected dependency-free TypeScript overlay configuration",
         )?;
         false
-    } else if version.exact_overlay() {
+    } else if version.exact_overlay() || version.windows_v8() {
         require(
             config.as_bytes()
                 == include_bytes!("../../../packages/core/src/config-defaults-v1.json"),
@@ -1316,7 +1422,19 @@ fn observe_inputs_guarded(
         let absolute = coordinate(&path);
         inventory.push(absolute.clone());
         let inventory_auxiliary = unix_inventory_only(&path)
-            || (pinned_package && matches!(path.as_str(), ".npmignore" | "LICENSE"));
+            || (pinned_package && matches!(path.as_str(), ".npmignore" | "LICENSE"))
+            || (version.windows_v8()
+                && matches!(
+                    path.as_str(),
+                    ".editorconfig"
+                        | ".npmrc"
+                        | ".gitattributes"
+                        | ".github/workflows/main.yml"
+                        | ".npmignore"
+                        | "LICENSE"
+                        | "license"
+                        | "pnpm-lock.yaml"
+                ));
         match content {
             CapturedFile::Text(content) if !inventory_auxiliary => {
                 if path.ends_with(".ts") {
@@ -1360,6 +1478,9 @@ fn observe_inputs_guarded(
         "files":files, "fixtureReads":other, "libraries":libraries, "opaqueDirectories":[coordinate(".git")],
         "capturedAt":captured_at, "repositoryInventory":inventory, "inventoryOnly":inventory_only
     });
+    if version.windows_v8() {
+        fixture["bareObservationWitness"] = json!(true);
+    }
     if inert_build_manifest {
         fixture["compilerRefusedManifest"] = json!(coordinate("package.json"));
     }

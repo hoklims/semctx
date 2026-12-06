@@ -46,7 +46,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Cannot construct closed host assets' }
 $Compiler = (& $Bun -e 'console.log(Bun.resolveSync("typescript", process.argv.at(-1)))' (Join-Path $Checkout 'packages/ts-analyzer/src'))
 if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $Compiler -PathType Leaf)) { throw 'Cannot resolve pinned Bun reference compiler' }
 $LauncherTarget = Join-Path $env:RUNNER_TEMP 'semctx-windows-typescript-observation-target'
-& cargo build --locked --offline --release --manifest-path (Join-Path $Producer 'Cargo.toml') --target x86_64-pc-windows-msvc --target-dir $LauncherTarget --features windows-capture-witness --example windows-retained-v8-launcher
+& cargo build --locked --offline --release --manifest-path (Join-Path $Producer 'Cargo.toml') --target x86_64-pc-windows-msvc --target-dir $LauncherTarget --features windows-v8-capture-witness --example windows-retained-v8-launcher
 if ($LASTEXITCODE -ne 0) { throw 'Windows retained V8 launcher unavailable' }
 $Launcher = Join-Path $LauncherTarget 'x86_64-pc-windows-msvc/release/examples/windows-retained-v8-launcher.exe'
 & (Join-Path $Probe 'prepare-windows.ps1') -Work $DriverWork -ProducerPins (Join-Path $Producer 'producer-inputs')

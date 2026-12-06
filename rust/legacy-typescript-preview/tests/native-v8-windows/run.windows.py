@@ -116,6 +116,27 @@ with tempfile.TemporaryDirectory(dir=evidence) as directory:
     retained_trace = json.loads(retained.stderr)
     assert retained_trace['engine'] == native_trace['engine'] and retained_trace['reads'] == expected_reads
 
+    capture_env = {**candidate_env, 'PATH': str(git.parent), 'SEMCTX_WINDOWS_CAPTURE_DTO': '1'}
+    rust_capture, rust_capture_wall = stage('rust-retained-capture', argv, cwd=work,
+                                           stdin=capture.stdout, env=capture_env)
+    assert rust_capture.stdout == retained.stdout == ref.stdout
+    rust_trace = json.loads(rust_capture.stderr)
+    assert rust_trace['engine'] == native_trace['engine'] and rust_trace['reads'] == expected_reads
+    wrong_oracle = json.loads(capture.stdout)
+    wrong_oracle['capture']['fixtureReads'].clear()
+    invalid,_ = stage('rust-refuses-oracle', argv, cwd=work, expected=1,
+                      stdin=json.dumps(wrong_oracle).encode(), env=capture_env)
+    assert not invalid.stdout and b'Rust capture differs from Python oracle: fixtureReads' in invalid.stderr
+    undeclared = fixture/'node_modules'
+    undeclared.mkdir()
+    try:
+        invalid,_ = stage('rust-refuses-filesystem', argv, cwd=work, expected=1,
+                          stdin=capture.stdout, env=capture_env)
+        assert not invalid.stdout and b'nontracked directory material refused: node_modules' in invalid.stderr
+    finally:
+        undeclared.rmdir()
+    assert snapshot(fixture) == before
+
     with package_member.open('r+b') as member:
         original = member.read(1)
         member.seek(0)
@@ -140,7 +161,8 @@ receipt={
  'sourceDigest':overlay_pin,'peSha256':binary_digest,'emptyPath':True,'byteParity':True,'fixtureMutations':False,
  'nativeWallSeconds':wall,'referenceWallSeconds':reference_time,'runtimeElapsedMs':native_trace['elapsedMs'],
  'retainedLauncherSha256':digest(launcher.read_bytes()),'retainedStdoutSha256':digest(retained.stdout),
- 'retainedWorkerWallSeconds':retained_wall
+ 'retainedWorkerWallSeconds':retained_wall,
+ 'rustCaptureWallSeconds':rust_capture_wall,'rustCaptureParity':True
 }
 (evidence/'receipt.json').write_text(json.dumps(receipt,indent=2)+'\n')
 print(json.dumps(receipt))

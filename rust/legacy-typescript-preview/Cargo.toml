@@ -6,6 +6,7 @@ publish = false
 
 [features]
 windows-capture-witness = ["dep:serde_json", "dep:semctx-git-observation", "dep:windows-sys"]
+windows-v8-capture-witness = ["windows-capture-witness"]
 windows-observation-witness = ["windows-capture-witness", "dep:rquickjs"]
 windows-pinned-package-observation-witness = ["windows-observation-witness"]
 embedded-legacy-typescript = ["dep:serde_json", "dep:rustix", "dep:semctx-git-observation", "dep:rquickjs"]
