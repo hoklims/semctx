@@ -445,18 +445,25 @@ function prove(originalGit: string) {
       assert.deepEqual(readdirSync(workspace), ["config.json"]);
     }
     writeFileSync(configuration, configBefore);
-    const nativeText = run(["index", "--record"], 0);
-    const textState = readFileSync(state);
-    const textClock = z.object({ recordedAt: z.string() }).parse(JSON.parse(textState.toString())).recordedAt;
-    const textRows = readDatabase();
-    rmSync(state);
-    rmSync(database);
-    assert.deepEqual(nativeText, observeSemctx([process.execPath, "--preload", clock, reference, "index", "--record"], 0,
-      { ...baseEnvironment, SEMCTX_FIXTURE_CAPTURED_AT: textClock }));
-    assert.deepEqual(readFileSync(state), textState);
-    assert.deepEqual(readDatabase(), textRows);
-    rmSync(state);
-    rmSync(database);
+    for (const workers of [[], ["auto"], ["2"], ["01"]]) {
+      expectRefusal([...record, "--workers", ...workers], /verification recording is outside the Python index preview/u);
+      assertFreshWorkspace();
+    }
+    for (const workers of [[], ["--workers", "1"]]) {
+      const recordText = ["index", "--record", ...workers];
+      const nativeText = run(recordText, 0);
+      const textState = readFileSync(state);
+      const textClock = z.object({ recordedAt: z.string() }).parse(JSON.parse(textState.toString())).recordedAt;
+      const textRows = readDatabase();
+      rmSync(state);
+      rmSync(database);
+      assert.deepEqual(nativeText, observeSemctx([process.execPath, "--preload", clock, reference, ...recordText], 0,
+        { ...baseEnvironment, SEMCTX_FIXTURE_CAPTURED_AT: textClock }));
+      assert.deepEqual(readFileSync(state), textState);
+      assert.deepEqual(readDatabase(), textRows);
+      rmSync(state);
+      rmSync(database);
+    }
     if (windows) {
       const explicit = run([...record, flag], 0);
       const explicitState = readFileSync(state);
@@ -484,7 +491,8 @@ function prove(originalGit: string) {
   runGit(["update-index", "--refresh"]);
 
   const started = Date.now();
-  const actual = observeSemctx([native, ...nativeRecord, "--root", root], 0, baseEnvironment, temporary);
+  const workerArgs = unflagged ? ["--workers=1"] : [];
+  const actual = observeSemctx([native, ...nativeRecord, ...workerArgs, "--root", root], 0, baseEnvironment, temporary);
   const finished = Date.now();
   assert.equal(actual.stderr, "");
   const oracle = z.object({
@@ -637,7 +645,7 @@ function prove(originalGit: string) {
 
   rmSync(state);
   rmSync(database);
-  const bun = observeSemctx([process.execPath, "--preload", clock, reference, ...record], 0,
+  const bun = observeSemctx([process.execPath, "--preload", clock, reference, ...record, ...workerArgs], 0,
     { ...baseEnvironment, SEMCTX_FIXTURE_CAPTURED_AT: capturedAt });
   assert.deepEqual(actual, bun);
   assert.deepEqual(readFileSync(state), nativeState);
@@ -671,7 +679,7 @@ function prove(originalGit: string) {
     expectRefusal(nativeRecord, /baseline differs from its clean verification/u);
     assert.deepEqual(effects(), refused);
     writeFileSync(state, nativeState);
-    const repeated = run(nativeRecord, 0);
+    const repeated = run([...nativeRecord, ...workerArgs], 0);
     const repeatedTime = z.object({ freshnessSeal: z.object({ indexedAt: z.string() }) })
       .parse(JSON.parse(repeated.stdout)).freshnessSeal.indexedAt;
     const repeatedState = readFileSync(state);
@@ -721,7 +729,7 @@ function prove(originalGit: string) {
     }
     const originalDatabase = readFileSync(database);
     const originalRows = readDatabase();
-    const recorded = run(nativeRecord, 0);
+    const recorded = run([...nativeRecord, ...workerArgs], 0);
     assert.equal(recorded.stderr, "");
     const repeatedTimestamp = z.object({ freshnessSeal: z.object({ indexedAt: z.string() }) })
       .parse(JSON.parse(recorded.stdout)).freshnessSeal.indexedAt;

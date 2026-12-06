@@ -116,6 +116,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
             *name == "root"
                 || matches!(*name, "record" | "json")
                     && *value == semctx_cli_args::FlagValue::Present
+                || *name == "workers" && *value == semctx_cli_args::FlagValue::Text("1")
         })
     {
         #[cfg(unix)]
