@@ -113,6 +113,11 @@ def shadow_sqlite(worker_response, stock, seal, revalidate, dependency, *, repla
         shadow = Path(scratch)
         workspace = shadow / '.semctx'
         workspace.mkdir()
+        expected = set()
+        if record:
+            shadow_config = workspace / 'config.json'
+            shadow_config.write_bytes(config.read_bytes())
+            expected.add(shadow_config)
         with subprocess.Popen([adapter, fixture, shadow, at], cwd=fixture, env=environment,
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
             try:
@@ -160,18 +165,17 @@ def shadow_sqlite(worker_response, stock, seal, revalidate, dependency, *, repla
                 assert not stdout
                 if replace_dependency:
                     assert process.returncode == 1 and b'retained input changed' in stderr
-                    if record:
-                        assert list(workspace.iterdir()) == [workspace / 'semctx.db']
-                    else:
-                        assert not list(workspace.iterdir())
+                    assert set(workspace.iterdir()) == expected | ({workspace / 'semctx.db'} if record else set())
                 else:
                     assert process.returncode == 0 and not stderr
-                    expected = {workspace / 'semctx.db'}
+                    expected.add(workspace / 'semctx.db')
                     if record:
                         state = workspace / 'verification-state.json'
                         assert state.read_bytes() == (evidence / 'stock-v3.json').read_bytes()
                         expected.add(state)
                     assert set(workspace.iterdir()) == expected
+                if record:
+                    assert shadow_config.read_bytes() == config.read_bytes()
                 if record or not replace_dependency:
                     assert digest((workspace / 'semctx.db').read_bytes()) == staged_digest
                 return staged_digest
