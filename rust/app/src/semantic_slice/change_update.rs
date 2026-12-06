@@ -51,7 +51,10 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     let ["change", "update", raw] = args.positionals() else {
         return None;
     };
-    if !args.flag_bool("json")
+    let as_json = args.flag_bool("json");
+    let plain_output = !args.flags().iter().any(|(name, _)| *name == "json")
+        && !std::io::IsTerminal::is_terminal(&io::stdout());
+    if (!as_json && !plain_output)
         || !args.duplicate_flags().is_empty()
         || args.flags().iter().any(|(key, _)| {
             !matches!(
@@ -107,7 +110,19 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     };
     match update(&root, &id, patch, "author", |publish| publish(), || ())? {
         Ok(report) => {
-            println!("{report:#}");
+            if as_json {
+                println!("{report:#}");
+            } else {
+                let Some(rendered) = super::change_inspect::render(&report["contract"]) else {
+                    return Some(control_error(
+                        "STORE_ERROR",
+                        "cannot render updated change",
+                        None,
+                        1,
+                    ));
+                };
+                println!("OK updated change {id}\n{rendered}");
+            }
             Some(0)
         }
         Err(error) => Some(control_error(

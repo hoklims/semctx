@@ -140,7 +140,7 @@ pub(super) fn invalid_active(root: &Path, observed_root: &Path) -> Option<i32> {
     ))
 }
 
-fn render(change: &Value) -> Option<String> {
+pub(super) fn render(change: &Value) -> Option<String> {
     let mut output = format!(
         "Δ {}  [{}]\n  statement: {}",
         change["id"].as_str()?,

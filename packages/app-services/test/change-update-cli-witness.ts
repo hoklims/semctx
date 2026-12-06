@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadActiveChange, loadModelWithWorking } from "@semantic-context/semantic-engine";
 
-const scenario = process.argv[2];
+const [scenario, format, ...extra] = process.argv.slice(2);
+assert(extra.length === 0 && (format === undefined || format === "--text"));
 assert.ok(scenario, "missing change update scenario");
 const scratch = realpathSync.native(mkdtempSync(join(tmpdir(), "semctx-update-model-")));
 const root = join(scratch, "repository");
@@ -89,7 +90,7 @@ try {
   const front = candidate === undefined
     ? [process.execPath, join(import.meta.dir, "../../../apps/cli/src/index.ts")]
     : [candidate];
-  const cli = Bun.spawnSync([...front, "change", "update", id, ...options, "--json", "--root", root],
+  const cli = Bun.spawnSync([...front, "change", "update", id, ...options, ...(format === "--text" ? [] : ["--json"]), "--root", root],
     { cwd: root, env, stdout: "pipe", stderr: "pipe", timeout: 10_000 });
   const after = collect(root);
   const result = {

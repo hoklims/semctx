@@ -725,6 +725,9 @@ jobs:
             expected=$(bun "$witness" "$scenario")
             actual=$(SEMCTX_CHANGE_UPDATE_NATIVE="$native" bun "$witness" "$scenario")
             test "$expected" = "$actual"
+            expected=$(bun "$witness" "$scenario" --text)
+            actual=$(SEMCTX_CHANGE_UPDATE_NATIVE="$native" bun "$witness" "$scenario" --text)
+            test "$expected" = "$actual"
           done
       - name: Compare the installed private legacy TypeScript preview
         if: runner.os == 'Linux'
