@@ -84,11 +84,21 @@ try {
   const changed = baseline.replaceAll("primary key", "primary key, label text").replace("-- second hunk", "-- staged comment");
   writeFileSync(source, changed);
   invokeGit("add", "--", "schema.sql");
+  compare(["--root", root], 0);
   compare(["--root", root], 0, true);
   writeFileSync(source, changed.replace("label text", "worktree_only bigint"));
+  compare(["--root", root], 0);
   compare(["--root", root], 0, true);
 
-  invokeGit("restore", "--source=HEAD", "--staged", "--worktree", "--", "schema.sql");
+  writeFileSync(join(root, ".gitignore"), "/.semctx/\n# additional staged file\n");
+  invokeGit("add", "--", ".gitignore");
+  const multiplePaths = snapshot();
+  const unsupportedPaths = run([native, "verify", "diff", "--staged", "--json"]);
+  assert.equal(unsupportedPaths.exit, 2);
+  assert.equal(unsupportedPaths.stdout, "");
+  assert.deepEqual(snapshot(), multiplePaths);
+
+  invokeGit("restore", "--source=HEAD", "--staged", "--worktree", "--", ".gitignore", "schema.sql");
   invokeGit("update-index", "--chmod=+x", "--", "schema.sql");
   chmodSync(source, 0o755);
   compare([], 1);

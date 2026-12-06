@@ -135,7 +135,7 @@ fn observe(
             semctx_verify_diff::legacy_changed_files(&git.staged_patch),
             Err(semctx_verify_diff::VerifyDiffError::UnsupportedPatch)
         );
-    if (clean || mode_only) != (source == StagedSource::Ordinary) {
+    if (clean || mode_only) && source == StagedSource::Changed {
         return Err("staged SQL Git state is outside the requested scope".into());
     }
     if !clean
