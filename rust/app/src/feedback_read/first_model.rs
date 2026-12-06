@@ -1,21 +1,12 @@
 use semctx_canonical::digest_canonical;
 use serde_json::{Value, json, value::RawValue};
-use time::{OffsetDateTime, UtcOffset};
+use time::OffsetDateTime;
+
+use super::super::timestamp;
 
 const MAX_REPORT_BYTES: usize = 1024 * 1024;
 const MAX_FINDINGS: usize = 1024;
 const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
-pub(super) fn timestamp(now: OffsetDateTime) -> Option<String> {
-    let utc = now.to_offset(UtcOffset::UTC);
-    if utc.year() < 0 {
-        return None;
-    }
-    utc.format(TIMESTAMP).ok()
-}
-
-const TIMESTAMP: &[time::format_description::BorrowedFormatItem<'static>] = time::macros::format_description!(
-    "[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond digits:3]Z"
-);
 const EMPTY_ARRAYS: &[&str] = &[
     "changedSymbols",
     "impactedContracts",

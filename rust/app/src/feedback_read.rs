@@ -107,6 +107,34 @@ fn aggregate_export(records: &[Value], now: time::OffsetDateTime) -> Option<Valu
     }))
 }
 
+#[cfg(any(
+    all(unix, feature = "native-only"),
+    all(windows, feature = "windows-feedback-remove-preview")
+))]
+fn serialize(records: &[Value]) -> String {
+    format!("{:#}\n", json!({"schemaVersion": 1, "records": records}))
+}
+
+#[cfg(any(
+    all(unix, feature = "native-only"),
+    all(windows, feature = "windows-feedback-remove-preview")
+))]
+fn timestamp(now: time::OffsetDateTime) -> Option<String> {
+    let utc = now.to_offset(time::UtcOffset::UTC);
+    if utc.year() < 0 {
+        return None;
+    }
+    utc.format(TIMESTAMP).ok()
+}
+
+#[cfg(any(
+    all(unix, feature = "native-only"),
+    all(windows, feature = "windows-feedback-remove-preview")
+))]
+const TIMESTAMP: &[time::format_description::BorrowedFormatItem<'static>] = time::macros::format_description!(
+    "[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond digits:3]Z"
+);
+
 enum StoreError {
     #[cfg(unix)]
     MissingRoot,
@@ -121,6 +149,8 @@ enum StoreError {
 mod export;
 #[cfg(all(unix, feature = "native-only"))]
 mod first_record;
+#[cfg(all(windows, feature = "windows-feedback-remove-preview"))]
+mod windows_remove;
 
 pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
     let utf8 = args
@@ -137,6 +167,19 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
         && parsed.flag_bool("windows-feedback-export-preview")
     {
         return windows_export(&parsed);
+    }
+    #[cfg(all(windows, feature = "windows-feedback-remove-preview"))]
+    if let ["feedback", "remove", id] = parsed.positionals()
+        && parsed
+            .flags()
+            .contains(&("json", semctx_cli_args::FlagValue::Present))
+        && parsed
+            .flags()
+            .iter()
+            .all(|(name, _)| matches!(*name, "json" | "root"))
+        && parsed.duplicate_flags().is_empty()
+    {
+        return windows_remove::run(Path::new(parsed.flag_string("root")?), id);
     }
     #[cfg(windows)]
     {

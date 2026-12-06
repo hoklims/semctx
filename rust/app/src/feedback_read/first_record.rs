@@ -5,10 +5,11 @@ mod first_publication;
 
 use super::{
     FILE, File, FileType, Mode, Outcome, OwnedFd, Path, StoreAnchor, StoreError, fstat,
-    open_nofollow_directory_chain, openat, read_anchored_store, same_snapshot,
+    open_nofollow_directory_chain, openat, read_anchored_store, same_snapshot, serialize,
+    timestamp,
 };
 pub(super) use first_model::Answer;
-use first_model::{NOTE_LIMIT, OUTCOMES, REASONS, Refusal, first_record, timestamp};
+use first_model::{NOTE_LIMIT, OUTCOMES, REASONS, Refusal, first_record};
 use first_publication::{Failure, Published};
 use semctx_cli_args::ParsedArgs;
 use serde_json::{Value, json};
@@ -265,10 +266,6 @@ fn canonical_incumbent(anchor: &StoreAnchor, records: &[Value], raw: &[u8]) -> b
         .as_ref()
         .is_some_and(|entry| entry.st_nlink == 1)
         && raw == serialize(records).as_bytes()
-}
-
-fn serialize(records: &[Value]) -> String {
-    format!("{:#}\n", json!({"schemaVersion": 1, "records": records}))
 }
 
 struct StorePublication<'a> {
