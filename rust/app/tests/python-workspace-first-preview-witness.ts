@@ -7,15 +7,16 @@ import { z } from "../../../packages/core/node_modules/zod";
 
 const [candidate, option, bundle, ...extra] = process.argv.slice(2);
 assert(candidate && isAbsolute(candidate) && extra.length === 0
-  && ((option === undefined && bundle === undefined)
+  && (((option === undefined || option === "--local-exclude") && bundle === undefined)
     || ((option === "--itsdangerous-bundle" || option === "--dotenv-bundle" || option === "--markupsafe-bundle") && bundle && isAbsolute(bundle))),
-"expected <absolute npm-installed semctx> [--itsdangerous-bundle|--dotenv-bundle|--markupsafe-bundle <absolute local git bundle>]");
+"expected <absolute npm-installed semctx> [--local-exclude | --itsdangerous-bundle|--dotenv-bundle|--markupsafe-bundle <absolute local git bundle>]");
+const localExclude = option === "--local-exclude";
 const dotenv = option === "--dotenv-bundle";
 const markupsafe = option === "--markupsafe-bundle";
 assert.equal(Bun.version, "1.4.3");
 const windows = process.platform === "win32";
 assert(process.platform === "darwin" || process.platform === "linux" || (windows && process.arch === "x64"));
-assert(!dotenv || !windows && process.env.SEMCTX_WITNESS_PYTHON_UNFLAGGED === "1");
+assert(!(dotenv || localExclude) || !windows && process.env.SEMCTX_WITNESS_PYTHON_UNFLAGGED === "1");
 assert(!markupsafe || windows && process.env.SEMCTX_WITNESS_PYTHON_UNFLAGGED === "1");
 const executable = windows ? "semctx.exe" : "semctx";
 
@@ -350,8 +351,9 @@ function prove(originalGit: string) {
     mkdirSync(root, { recursive: true });
     runGit(["init", "-qb", "main"]);
     runGit(["config", "core.autocrlf", "false"]);
+    if (localExclude) writeFileSync(join(root, ".git/info/exclude"), "/.semctx/\n");
     const fixture = {
-      ".gitignore": "/.semctx/\n",
+      ...(localExclude ? {} : { ".gitignore": "/.semctx/\n" }),
       "pyproject.toml": '[project]\nname = "workspace-fixture"\n',
       "fixture.py": "def selected(value):\n    return value\n",
       "tests/test_fixture.py": "def test_selected():\n    assert True\n",
@@ -506,7 +508,7 @@ function prove(originalGit: string) {
     }) }).parse(JSON.parse(plane.value));
     assert.deepEqual(shape.sidecar.discoveryLedger.map(({ candidateIdentity }) => candidateIdentity).sort(), [
       "markdown:README.md", "python:fixture.py", "python:tests/test_fixture.py",
-      "unknown:.gitignore", "unknown:pyproject.toml", "unknown:settings.ini",
+      ...(localExclude ? [] : ["unknown:.gitignore"]), "unknown:pyproject.toml", "unknown:settings.ini",
     ]);
     const nodes = z.array(z.object({ kind: z.string() })).parse(nativeRows.rows[0]);
     assert.equal(nodes.filter(({ kind }) => kind === "test").length, 1);

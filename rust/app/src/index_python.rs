@@ -1372,6 +1372,7 @@ fn verify_stale_clean_preimage_before_final_check(
         status,
         analyzed,
         semantic,
+        local_exclude: None,
         scope: InputScope::Strict,
         replacement: Some(replacement),
     };
@@ -1648,7 +1649,7 @@ fn bound_claimless_inputs(
     input: &Value,
     scope: InputScope,
     changed_paths: &[String],
-) -> Result<(), Box<dyn Error>> {
+) -> Result<Option<LocalWorkspaceExclude>, Box<dyn Error>> {
     let tree = git_bytes(root, &["ls-tree", "-r", "-z", "--full-tree", head])?;
     let listing = std::str::from_utf8(&tree)?
         .strip_suffix('\0')
@@ -1700,6 +1701,18 @@ fn bound_claimless_inputs(
         .collect();
     let tracked = paths.keys().copied().collect::<BTreeSet<_>>();
     let workspace = scope.is_workspace();
+    let local_exclude = if tracked.contains(".gitignore") {
+        None
+    } else {
+        #[cfg(all(unix, feature = "python-workspace-unflagged-preview"))]
+        if scope == InputScope::Workspace {
+            Some(LocalWorkspaceExclude::capture(root)?)
+        } else {
+            return Err("Git and producer discovery disagree on Python fixture inputs".into());
+        }
+        #[cfg(not(all(unix, feature = "python-workspace-unflagged-preview")))]
+        return Err("Git and producer discovery disagree on Python fixture inputs".into());
+    };
     let has_manifest = tracked.contains("pyproject.toml");
     if workspace && !has_manifest && !scope.has_docs_links() {
         return Err("missing committed Python workspace manifest".into());
@@ -1755,11 +1768,7 @@ fn bound_claimless_inputs(
             }
         })
         .collect::<Result<BTreeSet<_>, _>>()?;
-    if tracked != analyzed
-        || candidates.len() != analyzed.len()
-        || !tracked.contains(".gitignore")
-        || tracked.len() < 2
-    {
+    if tracked != analyzed || candidates.len() != analyzed.len() || tracked.len() < 2 {
         return Err("Git and producer discovery disagree on Python fixture inputs".into());
     }
 
@@ -1839,7 +1848,38 @@ fn bound_claimless_inputs(
     if ids.len() != nodes.len() || edge_ids.len() != edges.len() {
         return Err("duplicate Python fact IDs".into());
     }
-    Ok(())
+    Ok(local_exclude)
+}
+
+#[derive(PartialEq)]
+struct LocalWorkspaceExclude([u8; 32]);
+
+#[cfg(all(unix, feature = "python-workspace-unflagged-preview"))]
+impl LocalWorkspaceExclude {
+    fn read(root: &Path) -> Result<Self, Box<dyn Error>> {
+        use crate::anchored_local_read::{RetainedInput, open_nofollow_directory_chain};
+        use std::{ffi::OsStr, os::fd::AsFd};
+
+        let directory = open_nofollow_directory_chain(&root.join(".git/info"))?
+            .pop()
+            .ok_or("missing local Git exclude directory")?;
+        let source = RetainedInput::open(directory.as_fd(), OsStr::new("exclude"))?;
+        Ok(Self(Sha256::digest(source.bytes).into()))
+    }
+
+    fn capture(root: &Path) -> Result<Self, Box<dyn Error>> {
+        let captured = Self::read(root)?;
+        let rule = git_bytes(root, &["check-ignore", "-v", "--", ".semctx/"])?;
+        let matched_line = rule
+            .strip_prefix(b".git/info/exclude:")
+            .and_then(|rule| rule.strip_suffix(b":/.semctx/\t.semctx/\n"));
+        if matched_line.is_none_or(|line| line.is_empty() || !line.iter().all(u8::is_ascii_digit))
+            || Self::read(root)? != captured
+        {
+            return Err("expected ordinary local Git exclusion for the Python workspace".into());
+        }
+        Ok(captured)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -2002,6 +2042,7 @@ pub(crate) struct InputObservation {
     pub(crate) git: Value,
     status: Vec<u8>,
     semantic: String,
+    local_exclude: Option<LocalWorkspaceExclude>,
     analyzed: Value,
     scope: InputScope,
     replacement: Option<PythonReplacement>,
@@ -2086,11 +2127,21 @@ impl InputObservation {
             .replacement
             .as_ref()
             .map_or(&[][..], |replacement| replacement.paths.as_slice());
-        bound_claimless_inputs(root, head, &self.analyzed, self.scope, changed_paths)?;
+        if bound_claimless_inputs(root, head, &self.analyzed, self.scope, changed_paths)?
+            != self.local_exclude
+        {
+            return Err("local Git exclusion changed during Python index observation".into());
+        }
         self.revalidate_local(root)
     }
 
     pub(crate) fn revalidate_local(&self, root: &Path) -> Result<(), Box<dyn Error>> {
+        #[cfg(all(unix, feature = "python-workspace-unflagged-preview"))]
+        if let Some(exclude) = &self.local_exclude
+            && LocalWorkspaceExclude::read(root)? != *exclude
+        {
+            return Err("local Git exclusion changed during Python index observation".into());
+        }
         if self.scope.capture(root)? != self.analyzed
             || observe_empty_model(root).map_err(|_| "unsupported semantic inputs")?
                 != self.semantic
@@ -2399,7 +2450,7 @@ fn reconstruct_sources_with(
     let changed_paths = replacement
         .as_ref()
         .map_or(&[][..], |replacement| replacement.paths.as_slice());
-    bound_claimless_inputs(root, head, &analyzed, scope, changed_paths)?;
+    let local_exclude = bound_claimless_inputs(root, head, &analyzed, scope, changed_paths)?;
     let config_file = analyzed["rawConfig"]
         .as_str()
         .ok_or("missing captured Python configuration")?;
@@ -2419,6 +2470,7 @@ fn reconstruct_sources_with(
         git,
         status,
         semantic,
+        local_exclude,
         analyzed,
         scope,
         replacement,
@@ -2955,6 +3007,7 @@ mod tests {
         .into_iter()
         .filter(|_| cfg!(all(unix, feature = "python-workspace-unflagged-preview")));
         let standalone_case = [
+            "local-git-exclude",
             "standalone-source",
             "standalone-index",
             "standalone-dirty",
@@ -3033,6 +3086,45 @@ mod tests {
             #[cfg(all(unix, feature = "python-workspace-unflagged-preview"))]
             if case.starts_with("docs-link-") {
                 assert_linked_workspace_fence(case, &anchor, temporary.path());
+                continue;
+            }
+            #[cfg(all(unix, feature = "python-workspace-unflagged-preview"))]
+            if case == "local-git-exclude" {
+                git(&["rm", "--", ".gitignore"]);
+                git(&[
+                    "-c",
+                    "user.email=fixture@example.test",
+                    "-c",
+                    "user.name=Fixture",
+                    "commit",
+                    "-qm",
+                    "exclude workspace locally",
+                ]);
+                let exclude = root.join(".git/info/exclude");
+                fs::write(&exclude, "/.semctx/\n").unwrap();
+                let (observed, _, snapshot) =
+                    prepare_index(anchor.root_path(), reconstruct_workspace).unwrap();
+                let before = fs::read(&workspace.join("config.json")).unwrap();
+                let result = anchor.publish_first_if(&snapshot, |_| {
+                    fs::write(
+                        &exclude,
+                        "/.semctx/\n# drift during staged SQLite publication\n",
+                    )?;
+                    observed.revalidate(anchor.root_path())
+                });
+                assert!(
+                    result.is_err_and(|error| error
+                        .to_string()
+                        .contains("local Git exclusion changed"))
+                );
+                assert_eq!(
+                    fs::read_dir(&workspace)
+                        .unwrap()
+                        .map(|entry| entry.unwrap().file_name())
+                        .collect::<Vec<_>>(),
+                    [std::ffi::OsString::from("config.json")],
+                );
+                assert_eq!(fs::read(workspace.join("config.json")).unwrap(), before);
                 continue;
             }
             let incumbent = matches!(

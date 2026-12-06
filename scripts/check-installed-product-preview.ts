@@ -216,6 +216,12 @@ function verifyUnixProduct(): void {
       SEMCTX_WITNESS_PYTHON_UNFLAGGED_READERS: "1",
       SEMCTX_WITNESS_PYTHON_UNFLAGGED_VERIFY_RECORD: "1",
     });
+    witness(app + "python-workspace-first-preview-witness.ts", [join(pkg, "semctx"), "--local-exclude"], {
+      ...process.env,
+      SEMCTX_WITNESS_PYTHON_UNFLAGGED: "1",
+      SEMCTX_WITNESS_PYTHON_UNFLAGGED_READERS: "1",
+      SEMCTX_WITNESS_PYTHON_UNFLAGGED_VERIFY_RECORD: "1",
+    });
     witness(app + "sql-python-first-record-witness.ts", [semctx, "--ordinary-preview"]);
     witness(app + "control-handoff-capture-cli-witness.ts", [semctx]);
     witness(app + "init-preset-dry-run-witness.ts", [semctx]);
