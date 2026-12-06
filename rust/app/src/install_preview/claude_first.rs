@@ -46,7 +46,7 @@ pub(super) fn run(
     };
     if group == allowed_root
         || !group.starts_with(allowed_root)
-        || profile.parent()? != group
+        || (profile.parent()? != group && profile != home.join(".claude"))
         || temporary.parent()? != group
         || home == profile
         || home == temporary

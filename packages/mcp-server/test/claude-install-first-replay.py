@@ -16,7 +16,7 @@ MARKETPLACE = Path(".claude-plugin/marketplace.json")
 PLUGIN_ID = "semctx@semctx-stable"
 SOURCE = {"source": "github", "repo": "hoklims/semctx", "ref": "stable"}
 CASES = (
-    "stable", "native", "plan", "text", "no-branch", "no-plugin", "wrong-version",
+    "stable", "native", "native-home-profile", "plan", "text", "no-branch", "no-plugin", "wrong-version",
     "malformed-settings", "project-disabled", "conflict", "missing",
 )
 
@@ -106,12 +106,16 @@ def inspect_effects(options, profile, expected_head, case):
 
 
 def install(options, git, work, engine, case):
-    profile = work / "profile"
+    nested_profile = case == "native-home-profile"
+    if nested_profile:
+        case = "native"
+    home = work / "home"
+    profile = home / ".claude" if nested_profile else work / "profile"
     root = options.disabled_checkout if case == "project-disabled" else options.checkout
-    for path in (profile, work / "bin", work / "home", work / "tmp"):
+    for path in (home, profile, work / "bin", work / "tmp"):
         path.mkdir()
     env = {
-        "PATH": f"{work}/bin:/usr/bin:/bin", "HOME": str(work / "home"),
+        "PATH": f"{work}/bin:/usr/bin:/bin", "HOME": str(home),
         "CLAUDE_CONFIG_DIR": str(profile), "TMPDIR": str(work / "tmp"), "NO_COLOR": "1",
         "GIT_CONFIG_GLOBAL": str(work / "gitconfig"), "GIT_CONFIG_NOSYSTEM": "1",
         "GIT_ALLOW_PROTOCOL": "file", "GIT_TERMINAL_PROMPT": "0",
@@ -159,6 +163,17 @@ def install(options, git, work, engine, case):
         args.append("--dry-run")
     command = (sandbox + [options.bun, options.source / "apps/cli/src/index.ts"]
                if engine == "reference" else no_bun + [options.candidate])
+    if nested_profile and engine == "candidate":
+        incumbent = home / "ordinary-profile"
+        profile.rename(incumbent)
+        profile.symlink_to(incumbent, target_is_directory=True)
+        refused = invoke(command + args, root, env)
+        assert refused.returncode == 2 and refused.stdout == b"", refused
+        assert refused.stderr == b"semctx: command or repository outside native preview scope\n", refused
+        assert profile.is_symlink() and set(home.iterdir()) == {incumbent, profile}
+        assert profile.samefile(incumbent) and not any(incumbent.iterdir())
+        profile.unlink()
+        incumbent.rename(profile)
     result = invoke(command + args, root, env)
     expected_exit = 0 if case in ("stable", "native", "plan", "text") else 1
     assert result.returncode == expected_exit and result.stderr == b"", (engine, case, result.returncode, result.stdout, result.stderr)
