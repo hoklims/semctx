@@ -2068,6 +2068,7 @@ jobs:
         env:
           RUSTUP_TOOLCHAIN: "1.95.0"
           SEMCTX_DARWIN_TS_CLOSED_DIRECT_TYPES_RECORD: ${{ matrix.arch == 'arm64' && '1' || '0' }}
+          SEMCTX_DARWIN_TS_INSTALLED_ZOD_WITNESS: ${{ matrix.arch == 'arm64' && '1' || '0' }}
         run: bash rust/legacy-typescript-preview/tests/native-v8-musl-arm64/observe-darwin.sh "$RUNNER_TEMP/semctx-v8-darwin"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: ${{ !cancelled() }}

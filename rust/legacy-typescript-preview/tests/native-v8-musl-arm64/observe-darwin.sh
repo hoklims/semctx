@@ -41,6 +41,12 @@ if [[ "$machine" == arm64 ]]; then
   bun build "$source_dir/driver/closed-claimless-proof-entry.ts" --target=node --format=esm \
     --external 'node:*' --external typescript --minify-whitespace --outfile "$closed_proof"
   printf '%s  %s\n' "$(cat "$driver/closed-claimless-proof.sha256")" "$closed_proof" | shasum -a 256 -c
+  if [[ "${SEMCTX_DARWIN_TS_INSTALLED_ZOD_WITNESS:-0}" == 1 ]]; then
+    installed_zod_proof="$frozen/installed-zod-claim-proof.js"
+    bun build "$source_dir/driver/installed-zod-claim-entry.ts" --target=node --format=esm \
+      --external 'node:*' --external typescript --minify-whitespace --outfile "$installed_zod_proof"
+    printf '%s  %s\n' "$(cat "$driver/installed-zod-claim-proof.sha256")" "$installed_zod_proof" | shasum -a 256 -c
+  fi
   if [[ "${SEMCTX_DARWIN_TS_CLOSED_DIRECT_TYPES_RECORD:-0}" == 1 ]]; then
     direct_proof="$frozen/closed-direct-types-proof.js"
     bun build "$source_dir/driver/closed-direct-types-proof-entry.ts" --target=node --format=esm \
@@ -118,8 +124,17 @@ printf '%s\n' "$signed_cdhash" > "$hello/suspended-worker.cdhash"
 dependency_archive="$work/zod-4.6.7.tgz"
 "${download[@]}" --max-filesize 2097152 --output "$dependency_archive" \
   https://registry.npmjs.org/zod/-/zod-4.6.7.tgz
-python3 -B "$source_dir/zod-dependency-diagnostic.py" "$checkout" "$work/zod-validation-error" "$frozen" \
-  "$binary" "$target_dir/debug/examples/macos-retained-v8-launcher" "$evidence" "$dependency_archive" "$binary_sha"
+(
+  if [[ "$machine" == arm64 && "${SEMCTX_DARWIN_TS_INSTALLED_ZOD_WITNESS:-0}" == 1 ]]; then
+    SEMCTX_LEGACY_TS_BUILD_INPUT="$frozen" \
+      cargo build --offline --locked --manifest-path "$producer/Cargo.toml" --target-dir "$target_dir" \
+        --features macos-closed-v8-worker --example darwin-installed-zod-witness
+    export SEMCTX_ZOD_DARWIN_WITNESS="$target_dir/debug/examples/darwin-installed-zod-witness"
+    export SEMCTX_ZOD_DARWIN_CDHASH="$signed_cdhash"
+  fi
+  python3 -B "$source_dir/zod-dependency-diagnostic.py" "$checkout" "$work/zod-validation-error" "$frozen" \
+    "$binary" "$target_dir/debug/examples/macos-retained-v8-launcher" "$evidence" "$dependency_archive" "$binary_sha"
+)
 
 
 if [[ "$machine" == arm64 ]]; then

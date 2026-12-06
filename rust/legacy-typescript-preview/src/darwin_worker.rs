@@ -47,7 +47,13 @@ impl<'a> ClosedDarwinWorker<'a> {
         frozen: &Path,
         request: &[u8],
     ) -> io::Result<(Vec<u8>, Vec<u8>)> {
-        self.observe_closed(root, frozen, request, "--closed-claimless-proof")
+        self.observe_pinned(
+            root,
+            frozen,
+            request,
+            "--closed-claimless-proof",
+            hex(&Sha256::digest(EMPTY_LEDGER)),
+        )
     }
 
     pub(crate) fn observe_direct_types(
@@ -56,15 +62,37 @@ impl<'a> ClosedDarwinWorker<'a> {
         frozen: &Path,
         request: &[u8],
     ) -> io::Result<(Vec<u8>, Vec<u8>)> {
-        self.observe_closed(root, frozen, request, "--closed-direct-types-proof")
+        self.observe_pinned(
+            root,
+            frozen,
+            request,
+            "--closed-direct-types-proof",
+            hex(&Sha256::digest(EMPTY_LEDGER)),
+        )
     }
 
-    fn observe_closed(
+    pub(crate) fn observe_installed_zod(
+        &self,
+        root: &Path,
+        frozen: &Path,
+        request: &[u8],
+    ) -> io::Result<(Vec<u8>, Vec<u8>)> {
+        self.observe_pinned(
+            root,
+            frozen,
+            request,
+            "--installed-zod-claim-proof",
+            crate::capture::v8_overlay::ZOD_INSTALLED_LEDGER_SHA256.to_owned(),
+        )
+    }
+
+    fn observe_pinned(
         &self,
         root: &Path,
         frozen: &Path,
         request: &[u8],
         mode: &'static str,
+        ledger_pin: String,
     ) -> io::Result<(Vec<u8>, Vec<u8>)> {
         if !root.is_absolute() || !frozen.is_absolute() || request.len() > REQUEST_LIMIT {
             return Err(io::Error::other("invalid Darwin V8 publication request"));
@@ -132,7 +160,7 @@ impl<'a> ClosedDarwinWorker<'a> {
             Ok(())
         };
         let args = [
-            OsString::from(hex(&Sha256::digest(EMPTY_LEDGER))),
+            OsString::from(ledger_pin),
             root.as_os_str().to_owned(),
             frozen.as_os_str().to_owned(),
             OsString::from(mode),

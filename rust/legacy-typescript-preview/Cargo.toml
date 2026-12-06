@@ -67,3 +67,7 @@ required-features = ["windows-capture-witness"]
 name = "macos-retained-v8-launcher"
 path = "tests/native-v8-musl-arm64/darwin-retained-launch.rs"
 required-features = ["macos-retained-launch-witness"]
+
+[[example]]
+name = "darwin-installed-zod-witness"
+required-features = ["macos-closed-v8-worker"]

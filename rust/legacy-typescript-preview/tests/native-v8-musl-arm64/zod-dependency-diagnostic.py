@@ -91,6 +91,27 @@ if sys.argv[1:] == ['--self-test-probes']:
     test_probe_comparator()
     sys.exit(0)
 
+def compare_retained_darwin(stock_trace, stock_report, stock_database, native):
+    request = (native / 'request.json').read_bytes()
+    stdout = (native / 'worker.stdout').read_bytes()
+    observed = json.loads(stdout)
+    sealed = json.loads(stock_report.read_bytes())['freshnessSeal']
+    with sqlite3.connect(stock_database.resolve().as_uri() + '?mode=ro&immutable=1', uri=True) as db:
+        metadata = dict(db.execute('SELECT key, value FROM meta'))
+    assert observed['snapshot'] == json.loads(metadata['plane_a_index_snapshot_v1'])
+    assert observed['references'] == json.loads(metadata['plane_a_unresolved_reference_index_v1'])
+    for coordinate in ('repositoryGraphHash', 'analysisInputHash', 'toolVersion'):
+        assert observed[coordinate] == sealed[coordinate], coordinate
+    probes, reads = compare_probe_observation(
+        json.loads(stock_trace.read_bytes()),
+        json.loads((native / 'worker.stderr').read_bytes()), request, stdout,
+        '2199e32d18905dace65ccf9ce3b951cd3bd708be187592b76f2de1c9e9c4ba91')
+    return {'probes': probes, 'reads': reads, 'snapshotEqual': True, 'referencesEqual': True}
+
+if sys.argv[1:2] == ['--compare-retained-darwin']:
+    print(json.dumps(compare_retained_darwin(*map(Path, sys.argv[2:]))))
+    sys.exit(0)
+
 installed_claims = sys.argv[1:2] == ['--installed-claims-linux']
 if installed_claims:
     sys.argv.pop(1)
@@ -219,6 +240,18 @@ try:
     else:
         argv = [launcher, worker, worker_sha, pin, fixture, frozen, '--zod-dependency-diagnostic']
     before = snapshot()
+    if retained_witness := env.get('SEMCTX_ZOD_DARWIN_WITNESS'):
+        assert sys.platform == 'darwin' and not installed_claims
+        retained_ledger = output / 'retained-darwin-ledger.json'
+        retained_ledger.write_text(metadata, encoding='utf-8')
+        retained_output = output / 'retained-darwin'
+        at = json.loads(stock.stdout)['freshnessSeal']['indexedAt']
+        run('retained-darwin-launch', [
+            retained_witness, fixture, at, worker, str(worker.stat().st_size), worker_sha,
+            env['SEMCTX_ZOD_DARWIN_CDHASH'], frozen, retained_ledger, retained_output])
+        receipt = compare_retained_darwin(trace_path, output / 'stock.stdout', database, retained_output)
+        (output / 'retained-darwin-receipt.json').write_text(json.dumps(receipt) + '\n')
+        assert snapshot() == before
     request_bytes = json.dumps(request).encode()
     native = run('worker', argv, request_bytes)
     native_trace = json.loads(native.stderr)
