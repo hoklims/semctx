@@ -73,7 +73,9 @@ docker run --rm --pull=never --platform linux/arm64 --network=none --read-only -
     cc -dumpfullversion
     printf "compiler=%s\n" "$(realpath "$(command -v cc)")"
     printf "configuredLinker=%s\n" "$(cc -print-prog-name=ld)"
-    apk info -v musl musl-dev gcc libgcc
+    apk --version
+    apk list --installed musl musl-dev gcc libgcc
+    apk info --who-owns "$compiler_runtime" || printf "compilerRuntimeOwner=unresolved\n"
     printf "rustTargetLibdir=%s\ncompilerRuntime=%s\n" "$rust_libdir" "$compiler_runtime"
   } > /work/overlay-link-toolchain.txt
   cargo tree --locked --offline --target "$target" --edges normal --prefix none > /tmp/overlay-cargo-runtime
