@@ -58,7 +58,8 @@ try {
   const before = snapshot();
   if (surface === "cli") {
     const path = scenario === "unknown-coordinate" ? "src/missing.sql" : "src/value.sql";
-    const input = join(scratch, "bindings.json");
+    const relative = ".semctx/bindings.json";
+    const input = scenario === "relative-input" ? join(root, relative) : join(scratch, "bindings.json");
     writeFileSync(input, JSON.stringify({
       ...(scenario === "reserved" ? { changeId: "change.injected" } : {}),
       explicitDiscoveries: [{ coordinateId: `repo:mig:${path}`, repositoryPath: path,
@@ -78,7 +79,7 @@ try {
       env.PATH = bin;
     }
     const result = Bun.spawnSync([...front, "control", "bind-scope", "change.rust-reconcile",
-      "--task-id", "task.rust-reconcile", "--input", input,
+      "--task-id", "task.rust-reconcile", "--input", scenario === "relative-input" ? relative : input,
       ...(scenario === "git-refs" ? ["--head", "HEAD", "--base", "main"] : [])],
       { cwd: root, env, stdout: "pipe", stderr: "pipe", timeout: 15_000 });
     assert.equal(result.signalCode, undefined);

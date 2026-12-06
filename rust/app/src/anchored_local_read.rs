@@ -15,6 +15,15 @@ const DIRECTORY: OFlags = OFlags::RDONLY
     .union(OFlags::NOFOLLOW);
 
 #[cfg(unix)]
+pub(crate) fn locate_current_dir(
+    current: &Path,
+    path: impl FnOnce() -> io::Result<std::path::PathBuf>,
+) -> io::Result<(std::path::PathBuf, OwnedFd)> {
+    let directory = open(current, DIRECTORY, Mode::empty())?;
+    Ok((path()?, directory))
+}
+
+#[cfg(unix)]
 pub(crate) fn open_nofollow_directory_chain(root: &Path) -> io::Result<Vec<OwnedFd>> {
     let invalid = || {
         io::Error::new(

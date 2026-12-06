@@ -11,12 +11,14 @@ use std::path::{Path, PathBuf};
 #[cfg(unix)]
 use rustix::fd::OwnedFd;
 #[cfg(unix)]
-use rustix::fs::{AtFlags, FileType, Mode, OFlags, Stat, fstat, open, openat, statat};
+use rustix::fs::{AtFlags, FileType, Mode, OFlags, Stat, fstat, openat, statat};
 use semctx_cli_args::parse_args;
 use serde_json::{Value, json};
 
 #[cfg(unix)]
-use crate::anchored_local_read::{open_nofollow_directory_chain, same_node, same_snapshot};
+use crate::anchored_local_read::{
+    locate_current_dir, open_nofollow_directory_chain, same_node, same_snapshot,
+};
 use crate::index_read::{color_enabled, paint};
 
 #[cfg(unix)]
@@ -467,15 +469,6 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
         render_list(&records)
     };
     Some(Outcome::success(stdout))
-}
-
-#[cfg(unix)]
-fn locate_current_dir(
-    current: &Path,
-    path: impl FnOnce() -> io::Result<PathBuf>,
-) -> io::Result<(PathBuf, OwnedFd)> {
-    let directory = open(current, DIRECTORY, Mode::empty())?;
-    Ok((path()?, directory))
 }
 
 #[cfg(all(unix, test))]
