@@ -318,6 +318,17 @@ if (!denied) throw Error("valid Wasm compiled with policy");
     Ok(())
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ObservationMode {
+    Bare,
+    Overlay,
+    DependencyFreeClaimShadow,
+    ClosedClaimless,
+    ZodDependencyDiagnostic,
+}
+
+const CLOSED_CLAIMLESS_PROOF_PIN: &str = include_str!("../../closed-claimless-proof.sha256");
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     if std::env::args().nth(1).as_deref() == Some("--probe-wasm") {
         return probe_wasm();
@@ -327,13 +338,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .nth(3)
             .ok_or("missing exact compiler directory")?,
     );
-    let (publication, claims_shadow, zod_diagnostic) = match std::env::args().nth(4).as_deref() {
-        None => (false, false, false),
-        Some("--publication-dto") => (true, false, false),
-        Some("--dependency-free-claim-shadow") => (true, true, false),
-        Some("--zod-dependency-diagnostic") => (true, false, true),
+    let mode = match std::env::args().nth(4).as_deref() {
+        None => ObservationMode::Bare,
+        Some("--publication-dto") => ObservationMode::Overlay,
+        Some("--dependency-free-claim-shadow") => ObservationMode::DependencyFreeClaimShadow,
+        Some("--closed-claimless-proof") => ObservationMode::ClosedClaimless,
+        Some("--zod-dependency-diagnostic") => ObservationMode::ZodDependencyDiagnostic,
         Some(_) => return Err("unsupported observation mode".into()),
     };
+    let publication = mode != ObservationMode::Bare;
+    let zod_diagnostic = mode == ObservationMode::ZodDependencyDiagnostic;
     let pinned = |name: &str, want: &str| -> Result<String, Box<dyn std::error::Error>> {
         let data = std::fs::read(frozen.join(name))?;
         if digest(&data) != want {
@@ -359,21 +373,46 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("node:fs", include_str!("../../host-assets/fs.js")),
         ("node:crypto", include_str!("../../host-assets/crypto.js")),
         ("typescript", include_str!("../../host-assets/compiler.js")),
-        ("node:fs/promises","const deny=()=>refuseHost('node:fs/promises'); export {deny as lstat,deny as readFile,deny as readdir};"),
-        ("node:os","export function tmpdir(){return refuseHost('node:os.tmpdir');}"),
-        ("node:child_process","const deny=()=>refuseHost('node:child_process'); export {deny as execFileSync,deny as spawnSync,deny as spawn};"),
-        ("bun:sqlite","export class Database{constructor(){refuseHost('bun:sqlite');}}"),
-        ("node:module","export const builtinModules=Object.freeze(JSON.parse(hostBuiltinModules)); export const isBuiltin=()=>refuseHost('node:module.isBuiltin');"),
+        (
+            "node:fs/promises",
+            "const deny=()=>refuseHost('node:fs/promises'); export {deny as lstat,deny as readFile,deny as readdir};",
+        ),
+        (
+            "node:os",
+            "export function tmpdir(){return refuseHost('node:os.tmpdir');}",
+        ),
+        (
+            "node:child_process",
+            "const deny=()=>refuseHost('node:child_process'); export {deny as execFileSync,deny as spawnSync,deny as spawn};",
+        ),
+        (
+            "bun:sqlite",
+            "export class Database{constructor(){refuseHost('bun:sqlite');}}",
+        ),
+        (
+            "node:module",
+            "export const builtinModules=Object.freeze(JSON.parse(hostBuiltinModules)); export const isBuiltin=()=>refuseHost('node:module.isBuiltin');",
+        ),
     ];
     let (capture, retained) = read_fixture(&sdk, zod_diagnostic)?;
-    let claim_proof = if claims_shadow {
+    let proof = match mode {
+        ObservationMode::DependencyFreeClaimShadow => Some((
+            "dependency-free-claim-proof.js",
+            CLAIM_PROOF_PIN.trim(),
+            "legacyClaimsProof",
+        )),
+        ObservationMode::ClosedClaimless => Some((
+            "closed-claimless-proof.js",
+            CLOSED_CLAIMLESS_PROOF_PIN.trim(),
+            "legacyClosedClaimlessProof",
+        )),
+        _ => None,
+    };
+    let claim_proof = if let Some((asset, pin, global)) = proof {
         if !retained.dependency_free {
             return Err("claim shadow requires the empty dependency ledger".into());
         }
-        Some(pinned(
-            "dependency-free-claim-proof.js",
-            CLAIM_PROOF_PIN.trim(),
-        )?)
+        Some((pinned(asset, pin)?, global))
     } else {
         None
     };
@@ -401,7 +440,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     for (key, value) in [
         ("fixtureText", capture.as_str()),
         ("hostPlatform", std::env::consts::OS),
-        ("hostBuiltinModules", include_str!("../../host-assets/builtin-modules.json")),
+        (
+            "hostBuiltinModules",
+            include_str!("../../host-assets/builtin-modules.json"),
+        ),
     ] {
         if install_text(scope, global, key, value) != Some(true) {
             return Err("cannot install exact host text".into());
@@ -459,7 +501,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err(promise.result(tc).to_rust_string_lossy(tc).into());
     }
     let output = global_text(tc, global, "analysis").ok_or("no analyzer output")?;
-    let claims = if let Some(source) = claim_proof {
+    let claims = if let Some((source, receipt_global)) = claim_proof {
         let proof = compile(tc, &source, "claims-proof").ok_or("cannot compile claim shadow")?;
         if proof.instantiate_module(tc, resolve) != Some(true) {
             return Err("cannot link claim shadow".into());
@@ -473,7 +515,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             return Err(promise.result(tc).to_rust_string_lossy(tc).into());
         }
         let proof =
-            global_text(tc, global, "legacyClaimsProof").ok_or("missing claim shadow receipt")?;
+            global_text(tc, global, receipt_global).ok_or("missing claim shadow receipt")?;
         Some(serde_json::from_str::<Value>(&proof)?)
     } else {
         None
@@ -489,12 +531,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let retained = tc.get_slot::<Retained>().ok_or("lost retained contents")?;
     let mut trace = serde_json::json!({"engine":v8::V8::get_version(),"compilerLoadMs":compiler_elapsed.as_millis(),"elapsedMs":started.elapsed().as_millis(),"reads":retained.reads,"wasmGlobalAbsent":true});
     if let Some(claims) = claims {
-        trace["dependencyFreeClaimShadow"] = serde_json::json!({
-            "requestSha256": retained.request_sha256,
-            "stdoutSha256": digest(format!("{output}\n").as_bytes()),
-            "proofModuleSha256": CLAIM_PROOF_PIN.trim(),
-            "partition": claims,
-        });
+        let request_sha256 = &retained.request_sha256;
+        let stdout_sha256 = digest(format!("{output}\n").as_bytes());
+        if mode == ObservationMode::ClosedClaimless {
+            if claims != serde_json::json!({"verdict":"claimless"}) || !retained.reads.is_empty() {
+                return Err("closed claimless proof refused".into());
+            }
+            trace["closedClaimlessProof"] = serde_json::json!({
+                "requestSha256": request_sha256,
+                "stdoutSha256": stdout_sha256,
+                "proofModuleSha256": CLOSED_CLAIMLESS_PROOF_PIN.trim(),
+                "verdict": "claimless",
+            });
+        } else {
+            trace["dependencyFreeClaimShadow"] = serde_json::json!({
+                "requestSha256": request_sha256,
+                "stdoutSha256": stdout_sha256,
+                "proofModuleSha256": CLAIM_PROOF_PIN.trim(),
+                "partition": claims,
+            });
+        }
     }
     let output = if zod_diagnostic {
         for path in [

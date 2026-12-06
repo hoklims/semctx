@@ -122,6 +122,16 @@ impl CapturedOverlay {
     }
 
     #[cfg(target_os = "linux")]
+    pub(crate) fn retained_source_digests(&self) -> &BTreeMap<String, [u8; 32]> {
+        &self.source_fence.digests
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn has_empty_dependency_ledger(&self) -> bool {
+        self.ledger.files.is_empty() && self.ledger.dirs.is_empty()
+    }
+
+    #[cfg(target_os = "linux")]
     pub(crate) fn git_coordinates(&self) -> (&str, &str) {
         self.coordinates
             .as_ref()

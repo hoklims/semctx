@@ -11,7 +11,7 @@ use semctx_cli_args::{FlagValue, ParsedArgs};
 use semctx_legacy_ts_observe::observation::observe_overlay_shadow;
 #[cfg(feature = "typescript-v8-dependency-free-record-preview")]
 use semctx_legacy_ts_observe::observation::{
-    DEPENDENCY_FREE_V8_HEAD, observe_dependency_free_v8_shadow,
+    DEPENDENCY_FREE_V8_HEAD, observe_closed_workspace_v8, observe_dependency_free_v8_shadow,
     private_v8_first_record_head_for_config,
 };
 use std::fs::File;
@@ -76,15 +76,37 @@ impl Database {
     }
 }
 
+enum RecordProfile<'a> {
+    Pinned(Option<&'a str>),
+    #[cfg(feature = "typescript-v8-dependency-free-record-preview")]
+    ClosedClaimless,
+}
+
+#[cfg(feature = "typescript-v8-dependency-free-record-preview")]
+pub(super) const CLOSED_CLAIMLESS_FLAG: &str =
+    "legacy-typescript-v8-closed-claimless-record-preview";
+
 pub(super) fn run(args: &ParsedArgs<'_>) -> i32 {
+    run_explicit(
+        args,
+        "legacy-typescript-v8-record-preview",
+        RecordProfile::Pinned(None),
+    )
+}
+
+#[cfg(feature = "typescript-v8-dependency-free-record-preview")]
+pub(super) fn run_closed_claimless(args: &ParsedArgs<'_>) -> i32 {
+    run_explicit(args, CLOSED_CLAIMLESS_FLAG, RecordProfile::ClosedClaimless)
+}
+
+fn run_explicit(args: &ParsedArgs<'_>, flag: &str, profile: RecordProfile<'_>) -> i32 {
     if args.positionals() != ["index"]
         || !args.flag_bool("record")
         || !args.flag_bool("json")
         || !args.duplicate_flags().is_empty()
         || !args.flags().iter().all(|(name, value)| match *name {
-            "legacy-typescript-v8-record-preview" | "record" | "json" => {
-                *value == FlagValue::Present
-            }
+            "record" | "json" => *value == FlagValue::Present,
+            name if name == flag => *value == FlagValue::Present,
             "root" => args
                 .flag_string("root")
                 .is_some_and(|path| !path.is_empty() && !path.starts_with('-')),
@@ -100,7 +122,7 @@ pub(super) fn run(args: &ParsedArgs<'_>) -> i32 {
         });
     let result = anchor
         .map_err(Box::<dyn Error>::from)
-        .and_then(|anchor| first_record(&anchor, None));
+        .and_then(|anchor| first_record(&anchor, profile));
     match result {
         Ok(outcome) => outcome.write(),
         Err(error) => refuse(&error.to_string()),
@@ -171,15 +193,17 @@ pub(super) fn run_ordinary(args: &ParsedArgs<'_>) -> Option<i32> {
     {
         return None;
     }
-    Some(match first_record(&anchor, Some(expected_head)) {
-        Ok(outcome) => outcome.write(),
-        Err(error) => refuse(&error.to_string()),
-    })
+    Some(
+        match first_record(&anchor, RecordProfile::Pinned(Some(expected_head))) {
+            Ok(outcome) => outcome.write(),
+            Err(error) => refuse(&error.to_string()),
+        },
+    )
 }
 
 fn first_record(
     anchor: &FirstIndexWorkspace,
-    expected_head: Option<&str>,
+    profile: RecordProfile<'_>,
 ) -> Result<Outcome, Box<dyn Error>> {
     let root = anchor.root_path();
     layout(root, None, false, false)?;
@@ -187,8 +211,39 @@ fn first_record(
     let assets = installed_assets(false)?;
     let before = capture_clean_git(root)?;
     let head = observe_clean_status(&before.1).map_err(|error| format!("{error:?}"))?;
-    if expected_head.is_some_and(|expected| expected != head) {
-        return Err("V8 TypeScript fixture HEAD changed before first record".into());
+    match profile {
+        RecordProfile::Pinned(expected_head) => {
+            if expected_head.is_some_and(|expected| expected != head) {
+                return Err("V8 TypeScript fixture HEAD changed before first record".into());
+            }
+        }
+        #[cfg(feature = "typescript-v8-dependency-free-record-preview")]
+        RecordProfile::ClosedClaimless => {
+            let assets = installed_assets(true)?;
+            let at = time::OffsetDateTime::now_utc().format(TIMESTAMP)?;
+            let retained = observe_closed_workspace_v8(
+                root,
+                &at,
+                &assets.worker,
+                assets.length,
+                assets.pin,
+                &assets.frozen,
+            )?;
+            if retained.head() != head {
+                return Err("closed claimless V8 Git HEAD changed during observation".into());
+            }
+            return publish_record(
+                anchor,
+                &before,
+                &at,
+                PublicationObservation::from(retained.observation()),
+                retained.request_digest(),
+                OverlayRecordInputs {
+                    config: retained.config(),
+                    revalidate_local: &|| retained.revalidate_local(),
+                },
+            );
+        }
     }
     #[cfg(feature = "typescript-v8-dependency-free-record-preview")]
     let dependency_free = head == DEPENDENCY_FREE_V8_HEAD;
@@ -229,8 +284,31 @@ fn first_record(
     } else {
         observation
     };
+    publish_record(
+        anchor,
+        &before,
+        &at,
+        observation,
+        retained.request_digest(),
+        OverlayRecordInputs {
+            config: retained.config(),
+            revalidate_local: &|| retained.revalidate_local(),
+        },
+    )
+}
+
+fn publish_record(
+    anchor: &FirstIndexWorkspace,
+    before: &(serde_json::Value, Vec<u8>),
+    at: &str,
+    observation: PublicationObservation<'_>,
+    source: [u8; 32],
+    overlay_inputs: OverlayRecordInputs<'_>,
+) -> Result<Outcome, Box<dyn Error>> {
+    let root = anchor.root_path();
+    let head = observe_clean_status(&before.1).map_err(|error| format!("{error:?}"))?;
     let version = tool_version().ok_or("missing tool version")?;
-    let prepared = prepare(root, observation, &at, &version, head, &before.1, &[])?;
+    let prepared = prepare(root, observation, at, &version, head, &before.1, &[])?;
     let report = index_payload(&prepared, json!(1))?;
     let mut rows = prepared.rows.clone();
     rows["metadata"] = serde_json::to_value(&prepared.metadata)?;
@@ -238,7 +316,7 @@ fn first_record(
 
     let mut guarded = None;
     anchor.publish_first_if(&snapshot, |stage| {
-        if capture_clean_git(root)? != before {
+        if &capture_clean_git(root)? != before {
             return Err("V8 TypeScript Git coordinates changed".into());
         }
         let chain = open_nofollow_directory_chain(stage)?;
@@ -250,7 +328,7 @@ fn first_record(
                 .as_str()
                 .ok_or("missing V8 TypeScript graph binding")?,
         )?;
-        retained.revalidate_local()?;
+        (overlay_inputs.revalidate_local)()?;
         require_overlay_model(root, &report["freshnessSeal"]["semanticModelHash"])?;
         layout(root, Some(stage), false, false)?;
         anchor.current_workspace()?;
@@ -282,15 +360,12 @@ fn first_record(
             None,
             &snapshot,
             root,
-            &before,
+            before,
             RecordedInputs {
-                at: &at,
-                source: retained.request_digest(),
+                at,
+                source,
                 guarded_database: Some(database),
-                overlay_inputs: Some(OverlayRecordInputs {
-                    config: retained.config(),
-                    revalidate_local: &|| retained.revalidate_local(),
-                }),
+                overlay_inputs: Some(overlay_inputs),
             },
             report,
         )

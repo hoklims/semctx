@@ -1,10 +1,11 @@
 import ts from "typescript";
-import { compareIds, decisionId, documentId, edgeId, evidenceId, slugify, symbolId } from "../packages/core/src/ids";
+import { compareIds, decisionId, documentId, edgeId, evidenceId, moduleId, slugify, symbolId } from "../packages/core/src/ids";
 import type { Claim, EvidenceRecord, RepositoryGraph, RepositoryNode } from "../packages/core/src/index";
 import { serializeControlReport } from "../packages/control-model/src/canonical";
 import { buildClaims } from "../packages/context-engine/src/claim-builder";
 import { GraphIndex } from "../packages/context-engine/src/graph-index";
 import { extractDoc } from "../packages/ts-analyzer/src/docs";
+import { parseMarkers } from "../packages/ts-analyzer/src/markers";
 import type { DiscoveredFile } from "../packages/ts-analyzer/src/discovery";
 
 interface TypeScriptText {
@@ -17,6 +18,65 @@ const flatTestPath = /^test\/[A-Za-z0-9-]+[.]ts$/u;
 const equal = (left: unknown, right: unknown) => serializeControlReport(left) === serializeControlReport(right);
 
 type DirectTypeClaimVerdict = "claimless" | "direct-types" | "refused";
+
+type RetainedSource = TypeScriptText & { absPath: string };
+
+export function verifyClosedClaimlessTypeScript(
+  retained: readonly RetainedSource[],
+  discovered: readonly DiscoveredFile[],
+  graph: RepositoryGraph,
+  claims: readonly Claim[],
+): "claimless" | "refused" {
+  if (retained.length === 0 || retained.length !== discovered.length || claims.length !== 0 ||
+      graph.nodes.some(node => normativeKinds.has(node.kind) || node.kind === "test")) return "refused";
+  const expected = new Map(retained.map(file => [file.relPath, file]));
+  if (expected.size !== retained.length) return "refused";
+
+  const seen = new Set<string>();
+  for (const file of discovered) {
+    const source = expected.get(file.relPath);
+    if (source === undefined || seen.has(file.relPath) || file.language !== undefined ||
+        source.absPath !== file.absPath || source.content !== file.content) return "refused";
+    seen.add(file.relPath);
+    if (file.relPath === "README.md") {
+      const doc = extractDoc(file.relPath, source.content);
+      if (file.role !== "document" || doc.type !== "doc" || doc.decision !== undefined ||
+          doc.boundedContext !== undefined || doc.status !== undefined || doc.deprecated ||
+          doc.capabilities.length || doc.invariants.length || doc.contradicts.length) return "refused";
+      continue;
+    }
+    if (file.role !== "source" || !file.relPath.endsWith(".ts") || /[.](?:d|test|spec)[.]ts$/u.test(file.relPath) ||
+        file.relPath.startsWith("migrations") ||
+        file.relPath.split("/").some(part => ["test", "tests", "__tests__", "migration", "migrations"].includes(part))) return "refused";
+    const parsed = ts.createSourceFile(file.relPath, source.content, ts.ScriptTarget.ES2022, true, ts.ScriptKind.TS);
+    const diagnostics = (parsed as ts.SourceFile & { parseDiagnostics?: readonly ts.Diagnostic[] }).parseDiagnostics;
+    if (diagnostics === undefined || diagnostics.length > 0 || parsed.statements.some(statement => {
+      if (ts.isExportDeclaration(statement) || ts.isExportAssignment(statement) || ts.isModuleDeclaration(statement)) return true;
+      if (ts.isImportDeclaration(statement) && ts.isStringLiteral(statement.moduleSpecifier) &&
+          ["vitest", "bun:test", "node:test"].includes(statement.moduleSpecifier.text)) return true;
+      return (ts.isTypeAliasDeclaration(statement) || ts.isInterfaceDeclaration(statement)) &&
+        ts.getModifiers(statement)?.some(modifier => modifier.kind === ts.SyntaxKind.ExportKeyword);
+    })) return "refused";
+    const hasMarker = (node: ts.Node): boolean =>
+      (ts.getLeadingCommentRanges(source.content, node.getFullStart()) ?? []).some(range => {
+        const comment = source.content.slice(range.pos, range.end);
+        return comment.startsWith("/**") && parseMarkers(comment).length > 0;
+      }) || ts.forEachChild(node, child => hasMarker(child) ? true : undefined) === true;
+    if (hasMarker(parsed)) return "refused";
+  }
+
+  if (seen.size === Number(seen.has("README.md"))) return "refused";
+  const bound = new Set<string>();
+  for (const node of graph.nodes) {
+    if (node.kind !== "module" && node.kind !== "document") continue;
+    const path = node.filePath;
+    if (path === undefined || !seen.has(path) || bound.has(path) ||
+        (path === "README.md" ? node.kind !== "document" || node.id !== documentId(path)
+          : node.kind !== "module" || node.id !== moduleId(path))) return "refused";
+    bound.add(path);
+  }
+  return bound.size === seen.size && buildClaims(new GraphIndex(graph)).length === 0 ? "claimless" : "refused";
+}
 
 export function verifyRetainedDirectTypeClaims(
   retained: readonly TypeScriptText[],

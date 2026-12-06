@@ -163,6 +163,14 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
         target_os = "linux",
         target_arch = "aarch64"
     ))]
+    if parsed.flag_bool(exact_v8::CLOSED_CLAIMLESS_FLAG) {
+        return Some(exact_v8::run_closed_claimless(&parsed));
+    }
+    #[cfg(all(
+        feature = "typescript-v8-dependency-free-record-preview",
+        target_os = "linux",
+        target_arch = "aarch64"
+    ))]
     if let Some(code) = exact_v8::run_ordinary(&parsed) {
         return Some(code);
     }

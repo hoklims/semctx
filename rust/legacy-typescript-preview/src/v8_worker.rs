@@ -57,13 +57,19 @@ fn retained_executable(member: VerifiedMember<'_>) -> io::Result<File> {
     File::open(format!("/proc/self/fd/{}", executable.as_raw_fd()))
 }
 
+pub(super) enum ObservationMode {
+    Overlay,
+    DependencyFreeClaimShadow,
+    ClosedClaimless,
+}
+
 pub(super) fn observe_publication(
     member: VerifiedMember<'_>,
     root: &Path,
     frozen_inputs: &Path,
     ledger_sha256: [u8; 32],
     request: Vec<u8>,
-    claims_shadow: bool,
+    mode: ObservationMode,
 ) -> io::Result<Output> {
     if !root.is_absolute() || !frozen_inputs.is_absolute() || request.len() > REQUEST_LIMIT {
         return Err(io::Error::other("invalid V8 publication request"));
@@ -78,10 +84,10 @@ pub(super) fn observe_publication(
         .arg(ledger_pin)
         .arg(root)
         .arg(frozen_inputs)
-        .arg(if claims_shadow {
-            "--dependency-free-claim-shadow"
-        } else {
-            "--publication-dto"
+        .arg(match mode {
+            ObservationMode::Overlay => "--publication-dto",
+            ObservationMode::DependencyFreeClaimShadow => "--dependency-free-claim-shadow",
+            ObservationMode::ClosedClaimless => "--closed-claimless-proof",
         })
         .current_dir("/")
         .env_clear()

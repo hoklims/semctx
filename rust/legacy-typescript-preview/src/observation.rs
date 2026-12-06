@@ -448,7 +448,7 @@ fn observe_input(
 mod v8_shadow {
     use crate::{
         capture::v8_overlay,
-        v8_worker::{VerifiedMember, observe_publication},
+        v8_worker::{ObservationMode, VerifiedMember, observe_publication},
     };
     use serde_json::Value;
     use sha2::{Digest, Sha256};
@@ -489,6 +489,451 @@ mod v8_shadow {
             }
             self.retained.revalidate()
         }
+    }
+
+    pub struct ClosedWorkspaceObservation {
+        retained: v8_overlay::CapturedOverlay,
+        decoded: Value,
+    }
+
+    impl ClosedWorkspaceObservation {
+        pub fn observation(&self) -> &Value {
+            &self.decoded
+        }
+
+        pub fn head(&self) -> &str {
+            self.retained.git_coordinates().0
+        }
+
+        pub fn config(&self) -> &Value {
+            self.retained.config()
+        }
+
+        pub fn request_digest(&self) -> [u8; 32] {
+            Sha256::digest(self.retained.request()).into()
+        }
+
+        pub fn revalidate_local(&self) -> Result<(), Box<dyn Error>> {
+            self.retained.revalidate_local()
+        }
+
+        pub fn revalidate(&self) -> Result<(), Box<dyn Error>> {
+            self.retained.revalidate()
+        }
+    }
+
+    const CLOSED_CLAIMLESS_PROOF_PIN: &str =
+        include_str!("../tests/native-v8-musl-arm64/driver/closed-claimless-proof.sha256");
+
+    fn decode_claimless(
+        stdout: &[u8],
+        stderr: &[u8],
+        root: &Path,
+        at: &str,
+        retained: &std::collections::BTreeMap<String, [u8; 32]>,
+        request: &[u8],
+        config: &Value,
+    ) -> Result<Value, Box<dyn Error>> {
+        let trace: Value = serde_json::from_slice(stderr)?;
+        let proof_pin = CLOSED_CLAIMLESS_PROOF_PIN.trim();
+        digest_bytes(proof_pin)?;
+        let proof = serde_json::json!({
+            "requestSha256": format!("{:x}", Sha256::digest(request)),
+            "stdoutSha256": format!("{:x}", Sha256::digest(stdout)),
+            "proofModuleSha256": proof_pin,
+            "verdict": "claimless",
+        });
+        if trace["engine"] != "15.8.62.23-rusty"
+            || trace["wasmGlobalAbsent"] != true
+            || trace["reads"] != serde_json::json!([])
+            || trace.get("dependencyFreeClaimShadow").is_some()
+            || trace["closedClaimlessProof"] != proof
+        {
+            return Err("unbound closed workspace V8 trace".into());
+        }
+        let dto: Value = serde_json::from_slice(stdout)?;
+        let snapshot = &dto["snapshot"];
+        let refs = &dto["references"];
+        if dto["claimVerdict"] != "claimless"
+            || snapshot["schemaVersion"] != 1
+            || snapshot["capturedAt"] != at
+            || !is_sha256(&dto["repositoryGraphHash"])
+            || !is_sha256(&dto["analysisInputHash"])
+            || snapshot["repositoryGraphHash"] != dto["repositoryGraphHash"]
+            || refs["schemaVersion"] != 1
+            || refs["kind"] != "plane_a_unresolved_reference_index"
+            || refs["references"] != serde_json::json!([])
+            || refs["indexHash"]
+                != "sha256:4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+            || refs["indexHash"] != snapshot["unresolvedReferenceIndexHash"]
+            || snapshot["workspace"]["diagnostics"] != serde_json::json!([])
+            || dto["rows"]["claims"] != serde_json::json!([])
+            || !dto["rows"]["graph"]["nodes"].is_array()
+            || !dto["rows"]["graph"]["edges"].is_array()
+            || !dto["rows"]["evidence"].is_array()
+        {
+            return Err("invalid closed workspace V8 observation".into());
+        }
+        let exclude = config["exclude"]
+            .as_array()
+            .ok_or("missing legacy exclusions")?
+            .iter()
+            .map(|pattern| pattern.as_str().ok_or("invalid legacy exclusion"))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut expected = std::collections::BTreeMap::new();
+        let mut expected_excluded = std::collections::BTreeSet::new();
+        for (path, digest) in retained {
+            let ignored = path.split('/').any(|part| {
+                matches!(
+                    part,
+                    "node_modules"
+                        | ".git"
+                        | ".semctx"
+                        | "dist"
+                        | "build"
+                        | "coverage"
+                        | ".turbo"
+                        | ".next"
+                )
+            }) || exclude.iter().any(|pattern| path.contains(*pattern));
+            let (language, role) = if path.ends_with(".ts") {
+                ("typescript", "source")
+            } else if path == "README.md" {
+                ("markdown", "document")
+            } else {
+                if !ignored {
+                    expected_excluded.insert(path.as_str());
+                }
+                continue;
+            };
+            if ignored {
+                return Err("retained V8 source is excluded by legacy discovery".into());
+            }
+            expected.insert(path.as_str(), (language, role, digest));
+        }
+        if !expected
+            .values()
+            .any(|(language, _, _)| *language == "typescript")
+        {
+            return Err("closed workspace requires retained TypeScript sources".into());
+        }
+        let discovered = dto["discovery"]["files"]
+            .as_array()
+            .ok_or("missing V8 discovery")?;
+        let mut missing = expected.clone();
+        for row in discovered {
+            let path = row["relPath"].as_str().ok_or("missing V8 discovery path")?;
+            let (_, role, digest) = missing.remove(path).ok_or("unexpected V8 discovery path")?;
+            let content = row["content"]
+                .as_str()
+                .ok_or("missing V8 discovery bytes")?;
+            if row["role"] != role
+                || row["absPath"].as_str().map(Path::new) != Some(root.join(path).as_path())
+                || Sha256::digest(content.as_bytes()).as_slice() != digest
+                || (role == "source" && !ordinary_source(path, content))
+            {
+                return Err("V8 discovery differs from independently retained input".into());
+            }
+        }
+        if !missing.is_empty() {
+            return Err("incomplete V8 discovery".into());
+        }
+        let candidates = dto["discovery"]["candidates"]
+            .as_array()
+            .ok_or("missing V8 candidates")?;
+        let mut missing = expected.clone();
+        let mut seen = std::collections::BTreeSet::new();
+        let mut excluded = expected_excluded.clone();
+        for candidate in candidates {
+            let path = candidate["relPath"]
+                .as_str()
+                .ok_or("missing V8 candidate path")?;
+            if !seen.insert(path) {
+                return Err("duplicate V8 candidate path".into());
+            }
+            if let Some((language, _, _)) = missing.remove(path) {
+                if candidate["language"] != language
+                    || candidate["selectionDecision"] != "selected"
+                    || candidate["reason"] != "SELECTED"
+                    || candidate.get("analysisOutcome").is_some()
+                {
+                    return Err("unsupported selected V8 candidate".into());
+                }
+            } else if !excluded.remove(path)
+                || candidate["language"] != "unknown"
+                || candidate["selectionDecision"] != "excluded"
+                || candidate["analysisOutcome"] != "not_applicable"
+                || candidate["reason"] != "LEGACY_UNSUPPORTED_EXTENSION"
+            {
+                return Err("unsupported V8 candidate exclusion".into());
+            }
+        }
+        if !missing.is_empty() || !excluded.is_empty() {
+            return Err("incomplete V8 candidate evidence".into());
+        }
+        let ledger = snapshot["sidecar"]["discoveryLedger"]
+            .as_array()
+            .ok_or("missing V8 analysis ledger")?;
+        let mut analyzed = expected;
+        let mut excluded = expected_excluded;
+        for row in ledger {
+            let paths = row["scope"]["selectedPaths"]
+                .as_array()
+                .ok_or("missing V8 analysis scope")?;
+            let [path] = paths.as_slice() else {
+                return Err("ambiguous V8 analysis scope".into());
+            };
+            let path = path.as_str().ok_or("missing V8 analyzed path")?;
+            if row["selectionDecision"] == "excluded" {
+                let reason = serde_json::json!(["LEGACY_UNSUPPORTED_EXTENSION"]);
+                if !excluded.remove(path)
+                    || row["scope"]["language"] != "unknown"
+                    || row["analysisOutcome"] != "not_applicable"
+                    || row["selectionReasons"] != reason
+                    || row["analysisReasons"] != reason
+                {
+                    return Err("unsupported V8 analysis exclusion".into());
+                }
+                continue;
+            }
+            let (language, _, _) = analyzed.remove(path).ok_or("unexpected V8 analyzed path")?;
+            if row["scope"]["language"] != language
+                || row["selectionDecision"] != "selected"
+                || row["analysisOutcome"] != "analyzed"
+                || row["analysisReasons"] != serde_json::json!([])
+                || row["selectionReasons"] != serde_json::json!([])
+            {
+                return Err("unconfirmed V8 analysis outcome".into());
+            }
+        }
+        if !analyzed.is_empty() || !excluded.is_empty() {
+            return Err("incomplete V8 analysis ledger".into());
+        }
+        Ok(dto)
+    }
+
+    fn is_sha256(value: &Value) -> bool {
+        value
+            .as_str()
+            .and_then(|value| value.strip_prefix("sha256:"))
+            .is_some_and(|digest| {
+                digest.len() == 64
+                    && digest
+                        .bytes()
+                        .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+            })
+    }
+
+    fn ordinary_source(path: &str, content: &str) -> bool {
+        !path.ends_with(".test.ts")
+            && !path.ends_with(".spec.ts")
+            && !path.split('/').any(|part| {
+                matches!(
+                    part,
+                    "test" | "tests" | "__tests__" | "migration" | "migrations"
+                )
+            })
+            && !path.starts_with("migrations")
+            && ["vitest", "bun:test", "node:test"]
+                .iter()
+                .all(|token| !content.contains(token))
+    }
+
+    pub fn observe_closed_workspace_v8(
+        root: &Path,
+        at: &str,
+        worker: &Path,
+        length: u64,
+        worker_pin: &str,
+        frozen: &Path,
+    ) -> Result<ClosedWorkspaceObservation, Box<dyn Error>> {
+        let sdk = include_bytes!(concat!(env!("OUT_DIR"), "/sdk.json"));
+        let retained = v8_overlay::capture_closed_workspace(root, at, sdk)?;
+        if !retained.has_empty_dependency_ledger() {
+            return Err("nonempty closed workspace dependency ledger".into());
+        }
+        let output = observe_publication(
+            VerifiedMember {
+                path: worker,
+                length,
+                sha256: digest_bytes(worker_pin)?,
+            },
+            retained.root(),
+            frozen,
+            Sha256::digest(v8_overlay::EMPTY_LEDGER.as_bytes()).into(),
+            retained.request().to_vec(),
+            ObservationMode::ClosedClaimless,
+        )?;
+        if !output.status.success() {
+            return Err("pinned V8 worker refused closed workspace observation".into());
+        }
+        let decoded = decode_claimless(
+            &output.stdout,
+            &output.stderr,
+            retained.root(),
+            at,
+            retained.retained_source_digests(),
+            retained.request(),
+            retained.config(),
+        )?;
+        retained.revalidate()?;
+        Ok(ClosedWorkspaceObservation { retained, decoded })
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn closed_workspace_observation_requires_complete_retained_source_and_empty_semantics() {
+        let root = Path::new("/fixture");
+        let at = "2026-12-06T00:00:00.000Z";
+        let content = "const number = 1;\r\n";
+        let digest = "sha256:4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945";
+        let config: Value = serde_json::from_str(include_str!(
+            "../../../packages/core/src/config-defaults-v1.json"
+        ))
+        .unwrap();
+        let retained = std::collections::BTreeMap::from([
+            ("src/main.ts".to_owned(), Sha256::digest(content).into()),
+            ("package.json".to_owned(), Sha256::digest(b"{}").into()),
+            (".gitignore".to_owned(), Sha256::digest(b"").into()),
+        ]);
+        let trace =
+            serde_json::json!({"engine":"15.8.62.23-rusty","wasmGlobalAbsent":true,"reads":[]});
+        let dto = serde_json::json!({
+            "claimVerdict":"claimless", "analysisInputHash": digest, "repositoryGraphHash": digest,
+            "references":{"schemaVersion":1,"kind":"plane_a_unresolved_reference_index","indexHash":digest,"references":[]},
+            "snapshot":{"schemaVersion":1,"capturedAt":at,"repositoryGraphHash":digest,"unresolvedReferenceIndexHash":digest,
+                "workspace":{"diagnostics":[]},"sidecar":{"discoveryLedger":[{
+                    "scope":{"selectedPaths":["src/main.ts"],"language":"typescript"},
+                    "selectionDecision":"selected","analysisOutcome":"analyzed","analysisReasons":[],"selectionReasons":[]
+                },{
+                    "scope":{"selectedPaths":["package.json"],"language":"unknown"},
+                    "selectionDecision":"excluded","analysisOutcome":"not_applicable",
+                    "selectionReasons":["LEGACY_UNSUPPORTED_EXTENSION"],"analysisReasons":["LEGACY_UNSUPPORTED_EXTENSION"]
+                }]}},
+            "rows":{"graph":{"nodes":[],"edges":[]},"evidence":[],"claims":[]},
+            "discovery":{"files":[{"relPath":"src/main.ts","absPath":"/fixture/src/main.ts","role":"source","content":content}],
+                "candidates":[{"relPath":"src/main.ts","language":"typescript","selectionDecision":"selected","reason":"SELECTED"},
+                    {"relPath":"package.json","language":"unknown","selectionDecision":"excluded",
+                        "analysisOutcome":"not_applicable","reason":"LEGACY_UNSUPPORTED_EXTENSION"}]}
+        });
+        let request = b"captured request";
+        let decode = |payload: &Value, trace: &Value| {
+            let stdout = serde_json::to_vec(payload).unwrap();
+            let mut trace = trace.clone();
+            trace["closedClaimlessProof"] = serde_json::json!({
+                "requestSha256": format!("{:x}", Sha256::digest(request)),
+                "stdoutSha256": format!("{:x}", Sha256::digest(&stdout)),
+                "proofModuleSha256": CLOSED_CLAIMLESS_PROOF_PIN.trim(),
+                "verdict": "claimless",
+            });
+            decode_claimless(
+                &stdout,
+                &serde_json::to_vec(&trace).unwrap(),
+                root,
+                at,
+                &retained,
+                request,
+                &config,
+            )
+        };
+        assert_eq!(decode(&dto, &trace).unwrap(), dto);
+        let mut omitted = dto.clone();
+        omitted["discovery"]["candidates"]
+            .as_array_mut()
+            .unwrap()
+            .pop();
+        omitted["snapshot"]["sidecar"]["discoveryLedger"]
+            .as_array_mut()
+            .unwrap()
+            .pop();
+        assert!(decode(&omitted, &trace).is_err());
+
+        let raw = serde_json::to_vec(&dto).unwrap();
+        let reply = |trace: &Value, request: &[u8], stdout: &[u8]| {
+            decode_claimless(
+                stdout,
+                &serde_json::to_vec(trace).unwrap(),
+                root,
+                at,
+                &retained,
+                request,
+                &config,
+            )
+        };
+        assert!(reply(&trace, request, &raw).is_err());
+        let mut valid = trace.clone();
+        let proof = serde_json::json!({
+            "requestSha256": format!("{:x}", Sha256::digest(request)),
+            "stdoutSha256": format!("{:x}", Sha256::digest(&raw)),
+            "proofModuleSha256": CLOSED_CLAIMLESS_PROOF_PIN.trim(),
+            "verdict":"claimless",
+        });
+        valid["closedClaimlessProof"] = proof;
+        assert_eq!(reply(&valid, request, &raw).unwrap(), dto);
+        let mut hidden_source = retained.clone();
+        hidden_source.insert(
+            "src/dist/hidden.ts".to_owned(),
+            Sha256::digest(content).into(),
+        );
+        assert_eq!(
+            decode_claimless(
+                &raw,
+                &serde_json::to_vec(&valid).unwrap(),
+                root,
+                at,
+                &hidden_source,
+                request,
+                &config
+            )
+            .unwrap_err()
+            .to_string(),
+            "retained V8 source is excluded by legacy discovery",
+        );
+
+        assert!(reply(&valid, b"other request", &raw).is_err());
+        let mut changed_raw = raw.clone();
+        changed_raw.push(b' ');
+        assert!(reply(&valid, request, &changed_raw).is_err());
+        for (key, wrong) in [("proofModuleSha256", "different"), ("verdict", "refused")] {
+            let mut changed = valid.clone();
+            changed["closedClaimlessProof"][key] = serde_json::json!(wrong);
+            assert!(reply(&changed, request, &raw).is_err());
+        }
+
+        for (coordinate, replacement) in [
+            ("/rows/claims", serde_json::json!([{}])),
+            ("/references/references", serde_json::json!([{}])),
+            ("/snapshot/workspace/diagnostics", serde_json::json!([{}])),
+            (
+                "/snapshot/sidecar/discoveryLedger/0/analysisReasons",
+                serde_json::json!(["PARTIAL"]),
+            ),
+            ("/discovery/files", serde_json::json!([])),
+            ("/discovery/candidates", serde_json::json!([])),
+            (
+                "/discovery/files/0/content",
+                serde_json::json!("const number = 1;\n"),
+            ),
+            ("/discovery/files/0/role", serde_json::json!("test")),
+            (
+                "/discovery/files/0/absPath",
+                serde_json::json!("/other/src/main.ts"),
+            ),
+            (
+                "/discovery/files/0/relPath",
+                serde_json::json!("src/other.ts"),
+            ),
+        ] {
+            let mut changed = dto.clone();
+            *changed.pointer_mut(coordinate).unwrap() = replacement;
+            assert!(decode(&changed, &trace).is_err(), "{coordinate}");
+        }
+        let mut changed = trace.clone();
+        changed["reads"] = serde_json::json!(["node_modules/outside/index.d.ts"]);
+        assert!(decode(&dto, &changed).is_err());
+        let mut changed = trace;
+        changed["dependencyFreeClaimShadow"] = serde_json::json!({});
+        assert!(decode(&dto, &changed).is_err());
     }
 
     fn digest_bytes(pin: &str) -> Result<[u8; 32], Box<dyn Error>> {
@@ -718,7 +1163,11 @@ mod v8_shadow {
             frozen,
             ledger,
             retained.request().to_vec(),
-            dependency_free,
+            if dependency_free {
+                ObservationMode::DependencyFreeClaimShadow
+            } else {
+                ObservationMode::Overlay
+            },
         )?;
         if !output.status.success() {
             return Err("pinned V8 worker refused overlay observation".into());
@@ -754,8 +1203,8 @@ pub fn private_v8_first_record_head_for_config(bytes: &[u8]) -> Option<&'static 
     target_arch = "aarch64"
 ))]
 pub use v8_shadow::{
-    DEPENDENCY_FREE_V8_HEAD, OverlayShadowObservation, observe_dependency_free_v8_shadow,
-    observe_overlay_shadow,
+    ClosedWorkspaceObservation, DEPENDENCY_FREE_V8_HEAD, OverlayShadowObservation,
+    observe_closed_workspace_v8, observe_dependency_free_v8_shadow, observe_overlay_shadow,
 };
 
 #[cfg(all(

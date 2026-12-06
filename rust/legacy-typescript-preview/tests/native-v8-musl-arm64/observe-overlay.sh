@@ -15,6 +15,10 @@ assets="$work/driver/host-assets"
 probe="$work/overlay"
 fixture="$work/ts-extras"
 head=3ad702542b620506aef816470dda55973d222e3d
+closed_claimless="${SEMCTX_MUSL_TS_CLOSED_CLAIMLESS_RECORD:-0}"
+if [[ "$closed_claimless" == 1 ]]; then
+  [[ "${SEMCTX_MUSL_TS_DIRECT_SHADOW:-0}" == 1 && "${SEMCTX_MUSL_TS_RECORD_CLI:-0}" == 1 ]]
+fi
 overlay_evidence="$evidence/overlay"
 mkdir -- "$overlay_evidence"
 
@@ -25,6 +29,12 @@ if [[ "${SEMCTX_MUSL_TS_DIRECT_SHADOW:-0}" == 1 ]]; then
   bun build "$source_dir/driver/dependency-free-claim-entry.ts" \
     --target=node --format=esm --external 'node:*' --external typescript --minify-whitespace --outfile "$proof"
   printf '%s  %s\n' "$(cat "$source_dir/driver/dependency-free-claim-proof.sha256")" "$proof" | sha256sum --check
+fi
+if [[ "$closed_claimless" == 1 ]]; then
+  closed_proof="$frozen/closed-claimless-proof.js"
+  bun build "$source_dir/driver/closed-claimless-proof-entry.ts" \
+    --target=node --format=esm --external 'node:*' --external typescript --minify-whitespace --outfile "$closed_proof"
+  printf '%s  %s\n' "$(cat "$source_dir/driver/closed-claimless-proof.sha256")" "$closed_proof" | sha256sum --check
 fi
 compiler="$(bun -e 'console.log(Bun.resolveSync("typescript", process.argv.at(-1)))' "$checkout/packages/ts-analyzer/src")"
 cp -- "$producer/producer-inputs" "$work/driver/producer-inputs"
@@ -204,5 +214,31 @@ if [[ "${SEMCTX_MUSL_TS_RECORD_CLI:-0}" == 1 ]]; then
       cp -- "$consumer/"{npm-pack.json,package-lock.json} "$npm_evidence/"
       sha256sum -- "$consumer/"*.tgz "$evidence/npm-input.json" > "$npm_evidence/archive-input.sha256"
     )
+  fi
+  if [[ "$closed_claimless" == 1 ]]; then
+    (
+      proof_member="$bundle/libexec/v8-inputs/closed-claimless-proof.js"
+      ln -- "$closed_proof" "$proof_member"
+      trap 'rm -- "$proof_member"' EXIT
+      for profile in hello sort; do
+        closed_fixture="$work/closed-$profile"
+        closed_reference="$evidence/closed-$profile-reference"
+        closed_evidence="$evidence/closed-$profile-record-cli"
+        mkdir -- "$closed_reference" "$closed_evidence"
+        bash "$source_dir/prepare-dependency-free-overlay.sh" "$checkout" "$closed_fixture" "$profile"
+        python3 -B "$source_dir/dependency-free-overlay.py" \
+          "$checkout" "$frozen" "$binary" "$work/shadow-target" "$closed_fixture" "$closed_reference" \
+          "$old_userspace" "$binary_sha" "$profile"
+        sha256sum "$bundle/semctx" "$binary" "$bundle/libexec/v8-inputs/"* > "$closed_evidence/package.sha256"
+        refusal=()
+        if [[ "$profile" == sort ]]; then
+          refusal+=(--claimful-refusal)
+        fi
+        python3 -B "$source_dir/record-cli-witness.py" "$bundle" "$closed_fixture" "$closed_reference" \
+          "$closed_evidence" --closed-claimless "${refusal[@]}"
+        sha256sum --check "$closed_evidence/package.sha256"
+      done
+    )
+    sha256sum --check "$cli_evidence/package.sha256"
   fi
 fi

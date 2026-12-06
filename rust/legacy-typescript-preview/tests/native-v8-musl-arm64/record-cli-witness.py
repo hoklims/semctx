@@ -13,10 +13,18 @@ import subprocess
 parser = argparse.ArgumentParser()
 for name in ("bundle", "fixture", "reference", "evidence"):
     parser.add_argument(name, type=Path)
-parser.add_argument("--dependency-free", action="store_true")
+profiles = parser.add_mutually_exclusive_group()
+profiles.add_argument("--dependency-free", action="store_true")
+profiles.add_argument("--closed-claimless", action="store_true")
+parser.add_argument("--claimful-refusal", action="store_true")
 parser.add_argument("--installed-cli-alias", type=Path)
 args = parser.parse_args()
 dependency_free = args.dependency_free
+closed_claimless = args.closed_claimless
+assert not args.claimful_refusal or closed_claimless
+assert not closed_claimless or args.installed_cli_alias is None
+explicit_mode = ('--legacy-typescript-v8-closed-claimless-record-preview' if closed_claimless
+                 else '--legacy-typescript-v8-record-preview')
 bundle, fixture, reference, evidence = [path.resolve(strict=True) for path in (args.bundle, args.fixture, args.reference, args.evidence)]
 cli = args.installed_cli_alias or bundle / "semctx"
 if args.installed_cli_alias:
@@ -33,7 +41,7 @@ env = {'PATH': str(tools), 'LC_ALL': 'C', 'TZ': 'UTC', 'HOME': str(evidence)}
 assert all(shutil.which(command, path=env['PATH']) is None for command in ('bun', 'node', 'semctx'))
 
 def invoke(name, expected, *, ordinary=False, explicit_root=False):
-    mode = [] if ordinary else ['--legacy-typescript-v8-record-preview']
+    mode = [] if ordinary else [explicit_mode]
     root = ['--root', str(fixture)] if explicit_root else []
     result = subprocess.run(
         [cli, 'index', '--record', '--json', *mode, *root],
@@ -81,13 +89,29 @@ def refuse_unavailable_member(member, label, expected_diagnostic, *, ordinary=Fa
     assert hashlib.sha256(member.read_bytes()).digest() == original_digest
 
 require_pristine()
+stock = json.loads((reference / 'stock-index.stdout').read_bytes())
+expected_exit = int((reference / 'stock-index.exit').read_text())
+fixture_head = json.loads((reference / 'receipt.json').read_bytes())['fixtureHead']
+if args.claimful_refusal:
+    assert expected_exit == 0 and stock['claims'] > 0
+    refused = invoke('claimful-record', 1)
+    assert refused.stdout == b'' and b'pinned V8 worker refused closed workspace observation' in refused.stderr
+    require_pristine()
+    (evidence / 'receipt.json').write_text(json.dumps({
+        'fixtureHead': fixture_head, 'stockClaims': stock['claims'],
+        'privateClaimlessProfileRefusedBeforeWrite': True,
+    }) + '\n')
+    raise SystemExit(0)
+
 refuse_unavailable_member(worker, 'worker', b'V8 package member digest mismatch')
 if dependency_free:
     claim_proof = bundle / 'libexec/v8-inputs/dependency-free-claim-proof.js'
     refuse_unavailable_member(claim_proof, 'claim-proof', b'pinned V8 worker refused overlay observation')
+if closed_claimless:
+    assert stock['claims'] == 0
+    claim_proof = bundle / 'libexec/v8-inputs/closed-claimless-proof.js'
+    refuse_unavailable_member(claim_proof, 'closed-claimless-proof', b'pinned V8 worker refused closed workspace observation')
 
-stock = json.loads((reference / 'stock-index.stdout').read_bytes())
-expected_exit = int((reference / 'stock-index.exit').read_text())
 native = invoke('record', expected_exit)
 assert native.stderr == (reference / 'stock-index.stderr').read_bytes()
 assert sorted(path.name for path in workspace.iterdir()) == ['config.json', 'semctx.db', 'verification-state.json']
@@ -137,7 +161,7 @@ database_bytes = database.read_bytes()
 actual_v3 = v3.read_bytes()
 (evidence / 'record-sqlite.json').write_text(json.dumps(actual_db) + '\n')
 (evidence / 'record-v3.json').write_bytes(actual_v3)
-stock_db = sqlite_observation(reference / 'stock.db') if dependency_free else json.loads((reference / 'stock-sqlite.json').read_bytes())
+stock_db = sqlite_observation(reference / 'stock.db') if dependency_free or closed_claimless else json.loads((reference / 'stock-sqlite.json').read_bytes())
 stock_observation = comparison(
     stock, stock_db, (reference / 'stock-v3.json').read_bytes()
 )
@@ -158,21 +182,24 @@ if feature_off:
     )
     assert disabled.returncode != 0
     require_pristine()
-refuse_unavailable_member(worker, 'ordinary-worker', b'V8 package member digest mismatch', ordinary=True)
-ordinary = invoke('ordinary-record', expected_exit, ordinary=True, explicit_root=dependency_free)
-assert ordinary.stderr == native.stderr
-assert sorted(path.name for path in workspace.iterdir()) == ['config.json', 'semctx.db', 'verification-state.json']
-repository_unchanged()
-assert comparison(json.loads(ordinary.stdout), sqlite_observation(database), v3.read_bytes()) == stock_observation
+if not closed_claimless:
+    refuse_unavailable_member(worker, 'ordinary-worker', b'V8 package member digest mismatch', ordinary=True)
+    ordinary = invoke('ordinary-record', expected_exit, ordinary=True, explicit_root=dependency_free)
+    assert ordinary.stderr == native.stderr
+    assert sorted(path.name for path in workspace.iterdir()) == ['config.json', 'semctx.db', 'verification-state.json']
+    repository_unchanged()
+    assert comparison(json.loads(ordinary.stdout), sqlite_observation(database), v3.read_bytes()) == stock_observation
 (evidence / 'receipt.json').write_text(json.dumps({
-    'fixtureHead': json.loads((reference / 'receipt.json').read_bytes())['fixtureHead'],
+    'fixtureHead': fixture_head,
     'verdict': stock['verification']['report']['verdict'],
     'stockV3Sha256': hashlib.sha256((reference / 'stock-v3.json').read_bytes()).hexdigest(),
     'nativeV3Sha256': hashlib.sha256(actual_v3).hexdigest(),
     'missingWorkerRefusedBeforeWrite': True,
     'alteredWorkerRefusedBeforeWrite': True,
     'existingIndexPreserved': True,
-    'ordinaryRecordMatchesBun': True,
+    **({'closedClaimlessRecordMatchesBun': True, 'fixtureRestored': True,
+        'missingClosedClaimlessProofRefusedBeforeWrite': True, 'alteredClosedClaimlessProofRefusedBeforeWrite': True}
+       if closed_claimless else {'ordinaryRecordMatchesBun': True}),
     'featureOffWitnessExercised': bool(feature_off),
     **({'installedNpmAliasExercised': True} if args.installed_cli_alias else {}),
     **({'missingClaimProofRefusedBeforeWrite': True, 'alteredClaimProofRefusedBeforeWrite': True} if dependency_free else {}),
