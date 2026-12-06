@@ -14,7 +14,7 @@ mod mixed_v2;
 pub use mixed_v2::RetainedTypeScriptPythonV2;
 #[cfg(all(
     feature = "v8-overlay-shadow-witness",
-    target_os = "linux",
+    any(target_os = "linux", target_os = "macos"),
     target_arch = "aarch64"
 ))]
 pub(crate) mod v8_overlay;
@@ -772,7 +772,7 @@ pub(crate) enum CaptureVersion {
     Clean,
     #[cfg(all(
         feature = "v8-overlay-shadow-witness",
-        target_os = "linux",
+        any(target_os = "linux", target_os = "macos"),
         target_arch = "aarch64"
     ))]
     ExactOverlay(v8_overlay::OverlayAdmission),
@@ -792,7 +792,7 @@ impl CaptureVersion {
     fn dependency_free_overlay(self) -> bool {
         #[cfg(all(
             feature = "v8-overlay-shadow-witness",
-            target_os = "linux",
+            any(target_os = "linux", target_os = "macos"),
             target_arch = "aarch64"
         ))]
         if let Self::ExactOverlay(profile) = self {
@@ -805,7 +805,7 @@ impl CaptureVersion {
         match self {
             #[cfg(all(
                 feature = "v8-overlay-shadow-witness",
-                target_os = "linux",
+                any(target_os = "linux", target_os = "macos"),
                 target_arch = "aarch64"
             ))]
             Self::ExactOverlay(profile) => !profile.dependency_free(),
@@ -1025,7 +1025,7 @@ fn observe_inputs_guarded(
         .to_owned();
     #[cfg(all(
         feature = "v8-overlay-shadow-witness",
-        target_os = "linux",
+        any(target_os = "linux", target_os = "macos"),
         target_arch = "aarch64"
     ))]
     if let CaptureVersion::ExactOverlay(profile) = version {
@@ -1114,7 +1114,7 @@ fn observe_inputs_guarded(
             }
             #[cfg(all(
                 feature = "v8-overlay-shadow-witness",
-                target_os = "linux",
+                any(target_os = "linux", target_os = "macos"),
                 target_arch = "aarch64"
             ))]
             CaptureVersion::ExactOverlay(_) => {

@@ -10,6 +10,7 @@ windows-observation-witness = ["windows-capture-witness", "dep:rquickjs"]
 windows-pinned-package-observation-witness = ["windows-observation-witness"]
 embedded-legacy-typescript = ["dep:serde_json", "dep:rustix", "dep:semctx-git-observation", "dep:rquickjs"]
 v8-overlay-shadow-witness = ["embedded-legacy-typescript"]
+macos-retained-launch-witness = ["dep:rustix", "rustix/process", "dep:semctx-git-observation"]
 dirty-worktree-witness = ["embedded-legacy-typescript", "dep:sha1"]
 typescript-python-observation-witness = ["embedded-legacy-typescript"]
 
@@ -52,3 +53,8 @@ required-features = ["windows-pinned-package-observation-witness"]
 name = "windows-retained-v8-launcher"
 path = "tests/native-v8-windows/retained-launcher.rs"
 required-features = ["windows-capture-witness"]
+
+[[example]]
+name = "macos-retained-v8-launcher"
+path = "tests/native-v8-musl-arm64/darwin-retained-launch.rs"
+required-features = ["macos-retained-launch-witness"]

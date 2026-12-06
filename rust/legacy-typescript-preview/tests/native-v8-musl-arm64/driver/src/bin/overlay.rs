@@ -370,7 +370,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     hide_wasm(scope, global)?;
     for (key, value) in [
         ("fixtureText", capture.as_str()),
-        ("hostPlatform", "linux"),
+        ("hostPlatform", std::env::consts::OS),
         ("hostBuiltinModules", include_str!("../../host-assets/builtin-modules.json")),
     ] {
         if install_text(scope, global, key, value) != Some(true) {

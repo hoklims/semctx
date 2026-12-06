@@ -13,7 +13,9 @@ use std::path::{Path, PathBuf};
 
 type Failure = Box<dyn std::error::Error>;
 
+#[cfg(any(target_os = "linux", test))]
 const HEAD: &str = "3ad702542b620506aef816470dda55973d222e3d";
+#[cfg(any(target_os = "linux", test))]
 const TREE: &str = "1d429160f9c58b1244eb61dad794358ce83c7c51";
 pub(crate) const LEDGER_SHA256: &str =
     "25c5b5920b5f9075aca0009335f0b11b52fc86fa5624db7cda1e5be548c0ece2";
@@ -24,6 +26,7 @@ const EMPTY_LEDGER: &str = r#"{"directories":[],"files":{}}"#;
 
 #[derive(Clone, Copy)]
 pub(crate) enum OverlayAdmission {
+    #[cfg(any(target_os = "linux", test))]
     PinnedDependencies,
     DependencyFree,
 }
@@ -35,6 +38,7 @@ impl OverlayAdmission {
 
     fn git_coordinates(self) -> (&'static str, &'static str) {
         match self {
+            #[cfg(any(target_os = "linux", test))]
             Self::PinnedDependencies => (HEAD, TREE),
             Self::DependencyFree => (
                 "bc85638ef017bd7561b2b6332c54492cace2d69e",
@@ -78,16 +82,19 @@ pub(crate) struct CapturedOverlay {
     profile: OverlayAdmission,
     held: Vec<HeldFile>,
     source_fence: LocalSourceFence,
+    #[cfg(any(target_os = "linux", test))]
     config: Value,
     ledger: Ledger,
     request: Vec<u8>,
 }
 
 impl CapturedOverlay {
+    #[cfg(target_os = "linux")]
     pub(crate) fn root(&self) -> &Path {
         &self.root
     }
 
+    #[cfg(any(target_os = "linux", test))]
     pub(crate) fn config(&self) -> &Value {
         &self.config
     }
@@ -96,6 +103,7 @@ impl CapturedOverlay {
         &self.request
     }
 
+    #[cfg(target_os = "linux")]
     pub(crate) fn git_coordinates(&self) -> (&'static str, &'static str) {
         self.profile.git_coordinates()
     }
@@ -125,6 +133,7 @@ impl CapturedOverlay {
     }
 }
 
+#[cfg(target_os = "linux")]
 pub(crate) fn capture(
     root: &Path,
     captured_at: &str,
@@ -222,6 +231,7 @@ fn capture_profile(
         "overlay request exceeds byte limit",
     )?;
     let source_fence = fence.ok_or("missing source fence for exact overlay")?;
+    #[cfg(any(target_os = "linux", test))]
     let config = serde_json::from_str(&source_fence.config)?;
     let capture = CapturedOverlay {
         root,
@@ -229,6 +239,7 @@ fn capture_profile(
         profile,
         held,
         source_fence,
+        #[cfg(any(target_os = "linux", test))]
         config,
         ledger,
         request,
@@ -321,9 +332,14 @@ fn visit(
 }
 
 fn root_handle(path: &Path) -> io::Result<File> {
+    #[cfg(target_os = "linux")]
+    let access = OFlags::PATH;
+    #[cfg(target_os = "macos")]
+    let access = OFlags::RDONLY;
+
     Ok(open(
         path,
-        OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+        access | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
         Mode::empty(),
     )?
     .into())

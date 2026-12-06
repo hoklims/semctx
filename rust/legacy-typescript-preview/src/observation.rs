@@ -554,16 +554,6 @@ mod v8_shadow {
         );
     }
 
-    #[doc(hidden)]
-    pub fn capture_dependency_free_v8_request(
-        root: &Path,
-        at: &str,
-    ) -> Result<Vec<u8>, Box<dyn Error>> {
-        let sdk = include_bytes!(concat!(env!("OUT_DIR"), "/sdk.json"));
-        let capture = v8_overlay::capture_dependency_free(root, at, sdk)?;
-        Ok(capture.request().to_vec())
-    }
-
     pub fn observe_overlay_shadow(
         root: &Path,
         at: &str,
@@ -601,6 +591,19 @@ mod v8_shadow {
     target_os = "linux",
     target_arch = "aarch64"
 ))]
-pub use v8_shadow::{
-    OverlayShadowObservation, capture_dependency_free_v8_request, observe_overlay_shadow,
-};
+pub use v8_shadow::{OverlayShadowObservation, observe_overlay_shadow};
+
+#[cfg(all(
+    feature = "v8-overlay-shadow-witness",
+    any(target_os = "linux", target_os = "macos"),
+    target_arch = "aarch64"
+))]
+#[doc(hidden)]
+pub fn capture_dependency_free_v8_request(
+    root: &Path,
+    at: &str,
+) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    let sdk = include_bytes!(concat!(env!("OUT_DIR"), "/sdk.json"));
+    let capture = capture::v8_overlay::capture_dependency_free(root, at, sdk)?;
+    Ok(capture.request().to_vec())
+}

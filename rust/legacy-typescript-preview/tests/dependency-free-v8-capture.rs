@@ -1,6 +1,6 @@
 #![cfg(all(
     feature = "v8-overlay-shadow-witness",
-    target_os = "linux",
+    any(target_os = "linux", target_os = "macos"),
     target_arch = "aarch64"
 ))]
 

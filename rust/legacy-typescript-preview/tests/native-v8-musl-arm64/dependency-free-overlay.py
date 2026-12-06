@@ -47,6 +47,10 @@ def pristine():
     assert not git('status', '--porcelain=v1', '-z', '--untracked-files=all')
 
 def observe(name, payload, diagnostic=None, pin=ledger_pin, mode="--publication-dto"):
+    if sys.platform == 'darwin':
+        launcher = Path(image).resolve(strict=True)
+        return stage(name, [launcher, binary, binary_sha, pin, fixture, frozen, mode],
+                     stdin=payload, expected=None if diagnostic else 0, diagnostic=diagnostic)
     return stage(name, [
         'docker', 'run', '--rm', '--pull=never', '-i', '--platform=linux/arm64', '--network=none',
         '--read-only', '--memory=1536m', '--memory-swap=1536m',
@@ -113,6 +117,11 @@ for changed in ('contents', 'inventory'):
         altered['capture']['retainedDependencyInventory']['dirs'] = ['node_modules']
     observe(f'worker-refuses-{changed}', json.dumps(altered).encode(), b'unexpected dependency-free compiler inventory')
 observe('worker-refuses-wrong-ledger', request, b'wrong archive metadata hash', pin='0' * 64)
+if sys.platform == 'darwin':
+    observe('worker-refuses-staged-replacement', request, b'staged Mach-O identity changed before spawn',
+            mode='--replace-staged')
+    stage('worker-refuses-wrong-digest', [image, binary, '0' * 64, ledger_pin, fixture, frozen, '--publication-dto'],
+          stdin=request, expected=None, diagnostic=b'Mach-O package member digest mismatch')
 native = observe('worker', request)
 trace = json.loads(native.stderr)
 assert trace['engine'] == '15.8.62.23-rusty' and trace['wasmGlobalAbsent'] is True and trace['reads'] == []
