@@ -54,6 +54,7 @@ const unixProductFeatures = [
 const windowsProductFeatures = [
   "windows-support-preview",
   "sql-v2-windows-ordinary-first-record-preview",
+  "windows-sql-verify-output-preview",
   "windows-python-workspace-unflagged-preview",
   "legacy-typescript-windows-ordinary-first-record-preview",
   "windows-rust-ordinary-status-preview",

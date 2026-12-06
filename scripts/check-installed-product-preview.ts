@@ -150,6 +150,7 @@ if (windows) {
   assert(featureOffPath);
   compareWindowsAliases();
   witness(app + "sql-v2-first-record-witness.ts", [semctx, "--windows-ordinary-first-proof"]);
+  witness(app + "index-record-witness.ts", [semctx, "--windows-verify-output"]);
   witness(app + "python-workspace-first-preview-witness.ts", [realpathSync(semctx)], {
     ...process.env,
     SEMCTX_WITNESS_PYTHON_UNFLAGGED: "1",
