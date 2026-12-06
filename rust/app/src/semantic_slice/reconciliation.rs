@@ -7,6 +7,13 @@ use super::super::{declaration, scanned_blocks, source_tree, trace, values};
 use super::AuthoredSqlBinding;
 
 pub(in crate::semantic_slice) fn capture(root: &Path) -> Option<Value> {
+    capture_with_inputs(root, |_, _| {})
+}
+
+pub(in crate::semantic_slice) fn capture_with_inputs(
+    root: &Path,
+    observe_inputs: impl FnOnce(&Value, &source_tree::ModelInputs),
+) -> Option<Value> {
     let inputs = source_tree::capture(root).ok()?;
     if inputs.active.is_some() {
         return None;
@@ -60,6 +67,7 @@ pub(in crate::semantic_slice) fn capture(root: &Path) -> Option<Value> {
     if !binding.still_matches(root) || source_tree::capture(root).ok().as_ref() != Some(&inputs) {
         return None;
     }
+    observe_inputs(&binding.capture, &inputs);
     let indexed_metadata = binding.reconstructed.metadata.clone();
     let (rows, seal) = binding.into_facts();
     let mut graph = crate::mcp_dispatch::control_graph::project(&rows, Some(&model["nodes"][0]))?;

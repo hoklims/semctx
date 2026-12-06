@@ -24,9 +24,19 @@ pub(crate) fn capture(
     request: &Value,
     cancellation: &Cancellation,
 ) -> Option<Result<Value, CaptureError>> {
+    capture_after_observation(root, request, Some(cancellation), || {})
+}
+
+fn capture_after_observation(
+    root: &Path,
+    request: &Value,
+    cancellation: Option<&Cancellation>,
+    after_observation: impl Fn(),
+) -> Option<Result<Value, CaptureError>> {
+    let cancelled = || cancellation.is_some_and(Cancellation::is_cancelled);
     let progress = &request["progress"];
     if progress["state"] != "not_started"
-        || cancellation.is_cancelled()
+        || cancelled()
         || !contract::valid_capture_plan(&request["planningBundle"])
     {
         return None;
@@ -56,10 +66,15 @@ pub(crate) fn capture(
         Ok(facts) => facts,
         Err(reason) => return refused(reason),
     };
-    let state_matches = || {
+    let state_matches = |after_final_git: &dyn Fn()| {
         database
             .read(root, || {
-                Ok(state_token::observe(root).as_deref() == Some(&token))
+                let current = state_token::observe_with_local_validation(root, |sql, model| {
+                    after_final_git();
+                    semctx_sql_index::revalidate_ordinary_local(root, sql).is_ok()
+                        && super::super::source_tree::capture(root).ok().as_ref() == Some(model)
+                });
+                Ok(current.as_deref() == Some(&token))
             })
             .is_ok_and(|same| same)
             && baseline_absent()
@@ -102,7 +117,7 @@ pub(crate) fn capture(
             if incumbent != bytes.as_bytes() {
                 return refused("HANDOFF_HASH_MISMATCH");
             }
-            if !state_matches() {
+            if !state_matches(&|| {}) {
                 return refused(CHANGED);
             }
             if held.revalidate(root, DESTINATION, &leaf).is_err()
@@ -116,7 +131,7 @@ pub(crate) fn capture(
         Ok(None) => {}
         Err(_) => return refused(INVALID),
     }
-    if cancellation.is_cancelled() {
+    if cancelled() {
         return None;
     }
     let refusal = Cell::new(FAILED);
@@ -125,20 +140,26 @@ pub(crate) fn capture(
         bytes.as_bytes(),
         |stage| require_ignored(root, stage).inspect_err(|_| refusal.set(INVALID)),
         || {
-            state_matches().then_some(()).ok_or_else(|| {
-                refusal.set(CHANGED);
-                io::Error::other(CHANGED).into()
-            })
+            state_matches(&after_observation)
+                .then_some(())
+                .ok_or_else(|| {
+                    refusal.set(CHANGED);
+                    io::Error::other(CHANGED).into()
+                })
         },
         |publish| {
-            cancellation
-                .publish_if_active(publish)
-                .unwrap_or_else(|| Err(io::Error::from(io::ErrorKind::Interrupted)))
+            if let Some(cancellation) = cancellation {
+                cancellation
+                    .publish_if_active(publish)
+                    .unwrap_or_else(|| Err(io::Error::from(io::ErrorKind::Interrupted)))
+            } else {
+                publish()
+            }
         },
     );
     let identity = match published {
         Ok(identity) => identity,
-        Err(_) if cancellation.is_cancelled() => return None,
+        Err(_) if cancelled() => return None,
         Err(_) => return refused(refusal.get()),
     };
     let readback = || -> io::Result<bool> {
@@ -172,4 +193,79 @@ fn require_ignored(root: &Path, path: &Path) -> io::Result<()> {
 
 fn refused(reason: &str) -> Option<Result<Value, CaptureError>> {
     Some(Ok(capture_result("REFUSED", Some(reason), Value::Null)))
+}
+
+#[test]
+fn windows_capture_refuses_source_changes_at_final_observation_boundary()
+-> Result<(), Box<dyn std::error::Error>> {
+    use std::{fs, process::Command};
+
+    let scratch = tempfile::tempdir()?;
+    let witness = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../packages/mcp-server/test/control-resume-v2-witness.ts");
+    let seed = Command::new("bun")
+        .arg(witness)
+        .args(["legacy", "seed-capture"])
+        .env(
+            "SEMCTX_CONTROL_RESUME_V2_FIXTURE",
+            scratch.path().join("seed"),
+        )
+        .output()?;
+    assert!(
+        seed.status.success(),
+        "Bun fixture: {}",
+        String::from_utf8_lossy(&seed.stderr)
+    );
+    let seed: Value = serde_json::from_slice(&seed.stdout)?;
+    let root = Path::new(seed["root"].as_str().ok_or("missing fixture root")?);
+    let request = &seed["request"];
+    let workspace = root.join(".semctx");
+    let destination = DESTINATION
+        .iter()
+        .fold(root.to_path_buf(), |path, part| path.join(part));
+    let source = root.join("src").join("value.sql");
+    let original = fs::read(&source)?;
+    let ignored = root.join("late.sql");
+    fs::write(root.join(".git").join("info").join("exclude"), "late.sql\n")?;
+    let index = fs::read(root.join(".git").join("index"))?;
+    let database = fs::read(workspace.join("semctx.db"))?;
+    let config = fs::read(workspace.join("config.json"))?;
+    let control = capture_after_observation(root, request, None, || {});
+    let Some(Ok(control)) = control else {
+        panic!("no clean control report")
+    };
+    assert_eq!(control["status"], "CAPTURED", "{control}");
+    let digest = control["capsule"]["capsuleHash"]
+        .as_str()
+        .and_then(|value| value.strip_prefix("sha256:"))
+        .ok_or("missing capsule digest")?;
+    fs::remove_file(destination.join(format!("{digest}.json")))?;
+    assert_eq!(fs::read_dir(&destination)?.count(), 0);
+
+    for changed in [&source, &ignored] {
+        let reached = Cell::new(false);
+        let result = capture_after_observation(root, request, None, || {
+            assert_eq!(fs::read_dir(&destination).unwrap().count(), 1);
+            reached.set(true);
+            fs::write(changed, "CREATE TABLE late (id integer);\n").unwrap();
+        });
+        assert!(reached.get(), "final staged observation did not run");
+        let Some(Ok(report)) = result else {
+            panic!("no refusal report")
+        };
+        assert_eq!(report["status"], "REFUSED", "{report}");
+        assert_eq!(report["reasonCodes"], json!(["CAPTURE_STATE_CHANGED"]));
+        assert_eq!(fs::read_dir(&destination)?.count(), 0);
+        assert_eq!(fs::read(changed)?, b"CREATE TABLE late (id integer);\n");
+        assert_eq!(fs::read(root.join(".git").join("index"))?, index);
+        assert_eq!(fs::read(workspace.join("semctx.db"))?, database);
+        assert_eq!(fs::read(workspace.join("config.json"))?, config);
+        assert!(!workspace.join("verification-state.json").exists());
+        if changed == &source {
+            fs::write(&source, &original)?;
+        } else {
+            fs::remove_file(changed)?;
+        }
+    }
+    Ok(())
 }

@@ -4,6 +4,13 @@ use semctx_canonical::digest_canonical;
 use serde_json::{Value, json};
 
 pub(super) fn observe(root: &Path) -> Option<String> {
+    observe_with_local_validation(root, |_, _| true)
+}
+
+pub(super) fn observe_with_local_validation(
+    root: &Path,
+    validate_local: impl FnOnce(&Value, &super::super::source_tree::ModelInputs) -> bool,
+) -> Option<String> {
     let capture = super::super::verify::reconciliation::capture(root)?;
     let baseline = &capture["baseline"];
     let indexed: Value =
@@ -21,6 +28,9 @@ pub(super) fn observe(root: &Path) -> Option<String> {
             "indexedSnapshot":indexed,
         },
     })).ok()?;
-    (super::super::verify::reconciliation::capture(root).as_ref() == Some(&capture))
-        .then_some(token)
+    let mut valid = false;
+    let observed = super::super::verify::reconciliation::capture_with_inputs(root, |sql, model| {
+        valid = validate_local(sql, model);
+    });
+    (valid && observed.as_ref() == Some(&capture)).then_some(token)
 }

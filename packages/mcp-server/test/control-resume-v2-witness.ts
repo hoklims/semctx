@@ -12,12 +12,14 @@ import { buildPlanningBundle } from "../../app-services/src/reconciliation-index
 
 const [era, scenario] = process.argv.slice(2);
 const windows = process.platform === "win32";
-if (windows) assert(scenario === "current" || scenario === "capture");
+const seedCapture = scenario === "seed-capture";
+if (windows) assert(scenario === "current" || scenario === "capture" || seedCapture);
 const binary = process.env.SEMCTX_CONTROL_RESUME_V2_NATIVE;
 const fixed = process.env.SEMCTX_CONTROL_RESUME_V2_FIXTURE;
 if (fixed !== undefined) mkdirSync(fixed);
 const scratch = realpathSync.native(fixed ?? mkdtempSync(join(tmpdir(), "semctx-control-resume-v2-")));
 const root = join(scratch, "repository");
+if (seedCapture) assert(fixed !== undefined, "a caller-owned fixture path is required");
 for (const name of Object.keys(process.env)) {
   if (/^(?:GIT$|GIT_|GCM_)/iu.test(name)) delete process.env[name];
 }
@@ -97,6 +99,11 @@ try {
   const first = join(scratch, "first");
   mkdirSync(first);
   const target = () => join(root, ".semctx/working/handoffs/v2", hash.slice(7) + ".json");
+  if (seedCapture) {
+    rmSync(target());
+    console.log(JSON.stringify({ root, request: captureRequest }));
+    process.exit(0);
+  }
   const captureBytes = scenario === "capture" ? readFileSync(target()) : undefined;
   if (captureBytes) rmSync(target());
   const source = join(root, path);
