@@ -60,7 +60,8 @@ export function verifyLegacyNamedBehaviorPartition(
         if (!externalSpecifiers.has(specifier)) return;
         continue;
       }
-      const targetPath = path.normalize(path.join(path.dirname(file.relPath), specifier));
+      if (!specifier.endsWith(".ts")) return;
+      const targetPath = path.join(path.dirname(file.relPath), specifier);
       const target = sources.get(targetPath);
       if (!target || target.file.role !== "source") return;
       const clause = statement.importClause;

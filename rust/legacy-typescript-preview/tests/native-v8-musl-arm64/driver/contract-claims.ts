@@ -74,7 +74,7 @@ export function verifyExportedContractPartition(
         if (!moduleSpecifier || !ts.isStringLiteral(moduleSpecifier) ||
           !/^\.\.?\//u.test(moduleSpecifier.text) || !plainTs(moduleSpecifier.text) ||
           !exportClause || !ts.isNamedExports(exportClause) || statement.attributes) return;
-        const target = path.normalize(path.join(path.dirname(file.relPath), moduleSpecifier.text));
+        const target = path.join(path.dirname(file.relPath), moduleSpecifier.text);
         for (const member of exportClause.elements) {
           const name = member.name.text;
           if (!isName(name) || member.propertyName || forwarded.has(name) || direct.has(name)) return;
