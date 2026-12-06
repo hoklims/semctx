@@ -1123,7 +1123,8 @@ jobs:
             test "$(cat "$v8_attempt/evidence/source-head.txt")" = "$EXPECTED_HEAD"
             test -s "$v8_attempt/evidence/prebuild.json"
             test "$(du -sk "$v8_attempt/work/zod-validation-error" | cut -f 1)" -le 65536
-            cp "$v8_attempt/evidence/overlay/link-toolchain.txt" "$state/receipts/v8-link-toolchain.txt"
+            mkdir "$state/receipts/v8-worker"
+            cp "$v8_attempt/evidence/overlay/"{elf.txt,worker-bytes.txt,link-*} "$state/receipts/v8-worker/"
             v8_build_mounts=(
               --mount "type=bind,source=$v8_attempt/work/private-worker-package,target=/v8-assets,readonly"
               --mount "type=bind,source=$v8_attempt/evidence/prebuild.json,target=/v8-prebuild.json,readonly"
