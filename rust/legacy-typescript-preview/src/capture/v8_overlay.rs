@@ -68,11 +68,7 @@ impl OverlayAdmission {
     }
 
     fn requires_closed_git_inputs(self) -> bool {
-        match self {
-            Self::InstalledZod => true,
-            Self::ClosedWorkspace => true,
-            _ => false,
-        }
+        matches!(self, Self::InstalledZod | Self::ClosedWorkspace)
     }
 
     fn git_coordinates(self) -> Option<(&'static str, &'static str)> {

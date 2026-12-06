@@ -551,8 +551,7 @@ mod v8_shadow {
         config: &Value,
     ) -> Result<Value, Box<dyn Error>> {
         decode_closed(
-            stdout,
-            stderr,
+            (stdout, stderr),
             root,
             at,
             retained,
@@ -563,8 +562,7 @@ mod v8_shadow {
     }
 
     fn decode_closed(
-        stdout: &[u8],
-        stderr: &[u8],
+        (stdout, stderr): (&[u8], &[u8]),
         root: &Path,
         at: &str,
         retained: &std::collections::BTreeMap<String, [u8; 32]>,
@@ -910,8 +908,7 @@ mod v8_shadow {
         mode: ClosedProof,
     ) -> Result<ClosedWorkspaceObservation, Box<dyn Error>> {
         let decoded = decode_closed(
-            stdout,
-            stderr,
+            (stdout, stderr),
             retained.root(),
             at,
             retained.retained_source_digests(),
