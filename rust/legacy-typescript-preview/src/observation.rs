@@ -531,6 +531,16 @@ mod v8_shadow {
     const CLOSED_CLAIMLESS_PROOF_PIN: &str =
         include_str!("../tests/native-v8-musl-arm64/driver/closed-claimless-proof.sha256");
 
+    const CLOSED_DIRECT_TYPES_PROOF_PIN: &str =
+        include_str!("../tests/native-v8-musl-arm64/driver/closed-direct-types-proof.sha256");
+
+    #[derive(Clone, Copy)]
+    pub enum ClosedProof {
+        Claimless,
+        DirectTypes,
+    }
+
+    #[cfg(test)]
     fn decode_claimless(
         stdout: &[u8],
         stderr: &[u8],
@@ -540,27 +550,76 @@ mod v8_shadow {
         request: &[u8],
         config: &Value,
     ) -> Result<Value, Box<dyn Error>> {
+        decode_closed(
+            stdout,
+            stderr,
+            root,
+            at,
+            retained,
+            request,
+            config,
+            ClosedProof::Claimless,
+        )
+    }
+
+    fn decode_closed(
+        stdout: &[u8],
+        stderr: &[u8],
+        root: &Path,
+        at: &str,
+        retained: &std::collections::BTreeMap<String, [u8; 32]>,
+        request: &[u8],
+        config: &Value,
+        mode: ClosedProof,
+    ) -> Result<Value, Box<dyn Error>> {
         let trace: Value = serde_json::from_slice(stderr)?;
-        let proof_pin = CLOSED_CLAIMLESS_PROOF_PIN.trim();
+        let (pin, receipt, other, verdict) = match mode {
+            ClosedProof::Claimless => (
+                CLOSED_CLAIMLESS_PROOF_PIN,
+                "closedClaimlessProof",
+                "closedDirectTypesProof",
+                "claimless",
+            ),
+            ClosedProof::DirectTypes => (
+                CLOSED_DIRECT_TYPES_PROOF_PIN,
+                "closedDirectTypesProof",
+                "closedClaimlessProof",
+                "direct-types",
+            ),
+        };
+        let proof_pin = pin.trim();
         digest_bytes(proof_pin)?;
         let proof = serde_json::json!({
             "requestSha256": format!("{:x}", Sha256::digest(request)),
             "stdoutSha256": format!("{:x}", Sha256::digest(stdout)),
             "proofModuleSha256": proof_pin,
-            "verdict": "claimless",
+            "verdict": verdict,
         });
         if trace["engine"] != "15.8.62.23-rusty"
             || trace["wasmGlobalAbsent"] != true
             || trace["reads"] != serde_json::json!([])
             || trace.get("dependencyFreeClaimShadow").is_some()
-            || trace["closedClaimlessProof"] != proof
+            || trace.get(other).is_some()
+            || trace[receipt] != proof
         {
             return Err("unbound closed workspace V8 trace".into());
         }
         let dto: Value = serde_json::from_slice(stdout)?;
         let snapshot = &dto["snapshot"];
         let refs = &dto["references"];
-        if dto["claimVerdict"] != "claimless"
+        let claims_admitted = dto["rows"]["claims"]
+            .as_array()
+            .is_some_and(|claims| match mode {
+                ClosedProof::Claimless => claims.is_empty(),
+                ClosedProof::DirectTypes => {
+                    !claims.is_empty()
+                        && claims.iter().all(|claim| {
+                            claim["kind"] == "contract"
+                                && claim["verificationStatus"] == "statically_verified"
+                        })
+                }
+            });
+        if dto["claimVerdict"] != verdict
             || snapshot["schemaVersion"] != 1
             || snapshot["capturedAt"] != at
             || !is_sha256(&dto["repositoryGraphHash"])
@@ -573,7 +632,7 @@ mod v8_shadow {
                 != "sha256:4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
             || refs["indexHash"] != snapshot["unresolvedReferenceIndexHash"]
             || snapshot["workspace"]["diagnostics"] != serde_json::json!([])
-            || dto["rows"]["claims"] != serde_json::json!([])
+            || !claims_admitted
             || !dto["rows"]["graph"]["nodes"].is_array()
             || !dto["rows"]["graph"]["edges"].is_array()
             || !dto["rows"]["evidence"].is_array()
@@ -754,6 +813,27 @@ mod v8_shadow {
         worker_pin: &str,
         frozen: &Path,
     ) -> Result<ClosedWorkspaceObservation, Box<dyn Error>> {
+        observe_closed_workspace_v8_with_proof(
+            root,
+            at,
+            worker,
+            length,
+            worker_pin,
+            frozen,
+            ClosedProof::Claimless,
+        )
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn observe_closed_workspace_v8_with_proof(
+        root: &Path,
+        at: &str,
+        worker: &Path,
+        length: u64,
+        worker_pin: &str,
+        frozen: &Path,
+        mode: ClosedProof,
+    ) -> Result<ClosedWorkspaceObservation, Box<dyn Error>> {
         let retained = capture_closed(root, at)?;
         let output = observe_publication(
             VerifiedMember {
@@ -765,12 +845,15 @@ mod v8_shadow {
             frozen,
             Sha256::digest(v8_overlay::EMPTY_LEDGER.as_bytes()).into(),
             retained.request().to_vec(),
-            ObservationMode::ClosedClaimless,
+            match mode {
+                ClosedProof::Claimless => ObservationMode::ClosedClaimless,
+                ClosedProof::DirectTypes => ObservationMode::ClosedDirectTypes,
+            },
         )?;
         if !output.status.success() {
             return Err("pinned V8 worker refused closed workspace observation".into());
         }
-        finish_closed(retained, at, &output.stdout, &output.stderr)
+        finish_closed(retained, at, &output.stdout, &output.stderr, mode)
     }
 
     #[cfg(target_os = "macos")]
@@ -780,9 +863,31 @@ mod v8_shadow {
         member: &crate::ClosedDarwinWorker<'_>,
         frozen: &Path,
     ) -> Result<ClosedWorkspaceObservation, Box<dyn Error>> {
+        observe_closed_workspace_darwin_v8_with_proof(
+            root,
+            at,
+            member,
+            frozen,
+            ClosedProof::Claimless,
+        )
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn observe_closed_workspace_darwin_v8_with_proof(
+        root: &Path,
+        at: &str,
+        member: &crate::ClosedDarwinWorker<'_>,
+        frozen: &Path,
+        mode: ClosedProof,
+    ) -> Result<ClosedWorkspaceObservation, Box<dyn Error>> {
         let retained = capture_closed(root, at)?;
-        let (stdout, stderr) = member.observe(retained.root(), frozen, retained.request())?;
-        finish_closed(retained, at, &stdout, &stderr)
+        let (stdout, stderr) = match mode {
+            ClosedProof::Claimless => member.observe(retained.root(), frozen, retained.request()),
+            ClosedProof::DirectTypes => {
+                member.observe_direct_types(retained.root(), frozen, retained.request())
+            }
+        }?;
+        finish_closed(retained, at, &stdout, &stderr, mode)
     }
 
     fn capture_closed(
@@ -802,8 +907,9 @@ mod v8_shadow {
         at: &str,
         stdout: &[u8],
         stderr: &[u8],
+        mode: ClosedProof,
     ) -> Result<ClosedWorkspaceObservation, Box<dyn Error>> {
-        let decoded = decode_claimless(
+        let decoded = decode_closed(
             stdout,
             stderr,
             retained.root(),
@@ -811,6 +917,7 @@ mod v8_shadow {
             retained.retained_source_digests(),
             retained.request(),
             retained.config(),
+            mode,
         )?;
         retained.revalidate()?;
         Ok(ClosedWorkspaceObservation { retained, decoded })
@@ -1453,9 +1560,9 @@ pub fn private_v8_first_record_head_for_config(bytes: &[u8]) -> Option<&'static 
     target_arch = "aarch64"
 ))]
 pub use v8_shadow::{
-    ClosedWorkspaceObservation, DEPENDENCY_FREE_V8_HEAD, OverlayShadowObservation,
-    observe_closed_workspace_v8, observe_dependency_free_v8_shadow, observe_installed_zod_v8,
-    observe_overlay_shadow,
+    ClosedProof, ClosedWorkspaceObservation, DEPENDENCY_FREE_V8_HEAD, OverlayShadowObservation,
+    observe_closed_workspace_v8, observe_closed_workspace_v8_with_proof,
+    observe_dependency_free_v8_shadow, observe_installed_zod_v8, observe_overlay_shadow,
 };
 
 #[cfg(all(
@@ -1463,7 +1570,10 @@ pub use v8_shadow::{
     target_os = "macos",
     target_arch = "aarch64"
 ))]
-pub use v8_shadow::{ClosedWorkspaceObservation, observe_closed_workspace_darwin_v8};
+pub use v8_shadow::{
+    ClosedProof, ClosedWorkspaceObservation, observe_closed_workspace_darwin_v8,
+    observe_closed_workspace_darwin_v8_with_proof,
+};
 
 #[cfg(all(
     feature = "v8-overlay-shadow-witness",

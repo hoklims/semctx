@@ -19,6 +19,10 @@ closed_claimless="${SEMCTX_MUSL_TS_CLOSED_CLAIMLESS_RECORD:-0}"
 if [[ "$closed_claimless" == 1 ]]; then
   [[ "${SEMCTX_MUSL_TS_DIRECT_SHADOW:-0}" == 1 && "${SEMCTX_MUSL_TS_RECORD_CLI:-0}" == 1 ]]
 fi
+closed_direct_types="${SEMCTX_MUSL_TS_CLOSED_DIRECT_TYPES_RECORD:-0}"
+if [[ "$closed_direct_types" == 1 ]]; then
+  [[ "$closed_claimless" == 1 ]]
+fi
 installed_zod_archive="${SEMCTX_MUSL_TS_INSTALLED_ZOD_ARCHIVE:-}"
 if [[ -n "$installed_zod_archive" ]]; then
   [[ "${SEMCTX_MUSL_TS_DIRECT_SHADOW:-0}" == 1 && -f "$installed_zod_archive" ]]
@@ -39,6 +43,12 @@ if [[ "$closed_claimless" == 1 ]]; then
   bun build "$source_dir/driver/closed-claimless-proof-entry.ts" \
     --target=node --format=esm --external 'node:*' --external typescript --minify-whitespace --outfile "$closed_proof"
   printf '%s  %s\n' "$(cat "$source_dir/driver/closed-claimless-proof.sha256")" "$closed_proof" | sha256sum --check
+fi
+if [[ "$closed_direct_types" == 1 ]]; then
+  direct_proof="$frozen/closed-direct-types-proof.js"
+  bun build "$source_dir/driver/closed-direct-types-proof-entry.ts" \
+    --target=node --format=esm --external 'node:*' --external typescript --minify-whitespace --outfile "$direct_proof"
+  printf '%s  %s\n' "$(cat "$source_dir/driver/closed-direct-types-proof.sha256")" "$direct_proof" | sha256sum --check
 fi
 if [[ -n "$installed_zod_archive" ]]; then
   installed_zod_proof="$frozen/installed-zod-claim-proof.js"
@@ -282,6 +292,17 @@ if [[ "${SEMCTX_MUSL_TS_RECORD_CLI:-0}" == 1 ]]; then
           "$closed_evidence" --closed-claimless "${refusal[@]}"
         sha256sum --check "$closed_evidence/package.sha256"
       done
+      if [[ "$closed_direct_types" == 1 ]]; then
+        direct_member="$bundle/libexec/v8-inputs/closed-direct-types-proof.js"
+        ln -- "$direct_proof" "$direct_member"
+        trap 'rm -- "$proof_member" "$direct_member"' EXIT
+        direct_evidence="$evidence/closed-sort-direct-types-record-cli"
+        mkdir -- "$direct_evidence"
+        sha256sum "$bundle/semctx" "$binary" "$bundle/libexec/v8-inputs/"* > "$direct_evidence/package.sha256"
+        python3 -B "$source_dir/record-cli-witness.py" "$bundle" "$work/closed-sort" \
+          "$evidence/closed-sort-reference" "$direct_evidence" --closed-direct-types
+        sha256sum --check "$direct_evidence/package.sha256"
+      fi
     )
     sha256sum --check "$cli_evidence/package.sha256"
   fi

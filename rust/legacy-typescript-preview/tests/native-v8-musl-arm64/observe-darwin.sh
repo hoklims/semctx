@@ -41,6 +41,12 @@ if [[ "$machine" == arm64 ]]; then
   bun build "$source_dir/driver/closed-claimless-proof-entry.ts" --target=node --format=esm \
     --external 'node:*' --external typescript --minify-whitespace --outfile "$closed_proof"
   printf '%s  %s\n' "$(cat "$driver/closed-claimless-proof.sha256")" "$closed_proof" | shasum -a 256 -c
+  if [[ "${SEMCTX_DARWIN_TS_CLOSED_DIRECT_TYPES_RECORD:-0}" == 1 ]]; then
+    direct_proof="$frozen/closed-direct-types-proof.js"
+    bun build "$source_dir/driver/closed-direct-types-proof-entry.ts" --target=node --format=esm \
+      --external 'node:*' --external typescript --minify-whitespace --outfile "$direct_proof"
+    printf '%s  %s\n' "$(cat "$driver/closed-direct-types-proof.sha256")" "$direct_proof" | shasum -a 256 -c
+  fi
 fi
 
 archive="librusty_v8_release_$target.a.gz"
@@ -144,4 +150,18 @@ if [[ "$machine" == arm64 ]]; then
   python3 -B "$source_dir/record-cli-witness.py" "$bundle" "$work/hello" "$hello" "$cli_evidence" \
     --closed-claimless --darwin-suspended
   shasum -a 256 -c "$cli_evidence/package.sha256"
+  if [[ "${SEMCTX_DARWIN_TS_CLOSED_DIRECT_TYPES_RECORD:-0}" == 1 ]]; then
+    (
+      direct_member="$bundle/libexec/v8-inputs/closed-direct-types-proof.js"
+      ln -- "$direct_proof" "$direct_member"
+      trap 'rm -- "$direct_member"' EXIT
+      direct_evidence="$evidence/sort-direct-types-record-cli"
+      mkdir -- "$direct_evidence"
+      shasum -a 256 "$bundle/semctx" "$staged_worker" "$bundle/libexec/v8-inputs/"* > "$direct_evidence/package.sha256"
+      python3 -B "$source_dir/record-cli-witness.py" "$bundle" "$work/sort" "$evidence/sort" "$direct_evidence" \
+        --closed-direct-types --darwin-suspended
+      shasum -a 256 -c "$direct_evidence/package.sha256"
+    )
+    shasum -a 256 -c "$cli_evidence/package.sha256"
+  fi
 fi

@@ -324,11 +324,14 @@ enum ObservationMode {
     Overlay,
     DependencyFreeClaimShadow,
     ClosedClaimless,
+    ClosedDirectTypes,
     ZodDependencyDiagnostic,
     InstalledZod,
 }
 
 const INSTALLED_ZOD_PROOF_PIN: &str = include_str!("../../installed-zod-claim-proof.sha256");
+
+const CLOSED_DIRECT_TYPES_PROOF_PIN: &str = include_str!("../../closed-direct-types-proof.sha256");
 
 const CLOSED_CLAIMLESS_PROOF_PIN: &str = include_str!("../../closed-claimless-proof.sha256");
 
@@ -391,6 +394,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("--publication-dto") => ObservationMode::Overlay,
         Some("--dependency-free-claim-shadow") => ObservationMode::DependencyFreeClaimShadow,
         Some("--closed-claimless-proof") => ObservationMode::ClosedClaimless,
+        Some("--closed-direct-types-proof") => ObservationMode::ClosedDirectTypes,
         Some("--zod-dependency-diagnostic") => ObservationMode::ZodDependencyDiagnostic,
         Some("--installed-zod-claim-proof") => ObservationMode::InstalledZod,
         Some(_) => return Err("unsupported observation mode".into()),
@@ -455,6 +459,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "dependency-free-claim-proof.js",
             CLAIM_PROOF_PIN.trim(),
             "legacyClaimsProof",
+        )),
+        ObservationMode::ClosedDirectTypes => Some((
+            "closed-direct-types-proof.js",
+            CLOSED_DIRECT_TYPES_PROOF_PIN.trim(),
+            "legacyClosedDirectTypesProof",
         )),
         ObservationMode::ClosedClaimless => Some((
             "closed-claimless-proof.js",
@@ -619,6 +628,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "stdoutSha256": stdout_sha256,
                 "proofModuleSha256": CLOSED_CLAIMLESS_PROOF_PIN.trim(),
                 "verdict": "claimless",
+            });
+        } else if mode == ObservationMode::ClosedDirectTypes {
+            if claims != serde_json::json!({"verdict":"direct-types"}) || !retained.reads.is_empty()
+            {
+                return Err("closed direct type proof refused".into());
+            }
+            trace["closedDirectTypesProof"] = serde_json::json!({
+                "requestSha256": request_sha256, "stdoutSha256": stdout_sha256,
+                "proofModuleSha256": CLOSED_DIRECT_TYPES_PROOF_PIN.trim(), "verdict": "direct-types",
             });
         } else if mode == ObservationMode::InstalledZod {
             if claims

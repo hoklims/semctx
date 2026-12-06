@@ -8,6 +8,11 @@ use super::{
 use crate::index_record::{Outcome, index_payload};
 use rustix::fs::{AtFlags, FileType, Mode, OFlags, fstat, openat, statat};
 use semctx_cli_args::{FlagValue, ParsedArgs};
+#[cfg(any(
+    feature = "typescript-v8-dependency-free-record-preview",
+    target_os = "macos"
+))]
+use semctx_legacy_ts_observe::observation::ClosedProof;
 #[cfg(target_os = "linux")]
 use semctx_legacy_ts_observe::observation::observe_overlay_shadow;
 #[cfg(all(
@@ -15,12 +20,12 @@ use semctx_legacy_ts_observe::observation::observe_overlay_shadow;
     feature = "typescript-v8-dependency-free-record-preview"
 ))]
 use semctx_legacy_ts_observe::observation::{
-    DEPENDENCY_FREE_V8_HEAD, observe_closed_workspace_v8, observe_dependency_free_v8_shadow,
-    private_v8_first_record_head_for_config,
+    DEPENDENCY_FREE_V8_HEAD, observe_closed_workspace_v8_with_proof,
+    observe_dependency_free_v8_shadow, private_v8_first_record_head_for_config,
 };
 #[cfg(target_os = "macos")]
 use semctx_legacy_ts_observe::{
-    ClosedDarwinWorker, observation::observe_closed_workspace_darwin_v8,
+    ClosedDarwinWorker, observation::observe_closed_workspace_darwin_v8_with_proof,
 };
 use std::fs::File;
 #[cfg(target_os = "linux")]
@@ -104,7 +109,26 @@ pub(super) fn run(args: &ParsedArgs<'_>) -> i32 {
     target_os = "macos"
 ))]
 pub(super) fn run_closed_claimless(args: &ParsedArgs<'_>) -> i32 {
-    run_explicit(args, CLOSED_CLAIMLESS_FLAG, first_closed_claimless_record)
+    run_explicit(args, CLOSED_CLAIMLESS_FLAG, |anchor| {
+        first_closed_record(anchor, ClosedProof::Claimless)
+    })
+}
+
+#[cfg(any(
+    feature = "typescript-v8-dependency-free-record-preview",
+    target_os = "macos"
+))]
+pub(super) const CLOSED_DIRECT_TYPES_FLAG: &str =
+    "legacy-typescript-v8-closed-direct-types-record-preview";
+
+#[cfg(any(
+    feature = "typescript-v8-dependency-free-record-preview",
+    target_os = "macos"
+))]
+pub(super) fn run_closed_direct_types(args: &ParsedArgs<'_>) -> i32 {
+    run_explicit(args, CLOSED_DIRECT_TYPES_FLAG, |anchor| {
+        first_closed_record(anchor, ClosedProof::DirectTypes)
+    })
 }
 
 fn run_explicit(
@@ -284,7 +308,10 @@ fn first_record(
     feature = "typescript-v8-dependency-free-record-preview",
     target_os = "macos"
 ))]
-fn first_closed_claimless_record(anchor: &FirstIndexWorkspace) -> Result<Outcome, Box<dyn Error>> {
+fn first_closed_record(
+    anchor: &FirstIndexWorkspace,
+    proof: ClosedProof,
+) -> Result<Outcome, Box<dyn Error>> {
     let root = anchor.root_path();
     layout(root, None, false, false)?;
     let before = capture_clean_git(root)?;
@@ -293,13 +320,14 @@ fn first_closed_claimless_record(anchor: &FirstIndexWorkspace) -> Result<Outcome
     #[cfg(target_os = "linux")]
     let retained = {
         let assets = installed_assets(true)?;
-        observe_closed_workspace_v8(
+        observe_closed_workspace_v8_with_proof(
             root,
             &at,
             &assets.worker,
             assets.length,
             assets.pin,
             &assets.frozen,
+            proof,
         )?
     };
     #[cfg(target_os = "macos")]
@@ -317,7 +345,7 @@ fn first_closed_claimless_record(anchor: &FirstIndexWorkspace) -> Result<Outcome
         )?;
         let (worker, frozen) = installed_paths()?;
         let member = ClosedDarwinWorker::from_package_pins(&worker, length, sha256, cdhash)?;
-        observe_closed_workspace_darwin_v8(root, &at, &member, &frozen)?
+        observe_closed_workspace_darwin_v8_with_proof(root, &at, &member, &frozen, proof)?
     };
     if retained.head() != head {
         return Err("closed claimless V8 Git HEAD changed during observation".into());

@@ -47,6 +47,25 @@ impl<'a> ClosedDarwinWorker<'a> {
         frozen: &Path,
         request: &[u8],
     ) -> io::Result<(Vec<u8>, Vec<u8>)> {
+        self.observe_closed(root, frozen, request, "--closed-claimless-proof")
+    }
+
+    pub(crate) fn observe_direct_types(
+        &self,
+        root: &Path,
+        frozen: &Path,
+        request: &[u8],
+    ) -> io::Result<(Vec<u8>, Vec<u8>)> {
+        self.observe_closed(root, frozen, request, "--closed-direct-types-proof")
+    }
+
+    fn observe_closed(
+        &self,
+        root: &Path,
+        frozen: &Path,
+        request: &[u8],
+        mode: &'static str,
+    ) -> io::Result<(Vec<u8>, Vec<u8>)> {
         if !root.is_absolute() || !frozen.is_absolute() || request.len() > REQUEST_LIMIT {
             return Err(io::Error::other("invalid Darwin V8 publication request"));
         }
@@ -116,7 +135,7 @@ impl<'a> ClosedDarwinWorker<'a> {
             OsString::from(hex(&Sha256::digest(EMPTY_LEDGER))),
             root.as_os_str().to_owned(),
             frozen.as_os_str().to_owned(),
-            OsString::from("--closed-claimless-proof"),
+            OsString::from(mode),
         ];
         check_staged()?;
         let result = observe_suspended_darwin_worker(

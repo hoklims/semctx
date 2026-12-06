@@ -190,6 +190,22 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
         return Some(exact_v8::run_closed_claimless(&parsed));
     }
     #[cfg(all(
+        target_arch = "aarch64",
+        any(
+            all(
+                target_os = "linux",
+                feature = "typescript-v8-dependency-free-record-preview"
+            ),
+            all(
+                target_os = "macos",
+                feature = "typescript-v8-darwin-closed-claimless-record-preview"
+            )
+        )
+    ))]
+    if parsed.flag_bool(exact_v8::CLOSED_DIRECT_TYPES_FLAG) {
+        return Some(exact_v8::run_closed_direct_types(&parsed));
+    }
+    #[cfg(all(
         feature = "typescript-v8-dependency-free-record-preview",
         target_os = "linux",
         target_arch = "aarch64"

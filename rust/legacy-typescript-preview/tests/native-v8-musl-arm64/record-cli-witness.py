@@ -17,16 +17,20 @@ for name in ("bundle", "fixture", "reference", "evidence"):
 profiles = parser.add_mutually_exclusive_group()
 profiles.add_argument("--dependency-free", action="store_true")
 profiles.add_argument("--closed-claimless", action="store_true")
+profiles.add_argument("--closed-direct-types", action="store_true")
 parser.add_argument("--claimful-refusal", action="store_true")
 parser.add_argument("--darwin-suspended", action="store_true")
 parser.add_argument("--installed-cli-alias", type=Path)
 args = parser.parse_args()
 dependency_free = args.dependency_free
 closed_claimless = args.closed_claimless
+closed_direct_types = args.closed_direct_types
+closed_profile = closed_claimless or closed_direct_types
 assert not args.claimful_refusal or closed_claimless
-assert not args.darwin_suspended or (sys.platform == "darwin" and closed_claimless)
-assert not closed_claimless or args.installed_cli_alias is None
-explicit_mode = ('--legacy-typescript-v8-closed-claimless-record-preview' if closed_claimless
+assert not args.darwin_suspended or (sys.platform == "darwin" and closed_profile)
+assert not closed_profile or args.installed_cli_alias is None
+closed_proof = 'closed-direct-types' if closed_direct_types else 'closed-claimless'
+explicit_mode = (f'--legacy-typescript-v8-{closed_proof}-record-preview' if closed_profile
                  else '--legacy-typescript-v8-record-preview')
 bundle, fixture, reference, evidence = [path.resolve(strict=True) for path in (args.bundle, args.fixture, args.reference, args.evidence)]
 cli = args.installed_cli_alias or bundle / "semctx"
@@ -120,16 +124,16 @@ refuse_unavailable_member(worker, 'worker', worker_diagnostic)
 if dependency_free:
     claim_proof = bundle / 'libexec/v8-inputs/dependency-free-claim-proof.js'
     refuse_unavailable_member(claim_proof, 'claim-proof', b'pinned V8 worker refused overlay observation')
-if closed_claimless:
-    assert stock['claims'] == 0
-    claim_proof = bundle / 'libexec/v8-inputs/closed-claimless-proof.js'
+if closed_profile:
+    assert (stock['claims'] == 0) == closed_claimless
+    claim_proof = bundle / f'libexec/v8-inputs/{closed_proof}-proof.js'
     if args.darwin_suspended:
         refuse_unavailable_member(
-            claim_proof, 'closed-claimless-proof', b'worker status 256',
+            claim_proof, f'{closed_proof}-proof', b'worker status 256',
             exact_stderr=b'semctx: [LEGACY_TYPESCRIPT_INDEX_PREVIEW_REFUSED] worker status 256\n',
         )
     else:
-        refuse_unavailable_member(claim_proof, 'closed-claimless-proof', b'pinned V8 worker refused closed workspace observation')
+        refuse_unavailable_member(claim_proof, f'{closed_proof}-proof', b'pinned V8 worker refused closed workspace observation')
 
 native = invoke('record', expected_exit)
 assert native.stderr == (reference / 'stock-index.stderr').read_bytes()
@@ -180,7 +184,7 @@ database_bytes = database.read_bytes()
 actual_v3 = v3.read_bytes()
 (evidence / 'record-sqlite.json').write_text(json.dumps(actual_db) + '\n')
 (evidence / 'record-v3.json').write_bytes(actual_v3)
-stock_db = sqlite_observation(reference / 'stock.db') if dependency_free or closed_claimless else json.loads((reference / 'stock-sqlite.json').read_bytes())
+stock_db = sqlite_observation(reference / 'stock.db') if dependency_free or closed_profile else json.loads((reference / 'stock-sqlite.json').read_bytes())
 stock_observation = comparison(
     stock, stock_db, (reference / 'stock-v3.json').read_bytes()
 )
@@ -201,7 +205,7 @@ if feature_off:
     )
     assert disabled.returncode != 0
     require_pristine()
-if not closed_claimless:
+if not closed_profile:
     refuse_unavailable_member(worker, 'ordinary-worker', b'V8 package member digest mismatch', ordinary=True)
     ordinary = invoke('ordinary-record', expected_exit, ordinary=True, explicit_root=dependency_free)
     assert ordinary.stderr == native.stderr
@@ -218,7 +222,10 @@ if not closed_claimless:
     'existingIndexPreserved': True,
     **({'closedClaimlessRecordMatchesBun': True, 'fixtureRestored': True,
         'missingClosedClaimlessProofRefusedBeforeWrite': True, 'alteredClosedClaimlessProofRefusedBeforeWrite': True}
-       if closed_claimless else {'ordinaryRecordMatchesBun': True}),
+       if closed_claimless else {'closedDirectTypesRecordMatchesBun': True, 'fixtureRestored': True,
+                                 'missingClosedDirectTypesProofRefusedBeforeWrite': True,
+                                 'alteredClosedDirectTypesProofRefusedBeforeWrite': True}
+       if closed_direct_types else {'ordinaryRecordMatchesBun': True}),
     'featureOffWitnessExercised': bool(feature_off),
     **({'darwinSuspendedPackageExercised': True} if args.darwin_suspended else {}),
     **({'installedNpmAliasExercised': True} if args.installed_cli_alias else {}),
