@@ -1,0 +1,106 @@
+import assert from "node:assert/strict";
+import { copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+
+const [candidate, ...extra] = process.argv.slice(2);
+assert(candidate && extra.length === 0);
+assert(process.platform === "darwin" || process.platform === "linux");
+assert.equal(Bun.version, "1.4.3");
+const native = realpathSync.native(candidate);
+const gitPath = Bun.which("git");
+assert(gitPath);
+const git = gitPath;
+const checkout = resolve(import.meta.dir, "../../..");
+const original = [process.execPath, join(checkout, "apps/cli/src/index.ts")];
+const scratch = realpathSync.native(mkdtempSync(join(tmpdir(), "semctx-sql-staged-")));
+const root = join(scratch, "fixture");
+const gitOnly = join(scratch, "tools");
+const workspace = join(root, ".semctx");
+const source = join(root, "schema.sql");
+const environment = Object.fromEntries(Object.entries(process.env)
+  .filter(([name]) => !/^(?:GIT$|GIT_|GCM_|PATH$|SEMCTX_|FORCE_COLOR$)/iu.test(name)));
+Object.assign(environment, {
+  PATH: gitOnly, NO_COLOR: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_OPTIONAL_LOCKS: "0",
+});
+
+function run(command: string[]) {
+  const result = Bun.spawnSync(command, { cwd: root, env: environment, stdin: "ignore", timeout: 30_000 });
+  return { exit: result.exitCode, stdout: result.stdout.toString(), stderr: result.stderr.toString() };
+}
+
+function invokeGit(...args: string[]) {
+  const output = run([git, ...args]);
+  assert.equal(output.exit, 0, output.stderr);
+}
+
+function snapshot() {
+  const paths = [".git/index", ".git/config", ".git/HEAD", ".git/refs/heads/main", ".gitignore", "schema.sql",
+    ...readdirSync(workspace).sort().map((name) => join(".semctx", name))];
+  return paths.map((name) => {
+    const path = join(root, name);
+    const stat = lstatSync(path, { bigint: true });
+    assert(stat.isFile(), name);
+    return [name, stat.ino, stat.mode, stat.mtimeNs, readFileSync(path)];
+  });
+}
+
+function compare(staged: string[], expectedExit: number, preview = false) {
+  const flags = ["verify", "diff", "--staged", ...staged];
+  for (const format of [[], ["--json"]]) {
+    const before = snapshot();
+    const expected = run([...original, ...flags, ...format]);
+    assert.equal(expected.exit, expectedExit, expected.stderr);
+    assert.deepEqual(snapshot(), before);
+    const actual = run([native, ...flags, ...format, ...(preview ? ["--staged-sql-v1-preview"] : [])]);
+    assert.deepEqual(actual, expected);
+    assert.deepEqual(snapshot(), before);
+  }
+}
+
+try {
+  mkdirSync(workspace, { recursive: true });
+  mkdirSync(gitOnly);
+  symlinkSync(git, join(gitOnly, "git"));
+  assert.equal(Bun.which("bun", { PATH: gitOnly }), null);
+  copyFileSync(join(checkout, "rust/app-cases/status-configured-but-unindexed.in/fixture-repo/.semctx/config.json"),
+    join(workspace, "config.json"));
+  writeFileSync(join(root, ".gitignore"), "/.semctx/\n");
+  const baseline = [
+    "CREATE TABLE account (id integer primary key);", "-- second hunk", "CREATE TABLE invoice (id integer primary key);",
+  ].join("\n\n") + "\n";
+  writeFileSync(source, baseline);
+  invokeGit("init", "--template=", "-qb", "main");
+  invokeGit("config", "core.autocrlf", "false");
+  invokeGit("config", "diff.autoRefreshIndex", "false");
+  invokeGit("add", "-f", "--", ".gitignore", "schema.sql");
+  invokeGit("-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", "-c", "user.name=Fixture",
+    "-c", "user.email=fixture@example.test", "commit", "-qm", "fixture");
+  const indexed = run([...original, "index", "--record", "--json"]);
+  assert.equal(indexed.exit, 0, indexed.stderr);
+  compare([], 0);
+  compare(["--record"], 1);
+
+  const changed = baseline.replaceAll("primary key", "primary key, label text").replace("-- second hunk", "-- staged comment");
+  writeFileSync(source, changed);
+  invokeGit("add", "--", "schema.sql");
+  compare(["--root", root], 0, true);
+  writeFileSync(source, changed.replace("label text", "worktree_only bigint"));
+  compare(["--root", root], 0, true);
+
+  invokeGit("restore", "--source=HEAD", "--staged", "--worktree", "--", "schema.sql");
+  invokeGit("update-index", "--chmod=+x", "--", "schema.sql");
+  const before = snapshot();
+  const mode = run([...original, "verify", "diff", "--staged"]);
+  assert.equal(mode.exit, 1);
+  assert.match(mode.stderr, /INVALID_TASK_INPUT.*no canonical paths/u);
+  assert.deepEqual(snapshot(), before);
+  for (const preview of [[], ["--staged-sql-v1-preview"]]) {
+    const refused = run([native, "verify", "diff", "--staged", ...preview]);
+    assert.equal(refused.exit, 2);
+    assert.equal(refused.stdout, "");
+    assert.deepEqual(snapshot(), before);
+  }
+} finally {
+  rmSync(scratch, { recursive: true, force: true });
+}

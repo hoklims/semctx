@@ -39,7 +39,12 @@ pub(super) fn run(args: &semctx_cli_args::ParsedArgs<'_>) -> Option<super::Outco
     };
     let anchor = FirstIndexWorkspace::from_root(root).ok()?;
     let version = crate::index_read::tool_version()?;
-    let verification = observe(&anchor, &version, || Ok(())).ok()?;
+    let source = if args.flag_bool("staged-sql-v1-preview") {
+        StagedSource::Changed
+    } else {
+        StagedSource::Clean
+    };
+    let verification = observe(&anchor, &version, source, || Ok(())).ok()?;
     let exit = if verification.report["verdict"] == "BLOCK" {
         3
     } else {
@@ -66,9 +71,16 @@ pub(super) fn run(args: &semctx_cli_args::ParsedArgs<'_>) -> Option<super::Outco
     })
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StagedSource {
+    Clean,
+    Changed,
+}
+
 fn observe(
     anchor: &FirstIndexWorkspace,
     tool_version: &str,
+    source: StagedSource,
     before_final_observation: impl FnOnce() -> std::io::Result<()>,
 ) -> Result<semctx_verify_diff::LegacyVerification, Box<dyn Error>> {
     if std::env::vars_os().any(|(name, _)| {
@@ -90,25 +102,31 @@ fn observe(
     let config = projected_config(root, &config_file.bytes)?;
     let prior = capture_baseline(root)?;
     let git = capture_staged_sql_diff(root)?;
-    if git.state["headTreeHash"] == git.state["indexStateHash"] {
-        return Err("expected one staged SQL edit".into());
+    let clean = git.state["headTreeHash"] == git.state["indexStateHash"]
+        && git.staged_patch.is_empty()
+        && git.working_patch.is_empty()
+        && git.unstaged_path.is_none();
+    if clean != (source == StagedSource::Clean) {
+        return Err("staged SQL Git state is outside the requested scope".into());
     }
     let head = git.state["headCommit"]
         .as_str()
         .ok_or("missing staged SQL head")?
         .to_owned();
     let (path, capture) = select_head_sql(root, &head, config.clone())?;
-    if semctx_verify_diff::legacy_changed_files(&git.staged_patch)? != [path.as_str()]
-        || git.unstaged_path.as_ref().is_some_and(|unstaged| {
-            unstaged != &path
-                || !matches!(semctx_verify_diff::legacy_changed_files(&git.working_patch), Ok(files) if files == [path.as_str()])
-        })
+    if !clean
+        && (semctx_verify_diff::legacy_changed_files(&git.staged_patch)? != [path.as_str()]
+            || git.unstaged_path.as_ref().is_some_and(|unstaged| {
+                unstaged != &path
+                    || !matches!(semctx_verify_diff::legacy_changed_files(&git.working_patch), Ok(files) if files == [path.as_str()])
+            }))
     {
         return Err("expected staged changes in one authenticated SQL file".into());
     }
     let historical = reconstruct_checked_out_clean_git_state(root)?;
     if historical["headCommit"] != git.state["headCommit"]
         || historical["headTreeHash"] != git.state["headTreeHash"]
+        || clean && historical != git.state
     {
         return Err("historical SQL HEAD differs from staged observation".into());
     }
@@ -136,21 +154,26 @@ fn observe(
             return Err("historical SQL baseline differs from verified HEAD".into());
         }
 
-        let co_changes =
-            crate::index_record::worktree_co_changes(root, std::slice::from_ref(&path), &head)?;
-        let mut verification = semctx_verify_diff::compute_legacy_diff(
-            &git.staged_patch,
-            &rows,
-            &config,
-            &co_changes,
-        )?;
-        let unknowns = verification.report["unknowns"]
-            .as_array_mut()
-            .ok_or("missing staged SQL verification unknowns")?;
-        let unknown = json!(crate::index_read::STALE_BASELINE_UNKNOWN);
-        if !unknowns.contains(&unknown) {
-            unknowns.push(unknown);
-        }
+        let verification = if clean {
+            empty
+        } else {
+            let co_changes =
+                crate::index_record::worktree_co_changes(root, std::slice::from_ref(&path), &head)?;
+            let mut verification = semctx_verify_diff::compute_legacy_diff(
+                &git.staged_patch,
+                &rows,
+                &config,
+                &co_changes,
+            )?;
+            let unknowns = verification.report["unknowns"]
+                .as_array_mut()
+                .ok_or("missing staged SQL verification unknowns")?;
+            let unknown = json!(crate::index_read::STALE_BASELINE_UNKNOWN);
+            if !unknowns.contains(&unknown) {
+                unknowns.push(unknown);
+            }
+            verification
+        };
 
         before_final_observation()?;
         if capture_staged_sql_diff(root)? != git
@@ -421,11 +444,25 @@ fn authenticates_staged_sql_head_and_refuses_late_input_drift() -> Result<(), Bo
     });
     semctx_verification_state_native::publish_first(&root, &recorded.to_string())?;
     let anchor = FirstIndexWorkspace::from_root(&root)?;
-    assert!(observe(&anchor, &version, || Ok(())).is_err());
+    assert!(observe(&anchor, &version, StagedSource::Changed, || Ok(())).is_err());
+    let clean_index = read_git_index(&root)?;
+    let clean = observe(&anchor, &version, StagedSource::Clean, || Ok(()))?;
+    assert_eq!(clean.report["changedFiles"], json!([]));
+    assert_eq!(
+        clean.report["unknowns"],
+        json!(["No changes detected in the diff."])
+    );
+    assert_eq!(clean.impacted_nodes, 0);
+    assert!(clean_index.matches(read_git_index(&root)?)?);
+    let late_clean = observe(&anchor, &version, StagedSource::Clean, || {
+        fs::write(&source, STAGED_SQL)
+    });
+    assert!(late_clean.is_err());
+    assert!(clean_index.matches(read_git_index(&root)?)?);
     fs::write(&source, STAGED_SQL)?;
     command(&["add", "--", "schema.sql"])?;
 
-    let observed = observe(&anchor, &version, || Ok(()))?;
+    let observed = observe(&anchor, &version, StagedSource::Changed, || Ok(()))?;
     assert_eq!(observed.report["changedFiles"], json!(["schema.sql"]));
     assert_eq!(observed.impacted_nodes, 1);
     assert_eq!(
@@ -441,13 +478,13 @@ fn authenticates_staged_sql_head_and_refuses_late_input_drift() -> Result<(), Bo
     fs::write(&source, &three_hunks)?;
     command(&["add", "--", "schema.sql"])?;
     let multi_hunk_index = read_git_index(&root)?;
-    let staged = observe(&anchor, &version, || Ok(()))?;
+    let staged = observe(&anchor, &version, StagedSource::Changed, || Ok(()))?;
     assert_eq!(staged.report["changedFiles"], json!(["schema.sql"]));
     fs::write(
         &source,
         three_hunks.replace("staged_label", "unstaged_label"),
     )?;
-    let mixed = observe(&anchor, &version, || Ok(()))?;
+    let mixed = observe(&anchor, &version, StagedSource::Changed, || Ok(()))?;
     assert_eq!(staged.report, mixed.report);
     assert_eq!(staged.impacted_nodes, mixed.impacted_nodes);
     assert!(multi_hunk_index.matches(read_git_index(&root)?)?);
@@ -458,21 +495,21 @@ fn authenticates_staged_sql_head_and_refuses_late_input_drift() -> Result<(), Bo
     let v3 = fs::read(&baseline)?;
     let before_index = fs::read(root.join(".git/index"))?;
 
-    let config_drift = observe(&anchor, &version, || {
+    let config_drift = observe(&anchor, &version, StagedSource::Changed, || {
         fs::write(&config_file, format!("{DEFAULT_CONFIG}\n"))
     });
     assert!(config_drift.is_err_and(|e| e.to_string().contains("configuration changed")));
     fs::write(&config_file, DEFAULT_CONFIG)?;
     assert_eq!(fs::read(root.join(".git/index"))?, before_index);
 
-    let restaged = observe(&anchor, &version, || {
+    let restaged = observe(&anchor, &version, StagedSource::Changed, || {
         fs::write(&source, LATE_SQL)?;
         command(&["add", "--", "schema.sql"])
     });
     assert!(restaged.is_err_and(|e| e.to_string().contains("evidence changed")));
     assert_eq!(fs::read_to_string(&source)?, LATE_SQL);
     fs::write(&source, HEAD_SQL)?;
-    assert!(observe(&anchor, &version, || Ok(())).is_err());
+    assert!(observe(&anchor, &version, StagedSource::Changed, || Ok(())).is_err());
     fs::write(&source, STAGED_SQL)?;
     command(&["add", "--", "schema.sql"])?;
     command(&["config", "diff.autoRefreshIndex", "true"])?;
@@ -480,11 +517,13 @@ fn authenticates_staged_sql_head_and_refuses_late_input_drift() -> Result<(), Bo
     fs::File::open(root.join(".gitignore"))?
         .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(12_345))?;
     let mixed_index = read_git_index(&root)?;
-    let mixed = observe(&anchor, &version, || Ok(()))?;
+    let mixed = observe(&anchor, &version, StagedSource::Changed, || Ok(()))?;
     assert_eq!(mixed.report, observed.report);
     assert_eq!(mixed.impacted_nodes, observed.impacted_nodes);
     assert!(mixed_index.matches(read_git_index(&root)?)?);
-    let late_worktree = observe(&anchor, &version, || fs::write(&source, HEAD_SQL));
+    let late_worktree = observe(&anchor, &version, StagedSource::Changed, || {
+        fs::write(&source, HEAD_SQL)
+    });
     assert!(late_worktree.is_err());
     assert!(mixed_index.matches(read_git_index(&root)?)?);
     fs::write(&source, STAGED_SQL)?;
@@ -497,18 +536,20 @@ fn authenticates_staged_sql_head_and_refuses_late_input_drift() -> Result<(), Bo
     forged_v3[forged..forged + 4].copy_from_slice(b"WARN");
     fs::write(&baseline, &forged_v3)?;
     assert!(
-        observe(&anchor, &version, || Ok(()))
+        observe(&anchor, &version, StagedSource::Changed, || Ok(()))
             .is_err_and(|e| e.to_string().contains("baseline differs"))
     );
     assert_eq!(fs::read(&baseline)?, forged_v3);
     fs::write(&baseline, &v3)?;
     let copied = workspace.join("replacement.db");
     fs::write(&copied, &db_bytes)?;
-    let replaced = observe(&anchor, &version, || fs::rename(&copied, &database));
+    let replaced = observe(&anchor, &version, StagedSource::Changed, || {
+        fs::rename(&copied, &database)
+    });
     assert!(replaced.is_err_and(|e| e.to_string().contains("immutable generation capture")));
     let sidecar = workspace.join("semctx.db-wal");
     fs::write(&sidecar, b"sentinel sidecar")?;
-    assert!(observe(&anchor, &version, || Ok(())).is_err());
+    assert!(observe(&anchor, &version, StagedSource::Changed, || Ok(())).is_err());
     assert_eq!(fs::read(sidecar)?, b"sentinel sidecar");
     assert_eq!(fs::read(&database)?, db_bytes);
     assert_eq!(fs::read(&baseline)?, v3);

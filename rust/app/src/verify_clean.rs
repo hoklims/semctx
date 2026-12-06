@@ -508,6 +508,9 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
         return python::verify(root, source, staged, format, fail_on);
     }
     if args.flags().iter().any(|(name, _)| *name == "staged") {
+        #[cfg(all(unix, feature = "native-only"))]
+        return staged_sql_preimage::run(&args);
+        #[cfg(not(all(unix, feature = "native-only")))]
         return None;
     }
     if let Some(base) = args.flag_string("base") {
