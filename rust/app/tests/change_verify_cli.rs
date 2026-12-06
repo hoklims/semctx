@@ -459,6 +459,7 @@ fn change_verify_matches_bun_without_recording_or_changing_evidence() {
         let actual = close(Command::new(env!("CARGO_BIN_EXE_semctx")).env("PATH", git_only));
         assert_eq!(actual, expected);
         preview_refusal(&argv);
+        fs::remove_file(baseline).unwrap();
     }
     #[cfg(unix)]
     {
