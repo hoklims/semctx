@@ -1889,6 +1889,7 @@ jobs:
           cargo test "${flags[@]}" --bin semctx windows_change_update_
           cargo test "${flags[@]}" --bin semctx windows_clean_recording_
           cargo test "${flags[@]}" --bin semctx windows_verified_close_
+          cargo test "${flags[@]}" --test change_verify_cli
           cargo test "${flags[@]}" --bin semctx superseded_close_without_git_or_recording_
           cargo test "${flags[@]}" --test mcp_change_open
           native="$(cygpath -aw "$target/x86_64-pc-windows-msvc/debug/semctx.exe")"

@@ -29,7 +29,11 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
         return None;
     };
     if cfg!(windows)
-        && (*verb != "verify"
+        && ((*verb != "verify"
+            && !cfg!(all(
+                target_arch = "x86_64",
+                feature = "windows-mcp-change-close-proof"
+            )))
             || !args.flag_bool("json")
             || rest.len() > 1
             || args
@@ -108,7 +112,16 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
         verify::report(&observed_root, &id)?
     };
     #[cfg(windows)]
-    let report = verify::report(&observed_root, &id)?;
+    let report = if closing {
+        #[cfg(all(target_arch = "x86_64", feature = "windows-mcp-change-close-proof"))]
+        {
+            verify::report_with_clean_recording(&observed_root, &id)?
+        }
+        #[cfg(not(all(target_arch = "x86_64", feature = "windows-mcp-change-close-proof")))]
+        return None;
+    } else {
+        verify::report(&observed_root, &id)?
+    };
     if close_text && report["readinessError"].is_string() {
         return None;
     }
@@ -160,6 +173,37 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
                 CloseOutput::Json
             };
             return close_verified(&root, &observed_root, &id, &report, output);
+        }
+        #[cfg(all(
+            windows,
+            target_arch = "x86_64",
+            feature = "windows-mcp-change-close-proof"
+        ))]
+        if verdict == "VERIFIED" && report["changeId"] == id {
+            use windows_close::ClosePublication;
+
+            let observed = super::ObservedModel::read(&observed_root).ok()?;
+            return match publish_closing_contract(
+                &observed_root,
+                &id,
+                &observed,
+                CloseBasis::Verified(&report),
+                |publish| publish(),
+            )? {
+                Ok(_) => {
+                    println!("{:#}", json!({"closed": id, "lifecycle": "verified"}));
+                    Some(0)
+                }
+                Err(ClosePublication::Unsupported) => None,
+                Err(ClosePublication::Publication) => {
+                    Some(crate::control_explain_cli::control_error(
+                        "STORE_ERROR",
+                        "change contract could not be published",
+                        None,
+                        1,
+                    ))
+                }
+            };
         }
         return (verdict == "PARTIAL" && report["changeId"] == id).then(|| {
             refuse(

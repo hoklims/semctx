@@ -27,9 +27,12 @@ fn short_path(path: &Path) -> Option<std::path::PathBuf> {
 fn change_verify_matches_bun_without_recording_or_changing_evidence() {
     let temporary = tempfile::tempdir().unwrap();
     let root = temporary.path();
+    let git_config = tempfile::NamedTempFile::new().unwrap();
     let git = |args: &[&str]| {
         let output = Command::new("git")
             .current_dir(root)
+            .env("GIT_CONFIG_GLOBAL", git_config.path())
+            .env("GIT_CONFIG_NOSYSTEM", "1")
             .args(args)
             .output()
             .unwrap();
@@ -37,6 +40,11 @@ fn change_verify_matches_bun_without_recording_or_changing_evidence() {
     };
     git(&["init", "-q"]);
     git(&["config", "core.autocrlf", "false"]);
+    git(&[
+        "config",
+        "core.excludesFile",
+        git_config.path().to_str().unwrap(),
+    ]);
     git(&["config", "user.email", "fixture@example.test"]);
     git(&["config", "user.name", "Fixture"]);
     let reference = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -47,6 +55,8 @@ fn change_verify_matches_bun_without_recording_or_changing_evidence() {
         command
             .current_dir(root)
             .env("NO_COLOR", "1")
+            .env("GIT_CONFIG_GLOBAL", git_config.path())
+            .env("GIT_CONFIG_NOSYSTEM", "1")
             .args(args)
             .output()
             .unwrap()
@@ -232,6 +242,17 @@ fn change_verify_matches_bun_without_recording_or_changing_evidence() {
         fs::remove_dir(direct).unwrap();
         fs::remove_dir(ancestor).unwrap();
     }
+    #[cfg(all(windows, feature = "windows-mcp-change-close-proof"))]
+    {
+        let output = run(
+            Command::new("bun").arg(&reference),
+            &["index", "--record", "--json"],
+        );
+        assert!(output.status.success(), "{output:?}");
+        compare("close", &["change.account", "--json"], 1);
+        compare("close", &["missing", "--json"], 1);
+        fs::remove_file(workspace.join("verification-state.json")).unwrap();
+    }
     #[cfg(unix)]
     {
         let baseline = workspace.join("verification-state.json");
@@ -373,7 +394,7 @@ fn change_verify_matches_bun_without_recording_or_changing_evidence() {
         );
         compare("verify", &["change.account"], 0);
     }
-    #[cfg(windows)]
+    #[cfg(all(windows, not(feature = "windows-mcp-change-close-proof")))]
     preview_refusal(&["change", "close", "change.account", "--json"]);
     preview_refusal(&[
         "change",
@@ -382,6 +403,63 @@ fn change_verify_matches_bun_without_recording_or_changing_evidence() {
         "--json",
         "--superseded",
     ]);
+    #[cfg(all(windows, feature = "windows-mcp-change-close-proof"))]
+    {
+        let argv = ["change", "close", "change.account", "--json"];
+        preview_refusal(&["change", "close", "change.account"]);
+        preview_refusal(&[
+            "change",
+            "close",
+            "change.account",
+            "--json",
+            "--base",
+            "HEAD",
+        ]);
+        let output = run(
+            Command::new("bun").arg(&reference),
+            &["index", "--record", "--json"],
+        );
+        assert!(output.status.success(), "{output:?}");
+        let baseline = workspace.join("verification-state.json");
+        let recorded = fs::read(&baseline).unwrap();
+        fs::remove_file(&baseline).unwrap();
+        preview_refusal(&argv);
+        fs::write(&baseline, recorded).unwrap();
+        let wal = workspace.join("semctx.db-wal");
+        fs::write(&wal, b"fixture reader refusal").unwrap();
+        preview_refusal(&argv);
+        fs::remove_file(wal).unwrap();
+
+        let source = workspace.join("semantic/changes/change.account.sem");
+        let pointer = workspace.join("working/active-change.sem");
+        let close = |command: &mut Command| {
+            let before = state();
+            let closed = run(command, &argv);
+            assert!(closed.status.success(), "{closed:?}");
+            assert!(closed.stderr.is_empty());
+            let after = state();
+            assert_eq!(&after[..6], &before[..6]);
+            assert_eq!(after[7], before[7]);
+            assert_eq!(&after[9..], &before[9..]);
+            assert!(!pointer.exists());
+            (closed.stdout, fs::read(&source).unwrap())
+        };
+        let expected = close(Command::new("bun").arg(&reference));
+        assert_eq!(
+            expected.0,
+            b"{\n  \"closed\": \"change.account\",\n  \"lifecycle\": \"verified\"\n}\n"
+        );
+        assert_eq!(
+            expected.1,
+            b"change change.account\n  statement: Confirm the accounting change\n  status: verified\n  provenance: author\n  requires_evidence: evidence.account\n"
+        );
+        fs::write(&source, change).unwrap();
+        fs::write(&pointer, change).unwrap();
+        git(&["update-index", "--refresh"]);
+        let actual = close(Command::new(env!("CARGO_BIN_EXE_semctx")).env("PATH", git_only));
+        assert_eq!(actual, expected);
+        preview_refusal(&argv);
+    }
     #[cfg(unix)]
     {
         let output = run(
