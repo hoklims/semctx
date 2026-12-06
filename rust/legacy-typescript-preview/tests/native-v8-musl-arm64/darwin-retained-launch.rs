@@ -1,4 +1,7 @@
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+mod darwin_suspended;
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     use rustix::fs::{AtFlags, Mode, OFlags, Stat, fchmod, fstat, open, openat, renameat, statat};
     use semctx_git_observation::command_output_with_raw_request;
@@ -100,22 +103,37 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         return Err("staged Mach-O identity changed before spawn".into());
     }
-    let output = command_output_with_raw_request(
-        Command::new(directory.join("worker"))
-            .args([ledger, fixture, frozen, mode])
-            .current_dir("/")
-            .env_clear()
-            .env("PATH", "")
-            .env("LC_ALL", "C")
-            .env("TZ", "UTC"),
-        Duration::from_secs(30),
-        16 * 1024 * 1024,
-        request,
-    )?;
+    let worker = directory.join("worker");
+    let args = [ledger, fixture, frozen, mode];
+    let (stdout, stderr, success) =
+        if let Some(pin) = std::env::var_os("SEMCTX_DARWIN_WITNESS_CDHASH") {
+            let (stdout, stderr) = darwin_suspended::run(
+                &worker,
+                &args,
+                pin.to_str().ok_or("invalid Darwin CodeDirectory pin")?,
+                &request,
+                Duration::from_secs(30),
+            )?;
+            (stdout, stderr, true)
+        } else {
+            let output = command_output_with_raw_request(
+                Command::new(&worker)
+                    .args(args)
+                    .current_dir("/")
+                    .env_clear()
+                    .env("PATH", "")
+                    .env("LC_ALL", "C")
+                    .env("TZ", "UTC"),
+                Duration::from_secs(30),
+                16 * 1024 * 1024,
+                request,
+            )?;
+            (output.stdout, output.stderr, output.status.success())
+        };
     drop((held, anchor));
-    io::stdout().lock().write_all(&output.stdout)?;
-    io::stderr().lock().write_all(&output.stderr)?;
-    if !output.status.success() {
+    io::stdout().lock().write_all(&stdout)?;
+    io::stderr().lock().write_all(&stderr)?;
+    if !success {
         return Err("Darwin V8 worker exited unsuccessfully".into());
     }
     Ok(())

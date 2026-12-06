@@ -67,6 +67,22 @@ for profile in zod sort hello; do
   python3 -B "$source_dir/dependency-free-overlay.py" "$checkout" "$frozen" "$binary" "$target_dir" "$fixture" "$case_evidence" \
     "$target_dir/debug/examples/macos-retained-v8-launcher" "$binary_sha" "$profile"
 done
+signed_cdhash="$(codesign -d --verbose=4 "$binary" 2>&1 | sed -n 's/^CDHash=//p')"
+[[ "$signed_cdhash" =~ ^[0-9a-f]{40}$ ]]
+hello="$evidence/hello"
+hello_pin="$(python3 -B -c 'import hashlib,json,sys; print(hashlib.sha256(json.load(open(sys.argv[1]))["overlay"]["metadata"].encode()).hexdigest())' "$hello/request.json")"
+replay=("$target_dir/debug/examples/macos-retained-v8-launcher" "$binary" "$binary_sha"
+  "$hello_pin" "$(cd -- "$work/hello" && pwd -P)" "$frozen" --publication-dto)
+SEMCTX_DARWIN_WITNESS_CDHASH="$signed_cdhash" "${replay[@]}" < "$hello/request.json" \
+  > "$hello/suspended-worker.stdout" 2> "$hello/suspended-worker.stderr"
+cmp "$hello/worker.stdout" "$hello/suspended-worker.stdout"
+if SEMCTX_DARWIN_WITNESS_CDHASH=0000000000000000000000000000000000000000 \
+  "${replay[@]}" < "$hello/request.json" > "$hello/wrong-cdhash.stdout" 2> "$hello/wrong-cdhash.stderr"; then
+  exit 1
+fi
+test ! -s "$hello/wrong-cdhash.stdout"
+grep -Fq 'loaded CDHash refused' "$hello/wrong-cdhash.stderr"
+printf '%s\n' "$signed_cdhash" > "$hello/suspended-worker.cdhash"
 dependency_archive="$work/zod-4.6.7.tgz"
 "${download[@]}" --max-filesize 2097152 --output "$dependency_archive" \
   https://registry.npmjs.org/zod/-/zod-4.6.7.tgz
