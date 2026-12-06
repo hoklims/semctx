@@ -1132,7 +1132,10 @@ jobs:
               bash rust/legacy-typescript-preview/tests/native-v8-musl-arm64/observe.sh "$v8_attempt"
             test "$(cat "$v8_attempt/evidence/source-head.txt")" = "$EXPECTED_HEAD"
             test -s "$v8_attempt/evidence/prebuild.json"
-            test "$(du -sk "$v8_attempt/work/zod-validation-error" | cut -f 1)" -le 65536
+            v8_fixture=$(realpath -- "$v8_attempt/work/zod-validation-error")
+            test "$(du -sk "$v8_fixture" | cut -f 1)" -le 65536
+            mkdir "$state/v8-zod-workspace"
+            cp -- "$v8_fixture/.semctx/config.json" "$state/v8-zod-workspace/config.json"
             mkdir "$state/receipts/v8-worker"
             cp "$v8_attempt/evidence/overlay/"{elf.txt,worker-bytes.txt,link-*} "$state/receipts/v8-worker/"
             v8_build_mounts=(
@@ -1142,9 +1145,11 @@ jobs:
             )
             v8_replay_mounts=(
               --mount "type=bind,source=$v8_attempt/evidence/dependency-free-overlay,target=/v8-reference,readonly"
-              --mount "type=bind,source=$v8_attempt/work/zod-validation-error,target=/v8-zod,readonly"
+              --mount "type=bind,source=$v8_fixture,target=$v8_fixture,readonly"
+              --mount "type=bind,source=$state/v8-zod-workspace,target=$v8_fixture/.semctx"
               --mount "type=bind,source=$v8_attempt/work/private-worker-package,target=/v8-assets,readonly"
               --mount "type=bind,source=$v8_attempt/evidence/prebuild.json,target=/v8-prebuild.json,readonly"
+              --env PRODUCT_V8_FIXTURE="$v8_fixture"
               --env PRODUCT_V8_SHA256="$(cat "$v8_attempt/evidence/prebuild.sha256")"
             )
           fi
@@ -1218,8 +1223,7 @@ jobs:
           tail -n 1 /proof/product-check.log > "$consumer/product.json"
           if [[ "$PRODUCT_V8" = 1 ]]; then
             test "$(ls /sys/class/net)" = lo
-            zod=/proof/owned-zod
-            cp -R -- /v8-zod "$zod"
+            zod="$PRODUCT_V8_FIXTURE"
             test ! -e "$zod/.git/objects/info/alternates"
             mkdir /proof/v8-installed
             installed="$consumer/node_modules/semctx-native-preview-linux-arm64"

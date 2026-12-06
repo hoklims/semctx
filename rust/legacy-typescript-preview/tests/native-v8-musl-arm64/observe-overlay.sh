@@ -268,13 +268,10 @@ if [[ "${SEMCTX_MUSL_TS_RECORD_CLI:-0}" == 1 ]]; then
       installed="$consumer/node_modules/semctx-private-legacy-typescript-v8-record"
       cmp -- "$stage/package.json" "$installed/package.json"
       "${stage_proof[@]}" verify-installed "${coordinates[@]}" "$installed"
-      fixture_size=$(du -sk -- "$zod_fixture" | cut -f 1)
-      test "$fixture_size" -le 65536
-      cp -a -- "$zod_fixture" "$npm_replay/zod"
-      rm -- "$npm_replay/zod/.semctx/"{semctx.db,verification-state.json}
+      rm -- "$zod_fixture/.semctx/"{semctx.db,verification-state.json}
       npm_evidence="$evidence/dependency-free-record-npm"
       mkdir -- "$npm_evidence"
-      python3 -B "$source_dir/record-cli-witness.py" "$installed" "$npm_replay/zod" "$zod_evidence" "$npm_evidence" \
+      python3 -B "$source_dir/record-cli-witness.py" "$installed" "$zod_fixture" "$zod_evidence" "$npm_evidence" \
         --dependency-free --installed-cli-alias "$consumer/node_modules/.bin/semctx"
       "${stage_proof[@]}" verify-installed "${coordinates[@]}" "$installed"
       cp -- "$consumer/"{npm-pack.json,package-lock.json} "$npm_evidence/"

@@ -110,6 +110,7 @@ def refuse_unavailable_member(member, label, expected_diagnostic, *, ordinary=Fa
 
 require_pristine()
 stock = json.loads((reference / 'stock-index.stdout').read_bytes())
+assert stock['freshnessSeal']['repositoryRoot'] == str(fixture), 'stock reference used a different checkout path'
 expected_exit = int((reference / 'stock-index.exit').read_text())
 fixture_head = json.loads((reference / 'receipt.json').read_bytes())['fixtureHead']
 if args.claimful_refusal:
