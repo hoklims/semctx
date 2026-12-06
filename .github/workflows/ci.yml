@@ -1675,6 +1675,7 @@ jobs:
           test "$(bun --version)" = 1.4.3
           cargo test --locked --manifest-path rust/app/Cargo.toml --features native-only --test feedback_read_windows -- --nocapture
           cargo test --locked --manifest-path rust/app/Cargo.toml --features windows-feedback-read-preview --test feedback_read_windows -- --nocapture
+          bun rust/app/tests/feedback-export-witness.ts "$(cygpath -am rust/app/target/debug/semctx.exe)" --windows-stdout
           cargo test --locked --manifest-path rust/app/Cargo.toml --features native-only --bin semctx inherited_directory_requires_the_named_root_even_when_the_store_is_missing
           cargo test --locked --manifest-path rust/app/Cargo.toml --features native-only --bin semctx anchored_local_read::windows::feedback_export_ -- --nocapture
           cargo build --locked --manifest-path rust/app/Cargo.toml --features native-only --bin semctx

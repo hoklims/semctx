@@ -60,6 +60,15 @@ impl Outcome {
     feature = "native-only",
     any(unix, all(windows, target_arch = "x86_64"))
 ))]
+fn serialize_aggregate(records: &[Value]) -> Option<String> {
+    let aggregate = aggregate_export(records, time::OffsetDateTime::now_utc())?;
+    Some(format!("{aggregate:#}"))
+}
+
+#[cfg(all(
+    feature = "native-only",
+    any(unix, all(windows, target_arch = "x86_64"))
+))]
 fn aggregate_export(records: &[Value], now: time::OffsetDateTime) -> Option<Value> {
     use semctx_config_projection::blocking_condition;
     use std::collections::BTreeMap;
@@ -203,13 +212,19 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
             Err(outcome) => Some(outcome),
         };
     }
+    let windows_export_stdout = cfg!(all(
+        windows,
+        target_arch = "x86_64",
+        feature = "windows-feedback-read-preview"
+    )) && parsed.positionals() == ["feedback", "export"];
     #[cfg(windows)]
     {
         let json = parsed
             .flags()
             .contains(&("json", semctx_cli_args::FlagValue::Present));
         let ordinary = cfg!(target_arch = "x86_64")
-            && (parsed.positionals() == ["feedback", "list"] && json
+            && (windows_export_stdout
+                || parsed.positionals() == ["feedback", "list"] && json
                 || cfg!(feature = "windows-feedback-read-preview")
                     && matches!(
                         parsed.positionals(),
@@ -232,9 +247,10 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
     }
     let export_output_preview =
         parsed.flag_bool("unix-feedback-export-preview") && parsed.flag_string("output").is_some();
-    let export = cfg!(all(unix, feature = "native-only"))
-        && parsed.positionals() == ["feedback", "export"]
-        && (parsed.flag_string("output").is_none() || export_output_preview);
+    let export = windows_export_stdout
+        || cfg!(all(unix, feature = "native-only"))
+            && parsed.positionals() == ["feedback", "export"]
+            && (parsed.flag_string("output").is_none() || export_output_preview);
     let remove_preview = cfg!(all(unix, feature = "native-only"))
         && matches!(parsed.positionals(), ["feedback", "remove", ..])
         && parsed.flag_bool("unix-feedback-remove-preview")
@@ -393,12 +409,19 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
                 None,
             ));
         }
-        let aggregate = aggregate_export(&records, time::OffsetDateTime::now_utc())?;
-        let serialized = format!("{aggregate:#}");
+        let serialized = serialize_aggregate(&records)?;
         return match output {
             Some(destination) => destination.publish(_anchor.repository_directory()?, serialized),
             None => Some(Outcome::success(serialized)),
         };
+    }
+    #[cfg(all(
+        windows,
+        target_arch = "x86_64",
+        feature = "windows-feedback-read-preview"
+    ))]
+    if windows_export_stdout {
+        return Some(Outcome::success(serialize_aggregate(&records)?));
     }
     let stdout = if let Some(id) = id {
         let Some(index) = records.iter().position(|record| record["recordId"] == id) else {
@@ -539,8 +562,7 @@ fn windows_export(parsed: &semctx_cli_args::ParsedArgs<'_>) -> Option<Outcome> {
         }
         Err(_) => return None,
     };
-    let aggregate = aggregate_export(&records, time::OffsetDateTime::now_utc())?;
-    let serialized = format!("{aggregate:#}");
+    let serialized = serialize_aggregate(&records)?;
     let payload = format!("{serialized}\n");
     capture.revalidate(root, output).ok()?;
     Some(match capture.publish(payload.as_bytes()) {
