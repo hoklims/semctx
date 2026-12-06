@@ -205,15 +205,20 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
     }
     #[cfg(windows)]
     {
-        let ordinary_json_list = cfg!(target_arch = "x86_64")
-            && parsed.positionals() == ["feedback", "list"]
-            && parsed
-                .flags()
-                .contains(&("json", semctx_cli_args::FlagValue::Present))
+        let json = parsed
+            .flags()
+            .contains(&("json", semctx_cli_args::FlagValue::Present));
+        let ordinary = cfg!(target_arch = "x86_64")
+            && (parsed.positionals() == ["feedback", "list"] && json
+                || cfg!(feature = "windows-feedback-read-preview")
+                    && matches!(
+                        parsed.positionals(),
+                        ["feedback", "list"] | ["feedback", "show"] | ["feedback", "show", _]
+                    ))
             && parsed
                 .flags()
                 .iter()
-                .all(|(name, _)| matches!(*name, "json" | "root"));
+                .all(|(name, _)| *name == "root" || *name == "json" && json);
         let explicit_preview = parsed.flag_bool("windows-feedback-preview")
             && (!parsed.flags().iter().any(|(name, _)| *name == "json")
                 || parsed.flag_bool("json"))
@@ -221,7 +226,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
                 parsed.positionals(),
                 ["feedback", "list"] | ["feedback", "show", ..]
             );
-        if !ordinary_json_list && !explicit_preview {
+        if !ordinary && !explicit_preview {
             return None;
         }
     }

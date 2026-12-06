@@ -73,7 +73,9 @@ fn feedback_json_preview_matches_bun_without_touching_the_local_store() {
         assert_eq!(got.stdout, wanted.stdout, "{command:?}");
         assert_eq!(got.stderr, wanted.stderr, "{command:?}");
         assert_eq!(state(), before);
-        if cfg!(target_arch = "x86_64") && command == ["list"] && json {
+        if cfg!(target_arch = "x86_64")
+            && (cfg!(feature = "windows-feedback-read-preview") || command == ["list"] && json)
+        {
             let ordinary = native(&arguments);
             assert_eq!(
                 ordinary.status.code(),
@@ -140,10 +142,23 @@ fn feedback_json_preview_matches_bun_without_touching_the_local_store() {
             "--root",
             root,
         ],
-        &["feedback", "show", &id, "--json", "--root", root],
+        &["feedback", "show", &id, "--json", "--json", "--root", root],
+        &["feedback", "show", &id, "--root", root, "--root", root],
+        &["feedback", "show", &id, "--root", "relative"],
+        &["feedback", "show", &id, "--json=true", "--root", root],
+        &["feedback", "show", &id, "--json=false", "--root", root],
+        &["feedback", "show", &id, "extra", "--root", root],
+        &[
+            "feedback",
+            "show",
+            &id,
+            "--root",
+            root,
+            "--output",
+            "report.json",
+        ],
         &["feedback", "list", "--json", "--root", flag],
         &["feedback", "list", "--json=false", flag],
-        &["feedback", "list", "--root", root],
         &["feedback", "list", "--json=false", "--root", root, flag],
         &["feedback", "remove", &id, "--json", "--root", root, flag],
         &["feedback", "export", "--json", "--root", root, flag],
@@ -152,6 +167,18 @@ fn feedback_json_preview_matches_bun_without_touching_the_local_store() {
         assert_eq!(held.status.code(), Some(2), "{args:?} {held:?}");
         assert!(held.stdout.is_empty(), "{args:?}");
         assert_eq!(state(), before);
+    }
+
+    if !cfg!(feature = "windows-feedback-read-preview") {
+        for args in [
+            &["feedback", "show", &id, "--json", "--root", root][..],
+            &["feedback", "list", "--root", root],
+        ] {
+            let held = native(args);
+            assert_eq!(held.status.code(), Some(2), "{args:?} {held:?}");
+            assert!(held.stdout.is_empty(), "{args:?}");
+            assert_eq!(state(), before);
+        }
     }
 
     record["recordId"] = json!(format!("fb:{}", "0".repeat(64)));
@@ -218,6 +245,24 @@ fn feedback_json_preview_refuses_a_workspace_junction_without_exposing_its_targe
             result.stderr,
             b"semctx: command or repository outside native preview scope\n",
         );
+        assert_eq!(fs::read(&sibling_records).unwrap(), sentinel);
+    }
+    #[cfg(feature = "windows-feedback-read-preview")]
+    for arguments in [
+        &["feedback", "list"][..],
+        &["feedback", "show", "missing"],
+        &["feedback", "show", "missing", "--json"],
+    ] {
+        let result = Command::new(env!("CARGO_BIN_EXE_semctx"))
+            .current_dir(&repo)
+            .env("PATH", &empty_path)
+            .args(arguments)
+            .arg("--root")
+            .arg(&repo)
+            .output()
+            .unwrap();
+        assert_eq!(result.status.code(), Some(2), "{arguments:?} {result:?}");
+        assert!(result.stdout.is_empty());
         assert_eq!(fs::read(&sibling_records).unwrap(), sentinel);
     }
     fs::remove_dir(&junction).unwrap();
