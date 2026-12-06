@@ -82,9 +82,11 @@ try:
     trace_path = output / 'bun-trace.json'
     env['SEMCTX_TRACE_OUTPUT'] = str(trace_path)
     preload = output / 'trace.mjs'
+    trace_module = Path(__file__).with_name('zod-dependency-trace.mjs').resolve(strict=True)
     preload.write_text(
         f"import ts from {json.dumps(str(checkout / 'node_modules/typescript/lib/typescript.js'))};\n"
-        + (Path(__file__).with_name('zod-dependency-trace.mjs')).read_text())
+        f"import {{ traceZodDependencyReads }} from {json.dumps(str(trace_module))};\n"
+        "traceZodDependencyReads(ts);\n")
     stock = run('stock', ['bun', '--no-install', '--preload', preload,
                           checkout / 'apps/cli/src/index.ts', 'index', '--record', '--json', '--workers', '1'])
     assert not stock.stderr

@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync, realpathSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import type { Claim } from "../../../../packages/core/src/index";
+import type { DiscoveredFile } from "../../../../packages/ts-analyzer/src/discovery";
 
 assert.equal(Bun.version, "1.4.3");
 assert.equal(process.platform, "win32");
@@ -25,7 +27,7 @@ const discovery=discoverRepository(config);
 if (publication) {
   assert.deepEqual(readdirSync(root).sort(),[".git",".semctx","hello-world.ts"]);
   assert.deepEqual(readdirSync(resolve(root,".semctx")),["config.json"]);
-  assert.deepEqual(discovery.files.map(file=>[file.relPath,file.role,file.content]),[[
+  assert.deepEqual(discovery.files.map((file: DiscoveredFile)=>[file.relPath,file.role,file.content]),[[
     "hello-world.ts","source",
     "export type Scope =\n  | 1\n  | -1;\nexport type Generic<T> = { value: T };\n",
   ]]);
@@ -43,7 +45,7 @@ const {graph,evidence}=indexed.analysis;
 if (publication) {
   assert.deepEqual(references.references,[]);
   assert.deepEqual(snapshot.workspace.diagnostics,[]);
-  assert.deepEqual(claims.map(claim=>[claim.kind,claim.subjectNodeIds,claim.evidenceIds]).sort(),[
+  assert.deepEqual(claims.map((claim: Claim)=>[claim.kind,claim.subjectNodeIds,claim.evidenceIds]).sort(),[
     ["contract",["sym:type:hello-world.ts:Generic"],["ev:code:hello-world.ts:4:4"]],
     ["contract",["sym:type:hello-world.ts:Scope"],["ev:code:hello-world.ts:1:3"]],
   ]);

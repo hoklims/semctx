@@ -34,7 +34,7 @@ export function proveClosedClaimlessOverlay(capture: Capture, publication: Publi
 
   const inventory = new Set(capture.repositoryInventory);
   if (inventory.size !== capture.repositoryInventory.length) return "refused";
-  const retained = [...capture.files];
+  const retained: ProofInputs[0][number][] = [...capture.files];
   for (const file of retained) {
     if (
       file.absPath !== capture.root + "/" + file.relPath ||
@@ -60,7 +60,7 @@ const host = globalThis as unknown as {
   legacyClosedClaimlessProof: string;
 };
 
-let verdict: "claimless" | "refused" = "refused";
+let verdict: "claimless" | "refused";
 try {
   verdict = proveClosedClaimlessOverlay(host.fixtureInput, JSON.parse(host.analysis));
 } catch {
