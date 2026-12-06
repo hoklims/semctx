@@ -1339,6 +1339,51 @@ mod v8_shadow {
     }
 
     #[cfg(target_os = "macos")]
+    pub struct InstalledZodDarwinObservation {
+        retained: v8_overlay::CapturedOverlay,
+        decoded: Value,
+    }
+
+    #[cfg(target_os = "macos")]
+    impl InstalledZodDarwinObservation {
+        pub fn observation(&self) -> &Value {
+            &self.decoded
+        }
+
+        pub fn head(&self) -> &str {
+            self.retained.git_coordinates().0
+        }
+
+        pub fn config(&self) -> &Value {
+            self.retained.config()
+        }
+
+        pub fn request_digest(&self) -> [u8; 32] {
+            Sha256::digest(self.retained.request()).into()
+        }
+
+        pub fn revalidate_local(&self) -> Result<(), Box<dyn Error>> {
+            self.retained.revalidate_local()
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn observe_installed_zod_darwin(
+        root: &Path,
+        at: &str,
+        worker: &crate::ClosedDarwinWorker<'_>,
+        frozen: &Path,
+    ) -> Result<InstalledZodDarwinObservation, Box<dyn Error>> {
+        let ledger = crate::read_frozen_input(
+            &frozen.join("installed-zod-inventory.json"),
+            v8_overlay::ZOD_INSTALLED_LEDGER_SHA256,
+        )?;
+        let (observation, _, _) =
+            finish_installed_zod_darwin(root, at, worker, frozen, std::str::from_utf8(&ledger)?)?;
+        Ok(observation)
+    }
+
+    #[cfg(target_os = "macos")]
     pub fn with_installed_zod_darwin_v8_witness<T>(
         root: &Path,
         at: &str,
@@ -1347,15 +1392,32 @@ mod v8_shadow {
         ledger: &str,
         compare: impl FnOnce(&[u8], &[u8], &[u8]) -> Result<T, Box<dyn Error>>,
     ) -> Result<T, Box<dyn Error>> {
+        let (observation, stdout, stderr) =
+            finish_installed_zod_darwin(root, at, worker, frozen, ledger)?;
+        let result = compare(observation.retained.request(), &stdout, &stderr)?;
+        observation.retained.revalidate()?;
+        Ok(result)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn finish_installed_zod_darwin(
+        root: &Path,
+        at: &str,
+        worker: &crate::ClosedDarwinWorker<'_>,
+        frozen: &Path,
+        ledger: &str,
+    ) -> Result<(InstalledZodDarwinObservation, Vec<u8>, Vec<u8>), Box<dyn Error>> {
         let sdk = include_bytes!(concat!(env!("OUT_DIR"), "/sdk.json"));
         let retained = v8_overlay::capture_installed_zod(root, at, sdk, ledger)?;
         let (stdout, stderr) =
             worker.observe_installed_zod(retained.root(), frozen, retained.request())?;
-        decode_installed_zod(&stdout, &stderr, at, retained.request())?;
+        let decoded = decode_installed_zod(&stdout, &stderr, at, retained.request())?;
         retained.revalidate()?;
-        let result = compare(retained.request(), &stdout, &stderr)?;
-        retained.revalidate()?;
-        Ok(result)
+        Ok((
+            InstalledZodDarwinObservation { retained, decoded },
+            stdout,
+            stderr,
+        ))
     }
 
     fn decode_installed_zod(
@@ -1584,8 +1646,9 @@ pub use v8_shadow::{
     target_arch = "aarch64"
 ))]
 pub use v8_shadow::{
-    ClosedProof, ClosedWorkspaceObservation, observe_closed_workspace_darwin_v8,
-    observe_closed_workspace_darwin_v8_with_proof, with_installed_zod_darwin_v8_witness,
+    ClosedProof, ClosedWorkspaceObservation, InstalledZodDarwinObservation,
+    observe_closed_workspace_darwin_v8, observe_closed_workspace_darwin_v8_with_proof,
+    observe_installed_zod_darwin, with_installed_zod_darwin_v8_witness,
 };
 
 #[cfg(all(

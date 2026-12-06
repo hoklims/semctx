@@ -25,7 +25,8 @@ use semctx_legacy_ts_observe::observation::{
 };
 #[cfg(target_os = "macos")]
 use semctx_legacy_ts_observe::{
-    ClosedDarwinWorker, observation::observe_closed_workspace_darwin_v8_with_proof,
+    ClosedDarwinWorker,
+    observation::{observe_closed_workspace_darwin_v8_with_proof, observe_installed_zod_darwin},
 };
 use std::fs::File;
 #[cfg(target_os = "linux")]
@@ -129,6 +130,14 @@ pub(super) fn run_closed_direct_types(args: &ParsedArgs<'_>) -> i32 {
     run_explicit(args, CLOSED_DIRECT_TYPES_FLAG, |anchor| {
         first_closed_record(anchor, ClosedProof::DirectTypes)
     })
+}
+
+#[cfg(target_os = "macos")]
+pub(super) const INSTALLED_ZOD_FLAG: &str = "legacy-typescript-v8-installed-zod-record-preview";
+
+#[cfg(target_os = "macos")]
+pub(super) fn run_installed_zod(args: &ParsedArgs<'_>) -> i32 {
+    run_explicit(args, INSTALLED_ZOD_FLAG, first_installed_zod_record)
 }
 
 fn run_explicit(
@@ -332,19 +341,8 @@ fn first_closed_record(
     };
     #[cfg(target_os = "macos")]
     let retained = {
-        let length = option_env!("SEMCTX_PRIVATE_V8_WORKER_LENGTH")
-            .ok_or("missing package V8 worker length")?
-            .parse()?;
-        let sha256 = parse_hex(
-            option_env!("SEMCTX_PRIVATE_V8_WORKER_SHA256")
-                .ok_or("missing package V8 worker pin")?,
-        )?;
-        let cdhash = parse_hex(
-            option_env!("SEMCTX_PRIVATE_V8_WORKER_CDHASH")
-                .ok_or("missing package V8 worker CDHash")?,
-        )?;
         let (worker, frozen) = installed_paths()?;
-        let member = ClosedDarwinWorker::from_package_pins(&worker, length, sha256, cdhash)?;
+        let member = darwin_member(&worker)?;
         observe_closed_workspace_darwin_v8_with_proof(root, &at, &member, &frozen, proof)?
     };
     if retained.head() != head {
@@ -361,6 +359,51 @@ fn first_closed_record(
             revalidate_local: &|| retained.revalidate_local(),
         },
     )
+}
+
+#[cfg(target_os = "macos")]
+fn first_installed_zod_record(anchor: &FirstIndexWorkspace) -> Result<Outcome, Box<dyn Error>> {
+    let root = anchor.root_path();
+    layout(root, None, false, false)?;
+    let before = capture_clean_git(root)?;
+    let head = observe_clean_status(&before.1).map_err(|error| format!("{error:?}"))?;
+    let at = time::OffsetDateTime::now_utc().format(TIMESTAMP)?;
+    let (worker, frozen) = installed_paths()?;
+    let member = darwin_member(&worker)?;
+    let retained = observe_installed_zod_darwin(root, &at, &member, &frozen)?;
+    if retained.head() != head {
+        return Err("installed Zod Git HEAD changed during observation".into());
+    }
+    publish_record(
+        anchor,
+        &before,
+        &at,
+        PublicationObservation {
+            facts: retained.observation(),
+            claims: super::ClaimsAdmission::InstalledZodV8,
+        },
+        retained.request_digest(),
+        OverlayRecordInputs {
+            config: retained.config(),
+            revalidate_local: &|| retained.revalidate_local(),
+        },
+    )
+}
+
+#[cfg(target_os = "macos")]
+fn darwin_member(worker: &Path) -> Result<ClosedDarwinWorker<'_>, Box<dyn Error>> {
+    let length = option_env!("SEMCTX_PRIVATE_V8_WORKER_LENGTH")
+        .ok_or("missing package V8 worker length")?
+        .parse()?;
+    let sha256 = parse_hex(
+        option_env!("SEMCTX_PRIVATE_V8_WORKER_SHA256").ok_or("missing package V8 worker pin")?,
+    )?;
+    let cdhash = parse_hex(
+        option_env!("SEMCTX_PRIVATE_V8_WORKER_CDHASH").ok_or("missing package V8 worker CDHash")?,
+    )?;
+    Ok(ClosedDarwinWorker::from_package_pins(
+        worker, length, sha256, cdhash,
+    )?)
 }
 
 #[cfg(target_os = "macos")]

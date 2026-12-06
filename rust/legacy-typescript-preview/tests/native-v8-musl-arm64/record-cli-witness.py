@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import shlex
 import sqlite3
 import subprocess
 import sys
@@ -18,6 +19,7 @@ profiles = parser.add_mutually_exclusive_group()
 profiles.add_argument("--dependency-free", action="store_true")
 profiles.add_argument("--closed-claimless", action="store_true")
 profiles.add_argument("--closed-direct-types", action="store_true")
+profiles.add_argument("--installed-zod", action="store_true")
 parser.add_argument("--claimful-refusal", action="store_true")
 parser.add_argument("--darwin-suspended", action="store_true")
 parser.add_argument("--installed-cli-alias", type=Path)
@@ -26,11 +28,13 @@ dependency_free = args.dependency_free
 closed_claimless = args.closed_claimless
 closed_direct_types = args.closed_direct_types
 closed_profile = closed_claimless or closed_direct_types
+installed_zod = args.installed_zod
+assert not installed_zod or args.darwin_suspended
 assert not args.claimful_refusal or closed_claimless
-assert not args.darwin_suspended or (sys.platform == "darwin" and closed_profile)
+assert not args.darwin_suspended or (sys.platform == "darwin" and (closed_profile or installed_zod))
 assert not closed_profile or args.installed_cli_alias is None
 closed_proof = 'closed-direct-types' if closed_direct_types else 'closed-claimless'
-explicit_mode = (f'--legacy-typescript-v8-{closed_proof}-record-preview' if closed_profile
+explicit_mode = ('--legacy-typescript-v8-installed-zod-record-preview' if installed_zod else f'--legacy-typescript-v8-{closed_proof}-record-preview' if closed_profile
                  else '--legacy-typescript-v8-record-preview')
 bundle, fixture, reference, evidence = [path.resolve(strict=True) for path in (args.bundle, args.fixture, args.reference, args.evidence)]
 cli = args.installed_cli_alias or bundle / "semctx"
@@ -184,7 +188,7 @@ database_bytes = database.read_bytes()
 actual_v3 = v3.read_bytes()
 (evidence / 'record-sqlite.json').write_text(json.dumps(actual_db) + '\n')
 (evidence / 'record-v3.json').write_bytes(actual_v3)
-stock_db = sqlite_observation(reference / 'stock.db') if dependency_free or closed_profile else json.loads((reference / 'stock-sqlite.json').read_bytes())
+stock_db = sqlite_observation(reference / 'stock.db') if dependency_free or closed_profile or installed_zod else json.loads((reference / 'stock-sqlite.json').read_bytes())
 stock_observation = comparison(
     stock, stock_db, (reference / 'stock-v3.json').read_bytes()
 )
@@ -205,7 +209,60 @@ if feature_off:
     )
     assert disabled.returncode != 0
     require_pristine()
-if not closed_profile:
+if installed_zod:
+    refuse_unavailable_member(bundle / 'libexec/v8-inputs/installed-zod-inventory.json',
+                              'ledger', b'pinned producer digest mismatch')
+    refuse_unavailable_member(bundle / 'libexec/v8-inputs/installed-zod-claim-proof.js',
+                              'installed-zod-claim-proof', b'worker status 256')
+    dependency = fixture / 'node_modules/zod/LICENSE'
+    backup = evidence / 'held-license'
+    marker = evidence / 'dependency-drift-triggered'
+    git_alias = tools / 'git'
+    git_alias.unlink()
+    try:
+        for phase in ('database', 'verification'):
+            stage = '.python-index-*' if phase == 'database' else '.verification-state-*'
+            script = f'''#!/bin/sh
+for stage in .semctx/{stage}; do
+    if test -e "$stage" && test ! -e {shlex.quote(str(marker))}; then
+        /bin/mv {shlex.quote(str(dependency))} {shlex.quote(str(backup))} || exit 99
+        /bin/cp -p {shlex.quote(str(backup))} {shlex.quote(str(dependency))} || exit 99
+        : > {shlex.quote(str(marker))}
+        break
+    fi
+done
+exec {shlex.quote(str(git))} "$@"
+'''
+            git_alias.write_text(script)
+            git_alias.chmod(0o755)
+            failed = invoke(f'late-dependency-{phase}', 1)
+            assert marker.is_file()
+            if phase == 'database':
+                assert failed.stdout == b''
+            else:
+                assert json.loads(failed.stdout) == {
+                    'indexRebuilt': True, 'evidenceRecorded': False,
+                    'cause': 'retained overlay input changed: node_modules/zod/LICENSE',
+                }
+            assert b'retained overlay input changed' in failed.stderr, failed.stderr
+            assert not v3.exists() and database.is_file() == (phase == 'verification')
+            if database.is_file():
+                recovered = sqlite_observation(database)
+                published = json.loads((evidence / 'record-sqlite.json').read_bytes())
+                assert {row['key'] for row in recovered['tables']['meta']} == {
+                    row['key'] for row in published['tables']['meta']}
+                assert recovered['tables']['claims'] == published['tables']['claims']
+                database.unlink()
+            assert dependency.read_bytes() == backup.read_bytes()
+            backup.replace(dependency)
+            marker.unlink()
+            require_pristine()
+    finally:
+        if backup.exists():
+            backup.replace(dependency)
+        git_alias.unlink()
+        git_alias.symlink_to(git)
+if not closed_profile and not installed_zod:
     refuse_unavailable_member(worker, 'ordinary-worker', b'V8 package member digest mismatch', ordinary=True)
     ordinary = invoke('ordinary-record', expected_exit, ordinary=True, explicit_root=dependency_free)
     assert ordinary.stderr == native.stderr
@@ -225,7 +282,15 @@ if not closed_profile:
        if closed_claimless else {'closedDirectTypesRecordMatchesBun': True, 'fixtureRestored': True,
                                  'missingClosedDirectTypesProofRefusedBeforeWrite': True,
                                  'alteredClosedDirectTypesProofRefusedBeforeWrite': True}
-       if closed_direct_types else {'ordinaryRecordMatchesBun': True}),
+       if closed_direct_types else {
+           'installedZodRecordMatchesBun': True, 'fixtureRestored': True,
+           'missingInstalledZodLedgerRefusedBeforeWrite': True,
+           'alteredInstalledZodLedgerRefusedBeforeWrite': True,
+           'missingInstalledZodProofRefusedBeforeWrite': True,
+           'alteredInstalledZodProofRefusedBeforeWrite': True,
+           'lateDependencyDriftRefusedBeforeSQLitePublication': True,
+           'lateDependencyDriftPreservedSQLiteWithoutV3': True,
+       } if installed_zod else {'ordinaryRecordMatchesBun': True}),
     'featureOffWitnessExercised': bool(feature_off),
     **({'darwinSuspendedPackageExercised': True} if args.darwin_suspended else {}),
     **({'installedNpmAliasExercised': True} if args.installed_cli_alias else {}),

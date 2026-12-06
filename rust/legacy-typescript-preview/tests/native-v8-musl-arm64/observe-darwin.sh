@@ -121,22 +121,6 @@ fi
 test ! -s "$hello/wrong-cdhash.stdout"
 grep -Fq 'loaded CDHash refused' "$hello/wrong-cdhash.stderr"
 printf '%s\n' "$signed_cdhash" > "$hello/suspended-worker.cdhash"
-dependency_archive="$work/zod-4.6.7.tgz"
-"${download[@]}" --max-filesize 2097152 --output "$dependency_archive" \
-  https://registry.npmjs.org/zod/-/zod-4.6.7.tgz
-(
-  if [[ "$machine" == arm64 && "${SEMCTX_DARWIN_TS_INSTALLED_ZOD_WITNESS:-0}" == 1 ]]; then
-    SEMCTX_LEGACY_TS_BUILD_INPUT="$frozen" \
-      cargo build --offline --locked --manifest-path "$producer/Cargo.toml" --target-dir "$target_dir" \
-        --features macos-closed-v8-worker --example darwin-installed-zod-witness
-    export SEMCTX_ZOD_DARWIN_WITNESS="$target_dir/debug/examples/darwin-installed-zod-witness"
-    export SEMCTX_ZOD_DARWIN_CDHASH="$signed_cdhash"
-  fi
-  python3 -B "$source_dir/zod-dependency-diagnostic.py" "$checkout" "$work/zod-validation-error" "$frozen" \
-    "$binary" "$target_dir/debug/examples/macos-retained-v8-launcher" "$evidence" "$dependency_archive" "$binary_sha"
-)
-
-
 if [[ "$machine" == arm64 ]]; then
   worker_size="$(stat -f %z "$binary")"
   cli_feature=typescript-v8-darwin-closed-claimless-record-preview
@@ -147,6 +131,31 @@ if [[ "$machine" == arm64 ]]; then
     SEMCTX_PRIVATE_V8_WORKER_CDHASH="$signed_cdhash" \
     cargo build --offline --locked --target "$target" --manifest-path "$checkout/rust/app/Cargo.toml" \
       --target-dir "$target_dir" --features "$cli_feature" --bin semctx
+fi
+if [[ "${SEMCTX_DARWIN_TS_INSTALLED_ZOD_RECORD:-0}" == 1 ]]; then
+  test "$machine" = arm64
+  test "${SEMCTX_DARWIN_TS_INSTALLED_ZOD_WITNESS:-0}" = 1
+fi
+dependency_archive="$work/zod-4.6.7.tgz"
+"${download[@]}" --max-filesize 2097152 --output "$dependency_archive" \
+  https://registry.npmjs.org/zod/-/zod-4.6.7.tgz
+(
+  if [[ "$machine" == arm64 && "${SEMCTX_DARWIN_TS_INSTALLED_ZOD_WITNESS:-0}" == 1 ]]; then
+    SEMCTX_LEGACY_TS_BUILD_INPUT="$frozen" \
+      cargo build --offline --locked --manifest-path "$producer/Cargo.toml" --target-dir "$target_dir" \
+        --features macos-closed-v8-worker --example darwin-installed-zod-witness
+    export SEMCTX_ZOD_DARWIN_WITNESS="$target_dir/debug/examples/darwin-installed-zod-witness"
+    export SEMCTX_ZOD_DARWIN_CDHASH="$signed_cdhash"
+    if [[ "${SEMCTX_DARWIN_TS_INSTALLED_ZOD_RECORD:-0}" == 1 ]]; then
+      export SEMCTX_ZOD_DARWIN_RECORD_CLI="$target_dir/$target/debug/semctx"
+    fi
+  fi
+  python3 -B "$source_dir/zod-dependency-diagnostic.py" "$checkout" "$work/zod-validation-error" "$frozen" \
+    "$binary" "$target_dir/debug/examples/macos-retained-v8-launcher" "$evidence" "$dependency_archive" "$binary_sha"
+)
+
+
+if [[ "$machine" == arm64 ]]; then
   bundle="$work/private-closed-claimless-package"
   cli_evidence="$evidence/hello-record-cli"
   mkdir -p "$bundle/libexec/v8-inputs" "$cli_evidence"

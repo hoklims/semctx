@@ -9,6 +9,7 @@ import sqlite3
 import subprocess
 import sys
 import tarfile
+import tempfile
 
 def compare_probe_observation(stock, native, request, stdout, ledger_pin):
     def canonical(calls):
@@ -107,6 +108,40 @@ def compare_retained_darwin(stock_trace, stock_report, stock_database, native):
         json.loads((native / 'worker.stderr').read_bytes()), request, stdout,
         '2199e32d18905dace65ccf9ce3b951cd3bd708be187592b76f2de1c9e9c4ba91')
     return {'probes': probes, 'reads': reads, 'snapshotEqual': True, 'referencesEqual': True}
+
+def replay_installed_darwin_record(cli, fixture, frozen, worker, output, database, state, ledger, env):
+    reference = output / 'installed-record-stock'
+    reference.mkdir()
+    for suffix in ('exit', 'stdout', 'stderr'):
+        os.link(output / f'stock.{suffix}', reference / f'stock-index.{suffix}')
+    database.rename(reference / 'stock.db')
+    state.rename(reference / 'stock-v3.json')
+    observed = json.loads((reference / 'stock-index.stdout').read_bytes())
+    (reference / 'receipt.json').write_text(json.dumps({
+        'fixtureHead': observed['freshnessSeal']['headAtCapture'],
+    }) + '\n')
+    record_evidence = output / 'installed-record-cli'
+    record_evidence.mkdir()
+    with tempfile.TemporaryDirectory(prefix='installed-zod-cli-', dir=output.parent) as scratch:
+        bundle = Path(scratch)
+        assets = bundle / 'libexec/v8-inputs'
+        assets.mkdir(parents=True)
+        members = [(cli, bundle / 'semctx'), (worker, assets.parent / 'v8-overlay'),
+                   (ledger, assets / 'installed-zod-inventory.json')]
+        members.extend((frozen / name, assets / name) for name in (
+            'analyzer.js', 'typescript.js', 'sdk.json', 'installed-zod-claim-proof.js'))
+        for source, target in members:
+            os.link(source, target)
+        def digests():
+            return {str(target.relative_to(bundle)): hashlib.sha256(target.read_bytes()).hexdigest()
+                    for _, target in members}
+        before = digests()
+        witness = Path(__file__).with_name('record-cli-witness.py')
+        subprocess.run([sys.executable, '-B', witness, bundle, fixture, reference, record_evidence,
+                        '--installed-zod', '--darwin-suspended'], env=env, check=True, timeout=180)
+        assert before == digests()
+        (record_evidence / 'package-sha256.json').write_text(json.dumps(before) + '\n')
+
 
 if sys.argv[1:2] == ['--compare-retained-darwin']:
     print(json.dumps(compare_retained_darwin(*map(Path, sys.argv[2:]))))
@@ -280,6 +315,12 @@ try:
     run('extra', argv, json.dumps(request).encode(), b'unexpected Zod diagnostic inventory')
     assert snapshot() == before
     ledger.verify_tree(fixture, inventory)
+    if installed_record_cli := env.get('SEMCTX_ZOD_DARWIN_RECORD_CLI'):
+        assert retained_witness and not installed_claims
+        replay_installed_darwin_record(Path(installed_record_cli), fixture, frozen, worker, output,
+                                       database, state, retained_ledger, env)
+        assert snapshot() == initial
+        ledger.verify_tree(fixture, inventory)
 finally:
     shutil.rmtree(dependencies)
     database.unlink(missing_ok=True)
@@ -287,4 +328,5 @@ finally:
 assert snapshot() == initial
 assert not git('status', '--porcelain=v1', '-z', '--untracked-files=all')
 (output / 'receipt.json').write_text(json.dumps({'ledgerSha256': pin, 'workerSha256': worker_sha,
-                                                'bunReadPaths': read_count, 'bunResolverProbes': probe_count, 'installedClaimProofCompared': installed_claims, 'publication': False}))
+                                                'bunReadPaths': read_count, 'bunResolverProbes': probe_count, 'installedClaimProofCompared': installed_claims,
+                                                'publication': bool(installed_record_cli)}))

@@ -206,6 +206,14 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
         return Some(exact_v8::run_closed_direct_types(&parsed));
     }
     #[cfg(all(
+        target_os = "macos",
+        target_arch = "aarch64",
+        feature = "typescript-v8-darwin-closed-claimless-record-preview"
+    ))]
+    if parsed.flag_bool(exact_v8::INSTALLED_ZOD_FLAG) {
+        return Some(exact_v8::run_installed_zod(&parsed));
+    }
+    #[cfg(all(
         feature = "typescript-v8-dependency-free-record-preview",
         target_os = "linux",
         target_arch = "aarch64"
@@ -1274,6 +1282,12 @@ pub(super) fn verify_migration_profile(
 enum ClaimsAdmission {
     Legacy,
     #[cfg(all(
+        target_os = "macos",
+        target_arch = "aarch64",
+        feature = "typescript-v8-darwin-closed-claimless-record-preview"
+    ))]
+    InstalledZodV8,
+    #[cfg(all(
         feature = "typescript-v8-dependency-free-record-preview",
         target_os = "linux",
         target_arch = "aarch64"
@@ -1325,6 +1339,12 @@ pub(super) fn prepare<'a>(
                 || (!claimless && matches!(verdict, Some("direct-types" | ROOT_ADR_CLAIMS)))
         }
         ClaimsAdmission::Legacy => claimless,
+        #[cfg(all(
+            target_os = "macos",
+            target_arch = "aarch64",
+            feature = "typescript-v8-darwin-closed-claimless-record-preview"
+        ))]
+        ClaimsAdmission::InstalledZodV8 => !claimless && verdict == Some("refused"),
         #[cfg(all(
             feature = "typescript-v8-dependency-free-record-preview",
             target_os = "linux",
