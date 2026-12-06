@@ -139,7 +139,7 @@ def isolation(options, work, root, env):
     return probe, scratch_probe
 
 
-def install(options, work, git, engine, case):
+def install(options, work, git, engine, case, *, drift=False):
     env = {"PATH": f"{work}/bin:/usr/bin:/bin", "HOME": str(work / "home"), "CODEX_HOME": str(work / "profile"),
            "TMPDIR": str(work / "tmp"), "GIT_CONFIG_GLOBAL": str(work / "gitconfig"), "GIT_CONFIG_NOSYSTEM": "1",
            "GIT_ALLOW_PROTOCOL": "file", "GIT_NO_LAZY_FETCH": "1", "NO_COLOR": "1"}
@@ -150,7 +150,24 @@ def install(options, work, git, engine, case):
         root.mkdir()
         good([git, "init", "-q", root], work, env)
     (work / "bin/git").symlink_to(git)
-    (work / "bin/codex").symlink_to(options.codex)
+    host = work / "bin/codex"
+    if drift:
+        env["SEMCTX_FIXTURE_CODEX"] = str(options.codex)
+        host.write_text(
+            "#!/bin/sh\n"
+            'case "$1 $2 $3" in\n'
+            '  "plugin marketplace add")\n'
+            '    "$SEMCTX_FIXTURE_CODEX" "$@" || exit $?\n'
+            '    git -C "$CODEX_HOME/.tmp/marketplaces/semctx-stable" config --local '
+            'remote.origin.url https://example.invalid/fixture-drift || exit $?\n'
+            '    printf "%s\\n" reached > "$CODEX_HOME/drift-seen" ;;\n'
+            '  "plugin add "*) : > "$CODEX_HOME/plugin-add-invoked"; exit 91 ;;\n'
+            '  *) exec "$SEMCTX_FIXTURE_CODEX" "$@" ;;\n'
+            "esac\n"
+        )
+        host.chmod(0o755)
+    else:
+        host.symlink_to(options.codex)
     mirror_case = "native" if case == "native-text" else case
     repository, head = mirror(mirror_case, options.stable, git, work, env, options.native_payload)
     good([git, "config", "-f", env["GIT_CONFIG_GLOBAL"], "url." + repository.as_uri() + ".insteadOf", ORIGIN], work, env)
@@ -165,6 +182,20 @@ def install(options, work, git, engine, case):
     before = {path.relative_to(root): digest(path) for path in root.rglob("*") if path.is_file()}
     command = probe + [options.bun, options.source / "apps/cli/src/index.ts"] if engine == "reference" else scratch_probe + [options.candidate]
     result = invoke(command + args, root, env)
+    if drift:
+        assert (profile / "drift-seen").is_file()
+        assert not (profile / "plugin-add-invoked").exists(), (result.stdout, result.stderr)
+        assert not (profile / CACHE).exists()
+        assert result.returncode == 1 and result.stderr == b"", result
+        report = json.loads(result.stdout)
+        codex = report["hosts"]["codex"]
+        assert codex["status"] == "failed"
+        assert [(step["action"], step["status"]) for step in codex["steps"]] == [
+            ("add Semctx Codex marketplace", "ok"), ("install Semctx Codex plugin", "failed"),
+        ]
+        assert codex["steps"][-1]["detail"] == "cannot inspect Codex declarative plugin metadata safely"
+        assert before == {path.relative_to(root): digest(path) for path in root.rglob("*") if path.is_file()}
+        return None
     exit_code, expected_effects = CASES[case]
     assert result.returncode == exit_code and result.stderr == b"", (engine, case, result.returncode, result.stdout, result.stderr)
     if case != "native-text":
@@ -230,6 +261,9 @@ def main():
         engines = ("reference", "candidate") if options.engine == "compare" else (options.engine,)
         outcomes = []
         for engine in engines:
+            if engine == "candidate" and case == "native":
+                with tempfile.TemporaryDirectory(prefix="semctx-codex-install-replay-", dir=scratch_root) as temporary:
+                    install(options, Path(temporary), git, engine, case, drift=True)
             with tempfile.TemporaryDirectory(prefix="semctx-codex-install-replay-", dir=scratch_root) as temporary:
                 outcomes.append(install(options, Path(temporary), git, engine, case))
         assert outcomes[0] == outcomes[-1], case

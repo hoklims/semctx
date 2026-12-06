@@ -40,6 +40,7 @@ impl Install<'_> {
     pub(super) fn run(
         self,
         mut inspect: impl FnMut() -> FirstInventory,
+        check_marketplace: impl Fn(&str, &str) -> bool,
         check_install: impl FnOnce(&str, &str, &str) -> Option<String>,
         redact: impl Fn(&str) -> String,
     ) -> Option<Value> {
@@ -68,10 +69,14 @@ impl Install<'_> {
             ("add Semctx Codex marketplace", ADD_MARKETPLACE),
             ("install Semctx Codex plugin", ADD_PLUGIN),
         ] {
-            let response = self.invoke(command, started);
-            let failure = match response {
-                Ok(output) if output.status.success() => None,
-                other => Some(redact(&command_error(other))),
+            let failure = if command == ADD_PLUGIN && !check_marketplace(MARKETPLACE_URL, "stable")
+            {
+                Some(INVENTORY_ERROR.to_owned())
+            } else {
+                match self.invoke(command, started) {
+                    Ok(output) if output.status.success() => None,
+                    other => Some(redact(&command_error(other))),
+                }
             };
             let mut receipt = step(
                 action,
@@ -79,7 +84,7 @@ impl Install<'_> {
                 if failure.is_some() { "failed" } else { "ok" },
             );
             if let Some(detail) = failure {
-                let error = if command == ADD_PLUGIN {
+                let error = if command == ADD_PLUGIN && detail != INVENTORY_ERROR {
                     format!("{detail}; the failure is not an active-cache lock")
                 } else {
                     detail

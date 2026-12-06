@@ -76,8 +76,14 @@ pub(super) fn run(
     {
         return None;
     }
-    let same_host = || {
-        discover_codex(paths).as_ref() == Some(&input)
+    let directories = [root, home.as_path(), profile.as_path(), temporary.as_path()];
+    let identities = directories.map(directory_identity);
+    if identities.iter().any(Option::is_none) {
+        return None;
+    }
+    let same_inputs = || {
+        directories.map(directory_identity) == identities
+            && discover_codex(paths).as_ref() == Some(&input)
             && fs::canonicalize(&input).ok().as_ref() == Some(&executable)
             && host_identity(&executable) == Some(identity)
     };
@@ -91,14 +97,19 @@ pub(super) fn run(
     }
     .run(
         || {
-            if same_host() {
+            if same_inputs() {
                 observation.borrow_mut().inventory()
             } else {
                 FirstInventory::Unreadable
             }
         },
+        |source, reference| {
+            same_inputs()
+                && observation.borrow().added_marketplace(source, reference)
+                && same_inputs()
+        },
         |source, reference, version| {
-            if same_host() {
+            if same_inputs() {
                 observation.borrow().after(source, reference, version)
             } else {
                 Some(
@@ -125,6 +136,14 @@ fn discover_codex(paths: &[PathBuf]) -> Option<PathBuf> {
             fs::metadata(candidate).is_ok_and(|entry| entry.is_file())
                 && access(candidate, Access::EXEC_OK).is_ok()
         })
+}
+
+fn directory_identity(path: &Path) -> Option<(u64, u64)> {
+    if !ordinary_directory(path) {
+        return None;
+    }
+    let metadata = fs::symlink_metadata(path).ok()?;
+    metadata.is_dir().then(|| (metadata.dev(), metadata.ino()))
 }
 
 fn host_identity(path: &Path) -> Option<(u64, u64, u64, i64, i64)> {

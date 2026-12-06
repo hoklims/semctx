@@ -161,6 +161,33 @@ impl<'a> Observation<'a> {
         Some((Inventory::LocalConflict, evidence, boundary))
     }
 
+    pub(super) fn added_marketplace(&self, source: &str, reference: &str) -> bool {
+        let inspect = || {
+            let boundary = self.boundaries()?;
+            if self.boundary.as_ref()? != &boundary {
+                return None;
+            }
+            let mut evidence = Evidence::default();
+            let config_path = self.profile.join("config.toml");
+            let before = present(&config_path, FILE, &mut evidence).ok()??;
+            let config = parse_config(&before)?;
+            marketplace_only(&config)?;
+            self.marketplace_checkout(&config, source, reference, &mut evidence, Catalogue::Added)?;
+            let after = present(&config_path, FILE, &mut evidence).ok()??;
+            if before != after {
+                return None;
+            }
+            if open_entry(&self.profile.join("plugins"), DIRECTORY, &mut evidence)
+                .ok()?
+                .is_some()
+            {
+                return None;
+            }
+            Some(evidence)
+        };
+        inspect().is_some_and(|before| inspect().as_ref() == Some(&before))
+    }
+
     fn installed(&self, source: &str, reference: &str, version: &str) -> Option<Evidence> {
         let boundary = self.boundaries()?;
         if self.boundary.as_ref()? != &boundary {
@@ -180,43 +207,13 @@ impl<'a> Observation<'a> {
         {
             return None;
         }
-        let entry = semctx_marketplace(&config)?;
-        if entry.get("source_type")?.as_str()? != "git"
-            || entry.get("source")?.as_str()? != source
-            || entry.get("ref")?.as_str()? != reference
-            || entry
-                .get("sparse_paths")
-                .is_some_and(|paths| paths.as_array().is_none_or(|paths| !paths.is_empty()))
-        {
-            return None;
-        }
-        let checkout = self.profile.join(".tmp/marketplaces").join(MARKETPLACE);
-        validate_manifest(&checkout, &mut evidence)?;
-        absent(
-            &checkout.join(".codex-marketplace-install.json"),
+        self.marketplace_checkout(
+            &config,
+            source,
+            reference,
             &mut evidence,
+            Catalogue::Installed,
         )?;
-        let gitdir = checkout.join(".git");
-        let checkout_head = present(&gitdir.join("HEAD"), FILE, &mut evidence).ok()??;
-        if checkout_head != format!("ref: refs/heads/{reference}\n").as_bytes() {
-            return None;
-        }
-        let git_config = gitdir.join("config");
-        let config_before = present(&git_config, FILE, &mut evidence).ok()??;
-        let origin = git_output(
-            &checkout,
-            &["config", "--local", "--get", "remote.origin.url"],
-            4096,
-        )
-        .ok()?;
-        let config_after = present(&git_config, FILE, &mut evidence).ok()??;
-        if !origin.status.success()
-            || !origin.stderr.is_empty()
-            || origin.stdout != format!("{source}\n").as_bytes()
-            || config_before != config_after
-        {
-            return None;
-        }
         let cache = self
             .profile
             .join("plugins/cache")
@@ -241,6 +238,51 @@ impl<'a> Observation<'a> {
         let bytes = present(&plugin, FILE, &mut evidence).ok()??;
         let plugin = read_object(&bytes)?;
         (plugin["name"] == PLUGIN && plugin["version"] == version).then_some(evidence)
+    }
+
+    fn marketplace_checkout(
+        &self,
+        config: &toml::Table,
+        source: &str,
+        reference: &str,
+        evidence: &mut Evidence,
+        catalogue: Catalogue,
+    ) -> Option<()> {
+        let entry = semctx_marketplace(config)?;
+        if entry.get("source_type")?.as_str()? != "git"
+            || entry.get("source")?.as_str()? != source
+            || entry.get("ref")?.as_str()? != reference
+            || entry
+                .get("sparse_paths")
+                .is_some_and(|paths| paths.as_array().is_none_or(|paths| !paths.is_empty()))
+        {
+            return None;
+        }
+        let checkout = self.profile.join(".tmp/marketplaces").join(MARKETPLACE);
+        let gitdir = checkout.join(".git");
+        let git_config = gitdir.join("config");
+        let config_before = present(&git_config, FILE, evidence).ok()??;
+        let origin = git_output(
+            &checkout,
+            &["config", "--local", "--get", "remote.origin.url"],
+            4096,
+        )
+        .ok()?;
+        let config_after = present(&git_config, FILE, evidence).ok()??;
+        if !origin.status.success()
+            || !origin.stderr.is_empty()
+            || origin.stdout != format!("{source}\n").as_bytes()
+            || config_before != config_after
+        {
+            return None;
+        }
+        let checkout_head = present(&gitdir.join("HEAD"), FILE, evidence).ok()??;
+        if checkout_head != format!("ref: refs/heads/{reference}\n").as_bytes() {
+            return None;
+        }
+        absent(&checkout.join(".codex-marketplace-install.json"), evidence)?;
+        validate_manifest_entries(&checkout, evidence, catalogue)?;
+        Some(())
     }
 }
 
@@ -286,7 +328,20 @@ fn parse_config(bytes: &[u8]) -> Option<toml::Table> {
     std::str::from_utf8(bytes).ok()?.parse().ok()
 }
 
+enum Catalogue {
+    Added,
+    Installed,
+}
+
 fn validate_manifest(root: &Path, evidence: &mut Evidence) -> Option<()> {
+    validate_manifest_entries(root, evidence, Catalogue::Installed)
+}
+
+fn validate_manifest_entries(
+    root: &Path,
+    evidence: &mut Evidence,
+    catalogue: Catalogue,
+) -> Option<()> {
     let bytes = present(
         &root.join(".agents/plugins/marketplace.json"),
         FILE,
@@ -297,7 +352,11 @@ fn validate_manifest(root: &Path, evidence: &mut Evidence) -> Option<()> {
     if manifest["name"] != MARKETPLACE {
         return None;
     }
-    let [plugin] = manifest["plugins"].as_array()?.as_slice() else {
+    let plugins = manifest["plugins"].as_array()?;
+    if matches!(catalogue, Catalogue::Added) && plugins.is_empty() {
+        return Some(());
+    }
+    let [plugin] = plugins.as_slice() else {
         return None;
     };
     if plugin["name"] != PLUGIN
