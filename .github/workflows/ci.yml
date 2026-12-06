@@ -2447,6 +2447,36 @@ jobs:
           bun scripts/check-installed-embedded-native-cli-preview.ts --product-rehearsal \
             "$archive" "$(git rev-parse --verify HEAD)" "$PRODUCT_SHA256" "$SELECTOR_PLATFORM" "$@" | tee "$evidence/installed.json"
           cp "$archive/product-receipt.json" "$evidence/product-receipt.json"
+      - name: Replay Claude guard recovery using the installed product archive
+        if: steps.installed_product.outcome == 'success' && matrix.platform == 'darwin-arm64'
+        timeout-minutes: 5
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+          PRODUCT_ARCHIVE_SHA256: ${{ needs.native-product-preview-monotar.outputs.sha256 }}
+          PRODUCT_RECEIPT_SHA256: ${{ needs.native-product-preview-monotar.outputs.receipt_sha256 }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse --verify HEAD)" = "$EXPECTED_HEAD"
+          archive="$RUNNER_TEMP/semctx-product-monotar"
+          packages=("$archive"/semctx-*.tgz)
+          [[ ${#packages[@]} == 1 && -f "${packages[0]}" ]]
+          scratch=$(mktemp -d /private/tmp/semctx-claude-product-cache.XXXXXX)
+          trap 'rm -r -- "$scratch"' EXIT
+          mkdir "$scratch/native" "$scratch/reference"
+          cp "$(command -v node)" "$scratch/native/node"
+          cp "$(command -v bun)" "$scratch/reference/bun"
+          git show "$EXPECTED_HEAD:plugins/claude-code/hooks/semctx-guard.mjs" > "$scratch/reference/semctx-guard.mjs"
+          python -I scripts/assemble-native-plugin-marketplace.py --host claude --claude-cli-recovery-fixture \
+            --checkout "$GITHUB_WORKSPACE" --package "${packages[0]}" --receipt "$archive/product-receipt.json" \
+            --head "$EXPECTED_HEAD" --product-receipt-sha256 "$PRODUCT_RECEIPT_SHA256" \
+            --archive-sha256 "$PRODUCT_ARCHIVE_SHA256" --output "$scratch/cache candidate"
+          python -I packages/mcp-server/test/claude-private-cache-cli-recovery-witness.py \
+            --scratch "$scratch" --marketplace "$scratch/cache candidate/marketplace" \
+            --node "$scratch/native/node" --git "$(command -v git)" --reference-bun "$scratch/reference/bun" \
+            --reference-guard "$scratch/reference/semctx-guard.mjs" --archive-receipt "$archive/product-receipt.json" \
+            --product-archive "${packages[0]}" --product-archive-sha256 "$PRODUCT_ARCHIVE_SHA256" \
+            --product-receipt-sha256 "$PRODUCT_RECEIPT_SHA256" --source-head "$EXPECTED_HEAD" \
+            --out "$RUNNER_TEMP/semctx-native-product-replay/claude-cache-recovery.json"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: ${{ !cancelled() && steps.installed_product.outcome == 'success' }}
         with:

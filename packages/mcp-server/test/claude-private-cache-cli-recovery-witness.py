@@ -4,6 +4,7 @@ import hashlib
 import json
 from pathlib import Path
 import platform
+import re
 import shlex
 import shutil
 import subprocess
@@ -13,6 +14,28 @@ import sys
 def digest(path):
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def read_receipt(args):
+    if args.product_archive is None:
+        receipt = json.loads(args.archive_receipt.read_text(encoding="utf-8"))
+        return receipt, {"lockSha256": receipt["selectorLockSha256"]}
+    for path in (args.product_archive, args.archive_receipt):
+        if not path.is_file() or path.is_symlink():
+            raise ValueError(f"expected regular product input: {path}")
+    if not all(re.fullmatch(r"[a-f0-9]{64}", digest_value)
+               for digest_value in (args.product_receipt_sha256, args.product_archive_sha256)):
+        raise ValueError("invalid product input digest")
+    with args.archive_receipt.open("rb") as stream:
+        raw = stream.read(64 * 1024 + 1)
+    if len(raw) > 64 * 1024 or hashlib.sha256(raw).hexdigest() != args.product_receipt_sha256:
+        raise ValueError("product receipt size or digest mismatch")
+    receipt = json.loads(raw)
+    if (receipt["archiveSha256"], receipt["payloadHead"]) != (args.product_archive_sha256, args.source_head):
+        raise ValueError("product receipt archive or head mismatch")
+    if digest(args.product_archive) != args.product_archive_sha256:
+        raise ValueError("product archive digest mismatch")
+    return receipt, {"productReceiptSha256": args.product_receipt_sha256}
 
 
 def observe(args):
@@ -25,7 +48,7 @@ def observe(args):
     assert scratch.is_relative_to(Path("/private/tmp")) and all(
         path.is_relative_to(scratch) for path in (market, node, bun)
     )
-    receipt = json.loads(args.archive_receipt.read_text(encoding="utf-8"))
+    receipt, input_identity = read_receipt(args)
     plugin = market / "plugins/claude-code"
     target = plugin / "dist/native/darwin-arm64/semctx"
     payload, = [item for item in receipt["payloads"] if item["host"] == "darwin-arm64"]
@@ -137,7 +160,7 @@ def observe(args):
     assert snapshot() == stale_before
     return {"scope": "private-cache-layout-guard-and-cli", "platform": "darwin-arm64",
             "gitVersion": git_version, "gitSha256": digest(git),
-            "sourceHead": receipt["payloadHead"], "lockSha256": receipt["selectorLockSha256"],
+            "sourceHead": receipt["payloadHead"], **input_identity,
             "archiveSha256": receipt["archiveSha256"], "payloadSha256": payload["sha256"],
             "guardStatesEqualBun": ["missing", "current", "stale"], "cliVersionAndStatusEqualBun": True,
             "unsupportedCliExit": 2, "missingBinaryRefuses": True, "recoveryCommand": command,
@@ -150,7 +173,13 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     for name in ("scratch", "marketplace", "node", "git", "reference-bun", "reference-guard", "archive-receipt", "out"):
         parser.add_argument("--" + name, type=Path, required=True)
+    parser.add_argument("--product-archive", type=Path)
+    for name in ("product-archive-sha256", "product-receipt-sha256", "source-head"):
+        parser.add_argument("--" + name)
     arguments = parser.parse_args()
+    product = (arguments.product_archive, arguments.product_archive_sha256, arguments.product_receipt_sha256, arguments.source_head)
+    if any(value is not None for value in product) and not all(product):
+        parser.error("provide the product archive, both digests and source head together")
     evidence = observe(arguments)
     with arguments.out.open("x", encoding="utf-8") as output:
         json.dump(evidence, output, indent=2)
