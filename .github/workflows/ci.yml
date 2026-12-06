@@ -3379,10 +3379,10 @@ jobs:
           retention-days: 7
 
   native-selector-real-codex-windows-x64:
-    needs: [native-selector-lock, native-embedded-preview-archive]
+    needs: [native-selector-lock, native-embedded-preview-archive, native-product-preview-monotar]
     if: ${{ !cancelled() && needs.native-selector-lock.result == 'success' }}
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: ${{ needs.native-product-preview-monotar.result == 'success' && 25 || 20 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -3457,7 +3457,7 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw 'Codex archive extraction failed' }
             $catalogue = Join-Path $scratch 'catalogue'
             $receipt = Join-Path $archive 'receipt.json'
-            $candidateDir = (New-Item -ItemType Directory -Path (Join-Path $scratch 'node-v22.23.5')).FullName
+            $candidateDir = (New-Item -ItemType Directory -Path (Join-Path $inputs 'node-v22.23.5')).FullName
             $candidate = Join-Path $candidateDir 'node.exe'
             Invoke-WebRequest -Uri 'https://nodejs.org/dist/v22.23.5/win-x64/node.exe' -TimeoutSec 120 -OutFile $candidate
             if ((Get-FileHash -LiteralPath $candidate -Algorithm SHA256).Hash.ToLowerInvariant() -cne '247e9693d316da9857e44990e5e11709f596f18112251b8026ec6eed80bdf38a') {
@@ -3484,6 +3484,64 @@ jobs:
           name: native-selector-real-codex-windows-x64-${{ github.run_attempt }}
           path: ${{ runner.temp }}/semctx-codex-receipts/
           if-no-files-found: error
+          retention-days: 7
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        if: success() && needs.native-embedded-preview-archive.result == 'success' && needs.native-product-preview-monotar.result == 'success'
+        with:
+          name: native-product-monotar-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/semctx-product-monotar/
+      - name: Replay the exact product archive through stock Codex on Windows
+        if: success() && needs.native-embedded-preview-archive.result == 'success' && needs.native-product-preview-monotar.result == 'success'
+        timeout-minutes: 5
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+          PRODUCT_ARCHIVE_SHA256: ${{ needs.native-product-preview-monotar.outputs.sha256 }}
+          PRODUCT_RECEIPT_SHA256: ${{ needs.native-product-preview-monotar.outputs.receipt_sha256 }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $head = (& git rev-parse --verify HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $head -cne $env:EXPECTED_HEAD) { throw 'Checkout head mismatch' }
+          $inputs = Join-Path $env:RUNNER_TEMP 'semctx-codex-input'
+          $archive = Join-Path $env:RUNNER_TEMP 'semctx-product-monotar'
+          $packages = @(Get-ChildItem -LiteralPath $archive -Filter 'semctx-*.tgz' -File)
+          if ($packages.Count -ne 1) { throw 'Expected one product archive' }
+          $receipt = Join-Path $archive 'product-receipt.json'
+          $node = (Get-Command node.exe -CommandType Application | Select-Object -First 1).Path
+          $git = (Get-Command git.exe -CommandType Application | Select-Object -First 1).Path
+          $python = (Get-Command python.exe -CommandType Application | Select-Object -First 1).Path
+          $candidate = Join-Path $inputs 'node-v22.23.5/node.exe'
+          $scratch = (New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP "scx-prod-$([Guid]::NewGuid().ToString('N').Substring(0,8))")).FullName
+          $proof = Join-Path $scratch 'proof'
+          $results = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP 'semctx-codex-product-receipts')
+          try {
+            $member = 'package/vendor/x86_64-pc-windows-msvc/bin/codex.exe'
+            $codexArchive = Join-Path $inputs 'openai-codex-0.147.0-win32-x64.tgz'
+            & (Join-Path $env:SystemRoot 'System32/tar.exe') -xzf $codexArchive -C $scratch $member
+            if ($LASTEXITCODE -ne 0) { throw 'Codex archive extraction failed' }
+            $catalogue = Join-Path $scratch 'catalogue'
+            & $python -I scripts/assemble-native-plugin-marketplace.py --host codex --checkout $env:GITHUB_WORKSPACE --package ($packages[0].FullName) --receipt $receipt --head $head --archive-sha256 $env:PRODUCT_ARCHIVE_SHA256 --product-receipt-sha256 $env:PRODUCT_RECEIPT_SHA256 --output $catalogue
+            if ($LASTEXITCODE -ne 0) { throw 'Private Windows product catalogue assembly failed' }
+            & $python -E -s -B packages/mcp-server/test/codex-stock-native-windows-witness.py --codex (Join-Path $scratch $member) --node $node --git $git --marketplace (Join-Path $catalogue 'marketplace') --archive-receipt $receipt --out $proof --diagnostic-node $candidate --prove-new-node-stock --product-archive-sha256 $env:PRODUCT_ARCHIVE_SHA256 --product-receipt-sha256 $env:PRODUCT_RECEIPT_SHA256 --source-head $head
+            if ($LASTEXITCODE -ne 0) { throw 'Private Windows product catalogue witness failed' }
+            Copy-Item -LiteralPath (Join-Path $proof 'receipt.json') -Destination $results.FullName
+          }
+          finally {
+            try {
+              $diagnostic = Join-Path $proof 'node-stat-pair.json'
+              if (Test-Path -LiteralPath $diagnostic -PathType Leaf) {
+                Copy-Item -LiteralPath $diagnostic -Destination $results.FullName
+              }
+            }
+            finally { Remove-Item -LiteralPath $scratch -Recurse -Force }
+          }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: ${{ !cancelled() && needs.native-product-preview-monotar.result == 'success' }}
+        with:
+          name: native-selector-real-codex-windows-x64-product-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/semctx-codex-product-receipts/
+          if-no-files-found: warn
           retention-days: 7
 
   native-selector-real-claude-windows-x64:

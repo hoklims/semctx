@@ -4,10 +4,12 @@ import ctypes
 from ctypes import wintypes
 from datetime import datetime, timezone
 from importlib import import_module
+import hashlib
 import json
 import os
 from pathlib import Path
 import platform
+import re
 import shutil
 import socket
 import subprocess
@@ -129,19 +131,38 @@ def windows_process_observer(handles):
     return process_table, identify, attest_exited
 
 
+def archive_identity(args):
+    if args.product_receipt_sha256:
+        assert args.archive_receipt.is_file() and not args.archive_receipt.is_symlink()
+    with args.archive_receipt.open("rb") as stream:
+        raw = stream.read(64 * 1024 + 1)
+    assert len(raw) <= 64 * 1024
+    if args.product_receipt_sha256:
+        assert hashlib.sha256(raw).hexdigest() == args.product_receipt_sha256
+    receipt = json.loads(raw)
+    identity = {"sourceHead": receipt["payloadHead"], "archiveSha256": receipt["archiveSha256"]}
+    if args.product_receipt_sha256:
+        assert identity == {"sourceHead": args.source_head, "archiveSha256": args.product_archive_sha256}
+        identity["productReceiptSha256"] = args.product_receipt_sha256
+    else:
+        identity["lockSha256"] = receipt["selectorLockSha256"]
+    return receipt, identity
+
+
 def observe(args, closed_proxy):
     assert __debug__ and platform.system() == "Windows" and platform.machine().lower() in {"amd64", "x86_64"}
     system = Path(os.environ["SystemRoot"]).resolve(strict=True)
     market = args.marketplace.resolve(strict=True)
     host, node, git = (path.resolve(strict=True) for path in (args.codex, args.node, args.git))
     assert witness.digest(host) == CODEX_SHA256 and node.name.lower() == "node.exe"
+    receipt, identity = archive_identity(args)
+    expected_tools = 39 if args.product_receipt_sha256 else 26
     work = args.out.resolve()
     work.mkdir()
     home, temporary, project, other = (work / name for name in ("home", "tmp", "project with spaces", "other project"))
     for directory in (home, temporary, project, other):
         directory.mkdir()
     plugin = market / "plugins/semctx-control"
-    receipt = json.loads(args.archive_receipt.read_text(encoding="utf-8"))
     environment = {
         "PATH": os.pathsep.join(map(str, (node.parent, git.parent))), "PATHEXT": ".EXE", "HOME": str(home),
         "CODEX_HOME": str(home), "USERPROFILE": str(home), "APPDATA": str(home / "appdata"),
@@ -187,10 +208,16 @@ def observe(args, closed_proxy):
     assert witness.windows_marketplace_origin_problem(entry["marketplaceSource"]["source"], market) is None
     ids = {row["path"]: row["sha256"] for row in receipt["payloads"]}
     assert len(ids) == 5
-    for name in (*ids, ".mcp.json", "dist/launch.mjs", "dist/semctx-native-mcp.mjs", "dist/native-payloads.json", "hooks/hooks.json"):
+    notices = {}
+    if args.product_receipt_sha256:
+        notices = {row["noticePath"]: row["noticeSha256"] for row in receipt["productInputs"]}
+        assert len(notices) == 5
+        notices.update({Path(name).with_name("LICENSE").as_posix(): receipt["licenseSha256"] for name in ids})
+    measurements = ids | notices
+    for name in (*measurements, ".mcp.json", "dist/launch.mjs", "dist/semctx-native-mcp.mjs", "dist/native-payloads.json", "hooks/hooks.json"):
         original, cached = plugin / name, cache / name
         assert not original.samefile(cached)
-        assert witness.digest(cached) == witness.digest(original) == ids.get(name, witness.digest(original))
+        assert witness.digest(cached) == witness.digest(original) == measurements.get(name, witness.digest(original))
     server, = json.loads(run(host, "mcp", "list", "--json"))
     transport = server["transport"]
     assert server["name"] == "semctx" and server["enabled"] and Path(transport["cwd"]).samefile(cache)
@@ -239,7 +266,7 @@ def observe(args, closed_proxy):
 
     def require_inventory(results):
         server, = results[2]["data"]
-        assert server["name"] == "semctx" and len(server["tools"]) == 26 and server["serverInfo"], (
+        assert server["name"] == "semctx" and len(server["tools"]) == expected_tools and server["serverInfo"], (
             "stock Codex catalogue MCP did not initialize", results[2],
         )
         return {"id": 3, "method": "thread/start", "params": {"cwd": str(project), "ephemeral": True}}
@@ -265,7 +292,7 @@ def observe(args, closed_proxy):
         )
         response, inventory = [json.loads(line) for line in run_result.stdout.splitlines()]
         assert response["id"] == 1 and response["result"]["serverInfo"]["name"] == "semctx", response
-        assert inventory["id"] == 2 and len(inventory["result"]["tools"]) == 26, inventory
+        assert inventory["id"] == 2 and len(inventory["result"]["tools"]) == expected_tools, inventory
         print("Exact cached Node launcher direct stdio initialization and EOF exit succeeded", file=sys.stderr)
 
     def compare_node_versions(candidate):
@@ -358,7 +385,9 @@ try {
                 status_request(4, project), status_request(5, other),
             ], observe_process=lambda pid: observe_tree(pid, handles))
         server, = active[2]["data"]
-        assert server["name"] == "semctx" and len(server["tools"]) == 26 and processes
+        assert server["name"] == "semctx" and len(server["tools"]) == expected_tools and processes
+        if args.product_receipt_sha256:
+            assert "semctx_control_target_propose" in server["tools"]
         assert not active[4].get("isError") and active[4]["structuredContent"]["verdict"] == "UNSEALED", active[4]
         assert active[5]["isError"] and "REPOSITORY_ROOT_MISMATCH" in json.dumps(active[5]), active[5]
         with absent(selected):
@@ -369,11 +398,11 @@ try {
     assert "\n[mcp_servers" not in (home / "config.toml").read_text(encoding="utf-8")
     return {"host": "codex-cli 0.147.0", "hostSha256": CODEX_SHA256, "platform": "win32-x64",
             "node": "22.23.5" if args.prove_new_node_stock else "22.12.0", "nodeSha256": witness.digest(stock_node),
-            "oldNodeHandleIdentityRefusal": args.prove_new_node_stock, "sourceHead": receipt["payloadHead"],
-            "lockSha256": receipt["selectorLockSha256"], "archiveSha256": receipt["archiveSha256"],
-            "scope": "private-stock-mcp-manifest-only", "networkIsolation": "network-accessible-runner",
+            "oldNodeHandleIdentityRefusal": args.prove_new_node_stock, **identity,
+            "scope": "private-stock-product-monotar-mcp-manifest-only" if args.product_receipt_sha256 else "private-stock-mcp-manifest-only",
+            **({"payloadSha256": ids[chosen]} if args.product_receipt_sha256 else {}), "networkIsolation": "network-accessible-runner",
             "processes": processes, "appServerCompletedAtEof": True, "descendantsAbsentAfterAppServerExit": True,
-            "directCachedLauncherExitedAtEof": True, "toolCount": 26, "status": "UNSEALED",
+            "directCachedLauncherExitedAtEof": True, "toolCount": expected_tools, "status": "UNSEALED",
             "crossedScope": "REPOSITORY_ROOT_MISMATCH", "missingCacheTools": 0, "fixtureUnchanged": True}
 
 
@@ -383,7 +412,17 @@ if __name__ == "__main__":
         parser.add_argument("--" + name, type=Path, required=True)
     parser.add_argument("--diagnostic-node", type=Path)
     parser.add_argument("--prove-new-node-stock", action="store_true")
+    parser.add_argument("--product-archive-sha256")
+    parser.add_argument("--product-receipt-sha256")
+    parser.add_argument("--source-head")
     args = parser.parse_args()
+    product = (args.product_archive_sha256, args.product_receipt_sha256, args.source_head)
+    if any(value is not None for value in product) and not (
+        all(product) and re.fullmatch(r"[a-f0-9]{64}", args.product_archive_sha256)
+        and re.fullmatch(r"[a-f0-9]{64}", args.product_receipt_sha256)
+        and re.fullmatch(r"[a-f0-9]{40}", args.source_head) and args.prove_new_node_stock
+    ):
+        parser.error("product replay requires both SHA-256 values, source head and the pinned Node comparison")
     if args.prove_new_node_stock and not args.diagnostic_node:
         parser.error("--prove-new-node-stock requires --diagnostic-node")
     with socket.socket() as proxy:
