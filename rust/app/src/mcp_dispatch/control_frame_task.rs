@@ -1,12 +1,12 @@
 use serde_json::Value;
 
-pub(super) enum FrameCommand {
+pub(crate) enum FrameCommand {
     Binding(Value),
     Invalid,
     Unsupported,
 }
 
-pub(super) fn project_command(command: &Value) -> FrameCommand {
+pub(crate) fn project_command(command: &Value) -> FrameCommand {
     let Some(fields) = command.as_object() else {
         return FrameCommand::Invalid;
     };

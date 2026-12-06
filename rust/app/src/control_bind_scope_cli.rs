@@ -12,6 +12,7 @@ use crate::{
         RetainedInput, locate_current_dir, open_nofollow_directory_chain, same_node,
     },
     index_read::{color_enabled, paint},
+    mcp_dispatch::control_frame_task::{FrameCommand, project_command},
     plugin_status::metadata::unique_json_object_keys,
     readiness,
     semantic_slice::verify::reconciliation::bind_scope::{BindingOutcome, report},
@@ -23,7 +24,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
         .map(|arg| arg.to_str())
         .collect::<Option<Vec<_>>>()?;
     let args = parse_args(&utf8);
-    let ["control", "bind-scope", rest @ ..] = args.positionals() else {
+    let ["control", verb @ ("bind-scope" | "frame-task"), rest @ ..] = args.positionals() else {
         return None;
     };
     if std::env::var_os("SEMCTX_DEBUG").is_some_and(|value| value == "1") {
@@ -37,7 +38,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
         .collect::<Vec<_>>();
     if !forbidden.is_empty() {
         return Some(error(&format!(
-            "Error: semctx control bind-scope does not accept caller-selected Git refs: {}",
+            "Error: semctx control {verb} does not accept caller-selected Git refs: {}",
             forbidden.join(", ")
         )));
     }
@@ -49,16 +50,19 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     {
         return None;
     }
-    let [id] = rest else {
-        return Some(error(
-            "Error: usage: semctx control bind-scope <change-id> --task-id <task-id> [--input <bindings.json>]",
-        ));
+    let (label, file_hint) = if *verb == "frame-task" {
+        ("framing input", "framing.json")
+    } else {
+        ("scope binding input", "bindings.json")
     };
-    if id.is_empty() {
-        return Some(error(
-            "Error: usage: semctx control bind-scope <change-id> --task-id <task-id> [--input <bindings.json>]",
-        ));
-    }
+    let id = match rest {
+        [id] if !id.is_empty() => id,
+        _ => {
+            return Some(error(&format!(
+                "Error: usage: semctx control {verb} <change-id> --task-id <task-id> [--input <{file_hint}>]"
+            )));
+        }
+    };
     let Some(task) = args.flag_string("task-id").filter(|task| !task.is_empty()) else {
         return Some(error("Error: --task-id is required"));
     };
@@ -92,7 +96,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     }
     let Some(fields) = value.as_object() else {
         revalidate()?;
-        return Some(error("Error: scope binding input must be a JSON object"));
+        return Some(error(&format!("Error: {label} must be a JSON object")));
     };
     let reserved = ["schemaVersion", "taskFrameId", "changeId"]
         .into_iter()
@@ -105,15 +109,28 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
             reserved.join(", ")
         )));
     }
-    if fields.len() != 1 {
-        return None;
-    }
-    let command = json!({
-        "schemaVersion": 1,
-        "changeId": id,
-        "taskFrameId": task,
-        "explicitDiscoveries": fields.get("explicitDiscoveries")?,
-    });
+    let command = if *verb == "frame-task" {
+        let mut fields = fields.clone();
+        fields.extend([
+            ("schemaVersion".to_owned(), json!(1)),
+            ("changeId".to_owned(), json!(id)),
+            ("taskFrameId".to_owned(), json!(task)),
+        ]);
+        let FrameCommand::Binding(command) = project_command(&Value::Object(fields)) else {
+            return None;
+        };
+        command
+    } else {
+        if fields.len() != 1 {
+            return None;
+        }
+        json!({
+            "schemaVersion": 1,
+            "changeId": id,
+            "taskFrameId": task,
+            "explicitDiscoveries": fields.get("explicitDiscoveries")?,
+        })
+    };
     revalidate()?;
     let outcome = report(&root, &command)?;
     revalidate()?;

@@ -56,12 +56,14 @@ try {
     ".semctx/semantic/changes/change.rust-reconcile.sem"];
   const snapshot = () => paths.map((path) => readFileSync(join(root, path)).toString("base64"));
   const before = snapshot();
-  if (surface === "cli") {
+  if (surface === "cli" || surface === "cli-frame") {
+    const verb = surface === "cli-frame" ? "frame-task" : "bind-scope";
     const path = scenario === "unknown-coordinate" ? "src/missing.sql" : "src/value.sql";
     const relative = ".semctx/bindings.json";
     const input = scenario === "relative-input" ? join(root, relative) : join(scratch, "bindings.json");
     writeFileSync(input, JSON.stringify({
       ...(scenario === "reserved" ? { changeId: "change.injected" } : {}),
+      ...(scenario === "empty-advisory" ? { taskFrameAdvisory: {} } : {}),
       explicitDiscoveries: [{ coordinateId: `repo:mig:${path}`, repositoryPath: path,
         evidenceId: "discovery:rust-value", evidenceProvenance: "test", scope: { kind: "file", path } }],
     }));
@@ -78,7 +80,7 @@ try {
       assert.equal(Bun.which("bun", { PATH: bin }), null);
       env.PATH = bin;
     }
-    const result = Bun.spawnSync([...front, "control", "bind-scope", "change.rust-reconcile",
+    const result = Bun.spawnSync([...front, "control", verb, "change.rust-reconcile",
       "--task-id", "task.rust-reconcile", "--input", scenario === "relative-input" ? relative : input,
       ...(scenario === "git-refs" ? ["--head", "HEAD", "--base", "main"] : [])],
       { cwd: root, env, stdout: "pipe", stderr: "pipe", timeout: 15_000 });

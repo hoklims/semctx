@@ -55,7 +55,7 @@ pub(crate) mod control_authorize_transition;
 pub(crate) mod control_coverage;
 pub(crate) mod control_explain;
 pub(crate) mod control_explorer;
-mod control_frame_task;
+pub(crate) mod control_frame_task;
 pub(crate) mod control_graph;
 #[cfg(any(
     all(unix, feature = "unix-mcp-control-handoff-capture-proof"),

@@ -715,6 +715,13 @@ jobs:
               bun "$witness" legacy "$scenario" cli)
             test "$expected" = "$actual"
           done
+          for scenario in success relative-input empty-advisory unknown-coordinate reserved git-refs; do
+            expected=$(SEMCTX_CONTROL_BIND_SCOPE_FIXTURE="$bind_scope_fixture/repository" bun "$witness" legacy "$scenario" cli-frame)
+            actual=$(SEMCTX_CONTROL_BIND_SCOPE_FIXTURE="$bind_scope_fixture/repository" \
+              SEMCTX_CONTROL_BIND_SCOPE_NATIVE="$GITHUB_WORKSPACE/rust/app/target/debug/semctx" \
+              bun "$witness" legacy "$scenario" cli-frame)
+            test "$expected" = "$actual"
+          done
           rmdir "$bind_scope_fixture"
           bun scripts/check-installed-mcp-parity.ts "$GITHUB_WORKSPACE/rust/app/target/debug/semctx" --resume-v2
       - name: Compare native MCP target proposals and publication cancellation
