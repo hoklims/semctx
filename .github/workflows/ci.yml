@@ -3616,9 +3616,10 @@ jobs:
           retention-days: 7
 
   native-selector-real-claude-windows-x64:
-    needs: native-selector-lock
+    needs: [native-selector-lock, native-product-preview-monotar]
+    if: ${{ !cancelled() && needs.native-selector-lock.result == 'success' }}
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: ${{ needs.native-product-preview-monotar.result == 'success' && 28 || 20 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -3661,6 +3662,42 @@ jobs:
         with:
           name: native-selector-real-claude-windows-x64-${{ github.run_attempt }}
           path: ${{ runner.temp }}/semctx-claude-receipts/
+          if-no-files-found: error
+          retention-days: 7
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        if: success() && needs.native-product-preview-monotar.result == 'success'
+        with:
+          name: native-product-monotar-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/semctx-claude-product-monotar/
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        if: success() && needs.native-product-preview-monotar.result == 'success'
+        with:
+          node-version: "22.23.5"
+          architecture: x64
+          package-manager-cache: false
+      - name: Replay the exact product archive through stock Claude on Windows
+        id: stock-product
+        if: success() && needs.native-product-preview-monotar.result == 'success'
+        timeout-minutes: 8
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+          PRODUCT_ARCHIVE_SHA256: ${{ needs.native-product-preview-monotar.outputs.sha256 }}
+          PRODUCT_RECEIPT_SHA256: ${{ needs.native-product-preview-monotar.outputs.receipt_sha256 }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $archive = Join-Path $env:RUNNER_TEMP 'semctx-claude-product-monotar'
+          $claude = Join-Path $env:RUNNER_TEMP 'semctx-claude-input/claude-code-win32-x64-2.1.229.tgz'
+          $receipt = Join-Path $env:RUNNER_TEMP 'semctx-claude-receipts/claude-product.json'
+          ./scripts/prove-windows-claude-product.ps1 -ProductDirectory $archive -ClaudeArchive $claude `
+            -Checkout $env:GITHUB_WORKSPACE -SourceHead $env:EXPECTED_HEAD -ArchiveSha256 $env:PRODUCT_ARCHIVE_SHA256 `
+            -ReceiptSha256 $env:PRODUCT_RECEIPT_SHA256 -Output $receipt -Mode github-runner
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: ${{ !cancelled() && steps.stock-product.outcome == 'success' }}
+        with:
+          name: native-selector-real-claude-windows-x64-product-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/semctx-claude-receipts/claude-product.json
           if-no-files-found: error
           retention-days: 7
 
