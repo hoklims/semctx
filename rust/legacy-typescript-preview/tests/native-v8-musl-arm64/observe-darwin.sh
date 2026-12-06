@@ -86,11 +86,18 @@ binary="$work/v8-overlay"
 mv "$driver/target/$target/debug/overlay" "$binary"
 cargo clean --manifest-path "$driver/Cargo.toml" --target-dir "$driver/target"
 test "$(lipo "$binary" -archs)" = "$machine"
-if [[ "$machine" == x86_64 ]]; then
-  codesign --force --sign - "$binary"
+unstripped_bytes="$(stat -f %z "$binary")"
+if [[ "$machine" == arm64 ]]; then
+  strip -S -x "$binary"
 fi
+codesign --force --sign - "$binary"
 printf '%s\n' "$target" > "$evidence/target.txt"
 codesign --verify --strict "$binary"
+worker_bytes="$(stat -f %z "$binary")"
+printf 'beforeStripBytes=%s\nworkerBytes=%s\n' "$unstripped_bytes" "$worker_bytes" > "$evidence/worker-bytes.txt"
+if [[ "$machine" == arm64 ]]; then
+  test "$worker_bytes" -le 67108864
+fi
 otool -L "$binary" > "$evidence/loader.txt"
 xcrun vtool -show-build "$binary" > "$evidence/minimum-os.txt"
 shasum -a 256 "$binary" "$work/$archive" "$work/$binding" "$driver/icu78.dat" "$frozen/"* > "$evidence/inputs.sha256"
