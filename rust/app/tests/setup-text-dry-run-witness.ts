@@ -142,6 +142,8 @@ try {
     gitCommand("add", ".gitignore");
     gitCommand("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
       "-c", "commit.gpgsign=false", "commit", "-qm", "setup ignore rules");
+    mkdirSync(join(root, ".git", "info"), { recursive: true });
+    writeFileSync(join(root, ".git", "info", "exclude"), ".semctx/\n");
     const notes = join(workspace, "semantic", "goals.sem");
     writeFileSync(notes, "# Fixture notes to retain\n");
     const recorded = run([process.execPath, cli, "index", "--record", "--json"]);
