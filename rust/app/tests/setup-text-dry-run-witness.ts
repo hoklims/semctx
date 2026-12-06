@@ -138,6 +138,29 @@ try {
     assert.deepEqual(observe(), expected);
     assert.deepEqual(readFileSync(join(root, ".git", "index")), gitIndex);
     assert.deepEqual(readFileSync(join(root, "schema.sql")), trackedSource);
+
+    gitCommand("add", ".gitignore");
+    gitCommand("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
+      "-c", "commit.gpgsign=false", "commit", "-qm", "setup ignore rules");
+    const notes = join(workspace, "semantic", "goals.sem");
+    writeFileSync(notes, "# Fixture notes to retain\n");
+    const recorded = run([process.execPath, cli, "index", "--record", "--json"]);
+    assert.equal(recorded.exit, 0, recorded.stderr.toString());
+    const preserved = () => ({
+      ignore: readFileSync(join(root, ".gitignore")),
+      gitIndex: readFileSync(join(root, ".git", "index")),
+      source: readFileSync(join(root, "schema.sql")),
+      workspace: snapshot(workspace).filter(row => Array.isArray(row) && row[0] !== "semctx.db"),
+    });
+    const retained = preserved();
+    const referenceRerun = run([process.execPath, cli, ...setup], setupCwd);
+    assert.equal(referenceRerun.exit, 0, referenceRerun.stderr.toString());
+    assert.match(referenceRerun.stdout.toString(), /config    existing, kept\n  ok semantic  already present\n  ·· index     analyzing/u);
+    const expectedRerun = observe();
+    assert.deepEqual(preserved(), retained);
+    assert.deepEqual(run([native, ...setup], setupCwd), referenceRerun);
+    assert.deepEqual(observe(), expectedRerun);
+    assert.deepEqual(preserved(), retained);
   }
 } finally {
   rmSync(scratch, { recursive: true, force: true });

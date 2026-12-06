@@ -220,6 +220,15 @@ pub(super) fn reindex_initialized(
     workers: Value,
     allow_publication: impl Fn() -> bool,
 ) -> Option<(Value, i32)> {
+    reindex_initialized_with_progress(root, workers, allow_publication, None)
+}
+
+fn reindex_initialized_with_progress(
+    root: &Path,
+    workers: Value,
+    allow_publication: impl Fn() -> bool,
+    progress: Option<SetupText>,
+) -> Option<(Value, i32)> {
     use crate::index_record::Baseline;
     use semctx_index_write::{capture_index_generation, replace_index_generation};
 
@@ -235,8 +244,12 @@ pub(super) fn reindex_initialized(
     let workspace = InitializedWorkspace::capture(root)?;
     let baseline = Baseline::capture(root)?;
     let selected = selection(&discover(root).ok()?);
-    if selected["selectedByLanguage"]["sql"].as_u64()? == 0
+    let sql = selected["selectedByLanguage"]["sql"].as_u64()?;
+    if sql == 0
         || selected["selectedByLanguage"]["typescript"] != 0
+        || progress.is_some()
+            && (selected["selectedFiles"].as_u64()? != sql
+                || selected["scope"]["counts"]["observed"] != 0)
     {
         return None;
     }
@@ -283,9 +296,24 @@ pub(super) fn reindex_initialized(
     if !inputs_still_match() || !allow_publication() {
         return None;
     }
-    match prior {
-        Some(prior) => replace_index_generation(&database, &prior, &snapshot).ok()?,
-        None => semctx_index_write::write_initial_index(&database, &snapshot).ok()?,
+    if let Some(text) = &progress {
+        text.heading();
+        text.success("config    ", "existing, kept", true);
+        text.success("semantic  ", "already present", true);
+        text.index_start(sql);
+        let _ = std::io::Write::flush(&mut io::stdout());
+    }
+    let publication = match prior {
+        Some(prior) => replace_index_generation(&database, &prior, &snapshot),
+        None => semctx_index_write::write_initial_index(&database, &snapshot),
+    };
+    if let Err(error) = publication {
+        progress.as_ref()?;
+        eprintln!("ERROR [STORE_ERROR] native setup stopped during index: {error}");
+        return Some((Value::Null, 1));
+    }
+    if let Some(text) = &progress {
+        text.index_end(&payload);
     }
 
     let completed = (|| {
@@ -302,6 +330,9 @@ pub(super) fn reindex_initialized(
             health,
         )
     })();
+    if let (Some(text), Some((report, _))) = (&progress, &completed) {
+        text.complete(root, report);
+    }
     Some(completed.unwrap_or_else(|| {
         eprintln!("ERROR [STORE_ERROR] native setup stopped during check: setup could not validate the published index or preserved workspace inputs");
         (json!({"configPresent":true,"indexPresent":true,"phase":"check"}), 1)
@@ -325,7 +356,7 @@ pub(super) fn run_setup_after_confirmation(
     run_fresh_setup(root, workers, allow_publication, None)
 }
 
-pub(super) fn run_fresh_text(root: PathBuf) -> Option<i32> {
+pub(super) fn run_text(root: PathBuf) -> Option<i32> {
     if let Some((report, 1)) = plan_fresh(&root) {
         let message = report["conflict"]["message"].as_str()?;
         if matches!(
@@ -342,7 +373,15 @@ pub(super) fn run_fresh_text(root: PathBuf) -> Option<i32> {
         return None;
     }
     let absolute = std::path::absolute(&root).ok()?;
-    run_fresh_setup(absolute, json!(1), || true, Some(SetupText::new(root))).map(|(_, code)| code)
+    let progress = Some(SetupText::new(root));
+    let report = match fs::symlink_metadata(absolute.join(".semctx/config.json")) {
+        Ok(_) => reindex_initialized_with_progress(&absolute, json!(1), || true, progress),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            run_fresh_setup(absolute, json!(1), || true, progress)
+        }
+        Err(_) => None,
+    };
+    report.map(|(_, code)| code)
 }
 
 fn run_fresh_setup(
@@ -469,6 +508,7 @@ fn run_fresh_setup(
             .complete(payload, health)
             .ok_or("setup could not validate the published index or semantic inputs")?;
         if let Some(text) = &progress {
+            text.index_end(&report.0);
             text.complete(root, &report.0);
         }
         Ok(report)
@@ -559,6 +599,10 @@ impl SetupText {
             ),
             false,
         );
+        self.index_start(selected);
+    }
+
+    fn index_start(&self, selected: u64) {
         println!(
             "  {} index     analyzing {} selected file(s){}…",
             self.paint("··", 2),
@@ -567,7 +611,7 @@ impl SetupText {
         );
     }
 
-    fn complete(&self, root: &Path, report: &Value) {
+    fn index_end(&self, report: &Value) {
         let count = |field: &str| self.paint(&report[field].to_string(), 1);
         self.success(
             "index     ",
@@ -579,6 +623,9 @@ impl SetupText {
             ),
             false,
         );
+    }
+
+    fn complete(&self, root: &Path, report: &Value) {
         self.success("check     ", "model consistent", false);
         let coverage = report["indexHealth"]["coverage"]["status"]
             .as_str()

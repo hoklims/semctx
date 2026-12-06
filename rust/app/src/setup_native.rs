@@ -93,7 +93,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
             return render_text_dry_run(&root);
         }
         #[cfg(all(any(unix, windows), feature = "native-only"))]
-        return write::run_fresh_text(root);
+        return write::run_text(root);
         #[cfg(not(all(any(unix, windows), feature = "native-only")))]
         return None;
     }
