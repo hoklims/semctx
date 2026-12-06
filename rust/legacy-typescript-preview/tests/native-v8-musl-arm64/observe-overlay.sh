@@ -43,10 +43,63 @@ docker run --rm --pull=never --platform linux/arm64 --network=none --read-only -
   --mount "type=bind,src=$work,dst=/work" --workdir /work/driver -e CARGO_HOME=/work/cache \
   -e "RUSTY_V8_ARCHIVE=/work/$archive_name" -e "RUSTY_V8_SRC_BINDING_PATH=/work/$bindings_name" \
   -e 'RUSTFLAGS=-C target-feature=+crt-static' "$builder" sh -ec '
-  compiler_runtime=$(cc -print-libgcc-file-name)
-  cargo rustc --locked --offline --release --target aarch64-unknown-linux-musl --bin overlay -- -C "link-arg=$compiler_runtime"
-  cp target/aarch64-unknown-linux-musl/release/overlay /work/payload/v8-overlay
+  target=aarch64-unknown-linux-musl
+  compiler_runtime=$(realpath "$(cc -print-libgcc-file-name)")
+  rust_libdir=$(rustc --print target-libdir --target "$target")
+  {
+    printf "target=%s\n" "$target"
+    rustc -vV
+    cargo -V
+    cc -dumpfullversion
+    printf "compiler=%s\n" "$(realpath "$(command -v cc)")"
+    printf "configuredLinker=%s\n" "$(cc -print-prog-name=ld)"
+    apk info -v musl musl-dev gcc libgcc
+    printf "rustTargetLibdir=%s\ncompilerRuntime=%s\n" "$rust_libdir" "$compiler_runtime"
+  } > /work/overlay-link-toolchain.txt
+  cargo tree --locked --offline --target "$target" --edges normal --prefix none > /tmp/overlay-cargo-runtime
+  LC_ALL=C sort -u /tmp/overlay-cargo-runtime > /work/overlay-link-cargo-runtime.txt
+  cargo rustc --locked --offline --release --target "$target" --bin overlay -- \
+    -C "link-arg=$compiler_runtime" -C "link-arg=-Wl,-Map=/tmp/overlay-link.map"
+  test -s /tmp/overlay-link.map
+  if LC_ALL=C awk '\''
+    /^Archive member included to satisfy reference by file/ { selected = 1; next }
+    selected && NF && $0 !~ /^[[:space:]]/ {
+      if ($1 ~ /\.(a|rlib)\([^()]+\)$/) {
+        member = $1
+        sub(/\(.*/, "", member)
+        print member
+        seen = 1
+      } else {
+        selected = 0
+      }
+    }
+    END { if (!seen) exit 1 }
+  '\'' /tmp/overlay-link.map > /tmp/overlay-selected-archives; then
+    printf "selectedArchives=gnu-map\n" >> /work/overlay-link-toolchain.txt
+  else
+    : > /tmp/overlay-selected-archives
+    printf "selectedArchives=unrecognized-map\n" >> /work/overlay-link-toolchain.txt
+  fi
+  awk '\''$1 == "LOAD" && $2 ~ /\.(o|a|rlib)$/ { print $2 }'\'' /tmp/overlay-link.map > /tmp/overlay-load-paths
+  for inventory in selected-archives load-paths; do
+    LC_ALL=C sort -u "/tmp/overlay-$inventory" > /tmp/overlay-paths
+    : > "/work/overlay-link-$inventory.sha256"
+    : > "/work/overlay-link-$inventory-unretained.txt"
+    while IFS= read -r path; do
+      if test -f "$path"; then
+        sha256sum "$(realpath "$path")" >> "/work/overlay-link-$inventory.sha256"
+      else
+        printf "%s\n" "$path" >> "/work/overlay-link-$inventory-unretained.txt"
+      fi
+    done < /tmp/overlay-paths
+  done
+  sha256sum "$compiler_runtime" > /work/overlay-link-compiler-runtime.sha256
+  cp "target/$target/release/overlay" /work/payload/v8-overlay
 '
+for name in toolchain.txt cargo-runtime.txt compiler-runtime.sha256 \
+  selected-archives.sha256 selected-archives-unretained.txt load-paths.sha256 load-paths-unretained.txt; do
+  mv -- "$work/overlay-link-$name" "$overlay_evidence/link-$name"
+done
 built="$work/payload/v8-overlay"
 binary_sha="$(sha256sum "$built" | cut -d ' ' -f 1)"
 mkdir -p -- "$work/package-stage/libexec"
