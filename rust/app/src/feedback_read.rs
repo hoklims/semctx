@@ -147,6 +147,11 @@ enum StoreError {
 
 #[cfg(all(unix, feature = "native-only"))]
 mod export;
+#[cfg(any(
+    all(unix, feature = "native-only"),
+    all(windows, feature = "windows-feedback-update-preview")
+))]
+mod feedback_answer;
 #[cfg(all(unix, feature = "native-only"))]
 mod first_record;
 #[cfg(all(windows, feature = "windows-feedback-remove-preview"))]
@@ -180,6 +185,23 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
         && parsed.duplicate_flags().is_empty()
     {
         return windows_remove::run(Path::new(parsed.flag_string("root")?), id);
+    }
+    #[cfg(all(windows, feature = "windows-feedback-update-preview"))]
+    if let ["feedback", "update", id] = parsed.positionals()
+        && parsed
+            .flags()
+            .contains(&("json", semctx_cli_args::FlagValue::Present))
+        && parsed
+            .flags()
+            .iter()
+            .all(|(name, _)| matches!(*name, "json" | "root" | "outcome" | "reason" | "note"))
+        && parsed.duplicate_flags().is_empty()
+    {
+        let root = Path::new(parsed.flag_string("root")?);
+        return match feedback_answer::update_answer(&parsed) {
+            Ok(answer) => windows_remove::run_update(root, id, answer),
+            Err(outcome) => Some(outcome),
+        };
     }
     #[cfg(windows)]
     {
@@ -259,7 +281,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
     let json_output = parsed.flags().iter().any(|(flag, _)| *flag == "json");
     #[cfg(all(unix, feature = "native-only"))]
     let update_answer = if update {
-        match first_record::update_answer(&parsed) {
+        match feedback_answer::update_answer(&parsed) {
             Ok(answer) => Some(answer),
             Err(outcome) => return Some(outcome),
         }

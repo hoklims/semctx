@@ -1681,6 +1681,10 @@ jobs:
           cargo test --locked --manifest-path rust/app/Cargo.toml --features windows-feedback-remove-preview --bin semctx windows_feedback_remove_preserves_replacement_before_publication
           cargo build --locked --manifest-path rust/app/Cargo.toml --features windows-feedback-remove-preview --bin semctx
           bun rust/app/tests/feedback-remove-windows-witness.ts apps/cli/src/index.ts "$(cygpath -am rust/app/target/debug/semctx.exe)"
+          cargo test --locked --manifest-path rust/app/Cargo.toml --features windows-feedback-update-preview --bin semctx windows_feedback_update_
+          cargo build --locked --manifest-path rust/app/Cargo.toml --features windows-feedback-update-preview --bin semctx
+          bun rust/app/tests/feedback-update-windows-witness.ts apps/cli/src/index.ts "$(cygpath -am rust/app/target/debug/semctx.exe)"
+          bun rust/app/tests/feedback-remove-windows-witness.ts apps/cli/src/index.ts "$(cygpath -am rust/app/target/debug/semctx.exe)"
 
       - name: Compare the private Windows support report and its local output
         if: matrix.preview == 'support-report'

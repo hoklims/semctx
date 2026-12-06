@@ -75,6 +75,8 @@ pub(crate) fn create_at(
     platform::create_at(directory, destination, contents)
 }
 
+#[cfg(all(windows, feature = "windows-feedback-update-preview"))]
+pub(crate) use platform::INCUMBENT_LIMIT;
 #[cfg(all(
     windows,
     feature = "windows-feedback-remove-preview",
@@ -1138,7 +1140,7 @@ mod platform {
         feature = "windows-mcp-change-close-proof",
         feature = "windows-feedback-remove-preview"
     ))]
-    const INCUMBENT_LIMIT: u64 = 1024 * 1024;
+    pub(crate) const INCUMBENT_LIMIT: u64 = 1024 * 1024;
     #[cfg(any(
         feature = "windows-mcp-change-update-proof",
         feature = "windows-mcp-change-close-proof",

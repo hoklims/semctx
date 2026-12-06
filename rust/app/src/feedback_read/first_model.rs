@@ -2,7 +2,7 @@ use semctx_canonical::digest_canonical;
 use serde_json::{Value, json, value::RawValue};
 use time::OffsetDateTime;
 
-use super::super::timestamp;
+use super::super::{feedback_answer::Answer, timestamp};
 
 const MAX_REPORT_BYTES: usize = 1024 * 1024;
 const MAX_FINDINGS: usize = 1024;
@@ -40,33 +40,6 @@ pub enum Refusal {
     UnsupportedReport,
     FindingNotFound { index: u64, count: usize },
     UnsupportedRecord,
-}
-
-pub struct Answer<'a> {
-    pub outcome: &'a str,
-    pub reason: Option<&'a str>,
-    pub note: Option<&'a str>,
-}
-
-pub(super) const OUTCOMES: &[&str] = &["useful", "ignored", "unclear", "suspected-error"];
-pub(super) const REASONS: &[&str] = &[
-    "false-positive",
-    "already-known",
-    "not-relevant",
-    "too-noisy",
-    "confirmed-correct",
-    "other",
-];
-pub(super) const NOTE_LIMIT: usize = 500;
-
-impl Answer<'_> {
-    fn is_valid(&self) -> bool {
-        OUTCOMES.contains(&self.outcome)
-            && self.reason.is_none_or(|reason| REASONS.contains(&reason))
-            && self
-                .note
-                .is_none_or(|note| note.encode_utf16().count() <= NOTE_LIMIT)
-    }
 }
 
 pub fn first_record(

@@ -21,13 +21,28 @@ const LOCK_UNAVAILABLE: &str =
 const CONFLICT: &str =
     "[FEEDBACK_CONFLICT] feedback store changed since it was last read; re-read and retry";
 
-pub(super) fn run(root: &Path, id: &str) -> Option<Outcome> {
-    remove(root, id, || Ok(()))
+enum Mutation<'a> {
+    Remove(&'a str),
+    #[cfg(feature = "windows-feedback-update-preview")]
+    Update(&'a str, super::feedback_answer::Answer<'a>),
 }
 
-fn remove(
+pub(super) fn run(root: &Path, id: &str) -> Option<Outcome> {
+    mutate(root, Mutation::Remove(id), || Ok(()))
+}
+
+#[cfg(feature = "windows-feedback-update-preview")]
+pub(super) fn run_update(
     root: &Path,
     id: &str,
+    answer: super::feedback_answer::Answer<'_>,
+) -> Option<Outcome> {
+    mutate(root, Mutation::Update(id, answer), || Ok(()))
+}
+
+fn mutate(
+    root: &Path,
+    mutation: Mutation<'_>,
     before_replace: impl FnOnce() -> io::Result<()>,
 ) -> Option<Outcome> {
     if !root.is_absolute()
@@ -70,17 +85,38 @@ fn remove(
         }
         Err(_) => return None,
     };
+    let id = match &mutation {
+        Mutation::Remove(id) => *id,
+        #[cfg(feature = "windows-feedback-update-preview")]
+        Mutation::Update(id, _) => *id,
+    };
     let Some(index) = records.iter().position(|record| record["recordId"] == id) else {
         return Some(not_found());
     };
     if serialize(&records).as_bytes() != incumbent.bytes() {
         return None;
     }
-    records.remove(index);
+    let started_at = timestamp(time::OffsetDateTime::now_utc())?;
+    let success = match mutation {
+        Mutation::Remove(id) => {
+            records.remove(index);
+            json!({"removed": id})
+        }
+        #[cfg(feature = "windows-feedback-update-preview")]
+        Mutation::Update(_, answer) => {
+            let updated =
+                super::feedback_answer::update_projection(&records[index], answer, &started_at)?;
+            records[index] = super::record_projection(&updated)?;
+            json!({"record": updated})
+        }
+    };
     let bytes = serialize(&records);
+    #[cfg(feature = "windows-feedback-update-preview")]
+    if bytes.len() as u64 > crate::report_output::INCUMBENT_LIMIT {
+        return None;
+    }
     let stage_parent = OutputParent::open(&workspace).ok()?;
     let lock_path = feedback.join("records.json.lock");
-    let started_at = timestamp(time::OffsetDateTime::now_utc())?;
     let lock_payload = format!(
         "{}\n",
         json!({"schemaVersion":1,"pid":std::process::id(),"startedAt":started_at})
@@ -111,7 +147,7 @@ fn remove(
         ));
     }
     Some(match result {
-        Ok(()) => Outcome::success(format!("{:#}", json!({ "removed": id }))),
+        Ok(()) => Outcome::success(format!("{success:#}")),
         Err(error) if is_incumbent_changed(&error) => Outcome::failure(CONFLICT, None),
         Err(_) => Outcome::failure("[STORE_ERROR] unable to publish feedback safely", None),
     })
@@ -169,6 +205,16 @@ mod tests {
 
     #[test]
     fn windows_feedback_remove_preserves_replacement_before_publication() {
+        preserves_replacement(|id| Mutation::Remove(id));
+    }
+
+    #[cfg(feature = "windows-feedback-update-preview")]
+    #[test]
+    fn windows_feedback_update_preserves_replacement_before_publication() {
+        preserves_replacement(update_with_note);
+    }
+
+    fn preserves_replacement(operation: impl FnOnce(&str) -> Mutation<'_>) {
         let scratch = tempfile::tempdir().unwrap();
         let root = semctx_index_publication::canonical_repository_path(scratch.path()).unwrap();
         let workspace = root.join(".semctx");
@@ -177,23 +223,12 @@ mod tests {
         let store = feedback.join("records.json");
         let lock = feedback.join("records.json.lock");
         let moved = root.join("original.json");
-        let identity = json!({
-            "report": {"schemaVersion": 1, "contentDigest": format!("sha256:{}","a".repeat(64))},
-            "finding": {"index": 1, "rule": "fixture", "digest": format!("sha256:{}","b".repeat(64))},
-            "source": {"base": null, "head": "fictitious", "range": null}
-        });
-        let id = semctx_canonical::digest_canonical(&identity)
-            .unwrap()
-            .replacen("sha256:", "fb:", 1);
-        let before = serialize(&[json!({
-            "schemaVersion": 1, "recordId": id, "report": identity["report"],
-            "finding": identity["finding"], "source": identity["source"], "outcome": "useful",
-            "recordedAt": "2026-04-04T07:15:00.123Z", "updatedAt": "2026-04-04T07:15:00.123Z"
-        })]);
+        let (id, record) = record("fictitious");
+        let before = serialize(&[record]);
         fs::write(&store, &before).unwrap();
 
         let rival = &before;
-        let result = remove(&root, &id, || {
+        let result = mutate(&root, operation(&id), || {
             let raw = fs::read_to_string(&lock)?;
             let payload: serde_json::Value = serde_json::from_str(&raw).unwrap();
             assert_eq!(payload["schemaVersion"], 1);
@@ -214,5 +249,72 @@ mod tests {
         assert_eq!(fs::read_to_string(&moved).unwrap(), before);
         assert!(!lock.exists());
         assert_eq!(fs::read_dir(workspace).unwrap().count(), 1);
+    }
+    #[cfg(feature = "windows-feedback-update-preview")]
+    #[test]
+    fn windows_feedback_update_refuses_growth_before_lock_and_publication() {
+        let scratch = tempfile::tempdir().unwrap();
+        let root = semctx_index_publication::canonical_repository_path(scratch.path()).unwrap();
+        let feedback = root.join(".semctx/feedback");
+        fs::create_dir_all(&feedback).unwrap();
+        let store = feedback.join("records.json");
+        let lock = feedback.join("records.json.lock");
+        let cap = crate::report_output::INCUMBENT_LIMIT as usize;
+        let (_, empty) = record("");
+        let padding = cap - serialize(&[empty]).len();
+        let (id, record) = record(&"a".repeat(padding));
+        let before = serialize(&[record]);
+        assert_eq!(before.len(), cap);
+        fs::write(&store, &before).unwrap();
+
+        for held_lock in [false, true] {
+            if held_lock {
+                fs::write(&lock, "existing writer").unwrap();
+            }
+            assert!(
+                mutate(&root, update_with_note(&id), || {
+                    panic!("oversized update entered publication")
+                })
+                .is_none()
+            );
+            assert_eq!(fs::read_to_string(&store).unwrap(), before);
+            assert_eq!(fs::read_dir(root.join(".semctx")).unwrap().count(), 1);
+            assert_eq!(
+                fs::read_dir(&feedback).unwrap().count(),
+                1 + usize::from(held_lock)
+            );
+            if held_lock {
+                assert_eq!(fs::read_to_string(&lock).unwrap(), "existing writer");
+            }
+        }
+    }
+
+    #[cfg(feature = "windows-feedback-update-preview")]
+    fn update_with_note(id: &str) -> Mutation<'_> {
+        Mutation::Update(
+            id,
+            super::super::feedback_answer::Answer {
+                outcome: "ignored",
+                reason: Some("too-noisy"),
+                note: Some("new note"),
+            },
+        )
+    }
+
+    fn record(head: &str) -> (String, serde_json::Value) {
+        let identity = json!({
+            "report": {"schemaVersion": 1, "contentDigest": format!("sha256:{}","a".repeat(64))},
+            "finding": {"index": 1, "rule": "fixture", "digest": format!("sha256:{}","b".repeat(64))},
+            "source": {"base": null, "head": head, "range": null}
+        });
+        let id = semctx_canonical::digest_canonical(&identity)
+            .unwrap()
+            .replacen("sha256:", "fb:", 1);
+        let record = json!({
+            "schemaVersion": 1, "recordId": id, "report": identity["report"],
+            "finding": identity["finding"], "source": identity["source"], "outcome": "useful",
+            "recordedAt": "2026-04-04T07:15:00.123Z", "updatedAt": "2026-04-04T07:15:00.123Z"
+        });
+        (id, record)
     }
 }

@@ -3,13 +3,13 @@ mod first_model;
 #[path = "first_publication.rs"]
 mod first_publication;
 
+use super::feedback_answer::{Answer, update_projection};
 use super::{
     FILE, File, FileType, Mode, Outcome, OwnedFd, Path, StoreAnchor, StoreError, fstat,
     open_nofollow_directory_chain, openat, read_anchored_store, same_snapshot, serialize,
     timestamp,
 };
-pub(super) use first_model::Answer;
-use first_model::{NOTE_LIMIT, OUTCOMES, REASONS, Refusal, first_record};
+use first_model::{Refusal, first_record};
 use first_publication::{Failure, Published};
 use semctx_cli_args::ParsedArgs;
 use serde_json::{Value, json};
@@ -176,49 +176,6 @@ pub(super) fn remove(
     )
 }
 
-pub(super) fn update_answer<'a>(args: &ParsedArgs<'a>) -> Result<Answer<'a>, Outcome> {
-    let outcome = args.flag_string("outcome").ok_or_else(|| {
-        Outcome::failure(
-            format!("[INVALID_TASK_INPUT] usage: semctx feedback update <record-id> --outcome <{}> [--reason <code>] [--note <text>]", OUTCOMES.join("|")),
-            None,
-        )
-    })?;
-    if !OUTCOMES.contains(&outcome) {
-        return Err(Outcome::failure(
-            format!(
-                "[INVALID_TASK_INPUT] --outcome must be one of {}, got \"{outcome}\"",
-                OUTCOMES.join("|")
-            ),
-            Some(json!({"outcome": outcome})),
-        ));
-    }
-    let reason = args.flag_string("reason");
-    if let Some(reason) = reason.filter(|reason| !REASONS.contains(reason)) {
-        return Err(Outcome::failure(
-            format!(
-                "[INVALID_TASK_INPUT] --reason must be one of {}, got \"{reason}\"",
-                REASONS.join("|")
-            ),
-            Some(json!({"reason": reason})),
-        ));
-    }
-    let note = args.flag_string("note");
-    if let Some(length) = note
-        .map(|note| note.encode_utf16().count())
-        .filter(|length| *length > NOTE_LIMIT)
-    {
-        return Err(Outcome::failure(
-            format!("[INVALID_TASK_INPUT] --note must be at most {NOTE_LIMIT} characters"),
-            Some(json!({"length": length})),
-        ));
-    }
-    Ok(Answer {
-        outcome,
-        reason,
-        note,
-    })
-}
-
 pub(super) fn update(
     anchor: &StoreAnchor,
     root: &Path,
@@ -232,18 +189,7 @@ pub(super) fn update(
         return None;
     }
     let timestamp = timestamp(OffsetDateTime::now_utc())?;
-    let mut updated = records[index].as_object()?.clone();
-    updated.shift_remove("reason");
-    updated.shift_remove("note");
-    updated.insert("outcome".into(), json!(answer.outcome));
-    if let Some(reason) = answer.reason {
-        updated.insert("reason".into(), json!(reason));
-    }
-    if let Some(note) = answer.note {
-        updated.insert("note".into(), json!(note));
-    }
-    updated.insert("updatedAt".into(), json!(timestamp));
-    let updated = Value::Object(updated);
+    let updated = update_projection(&records[index], answer, &timestamp)?;
     let id = updated["recordId"].as_str()?;
     records[index] = super::record_projection(&updated)?;
     StorePublication {
