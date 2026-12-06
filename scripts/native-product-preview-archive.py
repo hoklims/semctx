@@ -54,9 +54,15 @@ def read_product(archive_path, receipt_path, archive_sha, receipt_sha, head, sta
     if (len(receipt["payloads"]) != len(PRODUCT_TARGETS) or len(receipt["productInputs"]) != len(PRODUCT_TARGETS)
             or set(payloads) != set(PRODUCT_TARGETS) or set(inputs) != set(PRODUCT_TARGETS)):
         raise ValueError("incomplete or duplicate product targets")
-    license_bytes = read_archive_member(bundle, "package/LICENSE", 1024 * 1024)
-    if sha256(license_bytes) != receipt["licenseSha256"]:
-        raise ValueError("product license digest mismatch")
+    def verified_member(name, digest_key, size_limit):
+        data = read_archive_member(bundle, "package/" + name, size_limit)
+        if sha256(data) != receipt[digest_key]:
+            raise ValueError(f"product member digest mismatch: {name}")
+        return data
+
+    license_bytes = verified_member("LICENSE", "licenseSha256", 1024 * 1024)
+    verified_member("NOTICE", "noticeSha256", 1024 * 1024)
+    launcher = verified_member("dist/launch.mjs", "launcherSha256", 128 * 1024)
 
     def read_target(target):
         payload, source = payloads[target], inputs[target]
@@ -72,4 +78,4 @@ def read_product(archive_path, receipt_path, archive_sha, receipt_sha, head, sta
             raise ValueError(f"product member digest mismatch: {target}")
         return executable, {"LICENSE": license_bytes, "NOTICE": notice}
 
-    return meta["version"], read_target
+    return meta["version"], read_target, launcher

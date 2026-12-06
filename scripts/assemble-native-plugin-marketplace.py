@@ -163,9 +163,11 @@ def assemble(args):
                     store_payload(dist, runtime, target, path, data, expected["sha256"])
             version = meta["version"]
         else:
-            version, read_target = dist_product
-            launch = run_git(args.checkout, "show", f"{args.head}:scripts/native-preview-selector.mjs",
-                             stdout=subprocess.PIPE).stdout
+            version, read_target, launch = dist_product
+            retained_launcher = run_git(args.checkout, "show", f"{args.head}:scripts/native-preview-selector.mjs",
+                                        stdout=subprocess.PIPE).stdout
+            if launch != retained_launcher:
+                raise ValueError("product launcher does not match the candidate head")
             for target in TARGETS:
                 executable = "semctx.exe" if target == "win32-x64" else "semctx"
                 path = f"native/{target}/{executable}"
