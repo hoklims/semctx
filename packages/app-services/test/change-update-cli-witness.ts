@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { loadActiveChange, loadModelWithWorking } from "@semantic-context/semantic-engine";
 
 const [scenario, format, ...extra] = process.argv.slice(2);
-assert(extra.length === 0 && (format === undefined || format === "--text"));
+assert(extra.length === 0 && (format === undefined || format === "--text" || format === "--implicit-root"));
 assert.ok(scenario, "missing change update scenario");
 const scratch = realpathSync.native(mkdtempSync(join(tmpdir(), "semctx-update-model-")));
 const root = join(scratch, "repository");
@@ -80,17 +80,25 @@ try {
   const env: typeof process.env = { ...process.env, NO_COLOR: "1" };
   const gitOnly = join(scratch, "git-only");
   if (candidate !== undefined) {
-    const git = Bun.which("git");
-    assert.ok(git);
     mkdirSync(gitOnly);
-    symlinkSync(realpathSync.native(git), join(gitOnly, "git"));
-    assert.equal(Bun.which("bun", { PATH: gitOnly }), null);
+    if (process.platform !== "win32") {
+      const git = Bun.which("git");
+      assert.ok(git);
+      symlinkSync(realpathSync.native(git), join(gitOnly, "git"));
+    }
+    for (const executable of ["bun", "node"]) assert.equal(Bun.which(executable, { PATH: gitOnly }), null);
+    for (const key of Object.keys(env)) {
+      if (key.toLowerCase() === "path") delete env[key];
+    }
     env.PATH = gitOnly;
   }
   const front = candidate === undefined
     ? [process.execPath, join(import.meta.dir, "../../../apps/cli/src/index.ts")]
     : [candidate];
-  const cli = Bun.spawnSync([...front, "change", "update", id, ...options, ...(format === "--text" ? [] : ["--json"]), "--root", root],
+  const argv = [...front, "change", "update", id, ...options];
+  if (format !== "--text") argv.push("--json");
+  if (format !== "--implicit-root") argv.push("--root", root);
+  const cli = Bun.spawnSync(argv,
     { cwd: root, env, stdout: "pipe", stderr: "pipe", timeout: 10_000 });
   const after = collect(root);
   const result = {

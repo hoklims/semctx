@@ -383,7 +383,10 @@ fn main() {
         process::exit(code);
     }
 
-    #[cfg(all(unix, feature = "unix-change-update-proof"))]
+    #[cfg(any(
+        all(unix, feature = "unix-change-update-proof"),
+        all(windows, feature = "windows-mcp-change-update-proof")
+    ))]
     if let Some(code) = semantic_slice::change_update::run(&args) {
         process::exit(code);
     }

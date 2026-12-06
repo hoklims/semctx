@@ -2,7 +2,6 @@ mod model;
 #[cfg(windows)]
 mod windows;
 
-#[cfg(unix)]
 use std::ffi::OsString;
 #[cfg(unix)]
 use std::fs::File;
@@ -10,7 +9,6 @@ use std::io;
 #[cfg(unix)]
 use std::io::Read;
 use std::path::Path;
-#[cfg(unix)]
 use std::path::PathBuf;
 
 #[cfg(unix)]
@@ -19,7 +17,6 @@ use rustix::fd::OwnedFd;
 use rustix::fs::{AtFlags, FileType, Mode, OFlags, Stat, fstat, openat, statat};
 #[cfg(unix)]
 use rustix::io::Errno;
-#[cfg(unix)]
 use semctx_cli_args::parse_args;
 use serde_json::{Value, json};
 
@@ -27,11 +24,8 @@ use super::{ObservedModel, change_inspect::change_id, parse_document};
 #[cfg(unix)]
 use crate::anchored_local_read::{open_nofollow_directory_chain, same_node, same_snapshot};
 #[cfg(unix)]
-use crate::{
-    context_artifacts::{replace_if, replace_if_with_cutoff},
-    control_explain_cli::control_error,
-    readiness,
-};
+use crate::context_artifacts::{replace_if, replace_if_with_cutoff};
+use crate::{control_explain_cli::control_error, readiness};
 use model::{Input, Patch, Refusal};
 #[cfg(windows)]
 use windows::update;
@@ -41,7 +35,6 @@ const CHANGES: &str = ".semctx/semantic/changes";
 const WORKING: &str = ".semctx/working";
 const ACTIVE: &str = "active-change.sem";
 
-#[cfg(unix)]
 pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     let utf8 = args
         .iter()
@@ -52,7 +45,8 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
         return None;
     };
     let as_json = args.flag_bool("json");
-    let plain_output = !args.flags().iter().any(|(name, _)| *name == "json")
+    let plain_output = cfg!(unix)
+        && !args.flags().iter().any(|(name, _)| *name == "json")
         && !std::io::IsTerminal::is_terminal(&io::stdout());
     if (!as_json && !plain_output)
         || !args.duplicate_flags().is_empty()
@@ -78,16 +72,33 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     }
     let id = change_id(raw)??;
     let root = match args.flag_string("root") {
-        Some(root) if !root.is_empty() && !root.starts_with('-') => PathBuf::from(root),
+        Some(root)
+            if !root.is_empty()
+                && !root.starts_with('-')
+                && (!cfg!(windows) || Path::new(root).is_absolute()) =>
+        {
+            PathBuf::from(root)
+        }
         None if args.flags().iter().all(|(name, _)| *name != "root") => {
-            std::env::current_dir().ok()?
+            #[cfg(unix)]
+            let root = std::env::current_dir().ok()?;
+            #[cfg(windows)]
+            let root = PathBuf::from(".");
+            root
         }
         _ => return None,
     };
     if !readiness::ordinary_path(&root) {
         return None;
     }
+    #[cfg(unix)]
     let root = semctx_index_publication::canonical_repository_path(&root).ok()?;
+    #[cfg(unix)]
+    let root = root.as_path();
+    #[cfg(windows)]
+    let anchor = semctx_index_write::FirstIndexWorkspace::from_root(&root).ok()?;
+    #[cfg(windows)]
+    let root = anchor.root_path();
     let list = |key| {
         args.flag_string(key)
             .into_iter()
@@ -108,7 +119,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
         add_links: list("link"),
         add_tags: list("tag"),
     };
-    match update(&root, &id, patch, "author", |publish| publish(), || ())? {
+    match update(root, &id, patch, "author", |publish| publish(), || ())? {
         Ok(report) => {
             if as_json {
                 println!("{report:#}");
@@ -210,9 +221,7 @@ pub(crate) fn mcp_report(
 #[derive(Debug)]
 struct Failure {
     code: &'static str,
-    #[cfg_attr(windows, allow(dead_code))]
     message: String,
-    #[cfg_attr(windows, allow(dead_code))]
     details: Option<Value>,
 }
 

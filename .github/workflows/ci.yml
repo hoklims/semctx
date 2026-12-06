@@ -1835,6 +1835,15 @@ jobs:
           native="$(cygpath -aw "$target/x86_64-pc-windows-msvc/debug/semctx.exe")"
           SEMCTX_NATIVE_CHANGE_UPDATE="$native" SEMCTX_NATIVE_CHANGE_CLOSE="$native" \
             bun test --test-name-pattern '^native change ' packages/mcp-server/test/mcp-semantic-publication-cancel.test.ts
+          witness=packages/app-services/test/change-update-cli-witness.ts
+          for scenario in active different-active additive overlay overlay-only prove unproved verified invalid-status missing; do
+            expected=$(bun "$witness" "$scenario")
+            actual=$(SEMCTX_CHANGE_UPDATE_NATIVE="$native" bun "$witness" "$scenario")
+            test "$expected" = "$actual"
+          done
+          expected=$(bun "$witness" active --implicit-root)
+          actual=$(SEMCTX_CHANGE_UPDATE_NATIVE="$native" bun "$witness" active --implicit-root)
+          test "$expected" = "$actual"
 
       - name: Compare the installed Windows first MCP target proposal with Bun
         if: ${{ !cancelled() && matrix.preview == 'support-report' }}
