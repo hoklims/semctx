@@ -118,7 +118,7 @@ try {
     const tools = listed?.result?.tools;
     const descriptors = tools?.filter(tool => tool.name === name);
     assert.equal(descriptors?.length, 1);
-    const expectedTools = windowsProduct ? 38 : profile === "product" ? 39 : profile === "continuation" ? 30 : 27;
+    const expectedTools = windowsProduct || profile === "product" ? 39 : profile === "continuation" ? 30 : 27;
     if (binary !== undefined) assert.equal(tools?.length, expectedTools);
     let response: Awaited<ReturnType<typeof next>>;
     if (scenario !== "cancelled") {

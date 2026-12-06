@@ -28,7 +28,7 @@ const additions = [
   ...(authorization ? authorizationAdditions : []),
   ...(!authorization || product ? continuationAdditions : []),
   ...(product ? ["semctx_handoff", "semctx_change_update", "semctx_change_close", "semctx_control_handoff"] : []),
-  ...(product && !windowsProduct ? ["semctx_control_target_propose"] : []),
+  ...(product ? ["semctx_control_target_propose"] : []),
 ];
 
 const emptyWorkspace = authorization ? mkdtempSync(join(tmpdir(), "semctx-authorization-preview-")) : undefined;

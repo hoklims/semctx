@@ -163,6 +163,7 @@ if (windows) {
   witness(rust, [semctx, "--ordinary-record-app", "--rust-only"]);
   witness(rust, [semctx, "--ordinary-record-app"]);
   witness(app + "support-windows-preview-witness.ts", [semctx]);
+  witness(app + "feedback-remove-windows-witness.ts", [join(root, "apps/cli/src/index.ts"), semctx]);
   witness(app + "setup-text-dry-run-witness.ts", [semctx]);
   witness("packages/mcp-server/test/continuation-catalogue-witness.ts", [mcp, "--product"]);
   compareInstalledSemanticPublications();
@@ -178,6 +179,7 @@ if (windows) {
   }
   witness("scripts/check-installed-mcp-parity.ts", [mcp]);
   witness("scripts/check-installed-mcp-parity.ts", [mcp, "--handoff-explain"]);
+  witness("scripts/check-installed-mcp-parity.ts", [mcp, "--windows-target-propose"]);
   const reconcile = Bun.spawnSync(["pwsh", "-NoProfile", "-NonInteractive", "-File",
     join(root, "scripts/prove-windows-control-reconcile.ps1"), "-Binary", mcp],
   { cwd: root, stdout: "inherit", stderr: "inherit" });
