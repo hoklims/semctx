@@ -124,6 +124,8 @@ pub(crate) enum Outcome {
         destination: PathBuf,
         error: crate::report_output::OutputError,
     },
+    #[cfg(all(unix, feature = "native-only"))]
+    StagedSqlModeOnly,
     WriteFailed(io::Error),
     #[cfg(all(
         feature = "python-index-workspace-first-probe",
@@ -181,6 +183,12 @@ impl Outcome {
             ))]
             Self::WindowsOutputError { destination, error } => {
                 windows_output_inputs::write_error(&destination, error)
+            }
+            #[cfg(all(unix, feature = "native-only"))]
+            Self::StagedSqlModeOnly => {
+                let label = index_read::paint("ERROR", 31, index_read::color_enabled());
+                eprintln!("{label} [INVALID_TASK_INPUT] unified diff block has no canonical paths");
+                1
             }
             Self::WriteFailed(error) => {
                 let label = if io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none()

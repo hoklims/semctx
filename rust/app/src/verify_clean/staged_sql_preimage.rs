@@ -42,9 +42,13 @@ pub(super) fn run(args: &semctx_cli_args::ParsedArgs<'_>) -> Option<super::Outco
     let source = if args.flag_bool("staged-sql-v1-preview") {
         StagedSource::Changed
     } else {
-        StagedSource::Clean
+        StagedSource::Ordinary
     };
-    let verification = observe(&anchor, &version, source, || Ok(())).ok()?;
+    let verification = match observe(&anchor, &version, source, || Ok(())) {
+        Ok(verification) => verification,
+        Err(error) if error.is::<ModeOnly>() => return Some(super::Outcome::StagedSqlModeOnly),
+        Err(_) => return None,
+    };
     let exit = if verification.report["verdict"] == "BLOCK" {
         3
     } else {
@@ -73,9 +77,20 @@ pub(super) fn run(args: &semctx_cli_args::ParsedArgs<'_>) -> Option<super::Outco
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum StagedSource {
-    Clean,
+    Ordinary,
     Changed,
 }
+
+#[derive(Debug)]
+struct ModeOnly;
+
+impl std::fmt::Display for ModeOnly {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("staged SQL executable mode changed without file headers")
+    }
+}
+
+impl Error for ModeOnly {}
 
 fn observe(
     anchor: &FirstIndexWorkspace,
@@ -106,15 +121,25 @@ fn observe(
         && git.staged_patch.is_empty()
         && git.working_patch.is_empty()
         && git.unstaged_path.is_none();
-    if clean != (source == StagedSource::Clean) {
-        return Err("staged SQL Git state is outside the requested scope".into());
-    }
     let head = git.state["headCommit"]
         .as_str()
         .ok_or("missing staged SQL head")?
         .to_owned();
     let (path, capture) = select_head_sql(root, &head, config.clone())?;
+    let mode_only = git.state["headTreeHash"] != git.state["indexStateHash"]
+        && git.unstaged_path.is_none()
+        && git.staged_patch
+            == format!("diff --git a/{path} b/{path}\nold mode 100644\nnew mode 100755\n")
+                .as_bytes()
+        && matches!(
+            semctx_verify_diff::legacy_changed_files(&git.staged_patch),
+            Err(semctx_verify_diff::VerifyDiffError::UnsupportedPatch)
+        );
+    if (clean || mode_only) != (source == StagedSource::Ordinary) {
+        return Err("staged SQL Git state is outside the requested scope".into());
+    }
     if !clean
+        && !mode_only
         && (semctx_verify_diff::legacy_changed_files(&git.staged_patch)? != [path.as_str()]
             || git.unstaged_path.as_ref().is_some_and(|unstaged| {
                 unstaged != &path
@@ -155,7 +180,9 @@ fn observe(
         }
 
         let verification = if clean {
-            empty
+            Some(empty)
+        } else if mode_only {
+            None
         } else {
             let co_changes =
                 crate::index_record::worktree_co_changes(root, std::slice::from_ref(&path), &head)?;
@@ -172,7 +199,7 @@ fn observe(
             if !unknowns.contains(&unknown) {
                 unknowns.push(unknown);
             }
-            verification
+            Some(verification)
         };
 
         before_final_observation()?;
@@ -193,7 +220,8 @@ fn observe(
         prior.revalidate(root)?;
         anchor.current_workspace()?;
         Ok(verification)
-    })
+    })?
+    .ok_or_else(|| ModeOnly.into())
 }
 
 fn read_git_index(root: &Path) -> Result<RetainedInput, Box<dyn Error>> {
@@ -446,7 +474,7 @@ fn authenticates_staged_sql_head_and_refuses_late_input_drift() -> Result<(), Bo
     let anchor = FirstIndexWorkspace::from_root(&root)?;
     assert!(observe(&anchor, &version, StagedSource::Changed, || Ok(())).is_err());
     let clean_index = read_git_index(&root)?;
-    let clean = observe(&anchor, &version, StagedSource::Clean, || Ok(()))?;
+    let clean = observe(&anchor, &version, StagedSource::Ordinary, || Ok(()))?;
     assert_eq!(clean.report["changedFiles"], json!([]));
     assert_eq!(
         clean.report["unknowns"],
@@ -454,7 +482,7 @@ fn authenticates_staged_sql_head_and_refuses_late_input_drift() -> Result<(), Bo
     );
     assert_eq!(clean.impacted_nodes, 0);
     assert!(clean_index.matches(read_git_index(&root)?)?);
-    let late_clean = observe(&anchor, &version, StagedSource::Clean, || {
+    let late_clean = observe(&anchor, &version, StagedSource::Ordinary, || {
         fs::write(&source, STAGED_SQL)
     });
     assert!(late_clean.is_err());

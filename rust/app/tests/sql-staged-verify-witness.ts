@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -90,17 +90,21 @@ try {
 
   invokeGit("restore", "--source=HEAD", "--staged", "--worktree", "--", "schema.sql");
   invokeGit("update-index", "--chmod=+x", "--", "schema.sql");
+  chmodSync(source, 0o755);
+  compare([], 1);
   const before = snapshot();
-  const mode = run([...original, "verify", "diff", "--staged"]);
-  assert.equal(mode.exit, 1);
-  assert.match(mode.stderr, /INVALID_TASK_INPUT.*no canonical paths/u);
+  const refused = run([native, "verify", "diff", "--staged", "--staged-sql-v1-preview"]);
+  assert.equal(refused.exit, 2);
+  assert.equal(refused.stdout, "");
   assert.deepEqual(snapshot(), before);
-  for (const preview of [[], ["--staged-sql-v1-preview"]]) {
-    const refused = run([native, "verify", "diff", "--staged", ...preview]);
-    assert.equal(refused.exit, 2);
-    assert.equal(refused.stdout, "");
-    assert.deepEqual(snapshot(), before);
-  }
+
+  writeFileSync(source, changed);
+  invokeGit("add", "--", "schema.sql");
+  const contentAndMode = snapshot();
+  const unsupported = run([native, "verify", "diff", "--staged"]);
+  assert.equal(unsupported.exit, 2);
+  assert.equal(unsupported.stdout, "");
+  assert.deepEqual(snapshot(), contentAndMode);
 } finally {
   rmSync(scratch, { recursive: true, force: true });
 }
