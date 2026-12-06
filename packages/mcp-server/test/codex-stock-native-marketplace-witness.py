@@ -1,5 +1,6 @@
 import argparse
 from importlib import import_module
+import hashlib
 import json
 import re
 from pathlib import Path
@@ -10,16 +11,28 @@ parser = argparse.ArgumentParser()
 for name in ("marketplace", "codex", "node", "archive-receipt", "out"):
     parser.add_argument("--" + name, type=Path, required=True)
 parser.add_argument("--product-archive-sha256")
+parser.add_argument("--product-receipt-sha256")
 args = parser.parse_args()
 product = args.product_archive_sha256 is not None
 if product and not re.fullmatch(r"[a-f0-9]{64}", args.product_archive_sha256):
     parser.error("invalid private product archive SHA-256")
+monotar = args.product_receipt_sha256 is not None
+if monotar and (not product or not re.fullmatch(r"[a-f0-9]{64}", args.product_receipt_sha256)):
+    parser.error("invalid private product mono-tar input")
 assert __debug__
 market = args.marketplace.resolve(strict=True)
 plugin = market / "plugins/semctx-control"
 host = args.codex.resolve(strict=True)
 node = args.node.resolve(strict=True)
-archive_receipt = json.loads(args.archive_receipt.read_text(encoding="utf-8"))
+if monotar:
+    assert args.archive_receipt.is_file() and not args.archive_receipt.is_symlink()
+    with args.archive_receipt.open("rb") as stream:
+        raw = stream.read(64 * 1024 + 1)
+    assert len(raw) <= 64 * 1024 and hashlib.sha256(raw).hexdigest() == args.product_receipt_sha256
+    archive_receipt = json.loads(raw)
+    assert archive_receipt["archiveSha256"] == args.product_archive_sha256
+else:
+    archive_receipt = json.loads(args.archive_receipt.read_text(encoding="utf-8"))
 witness = import_module("codex-installed-native-witness")
 assert witness.digest(host) == "19c4f144c5226a9f17c58e6f0fa854843b0f77a6eb420f40e2745a12f10f5d37"
 work = args.out.resolve()
@@ -62,15 +75,23 @@ inventory=json.loads(run(host,"plugin","list","--json"))
 item,=inventory["installed"]
 assert item["installed"] and item["enabled"] and Path(item["source"]["path"]).samefile(plugin)
 assert Path(item["marketplaceSource"]["source"]).samefile(market)
-targets={path.relative_to(plugin).as_posix():witness.digest(path) for path in (plugin/"dist/native").glob("*/*")}
-if product:
-    assert archive_receipt["target"] == "aarch64-apple-darwin"
-    assert targets == {"dist/native/darwin-arm64/semctx": archive_receipt["artifactSha256"]}
-else:
-    assert targets == {entry["path"]:entry["sha256"] for entry in archive_receipt["payloads"]}
+members = {path.relative_to(plugin).as_posix(): witness.digest(path) for path in (plugin/"dist/native").glob("*/*")}
+notices = {}
+if monotar:
+    targets = {entry["path"]: entry["sha256"] for entry in archive_receipt["payloads"]}
     assert len(targets) == 5
-for name,hash_value in targets.items():
-    assert not (plugin/name).samefile(cache/name) and witness.digest(cache/name)==hash_value
+    notices = {entry["noticePath"]: entry["noticeSha256"] for entry in archive_receipt["productInputs"]}
+    assert len(notices) == 5
+    notices.update({str(Path(path).with_name("LICENSE")): archive_receipt["licenseSha256"] for path in targets})
+elif product:
+    assert archive_receipt["target"] == "aarch64-apple-darwin"
+    targets = {"dist/native/darwin-arm64/semctx": archive_receipt["artifactSha256"]}
+else:
+    targets = {entry["path"]: entry["sha256"] for entry in archive_receipt["payloads"]}
+    assert len(targets) == 5
+assert members == targets | notices
+for name, hash_value in members.items():
+    assert not (plugin/name).samefile(cache/name) and witness.digest(cache/name) == hash_value
 for name in (".mcp.json","dist/semctx-native-mcp.mjs","dist/launch.mjs","dist/native-payloads.json","hooks/hooks.json"):
     assert not (plugin/name).samefile(cache/name) and witness.digest(cache/name)==witness.digest(plugin/name)
 server,=json.loads(run(host,"mcp","list","--json"))
@@ -128,15 +149,22 @@ finally:
     backup.rename(selected)
 assert snapshot() == before
 assert sorted(path.name for path in (project / ".semctx").iterdir()) == ["config.json"]
+if monotar:
+    identity = {"sourceHead": archive_receipt["payloadHead"], "productReceiptSha256": args.product_receipt_sha256}
+else:
+    identity = {"sourceHead": archive_receipt["head" if product else "payloadHead"],
+                "lockSha256": archive_receipt["npmLockSha256" if product else "selectorLockSha256"]}
 report={"host":"codex-cli 0.147.0","hostSha256":witness.digest(host),"platform":"darwin-arm64","node":"22.12.0",
-        "sourceHead":archive_receipt["head" if product else "payloadHead"],
-        "lockSha256":archive_receipt["npmLockSha256" if product else "selectorLockSha256"],
+        **identity,
         "archiveSha256":args.product_archive_sha256 if product else archive_receipt["archiveSha256"],
         "source":str(plugin),"cache":str(cache),"manifestSha256":witness.digest(cache/".mcp.json"),
         "launcherSha256":witness.digest(cache/"dist/semctx-native-mcp.mjs"),"targets":targets,
         "installedOutOfSource":True,"networkDenied":True,"sourceDistReadDeniedDuringRpc":True,
         "bunOnPath":False,"tools":tool_count,"status":"UNSEALED","missingCacheTools":0,"fixtureUnchanged":True,"qualification":"private-stock-mcp-manifest-only"}
-if product:
+if monotar:
+    report.update(qualification="private-stock-product-monotar-mcp-manifest-only", productInputs=archive_receipt["productInputs"],
+                  updateRefusal="INVALID_ARGUMENTS")
+elif product:
     report.update(qualification="private-stock-product-mcp-manifest-only", productFeatures=archive_receipt["features"],
                   productNpmIntegrity=archive_receipt["npmIntegrity"], updateRefusal="INVALID_ARGUMENTS")
 (work/"receipt.json").write_text(json.dumps(report,indent=2)+"\n")

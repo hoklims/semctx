@@ -2353,11 +2353,13 @@ jobs:
           python-version: "3.13.5"
           architecture: arm64
       - name: Observe the private five-target catalogue through stock Codex installation
+        id: stock_codex
         if: matrix.platform == 'darwin-arm64'
         env:
           EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
           SELECTOR_LOCK_SHA256: ${{ needs.native-selector-lock.outputs.sha256 }}
           EMBEDDED_SHA256: ${{ needs.native-embedded-preview-archive.outputs.sha256 }}
+          PRODUCT_STATUS: ${{ needs.native-product-preview-monotar.result }}
         run: |
           set -euo pipefail
           test "$(git rev-parse --verify HEAD)" = "$EXPECTED_HEAD"
@@ -2382,6 +2384,12 @@ jobs:
             --marketplace "$probe/catalogue/marketplace" --archive-receipt "$archive/receipt.json" \
             --codex "$probe/$codex_member" --node "$probe/node" --out "$probe/witness"
           cp "$probe/witness/receipt.json" "$RUNNER_TEMP/semctx-native-rehearsal-evidence/codex-stock-mcp.json"
+          if [[ "$PRODUCT_STATUS" == success ]]; then
+            retained=$(mktemp -d /private/tmp/semctx-product-codex-host.XXXXXX)
+            mv "$probe/$codex_member" "$retained/codex"
+            mv "$probe/node" "$retained/node"
+            printf 'host=%s\n' "$retained" >> "$GITHUB_OUTPUT"
+          fi
       - name: Replay private Claude cache CLI and guard recovery without Bun on PATH
         if: matrix.platform == 'darwin-arm64'
         env:
@@ -2477,6 +2485,33 @@ jobs:
             --product-archive "${packages[0]}" --product-archive-sha256 "$PRODUCT_ARCHIVE_SHA256" \
             --product-receipt-sha256 "$PRODUCT_RECEIPT_SHA256" --source-head "$EXPECTED_HEAD" \
             --out "$RUNNER_TEMP/semctx-native-product-replay/claude-cache-recovery.json"
+      - name: Replay the installed product archive through stock Codex
+        if: steps.installed_product.outcome == 'success' && matrix.platform == 'darwin-arm64'
+        timeout-minutes: 5
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+          PRODUCT_ARCHIVE_SHA256: ${{ needs.native-product-preview-monotar.outputs.sha256 }}
+          PRODUCT_RECEIPT_SHA256: ${{ needs.native-product-preview-monotar.outputs.receipt_sha256 }}
+          CODEX_HOST: ${{ steps.stock_codex.outputs.host }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse --verify HEAD)" = "$EXPECTED_HEAD"
+          test -x "$CODEX_HOST/codex"
+          test -x "$CODEX_HOST/node"
+          archive="$RUNNER_TEMP/semctx-product-monotar"
+          packages=("$archive"/semctx-*.tgz)
+          [[ ${#packages[@]} == 1 && -f "${packages[0]}" ]]
+          scratch=$(mktemp -d /private/tmp/semctx-codex-product.XXXXXX)
+          trap 'rm -r -- "$scratch"' EXIT
+          python -I scripts/assemble-native-plugin-marketplace.py --host codex --checkout "$GITHUB_WORKSPACE" \
+            --package "${packages[0]}" --receipt "$archive/product-receipt.json" --head "$EXPECTED_HEAD" \
+            --product-receipt-sha256 "$PRODUCT_RECEIPT_SHA256" --archive-sha256 "$PRODUCT_ARCHIVE_SHA256" \
+            --output "$scratch/catalogue"
+          python -E -s packages/mcp-server/test/codex-stock-native-marketplace-witness.py \
+            --marketplace "$scratch/catalogue/marketplace" --archive-receipt "$archive/product-receipt.json" \
+            --product-archive-sha256 "$PRODUCT_ARCHIVE_SHA256" --product-receipt-sha256 "$PRODUCT_RECEIPT_SHA256" \
+            --codex "$CODEX_HOST/codex" --node "$CODEX_HOST/node" --out "$scratch/witness"
+          cp "$scratch/witness/receipt.json" "$RUNNER_TEMP/semctx-native-product-replay/codex-stock-mcp.json"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: ${{ !cancelled() && steps.installed_product.outcome == 'success' }}
         with:

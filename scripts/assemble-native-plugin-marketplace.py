@@ -79,8 +79,8 @@ def assemble(args):
     plugin_path, catalogue, manifest_path, legacy_mcp, script_path = HOSTS[args.host]
     product = args.product_lock is not None
     monotar = args.product_receipt_sha256 is not None
-    if monotar and (args.host != "claude" or args.lock_sha256 is not None or product):
-        raise ValueError("the five-target product fixture requires Claude and no selector lock")
+    if monotar and (args.lock_sha256 is not None or product):
+        raise ValueError("the five-target product fixture requires no selector lock")
     if not monotar and args.lock_sha256 is None:
         raise ValueError("a selector lock digest is required")
     if not monotar:
