@@ -42,7 +42,7 @@ const snapshot=createPlaneAIndexSnapshot({
   sidecar:indexed.sidecar,workspace:indexed.workspaceProjection,
 });
 const {graph,evidence}=indexed.analysis;
-const publicationRows=publication || process.platform === "linux" && process.env.SEMCTX_MUSL_TS_PUBLICATION_DTO === "1";
+const publicationRows=publication || process.env.SEMCTX_MUSL_TS_PUBLICATION_DTO === "1";
 if (publication) {
   assert.deepEqual(references.references,[]);
   assert.deepEqual(snapshot.workspace.diagnostics,[]);
