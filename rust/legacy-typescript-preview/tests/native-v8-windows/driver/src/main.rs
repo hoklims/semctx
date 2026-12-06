@@ -286,9 +286,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("bun:sqlite","export class Database{constructor(){refuseHost('bun:sqlite');}}".into()),
         ("node:module","export const builtinModules=Object.freeze(JSON.parse(hostBuiltinModules)); export const isBuiltin=()=>refuseHost('node:module.isBuiltin');".into()),
     ];
+    let direct_types_pin = digest(include_bytes!("../direct-types-profile.json"));
     let direct_types = std::env::args_os()
         .nth(2)
-        .is_some_and(|profile| profile == "no-overlay-direct-types");
+        .is_some_and(|profile| profile == direct_types_pin.as_str());
     let (capture, retained) = read_fixture(direct_types)?;
     init_v8()?;
     let mut isolate = v8::Isolate::new(Default::default());

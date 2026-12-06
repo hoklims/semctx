@@ -47,7 +47,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
     };
     #[cfg(feature = "windows-v8-capture-witness")]
-    let output = if ledger == "no-overlay-direct-types" {
+    let direct_types_pin = {
+        use sha2::{Digest, Sha256};
+        format!(
+            "{:x}",
+            Sha256::digest(include_bytes!("driver/direct-types-profile.json"))
+        )
+    };
+    #[cfg(feature = "windows-v8-capture-witness")]
+    let output = if ledger == direct_types_pin.as_str() {
         if !input.is_empty() {
             return Err("direct-type diagnostic requires Rust-owned capture".into());
         }

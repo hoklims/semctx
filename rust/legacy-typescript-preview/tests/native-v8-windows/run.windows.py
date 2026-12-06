@@ -57,6 +57,8 @@ assert payload[offset:offset+4]==b'PE\x00\x00' and struct.unpack_from('<H',paylo
 binary_digest=digest(payload)
 del payload
 overlay_pin=digest((scratch/'inventory.json').read_bytes().rstrip(b'\n'))
+direct_types_pin=digest((scratch/'driver/direct-types-profile.json').read_bytes())
+assert direct_types_pin != overlay_pin
 timestamp='2026-12-03T14:51:28.238Z'
 before=snapshot(fixture)
 env=dict(os.environ,BUN_RUNTIME_TRANSPILER_CACHE_PATH='0',SEMCTX_REFERENCE_ROOT=str(checkout),
@@ -176,7 +178,7 @@ with tempfile.TemporaryDirectory(dir=evidence) as directory:
     direct_ref,_ = stage('direct-types-bun', [bun, '--no-install', scratch/'reference.windows.ts',
                         direct, timestamp, '--publication-direct-types'], cwd=direct, stdin=b'', env=env)
     direct_args = [launcher, package_member, exe.stat().st_size, binary_digest, assets, direct, frozen,
-                   'no-overlay-direct-types']
+                   direct_types_pin]
     direct_native,_ = stage('direct-types-native', direct_args, cwd=work, stdin=b'', env=capture_env)
     assert direct_native.stdout == direct_ref.stdout
     direct_rows = json.loads(direct_native.stdout)
@@ -190,9 +192,14 @@ with tempfile.TemporaryDirectory(dir=evidence) as directory:
 
     with_overlay = json.loads(capture.stdout)
     with_overlay['capture']['root'] = str(direct)
-    rejected,_ = stage('direct-types-refuses-overlay', [exe, assets, 'no-overlay-direct-types', direct, frozen],
+    rejected,_ = stage('direct-types-refuses-overlay', [exe, assets, direct_types_pin, direct, frozen],
                        cwd=work, stdin=json.dumps(with_overlay).encode(), env=candidate_env, expected=1)
     assert not rejected.stdout and b'unexpected overlay in Windows direct-type request' in rejected.stderr
+
+    no_overlay = json.dumps({'capture':with_overlay['capture']}).encode()
+    rejected,_ = stage('direct-types-refuses-other-pin', [exe, assets, '0'*64, direct, frozen],
+                       cwd=work, stdin=no_overlay, env=candidate_env, expected=1)
+    assert not rejected.stdout and b'missing archive metadata' in rejected.stderr
     assert snapshot(direct) == direct_before
     source.write_bytes(direct_bytes + b'// uncommitted\n')
     changed = snapshot(direct)
