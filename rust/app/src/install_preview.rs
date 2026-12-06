@@ -64,8 +64,8 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     let skip_setup = parsed.flag_bool("skip-setup");
     let json_output = parsed.flag_bool("json");
     if parsed.positionals() != ["install"]
-        || (!json_output && (cfg!(windows) || std::io::IsTerminal::is_terminal(&std::io::stdout())))
-        || (cfg!(windows) && !skip_setup)
+        || (!json_output && std::io::IsTerminal::is_terminal(&std::io::stdout()))
+        || (cfg!(windows) && (!skip_setup || !json_output && !dry_run))
         || !parsed.duplicate_flags().is_empty()
         || parsed
             .flags()
@@ -85,6 +85,10 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
         Some(host @ ("auto" | "all" | "codex" | "claude")) => host,
         Some(host) => return json_output.then(|| write_report(invalid_host(version, Some(host)))),
     };
+    #[cfg(windows)]
+    if !json_output && !matches!(selection, "auto" | "all") {
+        return None;
+    }
     let supplied_root = match parsed.flag_string("root") {
         Some(root) => Some(Path::new(root)),
         None if parsed.flags().iter().any(|(name, _)| *name == "root") => return None,
@@ -136,8 +140,9 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
         workspace
     };
     let report = missing_hosts(workspace, version, selection, dry_run, requested);
-    #[cfg(unix)]
     if !json_output {
+        #[cfg(windows)]
+        inputs.require_current()?;
         render_text(&report);
         return Some(1);
     }
@@ -148,7 +153,6 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     Some(1)
 }
 
-#[cfg(unix)]
 fn render_text(report: &Value) {
     let version = report["version"].as_str().unwrap_or_default();
     println!("\nsemctx install  ·  v{version}");

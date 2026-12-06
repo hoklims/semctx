@@ -166,6 +166,36 @@ fn install_skip_setup_with_absent_hosts_matches_bun_without_writes() {
         }
     }
 
+    let text = ["install", "--dry-run", "--skip-setup"];
+    for extra in [
+        &[][..],
+        &["--host=all"],
+        &["--root", root.to_str().unwrap()],
+    ] {
+        let arguments = [text.as_slice(), extra].concat();
+        let wanted = run(
+            Command::new(&bun).arg(&reference),
+            &arguments,
+            &path,
+            extensions,
+        );
+        assert_eq!(wanted.status.code(), Some(1), "{arguments:?} {wanted:?}");
+        assert_eq!(
+            wanted.stderr,
+            b"ERROR installation is incomplete (see the recovery step below)\n"
+        );
+        assert_eq!(collect_files(&fixture), before);
+        let got = native(&arguments, &path, extensions);
+        assert_eq!(
+            got.status.code(),
+            wanted.status.code(),
+            "{arguments:?} {got:?}"
+        );
+        assert_eq!(got.stdout, wanted.stdout, "{arguments:?}");
+        assert_eq!(got.stderr, wanted.stderr, "{arguments:?}");
+        assert_eq!(collect_files(&fixture), before);
+    }
+
     let assert_refused = |arguments: &[&str], search: &OsStr, extensions, before| {
         let refused = native(arguments, search, extensions);
         assert_eq!(refused.status.code(), Some(2), "{arguments:?} {refused:?}");
@@ -175,6 +205,13 @@ fn install_skip_setup_with_absent_hosts_matches_bun_without_writes() {
     };
     for (arguments, extensions) in [
         (request.to_vec(), ".EXE;..\\CMD"),
+        (text.to_vec(), ".EXE;..\\CMD"),
+        (vec!["install", "--skip-setup"], extensions),
+        (vec!["install", "--dry-run"], extensions),
+        (
+            vec!["install", "--dry-run", "--skip-setup", "--host=codex"],
+            extensions,
+        ),
         (vec!["install", "--dry-run", "--json"], extensions),
         (vec!["install", "--json"], extensions),
         (vec!["install", "--dry-run=false", "--json"], extensions),
@@ -201,18 +238,17 @@ fn install_skip_setup_with_absent_hosts_matches_bun_without_writes() {
     for alias in [&direct, &ancestor.join("commands")] {
         let linked_path = std::env::join_paths([alias, &git_directory]).unwrap();
         assert_refused(&request, &linked_path, extensions, &before);
+        assert_refused(&text, &linked_path, extensions, &before);
     }
     let linked_root = ancestor.join(root.file_name().unwrap());
-    assert_refused(
-        &[
-            request.as_slice(),
-            &["--root", linked_root.to_str().unwrap()],
-        ]
-        .concat(),
-        &path,
-        extensions,
-        &before,
-    );
+    for base in [request.as_slice(), text.as_slice()] {
+        assert_refused(
+            &[base, &["--root", linked_root.to_str().unwrap()]].concat(),
+            &path,
+            extensions,
+            &before,
+        );
+    }
     fs::remove_dir(&direct).unwrap();
     fs::remove_dir(&ancestor).unwrap();
 
@@ -224,5 +260,6 @@ fn install_skip_setup_with_absent_hosts_matches_bun_without_writes() {
     let before = collect_files(&fixture);
     assert_refused(&request, &path, extensions, &before);
     assert_refused(&apply, &path, extensions, &before);
+    assert_refused(&text, &path, extensions, &before);
     assert!(!root.join("unexpected-host-call").exists());
 }
