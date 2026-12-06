@@ -6,11 +6,11 @@ import {
   nativeMcpBundleManifest,
 } from "../packages/mcp-server/src/native-mcp-bundle";
 import { cargoExecutable, preparePinnedPythonAssets } from "./native-python-assets";
-import { authorizationPreviewFeatures, fileDigest, gnu217ProductPreviewFlag, gnu217ProductSource, prepareProductPreview, productPreviewFeatures, productReceiptName, productSource, requireGnu217Artifact, requireProductPreviewHost } from "./native-product-preview";
+import { authorizationPreviewFeatures, copyGnuArmV8Assets, fileDigest, gnu217ProductPreviewFlag, gnu217ProductSource, prepareProductPreview, productPreviewFeatures, productReceiptName, productSource, readGnuArmV8Input, requireGnu217Artifact, requireProductPreviewHost, splitGnuArmV8Args } from "./native-product-preview";
 import { buildPortablePluginArtifacts, writePortableTypeScriptLibs } from "./build-plugin-runtime";
 
 const root = resolve(import.meta.dir, "..");
-const args = process.argv.slice(2);
+const { args, v8Coordinates } = splitGnuArmV8Args(process.argv.slice(2));
 const mode = args[0];
 const hybridCli = mode === "--hybrid-cli";
 const nativeMcp = mode === "--native";
@@ -58,6 +58,7 @@ if (pinnedPython && windowsBuild && !windowsPlainPython) {
   throw new Error("PYTHON_INDEX_PREVIEW_UNSUPPORTED_PLATFORM");
 }
 const productTarget = productPreview ? requireProductPreviewHost(target, productProducer) : undefined;
+const v8 = v8Coordinates ? await readGnuArmV8Input(v8Coordinates, productProducer, productTarget, root) : undefined;
 const output = resolve(requestedOutput);
 if (existsSync(output)) throw new Error("output already exists");
 
@@ -72,7 +73,7 @@ const continuationFeatures = continuationPreview
     : "handoff-explain-preview,reconcile-diff-preview,resume-v2-preview,unix-mcp-change-open-proof"
   : undefined;
 const changeOpenFeature = changeOpenPreview ? "unix-mcp-change-open-proof" : undefined;
-const feature = productTarget ? productPreviewFeatures(productTarget) : pythonFeature === "python-workspace-unflagged-preview"
+const feature = productTarget ? productPreviewFeatures(productTarget, v8 !== undefined) : pythonFeature === "python-workspace-unflagged-preview"
   ? `${pythonFeature},sql-python-ordinary-record-preview`
   : pythonFeature ?? reconcileFeature ?? continuationFeatures ?? changeOpenFeature;
 const nativeFeatures = [
@@ -87,7 +88,7 @@ try {
   const python = pinnedPython
     ? preparePinnedPythonAssets(root, staging, "rust/app/Cargo.toml", nativeFeatures, target)
     : undefined;
-  const product = productPreview ? prepareProductPreview(root, staging, nativeFeatures, target, productProducer) : undefined;
+  const product = productPreview ? prepareProductPreview(root, staging, nativeFeatures, target, productProducer, v8) : undefined;
   const expectedPackage = product ?? python;
   const built = Bun.spawnSync(
     ["cargo", "build", "--release", "--locked", "--manifest-path", "rust/app/Cargo.toml",
@@ -123,6 +124,7 @@ try {
     const artifactSha256 = await fileDigest(executable, "sha256", "hex");
     writeFileSync(join(dist, productReceiptName), JSON.stringify({ ...product.receipt, artifactSha256 }) + "\n", { flag: "wx" });
   }
+  if (v8) await copyGnuArmV8Assets(v8.directory, dist, v8.receipt);
   if (native || hybridCli) copyFileSync(executable, join(dist, compiled));
   if (native) {
     if (nativeMcp) copyFileSync(executable, join(dist, `semctx-mcp${suffix}`));

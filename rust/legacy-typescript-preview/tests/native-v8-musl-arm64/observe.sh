@@ -51,44 +51,46 @@ docker run "${build_env[@]}" "$builder" sh -ec '
   cc --version
   cargo fetch --locked --target aarch64-unknown-linux-musl
 '
-docker run "${build_env[@]}" --network=none --read-only --tmpfs /tmp \
-  -e "RUSTY_V8_ARCHIVE=/work/$archive_name" -e "RUSTY_V8_SRC_BINDING_PATH=/work/$bindings_name" \
-  -e 'RUSTFLAGS=-C target-feature=+crt-static' "$builder" sh -ec '
-  compiler_runtime=$(cc -print-libgcc-file-name)
-  test -f "$compiler_runtime"
-  sha256sum "$compiler_runtime"
-  nm -g --defined-only "$compiler_runtime" | grep -E "[[:space:]]T[[:space:]]+__clear_cache$"
-  cargo rustc --locked --offline --release --target aarch64-unknown-linux-musl --bin semctx-v8-musl-arm64-diagnostic -- -C "link-arg=$compiler_runtime"
-  cp target/aarch64-unknown-linux-musl/release/semctx-v8-musl-arm64-diagnostic /work/payload/v8-smoke
+if [[ "${SEMCTX_MUSL_TS_PREBUILD_ONLY:-0}" != 1 ]]; then
+  docker run "${build_env[@]}" --network=none --read-only --tmpfs /tmp \
+    -e "RUSTY_V8_ARCHIVE=/work/$archive_name" -e "RUSTY_V8_SRC_BINDING_PATH=/work/$bindings_name" \
+    -e 'RUSTFLAGS=-C target-feature=+crt-static' "$builder" sh -ec '
+    compiler_runtime=$(cc -print-libgcc-file-name)
+    test -f "$compiler_runtime"
+    sha256sum "$compiler_runtime"
+    nm -g --defined-only "$compiler_runtime" | grep -E "[[:space:]]T[[:space:]]+__clear_cache$"
+    cargo rustc --locked --offline --release --target aarch64-unknown-linux-musl --bin semctx-v8-musl-arm64-diagnostic -- -C "link-arg=$compiler_runtime"
+    cp target/aarch64-unknown-linux-musl/release/semctx-v8-musl-arm64-diagnostic /work/payload/v8-smoke
 '
-binary="$work/payload/v8-smoke"
-readelf -h -l -d -V "$binary" > "$evidence/elf.txt"
-grep -Eq 'Machine:[[:space:]]+AArch64' "$evidence/elf.txt"
-if grep -Eq '(^[[:space:]]+INTERP|\(NEEDED\)|GLIBC_)' "$evidence/elf.txt"; then
-  echo 'Unexpected dynamic loader dependency' >&2
-  exit 1
-fi
-sha256sum "$binary" > "$evidence/elf.sha256"
-printf 'builder=%s\nold-userspace=%s\n' "$builder" "$old_userspace" > "$evidence/images.txt"
-docker run --rm --pull=never --platform linux/arm64 --network=none --read-only \
-  --mount "type=bind,src=$work/payload,dst=/payload,readonly" "$old_userspace" sh -ec '
-  uname -srm
-  getconf GNU_LIBC_VERSION
-  test "$(getconf GNU_LIBC_VERSION)" = "glibc 2.17"
-  positive_status=0
-  positive=$(env -i PATH= LC_ALL=C TZ=UTC /payload/v8-smoke 2>&1) || positive_status=$?
-  printf "%s\n" "$positive"
-  if test "$positive_status" -ne 0; then
-    printf "V8 probe exited %s\n" "$positive_status"
-    exit "$positive_status"
+  binary="$work/payload/v8-smoke"
+  readelf -h -l -d -V "$binary" > "$evidence/elf.txt"
+  grep -Eq 'Machine:[[:space:]]+AArch64' "$evidence/elf.txt"
+  if grep -Eq '(^[[:space:]]+INTERP|\(NEEDED\)|GLIBC_)' "$evidence/elf.txt"; then
+    echo 'Unexpected dynamic loader dependency' >&2
+    exit 1
   fi
-  test "$positive" = "v8=15.8.62.23-rusty intl=sv:-1"
-  status=0
-  negative=$(env -i PATH= LC_ALL=C TZ=UTC /payload/v8-smoke --invalid-icu 2>&1) || status=$?
-  printf "%s\n" "$negative"
-  test "$status" = 1
-  test "$negative" = "ICU data rejected"
+  sha256sum "$binary" > "$evidence/elf.sha256"
+  printf 'builder=%s\nold-userspace=%s\n' "$builder" "$old_userspace" > "$evidence/images.txt"
+  docker run --rm --pull=never --platform linux/arm64 --network=none --read-only \
+    --mount "type=bind,src=$work/payload,dst=/payload,readonly" "$old_userspace" sh -ec '
+    uname -srm
+    getconf GNU_LIBC_VERSION
+    test "$(getconf GNU_LIBC_VERSION)" = "glibc 2.17"
+    positive_status=0
+    positive=$(env -i PATH= LC_ALL=C TZ=UTC /payload/v8-smoke 2>&1) || positive_status=$?
+    printf "%s\n" "$positive"
+    if test "$positive_status" -ne 0; then
+      printf "V8 probe exited %s\n" "$positive_status"
+      exit "$positive_status"
+    fi
+    test "$positive" = "v8=15.8.62.23-rusty intl=sv:-1"
+    status=0
+    negative=$(env -i PATH= LC_ALL=C TZ=UTC /payload/v8-smoke --invalid-icu 2>&1) || status=$?
+    printf "%s\n" "$negative"
+    test "$status" = 1
+    test "$negative" = "ICU data rejected"
 ' | tee "$evidence/observation.txt"
+fi
 
 if [[ "${SEMCTX_MUSL_TS_OVERLAY:-0}" == 1 ]]; then
   bash "$source_dir/observe-overlay.sh" "$work" "$evidence" "$builder" "$old_userspace" "$archive_name" "$bindings_name"

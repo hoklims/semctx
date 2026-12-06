@@ -170,7 +170,7 @@ if [[ "${SEMCTX_MUSL_TS_DIRECT_SHADOW:-0}" == 1 ]]; then
   fi
 fi
 
-if [[ "${SEMCTX_MUSL_TS_RECORD_CLI:-0}" == 1 ]]; then
+if [[ "${SEMCTX_MUSL_TS_RECORD_CLI:-0}" == 1 || "${SEMCTX_MUSL_TS_PREBUILD_ONLY:-0}" == 1 ]]; then
   [[ "${SEMCTX_MUSL_TS_DIRECT_SHADOW:-0}" == 1 && "${SEMCTX_MUSL_TS_RECORD_SHADOW:-0}" == 1 ]]
   test -s "$publication_evidence/receipt.json"
   test -s "$publication_evidence/stock-v3.json"
@@ -178,6 +178,26 @@ if [[ "${SEMCTX_MUSL_TS_RECORD_CLI:-0}" == 1 ]]; then
   test -s "$zod_evidence/claims-shadow.receipt.json"
   test -s "$zod_evidence/stock-v3.json"
   test -s "$zod_evidence/stock.db"
+fi
+
+if [[ "${SEMCTX_MUSL_TS_PREBUILD_ONLY:-0}" == 1 ]]; then
+  [[ "${SEMCTX_MUSL_TS_RECORD_CLI:-0}" == 0 && "${SEMCTX_MUSL_TS_RECORD_NPM:-0}" == 0 && "$closed_claimless" == 0 ]]
+  bundle="$work/private-worker-package"
+  mkdir -- "$bundle/libexec/v8-inputs"
+  ln -- "$frozen/"{analyzer.js,sdk.json,typescript.js,dependency-free-claim-proof.js} "$probe/inventory.json" "$bundle/libexec/v8-inputs"
+  coordinates=(--source "$checkout" --source-head "$(git -C "$checkout" rev-parse --verify HEAD)"
+    --fixture "$zod_fixture" --fixture-head bc85638ef017bd7561b2b6332c54492cace2d69e
+    --fixture-tree cc36f7adb538b06b1eea12deccc77ed7eddeace6
+    --fixture-config-sha256 735ece47fb45dc0dacebe175dd241afc53dad702c2532feed5adf0cf998a214d
+    --assets "$bundle" --reference "$zod_evidence" --worker-sha256 "$binary_sha"
+    --receipt "$evidence/prebuild.json")
+  helper="$checkout/scripts/native-v8-prebuild-receipt.py"
+  python3 -I "$helper" observe "${coordinates[@]}" > "$evidence/prebuild.sha256"
+  python3 -I "$helper" verify "${coordinates[@]}" --receipt-sha256 "$(cat "$evidence/prebuild.sha256")"
+  exit 0
+fi
+
+if [[ "${SEMCTX_MUSL_TS_RECORD_CLI:-0}" == 1 ]]; then
   worker_length="$(stat -c %s "$binary")"
   SEMCTX_PRIVATE_V8_WORKER_SHA256="$binary_sha" \
     SEMCTX_PRIVATE_V8_WORKER_LENGTH="$worker_length" \

@@ -1004,6 +1004,7 @@ jobs:
         shell: bash
     env:
       EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+      PRODUCT_V8: ${{ matrix.node-arch == 'arm64' && contains(github.event.pull_request.labels.*.name, 'native-product-v8-gnu-arm64') && '1' || '0' }}
       PRODUCT_PRODUCER: ${{ matrix.producer-libc }}
       PRODUCT_RUNNER_ARCH: ${{ matrix.runner-arch }}
       PRODUCT_MACHINE: ${{ matrix.machine }}
@@ -1104,16 +1105,47 @@ jobs:
           bun install --frozen-lockfile --ignore-scripts
           cargo +1.95.0 fetch --locked --target "$PRODUCT_RUST_TARGET" --manifest-path rust/app/Cargo.toml
           PROVISION
+          v8_build_mounts=()
+          v8_replay_mounts=()
           if [[ "$PRODUCT_PRODUCER" = gnu217-arm64 ]]; then
             rustup toolchain install 1.95.0 --profile minimal
+          fi
+          if [[ "$PRODUCT_V8" = 1 ]]; then
+            [[ "$PRODUCT_PRODUCER" = gnu217-arm64 ]]
+            export RUSTUP_TOOLCHAIN=1.95.0
+            export PATH="$(dirname "$bun_path"):$PATH"
+            v8_parent=$(mktemp -d "$RUNNER_TEMP/semctx-gnu-arm-v8.XXXXXX")
+            v8_attempt="$v8_parent/attempt"
+            SEMCTX_MUSL_TS_OVERLAY=1 SEMCTX_MUSL_TS_DIRECT_SHADOW=1 SEMCTX_MUSL_TS_RECORD_SHADOW=1 \
+              SEMCTX_MUSL_TS_PREBUILD_ONLY=1 SEMCTX_MUSL_TS_RECORD_CLI=0 SEMCTX_MUSL_TS_RECORD_NPM=0 \
+              SEMCTX_MUSL_TS_CLOSED_CLAIMLESS_RECORD=0 \
+              bash rust/legacy-typescript-preview/tests/native-v8-musl-arm64/observe.sh "$v8_attempt"
+            test "$(cat "$v8_attempt/evidence/source-head.txt")" = "$EXPECTED_HEAD"
+            test -s "$v8_attempt/evidence/prebuild.json"
+            test "$(du -sk "$v8_attempt/work/zod-validation-error" | cut -f 1)" -le 65536
+            cp "$v8_attempt/evidence/overlay/link-toolchain.txt" "$state/receipts/v8-link-toolchain.txt"
+            v8_build_mounts=(
+              --mount "type=bind,source=$v8_attempt/work/private-worker-package,target=/v8-assets,readonly"
+              --mount "type=bind,source=$v8_attempt/evidence/prebuild.json,target=/v8-prebuild.json,readonly"
+              --env PRODUCT_V8_SHA256="$(cat "$v8_attempt/evidence/prebuild.sha256")"
+            )
+            v8_replay_mounts=(
+              --mount "type=bind,source=$v8_attempt/evidence/dependency-free-overlay,target=/v8-reference,readonly"
+              --mount "type=bind,source=$v8_attempt/work/zod-validation-error,target=/v8-zod,readonly"
+              --mount "type=bind,source=$v8_attempt/work/private-worker-package,target=/v8-assets,readonly"
+              --mount "type=bind,source=$v8_attempt/evidence/prebuild.json,target=/v8-prebuild.json,readonly"
+              --env PRODUCT_V8_SHA256="$(cat "$v8_attempt/evidence/prebuild.sha256")"
+            )
+          fi
+          if [[ "$PRODUCT_PRODUCER" = gnu217-arm64 ]]; then
             toolchain=$(dirname "$(dirname "$(rustup which --toolchain 1.95.0 rustc)")")
             gnu217=(
               --rm -i --pull never --platform "$PRODUCT_PLATFORM" --network none
               --mount "type=bind,source=$GITHUB_WORKSPACE,target=/source,readonly"
               --mount "type=bind,source=$state,target=/proof"
-              --workdir /source --env EXPECTED_HEAD --env PRODUCT_BUN_SHA256 --env PRODUCT_CMAKE_SHA256
+              --workdir /source --env EXPECTED_HEAD --env PRODUCT_BUN_SHA256 --env PRODUCT_CMAKE_SHA256 --env PRODUCT_V8
             )
-            docker run "${gnu217[@]}" --mount "type=bind,source=$toolchain,target=/toolchain,readonly" \
+            docker run "${gnu217[@]}" "${v8_build_mounts[@]}" --mount "type=bind,source=$toolchain,target=/toolchain,readonly" \
               --mount "type=bind,source=$bun_path,target=/run/bun,readonly" "$PRODUCT_CMAKE_IMAGE" bash -se <<'GNU217_BUILD'
           set -euo pipefail
           test "$(uname -m):$(getconf GNU_LIBC_VERSION)" = 'aarch64:glibc 2.17'
@@ -1132,10 +1164,14 @@ jobs:
           ln -s /proof/cargo-git "$CARGO_HOME/git"
           git config --global --add safe.directory /source
           test "$(git rev-parse --verify HEAD)" = "$EXPECTED_HEAD"
-          bun scripts/native-preview-gnu217-product-handoff.ts build "$EXPECTED_HEAD" /proof/gnu217-arm64/handoff
+          v8_args=()
+          if [[ "$PRODUCT_V8" = 1 ]]; then
+            v8_args=(--private-gnu217-v8-input /v8-assets /v8-prebuild.json "$PRODUCT_V8_SHA256")
+          fi
+          bun scripts/native-preview-gnu217-product-handoff.ts "${v8_args[@]}" build "$EXPECTED_HEAD" /proof/gnu217-arm64/handoff
           GNU217_BUILD
           fi
-          docker run -i --network none "${verify[@]}" \
+          docker run -i --network none "${verify[@]}" "${v8_replay_mounts[@]}" --env PRODUCT_V8 \
             --mount "type=bind,source=$bundle,target=/product-fixture.bundle,readonly" \
             --env PRODUCT_FIXTURE_HEAD="$head" --env PRODUCT_FIXTURE_TREE="$tree" \
             "$image" bash -se <<'REPLAY'
@@ -1169,6 +1205,27 @@ jobs:
           (cd "$consumer" && npm ci --offline --ignore-scripts --no-audit --no-fund)
           bun scripts/check-installed-product-preview.ts "$preview" "$consumer" "$fixture" | tee /proof/product-check.log
           tail -n 1 /proof/product-check.log > "$consumer/product.json"
+          if [[ "$PRODUCT_V8" = 1 ]]; then
+            test "$(ls /sys/class/net)" = lo
+            zod=/proof/owned-zod
+            cp -R -- /v8-zod "$zod"
+            test ! -e "$zod/.git/objects/info/alternates"
+            mkdir /proof/v8-installed
+            installed="$consumer/node_modules/semctx-native-preview-linux-arm64"
+            python3 -I scripts/native-v8-prebuild-receipt.py verify \
+              --source /source --source-head "$EXPECTED_HEAD" --fixture "$zod" \
+              --fixture-head bc85638ef017bd7561b2b6332c54492cace2d69e --fixture-tree cc36f7adb538b06b1eea12deccc77ed7eddeace6 \
+              --fixture-config-sha256 735ece47fb45dc0dacebe175dd241afc53dad702c2532feed5adf0cf998a214d \
+              --assets /v8-assets --reference /v8-reference \
+              --worker-sha256 "$(sha256sum /v8-assets/libexec/v8-overlay | cut -d ' ' -f 1)" \
+              --receipt /v8-prebuild.json --receipt-sha256 "$PRODUCT_V8_SHA256"
+            python3 -B rust/legacy-typescript-preview/tests/native-v8-musl-arm64/record-cli-witness.py \
+              "$installed" "$zod" /v8-reference /proof/v8-installed --dependency-free \
+              --installed-cli-alias "$consumer/node_modules/.bin/semctx"
+            diff -r --no-dereference /v8-assets/libexec "$installed/libexec"
+            cp /proof/v8-installed/receipt.json /proof/receipts/v8-installed-record.json
+            cp /v8-prebuild.json /proof/receipts/v8-prebuild.json
+          fi
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           packages=("$consumer"/semctx-native-preview-*.tgz)
           [[ ${#packages[@]} == 1 && -f "${packages[0]}" && ! -L "${packages[0]}" ]]
@@ -1209,6 +1266,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: env.PRODUCT_V8 != '1'
         with:
           name: native-product-input-${{ github.run_attempt }}-linux-${{ matrix.node-arch }}
           path: |
@@ -1305,7 +1363,7 @@ jobs:
 
   native-product-preview-monotar:
     name: Optional private product package from five installed archives
-    if: github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'native-product-preview-smoke')
+    if: github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'native-product-preview-smoke') && !contains(github.event.pull_request.labels.*.name, 'native-product-v8-gnu-arm64')
     needs: [native-product-preview, native-product-preview-linux, native-product-preview-windows-x64]
     runs-on: ubuntu-24.04
     timeout-minutes: 12
@@ -2016,7 +2074,7 @@ jobs:
           retention-days: 1
 
   native-v8-musl-arm64-diagnostic:
-    if: github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'native-v8-musl-diagnostic')
+    if: github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'native-v8-musl-diagnostic') && !(contains(github.event.pull_request.labels.*.name, 'native-product-preview-smoke') && contains(github.event.pull_request.labels.*.name, 'native-product-v8-gnu-arm64'))
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
     steps:

@@ -1,7 +1,7 @@
 import { constants, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import cli from "../apps/cli/package.json";
-import { gnu217ProductPreviewFlag, gnu217ProductReceiptSchema, productReceiptName, productReceiptSchema, requireProductPreviewHost } from "./native-product-preview";
+import { copyGnuArmV8Assets, gnu217ProductPreviewFlag, gnu217ProductReceiptSchema, productReceiptName, productReceiptSchema, requireProductPreviewHost, splitGnuArmV8Args } from "./native-product-preview";
 import { prepareNativeTypeScriptAssets, TYPESCRIPT_PREVIEW_BIN } from "./native-typescript-assets";
 import { installedMcpConfig, MCP_CONFIG_NAME, nativeMcpName, nativePreviewHost, nativePreviewPackageName, nativePreviewTarget } from "./semctx-mcp-config.mjs";
 
@@ -29,7 +29,7 @@ type PreviewOption = "--python-index-preview" | "--python-index-first-record-pre
   | "--python-index-workspace-first-probe" | "--python-workspace-unflagged-preview" | "--reconcile-diff-preview" | "--continuation-preview" | "--change-open-preview" | "--product-preview"
   | "--windows-sql-v2-first-record-preview" | "--windows-target-propose-preview" | "--authorization-verifier-preview" | typeof gnu217ProductPreviewFlag;
 
-async function packagePreview(output: string, rustTarget: string, options: { typescriptSdk?: string; preview?: PreviewOption }): Promise<void> {
+async function packagePreview(output: string, rustTarget: string, options: { typescriptSdk?: string; preview?: PreviewOption; v8Args?: string[] }): Promise<void> {
   if ((options.preview === "--python-index-first-record-preview" || options.preview === "--python-index-workspace-first-probe"
     || options.preview === "--python-workspace-unflagged-preview")
     && process.platform === "win32") {
@@ -62,7 +62,7 @@ async function packagePreview(output: string, rustTarget: string, options: { typ
       typescriptFiles = prepareNativeTypeScriptAssets(options.typescriptSdk, rustTarget, typescriptDirectory);
     }
     const built = Bun.spawnSync([
-      process.execPath, join(source, "scripts/build-native-mcp-preview.ts"), "--native", packageDirectory, "--target", rustTarget,
+      process.execPath, join(source, "scripts/build-native-mcp-preview.ts"), ...(options.v8Args ?? []), "--native", packageDirectory, "--target", rustTarget,
       ...(options.preview ? [options.preview] : []),
     ], { cwd: source, stdout: "inherit", stderr: "inherit" });
     if (built.exitCode !== 0) throw new Error("native preview build failed");
@@ -71,9 +71,14 @@ async function packagePreview(output: string, rustTarget: string, options: { typ
       throw new Error("native MCP config helper build failed");
     }
     await Bun.write(join(packageDirectory, MCP_CONFIG_NAME), config.outputs[0]);
-    const packageManifest = oldProduct ? {
+    const gnuProduct = oldProduct
+      ? gnu217ProductReceiptSchema.parse(JSON.parse(readFileSync(join(packageDirectory, productReceiptName), "utf8")))
+      : undefined;
+    if (Boolean(gnuProduct?.v8) !== Boolean(options.v8Args?.length)) throw new Error("V8 product receipt profile mismatch");
+    const packageManifest = gnuProduct ? {
       ...manifest,
-      semctxGnu217ProductPreview: gnu217ProductReceiptSchema.parse(JSON.parse(readFileSync(join(packageDirectory, productReceiptName), "utf8"))),
+      semctxGnu217ProductPreview: gnuProduct,
+      ...(gnuProduct.v8 ? { files: [...manifest.files, ...Object.keys(gnuProduct.v8.runtime)] } : {}),
     } : options.preview === "--product-preview" ? {
       ...manifest,
       semctxProductPreview: productReceiptSchema.parse(JSON.parse(readFileSync(join(packageDirectory, productReceiptName), "utf8"))),
@@ -87,6 +92,7 @@ async function packagePreview(output: string, rustTarget: string, options: { typ
       for (const file of manifest.files) {
         copyFileSync(join(packageDirectory, file), join(output, file), constants.COPYFILE_EXCL);
       }
+      if (gnuProduct?.v8) await copyGnuArmV8Assets(packageDirectory, output, gnuProduct.v8);
       for (const file of typescriptFiles) {
         const destination = join(output, file);
         mkdirSync(dirname(destination), { recursive: true });
@@ -103,17 +109,18 @@ async function packagePreview(output: string, rustTarget: string, options: { typ
 }
 
 if (import.meta.main) {
-  const args = process.argv.slice(2);
+  const { args, v8Args } = splitGnuArmV8Args(process.argv.slice(2));
   const finalOption = args.at(-1);
   const preview = finalOption === "--python-index-preview"
     || finalOption === "--python-index-first-record-preview" || finalOption === "--python-index-workspace-first-probe"
     || finalOption === "--python-workspace-unflagged-preview" || finalOption === "--reconcile-diff-preview" || finalOption === "--continuation-preview" || finalOption === "--change-open-preview" || finalOption === "--product-preview"
     || finalOption === gnu217ProductPreviewFlag || finalOption === "--windows-sql-v2-first-record-preview" || finalOption === "--windows-target-propose-preview" || finalOption === "--authorization-verifier-preview"
     ? finalOption : undefined;
+  if (v8Args.length && preview !== gnu217ProductPreviewFlag) throw new Error("private V8 input requires the GNU 2.17 package");
   const packageArgs = preview ? args.slice(0, -1) : args;
   const [output, sdk, descriptor] = packageArgs;
   if (packageArgs.length === 1 && output && !output.startsWith("-")) {
-    await packagePreview(resolve(output), nativePreviewTarget, preview ? { preview } : {});
+    await packagePreview(resolve(output), nativePreviewTarget, { ...(preview ? { preview } : {}), v8Args });
   } else if (preview !== "--reconcile-diff-preview" && preview !== "--continuation-preview" && preview !== "--change-open-preview" && preview !== "--product-preview"
     && preview !== gnu217ProductPreviewFlag && preview !== "--windows-sql-v2-first-record-preview" && preview !== "--windows-target-propose-preview" && preview !== "--authorization-verifier-preview" && packageArgs.length === 3 && output && !output.startsWith("-") && sdk === "--typescript-sdk" && descriptor) {
     await packagePreview(resolve(output), nativePreviewTarget, { ...(preview ? { preview } : {}), typescriptSdk: resolve(descriptor) });

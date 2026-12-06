@@ -1,5 +1,6 @@
-import { mkdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { constants, copyFileSync, lstatSync, mkdirSync, readFileSync, readdirSync } from "node:fs";
+import { deepEqual } from "node:assert/strict";
+import { dirname, join, resolve } from "node:path";
 import { preparePinnedPythonAssets } from "./native-python-assets";
 import { legacyTypeScriptNotices, rustObserverNotices, stagePinnedRustGrammar } from "./native-producer-notices";
 import { z } from "../packages/core/node_modules/zod";
@@ -75,13 +76,106 @@ const windowsProductFeatures = [
   "mcp-verify-authorization-proof",
 ].join(",");
 
-export function productPreviewFeatures(target: string) {
+export function productPreviewFeatures(target: string, v8 = false) {
+  if (v8) {
+    if (target !== productTargets["linux-arm64"]) throw new Error("private V8 features require Linux ARM64");
+    return unixProductFeatures + "," + gnuArmV8Feature;
+  }
   return target === productTargets["win32-x64"] ? windowsProductFeatures : unixProductFeatures;
 }
 
 const sha256 = z.string().regex(/^[a-f0-9]{64}$/u);
 const gitHead = z.string().regex(/^[a-f0-9]{40}$/u);
 export const gnu217ProductPreviewFlag = "--gnu217-product-preview";
+
+const gnuArmV8Feature = "typescript-v8-dependency-free-record-preview";
+const gnuArmV8Flag = "--private-gnu217-v8-input";
+export const gnuArmV8Worker = "libexec/v8-overlay";
+const v8Member = (max: number) => z.object({ size: z.number().int().positive().max(max), sha256 }).strict();
+export const gnuArmV8InputSchema = z.object({
+  schemaVersion: z.literal(2),
+  profile: z.literal("gnu-arm64-v8-prebuild"),
+  sourceHead: gitHead, sourceTree: gitHead, fixtureHead: gitHead, fixtureTree: gitHead,
+  fixtureConfig: v8Member(1024 * 1024),
+  workerTarget: z.literal("aarch64-unknown-linux-musl"),
+  bunReference: z.object({
+    "stock-index.stdout": v8Member(4 * 1024 * 1024),
+    "stock.db": v8Member(64 * 1024 * 1024),
+    "stock-v3.json": v8Member(1024 * 1024),
+    "receipt.json": v8Member(64 * 1024),
+    "bun-version.stdout": v8Member(64),
+    "stock-index.exit": v8Member(64),
+    "stock-index.stderr": z.object({ size: z.literal(0), sha256: z.literal("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855") }).strict(),
+  }).strict(),
+  runtime: z.object({
+    [gnuArmV8Worker]: v8Member(64 * 1024 * 1024),
+    "libexec/v8-inputs/analyzer.js": v8Member(32 * 1024 * 1024),
+    "libexec/v8-inputs/sdk.json": v8Member(32 * 1024 * 1024),
+    "libexec/v8-inputs/typescript.js": v8Member(32 * 1024 * 1024),
+    "libexec/v8-inputs/dependency-free-claim-proof.js": v8Member(32 * 1024 * 1024),
+    "libexec/v8-inputs/inventory.json": v8Member(1024 * 1024),
+  }).strict(),
+}).strict();
+type V8Input = z.infer<typeof gnuArmV8InputSchema>;
+
+export function splitGnuArmV8Args(args: string[]) {
+  if (args[0] !== gnuArmV8Flag) return { args, v8Args: [] };
+  const [, directory, receipt, digest] = args;
+  if (!directory || !receipt || !digest || !sha256.safeParse(digest).success) {
+    throw new Error("expected --private-gnu217-v8-input <assets> <receipt> <sha256>");
+  }
+  return { args: args.slice(4), v8Args: args.slice(0, 4), v8Coordinates: { directory, receipt, digest } };
+}
+
+export async function verifyGnuArmV8Assets(directory: string, input: V8Input): Promise<void> {
+  const bundle = join(directory, "libexec");
+  const frozen = join(bundle, "v8-inputs");
+  for (const [path, names] of [[bundle, ["v8-inputs", "v8-overlay"]],
+    [frozen, Object.keys(input.runtime).filter(name => name.startsWith("libexec/v8-inputs/")).map(name => name.split("/").at(-1))]] as const) {
+    if (!lstatSync(path).isDirectory()) throw new Error("unexpected V8 runtime directory: " + path);
+    deepEqual(readdirSync(path).sort(), [...names].sort(), "unexpected V8 runtime inventory: " + path);
+  }
+  for (const [name, measured] of Object.entries(input.runtime)) {
+    const file = join(directory, name);
+    const info = lstatSync(file);
+    if (!info.isFile() || info.size !== measured.size || (name === gnuArmV8Worker && !(info.mode & 0o100))
+      || await fileDigest(file, "sha256", "hex") !== measured.sha256) {
+      throw new Error("V8 runtime member differs: " + name);
+    }
+  }
+}
+
+export async function readGnuArmV8Input(coordinates: { directory: string; receipt: string; digest: string },
+  producer: typeof gnu217ProductPreviewFlag | undefined, target: string | undefined, root: string) {
+  if (producer !== gnu217ProductPreviewFlag || target !== productTargets["linux-arm64"]) {
+    throw new Error("private V8 input requires the GNU 2.17 Linux ARM64 producer");
+  }
+  const stat = lstatSync(coordinates.receipt);
+  if (!stat.isFile() || stat.size > 64 * 1024) throw new Error("invalid V8 handoff evidence file");
+  const raw = readFileSync(coordinates.receipt);
+  if (!sha256.safeParse(coordinates.digest).success || new Bun.CryptoHasher("sha256").update(raw).digest("hex") !== coordinates.digest) {
+    throw new Error("V8 handoff evidence digest differs");
+  }
+  const receipt = gnuArmV8InputSchema.parse(JSON.parse(raw.toString()));
+  const source = gnu217ProductSource(root);
+  if (receipt.sourceHead !== source.head || receipt.sourceTree !== source.tree) throw new Error("V8 handoff source differs");
+  const directory = resolve(coordinates.directory);
+  if (!lstatSync(directory).isDirectory() || readdirSync(directory).join() !== "libexec") {
+    throw new Error("unexpected V8 handoff directory");
+  }
+  await verifyGnuArmV8Assets(directory, receipt);
+  return { directory, receipt };
+}
+
+export async function copyGnuArmV8Assets(source: string, destination: string, input: V8Input): Promise<void> {
+  await verifyGnuArmV8Assets(source, input);
+  for (const name of Object.keys(input.runtime)) {
+    const file = join(destination, name);
+    mkdirSync(dirname(file), { recursive: true });
+    copyFileSync(join(source, name), file, constants.COPYFILE_EXCL);
+  }
+  await verifyGnuArmV8Assets(destination, input);
+}
 
 const productReceiptFields = z.object({
   head: gitHead,
@@ -99,7 +193,7 @@ function matchingProduct({target, rustVersion, features}: z.infer<typeof product
   return rustVersion.split(/\r?\n/u).includes("host: " + target) && features === "native-only," + productPreviewFeatures(target);
 }
 
-export const productReceiptSchema = productReceiptFields.extend({ producerLibc: z.undefined() })
+export const productReceiptSchema = productReceiptFields.extend({ producerLibc: z.undefined(), v8: z.undefined() })
   .refine(matchingProduct, "product preview Rust host and features must match the receipt target");
 const gnu217Targets = z.enum([productTargets["linux-arm64"], productTargets["linux-x64"]]);
 
@@ -112,7 +206,12 @@ export const gnu217ProductReceiptSchema = productReceiptFields.extend({
   producerLibc: z.literal("glibc 2.17"),
   bunLockSha256: sha256,
   tree: gitHead,
-}).strict().refine(matchingProduct, "GNU 2.17 product receipt must match the pinned Linux target and features");
+  v8: gnuArmV8InputSchema.optional(),
+}).strict().refine(value => value.v8
+  ? value.target === productTargets["linux-arm64"] && value.head === value.v8.sourceHead && value.tree === value.v8.sourceTree
+    && value.rustVersion.split(/\r?\n/u).includes("host: " + value.target)
+    && value.features === "native-only," + productPreviewFeatures(value.target, true)
+  : matchingProduct(value), "GNU 2.17 product receipt must match the pinned Linux target and features");
 
 export function requireProductPreviewHost(target: string | undefined, producer?: typeof gnu217ProductPreviewFlag) {
   const platform = productPreviewPlatform();
@@ -191,7 +290,7 @@ export function requireGnu217Artifact(binary: string, root: string): void {
   }
 }
 
-export function prepareProductPreview(root: string, staging: string, features: string, target: string | undefined, producer?: typeof gnu217ProductPreviewFlag) {
+export function prepareProductPreview(root: string, staging: string, features: string, target: string | undefined, producer?: typeof gnu217ProductPreviewFlag, v8?: Awaited<ReturnType<typeof readGnuArmV8Input>>) {
   const nativeTarget = requireProductPreviewHost(target, producer);
   const source = producer ? gnu217ProductSource(root) : productSource(root);
   const rustc = producer ? Bun.which("rustc") : output(["rustup", "which", "--toolchain", productRust, "rustc"], root);
@@ -203,15 +302,20 @@ export function prepareProductPreview(root: string, staging: string, features: s
   if (!rustVersion.split(/\r?\n/u).includes("host: " + nativeTarget) || !/^release: 1\.95\.0$/mu.test(rustVersion)) {
     throw new Error("product preview requires Rust 1.95.0 with native host " + nativeTarget);
   }
-  const toolchain = { ...process.env, RUSTUP_TOOLCHAIN: productRust, RUSTC: rustc };
+  const toolchain = { ...process.env, RUSTUP_TOOLCHAIN: productRust, RUSTC: rustc,
+    SEMCTX_PRIVATE_V8_WORKER_SHA256: v8?.receipt.runtime[gnuArmV8Worker].sha256,
+    SEMCTX_PRIVATE_V8_WORKER_LENGTH: v8?.receipt.runtime[gnuArmV8Worker].size.toString(),
+  };
   const vendor = join(root, "packages/rust-analyzer/vendor");
   const rust = join(staging, "rust-inputs");
   mkdirSync(rust);
   stagePinnedRustGrammar(root, vendor, rust);
-  const ts = join(staging, "typescript-inputs");
-  const prepared = Bun.spawnSync([process.execPath, join(root, "scripts/build-legacy-typescript-preview.ts"),
-    root, ts, "--prepare-inputs"], { cwd: root, stdout: "inherit", stderr: "inherit" });
-  if (prepared.exitCode !== 0) throw new Error("pinned legacy TypeScript inputs failed");
+  const ts = v8 ? join(v8.directory, "libexec/v8-inputs") : join(staging, "typescript-inputs");
+  if (!v8) {
+    const prepared = Bun.spawnSync([process.execPath, join(root, "scripts/build-legacy-typescript-preview.ts"),
+      root, ts, "--prepare-inputs"], { cwd: root, stdout: "inherit", stderr: "inherit" });
+    if (prepared.exitCode !== 0) throw new Error("pinned legacy TypeScript inputs failed");
+  }
   const python = preparePinnedPythonAssets(root, staging, "rust/app/Cargo.toml", features, target, { offline: true, env: toolchain });
   const notices = [
     python.notice,
@@ -219,7 +323,7 @@ export function prepareProductPreview(root: string, staging: string, features: s
     ...rustObserverNotices(root, vendor, python.packages),
   ];
   return {
-    receipt: { ...source, target: nativeTarget, rustVersion, features },
+    receipt: { ...source, target: nativeTarget, rustVersion, features, ...(v8 ? { v8: v8.receipt } : {}) },
     notice: notices.join("\n"),
     packageId: python.packageId,
     env: { ...toolchain,

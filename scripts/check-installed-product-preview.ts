@@ -3,7 +3,7 @@ import { lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
-import { fileDigest, gnu217ProductReceiptSchema, gnu217ProductSource, productPreviewPlatform, productReceiptSchema, productSource, requireProductPreviewHost } from "./native-product-preview";
+import { fileDigest, gnu217ProductReceiptSchema, gnu217ProductSource, productPreviewPlatform, productReceiptSchema, productSource, requireProductPreviewHost, verifyGnuArmV8Assets } from "./native-product-preview";
 import { z } from "../packages/core/node_modules/zod";
 
 const [builtPath, consumerPath, checkoutPath, featureOffPath, ...extra] = process.argv.slice(2);
@@ -66,13 +66,25 @@ const suffix = windows ? ".exe" : "";
 const memberPath = (name: string) => join(windows ? pkg : bin, name + suffix);
 const semctx = memberPath("semctx");
 const mcp = memberPath("semctx-mcp");
-for (const name of ["semctx", "semctx-mcp"]) {
-  const relative = "package/" + name + suffix;
+async function archivedDigest(name: string) {
+  const relative = "package/" + name;
   const tar = Bun.spawn(["tar", "-xOf", pack.filename, relative], {cwd: consumer, stdout: "pipe", stderr: "inherit"});
   const archived = new Bun.CryptoHasher("sha256");
   for await (const chunk of tar.stdout) archived.update(chunk);
   assert.equal(await tar.exited, 0, relative);
-  assert.equal(archived.digest("hex"), receipt.artifactSha256, relative);
+  return archived.digest("hex");
+}
+
+const v8 = "v8" in receipt ? receipt.v8 : undefined;
+if (v8) {
+  await verifyGnuArmV8Assets(built, v8);
+  await verifyGnuArmV8Assets(pkg, v8);
+  for (const [member, measurement] of Object.entries(v8.runtime)) {
+    assert.equal(await archivedDigest(member), measurement.sha256, member);
+  }
+}
+for (const name of ["semctx", "semctx-mcp"]) {
+  assert.equal(await archivedDigest(name + suffix), receipt.artifactSha256, name);
   assert.equal(await fileDigest(join(built, name + suffix), "sha256", "hex"), receipt.artifactSha256, name);
   if (windows) {
     assert(lstatSync(memberPath(name)).isFile());
@@ -278,6 +290,7 @@ assert.deepEqual(readSource(), source);
 assert.deepEqual(readFileSync(join(consumer, "package-lock.json")), lockBytes);
 assert.equal("sha512-" + await fileDigest(archive, "sha512", "base64"), integrity);
 for (const binary of [semctx, mcp]) assert.equal(await fileDigest(binary, "sha256", "hex"), receipt.artifactSha256);
+if (v8) await verifyGnuArmV8Assets(pkg, v8);
 console.log(JSON.stringify({
   ...receipt, npmIntegrity: integrity, npmLockSha256: new Bun.CryptoHasher("sha256").update(lockBytes).digest("hex"),
 }));
