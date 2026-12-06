@@ -165,6 +165,7 @@ if (windows) {
   witness(rust, [semctx, "--ordinary-record-app"]);
   witness(app + "support-windows-preview-witness.ts", [semctx]);
   witness(app + "feedback-remove-windows-witness.ts", [join(root, "apps/cli/src/index.ts"), semctx]);
+  witness(app + "feedback-update-windows-witness.ts", [join(root, "apps/cli/src/index.ts"), semctx]);
   witness(app + "setup-text-dry-run-witness.ts", [semctx]);
   witness("packages/mcp-server/test/continuation-catalogue-witness.ts", [mcp, "--product"]);
   compareInstalledSemanticPublications();
