@@ -99,15 +99,12 @@ fn observe(
         .to_owned();
     let (path, capture) = select_head_sql(root, &head, config.clone())?;
     if semctx_verify_diff::legacy_changed_files(&git.staged_patch)? != [path.as_str()]
-        || semctx_verify_diff::legacy_modified_hunks(&git.staged_patch)?
-            .get(path.as_str())
-            .is_none_or(|hunks| hunks.len() != 1)
         || git.unstaged_path.as_ref().is_some_and(|unstaged| {
             unstaged != &path
                 || !matches!(semctx_verify_diff::legacy_changed_files(&git.working_patch), Ok(files) if files == [path.as_str()])
         })
     {
-        return Err("expected a single authenticated staged SQL hunk".into());
+        return Err("expected staged changes in one authenticated SQL file".into());
     }
     let historical = reconstruct_checked_out_clean_git_state(root)?;
     if historical["headCommit"] != git.state["headCommit"]
@@ -388,9 +385,9 @@ fn authenticates_staged_sql_head_and_refuses_late_input_drift() -> Result<(), Bo
     let source = root.join("schema.sql");
     let baseline = workspace.join("verification-state.json");
     let database = workspace.join("semctx.db");
-    const HEAD_SQL: &str = "CREATE TABLE account (id integer primary key);\n";
-    const STAGED_SQL: &str = "CREATE TABLE account (id integer primary key, staged_label text);\n";
-    const LATE_SQL: &str = "CREATE TABLE account (id integer primary key, late_label text);\n";
+    const HEAD_SQL: &str = "CREATE TABLE account (id integer primary key);\n\n-- next migration\n\nCREATE TABLE invoice (id integer primary key);\n";
+    const STAGED_SQL: &str = "CREATE TABLE account (id integer primary key, staged_label text);\n\n-- next migration\n\nCREATE TABLE invoice (id integer primary key);\n";
+    const LATE_SQL: &str = "CREATE TABLE account (id integer primary key, late_label text);\n\n-- next migration\n\nCREATE TABLE invoice (id integer primary key);\n";
     const CLOCK: &str = "2026-12-01T10:00:00.000Z";
     let version = crate::index_read::tool_version().ok_or("missing tool version")?;
 
@@ -423,10 +420,11 @@ fn authenticates_staged_sql_head_and_refuses_late_input_drift() -> Result<(), Bo
         "verdict":"PASS","recordedAt":CLOCK
     });
     semctx_verification_state_native::publish_first(&root, &recorded.to_string())?;
+    let anchor = FirstIndexWorkspace::from_root(&root)?;
+    assert!(observe(&anchor, &version, || Ok(())).is_err());
     fs::write(&source, STAGED_SQL)?;
     command(&["add", "--", "schema.sql"])?;
 
-    let anchor = FirstIndexWorkspace::from_root(&root)?;
     let observed = observe(&anchor, &version, || Ok(()))?;
     assert_eq!(observed.report["changedFiles"], json!(["schema.sql"]));
     assert_eq!(observed.impacted_nodes, 1);
@@ -434,6 +432,28 @@ fn authenticates_staged_sql_head_and_refuses_late_input_drift() -> Result<(), Bo
         observed.report["unknowns"],
         json!([crate::index_read::STALE_BASELINE_UNKNOWN])
     );
+    let three_hunks = STAGED_SQL
+        .replace("-- next migration", "-- third hunk")
+        .replace(
+            "CREATE TABLE invoice (id integer primary key);",
+            "CREATE TABLE invoice (id integer primary key, due text);",
+        );
+    fs::write(&source, &three_hunks)?;
+    command(&["add", "--", "schema.sql"])?;
+    let multi_hunk_index = read_git_index(&root)?;
+    let staged = observe(&anchor, &version, || Ok(()))?;
+    assert_eq!(staged.report["changedFiles"], json!(["schema.sql"]));
+    fs::write(
+        &source,
+        three_hunks.replace("staged_label", "unstaged_label"),
+    )?;
+    let mixed = observe(&anchor, &version, || Ok(()))?;
+    assert_eq!(staged.report, mixed.report);
+    assert_eq!(staged.impacted_nodes, mixed.impacted_nodes);
+    assert!(multi_hunk_index.matches(read_git_index(&root)?)?);
+    fs::write(&source, STAGED_SQL)?;
+    command(&["add", "--", "schema.sql"])?;
+
     let db_bytes = fs::read(&database)?;
     let v3 = fs::read(&baseline)?;
     let before_index = fs::read(root.join(".git/index"))?;
