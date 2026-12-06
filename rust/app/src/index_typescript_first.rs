@@ -669,7 +669,7 @@ fn publish(
                     #[cfg(unix)]
                     guarded_database: guarded_database.as_ref(),
                     #[cfg(unix)]
-                    overlay_local_inputs: None,
+                    overlay_inputs: None,
                 },
                 report,
                 #[cfg(all(
@@ -790,7 +790,13 @@ struct RecordedInputs<'a> {
     #[cfg(unix)]
     guarded_database: Option<&'a GuardedTypeScriptDatabase>,
     #[cfg(unix)]
-    overlay_local_inputs: Option<&'a dyn Fn() -> Result<(), Box<dyn Error>>>,
+    overlay_inputs: Option<OverlayRecordInputs<'a>>,
+}
+
+#[cfg(unix)]
+struct OverlayRecordInputs<'a> {
+    config: &'a Value,
+    revalidate_local: &'a dyn Fn() -> Result<(), Box<dyn Error>>,
 }
 
 #[cfg(any(
@@ -820,7 +826,7 @@ fn record(
     #[cfg(unix)]
     let guarded_database = captured.guarded_database;
     #[cfg(unix)]
-    let overlay_local_inputs = captured.overlay_local_inputs;
+    let overlay_inputs = captured.overlay_inputs.as_ref();
 
     #[cfg(unix)]
     workspace.current_workspace()?;
@@ -848,8 +854,8 @@ fn record(
     layout(root, None, true, false)?;
     #[cfg(unix)]
     let checked_sources = || -> Result<Option<semctx_legacy_ts_observe::observation::LocalSourceFence>, Box<dyn Error>> {
-        if let Some(revalidate) = overlay_local_inputs {
-            revalidate()?;
+        if let Some(overlay) = overlay_inputs {
+            (overlay.revalidate_local)()?;
             return Ok(None);
         }
         if guarded_database
@@ -921,7 +927,14 @@ fn record(
         persisted_record_rows(root, &metadata, &graph_hash)
     };
     let rows = read_rows()?;
-    let config = verified_config(root)?;
+    let config = || -> Result<Value, Box<dyn Error>> {
+        #[cfg(unix)]
+        if let Some(overlay) = overlay_inputs {
+            return Ok(overlay.config.clone());
+        }
+        verified_config(root)
+    };
+    let config = config()?;
     let verification = semctx_verify_diff::compute_legacy_diff(&[], &rows, &config, &[])?.report;
     if !matches!(
         verification["verdict"].as_str(),
@@ -935,6 +948,16 @@ fn record(
         "verdict": verification["verdict"], "recordedAt": at,
     });
     report["verification"] = json!({ "recorded": true, "report": verification });
+    let check_unretained_config = || -> Result<(), Box<dyn Error>> {
+        #[cfg(unix)]
+        if overlay_inputs.is_some() {
+            return Ok(());
+        }
+        if verified_config(root)? != config {
+            return Err("the analyzed index changed during recovery verification".into());
+        }
+        Ok(())
+    };
     let validate_publication = |staging: Option<&Path>| {
         let validate = || -> Result<(), Box<dyn Error>> {
             if capture_clean_git(root)? != git {
@@ -954,8 +977,8 @@ fn record(
             }
             if let Some(staging) = staging {
                 layout(root, Some(staging), true, false)?;
-            } else if verified_config(root)? != config {
-                return Err("the analyzed index changed during recovery verification".into());
+            } else {
+                check_unretained_config()?;
             }
             #[cfg(unix)]
             if let Some(replacement) = replacement {
@@ -971,9 +994,7 @@ fn record(
                 return Err("the analyzed index changed during recovery verification".into());
             }
             if let Some(staging) = staging {
-                if verified_config(root)? != config {
-                    return Err("the analyzed index changed during recovery verification".into());
-                }
+                check_unretained_config()?;
                 #[cfg(all(
                     windows,
                     target_arch = "x86_64",
@@ -993,10 +1014,10 @@ fn record(
                     sources.revalidate(root)?;
                     require_guarded_database(database)?;
                 }
-                if let Some(revalidate) = overlay_local_inputs {
+                if let Some(overlay) = overlay_inputs {
                     let staging = staging.ok_or("V8 TypeScript replacement is unsupported")?;
                     let database = guarded_database.ok_or("missing retained V8 SQLite database")?;
-                    revalidate()?;
+                    (overlay.revalidate_local)()?;
                     require_overlay_model(root, &report["freshnessSeal"]["semanticModelHash"])?;
                     layout(root, Some(staging), true, false)?;
                     require_guarded_database(database)?;

@@ -465,6 +465,10 @@ mod v8_shadow {
             &self.decoded
         }
 
+        pub fn config(&self) -> &Value {
+            self.retained.config()
+        }
+
         pub fn request_digest(&self) -> [u8; 32] {
             use sha2::{Digest, Sha256};
             Sha256::digest(self.retained.request()).into()

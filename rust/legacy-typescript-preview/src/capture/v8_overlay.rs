@@ -42,6 +42,7 @@ pub(crate) struct CapturedOverlay {
     root_handle: File,
     held: Vec<HeldFile>,
     source_fence: LocalSourceFence,
+    config: Value,
     ledger: Ledger,
     request: Vec<u8>,
 }
@@ -49,6 +50,10 @@ pub(crate) struct CapturedOverlay {
 impl CapturedOverlay {
     pub(crate) fn root(&self) -> &Path {
         &self.root
+    }
+
+    pub(crate) fn config(&self) -> &Value {
+        &self.config
     }
 
     pub(crate) fn request(&self) -> &[u8] {
@@ -143,11 +148,14 @@ pub(crate) fn capture(
         request.len() <= REQUEST_LIMIT,
         "overlay request exceeds byte limit",
     )?;
+    let source_fence = fence.ok_or("missing source fence for exact overlay")?;
+    let config = serde_json::from_str(&source_fence.config)?;
     let capture = CapturedOverlay {
         root,
         root_handle,
         held,
-        source_fence: fence.ok_or("missing source fence for exact overlay")?,
+        source_fence,
+        config,
         ledger,
         request,
     };
@@ -349,6 +357,48 @@ mod tests {
                 CaptureVersion::ExactOverlay(OverlayAdmission(()))
             )
             .is_err()
+        );
+    }
+
+    #[test]
+    fn retained_configuration_rejects_late_replacement() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        fs::create_dir(root.join(".semctx")).unwrap();
+        fs::create_dir_all(root.join(".git/objects/info")).unwrap();
+        fs::create_dir(root.join("node_modules")).unwrap();
+        let config_path = ".semctx/config.json";
+        let initial = r#"{"version":1}"#;
+        fs::write(root.join(config_path), initial).unwrap();
+        let (_, directory) = open_root(root).unwrap();
+        let overlay = CapturedOverlay {
+            root: root.into(),
+            root_handle: root_handle(root).unwrap(),
+            held: vec![HeldFile::open(&directory, config_path).unwrap().0],
+            source_fence: LocalSourceFence {
+                tracked: BTreeMap::new(),
+                expected_dirs: BTreeSet::new(),
+                digests: BTreeMap::new(),
+                config: initial.into(),
+                exact_overlay: true,
+            },
+            config: serde_json::from_str(initial).unwrap(),
+            ledger: Ledger {
+                files: BTreeMap::new(),
+                dirs: BTreeSet::from(["node_modules".into()]),
+            },
+            request: Vec::new(),
+        };
+        assert_eq!(overlay.config(), &json!({"version":1}));
+        overlay.revalidate_local().unwrap();
+
+        let replacement = root.join(".semctx/replacement");
+        fs::write(&replacement, initial).unwrap();
+        fs::rename(replacement, root.join(config_path)).unwrap();
+        assert_eq!(overlay.config(), &json!({"version":1}));
+        assert_eq!(
+            overlay.revalidate_local().unwrap_err().to_string(),
+            "retained overlay input changed: .semctx/config.json"
         );
     }
 

@@ -1,8 +1,9 @@
 use super::{
     Error, FirstIndexWorkspace, GuardedDatabaseInput, GuardedTypeScriptDatabase, IndexSnapshot,
-    Path, PathBuf, PublicationObservation, RecordedInputs, TIMESTAMP, capture_clean_git,
-    decode_record_rows, json, layout, observe_clean_status, open_nofollow_directory_chain, prepare,
-    read_guarded_stage, record, record_metadata, refuse, require_overlay_model, tool_version,
+    OverlayRecordInputs, Path, PathBuf, PublicationObservation, RecordedInputs, TIMESTAMP,
+    capture_clean_git, decode_record_rows, json, layout, observe_clean_status,
+    open_nofollow_directory_chain, prepare, read_guarded_stage, record, record_metadata, refuse,
+    require_overlay_model, tool_version,
 };
 use crate::index_record::{Outcome, index_payload};
 use rustix::fs::{AtFlags, FileType, Mode, OFlags, fstat, openat, statat};
@@ -183,7 +184,10 @@ fn first_record(anchor: &FirstIndexWorkspace) -> Result<Outcome, Box<dyn Error>>
                 at: &at,
                 source: retained.request_digest(),
                 guarded_database: Some(database),
-                overlay_local_inputs: Some(&|| retained.revalidate_local()),
+                overlay_inputs: Some(OverlayRecordInputs {
+                    config: retained.config(),
+                    revalidate_local: &|| retained.revalidate_local(),
+                }),
             },
             report,
         )
