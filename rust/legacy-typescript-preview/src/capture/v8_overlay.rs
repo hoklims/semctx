@@ -22,7 +22,8 @@ pub(crate) const LEDGER_SHA256: &str =
 const SDK_SHA256: &str = "93ed51ef63177ec3469656890b6d8788280dd5022473db4a86c53d95e3d21fdc";
 const REQUEST_LIMIT: usize = 17 * 1024 * 1024;
 
-const EMPTY_LEDGER: &str = r#"{"directories":[],"files":{}}"#;
+pub(crate) const DEPENDENCY_FREE_HEAD: &str = "bc85638ef017bd7561b2b6332c54492cace2d69e";
+pub(crate) const EMPTY_LEDGER: &str = r#"{"directories":[],"files":{}}"#;
 
 #[derive(Clone, Copy)]
 pub(crate) enum OverlayAdmission {
@@ -41,7 +42,7 @@ impl OverlayAdmission {
             #[cfg(any(target_os = "linux", test))]
             Self::PinnedDependencies => (HEAD, TREE),
             Self::DependencyFree => (
-                "bc85638ef017bd7561b2b6332c54492cace2d69e",
+                DEPENDENCY_FREE_HEAD,
                 "cc36f7adb538b06b1eea12deccc77ed7eddeace6",
             ),
         }

@@ -9,12 +9,15 @@ import sqlite3
 import subprocess
 import sys
 
-bundle, fixture, reference, evidence = [Path(arg).resolve(strict=True) for arg in sys.argv[1:]]
+assert len(sys.argv) in (5, 6)
+dependency_free = len(sys.argv) == 6
+if dependency_free:
+    assert sys.argv[5] == '--dependency-free'
+bundle, fixture, reference, evidence = [Path(arg).resolve(strict=True) for arg in sys.argv[1:5]]
 workspace = fixture / '.semctx'
 database = workspace / 'semctx.db'
 v3 = workspace / 'verification-state.json'
 worker = bundle / 'libexec/v8-overlay'
-original_worker = worker.with_name('v8-overlay-retained')
 git = Path(shutil.which('git')).resolve()
 tools = evidence / 'git-only'
 tools.mkdir()
@@ -32,38 +35,53 @@ def invoke(name, expected):
     assert result.returncode == expected, (name, result.returncode)
     return result
 
+config = (workspace / 'config.json').read_bytes()
+git_index = (fixture / '.git/index').read_bytes()
+
+def repository_unchanged():
+    assert (workspace / 'config.json').read_bytes() == config
+    assert (fixture / '.git/index').read_bytes() == git_index
+    assert not subprocess.check_output(
+        [git, '--no-optional-locks', 'status', '--porcelain=v1', '-z', '--untracked-files=all'], cwd=fixture, env=env,
+    )
+
 def require_pristine():
     assert sorted(path.name for path in workspace.iterdir()) == ['config.json']
+    repository_unchanged()
+
+def refuse_unavailable_member(member, label, expected_diagnostic):
+    original = member.with_name(member.name + '-retained')
+    original_digest = hashlib.sha256(member.read_bytes()).digest()
+    member.rename(original)
+    try:
+        missing = invoke(f'missing-{label}', 1)
+        assert not missing.stdout and missing.stderr
+        require_pristine()
+        try:
+            with member.open('xb') as altered:
+                altered.truncate(original.stat().st_size)
+            member.chmod(original.stat().st_mode & 0o777)
+            wrong = invoke(f'altered-{label}', 1)
+            assert not wrong.stdout and expected_diagnostic in wrong.stderr
+            require_pristine()
+        finally:
+            member.unlink(missing_ok=True)
+    finally:
+        original.rename(member)
+    assert hashlib.sha256(member.read_bytes()).digest() == original_digest
 
 require_pristine()
-config = (workspace / 'config.json').read_bytes()
-worker.rename(original_worker)
-try:
-    missing = invoke('missing-worker', 1)
-    assert missing.stdout == b'' and missing.stderr
-    require_pristine()
-    try:
-        with worker.open('xb') as altered:
-            altered.truncate(original_worker.stat().st_size)
-        worker.chmod(0o555)
-        wrong = invoke('altered-worker', 1)
-        assert wrong.stdout == b'' and b'V8 package member digest mismatch' in wrong.stderr
-        require_pristine()
-    finally:
-        if worker.exists():
-            worker.unlink()
-finally:
-    original_worker.rename(worker)
+refuse_unavailable_member(worker, 'worker', b'V8 package member digest mismatch')
+if dependency_free:
+    claim_proof = bundle / 'libexec/v8-inputs/dependency-free-claim-proof.js'
+    refuse_unavailable_member(claim_proof, 'claim-proof', b'pinned V8 worker refused overlay observation')
 
 stock = json.loads((reference / 'stock-index.stdout').read_bytes())
 expected_exit = int((reference / 'stock-index.exit').read_text())
 native = invoke('record', expected_exit)
 assert native.stderr == (reference / 'stock-index.stderr').read_bytes()
 assert sorted(path.name for path in workspace.iterdir()) == ['config.json', 'semctx.db', 'verification-state.json']
-assert (workspace / 'config.json').read_bytes() == config
-assert not subprocess.check_output(
-    [git, '--no-optional-locks', 'status', '--porcelain=v1', '-z', '--untracked-files=all'], cwd=fixture, env=env,
-)
+repository_unchanged()
 
 def sqlite_observation(path):
     with closing(sqlite3.connect(path.as_uri() + '?mode=ro&immutable=1', uri=True)) as db:
@@ -105,12 +123,19 @@ def comparison(report, observation, state_raw):
     return report, observation, state_raw.replace(clock.encode(), b'<clock>')
 
 actual_db = sqlite_observation(database)
+database_bytes = database.read_bytes()
 actual_v3 = v3.read_bytes()
 (evidence / 'record-sqlite.json').write_text(json.dumps(actual_db) + '\n')
 (evidence / 'record-v3.json').write_bytes(actual_v3)
+stock_db = sqlite_observation(reference / 'stock.db') if dependency_free else json.loads((reference / 'stock-sqlite.json').read_bytes())
 assert comparison(json.loads(native.stdout), actual_db, actual_v3) == comparison(
-    stock, json.loads((reference / 'stock-sqlite.json').read_bytes()), (reference / 'stock-v3.json').read_bytes()
+    stock, stock_db, (reference / 'stock-v3.json').read_bytes()
 )
+incumbent = invoke('existing-index', 1)
+assert not incumbent.stdout and incumbent.stderr
+repository_unchanged()
+assert sorted(path.name for path in workspace.iterdir()) == ['config.json', 'semctx.db', 'verification-state.json']
+assert database.read_bytes() == database_bytes and v3.read_bytes() == actual_v3
 (evidence / 'receipt.json').write_text(json.dumps({
     'fixtureHead': json.loads((reference / 'receipt.json').read_bytes())['fixtureHead'],
     'verdict': stock['verification']['report']['verdict'],
@@ -118,4 +143,6 @@ assert comparison(json.loads(native.stdout), actual_db, actual_v3) == comparison
     'nativeV3Sha256': hashlib.sha256(actual_v3).hexdigest(),
     'missingWorkerRefusedBeforeWrite': True,
     'alteredWorkerRefusedBeforeWrite': True,
+    'existingIndexPreserved': True,
+    **({'missingClaimProofRefusedBeforeWrite': True, 'alteredClaimProofRefusedBeforeWrite': True} if dependency_free else {}),
 }) + '\n')

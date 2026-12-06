@@ -9,6 +9,10 @@ use crate::index_record::{Outcome, index_payload};
 use rustix::fs::{AtFlags, FileType, Mode, OFlags, fstat, openat, statat};
 use semctx_cli_args::{FlagValue, ParsedArgs};
 use semctx_legacy_ts_observe::observation::observe_overlay_shadow;
+#[cfg(feature = "typescript-v8-dependency-free-record-preview")]
+use semctx_legacy_ts_observe::observation::{
+    DEPENDENCY_FREE_V8_HEAD, observe_dependency_free_v8_shadow,
+};
 use std::fs::File;
 use std::io::Read;
 use std::os::fd::{AsFd, BorrowedFd};
@@ -105,29 +109,51 @@ pub(super) fn run(args: &ParsedArgs<'_>) -> i32 {
 fn first_record(anchor: &FirstIndexWorkspace) -> Result<Outcome, Box<dyn Error>> {
     let root = anchor.root_path();
     layout(root, None, false, false)?;
-    let assets = installed_assets()?;
+    #[cfg(not(feature = "typescript-v8-dependency-free-record-preview"))]
+    let assets = installed_assets(false)?;
     let before = capture_clean_git(root)?;
     let head = observe_clean_status(&before.1).map_err(|error| format!("{error:?}"))?;
+    #[cfg(feature = "typescript-v8-dependency-free-record-preview")]
+    let dependency_free = head == DEPENDENCY_FREE_V8_HEAD;
+    #[cfg(feature = "typescript-v8-dependency-free-record-preview")]
+    let assets = installed_assets(dependency_free)?;
     let at = time::OffsetDateTime::now_utc().format(TIMESTAMP)?;
-    let retained = observe_overlay_shadow(
-        root,
-        &at,
-        &assets.worker,
-        assets.length,
-        assets.pin,
-        &assets.frozen,
-        &assets.ledger,
-    )?;
+    let retained = match assets.ledger.as_deref() {
+        Some(ledger) => observe_overlay_shadow(
+            root,
+            &at,
+            &assets.worker,
+            assets.length,
+            assets.pin,
+            &assets.frozen,
+            ledger,
+        )?,
+        #[cfg(feature = "typescript-v8-dependency-free-record-preview")]
+        None if dependency_free => observe_dependency_free_v8_shadow(
+            root,
+            &at,
+            &assets.worker,
+            assets.length,
+            assets.pin,
+            &assets.frozen,
+        )?,
+        None => return Err("missing V8 overlay ledger".into()),
+    };
+    let observation = PublicationObservation::from(retained.observation());
+    #[cfg(feature = "typescript-v8-dependency-free-record-preview")]
+    let observation = if dependency_free {
+        if !retained.proves_dependency_free_claims() {
+            return Err("missing retained V8 dependency-free claim proof".into());
+        }
+        PublicationObservation {
+            claims: super::ClaimsAdmission::DependencyFreeV8,
+            ..observation
+        }
+    } else {
+        observation
+    };
     let version = tool_version().ok_or("missing tool version")?;
-    let prepared = prepare(
-        root,
-        PublicationObservation::from(retained.observation()),
-        &at,
-        &version,
-        head,
-        &before.1,
-        &[],
-    )?;
+    let prepared = prepare(root, observation, &at, &version, head, &before.1, &[])?;
     let report = index_payload(&prepared, json!(1))?;
     let mut rows = prepared.rows.clone();
     rows["metadata"] = serde_json::to_value(&prepared.metadata)?;
@@ -207,10 +233,10 @@ struct InstalledAssets {
     length: u64,
     pin: &'static str,
     frozen: PathBuf,
-    ledger: String,
+    ledger: Option<String>,
 }
 
-fn installed_assets() -> Result<InstalledAssets, Box<dyn Error>> {
+fn installed_assets(dependency_free: bool) -> Result<InstalledAssets, Box<dyn Error>> {
     let pin =
         option_env!("SEMCTX_PRIVATE_V8_WORKER_SHA256").ok_or("missing package V8 worker pin")?;
     let length = option_env!("SEMCTX_PRIVATE_V8_WORKER_LENGTH")
@@ -227,28 +253,33 @@ fn installed_assets() -> Result<InstalledAssets, Box<dyn Error>> {
     }
     let parents = open_nofollow_directory_chain(&frozen)?;
     let directory = parents.last().ok_or("missing V8 package inputs")?;
-    let ledger = File::from(openat(
-        directory,
-        "inventory.json",
-        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
-        Mode::empty(),
-    )?);
-    if !ledger.metadata()?.is_file() {
-        return Err("expected ordinary V8 dependency ledger".into());
-    }
-    let mut contents = String::new();
-    ledger.take(1024 * 1024 + 1).read_to_string(&mut contents)?;
-    if contents.len() > 1024 * 1024 {
-        return Err("V8 dependency ledger exceeds its byte limit".into());
-    }
-    let canonical = contents
-        .strip_suffix('\n')
-        .ok_or("invalid V8 dependency ledger encoding")?;
+    let ledger = if dependency_free {
+        None
+    } else {
+        let ledger = File::from(openat(
+            directory,
+            "inventory.json",
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            Mode::empty(),
+        )?);
+        if !ledger.metadata()?.is_file() {
+            return Err("expected ordinary V8 dependency ledger".into());
+        }
+        let mut contents = String::new();
+        ledger.take(1024 * 1024 + 1).read_to_string(&mut contents)?;
+        if contents.len() > 1024 * 1024 {
+            return Err("V8 dependency ledger exceeds its byte limit".into());
+        }
+        let canonical = contents
+            .strip_suffix('\n')
+            .ok_or("invalid V8 dependency ledger encoding")?;
+        Some(canonical.to_owned())
+    };
     Ok(InstalledAssets {
         worker: libexec.join("v8-overlay"),
         length,
         pin,
         frozen,
-        ledger: canonical.to_owned(),
+        ledger,
     })
 }

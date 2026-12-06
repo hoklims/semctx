@@ -63,8 +63,7 @@ pub(super) fn observe_publication(
     frozen_inputs: &Path,
     ledger_sha256: [u8; 32],
     request: Vec<u8>,
-    deadline: Duration,
-    max_stream_bytes: usize,
+    claims_shadow: bool,
 ) -> io::Result<Output> {
     if !root.is_absolute() || !frozen_inputs.is_absolute() || request.len() > REQUEST_LIMIT {
         return Err(io::Error::other("invalid V8 publication request"));
@@ -79,13 +78,22 @@ pub(super) fn observe_publication(
         .arg(ledger_pin)
         .arg(root)
         .arg(frozen_inputs)
-        .arg("--publication-dto")
+        .arg(if claims_shadow {
+            "--dependency-free-claim-shadow"
+        } else {
+            "--publication-dto"
+        })
         .current_dir("/")
         .env_clear()
         .env("PATH", "")
         .env("LC_ALL", "C")
         .env("TZ", "UTC");
-    command_output_with_raw_request(&mut command, deadline, max_stream_bytes, request)
+    command_output_with_raw_request(
+        &mut command,
+        Duration::from_secs(30),
+        REQUEST_LIMIT,
+        request,
+    )
 }
 
 #[cfg(test)]

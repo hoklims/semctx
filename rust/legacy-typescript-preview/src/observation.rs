@@ -451,13 +451,15 @@ mod v8_shadow {
         v8_worker::{VerifiedMember, observe_publication},
     };
     use serde_json::Value;
-    use std::{error::Error, fs, path::Path, time::Duration};
+    use sha2::{Digest, Sha256};
+    use std::{error::Error, fs, path::Path};
 
-    const LIMIT: usize = 17 * 1024 * 1024;
+    pub const DEPENDENCY_FREE_V8_HEAD: &str = v8_overlay::DEPENDENCY_FREE_HEAD;
 
     pub struct OverlayShadowObservation {
         retained: v8_overlay::CapturedOverlay,
         decoded: Value,
+        dependency_free_claims_proved: bool,
     }
 
     impl OverlayShadowObservation {
@@ -465,12 +467,15 @@ mod v8_shadow {
             &self.decoded
         }
 
+        pub fn proves_dependency_free_claims(&self) -> bool {
+            self.dependency_free_claims_proved
+        }
+
         pub fn config(&self) -> &Value {
             self.retained.config()
         }
 
         pub fn request_digest(&self) -> [u8; 32] {
-            use sha2::{Digest, Sha256};
             Sha256::digest(self.retained.request()).into()
         }
 
@@ -497,11 +502,20 @@ mod v8_shadow {
         Ok(digest)
     }
 
-    fn decode(stdout: &[u8], stderr: &[u8], at: &str) -> Result<Value, Box<dyn Error>> {
+    fn decode(
+        stdout: &[u8],
+        stderr: &[u8],
+        at: &str,
+        dependency_free_request: Option<&[u8]>,
+    ) -> Result<Value, Box<dyn Error>> {
         let trace: Value = serde_json::from_slice(stderr)?;
-        let expected_reads: Value = serde_json::from_str(include_str!(
-            "../tests/native-v8-windows/expected-read-paths.json"
-        ))?;
+        let expected_reads = if dependency_free_request.is_some() {
+            serde_json::json!([])
+        } else {
+            serde_json::from_str(include_str!(
+                "../tests/native-v8-windows/expected-read-paths.json"
+            ))?
+        };
         if trace["engine"] != "15.8.62.23-rusty"
             || trace["wasmGlobalAbsent"] != true
             || trace["reads"] != expected_reads
@@ -509,7 +523,12 @@ mod v8_shadow {
             return Err("V8 dependency trace differs from pinned overlay".into());
         }
         let dto: Value = serde_json::from_slice(stdout)?;
-        if dto["claimVerdict"] != "direct-types"
+        let expected_verdict = if dependency_free_request.is_some() {
+            "refused"
+        } else {
+            "direct-types"
+        };
+        if dto["claimVerdict"] != expected_verdict
             || dto["snapshot"]["capturedAt"] != at
             || dto["repositoryGraphHash"]
                 .as_str()
@@ -521,6 +540,39 @@ mod v8_shadow {
             || dto["rows"]["claims"].as_array().is_none_or(Vec::is_empty)
         {
             return Err("invalid V8 publication observation".into());
+        }
+        if let Some(request) = dependency_free_request {
+            let proof_pin = include_str!(
+                "../tests/native-v8-musl-arm64/driver/dependency-free-claim-proof.sha256"
+            )
+            .trim();
+            let proof = serde_json::json!({
+                "requestSha256": format!("{:x}", Sha256::digest(request)),
+                "stdoutSha256": format!("{:x}", Sha256::digest(stdout)),
+                "proofModuleSha256": proof_pin,
+                "partition": {"contractClaims":20,"behaviorClaims":22,"reciprocalPairs":38},
+            });
+            let claims = dto["rows"]["claims"].as_array().expect("checked above");
+            if trace["dependencyFreeClaimShadow"] != proof
+                || claims.len() != 42
+                || claims
+                    .iter()
+                    .filter(|row| {
+                        row["kind"] == "contract"
+                            && row["verificationStatus"] == "statically_verified"
+                    })
+                    .count()
+                    != 20
+                || claims
+                    .iter()
+                    .filter(|row| {
+                        row["kind"] == "behavior" && row["verificationStatus"] == "tested"
+                    })
+                    .count()
+                    != 22
+            {
+                return Err("unbound V8 dependency-free claim proof".into());
+            }
         }
         Ok(dto)
     }
@@ -544,14 +596,76 @@ mod v8_shadow {
             "analysisInputHash":"input",
             "rows":{"graph":{"nodes":[],"edges":[]},"evidence":[],"claims":[{}]}
         }"#;
-        assert!(decode(dto, &serde_json::to_vec(&trace).unwrap(), "clock").is_ok());
+        assert!(decode(dto, &serde_json::to_vec(&trace).unwrap(), "clock", None).is_ok());
         trace["reads"].as_array_mut().unwrap().pop().unwrap();
         assert_eq!(
-            decode(dto, &serde_json::to_vec(&trace).unwrap(), "clock")
+            decode(dto, &serde_json::to_vec(&trace).unwrap(), "clock", None)
                 .unwrap_err()
                 .to_string(),
             "V8 dependency trace differs from pinned overlay",
         );
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn dependency_free_decoder_requires_one_exact_bound_claim_receipt() {
+        use serde_json::json;
+
+        let mut claims =
+            vec![json!({"kind":"contract","verificationStatus":"statically_verified"}); 20];
+        claims.extend(vec![
+            json!({"kind":"behavior","verificationStatus":"tested"});
+            22
+        ]);
+        let mut dto = json!({
+            "claimVerdict":"refused", "snapshot":{"capturedAt":"clock"},
+            "repositoryGraphHash":"graph", "analysisInputHash":"input",
+            "rows":{"graph":{"nodes":[],"edges":[]},"evidence":[],"claims":claims}
+        });
+        let request = b"retained-request";
+        let stdout = serde_json::to_vec(&dto).unwrap();
+        let receipt = json!({
+            "requestSha256": format!("{:x}", Sha256::digest(request)),
+            "stdoutSha256": format!("{:x}", Sha256::digest(&stdout)),
+            "proofModuleSha256": include_str!("../tests/native-v8-musl-arm64/driver/dependency-free-claim-proof.sha256").trim(),
+            "partition": {"contractClaims":20,"behaviorClaims":22,"reciprocalPairs":38},
+        });
+        let mut trace = json!({
+            "engine":"15.8.62.23-rusty","wasmGlobalAbsent":true,"reads":[],
+            "dependencyFreeClaimShadow": receipt
+        });
+        let validate = |trace: &Value, stdout: &[u8]| {
+            decode(
+                stdout,
+                &serde_json::to_vec(trace).unwrap(),
+                "clock",
+                Some(request),
+            )
+        };
+        assert!(validate(&trace, &stdout).is_ok());
+        for key in [
+            "requestSha256",
+            "stdoutSha256",
+            "proofModuleSha256",
+            "partition",
+        ] {
+            trace["dependencyFreeClaimShadow"][key] = json!("foreign");
+            assert!(validate(&trace, &stdout).is_err(), "{key}");
+            trace["dependencyFreeClaimShadow"] = receipt.clone();
+        }
+        let mut changed_stdout = stdout.clone();
+        changed_stdout.push(b'\n');
+        assert!(validate(&trace, &changed_stdout).is_err());
+        dto["rows"]["claims"][0]["verificationStatus"] = json!("tested");
+        let changed_claim = serde_json::to_vec(&dto).unwrap();
+        trace["dependencyFreeClaimShadow"]["stdoutSha256"] =
+            json!(format!("{:x}", Sha256::digest(&changed_claim)));
+        assert!(validate(&trace, &changed_claim).is_err());
+        trace
+            .as_object_mut()
+            .unwrap()
+            .remove("dependencyFreeClaimShadow");
+        assert!(validate(&trace, &stdout).is_err());
     }
 
     pub fn observe_overlay_shadow(
@@ -564,6 +678,36 @@ mod v8_shadow {
         ledger: &str,
     ) -> Result<OverlayShadowObservation, Box<dyn Error>> {
         let retained = v8_overlay::capture(root, at, &fs::read(frozen.join("sdk.json"))?, ledger)?;
+        observe_retained(retained, at, worker, length, worker_pin, frozen, false)
+    }
+
+    pub fn observe_dependency_free_v8_shadow(
+        root: &Path,
+        at: &str,
+        worker: &Path,
+        length: u64,
+        worker_pin: &str,
+        frozen: &Path,
+    ) -> Result<OverlayShadowObservation, Box<dyn Error>> {
+        let sdk = include_bytes!(concat!(env!("OUT_DIR"), "/sdk.json"));
+        let retained = v8_overlay::capture_dependency_free(root, at, sdk)?;
+        observe_retained(retained, at, worker, length, worker_pin, frozen, true)
+    }
+
+    fn observe_retained(
+        retained: v8_overlay::CapturedOverlay,
+        at: &str,
+        worker: &Path,
+        length: u64,
+        worker_pin: &str,
+        frozen: &Path,
+        dependency_free: bool,
+    ) -> Result<OverlayShadowObservation, Box<dyn Error>> {
+        let ledger = if dependency_free {
+            Sha256::digest(v8_overlay::EMPTY_LEDGER.as_bytes()).into()
+        } else {
+            digest_bytes(v8_overlay::LEDGER_SHA256)?
+        };
         let output = observe_publication(
             VerifiedMember {
                 path: worker,
@@ -572,17 +716,25 @@ mod v8_shadow {
             },
             retained.root(),
             frozen,
-            digest_bytes(v8_overlay::LEDGER_SHA256)?,
+            ledger,
             retained.request().to_vec(),
-            Duration::from_secs(30),
-            LIMIT,
+            dependency_free,
         )?;
         if !output.status.success() {
             return Err("pinned V8 worker refused overlay observation".into());
         }
-        let decoded = decode(&output.stdout, &output.stderr, at)?;
+        let decoded = decode(
+            &output.stdout,
+            &output.stderr,
+            at,
+            dependency_free.then_some(retained.request()),
+        )?;
         retained.revalidate()?;
-        Ok(OverlayShadowObservation { retained, decoded })
+        Ok(OverlayShadowObservation {
+            retained,
+            decoded,
+            dependency_free_claims_proved: dependency_free,
+        })
     }
 }
 
@@ -591,7 +743,10 @@ mod v8_shadow {
     target_os = "linux",
     target_arch = "aarch64"
 ))]
-pub use v8_shadow::{OverlayShadowObservation, observe_overlay_shadow};
+pub use v8_shadow::{
+    DEPENDENCY_FREE_V8_HEAD, OverlayShadowObservation, observe_dependency_free_v8_shadow,
+    observe_overlay_shadow,
+};
 
 #[cfg(all(
     feature = "v8-overlay-shadow-witness",

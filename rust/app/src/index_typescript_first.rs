@@ -1199,6 +1199,12 @@ pub(super) fn verify_migration_profile(
 enum ClaimsAdmission {
     Legacy,
     #[cfg(all(
+        feature = "typescript-v8-dependency-free-record-preview",
+        target_os = "linux",
+        target_arch = "aarch64"
+    ))]
+    DependencyFreeV8,
+    #[cfg(all(
         windows,
         target_arch = "x86_64",
         feature = "legacy-typescript-windows-ordinary-first-record-preview"
@@ -1244,6 +1250,12 @@ pub(super) fn prepare<'a>(
                 || (!claimless && matches!(verdict, Some("direct-types" | ROOT_ADR_CLAIMS)))
         }
         ClaimsAdmission::Legacy => claimless,
+        #[cfg(all(
+            feature = "typescript-v8-dependency-free-record-preview",
+            target_os = "linux",
+            target_arch = "aarch64"
+        ))]
+        ClaimsAdmission::DependencyFreeV8 => !claimless && verdict == Some("refused"),
         #[cfg(all(
             windows,
             target_arch = "x86_64",
