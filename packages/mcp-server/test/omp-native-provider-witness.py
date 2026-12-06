@@ -447,7 +447,7 @@ def observe(label, host, reference_bin, native, native_hash, cli_hash, archive, 
 
 
 def product_payload(args):
-    assert TARGET in {"linux-arm64", "darwin-arm64"} and args.mode == "rpc"
+    assert TARGET in {"linux-arm64", "linux-x64", "darwin-arm64", "darwin-x64"} and args.mode == "rpc"
     assert digest(args.product_archive) == args.product_archive_sha256
     assert digest(args.product_receipt) == args.product_receipt_sha256
     receipt = json.loads(args.product_receipt.read_bytes())

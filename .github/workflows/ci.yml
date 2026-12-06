@@ -3123,7 +3123,7 @@ jobs:
     needs: [native-selector-lock, native-product-preview-monotar]
     name: native-selector-real-omp-${{ matrix.label }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: ${{ matrix.platform == 'darwin-arm64' && needs.native-product-preview-monotar.result == 'success' && 20 || 15 }}
+    timeout-minutes: ${{ needs.native-product-preview-monotar.result == 'success' && 20 || 15 }}
     strategy:
       fail-fast: false
       matrix:
@@ -3310,39 +3310,63 @@ jobs:
           retention-days: 7
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        if: success() && matrix.platform == 'darwin-arm64' && needs.native-product-preview-monotar.result == 'success'
+        if: success() && needs.native-product-preview-monotar.result == 'success'
         with:
           name: native-product-monotar-${{ github.run_attempt }}
           path: ${{ runner.temp }}/semctx-product-monotar/
-      - name: Replay the exact private product archive with installed OMP on macOS ARM64
-        if: success() && matrix.platform == 'darwin-arm64' && needs.native-product-preview-monotar.result == 'success'
+      - name: Replay the exact private product archive with installed OMP
+        if: success() && needs.native-product-preview-monotar.result == 'success'
         timeout-minutes: 5
         env:
           PRODUCT_ARCHIVE_SHA256: ${{ needs.native-product-preview-monotar.outputs.sha256 }}
+          EXPECTED_MACHINE: ${{ matrix.machine }}
           PRODUCT_RECEIPT_SHA256: ${{ needs.native-product-preview-monotar.outputs.receipt_sha256 }}
         run: |
           set -euo pipefail
-          python_exe=$(command -v python3)
           input="$RUNNER_TEMP/semctx-omp-input"
-          scratch=$(cd "$RUNNER_TEMP/semctx-omp-consumer" && pwd -P)
-          head=$(cat "$input/commit")
           archive="$RUNNER_TEMP/semctx-product-monotar"
+          scratch=$(cd "$RUNNER_TEMP/semctx-omp-consumer" && pwd -P)/product-replay
+          mkdir "$scratch"
+          python_exe=$(command -v python3)
+          launch=(env -i PATH=/usr/bin:/bin /bin/bash)
+          if test "$RUNNER_OS" = Linux; then
+            image='buildpack-deps@sha256:c00fb298d50fcb532cca380f15748f848d27826fafd45a28ce0d5d8ed0db3579'
+            launch=(docker run --rm --pull never --platform linux/amd64 --network none
+              --user "$(id -u):$(id -g)" -i
+              -v "$input:/input:ro" -v "$archive:/product:ro" -v "$scratch:/probe"
+              "$image" env -i PATH=/usr/bin:/bin bash)
+            input=/input
+            archive=/product
+            scratch=/probe
+            python_exe=/usr/bin/python3
+          fi
+          "${launch[@]}" -se -- "$input" "$archive" "$scratch" "$python_exe" \
+            "$PRODUCT_ARCHIVE_SHA256" "$PRODUCT_RECEIPT_SHA256" "$EXPECTED_MACHINE" <<'OFFLINE'
+          set -euo pipefail
+          input="$1"
+          archive="$2"
+          scratch="$3"
+          python_exe="$4"
+          test "$(uname -m)" = "$7"
+          mkdir "$scratch/home"
+          export HOME="$scratch/home"
+          head=$(cat "$input/commit")
           packages=("$archive"/semctx-*.tgz)
           [[ ${#packages[@]} == 1 && -f "${packages[0]}" ]]
           product=(--product-archive "${packages[0]}" --product-receipt "$archive/product-receipt.json"
-            --product-archive-sha256 "$PRODUCT_ARCHIVE_SHA256" --product-receipt-sha256 "$PRODUCT_RECEIPT_SHA256")
+            --product-archive-sha256 "$5" --product-receipt-sha256 "$6")
           "$python_exe" -I "$input/assemble-omp-native-preview.py" --source "$input/marketplace.tar" \
             --source-head "$head" "${product[@]}" --include-windows-payload --output "$scratch/native-product-provider"
-          env -i HOME="$scratch/home" PATH=/usr/bin:/bin "$python_exe" -E -s \
-            "$input/omp-native-provider-witness.py" \
+          "$python_exe" -E -s -B "$input/omp-native-provider-witness.py" \
             --native-marketplace "$scratch/native-product-provider/marketplace" \
             --omp "$input/omp" --reference-bun "$input/bun" "${product[@]}" \
             --marketplace-archive "$input/marketplace.tar" --source-commit "$head" --out "$scratch/omp-product"
+          OFFLINE
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: success() && matrix.platform == 'darwin-arm64' && needs.native-product-preview-monotar.result == 'success'
+        if: success() && needs.native-product-preview-monotar.result == 'success'
         with:
-          name: native-selector-real-omp-macos-arm64-product-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/semctx-omp-consumer/omp-product/receipt.json
+          name: native-selector-real-omp-${{ matrix.label }}-product-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/semctx-omp-consumer/product-replay/omp-product/receipt.json
           if-no-files-found: error
           retention-days: 7
 
