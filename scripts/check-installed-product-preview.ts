@@ -175,6 +175,7 @@ if (windows) {
   witness(app + "support-windows-preview-witness.ts", [semctx]);
   witness(app + "feedback-remove-windows-witness.ts", [join(root, "apps/cli/src/index.ts"), semctx]);
   witness(app + "feedback-update-windows-witness.ts", [join(root, "apps/cli/src/index.ts"), semctx]);
+  witness(app + "feedback-export-witness.ts", [semctx, "--windows-stdout"]);
   witness(app + "setup-text-dry-run-witness.ts", [semctx]);
   witness("packages/mcp-server/test/continuation-catalogue-witness.ts", [mcp, "--product"]);
   compareInstalledSemanticPublications();

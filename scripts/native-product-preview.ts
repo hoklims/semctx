@@ -66,6 +66,7 @@ const windowsProductFeatures = [
   "windows-mcp-change-update-proof",
   "windows-mcp-change-close-proof",
   "windows-mcp-target-propose-proof",
+  "windows-feedback-read-preview",
   "windows-feedback-update-preview",
   "windows-control-handoff-capture-proof",
   "windows-mcp-transition-authorization-proof",
