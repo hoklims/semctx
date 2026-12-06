@@ -248,7 +248,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
             _ => false,
         });
     if !explicit && !ordinary {
-        return None;
+        return closed_ordinary_candidate(&parsed, None);
     }
     let record = cfg!(any(
         unix,
@@ -321,7 +321,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     {
         UnixPublication::SingleMigration
     } else {
-        return None;
+        return closed_ordinary_candidate(&parsed, Some(&anchor));
     };
     let json = parsed.flag_bool("json");
     let default_base = if record || json {
@@ -388,6 +388,27 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
             Some(1)
         }
         Err(error) => Some(refuse(&error.to_string())),
+    }
+}
+
+fn closed_ordinary_candidate(
+    args: &semctx_cli_args::ParsedArgs<'_>,
+    anchor: Option<&FirstIndexWorkspace>,
+) -> Option<i32> {
+    #[cfg(all(
+        target_os = "macos",
+        target_arch = "aarch64",
+        feature = "typescript-v8-darwin-closed-ordinary-record-preview"
+    ))]
+    return exact_v8::run_closed_ordinary(args, anchor);
+    #[cfg(not(all(
+        target_os = "macos",
+        target_arch = "aarch64",
+        feature = "typescript-v8-darwin-closed-ordinary-record-preview"
+    )))]
+    {
+        let _ = (args, anchor);
+        None
     }
 }
 

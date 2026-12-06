@@ -19,17 +19,21 @@ profiles = parser.add_mutually_exclusive_group()
 profiles.add_argument("--dependency-free", action="store_true")
 profiles.add_argument("--closed-claimless", action="store_true")
 profiles.add_argument("--closed-direct-types", action="store_true")
+profiles.add_argument("--closed-auto", choices=("claimless", "direct-types"))
+parser.add_argument("--quickjs-precedence", action="store_true")
 profiles.add_argument("--installed-zod", action="store_true")
 parser.add_argument("--claimful-refusal", action="store_true")
 parser.add_argument("--darwin-suspended", action="store_true")
 parser.add_argument("--installed-cli-alias", type=Path)
 args = parser.parse_args()
 dependency_free = args.dependency_free
-closed_claimless = args.closed_claimless
-closed_direct_types = args.closed_direct_types
+closed_auto = args.closed_auto
+assert not args.quickjs_precedence or closed_auto == "direct-types"
+closed_claimless = args.closed_claimless or closed_auto == "claimless"
+closed_direct_types = args.closed_direct_types or closed_auto == "direct-types"
 closed_profile = closed_claimless or closed_direct_types
 installed_zod = args.installed_zod
-assert not installed_zod or args.darwin_suspended
+assert not (installed_zod or closed_auto) or args.darwin_suspended
 assert not args.claimful_refusal or closed_claimless
 assert not args.darwin_suspended or (sys.platform == "darwin" and (closed_profile or installed_zod))
 assert not closed_profile or args.installed_cli_alias is None
@@ -51,8 +55,9 @@ tools.mkdir()
 env = {'PATH': str(tools), 'LC_ALL': 'C', 'TZ': 'UTC', 'HOME': str(evidence)}
 assert all(shutil.which(command, path=env['PATH']) is None for command in ('bun', 'node', 'semctx'))
 
-def invoke(name, expected, *, ordinary=False, explicit_root=False):
-    mode = [] if ordinary else [explicit_mode]
+def invoke(name, expected, *, ordinary=False, explicit_root=False, proof=None):
+    mode = ([f'--legacy-typescript-v8-closed-{proof}-record-preview'] if proof else
+            [] if ordinary or closed_auto else [explicit_mode])
     root = ['--root', str(fixture)] if explicit_root else []
     result = subprocess.run(
         [cli, 'index', '--record', '--json', *mode, *root],
@@ -124,11 +129,12 @@ if args.claimful_refusal:
 
 worker_diagnostic = (b'Darwin V8 package member digest mismatch' if args.darwin_suspended
                      else b'V8 package member digest mismatch')
-refuse_unavailable_member(worker, 'worker', worker_diagnostic)
+if not args.quickjs_precedence:
+    refuse_unavailable_member(worker, 'worker', worker_diagnostic)
 if dependency_free:
     claim_proof = bundle / 'libexec/v8-inputs/dependency-free-claim-proof.js'
     refuse_unavailable_member(claim_proof, 'claim-proof', b'pinned V8 worker refused overlay observation')
-if closed_profile:
+if closed_profile and not args.quickjs_precedence:
     assert (stock['claims'] == 0) == closed_claimless
     claim_proof = bundle / f'libexec/v8-inputs/{closed_proof}-proof.js'
     if args.darwin_suspended:
@@ -139,7 +145,26 @@ if closed_profile:
     else:
         refuse_unavailable_member(claim_proof, f'{closed_proof}-proof', b'pinned V8 worker refused closed workspace observation')
 
-native = invoke('record', expected_exit)
+if closed_auto and not args.quickjs_precedence:
+    opposite = 'claimless' if closed_auto == 'direct-types' else 'direct-types'
+    wrong = invoke('wrong-explicit-proof', 1, proof=opposite)
+    assert not wrong.stdout and b'worker status 256' in wrong.stderr
+    require_pristine()
+    hidden_member = bundle / f'libexec/v8-inputs/closed-{opposite}-proof.js'
+elif args.quickjs_precedence:
+    hidden_member = worker
+else:
+    hidden_member = None
+
+if hidden_member is None:
+    native = invoke('record', expected_exit)
+else:
+    hidden = hidden_member.with_name(hidden_member.name + '-retained')
+    hidden_member.rename(hidden)
+    try:
+        native = invoke('record', expected_exit)
+    finally:
+        hidden.rename(hidden_member)
 assert native.stderr == (reference / 'stock-index.stderr').read_bytes()
 assert sorted(path.name for path in workspace.iterdir()) == ['config.json', 'semctx.db', 'verification-state.json']
 repository_unchanged()
@@ -193,11 +218,14 @@ stock_observation = comparison(
     stock, stock_db, (reference / 'stock-v3.json').read_bytes()
 )
 assert comparison(json.loads(native.stdout), actual_db, actual_v3) == stock_observation
-incumbent = invoke('existing-index', 1)
-assert not incumbent.stdout and incumbent.stderr
-repository_unchanged()
-assert sorted(path.name for path in workspace.iterdir()) == ['config.json', 'semctx.db', 'verification-state.json']
-assert database.read_bytes() == database_bytes and v3.read_bytes() == actual_v3
+if not args.quickjs_precedence:
+    incumbent = invoke('existing-index', 2 if closed_auto else 1)
+    if closed_auto:
+        assert incumbent.stderr == b'semctx: command or repository outside native preview scope\n'
+    assert not incumbent.stdout and incumbent.stderr
+    repository_unchanged()
+    assert sorted(path.name for path in workspace.iterdir()) == ['config.json', 'semctx.db', 'verification-state.json']
+    assert database.read_bytes() == database_bytes and v3.read_bytes() == actual_v3
 database.unlink()
 v3.unlink()
 require_pristine()
@@ -274,10 +302,17 @@ if not closed_profile and not installed_zod:
     'verdict': stock['verification']['report']['verdict'],
     'stockV3Sha256': hashlib.sha256((reference / 'stock-v3.json').read_bytes()).hexdigest(),
     'nativeV3Sha256': hashlib.sha256(actual_v3).hexdigest(),
-    'missingWorkerRefusedBeforeWrite': True,
-    'alteredWorkerRefusedBeforeWrite': True,
-    'existingIndexPreserved': True,
-    **({'closedClaimlessRecordMatchesBun': True, 'fixtureRestored': True,
+    **({'missingWorkerRefusedBeforeWrite': True, 'alteredWorkerRefusedBeforeWrite': True}
+       if not args.quickjs_precedence else {}),
+    **({'existingIndexPreserved': True} if not args.quickjs_precedence else {}),
+    **({'ordinaryQuickJsPrecedenceWithoutV8Worker': True, 'fixtureRestored': True}
+       if args.quickjs_precedence else {
+           'ordinaryClosedV8RecordMatchesBun': True, 'fixtureRestored': True,
+           'selectedProof': closed_auto, 'unselectedProofMayBeAbsent': True,
+           'missingSelectedProofRefusedBeforeWrite': True,
+           'alteredSelectedProofRefusedBeforeWrite': True,
+           'wrongExplicitProofRefusedBeforeWrite': True,
+       } if closed_auto else {'closedClaimlessRecordMatchesBun': True, 'fixtureRestored': True,
         'missingClosedClaimlessProofRefusedBeforeWrite': True, 'alteredClosedClaimlessProofRefusedBeforeWrite': True}
        if closed_claimless else {'closedDirectTypesRecordMatchesBun': True, 'fixtureRestored': True,
                                  'missingClosedDirectTypesProofRefusedBeforeWrite': True,
@@ -292,7 +327,7 @@ if not closed_profile and not installed_zod:
            'lateDependencyDriftPreservedSQLiteWithoutV3': True,
        } if installed_zod else {'ordinaryRecordMatchesBun': True}),
     'featureOffWitnessExercised': bool(feature_off),
-    **({'darwinSuspendedPackageExercised': True} if args.darwin_suspended else {}),
+    **({'darwinSuspendedPackageExercised': True} if args.darwin_suspended and not args.quickjs_precedence else {}),
     **({'installedNpmAliasExercised': True} if args.installed_cli_alias else {}),
     **({'missingClaimProofRefusedBeforeWrite': True, 'alteredClaimProofRefusedBeforeWrite': True} if dependency_free else {}),
 }) + '\n')

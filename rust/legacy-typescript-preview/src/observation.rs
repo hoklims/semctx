@@ -888,6 +888,45 @@ mod v8_shadow {
         finish_closed(retained, at, &stdout, &stderr, mode)
     }
 
+    #[cfg(target_os = "macos")]
+    pub struct ClosedDarwinCandidate(v8_overlay::CapturedOverlay);
+
+    #[cfg(target_os = "macos")]
+    impl ClosedDarwinCandidate {
+        pub fn capture(root: &Path, at: &str) -> Result<Self, Box<dyn Error>> {
+            let retained = capture_closed(root, at)?;
+            if !retained
+                .retained_source_digests()
+                .keys()
+                .any(|path| path.ends_with(".ts") && !path.ends_with(".d.ts"))
+            {
+                return Err("closed workspace requires retained TypeScript sources".into());
+            }
+            Ok(Self(retained))
+        }
+
+        pub fn observe(
+            self,
+            at: &str,
+            member: &crate::ClosedDarwinWorker<'_>,
+            frozen: &Path,
+        ) -> Result<ClosedWorkspaceObservation, Box<dyn Error>> {
+            let retained = self.0;
+            let (stdout, stderr) =
+                member.observe_closed_auto(retained.root(), frozen, retained.request())?;
+            let trace: Value = serde_json::from_slice(&stderr)?;
+            let mode = match (
+                trace.get("closedClaimlessProof"),
+                trace.get("closedDirectTypesProof"),
+            ) {
+                (Some(_), None) => ClosedProof::Claimless,
+                (None, Some(_)) => ClosedProof::DirectTypes,
+                _ => return Err("expected exactly one closed workspace proof receipt".into()),
+            };
+            finish_closed(retained, at, &stdout, &stderr, mode)
+        }
+    }
+
     fn capture_closed(
         root: &Path,
         at: &str,
@@ -1646,7 +1685,7 @@ pub use v8_shadow::{
     target_arch = "aarch64"
 ))]
 pub use v8_shadow::{
-    ClosedProof, ClosedWorkspaceObservation, InstalledZodDarwinObservation,
+    ClosedDarwinCandidate, ClosedProof, ClosedWorkspaceObservation, InstalledZodDarwinObservation,
     observe_closed_workspace_darwin_v8, observe_closed_workspace_darwin_v8_with_proof,
     observe_installed_zod_darwin, with_installed_zod_darwin_v8_witness,
 };

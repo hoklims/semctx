@@ -15,6 +15,10 @@ case "${RUNNER_OS:-}/${RUNNER_ARCH:-}/$(uname -m)" in
     ;;
   *) exit 1 ;;
 esac
+closed_auto="${SEMCTX_DARWIN_TS_CLOSED_AUTO_RECORD:-0}"
+if [[ "$closed_auto" == 1 ]]; then
+  test "$machine" = arm64
+fi
 test "$(rustc -vV | sed -n 's/^host: //p')" = "$target"
 test "$(bun -p 'process.platform + "/" + process.arch')" = "darwin/$(if [[ "$machine" == arm64 ]]; then printf arm64; else printf x64; fi)"
 checkout="$(git rev-parse --show-toplevel)"
@@ -47,7 +51,7 @@ if [[ "$machine" == arm64 ]]; then
       --external 'node:*' --external typescript --minify-whitespace --outfile "$installed_zod_proof"
     printf '%s  %s\n' "$(cat "$driver/installed-zod-claim-proof.sha256")" "$installed_zod_proof" | shasum -a 256 -c
   fi
-  if [[ "${SEMCTX_DARWIN_TS_CLOSED_DIRECT_TYPES_RECORD:-0}" == 1 ]]; then
+  if [[ "${SEMCTX_DARWIN_TS_CLOSED_DIRECT_TYPES_RECORD:-0}" == 1 || "$closed_auto" == 1 ]]; then
     direct_proof="$frozen/closed-direct-types-proof.js"
     bun build "$source_dir/driver/closed-direct-types-proof-entry.ts" --target=node --format=esm \
       --external 'node:*' --external typescript --minify-whitespace --outfile "$direct_proof"
@@ -124,6 +128,9 @@ printf '%s\n' "$signed_cdhash" > "$hello/suspended-worker.cdhash"
 if [[ "$machine" == arm64 ]]; then
   worker_size="$(stat -f %z "$binary")"
   cli_feature=typescript-v8-darwin-closed-claimless-record-preview
+  if [[ "$closed_auto" == 1 ]]; then
+    cli_feature=typescript-v8-darwin-closed-ordinary-record-preview
+  fi
   cargo fetch --locked --target "$target" --manifest-path "$checkout/rust/app/Cargo.toml"
   SEMCTX_LEGACY_TS_BUILD_INPUT="$frozen" \
     SEMCTX_PRIVATE_V8_WORKER_SHA256="$binary_sha" \
@@ -174,17 +181,31 @@ if [[ "$machine" == arm64 ]]; then
   python3 -B "$source_dir/record-cli-witness.py" "$bundle" "$work/hello" "$hello" "$cli_evidence" \
     --closed-claimless --darwin-suspended
   shasum -a 256 -c "$cli_evidence/package.sha256"
-  if [[ "${SEMCTX_DARWIN_TS_CLOSED_DIRECT_TYPES_RECORD:-0}" == 1 ]]; then
+  if [[ "${SEMCTX_DARWIN_TS_CLOSED_DIRECT_TYPES_RECORD:-0}" == 1 || "$closed_auto" == 1 ]]; then
     (
       direct_member="$bundle/libexec/v8-inputs/closed-direct-types-proof.js"
       ln -- "$direct_proof" "$direct_member"
       trap 'rm -- "$direct_member"' EXIT
-      direct_evidence="$evidence/sort-direct-types-record-cli"
-      mkdir -- "$direct_evidence"
-      shasum -a 256 "$bundle/semctx" "$staged_worker" "$bundle/libexec/v8-inputs/"* > "$direct_evidence/package.sha256"
-      python3 -B "$source_dir/record-cli-witness.py" "$bundle" "$work/sort" "$evidence/sort" "$direct_evidence" \
-        --closed-direct-types --darwin-suspended
-      shasum -a 256 -c "$direct_evidence/package.sha256"
+      if [[ "${SEMCTX_DARWIN_TS_CLOSED_DIRECT_TYPES_RECORD:-0}" == 1 ]]; then
+        direct_evidence="$evidence/sort-direct-types-record-cli"
+        mkdir -- "$direct_evidence"
+        shasum -a 256 "$bundle/semctx" "$staged_worker" "$bundle/libexec/v8-inputs/"* > "$direct_evidence/package.sha256"
+        python3 -B "$source_dir/record-cli-witness.py" "$bundle" "$work/sort" "$evidence/sort" "$direct_evidence" \
+          --closed-direct-types --darwin-suspended
+        shasum -a 256 -c "$direct_evidence/package.sha256"
+      fi
+      if [[ "$closed_auto" == 1 ]]; then
+        for profile in hello sort; do
+          proof=claimless
+          [[ "$profile" != sort ]] || proof=direct-types
+          auto_evidence="$evidence/$profile-auto-record-cli"
+          mkdir -- "$auto_evidence"
+          shasum -a 256 "$bundle/semctx" "$staged_worker" "$bundle/libexec/v8-inputs/"* > "$auto_evidence/package.sha256"
+          python3 -B "$source_dir/record-cli-witness.py" "$bundle" "$work/$profile" "$evidence/$profile" "$auto_evidence" \
+            --closed-auto "$proof" --darwin-suspended
+          shasum -a 256 -c "$auto_evidence/package.sha256"
+        done
+      fi
     )
     shasum -a 256 -c "$cli_evidence/package.sha256"
   fi

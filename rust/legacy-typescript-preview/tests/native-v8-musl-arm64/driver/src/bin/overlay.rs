@@ -325,6 +325,7 @@ enum ObservationMode {
     DependencyFreeClaimShadow,
     ClosedClaimless,
     ClosedDirectTypes,
+    ClosedAuto,
     ZodDependencyDiagnostic,
     InstalledZod,
 }
@@ -395,6 +396,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("--dependency-free-claim-shadow") => ObservationMode::DependencyFreeClaimShadow,
         Some("--closed-claimless-proof") => ObservationMode::ClosedClaimless,
         Some("--closed-direct-types-proof") => ObservationMode::ClosedDirectTypes,
+        Some("--closed-auto-proof") => ObservationMode::ClosedAuto,
         Some("--zod-dependency-diagnostic") => ObservationMode::ZodDependencyDiagnostic,
         Some("--installed-zod-claim-proof") => ObservationMode::InstalledZod,
         Some(_) => return Err("unsupported observation mode".into()),
@@ -454,37 +456,44 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ),
     ];
     let (capture, retained) = read_fixture(&sdk, installed_zod)?;
-    let proof = match mode {
-        ObservationMode::DependencyFreeClaimShadow => Some((
-            "dependency-free-claim-proof.js",
-            CLAIM_PROOF_PIN.trim(),
-            "legacyClaimsProof",
-        )),
-        ObservationMode::ClosedDirectTypes => Some((
-            "closed-direct-types-proof.js",
-            CLOSED_DIRECT_TYPES_PROOF_PIN.trim(),
-            "legacyClosedDirectTypesProof",
-        )),
-        ObservationMode::ClosedClaimless => Some((
-            "closed-claimless-proof.js",
-            CLOSED_CLAIMLESS_PROOF_PIN.trim(),
-            "legacyClosedClaimlessProof",
-        )),
-        ObservationMode::InstalledZod => Some((
-            "installed-zod-claim-proof.js",
-            INSTALLED_ZOD_PROOF_PIN.trim(),
-            "legacyInstalledZodClaimsProof",
-        )),
-        _ => None,
-    };
-    let claim_proof = if let Some((asset, pin, global)) = proof {
-        if mode != ObservationMode::InstalledZod && !retained.dependency_free {
-            return Err("claim shadow requires the empty dependency ledger".into());
+    let dependency_free = retained.dependency_free;
+    let load_claim_proof = |mode| {
+        let proof = match mode {
+            ObservationMode::DependencyFreeClaimShadow => Some((
+                "dependency-free-claim-proof.js",
+                CLAIM_PROOF_PIN.trim(),
+                "legacyClaimsProof",
+            )),
+            ObservationMode::ClosedDirectTypes => Some((
+                "closed-direct-types-proof.js",
+                CLOSED_DIRECT_TYPES_PROOF_PIN.trim(),
+                "legacyClosedDirectTypesProof",
+            )),
+            ObservationMode::ClosedClaimless => Some((
+                "closed-claimless-proof.js",
+                CLOSED_CLAIMLESS_PROOF_PIN.trim(),
+                "legacyClosedClaimlessProof",
+            )),
+            ObservationMode::InstalledZod => Some((
+                "installed-zod-claim-proof.js",
+                INSTALLED_ZOD_PROOF_PIN.trim(),
+                "legacyInstalledZodClaimsProof",
+            )),
+            _ => None,
+        };
+        if let Some((asset, pin, global)) = proof {
+            if mode != ObservationMode::InstalledZod && !dependency_free {
+                return Err("claim shadow requires the empty dependency ledger".into());
+            }
+            Ok::<_, Box<dyn std::error::Error>>(Some((pinned(asset, pin)?, global)))
+        } else {
+            Ok(None)
         }
-        Some((pinned(asset, pin)?, global))
-    } else {
-        None
     };
+    if mode == ObservationMode::ClosedAuto && !dependency_free {
+        return Err("closed auto proof requires the empty dependency ledger".into());
+    }
+    let claim_proof = load_claim_proof(mode)?;
     drop(sdk);
     init_v8()?;
     let mut isolate = v8::Isolate::new(Default::default());
@@ -573,6 +582,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err(promise.result(tc).to_rust_string_lossy(tc).into());
     }
     let output = global_text(tc, global, "analysis").ok_or("no analyzer output")?;
+    let (mode, claim_proof) = if mode == ObservationMode::ClosedAuto {
+        let dto: Value = serde_json::from_str(&output)?;
+        let mode = match dto["claimVerdict"].as_str() {
+            Some("claimless") => ObservationMode::ClosedClaimless,
+            Some("direct-types") => ObservationMode::ClosedDirectTypes,
+            _ => return Err("closed auto claim profile refused".into()),
+        };
+        (mode, load_claim_proof(mode)?)
+    } else {
+        (mode, claim_proof)
+    };
     let claims = if let Some((source, receipt_global)) = claim_proof {
         let proof = compile(tc, &source, "claims-proof").ok_or("cannot compile claim shadow")?;
         if proof.instantiate_module(tc, resolve) != Some(true) {

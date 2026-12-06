@@ -140,6 +140,76 @@ pub(super) fn run_installed_zod(args: &ParsedArgs<'_>) -> i32 {
     run_explicit(args, INSTALLED_ZOD_FLAG, first_installed_zod_record)
 }
 
+#[cfg(all(
+    target_os = "macos",
+    feature = "typescript-v8-darwin-closed-ordinary-record-preview"
+))]
+pub(super) fn run_closed_ordinary(
+    args: &ParsedArgs<'_>,
+    retained_anchor: Option<&FirstIndexWorkspace>,
+) -> Option<i32> {
+    use semctx_legacy_ts_observe::observation::ClosedDarwinCandidate;
+
+    if args.positionals() != ["index"]
+        || !args.flag_bool("record")
+        || !args.flag_bool("json")
+        || !args.duplicate_flags().is_empty()
+        || !args.flags().iter().all(|(name, value)| match *name {
+            "record" | "json" => *value == FlagValue::Present,
+            "root" => args
+                .flag_string("root")
+                .is_some_and(|path| !path.is_empty() && !path.starts_with('-')),
+            _ => false,
+        })
+    {
+        return None;
+    }
+    let owned_anchor;
+    let anchor = if let Some(anchor) = retained_anchor {
+        if let Err(error) = anchor.current_workspace() {
+            return Some(refuse(&error.to_string()));
+        }
+        anchor
+    } else {
+        owned_anchor = args
+            .flag_string("root")
+            .map_or_else(FirstIndexWorkspace::from_current_dir, |root| {
+                FirstIndexWorkspace::from_root(Path::new(root))
+            })
+            .ok()?;
+        &owned_anchor
+    };
+    let root = anchor.root_path();
+    layout(root, None, false, false).ok()?;
+    let before = capture_clean_git(root).ok()?;
+    let head = observe_clean_status(&before.1).ok()?;
+    let at = time::OffsetDateTime::now_utc().format(TIMESTAMP).ok()?;
+    let candidate = ClosedDarwinCandidate::capture(root, &at).ok()?;
+    let observe_and_publish = || -> Result<Outcome, Box<dyn Error>> {
+        let (worker, frozen) = installed_paths()?;
+        let member = darwin_member(&worker)?;
+        let retained = candidate.observe(&at, &member, &frozen)?;
+        if retained.head() != head {
+            return Err("closed V8 Git HEAD changed during observation".into());
+        }
+        publish_record(
+            anchor,
+            &before,
+            &at,
+            PublicationObservation::from(retained.observation()),
+            retained.request_digest(),
+            OverlayRecordInputs {
+                config: retained.config(),
+                revalidate_local: &|| retained.revalidate_local(),
+            },
+        )
+    };
+    Some(match observe_and_publish() {
+        Ok(outcome) => outcome.write(),
+        Err(error) => refuse(&error.to_string()),
+    })
+}
+
 fn run_explicit(
     args: &ParsedArgs<'_>,
     flag: &str,

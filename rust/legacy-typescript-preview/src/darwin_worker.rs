@@ -71,6 +71,21 @@ impl<'a> ClosedDarwinWorker<'a> {
         )
     }
 
+    pub(crate) fn observe_closed_auto(
+        &self,
+        root: &Path,
+        frozen: &Path,
+        request: &[u8],
+    ) -> io::Result<(Vec<u8>, Vec<u8>)> {
+        self.observe_pinned(
+            root,
+            frozen,
+            request,
+            "--closed-auto-proof",
+            hex(&Sha256::digest(EMPTY_LEDGER)),
+        )
+    }
+
     pub(crate) fn observe_installed_zod(
         &self,
         root: &Path,
