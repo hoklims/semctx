@@ -178,7 +178,9 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
     }
     #[cfg(all(windows, target_arch = "x86_64", feature = "native-only"))]
     if parsed.positionals() == ["feedback", "export"]
-        && parsed.flag_bool("windows-feedback-export-preview")
+        && (parsed.flag_bool("windows-feedback-export-preview")
+            || cfg!(feature = "windows-feedback-external-export-preview")
+                && ordinary_windows_export(&parsed))
     {
         return windows_export(&parsed);
     }
@@ -512,6 +514,19 @@ fn read_anchored_store(
     }
     anchor.require_current(root, cwd, Some(&file))?;
     Ok((decode_records(&bytes, &path)?, bytes))
+}
+
+#[cfg(all(windows, target_arch = "x86_64", feature = "native-only"))]
+fn ordinary_windows_export(parsed: &semctx_cli_args::ParsedArgs<'_>) -> bool {
+    parsed.flags().iter().all(|(name, value)| {
+        matches!(*name, "root" | "output")
+            || *name == "json" && *value == semctx_cli_args::FlagValue::Present
+    }) && ["root", "output"].into_iter().all(|name| {
+        parsed
+            .flag_string(name)
+            .map(Path::new)
+            .is_some_and(|path| path.is_absolute() && crate::readiness::ordinary_path(path))
+    })
 }
 
 #[cfg(all(windows, target_arch = "x86_64", feature = "native-only"))]

@@ -7,8 +7,10 @@ import { FeedbackAggregateExportSchema, KNOWN_FEEDBACK_RULE_NAMES } from "../../
 
 const [candidatePath, ...extra] = process.argv.slice(2);
 const windows = process.platform === "win32";
-const windowsStdout = windows && extra.length === 1 && extra[0] === "--windows-stdout";
-assert(candidatePath && isAbsolute(candidatePath) && (extra.length === 0 || windowsStdout));
+const windowsStdout = windows && extra.includes("--windows-stdout");
+const windowsExternal = windows && extra.includes("--windows-external");
+assert(candidatePath && isAbsolute(candidatePath)
+  && extra.length === Number(windowsStdout) + Number(windowsExternal));
 const candidate = candidatePath;
 assert.equal(Bun.version, "1.4.3");
 assert(windows || process.platform === "darwin" || process.platform === "linux");
@@ -123,15 +125,39 @@ function compareWindowsOutsideExport() {
   mkdirSync(store, { recursive: true });
   observe([candidate, ...withOutput, preview], 2, cwd);
   writeFileSync(join(store, "records.json"), "{\n");
-  assert.deepEqual(
-    observe([candidate, ...withOutput, preview], 1, cwd),
-    observe([...original, "--output", output], 1, cwd),
-  );
+  const variants = [[preview], ...(windowsExternal ? [[], ["--json"]] : [])];
+  for (const flags of variants) {
+    const bun = observe([...original, "--output", output], 1, cwd);
+    assert.deepEqual(observe([candidate, ...withOutput, ...flags], 1, cwd), bun);
+  }
   writeStore(store, [record(0, standard[0]!, "useful", "confirmed-correct")]);
-  const native = observe([candidate, ...withOutput, preview], 0, cwd, output);
-  const actual = FeedbackAggregateExportSchema.parse(JSON.parse(native.stdout));
-  const bun = observe([...original, "--output", output], 0, cwd, output);
-  assert.deepEqual({ ...native, stdout: native.stdout.replace(actual.generatedAt, stamp) }, bun);
+  if (!windowsExternal) observe([candidate, ...withOutput], 2, cwd);
+  for (const flags of variants) {
+    const started = Date.now();
+    const native = observe([candidate, ...withOutput, ...flags], 0, cwd, output);
+    const finished = Date.now();
+    const actual = FeedbackAggregateExportSchema.parse(JSON.parse(native.stdout));
+    assert(Date.parse(actual.generatedAt) >= started && Date.parse(actual.generatedAt) <= finished);
+    assert(!native.stdout.includes(root));
+    const bun = observe([...original, "--output", output], 0, cwd, output);
+    assert.deepEqual({ ...native, stdout: native.stdout.replace(actual.generatedAt, stamp) }, bun);
+  }
+  if (windowsExternal) {
+    for (const request of [
+      [...withOutput, "--json=true"],
+      [...withOutput, "--json=false"],
+      [...withOutput, "--json", "--json"],
+      [...withOutput, "--root", root],
+      [...withOutput, "--output", output],
+      [...withOutput, "--unknown"],
+      [...args, "--output", output],
+      [...args, "--root", "relative", "--output", output],
+    ]) {
+      const refusal = observe([candidate, ...request], 2, cwd);
+      assert.equal(refusal.stdout, "");
+      assert.match(refusal.stderr, /outside native preview scope/u);
+    }
+  }
 
   writeFileSync(output, "incumbent");
   const linked = join(scratch, "external-link");
@@ -144,9 +170,11 @@ function compareWindowsOutsideExport() {
   for (const destination of [output, linkedLeaf, join(linked, "new.json"), join(root, "preview.json"),
     join(root.toUpperCase(), "alias.json"),
     ".\\report.json", "..\\report.json", join(cwd, "missing", "report.json")]) {
-    const refusal = observe([candidate, ...common, "--output", destination, preview], 2, cwd);
-    assert.equal(refusal.stdout, "");
-    assert.match(refusal.stderr, /outside native preview scope/u);
+    for (const flags of windowsExternal ? [[preview], []] : [[preview]]) {
+      const refusal = observe([candidate, ...common, "--output", destination, ...flags], 2, cwd);
+      assert.equal(refusal.stdout, "");
+      assert.match(refusal.stderr, /outside native preview scope/u);
+    }
   }
   rmSync(linkedLeaf);
   rmSync(linked);
@@ -169,6 +197,7 @@ function compareReservedJournal() {
       assert.equal(bun.stdout, "");
       assert.match(bun.stderr, /refusing to write a report to the feedback journal/u);
       assert.deepEqual(observe([candidate, ...request, flag], 1), bun);
+      if (windowsExternal) assert.deepEqual(observe([candidate, ...request], 1), bun);
     }
   }
   rmSync(join(root, ".semctx"), { recursive: true });
