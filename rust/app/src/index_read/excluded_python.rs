@@ -20,6 +20,7 @@ pub(crate) struct Assessment {
     pub(super) status: Value,
     pub(super) plane: Value,
     pub(crate) report: Value,
+    pub(crate) impacted_nodes: usize,
 }
 
 pub(crate) fn assess(root: &Path, version: &str) -> Result<Assessment, Failure> {
@@ -40,7 +41,8 @@ pub(crate) fn assess(root: &Path, version: &str) -> Result<Assessment, Failure> 
         return Err("excluded Python edit and index refer to different commits".into());
     }
     let rows = validate_sql_v2_generation(&metadata, raw, &expected)?;
-    let report = verify_worktree(root, &git, &capture, &rows)?.report;
+    let verification = verify_worktree(root, &git, &capture, &rows)?;
+    let report = verification.report;
     if report["verdict"] != "PASS"
         || verification_state_bytes(&recording_input(
             &git.0,
@@ -88,6 +90,7 @@ pub(crate) fn assess(root: &Path, version: &str) -> Result<Assessment, Failure> 
         status,
         plane,
         report,
+        impacted_nodes: verification.impacted_nodes,
     })
 }
 

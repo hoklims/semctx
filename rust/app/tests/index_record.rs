@@ -587,10 +587,10 @@ exec /usr/bin/git "$@"
             let state: Value = serde_json::from_slice(&state_bytes).unwrap();
             assert_eq!(state["version"], 3);
             assert_eq!(state["verdict"], report["verdict"]);
-            let index = semctx_index_write::capture_index_generation(&db_path).unwrap();
-            assert_eq!(index.metadata().len(), 10);
+            let generation = semctx_index_write::capture_index_generation(&db_path).unwrap();
+            assert_eq!(generation.metadata().len(), 10);
             let snapshot: Value =
-                serde_json::from_str(&index.metadata()["plane_a_index_snapshot_v1"]).unwrap();
+                serde_json::from_str(&generation.metadata()["plane_a_index_snapshot_v1"]).unwrap();
             let ledger = snapshot["sidecar"]["discoveryLedger"].as_array().unwrap();
             assert!(ledger.iter().any(|entry| {
                 entry["candidateIdentity"] == "python:main.py"
@@ -603,10 +603,26 @@ exec /usr/bin/git "$@"
                 (&["status", "--json"], 0),
                 (&["index-health", "--json"], 2),
                 (&["verify", "diff", "--json"], 0),
+                (&["verify", "diff"], 0),
             ];
             for &(args, code) in read_cases {
                 let read = cli(&root, args);
                 assert_eq!(read.status.code(), Some(code), "{args:?}: {read:?}");
+                if args == ["verify", "diff"] {
+                    assert!(read.stderr.is_empty(), "{read:?}");
+                    assert_eq!(
+                        String::from_utf8_lossy(&read.stdout),
+                        "\nVerdict: PASS\n  range         : working tree\n  changed files : 1\n  impacted nodes: 0\n\nRecommended tests\n  none\n\nFindings\n  none\n\nOK no blocking violations\n",
+                    );
+                    assert_eq!(fs::read(root.join(".git/index")).unwrap(), index);
+                    assert_eq!(
+                        fs::read_to_string(root.join("main.py")).unwrap(),
+                        "def answer():\n    return 42\n"
+                    );
+                    assert_eq!(fs::read(&state_path).unwrap(), state_bytes);
+                    assert_eq!(fs::read(&db_path).unwrap(), database);
+                    continue;
+                }
                 let result: Value = serde_json::from_slice(&read.stdout).unwrap();
                 match args[0] {
                     "status" => {

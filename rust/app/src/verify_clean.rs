@@ -542,41 +542,40 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
         })
     };
     let before = observe();
-    #[cfg(all(unix, feature = "sql-python-first-record-preview"))]
-    if before.is_none()
-        && matches!(format, Format::Text)
-        && args.flags().iter().all(|(name, _)| *name == "root")
-    {
-        let version = index_read::tool_version()?;
-        let report = index_record::mixed::assess(root, &version).ok()?.report;
-        let (stdout, stderr) = render_text(&report, 0, index_read::color_enabled())?;
-        return Some(Outcome::Report {
-            stdout,
-            stderr,
-            recorded_line: None,
-            exit: 0,
-        });
-    }
-
     #[cfg(all(unix, feature = "native-only"))]
     if before.is_none()
-        && matches!(format, Format::Json)
+        && matches!(format, Format::Text | Format::Json)
         && args
             .flags()
             .iter()
-            .all(|(name, _)| matches!(*name, "json" | "root"))
+            .all(|(name, _)| *name == "root" || matches!(format, Format::Json) && *name == "json")
     {
         let version = index_read::tool_version()?;
-        let report = index_read::excluded_python::assess(root, &version)
-            .map(|observation| observation.report);
+        let excluded = || {
+            index_read::excluded_python::assess(root, &version)
+                .map(|observation| (observation.report, observation.impacted_nodes))
+        };
         #[cfg(feature = "sql-python-first-record-preview")]
-        let report = report.or_else(|_| {
-            index_record::mixed::assess(root, &version).map(|observation| observation.report)
-        });
-        let report = report.ok()?;
+        let mixed = || {
+            index_record::mixed::assess(root, &version).map(|observation| (observation.report, 0))
+        };
+        #[cfg(feature = "sql-python-first-record-preview")]
+        let assessed = if matches!(format, Format::Text) {
+            mixed().or_else(|_| excluded())
+        } else {
+            excluded().or_else(|_| mixed())
+        };
+        #[cfg(not(feature = "sql-python-first-record-preview"))]
+        let assessed = excluded();
+        let (report, impacted_nodes) = assessed.ok()?;
+        let (stdout, stderr) = if matches!(format, Format::Text) {
+            render_text(&report, impacted_nodes, index_read::color_enabled())?
+        } else {
+            (serde_json::to_string_pretty(&report).ok()?, None)
+        };
         return Some(Outcome::Report {
-            stdout: serde_json::to_string_pretty(&report).ok()?,
-            stderr: None,
+            stdout,
+            stderr,
             recorded_line: None,
             exit: 0,
         });
