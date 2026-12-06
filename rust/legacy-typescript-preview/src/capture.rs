@@ -189,6 +189,7 @@ fn inventory(
                 || (cfg!(unix) && path == "LICENSE")
                 || ((pinned_package || version.windows_v8())
                     && matches!(path, "LICENSE" | "README.md"))
+                || (version.windows_v8() && path == "AGENTS.md")
                 || path.split('/').all(|part| {
                     !part.is_empty()
                         && !matches!(part, "." | "..")
@@ -201,7 +202,7 @@ fn inventory(
                 }),
             format!("unsupported or case-ambiguous Git path: {path}"),
         )?;
-        if cfg!(unix) || pinned_package {
+        if cfg!(unix) || pinned_package || version.windows_v8() {
             let name = path.split('/').next().unwrap_or(path);
             require(
                 root_spellings
@@ -1779,5 +1780,19 @@ fn admits_pinned_root_spellings_for_tree_and_index_without_widening_clean_captur
                 .is_err()
             );
         }
+    }
+}
+
+#[cfg(all(test, windows, feature = "windows-v8-capture-witness"))]
+#[test]
+fn admits_the_retained_v8_root_document_without_case_aliases() {
+    let oid = "0".repeat(40);
+    for coordinates in [format!("100644 blob {oid}"), format!("100644 {oid} 0")] {
+        let index = coordinates.ends_with(" 0");
+        let document = format!("{coordinates}\tAGENTS.md\0");
+        assert!(inventory(document.as_bytes(), index, CaptureVersion::Clean).is_err());
+        assert!(inventory(document.as_bytes(), index, CaptureVersion::WindowsV8).is_ok());
+        let ambiguous = format!("{document}{coordinates}\tagents.md\0");
+        assert!(inventory(ambiguous.as_bytes(), index, CaptureVersion::WindowsV8).is_err());
     }
 }
