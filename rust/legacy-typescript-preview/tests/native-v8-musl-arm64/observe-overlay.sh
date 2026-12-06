@@ -20,6 +20,12 @@ mkdir -- "$overlay_evidence"
 
 bun install --frozen-lockfile --ignore-scripts
 bun "$checkout/scripts/build-legacy-typescript-preview.ts" "$checkout" "$frozen" --prepare-inputs
+if [[ "${SEMCTX_MUSL_TS_DIRECT_SHADOW:-0}" == 1 ]]; then
+  proof="$frozen/dependency-free-claim-proof.js"
+  bun build "$source_dir/driver/dependency-free-claim-entry.ts" \
+    --target=node --format=esm --external 'node:*' --external typescript --minify-whitespace --outfile "$proof"
+  printf '%s  %s\n' "$(cat "$source_dir/driver/dependency-free-claim-proof.sha256")" "$proof" | sha256sum --check
+fi
 compiler="$(bun -e 'console.log(Bun.resolveSync("typescript", process.argv.at(-1)))' "$checkout/packages/ts-analyzer/src")"
 cp -- "$producer/producer-inputs" "$work/driver/producer-inputs"
 python3 "$source_dir/prepare-posix-overlay.py" "$producer/tests/native-v8-windows" "$probe"

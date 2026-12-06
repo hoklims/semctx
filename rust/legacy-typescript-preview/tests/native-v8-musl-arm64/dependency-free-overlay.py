@@ -46,7 +46,7 @@ def pristine():
     assert git('rev-parse', 'HEAD^{tree}').decode().strip() == fixture_tree
     assert not git('status', '--porcelain=v1', '-z', '--untracked-files=all')
 
-def observe(name, payload, diagnostic=None, pin=ledger_pin):
+def observe(name, payload, diagnostic=None, pin=ledger_pin, mode="--publication-dto"):
     return stage(name, [
         'docker', 'run', '--rm', '--pull=never', '-i', '--platform=linux/arm64', '--network=none',
         '--read-only', '--memory=1536m', '--memory-swap=1536m',
@@ -54,8 +54,8 @@ def observe(name, payload, diagnostic=None, pin=ledger_pin):
         '--mount', f'type=bind,src={frozen},dst=/frozen,readonly', image, 'sh', '-ec',
         'test ! -e "$1"; test "$(getconf GNU_LIBC_VERSION)" = "glibc 2.17"; '
         'printf "%s  /v8-overlay\n" "$3" | sha256sum --check --status; '
-        'exec env -i PATH= LC_ALL=C TZ=UTC /v8-overlay "$2" "$1" /frozen --publication-dto',
-        'sh', str(fixture), pin, binary_sha,
+        'exec env -i PATH= LC_ALL=C TZ=UTC /v8-overlay "$2" "$1" /frozen "$4"',
+        'sh', str(fixture), pin, binary_sha, mode,
     ], stdin=payload, expected=None if diagnostic else 0, diagnostic=diagnostic)
 
 def compare_rows(db, candidate):
@@ -116,6 +116,20 @@ observe('worker-refuses-wrong-ledger', request, b'wrong archive metadata hash', 
 native = observe('worker', request)
 trace = json.loads(native.stderr)
 assert trace['engine'] == '15.8.62.23-rusty' and trace['wasmGlobalAbsent'] is True and trace['reads'] == []
+assert 'dependencyFreeClaimShadow' not in trace
+shadow = observe('claims-shadow', request, mode='--dependency-free-claim-shadow')
+assert shadow.stdout == native.stdout
+shadow_trace = json.loads(shadow.stderr)
+assert shadow_trace['engine'] == trace['engine'] and shadow_trace['wasmGlobalAbsent'] is True and shadow_trace['reads'] == []
+claim_receipt = shadow_trace['dependencyFreeClaimShadow']
+proof_pin = (Path(__file__).parent / 'driver/dependency-free-claim-proof.sha256').read_text().strip()
+assert claim_receipt == {
+    'requestSha256': digest(request),
+    'stdoutSha256': digest(native.stdout),
+    'proofModuleSha256': proof_pin,
+    'partition': {'contractClaims': 20, 'behaviorClaims': 22, 'reciprocalPairs': 38},
+}
+(evidence / 'claims-shadow.receipt.json').write_text(json.dumps(claim_receipt, sort_keys=True) + '\n')
 observation = json.loads(native.stdout)
 assert observation['claimVerdict'] == 'refused'
 assert observation['repositoryGraphHash'] == seal['repositoryGraphHash']

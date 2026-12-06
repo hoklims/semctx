@@ -13,10 +13,14 @@ fn digest(data: &[u8]) -> String {
     format!("{:x}", Sha256::digest(data))
 }
 
+const CLAIM_PROOF_PIN: &str = include_str!("../../dependency-free-claim-proof.sha256");
+
 struct Retained {
     root: PathBuf,
     contents: BTreeMap<String, String>,
     reads: BTreeSet<String>,
+    dependency_free: bool,
+    request_sha256: String,
 }
 
 fn read_fixture(sdk: &Value) -> Result<(String, Retained), Box<dyn std::error::Error>> {
@@ -28,6 +32,7 @@ fn read_fixture(sdk: &Value) -> Result<(String, Retained), Box<dyn std::error::E
     if input.len() > 17 * 1024 * 1024 {
         return Err("fixture input too large".into());
     }
+    let request_sha256 = digest(&input);
     let mut input: Value = serde_json::from_slice(&input)?;
     let capture = input.get_mut("capture").ok_or("missing capture")?.take();
     let root = PathBuf::from(
@@ -96,6 +101,8 @@ fn read_fixture(sdk: &Value) -> Result<(String, Retained), Box<dyn std::error::E
             root,
             contents,
             reads: BTreeSet::new(),
+            dependency_free,
+            request_sha256,
         },
     ))
 }
@@ -291,9 +298,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .nth(3)
             .ok_or("missing exact compiler directory")?,
     );
-    let publication = match std::env::args().nth(4).as_deref() {
-        None => false,
-        Some("--publication-dto") => true,
+    let (publication, claims_shadow) = match std::env::args().nth(4).as_deref() {
+        None => (false, false),
+        Some("--publication-dto") => (true, false),
+        Some("--dependency-free-claim-shadow") => (true, true),
         Some(_) => return Err("unsupported observation mode".into()),
     };
     let pinned = |name: &str, want: &str| -> Result<String, Box<dyn std::error::Error>> {
@@ -328,6 +336,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("node:module","export const builtinModules=Object.freeze(JSON.parse(hostBuiltinModules)); export const isBuiltin=()=>refuseHost('node:module.isBuiltin');"),
     ];
     let (capture, retained) = read_fixture(&sdk)?;
+    let claim_proof = if claims_shadow {
+        if !retained.dependency_free {
+            return Err("claim shadow requires the empty dependency ledger".into());
+        }
+        Some(pinned(
+            "dependency-free-claim-proof.js",
+            CLAIM_PROOF_PIN.trim(),
+        )?)
+    } else {
+        None
+    };
     drop(sdk);
     init_v8()?;
     let mut isolate = v8::Isolate::new(Default::default());
@@ -409,6 +428,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if promise.state() != v8::PromiseState::Fulfilled {
         return Err(promise.result(tc).to_rust_string_lossy(tc).into());
     }
+    let output = global_text(tc, global, "analysis").ok_or("no analyzer output")?;
+    let claims = if let Some(source) = claim_proof {
+        let proof = compile(tc, &source, "claims-proof").ok_or("cannot compile claim shadow")?;
+        if proof.instantiate_module(tc, resolve) != Some(true) {
+            return Err("cannot link claim shadow".into());
+        }
+        let result = proof
+            .evaluate(tc)
+            .ok_or("claim shadow evaluation terminated")?;
+        tc.perform_microtask_checkpoint();
+        let promise = Local::<v8::Promise>::try_from(result)?;
+        if promise.state() != v8::PromiseState::Fulfilled {
+            return Err(promise.result(tc).to_rust_string_lossy(tc).into());
+        }
+        let proof =
+            global_text(tc, global, "legacyClaimsProof").ok_or("missing claim shadow receipt")?;
+        Some(serde_json::from_str::<Value>(&proof)?)
+    } else {
+        None
+    };
     let _ = finish.send(());
     let _ = watchdog.join();
     if let Some(reason) = global_text(tc, global, "rejectedHostOperation")
@@ -417,12 +456,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err(reason.into());
     }
     wasm_global_absent(tc, global)?;
-    let output = global_text(tc, global, "analysis").ok_or("no analyzer output")?;
     let retained = tc.get_slot::<Retained>().ok_or("lost retained contents")?;
-    eprintln!(
-        "{}",
-        serde_json::json!({"engine":v8::V8::get_version(),"compilerLoadMs":compiler_elapsed.as_millis(),"elapsedMs":started.elapsed().as_millis(),"reads":retained.reads,"wasmGlobalAbsent":true})
-    );
+    let mut trace = serde_json::json!({"engine":v8::V8::get_version(),"compilerLoadMs":compiler_elapsed.as_millis(),"elapsedMs":started.elapsed().as_millis(),"reads":retained.reads,"wasmGlobalAbsent":true});
+    if let Some(claims) = claims {
+        trace["dependencyFreeClaimShadow"] = serde_json::json!({
+            "requestSha256": retained.request_sha256,
+            "stdoutSha256": digest(format!("{output}\n").as_bytes()),
+            "proofModuleSha256": CLAIM_PROOF_PIN.trim(),
+            "partition": claims,
+        });
+    }
+    eprintln!("{trace}");
     println!("{output}");
     Ok(())
 }
