@@ -1,13 +1,21 @@
 use std::ffi::OsString;
+#[cfg(unix)]
 use std::os::fd::OwnedFd;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(unix)]
+use std::path::PathBuf;
 
+#[cfg(unix)]
 use rustix::fs::{Mode, OFlags, fstat, open};
 use semctx_canonical::canonical_json;
 use semctx_cli_args::parse_args;
 use serde_json::Value;
 
+#[cfg(unix)]
 use crate::anchored_local_read::{open_nofollow_directory_chain, same_node};
+
+#[cfg(windows)]
+mod windows;
 
 pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     let args = args
@@ -38,23 +46,39 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
         None if !args.flags().iter().any(|(name, _)| *name == "root") => Path::new("."),
         _ => return None,
     };
+    #[cfg(unix)]
     let (root, anchor) = anchored_root(root)?;
+    #[cfg(unix)]
     let input = root.join(input);
+    #[cfg(unix)]
     let bytes = match std::fs::read(&input) {
         Ok(bytes) => bytes,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            return Some(error(&format!(
-                "control handoff input file does not exist: {}",
-                input.to_str()?
-            )));
+            return Some(missing_input(&input)?);
         }
         Err(_) => return None,
     };
+    #[cfg(windows)]
+    let invocation = windows::Invocation::read(root, Path::new(input))?;
+    #[cfg(windows)]
+    let Some(bytes) = invocation.bytes.as_deref() else {
+        return missing_input(&invocation.input);
+    };
+    #[cfg(unix)]
     let request: Value = serde_json::from_slice(&bytes).ok()?;
+    #[cfg(windows)]
+    let request: Value = serde_json::from_slice(bytes).ok()?;
     if !request.is_object() {
         return Some(error("control handoff input must be a JSON object"));
     }
-    let report = match crate::semantic_slice::resume_v2::capture(&root, &anchor, &request)? {
+    #[cfg(unix)]
+    let report = crate::semantic_slice::resume_v2::capture(&root, &anchor, &request)?;
+    #[cfg(windows)]
+    let report = crate::semantic_slice::resume_v2::windows_capture::capture_for_cli(
+        &invocation.root,
+        &request,
+    )?;
+    let report = match report {
         Ok(report) => report,
         Err(crate::semantic_slice::resume_v2::CaptureError::AfterPublication) => {
             return Some(error(
@@ -66,6 +90,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     Some(if report["status"] == "REFUSED" { 3 } else { 0 })
 }
 
+#[cfg(unix)]
 fn anchored_root(root: &Path) -> Option<(PathBuf, Vec<OwnedFd>)> {
     if root.is_absolute() {
         return Some((root.to_owned(), open_nofollow_directory_chain(root).ok()?));
@@ -84,6 +109,13 @@ fn anchored_root(root: &Path) -> Option<(PathBuf, Vec<OwnedFd>)> {
         return None;
     }
     Some((path, anchor))
+}
+
+fn missing_input(path: &Path) -> Option<i32> {
+    Some(error(&format!(
+        "control handoff input file does not exist: {}",
+        path.to_str()?
+    )))
 }
 
 fn error(message: &str) -> i32 {

@@ -1981,6 +1981,10 @@ jobs:
             done
           done
 
+          cargo test "${flags[@]}" windows_capture_refuses_source_changes_at_final_observation_boundary
+          cargo build "${flags[@]}" --features windows-control-handoff-capture-cli-preview
+          bun rust/app/tests/control-handoff-capture-cli-windows-witness.ts "$binary"
+
       - name: Compare the private Windows control architecture and plan CLIs
         if: matrix.preview == 'control-architecture'
         run: |

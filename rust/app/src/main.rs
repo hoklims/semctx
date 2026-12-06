@@ -32,7 +32,14 @@ mod control_bind_scope_cli;
 mod control_coverage_cli;
 mod control_explain_cli;
 mod control_graph_cli;
-#[cfg(all(unix, feature = "control-handoff-capture-cli-preview"))]
+#[cfg(any(
+    all(unix, feature = "control-handoff-capture-cli-preview"),
+    all(
+        windows,
+        target_arch = "x86_64",
+        feature = "windows-control-handoff-capture-cli-preview"
+    )
+))]
 mod control_handoff_capture_cli;
 mod control_impact_cli;
 #[cfg(all(
@@ -307,7 +314,14 @@ fn main() {
     if let Some(code) = control_architecture_cli::run(&args) {
         process::exit(code);
     }
-    #[cfg(all(unix, feature = "control-handoff-capture-cli-preview"))]
+    #[cfg(any(
+        all(unix, feature = "control-handoff-capture-cli-preview"),
+        all(
+            windows,
+            target_arch = "x86_64",
+            feature = "windows-control-handoff-capture-cli-preview"
+        )
+    ))]
     if let Some(code) = control_handoff_capture_cli::run(&args) {
         process::exit(code);
     }

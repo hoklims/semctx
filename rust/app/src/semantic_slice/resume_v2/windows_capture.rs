@@ -27,6 +27,58 @@ pub(crate) fn capture(
     capture_after_observation(root, request, Some(cancellation), || {})
 }
 
+#[cfg(all(
+    target_arch = "x86_64",
+    feature = "windows-control-handoff-capture-cli-preview"
+))]
+pub(crate) fn capture_for_cli(root: &Path, request: &Value) -> Option<Result<Value, CaptureError>> {
+    use std::os::windows::fs::MetadataExt;
+
+    if request["progress"]["state"] != "not_started"
+        || !contract::valid_capture_plan(&request["planningBundle"])
+        || record_shape()?
+            .validate(request, "/properties/request")
+            .is_err()
+    {
+        return None;
+    }
+    let ordinary_entry = |path: &Path, directory: bool| match path.symlink_metadata() {
+        Ok(metadata)
+            if metadata.file_attributes() & 0x400 == 0
+                && if directory {
+                    metadata.is_dir()
+                } else {
+                    metadata.is_file()
+                } =>
+        {
+            Some(true)
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Some(false),
+        _ => None,
+    };
+    let no_op = || {
+        Some(Ok(capture_result(
+            "NO_OP",
+            Some("NON_SEMCTX_REPOSITORY"),
+            Value::Null,
+        )))
+    };
+    let workspace = root.join(".semctx");
+    if !ordinary_entry(&workspace, true)? {
+        return no_op();
+    }
+    let _workspace = OutputParent::open(&workspace).ok()?;
+    let config = ordinary_entry(&workspace.join("config.json"), false)?;
+    let semantic = ordinary_entry(&workspace.join("semantic"), true)?;
+    if !config && !semantic {
+        return no_op();
+    }
+    if !config || !ordinary_entry(&workspace.join("semctx.db"), false)? {
+        return refused("SEMCTX_REPOSITORY_UNREADY");
+    }
+    capture_after_observation(root, request, None, || {})
+}
+
 fn capture_after_observation(
     root: &Path,
     request: &Value,
