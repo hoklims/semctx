@@ -1165,11 +1165,11 @@ jobs:
           ln -s /proof/cargo-git "$CARGO_HOME/git"
           git config --global --add safe.directory /source
           test "$(git rev-parse --verify HEAD)" = "$EXPECTED_HEAD"
-          v8_args=()
+          set -- build "$EXPECTED_HEAD" /proof/gnu217-arm64/handoff
           if [[ "$PRODUCT_V8" = 1 ]]; then
-            v8_args=(--private-gnu217-v8-input /v8-assets /v8-prebuild.json "$PRODUCT_V8_SHA256")
+            set -- --private-gnu217-v8-input /v8-assets /v8-prebuild.json "$PRODUCT_V8_SHA256" "$@"
           fi
-          bun scripts/native-preview-gnu217-product-handoff.ts "${v8_args[@]}" build "$EXPECTED_HEAD" /proof/gnu217-arm64/handoff
+          bun scripts/native-preview-gnu217-product-handoff.ts "$@"
           GNU217_BUILD
           fi
           docker run -i --network none "${verify[@]}" "${v8_replay_mounts[@]}" --env PRODUCT_V8 \
