@@ -188,7 +188,7 @@ fn read_bounded(socket: &mut UnixStream, output: &mut Vec<u8>) -> io::Result<boo
         Err(error) => Err(error),
     }
 }
-pub(crate) fn run(
+pub fn observe_suspended_darwin_worker(
     worker: &Path,
     args: &[OsString],
     pin: &str,

@@ -1,6 +1,22 @@
 #!/usr/bin/env bash
 set -euo pipefail
-[[ "${RUNNER_OS:-}/${RUNNER_ARCH:-}" == macOS/ARM64 && "$(uname -m)" == arm64 ]]
+case "${RUNNER_OS:-}/${RUNNER_ARCH:-}/$(uname -m)" in
+  macOS/ARM64/arm64)
+    machine=arm64
+    target=aarch64-apple-darwin
+    archive_bytes=40540322
+    archive_sha=203e881127da14e928f4fff6de5433bfd6c93519828ee9c822786836f63bc358
+    ;;
+  macOS/X64/x86_64)
+    machine=x86_64
+    target=x86_64-apple-darwin
+    archive_bytes=40878976
+    archive_sha=312b86da0a79c401a8091a71ab00b08fb9b483e72ad17107e67d647b7468284e
+    ;;
+  *) exit 1 ;;
+esac
+test "$(rustc -vV | sed -n 's/^host: //p')" = "$target"
+test "$(bun -p 'process.platform + "/" + process.arch')" = "darwin/$(if [[ "$machine" == arm64 ]]; then printf arm64; else printf x64; fi)"
 checkout="$(git rev-parse --show-toplevel)"
 source_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 producer="$checkout/rust/legacy-typescript-preview"
@@ -20,24 +36,30 @@ bun build "$source_dir/driver/dependency-free-claim-entry.ts" --target=node --fo
   --external 'node:*' --external typescript --minify-whitespace --outfile "$frozen/dependency-free-claim-proof.js"
 printf '%s  %s\n' "$(cat "$driver/dependency-free-claim-proof.sha256")" "$frozen/dependency-free-claim-proof.js" | shasum -a 256 -c
 
-archive=librusty_v8_release_aarch64-apple-darwin.a.gz
-binding=src_binding_release_aarch64-apple-darwin.rs
+if [[ "$machine" == arm64 ]]; then
+  closed_proof="$frozen/closed-claimless-proof.js"
+  bun build "$source_dir/driver/closed-claimless-proof-entry.ts" --target=node --format=esm \
+    --external 'node:*' --external typescript --minify-whitespace --outfile "$closed_proof"
+  printf '%s  %s\n' "$(cat "$driver/closed-claimless-proof.sha256")" "$closed_proof" | shasum -a 256 -c
+fi
+
+archive="librusty_v8_release_$target.a.gz"
+binding="src_binding_release_$target.rs"
 release=https://github.com/denoland/rusty_v8/releases/download/v158.0.0
 icu_commit=2a51536dfb3b448bdf3dae70c782ea2879c90904
 download=(curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 120)
-"${download[@]}" --max-filesize 40540322 --output "$work/$archive" "$release/$archive"
+"${download[@]}" --max-filesize "$archive_bytes" --output "$work/$archive" "$release/$archive"
 "${download[@]}" --max-filesize 40250 --output "$work/$binding" "$release/$binding"
 "${download[@]}" --max-filesize 15000000 --output "$work/icu.b64" \
   "https://chromium.googlesource.com/chromium/deps/icu/+/$icu_commit/common/icudtl.dat?format=TEXT"
 base64 -D -i "$work/icu.b64" -o "$driver/icu78.dat"
-[[ "$(stat -f %z "$work/$archive")" == 40540322 && "$(stat -f %z "$work/$binding")" == 40250 && "$(stat -f %z "$driver/icu78.dat")" == 10824576 ]]
+[[ "$(stat -f %z "$work/$archive")" == "$archive_bytes" && "$(stat -f %z "$work/$binding")" == 40250 && "$(stat -f %z "$driver/icu78.dat")" == 10824576 ]]
 shasum -a 256 -c <<PINS
-203e881127da14e928f4fff6de5433bfd6c93519828ee9c822786836f63bc358  $work/$archive
+$archive_sha  $work/$archive
 07e8fec5079dd66884d089ee6b93b6348080267b822ab52b9f7b19fedff32dd7  $work/$binding
 e1ed8f674bb8449731b79cae956042da59f9ecbd37c8d3f86586a22b4836e5b2  $driver/icu78.dat
 PINS
 
-target=aarch64-apple-darwin
 target_dir="$work/witness-target"
 export CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
 cargo fetch --locked --target "$target" --manifest-path "$driver/Cargo.toml"
@@ -47,7 +69,11 @@ RUSTY_V8_ARCHIVE="$work/$archive" RUSTY_V8_SRC_BINDING_PATH="$work/$binding" \
 binary="$work/v8-overlay"
 mv "$driver/target/$target/debug/overlay" "$binary"
 cargo clean --manifest-path "$driver/Cargo.toml" --target-dir "$driver/target"
-test "$(lipo "$binary" -archs)" = arm64
+test "$(lipo "$binary" -archs)" = "$machine"
+if [[ "$machine" == x86_64 ]]; then
+  codesign --force --sign - "$binary"
+fi
+printf '%s\n' "$target" > "$evidence/target.txt"
 codesign --verify --strict "$binary"
 otool -L "$binary" > "$evidence/loader.txt"
 xcrun vtool -show-build "$binary" > "$evidence/minimum-os.txt"
@@ -88,3 +114,34 @@ dependency_archive="$work/zod-4.6.7.tgz"
   https://registry.npmjs.org/zod/-/zod-4.6.7.tgz
 python3 -B "$source_dir/zod-dependency-diagnostic.py" "$checkout" "$work/zod-validation-error" "$frozen" \
   "$binary" "$target_dir/debug/examples/macos-retained-v8-launcher" "$evidence" "$dependency_archive" "$binary_sha"
+
+
+if [[ "$machine" == arm64 ]]; then
+  worker_size="$(stat -f %z "$binary")"
+  cli_feature=typescript-v8-darwin-closed-claimless-record-preview
+  cargo fetch --locked --target "$target" --manifest-path "$checkout/rust/app/Cargo.toml"
+  SEMCTX_LEGACY_TS_BUILD_INPUT="$frozen" \
+    SEMCTX_PRIVATE_V8_WORKER_SHA256="$binary_sha" \
+    SEMCTX_PRIVATE_V8_WORKER_LENGTH="$worker_size" \
+    SEMCTX_PRIVATE_V8_WORKER_CDHASH="$signed_cdhash" \
+    cargo build --offline --locked --target "$target" --manifest-path "$checkout/rust/app/Cargo.toml" \
+      --target-dir "$target_dir" --features "$cli_feature" --bin semctx
+  bundle="$work/private-closed-claimless-package"
+  cli_evidence="$evidence/hello-record-cli"
+  mkdir -p "$bundle/libexec/v8-inputs" "$cli_evidence"
+  cp -p "$target_dir/$target/debug/semctx" "$bundle/semctx"
+  cp -p "$binary" "$bundle/libexec/v8-overlay"
+  for member in analyzer.js sdk.json typescript.js closed-claimless-proof.js; do
+    cp -p "$frozen/$member" "$bundle/libexec/v8-inputs/$member"
+  done
+  staged_worker="$bundle/libexec/v8-overlay"
+  codesign --verify --strict "$staged_worker"
+  test "$(stat -f %z "$staged_worker")" = "$worker_size"
+  test "$(shasum -a 256 "$staged_worker" | cut -d ' ' -f 1)" = "$binary_sha"
+  test "$(codesign -d --verbose=4 "$staged_worker" 2>&1 | sed -n 's/^CDHash=//p')" = "$signed_cdhash"
+  printf 'size=%s\nsha256=%s\ncdhash=%s\n' "$worker_size" "$binary_sha" "$signed_cdhash" > "$cli_evidence/signed-worker.txt"
+  shasum -a 256 "$bundle/semctx" "$staged_worker" "$bundle/libexec/v8-inputs/"* > "$cli_evidence/package.sha256"
+  python3 -B "$source_dir/record-cli-witness.py" "$bundle" "$work/hello" "$hello" "$cli_evidence" \
+    --closed-claimless --darwin-suspended
+  shasum -a 256 -c "$cli_evidence/package.sha256"
+fi

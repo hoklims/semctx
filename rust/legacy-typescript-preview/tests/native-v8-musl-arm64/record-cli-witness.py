@@ -9,6 +9,7 @@ import re
 import shutil
 import sqlite3
 import subprocess
+import sys
 
 parser = argparse.ArgumentParser()
 for name in ("bundle", "fixture", "reference", "evidence"):
@@ -17,11 +18,13 @@ profiles = parser.add_mutually_exclusive_group()
 profiles.add_argument("--dependency-free", action="store_true")
 profiles.add_argument("--closed-claimless", action="store_true")
 parser.add_argument("--claimful-refusal", action="store_true")
+parser.add_argument("--darwin-suspended", action="store_true")
 parser.add_argument("--installed-cli-alias", type=Path)
 args = parser.parse_args()
 dependency_free = args.dependency_free
 closed_claimless = args.closed_claimless
 assert not args.claimful_refusal or closed_claimless
+assert not args.darwin_suspended or (sys.platform == "darwin" and closed_claimless)
 assert not closed_claimless or args.installed_cli_alias is None
 explicit_mode = ('--legacy-typescript-v8-closed-claimless-record-preview' if closed_claimless
                  else '--legacy-typescript-v8-record-preview')
@@ -67,13 +70,15 @@ def require_pristine():
     assert sorted(path.name for path in workspace.iterdir()) == ['config.json']
     repository_unchanged()
 
-def refuse_unavailable_member(member, label, expected_diagnostic, *, ordinary=False):
+def refuse_unavailable_member(member, label, expected_diagnostic, *, ordinary=False, exact_stderr=None):
     original = member.with_name(member.name + '-retained')
     original_digest = hashlib.sha256(member.read_bytes()).digest()
     member.rename(original)
     try:
         missing = invoke(f'missing-{label}', 1, ordinary=ordinary)
         assert not missing.stdout and missing.stderr
+        if exact_stderr is not None:
+            assert missing.stderr == exact_stderr
         require_pristine()
         try:
             with member.open('xb') as altered:
@@ -81,6 +86,8 @@ def refuse_unavailable_member(member, label, expected_diagnostic, *, ordinary=Fa
             member.chmod(original.stat().st_mode & 0o777)
             wrong = invoke(f'altered-{label}', 1, ordinary=ordinary)
             assert not wrong.stdout and expected_diagnostic in wrong.stderr
+            if exact_stderr is not None:
+                assert wrong.stderr == exact_stderr
             require_pristine()
         finally:
             member.unlink(missing_ok=True)
@@ -95,7 +102,11 @@ fixture_head = json.loads((reference / 'receipt.json').read_bytes())['fixtureHea
 if args.claimful_refusal:
     assert expected_exit == 0 and stock['claims'] > 0
     refused = invoke('claimful-record', 1)
-    assert refused.stdout == b'' and b'pinned V8 worker refused closed workspace observation' in refused.stderr
+    assert refused.stdout == b''
+    if args.darwin_suspended:
+        assert refused.stderr == b'semctx: [LEGACY_TYPESCRIPT_INDEX_PREVIEW_REFUSED] worker status 256\n'
+    else:
+        assert b'pinned V8 worker refused closed workspace observation' in refused.stderr
     require_pristine()
     (evidence / 'receipt.json').write_text(json.dumps({
         'fixtureHead': fixture_head, 'stockClaims': stock['claims'],
@@ -103,14 +114,22 @@ if args.claimful_refusal:
     }) + '\n')
     raise SystemExit(0)
 
-refuse_unavailable_member(worker, 'worker', b'V8 package member digest mismatch')
+worker_diagnostic = (b'Darwin V8 package member digest mismatch' if args.darwin_suspended
+                     else b'V8 package member digest mismatch')
+refuse_unavailable_member(worker, 'worker', worker_diagnostic)
 if dependency_free:
     claim_proof = bundle / 'libexec/v8-inputs/dependency-free-claim-proof.js'
     refuse_unavailable_member(claim_proof, 'claim-proof', b'pinned V8 worker refused overlay observation')
 if closed_claimless:
     assert stock['claims'] == 0
     claim_proof = bundle / 'libexec/v8-inputs/closed-claimless-proof.js'
-    refuse_unavailable_member(claim_proof, 'closed-claimless-proof', b'pinned V8 worker refused closed workspace observation')
+    if args.darwin_suspended:
+        refuse_unavailable_member(
+            claim_proof, 'closed-claimless-proof', b'worker status 256',
+            exact_stderr=b'semctx: [LEGACY_TYPESCRIPT_INDEX_PREVIEW_REFUSED] worker status 256\n',
+        )
+    else:
+        refuse_unavailable_member(claim_proof, 'closed-claimless-proof', b'pinned V8 worker refused closed workspace observation')
 
 native = invoke('record', expected_exit)
 assert native.stderr == (reference / 'stock-index.stderr').read_bytes()
@@ -201,6 +220,7 @@ if not closed_claimless:
         'missingClosedClaimlessProofRefusedBeforeWrite': True, 'alteredClosedClaimlessProofRefusedBeforeWrite': True}
        if closed_claimless else {'ordinaryRecordMatchesBun': True}),
     'featureOffWitnessExercised': bool(feature_off),
+    **({'darwinSuspendedPackageExercised': True} if args.darwin_suspended else {}),
     **({'installedNpmAliasExercised': True} if args.installed_cli_alias else {}),
     **({'missingClaimProofRefusedBeforeWrite': True, 'alteredClaimProofRefusedBeforeWrite': True} if dependency_free else {}),
 }) + '\n')

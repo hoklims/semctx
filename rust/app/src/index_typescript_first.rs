@@ -40,9 +40,14 @@ mod ordinary_windows;
 mod mixed_python;
 
 #[cfg(all(
-    feature = "typescript-v8-overlay-shadow-witness",
-    target_os = "linux",
-    target_arch = "aarch64"
+    target_arch = "aarch64",
+    any(
+        all(target_os = "linux", feature = "typescript-v8-overlay-shadow-witness"),
+        all(
+            target_os = "macos",
+            feature = "typescript-v8-darwin-closed-claimless-record-preview"
+        )
+    )
 ))]
 mod exact_v8;
 
@@ -109,9 +114,14 @@ struct GuardedTypeScriptDatabase {
 enum GuardedDatabaseInput {
     Bounded(RetainedInput),
     #[cfg(all(
-        feature = "typescript-v8-overlay-shadow-witness",
-        target_os = "linux",
-        target_arch = "aarch64"
+        target_arch = "aarch64",
+        any(
+            all(target_os = "linux", feature = "typescript-v8-overlay-shadow-witness"),
+            all(
+                target_os = "macos",
+                feature = "typescript-v8-darwin-closed-claimless-record-preview"
+            )
+        )
     ))]
     Overlay(exact_v8::Database),
 }
@@ -125,9 +135,14 @@ impl GuardedDatabaseInput {
                 std::ffi::OsStr::new("semctx.db"),
             )?)?),
             #[cfg(all(
-                feature = "typescript-v8-overlay-shadow-witness",
-                target_os = "linux",
-                target_arch = "aarch64"
+                target_arch = "aarch64",
+                any(
+                    all(target_os = "linux", feature = "typescript-v8-overlay-shadow-witness"),
+                    all(
+                        target_os = "macos",
+                        feature = "typescript-v8-darwin-closed-claimless-record-preview"
+                    )
+                )
             ))]
             Self::Overlay(input) => Ok(input.matches_named(parent)?),
         }
@@ -159,9 +174,17 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
         return Some(exact_v8::run(&parsed));
     }
     #[cfg(all(
-        feature = "typescript-v8-dependency-free-record-preview",
-        target_os = "linux",
-        target_arch = "aarch64"
+        target_arch = "aarch64",
+        any(
+            all(
+                target_os = "linux",
+                feature = "typescript-v8-dependency-free-record-preview"
+            ),
+            all(
+                target_os = "macos",
+                feature = "typescript-v8-darwin-closed-claimless-record-preview"
+            )
+        )
     ))]
     if parsed.flag_bool(exact_v8::CLOSED_CLAIMLESS_FLAG) {
         return Some(exact_v8::run_closed_claimless(&parsed));

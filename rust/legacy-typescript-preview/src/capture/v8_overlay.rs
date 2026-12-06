@@ -100,19 +100,19 @@ pub(crate) struct CapturedOverlay {
     coordinates: Option<(String, String)>,
     held: Vec<HeldFile>,
     source_fence: LocalSourceFence,
-    #[cfg(any(target_os = "linux", test))]
+    #[cfg(any(target_os = "linux", feature = "macos-closed-v8-worker", test))]
     config: Value,
     ledger: Ledger,
     request: Vec<u8>,
 }
 
 impl CapturedOverlay {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", feature = "macos-closed-v8-worker"))]
     pub(crate) fn root(&self) -> &Path {
         &self.root
     }
 
-    #[cfg(any(target_os = "linux", test))]
+    #[cfg(any(target_os = "linux", feature = "macos-closed-v8-worker", test))]
     pub(crate) fn config(&self) -> &Value {
         &self.config
     }
@@ -121,17 +121,17 @@ impl CapturedOverlay {
         &self.request
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", feature = "macos-closed-v8-worker"))]
     pub(crate) fn retained_source_digests(&self) -> &BTreeMap<String, [u8; 32]> {
         &self.source_fence.digests
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", feature = "macos-closed-v8-worker"))]
     pub(crate) fn has_empty_dependency_ledger(&self) -> bool {
         self.ledger.files.is_empty() && self.ledger.dirs.is_empty()
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", feature = "macos-closed-v8-worker"))]
     pub(crate) fn git_coordinates(&self) -> (&str, &str) {
         self.coordinates
             .as_ref()
@@ -329,7 +329,7 @@ fn capture_profile(
         "overlay request exceeds byte limit",
     )?;
     let source_fence = fence.ok_or("missing source fence for exact overlay")?;
-    #[cfg(any(target_os = "linux", test))]
+    #[cfg(any(target_os = "linux", feature = "macos-closed-v8-worker", test))]
     let config = serde_json::from_str(&source_fence.config)?;
     let capture = CapturedOverlay {
         root,
@@ -338,7 +338,7 @@ fn capture_profile(
         coordinates,
         held,
         source_fence,
-        #[cfg(any(target_os = "linux", test))]
+        #[cfg(any(target_os = "linux", feature = "macos-closed-v8-worker", test))]
         config,
         ledger,
         request,

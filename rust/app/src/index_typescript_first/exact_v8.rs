@@ -8,13 +8,22 @@ use super::{
 use crate::index_record::{Outcome, index_payload};
 use rustix::fs::{AtFlags, FileType, Mode, OFlags, fstat, openat, statat};
 use semctx_cli_args::{FlagValue, ParsedArgs};
+#[cfg(target_os = "linux")]
 use semctx_legacy_ts_observe::observation::observe_overlay_shadow;
-#[cfg(feature = "typescript-v8-dependency-free-record-preview")]
+#[cfg(all(
+    target_os = "linux",
+    feature = "typescript-v8-dependency-free-record-preview"
+))]
 use semctx_legacy_ts_observe::observation::{
     DEPENDENCY_FREE_V8_HEAD, observe_closed_workspace_v8, observe_dependency_free_v8_shadow,
     private_v8_first_record_head_for_config,
 };
+#[cfg(target_os = "macos")]
+use semctx_legacy_ts_observe::{
+    ClosedDarwinWorker, observation::observe_closed_workspace_darwin_v8,
+};
 use std::fs::File;
+#[cfg(target_os = "linux")]
 use std::io::Read;
 use std::os::fd::{AsFd, BorrowedFd};
 
@@ -76,30 +85,33 @@ impl Database {
     }
 }
 
-enum RecordProfile<'a> {
-    Pinned(Option<&'a str>),
-    #[cfg(feature = "typescript-v8-dependency-free-record-preview")]
-    ClosedClaimless,
-}
-
-#[cfg(feature = "typescript-v8-dependency-free-record-preview")]
+#[cfg(any(
+    feature = "typescript-v8-dependency-free-record-preview",
+    target_os = "macos"
+))]
 pub(super) const CLOSED_CLAIMLESS_FLAG: &str =
     "legacy-typescript-v8-closed-claimless-record-preview";
 
+#[cfg(target_os = "linux")]
 pub(super) fn run(args: &ParsedArgs<'_>) -> i32 {
-    run_explicit(
-        args,
-        "legacy-typescript-v8-record-preview",
-        RecordProfile::Pinned(None),
-    )
+    run_explicit(args, "legacy-typescript-v8-record-preview", |anchor| {
+        first_record(anchor, None)
+    })
 }
 
-#[cfg(feature = "typescript-v8-dependency-free-record-preview")]
+#[cfg(any(
+    feature = "typescript-v8-dependency-free-record-preview",
+    target_os = "macos"
+))]
 pub(super) fn run_closed_claimless(args: &ParsedArgs<'_>) -> i32 {
-    run_explicit(args, CLOSED_CLAIMLESS_FLAG, RecordProfile::ClosedClaimless)
+    run_explicit(args, CLOSED_CLAIMLESS_FLAG, first_closed_claimless_record)
 }
 
-fn run_explicit(args: &ParsedArgs<'_>, flag: &str, profile: RecordProfile<'_>) -> i32 {
+fn run_explicit(
+    args: &ParsedArgs<'_>,
+    flag: &str,
+    run_record: impl FnOnce(&FirstIndexWorkspace) -> Result<Outcome, Box<dyn Error>>,
+) -> i32 {
     if args.positionals() != ["index"]
         || !args.flag_bool("record")
         || !args.flag_bool("json")
@@ -122,14 +134,17 @@ fn run_explicit(args: &ParsedArgs<'_>, flag: &str, profile: RecordProfile<'_>) -
         });
     let result = anchor
         .map_err(Box::<dyn Error>::from)
-        .and_then(|anchor| first_record(&anchor, profile));
+        .and_then(|anchor| run_record(&anchor));
     match result {
         Ok(outcome) => outcome.write(),
         Err(error) => refuse(&error.to_string()),
     }
 }
 
-#[cfg(feature = "typescript-v8-dependency-free-record-preview")]
+#[cfg(all(
+    target_os = "linux",
+    feature = "typescript-v8-dependency-free-record-preview"
+))]
 pub(super) fn run_ordinary(args: &ParsedArgs<'_>) -> Option<i32> {
     if args.positionals() != ["index"]
         || !args.flag_bool("record")
@@ -193,17 +208,16 @@ pub(super) fn run_ordinary(args: &ParsedArgs<'_>) -> Option<i32> {
     {
         return None;
     }
-    Some(
-        match first_record(&anchor, RecordProfile::Pinned(Some(expected_head))) {
-            Ok(outcome) => outcome.write(),
-            Err(error) => refuse(&error.to_string()),
-        },
-    )
+    Some(match first_record(&anchor, Some(expected_head)) {
+        Ok(outcome) => outcome.write(),
+        Err(error) => refuse(&error.to_string()),
+    })
 }
 
+#[cfg(target_os = "linux")]
 fn first_record(
     anchor: &FirstIndexWorkspace,
-    profile: RecordProfile<'_>,
+    expected_head: Option<&str>,
 ) -> Result<Outcome, Box<dyn Error>> {
     let root = anchor.root_path();
     layout(root, None, false, false)?;
@@ -211,39 +225,8 @@ fn first_record(
     let assets = installed_assets(false)?;
     let before = capture_clean_git(root)?;
     let head = observe_clean_status(&before.1).map_err(|error| format!("{error:?}"))?;
-    match profile {
-        RecordProfile::Pinned(expected_head) => {
-            if expected_head.is_some_and(|expected| expected != head) {
-                return Err("V8 TypeScript fixture HEAD changed before first record".into());
-            }
-        }
-        #[cfg(feature = "typescript-v8-dependency-free-record-preview")]
-        RecordProfile::ClosedClaimless => {
-            let assets = installed_assets(true)?;
-            let at = time::OffsetDateTime::now_utc().format(TIMESTAMP)?;
-            let retained = observe_closed_workspace_v8(
-                root,
-                &at,
-                &assets.worker,
-                assets.length,
-                assets.pin,
-                &assets.frozen,
-            )?;
-            if retained.head() != head {
-                return Err("closed claimless V8 Git HEAD changed during observation".into());
-            }
-            return publish_record(
-                anchor,
-                &before,
-                &at,
-                PublicationObservation::from(retained.observation()),
-                retained.request_digest(),
-                OverlayRecordInputs {
-                    config: retained.config(),
-                    revalidate_local: &|| retained.revalidate_local(),
-                },
-            );
-        }
+    if expected_head.is_some_and(|expected| expected != head) {
+        return Err("V8 TypeScript fixture HEAD changed before first record".into());
     }
     #[cfg(feature = "typescript-v8-dependency-free-record-preview")]
     let dependency_free = head == DEPENDENCY_FREE_V8_HEAD;
@@ -295,6 +278,73 @@ fn first_record(
             revalidate_local: &|| retained.revalidate_local(),
         },
     )
+}
+
+#[cfg(any(
+    feature = "typescript-v8-dependency-free-record-preview",
+    target_os = "macos"
+))]
+fn first_closed_claimless_record(anchor: &FirstIndexWorkspace) -> Result<Outcome, Box<dyn Error>> {
+    let root = anchor.root_path();
+    layout(root, None, false, false)?;
+    let before = capture_clean_git(root)?;
+    let head = observe_clean_status(&before.1).map_err(|error| format!("{error:?}"))?;
+    let at = time::OffsetDateTime::now_utc().format(TIMESTAMP)?;
+    #[cfg(target_os = "linux")]
+    let retained = {
+        let assets = installed_assets(true)?;
+        observe_closed_workspace_v8(
+            root,
+            &at,
+            &assets.worker,
+            assets.length,
+            assets.pin,
+            &assets.frozen,
+        )?
+    };
+    #[cfg(target_os = "macos")]
+    let retained = {
+        let length = option_env!("SEMCTX_PRIVATE_V8_WORKER_LENGTH")
+            .ok_or("missing package V8 worker length")?
+            .parse()?;
+        let sha256 = parse_hex(
+            option_env!("SEMCTX_PRIVATE_V8_WORKER_SHA256")
+                .ok_or("missing package V8 worker pin")?,
+        )?;
+        let cdhash = parse_hex(
+            option_env!("SEMCTX_PRIVATE_V8_WORKER_CDHASH")
+                .ok_or("missing package V8 worker CDHash")?,
+        )?;
+        let (worker, frozen) = installed_paths()?;
+        let member = ClosedDarwinWorker::from_package_pins(&worker, length, sha256, cdhash)?;
+        observe_closed_workspace_darwin_v8(root, &at, &member, &frozen)?
+    };
+    if retained.head() != head {
+        return Err("closed claimless V8 Git HEAD changed during observation".into());
+    }
+    publish_record(
+        anchor,
+        &before,
+        &at,
+        PublicationObservation::from(retained.observation()),
+        retained.request_digest(),
+        OverlayRecordInputs {
+            config: retained.config(),
+            revalidate_local: &|| retained.revalidate_local(),
+        },
+    )
+}
+
+#[cfg(target_os = "macos")]
+fn parse_hex<const N: usize>(pin: &str) -> Result<[u8; N], Box<dyn Error>> {
+    if pin.len() != 2 * N || !pin.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err("invalid Darwin V8 package digest".into());
+    }
+    let mut bytes = [0; N];
+    for (offset, byte) in bytes.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&pin[offset * 2..offset * 2 + 2], 16)?;
+    }
+    Ok(bytes)
 }
 
 fn publish_record(
@@ -380,6 +430,7 @@ fn publish_record(
     })
 }
 
+#[cfg(target_os = "linux")]
 struct InstalledAssets {
     worker: PathBuf,
     length: u64,
@@ -388,21 +439,14 @@ struct InstalledAssets {
     ledger: Option<String>,
 }
 
+#[cfg(target_os = "linux")]
 fn installed_assets(dependency_free: bool) -> Result<InstalledAssets, Box<dyn Error>> {
     let pin =
         option_env!("SEMCTX_PRIVATE_V8_WORKER_SHA256").ok_or("missing package V8 worker pin")?;
     let length = option_env!("SEMCTX_PRIVATE_V8_WORKER_LENGTH")
         .ok_or("missing package V8 worker length")?
         .parse()?;
-    let executable = std::env::current_exe()?.canonicalize()?;
-    let libexec = executable
-        .parent()
-        .ok_or("missing V8 package directory")?
-        .join("libexec");
-    let frozen = libexec.join("v8-inputs");
-    if !libexec.symlink_metadata()?.is_dir() || !frozen.symlink_metadata()?.is_dir() {
-        return Err("expected ordinary V8 package directories".into());
-    }
+    let (worker, frozen) = installed_paths()?;
     let parents = open_nofollow_directory_chain(&frozen)?;
     let directory = parents.last().ok_or("missing V8 package inputs")?;
     let ledger = if dependency_free {
@@ -428,10 +472,23 @@ fn installed_assets(dependency_free: bool) -> Result<InstalledAssets, Box<dyn Er
         Some(canonical.to_owned())
     };
     Ok(InstalledAssets {
-        worker: libexec.join("v8-overlay"),
+        worker,
         length,
         pin,
         frozen,
         ledger,
     })
+}
+
+fn installed_paths() -> Result<(PathBuf, PathBuf), Box<dyn Error>> {
+    let executable = std::env::current_exe()?.canonicalize()?;
+    let libexec = executable
+        .parent()
+        .ok_or("missing V8 package directory")?
+        .join("libexec");
+    let frozen = libexec.join("v8-inputs");
+    if !libexec.symlink_metadata()?.is_dir() || !frozen.symlink_metadata()?.is_dir() {
+        return Err("expected ordinary V8 package directories".into());
+    }
+    Ok((libexec.join("v8-overlay"), frozen))
 }

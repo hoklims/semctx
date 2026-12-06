@@ -35,3 +35,36 @@ mod v8_worker;
 #[cfg(all(windows, feature = "windows-v8-capture-witness"))]
 #[doc(hidden)]
 pub use capture::with_windows_v8_capture;
+
+#[cfg(all(
+    target_os = "macos",
+    any(
+        all(feature = "macos-closed-v8-worker", target_arch = "aarch64"),
+        all(
+            feature = "macos-retained-launch-witness",
+            any(target_arch = "aarch64", target_arch = "x86_64")
+        )
+    )
+))]
+mod darwin_suspended;
+#[cfg(all(
+    feature = "macos-retained-launch-witness",
+    target_os = "macos",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+#[doc(hidden)]
+pub use darwin_suspended::observe_suspended_darwin_worker;
+
+#[cfg(all(
+    feature = "macos-closed-v8-worker",
+    target_os = "macos",
+    target_arch = "aarch64"
+))]
+mod darwin_worker;
+#[cfg(all(
+    feature = "macos-closed-v8-worker",
+    target_os = "macos",
+    target_arch = "aarch64"
+))]
+#[doc(hidden)]
+pub use darwin_worker::ClosedDarwinWorker;

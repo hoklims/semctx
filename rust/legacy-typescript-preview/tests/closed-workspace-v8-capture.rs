@@ -1,7 +1,12 @@
 #![cfg(all(
     feature = "v8-overlay-shadow-witness",
-    any(target_os = "linux", target_os = "macos"),
-    target_arch = "aarch64"
+    any(
+        all(target_os = "linux", target_arch = "aarch64"),
+        all(
+            target_os = "macos",
+            any(target_arch = "aarch64", target_arch = "x86_64")
+        )
+    )
 ))]
 
 use semctx_legacy_ts_observe::observation::capture_closed_workspace_v8_request;
@@ -80,7 +85,8 @@ fn captures_real_closed_workspaces_without_a_repository_allowlist()
 #[test]
 #[ignore = "requires a disposable closed workspace fixture"]
 fn writes_closed_workspace_request() -> Result<(), Box<dyn std::error::Error>> {
-    let root = PathBuf::from(std::env::var_os("SEMCTX_ZOD_CHECKOUT").ok_or("missing fixture")?).canonicalize()?;
+    let root = PathBuf::from(std::env::var_os("SEMCTX_ZOD_CHECKOUT").ok_or("missing fixture")?)
+        .canonicalize()?;
     let at = std::env::var("SEMCTX_ZOD_TIMESTAMP")?;
     let output = std::env::var_os("SEMCTX_ZOD_REQUEST").ok_or("missing capture output")?;
     fs::write(output, capture_closed_workspace_v8_request(&root, &at)?)?;

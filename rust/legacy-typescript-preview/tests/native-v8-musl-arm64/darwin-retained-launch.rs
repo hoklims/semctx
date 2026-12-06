@@ -1,10 +1,11 @@
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-mod darwin_suspended;
-
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[cfg(all(
+    target_os = "macos",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     use rustix::fs::{AtFlags, Mode, OFlags, Stat, fchmod, fstat, open, openat, renameat, statat};
     use semctx_git_observation::command_output_with_raw_request;
+    use semctx_legacy_ts_observe::observe_suspended_darwin_worker;
     use sha2::{Digest, Sha256};
     use std::fs::{File, Permissions};
     use std::io::{self, Read, Write};
@@ -107,7 +108,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = [ledger, fixture, frozen, mode];
     let (stdout, stderr, success) =
         if let Some(pin) = std::env::var_os("SEMCTX_DARWIN_WITNESS_CDHASH") {
-            let (stdout, stderr) = darwin_suspended::run(
+            let (stdout, stderr) = observe_suspended_darwin_worker(
                 &worker,
                 &args,
                 pin.to_str().ok_or("invalid Darwin CodeDirectory pin")?,
@@ -139,7 +140,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-#[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+#[cfg(not(all(
+    target_os = "macos",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+)))]
 fn main() {
     std::process::exit(1);
 }

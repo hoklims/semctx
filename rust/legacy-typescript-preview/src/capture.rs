@@ -14,8 +14,13 @@ mod mixed_v2;
 pub use mixed_v2::RetainedTypeScriptPythonV2;
 #[cfg(all(
     feature = "v8-overlay-shadow-witness",
-    any(target_os = "linux", target_os = "macos"),
-    target_arch = "aarch64"
+    any(
+        all(target_os = "linux", target_arch = "aarch64"),
+        all(
+            target_os = "macos",
+            any(target_arch = "aarch64", target_arch = "x86_64")
+        )
+    )
 ))]
 pub(crate) mod v8_overlay;
 #[cfg(windows)]
@@ -856,8 +861,13 @@ pub(crate) enum CaptureVersion {
     Clean,
     #[cfg(all(
         feature = "v8-overlay-shadow-witness",
-        any(target_os = "linux", target_os = "macos"),
-        target_arch = "aarch64"
+        any(
+            all(target_os = "linux", target_arch = "aarch64"),
+            all(
+                target_os = "macos",
+                any(target_arch = "aarch64", target_arch = "x86_64")
+            )
+        )
     ))]
     ExactOverlay(v8_overlay::OverlayAdmission),
     #[cfg(all(windows, feature = "windows-pinned-package-observation-witness"))]
@@ -878,8 +888,13 @@ impl CaptureVersion {
     fn closed_workspace(self) -> bool {
         #[cfg(all(
             feature = "v8-overlay-shadow-witness",
-            any(target_os = "linux", target_os = "macos"),
-            target_arch = "aarch64"
+            any(
+                all(target_os = "linux", target_arch = "aarch64"),
+                all(
+                    target_os = "macos",
+                    any(target_arch = "aarch64", target_arch = "x86_64")
+                )
+            )
         ))]
         if let Self::ExactOverlay(profile) = self {
             return matches!(profile, v8_overlay::OverlayAdmission::ClosedWorkspace);
@@ -890,8 +905,13 @@ impl CaptureVersion {
     fn dependency_free_overlay(self) -> bool {
         #[cfg(all(
             feature = "v8-overlay-shadow-witness",
-            any(target_os = "linux", target_os = "macos"),
-            target_arch = "aarch64"
+            any(
+                all(target_os = "linux", target_arch = "aarch64"),
+                all(
+                    target_os = "macos",
+                    any(target_arch = "aarch64", target_arch = "x86_64")
+                )
+            )
         ))]
         if let Self::ExactOverlay(profile) = self {
             return profile.dependency_free();
@@ -903,8 +923,13 @@ impl CaptureVersion {
         match self {
             #[cfg(all(
                 feature = "v8-overlay-shadow-witness",
-                any(target_os = "linux", target_os = "macos"),
-                target_arch = "aarch64"
+                any(
+                    all(target_os = "linux", target_arch = "aarch64"),
+                    all(
+                        target_os = "macos",
+                        any(target_arch = "aarch64", target_arch = "x86_64")
+                    )
+                )
             ))]
             Self::ExactOverlay(profile) => !profile.dependency_free(),
             _ => false,
@@ -1220,8 +1245,13 @@ fn observe_inputs_guarded(
         .to_owned();
     #[cfg(all(
         feature = "v8-overlay-shadow-witness",
-        any(target_os = "linux", target_os = "macos"),
-        target_arch = "aarch64"
+        any(
+            all(target_os = "linux", target_arch = "aarch64"),
+            all(
+                target_os = "macos",
+                any(target_arch = "aarch64", target_arch = "x86_64")
+            )
+        )
     ))]
     if let CaptureVersion::ExactOverlay(profile) = version {
         profile.check_git(root, &head)?;
@@ -1322,8 +1352,13 @@ fn observe_inputs_guarded(
             }
             #[cfg(all(
                 feature = "v8-overlay-shadow-witness",
-                any(target_os = "linux", target_os = "macos"),
-                target_arch = "aarch64"
+                any(
+                    all(target_os = "linux", target_arch = "aarch64"),
+                    all(
+                        target_os = "macos",
+                        any(target_arch = "aarch64", target_arch = "x86_64")
+                    )
+                )
             ))]
             CaptureVersion::ExactOverlay(_) => {
                 return Err(format!("worktree bytes differ from Git blob: {path}").into());

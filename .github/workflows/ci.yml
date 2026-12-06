@@ -1972,10 +1972,16 @@ jobs:
           retention-days: 1
           compression-level: 0
 
-  native-v8-darwin-arm64-diagnostic:
+  native-v8-darwin-diagnostic:
     if: github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'native-v8-musl-overlay')
-    runs-on: macos-15
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-15, arch: arm64 }
+          - { os: macos-15-intel, arch: x64 }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -1986,14 +1992,14 @@ jobs:
           bun-version: 1.4.3
       - run: rustup toolchain install 1.95.0 --profile minimal
       - run: bun install --frozen-lockfile --ignore-scripts
-      - name: Observe the retained TypeScript worker on macOS ARM64
+      - name: Observe the retained TypeScript worker on macOS ${{ matrix.arch }}
         env:
           RUSTUP_TOOLCHAIN: "1.95.0"
         run: bash rust/legacy-typescript-preview/tests/native-v8-musl-arm64/observe-darwin.sh "$RUNNER_TEMP/semctx-v8-darwin"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: ${{ !cancelled() }}
         with:
-          name: native-v8-darwin-diagnostic-${{ github.run_attempt }}
+          name: native-v8-darwin-diagnostic-${{ github.run_attempt }}-${{ matrix.arch }}
           path: ${{ runner.temp }}/semctx-v8-darwin/evidence/
           retention-days: 1
 

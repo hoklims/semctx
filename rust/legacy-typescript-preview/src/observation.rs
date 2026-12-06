@@ -441,27 +441,33 @@ fn observe_input(
 }
 
 #[cfg(all(
-    feature = "v8-overlay-shadow-witness",
-    target_os = "linux",
-    target_arch = "aarch64"
+    target_arch = "aarch64",
+    any(
+        all(feature = "v8-overlay-shadow-witness", target_os = "linux"),
+        all(feature = "macos-closed-v8-worker", target_os = "macos")
+    )
 ))]
 mod v8_shadow {
-    use crate::{
-        capture::v8_overlay,
-        v8_worker::{ObservationMode, VerifiedMember, observe_publication},
-    };
+    use crate::capture::v8_overlay;
+    #[cfg(target_os = "linux")]
+    use crate::v8_worker::{ObservationMode, VerifiedMember, observe_publication};
     use serde_json::Value;
     use sha2::{Digest, Sha256};
-    use std::{error::Error, fs, path::Path};
+    #[cfg(target_os = "linux")]
+    use std::fs;
+    use std::{error::Error, path::Path};
 
+    #[cfg(target_os = "linux")]
     pub const DEPENDENCY_FREE_V8_HEAD: &str = v8_overlay::DEPENDENCY_FREE_HEAD;
 
+    #[cfg(target_os = "linux")]
     pub struct OverlayShadowObservation {
         retained: v8_overlay::CapturedOverlay,
         decoded: Value,
         dependency_free_claims_proved: bool,
     }
 
+    #[cfg(target_os = "linux")]
     impl OverlayShadowObservation {
         pub fn observation(&self) -> &Value {
             &self.decoded
@@ -739,6 +745,7 @@ mod v8_shadow {
                 .all(|token| !content.contains(token))
     }
 
+    #[cfg(target_os = "linux")]
     pub fn observe_closed_workspace_v8(
         root: &Path,
         at: &str,
@@ -747,11 +754,7 @@ mod v8_shadow {
         worker_pin: &str,
         frozen: &Path,
     ) -> Result<ClosedWorkspaceObservation, Box<dyn Error>> {
-        let sdk = include_bytes!(concat!(env!("OUT_DIR"), "/sdk.json"));
-        let retained = v8_overlay::capture_closed_workspace(root, at, sdk)?;
-        if !retained.has_empty_dependency_ledger() {
-            return Err("nonempty closed workspace dependency ledger".into());
-        }
+        let retained = capture_closed(root, at)?;
         let output = observe_publication(
             VerifiedMember {
                 path: worker,
@@ -767,9 +770,42 @@ mod v8_shadow {
         if !output.status.success() {
             return Err("pinned V8 worker refused closed workspace observation".into());
         }
+        finish_closed(retained, at, &output.stdout, &output.stderr)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn observe_closed_workspace_darwin_v8(
+        root: &Path,
+        at: &str,
+        member: &crate::ClosedDarwinWorker<'_>,
+        frozen: &Path,
+    ) -> Result<ClosedWorkspaceObservation, Box<dyn Error>> {
+        let retained = capture_closed(root, at)?;
+        let (stdout, stderr) = member.observe(retained.root(), frozen, retained.request())?;
+        finish_closed(retained, at, &stdout, &stderr)
+    }
+
+    fn capture_closed(
+        root: &Path,
+        at: &str,
+    ) -> Result<v8_overlay::CapturedOverlay, Box<dyn Error>> {
+        let sdk = include_bytes!(concat!(env!("OUT_DIR"), "/sdk.json"));
+        let retained = v8_overlay::capture_closed_workspace(root, at, sdk)?;
+        if !retained.has_empty_dependency_ledger() {
+            return Err("nonempty closed workspace dependency ledger".into());
+        }
+        Ok(retained)
+    }
+
+    fn finish_closed(
+        retained: v8_overlay::CapturedOverlay,
+        at: &str,
+        stdout: &[u8],
+        stderr: &[u8],
+    ) -> Result<ClosedWorkspaceObservation, Box<dyn Error>> {
         let decoded = decode_claimless(
-            &output.stdout,
-            &output.stderr,
+            stdout,
+            stderr,
             retained.root(),
             at,
             retained.retained_source_digests(),
@@ -947,6 +983,7 @@ mod v8_shadow {
         Ok(digest)
     }
 
+    #[cfg(target_os = "linux")]
     fn decode(
         stdout: &[u8],
         stderr: &[u8],
@@ -1024,6 +1061,7 @@ mod v8_shadow {
 
     #[cfg(test)]
     #[test]
+    #[cfg(target_os = "linux")]
     fn decoder_refuses_a_trace_from_a_different_dependency_observation() {
         let expected_reads: Value = serde_json::from_str(include_str!(
             "../tests/native-v8-windows/expected-read-paths.json"
@@ -1053,6 +1091,7 @@ mod v8_shadow {
 
     #[cfg(test)]
     #[test]
+    #[cfg(target_os = "linux")]
     fn dependency_free_decoder_requires_one_exact_bound_claim_receipt() {
         use serde_json::json;
 
@@ -1113,6 +1152,7 @@ mod v8_shadow {
         assert!(validate(&trace, &stdout).is_err());
     }
 
+    #[cfg(target_os = "linux")]
     pub fn observe_overlay_shadow(
         root: &Path,
         at: &str,
@@ -1126,6 +1166,7 @@ mod v8_shadow {
         observe_retained(retained, at, worker, length, worker_pin, frozen, false)
     }
 
+    #[cfg(target_os = "linux")]
     pub fn observe_dependency_free_v8_shadow(
         root: &Path,
         at: &str,
@@ -1139,6 +1180,7 @@ mod v8_shadow {
         observe_retained(retained, at, worker, length, worker_pin, frozen, true)
     }
 
+    #[cfg(target_os = "linux")]
     fn observe_retained(
         retained: v8_overlay::CapturedOverlay,
         at: &str,
@@ -1208,9 +1250,21 @@ pub use v8_shadow::{
 };
 
 #[cfg(all(
-    feature = "v8-overlay-shadow-witness",
-    any(target_os = "linux", target_os = "macos"),
+    feature = "macos-closed-v8-worker",
+    target_os = "macos",
     target_arch = "aarch64"
+))]
+pub use v8_shadow::{ClosedWorkspaceObservation, observe_closed_workspace_darwin_v8};
+
+#[cfg(all(
+    feature = "v8-overlay-shadow-witness",
+    any(
+        all(target_os = "linux", target_arch = "aarch64"),
+        all(
+            target_os = "macos",
+            any(target_arch = "aarch64", target_arch = "x86_64")
+        )
+    )
 ))]
 #[doc(hidden)]
 pub fn capture_dependency_free_v8_request(
@@ -1224,8 +1278,13 @@ pub fn capture_dependency_free_v8_request(
 
 #[cfg(all(
     feature = "v8-overlay-shadow-witness",
-    any(target_os = "linux", target_os = "macos"),
-    target_arch = "aarch64"
+    any(
+        all(target_os = "linux", target_arch = "aarch64"),
+        all(
+            target_os = "macos",
+            any(target_arch = "aarch64", target_arch = "x86_64")
+        )
+    )
 ))]
 #[doc(hidden)]
 pub fn capture_closed_workspace_v8_request(
