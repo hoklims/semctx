@@ -1953,6 +1953,12 @@ jobs:
         if: contains(github.event.pull_request.labels.*.name, 'native-v8-musl-overlay')
         with:
           bun-version: 1.4.3
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        if: contains(github.event.pull_request.labels.*.name, 'native-v8-musl-overlay')
+        with:
+          node-version: "22.12.0"
+          architecture: arm64
+          package-manager-cache: false
       - name: Observe the isolated musl V8 worker
         shell: bash
         env:
@@ -1960,6 +1966,7 @@ jobs:
           SEMCTX_MUSL_TS_DIRECT_SHADOW: ${{ contains(github.event.pull_request.labels.*.name, 'native-v8-musl-overlay') && '1' || '0' }}
           SEMCTX_MUSL_TS_RECORD_SHADOW: ${{ contains(github.event.pull_request.labels.*.name, 'native-v8-musl-overlay') && '1' || '0' }}
           SEMCTX_MUSL_TS_RECORD_CLI: ${{ contains(github.event.pull_request.labels.*.name, 'native-v8-musl-overlay') && '1' || '0' }}
+          SEMCTX_MUSL_TS_RECORD_NPM: ${{ contains(github.event.pull_request.labels.*.name, 'native-v8-musl-overlay') && '1' || '0' }}
         run: |
           bash rust/legacy-typescript-preview/tests/native-v8-musl-arm64/observe.sh "$RUNNER_TEMP/semctx-v8-musl-arm64"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

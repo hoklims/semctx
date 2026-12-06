@@ -170,4 +170,39 @@ if [[ "${SEMCTX_MUSL_TS_RECORD_CLI:-0}" == 1 ]]; then
     --fixture-head "$(git -C "$zod_fixture" rev-parse --verify HEAD)" \
     --record-receipt "$zod_cli_evidence/receipt.json" --package-checksums "$cli_evidence/package.sha256" \
     --out "$evidence/npm-input.json"
+  if [[ "${SEMCTX_MUSL_TS_RECORD_NPM:-0}" == 1 ]]; then
+    (
+      test "$(node --version)" = v22.12.0
+      test "$(npm --version)" = 10.9.0
+      npm_replay=$(mktemp -d -- "$work/npm-v8-replay.XXXXXX")
+      trap 'rm -rf -- "$npm_replay"' EXIT
+      stage="$npm_replay/package"
+      consumer="$npm_replay/consumer"
+      mkdir -- "$consumer"
+      export npm_config_cache="$npm_replay/cache"
+      version=$(node -p 'require(process.argv[1]).version' "$checkout/apps/cli/package.json")
+      source_head=$(git -C "$checkout" rev-parse --verify HEAD)
+      fixture_head=$(git -C "$zod_fixture" rev-parse --verify HEAD)
+      stage_proof=(python3 -I "$checkout/scripts/stage-native-v8-npm-replay.py")
+      coordinates=("$bundle" "$evidence/npm-input.json" "$source_head" "$fixture_head" "$checkout/LICENSE" "$version")
+      "${stage_proof[@]}" stage "${coordinates[@]}" "$stage"
+      npm pack --offline --ignore-scripts --json --pack-destination "$consumer" "$stage" > "$consumer/npm-pack.json"
+      bun "$checkout/scripts/prepare-preview-consumer.ts" legacy-typescript-v8-record "$stage" "$consumer"
+      (cd "$consumer" && npm ci --offline --ignore-scripts --no-audit --no-fund)
+      installed="$consumer/node_modules/semctx-private-legacy-typescript-v8-record"
+      cmp -- "$stage/package.json" "$installed/package.json"
+      "${stage_proof[@]}" verify-installed "${coordinates[@]}" "$installed"
+      fixture_size=$(du -sk -- "$zod_fixture" | cut -f 1)
+      test "$fixture_size" -le 65536
+      cp -a -- "$zod_fixture" "$npm_replay/zod"
+      rm -- "$npm_replay/zod/.semctx/"{semctx.db,verification-state.json}
+      npm_evidence="$evidence/dependency-free-record-npm"
+      mkdir -- "$npm_evidence"
+      python3 -B "$source_dir/record-cli-witness.py" "$installed" "$npm_replay/zod" "$zod_evidence" "$npm_evidence" \
+        --dependency-free --installed-cli-alias "$consumer/node_modules/.bin/semctx"
+      "${stage_proof[@]}" verify-installed "${coordinates[@]}" "$installed"
+      cp -- "$consumer/"{npm-pack.json,package-lock.json} "$npm_evidence/"
+      sha256sum -- "$consumer/"*.tgz "$evidence/npm-input.json" > "$npm_evidence/archive-input.sha256"
+    )
+  fi
 fi

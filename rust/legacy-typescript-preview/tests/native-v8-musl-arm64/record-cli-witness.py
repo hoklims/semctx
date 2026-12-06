@@ -1,3 +1,4 @@
+import argparse
 from contextlib import closing
 from datetime import datetime
 import hashlib
@@ -8,13 +9,18 @@ import re
 import shutil
 import sqlite3
 import subprocess
-import sys
 
-assert len(sys.argv) in (5, 6)
-dependency_free = len(sys.argv) == 6
-if dependency_free:
-    assert sys.argv[5] == '--dependency-free'
-bundle, fixture, reference, evidence = [Path(arg).resolve(strict=True) for arg in sys.argv[1:5]]
+parser = argparse.ArgumentParser()
+for name in ("bundle", "fixture", "reference", "evidence"):
+    parser.add_argument(name, type=Path)
+parser.add_argument("--dependency-free", action="store_true")
+parser.add_argument("--installed-cli-alias", type=Path)
+args = parser.parse_args()
+dependency_free = args.dependency_free
+bundle, fixture, reference, evidence = [path.resolve(strict=True) for path in (args.bundle, args.fixture, args.reference, args.evidence)]
+cli = args.installed_cli_alias or bundle / "semctx"
+if args.installed_cli_alias:
+    assert cli.is_absolute() and cli.is_symlink() and cli.resolve(strict=True) == bundle / "semctx"
 workspace = fixture / '.semctx'
 database = workspace / 'semctx.db'
 v3 = workspace / 'verification-state.json'
@@ -24,12 +30,13 @@ tools = evidence / 'git-only'
 tools.mkdir()
 (tools / 'git').symlink_to(git)
 env = {'PATH': str(tools), 'LC_ALL': 'C', 'TZ': 'UTC', 'HOME': str(evidence)}
+assert all(shutil.which(command, path=env['PATH']) is None for command in ('bun', 'node', 'semctx'))
 
 def invoke(name, expected, *, ordinary=False, explicit_root=False):
     mode = [] if ordinary else ['--legacy-typescript-v8-record-preview']
     root = ['--root', str(fixture)] if explicit_root else []
     result = subprocess.run(
-        [bundle / 'semctx', 'index', '--record', '--json', *mode, *root],
+        [cli, 'index', '--record', '--json', *mode, *root],
         cwd=fixture, env=env, capture_output=True, timeout=90,
     )
     for extension, content in [('stdout', result.stdout), ('stderr', result.stderr),
@@ -167,5 +174,6 @@ assert comparison(json.loads(ordinary.stdout), sqlite_observation(database), v3.
     'existingIndexPreserved': True,
     'ordinaryRecordMatchesBun': True,
     'featureOffWitnessExercised': bool(feature_off),
+    **({'installedNpmAliasExercised': True} if args.installed_cli_alias else {}),
     **({'missingClaimProofRefusedBeforeWrite': True, 'alteredClaimProofRefusedBeforeWrite': True} if dependency_free else {}),
 }) + '\n')
