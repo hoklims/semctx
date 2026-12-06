@@ -3500,7 +3500,7 @@ jobs:
           retention-days: 7
 
   native-omp-windows-leaf-probe:
-    needs: native-selector-lock
+    needs: [native-selector-lock, native-product-preview-monotar]
     if: always() && !cancelled() && github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'native-preview-smoke')
     runs-on: windows-latest
     timeout-minutes: 15
@@ -3626,6 +3626,44 @@ jobs:
           python -E -s scripts/omp-native-preview/windows-probe/qualify-omp-win32-provider-fixture.py --omp $omp --git $git --marketplace (Join-Path $output 'marketplace') --installed-npm $installed --source-head $env:EXPECTED_HEAD --lock-sha256 $env:SELECTOR_LOCK_SHA256 --out $receipt --replay-windows-recovery
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Get-Content -LiteralPath $receipt
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        if: success() && needs.native-product-preview-monotar.result == 'success'
+        with:
+          name: native-product-monotar-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/semctx-product-monotar/
+      - name: Replay the installed product archive through OMP on Windows x64
+        if: success() && needs.native-product-preview-monotar.result == 'success'
+        timeout-minutes: 5
+        shell: pwsh
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+          PRODUCT_ARCHIVE_SHA256: ${{ needs.native-product-preview-monotar.outputs.sha256 }}
+          PRODUCT_RECEIPT_SHA256: ${{ needs.native-product-preview-monotar.outputs.receipt_sha256 }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $scratch = Join-Path $env:RUNNER_TEMP 'semctx-omp-win32-leaf'
+          $archive = Join-Path $env:RUNNER_TEMP 'semctx-product-monotar'
+          $packages = @(Get-ChildItem -LiteralPath $archive -Filter 'semctx-*.tgz' -File)
+          if ($packages.Count -ne 1) { throw 'Expected one product archive' }
+          $source = Join-Path $scratch 'native-source.tar'
+          $output = Join-Path $scratch 'product-provider'
+          $omp = Join-Path $scratch 'omp-windows-x64.exe'
+          $git = (Get-Command 'git.exe' -CommandType Application | Select-Object -First 1).Path
+          $receipt = Join-Path $scratch 'product-provider-receipt.json'
+          $product = @('--product-archive', $packages[0].FullName, '--product-receipt', (Join-Path $archive 'product-receipt.json'),
+            '--product-archive-sha256', $env:PRODUCT_ARCHIVE_SHA256, '--product-receipt-sha256', $env:PRODUCT_RECEIPT_SHA256)
+          python -I scripts/assemble-omp-native-preview.py --source $source --source-head $env:EXPECTED_HEAD @product --output $output --include-windows-payload --windows-provider-fixture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -E -s scripts/omp-native-preview/windows-probe/qualify-omp-win32-provider-fixture.py --omp $omp --git $git --marketplace (Join-Path $output 'marketplace') --source-head $env:EXPECTED_HEAD @product --out $receipt --compare-root-spellings
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: success() && needs.native-product-preview-monotar.result == 'success'
+        with:
+          name: native-selector-real-omp-windows-x64-product-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/semctx-omp-win32-leaf/product-provider-receipt.json
+          if-no-files-found: error
+          retention-days: 7
 
   semctx-required:
     name: semctx-required

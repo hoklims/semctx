@@ -1,5 +1,6 @@
 import argparse
 from builtins import ExceptionGroup
+from contextlib import ExitStack
 import hashlib
 from http.server import ThreadingHTTPServer
 from importlib import import_module
@@ -8,6 +9,7 @@ import os
 import platform
 from pathlib import Path
 import re
+from runpy import run_path
 import shlex
 import subprocess
 import sys
@@ -238,8 +240,11 @@ def observe(args, root, server):
     executable = payload / "semctx-mcp.exe"
     assert (payload / "skills/semctx-control/SKILL.md").read_bytes() == (
         source.parent.parent / "native/win32-x64/skills/semctx-control/SKILL.md").read_bytes()
-    assert sentinel.read_bytes() == (args.installed_npm / "semctx.exe").read_bytes()
-    assert executable.read_bytes() == (args.installed_npm / "semctx-mcp.exe").read_bytes()
+    if args.product_archive:
+        assert digest(sentinel) == digest(executable) == args.product_payload_sha256
+    else:
+        assert sentinel.read_bytes() == (args.installed_npm / "semctx.exe").read_bytes()
+        assert executable.read_bytes() == (args.installed_npm / "semctx-mcp.exe").read_bytes()
     expected_version = run(sentinel, "--version")
     linkage = runtime_linkage(project, cache_root)
     env["SEMCTX_OMP_WINDOWS_FIXTURE_CACHE"] = str(cache_root)
@@ -273,7 +278,9 @@ def observe(args, root, server):
         registered = listed["name"].removeprefix("skill:")
         assert re.fullmatch(r"[a-z0-9:-]+", registered) and registered.split(":")[-1] == "semctx-control"
         locator = f"skill://{quote(registered, safe='')}/scripts"
-        assert len(uris) == 26 and any(uri.endswith("_control_status") for uri in uris), uris
+        assert len(uris) == (39 if args.product_archive else 26) and any(uri.endswith("_control_status") for uri in uris), uris
+        if args.product_archive:
+            assert len(set(uris)) == 39 and any(uri.endswith("_target_propose") for uri in uris), uris
         proc = installed_child(child.pid, executable)
         status_uri, = [uri.removeprefix("- ") for uri in uris if uri.endswith("_control_status")]
         def status(scope):
@@ -370,7 +377,7 @@ def observe(args, root, server):
             "skillVersion": expected_version, "cliSha256": cli_digest, "loopbackRequests": server.request_count,
             "shortRegistryAliasMatch": short_alias_match,
             "fixtureUnchanged": True, "installScope": "project", "userInstallationAbsent": True, "status": "UNSEALED", "crossedScope": "REPOSITORY_ROOT_MISMATCH",
-            "missingProofGuardBlocked": True, "nativeRecoveryReplay": recovery, "cacheRemovedOnUninstall": True, "compiledBinariesMatchOfflineNpm": True}
+            "missingProofGuardBlocked": True, "nativeRecoveryReplay": recovery, "cacheRemovedOnUninstall": True, **({"compiledBinariesMatchProductArchive": True} if args.product_archive else {"compiledBinariesMatchOfflineNpm": True})}
 
 
 def observe_once(args, root):
@@ -405,7 +412,7 @@ def compare_root_spellings(args, directory):
             failures.append(failure)
     if not spelling_changed:
         reports["physical"] = {"outcome": "equivalent-spelling"}
-    report = {"sourceHead": args.source_head, "lockSha256": args.lock_sha256,
+    report = {"sourceHead": args.source_head, **args.input_identity,
               "rootSpellingChanged": spelling_changed, "rootSpellingAttempts": reports}
     print(json.dumps({mode: attempt["outcome"] for mode, attempt in reports.items()}, sort_keys=True))
     args.out.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
@@ -421,17 +428,34 @@ def main():
     parser.add_argument("--git", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--source-head", required=True)
-    parser.add_argument("--lock-sha256", required=True)
+    parser.add_argument("--lock-sha256")
+    parser.add_argument("--product-archive", type=Path)
+    parser.add_argument("--product-receipt", type=Path)
+    parser.add_argument("--product-archive-sha256")
+    parser.add_argument("--product-receipt-sha256")
     parser.add_argument("--marketplace", type=Path, required=True)
-    parser.add_argument("--installed-npm", type=Path, required=True)
+    parser.add_argument("--installed-npm", type=Path)
     parser.add_argument("--replay-windows-recovery", action="store_true")
     parser.add_argument("--compare-root-spellings", action="store_true")
     args = parser.parse_args()
+    stock = (args.installed_npm, args.lock_sha256)
+    product = (args.product_archive, args.product_receipt, args.product_archive_sha256, args.product_receipt_sha256)
+    if not ((all(stock) and not any(product)) or (all(product) and not any(stock))):
+        parser.error("provide either complete selector-lock inputs or complete product archive inputs")
     assert platform.system() == "Windows" and platform.machine().lower() in {"amd64", "x86_64"}
     args.omp = args.omp.resolve(strict=True)
     args.git = args.git.resolve(strict=True)
     assert re.fullmatch(r"[a-f0-9]{40}", args.source_head)
-    assert re.fullmatch(r"[a-f0-9]{64}", args.lock_sha256)
+    if args.product_archive:
+        reader = run_path(str(Path(__file__).parents[2] / "native-product-preview-archive.py"))
+        with ExitStack() as stack:
+            _, read_target, _ = reader["read_product"](*product, args.source_head, stack)
+            args.product_payload_sha256 = hashlib.sha256(read_target("win32-x64")[0]).hexdigest()
+        args.input_identity = {"productArchiveSha256": args.product_archive_sha256,
+                               "productReceiptSha256": args.product_receipt_sha256}
+    else:
+        assert re.fullmatch(r"[a-f0-9]{64}", args.lock_sha256)
+        args.input_identity = {"lockSha256": args.lock_sha256}
     coordinates = (args.marketplace / "plugins/claude-code/omp/native-payloads.mjs").read_text(encoding="utf-8")
     assert f'export const head = "{args.source_head}";' in coordinates.splitlines()
     assert "export const windowsProviderFixture = true;" in coordinates.splitlines()
@@ -444,7 +468,7 @@ def main():
             compare_root_spellings(args, Path(directory))
             return
         report = observe_once(args, Path(directory))
-    report.update(sourceHead=args.source_head, lockSha256=args.lock_sha256)
+    report.update(sourceHead=args.source_head, **args.input_identity)
     args.out.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
 
 
