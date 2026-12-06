@@ -18,6 +18,7 @@ pub(super) fn run(
     workspace: Value,
     version: &str,
     dry_run: bool,
+    json_output: bool,
 ) -> Option<i32> {
     let home = PathBuf::from(std::env::var_os("HOME")?);
     let profile = PathBuf::from(std::env::var_os("CODEX_HOME")?);
@@ -108,7 +109,11 @@ pub(super) fn run(
         },
         redact_error,
     )?;
-    println!("{report:#}");
+    if json_output {
+        println!("{report:#}");
+    } else {
+        super::render_text(&report);
+    }
     Some(i32::from(report["ok"] != true))
 }
 

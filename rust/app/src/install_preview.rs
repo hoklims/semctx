@@ -116,8 +116,8 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
             any(target_os = "macos", target_os = "linux"),
             feature = "codex-first-install-proof"
         ))]
-        if json_output && selection == "codex" && skip_setup && !absent_on_path(&paths, "codex")? {
-            return codex_first_cli::run(&root, &paths, workspace, version, dry_run);
+        if selection == "codex" && skip_setup && !absent_on_path(&paths, "codex")? {
+            return codex_first_cli::run(&root, &paths, workspace, version, dry_run, json_output);
         }
         #[cfg(all(
             any(target_os = "macos", all(target_os = "linux", target_arch = "aarch64")),

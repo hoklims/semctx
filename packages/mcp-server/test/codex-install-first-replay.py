@@ -20,6 +20,7 @@ digest, rpc, write_json = (HOST_WITNESS[key] for key in ("digest", "rpc", "write
 CASES = {
     "stable": (0, (True, True, ["0.4.5"])),
     "native": (0, (True, True, ["0.4.5"])),
+    "native-text": (0, (True, True, ["0.4.5"])),
     "plan": (0, (False, False, [])),
     "no-stable": (1, (False, False, [])),
     "no-plugin": (1, (True, True, [])),
@@ -150,12 +151,15 @@ def install(options, work, git, engine, case):
         good([git, "init", "-q", root], work, env)
     (work / "bin/git").symlink_to(git)
     (work / "bin/codex").symlink_to(options.codex)
-    repository, head = mirror(case, options.stable, git, work, env, options.native_payload)
+    mirror_case = "native" if case == "native-text" else case
+    repository, head = mirror(mirror_case, options.stable, git, work, env, options.native_payload)
     good([git, "config", "-f", env["GIT_CONFIG_GLOBAL"], "url." + repository.as_uri() + ".insteadOf", ORIGIN], work, env)
     profile = Path(env["CODEX_HOME"])
     assert shutil.which("bun", path=env["PATH"]) is None
     probe, scratch_probe = isolation(options, work, root, env)
-    args = ["install", "--host", "codex", "--skip-setup", "--json", "--root", root]
+    args = ["install", "--host", "codex", "--skip-setup", "--root", root]
+    if case != "native-text":
+        args += ["--json"]
     if case == "plan":
         args += ["--dry-run"]
     before = {path.relative_to(root): digest(path) for path in root.rglob("*") if path.is_file()}
@@ -163,8 +167,9 @@ def install(options, work, git, engine, case):
     result = invoke(command + args, root, env)
     exit_code, expected_effects = CASES[case]
     assert result.returncode == exit_code and result.stderr == b"", (engine, case, result.returncode, result.stdout, result.stderr)
-    report = json.loads(result.stdout)
-    assert report["workspace"]["root"] == str(root)
+    if case != "native-text":
+        report = json.loads(result.stdout)
+        assert report["workspace"]["root"] == str(root)
     config, checkout = profile / "config.toml", profile / ".tmp/marketplaces/semctx-stable"
     cache = profile / CACHE
     measured = (config.is_file(), checkout.is_dir(), sorted(path.name for path in cache.iterdir()) if cache.exists() else [])
@@ -176,7 +181,7 @@ def install(options, work, git, engine, case):
         assert 'source_type = "git"' in text and f'source = "{ORIGIN}"' in text and 'ref = "stable"' in text
         assert good([git, "-C", checkout, "rev-parse", "HEAD"], root, env).decode().strip() == head
     tools = []
-    if case in ("stable", "native"):
+    if mirror_case in ("stable", "native"):
         transport = json.loads(good(scratch_probe + [options.codex, "mcp", "list", "--json"], root, env))[0]["transport"]
         assert Path(transport["cwd"]).resolve() == cache / "0.4.5"
         if case == "stable":
@@ -185,7 +190,7 @@ def install(options, work, git, engine, case):
             assert transport["command"] == "./dist/semctx-mcp" and transport["args"] == []
             native = cache / "0.4.5/dist/semctx-mcp"
             assert digest(native) == options.payload_sha and not native.samefile(checkout / PLUGIN / "dist/semctx-mcp")
-        tools = inspect_cache(scratch_probe, options.codex, root, env, 26 if case == "native" else 0)
+        tools = inspect_cache(scratch_probe, options.codex, root, env, 26 if mirror_case == "native" else 0)
     assert before == {path.relative_to(root): digest(path) for path in root.rglob("*") if path.is_file()}
     assert str(root).encode() in result.stdout
     return {"exit": result.returncode, "stdout": result.stdout.decode().replace(str(root), "<fixture-root>"),
