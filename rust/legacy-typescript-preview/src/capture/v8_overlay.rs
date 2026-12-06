@@ -30,26 +30,30 @@ pub(crate) enum OverlayAdmission {
     #[cfg(any(target_os = "linux", test))]
     PinnedDependencies,
     DependencyFree,
+    ClosedWorkspace,
 }
 
 impl OverlayAdmission {
     pub(super) fn dependency_free(self) -> bool {
-        matches!(self, Self::DependencyFree)
+        matches!(self, Self::DependencyFree | Self::ClosedWorkspace)
     }
 
-    fn git_coordinates(self) -> (&'static str, &'static str) {
+    fn git_coordinates(self) -> Option<(&'static str, &'static str)> {
         match self {
             #[cfg(any(target_os = "linux", test))]
-            Self::PinnedDependencies => (HEAD, TREE),
-            Self::DependencyFree => (
+            Self::PinnedDependencies => Some((HEAD, TREE)),
+            Self::DependencyFree => Some((
                 DEPENDENCY_FREE_HEAD,
                 "cc36f7adb538b06b1eea12deccc77ed7eddeace6",
-            ),
+            )),
+            Self::ClosedWorkspace => None,
         }
     }
 
     pub(super) fn check_git(self, root: &Path, head: &str) -> Result<(), Failure> {
-        let (expected_head, expected_tree) = self.git_coordinates();
+        let Some((expected_head, expected_tree)) = self.git_coordinates() else {
+            return Ok(());
+        };
         require(
             head == expected_head
                 && std::str::from_utf8(&git(root, &["rev-parse", "HEAD^{tree}"])?)?.trim_end()
@@ -81,6 +85,7 @@ pub(crate) struct CapturedOverlay {
     root: PathBuf,
     root_handle: File,
     profile: OverlayAdmission,
+    coordinates: Option<(String, String)>,
     held: Vec<HeldFile>,
     source_fence: LocalSourceFence,
     #[cfg(any(target_os = "linux", test))]
@@ -105,20 +110,34 @@ impl CapturedOverlay {
     }
 
     #[cfg(target_os = "linux")]
-    pub(crate) fn git_coordinates(&self) -> (&'static str, &'static str) {
-        self.profile.git_coordinates()
+    pub(crate) fn git_coordinates(&self) -> (&str, &str) {
+        self.coordinates
+            .as_ref()
+            .map(|(head, tree)| (head.as_str(), tree.as_str()))
+            .or_else(|| self.profile.git_coordinates())
+            .expect("captured Git coordinates")
     }
 
     pub(crate) fn revalidate(&self) -> Result<(), Failure> {
-        self.profile.check_git(
-            &self.root,
-            std::str::from_utf8(&git(&self.root, &["rev-parse", "HEAD"])?)?.trim_end(),
-        )?;
+        if let Some(expected) = &self.coordinates {
+            require(
+                current_coordinates(&self.root)? == *expected,
+                "closed workspace Git coordinates changed",
+            )?;
+        } else {
+            self.profile.check_git(
+                &self.root,
+                std::str::from_utf8(&git(&self.root, &["rev-parse", "HEAD"])?)?.trim_end(),
+            )?;
+        }
         self.revalidate_local()
     }
 
     pub(crate) fn revalidate_local(&self) -> Result<(), Failure> {
         let (_, directory) = open_root(&self.root)?;
+        if self.coordinates.is_some() {
+            require_closed_git_inputs(&directory)?;
+        }
         self.profile.check_dependencies(&self.ledger, &directory)?;
         self.source_fence.revalidate(&self.root)?;
         for input in &self.held {
@@ -164,6 +183,50 @@ pub(crate) fn capture_dependency_free(
     )
 }
 
+pub(crate) fn capture_closed_workspace(
+    root: &Path,
+    at: &str,
+    sdk: &[u8],
+) -> Result<CapturedOverlay, Failure> {
+    capture_profile(
+        root,
+        at,
+        sdk,
+        EMPTY_LEDGER,
+        OverlayAdmission::ClosedWorkspace,
+    )
+}
+
+fn require_closed_git_inputs(root: &Directory) -> Result<(), Failure> {
+    super::require_local_git_objects(root)?;
+    let git_info = root.child(".git")?.child("info")?;
+    require(
+        git_info
+            .entry("attributes")
+            .is_err_and(|error| error.kind() == io::ErrorKind::NotFound),
+        "local Git conversion attributes refused",
+    )?;
+    Ok(())
+}
+
+fn current_coordinates(root: &Path) -> Result<(String, String), Failure> {
+    let capture = |coordinate| -> Result<String, Failure> {
+        let value = String::from_utf8(git(root, &["rev-parse", "--verify", coordinate])?)?;
+        let value = value
+            .strip_suffix('\n')
+            .ok_or("invalid Git object coordinates")?;
+        require(
+            value.len() == 40
+                && value
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)),
+            "closed workspace requires local SHA-1 Git objects",
+        )?;
+        Ok(value.to_owned())
+    };
+    Ok((capture("HEAD^{commit}")?, capture("HEAD^{tree}")?))
+}
+
 fn capture_profile(
     root: &Path,
     captured_at: &str,
@@ -173,6 +236,12 @@ fn capture_profile(
 ) -> Result<CapturedOverlay, Failure> {
     let (root, directory) = open_root(root)?;
     let root_handle = root_handle(&root)?;
+    let coordinates = if matches!(profile, OverlayAdmission::ClosedWorkspace) {
+        require_closed_git_inputs(&directory)?;
+        Some(current_coordinates(&root)?)
+    } else {
+        None
+    };
     let ledger = if profile.dependency_free() {
         Ledger {
             files: BTreeMap::new(),
@@ -208,6 +277,12 @@ fn capture_profile(
         |_, _, sources| {
             for (name, source) in &sources.files {
                 let (input, bytes) = HeldFile::open(&directory, name)?;
+                if coordinates.is_some() {
+                    require(
+                        input.file.metadata()?.mode() & 0o111 == 0,
+                        "unexpected executable checkout material",
+                    )?;
+                }
                 require(
                     bytes == source.as_bytes(),
                     format!("retained tracked input differs: {name}"),
@@ -238,6 +313,7 @@ fn capture_profile(
         root,
         root_handle,
         profile,
+        coordinates,
         held,
         source_fence,
         #[cfg(any(target_os = "linux", test))]
@@ -466,6 +542,7 @@ mod tests {
             root: root.into(),
             root_handle: root_handle(root).unwrap(),
             profile: OverlayAdmission::PinnedDependencies,
+            coordinates: None,
             held: vec![HeldFile::open(&directory, config_path).unwrap().0],
             source_fence: LocalSourceFence {
                 tracked: BTreeMap::new(),

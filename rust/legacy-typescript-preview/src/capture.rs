@@ -85,6 +85,76 @@ struct Blob {
     oid: String,
 }
 
+fn check_closed_workspace_inventory(tracked: &BTreeMap<String, Blob>) -> io::Result<()> {
+    let mut spellings = BTreeMap::new();
+    for (path, blob) in tracked {
+        require(
+            blob.mode == "100644"
+                && (matches!(
+                    path.as_str(),
+                    ".gitignore"
+                        | ".npmignore"
+                        | "LICENSE"
+                        | "README.md"
+                        | "package.json"
+                        | "package-lock.json"
+                        | "tsconfig.json"
+                ) || path.ends_with(".ts") && !path.ends_with(".d.ts")),
+            format!("unobserved closed workspace input: {path}"),
+        )?;
+        for component in path
+            .match_indices('/')
+            .map(|(index, _)| &path[..index])
+            .chain([path.as_str()])
+        {
+            require(
+                spellings
+                    .insert(component.to_ascii_lowercase(), component)
+                    .is_none_or(|old| old == component),
+                format!("case-colliding closed workspace input: {component}"),
+            )?;
+        }
+    }
+    Ok(())
+}
+
+fn check_closed_workspace_inputs(
+    files: &BTreeMap<String, CapturedFile>,
+    config: &str,
+) -> Result<bool, Box<dyn std::error::Error>> {
+    let mut observed: Value = serde_json::from_str(config)?;
+    let template: Value = serde_json::from_str(include_str!(
+        "../../../packages/core/src/config-defaults-v1.json"
+    ))?;
+    require(
+        observed["include"].as_array().is_some_and(|paths| {
+            paths.len() == 1
+                && matches!(
+                    paths[0].as_str(),
+                    Some("src/**/*.ts" | "**/*.ts" | "lib/**/*.ts")
+                )
+        }),
+        "closed workspace config includes an unsupported source pattern",
+    )?;
+    observed["include"] = template["include"].clone();
+    require(
+        observed == template,
+        "unexpected closed workspace legacy configuration",
+    )?;
+    if let Some(tsconfig) = files.get("tsconfig.json").and_then(CapturedFile::as_text) {
+        let config: Value = serde_json::from_str(tsconfig)?;
+        require(
+            config.get("extends").is_none()
+                && config.get("references").is_none()
+                && ["baseUrl", "paths", "types", "typeRoots", "plugins"]
+                    .iter()
+                    .all(|key| config["compilerOptions"].get(key).is_none()),
+            "closed workspace external resolution configuration refused",
+        )?;
+    }
+    check_repository_inputs(files, true)
+}
+
 fn inventory(
     listing: &[u8],
     index: bool,
@@ -789,6 +859,18 @@ pub(crate) enum CaptureVersion {
 }
 
 impl CaptureVersion {
+    fn closed_workspace(self) -> bool {
+        #[cfg(all(
+            feature = "v8-overlay-shadow-witness",
+            any(target_os = "linux", target_os = "macos"),
+            target_arch = "aarch64"
+        ))]
+        if let Self::ExactOverlay(profile) = self {
+            return matches!(profile, v8_overlay::OverlayAdmission::ClosedWorkspace);
+        }
+        false
+    }
+
     fn dependency_free_overlay(self) -> bool {
         #[cfg(all(
             feature = "v8-overlay-shadow-witness",
@@ -1032,6 +1114,9 @@ fn observe_inputs_guarded(
         profile.check_git(root, &head)?;
     }
     let tracked = inventory(&git(root, &["ls-tree", "-r", "-z", &head])?, false, version)?;
+    if version.closed_workspace() {
+        check_closed_workspace_inventory(&tracked)?;
+    }
     #[cfg(unix)]
     let admit_migration = matches!(version, CaptureVersion::CleanOneMigration);
     #[cfg(not(unix))]
@@ -1186,7 +1271,9 @@ fn observe_inputs_guarded(
                 .insert(path, CapturedFile::Text(String::from_utf8(old)?));
         }
     }
-    let inert_build_manifest = if version.dependency_free_overlay() {
+    let inert_build_manifest = if version.closed_workspace() {
+        check_closed_workspace_inputs(&capture.files, &config)?
+    } else if version.dependency_free_overlay() {
         require(
             format!("{:x}", Sha256::digest(config.as_bytes()))
                 == "735ece47fb45dc0dacebe175dd241afc53dad702c2532feed5adf0cf998a214d",

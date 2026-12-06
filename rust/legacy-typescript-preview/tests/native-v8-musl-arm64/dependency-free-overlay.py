@@ -9,12 +9,21 @@ import sqlite3
 import subprocess
 import sys
 
+assert len(sys.argv) in (9, 10)
+fixture_profile = sys.argv.pop() if len(sys.argv) == 10 else 'zod'
 checkout, frozen, binary, target, fixture, evidence = [Path(arg).resolve(strict=True) for arg in sys.argv[1:-2]]
 image, binary_sha = sys.argv[-2:]
-fixture_head = 'bc85638ef017bd7561b2b6332c54492cace2d69e'
-fixture_tree = 'cc36f7adb538b06b1eea12deccc77ed7eddeace6'
+fixture_head, fixture_tree, expected_counts, expected_claim_verdict = {
+    'zod': ('bc85638ef017bd7561b2b6332c54492cace2d69e', 'cc36f7adb538b06b1eea12deccc77ed7eddeace6',
+            {'nodes': 151, 'edges': 425, 'claims': 42, 'evidence': 681}, 'refused'),
+    'sort': ('03eb2100fc59b8f6e57c7e8f205a19a0634a3708', '0d6294653ea793f5d1e047f56ed0e62ded0e80a5',
+             {'nodes': 6, 'edges': 6, 'claims': 1, 'evidence': 9}, 'direct-types'),
+    'hello': ('e791ea71aa83e92ab77ee8aac03a2bf61adfc69b', '02c1746dd11e541e5de8089654cd2f00a0cd08e3',
+              {'nodes': 3, 'edges': 2, 'claims': 0, 'evidence': 2}, 'claimless'),
+}[fixture_profile]
 ledger_pin = '08f63901379a060ac37780e468dedcedeafef491f59d18f713fab40dc950ca82'
-config_pin = '735ece47fb45dc0dacebe175dd241afc53dad702c2532feed5adf0cf998a214d'
+config_pin = ('735ece47fb45dc0dacebe175dd241afc53dad702c2532feed5adf0cf998a214d' if fixture_profile == 'zod'
+              else hashlib.sha256((checkout / 'packages/core/src/config-defaults-v1.json').read_bytes()).hexdigest())
 git_env = {name: value for name, value in os.environ.items() if not name.startswith('GIT_')}
 git_env.update(GIT_OPTIONAL_LOCKS='0', GIT_CONFIG_GLOBAL='/dev/null', GIT_CONFIG_NOSYSTEM='1')
 workspace = fixture / '.semctx'
@@ -64,7 +73,7 @@ def observe(name, payload, diagnostic=None, pin=ledger_pin, mode="--publication-
 
 def compare_rows(db, candidate):
     table_rows = {**candidate['rows']['graph'], 'claims': candidate['rows']['claims'], 'evidence': candidate['rows']['evidence']}
-    counts = {'nodes': 151, 'edges': 425, 'claims': 42, 'evidence': 681}
+    counts = expected_counts
     for table, actual in table_rows.items():
         expected = [dict(row) for row in db.execute(f'SELECT * FROM {table} ORDER BY id')]
         assert len(expected) == len(actual) == counts[table]
@@ -103,8 +112,9 @@ shutil.move(database, evidence / 'stock.db')
 pristine()
 stage('retained-capture', [
     'cargo', 'test', '--offline', '--locked', '--manifest-path', checkout / 'rust/legacy-typescript-preview/Cargo.toml',
-    '--target-dir', target, '--features', 'v8-overlay-shadow-witness', '--test', 'dependency-free-v8-capture',
-    '--', '--ignored',
+    '--target-dir', target, '--features', 'v8-overlay-shadow-witness', '--test',
+    'dependency-free-v8-capture' if fixture_profile == 'zod' else 'closed-workspace-v8-capture',
+    '--', '--ignored', *([] if fixture_profile == 'zod' else ['writes_closed_workspace_request']),
 ], env={**git_env, 'SEMCTX_LEGACY_TS_BUILD_INPUT': str(frozen), 'SEMCTX_ZOD_CHECKOUT': str(fixture),
         'SEMCTX_ZOD_TIMESTAMP': at, 'SEMCTX_ZOD_REQUEST': str(request_file)})
 pristine()
@@ -126,21 +136,22 @@ native = observe('worker', request)
 trace = json.loads(native.stderr)
 assert trace['engine'] == '15.8.62.23-rusty' and trace['wasmGlobalAbsent'] is True and trace['reads'] == []
 assert 'dependencyFreeClaimShadow' not in trace
-shadow = observe('claims-shadow', request, mode='--dependency-free-claim-shadow')
-assert shadow.stdout == native.stdout
-shadow_trace = json.loads(shadow.stderr)
-assert shadow_trace['engine'] == trace['engine'] and shadow_trace['wasmGlobalAbsent'] is True and shadow_trace['reads'] == []
-claim_receipt = shadow_trace['dependencyFreeClaimShadow']
-proof_pin = (Path(__file__).parent / 'driver/dependency-free-claim-proof.sha256').read_text().strip()
-assert claim_receipt == {
-    'requestSha256': digest(request),
-    'stdoutSha256': digest(native.stdout),
-    'proofModuleSha256': proof_pin,
-    'partition': {'contractClaims': 20, 'behaviorClaims': 22, 'reciprocalPairs': 38},
-}
-(evidence / 'claims-shadow.receipt.json').write_text(json.dumps(claim_receipt, sort_keys=True) + '\n')
+if fixture_profile == 'zod':
+    shadow = observe('claims-shadow', request, mode='--dependency-free-claim-shadow')
+    assert shadow.stdout == native.stdout
+    shadow_trace = json.loads(shadow.stderr)
+    assert shadow_trace['engine'] == trace['engine'] and shadow_trace['wasmGlobalAbsent'] is True and shadow_trace['reads'] == []
+    claim_receipt = shadow_trace['dependencyFreeClaimShadow']
+    proof_pin = (Path(__file__).parent / 'driver/dependency-free-claim-proof.sha256').read_text().strip()
+    assert claim_receipt == {
+        'requestSha256': digest(request),
+        'stdoutSha256': digest(native.stdout),
+        'proofModuleSha256': proof_pin,
+        'partition': {'contractClaims': 20, 'behaviorClaims': 22, 'reciprocalPairs': 38},
+    }
+    (evidence / 'claims-shadow.receipt.json').write_text(json.dumps(claim_receipt, sort_keys=True) + '\n')
 observation = json.loads(native.stdout)
-assert observation['claimVerdict'] == 'refused'
+assert observation['claimVerdict'] == expected_claim_verdict
 assert observation['repositoryGraphHash'] == seal['repositoryGraphHash']
 assert observation['analysisInputHash'] == seal['analysisInputHash']
 with closing(sqlite3.connect((evidence / 'stock.db').as_uri() + '?mode=ro&immutable=1', uri=True)) as stock_db:
@@ -156,5 +167,7 @@ with closing(sqlite3.connect((evidence / 'stock.db').as_uri() + '?mode=ro&immuta
 pristine()
 receipt = {'fixtureHead': fixture_head, 'fixtureTree': fixture_tree, 'workerSha256': binary_sha,
            'ledgerSha256': ledger_pin, 'requestSha256': digest(request), 'dependencyReads': 0,
-           'counts': counts, 'nativeClaimAdmission': 'refused', 'stockVerdict': 'PASS', 'capturedAt': at}
+           'counts': counts, 'stockVerdict': 'PASS', 'capturedAt': at,
+           **({'nativeClaimAdmission': expected_claim_verdict} if fixture_profile == 'zod'
+              else {'observedClaimVerdict': expected_claim_verdict, 'publication': False})}
 (evidence / 'receipt.json').write_text(json.dumps(receipt, sort_keys=True) + '\n')

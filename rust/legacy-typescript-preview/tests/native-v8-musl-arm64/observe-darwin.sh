@@ -55,7 +55,15 @@ shasum -a 256 "$binary" "$work/$archive" "$work/$binding" "$driver/icu78.dat" "$
 binary_sha="$(shasum -a 256 "$binary" | cut -d ' ' -f 1)"
 cargo build --offline --locked --manifest-path "$producer/Cargo.toml" --target-dir "$target_dir" \
   --features macos-retained-launch-witness --example macos-retained-v8-launcher
-fixture="$work/zod-validation-error"
-bash "$source_dir/prepare-dependency-free-overlay.sh" "$checkout" "$fixture"
-python3 -B "$source_dir/dependency-free-overlay.py" "$checkout" "$frozen" "$binary" "$target_dir" "$fixture" "$evidence" \
-  "$target_dir/debug/examples/macos-retained-v8-launcher" "$binary_sha"
+for profile in zod sort hello; do
+  fixture="$work/$profile"
+  [[ "$profile" != zod ]] || fixture="$work/zod-validation-error"
+  case_evidence="$evidence"
+  if [[ "$profile" != zod ]]; then
+    case_evidence="$evidence/$profile"
+    mkdir "$case_evidence"
+  fi
+  bash "$source_dir/prepare-dependency-free-overlay.sh" "$checkout" "$fixture" "$profile"
+  python3 -B "$source_dir/dependency-free-overlay.py" "$checkout" "$frozen" "$binary" "$target_dir" "$fixture" "$case_evidence" \
+    "$target_dir/debug/examples/macos-retained-v8-launcher" "$binary_sha" "$profile"
+done

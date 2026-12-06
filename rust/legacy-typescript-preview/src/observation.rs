@@ -762,3 +762,18 @@ pub fn capture_dependency_free_v8_request(
     let capture = capture::v8_overlay::capture_dependency_free(root, at, sdk)?;
     Ok(capture.request().to_vec())
 }
+
+#[cfg(all(
+    feature = "v8-overlay-shadow-witness",
+    any(target_os = "linux", target_os = "macos"),
+    target_arch = "aarch64"
+))]
+#[doc(hidden)]
+pub fn capture_closed_workspace_v8_request(
+    root: &Path,
+    at: &str,
+) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    let sdk = include_bytes!(concat!(env!("OUT_DIR"), "/sdk.json"));
+    let capture = capture::v8_overlay::capture_closed_workspace(root, at, sdk)?;
+    Ok(capture.request().to_vec())
+}
