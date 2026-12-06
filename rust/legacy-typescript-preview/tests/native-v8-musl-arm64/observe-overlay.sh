@@ -83,11 +83,13 @@ docker run --rm --pull=never --platform linux/arm64 --network=none --read-only -
   cargo rustc --locked --offline --release --target "$target" --bin overlay -- \
     -C "link-arg=$compiler_runtime" -C "link-arg=-Wl,-Map=/tmp/overlay-link.map"
   test -s /tmp/overlay-link.map
+  : > /work/overlay-link-selected-members.txt
   if LC_ALL=C awk '\''
     /^Archive member included to satisfy reference by file/ { selected = 1; next }
     selected && NF && $0 !~ /^[[:space:]]/ {
       if ($1 ~ /\.(a|rlib)\([^()]+\)$/) {
         member = $1
+        print member > "/work/overlay-link-selected-members.txt"
         sub(/\(.*/, "", member)
         print member
         seen = 1
@@ -119,7 +121,8 @@ docker run --rm --pull=never --platform linux/arm64 --network=none --read-only -
   cp "target/$target/release/overlay" /work/payload/v8-overlay
 '
 for name in toolchain.txt cargo-runtime.txt compiler-runtime.sha256 \
-  selected-archives.sha256 selected-archives-unretained.txt load-paths.sha256 load-paths-unretained.txt; do
+  selected-members.txt selected-archives.sha256 selected-archives-unretained.txt \
+  load-paths.sha256 load-paths-unretained.txt; do
   mv -- "$work/overlay-link-$name" "$overlay_evidence/link-$name"
 done
 built="$work/payload/v8-overlay"
