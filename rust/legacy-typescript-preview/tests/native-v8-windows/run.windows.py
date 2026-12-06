@@ -1,9 +1,9 @@
 from pathlib import Path
-import hashlib, json, os, stat, struct, subprocess, sys, tempfile, time
+import hashlib, json, os, shutil, stat, struct, subprocess, sys, tempfile, time
 
 assert os.name == 'nt'
 scratch = Path(__file__).resolve().parent
-checkout, frozen, fixture, compiler, bun, git, exe, evidence, assets = [Path(argument).resolve(strict=True) for argument in sys.argv[1:]]
+checkout, frozen, fixture, compiler, bun, git, exe, evidence, assets, launcher = [Path(argument).resolve(strict=True) for argument in sys.argv[1:]]
 assert fixture.drive and fixture.is_dir() and not str(fixture).startswith(chr(92))
 assert evidence.is_dir() and not (evidence/'receipt.json').exists()
 assert not (evidence/'bun.stdout').exists() and not (evidence/'native.stdout').exists()
@@ -104,13 +104,43 @@ with tempfile.TemporaryDirectory(dir=evidence) as directory:
     native_trace=json.loads(native.stderr)
     assert native_trace['engine']=='12.4.254.13'
     assert native_trace['reads']==ref_trace['accessed']
+    package = work/'package'
+    libexec = package/'libexec'
+    libexec.mkdir(parents=True)
+    package_member = libexec/'v8-overlay.exe'
+    shutil.copyfile(exe, package_member)
+    assert digest(package_member.read_bytes()) == binary_digest
+    argv = [launcher, package_member, exe.stat().st_size, binary_digest, assets, fixture, frozen, overlay_pin]
+    retained, retained_wall = stage('retained-native', argv, cwd=work, stdin=capture.stdout, env=candidate_env)
+    assert retained.stdout == native.stdout == ref.stdout
+    retained_trace = json.loads(retained.stderr)
+    assert retained_trace['engine'] == native_trace['engine'] and retained_trace['reads'] == expected_reads
+
+    with package_member.open('r+b') as member:
+        original = member.read(1)
+        member.seek(0)
+        member.write(b'X')
+    try:
+        invalid,_ = stage('retained-modified-member', argv, cwd=work, stdin=capture.stdout, env=candidate_env, expected=1)
+        assert not invalid.stdout and b'V8 package member digest mismatch' in invalid.stderr
+    finally:
+        with package_member.open('r+b') as member:
+            member.write(original)
+    malformed = [*argv]
+    malformed[1] = package_member.with_name('absent.exe')
+    invalid,_ = stage('retained-absent-member', malformed, cwd=work, stdin=capture.stdout, env=candidate_env, expected=1)
+    assert not invalid.stdout and invalid.stderr
+    assert digest(package_member.read_bytes()) == binary_digest
+    assert snapshot(fixture) == before
     assert not list(empty.iterdir()) and not list(temp.iterdir())
 
 receipt={
  'platform':'Windows x64','engine':native_trace['engine'],'compiler':'5.9.3','readPaths':len(native_trace['reads']),
  'nativeStdoutSha256':digest(native.stdout),'referenceStdoutSha256':digest(ref.stdout),
  'sourceDigest':overlay_pin,'peSha256':binary_digest,'emptyPath':True,'byteParity':True,'fixtureMutations':False,
- 'nativeWallSeconds':wall,'referenceWallSeconds':reference_time,'runtimeElapsedMs':native_trace['elapsedMs']
+ 'nativeWallSeconds':wall,'referenceWallSeconds':reference_time,'runtimeElapsedMs':native_trace['elapsedMs'],
+ 'retainedLauncherSha256':digest(launcher.read_bytes()),'retainedStdoutSha256':digest(retained.stdout),
+ 'retainedWorkerWallSeconds':retained_wall
 }
 (evidence/'receipt.json').write_text(json.dumps(receipt,indent=2)+'\n')
 print(json.dumps(receipt))

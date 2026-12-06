@@ -47,3 +47,8 @@ tempfile = "=3.27.0"
 [[example]]
 name = "windows-pinned-package-observation"
 required-features = ["windows-pinned-package-observation-witness"]
+
+[[example]]
+name = "windows-retained-v8-launcher"
+path = "tests/native-v8-windows/retained-launcher.rs"
+required-features = ["windows-capture-witness"]
