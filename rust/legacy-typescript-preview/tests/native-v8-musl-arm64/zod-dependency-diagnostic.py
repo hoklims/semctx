@@ -10,6 +10,87 @@ import subprocess
 import sys
 import tarfile
 
+def compare_probe_observation(stock, native, request, stdout, ledger_pin):
+    def canonical(calls):
+        assert isinstance(calls, list) and 0 < len(calls) <= 4096
+        records = set()
+        for row in calls:
+            assert isinstance(row, list) and len(row) == 3
+            operation, path, outcome = row
+            assert isinstance(path, str) and (
+                path == 'node_modules/zod' or path.startswith('node_modules/zod/'))
+            assert all(part not in ('', '.', '..') for part in path.split('/'))
+            if operation == 'realpath':
+                assert outcome == path
+            else:
+                assert operation in ('readFile', 'fileExists', 'directoryExists')
+                assert type(outcome) is bool
+            records.add((operation, path, outcome))
+        assert len(records) == len(calls)
+        return records
+
+    assert stock['version'] == '5.9.3'
+    assert native['engine'] == '15.8.62.23-rusty' and native['wasmGlobalAbsent'] is True
+    payload = native['zodFilesystemProbeObservation']
+    assert payload['requestSha256'] == hashlib.sha256(request).hexdigest()
+    assert payload['stdoutSha256'] == hashlib.sha256(stdout).hexdigest()
+    assert payload['ledgerSha256'] == ledger_pin
+    reference = canonical(stock['calls'])
+    observed = canonical(payload['calls'])
+    assert observed == reference, (sorted(reference - observed), sorted(observed - reference))
+    assert {operation for operation, _, _ in reference} == {
+        'readFile', 'fileExists', 'directoryExists', 'realpath'}
+    assert any(operation == 'fileExists' and outcome is False
+               for operation, _, outcome in reference)
+    reads = {path for operation, path, outcome in reference if operation == 'readFile' and outcome}
+    assert sorted(reads) == native['reads']
+    return len(reference), len(reads)
+
+
+def test_probe_comparator():
+    prefix = 'node_modules/zod'
+    declaration = prefix + '/d.d.ts'
+    calls = [
+        ['readFile', declaration, True],
+        ['fileExists', declaration, True],
+        ['fileExists', prefix + '/d.ts', False],
+        ['directoryExists', prefix, True],
+        ['realpath', declaration, declaration],
+    ]
+    stock = {'version': '5.9.3', 'calls': calls}
+    request, stdout, pin = b'input', b'output', 'ledger'
+    native = {'engine': '15.8.62.23-rusty', 'wasmGlobalAbsent': True, 'reads': [declaration],
+              'zodFilesystemProbeObservation': {
+                  'requestSha256': hashlib.sha256(request).hexdigest(),
+                  'stdoutSha256': hashlib.sha256(stdout).hexdigest(),
+                  'ledgerSha256': pin, 'calls': [row.copy() for row in calls],
+              }}
+    assert compare_probe_observation(stock, native, request, stdout, pin) == (5, 1)
+    for alteration in ('missing', 'changed', 'duplicate', 'extra', 'wrong-request'):
+        changed = json.loads(json.dumps(native))
+        payload = changed['zodFilesystemProbeObservation']
+        if alteration == 'missing':
+            del payload['calls'][2]
+        elif alteration == 'changed':
+            payload['calls'][2][2] = True
+        elif alteration == 'duplicate':
+            payload['calls'].append(payload['calls'][0])
+        elif alteration == 'extra':
+            payload['calls'].append(['directoryExists', prefix + '/absent', False])
+        else:
+            payload['requestSha256'] = hashlib.sha256(b'other').hexdigest()
+        try:
+            compare_probe_observation(stock, changed, request, stdout, pin)
+        except AssertionError:
+            continue
+        raise AssertionError(f'accepted {alteration} probe evidence')
+    print('Zod probe comparator validated')
+
+
+if sys.argv[1:] == ['--self-test-probes']:
+    test_probe_comparator()
+    sys.exit(0)
+
 checkout, fixture, frozen, worker, launcher, evidence, archive = [
     Path(value).resolve(strict=True) for value in sys.argv[1:-1]
 ]
@@ -120,12 +201,14 @@ try:
     pin = hashlib.sha256(metadata.encode()).hexdigest()
     argv = [launcher, worker, worker_sha, pin, fixture, frozen, '--zod-dependency-diagnostic']
     before = snapshot()
-    native = run('worker', argv, json.dumps(request).encode())
+    request_bytes = json.dumps(request).encode()
+    native = run('worker', argv, request_bytes)
     observed = json.loads(native.stdout)['zodDependencyDiagnostic']
     assert observed == json.loads((evidence / 'worker.stdout').read_bytes())
     assert observed['claimVerdict'] == 'refused'
-    reads = {path for op, path, result in trace['calls'] if op == 'readFile' and result is True}
-    assert set(json.loads(native.stderr)['reads']) == reads
+    probe_count, read_count = compare_probe_observation(
+        trace, json.loads(native.stderr), request_bytes, native.stdout, pin,
+    )
     declaration = 'node_modules/zod/v3/ZodError.d.cts'
     text = contents.pop(declaration)
     run('missing', argv, json.dumps(request).encode(), b'unexpected Zod diagnostic inventory')
@@ -142,4 +225,4 @@ finally:
 assert snapshot() == initial
 assert not git('status', '--porcelain=v1', '-z', '--untracked-files=all')
 (output / 'receipt.json').write_text(json.dumps({'ledgerSha256': pin, 'workerSha256': worker_sha,
-                                                'bunReadPaths': len(reads), 'publication': False}))
+                                                'bunReadPaths': read_count, 'bunResolverProbes': probe_count, 'publication': False}))

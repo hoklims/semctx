@@ -329,6 +329,51 @@ enum ObservationMode {
 
 const CLOSED_CLAIMLESS_PROOF_PIN: &str = include_str!("../../closed-claimless-proof.sha256");
 
+const ZOD_PROBE_SETUP: &str = r#"
+(() => {
+  const root = globalThis.fixtureInput.root;
+  const prefix = root + "/node_modules/zod";
+  const calls = new Set();
+  let overflow = false;
+  globalThis.zodProbe = (operation, path, result) => {
+    if (typeof path !== "string" || (path !== prefix && !path.startsWith(prefix + "/"))) return;
+    if (path.length > root.length + 1024 || calls.size >= 4096) {
+      overflow = true;
+      return;
+    }
+    const value = typeof result === "string" && result.startsWith(root + "/")
+      ? result.slice(root.length + 1) : result;
+    calls.add(JSON.stringify([operation, path.slice(root.length + 1), value]));
+  };
+  globalThis.zodProbeResult = () => JSON.stringify({
+    overflow, calls: [...calls].sort().map(call => JSON.parse(call))
+  });
+})();
+"#;
+
+fn trace_zod_compiler_host(source: &str) -> Result<String, String> {
+    let mut source = source.to_owned();
+    for (operation, function, outcome) in [
+        ("readFile", "readCompiler", "typeof result === \"string\""),
+        ("fileExists", "compilerFileExists", "result"),
+        ("directoryExists", "compilerDirectoryExists", "result"),
+        ("realpath", "systemRealpath", "result"),
+    ] {
+        let field = format!("{operation}: {function},");
+        if source.matches(&field).count() != 1 {
+            return Err(format!(
+                "Zod diagnostic compiler host seam changed: {field}"
+            ));
+        }
+        let wrapper = format!(
+            "{operation}: (...args) => {{ const result = {function}(...args); \
+                globalThis.zodProbe(\"{operation}\", args[0], {outcome}); return result; }},"
+        );
+        source = source.replacen(&field, &wrapper, 1);
+    }
+    Ok(source)
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     if std::env::args().nth(1).as_deref() == Some("--probe-wasm") {
         return probe_wasm();
@@ -368,11 +413,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let analyzer = pinned("analyzer.js", producer_pin("analyzer.js")?)?;
     let sdk = serde_json::from_str(&pinned("sdk.json", producer_pin("sdk.json")?)?)?;
+    let compiler_host = include_str!("../../host-assets/compiler.js");
+    let traced_host = zod_diagnostic
+        .then(|| trace_zod_compiler_host(compiler_host))
+        .transpose()?;
+    let compiler_host = traced_host.as_deref().unwrap_or(compiler_host);
     let modules = [
         ("node:path", include_str!("../../host-assets/posix.js")),
         ("node:fs", include_str!("../../host-assets/fs.js")),
         ("node:crypto", include_str!("../../host-assets/crypto.js")),
-        ("typescript", include_str!("../../host-assets/compiler.js")),
+        ("typescript", compiler_host),
         (
             "node:fs/promises",
             "const deny=()=>refuseHost('node:fs/promises'); export {deny as lstat,deny as readFile,deny as readdir};",
@@ -474,6 +524,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     )?;
     evaluate(scope, include_str!("../../host-assets/runtime-setup.js"))?;
     evaluate(scope, include_str!("../../host-assets/globals.js"))?;
+    if zod_diagnostic {
+        evaluate(scope, ZOD_PROBE_SETUP)?;
+    }
     evaluate(scope, &compiler)?;
     let compiler_elapsed = started.elapsed();
     let imports = modules
@@ -528,6 +581,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err(reason.into());
     }
     wasm_global_absent(tc, global)?;
+    let zod_probes = if zod_diagnostic {
+        evaluate(
+            tc,
+            "globalThis.zodProbeOutput = globalThis.zodProbeResult()",
+        )?;
+        let probes = global_text(tc, global, "zodProbeOutput").ok_or("missing Zod probe output")?;
+        let probes: Value = serde_json::from_str(&probes)?;
+        if probes["overflow"] != false {
+            return Err("Zod probe observation exceeded limits".into());
+        }
+        Some(probes["calls"].clone())
+    } else {
+        None
+    };
     let retained = tc.get_slot::<Retained>().ok_or("lost retained contents")?;
     let mut trace = serde_json::json!({"engine":v8::V8::get_version(),"compilerLoadMs":compiler_elapsed.as_millis(),"elapsedMs":started.elapsed().as_millis(),"reads":retained.reads,"wasmGlobalAbsent":true});
     if let Some(claims) = claims {
@@ -566,6 +633,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         output
     };
+    if let Some(probes) = zod_probes {
+        trace["zodFilesystemProbeObservation"] = serde_json::json!({
+            "requestSha256": retained.request_sha256,
+            "stdoutSha256": digest(format!("{output}\n").as_bytes()),
+            "ledgerSha256": ZOD_DIAGNOSTIC_LEDGER,
+            "calls": probes,
+        });
+    }
     eprintln!("{trace}");
     println!("{output}");
     Ok(())
