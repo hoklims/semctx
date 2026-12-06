@@ -45,7 +45,8 @@ fn read_fixture(sdk: &Value) -> Result<(String, Retained), Box<dyn std::error::E
     let meta = overlay["metadata"]
         .as_str()
         .ok_or("missing archive metadata")?;
-    if digest(meta.as_bytes())
+    let ledger_digest = digest(meta.as_bytes());
+    if ledger_digest
         != std::env::args()
             .nth(1)
             .ok_or("missing expected metadata pin")?
@@ -57,7 +58,17 @@ fn read_fixture(sdk: &Value) -> Result<(String, Retained), Box<dyn std::error::E
         .as_object()
         .ok_or("wrong archive inventory")?;
     let contents: BTreeMap<String, String> = serde_json::from_value(overlay["contents"].take())?;
-    if contents.len() != 582
+    let dependency_free =
+        ledger_digest == "08f63901379a060ac37780e468dedcedeafef491f59d18f713fab40dc950ca82";
+    if dependency_free {
+        if !inventory.is_empty()
+            || !contents.is_empty()
+            || metadata["directories"] != serde_json::json!([])
+            || capture["retainedDependencyInventory"] != serde_json::json!({"files":[],"dirs":[]})
+        {
+            return Err("unexpected dependency-free compiler inventory".into());
+        }
+    } else if contents.len() != 582
         || !inventory
             .keys()
             .filter(|name| {

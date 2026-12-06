@@ -123,6 +123,7 @@ fn inventory(
                         && !matches!(part, "." | "..")
                         && part.bytes().all(|c| {
                             c.is_ascii_lowercase()
+                                || (version.dependency_free_overlay() && c.is_ascii_uppercase())
                                 || c.is_ascii_digit()
                                 || matches!(c, b'.' | b'_' | b'-')
                         })
@@ -788,6 +789,18 @@ pub(crate) enum CaptureVersion {
 }
 
 impl CaptureVersion {
+    fn dependency_free_overlay(self) -> bool {
+        #[cfg(all(
+            feature = "v8-overlay-shadow-witness",
+            target_os = "linux",
+            target_arch = "aarch64"
+        ))]
+        if let Self::ExactOverlay(profile) = self {
+            return profile.dependency_free();
+        }
+        false
+    }
+
     fn exact_overlay(self) -> bool {
         match self {
             #[cfg(all(
@@ -795,7 +808,7 @@ impl CaptureVersion {
                 target_os = "linux",
                 target_arch = "aarch64"
             ))]
-            Self::ExactOverlay(_) => true,
+            Self::ExactOverlay(profile) => !profile.dependency_free(),
             _ => false,
         }
     }
@@ -1015,8 +1028,8 @@ fn observe_inputs_guarded(
         target_os = "linux",
         target_arch = "aarch64"
     ))]
-    if version.exact_overlay() {
-        v8_overlay::check_git(root, &head)?;
+    if let CaptureVersion::ExactOverlay(profile) = version {
+        profile.check_git(root, &head)?;
     }
     let tracked = inventory(&git(root, &["ls-tree", "-r", "-z", &head])?, false, version)?;
     #[cfg(unix)]
@@ -1040,10 +1053,16 @@ fn observe_inputs_guarded(
                     || (pinned_package
                         && matches!(path.as_str(), ".npmignore" | "LICENSE" | "README.md"))
                     || version.exact_overlay()
+                    || version.dependency_free_overlay()
                     || (admit_migration && path.ends_with(".sql"))
                     || (admit_python && path.ends_with(".py"))
             })
-            && tracked.values().all(|blob| blob.mode == "100644")
+            && tracked.iter().all(|(path, blob)| {
+                blob.mode == "100644"
+                    || (version.dependency_free_overlay()
+                        && blob.mode == "100755"
+                        && matches!(path.as_str(), ".husky/commit-msg" | ".husky/pre-commit"))
+            })
             && tracked
                 .keys()
                 .any(|path| path.ends_with(".ts") || path.ends_with(".tsx")),
@@ -1167,7 +1186,14 @@ fn observe_inputs_guarded(
                 .insert(path, CapturedFile::Text(String::from_utf8(old)?));
         }
     }
-    let inert_build_manifest = if version.exact_overlay() {
+    let inert_build_manifest = if version.dependency_free_overlay() {
+        require(
+            format!("{:x}", Sha256::digest(config.as_bytes()))
+                == "735ece47fb45dc0dacebe175dd241afc53dad702c2532feed5adf0cf998a214d",
+            "unexpected dependency-free TypeScript overlay configuration",
+        )?;
+        false
+    } else if version.exact_overlay() {
         require(
             config.as_bytes()
                 == include_bytes!("../../../packages/core/src/config-defaults-v1.json"),

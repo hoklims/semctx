@@ -20,26 +20,62 @@ pub(crate) const LEDGER_SHA256: &str =
 const SDK_SHA256: &str = "93ed51ef63177ec3469656890b6d8788280dd5022473db4a86c53d95e3d21fdc";
 const REQUEST_LIMIT: usize = 17 * 1024 * 1024;
 
-#[derive(Clone, Copy)]
-pub(crate) struct OverlayAdmission(());
+const EMPTY_LEDGER: &str = r#"{"directories":[],"files":{}}"#;
 
-pub(super) fn check_git(root: &Path, head: &str) -> Result<(), Failure> {
-    require(
-        head == HEAD
-            && std::str::from_utf8(&git(root, &["rev-parse", "HEAD^{tree}"])?)?.trim_end() == TREE
-            && git(
-                root,
-                &["status", "--porcelain=v1", "--untracked-files=all", "-z"],
-            )?
-            .is_empty(),
-        "expected the pinned clean TypeScript overlay checkout",
-    )?;
-    Ok(())
+#[derive(Clone, Copy)]
+pub(crate) enum OverlayAdmission {
+    PinnedDependencies,
+    DependencyFree,
+}
+
+impl OverlayAdmission {
+    pub(super) fn dependency_free(self) -> bool {
+        matches!(self, Self::DependencyFree)
+    }
+
+    fn git_coordinates(self) -> (&'static str, &'static str) {
+        match self {
+            Self::PinnedDependencies => (HEAD, TREE),
+            Self::DependencyFree => (
+                "bc85638ef017bd7561b2b6332c54492cace2d69e",
+                "cc36f7adb538b06b1eea12deccc77ed7eddeace6",
+            ),
+        }
+    }
+
+    pub(super) fn check_git(self, root: &Path, head: &str) -> Result<(), Failure> {
+        let (expected_head, expected_tree) = self.git_coordinates();
+        require(
+            head == expected_head
+                && std::str::from_utf8(&git(root, &["rev-parse", "HEAD^{tree}"])?)?.trim_end()
+                    == expected_tree
+                && git(
+                    root,
+                    &["status", "--porcelain=v1", "--untracked-files=all", "-z"],
+                )?
+                .is_empty(),
+            "expected the pinned clean TypeScript overlay checkout",
+        )?;
+        Ok(())
+    }
+
+    fn check_dependencies(self, ledger: &Ledger, directory: &Directory) -> io::Result<()> {
+        if self.dependency_free() {
+            return require(
+                directory
+                    .entry("node_modules")
+                    .is_err_and(|error| error.kind() == io::ErrorKind::NotFound),
+                "expected absent TypeScript overlay dependencies",
+            );
+        }
+        ledger.check_tree(directory)
+    }
 }
 
 pub(crate) struct CapturedOverlay {
     root: PathBuf,
     root_handle: File,
+    profile: OverlayAdmission,
     held: Vec<HeldFile>,
     source_fence: LocalSourceFence,
     config: Value,
@@ -61,11 +97,11 @@ impl CapturedOverlay {
     }
 
     pub(crate) fn git_coordinates(&self) -> (&'static str, &'static str) {
-        (HEAD, TREE)
+        self.profile.git_coordinates()
     }
 
     pub(crate) fn revalidate(&self) -> Result<(), Failure> {
-        check_git(
+        self.profile.check_git(
             &self.root,
             std::str::from_utf8(&git(&self.root, &["rev-parse", "HEAD"])?)?.trim_end(),
         )?;
@@ -74,7 +110,7 @@ impl CapturedOverlay {
 
     pub(crate) fn revalidate_local(&self) -> Result<(), Failure> {
         let (_, directory) = open_root(&self.root)?;
-        self.ledger.check_tree(&directory)?;
+        self.profile.check_dependencies(&self.ledger, &directory)?;
         self.source_fence.revalidate(&self.root)?;
         for input in &self.held {
             input.check(&directory)?;
@@ -95,11 +131,48 @@ pub(crate) fn capture(
     sdk: &[u8],
     canonical_ledger: &str,
 ) -> Result<CapturedOverlay, Failure> {
+    capture_profile(
+        root,
+        captured_at,
+        sdk,
+        canonical_ledger,
+        OverlayAdmission::PinnedDependencies,
+    )
+}
+
+pub(crate) fn capture_dependency_free(
+    root: &Path,
+    captured_at: &str,
+    sdk: &[u8],
+) -> Result<CapturedOverlay, Failure> {
+    capture_profile(
+        root,
+        captured_at,
+        sdk,
+        EMPTY_LEDGER,
+        OverlayAdmission::DependencyFree,
+    )
+}
+
+fn capture_profile(
+    root: &Path,
+    captured_at: &str,
+    sdk: &[u8],
+    canonical_ledger: &str,
+    profile: OverlayAdmission,
+) -> Result<CapturedOverlay, Failure> {
     let (root, directory) = open_root(root)?;
     let root_handle = root_handle(&root)?;
-    let ledger = Ledger::parse(canonical_ledger)?;
+    let ledger = if profile.dependency_free() {
+        Ledger {
+            files: BTreeMap::new(),
+            dirs: BTreeSet::new(),
+        }
+    } else {
+        Ledger::parse(canonical_ledger)?
+    };
     require(hash(sdk) == SDK_SHA256, "unexpected overlay SDK")?;
-    ledger.check_tree(&directory)?;
+    profile.check_dependencies(&ledger, &directory)?;
     let mut held = Vec::new();
     let mut contents = BTreeMap::new();
     for (name, (size, digest)) in &ledger.files {
@@ -121,7 +194,7 @@ pub(crate) fn capture(
         &root,
         captured_at,
         sdk,
-        CaptureVersion::ExactOverlay(OverlayAdmission(())),
+        CaptureVersion::ExactOverlay(profile),
         |_, _, sources| {
             for (name, source) in &sources.files {
                 let (input, bytes) = HeldFile::open(&directory, name)?;
@@ -153,6 +226,7 @@ pub(crate) fn capture(
     let capture = CapturedOverlay {
         root,
         root_handle,
+        profile,
         held,
         source_fence,
         config,
@@ -343,7 +417,7 @@ mod tests {
             super::super::inventory(
                 listing.as_bytes(),
                 false,
-                CaptureVersion::ExactOverlay(OverlayAdmission(()))
+                CaptureVersion::ExactOverlay(OverlayAdmission::PinnedDependencies)
             )
             .unwrap()
             .len(),
@@ -354,7 +428,7 @@ mod tests {
             super::super::inventory(
                 other_case.as_bytes(),
                 false,
-                CaptureVersion::ExactOverlay(OverlayAdmission(()))
+                CaptureVersion::ExactOverlay(OverlayAdmission::PinnedDependencies)
             )
             .is_err()
         );
@@ -374,6 +448,7 @@ mod tests {
         let overlay = CapturedOverlay {
             root: root.into(),
             root_handle: root_handle(root).unwrap(),
+            profile: OverlayAdmission::PinnedDependencies,
             held: vec![HeldFile::open(&directory, config_path).unwrap().0],
             source_fence: LocalSourceFence {
                 tracked: BTreeMap::new(),
