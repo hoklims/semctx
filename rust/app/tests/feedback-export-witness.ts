@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { digestCanonical } from "../../../packages/core/src/canonical";
@@ -257,7 +257,7 @@ function compareStdout() {
     assert.equal(refusal.stdout, "");
     assert.match(refusal.stderr, /outside native preview scope/u);
     rmSync(store);
-    rmSync(join(root, ".semctx"));
+    rmdirSync(join(root, ".semctx"));
   } else {
     compare([], 1);
   }
