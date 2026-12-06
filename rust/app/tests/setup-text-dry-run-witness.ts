@@ -155,7 +155,7 @@ try {
     const retained = preserved();
     const referenceRerun = run([process.execPath, cli, ...setup], setupCwd);
     assert.equal(referenceRerun.exit, 0, referenceRerun.stderr.toString());
-    assert.match(referenceRerun.stdout.toString(), /config    existing, kept\n  ok semantic  already present\n  ·· index     analyzing/u);
+    assert(referenceRerun.stdout.toString().includes("config    existing, kept\n  ok semantic  already present\n  ·· index     analyzing"));
     const expectedRerun = observe();
     assert.deepEqual(preserved(), retained);
     assert.deepEqual(run([native, ...setup], setupCwd), referenceRerun);
