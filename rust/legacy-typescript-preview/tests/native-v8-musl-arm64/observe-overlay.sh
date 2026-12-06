@@ -154,7 +154,7 @@ if [[ "${SEMCTX_MUSL_TS_RECORD_CLI:-0}" == 1 ]]; then
     cargo build --offline --locked --manifest-path "$checkout/rust/app/Cargo.toml" \
       --target-dir "$work/shadow-target" --features "$shadow_features,typescript-v8-dependency-free-record-preview" --bin semctx
   bundle="$work/private-worker-package"
-  ln -- "$work/shadow-target/debug/semctx" "$bundle/semctx"
+  strip --strip-unneeded -o "$bundle/semctx" "$work/shadow-target/debug/semctx"
   mkdir -- "$bundle/libexec/v8-inputs"
   ln -- "$frozen/"{analyzer.js,sdk.json,typescript.js,dependency-free-claim-proof.js} "$probe/inventory.json" "$bundle/libexec/v8-inputs"
   cli_evidence="$evidence/record-cli"
