@@ -165,4 +165,9 @@ if [[ "${SEMCTX_MUSL_TS_RECORD_CLI:-0}" == 1 ]]; then
   python3 -B "$source_dir/record-cli-witness.py" "$bundle" "$fixture" "$publication_evidence" "$cli_evidence"
   python3 -B "$source_dir/record-cli-witness.py" "$bundle" "$zod_fixture" "$zod_evidence" "$zod_cli_evidence" --dependency-free
   sha256sum --check "$cli_evidence/package.sha256"
+  python3 -I "$checkout/scripts/prepare-native-v8-npm-input.py" \
+    --bundle "$bundle" --source-head "$(git -C "$checkout" rev-parse --verify HEAD)" \
+    --fixture-head "$(git -C "$zod_fixture" rev-parse --verify HEAD)" \
+    --record-receipt "$zod_cli_evidence/receipt.json" --package-checksums "$cli_evidence/package.sha256" \
+    --out "$evidence/npm-input.json"
 fi
