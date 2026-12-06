@@ -158,6 +158,14 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     if parsed.flag_bool("legacy-typescript-v8-record-preview") {
         return Some(exact_v8::run(&parsed));
     }
+    #[cfg(all(
+        feature = "typescript-v8-dependency-free-record-preview",
+        target_os = "linux",
+        target_arch = "aarch64"
+    ))]
+    if let Some(code) = exact_v8::run_ordinary(&parsed) {
+        return Some(code);
+    }
     #[cfg(all(unix, feature = "legacy-typescript-dirty-worktree-preview"))]
     if parsed.flag_bool("legacy-typescript-dirty-preview") {
         return Some(dirty::run(&parsed));

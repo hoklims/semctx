@@ -12,6 +12,7 @@ use semctx_legacy_ts_observe::observation::observe_overlay_shadow;
 #[cfg(feature = "typescript-v8-dependency-free-record-preview")]
 use semctx_legacy_ts_observe::observation::{
     DEPENDENCY_FREE_V8_HEAD, observe_dependency_free_v8_shadow,
+    private_v8_first_record_head_for_config,
 };
 use std::fs::File;
 use std::io::Read;
@@ -99,20 +100,96 @@ pub(super) fn run(args: &ParsedArgs<'_>) -> i32 {
         });
     let result = anchor
         .map_err(Box::<dyn Error>::from)
-        .and_then(|anchor| first_record(&anchor));
+        .and_then(|anchor| first_record(&anchor, None));
     match result {
         Ok(outcome) => outcome.write(),
         Err(error) => refuse(&error.to_string()),
     }
 }
 
-fn first_record(anchor: &FirstIndexWorkspace) -> Result<Outcome, Box<dyn Error>> {
+#[cfg(feature = "typescript-v8-dependency-free-record-preview")]
+pub(super) fn run_ordinary(args: &ParsedArgs<'_>) -> Option<i32> {
+    if args.positionals() != ["index"]
+        || !args.flag_bool("record")
+        || !args.flag_bool("json")
+        || !args.duplicate_flags().is_empty()
+        || !args.flags().iter().all(|(name, value)| match *name {
+            "record" | "json" => *value == FlagValue::Present,
+            "root" => args
+                .flag_string("root")
+                .is_some_and(|path| !path.is_empty() && !path.starts_with('-')),
+            _ => false,
+        })
+    {
+        return None;
+    }
+    let worker_pin = option_env!("SEMCTX_PRIVATE_V8_WORKER_SHA256")?;
+    let worker_length = option_env!("SEMCTX_PRIVATE_V8_WORKER_LENGTH")?
+        .parse::<u64>()
+        .ok()?;
+    if worker_pin.len() != 64
+        || !worker_pin.bytes().all(|byte| byte.is_ascii_hexdigit())
+        || worker_length == 0
+    {
+        return None;
+    }
+    let anchor = args
+        .flag_string("root")
+        .map_or_else(FirstIndexWorkspace::from_current_dir, |root| {
+            FirstIndexWorkspace::from_root(Path::new(root))
+        })
+        .ok()?;
+    let root = anchor.root_path();
+    layout(root, None, false, false).ok()?;
+    let config = File::from(
+        openat(
+            anchor.current_workspace().ok()?,
+            "config.json",
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .ok()?,
+    );
+    if !config.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    config.take(32 * 1024 + 1).read_to_end(&mut bytes).ok()?;
+    if bytes.len() > 32 * 1024 {
+        return None;
+    }
+    let expected_head = private_v8_first_record_head_for_config(&bytes)?;
+    let git = semctx_git_observation::git_object_output(
+        root,
+        &["rev-parse", "--show-prefix", "--verify", "HEAD"],
+        1024,
+    )
+    .ok()?;
+    if !git.status.success()
+        || !git.stderr.is_empty()
+        || git.stdout != format!("\n{expected_head}\n").as_bytes()
+    {
+        return None;
+    }
+    Some(match first_record(&anchor, Some(expected_head)) {
+        Ok(outcome) => outcome.write(),
+        Err(error) => refuse(&error.to_string()),
+    })
+}
+
+fn first_record(
+    anchor: &FirstIndexWorkspace,
+    expected_head: Option<&str>,
+) -> Result<Outcome, Box<dyn Error>> {
     let root = anchor.root_path();
     layout(root, None, false, false)?;
     #[cfg(not(feature = "typescript-v8-dependency-free-record-preview"))]
     let assets = installed_assets(false)?;
     let before = capture_clean_git(root)?;
     let head = observe_clean_status(&before.1).map_err(|error| format!("{error:?}"))?;
+    if expected_head.is_some_and(|expected| expected != head) {
+        return Err("V8 TypeScript fixture HEAD changed before first record".into());
+    }
     #[cfg(feature = "typescript-v8-dependency-free-record-preview")]
     let dependency_free = head == DEPENDENCY_FREE_V8_HEAD;
     #[cfg(feature = "typescript-v8-dependency-free-record-preview")]

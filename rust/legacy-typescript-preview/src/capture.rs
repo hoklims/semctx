@@ -467,6 +467,15 @@ fn observed_build_option(key: &str, value: &Value, output: &str) -> bool {
     }
 }
 
+fn matches_dependency_free_v8_config(bytes: &[u8]) -> bool {
+    format!("{:x}", Sha256::digest(bytes))
+        == "735ece47fb45dc0dacebe175dd241afc53dad702c2532feed5adf0cf998a214d"
+}
+
+fn matches_default_v8_config(bytes: &[u8]) -> bool {
+    bytes == include_bytes!("../../../packages/core/src/config-defaults-v1.json")
+}
+
 fn check_config(config: &str) -> io::Result<()> {
     #[cfg(windows)]
     let supported = format!("{:x}", Sha256::digest(config.as_bytes())) == CONFIG_SHA256;
@@ -1381,15 +1390,13 @@ fn observe_inputs_guarded(
         check_closed_workspace_inputs(&capture.files, &config)?
     } else if version.dependency_free_overlay() {
         require(
-            format!("{:x}", Sha256::digest(config.as_bytes()))
-                == "735ece47fb45dc0dacebe175dd241afc53dad702c2532feed5adf0cf998a214d",
+            matches_dependency_free_v8_config(config.as_bytes()),
             "unexpected dependency-free TypeScript overlay configuration",
         )?;
         false
     } else if version.exact_overlay() || version.windows_v8() {
         require(
-            config.as_bytes()
-                == include_bytes!("../../../packages/core/src/config-defaults-v1.json"),
+            matches_default_v8_config(config.as_bytes()),
             "unexpected exact overlay configuration",
         )?;
         false

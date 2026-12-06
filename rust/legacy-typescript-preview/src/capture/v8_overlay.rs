@@ -25,6 +25,18 @@ const REQUEST_LIMIT: usize = 17 * 1024 * 1024;
 pub(crate) const DEPENDENCY_FREE_HEAD: &str = "bc85638ef017bd7561b2b6332c54492cace2d69e";
 pub(crate) const EMPTY_LEDGER: &str = r#"{"directories":[],"files":{}}"#;
 
+#[cfg(target_os = "linux")]
+pub(crate) fn private_record_head_for_config(bytes: &[u8]) -> Option<&'static str> {
+    let profile = if super::matches_default_v8_config(bytes) {
+        OverlayAdmission::PinnedDependencies
+    } else if super::matches_dependency_free_v8_config(bytes) {
+        OverlayAdmission::DependencyFree
+    } else {
+        return None;
+    };
+    profile.git_coordinates().map(|(head, _)| head)
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum OverlayAdmission {
     #[cfg(any(target_os = "linux", test))]

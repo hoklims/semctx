@@ -743,6 +743,16 @@ mod v8_shadow {
     target_os = "linux",
     target_arch = "aarch64"
 ))]
+#[doc(hidden)]
+pub fn private_v8_first_record_head_for_config(bytes: &[u8]) -> Option<&'static str> {
+    crate::capture::v8_overlay::private_record_head_for_config(bytes)
+}
+
+#[cfg(all(
+    feature = "v8-overlay-shadow-witness",
+    target_os = "linux",
+    target_arch = "aarch64"
+))]
 pub use v8_shadow::{
     DEPENDENCY_FREE_V8_HEAD, OverlayShadowObservation, observe_dependency_free_v8_shadow,
     observe_overlay_shadow,

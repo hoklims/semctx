@@ -2,6 +2,7 @@ from contextlib import closing
 from datetime import datetime
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -24,9 +25,11 @@ tools.mkdir()
 (tools / 'git').symlink_to(git)
 env = {'PATH': str(tools), 'LC_ALL': 'C', 'TZ': 'UTC', 'HOME': str(evidence)}
 
-def invoke(name, expected):
+def invoke(name, expected, *, ordinary=False, explicit_root=False):
+    mode = [] if ordinary else ['--legacy-typescript-v8-record-preview']
+    root = ['--root', str(fixture)] if explicit_root else []
     result = subprocess.run(
-        [bundle / 'semctx', 'index', '--record', '--json', '--legacy-typescript-v8-record-preview'],
+        [bundle / 'semctx', 'index', '--record', '--json', *mode, *root],
         cwd=fixture, env=env, capture_output=True, timeout=90,
     )
     for extension, content in [('stdout', result.stdout), ('stderr', result.stderr),
@@ -49,19 +52,19 @@ def require_pristine():
     assert sorted(path.name for path in workspace.iterdir()) == ['config.json']
     repository_unchanged()
 
-def refuse_unavailable_member(member, label, expected_diagnostic):
+def refuse_unavailable_member(member, label, expected_diagnostic, *, ordinary=False):
     original = member.with_name(member.name + '-retained')
     original_digest = hashlib.sha256(member.read_bytes()).digest()
     member.rename(original)
     try:
-        missing = invoke(f'missing-{label}', 1)
+        missing = invoke(f'missing-{label}', 1, ordinary=ordinary)
         assert not missing.stdout and missing.stderr
         require_pristine()
         try:
             with member.open('xb') as altered:
                 altered.truncate(original.stat().st_size)
             member.chmod(original.stat().st_mode & 0o777)
-            wrong = invoke(f'altered-{label}', 1)
+            wrong = invoke(f'altered-{label}', 1, ordinary=ordinary)
             assert not wrong.stdout and expected_diagnostic in wrong.stderr
             require_pristine()
         finally:
@@ -136,6 +139,25 @@ assert not incumbent.stdout and incumbent.stderr
 repository_unchanged()
 assert sorted(path.name for path in workspace.iterdir()) == ['config.json', 'semctx.db', 'verification-state.json']
 assert database.read_bytes() == database_bytes and v3.read_bytes() == actual_v3
+database.unlink()
+v3.unlink()
+require_pristine()
+feature_off = os.environ.get('SEMCTX_V8_FEATURE_OFF_CLI')
+if feature_off:
+    disabled = subprocess.run(
+        [Path(feature_off).resolve(strict=True), 'index', '--record', '--json'],
+        cwd=fixture, env=env, capture_output=True, timeout=90,
+    )
+    assert disabled.returncode != 0
+    require_pristine()
+refuse_unavailable_member(worker, 'ordinary-worker', b'V8 package member digest mismatch', ordinary=True)
+ordinary = invoke('ordinary-record', expected_exit, ordinary=True, explicit_root=dependency_free)
+assert ordinary.stderr == native.stderr
+assert sorted(path.name for path in workspace.iterdir()) == ['config.json', 'semctx.db', 'verification-state.json']
+repository_unchanged()
+assert comparison(json.loads(ordinary.stdout), sqlite_observation(database), v3.read_bytes()) == comparison(
+    stock, stock_db, (reference / 'stock-v3.json').read_bytes()
+)
 (evidence / 'receipt.json').write_text(json.dumps({
     'fixtureHead': json.loads((reference / 'receipt.json').read_bytes())['fixtureHead'],
     'verdict': stock['verification']['report']['verdict'],
@@ -144,5 +166,7 @@ assert database.read_bytes() == database_bytes and v3.read_bytes() == actual_v3
     'missingWorkerRefusedBeforeWrite': True,
     'alteredWorkerRefusedBeforeWrite': True,
     'existingIndexPreserved': True,
+    'ordinaryRecordMatchesBun': True,
+    'featureOffWitnessExercised': bool(feature_off),
     **({'missingClaimProofRefusedBeforeWrite': True, 'alteredClaimProofRefusedBeforeWrite': True} if dependency_free else {}),
 }) + '\n')
