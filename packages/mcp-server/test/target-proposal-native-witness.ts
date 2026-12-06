@@ -168,12 +168,18 @@ try {
       assert.equal(Bun.which("bun", { PATH: gitOnly }), null);
       env.PATH = gitOnly;
     }
-    await client.connect(new StdioClientTransport({
+    if (windows && candidate !== undefined) env.SEMCTX_WINDOWS_TARGET_TRACE = "1";
+    const transport = new StdioClientTransport({
       command: candidate ?? process.execPath,
       args: candidate === undefined ? [join(import.meta.dir, "../src/index.ts")]
         : basename(candidate) === (windows ? "semctx-mcp.exe" : "semctx-mcp") ? [] : ["--semctx-mcp-native-preview"],
       cwd: root, stderr: "pipe", env,
-    }));
+    });
+    let diagnostics = "";
+    transport.stderr?.on("data", (chunk: Buffer) => {
+      diagnostics = (diagnostics + chunk.toString()).slice(-4096);
+    });
+    await client.connect(transport);
     const response = await client.callTool({ name: "semctx_control_target_propose",
       arguments: { repositoryRoot: malformed ? malformedRoot : root, command: request } },
       { timeout: 15_000 });
@@ -208,7 +214,10 @@ try {
       if (scenario === "collision") assert.ok(before.get(artifactPath));
       console.log(serializeControlReport({ response, descriptor, firstValid, freshness, status, addedGitEntries, unchanged: true, ...(scenario === "collision" ? { artifactBytes: before.get(artifactPath) } : {}) }));
     } else {
-      assert.equal(response.isError, undefined);
+      const code = typeof report.code === "string" && /^[A-Z_]{1,48}$/u.test(report.code) ? report.code : "unavailable";
+      const phases = [...diagnostics.matchAll(/^semctx-windows-target-refusal: ([a-z-]{1,48})\r?$/gmu)]
+        .map((match) => match[1]).join(", ");
+      assert.equal(response.isError, undefined, `Proposal refused (${code}); diagnostic phases: ${phases || "none"}`);
       assert.equal(report.relativePath, artifactPath);
       assert.equal(report.artifact.normativeStatus, "proposed");
       assert.equal(report.certifying, false);

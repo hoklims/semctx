@@ -1,7 +1,7 @@
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
-pub(crate) use windows::{StaleTargetBaseline, TargetSqlObservation};
+pub(crate) use windows::{StaleTargetBaseline, TargetSqlObservation, trace_target_refusal};
 
 #[cfg(unix)]
 use std::os::fd::OwnedFd;

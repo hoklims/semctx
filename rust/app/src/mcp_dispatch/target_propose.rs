@@ -42,6 +42,7 @@ pub(super) fn call(
     };
     #[cfg(windows)]
     if Path::new(requested_root) != root || !crate::readiness::ordinary_path(root) {
+        crate::index_read::target_sql::trace_target_refusal("root-spelling");
         return error_result("UNSUPPORTED", "Operation is unsupported");
     }
     match propose(root, command, cancellation) {
@@ -90,6 +91,8 @@ fn propose(
             return Err(Failure::ConfigInvalid);
         }
         Err(_) => {
+            #[cfg(windows)]
+            crate::index_read::target_sql::trace_target_refusal("observe");
             let status = crate::index_read::mcp_status(root);
             return match status
                 .as_ref()
@@ -127,14 +130,28 @@ fn propose(
         || {
             observation
                 .revalidate(root)
+                .inspect_err(|_| {
+                    #[cfg(windows)]
+                    crate::index_read::target_sql::trace_target_refusal("prepublication-inputs");
+                })
                 .map_err(|error| io::Error::other(error.to_string()))
         },
     )
-    .map_err(|failure| match failure {
-        store::Refusal::Cancelled => Failure::Cancelled,
-        store::Refusal::RevisionExists => Failure::ControlInputsUnsafe,
-        store::Refusal::OutsideProfile => Failure::Unsupported,
-        store::Refusal::Unavailable | store::Refusal::CleanupIncomplete => Failure::Io,
+    .map_err(|failure| {
+        #[cfg(windows)]
+        crate::index_read::target_sql::trace_target_refusal(match failure {
+            store::Refusal::Cancelled => "store-cancelled",
+            store::Refusal::RevisionExists => "store-collision",
+            store::Refusal::OutsideProfile => "store-profile",
+            store::Refusal::Unavailable => "store-unavailable",
+            store::Refusal::CleanupIncomplete => "store-cleanup",
+        });
+        match failure {
+            store::Refusal::Cancelled => Failure::Cancelled,
+            store::Refusal::RevisionExists => Failure::ControlInputsUnsafe,
+            store::Refusal::OutsideProfile => Failure::Unsupported,
+            store::Refusal::Unavailable | store::Refusal::CleanupIncomplete => Failure::Io,
+        }
     })?;
     Ok(result)
 }

@@ -34,12 +34,23 @@ pub(crate) struct TargetSqlObservation {
     recording: Option<RecordedGeneration>,
 }
 
+pub(crate) fn trace_target_refusal(stage: &'static str) {
+    if std::env::var_os("SEMCTX_WINDOWS_TARGET_TRACE").as_deref() == Some(std::ffi::OsStr::new("1"))
+    {
+        eprintln!("semctx-windows-target-refusal: {stage}");
+    }
+}
+
+fn trace<T, E>(stage: &'static str, result: Result<T, E>) -> Result<T, E> {
+    result.inspect_err(|_| trace_target_refusal(stage))
+}
+
 impl TargetSqlObservation {
     pub(crate) fn read(root: &Path) -> Result<Self, Failure> {
-        let anchor = FirstIndexWorkspace::from_root(root)?;
+        let anchor = trace("anchor", FirstIndexWorkspace::from_root(root))?;
         let root = anchor.root_path();
-        require_bounded_inventory(root)?;
-        let model = WorkspaceModel::capture(root)?;
+        trace("inventory", require_bounded_inventory(root))?;
+        let model = trace("model", WorkspaceModel::capture(root))?;
         let baseline = if absent(&root.join(".semctx").join(BASELINE)) {
             None
         } else {
@@ -48,8 +59,12 @@ impl TargetSqlObservation {
                 optional_baseline(root)?.ok_or("held target verification state disappeared")?;
             Some((held, bytes))
         };
-        let database = HeldDatabase::open(root)?;
-        let config = HeldRegular::open(root, WORKSPACE, "config.json").map_err(refused)?;
+        let database = trace("hold-database", HeldDatabase::open(root))?;
+        let config = trace(
+            "hold-config",
+            HeldRegular::open(root, WORKSPACE, "config.json"),
+        )
+        .map_err(refused)?;
         let config_bytes = read_bounded(root, WORKSPACE, "config.json", LIMIT)
             .map_err(refused)?
             .ok_or("missing target configuration")?;
@@ -63,16 +78,21 @@ impl TargetSqlObservation {
         }
         let mut policy = projected.into_json();
         policy["repositoryRoot"] = json!(root.to_str().ok_or("non-UTF-8 repository root")?);
-        let git = semctx_verification_state_native::capture_recordable_git_observation(root)?;
+        let git = trace(
+            "git",
+            semctx_verification_state_native::capture_recordable_git_observation(root),
+        )?;
         if !git.1.is_empty() {
+            trace_target_refusal("dirty-git");
             return Err("expected a clean SQL target".into());
         }
         if let Some((_, bytes)) = &baseline {
             valid_baseline(bytes)?;
             check_baseline(Some(bytes), &git.0).map_err(|_| StaleTargetBaseline)?;
         }
-        let sources = semctx_sql_index::capture(root)?;
+        let sources = trace("capture-sql", semctx_sql_index::capture(root))?;
         if sources["config"] != policy {
+            trace_target_refusal("config-mismatch");
             return Err("observed configuration differs from held input".into());
         }
         let mut sql = Vec::new();
@@ -86,7 +106,8 @@ impl TargetSqlObservation {
             }
             let parts = path.split('/').collect::<Vec<_>>();
             let (name, directories) = parts.split_last().ok_or("missing target SQL path")?;
-            let held = HeldRegular::open(root, directories, name).map_err(refused)?;
+            let held =
+                trace("hold-sql", HeldRegular::open(root, directories, name)).map_err(refused)?;
             let bytes = read_bounded(root, directories, name, LIMIT).map_err(refused)?;
             if bytes.as_deref() != file["content"].as_str().map(str::as_bytes) {
                 return Err("held SQL source differs from inventory".into());
@@ -96,13 +117,19 @@ impl TargetSqlObservation {
         if sql.is_empty() {
             return Err("missing target SQL sources".into());
         }
-        let (snapshot, indexed) = database.read(root, || read_index(root))?;
+        let (snapshot, indexed) = trace("read-index", database.read(root, || read_index(root)))?;
         let version = tool_version().ok_or("missing tool version")?;
-        let prepared =
-            semctx_sql_index::prepare_index(root, &sources, &indexed.captured_at, &version)?;
-        let (seal, _) = assess_checkpointed_index(snapshot, indexed, &prepared, &git.0)?;
+        let prepared = trace(
+            "prepare-index",
+            semctx_sql_index::prepare_index(root, &sources, &indexed.captured_at, &version),
+        )?;
+        let (seal, _) = trace(
+            "assess-index",
+            assess_checkpointed_index(snapshot, indexed, &prepared, &git.0),
+        )?;
         let status = status_report(seal)?;
         if status["verdict"] != "FRESH" {
+            trace_target_refusal("stale-index");
             return Err("expected a bound FRESH SQL generation".into());
         }
         let observation = Self {
@@ -121,7 +148,10 @@ impl TargetSqlObservation {
                 prepared,
             }),
         };
-        observation.revalidate(observation.anchor.root_path())?;
+        trace(
+            "initial-revalidation",
+            observation.revalidate(observation.anchor.root_path()),
+        )?;
         Ok(observation)
     }
 
