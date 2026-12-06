@@ -47,7 +47,7 @@ RUSTY_V8_ARCHIVE="$work/$archive" RUSTY_V8_SRC_BINDING_PATH="$work/$binding" \
 binary="$work/v8-overlay"
 mv "$driver/target/$target/debug/overlay" "$binary"
 cargo clean --manifest-path "$driver/Cargo.toml" --target-dir "$driver/target"
-lipo -verify_arch arm64 "$binary"
+test "$(lipo "$binary" -archs)" = arm64
 codesign --verify --strict "$binary"
 otool -L "$binary" > "$evidence/loader.txt"
 xcrun vtool -show-build "$binary" > "$evidence/minimum-os.txt"
