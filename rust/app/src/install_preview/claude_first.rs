@@ -36,7 +36,8 @@ pub(super) fn run(
     json_output: bool,
 ) -> Option<i32> {
     let home = PathBuf::from(std::env::var_os("HOME")?);
-    let profile = PathBuf::from(std::env::var_os("CLAUDE_CONFIG_DIR")?);
+    let profile =
+        std::env::var_os("CLAUDE_CONFIG_DIR").map_or_else(|| home.join(".claude"), PathBuf::from);
     let temporary = PathBuf::from(std::env::var_os("TMPDIR")?);
     let group = home.parent()?;
     let allowed_root = if cfg!(target_os = "macos") {

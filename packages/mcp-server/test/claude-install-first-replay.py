@@ -16,7 +16,7 @@ MARKETPLACE = Path(".claude-plugin/marketplace.json")
 PLUGIN_ID = "semctx@semctx-stable"
 SOURCE = {"source": "github", "repo": "hoklims/semctx", "ref": "stable"}
 CASES = (
-    "stable", "native", "native-home-profile", "plan", "text", "no-branch", "no-plugin", "wrong-version",
+    "stable", "native", "native-home-profile", "native-home-default", "plan", "text", "no-branch", "no-plugin", "wrong-version",
     "malformed-settings", "project-disabled", "conflict", "missing",
 )
 
@@ -106,7 +106,8 @@ def inspect_effects(options, profile, expected_head, case):
 
 
 def install(options, git, work, engine, case):
-    nested_profile = case == "native-home-profile"
+    default_profile = case == "native-home-default"
+    nested_profile = default_profile or case == "native-home-profile"
     if nested_profile:
         case = "native"
     home = work / "home"
@@ -120,6 +121,8 @@ def install(options, git, work, engine, case):
         "GIT_CONFIG_GLOBAL": str(work / "gitconfig"), "GIT_CONFIG_NOSYSTEM": "1",
         "GIT_ALLOW_PROTOCOL": "file", "GIT_TERMINAL_PROMPT": "0",
     }
+    if default_profile:
+        del env["CLAUDE_CONFIG_DIR"]
     if root is None:
         root = work / "root"
         root.mkdir()
