@@ -131,9 +131,10 @@ actual_v3 = v3.read_bytes()
 (evidence / 'record-sqlite.json').write_text(json.dumps(actual_db) + '\n')
 (evidence / 'record-v3.json').write_bytes(actual_v3)
 stock_db = sqlite_observation(reference / 'stock.db') if dependency_free else json.loads((reference / 'stock-sqlite.json').read_bytes())
-assert comparison(json.loads(native.stdout), actual_db, actual_v3) == comparison(
+stock_observation = comparison(
     stock, stock_db, (reference / 'stock-v3.json').read_bytes()
 )
+assert comparison(json.loads(native.stdout), actual_db, actual_v3) == stock_observation
 incumbent = invoke('existing-index', 1)
 assert not incumbent.stdout and incumbent.stderr
 repository_unchanged()
@@ -155,9 +156,7 @@ ordinary = invoke('ordinary-record', expected_exit, ordinary=True, explicit_root
 assert ordinary.stderr == native.stderr
 assert sorted(path.name for path in workspace.iterdir()) == ['config.json', 'semctx.db', 'verification-state.json']
 repository_unchanged()
-assert comparison(json.loads(ordinary.stdout), sqlite_observation(database), v3.read_bytes()) == comparison(
-    stock, stock_db, (reference / 'stock-v3.json').read_bytes()
-)
+assert comparison(json.loads(ordinary.stdout), sqlite_observation(database), v3.read_bytes()) == stock_observation
 (evidence / 'receipt.json').write_text(json.dumps({
     'fixtureHead': json.loads((reference / 'receipt.json').read_bytes())['fixtureHead'],
     'verdict': stock['verification']['report']['verdict'],

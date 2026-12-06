@@ -133,11 +133,11 @@ try:
     run('extra', argv, json.dumps(request).encode(), b'unexpected Zod diagnostic inventory')
     assert snapshot() == before
     ledger.verify_tree(fixture, inventory)
-    (output / 'receipt.json').write_text(json.dumps({'ledgerSha256': pin, 'workerSha256': worker_sha,
-                                                    'bunReadPaths': len(reads), 'publication': False}))
 finally:
     shutil.rmtree(dependencies)
     database.unlink(missing_ok=True)
     state.unlink(missing_ok=True)
 assert snapshot() == initial
 assert not git('status', '--porcelain=v1', '-z', '--untracked-files=all')
+(output / 'receipt.json').write_text(json.dumps({'ledgerSha256': pin, 'workerSha256': worker_sha,
+                                                'bunReadPaths': len(reads), 'publication': False}))

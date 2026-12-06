@@ -20,7 +20,7 @@ MEMBERS = {
 }
 REQUIRED_OUTCOMES = (
     "missingWorkerRefusedBeforeWrite", "alteredWorkerRefusedBeforeWrite", "existingIndexPreserved",
-    "missingClaimProofRefusedBeforeWrite", "alteredClaimProofRefusedBeforeWrite",
+    "missingClaimProofRefusedBeforeWrite", "alteredClaimProofRefusedBeforeWrite", "ordinaryRecordMatchesBun",
 )
 
 
