@@ -4,9 +4,22 @@ import {
   isLegacySymbolId,
   parseLegacySymbolId,
   parseSymbolId,
+  slugify,
   symbolId,
   symbolScopePath,
 } from "../src/ids";
+
+describe("slugify", () => {
+  it("folds accents and collapses separators without adding boundary dashes", () => {
+    expect(slugify(" ! Crème__Brûlée ß日本語 -- ")).toBe("creme-brulee");
+    expect(slugify(" --- ")).toBe("empty");
+  });
+
+  it("keeps the existing 60-character cut after normalizing separators", () => {
+    const prefix = "a".repeat(59);
+    expect(slugify(`--${prefix}   b --`)).toBe(`${prefix}-`);
+  });
+});
 
 describe("symbolId — line-free, scope-qualified identity (HOK-79)", () => {
   it("carries no source line: a harmless insertion above a declaration cannot change it", () => {

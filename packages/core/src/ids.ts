@@ -13,14 +13,14 @@ export function normalizePath(filePath: string): string {
 
 /** Lowercase kebab slug, ASCII-folded, bounded length. Stable for a given input. */
 export function slugify(text: string): string {
-  const base = text
+  const dashed = text
     .toLowerCase()
     .normalize("NFKD")
     // The control-code lower bound is intentional: retain all ASCII before slug normalization.
     // eslint-disable-next-line no-control-regex
     .replace(/[^\x00-\x7f]/g, "")
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "");
+    .replace(/[^a-z0-9]+/g, "-");
+  const base = dashed.slice(dashed.startsWith("-") ? 1 : 0, dashed.endsWith("-") ? -1 : undefined);
   return base.length > 0 ? base.slice(0, 60) : "empty";
 }
 
