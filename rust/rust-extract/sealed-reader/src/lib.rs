@@ -13,6 +13,7 @@ type Failure = Box<dyn std::error::Error>;
 #[cfg(all(windows, target_arch = "x86_64", feature = "sealed-first-index"))]
 pub use observer::{
     FirstRecordOutcome, supports_windows_ordinary_config, try_windows_first_record,
+    try_windows_repeat_same_head,
 };
 #[cfg(all(unix, feature = "sealed-first-index"))]
 pub use observer::{FirstRecordOutcome, try_index_first_record, try_repeat_same_head};
