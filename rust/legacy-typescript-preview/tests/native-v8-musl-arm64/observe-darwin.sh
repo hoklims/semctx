@@ -112,7 +112,8 @@ archive="librusty_v8_release_$target.a.gz"
 binding="src_binding_release_$target.rs"
 release=https://github.com/denoland/rusty_v8/releases/download/v158.0.0
 icu_commit=2a51536dfb3b448bdf3dae70c782ea2879c90904
-download=(curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 120)
+download=(curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https'
+  --connect-timeout 15 --max-time 120 --retry 2 --retry-max-time 120)
 "${download[@]}" --max-filesize "$archive_bytes" --output "$work/$archive" "$release/$archive"
 "${download[@]}" --max-filesize 40250 --output "$work/$binding" "$release/$binding"
 "${download[@]}" --max-filesize 15000000 --output "$work/icu.b64" \
