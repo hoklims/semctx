@@ -205,7 +205,7 @@ pub fn evaluate(args: &[OsString]) -> Option<Preflight> {
     })
 }
 
-fn ordinary_ref(reference: &str) -> bool {
+pub(crate) fn ordinary_ref(reference: &str) -> bool {
     !reference.is_empty()
         && reference.len() <= 1024
         && reference

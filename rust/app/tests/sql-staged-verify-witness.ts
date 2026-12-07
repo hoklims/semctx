@@ -81,8 +81,31 @@ exec ${gitExecutable} "$@"
   invokeGit("add", "-f", "--", ".gitignore", "schema.sql");
   invokeGit("-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", "-c", "user.name=Fixture",
     "-c", "user.email=fixture@example.test", "commit", "-qm", "fixture");
+  const unindexed = snapshot();
+  const missingHead = ["verify", "diff", "--head", "missing", "--json"];
+  const referenceMissing = run([...original, ...missingHead]);
+  assert.equal(referenceMissing.exit, 1);
+  assert.match(referenceMissing.stderr, /REPO_NOT_INDEXED/u);
+  const nativeMissing = run([native, ...missingHead]);
+  assert.notEqual(nativeMissing.exit, 0);
+  assert.doesNotMatch(nativeMissing.stderr, /GIT_ERROR/u);
+  assert.deepEqual(snapshot(), unindexed);
   const indexed = run([...original, "index", "--record", "--json"]);
   assert.equal(indexed.exit, 0, indexed.stderr);
+  const compareHead = (name: string, format: string, exit: number) => {
+    const args = ["verify", "diff", "--head", name, "--format", format];
+    const before = snapshot();
+    const expected = run([...original, ...args]);
+    assert.equal(expected.exit, exit, expected.stderr);
+    assert.deepEqual(snapshot(), before);
+    assert.deepEqual(run([native, ...args]), expected);
+    assert.deepEqual(snapshot(), before);
+  };
+  compareHead("refs/heads/main", "json", 0);
+  compareHead("missing", "json", 1);
+  const head = run([git, "rev-parse", "HEAD"]);
+  assert.equal(head.exit, 0, head.stderr);
+  compareHead(head.stdout.trim(), "github", 0);
   compare([], 0);
   compare(["--record"], 1);
 

@@ -547,13 +547,28 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
             args.flag_string("output").map(Path::new),
         );
     }
-    if args
-        .flags()
-        .iter()
-        .any(|(name, _)| matches!(*name, "base" | "head"))
-    {
+    if args.flags().iter().any(|(name, _)| *name == "base") {
         return None;
     }
+    let head = if args.flags().iter().any(|(name, _)| *name == "head") {
+        if has_output || args.flags().iter().any(|(name, _)| *name == "record") {
+            return None;
+        }
+        let reference = args.flag_string("head")?;
+        if !crate::verify_preflight::ordinary_ref(reference) {
+            return None;
+        }
+        range::require_local_history(root)?;
+        let resolution = range::resolve(root, reference, "head")?;
+        if let Ok(object) = &resolution
+            && range::resolve(root, "HEAD", "head")?.ok()?.as_str() != object
+        {
+            return None;
+        }
+        Some((reference, resolution))
+    } else {
+        None
+    };
     #[cfg(all(unix, feature = "native-only"))]
     let output_destination = match args.flag_string("output") {
         Some(destination) => Some(output::Destination::observe(root, Path::new(destination))?),
@@ -618,6 +633,24 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
         });
     }
     let before = before?;
+    let head = if let Some((reference, resolution)) = head {
+        if !before.git.1.is_empty() || !matches!(before.binding, Binding::Current(_)) {
+            return None;
+        }
+        match resolution {
+            Ok(object) if before.git.0["headCommit"] == object => Some((reference, object)),
+            Ok(_) => return None,
+            Err(_) => {
+                let refusal = range::resolve(root, reference, "head")?.err()?;
+                if before != observe()? {
+                    return None;
+                }
+                return Some(refusal.outcome());
+            }
+        }
+    } else {
+        None
+    };
     #[cfg(all(unix, feature = "native-only"))]
     if has_output && !output::ordinary_clean_sql(&before) {
         return None;
@@ -625,6 +658,9 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
     let verification =
         index_record::verify_worktree(root, &before.git, &before.capture, &before.rows).ok()?;
     let mut report = verification.report;
+    if let Some((reference, _)) = &head {
+        report["head"] = json!(reference);
+    }
     if let Some(unknown) = before.binding.unknown() {
         let unknowns = report["unknowns"].as_array_mut()?;
         let unknown = json!(unknown);
@@ -653,6 +689,12 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
         Format::Text => render_text(&report, verification.impacted_nodes, color)?,
     };
     let verdict = report["verdict"].as_str()?;
+    if let Some((reference, object)) = &head {
+        range::require_local_history(root)?;
+        if range::resolve(root, reference, "head")?.ok()?.as_str() != object {
+            return None;
+        }
+    }
     let after = observe()?;
     if before != after
         || baseline
