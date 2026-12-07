@@ -815,6 +815,17 @@ mod v8_shadow {
         );
     }
 
+    fn flat_test_source(path: &str) -> bool {
+        path.strip_prefix("test/")
+            .and_then(|path| path.strip_suffix(".ts"))
+            .is_some_and(|stem| {
+                !stem.is_empty()
+                    && stem
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+            })
+    }
+
     fn validate_closed_discovery(
         dto: &Value,
         root: &Path,
@@ -846,16 +857,7 @@ mod v8_shadow {
                 )
             }) || exclude.iter().any(|pattern| path.contains(*pattern));
             let (language, role) = if path.ends_with(".ts") {
-                let role = if scope.export_free_tests()
-                    && path
-                        .strip_prefix("test/")
-                        .and_then(|path| path.strip_suffix(".ts"))
-                        .is_some_and(|stem| {
-                            !stem.is_empty()
-                                && stem
-                                    .bytes()
-                                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
-                        }) {
+                let role = if scope.export_free_tests() && flat_test_source(path) {
                     "test"
                 } else {
                     "source"
@@ -1277,6 +1279,13 @@ mod v8_shadow {
             Ok(Self(v8_overlay::capture_flat_test_workspace(
                 root, at, sdk,
             )?))
+        }
+
+        pub fn has_paired_test_project(&self) -> bool {
+            let paths = self.0.retained_source_digests();
+            paths.contains_key("tsconfig.json")
+                && paths.contains_key("test/tsconfig.json")
+                && paths.keys().any(|path| flat_test_source(path))
         }
 
         pub fn require_source(&self, path: &str, hash: [u8; 32]) -> Result<(), Box<dyn Error>> {

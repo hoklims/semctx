@@ -486,6 +486,13 @@ fn v8_ordinary_candidate(
         }
         #[cfg(all(
             target_arch = "aarch64",
+            feature = "typescript-v8-darwin-flat-test-ordinary-record-preview"
+        ))]
+        if let Some(result) = exact_v8::run_flat_test_ordinary(anchor) {
+            return Some(result);
+        }
+        #[cfg(all(
+            target_arch = "aarch64",
             feature = "typescript-v8-darwin-flat-record-preview"
         ))]
         return exact_v8::run_flat_ordinary(anchor);

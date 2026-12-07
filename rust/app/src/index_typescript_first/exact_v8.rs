@@ -277,6 +277,39 @@ pub(super) fn run_flat_test_coverage(args: &ParsedArgs<'_>) -> i32 {
 #[cfg(all(
     target_os = "macos",
     target_arch = "aarch64",
+    feature = "typescript-v8-darwin-flat-test-ordinary-record-preview"
+))]
+pub(super) fn run_flat_test_ordinary(anchor: &FirstIndexWorkspace) -> Option<i32> {
+    use semctx_legacy_ts_observe::observation::FlatDarwinCandidate;
+
+    if let Err(error) = anchor.current_workspace() {
+        return Some(refuse(&error.to_string()));
+    }
+    let root = anchor.root_path();
+    layout(root, None, false, false).ok()?;
+    let before = capture_clean_git(root).ok()?;
+    let head = observe_clean_status(&before.1).ok()?;
+    let at = time::OffsetDateTime::now_utc().format(TIMESTAMP).ok()?;
+    let candidate = FlatDarwinCandidate::capture_for_test_coverage(root, &at);
+    if let Err(error) = anchor.current_workspace() {
+        return Some(refuse(&error.to_string()));
+    }
+    let candidate = candidate.ok()?;
+    if !candidate.has_paired_test_project() {
+        return None;
+    }
+    let result = prove_flat_test_candidate(root, &at, candidate, None).and_then(|retained| {
+        finish_flat_record(anchor, &before, head, &at, retained, None, || Ok(()))
+    });
+    Some(match result {
+        Ok(outcome) => outcome.write(),
+        Err(error) => refuse(&error.to_string()),
+    })
+}
+
+#[cfg(all(
+    target_os = "macos",
+    target_arch = "aarch64",
     feature = "typescript-v8-darwin-flat-record-preview"
 ))]
 pub(super) fn run_flat_workspace(args: &ParsedArgs<'_>) -> i32 {
@@ -514,6 +547,31 @@ fn first_flat_record(
             prove_flat_test_observation(root, &at, selected_source)?
         }
     };
+    finish_flat_record(
+        anchor,
+        &before,
+        head,
+        &at,
+        retained,
+        selected_source,
+        revalidate_candidate,
+    )
+}
+
+#[cfg(all(
+    target_os = "macos",
+    target_arch = "aarch64",
+    feature = "typescript-v8-darwin-flat-record-preview"
+))]
+fn finish_flat_record(
+    anchor: &FirstIndexWorkspace,
+    before: &(serde_json::Value, Vec<u8>),
+    head: &str,
+    at: &str,
+    retained: semctx_legacy_ts_observe::observation::ProvedFlatWorkspace,
+    selected_source: Option<(&str, [u8; 32])>,
+    revalidate_candidate: impl Fn() -> Result<(), Box<dyn Error>>,
+) -> Result<Outcome, Box<dyn Error>> {
     if let Some((path, _)) = selected_source
         && !retained.observation()["discovery"]["files"]
             .as_array()
@@ -531,8 +589,8 @@ fn first_flat_record(
     revalidate_candidate()?;
     publish_record(
         anchor,
-        &before,
-        &at,
+        before,
+        at,
         PublicationObservation::from(retained.observation()),
         retained.request_digest(),
         OverlayRecordInputs {
@@ -616,6 +674,20 @@ pub(crate) fn prove_flat_test_observation(
         semctx_legacy_ts_observe::observation::FlatDarwinCandidate::capture_for_test_coverage(
             root, at,
         )?;
+    prove_flat_test_candidate(root, at, candidate, selected_source)
+}
+
+#[cfg(all(
+    feature = "typescript-v8-darwin-flat-test-record-preview",
+    target_os = "macos",
+    target_arch = "aarch64"
+))]
+fn prove_flat_test_candidate(
+    root: &Path,
+    at: &str,
+    candidate: semctx_legacy_ts_observe::observation::FlatDarwinCandidate,
+    selected_source: Option<(&str, [u8; 32])>,
+) -> Result<semctx_legacy_ts_observe::observation::ProvedFlatWorkspace, Box<dyn Error>> {
     if let Some((path, hash)) = selected_source {
         candidate.require_source(path, hash)?;
     }
