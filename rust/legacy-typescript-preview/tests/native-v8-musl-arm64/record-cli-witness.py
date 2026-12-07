@@ -26,6 +26,7 @@ profiles.add_argument("--installed-zod", action="store_true")
 profiles.add_argument("--flat-dependency", action="store_true")
 parser.add_argument("--flat-ordinary", action="store_true")
 parser.add_argument("--flat-test-coverage", action="store_true")
+parser.add_argument("--flat-test-inherited", action="store_true")
 parser.add_argument("--linux-x64-flat-verdict", choices=("claimless", "direct-types"))
 parser.add_argument("--claimful-refusal", action="store_true")
 parser.add_argument("--darwin-suspended", action="store_true")
@@ -42,6 +43,7 @@ installed_zod = args.installed_zod
 flat_dependency = args.flat_dependency
 assert not args.flat_ordinary or flat_dependency
 assert not args.flat_test_coverage or (flat_dependency and args.darwin_suspended and not args.flat_ordinary)
+assert not args.flat_test_inherited or args.flat_test_coverage
 linux_flat = args.linux_x64_flat_verdict is not None
 assert not linux_flat or (flat_dependency and not args.flat_ordinary and not args.darwin_suspended
                           and sys.platform == 'linux' and platform.machine() == 'x86_64')
@@ -316,7 +318,8 @@ if installed_zod:
     refuse_unavailable_member(bundle / 'libexec/v8-inputs/installed-zod-claim-proof.js',
                               'installed-zod-claim-proof', b'worker status 256')
 if installed_zod or flat_dependency:
-    relative_dependency = ('node_modules/expect-type/LICENSE' if args.flat_test_coverage else
+    relative_dependency = ('node_modules/@sindresorhus/tsconfig/tsconfig.json' if args.flat_test_inherited else
+                           'node_modules/expect-type/LICENSE' if args.flat_test_coverage else
                            'node_modules/zod/LICENSE' if installed_zod else 'node_modules/typescript/LICENSE.txt')
     dependency = fixture / relative_dependency
     backup = evidence / 'held-license'
@@ -416,6 +419,7 @@ if not closed_profile and not installed_zod and not flat_dependency:
            'lateDependencyDriftPreservedSQLiteWithoutV3': True,
        } if flat_dependency else {'ordinaryRecordMatchesBun': True}),
     'featureOffWitnessExercised': bool(feature_off),
+    **({'inheritedTypeScriptPackageConfigurationRecordMatchesBun': True} if args.flat_test_inherited else {}),
     **({'linuxX64FlatClaimVerdict': args.linux_x64_flat_verdict} if linux_flat else {}),
     **({'darwinSuspendedPackageExercised': True} if args.darwin_suspended and not args.quickjs_precedence else {}),
     **({'installedNpmAliasExercised': True} if args.installed_cli_alias else {}),
