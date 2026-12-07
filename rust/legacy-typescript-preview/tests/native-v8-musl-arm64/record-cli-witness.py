@@ -322,8 +322,9 @@ stock_observation = comparison(
 )
 assert comparison(json.loads(native.stdout), actual_db, actual_v3) == stock_observation
 if not args.quickjs_precedence:
-    incumbent = invoke('existing-index', 2 if closed_auto else 1)
-    if closed_auto:
+    unsupported_incumbent = closed_auto or args.flat_test_ordinary
+    incumbent = invoke('existing-index', 2 if unsupported_incumbent else 1)
+    if unsupported_incumbent:
         assert incumbent.stderr == b'semctx: command or repository outside native preview scope\n'
     assert not incumbent.stdout and incumbent.stderr
     repository_unchanged()
