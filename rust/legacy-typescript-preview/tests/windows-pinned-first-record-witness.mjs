@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 import { copyFileSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
+import { productReceiptSchema, windowsV8ProductReceiptSchema } from "../../../scripts/native-product-preview.ts";
 
 const [binary, checkout, mode, featureOffPath, manifestSha256, ...extra] = process.argv.slice(2);
 const product = mode === "--ordinary-product";
@@ -31,7 +32,13 @@ if (ordinary) {
     assert.equal(installed.name, "semctx-native-preview-win32-x64");
     assert.equal(basename(dirname(native)), installed.name);
     assert.equal(basename(native), "semctx.exe");
-    assert.equal(installed.semctxProductPreview?.target, "x86_64-pc-windows-msvc");
+    const standard = Object.hasOwn(installed, "semctxProductPreview");
+    const retainedV8 = Object.hasOwn(installed, "semctxWindowsV8ProductPreview");
+    assert.notEqual(standard, retainedV8);
+    const receipt = retainedV8
+      ? windowsV8ProductReceiptSchema.parse(installed.semctxWindowsV8ProductPreview)
+      : productReceiptSchema.parse(installed.semctxProductPreview);
+    assert.equal(receipt.target, "x86_64-pc-windows-msvc");
   } else {
     assert.equal(installed.name, "semctx-private-legacy-typescript-record");
   }
