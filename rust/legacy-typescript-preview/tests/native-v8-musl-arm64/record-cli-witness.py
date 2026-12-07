@@ -35,6 +35,7 @@ parser.add_argument("--linux-x64-flat-verdict", choices=("claimless", "direct-ty
 parser.add_argument("--claimful-refusal", action="store_true")
 parser.add_argument("--darwin-suspended", action="store_true")
 parser.add_argument("--installed-cli-alias", type=Path)
+parser.add_argument("--installed-mcp-alias", type=Path)
 launcher = parser.add_mutually_exclusive_group()
 launcher.add_argument("--embedded-node", type=Path)
 launcher.add_argument("--selector-node", type=Path)
@@ -57,6 +58,7 @@ assert not args.flat_test_ts_extras or (args.flat_test_coverage and not args.fla
 assert not args.recorded_reader_phase_test or (args.flat_test_ts_extras and args.darwin_suspended)
 linux_flat = args.linux_x64_flat_verdict is not None
 assert not args.recorded_linux_flat_reader or (linux_flat and args.flat_test_ts_extras)
+assert not args.installed_mcp_alias or (args.recorded_linux_flat_reader and args.installed_cli_alias)
 assert not linux_flat or (flat_dependency and not args.flat_ordinary and not args.darwin_suspended
                           and sys.platform == 'linux' and platform.machine() == 'x86_64')
 assert not args.flat_test_coverage or (
@@ -411,10 +413,17 @@ if recorded_read:
             repository_unchanged()
             results.append(observed.stdout)
         assert results[0] == results[1], f'recorded {command} differs from Bun'
-    if args.flat_test_ordinary:
+    if args.flat_test_ordinary or args.installed_mcp_alias:
         checkout = stock_entry.parents[3]
-        alias = evidence / 'semctx-mcp'
-        alias.symlink_to(bundle / 'semctx')
+        alias = args.installed_mcp_alias
+        if alias is None:
+            alias = evidence / 'semctx-mcp'
+            alias.symlink_to(bundle / 'semctx')
+        else:
+            assert alias.is_absolute() and alias.name == 'semctx-mcp'
+            assert alias.parent == args.installed_cli_alias.parent
+            assert alias.is_symlink() and alias.resolve(strict=True) == bundle / 'semctx-mcp'
+            assert alias.read_bytes() == cli.read_bytes()
         mcp = subprocess.run(
             [bun, '--no-install', checkout / 'packages/mcp-server/test/typescript-status-witness.ts',
              fixture, alias, checkout / 'packages/mcp-server/src/index.ts', tools, evidence],

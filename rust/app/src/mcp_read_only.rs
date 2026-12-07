@@ -136,10 +136,17 @@ pub(crate) fn preview_worker(operation: &OsStr, root: &Path, request: &OsStr) ->
                     let observed = crate::index_rust_first::observe_ordinary_recorded_reads(root)?;
                     crate::index_read::status_report(observed.seal).ok()
                 });
-                #[cfg(all(
-                    target_os = "macos",
-                    target_arch = "aarch64",
-                    feature = "typescript-v8-darwin-flat-test-record-preview"
+                #[cfg(any(
+                    all(
+                        target_os = "macos",
+                        target_arch = "aarch64",
+                        feature = "typescript-v8-darwin-flat-test-record-preview"
+                    ),
+                    all(
+                        target_os = "linux",
+                        target_arch = "x86_64",
+                        feature = "typescript-v8-linux-x64-flat-test-read-preview"
+                    )
                 ))]
                 let status = status.or_else(|| {
                     if operation != "preview_control_status_typescript" {
@@ -178,10 +185,17 @@ pub(crate) fn preview_worker(operation: &OsStr, root: &Path, request: &OsStr) ->
                     let status = crate::index_read::status_report(observed.seal).ok()?;
                     crate::index_read::ordinary_rust_index_health(&status, &observed.plane).ok()
                 });
-                #[cfg(all(
-                    target_os = "macos",
-                    target_arch = "aarch64",
-                    feature = "typescript-v8-darwin-flat-test-record-preview"
+                #[cfg(any(
+                    all(
+                        target_os = "macos",
+                        target_arch = "aarch64",
+                        feature = "typescript-v8-darwin-flat-test-record-preview"
+                    ),
+                    all(
+                        target_os = "linux",
+                        target_arch = "x86_64",
+                        feature = "typescript-v8-linux-x64-flat-test-read-preview"
+                    )
                 ))]
                 let health = health.or_else(|| {
                     if operation != "preview_index_health_typescript" {

@@ -2713,6 +2713,7 @@ jobs:
       - name: Qualify the private x64 full product on glibc 2.17
         run: |
           set -euo pipefail
+          test "$RUNNER_OS/$RUNNER_ARCH:$(uname -m)" = 'Linux/X64:x86_64'
           proof="$(mktemp -d "$RUNNER_TEMP/semctx-gnu217-product.XXXXXX")"
           mkdir "$proof/consumer" "$proof/summary"
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
@@ -2831,8 +2832,10 @@ jobs:
               ln -s /run/bun "$scratch/reference-bin/bun"
               PATH="$scratch/reference-bin:$PATH" "$python" -B "$witness" "$bundle" "$V8_FIXTURE_PARENT/ts-extras" \
                 /proof/x64-v8/reference/ts-extras /proof/ts-extras-replay --flat-dependency --flat-test-coverage \
-                --flat-test-ts-extras --linux-x64-flat-verdict direct-types --recorded-linux-flat-reader --installed-cli-alias "$installed/semctx"
+                --flat-test-ts-extras --linux-x64-flat-verdict direct-types --recorded-linux-flat-reader --installed-cli-alias "$installed/semctx" \
+                --installed-mcp-alias "$installed/semctx-mcp"
               cp /proof/ts-extras-replay/receipt.json /proof/summary/v8-ts-extras.json
+              cp /proof/ts-extras-replay/recorded-mcp-{status,cleanup}.jsonl /proof/summary/
             fi
             diff -r --no-dereference /proof/handoff/package/libexec "$bundle/libexec"
             cp /proof/x64-v8/receipt.json /proof/summary/v8-prebuild.json

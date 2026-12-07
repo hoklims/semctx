@@ -1151,10 +1151,17 @@ fn call(
     if provided_diff.is_some() && cfg!(not(unix)) {
         return error_result("UNSUPPORTED", "Operation is unsupported");
     }
-    let typescript_flat_preflight = cfg!(all(
-        target_os = "macos",
-        target_arch = "aarch64",
-        feature = "typescript-v8-darwin-flat-test-record-preview"
+    let typescript_flat_preflight = cfg!(any(
+        all(
+            target_os = "macos",
+            target_arch = "aarch64",
+            feature = "typescript-v8-darwin-flat-test-record-preview"
+        ),
+        all(
+            target_os = "linux",
+            target_arch = "x86_64",
+            feature = "typescript-v8-linux-x64-flat-test-read-preview"
+        )
     ));
     let (operation, request) = if tool == Tool::IndexHealth {
         let request: serde_json::Map<String, Value> = ["section", "cursor", "limit"]
