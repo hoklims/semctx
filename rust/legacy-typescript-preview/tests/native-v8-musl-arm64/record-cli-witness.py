@@ -481,7 +481,7 @@ if recorded_read:
             (f'verify-{name}', ['verify', 'diff', '--format', name], 0)
             for name in ('json', 'text', 'github')
         )
-    for command, read_args, expected_exit in read_cases:
+    for command, read_args, expected_read_exit in read_cases:
         results = []
         for implementation, executable in [('stock', [bun, '--no-install', stock_entry]), ('native', candidate)]:
             observed = subprocess.run(
@@ -491,7 +491,7 @@ if recorded_read:
             for extension, content in [('stdout', observed.stdout), ('stderr', observed.stderr),
                                        ('exit', f'{observed.returncode}\n'.encode())]:
                 (evidence / f'recorded-{command}-{implementation}.{extension}').write_bytes(content)
-            assert observed.returncode == expected_exit and not observed.stderr, (command, implementation, observed)
+            assert observed.returncode == expected_read_exit and not observed.stderr, (command, implementation, observed)
             if command in ('status', 'index-health'):
                 report = json.loads(observed.stdout)
                 freshness = report if command == 'status' else report['freshness']
