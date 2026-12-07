@@ -38,10 +38,17 @@ type Failure = Box<dyn std::error::Error>;
 #[cfg(all(unix, feature = "typescript-python-ordinary-first-record-preview"))]
 mod mixed_python;
 
-#[cfg(all(
-    feature = "typescript-v8-darwin-flat-test-record-preview",
-    target_os = "macos",
-    target_arch = "aarch64"
+#[cfg(any(
+    all(
+        feature = "typescript-v8-darwin-flat-test-record-preview",
+        target_os = "macos",
+        target_arch = "aarch64"
+    ),
+    all(
+        feature = "typescript-v8-linux-x64-flat-test-read-preview",
+        target_os = "linux",
+        target_arch = "x86_64"
+    )
 ))]
 pub(crate) mod flat_test;
 
@@ -98,7 +105,18 @@ pub(crate) fn run(args: &[OsString]) -> Option<(String, Option<String>, i32)> {
     if parsed.flag_bool("legacy-typescript-prior-preview") {
         return windows_prior_status(&parsed);
     }
-    let profile = ReadProfile::from_args(&parsed)?;
+    let linux_flat_json_read = cfg!(all(
+        feature = "typescript-v8-linux-x64-flat-test-read-preview",
+        target_os = "linux",
+        target_arch = "x86_64"
+    )) && parsed.flag_bool("json")
+        && parsed.flags().iter().all(|(name, value)| match *name {
+            "json" => *value == semctx_cli_args::FlagValue::Present,
+            "root" => true,
+            _ => false,
+        });
+    let profile =
+        ReadProfile::from_args(&parsed).or(linux_flat_json_read.then_some(ReadProfile::Ordinary))?;
     let health_requested = *command == "index-health";
     if !parsed.duplicate_flags().is_empty()
         || parsed.flags().iter().any(|(name, _)| match *name {
@@ -166,8 +184,9 @@ pub(crate) fn run(args: &[OsString]) -> Option<(String, Option<String>, i32)> {
     #[cfg(windows)]
     let root = anchor.path().to_path_buf();
     #[cfg(not(windows))]
-    let legacy_candidate =
-        profile == ReadProfile::Explicit || ordinary_index_candidate_for_host(&root);
+    let legacy_candidate = profile == ReadProfile::Explicit
+        || (cfg!(feature = "legacy-typescript-ordinary-record-preview")
+            && ordinary_index_candidate_for_host(&root));
     #[cfg(all(not(windows), feature = "native-only"))]
     let assessment = legacy_candidate.then(|| {
         if missing_baseline(&root) {
@@ -201,6 +220,19 @@ pub(crate) fn run(args: &[OsString]) -> Option<(String, Option<String>, i32)> {
     ))]
     let assessed = assessed.or_else(|| {
         if profile != ReadProfile::Ordinary {
+            return None;
+        }
+        flat_test::assess(&root)
+            .ok()
+            .map(|(status, disk, _)| (status, Some(disk)))
+    });
+    #[cfg(all(
+        feature = "typescript-v8-linux-x64-flat-test-read-preview",
+        target_os = "linux",
+        target_arch = "x86_64"
+    ))]
+    let assessed = assessed.or_else(|| {
+        if !linux_flat_json_read {
             return None;
         }
         flat_test::assess(&root)

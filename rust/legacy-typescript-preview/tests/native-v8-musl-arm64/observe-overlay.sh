@@ -44,6 +44,10 @@ x64_flat_test_record="${SEMCTX_MUSL_TS_X64_FLAT_TEST_RECORD:-0}"
 if [[ "$x64_flat_test_record" == 1 ]]; then
   [[ "$x64_test_coverage" == 1 && -z "${SEMCTX_GNU217_X64_V8_PREBUILD:-}" ]]
 fi
+x64_flat_test_read="${SEMCTX_MUSL_TS_X64_FLAT_TEST_READ:-0}"
+if [[ "$x64_flat_test_read" == 1 ]]; then
+  [[ "$x64_flat_test_record" == 1 ]]
+fi
 overlay_evidence="$evidence/overlay"
 mkdir -- "$overlay_evidence"
 
@@ -296,6 +300,9 @@ if [[ "$platform" == linux/amd64 ]]; then
     product_prebuild="${SEMCTX_GNU217_X64_V8_PREBUILD:-}"
     if [[ "$x64_flat_test_record" == 1 ]]; then
       app_features=typescript-v8-linux-x64-flat-test-record-preview
+      if [[ "$x64_flat_test_read" == 1 ]]; then
+        app_features=typescript-v8-linux-x64-flat-test-read-preview
+      fi
     elif [[ "$x64_flat_record" == 1 && -z "$product_prebuild" ]]; then
       app_features=typescript-v8-linux-x64-flat-record-preview
     fi
@@ -338,8 +345,12 @@ if [[ "$platform" == linux/amd64 ]]; then
       sha256sum "$test_bundle/semctx" "$test_bundle/libexec/v8-overlay" "$test_bundle/libexec/v8-inputs/"* > "$test_evidence/members.sha256"
       python3 -B "$source_dir/dependency-free-overlay.py" "$checkout" "$frozen" "$binary" "$host_target_dir" \
         "$fixture" "$test_reference" unused "$binary_sha" ts-extras-installed-stock
+      test_flags=(--flat-dependency --flat-test-coverage --flat-test-ts-extras --linux-x64-flat-verdict direct-types)
+      if [[ "$x64_flat_test_read" == 1 ]]; then
+        test_flags+=(--recorded-linux-flat-reader)
+      fi
       python3 -B "$source_dir/record-cli-witness.py" "$test_bundle" "$fixture" "$test_reference" "$test_evidence" \
-        --flat-dependency --flat-test-coverage --flat-test-ts-extras --linux-x64-flat-verdict direct-types
+        "${test_flags[@]}"
       sha256sum --check "$test_evidence/members.sha256"
     fi
     cargo +1.95.0 clean --manifest-path "$producer/Cargo.toml" --target-dir "$host_target_dir"

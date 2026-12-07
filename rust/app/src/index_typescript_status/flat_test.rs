@@ -4,9 +4,9 @@ use semctx_index_publication::EmptySemanticRead;
 use semctx_index_write::FirstIndexWorkspace;
 use semctx_legacy_ts_observe::observation::ProvedFlatWorkspace;
 use semctx_sql_index::PreparedIndex;
-use semctx_verification_state_native::{
-    PriorBaseline, capture_baseline, replace_baseline_if, verification_state_bytes,
-};
+#[cfg(target_os = "macos")]
+use semctx_verification_state_native::replace_baseline_if;
+use semctx_verification_state_native::{PriorBaseline, capture_baseline, verification_state_bytes};
 use serde_json::{Value, json};
 
 use super::{
@@ -15,34 +15,45 @@ use super::{
 };
 use crate::index_typescript_first::exact_v8::{RecordedFlatDatabase, prove_flat_test_observation};
 
+#[cfg(target_os = "macos")]
 #[derive(Clone, Copy)]
 pub(crate) enum FlatVerification {
     Read,
     Renew,
 }
 
+#[cfg(target_os = "macos")]
 #[derive(Debug)]
 pub(crate) struct FlatBaselineReplacement(std::io::Error);
 
+#[cfg(target_os = "macos")]
 impl std::fmt::Display for FlatBaselineReplacement {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         self.0.fmt(formatter)
     }
 }
 
+#[cfg(target_os = "macos")]
 impl std::error::Error for FlatBaselineReplacement {}
 
 pub(super) fn assess(
     root: &Path,
 ) -> Result<(Value, DiskCapture, semctx_verify_diff::LegacyVerification), Failure> {
-    assess_with_readback_hook(
-        root,
-        FlatVerification::Read,
-        |status, disk, verification| Ok((status, disk, verification)),
-        || Ok(()),
-    )
+    assess_read_with_hook(root, || Ok(()))
 }
 
+fn assess_read_with_hook(
+    root: &Path,
+    after_readback: impl FnOnce() -> std::io::Result<()>,
+) -> Result<(Value, DiskCapture, semctx_verify_diff::LegacyVerification), Failure> {
+    let anchor = FirstIndexWorkspace::from_root(root)?;
+    with_authenticated(&anchor, |checkpoint, status, disk, verification| {
+        checkpoint.require_current(after_readback)?;
+        Ok((status, disk, verification))
+    })
+}
+
+#[cfg(target_os = "macos")]
 pub(crate) fn verify<T>(
     root: &Path,
     operation: FlatVerification,
@@ -56,6 +67,7 @@ pub(crate) fn verify<T>(
     )
 }
 
+#[cfg(target_os = "macos")]
 fn assess_with_readback_hook<T>(
     root: &Path,
     operation: FlatVerification,
@@ -91,9 +103,15 @@ fn assess_with_readback_hook<T>(
     })
 }
 
-#[cfg(feature = "typescript-v8-darwin-flat-test-repeat-preview")]
+#[cfg(all(
+    target_os = "macos",
+    feature = "typescript-v8-darwin-flat-test-repeat-preview"
+))]
 mod repeat;
-#[cfg(feature = "typescript-v8-darwin-flat-test-repeat-preview")]
+#[cfg(all(
+    target_os = "macos",
+    feature = "typescript-v8-darwin-flat-test-repeat-preview"
+))]
 pub(crate) use repeat::record;
 
 struct AuthenticatedCheckpoint<'a> {
@@ -104,6 +122,7 @@ struct AuthenticatedCheckpoint<'a> {
     git: (Value, Vec<u8>, Vec<u8>),
     retained: ProvedFlatWorkspace,
     prepared: PreparedIndex,
+    #[cfg(target_os = "macos")]
     recording: Value,
 }
 
@@ -163,7 +182,10 @@ fn with_authenticated<T>(
     let head = before.0["headCommit"]
         .as_str()
         .ok_or("missing TypeScript HEAD")?;
+    #[cfg(target_os = "macos")]
     let retained = prove_flat_test_observation(root, &at, None)?;
+    #[cfg(target_os = "linux")]
+    let retained = prove_flat_test_observation(root, &at)?;
     expect(
         retained.head() == head,
         "retained TypeScript checkout differs",
@@ -226,6 +248,7 @@ fn with_authenticated<T>(
             git: before,
             retained,
             prepared,
+            #[cfg(target_os = "macos")]
             recording,
         },
         status,
@@ -235,7 +258,7 @@ fn with_authenticated<T>(
 }
 
 #[test]
-#[ignore = "requires a signed Darwin flat TypeScript package and recorded fixture"]
+#[ignore = "requires a pinned flat TypeScript package and recorded fixture"]
 fn actual_flat_read_refuses_semantic_input_created_after_db_readback() {
     struct CreatedWorking(std::path::PathBuf);
     impl Drop for CreatedWorking {
@@ -252,19 +275,14 @@ fn actual_flat_read_refuses_semantic_input_created_after_db_readback() {
     let before = ["config.json", "semctx.db", "verification-state.json"]
         .map(|name| std::fs::read(workspace.join(name)).unwrap());
     let mut created = None;
-    let result = assess_with_readback_hook(
-        &root,
-        FlatVerification::Read,
-        |_, _, _| Ok(()),
-        || {
-            std::fs::create_dir(&working)?;
-            created = Some(CreatedWorking(working.clone()));
-            std::fs::write(
-                working.join("active-change.sem"),
-                "change change.fixture\n  statement: Local observation\n",
-            )
-        },
-    );
+    let result = assess_read_with_hook(&root, || {
+        std::fs::create_dir(&working)?;
+        created = Some(CreatedWorking(working.clone()));
+        std::fs::write(
+            working.join("active-change.sem"),
+            "change change.fixture\n  statement: Local observation\n",
+        )
+    });
     let Err(error) = result else {
         panic!("late semantic change produced a report")
     };

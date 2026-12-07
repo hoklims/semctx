@@ -36,6 +36,7 @@ parser.add_argument("--darwin-suspended", action="store_true")
 parser.add_argument("--installed-cli-alias", type=Path)
 parser.add_argument("--embedded-node", type=Path)
 parser.add_argument("--recorded-reader-phase-test", type=Path)
+parser.add_argument("--recorded-linux-flat-reader", action="store_true")
 args = parser.parse_args()
 assert not args.flat_test_ordinary or (args.flat_test_ts_extras and args.darwin_suspended)
 assert not args.flat_test_repeat or args.flat_test_ordinary
@@ -52,6 +53,7 @@ assert not args.flat_test_inherited or args.flat_test_coverage
 assert not args.flat_test_ts_extras or (args.flat_test_coverage and not args.flat_test_inherited)
 assert not args.recorded_reader_phase_test or (args.flat_test_ts_extras and args.darwin_suspended)
 linux_flat = args.linux_x64_flat_verdict is not None
+assert not args.recorded_linux_flat_reader or (linux_flat and args.flat_test_ts_extras)
 assert not linux_flat or (flat_dependency and not args.flat_ordinary and not args.darwin_suspended
                           and sys.platform == 'linux' and platform.machine() == 'x86_64')
 assert not args.flat_test_coverage or (
@@ -332,40 +334,44 @@ if not args.quickjs_precedence:
     repository_unchanged()
     assert sorted(path.name for path in workspace.iterdir()) == ['config.json', 'semctx.db', 'verification-state.json']
     assert database.read_bytes() == database_bytes and v3.read_bytes() == actual_v3
-recorded_read = args.flat_test_ts_extras and args.darwin_suspended
+recorded_read = args.flat_test_ts_extras and (args.darwin_suspended or args.recorded_linux_flat_reader)
 if recorded_read:
     bun = Path(shutil.which('bun')).resolve(strict=True)
     assert subprocess.check_output([bun, '--version'], env=env, timeout=10).strip() == b'1.4.3'
     stock_entry = Path(__file__).resolve().parents[4] / 'apps/cli/src/index.ts'
     reader_env = {**env, 'BUN_RUNTIME_TRANSPILER_CACHE_PATH': '0', 'GIT_OPTIONAL_LOCKS': '0', 'NO_COLOR': '1'}
     retained = {path: path.stat().st_ino for path in (database, v3)}
-    stock_tools = stock_entry.parents[3] / 'packages/mcp-server/src/tools.ts'
-    unseeded = sqlite_observation(database)['tables']
-    task = subprocess.run(
-        [bun, '--no-install', '-e',
-         'const {prepareTaskTool} = await import(process.argv[1]); '
-         'const result = await prepareTaskTool(process.argv[2], {task: "Review safe exported helper behavior", mode: "review"}); '
-         'console.log(JSON.stringify({taskFrame: result.taskFrame.id, contextPack: result.contextPack.taskFrame.id}));',
-         stock_tools, fixture],
-        cwd=fixture, env=reader_env, capture_output=True, timeout=90,
-    )
-    assert task.returncode == 0 and not task.stderr, task
-    (evidence / 'recorded-reader-context.json').write_bytes(task.stdout)
-    identifiers = json.loads(task.stdout)
-    seeded = sqlite_observation(database)['tables']
-    assert [row['id'] for row in seeded['task_frames']] == [identifiers['taskFrame']]
-    assert [row['id'] for row in seeded['context_packs']] == [identifiers['contextPack']]
-    assert all(seeded[table] == unseeded[table] for table in ('nodes', 'edges', 'evidence', 'claims', 'meta'))
-    assert v3.read_bytes() == actual_v3
-    assert all(path.stat().st_ino == inode for path, inode in retained.items())
-    repository_unchanged()
-    database_bytes = database.read_bytes()
+    if args.darwin_suspended:
+        stock_tools = stock_entry.parents[3] / 'packages/mcp-server/src/tools.ts'
+        unseeded = sqlite_observation(database)['tables']
+        task = subprocess.run(
+            [bun, '--no-install', '-e',
+             'const {prepareTaskTool} = await import(process.argv[1]); '
+             'const result = await prepareTaskTool(process.argv[2], {task: "Review safe exported helper behavior", mode: "review"}); '
+             'console.log(JSON.stringify({taskFrame: result.taskFrame.id, contextPack: result.contextPack.taskFrame.id}));',
+             stock_tools, fixture],
+            cwd=fixture, env=reader_env, capture_output=True, timeout=90,
+        )
+        assert task.returncode == 0 and not task.stderr, task
+        (evidence / 'recorded-reader-context.json').write_bytes(task.stdout)
+        identifiers = json.loads(task.stdout)
+        seeded = sqlite_observation(database)['tables']
+        assert [row['id'] for row in seeded['task_frames']] == [identifiers['taskFrame']]
+        assert [row['id'] for row in seeded['context_packs']] == [identifiers['contextPack']]
+        assert all(seeded[table] == unseeded[table] for table in ('nodes', 'edges', 'evidence', 'claims', 'meta'))
+        assert v3.read_bytes() == actual_v3
+        assert all(path.stat().st_ino == inode for path, inode in retained.items())
+        repository_unchanged()
+        database_bytes = database.read_bytes()
     read_cases = [
         ('status', ['status', '--json'], 0),
         ('index-health', ['index-health', '--json'], 2),
-        *[(f'verify-{name}', ['verify', 'diff', '--format', name], 0)
-          for name in ('json', 'text', 'github')],
     ]
+    if args.darwin_suspended:
+        read_cases.extend(
+            (f'verify-{name}', ['verify', 'diff', '--format', name], 0)
+            for name in ('json', 'text', 'github')
+        )
     for command, read_args, expected_exit in read_cases:
         results = []
         for implementation, executable in [('stock', [bun, '--no-install', stock_entry]), ('native', candidate)]:
@@ -394,6 +400,43 @@ if recorded_read:
             repository_unchanged()
             results.append(observed.stdout)
         assert results[0] == results[1], f'recorded {command} differs from Bun'
+if args.recorded_linux_flat_reader:
+    def refuse_read(label, expected_state):
+        for command in ('status', 'index-health'):
+            failed = subprocess.run(
+                [*candidate, command, '--json'], cwd=fixture, env=reader_env,
+                capture_output=True, timeout=90,
+            )
+            for extension, content in [('stdout', failed.stdout), ('stderr', failed.stderr),
+                                       ('exit', f'{failed.returncode}\n'.encode())]:
+                (evidence / f'recorded-{label}-{command}.{extension}').write_bytes(content)
+            assert failed.returncode == 2 and not failed.stdout, failed
+            assert failed.stderr == b'semctx: command or repository outside native preview scope\n'
+            assert database.read_bytes() == database_bytes and v3.read_bytes() == expected_state
+            assert database.stat().st_ino == retained[database]
+            assert sorted(path.name for path in workspace.iterdir()) == [
+                'config.json', 'semctx.db', 'verification-state.json',
+            ]
+            repository_unchanged()
+
+    proof = bundle / 'libexec/v8-inputs/flat-test-coverage.js'
+    saved_proof = proof.with_suffix('.retained')
+    proof.rename(saved_proof)
+    try:
+        refuse_read('missing-proof', actual_v3)
+        assert v3.stat().st_ino == retained[v3]
+    finally:
+        saved_proof.rename(proof)
+    saved_v3 = evidence / 'held-authentic-v3.json'
+    v3.rename(saved_v3)
+    try:
+        assert actual_v3.count(b'"verdict": "PASS"') == 1
+        altered = actual_v3.replace(b'"verdict": "PASS"', b'"verdict": "WARN"')
+        v3.write_bytes(altered)
+        refuse_read('altered-verdict', altered)
+    finally:
+        saved_v3.replace(v3)
+    assert v3.read_bytes() == actual_v3 and v3.stat().st_ino == retained[v3]
 if args.recorded_reader_phase_test:
     test_binary = args.recorded_reader_phase_test.resolve(strict=True)
     assert test_binary.parent == bundle
@@ -679,6 +722,8 @@ if args.flat_test_ordinary:
     **({'ordinaryTsExtrasTextRecordMatchesBun': True} if args.flat_test_ordinary else {}),
     **({'seededTsExtrasRepeatMatchesBun': True, 'repeatSqliteBusyPreservedCheckpoint': True}
        if args.flat_test_repeat else {}),
+    **({'linuxFlatStatusAndHealthMatchBun': True, 'linuxFlatReadRefusesMissingProof': True,
+        'linuxFlatReadRefusesAlteredVerdict': True} if args.recorded_linux_flat_reader else {}),
     'fixtureHead': fixture_head,
     'verdict': stock['verification']['report']['verdict'],
     'stockV3Sha256': hashlib.sha256((reference / 'stock-v3.json').read_bytes()).hexdigest(),

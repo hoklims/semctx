@@ -2463,9 +2463,24 @@ pub fn capture_closed_workspace_v8_request(
 ))]
 #[doc(hidden)]
 pub use v8_shadow::{
-    FlatDarwinCandidate, FlatWorkspaceObservation, ProvedFlatWorkspace,
-    observe_flat_workspace_darwin, prove_flat_workspace_darwin,
+    FlatDarwinCandidate, FlatWorkspaceObservation, observe_flat_workspace_darwin,
+    prove_flat_workspace_darwin,
 };
+
+#[cfg(any(
+    all(
+        feature = "macos-closed-v8-worker",
+        target_os = "macos",
+        target_arch = "aarch64"
+    ),
+    all(
+        feature = "linux-x64-flat-v8-record-preview",
+        target_os = "linux",
+        target_arch = "x86_64"
+    )
+))]
+#[doc(hidden)]
+pub use v8_shadow::ProvedFlatWorkspace;
 
 #[cfg(all(
     feature = "linux-x64-flat-v8-record-preview",

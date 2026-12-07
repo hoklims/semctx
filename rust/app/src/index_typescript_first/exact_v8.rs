@@ -661,17 +661,31 @@ fn prove_flat_test_candidate(
     Ok(retained)
 }
 
-#[cfg(all(
-    feature = "typescript-v8-darwin-flat-test-record-preview",
-    target_os = "macos",
-    target_arch = "aarch64"
+#[cfg(any(
+    all(
+        feature = "typescript-v8-darwin-flat-test-record-preview",
+        target_os = "macos",
+        target_arch = "aarch64"
+    ),
+    all(
+        feature = "typescript-v8-linux-x64-flat-test-read-preview",
+        target_os = "linux",
+        target_arch = "x86_64"
+    )
 ))]
 pub(crate) struct RecordedFlatDatabase(Database);
 
-#[cfg(all(
-    feature = "typescript-v8-darwin-flat-test-record-preview",
-    target_os = "macos",
-    target_arch = "aarch64"
+#[cfg(any(
+    all(
+        feature = "typescript-v8-darwin-flat-test-record-preview",
+        target_os = "macos",
+        target_arch = "aarch64"
+    ),
+    all(
+        feature = "typescript-v8-linux-x64-flat-test-read-preview",
+        target_os = "linux",
+        target_arch = "x86_64"
+    )
 ))]
 impl RecordedFlatDatabase {
     pub(crate) fn open(anchor: &FirstIndexWorkspace) -> Result<Self, Box<dyn Error>> {
@@ -706,7 +720,10 @@ impl RecordedFlatDatabase {
         Ok(())
     }
 
-    #[cfg(feature = "typescript-v8-darwin-flat-test-repeat-preview")]
+    #[cfg(all(
+        target_os = "macos",
+        feature = "typescript-v8-darwin-flat-test-repeat-preview"
+    ))]
     pub(crate) fn capture_for_replace(
         &self,
         anchor: &FirstIndexWorkspace,
@@ -721,7 +738,10 @@ impl RecordedFlatDatabase {
         Ok(generation)
     }
 
-    #[cfg(feature = "typescript-v8-darwin-flat-test-repeat-preview")]
+    #[cfg(all(
+        target_os = "macos",
+        feature = "typescript-v8-darwin-flat-test-repeat-preview"
+    ))]
     pub(crate) fn require_same_named_inode(
         &self,
         anchor: &FirstIndexWorkspace,
@@ -790,27 +810,7 @@ fn run_flat_linux_x64_in_scope(args: &ParsedArgs<'_>, flag: &str, scope: FlatRec
         let before = capture_clean_git(root)?;
         let head = observe_clean_status(&before.1).map_err(|error| format!("{error:?}"))?;
         let at = time::OffsetDateTime::now_utc().format(TIMESTAMP)?;
-        let (worker, frozen) = installed_paths()?;
-        let _package_directories = open_nofollow_directory_chain(&frozen)?;
-        let worker_pin = option_env!("SEMCTX_PRIVATE_V8_WORKER_SHA256")
-            .ok_or("missing package V8 worker pin")?;
-        let length = option_env!("SEMCTX_PRIVATE_V8_WORKER_LENGTH")
-            .ok_or("missing package V8 worker length")?
-            .parse()?;
-        let prove = match scope {
-            FlatRecordClaims::Ordinary => {
-                semctx_legacy_ts_observe::observation::prove_flat_workspace_linux_x64
-            }
-            #[cfg(feature = "typescript-v8-linux-x64-flat-test-record-preview")]
-            FlatRecordClaims::ExportFreeTests => {
-                semctx_legacy_ts_observe::observation::prove_flat_test_workspace_linux_x64
-            }
-        };
-        let retained = prove(root, &at, &worker, length, worker_pin, &frozen)?;
-        #[cfg(feature = "typescript-v8-linux-x64-flat-test-record-preview")]
-        if matches!(scope, FlatRecordClaims::ExportFreeTests) {
-            validate_flat_test_documents(retained.observation(), root)?;
-        }
+        let retained = prove_flat_linux_x64(root, &at, scope)?;
         if retained.head() != head {
             return Err("retained flat TypeScript Git HEAD changed during observation".into());
         }
@@ -826,6 +826,52 @@ fn run_flat_linux_x64_in_scope(args: &ParsedArgs<'_>, flag: &str, scope: FlatRec
             },
         )
     })
+}
+
+#[cfg(all(
+    feature = "typescript-v8-linux-x64-flat-record-preview",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+fn prove_flat_linux_x64(
+    root: &Path,
+    at: &str,
+    scope: FlatRecordClaims,
+) -> Result<semctx_legacy_ts_observe::observation::ProvedFlatWorkspace, Box<dyn Error>> {
+    let (worker, frozen) = installed_paths()?;
+    let _package_directories = open_nofollow_directory_chain(&frozen)?;
+    let worker_pin =
+        option_env!("SEMCTX_PRIVATE_V8_WORKER_SHA256").ok_or("missing package V8 worker pin")?;
+    let length = option_env!("SEMCTX_PRIVATE_V8_WORKER_LENGTH")
+        .ok_or("missing package V8 worker length")?
+        .parse()?;
+    let prove = match scope {
+        FlatRecordClaims::Ordinary => {
+            semctx_legacy_ts_observe::observation::prove_flat_workspace_linux_x64
+        }
+        #[cfg(feature = "typescript-v8-linux-x64-flat-test-record-preview")]
+        FlatRecordClaims::ExportFreeTests => {
+            semctx_legacy_ts_observe::observation::prove_flat_test_workspace_linux_x64
+        }
+    };
+    let retained = prove(root, at, &worker, length, worker_pin, &frozen)?;
+    #[cfg(feature = "typescript-v8-linux-x64-flat-test-record-preview")]
+    if matches!(scope, FlatRecordClaims::ExportFreeTests) {
+        validate_flat_test_documents(retained.observation(), root)?;
+    }
+    Ok(retained)
+}
+
+#[cfg(all(
+    feature = "typescript-v8-linux-x64-flat-test-read-preview",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub(crate) fn prove_flat_test_observation(
+    root: &Path,
+    at: &str,
+) -> Result<semctx_legacy_ts_observe::observation::ProvedFlatWorkspace, Box<dyn Error>> {
+    prove_flat_linux_x64(root, at, FlatRecordClaims::ExportFreeTests)
 }
 
 #[cfg(all(
