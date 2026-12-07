@@ -10,10 +10,11 @@ import { initWorkspace } from "../../../../packages/repository-store/src/index";
 
 const [candidate, mode, ...extra] = process.argv.slice(2);
 const ordinaryRecord = mode === "--ordinary-record-app";
-const rustOnly = extra.length === 1 && extra[0] === "--rust-only";
+const rustOnly = extra[0] === "--rust-only";
+const repeatRecord = rustOnly && extra[1] === "--repeat";
 assert(candidate && (ordinaryRecord || mode === undefined || mode === "--first-index" || mode === "--status-app" || mode === "--record-app")
-  && (extra.length === 0 || (ordinaryRecord && rustOnly)),
-  "Pass the private observer/app .exe [--first-index | --status-app | --record-app | --ordinary-record-app [--rust-only]]");
+  && (extra.length === 0 || (ordinaryRecord && rustOnly && (extra.length === 1 || (extra.length === 2 && repeatRecord)))),
+  "Pass the private observer/app .exe [--first-index | --status-app | --record-app | --ordinary-record-app [--rust-only [--repeat]]]");
 assert.equal(process.platform, "win32");
 assert.equal(process.arch, "x64");
 assert.equal(Bun.version, "1.4.3");
@@ -106,7 +107,7 @@ try {
     };
     for (const incumbent of [db, db + "-wal", db + "-shm", db + "-journal", state]) {
       writeFileSync(incumbent, "occupied");
-      refuse(index, 1, /requires an empty indexed workspace/u);
+      refuse(index, 1, repeatRecord && incumbent === db ? /Rust index preview/u : /requires an empty indexed workspace/u);
       rmSync(incumbent);
     }
     const alias = join(scratch, "parent-junction");
@@ -152,7 +153,7 @@ try {
     assert.deepEqual(tree(root).filter(([path]) => ![db, state, workspace].includes(path)),
       prior.filter(([path]) => path !== workspace));
     const nativeStatus = run(binary, status, 0);
-    refuse(index, 1, /requires an empty indexed workspace/u);
+    if (!repeatRecord) refuse(index, 1, /requires an empty indexed workspace/u);
     rmSync(db);
     refuse(index, 1, /requires an empty indexed workspace/u);
     assert.deepEqual(readFileSync(state), nativeState);
@@ -163,6 +164,59 @@ try {
     assert.deepEqual(rows(), nativeRows);
     assert.deepEqual(readFileSync(state), nativeState);
     assert.deepEqual(run(process.execPath, [cli, "status", "--json"], 0), nativeStatus);
+    if (repeatRecord) {
+      {
+        using database = new Database(db);
+        database.run("INSERT INTO task_frames VALUES (?1, ?2, ?3, ?4)",
+          ["frame", "prior task", "{}", "2026-01-01T00:00:00.000Z"]);
+        database.run("INSERT INTO context_packs VALUES (?1, ?2, ?3, ?4)",
+          ["pack", "frame", "{}", "2026-01-01T00:00:00.000Z"]);
+      }
+      const userRows = () => {
+        using database = new Database(db, { readonly: true });
+        return [database.query("SELECT * FROM task_frames ORDER BY id").all(),
+          database.query("SELECT * FROM context_packs ORDER BY id").all()];
+      };
+      const priorUserRows = userRows();
+      const originalState = readFileSync(state, "utf8");
+      const originalDatabaseIdentity = lstatSync(db, { bigint: true }).ino;
+      const originalIndex = readFileSync(join(root, ".git", "index"));
+      for (const changed of [
+        originalState.replace('"PASS"', '"WARN"'),
+        originalState.replace(at, "2000-01-01T00:00:00.000Z"),
+      ]) {
+        assert.notEqual(changed, originalState);
+        writeFileSync(state, changed);
+        refuse(index, 1, /verification baseline differs/u);
+      }
+      writeFileSync(state, originalState);
+      for (const suffix of ["-wal", "-shm", "-journal"]) {
+        writeFileSync(db + suffix, "occupied");
+        refuse(index, 1, /Rust index preview/u);
+        rmSync(db + suffix);
+      }
+
+      const repeated = run(binary, index, 0);
+      assert.equal(lstatSync(db, { bigint: true }).ino, originalDatabaseIdentity);
+      assert.deepEqual(readFileSync(join(root, ".git", "index")), originalIndex);
+      assert.deepEqual(userRows(), priorUserRows);
+      const repeatedState = readFileSync(state);
+      const repeatedRows = rows();
+      assert.deepEqual(repeatedRows.slice(1), nativeRows.slice(1));
+      const {recordedAt} = z.object({recordedAt:z.string()}).parse(JSON.parse(repeatedState.toString()));
+      const referenceRepeat = run(process.execPath, ["--preload", clock, cli, "index", "--record", "--json"], 0,
+        { ...env, SEMCTX_FIXTURE_CAPTURED_AT: recordedAt });
+      assert.deepEqual(JSON.parse(referenceRepeat.stdout), JSON.parse(repeated.stdout));
+      assert.equal(repeated.stderr, referenceRepeat.stderr);
+      assert.deepEqual(readFileSync(state), repeatedState);
+      assert.deepEqual(rows(), repeatedRows);
+      assert.deepEqual(userRows(), priorUserRows);
+      assert.deepEqual(readFileSync(join(root, ".git", "index")), originalIndex);
+      rmSync(db);
+      rmSync(state);
+      run(process.execPath, ["--preload", clock, cli, "index", "--record", "--json"], 0,
+        { ...env, SEMCTX_FIXTURE_CAPTURED_AT: at });
+    }
     if (ordinaryRecord) {
       const ordinaryStatus = ["status", "--json"];
       const beforeStatus = tree(root);

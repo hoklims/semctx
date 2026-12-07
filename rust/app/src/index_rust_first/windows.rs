@@ -120,32 +120,175 @@ fn ordinary_first_record(parsed: &semctx_cli_args::ParsedArgs<'_>) -> Option<i32
     let anchor = FirstIndexWorkspace::from_root(root).ok()?;
     let inputs = RetainedRustInputs::open(anchor.root_path()).ok()?;
     let version = crate::index_read::tool_version()?;
-    Some(
-        match semctx_rust_markdown_observe::try_windows_first_record(
+    #[cfg(feature = "windows-rust-ordinary-repeat-record-preview")]
+    let repeated = ordinary_repeat(&anchor, &inputs, &version);
+    #[cfg(not(feature = "windows-rust-ordinary-repeat-record-preview"))]
+    let repeated = None;
+    let result = if let Some(repeated) = repeated {
+        repeated
+    } else {
+        semctx_rust_markdown_observe::try_windows_first_record(
             anchor,
             &inputs.config_bytes,
             |anchor| inputs.check_config(anchor),
             |path| inputs.read_source(path),
             &version,
-        )? {
-            Ok(FirstRecordOutcome::Recorded {
-                payload,
-                destination,
-            }) => Outcome::Recorded {
-                payload,
-                destination,
-                json: parsed.flag_bool("json"),
+        )?
+    };
+    Some(match result {
+        Ok(FirstRecordOutcome::Recorded {
+            payload,
+            destination,
+        }) => Outcome::Recorded {
+            payload,
+            destination,
+            json: parsed.flag_bool("json"),
+        }
+        .write(),
+        Ok(FirstRecordOutcome::IndexPublishedWithoutEvidence(error)) => {
+            Outcome::Rebuilt(error.to_string()).write()
+        }
+        Err(error) => {
+            eprintln!("semctx: Rust index preview: {error}");
+            1
+        }
+    })
+}
+
+#[cfg(all(
+    target_arch = "x86_64",
+    feature = "windows-rust-ordinary-repeat-record-preview"
+))]
+fn ordinary_repeat(
+    anchor: &FirstIndexWorkspace,
+    inputs: &RetainedRustInputs,
+    version: &str,
+) -> Option<Result<semctx_rust_markdown_observe::FirstRecordOutcome, Box<dyn std::error::Error>>> {
+    use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_WRITE;
+
+    let root = anchor.root_path();
+    let database = root.join(".semctx").join("semctx.db");
+    match database.symlink_metadata() {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return None,
+        Err(error) => return Some(Err(error.into())),
+        Ok(_) => {}
+    }
+    let open = |path: &Path| {
+        OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)
+    };
+    let held = match open(&database) {
+        Ok(file) => file,
+        Err(error) => return Some(Err(error.into())),
+    };
+    let expected = match repeat_file_stamp(&held) {
+        Ok(stamp) => stamp.identity,
+        Err(error) => return Some(Err(error.into())),
+    };
+    semctx_rust_markdown_observe::try_windows_repeat_same_head(
+        anchor,
+        &inputs.config_bytes,
+        || inputs.check_config(anchor),
+        |path| inputs.read_source(path),
+        |path| {
+            let current_file = open(path)?;
+            let current = repeat_file_stamp(&current_file)?;
+            if path.file_name() == database.file_name() {
+                if current.identity != expected {
+                    return Err(io::Error::other(
+                        "Rust index identity changed during replacement",
+                    ));
+                }
+                check_repeat_database_header(&current_file)?;
             }
-            .write(),
-            Ok(FirstRecordOutcome::IndexPublishedWithoutEvidence(error)) => {
-                Outcome::Rebuilt(error.to_string()).write()
-            }
-            Err(error) => {
-                eprintln!("semctx: Rust index preview: {error}");
-                1
-            }
+            Ok(current)
         },
+        version,
+        crate::index_read::canonical_recorded_time,
     )
+}
+
+#[cfg(all(
+    target_arch = "x86_64",
+    feature = "windows-rust-ordinary-repeat-record-preview"
+))]
+fn check_repeat_database_header(file: &File) -> io::Result<()> {
+    use std::os::windows::fs::FileExt;
+
+    let mut header = [0; 20];
+    if file.seek_read(&mut header, 0)? != header.len()
+        || &header[..16] != b"SQLite format 3\0"
+        || header[18..] != [1, 1]
+    {
+        return Err(io::Error::other(
+            "Rust index is not rollback-journal checkpointed",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(all(
+    target_arch = "x86_64",
+    feature = "windows-rust-ordinary-repeat-record-preview"
+))]
+#[derive(PartialEq, Eq)]
+struct RepeatFileStamp {
+    identity: (u64, [u8; 16]),
+    length: u64,
+    modified: u64,
+}
+
+#[cfg(all(
+    target_arch = "x86_64",
+    feature = "windows-rust-ordinary-repeat-record-preview"
+))]
+fn repeat_file_stamp(file: &File) -> io::Result<RepeatFileStamp> {
+    use std::{mem::size_of, os::windows::io::AsRawHandle};
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ID_INFO, FILE_STANDARD_INFO, FileIdInfo, FileStandardInfo,
+        GetFileInformationByHandleEx,
+    };
+
+    let metadata = file.metadata()?;
+    if !metadata.is_file() || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err(io::Error::other(
+            "expected ordinary Rust index or journal file",
+        ));
+    }
+    let mut standard = FILE_STANDARD_INFO::default();
+    let mut id = FILE_ID_INFO::default();
+    if unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileStandardInfo,
+            std::ptr::from_mut(&mut standard).cast(),
+            size_of::<FILE_STANDARD_INFO>() as u32,
+        )
+    } == 0
+        || unsafe {
+            GetFileInformationByHandleEx(
+                file.as_raw_handle(),
+                FileIdInfo,
+                std::ptr::from_mut(&mut id).cast(),
+                size_of::<FILE_ID_INFO>() as u32,
+            )
+        } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    if standard.NumberOfLinks != 1 {
+        return Err(io::Error::other(
+            "expected a single-link Rust index or journal file",
+        ));
+    }
+    Ok(RepeatFileStamp {
+        identity: (id.VolumeSerialNumber, id.FileId.Identifier),
+        length: metadata.file_size(),
+        modified: metadata.last_write_time(),
+    })
 }
 
 #[cfg(all(

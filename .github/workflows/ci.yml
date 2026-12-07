@@ -1669,18 +1669,29 @@ jobs:
           bun rust/rust-extract/sealed-reader/tests/windows-private-reader-witness.ts "$target/x86_64-pc-windows-msvc/release/semctx.exe" --status-app
           bun rust/rust-extract/sealed-reader/tests/windows-private-reader-witness.ts "$target/x86_64-pc-windows-msvc/release/semctx.exe" --record-app
           cargo test --release --locked --offline --manifest-path rust/rust-extract/sealed-reader/Cargo.toml --features sealed-first-index --target x86_64-pc-windows-msvc --target-dir "$target" refuses_changed
-      - name: Compare ordinary Windows Rust and Markdown first records and status with Bun
+      - name: Compare ordinary Windows Rust and Markdown records and status with Bun
         if: ${{ !cancelled() && matrix.preview == 'rust-markdown' }}
+        env:
+          WINDOWS_RUST_REPEAT: ${{ contains(github.event.pull_request.labels.*.name, 'native-windows-rust-repeat') && '1' || '0' }}
         run: |
           set -euo pipefail
           test "$RUNNER_OS/$RUNNER_ARCH" = Windows/X64
           rustc -Vv | grep -Fx 'host: x86_64-pc-windows-msvc'
           export SEMCTX_PINNED_RUST_BUILD_INPUT="$(cygpath -aw "$GITHUB_WORKSPACE/packages/rust-analyzer/vendor")"
           target="$RUNNER_TEMP/semctx-rust-status-app"
-          cargo build --release --locked --offline --manifest-path rust/app/Cargo.toml --features windows-rust-ordinary-status-preview --target x86_64-pc-windows-msvc --target-dir "$target" --bin semctx
-          cargo test --release --locked --offline --manifest-path rust/app/Cargo.toml --features windows-rust-ordinary-status-preview --target x86_64-pc-windows-msvc --target-dir "$target" --bin semctx ordinary_first_record_retains_config_and_sources_at_both_publications
+          features=windows-rust-ordinary-status-preview
+          if [[ "$WINDOWS_RUST_REPEAT" == 1 ]]; then
+            features+=,windows-rust-ordinary-repeat-record-preview
+          fi
+          cargo build --release --locked --offline --manifest-path rust/app/Cargo.toml --features "$features" --target x86_64-pc-windows-msvc --target-dir "$target" --bin semctx
+          cargo test --release --locked --offline --manifest-path rust/app/Cargo.toml --features "$features" --target x86_64-pc-windows-msvc --target-dir "$target" --bin semctx ordinary_first_record_retains_config_and_sources_at_both_publications
           binary="$target/x86_64-pc-windows-msvc/release/semctx.exe"
-          bun rust/rust-extract/sealed-reader/tests/windows-private-reader-witness.ts "$binary" --ordinary-record-app --rust-only
+          if [[ "$WINDOWS_RUST_REPEAT" == 1 ]]; then
+            cargo test --release --locked --offline --manifest-path rust/rust-extract/sealed-reader/Cargo.toml --features sealed-first-index --target x86_64-pc-windows-msvc --target-dir "$target" --lib windows_repeat_checks_all_sidecars_after_the_final_postimage_stamp
+            bun rust/rust-extract/sealed-reader/tests/windows-private-reader-witness.ts "$binary" --ordinary-record-app --rust-only --repeat
+          else
+            bun rust/rust-extract/sealed-reader/tests/windows-private-reader-witness.ts "$binary" --ordinary-record-app --rust-only
+          fi
           bun rust/rust-extract/sealed-reader/tests/windows-private-reader-witness.ts "$binary" --ordinary-record-app
       - name: Compare retained TypeScript v1 SQLite metadata
         if: matrix.preview == 'legacy-typescript'

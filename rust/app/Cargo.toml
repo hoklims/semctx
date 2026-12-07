@@ -70,6 +70,7 @@ semctx-legacy-ts-observe = { path = "../legacy-typescript-preview", optional = t
 rust-index-preview = ["dep:semctx-rust-markdown-observe"]
 rust-ordinary-record-preview = ["rust-index-preview", "native-only"]
 windows-rust-ordinary-first-record-preview = ["rust-index-preview", "native-only"]
+windows-rust-ordinary-repeat-record-preview = ["windows-rust-ordinary-first-record-preview"]
 windows-rust-ordinary-status-preview = ["windows-rust-ordinary-first-record-preview"]
 legacy-typescript-index-preview = ["dep:semctx-legacy-ts-observe"]
 typescript-v8-overlay-shadow-witness = ["native-only", "legacy-typescript-index-preview", "semctx-legacy-ts-observe/v8-overlay-shadow-witness"]

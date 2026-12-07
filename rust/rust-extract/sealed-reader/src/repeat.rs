@@ -1,20 +1,30 @@
+#[cfg(unix)]
+use super::config_from_bytes;
 use super::{
-    Baseline, Failure, FirstRecordOutcome, PreparedGeneration, SourceLayout, config_from_bytes,
-    first, prepare_configured_generation,
+    Baseline, Failure, FirstRecordOutcome, PreparedGeneration, SourceLayout, collect_with, first,
+    prepare_configured_generation, prepare_generation_from_inputs,
 };
+#[cfg(unix)]
 use semctx_index_publication::EmptySemanticRead;
+#[cfg(unix)]
 use semctx_index_snapshot::read_immutable_checkpointed_index;
-use semctx_index_write::{
-    FirstIndexWorkspace, IndexGeneration, IndexSnapshot, read_checkpointed_generation_for_replace,
-};
+#[cfg(windows)]
+use semctx_index_write::capture_index_generation;
+#[cfg(unix)]
+use semctx_index_write::read_checkpointed_generation_for_replace;
+use semctx_index_write::{FirstIndexWorkspace, IndexGeneration, IndexSnapshot};
 use semctx_verification_state_native::{capture_baseline, replace_baseline_if};
 use serde_json::{Value, json};
-use std::fs::{File, Metadata, symlink_metadata};
+use std::fs::symlink_metadata;
+#[cfg(unix)]
+use std::fs::{File, Metadata};
 use std::io;
+#[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use time::OffsetDateTime;
 
+#[cfg(unix)]
 pub fn try_repeat_same_head(
     anchor: &FirstIndexWorkspace,
     database: &File,
@@ -27,35 +37,104 @@ pub fn try_repeat_same_head(
     if layout == SourceLayout::RustTests {
         return None;
     }
+    let index = anchor.root_path().join(".semctx").join("semctx.db");
     Some(repeat(
         anchor,
-        database,
-        config,
-        layout,
-        check_config,
+        (config, layout),
         version,
         validate_time,
+        &check_config,
+        None,
+        |path| {
+            if path == index.as_path() {
+                database_stamp(anchor, database)
+            } else {
+                ordinary_file_stamp(path)
+            }
+        },
     ))
 }
 
-fn repeat(
+#[cfg(windows)]
+pub fn try_windows_repeat_same_head<S: Eq>(
     anchor: &FirstIndexWorkspace,
-    database: &File,
-    config: Value,
-    layout: SourceLayout,
+    config_bytes: &[u8],
     check_config: impl Fn() -> io::Result<()>,
+    read_source: impl Fn(&str) -> io::Result<String>,
+    stamp: impl Fn(&Path) -> io::Result<S>,
     version: &str,
     validate_time: impl FnOnce(&str) -> bool,
+) -> Option<Result<FirstRecordOutcome, Failure>> {
+    let root = semctx_index_publication::canonical_repository_path(anchor.root_path()).ok()?;
+    let selected = super::windows_ordinary_config_from_bytes(&root, config_bytes)?;
+    if selected.1 != SourceLayout::Rust {
+        return None;
+    }
+    Some(repeat(
+        anchor,
+        selected,
+        version,
+        validate_time,
+        &check_config,
+        Some(&read_source),
+        |path| Ok(stamp(path)?),
+    ))
+}
+
+type ReadSource<'a> = &'a dyn Fn(&str) -> io::Result<String>;
+
+fn repeat<S: Eq>(
+    anchor: &FirstIndexWorkspace,
+    (config, layout): (Value, SourceLayout),
+    version: &str,
+    validate_time: impl FnOnce(&str) -> bool,
+    check_config: &dyn Fn() -> io::Result<()>,
+    read_source: Option<ReadSource<'_>>,
+    stamp: impl Fn(&Path) -> Result<S, Failure>,
 ) -> Result<FirstRecordOutcome, Failure> {
+    #[cfg(windows)]
+    let canonical_root = semctx_index_publication::canonical_repository_path(anchor.root_path())?;
+    #[cfg(windows)]
+    let root = canonical_root.as_path();
+    #[cfg(unix)]
     let root = anchor.root_path();
-    let index_path = root.join(".semctx/semctx.db");
-    let state_path = root.join(".semctx/verification-state.json");
-    let journal = root.join(".semctx/semctx.db-journal");
+    let workspace = root.join(".semctx");
+    let index_path = workspace.join("semctx.db");
+    let state_path = workspace.join("verification-state.json");
+    let journal = workspace.join("semctx.db-journal");
     first::layout(root, &[&index_path, &state_path])?;
+    #[cfg(unix)]
     let semantic = EmptySemanticRead::observe_at(anchor.current_workspace()?)
         .map_err(|_| "unsupported Rust semantic inputs")?;
+    let check_local = |generation: &PreparedGeneration| -> Result<(), Failure> {
+        let config = || Ok(check_config()?);
+        if let Some(read) = read_source {
+            generation.revalidate_local_inputs(
+                root,
+                collect_with(root, layout, |relative, _| Ok(read(relative)?))?,
+                config,
+            )?;
+        } else {
+            generation.revalidate_local_with_config(root, config)?;
+        }
+        Ok(())
+    };
+    let prepare = |time: &str, baseline| match read_source {
+        Some(read) => prepare_generation_from_inputs(
+            root,
+            time,
+            version,
+            baseline,
+            config.clone(),
+            layout,
+            collect_with(root, layout, |relative, _| Ok(read(relative)?))?,
+        ),
+        None => {
+            prepare_configured_generation(root, time, version, baseline, config.clone(), layout)
+        }
+    };
     let baseline = capture_baseline(root)?;
-    let previous = read_checkpoint(anchor, database)?;
+    let previous = read_checkpoint(root, &index_path, &stamp)?;
     let indexed_at = previous
         .metadata()
         .get("indexed_at")
@@ -63,22 +142,16 @@ fn repeat(
     if !validate_time(indexed_at) {
         return Err("unsupported prior Rust index timestamp".into());
     }
-    let prior = prepare_configured_generation(
-        root,
-        indexed_at,
-        version,
-        Baseline::Recorded(baseline),
-        config.clone(),
-        layout,
-    )?;
+    let prior = prepare(indexed_at, Baseline::Recorded(baseline))?;
     let require_current = |generation: &PreparedGeneration| -> Result<_, Failure> {
         let git = generation.revalidate_git(root)?;
-        generation.revalidate_local_with_config(root, || Ok(check_config()?))?;
+        check_local(generation)?;
+        #[cfg(unix)]
         if !semantic.still_matches_at(anchor.current_workspace()?) {
             return Err("Rust semantic inputs changed during replacement".into());
         }
         check_config()?;
-        database_stamp(anchor, database)?;
+        stamp(&index_path)?;
         Ok(git)
     };
     let rows = check_generation(&previous, &prior)?;
@@ -92,8 +165,7 @@ fn repeat(
     let captured_at = OffsetDateTime::now_utc().format(time::macros::format_description!(
         "[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond digits:3]Z"
     ))?;
-    let next =
-        prepare_configured_generation(root, &captured_at, version, prior.baseline, config, layout)?;
+    let next = prepare(&captured_at, prior.baseline)?;
     if next.git != git {
         return Err("Rust inputs changed before index replacement".into());
     }
@@ -112,19 +184,21 @@ fn repeat(
     require_no_wal(root)?;
     require_absent(&journal)?;
     anchor.replace_existing_if(&previous, &replacement, || {
-        let journal_before = ordinary_file_stamp(&journal)?;
+        let journal_before = stamp(&journal)?;
         require_current(&next)?;
         require_no_wal(root)?;
-        if ordinary_file_stamp(&journal)? != journal_before {
+        if stamp(&journal)? != journal_before {
             return Err("Rust replacement rollback journal changed".into());
         }
         Ok(())
     })?;
     let verification = || -> Result<Value, Failure> {
-        let published_stamp = database_stamp(anchor, database)?;
-        let rows = check_generation(&read_checkpoint(anchor, database)?, &next)?;
+        #[cfg(windows)]
+        let _held_postimage = first::open_checkpointed_database(&index_path)?;
+        let published_stamp = stamp(&index_path)?;
+        let rows = check_generation(&read_checkpoint(root, &index_path, &stamp)?, &next)?;
         let observed = require_current(&next)?;
-        if database_stamp(anchor, database)? != published_stamp {
+        if stamp(&index_path)? != published_stamp {
             return Err("published Rust index changed before verification".into());
         }
         let report = semctx_verify_diff::compute_globs_v2_clean_diff(&[], &rows, &next.config)?;
@@ -139,19 +213,25 @@ fn repeat(
         replace_baseline_if(root, baseline, &state.to_string(), || {
             let fence = || -> Result<(), Failure> {
                 require_current(&next)?;
-                if database_stamp(anchor, database)? != published_stamp {
+                if stamp(&index_path)? != published_stamp {
                     return Err("published Rust index changed before evidence replacement".into());
                 }
-                check_generation(&read_checkpoint(anchor, database)?, &next)?;
-                next.revalidate_local_with_config(root, || Ok(check_config()?))?;
+                check_generation(&read_checkpoint(root, &index_path, &stamp)?, &next)?;
+                check_local(&next)?;
+                #[cfg(unix)]
                 if !semantic.still_matches_at(anchor.current_workspace()?)
-                    || database_stamp(anchor, database)? != published_stamp
+                    || stamp(&index_path)? != published_stamp
                 {
                     return Err("Rust inputs or index changed before evidence replacement".into());
                 }
                 check_config()?;
-                require_no_wal(root)?;
-                require_absent(&journal)?;
+                #[cfg(unix)]
+                {
+                    require_no_wal(root)?;
+                    require_absent(&journal)?;
+                }
+                #[cfg(windows)]
+                require_windows_postimage(root, &index_path, &journal, &published_stamp, &stamp)?;
                 Ok(())
             };
             fence().map_err(|error| io::Error::other(error.to_string()))
@@ -170,6 +250,54 @@ fn repeat(
     })
 }
 
+#[cfg(windows)]
+fn require_windows_postimage<S: Eq>(
+    root: &Path,
+    database: &Path,
+    journal: &Path,
+    published_stamp: &S,
+    stamp: impl FnOnce(&Path) -> Result<S, Failure>,
+) -> Result<(), Failure> {
+    if stamp(database)? != *published_stamp {
+        return Err("Rust inputs or index changed before evidence replacement".into());
+    }
+    require_no_wal(root)?;
+    require_absent(journal)?;
+    Ok(())
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn windows_repeat_checks_all_sidecars_after_the_final_postimage_stamp() -> Result<(), Failure> {
+    use std::fs;
+
+    let fixture = tempfile::tempdir()?;
+    let root = fixture.path();
+    let workspace = root.join(".semctx");
+    fs::create_dir(&workspace)?;
+    let database = workspace.join("semctx.db");
+    let journal = workspace.join("semctx.db-journal");
+    require_windows_postimage(root, &database, &journal, &(), |_| Ok(()))?;
+    for name in ["semctx.db-wal", "semctx.db-shm", "semctx.db-journal"] {
+        let sidecar = workspace.join(name);
+        let refusal = require_windows_postimage(root, &database, &journal, &(), |named| {
+            assert_eq!(named, database);
+            assert!(!sidecar.exists());
+            fs::write(&sidecar, "late sibling")?;
+            Ok(())
+        })
+        .expect_err("the final stamp exposed a new SQLite sidecar");
+        assert_eq!(
+            refusal.to_string(),
+            "unexpected Rust SQLite sidecar",
+            "{name}"
+        );
+        assert_eq!(fs::read_to_string(&sidecar)?, "late sibling");
+        fs::remove_file(sidecar)?;
+    }
+    Ok(())
+}
+
 fn check_generation(
     generation: &IndexGeneration,
     expected: &PreparedGeneration,
@@ -181,28 +309,33 @@ fn check_generation(
     )
 }
 
-fn read_checkpoint(
-    anchor: &FirstIndexWorkspace,
-    database: &File,
+fn read_checkpoint<S: Eq>(
+    root: &Path,
+    path: &Path,
+    stamp: &impl Fn(&Path) -> Result<S, Failure>,
 ) -> Result<IndexGeneration, Failure> {
-    let root = anchor.root_path();
     let checkpoint = || -> Result<_, Failure> {
         require_no_wal(root)?;
-        require_absent(&root.join(".semctx/semctx.db-journal"))?;
-        database_stamp(anchor, database)
+        require_absent(&root.join(".semctx").join("semctx.db-journal"))?;
+        stamp(path)
     };
     let before = checkpoint()?;
+    #[cfg(unix)]
     let generation =
         read_immutable_checkpointed_index(root, read_checkpointed_generation_for_replace)?;
+    #[cfg(windows)]
+    let generation = capture_index_generation(path)?;
     if checkpoint()? != before {
         return Err("Rust index changed during checkpoint observation".into());
     }
     Ok(generation)
 }
 
+#[cfg(unix)]
 #[derive(PartialEq, Eq)]
 struct Stamp(u64, u64, u64, i64, i64, i64, i64);
 
+#[cfg(unix)]
 fn file_stamp(metadata: Metadata) -> Result<Stamp, Failure> {
     if !metadata.is_file() || metadata.nlink() != 1 {
         return Err("expected ordinary Rust index file".into());
@@ -218,10 +351,12 @@ fn file_stamp(metadata: Metadata) -> Result<Stamp, Failure> {
     ))
 }
 
+#[cfg(unix)]
 fn ordinary_file_stamp(path: &Path) -> Result<Stamp, Failure> {
     file_stamp(symlink_metadata(path)?)
 }
 
+#[cfg(unix)]
 fn database_stamp(anchor: &FirstIndexWorkspace, original: &File) -> Result<Stamp, Failure> {
     anchor.current_workspace()?;
     let held = file_stamp(original.metadata()?)?;
@@ -233,8 +368,8 @@ fn database_stamp(anchor: &FirstIndexWorkspace, original: &File) -> Result<Stamp
 }
 
 fn require_no_wal(root: &Path) -> io::Result<()> {
-    require_absent(&root.join(".semctx/semctx.db-wal"))?;
-    require_absent(&root.join(".semctx/semctx.db-shm"))
+    require_absent(&root.join(".semctx").join("semctx.db-wal"))?;
+    require_absent(&root.join(".semctx").join("semctx.db-shm"))
 }
 
 fn require_absent(path: &Path) -> io::Result<()> {

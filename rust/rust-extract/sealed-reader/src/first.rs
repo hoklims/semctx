@@ -382,7 +382,7 @@ pub(super) fn compare_checkpointed_generation(
 }
 
 #[cfg(windows)]
-fn open_checkpointed_database(path: &Path) -> std::io::Result<fs::File> {
+pub(super) fn open_checkpointed_database(path: &Path) -> std::io::Result<fs::File> {
     use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 
     const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;

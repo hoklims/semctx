@@ -13,11 +13,16 @@ pub use first::{FirstRecordOutcome, try_windows_first_record};
 #[cfg(all(any(unix, windows), feature = "sealed-first-index"))]
 pub use first::{index_first, index_first_record};
 
-#[cfg(all(unix, feature = "sealed-first-index"))]
+#[cfg(all(
+    any(unix, all(windows, target_arch = "x86_64")),
+    feature = "sealed-first-index"
+))]
 #[path = "repeat.rs"]
 mod repeat;
 #[cfg(all(unix, feature = "sealed-first-index"))]
 pub use repeat::try_repeat_same_head;
+#[cfg(all(windows, target_arch = "x86_64", feature = "sealed-first-index"))]
+pub use repeat::try_windows_repeat_same_head;
 
 use semctx_rust_extract::{RustSource, extract_rust};
 use serde_json::{Value, json};
