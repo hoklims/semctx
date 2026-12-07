@@ -12,6 +12,7 @@ for name in ("marketplace", "codex", "node", "archive-receipt", "out"):
     parser.add_argument("--" + name, type=Path, required=True)
 parser.add_argument("--product-archive-sha256")
 parser.add_argument("--product-receipt-sha256")
+parser.add_argument("--installed-cli", type=Path)
 args = parser.parse_args()
 product = args.product_archive_sha256 is not None
 if product and not re.fullmatch(r"[a-f0-9]{64}", args.product_archive_sha256):
@@ -19,6 +20,8 @@ if product and not re.fullmatch(r"[a-f0-9]{64}", args.product_archive_sha256):
 monotar = args.product_receipt_sha256 is not None
 if monotar and (not product or not re.fullmatch(r"[a-f0-9]{64}", args.product_receipt_sha256)):
     parser.error("invalid private product mono-tar input")
+if args.installed_cli is not None and not monotar:
+    parser.error("--installed-cli requires a private product mono-tar input")
 assert __debug__
 market = args.marketplace.resolve(strict=True)
 plugin = market / "plugins/semctx-control"
@@ -100,6 +103,35 @@ assert server["name"]=="semctx" and server["enabled"] and Path(transport["cwd"])
 assert transport["command"]=="node" and transport["args"]==["./dist/semctx-native-mcp.mjs"],server
 assert not (project/".mcp.json").exists()
 
+skill_identity = None
+if args.installed_cli is not None:
+    alias = args.installed_cli
+    modules = alias.parent.parent
+    npm_package = modules / "semctx"
+    assert alias.is_absolute() and alias.is_relative_to(temporary_root) and alias.is_symlink()
+    assert alias == modules / ".bin/semctx" and alias.resolve(strict=True) == npm_package / "dist/index.js"
+    installed_manifest = json.loads((npm_package / "package.json").read_text())
+    lock = json.loads((modules.parent / "package-lock.json").read_text())
+    assert installed_manifest["name"] == "semctx" and installed_manifest["private"] is True
+    assert installed_manifest["gitHead"] == archive_receipt["payloadHead"] and installed_manifest["version"] == cache.name
+    assert installed_manifest["bin"]["semctx"] == "./dist/index.js"
+    assert lock["packages"]["node_modules/semctx"]["integrity"] == archive_receipt["integrity"]
+    native = "dist/native/darwin-arm64/semctx"
+    assert witness.digest(npm_package / native) == targets[native]
+    assert witness.digest(npm_package / "dist/launch.mjs") == archive_receipt["launcherSha256"]
+    assert shutil.which("semctx", path=environment["PATH"]) is None
+    consumer_path = {**environment, "PATH": f"{alias.parent}:{environment['PATH']}"}
+    assert Path(shutil.which("semctx", path=consumer_path["PATH"])) == alias
+    result = subprocess.run([*sandbox(base_policy), "semctx", "--version"], env=consumer_path, cwd=project,
+                            capture_output=True, timeout=30)
+    assert (result.returncode, result.stdout, result.stderr) == (0, f"{cache.name}\n".encode(), b""), result
+    skill = Path("skills/semctx-control/SKILL.md")
+    assert not (plugin / skill).samefile(cache / skill)
+    assert witness.digest(cache / skill) == witness.digest(plugin / skill)
+    assert not re.search(r"\bbun(?:x)?\b|dist/semctx\.js", (cache / skill).read_text(), re.IGNORECASE)
+    skill_identity = {"cachedSkillSha256": witness.digest(cache / skill), "globalCliVersion": installed_manifest["version"],
+                      "globalCliPayloadSha256": targets[native]}
+
 
 cache_only=work/"cache-only.sb"
 cache_only.write_text(base_policy.read_text()+f'(deny file-read* (subpath {json.dumps(str(plugin/"dist"))}))\n')
@@ -131,6 +163,8 @@ status=rpc([
     *([lambda results: {"id":5,"method":"mcpServer/tool/call","params":{
         "threadId":results[3]["thread"]["id"],"server":"semctx","tool":"semctx_change_update",
         "arguments":{"repositoryRoot":str(project),"id":"","statement":"Qualification fixture"}}}] if product else []),
+    *([{"id":6,"method":"skills/list","params":{"cwds":[str(project)],"forceReload":True}}]
+      if skill_identity is not None else []),
 ])
 server,=status[2]["data"]
 tool_count = 39 if product else 26
@@ -138,6 +172,12 @@ assert server["name"]=="semctx" and len(server["tools"])==tool_count
 if product:
     assert set(server["tools"]) >= {"semctx_handoff", "semctx_change_update", "semctx_change_close", "semctx_control_handoff"}
     assert status[5]["isError"] and "INVALID_ARGUMENTS" in json.dumps(status[5]), status[5]
+if skill_identity is not None:
+    listed, = status[6]["data"]
+    assert Path(listed["cwd"]).samefile(project)
+    advertised, = [skill for skill in listed["skills"] if skill["name"] == "semctx-control:semctx-control"]
+    assert advertised["enabled"] and Path(advertised["path"]).samefile(cache / "skills/semctx-control/SKILL.md")
+    skill_identity["stockSkillName"] = advertised["name"]
 assert not status[4].get("isError") and status[4]["structuredContent"]["verdict"]=="UNSEALED",status[4]
 selected=cache/"dist/native/darwin-arm64/semctx"
 backup=selected.with_suffix(".backup")
@@ -167,6 +207,8 @@ if monotar:
 elif product:
     report.update(qualification="private-stock-product-mcp-manifest-only", productFeatures=archive_receipt["features"],
                   productNpmIntegrity=archive_receipt["npmIntegrity"], updateRefusal="INVALID_ARGUMENTS")
+if skill_identity is not None:
+    report.update(qualification="private-stock-product-monotar-mcp-skill-global-cli-version", **skill_identity)
 (work/"receipt.json").write_text(json.dumps(report,indent=2)+"\n")
 assert cache.is_relative_to(home/"plugins/cache") and witness.digest(selected)==targets["dist/native/darwin-arm64/semctx"]
 shutil.rmtree(cache)

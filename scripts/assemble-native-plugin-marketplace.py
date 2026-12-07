@@ -81,6 +81,8 @@ def assemble(args):
     monotar = args.product_receipt_sha256 is not None
     if monotar and (args.lock_sha256 is not None or product):
         raise ValueError("the five-target product fixture requires no selector lock")
+    if args.native_consumer and (not monotar or args.claude_cli_recovery_fixture):
+        raise ValueError("the private native consumer requires the five-target product archive without another CLI fixture")
     if not monotar and args.lock_sha256 is None:
         raise ValueError("a selector lock digest is required")
     if not monotar:
@@ -193,6 +195,8 @@ def assemble(args):
                 output.write(data)
         if args.claude_cli_recovery_fixture:
             add_claude_cli_recovery_fixture(args, plugin, version)
+        if args.native_consumer:
+            add_native_consumer(args, plugin, version)
         args.output.mkdir()
         try:
             market.rename(args.output / "marketplace")
@@ -210,10 +214,42 @@ def store_payload(dist, runtime, target, path, data, digest_value):
     runtime[target] = {"path": path, "sha256": digest_value}
 
 
-def add_claude_cli_recovery_fixture(args, plugin, version):
+def add_native_consumer(args, plugin, version):
+    host = "claude-code" if args.host == "claude" else "semctx-control"
+    expected = {"semctx-control", "semctx-semantic", "semctx-verify"} if args.host == "claude" else {"semctx-control"}
+    run_git(args.checkout, "diff", "--quiet", args.head, "--",
+            "scripts/build-plugin-runtime.ts", "plugins/shared/skills/semctx-control/SKILL.md",
+            "plugins/claude-code/skills/semctx-semantic/SKILL.md", "plugins/claude-code/skills/semctx-verify/SKILL.md",
+            "packages/control-model", "bun.lock")
+    rendered = subprocess.run(
+        ["bun", "scripts/build-plugin-runtime.ts", "--private-native-skills", host],
+        cwd=args.checkout, timeout=30, check=True, stdout=subprocess.PIPE,
+    )
+    skills = json.loads(rendered.stdout)
+    if set(skills) != expected or not all(isinstance(source, str) and source for source in skills.values()):
+        raise ValueError("invalid private native consumer skill projection")
+    for name, source in skills.items():
+        (plugin / "skills" / name / "SKILL.md").write_text(source, encoding="utf-8")
+    if args.host == "claude":
+        add_claude_cli_recovery_fixture(args, plugin, version, native_consumer=True)
+
+
+def add_claude_cli_recovery_fixture(args, plugin, version, *, native_consumer=False):
     for suffix in ("cli", "recovery"):
         template = run_git(args.checkout, "show", f"{args.head}:scripts/embedded-native-plugin-{suffix}.mjs",
                            stdout=subprocess.PIPE).stdout
+        if suffix == "cli" and native_consumer:
+            template = (
+                b'import { launchEmbeddedCli } from "./launch.mjs";\n'
+                b'import { measureEmbeddedPluginExecutable } from "./native-measure.mjs";\n\n'
+                b'try {\n'
+                b'  measureEmbeddedPluginExecutable();\n'
+                b'  launchEmbeddedCli();\n'
+                b'} catch (error) {\n'
+                b'  process.stderr.write(`semctx: ${error.message}\\n`);\n'
+                b'  process.exitCode = 1;\n'
+                b'}\n'
+            )
         with (plugin / f"dist/semctx-native-{suffix}.mjs").open("xb") as output:
             output.write(template.replace(b"__PLUGIN_VERSION__", version.encode("ascii")))
     guard = plugin / "hooks/semctx-guard.mjs"
@@ -238,4 +274,5 @@ if __name__ == "__main__":
     parser.add_argument("--product-receipt-sha256")
     parser.add_argument("--host", choices=HOSTS, default="codex")
     parser.add_argument("--claude-cli-recovery-fixture", action="store_true")
+    parser.add_argument("--native-consumer", action="store_true")
     assemble(parser.parse_args())

@@ -2976,6 +2976,7 @@ jobs:
           PRODUCT_ARCHIVE_SHA256: ${{ needs.native-product-preview-monotar.outputs.sha256 }}
           PRODUCT_RECEIPT_SHA256: ${{ needs.native-product-preview-monotar.outputs.receipt_sha256 }}
           CODEX_HOST: ${{ steps.stock_codex.outputs.host }}
+          NATIVE_CONSUMER: ${{ contains(github.event.pull_request.labels.*.name, 'native-product-native-consumers') }}
         run: |
           set -euo pipefail
           test "$(git rev-parse --verify HEAD)" = "$EXPECTED_HEAD"
@@ -2986,14 +2987,27 @@ jobs:
           [[ ${#packages[@]} == 1 && -f "${packages[0]}" ]]
           scratch=$(mktemp -d /private/tmp/semctx-codex-product.XXXXXX)
           trap 'rm -r -- "$scratch"' EXIT
-          python -I scripts/assemble-native-plugin-marketplace.py --host codex --checkout "$GITHUB_WORKSPACE" \
+          projection=(--host codex)
+          cli=(--codex "$CODEX_HOST/codex")
+          if [[ "$NATIVE_CONSUMER" == true ]]; then
+            projection+=(--native-consumer)
+          fi
+          python -I scripts/assemble-native-plugin-marketplace.py --checkout "$GITHUB_WORKSPACE" \
             --package "${packages[0]}" --receipt "$archive/product-receipt.json" --head "$EXPECTED_HEAD" \
             --product-receipt-sha256 "$PRODUCT_RECEIPT_SHA256" --archive-sha256 "$PRODUCT_ARCHIVE_SHA256" \
-            --output "$scratch/catalogue"
+            --output "$scratch/catalogue" "${projection[@]}"
+          if [[ "$NATIVE_CONSUMER" == true ]]; then
+            consumer="$scratch/npm consumer"
+            mkdir "$consumer"
+            printf '%s\n' '{"private":true}' > "$consumer/package.json"
+            npm_config_cache="$scratch/npm-cache" npm --prefix "$consumer" install --offline --ignore-scripts \
+              --no-audit --no-fund --package-lock "${packages[0]}"
+            cli+=(--installed-cli "$consumer/node_modules/.bin/semctx")
+          fi
           python -E -s packages/mcp-server/test/codex-stock-native-marketplace-witness.py \
             --marketplace "$scratch/catalogue/marketplace" --archive-receipt "$archive/product-receipt.json" \
             --product-archive-sha256 "$PRODUCT_ARCHIVE_SHA256" --product-receipt-sha256 "$PRODUCT_RECEIPT_SHA256" \
-            --codex "$CODEX_HOST/codex" --node "$CODEX_HOST/node" --out "$scratch/witness"
+            --node "$CODEX_HOST/node" --out "$scratch/witness" "${cli[@]}"
           cp "$scratch/witness/receipt.json" "$RUNNER_TEMP/semctx-native-product-replay/codex-stock-mcp.json"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: ${{ !cancelled() && steps.installed_product.outcome == 'success' }}
