@@ -1580,7 +1580,7 @@ jobs:
         shell: bash
     env:
       PRODUCT_V8_WINDOWS: ${{ contains(github.event.pull_request.labels.*.name, 'native-product-v8-windows-x64') }}
-      SEMCTX_WINDOWS_PRODUCT_PYTHON_MARKDOWN_FIRST_RECORD: ${{ contains(github.event.pull_request.labels.*.name, 'native-product-windows-python-markdown-first-record') }}
+      SEMCTX_WINDOWS_PRODUCT_PYTHON_MARKDOWN_FIRST_RECORD: ${{ contains(github.event.pull_request.labels.*.name, 'native-windows-python-markdown-first-record') }}
       EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
