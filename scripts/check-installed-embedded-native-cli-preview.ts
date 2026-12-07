@@ -6,6 +6,7 @@ import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { z } from "../packages/core/node_modules/zod";
 import { nativePreviewPlatforms } from "./native-preview-selector.mjs";
 import { gnu217ProductReceiptSchema, productReceiptSchema } from "./native-product-preview";
+import { evaluateCliSmokeReport, installedMcpHandshake } from "./prove-stable-delivery";
 import { nativePreviewTarget } from "./semctx-mcp-config.mjs";
 
 const args = process.argv.slice(2);
@@ -45,6 +46,17 @@ const productInputs = product ? z.object({
 const receipt = product
   ? archiveSchema.extend({ productInputs: z.array(z.unknown()) }).strict().parse(rawReceipt)
   : archiveSchema.extend({ selectorLockSha256: z.literal(lockSha256) }).strict().parse(rawReceipt);
+const source = resolve(import.meta.dir, "..");
+const fromGit = (args: string[]): Buffer => {
+  const observation = Bun.spawnSync([git, "--no-replace-objects", ...args], { cwd: source, stdout: "pipe", stderr: "pipe" });
+  assert.equal(observation.exitCode, 0, observation.stderr.toString());
+  return observation.stdout;
+};
+const expectedProductVersion = product
+  ? z.object({name: z.literal("semctx"), version: z.string()}).parse(
+    JSON.parse(fromGit(["show", `${head}:apps/cli/package.json`]).toString()),
+  ).version
+  : undefined;
 const targetToolCount = product ? 39 : 26;
 if (productInputs) {
   assert.deepEqual(productInputs.map(({ host }) => host).sort(), [...nativePreviewPlatforms].sort());
@@ -54,12 +66,6 @@ if (productInputs) {
     if ("producerLibc" in checked && checked.producerLibc !== undefined) {
       assert.equal(inputHost, "linux-arm64");
       assert.equal(checked.target, "aarch64-unknown-linux-gnu");
-      const source = resolve(import.meta.dir, "..");
-      const fromGit = (args: string[]): Buffer => {
-        const observation = Bun.spawnSync([git!, ...args], { cwd: source, stdout: "pipe", stderr: "pipe" });
-        assert.equal(observation.exitCode, 0, observation.stderr.toString());
-        return observation.stdout;
-      };
       assert.equal(checked.tree, fromGit(["rev-parse", `${head}^{tree}`]).toString().trim());
       for (const [path, digest] of [["bun.lock", checked.bunLockSha256], ["rust/app/Cargo.lock", checked.cargoLockSha256]] as const) {
         assert.equal(createHash("sha256").update(fromGit(["show", `${head}:${path}`])).digest("hex"), digest);
@@ -136,6 +142,7 @@ try {
     dependencies: z.undefined(), optionalDependencies: z.undefined(), scripts: z.undefined(),
   }).parse(JSON.parse(readFileSync(join(installed, "package.json"), "utf8")));
   assert.equal(filename, `semctx-${manifest.version}.tgz`);
+  if (expectedProductVersion !== undefined) assert.equal(manifest.version, expectedProductVersion);
   for (const [file, digest] of [["dist/launch.mjs", receipt.launcherSha256], ["LICENSE", receipt.licenseSha256], ["NOTICE", receipt.noticeSha256]] as const) {
     assert.equal(sha256(readFileSync(join(installed, file))), digest);
   }
@@ -222,6 +229,20 @@ try {
   assert.equal(eof.code, 0);
   assert.equal(eof.out, "");
   assert.deepEqual(run(mcpAlias, fixture, env, ""), eof);
+  let releasePreparation: { doctor: true; mcpTools: number; controlStatusVerdict: string | null } | undefined;
+  if (expectedProductVersion !== undefined) {
+    const installedCli = windows ? launcher : alias;
+    const installedMcp = windows ? [node, join(installed, manifest.bin["semctx-mcp"])] : mcpAlias;
+    const doctor = run([...installedCli, "doctor", "--root", fixture, "--json"], root);
+    assert(doctor.code === 0 || doctor.code === 1, JSON.stringify(doctor));
+    assert.equal(doctor.err, "");
+    const evaluated = evaluateCliSmokeReport(doctor.out, expectedProductVersion, "installed semctx doctor");
+    assert(evaluated.ok, evaluated.detail);
+    const handshake = await installedMcpHandshake(installedMcp, fixture, fixture, env);
+    assert(handshake.ok, handshake.detail);
+    assert.equal(handshake.toolCount, targetToolCount);
+    releasePreparation = { doctor: true, mcpTools: handshake.toolCount, controlStatusVerdict: handshake.verdict };
+  }
   assert.deepEqual(before.map(file => readFileSync(file)), privateBytes);
   assert.equal(pass([git, "--no-optional-locks", "status", "--porcelain=v1"], fixture), "");
   const held = join(root, "inactive payload");
@@ -234,6 +255,7 @@ try {
   assert.deepEqual(run([...alias, "--version"], root), version);
   console.log(JSON.stringify({ platform, head, lockSha256, archiveSha256, nativeSha256: payload.sha256, alias: windows ? "cmd" : "symlink",
     ...(product ? { profile: "private-product", npmLockSha256: productInputs?.find(row => row.host === platform)?.npmLockSha256 } : {}),
+    ...(releasePreparation ? { releasePreparation } : {}),
     recorded: report.verification.report.verdict, indexHealthExit: 2, mcpTools: targetToolCount, mcpEofExit: eof.code, missingPayloadExit: 1 }));
 } finally {
   rmSync(root, { recursive: true, force: true });

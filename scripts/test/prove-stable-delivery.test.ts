@@ -13,6 +13,7 @@ import {
   ConfinedAccess,
   CONTROL_STATUS_TOOL,
   defaultMcpHandshake,
+  installedMcpHandshake,
   detachedMarketplaceTagRef,
   evaluatePreflight,
   defaultProofRuntime,
@@ -1864,6 +1865,39 @@ describe("defaultProofRuntime observes the real filesystem", () => {
     expect(new TextDecoder().decode(again!)).toBe("committed\n");
     expect(runtime.digestFile(join(bundle, "semctx.js"))).not.toBe(sha256Hex("committed\n"));
   });
+});
+
+describe("installed entrypoint teardown", () => {
+  test.each([0, 7])("checks child status %s after successful MCP replies and EOF", async (exitCode) => {
+    const server = catalogueServerScript([{ name: CONTROL_STATUS_TOOL, inputSchema: { type: "object" } }]);
+    const script = serverScript(readFileSync(server, "utf8")
+      + `process.stdin.on("end", () => process.exit(${exitCode}));
+`);
+    const root = temporaryRoot();
+    const outcome = await installedMcpHandshake(
+      [process.execPath, script], root, root, { PATH: "", SystemRoot: process.env["SystemRoot"] },
+      { ...TIGHT_LIMITS, terminateGraceMs: 2000 },
+    );
+    expect(outcome.ok).toBe(exitCode === 0);
+    expect(outcome.toolCount).toBe(1);
+    expect(outcome.detail).toContain(exitCode === 0 ? CONTROL_STATUS_TOOL : "cleanly after stdin closed");
+    expect(processIsAlive(outcome.pid!)).toBe(false);
+  }, 30_000);
+
+  test("rejects output beyond the bound after the final reply", async () => {
+    const server = catalogueServerScript([{ name: CONTROL_STATUS_TOOL, inputSchema: { type: "object" } }]);
+    const script = serverScript(readFileSync(server, "utf8")
+      + `\nprocess.stdin.on("end", () => process.stdout.write("x".repeat(${2 * TIGHT_LIMITS.stdoutMaxBytes}), () => process.exit(0)));\n`);
+    const root = temporaryRoot();
+    const outcome = await installedMcpHandshake(
+      [process.execPath, script], root, root, { PATH: "", SystemRoot: process.env["SystemRoot"] },
+      { ...TIGHT_LIMITS, terminateGraceMs: 2000 },
+    );
+    expect(outcome.ok).toBe(false);
+    expect(outcome.toolCount).toBe(1);
+    expect(outcome.detail).toContain("did not close its output streams within their bounds");
+    expect(processIsAlive(outcome.pid!)).toBe(false);
+  }, 30_000);
 });
 
 describe("hostile 12 — the MCP child's whole life is bounded", () => {
