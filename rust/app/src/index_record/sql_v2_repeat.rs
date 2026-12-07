@@ -229,6 +229,11 @@ enum DirtyRecordStage {
     Baseline,
 }
 
+struct DirtyRecordOutput {
+    workers: Value,
+    json: bool,
+}
+
 pub(super) fn record_dirty(
     anchor: &FirstIndexWorkspace,
     baseline: &PriorBaseline,
@@ -244,8 +249,7 @@ pub(super) fn record_dirty(
         observed,
         at,
         version,
-        workers,
-        json,
+        DirtyRecordOutput { workers, json },
         |_| Ok(()),
     )
 }
@@ -256,8 +260,7 @@ fn record_dirty_with(
     observed: &(Value, Vec<u8>),
     at: &str,
     version: &str,
-    workers: Value,
-    json: bool,
+    output: DirtyRecordOutput,
     after_stage: impl Fn(DirtyRecordStage) -> Result<(), Box<dyn Error>>,
 ) -> Result<Outcome, Box<dyn Error>> {
     let root = anchor.root_path();
@@ -280,7 +283,7 @@ fn record_dirty_with(
     if expected_report["verdict"] != "WARN" {
         return Err("unsupported SQL v2 rebuild report".into());
     }
-    let payload = index_payload(&prepared, workers)?;
+    let payload = index_payload(&prepared, output.workers)?;
     let repeat = Repeat {
         anchor,
         baseline,
@@ -321,7 +324,7 @@ fn record_dirty_with(
         verification(),
         payload,
         root.join(STATE_PATH),
-        json,
+        output.json,
     ))
 }
 
@@ -441,8 +444,10 @@ mod tests {
             &git,
             &at,
             &version,
-            serde_json::json!(1),
-            true,
+            DirtyRecordOutput {
+                workers: serde_json::json!(1),
+                json: true,
+            },
             |stage| {
                 assert!(matches!(stage, DirtyRecordStage::Sqlite));
                 assert!(workspace.join("semctx.db-journal").is_file());
@@ -468,8 +473,10 @@ mod tests {
             &git,
             &at,
             &version,
-            serde_json::json!(1),
-            true,
+            DirtyRecordOutput {
+                workers: serde_json::json!(1),
+                json: true,
+            },
             |stage| {
                 if matches!(stage, DirtyRecordStage::Baseline) {
                     assert!(
