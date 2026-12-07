@@ -5,6 +5,8 @@ import { tmpdir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import claudeMcp from "../plugins/claude-code/.mcp.json";
 import codexMcp from "../plugins/semctx-control/.mcp.json";
+import { verifyDarwinV8ProductAssets } from "./native-darwin-v8-product";
+import { darwinV8ProductReceiptSchema } from "./native-product-preview";
 
 const source = resolve(import.meta.dir, "..");
 const [previewPath, ...options] = process.argv.slice(2);
@@ -449,6 +451,14 @@ try {
   const packageMembers = ["LICENSE", "NOTICE", cliName, mcpName];
   if (npmInstalled || typescript || existsSync(join(installed, "package.json"))) packageMembers.push("package.json", "semctx-mcp-config.mjs");
   if (typescript) packageMembers.push(typescriptName, `semctx-r0-probe${suffix}`, "typescript-sdk", "ts-rust-notices");
+  if (npmInstalled && !typescript && process.platform === "darwin" && process.arch === "arm64") {
+    const manifest: unknown = JSON.parse(readFileSync(join(installed, "package.json"), "utf8"));
+    const receipt = field(manifest, "semctxDarwinV8ProductPreview");
+    if (receipt !== undefined) {
+      verifyDarwinV8ProductAssets(installed, darwinV8ProductReceiptSchema.parse(receipt).v8, source);
+      packageMembers.push("libexec");
+    }
+  }
   assert.deepEqual(readdirSync(installed).sort(), packageMembers.sort());
   mkdirSync(workspace, { recursive: true });
   mkdirSync(uninitialized);
