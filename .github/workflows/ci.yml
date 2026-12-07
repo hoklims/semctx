@@ -931,10 +931,10 @@ jobs:
           test "$(git -C "$fixture" rev-parse HEAD)" = "$head"
           test "$(git -C "$fixture" rev-parse 'HEAD^{tree}')" = "$tree"
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
-        if: matrix.arch == 'arm64'
+        if: matrix.arch == 'arm64' || env.DARWIN_OMP_V8_WITNESS == '1' || env.DARWIN_SELECTOR_WITNESS == '1'
         with:
           python-version: "3.13.5"
-          architecture: arm64
+          architecture: ${{ matrix.arch }}
       - name: Build once and compare the installed native product preview
         id: installed_darwin_product
         run: |
