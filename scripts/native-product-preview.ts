@@ -80,6 +80,11 @@ const windowsProductFeatures = [
   "mcp-verify-authorization-proof",
 ].join(",");
 
+export const windowsProductControlFeatures = [
+  "windows-control-architecture-preview",
+  "windows-control-plan-preview",
+].join(",");
+
 export const windowsPythonMarkdownFirstRecordFeature = "windows-python-markdown-first-record-proof";
 export const windowsPythonMarkdownFirstRecordEnabled =
   process.env.SEMCTX_WINDOWS_PRODUCT_PYTHON_MARKDOWN_FIRST_RECORD === "true";
@@ -90,9 +95,10 @@ export function productPreviewFeatures(target: string, v8 = false) {
     return unixProductFeatures + "," + gnuArmV8Feature;
   }
   if (target !== productTargets["win32-x64"]) return unixProductFeatures;
+  const features = windowsProductFeatures + "," + windowsProductControlFeatures;
   return windowsPythonMarkdownFirstRecordEnabled
-    ? windowsProductFeatures + "," + windowsPythonMarkdownFirstRecordFeature
-    : windowsProductFeatures;
+    ? features + "," + windowsPythonMarkdownFirstRecordFeature
+    : features;
 }
 
 const sha256 = z.string().regex(/^[a-f0-9]{64}$/u);
@@ -317,8 +323,8 @@ const productReceiptFields = z.object({
 
 function matchingWindowsProductFeatures(features: string, suffix = ""): boolean {
   const ordinary = "native-only," + windowsProductFeatures;
-  return features === ordinary + suffix
-    || features === ordinary + "," + windowsPythonMarkdownFirstRecordFeature + suffix;
+  return [ordinary, ordinary + "," + windowsProductControlFeatures].some(base =>
+    features === base + suffix || features === base + "," + windowsPythonMarkdownFirstRecordFeature + suffix);
 }
 
 function matchingProduct({target, rustVersion, features}: z.infer<typeof productReceiptFields>): boolean {

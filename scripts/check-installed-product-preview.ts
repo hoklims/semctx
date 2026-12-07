@@ -4,7 +4,7 @@ import { lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
-import { darwinIntelV8ProductReceiptSchema, darwinV8ProductReceiptSchema, fileDigest, gnu217ProductReceiptSchema, gnu217ProductSource, productPreviewPlatform, productReceiptSchema, productSource, requireProductPreviewHost, verifyGnuArmV8Assets, windowsPythonMarkdownFirstRecordEnabled, windowsPythonMarkdownFirstRecordFeature, windowsV8ProductReceiptSchema } from "./native-product-preview";
+import { darwinIntelV8ProductReceiptSchema, darwinV8ProductReceiptSchema, fileDigest, gnu217ProductReceiptSchema, gnu217ProductSource, productPreviewPlatform, productReceiptSchema, productSource, requireProductPreviewHost, verifyGnuArmV8Assets, windowsPythonMarkdownFirstRecordEnabled, windowsPythonMarkdownFirstRecordFeature, windowsProductControlFeatures, windowsV8ProductReceiptSchema } from "./native-product-preview";
 import { verifyDarwinV8ProductAssets } from "./native-darwin-v8-product";
 import { z } from "../packages/core/node_modules/zod";
 
@@ -200,6 +200,22 @@ if (windows) {
     SEMCTX_WITNESS_PYTHON_UNFLAGGED_READERS: "0",
     SEMCTX_WITNESS_PYTHON_UNFLAGGED_VERIFY_RECORD: "0",
   });
+  assert(receipt.features.includes("," + windowsProductControlFeatures), "installed Windows product lacks control architecture and plan");
+  const controlScratch = mkdtempSync(join(tmpdir(), "semctx-product-control-"));
+  try {
+    witness("packages/mcp-server/test/control-architecture-witness.ts", ["legacy", "authored-change", "cli"], {
+      ...process.env, SEMCTX_CONTROL_ARCHITECTURE_NATIVE: semctx,
+      SEMCTX_CONTROL_ARCHITECTURE_FIXTURE: join(controlScratch, "architecture"),
+    });
+    for (const scenario of ["missing-target", "blocked", "stale", "recorded"]) {
+      witness("packages/mcp-server/test/control-plan-witness.ts", ["legacy", scenario, "cli"], {
+        ...process.env, SEMCTX_CONTROL_PLAN_NATIVE: semctx,
+        SEMCTX_CONTROL_PLAN_FIXTURE: join(controlScratch, scenario),
+      });
+    }
+  } finally {
+    rmSync(controlScratch, { recursive: true, force: true });
+  }
   const mixedPythonMarkdownFirst = receipt.features.split(",").includes(windowsPythonMarkdownFirstRecordFeature);
   assert.equal(mixedPythonMarkdownFirst, windowsPythonMarkdownFirstRecordEnabled,
     "installed Windows Python and Markdown first-record feature must match the selected proof");
