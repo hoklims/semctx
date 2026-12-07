@@ -20,7 +20,9 @@ struct Retained {
     physical_request: Option<String>,
 }
 
-fn read_fixture(direct_types: bool) -> Result<(String, Retained), Box<dyn std::error::Error>> {
+fn read_fixture(
+    direct_types: bool,
+) -> Result<(String, Retained, bool), Box<dyn std::error::Error>> {
     let mut input = Vec::new();
     io::stdin()
         .lock()
@@ -31,10 +33,19 @@ fn read_fixture(direct_types: bool) -> Result<(String, Retained), Box<dyn std::e
     }
     let request_digest = digest(&input);
     let mut input: Value = serde_json::from_slice(&input)?;
+    let coverage = match input.get("physicalFlatTestCoverage") {
+        None => false,
+        Some(Value::Bool(true)) if input["physicalFlat"] == true => true,
+        _ => return Err("invalid Windows physical dependency coverage mode".into()),
+    };
+    let physical_fields = if coverage { 4 } else { 3 };
     let physical_request = match input.get("physicalFlat") {
         None => None,
         Some(Value::Bool(true))
-            if !direct_types && input.as_object().is_some_and(|fields| fields.len() == 3) =>
+            if !direct_types
+                && input
+                    .as_object()
+                    .is_some_and(|fields| fields.len() == physical_fields) =>
         {
             Some(request_digest)
         }
@@ -68,6 +79,7 @@ fn read_fixture(direct_types: bool) -> Result<(String, Retained), Box<dyn std::e
                 reads: BTreeSet::new(),
                 physical_request: None,
             },
+            false,
         ));
     }
     let overlay = &mut input["overlay"];
@@ -116,6 +128,7 @@ fn read_fixture(direct_types: bool) -> Result<(String, Retained), Box<dyn std::e
             reads: BTreeSet::new(),
             physical_request,
         },
+        coverage,
     ))
 }
 
@@ -142,9 +155,23 @@ const PHYSICAL_PROBE_SETUP: &str = r#"
     calls.add(JSON.stringify([operation, path, result]));
     if (calls.size > 16384) globalThis.refuseHost("Windows physical dependency probe limit");
   };
+  globalThis.resetPhysicalDependencyTrace = () => calls.clear();
   globalThis.physicalDependencyTrace = () => JSON.stringify([...calls].sort().map(call => JSON.parse(call)));
 })();
 "#;
+
+fn physical_dependency_trace(
+    scope: &mut HandleScope,
+    global: Local<v8::Object>,
+) -> Result<Value, Box<dyn std::error::Error>> {
+    evaluate(
+        scope,
+        "globalThis.physicalDependencyResult = globalThis.physicalDependencyTrace();",
+    )?;
+    let probes = global_text(scope, global, "physicalDependencyResult")
+        .ok_or("missing physical dependency trace")?;
+    Ok(serde_json::from_str(&probes)?)
+}
 
 fn observed_compiler(mut source: String) -> Result<String, String> {
     for (operation, function, outcome) in [
@@ -348,8 +375,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let direct_types = std::env::args_os()
         .nth(2)
         .is_some_and(|profile| profile == direct_types_pin.as_str());
-    let (capture, retained) = read_fixture(direct_types)?;
+    let (capture, retained, coverage) = read_fixture(direct_types)?;
     let physical = retained.physical_request.is_some();
+    let coverage_pin = include_str!("../flat-test-coverage.sha256").trim();
+    let coverage_module = if coverage {
+        Some(pinned("flat-test-coverage.js", coverage_pin)?)
+    } else {
+        None
+    };
     let compiler_host = asset("compiler.js")?;
     let compiler_host = if physical {
         observed_compiler(compiler_host)?
@@ -412,6 +445,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         scope,
         if direct_types {
             "globalThis.capturedEvaluation=false;globalThis.publicationRows=true;globalThis.publicationRootAdr=false;globalThis.publicationDirectTypeClaims=true;"
+        } else if coverage {
+            "globalThis.capturedEvaluation=false;globalThis.publicationRows=true;globalThis.publicationRootAdr=false;globalThis.publicationDirectTypeClaims=true;globalThis.publicationIncludeRetainedTests=true;"
         } else {
             "globalThis.capturedEvaluation=false;globalThis.publicationRows=false;globalThis.publicationRootAdr=false;"
         },
@@ -447,34 +482,71 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if promise.state() != v8::PromiseState::Fulfilled {
         return Err(promise.result(tc).to_rust_string_lossy(tc).into());
     }
-    let _ = finish.send(());
-    let _ = watchdog.join();
     if let Some(reason) = global_text(tc, global, "rejectedHostOperation")
         .or_else(|| global_text(tc, global, "rejectedCasePath"))
     {
         return Err(reason.into());
     }
     let output = global_text(tc, global, "analysis").ok_or("no analyzer output")?;
-    let probes: Option<Value> = if physical {
-        evaluate(
-            tc,
-            "globalThis.physicalDependencyResult = globalThis.physicalDependencyTrace();",
-        )?;
-        let probes = global_text(tc, global, "physicalDependencyResult")
-            .ok_or("missing physical dependency trace")?;
-        Some(serde_json::from_str(&probes)?)
+    let probes = if physical {
+        Some(physical_dependency_trace(tc, global)?)
     } else {
         None
     };
-    let retained = tc.get_slot::<Retained>().ok_or("lost retained contents")?;
-    let mut trace = serde_json::json!({"engine":v8::V8::get_version(),"compilerLoadMs":compiler_elapsed.as_millis(),"elapsedMs":started.elapsed().as_millis(),"reads":retained.reads});
-    if let Some(request) = &retained.physical_request {
+    let retained = tc
+        .get_slot_mut::<Retained>()
+        .ok_or("lost retained contents")?;
+    let request = retained.physical_request.clone();
+    let reads = std::mem::take(&mut retained.reads);
+    let mut trace = serde_json::json!({"engine":v8::V8::get_version(),"compilerLoadMs":compiler_elapsed.as_millis(),"elapsedMs":started.elapsed().as_millis(),"reads":reads});
+    if let Some(request) = request {
+        let stdout_digest = digest(format!("{output}\n").as_bytes());
         trace["windowsPhysicalFlatReadObservation"] = serde_json::json!({
             "requestSha256": request,
-            "stdoutSha256": digest(format!("{output}\n").as_bytes()),
+            "stdoutSha256": stdout_digest,
             "probes": probes.ok_or("missing physical dependency probes")?,
         });
+        if let Some(source) = coverage_module {
+            evaluate(tc, "globalThis.resetPhysicalDependencyTrace()")?;
+            let proof = compile(tc, &source, "flat-test-coverage")
+                .ok_or("cannot compile retained TypeScript test coverage proof")?;
+            if proof.instantiate_module(tc, resolve) != Some(true) {
+                return Err("cannot link retained TypeScript test coverage proof".into());
+            }
+            let evaluation = proof
+                .evaluate(tc)
+                .ok_or("retained TypeScript test coverage evaluation terminated")?;
+            tc.perform_microtask_checkpoint();
+            let promise = Local::<v8::Promise>::try_from(evaluation)?;
+            if promise.state() != v8::PromiseState::Fulfilled {
+                return Err(promise.result(tc).to_rust_string_lossy(tc).into());
+            }
+            if let Some(reason) = global_text(tc, global, "rejectedHostOperation")
+                .or_else(|| global_text(tc, global, "rejectedCasePath"))
+            {
+                return Err(reason.into());
+            }
+            let receipt = global_text(tc, global, "flatTestCoverageProof")
+                .ok_or("missing retained TypeScript test coverage proof")?;
+            let receipt: Value = serde_json::from_str(&receipt)?;
+            if serde_json::from_str::<Value>(&output)?["claimVerdict"] != "direct-types"
+                || receipt["verdict"] != "direct-types-with-zero-test-coverage"
+                || !receipt["configurations"].is_object()
+            {
+                return Err("retained TypeScript test coverage proof refused".into());
+            }
+            let proof_calls = physical_dependency_trace(tc, global)?;
+            let retained = tc.get_slot::<Retained>().ok_or("lost retained contents")?;
+            trace["flatTestCoverageProof"] = serde_json::json!({
+                "requestSha256": request, "stdoutSha256": stdout_digest,
+                "ledgerSha256": std::env::args().nth(2).ok_or("missing expected metadata pin")?,
+                "proofModuleSha256": coverage_pin, "verdict": receipt["verdict"],
+                "configurations": receipt["configurations"], "calls": proof_calls, "reads": retained.reads,
+            });
+        }
     }
+    let _ = finish.send(());
+    let _ = watchdog.join();
     eprintln!("{trace}");
     println!("{output}");
     Ok(())

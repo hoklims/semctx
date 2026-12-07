@@ -30,6 +30,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .lock()
         .take(REQUEST_LIMIT as u64 + 1)
         .read_to_end(&mut input)?;
+    let physical = std::env::var_os("SEMCTX_WINDOWS_PHYSICAL_FLAT").as_deref()
+        == Some(std::ffi::OsStr::new("1"));
+    let coverage = std::env::var_os("SEMCTX_WINDOWS_PHYSICAL_FLAT_TEST_COVERAGE").as_deref()
+        == Some(std::ffi::OsStr::new("1"));
+    if coverage && !physical {
+        return Err("Windows V8 test coverage requires physical flat capture".into());
+    }
     let run = |input| {
         worker::observe(
             VerifiedMember {
@@ -55,9 +62,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
     };
     #[cfg(feature = "windows-v8-capture-witness")]
-    let output = if std::env::var_os("SEMCTX_WINDOWS_PHYSICAL_FLAT").as_deref()
-        == Some(std::ffi::OsStr::new("1"))
-    {
+    let output = if physical {
         use sha2::{Digest, Sha256};
         if input.len() > REQUEST_LIMIT {
             return Err("fixture input too large".into());
@@ -74,7 +79,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             Path::new(&root),
             &sdk,
             metadata,
-            |request| {
+            |mut request| {
+                if coverage {
+                    request["physicalFlatTestCoverage"] = serde_json::Value::Bool(true);
+                }
                 let request = serde_json::to_vec(&request)?;
                 let request_digest = format!("{:x}", Sha256::digest(&request));
                 let output = run(request)?;
@@ -87,6 +95,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         || !receipt["probes"].is_array()
                     {
                         return Err("unbound Windows physical dependency trace".into());
+                    }
+                    if coverage {
+                        let proof = &trace["flatTestCoverageProof"];
+                        if proof["requestSha256"] != request_digest
+                            || proof["stdoutSha256"] != stdout_digest
+                            || proof["ledgerSha256"].as_str() != ledger.to_str()
+                            || proof["verdict"] != "direct-types-with-zero-test-coverage"
+                        {
+                            return Err("unbound Windows physical dependency coverage proof".into());
+                        }
                     }
                 }
                 Ok(output)

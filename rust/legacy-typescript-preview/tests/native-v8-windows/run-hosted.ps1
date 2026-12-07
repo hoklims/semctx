@@ -12,6 +12,8 @@ $Evidence = Join-Path $Attempt 'evidence'
 $null = New-Item -ItemType Directory -Path $Evidence
 $Probe = Join-Path $Attempt 'probe'
 Copy-Item -Recurse -LiteralPath $PSScriptRoot -Destination $Probe
+$CoverageDriver = Join-Path $Checkout 'rust/legacy-typescript-preview/tests/native-v8-musl-arm64/driver'
+Copy-Item -LiteralPath (Join-Path $CoverageDriver 'flat-test-coverage.sha256') -Destination (Join-Path $Probe 'driver/flat-test-coverage.sha256')
 $Git = (Get-Command git.exe -CommandType Application | Select-Object -First 1).Path
 $Bun = (Get-Command bun.exe -CommandType Application | Select-Object -First 1).Path
 $Python = (Get-Command python.exe -CommandType Application | Select-Object -First 1).Path
@@ -86,7 +88,22 @@ if ($LASTEXITCODE -ne 0) { throw 'PE inspection failed' }
 $Imports = Get-Content -Raw -LiteralPath (Join-Path $Evidence 'pe-imports.txt')
 if ($Imports -notmatch '(?im)^\s+advapi32\.dll\s*$' -or
     $Imports -match '(?im)^\s+(?:msvcrt|msvcp[0-9]+|vcruntime[0-9_]+|ucrtbase)\.dll\s*$') { throw 'Unexpected PE imports' }
-& $Python (Join-Path $Probe 'run.windows.py') $Checkout $FrozenInputs $Fixture $Compiler $Bun $Git $Candidate $Evidence $Assets $Launcher
+$CoverageArgs = @()
+if ($env:SEMCTX_WINDOWS_PHYSICAL_FLAT_TEST_COVERAGE_WITNESS -eq '1') {
+    if ($env:SEMCTX_WINDOWS_PHYSICAL_FLAT_WITNESS -ne '1') { throw 'Test coverage requires the retained physical witness' }
+    $CoverageFrozen = Join-Path $Attempt 'coverage-frozen'
+    $null = New-Item -ItemType Directory -Path $CoverageFrozen
+    foreach ($Name in @('analyzer.js', 'typescript.js', 'sdk.json')) {
+        Copy-Item -LiteralPath (Join-Path $FrozenInputs $Name) -Destination (Join-Path $CoverageFrozen $Name)
+    }
+    $Proof = Join-Path $CoverageFrozen 'flat-test-coverage.js'
+    & $Bun build (Join-Path $CoverageDriver 'flat-test-coverage-entry.ts') --target=node --format=esm --external 'node:*' --external 'bun:*' --external typescript --minify-whitespace --outfile $Proof
+    if ($LASTEXITCODE -ne 0) { throw 'Cannot prepare retained TypeScript test coverage proof' }
+    $ProofPin = (Get-Content -Raw (Join-Path $CoverageDriver 'flat-test-coverage.sha256')).Trim()
+    if ((Get-FileHash -LiteralPath $Proof -Algorithm SHA256).Hash.ToLowerInvariant() -cne $ProofPin) { throw 'Unexpected TypeScript test coverage proof digest' }
+    $CoverageArgs = @($CoverageFrozen)
+}
+& $Python (Join-Path $Probe 'run.windows.py') $Checkout $FrozenInputs $Fixture $Compiler $Bun $Git $Candidate $Evidence $Assets $Launcher @CoverageArgs
 if ($LASTEXITCODE -ne 0) { throw 'Resolved Windows diagnostic parity failed' }
 if ($ProductSourceHead) {
     $Capture = Join-Path $Attempt 'product-reference'

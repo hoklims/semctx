@@ -3,7 +3,12 @@ import hashlib, json, os, re, shutil, stat, struct, subprocess, sys, tempfile, t
 
 assert os.name == 'nt'
 scratch = Path(__file__).resolve().parent
-checkout, frozen, fixture, compiler, bun, git, exe, evidence, assets, launcher = [Path(argument).resolve(strict=True) for argument in sys.argv[1:]]
+assert len(sys.argv) in (11, 12)
+checkout, frozen, fixture, compiler, bun, git, exe, evidence, assets, launcher = [
+    Path(argument).resolve(strict=True) for argument in sys.argv[1:11]
+]
+coverage_frozen = Path(sys.argv[11]).resolve(strict=True) if len(sys.argv) == 12 else None
+assert coverage_frozen is None or os.environ.get('SEMCTX_WINDOWS_PHYSICAL_FLAT_WITNESS') == '1'
 assert fixture.drive and fixture.is_dir() and not str(fixture).startswith(chr(92))
 assert evidence.is_dir() and not (evidence/'receipt.json').exists()
 assert not (evidence/'bun.stdout').exists() and not (evidence/'native.stdout').exists()
@@ -277,6 +282,83 @@ if os.environ.get('SEMCTX_WINDOWS_PHYSICAL_FLAT_WITNESS') == '1':
             len(rust_probes-bun_probes), sorted(rust_probes-bun_probes)[:8],
         )
         assert snapshot(fixture, 64*1024*1024) == seeded
+        if coverage_frozen is not None:
+            coverage_argv = [*physical_argv[:-2], coverage_frozen, overlay_pin]
+            verified, _ = stage(
+                'physical-test-coverage', coverage_argv, cwd=physical_work, stdin=physical_metadata,
+                env={**physical_env, 'SEMCTX_WINDOWS_PHYSICAL_FLAT_TEST_COVERAGE': '1'},
+            )
+            coverage_trace = json.loads(verified.stderr)
+            proof = coverage_trace['flatTestCoverageProof']
+            observed = json.loads(verified.stdout)
+            assert observed.pop('claimVerdict') == 'direct-types'
+            stock_dto, _ = stage(
+                'physical-test-coverage-bun', [bun, '--no-install', scratch/'reference.windows.ts', fixture, timestamp],
+                cwd=fixture, env={**env, 'SEMCTX_MUSL_TS_PUBLICATION_DTO': '1'},
+            )
+            assert observed == json.loads(stock_dto.stdout)
+            assert proof['verdict'] == 'direct-types-with-zero-test-coverage'
+            assert proof['requestSha256'] == coverage_trace['windowsPhysicalFlatReadObservation']['requestSha256']
+            assert proof['stdoutSha256'] == digest(verified.stdout)
+            assert proof['ledgerSha256'] == overlay_pin
+            assert proof['proofModuleSha256'] == (scratch/'driver/flat-test-coverage.sha256').read_text().strip()
+            assert proof['configurations'] == {
+                path: digest((fixture/path).read_bytes()) for path in ('tsconfig.json', 'test/tsconfig.json')
+            }
+            assert 0 < len(proof['calls']) <= 4096 and len(proof['reads']) == len(set(proof['reads']))
+            assert {'node_modules/@sindresorhus/tsconfig/package.json',
+                    'node_modules/@sindresorhus/tsconfig/tsconfig.json'} <= set(proof['reads'])
+            assert coverage_trace['reads'] == physical_trace['reads']
+            assert encoded_probes(coverage_trace['windowsPhysicalFlatReadObservation']['probes']) == rust_probes
+
+            raw = json.loads(capture.stdout)
+            raw['physicalFlat'] = raw['physicalFlatTestCoverage'] = True
+            raw_argv = [physical_package, assets, overlay_pin, fixture, coverage_frozen]
+            raw_env = {**physical_env, 'PATH': ''}
+            raw_positive, _ = stage('physical-proof-input-control', raw_argv, cwd=physical_work,
+                                    stdin=json.dumps(raw).encode(), env=raw_env)
+            assert raw_positive.stdout == verified.stdout
+            raw['physicalFlatTestCoverage'] = 'true'
+            invalid, _ = stage('physical-proof-wrong-mode-literal', raw_argv, cwd=physical_work,
+                               stdin=json.dumps(raw).encode(), env=raw_env, expected=1)
+            assert not invalid.stdout and b'invalid Windows physical dependency coverage mode' in invalid.stderr
+            raw['physicalFlatTestCoverage'] = True
+            proof_file = coverage_frozen/'flat-test-coverage.js'
+            original_proof = proof_file.read_bytes()
+            try:
+                wrong = bytes([original_proof[0] ^ 1]) + original_proof[1:]
+                proof_file.write_bytes(wrong)
+                invalid, _ = stage('physical-proof-wrong-module', raw_argv, cwd=physical_work,
+                                   stdin=json.dumps(raw).encode(), env=raw_env, expected=1)
+                assert not invalid.stdout and b'wrong producer asset flat-test-coverage.js' in invalid.stderr
+            finally:
+                proof_file.write_bytes(original_proof)
+            assert digest(proof_file.read_bytes()) == proof['proofModuleSha256']
+            test = next(file for file in raw['capture']['files'] if file['relPath'] == 'test/array-at.ts')
+            clean_import = test['content']
+            assert clean_import.count('../source/index.js') == 1
+            test['content'] = clean_import.replace('../source/index.js', '../source/array-at.js')
+            invalid, _ = stage('physical-proof-direct-import-refused', raw_argv, cwd=physical_work,
+                               stdin=json.dumps(raw).encode(), env=raw_env, expected=1)
+            assert not invalid.stdout and b'retained TypeScript test coverage proof refused' in invalid.stderr
+            test['content'] = clean_import
+            outside = str(fixture.with_name(fixture.name + '-other')/'.editorconfig')
+            inventory = raw['capture']['repositoryInventory']
+            slot = inventory.index(str(fixture/'.editorconfig'))
+            previous = inventory[slot]
+            inventory[slot] = outside
+            invalid, _ = stage('physical-proof-sibling-path-refused', raw_argv, cwd=physical_work,
+                               stdin=json.dumps(raw).encode(), env=raw_env, expected=1)
+            assert not invalid.stdout and b'retained TypeScript test coverage proof refused' in invalid.stderr
+            inventory[slot] = previous
+            assert snapshot(fixture, 64*1024*1024) == seeded
+            (evidence/'physical-flat-test-coverage-receipt.json').write_text(json.dumps({
+                'platform': 'Windows x64', 'nativeStdoutSha256': digest(verified.stdout),
+                'stockBunStdoutSha256': digest(stock_dto.stdout), 'workerSha256': binary_digest,
+                'proof': proof, 'directImportRefused': True, 'siblingPathRefused': True,
+                'wrongModeLiteralRefused': True, 'wrongProofModuleRefused': True,
+                'fixtureMutations': False,
+            }, indent=2)+'\n')
         material = fixture/key
         original_material = material.read_bytes()
         assert original_material and original_material[:1] != b'X'

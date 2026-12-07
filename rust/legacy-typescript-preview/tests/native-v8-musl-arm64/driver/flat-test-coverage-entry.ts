@@ -1,9 +1,17 @@
+import { dirname, isAbsolute, join, relative } from "node:path";
 import { createHash } from "node:crypto";
 import { verifyRetainedDirectTypeClaims } from "../../../../../scripts/legacy-typescript-direct-claims";
 import ts from "typescript";
 import type { DiscoveredFile } from "../../../../../packages/ts-analyzer/src/discovery";
 import { resolveTypeScriptModule } from "../../../../../packages/ts-analyzer/src/ts-symbols";
 import { testId } from "../../../../../packages/core/src/ids";
+
+function relativeWithin(root: string, candidate: string): string | undefined {
+  if (!isAbsolute(candidate)) return undefined;
+  const path = relative(root, candidate).replaceAll("\\", "/");
+  if (path === "" || isAbsolute(path) || path === ".." || path.startsWith("../")) return undefined;
+  return path;
+}
 
 export function proveZeroCoverage(
   root: string, retained: ReadonlyMap<string, string>, discovered: readonly DiscoveredFile[],
@@ -14,10 +22,13 @@ export function proveZeroCoverage(
   const system = ts.sys;
   const inventory = new Set(repositoryInventory);
   if (inventory.size !== repositoryInventory.length) return "inventory";
-  if ([...inventory].some(path=>!path.startsWith(root+"/"))) return "inventory";
+  if (!isAbsolute(root)) return "inventory";
+  const relativeInventory = [...inventory].map(path => relativeWithin(root, path));
+  if (relativeInventory.some(path => path === undefined) ||
+      new Set(relativeInventory).size !== relativeInventory.length) return "inventory";
   const script=/\.(?:[cm]?ts|tsx|[cm]?js|jsx)$/u;
-  const scripts=[...inventory].filter(path=>script.test(path));
-  if (scripts.length!==retained.size || scripts.some(path=>!retained.has(path.slice(root.length+1)))) return "inventory";
+  const scripts = relativeInventory.filter((path): path is string => path !== undefined && script.test(path));
+  if (scripts.length !== retained.size || scripts.some(path => !retained.has(path))) return "inventory";
   const sources = [...retained.entries()].sort(([a],[b]) => a < b ? -1 : a > b ? 1 : 0);
   const discoveredSources = new Map<string, DiscoveredFile>();
   for (const file of discovered) {
@@ -34,7 +45,7 @@ export function proveZeroCoverage(
     const test = /\.(?:test|spec)\.ts$/u.test(path) ||
       path.split("/").some(part => ["test","tests","__tests__"].includes(part)) ||
       /from\s+["'](?:vitest|bun:test|node:test)["']/u.test(content);
-    if (!file || file.absPath !== root+"/"+path || file.content !== content || file.role !== (test ? "test" : "source")) return "inventory";
+    if (!file || relativeWithin(root, file.absPath) !== path || file.content !== content || file.role !== (test ? "test" : "source")) return "inventory";
     if (!test) continue;
     const parsed = ts.createSourceFile(path,content,ts.ScriptTarget.ES2022,true,ts.ScriptKind.TS);
     const diagnostics = (parsed as ts.SourceFile & {parseDiagnostics?: readonly ts.Diagnostic[]}).parseDiagnostics;
@@ -47,26 +58,27 @@ export function proveZeroCoverage(
 
   const dirs = new Set<string>();
   for (const [path] of sources) {
-    const absolute = root + "/" + path;
-    const directory = absolute.slice(0, absolute.lastIndexOf("/"));
+    const absolute = join(root, path);
+    const directory = dirname(absolute);
     if (dirs.has(directory)) continue;
     dirs.add(directory);
     const configPath = ts.findConfigFile(directory, p => system.fileExists(p));
     if (configPath === undefined) continue;
-    if (!configPath.startsWith(root + "/")) return "configuration";
-    if (configurations.has(configPath.slice(root.length + 1))) continue;
+    const relativeConfig = relativeWithin(root, configPath);
+    if (relativeConfig === undefined) return "configuration";
+    if (configurations.has(relativeConfig)) continue;
     const content = system.readFile(configPath);
     if (content === undefined) return "configuration";
     const raw = ts.parseConfigFileTextToJson(configPath, content);
     if (raw.error) return "configuration";
     const config = ts.parseJsonConfigFileContent(raw.config, {...system, readDirectory: () => []},
-      configPath.slice(0, configPath.lastIndexOf("/")), {}, configPath);
+      dirname(configPath), {}, configPath);
     if (config.errors.some(error => error.code !== 18003) ||
         config.options.paths !== undefined || config.options.baseUrl !== undefined) return "configuration";
-    configurations.set(configPath.slice(root.length + 1), createHash("sha256").update(content).digest("hex"));
+    configurations.set(relativeConfig, createHash("sha256").update(content).digest("hex"));
   }
   for (const [path, parsed] of tests) {
-    const absolute = root + "/" + path;
+    const absolute = join(root, path);
     for (const statement of parsed.statements) {
       if (!ts.isImportDeclaration(statement)) continue;
       if (!ts.isStringLiteral(statement.moduleSpecifier) || statement.attributes) return "unsupported-import";
@@ -76,9 +88,10 @@ export function proveZeroCoverage(
       const name=statement.moduleSpecifier.text;
       const target=resolveTypeScriptModule(name,absolute,undefined,false);
       if (target === undefined) continue;
-      if (!target.startsWith(root+"/")) return "unsupported-target";
-      if (target.startsWith(root+"/node_modules/")) continue;
-      const body=retained.get(target.slice(root.length+1));
+      const relativeTarget = relativeWithin(root, target);
+      if (relativeTarget === undefined) return "unsupported-target";
+      if (relativeTarget.startsWith("node_modules/")) continue;
+      const body=retained.get(relativeTarget);
       if (body===undefined) return "unsupported-target";
       const targetFile=ts.createSourceFile(target,body,ts.ScriptTarget.ES2022,true,ts.ScriptKind.TS);
       const diagnostics=(targetFile as ts.SourceFile & {parseDiagnostics?: readonly ts.Diagnostic[]}).parseDiagnostics;
