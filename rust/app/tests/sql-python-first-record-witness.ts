@@ -37,8 +37,9 @@ const config = {
 };
 
 type Companion = "sql" | "md" | "mdx";
+const projectManifest = '[project]\nname = "fixture"\nversion = "1.0.0"\n';
 
-function fixture(companion: Companion = "sql") {
+function fixture(companion: Companion = "sql", manifest?: string) {
   rmSync(root, { force: true, recursive: true });
   rmSync(gitOnly, { force: true, recursive: true });
   mkdirSync(workspace, { recursive: true });
@@ -63,7 +64,8 @@ function fixture(companion: Companion = "sql") {
   mkdirSync(join(root, ".git", "info"), { recursive: true });
   writeFileSync(join(root, ".git", "info", "exclude"), "/.semctx/\n");
   runGit("config", "core.autocrlf", "false");
-  runGit("add", "-f", "--", "main.py", companionPath);
+  if (manifest !== undefined) writeFileSync(join(root, "pyproject.toml"), manifest);
+  runGit("add", "-f", "--", "main.py", companionPath, ...(manifest === undefined ? [] : ["pyproject.toml"]));
   runGit("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-qm", "mixed");
   return companionPath;
 }
@@ -84,9 +86,10 @@ function read(reference: boolean, command: readonly string[], json: boolean) {
   });
 }
 
-function retainedInputs(companionPath: string) {
+function retainedInputs(companionPath: string, manifest?: string) {
   return [".git/index", ".git/config", ".git/HEAD", ".git/refs/heads/main", ".git/info/exclude",
-    ".semctx/config.json", "main.py", companionPath].map(name => {
+    ".semctx/config.json", "main.py", companionPath,
+    ...(manifest === undefined ? [] : ["pyproject.toml"])].map(name => {
     const path = join(root, name);
     const stat = lstatSync(path, { bigint: true });
     assert(stat.isFile(), name);
@@ -94,10 +97,10 @@ function retainedInputs(companionPath: string) {
   });
 }
 
-function observed(reference: boolean, repeat = false, companion: Companion = "sql") {
-  const companionPath = fixture(companion);
+function observed(reference: boolean, repeat = false, companion: Companion = "sql", manifest?: string) {
+  const companionPath = fixture(companion, manifest);
   const markdown = companion !== "sql";
-  const inputs = markdown ? retainedInputs(companionPath) : undefined;
+  const inputs = markdown ? retainedInputs(companionPath, manifest) : undefined;
   let seededAt: string | undefined;
   if (repeat) {
     const first = record(reference, true);
@@ -117,7 +120,7 @@ function observed(reference: boolean, repeat = false, companion: Companion = "sq
     assert.deepEqual([configuration, database, state].map(path => readFileSync(path)), before);
   }
   const result = record(reference, repeat || markdown);
-  if (inputs) assert.deepEqual(retainedInputs(companionPath), inputs);
+  if (inputs) assert.deepEqual(retainedInputs(companionPath, manifest), inputs);
   assert.equal(result.exitCode, 0, result.stderr.toString());
   assert.equal(result.stderr.toString(), "");
   assert.deepEqual(readdirSync(workspace).sort(), ["config.json", "semctx.db", "verification-state.json"]);
@@ -136,6 +139,13 @@ function observed(reference: boolean, repeat = false, companion: Companion = "sq
     assert.ok(planeJson);
     const plane = JSON.parse(planeJson);
     assert.deepEqual(plane.sidecar.scope.selectedPaths, ["main.py", companionPath].sort());
+    if (manifest !== undefined) {
+      assert.deepEqual(plane.workspace.edges.map((edge: { from: string }) => edge.from),
+        [`doc:${companionPath}`, "mod:main.py", "workspace:."]);
+      assert.deepEqual(plane.sidecar.discoveryLedger.filter((entry: { selectionDecision: string }) =>
+        entry.selectionDecision === "selected").map((entry: { scope: { workspaceUnitId: string } }) =>
+        entry.scope.workspaceUnitId), ["workspace:.", "workspace:."]);
+    }
     assert.equal(plane.capturedAt, seal.indexedAt);
     const planeHash = digestCanonical(plane);
     assert.equal(planeHash, seal.planeAIndexSnapshotHash);
@@ -183,7 +193,7 @@ function observed(reference: boolean, repeat = false, companion: Companion = "sq
     }));
     assert.deepEqual(readdirSync(workspace).sort(), ["config.json", "semctx.db", "verification-state.json"]);
     assert.deepEqual([configuration, database, state].map(path => readFileSync(path)), originals);
-    if (inputs) assert.deepEqual(retainedInputs(companionPath), inputs);
+    if (inputs) assert.deepEqual(retainedInputs(companionPath, manifest), inputs);
     return canonicalJson({ stdout: result.stdout.toString(), state: readFileSync(state, "utf8"), rows, observations })
       .replaceAll(seal.indexedAt, "<time>").replaceAll(sealHash, "<seal>").replaceAll(planeHash, "<plane>");
   } finally {
@@ -213,6 +223,7 @@ try {
     assert.equal(observed(true, true), observed(false, true));
     for (const companion of ["md", "mdx"] as const) {
       assert.equal(observed(true, false, companion), observed(false, false, companion));
+      assert.equal(observed(true, false, companion, projectManifest), observed(false, false, companion, projectManifest));
     }
   }
   if (mode === "--ordinary-disabled") {

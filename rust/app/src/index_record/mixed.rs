@@ -82,6 +82,7 @@ fn compose(
     companion: Companion,
     contents: &str,
     python: &str,
+    manifest: Option<&str>,
 ) -> Result<Value, Failure> {
     let path = companion.path;
     let language = companion.language;
@@ -91,11 +92,28 @@ fn compose(
         "../../../../packages/ts-analyzer/package.json"
     ))?;
     let sql_fragment = semctx_sql_index::sql_composition_fragment(&json!({
-        "config":config, "files":[file], "candidates":[{"relPath":path,"language":language,"selectionDecision":"selected","reason":"SELECTED"}],
+        "config":config, "workspaceMarkdown":manifest.is_some(), "files":[file], "candidates":[{"relPath":path,"language":language,"selectionDecision":"selected","reason":"SELECTED"}],
         "producer":{"identity":tool["name"],"version":tool["version"]},"dialectVersion":tool["dependencies"]["typescript"],
     }))?;
-    let py_fragment =
-        semctx_python_extract::python_composition_fragment(config, "main.py", python)?;
+    let py_fragment = if let Some(manifest) = manifest {
+        let document = sql_fragment["rows"]["graph"]["nodes"]
+            .as_array()
+            .and_then(|nodes| {
+                nodes
+                    .iter()
+                    .find(|node| node["kind"] == "document" && node["filePath"] == path)
+            })
+            .ok_or("missing selected Markdown document")?;
+        semctx_python_extract::python_workspace_document_fragment(
+            config,
+            "main.py",
+            python,
+            manifest,
+            text(document, "id")?,
+        )?
+    } else {
+        semctx_python_extract::python_composition_fragment(config, "main.py", python)?
+    };
     let left = &sql_fragment["sidecar"];
     let right = &py_fragment["sidecar"];
     let mut sidecar = left.clone();
@@ -149,7 +167,10 @@ fn compose(
         "evidence":disjoint(&left["evidence"],&right["evidence"],"id")?,
     });
     let combined_capture = json!({"config":config,"files":normalized_files});
-    Ok(json!({"sidecar":sidecar,"rows":rows,
+    let repository = text(&sidecar["scope"], "repositoryIdentity")?;
+    let workspace = py_fragment.get("workspace").cloned()
+        .unwrap_or_else(|| json!({"schemaVersion":1,"repositoryId":repository,"nodes":[],"edges":[],"candidates":[],"diagnostics":[]}));
+    Ok(json!({"sidecar":sidecar,"rows":rows,"workspace":workspace,
         "analysisInputHash":semctx_sql_index::analysis_input_hash(&combined_capture)?}))
 }
 
@@ -228,6 +249,7 @@ struct Captured {
     companion: Companion,
     other: RetainedInput,
     python: RetainedInput,
+    manifest: Option<RetainedInput>,
     semantic: EmptySemanticRead,
 }
 
@@ -240,6 +262,15 @@ impl Captured {
         let workspace = anchor.current_workspace()?;
         let chain = open_nofollow_directory_chain(anchor.root_path())?;
         let root = chain.last().ok_or("missing anchored repository")?;
+        let manifest = if companion == Companion::SQL {
+            None
+        } else {
+            match RetainedInput::open(root.as_fd(), OsStr::new("pyproject.toml")) {
+                Ok(manifest) => Some(manifest),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+                Err(error) => return Err(error.into()),
+            }
+        };
         let other = if companion == Companion::SQL {
             exact_names(root.as_fd(), &[".git", ".semctx", "main.py", "migrations"])?;
             let migrations = openat(
@@ -251,10 +282,11 @@ impl Captured {
             exact_names(migrations.as_fd(), &["schema.sql"])?;
             RetainedInput::open(migrations.as_fd(), OsStr::new("schema.sql"))?
         } else {
-            exact_names(
-                root.as_fd(),
-                &[".git", ".semctx", companion.path, "main.py"],
-            )?;
+            let mut names = vec![".git", ".semctx", companion.path, "main.py"];
+            if manifest.is_some() {
+                names.push("pyproject.toml");
+            }
+            exact_names(root.as_fd(), &names)?;
             RetainedInput::open(root.as_fd(), OsStr::new(companion.path))?
         };
         let config = RetainedInput::open(workspace, OsStr::new("config.json"))?;
@@ -267,6 +299,7 @@ impl Captured {
             companion,
             other,
             python,
+            manifest,
             semantic,
         })
     }
@@ -301,7 +334,13 @@ impl Captured {
 
     fn require_current(&self, anchor: &FirstIndexWorkspace) -> Result<(), Failure> {
         let current = Self::open_profile(anchor, self.companion)?;
-        if !self.config.matches(current.config)?
+        let manifest_matches = match (&self.manifest, current.manifest) {
+            (Some(before), Some(after)) => before.matches(after)?,
+            (None, None) => true,
+            _ => false,
+        };
+        if !manifest_matches
+            || !self.config.matches(current.config)?
             || !self.other.matches(current.other)?
             || !self.python.matches(current.python)?
             || !self.semantic.still_matches_at(anchor.current_workspace()?)
@@ -326,10 +365,13 @@ impl Captured {
             .strip_suffix(&[0])
             .ok_or("invalid mixed tree termination")?
             .split(|byte| *byte == 0);
-        let mut sources = [
+        let mut sources = vec![
             ("main.py", &self.python),
             (self.companion.path, &self.other),
         ];
+        if let Some(manifest) = &self.manifest {
+            sources.push(("pyproject.toml", manifest));
+        }
         sources.sort_by_key(|(path, _)| *path);
         for (path, retained) in sources {
             let item = std::str::from_utf8(files.next().ok_or("missing mixed Git tree entry")?)?;
@@ -510,14 +552,18 @@ fn prepare_bound(
         captured.companion,
         std::str::from_utf8(&captured.other.bytes)?,
         std::str::from_utf8(&captured.python.bytes)?,
+        captured
+            .manifest
+            .as_ref()
+            .map(|manifest| std::str::from_utf8(&manifest.bytes))
+            .transpose()?,
     )?;
     let repository = text(&combined["sidecar"]["scope"], "repositoryIdentity")?;
-    let workspace = json!({"schemaVersion":1,"repositoryId":repository,"nodes":[],"edges":[],"candidates":[],"diagnostics":[]});
     let head = text(git, "headCommit")?;
     let plane = prepare_plane_a(
         &combined["rows"],
         &combined["sidecar"],
-        &workspace,
+        &combined["workspace"],
         &json!([]),
         at,
         head,

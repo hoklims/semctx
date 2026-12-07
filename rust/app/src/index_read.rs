@@ -2820,6 +2820,11 @@ fn index_health_projection(
         return Err("unsupported recorded Rust index-health scope".into());
     }
     let ordered = legacy_typescript || rust || recorded_rust;
+    #[cfg(all(unix, feature = "sql-python-first-record-preview"))]
+    let mixed_python = producer == HealthProducer::MixedPython;
+    #[cfg(not(all(unix, feature = "sql-python-first-record-preview")))]
+    let mixed_python = false;
+    let report_workspace = ordered || workspace_python || mixed_python;
     let mut candidates = Vec::with_capacity(ledger.len());
     let mut decisions = Vec::new();
     let mut selected_count = 0;
@@ -2851,7 +2856,7 @@ fn index_health_projection(
         candidates.push(json!({
             "candidateIdentity": entry["candidateIdentity"], "path": path,
             "language": scope["language"],
-            "workspaceUnitId": if ordered || workspace_python { &scope["workspaceUnitId"] } else { &Value::Null },
+            "workspaceUnitId": if report_workspace { &scope["workspaceUnitId"] } else { &Value::Null },
             "selectionDecision": entry["selectionDecision"], "analysisOutcome": entry["analysisOutcome"],
             "selectionReasons": entry["selectionReasons"], "analysisReasons": entry["analysisReasons"],
             "producer": entry["selectedProducer"], "negativeEvidenceEligible": false,

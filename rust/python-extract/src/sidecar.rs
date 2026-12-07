@@ -27,7 +27,28 @@ pub fn python_composition_fragment(
     path: &str,
     contents: &str,
 ) -> Result<Value, Failure> {
-    single_python_source_fragment(config, path, contents, false)
+    single_python_source_fragment(config, path, contents, None)
+}
+
+#[cfg(feature = "pinned-lezer")]
+pub fn python_workspace_document_fragment(
+    config: &Value,
+    path: &str,
+    contents: &str,
+    manifest: &str,
+    document_id: &str,
+) -> Result<Value, Failure> {
+    let package = root_pyproject_name(manifest)?;
+    let plain_manifest = regex::Regex::new(
+        r#"\A\[project\]
+name = "[a-zA-Z0-9][a-zA-Z0-9_.-]*"
+version = "[a-zA-Z0-9][a-zA-Z0-9_.+-]*"
+\z"#,
+    )?;
+    if !plain_manifest.is_match(manifest) {
+        return Err("unsupported mixed root pyproject declaration".into());
+    }
+    single_python_source_fragment(config, path, contents, Some((package, document_id)))
 }
 
 #[cfg(feature = "pinned-lezer")]
@@ -35,7 +56,7 @@ fn single_python_source_fragment(
     config: &Value,
     path: &str,
     contents: &str,
-    root_workspace: bool,
+    workspace_member: Option<(&str, &str)>,
 ) -> Result<Value, Failure> {
     let root = Path::new(text(config, "repositoryRoot")?);
     let name = root
@@ -44,7 +65,12 @@ fn single_python_source_fragment(
         .ok_or("missing repository name")?;
     let repository = format!("repo:{name}");
     let mut sources = Sources::default();
-    sources.root_workspace = root_workspace;
+    sources.root_workspace = workspace_member.is_some();
+    if workspace_member.is_some() {
+        sources
+            .excluded_paths
+            .push(("pyproject.toml".into(), "unknown"));
+    }
     sources.files.push(PythonGraphFile {
         rel_path: Cow::Owned(path.to_owned()),
         role: PythonGraphRole::Source,
@@ -64,7 +90,15 @@ fn single_python_source_fragment(
     }
     let mut rows = python_graph_rows(&sidecar, false)?;
     rows["claims"] = json!([]);
-    Ok(json!({"sidecar": sidecar, "rows": rows}))
+    let mut fragment = json!({"sidecar": sidecar, "rows": rows});
+    if let Some((package, document)) = workspace_member {
+        fragment["workspace"] = workspace_fragment(
+            &repository,
+            Some((package, "pyproject.toml", "project.name")),
+            [format!("mod:{path}"), document.to_owned()],
+        );
+    }
+    Ok(fragment)
 }
 
 pub fn python_sidecar(root: &Path) -> Result<Value, Failure> {
@@ -181,7 +215,7 @@ fn build_sidecar(
         package_name
             .as_deref()
             .map(|name| (name, "package.json", "name")),
-        &sources.files,
+        sources.files.iter().map(python_workspace_source_id),
     );
     let (sidecar, analysis_input_hash) = sidecar_rows(
         &identity,
@@ -591,10 +625,18 @@ fn bound_companions(sources: &Sources) -> Result<String, Failure> {
     Ok(name.to_owned())
 }
 
+fn python_workspace_source_id(file: &PythonGraphFile<'_>) -> String {
+    let prefix = match file.role {
+        PythonGraphRole::Source => "mod",
+        PythonGraphRole::Test => "test",
+    };
+    format!("{prefix}:{}", file.rel_path)
+}
+
 fn workspace_fragment(
     repository: &str,
     package: Option<(&str, &str, &str)>,
-    files: &[PythonGraphFile<'_>],
+    source_ids: impl IntoIterator<Item = String>,
 ) -> Value {
     let mut workspace = json!({"schemaVersion": 1, "repositoryId": repository, "nodes": [], "edges": [], "candidates": [], "diagnostics": []});
     let Some((package, manifest, field)) = package else {
@@ -602,9 +644,7 @@ fn workspace_fragment(
     };
     let evidence = json!([{"manifestPath": manifest, "field": field, "value": package}]);
     workspace["nodes"] = json!([{"id": "workspace:.", "kind": "package", "root": ".", "identity": package, "evidence": evidence}]);
-    let mut edges = files.iter().map(|file| {
-        let prefix = match file.role { PythonGraphRole::Source => "mod", PythonGraphRole::Test => "test" };
-        let id = format!("{prefix}:{}", file.rel_path);
+    let mut edges = source_ids.into_iter().map(|id| {
         json!({"id": format!("contained_in_workspace:{id}->workspace:."), "kind": "contained_in_workspace",
             "from": id, "to": "workspace:.", "evidence": evidence})
     }).collect::<Vec<_>>();
@@ -711,7 +751,7 @@ fn python_graph_rows(sidecar: &Value, full: bool) -> Result<Value, Failure> {
     Ok(result)
 }
 
-#[cfg(all(feature = "pyproject-root-experiment", feature = "pinned-lezer"))]
+#[cfg(feature = "pinned-lezer")]
 fn root_pyproject_name(manifest: &str) -> Result<&str, Failure> {
     if manifest.contains(['\0', '\r']) || manifest.contains("\"\"\"") || manifest.contains("'''") {
         return Err("unsupported pyproject text shape".into());
@@ -813,7 +853,7 @@ fn workspace_ledger(
     let workspace = workspace_fragment(
         &identity,
         package.map(|name| (name, "pyproject.toml", "project.name")),
-        &sources.files,
+        sources.files.iter().map(python_workspace_source_id),
     );
     let mut consumed = sources
         .files

@@ -16,6 +16,8 @@ pub(crate) struct Capture {
     facts: Vec<Value>,
     #[serde(default)]
     markdown_relations: bool,
+    #[serde(default)]
+    workspace_markdown: bool,
     pub(crate) files: Vec<SourceInput>,
     candidates: Vec<Value>,
 }
@@ -72,12 +74,17 @@ fn scope(
     language: &str,
     paths: &[&str],
     source_digest: &str,
+    workspace_member: bool,
 ) -> Result<Value, Failure> {
-    Ok(json!({
+    let mut scope = json!({
         "repositoryIdentity": ids.repository, "sourceStateDigest": source_digest,
         "selectedPathSetDigest": digest_canonical(&json!(paths))?, "selectedPaths": paths,
-        "language": language
-    }))
+    });
+    if workspace_member {
+        scope["workspaceUnitId"] = json!("workspace:.");
+    }
+    scope["language"] = json!(language);
+    Ok(scope)
 }
 
 fn wire_markdown_fact(fact: &Value, evidence: Vec<Value>) -> Result<Value, Failure> {
@@ -303,9 +310,9 @@ pub(crate) fn build(capture: Capture) -> Result<Value, Failure> {
     }
     let source_inputs: Vec<_> = paths.iter().map(|path| &sources[*path]).collect();
     let source_digest = digest_canonical(&json!(source_inputs))?;
-    let output_scope = scope(&ids, "repository", &paths, &source_digest)?;
+    let output_scope = scope(&ids, "repository", &paths, &source_digest, false)?;
     let empty_source_digest = digest_canonical(&json!([]))?;
-    let repository_scope = scope(&ids, "repository", &[], &empty_source_digest)?;
+    let repository_scope = scope(&ids, "repository", &[], &empty_source_digest, false)?;
     let mut batches = Batches::default();
     let repository_ids = Identities {
         schema_digest: digest_canonical(&legacy_schema)?,
@@ -392,7 +399,13 @@ pub(crate) fn build(capture: Capture) -> Result<Value, Failure> {
                 let facts = by_path
                     .remove(path)
                     .ok_or("selected candidate has no facts")?;
-                let candidate_scope = scope(&ids, language, &[path], &digest_canonical(source)?)?;
+                let candidate_scope = scope(
+                    &ids,
+                    language,
+                    &[path],
+                    &digest_canonical(source)?,
+                    v2 && capture.workspace_markdown && language == "markdown",
+                )?;
                 add_batch(
                     &mut batches,
                     &ids,
@@ -412,8 +425,13 @@ pub(crate) fn build(capture: Capture) -> Result<Value, Failure> {
             ) if candidate["analysisOutcome"] == "not_applicable"
                 && !sources.contains_key(path) =>
             {
-                let mut candidate_scope =
-                    scope(&ids, language, &[path], &digest_canonical(&candidate)?)?;
+                let mut candidate_scope = scope(
+                    &ids,
+                    language,
+                    &[path],
+                    &digest_canonical(&candidate)?,
+                    false,
+                )?;
                 match language {
                     "javascript" => {
                         candidate_scope["dialectVersion"] = json!(capture.dialect_version)
@@ -434,8 +452,13 @@ pub(crate) fn build(capture: Capture) -> Result<Value, Failure> {
                     && candidate["analysisOutcome"] == "not_applicable"
                     && !sources.contains_key(path) =>
             {
-                let candidate_scope =
-                    scope(&ids, language, &[path], &digest_canonical(&candidate)?)?;
+                let candidate_scope = scope(
+                    &ids,
+                    language,
+                    &[path],
+                    &digest_canonical(&candidate)?,
+                    false,
+                )?;
                 batches.ledger.push(json!({
                     "candidateIdentity": candidate_identity, "scope": candidate_scope,
                     "selectionDecision": "excluded", "analysisOutcome": "not_applicable",
