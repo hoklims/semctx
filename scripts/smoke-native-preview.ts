@@ -6,7 +6,7 @@ import { delimiter, dirname, join, resolve } from "node:path";
 import claudeMcp from "../plugins/claude-code/.mcp.json";
 import codexMcp from "../plugins/semctx-control/.mcp.json";
 import { verifyDarwinV8ProductAssets } from "./native-darwin-v8-product";
-import { darwinV8ProductReceiptSchema } from "./native-product-preview";
+import { darwinV8ProductReceiptSchema, gnu217ProductReceiptSchema, gnu217ProductSource, verifyGnuV8Assets } from "./native-product-preview";
 
 const source = resolve(import.meta.dir, "..");
 const [previewPath, ...options] = process.argv.slice(2);
@@ -451,12 +451,21 @@ try {
   const packageMembers = ["LICENSE", "NOTICE", cliName, mcpName];
   if (npmInstalled || typescript || existsSync(join(installed, "package.json"))) packageMembers.push("package.json", "semctx-mcp-config.mjs");
   if (typescript) packageMembers.push(typescriptName, `semctx-r0-probe${suffix}`, "typescript-sdk", "ts-rust-notices");
-  if (npmInstalled && !typescript && process.platform === "darwin" && process.arch === "arm64") {
+  if (npmInstalled && !typescript && process.arch === "arm64") {
     const manifest: unknown = JSON.parse(readFileSync(join(installed, "package.json"), "utf8"));
-    const receipt = field(manifest, "semctxDarwinV8ProductPreview");
-    if (receipt !== undefined) {
-      verifyDarwinV8ProductAssets(installed, darwinV8ProductReceiptSchema.parse(receipt).v8, source);
+    const darwinReceipt = process.platform === "darwin" ? field(manifest, "semctxDarwinV8ProductPreview") : undefined;
+    const gnuReceipt = process.platform === "linux" ? field(manifest, "semctxGnu217ProductPreview") : undefined;
+    if (darwinReceipt !== undefined) {
+      verifyDarwinV8ProductAssets(installed, darwinV8ProductReceiptSchema.parse(darwinReceipt).v8, source);
       packageMembers.push("libexec");
+    }
+    if (gnuReceipt !== undefined) {
+      const { head, tree, cargoLockSha256, bunLockSha256, producerLibc, v8 } = gnu217ProductReceiptSchema.parse(gnuReceipt);
+      if (v8) {
+        assert.deepEqual({ head, tree, cargoLockSha256, bunLockSha256, producerLibc }, gnu217ProductSource(source, head));
+        await verifyGnuV8Assets(installed, v8);
+        packageMembers.push("libexec");
+      }
     }
   }
   assert.deepEqual(readdirSync(installed).sort(), packageMembers.sort());
