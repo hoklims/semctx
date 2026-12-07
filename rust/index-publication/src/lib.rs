@@ -120,7 +120,9 @@ fn hexadecimal(bytes: &str) -> bool {
         .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
 }
 
+mod git_capture;
 mod plane_a;
+pub use git_capture::{IndexGitState, capture_index_git_state};
 mod publication;
 pub use plane_a::{PlaneAMetadata, prepare_plane_a, repository_facts_hash};
 mod semantic_inputs;

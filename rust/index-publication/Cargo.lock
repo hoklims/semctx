@@ -206,11 +206,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "semctx-git-observation"
+version = "0.1.0"
+dependencies = [
+ "rustix",
+ "windows-sys",
+]
+
+[[package]]
 name = "semctx-index-publication"
 version = "0.1.0"
 dependencies = [
  "rustix",
  "semctx-canonical",
+ "semctx-git-observation",
  "semctx-observed-diff",
  "serde",
  "serde_json",

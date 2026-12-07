@@ -378,6 +378,7 @@ version = "0.1.0"
 dependencies = [
  "rustix",
  "semctx-canonical",
+ "semctx-git-observation",
  "semctx-observed-diff",
  "serde",
  "serde_json",

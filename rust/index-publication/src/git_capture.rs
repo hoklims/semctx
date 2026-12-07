@@ -1,0 +1,459 @@
+use std::fs::{self, File, Metadata};
+use std::io::{self, Read};
+use std::path::{Path, PathBuf};
+
+use serde_json::{Value, json};
+
+use crate::publication::{canonical_repository_path, domain_hash, hash_bytes};
+
+const MAX_CAPTURE_BYTES: usize = 256 * 1024 * 1024;
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct IndexGitState {
+    pub head_commit: Option<String>,
+    pub working_diff_hash: Option<String>,
+    pub tracked_patch: Vec<u8>,
+}
+
+pub fn capture_index_git_state(root: &Path) -> io::Result<IndexGitState> {
+    let root = canonical_repository_path(root)?;
+    let git_root = worktree_root(&root)?;
+    let status = git(
+        &root,
+        &[
+            "status",
+            "--porcelain=v2",
+            "--branch",
+            "-z",
+            "--untracked-files=all",
+            "--ignore-submodules=none",
+            "--",
+            ".",
+        ],
+    )?;
+    if !status.status.success() {
+        if git_root.is_none()
+            && String::from_utf8_lossy(&status.stderr).contains("not a git repository")
+        {
+            return Ok(IndexGitState {
+                head_commit: None,
+                working_diff_hash: None,
+                tracked_patch: Vec::new(),
+            });
+        }
+        return Err(refuse("cannot capture Git status"));
+    }
+    if !status.stderr.is_empty() {
+        return Err(refuse("unexpected Git status diagnostics"));
+    }
+    let git_root = git_root.ok_or_else(|| refuse("cannot locate the Git worktree root"))?;
+    match fs::symlink_metadata(root.join(".gitmodules")) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+        Err(error) => return Err(error),
+        Ok(_) => {
+            return Err(refuse(
+                "Git submodules are unsupported by the freshness seal",
+            ));
+        }
+    }
+    let raw = std::str::from_utf8(&status.stdout).map_err(invalid)?;
+    let (head_commit, entries) = status_entries(&root, &git_root, raw)?;
+    let working_diff_hash = Some(
+        domain_hash("working-diff", &json!({"entries": entries}))
+            .map_err(|error| invalid(format!("{error:?}")))?,
+    );
+    let tracked_patch = if let Some(head) = &head_commit {
+        let observed = git(&root, &["rev-parse", "--verify", "HEAD"])?;
+        if !observed.status.success()
+            || !observed.stderr.is_empty()
+            || observed.stdout.trim_ascii_end() != head.as_bytes()
+        {
+            return Err(refuse("repository HEAD changed during Git capture"));
+        }
+        let patch = git(
+            &root,
+            &[
+                "diff",
+                "--binary",
+                "--full-index",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-renames",
+                "HEAD",
+                "--",
+                ".",
+            ],
+        )?;
+        if !patch.status.success() || !patch.stderr.is_empty() {
+            return Err(refuse("cannot capture tracked working diff"));
+        }
+        patch.stdout
+    } else {
+        let symbolic = git(&root, &["symbolic-ref", "--quiet", "HEAD"])?;
+        let branch = std::str::from_utf8(&symbolic.stdout)
+            .map_err(invalid)?
+            .trim_end();
+        if !symbolic.status.success()
+            || !symbolic.stderr.is_empty()
+            || !branch.starts_with("refs/heads/")
+        {
+            return Err(refuse("cannot observe unborn repository HEAD"));
+        }
+        let reference = git(&root, &["show-ref", "--verify", "--quiet", branch])?;
+        if reference.status.code() != Some(1)
+            || !reference.stdout.is_empty()
+            || !reference.stderr.is_empty()
+        {
+            return Err(refuse("unborn repository HEAD changed during Git capture"));
+        }
+        Vec::new()
+    };
+    Ok(IndexGitState {
+        head_commit,
+        working_diff_hash,
+        tracked_patch,
+    })
+}
+
+fn git(root: &Path, args: &[&str]) -> io::Result<std::process::Output> {
+    let args: Vec<_> = ["-c", "core.fsmonitor=false"]
+        .into_iter()
+        .chain(args.iter().copied())
+        .collect();
+    semctx_git_observation::git_output(root, &args, MAX_CAPTURE_BYTES)
+}
+
+fn worktree_root(root: &Path) -> io::Result<Option<PathBuf>> {
+    for candidate in root.ancestors() {
+        match fs::symlink_metadata(candidate.join(".git")) {
+            Ok(_) => return Ok(Some(candidate.to_owned())),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(None)
+}
+
+fn status_entries(
+    root: &Path,
+    git_root: &Path,
+    raw: &str,
+) -> io::Result<(Option<String>, Vec<Value>)> {
+    let raw = raw
+        .strip_suffix('\0')
+        .ok_or_else(|| refuse("incomplete Git porcelain status"))?;
+    let mut records = raw.split('\0');
+    let mut head = None;
+    let mut entries = Vec::new();
+    let mut remaining = MAX_CAPTURE_BYTES as u64;
+    while let Some(record) = records.next() {
+        if let Some(oid) = record.strip_prefix("# branch.oid ") {
+            if head.is_some()
+                || oid != "(initial)" && (!matches!(oid.len(), 40 | 64) || !crate::hexadecimal(oid))
+            {
+                return Err(refuse("invalid Git HEAD object id"));
+            }
+            head = Some((oid != "(initial)").then(|| oid.to_owned()));
+            continue;
+        }
+        if record.starts_with("# ") {
+            continue;
+        }
+        let (path, changed, untracked, original) = parse_entry(record, &mut records)?;
+        let (relative, absolute) = status_path(root, git_root, path)?;
+        let original = original
+            .map(|path| status_path(root, git_root, path).map(|(relative, _)| relative))
+            .transpose()?;
+        if runtime_artifact(&relative) && original.as_deref().is_none_or(runtime_artifact) {
+            continue;
+        }
+        let mut normalized = format!("{}{}", &record[..record.len() - path.len()], relative);
+        if let Some(original) = original {
+            normalized.push('\0');
+            normalized.push_str(&original);
+        }
+        let working = if changed {
+            working_file(&absolute, &relative, untracked, &mut remaining)?
+        } else {
+            Value::Null
+        };
+        entries.push(json!({"record": normalized, "workingFile": working}));
+    }
+    entries.sort_by(|left, right| {
+        left["record"]
+            .as_str()
+            .unwrap_or_default()
+            .encode_utf16()
+            .cmp(right["record"].as_str().unwrap_or_default().encode_utf16())
+    });
+    Ok((
+        head.ok_or_else(|| refuse("Git status did not report HEAD"))?,
+        entries,
+    ))
+}
+
+fn parse_entry<'a>(
+    record: &'a str,
+    records: &mut impl Iterator<Item = &'a str>,
+) -> io::Result<(&'a str, bool, bool, Option<&'a str>)> {
+    if let Some(path) = record.strip_prefix("? ") {
+        return Ok((path, true, true, None));
+    }
+    let count = match record.as_bytes().first() {
+        Some(b'1') => 9,
+        Some(b'2') => 10,
+        Some(b'u') => 11,
+        _ => return Err(refuse("unsupported Git porcelain status record")),
+    };
+    let fields: Vec<_> = record.splitn(count, ' ').collect();
+    if fields.len() != count || fields.iter().any(|field| field.is_empty()) || fields[1].len() != 2
+    {
+        return Err(refuse("invalid Git porcelain status record"));
+    }
+    if fields[2] != "N..." {
+        return Err(refuse(
+            "Git submodules are unsupported by the freshness seal",
+        ));
+    }
+    let original = if count == 10 {
+        Some(
+            records
+                .next()
+                .filter(|path| !path.is_empty())
+                .ok_or_else(|| refuse("rename record is missing its original path"))?,
+        )
+    } else {
+        None
+    };
+    Ok((
+        fields[count - 1],
+        fields[1].as_bytes()[1] != b'.',
+        false,
+        original,
+    ))
+}
+
+fn status_path(root: &Path, git_root: &Path, path: &str) -> io::Result<(String, PathBuf)> {
+    if path.is_empty()
+        || path.contains('\0')
+        || cfg!(windows) && path.contains('\\')
+        || path.split('/').any(|part| {
+            matches!(part, "" | "." | ".." | ".git") || cfg!(windows) && part.contains(':')
+        })
+    {
+        return Err(refuse(
+            "working path escapes the repository root or is unsupported",
+        ));
+    }
+    let from_git = git_root.join(path);
+    let absolute = if from_git.starts_with(root) {
+        from_git
+    } else {
+        root.join(path)
+    };
+    let relative = absolute
+        .strip_prefix(root)
+        .map_err(invalid)?
+        .to_str()
+        .ok_or_else(|| refuse("non-UTF-8 working path"))?
+        .replace('\\', "/");
+    Ok((relative, absolute))
+}
+
+fn runtime_artifact(path: &str) -> bool {
+    matches!(
+        path,
+        ".semctx/semctx.db"
+            | ".semctx/semctx.db-shm"
+            | ".semctx/semctx.db-wal"
+            | ".semctx/semctx.db-journal"
+    )
+}
+
+fn working_file(
+    absolute: &Path,
+    path: &str,
+    untracked: bool,
+    remaining: &mut u64,
+) -> io::Result<Value> {
+    let metadata = match fs::symlink_metadata(absolute) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Ok(json!({"path":path,"kind":"missing"}));
+        }
+        Err(error) => return Err(error),
+    };
+    if metadata.is_symlink() {
+        if untracked {
+            return Err(refuse(
+                "untracked symlinks are unsupported by the freshness seal",
+            ));
+        }
+        match fs::metadata(absolute) {
+            Ok(_) => (),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return Err(refuse(
+                    "dangling tracked symlinks are unsupported by the freshness seal",
+                ));
+            }
+            Err(error) => return Err(error),
+        }
+        let target = fs::read_link(absolute)?;
+        return Ok(
+            json!({"path":path,"kind":"symlink","target":target.to_str().ok_or_else(|| refuse("non-UTF-8 symlink target"))?}),
+        );
+    }
+    if !metadata.is_file() || reparse_point(&metadata) {
+        return Err(refuse(
+            "non-file working entries are unsupported by the freshness seal",
+        ));
+    }
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(
+            rustix::fs::OFlags::NOFOLLOW.bits() as i32 | rustix::fs::OFlags::NONBLOCK.bits() as i32,
+        );
+    }
+    let file: File = options.open(absolute)?;
+    let held = file.metadata()?;
+    if !held.is_file() || reparse_point(&held) {
+        return Err(refuse("working file changed during Git capture"));
+    }
+    let mut bytes = Vec::new();
+    file.take(remaining.saturating_add(1))
+        .read_to_end(&mut bytes)?;
+    *remaining = remaining.checked_sub(bytes.len() as u64).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::FileTooLarge,
+            "working files exceed the Git capture limit",
+        )
+    })?;
+    Ok(
+        json!({"path":path,"kind":"file","mode":file_mode(&held),"contentHash":hash_bytes("working-file-content", &bytes)}),
+    )
+}
+
+fn file_mode(metadata: &Metadata) -> &'static str {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if metadata.permissions().mode() & 0o111 != 0 {
+            return "100755";
+        }
+    }
+    let _ = metadata;
+    "100644"
+}
+
+fn reparse_point(metadata: &Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        return metadata.file_attributes() & 0x400 != 0;
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = metadata;
+        false
+    }
+}
+
+fn refuse(message: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message)
+}
+
+fn invalid(error: impl std::fmt::Display) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retains_the_existing_working_diff_identities() {
+        for line in include_str!("../tests/fixtures/working-diff.jsonl").lines() {
+            let case: Value = serde_json::from_str(line).unwrap();
+            let root = tempfile::tempdir().unwrap();
+            for (path, content) in case["input"]["files"].as_object().unwrap() {
+                let path = root.path().join(path);
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                fs::write(path, content.as_str().unwrap()).unwrap();
+            }
+            let (head, entries) = status_entries(
+                root.path(),
+                root.path(),
+                case["input"]["status"].as_str().unwrap(),
+            )
+            .unwrap();
+            assert_eq!(
+                json!(head),
+                case["expected"]["headCommit"],
+                "{}",
+                case["name"]
+            );
+            assert_eq!(
+                domain_hash("working-diff", &json!({"entries":entries})).unwrap(),
+                case["expected"]["workingDiffHash"],
+                "{}",
+                case["name"]
+            );
+        }
+    }
+
+    #[test]
+    fn refuses_incomplete_unknown_submodule_and_escaping_status_records() {
+        let root = tempfile::tempdir().unwrap();
+        let head = format!("# branch.oid {}\0# branch.head main\0", "a".repeat(40));
+        let record = format!("1 .M N... 100644 100644 100644 {0} {0} ", "b".repeat(40));
+        for input in [
+            String::new(),
+            head.trim_end_matches('\0').to_owned(),
+            "# branch.head main\0".into(),
+            "# branch.oid invalid\0".into(),
+            format!("{head}{head}"),
+            format!("{head}! ignored\0"),
+            format!("{head}1 incomplete\0"),
+            format!("{head}{}source.ts\0", record.replace("N...", "S.M.")),
+            format!(
+                "{head}2 R. N... 100644 100644 100644 {0} {0} R100 target.ts\0",
+                "b".repeat(40)
+            ),
+            format!("{head}{record}../escape\0"),
+            format!("{head}{record}/absolute\0"),
+            format!("{head}{record}.git/HEAD\0"),
+        ] {
+            assert!(
+                status_entries(root.path(), root.path(), &input).is_err(),
+                "{input:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn refuses_aggregate_file_bytes_over_budget_and_accepts_the_exact_limit() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("source.ts");
+        fs::write(&path, "four").unwrap();
+        let mut budget = 5;
+        assert_eq!(
+            working_file(&path, "source.ts", true, &mut budget).unwrap()["kind"],
+            "file"
+        );
+        assert_eq!(budget, 1);
+        assert_eq!(
+            working_file(&path, "source.ts", true, &mut budget)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::FileTooLarge
+        );
+        let mut budget = 4;
+        assert!(working_file(&path, "source.ts", true, &mut budget).is_ok());
+        assert_eq!(budget, 0);
+        fs::write(&path, "").unwrap();
+        assert!(working_file(&path, "source.ts", true, &mut budget).is_ok());
+    }
+}
