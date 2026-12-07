@@ -161,13 +161,43 @@ try {
       const input = { schemaVersion: 1, planningBundle: bundle };
       if (cli) {
         const relative = ".semctx/reconcile.json";
-        const inputFile = scenario === "relative-input" ? join(root, relative) : join(scratch, "reconcile.json");
-        const supplied = scenario === "relative-input" ? relative : inputFile;
+        const relativeInput = scenario === "relative-input" || scenario === "dirty-relative";
+        const inputFile = relativeInput ? join(root, relative) : join(scratch, "reconcile.json");
+        const supplied = relativeInput ? relative : inputFile;
         writeFileSync(inputFile, JSON.stringify(scenario === "non-object" ? [] : input));
         const retained = readFileSync(inputFile);
-        if (scenario === "dirty") {
+        if (["dirty", "dirty-relative", "dirty-staged", "dirty-late-wal"].includes(scenario ?? "")) {
           writeFileSync(join(root, "src/value.sql"), "CREATE TABLE account (id integer, serial integer);\n");
+          if (scenario === "dirty-staged") {
+            const stage = Bun.spawnSync([git, "add", "--", path], { cwd: root, env: process.env });
+            assert.equal(stage.exitCode, 0, stage.stderr.toString());
+          }
           before = snapshot();
+        }
+        const lateWal = scenario === "dirty-late-wal";
+        const wal = join(root, ".semctx/semctx.db-wal");
+        if (lateWal) {
+          assert.ok(!windows && binary !== undefined);
+          assert.equal(existsSync(wal), false);
+          const gitLink = join(gitOnly, "git");
+          environment.SEMCTX_FIXTURE_GIT = realpathSync.native(gitLink);
+          environment.SEMCTX_FIXTURE_CHECK = join(scratch, "name-status-seen");
+          environment.SEMCTX_FIXTURE_WAL = wal;
+          rmSync(gitLink);
+          writeFileSync(gitLink, `#!/bin/sh
+for arg in "$@"; do
+  if [ "$arg" = --name-status ]; then
+    "$SEMCTX_FIXTURE_GIT" "$@" || exit $?
+    if [ -f "$SEMCTX_FIXTURE_CHECK" ]; then
+      printf 'late fixture sidecar' > "$SEMCTX_FIXTURE_WAL"
+    else
+      : > "$SEMCTX_FIXTURE_CHECK"
+    fi
+    exit 0
+  fi
+done
+exec "$SEMCTX_FIXTURE_GIT" "$@"
+`, { mode: 0o755 });
         }
         const front = binary === undefined
           ? [process.execPath, join(import.meta.dir, "../../../apps/cli/src/index.ts")] : [binary];
@@ -177,6 +207,25 @@ try {
         const result = Bun.spawnSync(argv, { cwd: root, env: { ...environment, NO_COLOR: "1" },
           stdout: "pipe", stderr: "pipe", timeout: 15_000 });
         assert.equal(result.signalCode, undefined);
+        if (scenario === "dirty" || scenario === "dirty-relative") {
+          assert.equal(result.exitCode, 0, result.stderr.toString());
+          assert.equal(JSON.parse(result.stdout.toString()).terminalStatus, "REALIZED");
+        }
+        if ((scenario === "dirty-staged" || lateWal) && binary !== undefined) {
+          assert.equal(result.exitCode, 2);
+          assert.equal(result.stdout.toString(), "");
+        }
+        if (lateWal) {
+          assert.equal(readFileSync(wal, "utf8"), "late fixture sidecar");
+          rmSync(wal);
+          const gitLink = join(gitOnly, "git");
+          rmSync(gitLink);
+          symlinkSync(realpathSync.native(git), gitLink);
+          const restored = Bun.spawnSync(argv, { cwd: root, env: { ...environment, NO_COLOR: "1" },
+            stdout: "pipe", stderr: "pipe", timeout: 15_000 });
+          assert.equal(restored.exitCode, 0, restored.stderr.toString());
+          assert.equal(JSON.parse(restored.stdout.toString()).terminalStatus, "REALIZED");
+        }
         assert.deepEqual(readFileSync(inputFile), retained);
         console.log(JSON.stringify({ exit: result.exitCode, stdout: result.stdout.toString(), stderr: result.stderr.toString() }));
       } else {

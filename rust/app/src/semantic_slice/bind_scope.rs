@@ -11,6 +11,13 @@ pub(crate) enum BindingOutcome {
 }
 
 pub(crate) fn report(root: &Path, command: &Value) -> Option<BindingOutcome> {
+    report_with_inputs(command, |task_id| clean_inputs(root, task_id))
+}
+
+pub(super) fn report_with_inputs(
+    command: &Value,
+    load: impl FnOnce(&str) -> Option<(Value, Value)>,
+) -> Option<BindingOutcome> {
     if command["schemaVersion"].as_f64() != Some(1.0) || command.as_object()?.len() != 4 {
         return None;
     }
@@ -40,42 +47,10 @@ pub(crate) fn report(root: &Path, command: &Value) -> Option<BindingOutcome> {
     {
         return None;
     }
-    let database = root.join(".semctx/semctx.db");
-    let generation = semctx_index_write::capture_index_generation(&database).ok()?;
-    let inputs =
-        semctx_index_write::capture_context_pack_inputs(&database, Some(task_id)).ok()??;
-    let frame = inputs.task_frame();
+    let (observed, frame) = load(task_id)?;
     let created_at = frame["createdAt"]
         .as_str()
         .filter(|value| crate::index_read::canonical_recorded_time(value))?;
-    let observed = super::capture(root)?;
-    let raw = generation.raw_repository_rows().ok()?;
-    let facts = semctx_index_snapshot::decode_index_fact_rows(
-        raw.nodes,
-        raw.edges,
-        raw.evidence,
-        raw.claims,
-    )
-    .ok()?;
-    if !inputs.matches_generation(&generation)
-        || facts != observed["repositoryFacts"]
-        || [
-            "control_index_snapshot_v1",
-            "control_observed_hunks_v1",
-            "plane_a_index_snapshot_v1",
-            "plane_a_unresolved_reference_index_v1",
-        ]
-        .iter()
-        .any(|key| {
-            generation.metadata().get(*key).map(String::as_str)
-                != observed["indexMetadata"][*key].as_str()
-        })
-        || generation
-            .metadata()
-            .contains_key("control_attestation_index_v1")
-    {
-        return None;
-    }
     let change = &observed["change"];
     if change["id"] != change_id
         || frame["mode"] != "bugfix"
@@ -85,19 +60,11 @@ pub(crate) fn report(root: &Path, command: &Value) -> Option<BindingOutcome> {
     {
         return None;
     }
-    let still_matches = || {
-        let latest = super::capture(root)?;
-        let check =
-            semctx_index_write::capture_context_pack_inputs(&database, Some(task_id)).ok()??;
-        (check.task_frame() == frame && check.matches_generation(&generation) && latest == observed)
-            .then_some(())
-    };
     let Some(node) = observed["graph"]["nodes"]
         .as_array()?
         .iter()
         .find(|node| node["id"] == coordinate)
     else {
-        still_matches()?;
         return Some(BindingOutcome::UnknownCoordinate);
     };
     if !node["references"].as_array()?.iter().any(|reference| {
@@ -145,10 +112,54 @@ pub(crate) fn report(root: &Path, command: &Value) -> Option<BindingOutcome> {
     });
     let envelope_hash = domain_hash("SEMCTX_TASK_ENVELOPE_V1\0", &envelope)?;
     envelope["envelopeHash"] = json!(envelope_hash);
-    still_matches()?;
     Some(BindingOutcome::Report(
         json!({"schemaVersion":1,"kind":"prepared_task_envelope","certifying":false,"envelope":envelope,"baseline":baseline}),
     ))
+}
+
+fn clean_inputs(root: &Path, task_id: &str) -> Option<(Value, Value)> {
+    let database = root.join(".semctx/semctx.db");
+    let generation = semctx_index_write::capture_index_generation(&database).ok()?;
+    let inputs =
+        semctx_index_write::capture_context_pack_inputs(&database, Some(task_id)).ok()??;
+    let frame = inputs.task_frame();
+    let observed = super::capture(root)?;
+    let raw = generation.raw_repository_rows().ok()?;
+    let facts = semctx_index_snapshot::decode_index_fact_rows(
+        raw.nodes,
+        raw.edges,
+        raw.evidence,
+        raw.claims,
+    )
+    .ok()?;
+    if !inputs.matches_generation(&generation)
+        || facts != observed["repositoryFacts"]
+        || [
+            "control_index_snapshot_v1",
+            "control_observed_hunks_v1",
+            "plane_a_index_snapshot_v1",
+            "plane_a_unresolved_reference_index_v1",
+        ]
+        .iter()
+        .any(|key| {
+            generation.metadata().get(*key).map(String::as_str)
+                != observed["indexMetadata"][*key].as_str()
+        })
+        || generation
+            .metadata()
+            .contains_key("control_attestation_index_v1")
+    {
+        return None;
+    }
+    let still_matches = || {
+        let latest = super::capture(root)?;
+        let check =
+            semctx_index_write::capture_context_pack_inputs(&database, Some(task_id)).ok()??;
+        (check.task_frame() == frame && check.matches_generation(&generation) && latest == observed)
+            .then_some(())
+    };
+    still_matches()?;
+    Some((observed, frame.clone()))
 }
 
 fn domain_hash(domain: &str, value: &Value) -> Option<String> {

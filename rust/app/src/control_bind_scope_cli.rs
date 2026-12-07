@@ -22,7 +22,7 @@ use crate::{
     semantic_slice::verify::reconciliation::{
         bind_scope::{self, BindingOutcome},
         plan_change::{self, PlanningOutcome},
-        reconcile_clean,
+        reconcile_clean, reconcile_dirty,
     },
 };
 
@@ -137,7 +137,9 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
             return None;
         }
         revalidate()?;
-        let report = reconcile_clean::clean_report(&root, &value["planningBundle"])?;
+        let bundle = &value["planningBundle"];
+        let report = reconcile_clean::clean_report(&root, bundle)
+            .or_else(|| reconcile_dirty::report(&root, bundle))?;
         revalidate()?;
         println!("{}", canonical_json(&report).ok()?);
         return Some(if report["terminalStatus"] == "REALIZED" {

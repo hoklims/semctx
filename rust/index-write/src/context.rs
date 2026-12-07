@@ -134,6 +134,13 @@ fn select_context_frame(
     Ok(selected)
 }
 
+pub fn read_checkpointed_task_frame(
+    db: &Connection,
+    task_id: &str,
+) -> Result<Option<Value>, Box<dyn Error>> {
+    Ok(select_context_frame(db, Some(task_id))?.map(|(_, frame)| frame))
+}
+
 pub fn capture_context_pack_inputs(
     destination: &Path,
     task_id: Option<&str>,

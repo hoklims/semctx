@@ -98,3 +98,14 @@ pub(crate) mod plan_change;
 
 #[path = "reconcile_clean.rs"]
 pub(crate) mod reconcile_clean;
+
+#[cfg(all(
+    feature = "native-only",
+    any(unix, feature = "windows-handoff-explain-preview")
+))]
+#[path = "reconcile_dirty_inputs.rs"]
+pub(in crate::semantic_slice) mod reconcile_dirty_inputs;
+
+#[cfg(all(unix, feature = "native-only"))]
+#[path = "reconcile_dirty.rs"]
+pub(crate) mod reconcile_dirty;

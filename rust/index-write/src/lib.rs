@@ -24,7 +24,10 @@ fn checkpointed_first_index(
     write(&bytes)
 }
 mod context;
-pub use context::{ContextPackInputs, capture_context_pack_inputs, save_index_context_pack};
+pub use context::{
+    ContextPackInputs, capture_context_pack_inputs, read_checkpointed_task_frame,
+    save_index_context_pack,
+};
 
 use rusqlite::{
     Connection, OpenFlags, Transaction, TransactionBehavior, params, types::Value as SqlValue,

@@ -110,7 +110,10 @@ fn report_inner(root: &Path, request: &Value) -> Option<Value> {
         None => return None,
         #[cfg(unix)]
         None => {
-            let facts = super::handoff_explain::dirty::reconstruct_resume_facts(root)?;
+            let facts =
+                super::verify::reconciliation::reconcile_dirty_inputs::reconstruct_resume_facts(
+                    root,
+                )?;
             let baseline = &bundle["baseline"];
             let envelope = &bundle["taskEnvelope"];
             let [expectation] = bundle["semanticChangeSet"]["semanticExpectations"]
@@ -138,7 +141,10 @@ fn report_inner(root: &Path, request: &Value) -> Option<Value> {
                 || facts["current"]["headCommit"] != stored["observedCommit"]
                 || facts["current"]["workingDiffHash"] == stored["observedWorkingDiffHash"]
                 || read().ok().as_ref() != Some(&record)
-                || super::handoff_explain::dirty::reconstruct_resume_facts(root).as_ref()
+                || super::verify::reconciliation::reconcile_dirty_inputs::reconstruct_resume_facts(
+                    root,
+                )
+                .as_ref()
                     != Some(&facts)
             {
                 return None;

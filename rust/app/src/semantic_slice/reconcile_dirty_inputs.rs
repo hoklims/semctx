@@ -134,7 +134,7 @@ fn dirty_current_diff(root: &Path) -> Option<Value> {
         return None;
     }
     let mut observation = json!({"repositoryIdentity":identity,"headCommit":head,"workingDiffHash":working_diff,
-        "changedPath":path,"previousContent":std::str::from_utf8(&old).ok()?});
+        "changedPath":path,"previousContent":std::str::from_utf8(&old).ok()?,"trackedPatch":patch,"newSourceDigest":sha256(current)});
     if let [hunk] = hunks.as_slice() {
         observation["singleHunk"] = json!({
             "schemaVersion":1,"repositoryIdentity":identity,"normalizedPath":hunk.path,
@@ -160,10 +160,11 @@ fn sha256(bytes: &[u8]) -> String {
     format!("sha256:{:x}", Sha256::digest(bytes))
 }
 
-use super::super::verify::require_committed_source;
-use super::super::{declaration, scanned_blocks, source_tree, trace, values};
+use super::super::super::{declaration, scanned_blocks, source_tree, trace, values};
+use super::super::require_committed_source;
 
-pub(super) fn reconstruct(root: &Path) -> Option<Value> {
+#[cfg(feature = "handoff-explain-preview")]
+pub(in crate::semantic_slice) fn reconstruct(root: &Path) -> Option<Value> {
     reconstruct_resume_facts(root).map(|facts| facts["current"].clone())
 }
 
@@ -174,43 +175,86 @@ fn no_verification_state(root: &Path) -> bool {
 }
 
 enum GenerationCheck {
+    #[cfg(feature = "handoff-explain-preview")]
     Read,
-    #[cfg(all(unix, feature = "control-handoff-capture-cli-preview"))]
+    #[cfg(unix)]
     Capture,
 }
 
 impl GenerationCheck {
-    fn matches(
-        self,
+    fn indexed_snapshot(&self, root: &Path) -> Option<String> {
+        match self {
+            #[cfg(feature = "handoff-explain-preview")]
+            Self::Read => {
+                semctx_index_snapshot::read_checkpointed_index_health_snapshot(root)
+                    .ok()?
+                    .control_index_snapshot
+            }
+            #[cfg(unix)]
+            Self::Capture => semctx_index_snapshot::read_immutable_checkpointed_index(root, |db| {
+                let (metadata, _) = semctx_index_write::read_checkpointed_generation(db)?;
+                Ok(metadata.get("control_index_snapshot_v1").cloned())
+            })
+            .ok()?,
+        }
+    }
+
+    fn read(
+        &self,
         root: &Path,
         expected: &semctx_sql_index::PreparedIndex,
-        held_rows: &Value,
-    ) -> bool {
-        let checked = match self {
-            Self::Read => crate::index_record::check_rebuilt_index(root, expected),
-            #[cfg(all(unix, feature = "control-handoff-capture-cli-preview"))]
-            Self::Capture => {
-                semctx_index_snapshot::read_immutable_checkpointed_index(root, |database| {
-                    let (metadata, raw) =
-                        semctx_index_write::read_checkpointed_generation(database)?;
-                    crate::index_record::validate_sql_v2_generation(&metadata, raw, expected)
-                })
+        _task_id: Option<&str>,
+        validate: impl FnOnce() -> bool,
+    ) -> Option<(Value, Option<Value>)> {
+        match self {
+            #[cfg(feature = "handoff-explain-preview")]
+            Self::Read => {
+                let rows = crate::index_record::check_rebuilt_index(root, expected).ok()?;
+                validate().then_some((rows, None))
             }
-        };
-        checked.as_ref().is_ok_and(|rows| rows == held_rows)
+            #[cfg(unix)]
+            Self::Capture => semctx_index_snapshot::read_immutable_checkpointed_index(root, |db| {
+                let (metadata, raw) = semctx_index_write::read_checkpointed_generation(db)?;
+                let rows =
+                    crate::index_record::validate_sql_v2_generation(&metadata, raw, expected)?;
+                let frame = _task_id
+                    .map(|task_id| semctx_index_write::read_checkpointed_task_frame(db, task_id))
+                    .transpose()?
+                    .flatten();
+                if !validate() {
+                    return Err("reconciliation inputs changed after index read".into());
+                }
+                Ok((rows, frame))
+            })
+            .ok(),
+        }
     }
 }
 
+#[cfg(feature = "handoff-explain-preview")]
 pub(in crate::semantic_slice) fn reconstruct_resume_facts(root: &Path) -> Option<Value> {
-    reconstruct_facts(root, GenerationCheck::Read)
+    reconstruct_facts(root, GenerationCheck::Read, None)
 }
 
-#[cfg(all(unix, feature = "control-handoff-capture-cli-preview"))]
+#[cfg(all(
+    unix,
+    feature = "handoff-explain-preview",
+    feature = "control-handoff-capture-cli-preview"
+))]
 pub(in crate::semantic_slice) fn reconstruct_capture_facts(root: &Path) -> Option<Value> {
-    reconstruct_facts(root, GenerationCheck::Capture)
+    reconstruct_facts(root, GenerationCheck::Capture, None)
 }
 
-fn reconstruct_facts(root: &Path, generation: GenerationCheck) -> Option<Value> {
+#[cfg(unix)]
+pub(super) fn reconstruct_cli_facts(root: &Path, task_id: &str) -> Option<Value> {
+    reconstruct_facts(root, GenerationCheck::Capture, Some(task_id))
+}
+
+fn reconstruct_facts(
+    root: &Path,
+    generation: GenerationCheck,
+    task_id: Option<&str>,
+) -> Option<Value> {
     if !no_verification_state(root) {
         return None;
     }
@@ -274,7 +318,7 @@ fn reconstruct_facts(root: &Path, generation: GenerationCheck) -> Option<Value> 
     config.as_object_mut()?.shift_remove("repositoryRoot");
     let semctx_config_projection::ConfigProjection::Parsed(default) =
         semctx_config_projection::project_config(include_str!(
-            "../../../../../packages/core/src/config-defaults-v1.json"
+            "../../../../packages/core/src/config-defaults-v1.json"
         ))
     else {
         return None;
@@ -285,6 +329,9 @@ fn reconstruct_facts(root: &Path, generation: GenerationCheck) -> Option<Value> 
     let mut pristine = current.clone();
     let mut files = pristine["files"].as_array_mut()?.iter_mut();
     let file = files.find(|file| file["relPath"] == patch["changedPath"])?;
+    if sha256(file["content"].as_str()?.as_bytes()) != patch["newSourceDigest"].as_str()? {
+        return None;
+    }
     file["content"] = patch["previousContent"].clone();
     if !pristine["files"].as_array()?.iter().all(|file| {
         file["relPath"]
@@ -307,8 +354,7 @@ fn reconstruct_facts(root: &Path, generation: GenerationCheck) -> Option<Value> 
     pristine["gitStatus"] = json!(clean_status.as_bytes());
     pristine["trackedPatch"] = json!([]);
 
-    let snapshot = semctx_index_snapshot::read_checkpointed_index_health_snapshot(root).ok()?;
-    let indexed: Value = serde_json::from_str(snapshot.control_index_snapshot.as_deref()?).ok()?;
+    let indexed: Value = serde_json::from_str(&generation.indexed_snapshot(root)?).ok()?;
     let captured_at = indexed["capturedAt"]
         .as_str()
         .filter(|text| crate::index_read::canonical_recorded_time(text))?;
@@ -324,7 +370,7 @@ fn reconstruct_facts(root: &Path, generation: GenerationCheck) -> Option<Value> 
     if stored.seal["indexedHeadCommit"] != head || indexed["attestationSetHash"] != Value::Null {
         return None;
     }
-    let rows = crate::index_record::check_rebuilt_index(root, &stored).ok()?;
+    let (rows, frame) = generation.read(root, &stored, task_id, || true)?;
     let mut graph = crate::mcp_dispatch::control_graph::project(&rows, Some(&model["nodes"][0]))?;
     graph["unsupported"] = json!([{
         "plane":"semantic", "sourceId": model["changes"][0]["id"],
@@ -334,6 +380,9 @@ fn reconstruct_facts(root: &Path, generation: GenerationCheck) -> Option<Value> 
     let raw = stored.metadata.get("control_index_snapshot_v1")?;
     let trusted_index: Value = serde_json::from_str(raw).ok()?;
     let tracked: Vec<u8> = serde_json::from_value(current["trackedPatch"].clone()).ok()?;
+    if patch["trackedPatch"] != current["trackedPatch"] {
+        return None;
+    }
     let working =
         semctx_index_publication::observe_publication_git(root, &status, &tracked).ok()?;
     if working.head_commit != head {
@@ -352,11 +401,17 @@ fn reconstruct_facts(root: &Path, generation: GenerationCheck) -> Option<Value> 
         || capture_dirty_git_observation(root).ok().as_ref() != Some(&git)
         || semctx_sql_index::capture(root).ok().as_ref() != Some(&current)
         || dirty_current_diff(root).as_ref() != Some(&patch)
-        || !generation.matches(root, &stored, &rows)
-        || semctx_sql_index::revalidate_ordinary_local(root, &current).is_err()
-        || source_tree::capture(root).ok().as_ref() != Some(&inputs)
-        || !no_verification_state(root)
     {
+        return None;
+    }
+    let local_inputs_match = || {
+        semctx_sql_index::revalidate_ordinary_local(root, &current).is_ok()
+            && source_tree::capture(root).ok().as_ref() == Some(&inputs)
+            && no_verification_state(root)
+    };
+    let (current_rows, current_frame) =
+        generation.read(root, &stored, task_id, local_inputs_match)?;
+    if rows != current_rows || frame != current_frame {
         return None;
     }
     let index_seal = digest_canonical(&json!({
@@ -368,6 +423,8 @@ fn reconstruct_facts(root: &Path, generation: GenerationCheck) -> Option<Value> 
     }))
     .ok()?;
     Some(json!({
+        "change":model["changes"][0],
+        "taskFrame":frame,"sourceCapture":current,
         "current": {
             "repositoryIdentity":patch["repositoryIdentity"],"headCommit":head,
             "workingDiffHash":patch["workingDiffHash"],"indexFreshnessVerdict":status["verdict"],

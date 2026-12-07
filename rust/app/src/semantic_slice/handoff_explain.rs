@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 pub(super) mod contract;
 mod coordinates;
 #[cfg(feature = "handoff-explain-preview")]
-pub(super) mod dirty;
+use super::verify::reconciliation::reconcile_dirty_inputs;
 pub(super) mod planning_bundle;
 #[cfg(feature = "handoff-explain-preview")]
 mod project;
@@ -86,7 +86,7 @@ pub(crate) fn report(root: &Path, request: &Value) -> Option<Value> {
         return Some(refusal("WRONG_REPOSITORY"));
     }
     let before = semctx_verification_state_native::capture_recordable_git_observation(root).ok()?;
-    let observed = clean(root).or_else(|| dirty::reconstruct(root));
+    let observed = clean(root).or_else(|| reconcile_dirty_inputs::reconstruct(root));
     let after = semctx_verification_state_native::capture_recordable_git_observation(root).ok()?;
     let current = if before == after {
         observed?

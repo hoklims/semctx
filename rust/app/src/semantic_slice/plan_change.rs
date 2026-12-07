@@ -18,6 +18,13 @@ pub(crate) fn report(root: &Path, command: &Value) -> Option<Value> {
 }
 
 pub(crate) fn outcome(root: &Path, command: &Value) -> Option<PlanningOutcome> {
+    outcome_with_binding(command, |bind| super::bind_scope::report(root, bind))
+}
+
+pub(super) fn outcome_with_binding(
+    command: &Value,
+    bind_scope: impl FnOnce(&Value) -> Option<super::bind_scope::BindingOutcome>,
+) -> Option<PlanningOutcome> {
     let rollback = command["rollbackDescription"]
         .as_str()
         .filter(|text| !text.is_empty())?;
@@ -45,7 +52,7 @@ pub(crate) fn outcome(root: &Path, command: &Value) -> Option<PlanningOutcome> {
     let mut bind = command.as_object()?.clone();
     bind.shift_remove("rollbackDescription");
     bind.shift_remove("repositoryEditExpectations");
-    let prepared = match super::bind_scope::report(root, &Value::Object(bind))? {
+    let prepared = match bind_scope(&Value::Object(bind))? {
         super::bind_scope::BindingOutcome::Report(report) => report,
         super::bind_scope::BindingOutcome::UnknownCoordinate => {
             return Some(PlanningOutcome::UnknownCoordinate);
