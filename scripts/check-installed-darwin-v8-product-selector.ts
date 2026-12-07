@@ -57,7 +57,6 @@ const files = await hybridFiles(leaf);
 const runtime = Object.keys(build.v8.runtime);
 const members = ["semctx", "semctx-mcp", "semctx-mcp-config.mjs", "LICENSE", "NOTICE", ...runtime];
 assert.deepEqual([...files.keys()].sort(), [...members, "package.json"].map(file => "package/" + file).sort());
-const nativeBin = { semctx: "semctx", "semctx-mcp": "semctx-mcp" };
 const license = "Apache-2.0";
 const leafManifest = z.object({
   name: z.literal(name), version: z.literal(version), private: z.literal(true), license: z.literal(license),
@@ -68,6 +67,37 @@ const leafManifest = z.object({
 }).strict().parse(JSON.parse(await files.get("package/package.json")!.text()));
 assert.deepEqual(leafManifest.semctxDarwinV8ProductPreview, build);
 assert.deepEqual([...leafManifest.files].sort(), [...members].sort());
+
+const projectLeafWithoutAliases = String.raw`
+import gzip
+import io
+import json
+import sys
+import tarfile
+
+output = sys.argv[1]
+executable_modes = json.loads(sys.argv[2])
+modes = {}
+with tarfile.open(fileobj=sys.stdin.buffer, mode="r|gz") as source, open(output, "xb") as packed:
+    with gzip.GzipFile(fileobj=packed, filename="", mode="wb", mtime=0) as compressed:
+        with tarfile.open(fileobj=compressed, mode="w|", format=tarfile.USTAR_FORMAT) as destination:
+            for member in source:
+                assert member.isfile() and member.name not in modes
+                if member.name in executable_modes:
+                    member.mode = executable_modes[member.name]
+                modes[member.name] = member.mode
+                with source.extractfile(member) as content:
+                    if member.name == "package/package.json":
+                        manifest = json.load(content)
+                        del manifest["bin"]
+                        data = (json.dumps(manifest, separators=(",", ":"), ensure_ascii=False) + "\n").encode()
+                        member.size = len(data)
+                        destination.addfile(member, io.BytesIO(data))
+                    else:
+                        destination.addfile(member, content)
+with tarfile.open(output, mode="r:gz") as projected:
+    assert {member.name: member.mode for member in projected} == modes
+`;
 
 const scratch = mkdtempSync(join(realpathSync(tmpdir()), "semctx-darwin-v8-selector-"));
 try {
@@ -105,20 +135,45 @@ try {
   for (const [tool, file] of Object.entries(bins)) {
     writeFileSync(join(selector, file), `#!/usr/bin/env node\nimport { launch } from "../launch.mjs";\nlaunch(${JSON.stringify(tool)});\n`, {mode: 0o755});
   }
+  const baselinePayload = join(prior, "node_modules", name);
+  assert.equal(realpathSync(baselinePayload), baselinePayload);
+  verifyDarwinV8ProductAssets(baselinePayload, build.v8, source);
+  const executableModes = Object.fromEntries(["semctx", "semctx-mcp"].map(file => {
+    const binary = join(baselinePayload, file);
+    assert.equal(digest(bounded(binary, files.get("package/" + file)!.size)), build.artifactSha256);
+    const mode = lstatSync(binary).mode & 0o777;
+    assert(mode & 0o100, "baseline executable mode missing: " + file);
+    return ["package/" + file, mode];
+  }));
+  const projectedPath = join(consumer, leafName);
+  const projection = Bun.spawnSync([python, "-I", "-B", "-c", projectLeafWithoutAliases, projectedPath, JSON.stringify(executableModes)],
+    {cwd: scratch, env: runtimeEnv, stdin: leaf, stdout: "pipe", stderr: "pipe", timeout: 120_000});
+  assert.equal(projection.exitCode, 0, projection.stderr.toString());
+  const projected = bounded(projectedPath, 64 * 1024 * 1024);
+  const projectedSha256 = digest(projected);
+  const projectedIntegrity = "sha512-" + digest(projected, "sha512", "base64");
+  const projectedFiles = await hybridFiles(projected);
+  assert.deepEqual([...projectedFiles.keys()].sort(), [...files.keys()].sort());
+  const projectedManifest: unknown = JSON.parse(await projectedFiles.get("package/package.json")!.text());
+  const expectedManifest = Object.fromEntries(Object.entries(leafManifest).filter(([key]) => key !== "bin"));
+  assert.deepEqual(projectedManifest, expectedManifest, "Darwin selector leaf must differ only in alias ownership");
+  for (const [member, sourceFile] of files) {
+    if (member === "package/package.json") continue;
+    assert.deepEqual(new Uint8Array(await projectedFiles.get(member)!.arrayBuffer()), new Uint8Array(await sourceFile.arrayBuffer()), member);
+  }
   const selectorManifest = Buffer.from(JSON.stringify({...stable, gitHead: head, private: true, type: "module",
     bin: {semctx: stable.bin.semctx, "semctx-mcp": "./dist/mcp.js"}, files: ["dist", "launch.mjs"], optionalDependencies,
-    semctxShadowLeaf: {name, leafSha256, receiptSha, sourceTree: build.v8.sourceTree},
+    semctxShadowLeaf: {name, leafSha256, projectedSha256, projectedIntegrity, receiptSha, sourceTree: build.v8.sourceTree},
   }));
   writeFileSync(join(selector, "package.json"), selectorManifest);
   const archive = "semctx-" + version + ".tgz";
   success(run([npm, "pack", "--offline", "--ignore-scripts", "--pack-destination", consumer, selector], scratch));
   const selectorArchive = bounded(join(consumer, archive), 1024 * 1024);
   const selectorIntegrity = "sha512-" + digest(selectorArchive, "sha512", "base64");
-  writeFileSync(join(consumer, leafName), leaf, {flag: "wx"});
   const root = { name: "private-darwin-v8-selector-witness", version: "0.0.0", private: true, dependencies: {semctx: "file:" + archive} };
   const consumerLock = JSON.stringify({name: root.name, version: root.version, lockfileVersion: 3, requires: true, packages: {
     "": root, "node_modules/semctx": {version, resolved: root.dependencies.semctx, integrity: selectorIntegrity, bin: bins, optionalDependencies},
-    [coordinate]: {...platformLock, optional: true, os: leafManifest.os, cpu: leafManifest.cpu, license, bin: nativeBin},
+    [coordinate]: {...platformLock, integrity: projectedIntegrity, optional: true, os: leafManifest.os, cpu: leafManifest.cpu, license},
   }}) + "\n";
   writeFileSync(join(consumer, "package.json"), JSON.stringify(root) + "\n");
   writeFileSync(join(consumer, "package-lock.json"), consumerLock);
@@ -143,11 +198,14 @@ try {
     assert.equal(realpathSync(payload), payload);
     assert.deepEqual(readdirSync(payload).sort(), [...members.filter(file => !file.startsWith("libexec/")), "libexec", "package.json"].sort());
     verifyDarwinV8ProductAssets(payload, build.v8, source);
-    for (const [member, file] of files) {
+    for (const [member, file] of projectedFiles) {
       const relative = member.slice("package/".length);
       const installed = bounded(join(payload, relative), file.size);
       assert.deepEqual(new Uint8Array(installed), new Uint8Array(await file.arrayBuffer()), "Darwin installed member differs: " + relative);
-      if (relative === "semctx" || relative === "semctx-mcp") assert.equal(digest(installed), build.artifactSha256);
+      if (relative === "semctx" || relative === "semctx-mcp") {
+        assert.equal(digest(installed), build.artifactSha256);
+        assert.equal(lstatSync(join(payload, relative)).mode & 0o777, executableModes[member], relative + " installed mode differs");
+      }
     }
     aliases();
   }
@@ -187,12 +245,13 @@ try {
     assert.match(refused.stderr.toString(), /required platform package .* is absent/u);
   }
   assert.equal(readFileSync(join(consumer, "package-lock.json"), "utf8"), consumerLock);
+  assert.equal(digest(bounded(projectedPath, projected.length)), projectedSha256);
   assert.equal(digest(bounded(join(prior, leafName), leaf.length)), leafSha256);
   assert.equal(digest(bounded(join(prior, "product.json"), 64 * 1024)), receiptSha);
   assert.equal(digest(bounded(join(prior, "package-lock.json"), 64 * 1024)), npmLockSha256);
   assert.deepEqual(productSource(source), actualSource);
   console.log(JSON.stringify({profile: "private-darwin-arm64-v8-selector-witness", head, sourceTree: build.v8.sourceTree,
-    leafSha256, receiptSha, selectorIntegrity, lockSha256: digest(Buffer.from(consumerLock)), replay, mcpTools: 39}));
+    leafSha256, projectedSha256, projectedIntegrity, receiptSha, selectorIntegrity, lockSha256: digest(Buffer.from(consumerLock)), replay, mcpTools: 39}));
 } finally {
   rmSync(scratch, {recursive: true, force: true});
 }
