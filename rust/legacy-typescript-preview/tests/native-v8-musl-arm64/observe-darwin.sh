@@ -317,7 +317,7 @@ if [[ "$machine" == arm64 || "$closed_auto" == 1 ]]; then
       trap 'rm -- "$flat_member"' EXIT
       shasum -a 256 "$bundle/semctx" "$staged_worker" "$bundle/libexec/v8-inputs/"* > "$flat_evidence/package.sha256"
       python3 -B "$source_dir/record-cli-witness.py" "$bundle" "$flat_fixture" "$flat_reference" "$flat_evidence" \
-        --flat-dependency --darwin-suspended
+        --flat-dependency --flat-ordinary --darwin-suspended
       shasum -a 256 -c "$flat_evidence/package.sha256"
     )
     shasum -a 256 -c "$cli_evidence/package.sha256"

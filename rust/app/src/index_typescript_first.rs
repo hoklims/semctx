@@ -260,7 +260,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
             _ => false,
         });
     if !explicit && !ordinary {
-        return closed_ordinary_candidate(&parsed, None);
+        return v8_ordinary_candidate(&parsed, None);
     }
     let record = cfg!(any(
         unix,
@@ -333,7 +333,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     {
         UnixPublication::SingleMigration
     } else {
-        return closed_ordinary_candidate(&parsed, Some(&anchor));
+        return v8_ordinary_candidate(&parsed, Some(&anchor));
     };
     let json = parsed.flag_bool("json");
     let default_base = if record || json {
@@ -403,23 +403,69 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     }
 }
 
-fn closed_ordinary_candidate(
+fn v8_ordinary_candidate(
     args: &semctx_cli_args::ParsedArgs<'_>,
-    anchor: Option<&FirstIndexWorkspace>,
+    retained_anchor: Option<&FirstIndexWorkspace>,
 ) -> Option<i32> {
     #[cfg(all(
         target_os = "macos",
-        any(target_arch = "aarch64", target_arch = "x86_64"),
-        feature = "typescript-v8-darwin-closed-ordinary-record-preview"
+        any(
+            all(
+                any(target_arch = "aarch64", target_arch = "x86_64"),
+                feature = "typescript-v8-darwin-closed-ordinary-record-preview"
+            ),
+            all(
+                target_arch = "aarch64",
+                feature = "typescript-v8-darwin-flat-record-preview"
+            )
+        )
     ))]
-    return exact_v8::run_closed_ordinary(args, anchor);
+    {
+        if !exact_v8::ordinary_json_record(args) {
+            return None;
+        }
+        let owned_anchor;
+        let anchor = if let Some(anchor) = retained_anchor {
+            anchor
+        } else {
+            owned_anchor = args
+                .flag_string("root")
+                .map_or_else(FirstIndexWorkspace::from_current_dir, |root| {
+                    FirstIndexWorkspace::from_root(Path::new(root))
+                })
+                .ok()?;
+            &owned_anchor
+        };
+        #[cfg(feature = "typescript-v8-darwin-closed-ordinary-record-preview")]
+        if let Some(result) = exact_v8::run_closed_ordinary(anchor) {
+            return Some(result);
+        }
+        #[cfg(all(
+            target_arch = "aarch64",
+            feature = "typescript-v8-darwin-flat-record-preview"
+        ))]
+        return exact_v8::run_flat_ordinary(anchor);
+        #[cfg(not(all(
+            target_arch = "aarch64",
+            feature = "typescript-v8-darwin-flat-record-preview"
+        )))]
+        return None;
+    }
     #[cfg(not(all(
         target_os = "macos",
-        any(target_arch = "aarch64", target_arch = "x86_64"),
-        feature = "typescript-v8-darwin-closed-ordinary-record-preview"
+        any(
+            all(
+                any(target_arch = "aarch64", target_arch = "x86_64"),
+                feature = "typescript-v8-darwin-closed-ordinary-record-preview"
+            ),
+            all(
+                target_arch = "aarch64",
+                feature = "typescript-v8-darwin-flat-record-preview"
+            )
+        )
     )))]
     {
-        let _ = (args, anchor);
+        let _ = (args, retained_anchor);
         None
     }
 }

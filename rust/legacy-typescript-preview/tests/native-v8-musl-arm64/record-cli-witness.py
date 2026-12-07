@@ -23,6 +23,7 @@ profiles.add_argument("--closed-auto", choices=("claimless", "direct-types"))
 parser.add_argument("--quickjs-precedence", action="store_true")
 profiles.add_argument("--installed-zod", action="store_true")
 profiles.add_argument("--flat-dependency", action="store_true")
+parser.add_argument("--flat-ordinary", action="store_true")
 parser.add_argument("--claimful-refusal", action="store_true")
 parser.add_argument("--darwin-suspended", action="store_true")
 parser.add_argument("--installed-cli-alias", type=Path)
@@ -35,6 +36,7 @@ closed_direct_types = args.closed_direct_types or closed_auto == "direct-types"
 closed_profile = closed_claimless or closed_direct_types
 installed_zod = args.installed_zod
 flat_dependency = args.flat_dependency
+assert not args.flat_ordinary or flat_dependency
 assert not (installed_zod or closed_auto or flat_dependency) or args.darwin_suspended
 assert not args.claimful_refusal or closed_claimless
 assert not args.darwin_suspended or (sys.platform == "darwin" and (closed_profile or installed_zod or flat_dependency))
@@ -59,7 +61,7 @@ assert all(shutil.which(command, path=env['PATH']) is None for command in ('bun'
 
 def invoke(name, expected, *, ordinary=False, explicit_root=False, proof=None):
     mode = ([f'--legacy-typescript-v8-closed-{proof}-record-preview'] if proof else
-            [] if ordinary or closed_auto else [explicit_mode])
+            [] if ordinary or closed_auto or args.flat_ordinary else [explicit_mode])
     root = ['--root', str(fixture)] if explicit_root else []
     result = subprocess.run(
         [cli, 'index', '--record', '--json', *mode, *root],
@@ -111,6 +113,44 @@ def refuse_unavailable_member(member, label, expected_diagnostic, *, ordinary=Fa
     assert hashlib.sha256(member.read_bytes()).digest() == original_digest
 
 require_pristine()
+if args.flat_ordinary:
+    alias = evidence / 'raw-root-alias'
+    alias.symlink_to(fixture, target_is_directory=True)
+    try:
+        aliased = subprocess.run(
+            [cli, 'index', '--record', '--json', '--root', alias],
+            cwd=evidence, env=env, capture_output=True, timeout=90,
+        )
+        assert aliased.returncode == 2 and not aliased.stdout
+        assert aliased.stderr == b'semctx: command or repository outside native preview scope\n'
+        require_pristine()
+    finally:
+        alias.unlink()
+
+    sql = evidence / 'sql-with-ignored-dependencies'
+    (sql / '.semctx').mkdir(parents=True)
+    (sql / 'node_modules').mkdir()
+    (sql / 'migrations').mkdir()
+    sql_config = json.loads(config)
+    sql_config['include'] = ['src/**/*.ts']
+    (sql / '.semctx/config.json').write_text(json.dumps(sql_config) + '\n')
+    (sql / '.gitignore').write_text('.semctx/\nnode_modules/\n')
+    (sql / 'node_modules/ignored.txt').write_text('ignored dependency inventory\n')
+    (sql / 'migrations/schema.sql').write_text('CREATE TABLE account (id integer);\n')
+    for command in [
+        ['init', '-q'],
+        ['add', '--', '.gitignore', 'migrations/schema.sql'],
+        ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', 'commit', '-qm', 'SQL only'],
+    ]:
+        subprocess.run([git, *command], cwd=sql, env=env, check=True, timeout=20)
+    sql_index = (sql / '.git/index').read_bytes()
+    routed = subprocess.run(
+        [cli, 'index', '--record', '--json'], cwd=sql, env=env, capture_output=True, timeout=90,
+    )
+    assert routed.returncode == 0 and not routed.stderr, routed.stderr
+    assert json.loads(routed.stdout)['verification']['report']['verdict'] == 'PASS'
+    assert json.loads((sql / '.semctx/verification-state.json').read_bytes())['version'] == 3
+    assert (sql / '.git/index').read_bytes() == sql_index
 stock = json.loads((reference / 'stock-index.stdout').read_bytes())
 assert stock['freshnessSeal']['repositoryRoot'] == str(fixture), 'stock reference used a different checkout path'
 expected_exit = int((reference / 'stock-index.exit').read_text())
@@ -335,6 +375,10 @@ if not closed_profile and not installed_zod and not flat_dependency:
            'lateDependencyDriftPreservedSQLiteWithoutV3': True,
        } if installed_zod else {
            'flatDependencyRecordMatchesBun': True, 'fixtureRestored': True,
+           **({'ordinaryFlatDependencyRecordMatchesBun': True,
+               'ordinaryFlatSelectionRefusedUnavailableWorker': True,
+               'rawRootAliasRefusedBeforeWrite': True,
+               'sqlWithIgnoredDependenciesReachedSqlProducer': True} if args.flat_ordinary else {}),
            'missingFlatDependencyProofRefusedBeforeWrite': True,
            'alteredFlatDependencyProofRefusedBeforeWrite': True,
            'lateDependencyDriftRefusedBeforeSQLitePublication': True,

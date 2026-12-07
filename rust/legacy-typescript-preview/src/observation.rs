@@ -1048,22 +1048,56 @@ mod v8_shadow {
         worker: &crate::ClosedDarwinWorker<'_>,
         frozen: &Path,
     ) -> Result<ProvedFlatWorkspace, Box<dyn Error>> {
-        let sdk = include_bytes!(concat!(env!("OUT_DIR"), "/sdk.json"));
-        let retained = v8_overlay::capture_flat_workspace(root, at, sdk)?;
-        let [stdout, stderr] = retained.observe_flat(worker, frozen, true)?;
-        let observation = decode_flat_publication(
-            retained.request(),
-            at,
-            &stdout,
-            &stderr,
-            retained.root(),
-            retained.retained_source_digests(),
-            retained.config(),
-        )?;
-        Ok(ProvedFlatWorkspace {
-            retained,
-            observation,
-        })
+        FlatDarwinCandidate::capture(root, at)?.prove(at, worker, frozen)
+    }
+
+    #[cfg(all(
+        feature = "macos-closed-v8-worker",
+        target_os = "macos",
+        target_arch = "aarch64"
+    ))]
+    pub struct FlatDarwinCandidate(v8_overlay::CapturedOverlay);
+
+    #[cfg(all(
+        feature = "macos-closed-v8-worker",
+        target_os = "macos",
+        target_arch = "aarch64"
+    ))]
+    impl FlatDarwinCandidate {
+        pub fn capture(root: &Path, at: &str) -> Result<Self, Box<dyn Error>> {
+            let sdk = include_bytes!(concat!(env!("OUT_DIR"), "/sdk.json"));
+            Ok(Self(v8_overlay::capture_flat_workspace(root, at, sdk)?))
+        }
+
+        pub fn require_source(&self, path: &str, hash: [u8; 32]) -> Result<(), Box<dyn Error>> {
+            if self.0.retained_source_digests().get(path) != Some(&hash) {
+                return Err("retained flat TypeScript source differs from selected input".into());
+            }
+            Ok(())
+        }
+
+        pub fn prove(
+            self,
+            at: &str,
+            worker: &crate::ClosedDarwinWorker<'_>,
+            frozen: &Path,
+        ) -> Result<ProvedFlatWorkspace, Box<dyn Error>> {
+            let retained = self.0;
+            let [stdout, stderr] = retained.observe_flat(worker, frozen, true)?;
+            let observation = decode_flat_publication(
+                retained.request(),
+                at,
+                &stdout,
+                &stderr,
+                retained.root(),
+                retained.retained_source_digests(),
+                retained.config(),
+            )?;
+            Ok(ProvedFlatWorkspace {
+                retained,
+                observation,
+            })
+        }
     }
 
     #[cfg(all(
@@ -2013,6 +2047,6 @@ pub fn capture_closed_workspace_v8_request(
 ))]
 #[doc(hidden)]
 pub use v8_shadow::{
-    FlatWorkspaceObservation, ProvedFlatWorkspace, observe_flat_workspace_darwin,
-    prove_flat_workspace_darwin,
+    FlatDarwinCandidate, FlatWorkspaceObservation, ProvedFlatWorkspace,
+    observe_flat_workspace_darwin, prove_flat_workspace_darwin,
 };

@@ -133,6 +133,30 @@ pub(super) fn run_closed_direct_types(args: &ParsedArgs<'_>) -> i32 {
     })
 }
 
+#[cfg(all(
+    target_os = "macos",
+    any(
+        feature = "typescript-v8-darwin-closed-ordinary-record-preview",
+        all(
+            target_arch = "aarch64",
+            feature = "typescript-v8-darwin-flat-record-preview"
+        )
+    )
+))]
+pub(super) fn ordinary_json_record(args: &ParsedArgs<'_>) -> bool {
+    args.positionals() == ["index"]
+        && args.flag_bool("record")
+        && args.flag_bool("json")
+        && args.duplicate_flags().is_empty()
+        && args.flags().iter().all(|(name, value)| match *name {
+            "record" | "json" => *value == FlagValue::Present,
+            "root" => args
+                .flag_string("root")
+                .is_some_and(|path| !path.is_empty() && !path.starts_with('-')),
+            _ => false,
+        })
+}
+
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub(super) const INSTALLED_ZOD_FLAG: &str = "legacy-typescript-v8-installed-zod-record-preview";
 
@@ -145,41 +169,12 @@ pub(super) fn run_installed_zod(args: &ParsedArgs<'_>) -> i32 {
     target_os = "macos",
     feature = "typescript-v8-darwin-closed-ordinary-record-preview"
 ))]
-pub(super) fn run_closed_ordinary(
-    args: &ParsedArgs<'_>,
-    retained_anchor: Option<&FirstIndexWorkspace>,
-) -> Option<i32> {
+pub(super) fn run_closed_ordinary(anchor: &FirstIndexWorkspace) -> Option<i32> {
     use semctx_legacy_ts_observe::observation::ClosedDarwinCandidate;
 
-    if args.positionals() != ["index"]
-        || !args.flag_bool("record")
-        || !args.flag_bool("json")
-        || !args.duplicate_flags().is_empty()
-        || !args.flags().iter().all(|(name, value)| match *name {
-            "record" | "json" => *value == FlagValue::Present,
-            "root" => args
-                .flag_string("root")
-                .is_some_and(|path| !path.is_empty() && !path.starts_with('-')),
-            _ => false,
-        })
-    {
-        return None;
+    if let Err(error) = anchor.current_workspace() {
+        return Some(refuse(&error.to_string()));
     }
-    let owned_anchor;
-    let anchor = if let Some(anchor) = retained_anchor {
-        if let Err(error) = anchor.current_workspace() {
-            return Some(refuse(&error.to_string()));
-        }
-        anchor
-    } else {
-        owned_anchor = args
-            .flag_string("root")
-            .map_or_else(FirstIndexWorkspace::from_current_dir, |root| {
-                FirstIndexWorkspace::from_root(Path::new(root))
-            })
-            .ok()?;
-        &owned_anchor
-    };
     let root = anchor.root_path();
     layout(root, None, false, false).ok()?;
     let before = capture_clean_git(root).ok()?;
@@ -225,31 +220,228 @@ pub(super) const FLAT_WORKSPACE_FLAG: &str = "legacy-typescript-v8-flat-record-p
 ))]
 pub(super) fn run_flat_workspace(args: &ParsedArgs<'_>) -> i32 {
     run_explicit(args, FLAT_WORKSPACE_FLAG, |anchor| {
-        let root = anchor.root_path();
-        layout(root, None, false, false)?;
-        let before = capture_clean_git(root)?;
-        let head = observe_clean_status(&before.1).map_err(|error| format!("{error:?}"))?;
-        let at = time::OffsetDateTime::now_utc().format(TIMESTAMP)?;
-        let (worker, frozen) = installed_paths()?;
-        let member = darwin_member(&worker)?;
-        let retained = semctx_legacy_ts_observe::observation::prove_flat_workspace_darwin(
-            root, &at, &member, &frozen,
-        )?;
-        if retained.head() != head {
-            return Err("retained flat TypeScript Git HEAD changed during observation".into());
-        }
-        publish_record(
-            anchor,
-            &before,
-            &at,
-            PublicationObservation::from(retained.observation()),
-            retained.request_digest(),
-            OverlayRecordInputs {
-                config: retained.config(),
-                revalidate_local: &|| retained.revalidate_local(),
-            },
-        )
+        first_flat_record(anchor, None, || Ok(()))
     })
+}
+
+#[cfg(all(
+    target_os = "macos",
+    target_arch = "aarch64",
+    feature = "typescript-v8-darwin-flat-record-preview"
+))]
+pub(super) fn run_flat_ordinary(anchor: &FirstIndexWorkspace) -> Option<i32> {
+    use crate::anchored_local_read::RetainedInput;
+    use sha2::{Digest, Sha256};
+    use std::ffi::OsStr;
+
+    let config_name = OsStr::new("config.json");
+    let workspace = anchor.current_workspace().ok()?;
+    let config = RetainedInput::open(workspace, config_name).ok()?;
+    let config_stat = fstat(config.opened_file()).ok()?;
+    let (source_prefix, excludes) = flat_ordinary_include(&config.bytes)?;
+    let root = openat(
+        workspace,
+        "..",
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .ok()?;
+    let root_stat = fstat(&root).ok()?;
+    match statat(&root, "node_modules", AtFlags::SYMLINK_NOFOLLOW) {
+        Err(rustix::io::Errno::NOENT) => return None,
+        Err(error) => return Some(refuse(&error.to_string())),
+        Ok(_) => (),
+    }
+    let selected_path = flat_ordinary_source(anchor.root_path(), source_prefix, &excludes)?;
+    let execute = || -> Result<Outcome, Box<dyn Error>> {
+        let source = open_flat_source(root.as_fd(), &selected_path)?;
+        let source_stat = fstat(source.opened_file())?;
+        let revalidate = || -> Result<(), Box<dyn Error>> {
+            let workspace = anchor.current_workspace()?;
+            let held_workspace = fstat(workspace)?;
+            let named_workspace = statat(&root, ".semctx", AtFlags::SYMLINK_NOFOLLOW)?;
+            let same_config = config.matches(RetainedInput::open(workspace, config_name)?)?;
+            let same_source = source.matches(open_flat_source(root.as_fd(), &selected_path)?)?;
+            let current_source = fstat(source.opened_file())?;
+            let current_root = fstat(&root)?;
+            let current_config = fstat(config.opened_file())?;
+            if (held_workspace.st_dev, held_workspace.st_ino)
+                != (named_workspace.st_dev, named_workspace.st_ino)
+                || !same_config
+                || !same_source
+                || (source_stat.st_ctime, source_stat.st_ctime_nsec)
+                    != (current_source.st_ctime, current_source.st_ctime_nsec)
+                || (root_stat.st_ctime, root_stat.st_ctime_nsec)
+                    != (current_root.st_ctime, current_root.st_ctime_nsec)
+                || (config_stat.st_ctime, config_stat.st_ctime_nsec)
+                    != (current_config.st_ctime, current_config.st_ctime_nsec)
+            {
+                return Err("flat TypeScript candidate changed after selection".into());
+            }
+            Ok(())
+        };
+        first_flat_record(
+            anchor,
+            Some((&selected_path, Sha256::digest(&source.bytes).into())),
+            revalidate,
+        )
+    };
+    Some(match execute() {
+        Ok(outcome) => outcome.write(),
+        Err(error) => refuse(&error.to_string()),
+    })
+}
+
+#[cfg(all(
+    target_os = "macos",
+    target_arch = "aarch64",
+    feature = "typescript-v8-darwin-flat-record-preview"
+))]
+fn flat_ordinary_include(bytes: &[u8]) -> Option<(&'static str, Vec<String>)> {
+    let mut observed = serde_json::from_slice::<serde_json::Value>(bytes).ok()?;
+    let expected: serde_json::Value = serde_json::from_slice(include_bytes!(
+        "../../../../packages/core/src/config-defaults-v1.json"
+    ))
+    .expect("valid built-in config");
+    let [pattern] = observed["include"].as_array()?.as_slice() else {
+        return None;
+    };
+    let prefix = match pattern.as_str()? {
+        "src/**/*.ts" => "src/",
+        "lib/**/*.ts" => "lib/",
+        "**/*.ts" => "",
+        _ => return None,
+    };
+    observed["include"] = expected["include"].clone();
+    if observed != expected {
+        return None;
+    }
+    let excludes = serde_json::from_value(expected["exclude"].clone()).ok()?;
+    Some((prefix, excludes))
+}
+
+#[cfg(all(
+    target_os = "macos",
+    target_arch = "aarch64",
+    feature = "typescript-v8-darwin-flat-record-preview"
+))]
+fn flat_ordinary_source(root: &Path, prefix: &str, excludes: &[String]) -> Option<String> {
+    let listed = semctx_git_observation::git_object_output(
+        root,
+        &["ls-files", "--cached", "-z", "--", "*.ts"],
+        1024 * 1024,
+    )
+    .ok()?;
+    if !listed.status.success() || !listed.stderr.is_empty() {
+        return None;
+    }
+    let listing = std::str::from_utf8(&listed.stdout).ok()?;
+    listing
+        .strip_suffix('\0')?
+        .split('\0')
+        .find(|path| {
+            path.starts_with(prefix)
+                && excludes.iter().all(|pattern| !path.contains(pattern))
+                && path.ends_with(".ts")
+                && !path.ends_with(".d.ts")
+                && !path.ends_with(".test.ts")
+                && !path.ends_with(".spec.ts")
+                && path.split('/').all(|segment| {
+                    !segment.is_empty()
+                        && !segment.starts_with('.')
+                        && !matches!(
+                            segment,
+                            "tests"
+                                | "test"
+                                | "__tests__"
+                                | "node_modules"
+                                | "migrations"
+                                | "migration"
+                        )
+                })
+        })
+        .map(str::to_owned)
+}
+
+#[cfg(all(
+    target_os = "macos",
+    target_arch = "aarch64",
+    feature = "typescript-v8-darwin-flat-record-preview"
+))]
+fn open_flat_source(
+    root: BorrowedFd<'_>,
+    path: &str,
+) -> std::io::Result<crate::anchored_local_read::RetainedInput> {
+    use std::ffi::OsStr;
+    let mut components = path.split('/').peekable();
+    let mut directories = Vec::new();
+    while let Some(component) = components.next() {
+        let parent = directories.last().map_or(root, AsFd::as_fd);
+        if components.peek().is_none() {
+            return crate::anchored_local_read::RetainedInput::open(parent, OsStr::new(component));
+        }
+        directories.push(openat(
+            parent,
+            component,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )?);
+    }
+    Err(std::io::Error::other("missing flat TypeScript source"))
+}
+
+#[cfg(all(
+    target_os = "macos",
+    target_arch = "aarch64",
+    feature = "typescript-v8-darwin-flat-record-preview"
+))]
+fn first_flat_record(
+    anchor: &FirstIndexWorkspace,
+    selected_source: Option<(&str, [u8; 32])>,
+    revalidate_candidate: impl Fn() -> Result<(), Box<dyn Error>>,
+) -> Result<Outcome, Box<dyn Error>> {
+    revalidate_candidate()?;
+    let root = anchor.root_path();
+    layout(root, None, false, false)?;
+    let before = capture_clean_git(root)?;
+    let head = observe_clean_status(&before.1).map_err(|error| format!("{error:?}"))?;
+    let at = time::OffsetDateTime::now_utc().format(TIMESTAMP)?;
+    let (worker, frozen) = installed_paths()?;
+    let member = darwin_member(&worker)?;
+    let candidate = semctx_legacy_ts_observe::observation::FlatDarwinCandidate::capture(root, &at)?;
+    if let Some((path, hash)) = selected_source {
+        candidate.require_source(path, hash)?;
+    }
+    let retained = candidate.prove(&at, &member, &frozen)?;
+    if let Some((path, _)) = selected_source
+        && !retained.observation()["discovery"]["files"]
+            .as_array()
+            .is_some_and(|files| {
+                files
+                    .iter()
+                    .any(|file| file["relPath"] == path && file["role"] == "source")
+            })
+    {
+        return Err("flat TypeScript proof omitted the selected source".into());
+    }
+    if retained.head() != head {
+        return Err("retained flat TypeScript Git HEAD changed during observation".into());
+    }
+    revalidate_candidate()?;
+    publish_record(
+        anchor,
+        &before,
+        &at,
+        PublicationObservation::from(retained.observation()),
+        retained.request_digest(),
+        OverlayRecordInputs {
+            config: retained.config(),
+            revalidate_local: &|| {
+                retained.revalidate_local()?;
+                revalidate_candidate()
+            },
+        },
+    )
 }
 
 fn run_explicit(
