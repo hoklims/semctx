@@ -2,6 +2,7 @@
 
 use serde_json::json;
 use std::fs;
+use std::path::PathBuf;
 use std::process::Command;
 
 #[test]
@@ -82,7 +83,8 @@ fn semantic_render_orders_fields_and_uses_the_working_change_without_writes() {
     assert_eq!(
         invalid,
         json!({
-            "path":".semctx/working/active-change.sem","state":"invalid","diagnostics":[]
+            "path":PathBuf::from(".semctx").join("working").join("active-change.sem"),
+            "state":"invalid","diagnostics":[]
         })
     );
 }
