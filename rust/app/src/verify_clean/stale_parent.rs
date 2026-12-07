@@ -138,25 +138,3 @@ fn prior_capture(root: &Path, old: &str, path: &str, captured: &Value) -> Option
     capture["trackedPatch"] = json!([]);
     Some(capture)
 }
-
-pub(super) fn block(report: &mut Value) -> Option<()> {
-    const REASON: &str = "ANALYZED_COMMIT_MISMATCH";
-    report["verdict"] = json!("BLOCK");
-    let unknown = json!(format!(
-        "No impact conclusion holds while the index binding is broken ({REASON}). Re-run `semctx index`, then verify again."
-    ));
-    let unknowns = report["unknowns"].as_array_mut()?;
-    if !unknowns.contains(&unknown) {
-        unknowns.push(unknown);
-    }
-    report["findings"].as_array_mut()?.push(json!({
-        "rule": "index_binding_stale",
-        "tier": "strict",
-        "severity": "block",
-        "message": format!("impact was computed against an index bound to a different source state: {REASON}"),
-        "nodeIds": [], "locations": []
-    }));
-    report["summary"]["blockCount"] =
-        json!(report["summary"]["blockCount"].as_u64()?.checked_add(1)?);
-    Some(())
-}

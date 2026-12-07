@@ -35,7 +35,8 @@ function invokeGit(...args: string[]) {
 }
 
 function snapshot() {
-  const paths = [".git/index", ".git/config", ".git/HEAD", ".git/refs/heads/main", ".gitignore",
+  const paths = [".git/index", ".git/config", ".git/HEAD", ".gitignore",
+    ...readdirSync(join(root, ".git/refs/heads")).sort().map((name) => join(".git/refs/heads", name)),
     ...readdirSync(root).filter((name) => name.endsWith(".sql")).sort(),
     ...readdirSync(workspace).sort().map((name) => join(".semctx", name))];
   return paths.map((name) => {
@@ -92,8 +93,8 @@ exec ${gitExecutable} "$@"
   assert.deepEqual(snapshot(), unindexed);
   const indexed = run([...original, "index", "--record", "--json"]);
   assert.equal(indexed.exit, 0, indexed.stderr);
-  const compareHead = (name: string, format: string, exit: number) => {
-    const args = ["verify", "diff", "--head", name, "--format", format];
+  const compareHead = (name: string, format: string, exit: number, extra: string[] = []) => {
+    const args = ["verify", "diff", "--head", name, "--format", format, ...extra];
     const before = snapshot();
     const expected = run([...original, ...args]);
     assert.equal(expected.exit, exit, expected.stderr);
@@ -162,6 +163,31 @@ exec ${gitExecutable} "$@"
   writeFileSync(second, secondBaseline.replace("primary key", "primary key, memo text"));
   invokeGit("add", "--", "second.sql");
   compare(["--root", root], 0);
+  invokeGit("restore", "--source=HEAD", "--staged", "--worktree", "--", "schema.sql", "second.sql");
+  invokeGit("branch", "older-different-tree", "HEAD~1");
+  invokeGit("branch", "older");
+  invokeGit("-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", "-c", "user.name=Fixture",
+    "-c", "user.email=fixture@example.test", "commit", "--allow-empty", "-qm", "identical tree successor");
+  const indexedSuccessor = run([...original, "index", "--record", "--json"]);
+  assert.equal(indexedSuccessor.exit, 0, indexedSuccessor.stderr);
+  compareHead("older", "json", 3);
+  compareHead("older", "github", 0, ["--fail-on", "none"]);
+  const tipTree = run([git, "rev-parse", "HEAD^{tree}"]);
+  assert.equal(tipTree.exit, 0, tipTree.stderr);
+  const unrelated = run([git, "-c", "commit.gpgsign=false", "-c", "user.name=Fixture",
+    "-c", "user.email=fixture@example.test", "commit-tree", tipTree.stdout.trim(), "-m", "unrelated identical tree"]);
+  assert.equal(unrelated.exit, 0, unrelated.stderr);
+  invokeGit("branch", "unrelated", unrelated.stdout.trim());
+  compareHead("unrelated", "text", 3);
+  const differentHead = ["verify", "diff", "--head", "older-different-tree", "--json"];
+  const beforeDifferent = snapshot();
+  const expectedDifferent = run([...original, ...differentHead]);
+  assert.equal(expectedDifferent.exit, 3, expectedDifferent.stderr);
+  assert.deepEqual(JSON.parse(expectedDifferent.stdout).changedFiles, ["second.sql"]);
+  const actualDifferent = run([native, ...differentHead]);
+  assert.equal(actualDifferent.exit, 2);
+  assert.equal(actualDifferent.stdout, "");
+  assert.deepEqual(snapshot(), beforeDifferent);
 } finally {
   rmSync(scratch, { recursive: true, force: true });
 }

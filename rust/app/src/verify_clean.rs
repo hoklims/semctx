@@ -204,6 +204,11 @@ impl Outcome {
     }
 }
 
+fn same_head_tree(root: &Path, object: &str, observed: &Value) -> Option<bool> {
+    let tree = semctx_verification_state_native::capture_commit_tree_hash(root, object).ok()?;
+    Some(observed["headTreeHash"] == tree)
+}
+
 fn format_and_failure_threshold<'a>(
     args: &semctx_cli_args::ParsedArgs<'a>,
 ) -> Option<(Format, &'a str)> {
@@ -224,6 +229,28 @@ fn format_and_failure_threshold<'a>(
         return None;
     }
     Some((format, fail_on))
+}
+
+fn block_analyzed_commit_mismatch(report: &mut Value) -> Option<()> {
+    const REASON: &str = "ANALYZED_COMMIT_MISMATCH";
+    report["verdict"] = json!("BLOCK");
+    let unknown = json!(format!(
+        "No impact conclusion holds while the index binding is broken ({REASON}). Re-run `semctx index`, then verify again."
+    ));
+    let unknowns = report["unknowns"].as_array_mut()?;
+    if !unknowns.contains(&unknown) {
+        unknowns.push(unknown);
+    }
+    report["findings"].as_array_mut()?.push(json!({
+        "rule": "index_binding_stale",
+        "tier": "strict",
+        "severity": "block",
+        "message": format!("impact was computed against an index bound to a different source state: {REASON}"),
+        "nodeIds": [], "locations": []
+    }));
+    report["summary"]["blockCount"] =
+        json!(report["summary"]["blockCount"].as_u64()?.checked_add(1)?);
+    Some(())
 }
 
 fn verification_exit(verdict: &str, fail_on: &str) -> i32 {
@@ -560,11 +587,6 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
         }
         range::require_local_history(root)?;
         let resolution = range::resolve(root, reference, "head")?;
-        if let Ok(object) = &resolution
-            && range::resolve(root, "HEAD", "head")?.ok()?.as_str() != object
-        {
-            return None;
-        }
         Some((reference, resolution))
     } else {
         None
@@ -638,8 +660,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
             return None;
         }
         match resolution {
-            Ok(object) if before.git.0["headCommit"] == object => Some((reference, object)),
-            Ok(_) => return None,
+            Ok(object) => Some((reference, object)),
             Err(_) => {
                 let refusal = range::resolve(root, reference, "head")?.err()?;
                 if before != observe()? {
@@ -651,6 +672,15 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
     } else {
         None
     };
+    let uses_different_head = head
+        .as_ref()
+        .is_some_and(|(_, object)| before.git.0["headCommit"] != *object);
+    if uses_different_head {
+        let (_, object) = head.as_ref()?;
+        if !same_head_tree(root, object, &before.git.0)? {
+            return None;
+        }
+    }
     #[cfg(all(unix, feature = "native-only"))]
     if has_output && !output::ordinary_clean_sql(&before) {
         return None;
@@ -668,9 +698,12 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
             unknowns.push(unknown);
         }
     }
+    if uses_different_head {
+        block_analyzed_commit_mismatch(&mut report)?;
+    }
     #[cfg(all(unix, feature = "native-only"))]
     if matches!(before.binding, Binding::ParentMismatch(_)) {
-        stale_parent::block(&mut report)?;
+        block_analyzed_commit_mismatch(&mut report)?;
     }
     let color = index_read::color_enabled();
     let recorded_line = if matches!(format, Format::Text) && baseline.is_some() {
@@ -691,7 +724,9 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
     let verdict = report["verdict"].as_str()?;
     if let Some((reference, object)) = &head {
         range::require_local_history(root)?;
-        if range::resolve(root, reference, "head")?.ok()?.as_str() != object {
+        if range::resolve(root, reference, "head")?.ok()?.as_str() != object
+            || uses_different_head && !same_head_tree(root, object, &before.git.0)?
+        {
             return None;
         }
     }
