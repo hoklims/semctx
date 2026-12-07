@@ -112,6 +112,8 @@ fn support_preview_and_new_output_preserve_the_privacy_projection_and_repository
     let raw = std::str::from_utf8(&config).unwrap().trim_end();
     for extensions in [
         r#""unknownExtension":1e400"#,
+        r#""unknownExtension":{"nested":[{"value":1e400}]}"#,
+        r#""unknownExtension":[-1e400,"the string \"1e400\""]"#,
         r#""unknownExtension":0, "\u0075nknownExtension":-1e400"#,
     ] {
         let extension = format!(r#"{}, {extensions}}}"#, raw.strip_suffix('}').unwrap());
@@ -119,7 +121,7 @@ fn support_preview_and_new_output_preserve_the_privacy_projection_and_repository
         observe(&["support"], healthy.clone(), absent.clone());
     }
     let invalid_extension = format!(
-        r#"{}, "\u0069nclude":1e400, "unknownExtension":1e400}}"#,
+        r#"{}, "\u0069nclude":[1e400], "unknownExtension":{{"value":1e400}}}}"#,
         raw.strip_suffix('}').unwrap()
     );
     fs::write(&config_file, invalid_extension).unwrap();

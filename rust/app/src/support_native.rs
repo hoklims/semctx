@@ -207,7 +207,7 @@ fn projects_without_overflowing_extensions(source: &str) -> bool {
     let null = serde_json::from_str::<&RawValue>("null").expect("valid JSON literal");
     let mut masked = Vec::new();
     for (name, value) in &mut fields {
-        if value.get().parse::<f64>().is_ok_and(f64::is_infinite) {
+        if parses_after_masking_overflow(value) {
             masked.push(name.clone());
             *value = null;
         }
@@ -225,6 +225,46 @@ fn projects_without_overflowing_extensions(source: &str) -> bool {
     masked
         .into_iter()
         .all(|name| projected.get(&name).is_none())
+}
+
+fn parses_after_masking_overflow(raw: &RawValue) -> bool {
+    let source = raw.get();
+    let mut repaired = String::new();
+    let mut copied = 0;
+    let mut bytes = source.bytes().enumerate().peekable();
+    while let Some((start, byte)) = bytes.next() {
+        if byte == b'"' {
+            while let Some((_, quoted)) = bytes.next() {
+                match quoted {
+                    b'"' => break,
+                    b'\\' => {
+                        bytes.next();
+                    }
+                    _ => (),
+                }
+            }
+        } else if byte == b'-' || byte.is_ascii_digit() {
+            while bytes.peek().is_some_and(|(_, next)| {
+                next.is_ascii_digit() || matches!(next, b'.' | b'e' | b'E' | b'-' | b'+')
+            }) {
+                bytes.next();
+            }
+            let end = bytes.peek().map_or(source.len(), |(offset, _)| *offset);
+            if source[start..end]
+                .parse::<f64>()
+                .is_ok_and(f64::is_infinite)
+            {
+                repaired.push_str(&source[copied..start]);
+                repaired.push('0');
+                copied = end;
+            }
+        }
+    }
+    if copied == 0 {
+        return false;
+    }
+    repaired.push_str(&source[copied..]);
+    serde_json::from_str::<Value>(&repaired).is_ok()
 }
 
 fn observe_index(root: &Path, can_assess: bool) -> Option<Value> {
