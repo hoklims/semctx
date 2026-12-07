@@ -3086,6 +3086,7 @@ jobs:
           "$bun" install --frozen-lockfile --ignore-scripts
           git diff --quiet HEAD
           git init -q "$proof/checkout"
+          printf '%s\n' 'create table t (id integer primary key);' > "$proof/checkout/schema.sql"
           git init -q --bare "$proof/stable.git"
           GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_ALLOW_PROTOCOL=https \
             git -C "$proof/stable.git" -c transfer.fsckObjects=true fetch -q --no-tags --depth=1 \

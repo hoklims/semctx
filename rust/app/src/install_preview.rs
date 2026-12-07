@@ -120,6 +120,22 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
             any(target_os = "macos", target_os = "linux"),
             feature = "codex-first-install-proof"
         ))]
+        if dry_run
+            && json_output
+            && !skip_setup
+            && workspace["status"] == "planned"
+            && workspace["root"].as_str().map(Path::new) == Some(root.as_path())
+            && (selection == "codex" || selection == "auto" && absent_on_path(&paths, "claude")?)
+            && let Some(report) =
+                codex_first_cli::plan(&root, &paths, &workspace, version, selection)
+        {
+            println!("{report:#}");
+            return Some(0);
+        }
+        #[cfg(all(
+            any(target_os = "macos", target_os = "linux"),
+            feature = "codex-first-install-proof"
+        ))]
         if selection == "codex" && skip_setup && !absent_on_path(&paths, "codex")? {
             return codex_first_cli::run(&root, &paths, workspace, version, dry_run, json_output);
         }

@@ -28,6 +28,8 @@ CASES = {
 }
 
 
+WORKSPACE_PLANS = ("plan-workspace", "plan-workspace-explicit")
+
 def invoke(command, cwd, env):
     return subprocess.run(command, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
                           capture_output=True, timeout=60)
@@ -139,6 +141,53 @@ def isolation(options, work, root, env):
     return probe, scratch_probe
 
 
+def inventory(root):
+    return {
+        path.relative_to(root): (
+            path.lstat().st_mode,
+            path.lstat().st_ino,
+            os.readlink(path) if path.is_symlink() else digest(path) if path.is_file() else None,
+        )
+        for path in root.rglob("*")
+    }
+
+
+def plan_workspace(options, work, root, env, engine, case):
+    env["BUN_RUNTIME_TRANSPILER_CACHE_PATH"] = "0"
+    args = ["install", "--dry-run", "--json"]
+    host = work / "bin/codex"
+    if case == "plan-workspace":
+        del env["CODEX_HOME"]
+    else:
+        args += ["--host", "codex"]
+        host.unlink()
+        env["SEMCTX_FIXTURE_CODEX"] = str(options.codex)
+        host.write_text(
+            "#!/bin/sh\n"
+            ': > "$HOME/codex-invoked"\n'
+            'exec "$SEMCTX_FIXTURE_CODEX" "$@"\n'
+        )
+        host.chmod(0o755)
+    assert shutil.which("bun", path=env["PATH"]) is None
+    assert shutil.which("claude", path=env["PATH"]) is None
+    probe, scratch_probe = isolation(options, work, root, env)
+    command = probe + [options.bun, options.source / "apps/cli/src/index.ts"] if engine == "reference" else scratch_probe + [options.candidate]
+    before = inventory(work), inventory(root)
+    result = invoke(command + args, root, env)
+    assert result.returncode == 0 and not result.stderr, (engine, case, result)
+    assert not (Path(env["HOME"]) / "codex-invoked").exists()
+    assert before == (inventory(work), inventory(root))
+    report = json.loads(result.stdout)
+    assert report["selection"] == ("auto" if case == "plan-workspace" else "codex")
+    assert report["workspace"]["root"] == str(root)
+    assert report["workspace"]["status"] == "planned"
+    assert report["workspace"]["report"]["selection"]["selectedByLanguage"]["sql"] == 1
+    assert report["hosts"]["codex"]["status"] == "planned"
+    assert report["hosts"]["codex"]["version"] is None
+    return {"exit": result.returncode, "stdout": result.stdout.decode().replace(str(root), "<fixture-root>"),
+            "stderr": result.stderr.decode(), "effects": [], "tools": []}
+
+
 def install(options, work, git, engine, case, *, drift=False):
     env = {"PATH": f"{work}/bin:/usr/bin:/bin", "HOME": str(work / "home"), "CODEX_HOME": str(work / "profile"),
            "TMPDIR": str(work / "tmp"), "GIT_CONFIG_GLOBAL": str(work / "gitconfig"), "GIT_CONFIG_NOSYSTEM": "1",
@@ -168,6 +217,10 @@ def install(options, work, git, engine, case, *, drift=False):
         host.chmod(0o755)
     else:
         host.symlink_to(options.codex)
+    if case in WORKSPACE_PLANS:
+        if options.checkout is None:
+            (root / "schema.sql").write_text("create table t (id integer primary key);\n")
+        return plan_workspace(options, work, root, env, engine, case)
     mirror_case = "native" if case == "native-text" else case
     repository, head = mirror(mirror_case, options.stable, git, work, env, options.native_payload)
     good([git, "config", "-f", env["GIT_CONFIG_GLOBAL"], "url." + repository.as_uri() + ".insteadOf", ORIGIN], work, env)
@@ -231,7 +284,7 @@ def install(options, work, git, engine, case, *, drift=False):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("engine", choices=("reference", "candidate", "compare"))
-    parser.add_argument("case", choices=(*CASES, "all"))
+    parser.add_argument("case", choices=(*CASES, *WORKSPACE_PLANS, "all"))
     for name in ("bun", "codex", "candidate", "stable", "native-payload", "checkout", "source"):
         parser.add_argument("--" + name, required=name in ("codex", "stable", "native-payload"),
                             type=lambda path: Path(path).resolve(strict=True))
@@ -257,7 +310,7 @@ def main():
             assert path.is_file() and digest(path) == sha
     scratch_root = "/private/tmp" if system == "Darwin" else "/tmp"
     results = {}
-    for case in CASES if options.case == "all" else (options.case,):
+    for case in (*CASES, *WORKSPACE_PLANS) if options.case == "all" else (options.case,):
         engines = ("reference", "candidate") if options.engine == "compare" else (options.engine,)
         outcomes = []
         for engine in engines:

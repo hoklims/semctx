@@ -12,6 +12,51 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
+pub(super) fn plan(
+    root: &Path,
+    paths: &[PathBuf],
+    workspace: &Value,
+    version: &str,
+    selection: &str,
+) -> Option<Value> {
+    let home = PathBuf::from(std::env::var_os("HOME")?);
+    if !ordinary_directory(&home) || home.starts_with(root) {
+        return None;
+    }
+    let profile = std::env::var_os("CODEX_HOME")
+        .filter(|value| !value.is_empty())
+        .map_or_else(|| home.join(".codex"), PathBuf::from);
+    if root.starts_with(&profile) || profile.starts_with(root) {
+        return None;
+    }
+    let input = discover_codex(paths)?;
+    let executable = fs::canonicalize(&input).ok()?;
+    let identity = host_identity(&executable)?;
+    let observation = Observation::new(root, &home, &profile);
+    if !observation.empty_plan()
+        || discover_codex(paths).as_ref() != Some(&input)
+        || fs::canonicalize(&input).ok().as_ref() != Some(&executable)
+        || host_identity(&executable) != Some(identity)
+        || selection == "auto" && !super::absent_on_path(paths, "claude")?
+    {
+        return None;
+    }
+    let mut report = Install {
+        root,
+        workspace: workspace.clone(),
+        version,
+        host: &executable,
+        dry_run: true,
+    }
+    .plan();
+    if selection == "auto" {
+        report["selection"] = serde_json::json!("auto");
+        report["hosts"]["claude"]["requested"] = serde_json::json!(true);
+        report["hosts"]["claude"]["status"] = serde_json::json!("not-detected");
+    }
+    Some(report)
+}
+
 pub(super) fn run(
     root: &Path,
     paths: &[PathBuf],

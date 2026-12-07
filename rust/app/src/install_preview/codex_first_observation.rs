@@ -40,6 +40,12 @@ type EntryObservation = (String, Option<(u64, u64)>, Vec<u8>);
 #[derive(Default, Debug, PartialEq, Eq)]
 struct Evidence(Vec<EntryObservation>);
 
+#[derive(Clone, Copy)]
+enum ProfileAdmission {
+    Required,
+    MayBeAbsent,
+}
+
 pub(super) struct Observation<'a> {
     pub(super) root: &'a Path,
     pub(super) home: &'a Path,
@@ -59,11 +65,19 @@ impl<'a> Observation<'a> {
         }
     }
 
+    pub(super) fn empty_plan(&self) -> bool {
+        let admission = ProfileAdmission::MayBeAbsent;
+        match self.inspect(admission) {
+            Some(before @ (Inventory::Empty, _, _)) => self.inspect(admission) == Some(before),
+            _ => false,
+        }
+    }
+
     pub(super) fn inventory(&mut self) -> FirstInventory {
-        let Some((before, left, boundary)) = self.inspect() else {
+        let Some((before, left, boundary)) = self.inspect(ProfileAdmission::Required) else {
             return FirstInventory::Unreadable;
         };
-        let Some((after, right, right_boundary)) = self.inspect() else {
+        let Some((after, right, right_boundary)) = self.inspect(ProfileAdmission::Required) else {
             return FirstInventory::Unreadable;
         };
         if left != right
@@ -101,10 +115,17 @@ impl<'a> Observation<'a> {
         }
     }
 
-    fn boundaries(&self) -> Option<Evidence> {
+    fn boundaries(&self, admission: ProfileAdmission) -> Option<Evidence> {
         let mut evidence = Evidence::default();
-        for path in [self.root, self.home, self.profile] {
+        for path in [self.root, self.home] {
             present(path, DIRECTORY, &mut evidence).ok()??;
+        }
+        if present(self.profile, DIRECTORY, &mut evidence)
+            .ok()?
+            .is_none()
+            && matches!(admission, ProfileAdmission::Required)
+        {
+            return None;
         }
         let head = present(&self.root.join(".git/HEAD"), FILE, &mut evidence).ok()??;
         if !valid_head(&head) || !managed_absent(self.root) {
@@ -126,8 +147,8 @@ impl<'a> Observation<'a> {
         Some(evidence)
     }
 
-    fn inspect(&self) -> Option<(Inventory, Evidence, Evidence)> {
-        let boundary = self.boundaries()?;
+    fn inspect(&self, admission: ProfileAdmission) -> Option<(Inventory, Evidence, Evidence)> {
+        let boundary = self.boundaries(admission)?;
         let mut evidence = Evidence::default();
         let config = match present(&self.profile.join("config.toml"), FILE, &mut evidence).ok()? {
             Some(bytes) => parse_config(&bytes)?,
@@ -163,7 +184,7 @@ impl<'a> Observation<'a> {
 
     pub(super) fn added_marketplace(&self, source: &str, reference: &str) -> bool {
         let inspect = || {
-            let boundary = self.boundaries()?;
+            let boundary = self.boundaries(ProfileAdmission::Required)?;
             if self.boundary.as_ref()? != &boundary {
                 return None;
             }
@@ -189,7 +210,7 @@ impl<'a> Observation<'a> {
     }
 
     fn installed(&self, source: &str, reference: &str, version: &str) -> Option<Evidence> {
-        let boundary = self.boundaries()?;
+        let boundary = self.boundaries(ProfileAdmission::Required)?;
         if self.boundary.as_ref()? != &boundary {
             return None;
         }

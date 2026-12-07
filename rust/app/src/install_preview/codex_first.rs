@@ -37,6 +37,14 @@ pub(super) struct Install<'a> {
 }
 
 impl Install<'_> {
+    pub(super) fn plan(&self) -> Value {
+        let steps = vec![
+            step("add Semctx Codex marketplace", ADD_MARKETPLACE, "planned"),
+            step("install Semctx Codex plugin", ADD_PLUGIN, "planned"),
+        ];
+        self.report("planned", steps, None, true)
+    }
+
     pub(super) fn run(
         self,
         mut inspect: impl FnMut() -> FirstInventory,
@@ -49,16 +57,10 @@ impl Install<'_> {
         if let Some(report) = self.refused(admission)? {
             return Some(report);
         }
-        let mut steps = Vec::new();
         if self.dry_run {
-            steps.push(step(
-                "add Semctx Codex marketplace",
-                ADD_MARKETPLACE,
-                "planned",
-            ));
-            steps.push(step("install Semctx Codex plugin", ADD_PLUGIN, "planned"));
-            return Some(self.report("planned", steps, None, true));
+            return Some(self.plan());
         }
+        let mut steps = Vec::new();
         if let Some(report) = self.refused(inspect())? {
             return Some(report);
         }
