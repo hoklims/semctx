@@ -12,10 +12,16 @@ use crate::{
         RetainedInput, locate_current_dir, open_nofollow_directory_chain, same_node,
     },
     index_read::{color_enabled, paint},
-    mcp_dispatch::control_frame_task::{FrameCommand, project_command},
+    mcp_dispatch::{
+        control_frame_task::{FrameCommand, project_command},
+        planning_input,
+    },
     plugin_status::metadata::unique_json_object_keys,
     readiness,
-    semantic_slice::verify::reconciliation::bind_scope::{BindingOutcome, report},
+    semantic_slice::verify::reconciliation::{
+        bind_scope::{self, BindingOutcome},
+        plan_change::{self, PlanningOutcome},
+    },
 };
 
 pub(crate) fn run(args: &[OsString]) -> Option<i32> {
@@ -24,7 +30,12 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
         .map(|arg| arg.to_str())
         .collect::<Option<Vec<_>>>()?;
     let args = parse_args(&utf8);
-    let ["control", verb @ ("bind-scope" | "frame-task"), rest @ ..] = args.positionals() else {
+    let [
+        "control",
+        verb @ ("bind-scope" | "frame-task" | "plan-change"),
+        rest @ ..,
+    ] = args.positionals()
+    else {
         return None;
     };
     if std::env::var_os("SEMCTX_DEBUG").is_some_and(|value| value == "1") {
@@ -50,22 +61,26 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     {
         return None;
     }
-    let (label, file_hint) = if *verb == "frame-task" {
-        ("framing input", "framing.json")
-    } else {
-        ("scope binding input", "bindings.json")
+    let (label, input_help) = match *verb {
+        "frame-task" => ("framing input", "[--input <framing.json>]"),
+        "plan-change" => ("planner input", "--input <planner.json>"),
+        _ => ("scope binding input", "[--input <bindings.json>]"),
     };
     let id = match rest {
         [id] if !id.is_empty() => id,
         _ => {
             return Some(error(&format!(
-                "Error: usage: semctx control {verb} <change-id> --task-id <task-id> [--input <{file_hint}>]"
+                "Error: usage: semctx control {verb} <change-id> --task-id <task-id> {input_help}"
             )));
         }
     };
     let Some(task) = args.flag_string("task-id").filter(|task| !task.is_empty()) else {
         return Some(error("Error: --task-id is required"));
     };
+    let raw = args.flag_string("input");
+    if *verb == "plan-change" && raw.is_none_or(str::is_empty) {
+        return Some(error("Error: --input is required"));
+    }
     let root = match args.flag_string("root") {
         Some(root) if !root.is_empty() && !root.starts_with('-') => Path::new(root),
         None if !has("root") => Path::new("."),
@@ -80,7 +95,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
         let (cwd, held) = locate_current_dir(Path::new("."), std::env::current_dir).ok()?;
         root_from_cwd(&cwd, &held, root)?
     };
-    let raw = Path::new(args.flag_string("input")?);
+    let raw = Path::new(raw?);
     if raw.as_os_str().is_empty() || !readiness::ordinary_path(raw) {
         return None;
     }
@@ -109,40 +124,59 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
             reserved.join(", ")
         )));
     }
+    if *verb == "bind-scope" && (fields.len() != 1 || !fields.contains_key("explicitDiscoveries")) {
+        return None;
+    }
+    let mut fields = fields.clone();
+    fields.extend([
+        ("schemaVersion".to_owned(), json!(1)),
+        ("changeId".to_owned(), json!(id)),
+        ("taskFrameId".to_owned(), json!(task)),
+    ]);
+    let command = Value::Object(fields);
     let command = if *verb == "frame-task" {
-        let mut fields = fields.clone();
-        fields.extend([
-            ("schemaVersion".to_owned(), json!(1)),
-            ("changeId".to_owned(), json!(id)),
-            ("taskFrameId".to_owned(), json!(task)),
-        ]);
-        let FrameCommand::Binding(command) = project_command(&Value::Object(fields)) else {
+        let FrameCommand::Binding(command) = project_command(&command) else {
             return None;
         };
         command
     } else {
-        if fields.len() != 1 {
-            return None;
-        }
-        json!({
-            "schemaVersion": 1,
-            "changeId": id,
-            "taskFrameId": task,
-            "explicitDiscoveries": fields.get("explicitDiscoveries")?,
-        })
+        command
     };
     revalidate()?;
-    let outcome = report(&root, &command)?;
+    let unknown_coordinate = || {
+        Some(format!(
+            "TaskEnvelopeCompilationError: explicit discovery coordinate {} is absent from the sealed graph",
+            command["explicitDiscoveries"][0]["coordinateId"].as_str()?
+        ))
+    };
+    let outcome = if *verb == "plan-change" {
+        if !planning_input::valid(&command) {
+            return None;
+        }
+        match plan_change::outcome(&root, &command)? {
+            PlanningOutcome::Bundle(bundle) => Ok(bundle),
+            PlanningOutcome::UnknownCoordinate => Err(unknown_coordinate()?),
+            PlanningOutcome::MissingRequiredEdit => Err(
+                "Error: local_patch requires at least one required repository edit expectation"
+                    .to_owned(),
+            ),
+            PlanningOutcome::SealedCoordinateMismatch(id) => Err(format!(
+                "Error: repository edit {id} path does not match its sealed coordinate"
+            )),
+        }
+    } else {
+        match bind_scope::report(&root, &command)? {
+            BindingOutcome::Report(report) => Ok(report),
+            BindingOutcome::UnknownCoordinate => Err(unknown_coordinate()?),
+        }
+    };
     revalidate()?;
     match outcome {
-        BindingOutcome::Report(report) => {
+        Ok(report) => {
             println!("{}", canonical_json(&report).ok()?);
             Some(0)
         }
-        BindingOutcome::UnknownCoordinate => Some(error(&format!(
-            "TaskEnvelopeCompilationError: explicit discovery coordinate {} is absent from the sealed graph",
-            command["explicitDiscoveries"][0]["coordinateId"].as_str()?
-        ))),
+        Err(message) => Some(error(&message)),
     }
 }
 

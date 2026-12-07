@@ -5,7 +5,7 @@ use super::binding_input::{
 };
 use super::control_frame_task::{FrameCommand, project_command};
 
-pub(super) fn valid(command: &Value) -> bool {
+pub(crate) fn valid(command: &Value) -> bool {
     let Some(fields) = command.as_object() else {
         return false;
     };

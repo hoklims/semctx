@@ -3,7 +3,21 @@ use std::path::Path;
 use semctx_canonical::digest_canonical;
 use serde_json::{Value, json};
 
+pub(crate) enum PlanningOutcome {
+    Bundle(Value),
+    UnknownCoordinate,
+    MissingRequiredEdit,
+    SealedCoordinateMismatch(String),
+}
+
 pub(crate) fn report(root: &Path, command: &Value) -> Option<Value> {
+    Some(match outcome(root, command)? {
+        PlanningOutcome::Bundle(bundle) => bundle,
+        _ => json!({"readinessError":"INTERNAL_ERROR"}),
+    })
+}
+
+pub(crate) fn outcome(root: &Path, command: &Value) -> Option<PlanningOutcome> {
     let rollback = command["rollbackDescription"]
         .as_str()
         .filter(|text| !text.is_empty())?;
@@ -31,12 +45,16 @@ pub(crate) fn report(root: &Path, command: &Value) -> Option<Value> {
     let mut bind = command.as_object()?.clone();
     bind.shift_remove("rollbackDescription");
     bind.shift_remove("repositoryEditExpectations");
-    let prepared = super::bind_scope::worker_report(root, &Value::Object(bind))?;
-    if prepared["readinessError"] == "INTERNAL_ERROR" {
-        return Some(prepared);
-    }
+    let prepared = match super::bind_scope::report(root, &Value::Object(bind))? {
+        super::bind_scope::BindingOutcome::Report(report) => report,
+        super::bind_scope::BindingOutcome::UnknownCoordinate => {
+            return Some(PlanningOutcome::UnknownCoordinate);
+        }
+    };
     let [edit] = edits else {
-        return edits.is_empty().then(internal);
+        return edits
+            .is_empty()
+            .then_some(PlanningOutcome::MissingRequiredEdit);
     };
     let envelope = &prepared["envelope"];
     let baseline = &prepared["baseline"];
@@ -54,10 +72,12 @@ pub(crate) fn report(root: &Path, command: &Value) -> Option<Value> {
     if edit["path"] != binding["repositoryPath"]
         || edit["coordinateIds"] != json!([binding["coordinateId"]])
     {
-        return Some(internal());
+        return Some(PlanningOutcome::SealedCoordinateMismatch(
+            edit_id.to_owned(),
+        ));
     }
     if edit["required"] == false {
-        return Some(internal());
+        return Some(PlanningOutcome::MissingRequiredEdit);
     }
     let steps = local_patch_steps(edit_id);
     let mut change_set = json!({
@@ -84,7 +104,7 @@ pub(crate) fn report(root: &Path, command: &Value) -> Option<Value> {
         "semanticChangeSet":change_set,"baseline":baseline,
     });
     bundle["bundleHash"] = json!(domain_hash("SEMCTX_PLANNING_BUNDLE_V1\0", &bundle)?);
-    Some(bundle)
+    Some(PlanningOutcome::Bundle(bundle))
 }
 
 pub(crate) fn local_patch_steps(edit_id: &str) -> Vec<Value> {
@@ -107,8 +127,4 @@ fn domain_hash(domain: &str, value: &Value) -> Option<String> {
 fn short_id(kind: &str, value: &Value) -> Option<String> {
     let digest = digest_canonical(value).ok()?;
     Some(format!("{kind}:{}", digest.get(7..31)?))
-}
-
-fn internal() -> Value {
-    json!({"readinessError":"INTERNAL_ERROR"})
 }
