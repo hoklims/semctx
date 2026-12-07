@@ -891,6 +891,7 @@ jobs:
       EXPECTED_RUST_TARGET: ${{ matrix.target }}
       PRODUCT_DARWIN_V8: ${{ matrix.arch == 'arm64' && contains(github.event.pull_request.labels.*.name, 'native-product-v8-darwin-arm64') && '1' || '0' }}
       DARWIN_HYBRID_WITNESS: ${{ contains(github.event.pull_request.labels.*.name, 'native-product-darwin-hybrid-witness') && '1' || '0' }}
+      DARWIN_SELECTOR_WITNESS: ${{ contains(github.event.pull_request.labels.*.name, 'native-product-darwin-selector-witness') && '1' || '0' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -990,6 +991,16 @@ jobs:
             shasum -a 256 "${packages[0]}" "$consumer/package-lock.json" "$prebuild/receipt.json" \
               "$installed/semctx" "$installed/semctx-mcp" "$installed/package.json" > "$receipts/input.sha256"
             mkdir "$signed_state/hello" "$signed_state/sort"
+            if [[ "$DARWIN_SELECTOR_WITNESS" = 1 ]]; then
+              hello_fixture="$observation/work/hello"
+              hello_reference="$observation/evidence/hello"
+              product_sha=$(shasum -a 256 "$consumer/product.json" | cut -d ' ' -f1)
+              [[ "$product_sha" =~ ^[a-f0-9]{64}$ ]]
+              shasum -a 256 "$hello_fixture/.git/index" "$hello_fixture/.semctx/config.json" \
+                "$hello_reference/receipt.json" "$hello_reference/stock.db" "$hello_reference/stock-v3.json" \
+                "$hello_reference/stock-index.stdout" "$hello_reference/stock-index.stderr" "$hello_reference/stock-index.exit" \
+                > "$receipts/selector-hello-input.sha256"
+            fi
             run_offline python3 -B "$witness" "$installed" "$observation/work/hello" "$observation/evidence/hello" "$signed_state/hello" \
               --closed-auto claimless --darwin-suspended --installed-cli-alias "$alias"
             run_offline python3 -B "$witness" "$installed" "$observation/work/sort" "$observation/evidence/sort" "$signed_state/sort" \
@@ -1004,6 +1015,14 @@ jobs:
             cp "$consumer/product.json" "$receipts/product.json"
             cp "$signed_state/hello/receipt.json" "$receipts/hello-v8.json"
             cp "$signed_state/sort/receipt.json" "$receipts/sort-quickjs.json"
+            if [[ "$DARWIN_SELECTOR_WITNESS" = 1 ]]; then
+              shasum -a 256 -c "$receipts/selector-hello-input.sha256"
+              run_offline bun scripts/check-installed-darwin-v8-product-selector.ts "$consumer" \
+                "$GITHUB_WORKSPACE" "$EXPECTED_HEAD" "$product_sha" "$hello_fixture" "$hello_reference" \
+                "$(command -v python3)" > "$receipts/selector.json"
+              shasum -a 256 -c "$receipts/selector-hello-input.sha256"
+              shasum -a 256 -c "$receipts/input.sha256"
+            fi
             if [[ "$DARWIN_HYBRID_WITNESS" = 1 ]]; then
               hybrid="$signed_state/hybrid"
               mkdir "$hybrid" "$hybrid/consumer" "$hybrid/record"
