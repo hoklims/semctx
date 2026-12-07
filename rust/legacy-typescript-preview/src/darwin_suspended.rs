@@ -195,6 +195,29 @@ fn worker_closed_input(error: &io::Error) -> bool {
     )
 }
 
+struct WorkerExit {
+    status: libc::c_int,
+    stderr: Vec<u8>,
+}
+
+impl std::fmt::Display for WorkerExit {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "worker status {}", self.status)
+    }
+}
+
+impl std::fmt::Debug for WorkerExit {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Debug::fmt(&self.to_string(), formatter)
+    }
+}
+
+impl std::error::Error for WorkerExit {}
+
+pub fn suspended_worker_exit_stderr(error: &io::Error) -> Option<&[u8]> {
+    Some(&error.get_ref()?.downcast_ref::<WorkerExit>()?.stderr)
+}
+
 pub fn observe_suspended_darwin_worker(
     worker: &Path,
     args: &[OsString],
@@ -329,7 +352,7 @@ pub fn observe_suspended_darwin_worker(
             && stderr_end
         {
             if status != 0 {
-                return Err(io::Error::other(format!("worker status {status}")));
+                return Err(io::Error::other(WorkerExit { status, stderr }));
             }
             if !request_sent {
                 return Err(io::Error::other(
@@ -371,9 +394,11 @@ mod tests {
 
     #[test]
     fn early_exit_preserves_nonzero_worker_status() {
+        let error = early_exit(&[OsString::from("fail")]);
+        assert_eq!(error.to_string(), "worker status 256");
         assert_eq!(
-            early_exit(&[OsString::from("fail")]).to_string(),
-            "worker status 256"
+            suspended_worker_exit_stderr(&error).unwrap(),
+            b"worker diagnostic"
         );
     }
 
@@ -391,7 +416,7 @@ mod tests {
         let binary = directory.path().join("worker");
         std::fs::write(
             &source,
-            "int main(int argc, char **argv) { return argc - 1; }",
+            "#include <stdio.h>\nint main(int argc, char **argv) { if (argc > 1) fputs(\"worker diagnostic\", stderr); return argc - 1; }",
         )
         .unwrap();
         assert!(

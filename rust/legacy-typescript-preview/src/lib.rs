@@ -72,6 +72,16 @@ mod darwin_suspended;
 ))]
 #[doc(hidden)]
 pub use darwin_suspended::observe_suspended_darwin_worker;
+#[cfg(all(
+    target_os = "macos",
+    any(target_arch = "aarch64", target_arch = "x86_64"),
+    any(
+        feature = "macos-retained-launch-witness",
+        feature = "macos-closed-v8-worker"
+    )
+))]
+#[doc(hidden)]
+pub use darwin_suspended::suspended_worker_exit_stderr;
 
 #[cfg(all(
     feature = "macos-closed-v8-worker",

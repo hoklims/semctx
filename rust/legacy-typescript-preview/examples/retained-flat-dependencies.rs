@@ -37,8 +37,10 @@ fn main() {
     feature = "macos-closed-v8-worker"
 ))]
 fn observe() -> Result<(), Box<dyn std::error::Error>> {
-    use semctx_legacy_ts_observe::{ClosedDarwinWorker, RetainedFlatDependencies};
-    use std::{fs, path::Path};
+    use semctx_legacy_ts_observe::{
+        ClosedDarwinWorker, RetainedFlatDependencies, suspended_worker_exit_stderr,
+    };
+    use std::{fs, io, path::Path};
     fn digest<const N: usize>(text: &str) -> Result<[u8; N], Box<dyn std::error::Error>> {
         if text.len() != 2 * N || !text.bytes().all(|byte| byte.is_ascii_hexdigit()) {
             return Err("invalid worker hash".into());
@@ -63,8 +65,21 @@ fn observe() -> Result<(), Box<dyn std::error::Error>> {
     )?;
     let capture = RetainedFlatDependencies::capture(Path::new(root))?;
     let source = serde_json::from_slice(&fs::read(source)?)?;
-    let [request, stdout, stderr] = capture.observe_darwin(&worker, Path::new(frozen), source)?;
     let output = Path::new(output);
+    let [request, stdout, stderr] = match capture.observe_darwin(&worker, Path::new(frozen), source)
+    {
+        Ok(report) => report,
+        Err(error) => {
+            if let Some(stderr) = error
+                .downcast_ref::<io::Error>()
+                .and_then(suspended_worker_exit_stderr)
+            {
+                fs::create_dir(output)?;
+                fs::write(output.join("worker.stderr"), stderr)?;
+            }
+            return Err(error);
+        }
+    };
     fs::create_dir(output)?;
     for (name, bytes) in [
         ("request.json", request),
