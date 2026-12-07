@@ -8,7 +8,8 @@ import stat
 import subprocess
 import sys
 
-source, worker, worker_bytes, worker_sha, frozen, hello, sort, stock, output, head = sys.argv[1:]
+source, worker, worker_bytes, worker_sha, frozen, hello, sort, stock, output, head, *test_workspace = sys.argv[1:]
+assert len(test_workspace) <= 1
 source, worker, frozen, stock, output = map(Path, (source, worker, frozen, stock, output))
 assert sys.platform == "linux"
 assert re.fullmatch(r"[a-f0-9]{40}", head)
@@ -75,6 +76,11 @@ try:
     for name in ("analyzer.js", "sdk.json", "typescript.js", "flat-claims-proof.js"):
         member = "libexec/v8-inputs/" + name
         runtime[member] = staged_copy(frozen / name, assets / member, 32 * 1024 * 1024)
+    fixtures = {"hello": fixture_reference("hello", Path(hello)), "sort": fixture_reference("sort", Path(sort))}
+    if test_workspace:
+        fixtures["ts-extras"] = fixture_reference("ts-extras", Path(test_workspace[0]))
+        member = "libexec/v8-inputs/flat-test-coverage.js"
+        runtime[member] = staged_copy(frozen / "flat-test-coverage.js", assets / member, 32 * 1024 * 1024)
     receipt = output / "receipt.json"
     receipt.write_text(json.dumps({
         "schemaVersion": 1,
@@ -82,7 +88,7 @@ try:
         "sourceHead": head,
         "sourceTree": tree,
         "workerTarget": "x86_64-unknown-linux-musl",
-        "fixtures": {"hello": fixture_reference("hello", Path(hello)), "sort": fixture_reference("sort", Path(sort))},
+        "fixtures": fixtures,
         "runtime": runtime,
     }) + "\n", encoding="utf-8")
     assert git(source, "rev-parse", "--verify", "HEAD") == head

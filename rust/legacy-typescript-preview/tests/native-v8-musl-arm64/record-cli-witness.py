@@ -599,7 +599,7 @@ if linux_flat and args.installed_cli_alias:
     expected_fixture = {
         "claimless": "e791ea71aa83e92ab77ee8aac03a2bf61adfc69b",
         "direct-types": "03eb2100fc59b8f6e57c7e8f205a19a0634a3708",
-    }[args.linux_x64_flat_verdict]
+    }[args.linux_x64_flat_verdict] if not args.flat_test_ts_extras else '3ad702542b620506aef816470dda55973d222e3d'
     assert fixture_head == expected_fixture
     assert subprocess.check_output([git, "rev-parse", "--verify", "HEAD"], cwd=fixture, env=env).decode().strip() == expected_fixture
 

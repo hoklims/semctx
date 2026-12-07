@@ -139,18 +139,31 @@ export const gnuX64V8Readme = [
   "",
 ].join("\n");
 
-export const gnuX64V8Feature = "typescript-v8-linux-x64-flat-record-preview";
+const gnuX64FlatRecordFeature = "typescript-v8-linux-x64-flat-record-preview";
+const gnuX64FlatTestReadFeature = "typescript-v8-linux-x64-flat-test-read-preview";
 export const gnuX64V8InputSchema = z.object({
   schemaVersion: z.literal(1),
   profile: z.literal("gnu-x64-flat-v8-prebuild"),
   ...gnuV8Source,
   workerTarget: z.literal("x86_64-unknown-linux-musl"),
-  fixtures: z.object({hello: z.object(gnuV8Fixture).strict(), sort: z.object(gnuV8Fixture).strict()}).strict(),
+  fixtures: z.object({
+    hello: z.object(gnuV8Fixture).strict(),
+    sort: z.object(gnuV8Fixture).strict(),
+    "ts-extras": z.object(gnuV8Fixture).strict().optional(),
+  }).strict(),
   runtime: z.object({
     ...gnuV8Runtime,
     "libexec/v8-inputs/flat-claims-proof.js": v8Member(32 * 1024 * 1024),
+    "libexec/v8-inputs/flat-test-coverage.js": v8Member(32 * 1024 * 1024).optional(),
   }).strict(),
-}).strict();
+}).strict().refine(value =>
+  Boolean(value.fixtures["ts-extras"]) === Boolean(value.runtime["libexec/v8-inputs/flat-test-coverage.js"]),
+  "GNU x64 V8 test fixture and proof member must be provided together");
+
+export function gnuX64V8Feature(input: z.infer<typeof gnuX64V8InputSchema>) {
+  return input.fixtures["ts-extras"] ? gnuX64FlatTestReadFeature : gnuX64FlatRecordFeature;
+}
+
 type V8Input = z.infer<typeof gnuArmV8InputSchema> | z.infer<typeof gnuX64V8InputSchema>;
 
 export function splitGnuV8Args(args: string[]) {
@@ -203,7 +216,7 @@ export async function readGnuV8Input(coordinates: { directory: string; receipt: 
   if (receipt.profile === "gnu-x64-flat-v8-prebuild") {
     const reference = join(dirname(resolve(coordinates.receipt)), "reference");
     if (!lstatSync(reference).isDirectory()) throw new Error("expected ordinary GNU x64 V8 reference directory");
-    deepEqual(readdirSync(reference).sort(), ["hello", "sort"]);
+    deepEqual(readdirSync(reference).sort(), Object.keys(receipt.fixtures).sort());
     for (const [fixture, {bunReference}] of Object.entries(receipt.fixtures)) {
       const fixtureDirectory = join(reference, fixture);
       if (!lstatSync(fixtureDirectory).isDirectory()) throw new Error("expected ordinary GNU x64 V8 fixture reference");
@@ -224,6 +237,10 @@ export async function readGnuV8Input(coordinates: { directory: string; receipt: 
     }
     const proof = output(["git", "show", `${source.head}:${producer}/tests/native-v8-musl-arm64/driver/flat-claims-proof.sha256`], root);
     if (proof !== receipt.runtime["libexec/v8-inputs/flat-claims-proof.js"].sha256) throw new Error("GNU x64 V8 flat proof pin differs");
+    const coverage = receipt.runtime["libexec/v8-inputs/flat-test-coverage.js"];
+    if (coverage && output(["git", "show", `${source.head}:${producer}/tests/native-v8-musl-arm64/driver/flat-test-coverage.sha256`], root) !== coverage.sha256) {
+      throw new Error("GNU x64 V8 test coverage proof pin differs");
+    }
   }
   return { directory, receipt };
 }
@@ -298,7 +315,7 @@ export const gnu217X64V8ProductReceiptSchema = gnu217ProductReceiptFields.extend
 }).strict().refine(value =>
   value.head === value.v8.sourceHead && value.tree === value.v8.sourceTree
     && value.rustVersion.split(/\r?\n/u).includes("host: " + value.target)
-    && value.features === "native-only," + productPreviewFeatures(value.target) + "," + gnuX64V8Feature,
+    && value.features === "native-only," + productPreviewFeatures(value.target) + "," + gnuX64V8Feature(value.v8),
   "GNU 2.17 x64 V8 product receipt must match the pinned target and opt-in features");
 
 export function requireProductPreviewHost(target: string | undefined, producer?: typeof gnu217ProductPreviewFlag) {

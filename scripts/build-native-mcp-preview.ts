@@ -86,7 +86,7 @@ const continuationFeatures = continuationPreview
     : "handoff-explain-preview,reconcile-diff-preview,resume-v2-preview,unix-mcp-change-open-proof"
   : undefined;
 const changeOpenFeature = changeOpenPreview ? "unix-mcp-change-open-proof" : undefined;
-const feature = productTarget ? productPreviewFeatures(productTarget, v8?.receipt.profile === "gnu-arm64-v8-prebuild") + (v8?.receipt.profile === "gnu-x64-flat-v8-prebuild" ? "," + gnuX64V8Feature : "") + (darwin ? "," + darwinV8Feature : windowsV8 ? "," + windowsV8Feature : "") : pythonFeature === "python-workspace-unflagged-preview"
+const feature = productTarget ? productPreviewFeatures(productTarget, v8?.receipt.profile === "gnu-arm64-v8-prebuild") + (v8?.receipt.profile === "gnu-x64-flat-v8-prebuild" ? "," + gnuX64V8Feature(v8.receipt) : "") + (darwin ? "," + darwinV8Feature : windowsV8 ? "," + windowsV8Feature : "") : pythonFeature === "python-workspace-unflagged-preview"
   ? `${pythonFeature},sql-python-ordinary-record-preview`
   : pythonFeature ?? reconcileFeature ?? continuationFeatures ?? changeOpenFeature;
 const nativeFeatures = [

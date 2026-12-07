@@ -2595,6 +2595,7 @@ jobs:
     timeout-minutes: ${{ contains(github.event.pull_request.labels.*.name, 'native-product-v8-gnu-x64') && 120 || 90 }}
     env:
       PRODUCT_V8_X64: ${{ contains(github.event.pull_request.labels.*.name, 'native-product-v8-gnu-x64') && '1' || '0' }}
+      PRODUCT_V8_X64_TEST: ${{ contains(github.event.pull_request.labels.*.name, 'native-product-v8-gnu-x64') && contains(github.event.pull_request.labels.*.name, 'native-product-v8-gnu-x64-test-workspace') && '1' || '0' }}
       EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
       GNU217_PLATFORM: linux/amd64
       GNU217_IMAGE: quay.io/pypa/manylinux2014_x86_64@sha256:e41a4e96b1e908740d0664bcaba34455a81c7219f0c0b3e093abdc058a52f551
@@ -2638,12 +2639,13 @@ jobs:
           if [[ "$PRODUCT_V8_X64" = 1 ]]; then
             export SEMCTX_MUSL_TS_X64_DIAGNOSTIC=1 SEMCTX_MUSL_TS_OVERLAY=1
             export SEMCTX_MUSL_TS_X64_MEMFD_WITNESS=1 SEMCTX_MUSL_TS_X64_FLAT_RECORD=1
-            SEMCTX_GNU217_X64_V8_PREBUILD="$proof/x64-v8" \
+            SEMCTX_GNU217_X64_V8_PREBUILD="$proof/x64-v8" SEMCTX_GNU217_X64_V8_TEST_WORKSPACE="$PRODUCT_V8_X64_TEST" \
+              SEMCTX_MUSL_TS_X64_TEST_COVERAGE="$PRODUCT_V8_X64_TEST" \
               bash rust/legacy-typescript-preview/tests/native-v8-musl-arm64/observe.sh "$proof/x64-observation"
             v8_mount=(-v "$proof/x64-observation:$proof/x64-observation" -e "V8_FIXTURE_PARENT=$proof/x64-observation/work")
           fi
           common=(--rm -i --pull=never --platform "$GNU217_PLATFORM" --network none
-            --user "$(id -u):$(id -g)" -e EXPECTED_HEAD -e PRODUCT_V8_X64 "${v8_mount[@]}" -v "$GITHUB_WORKSPACE:/checkout:ro"
+            --user "$(id -u):$(id -g)" -e EXPECTED_HEAD -e PRODUCT_V8_X64 -e PRODUCT_V8_X64_TEST "${v8_mount[@]}" -v "$GITHUB_WORKSPACE:/checkout:ro"
             -v "$proof:/proof" -v "$proof/bun:/run/bun:ro")
           docker run "${common[@]}" -v "$toolchain:/toolchain:ro" \
             -v "$RUNNER_TEMP/semctx-gnu217-cargo:/cargo-fetch:ro" "$GNU217_IMAGE" bash -se <<'PRODUCT_BUILD'
@@ -2733,6 +2735,14 @@ jobs:
                 --flat-dependency --linux-x64-flat-verdict "$verdict" --installed-cli-alias "$installed/semctx"
               cp "/proof/$profile-replay/receipt.json" "/proof/summary/v8-$profile.json"
             done
+            if [[ "$PRODUCT_V8_X64_TEST" = 1 ]]; then
+              mkdir "$scratch/reference-bin" /proof/ts-extras-replay
+              ln -s /run/bun "$scratch/reference-bin/bun"
+              PATH="$scratch/reference-bin:$PATH" "$python" -B "$witness" "$bundle" "$V8_FIXTURE_PARENT/ts-extras" \
+                /proof/x64-v8/reference/ts-extras /proof/ts-extras-replay --flat-dependency --flat-test-coverage \
+                --flat-test-ts-extras --linux-x64-flat-verdict direct-types --recorded-linux-flat-reader --installed-cli-alias "$installed/semctx"
+              cp /proof/ts-extras-replay/receipt.json /proof/summary/v8-ts-extras.json
+            fi
             diff -r --no-dereference /proof/handoff/package/libexec "$bundle/libexec"
             cp /proof/x64-v8/receipt.json /proof/summary/v8-prebuild.json
           fi

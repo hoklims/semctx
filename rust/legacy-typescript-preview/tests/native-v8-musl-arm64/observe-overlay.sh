@@ -32,6 +32,8 @@ installed_zod_archive="${SEMCTX_MUSL_TS_INSTALLED_ZOD_ARCHIVE:-}"
 if [[ -n "$installed_zod_archive" ]]; then
   [[ "${SEMCTX_MUSL_TS_DIRECT_SHADOW:-0}" == 1 && -f "$installed_zod_archive" ]]
 fi
+product_prebuild="${SEMCTX_GNU217_X64_V8_PREBUILD:-}"
+product_test="${SEMCTX_GNU217_X64_V8_TEST_WORKSPACE:-0}"
 x64_flat_record="${SEMCTX_MUSL_TS_X64_FLAT_RECORD:-0}"
 if [[ "$x64_flat_record" == 1 ]]; then
   [[ "$platform" == linux/amd64 && "${SEMCTX_MUSL_TS_X64_MEMFD_WITNESS:-0}" == 1 ]]
@@ -39,6 +41,9 @@ fi
 x64_test_coverage="${SEMCTX_MUSL_TS_X64_TEST_COVERAGE:-0}"
 if [[ "$x64_test_coverage" == 1 ]]; then
   [[ "$platform" == linux/amd64 && "${SEMCTX_MUSL_TS_X64_MEMFD_WITNESS:-0}" == 1 ]]
+fi
+if [[ "$product_test" == 1 ]]; then
+  [[ -n "$product_prebuild" && "$x64_test_coverage" == 1 && "$x64_flat_record" == 1 ]]
 fi
 x64_flat_test_record="${SEMCTX_MUSL_TS_X64_FLAT_TEST_RECORD:-0}"
 if [[ "$x64_flat_test_record" == 1 ]]; then
@@ -302,7 +307,6 @@ if [[ "$platform" == linux/amd64 ]]; then
     fi
     sha256sum --check "$witness_evidence/inputs.sha256"
     app_features=
-    product_prebuild="${SEMCTX_GNU217_X64_V8_PREBUILD:-}"
     if [[ "$x64_flat_test_record" == 1 ]]; then
       app_features=typescript-v8-linux-x64-flat-test-record-preview
       if [[ "$x64_flat_test_read" == 1 ]]; then
@@ -329,8 +333,15 @@ if [[ "$platform" == linux/amd64 ]]; then
       if [[ -n "$product_prebuild" ]]; then
         bash "$source_dir/replay-linux-x64-flat-record.sh" "$checkout" "$work" "$flat_record_evidence" \
           "$frozen" "$binary" "$binary_sha" --reference-only "$flat_archive" "$work/sort" "$work/hello"
-        python3 -I "$checkout/scripts/prepare-gnu217-x64-v8-input.py" "$checkout" "$binary" "$worker_size" "$binary_sha" "$frozen" \
-          "$work/hello" "$work/sort" "$flat_record_evidence" "$product_prebuild" "$(git -C "$checkout" rev-parse --verify HEAD)" \
+        product_coordinates=("$checkout" "$binary" "$worker_size" "$binary_sha" "$frozen"
+          "$work/hello" "$work/sort" "$flat_record_evidence" "$product_prebuild" "$(git -C "$checkout" rev-parse --verify HEAD)")
+        if [[ "$product_test" == 1 ]]; then
+          mkdir -- "$flat_record_evidence/ts-extras-stock"
+          python3 -B "$source_dir/dependency-free-overlay.py" "$checkout" "$frozen" "$binary" "$host_target_dir" \
+            "$fixture" "$flat_record_evidence/ts-extras-stock" unused "$binary_sha" ts-extras-installed-stock
+          product_coordinates+=("$fixture")
+        fi
+        python3 -I "$checkout/scripts/prepare-gnu217-x64-v8-input.py" "${product_coordinates[@]}" \
           > "$flat_record_evidence/product-input.sha256"
       else
         bash "$source_dir/replay-linux-x64-flat-record.sh" "$checkout" "$work" "$flat_record_evidence" \
