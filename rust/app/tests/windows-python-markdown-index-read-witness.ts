@@ -82,7 +82,7 @@ try {
     assert.equal(gitCommand("rev-parse", "--verify", "HEAD"), pinned.head);
     assert.equal(gitCommand("rev-parse", "--verify", "HEAD^{tree}"), pinned.tree);
 
-    function snapshot() {
+    function snapshot(): [string, bigint, bigint, bigint, Buffer][] {
       const names = [".git/index", ".git/config", ".git/HEAD", ".git/refs/heads/main", ".git/info/exclude",
         document, "main.py", "pyproject.toml", ...readdirSync(workspace).sort().map(name => join(".semctx", name))];
       return names.map(name => {
@@ -150,7 +150,8 @@ try {
       assert.deepEqual(snapshot(), ownedElsewhere);
       rmSync(state);
       assert.deepEqual(firstPublication(run(root, [native, ...record])), expected);
-      assert.deepEqual(snapshot().filter(([name]) => name !== ".semctx/semctx.db" && name !== ".semctx/verification-state.json"), initial);
+      const published = new Set([join(".semctx", "semctx.db"), join(".semctx", "verification-state.json")]);
+      assert.deepEqual(snapshot().filter(([name]) => !published.has(name)), initial);
     }
     const before = snapshot();
     for (const [command, code] of [["status", 0], ["index-health", 2]] as const) {
