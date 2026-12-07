@@ -11,9 +11,9 @@ import sys
 
 assert len(sys.argv) in (9, 10)
 fixture_profile = sys.argv.pop() if len(sys.argv) == 10 else 'zod'
-installed_stock_only = fixture_profile == 'sort-installed-stock'
+installed_stock_only = fixture_profile in ('sort-installed-stock', 'hello-installed-stock')
 if installed_stock_only:
-    fixture_profile = 'sort'
+    fixture_profile = fixture_profile.removesuffix('-installed-stock')
 checkout, frozen, binary, target, fixture, evidence = [Path(arg).resolve(strict=True) for arg in sys.argv[1:-2]]
 image, binary_sha = sys.argv[-2:]
 fixture_head, fixture_tree, expected_counts, expected_claim_verdict = {
@@ -111,6 +111,8 @@ baseline = json.loads(state.read_bytes())
 seal = report['freshnessSeal']
 at = seal['indexedAt']
 assert report['verification']['report']['verdict'] == baseline['verdict'] == 'PASS'
+if installed_stock_only:
+    assert (report['claims'] == 0) == (expected_claim_verdict == 'claimless')
 assert baseline['headCommit'] == fixture_head and baseline['recordedAt'] == at
 assert {file.name for file in workspace.iterdir()} == {'config.json', 'semctx.db', 'verification-state.json'}
 (evidence / 'stock-v3.json').write_bytes(state.read_bytes())

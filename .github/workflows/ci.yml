@@ -2239,6 +2239,7 @@ jobs:
           SEMCTX_MUSL_DIAGNOSTIC_ARCH: ${{ matrix.arch }}
           SEMCTX_MUSL_TS_X64_DIAGNOSTIC: ${{ matrix.arch == 'x64' && '1' || '0' }}
           SEMCTX_MUSL_TS_X64_MEMFD_WITNESS: ${{ matrix.arch == 'x64' && contains(github.event.pull_request.labels.*.name, 'native-v8-linux-x64-memfd') && '1' || '0' }}
+          SEMCTX_MUSL_TS_X64_FLAT_RECORD: ${{ matrix.arch == 'x64' && contains(github.event.pull_request.labels.*.name, 'native-v8-linux-x64-memfd') && contains(github.event.pull_request.labels.*.name, 'native-v8-linux-x64-flat-record') && '1' || '0' }}
           SEMCTX_MUSL_TS_OVERLAY: ${{ (matrix.arch == 'x64' || contains(github.event.pull_request.labels.*.name, 'native-v8-musl-overlay')) && '1' || '0' }}
           SEMCTX_MUSL_TS_DIRECT_SHADOW: ${{ matrix.arch == 'arm64' && contains(github.event.pull_request.labels.*.name, 'native-v8-musl-overlay') && '1' || '0' }}
           SEMCTX_MUSL_TS_RECORD_SHADOW: ${{ matrix.arch == 'arm64' && contains(github.event.pull_request.labels.*.name, 'native-v8-musl-overlay') && '1' || '0' }}

@@ -41,14 +41,21 @@ mod mixed_python;
 
 #[cfg(any(
     all(
+        feature = "typescript-v8-linux-x64-flat-record-preview",
         target_os = "linux",
-        target_arch = "aarch64",
-        feature = "typescript-v8-overlay-shadow-witness"
+        target_arch = "x86_64"
     ),
-    all(
-        target_os = "macos",
-        any(target_arch = "aarch64", target_arch = "x86_64"),
-        feature = "typescript-v8-darwin-closed-claimless-record-preview"
+    any(
+        all(
+            target_os = "linux",
+            target_arch = "aarch64",
+            feature = "typescript-v8-overlay-shadow-witness"
+        ),
+        all(
+            target_os = "macos",
+            any(target_arch = "aarch64", target_arch = "x86_64"),
+            feature = "typescript-v8-darwin-closed-claimless-record-preview"
+        )
     )
 ))]
 mod exact_v8;
@@ -117,14 +124,21 @@ enum GuardedDatabaseInput {
     Bounded(RetainedInput),
     #[cfg(any(
         all(
+            feature = "typescript-v8-linux-x64-flat-record-preview",
             target_os = "linux",
-            target_arch = "aarch64",
-            feature = "typescript-v8-overlay-shadow-witness"
+            target_arch = "x86_64"
         ),
-        all(
-            target_os = "macos",
-            any(target_arch = "aarch64", target_arch = "x86_64"),
-            feature = "typescript-v8-darwin-closed-claimless-record-preview"
+        any(
+            all(
+                target_os = "linux",
+                target_arch = "aarch64",
+                feature = "typescript-v8-overlay-shadow-witness"
+            ),
+            all(
+                target_os = "macos",
+                any(target_arch = "aarch64", target_arch = "x86_64"),
+                feature = "typescript-v8-darwin-closed-claimless-record-preview"
+            )
         )
     ))]
     Overlay(exact_v8::Database),
@@ -140,14 +154,21 @@ impl GuardedDatabaseInput {
             )?)?),
             #[cfg(any(
                 all(
+                    feature = "typescript-v8-linux-x64-flat-record-preview",
                     target_os = "linux",
-                    target_arch = "aarch64",
-                    feature = "typescript-v8-overlay-shadow-witness"
+                    target_arch = "x86_64"
                 ),
-                all(
-                    target_os = "macos",
-                    any(target_arch = "aarch64", target_arch = "x86_64"),
-                    feature = "typescript-v8-darwin-closed-claimless-record-preview"
+                any(
+                    all(
+                        target_os = "linux",
+                        target_arch = "aarch64",
+                        feature = "typescript-v8-overlay-shadow-witness"
+                    ),
+                    all(
+                        target_os = "macos",
+                        any(target_arch = "aarch64", target_arch = "x86_64"),
+                        feature = "typescript-v8-darwin-closed-claimless-record-preview"
+                    )
                 )
             ))]
             Self::Overlay(input) => Ok(input.matches_named(parent)?),
@@ -224,6 +245,14 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     ))]
     if parsed.flag_bool(exact_v8::FLAT_WORKSPACE_FLAG) {
         return Some(exact_v8::run_flat_workspace(&parsed));
+    }
+    #[cfg(all(
+        feature = "typescript-v8-linux-x64-flat-record-preview",
+        target_os = "linux",
+        target_arch = "x86_64"
+    ))]
+    if parsed.flag_bool(exact_v8::FLAT_WORKSPACE_FLAG) {
+        return Some(exact_v8::run_flat_linux_x64(&parsed));
     }
     #[cfg(all(
         feature = "typescript-v8-dependency-free-record-preview",

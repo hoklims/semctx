@@ -74,6 +74,12 @@ pub(super) enum ObservationMode {
         target_arch = "x86_64"
     ))]
     FlatDependencyDiagnostic,
+    #[cfg(all(
+        feature = "linux-x64-flat-v8-record-preview",
+        target_os = "linux",
+        target_arch = "x86_64"
+    ))]
+    FlatDependencyProof,
 }
 
 pub(super) fn observe_publication(
@@ -114,6 +120,12 @@ pub(super) fn observe_publication(
                 target_arch = "x86_64"
             ))]
             ObservationMode::FlatDependencyDiagnostic => "--flat-dependency-diagnostic",
+            #[cfg(all(
+                feature = "linux-x64-flat-v8-record-preview",
+                target_os = "linux",
+                target_arch = "x86_64"
+            ))]
+            ObservationMode::FlatDependencyProof => "--flat-dependency-proof",
         })
         .current_dir("/")
         .env_clear()

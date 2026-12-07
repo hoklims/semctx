@@ -1,11 +1,17 @@
-use super::retained_overlay::{HeldFile, Ledger, hash, readable_dependency};
+#[cfg(any(test, not(all(target_os = "linux", target_arch = "x86_64"))))]
+use super::retained_overlay::Ledger;
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+use super::retained_overlay::readable_dependency;
+use super::retained_overlay::{HeldFile, hash};
 use super::{
     CaptureVersion, Directory, LocalSourceFence, git, local_source_fence, observe_inputs_guarded,
     open_root, require,
 };
 use rustix::fs::{Mode, OFlags, open};
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
+#[cfg(any(test, not(all(target_os = "linux", target_arch = "x86_64"))))]
+use std::collections::BTreeSet;
 use std::fs::File;
 use std::io;
 use std::os::unix::fs::MetadataExt;
@@ -27,14 +33,15 @@ use super::RetainedFlatDependencies;
 
 type Failure = Box<dyn std::error::Error>;
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(all(target_os = "linux", target_arch = "aarch64"), test))]
 const HEAD: &str = "3ad702542b620506aef816470dda55973d222e3d";
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(all(target_os = "linux", target_arch = "aarch64"), test))]
 const TREE: &str = "1d429160f9c58b1244eb61dad794358ce83c7c51";
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
 pub(crate) const LEDGER_SHA256: &str =
     "25c5b5920b5f9075aca0009335f0b11b52fc86fa5624db7cda1e5be548c0ece2";
 #[cfg(any(
-    target_os = "linux",
+    all(target_os = "linux", target_arch = "aarch64"),
     all(
         target_os = "macos",
         target_arch = "aarch64",
@@ -46,10 +53,17 @@ pub(crate) const ZOD_INSTALLED_LEDGER_SHA256: &str =
 const SDK_SHA256: &str = "93ed51ef63177ec3469656890b6d8788280dd5022473db4a86c53d95e3d21fdc";
 const REQUEST_LIMIT: usize = 17 * 1024 * 1024;
 
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
 pub(crate) const DEPENDENCY_FREE_HEAD: &str = "bc85638ef017bd7561b2b6332c54492cace2d69e";
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
 pub(crate) const EMPTY_LEDGER: &str = r#"{"directories":[],"files":{}}"#;
 
 #[cfg(target_os = "linux")]
+#[cfg(not(all(
+    feature = "linux-x64-flat-v8-record-preview",
+    target_os = "linux",
+    target_arch = "x86_64"
+)))]
 pub(crate) fn private_record_head_for_config(bytes: &[u8]) -> Option<&'static str> {
     let profile = if super::matches_default_v8_config(bytes) {
         OverlayAdmission::PinnedDependencies
@@ -63,11 +77,12 @@ pub(crate) fn private_record_head_for_config(bytes: &[u8]) -> Option<&'static st
 
 #[derive(Clone, Copy)]
 pub(crate) enum OverlayAdmission {
-    #[cfg(any(target_os = "linux", test))]
+    #[cfg(any(all(target_os = "linux", target_arch = "aarch64"), test))]
     PinnedDependencies,
+    #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
     DependencyFree,
     #[cfg(any(
-        target_os = "linux",
+        all(target_os = "linux", target_arch = "aarch64"),
         all(
             target_os = "macos",
             target_arch = "aarch64",
@@ -75,29 +90,50 @@ pub(crate) enum OverlayAdmission {
         )
     ))]
     InstalledZod,
+    #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
     ClosedWorkspace,
-    #[cfg(all(
-        feature = "macos-closed-v8-worker",
-        target_os = "macos",
-        target_arch = "aarch64"
+    #[cfg(any(
+        all(
+            feature = "linux-x64-flat-v8-record-preview",
+            target_os = "linux",
+            target_arch = "x86_64"
+        ),
+        all(
+            feature = "macos-closed-v8-worker",
+            target_os = "macos",
+            target_arch = "aarch64"
+        )
     ))]
     FlatWorkspace,
 }
 
 impl OverlayAdmission {
     pub(super) fn dependency_free(self) -> bool {
-        matches!(self, Self::DependencyFree | Self::ClosedWorkspace)
+        match self {
+            #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+            Self::DependencyFree | Self::ClosedWorkspace => true,
+            _ => false,
+        }
     }
 
     pub(super) fn closed_workspace(self) -> bool {
         match self {
+            #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
             Self::ClosedWorkspace => true,
-            #[cfg(all(
-                feature = "macos-closed-v8-worker",
-                target_os = "macos",
-                target_arch = "aarch64"
+            #[cfg(any(
+                all(
+                    feature = "linux-x64-flat-v8-record-preview",
+                    target_os = "linux",
+                    target_arch = "x86_64"
+                ),
+                all(
+                    feature = "macos-closed-v8-worker",
+                    target_os = "macos",
+                    target_arch = "aarch64"
+                )
             ))]
             Self::FlatWorkspace => true,
+            #[cfg(any(test, not(all(target_os = "linux", target_arch = "x86_64"))))]
             _ => false,
         }
     }
@@ -109,7 +145,7 @@ impl OverlayAdmission {
     fn installed_zod(self) -> bool {
         match self {
             #[cfg(any(
-                target_os = "linux",
+                all(target_os = "linux", target_arch = "aarch64"),
                 all(
                     target_os = "macos",
                     target_arch = "aarch64",
@@ -121,10 +157,11 @@ impl OverlayAdmission {
         }
     }
 
+    #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
     fn ledger_pin(self) -> &'static str {
         match self {
             #[cfg(any(
-                target_os = "linux",
+                all(target_os = "linux", target_arch = "aarch64"),
                 all(
                     target_os = "macos",
                     target_arch = "aarch64",
@@ -142,14 +179,15 @@ impl OverlayAdmission {
 
     fn git_coordinates(self) -> Option<(&'static str, &'static str)> {
         match self {
-            #[cfg(any(target_os = "linux", test))]
+            #[cfg(any(all(target_os = "linux", target_arch = "aarch64"), test))]
             Self::PinnedDependencies => Some((HEAD, TREE)),
+            #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
             Self::DependencyFree => Some((
                 DEPENDENCY_FREE_HEAD,
                 "cc36f7adb538b06b1eea12deccc77ed7eddeace6",
             )),
             #[cfg(any(
-                target_os = "linux",
+                all(target_os = "linux", target_arch = "aarch64"),
                 all(
                     target_os = "macos",
                     target_arch = "aarch64",
@@ -157,11 +195,19 @@ impl OverlayAdmission {
                 )
             ))]
             Self::InstalledZod => Self::DependencyFree.git_coordinates(),
+            #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
             Self::ClosedWorkspace => None,
-            #[cfg(all(
-                feature = "macos-closed-v8-worker",
-                target_os = "macos",
-                target_arch = "aarch64"
+            #[cfg(any(
+                all(
+                    feature = "linux-x64-flat-v8-record-preview",
+                    target_os = "linux",
+                    target_arch = "x86_64"
+                ),
+                all(
+                    feature = "macos-closed-v8-worker",
+                    target_os = "macos",
+                    target_arch = "aarch64"
+                )
             ))]
             Self::FlatWorkspace => None,
         }
@@ -186,6 +232,7 @@ impl OverlayAdmission {
         Ok(())
     }
 
+    #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
     fn check_dependencies(self, ledger: &Ledger, directory: &Directory) -> io::Result<()> {
         if self.dependency_free() {
             return require(
@@ -213,11 +260,19 @@ pub(crate) struct CapturedOverlay {
 }
 
 enum HeldDependencies {
+    #[cfg(any(test, not(all(target_os = "linux", target_arch = "x86_64"))))]
     Historical(Ledger),
-    #[cfg(all(
-        feature = "macos-closed-v8-worker",
-        target_os = "macos",
-        target_arch = "aarch64"
+    #[cfg(any(
+        all(
+            feature = "linux-x64-flat-v8-record-preview",
+            target_os = "linux",
+            target_arch = "x86_64"
+        ),
+        all(
+            feature = "macos-closed-v8-worker",
+            target_os = "macos",
+            target_arch = "aarch64"
+        )
     ))]
     Flat(RetainedFlatDependencies),
 }
@@ -243,6 +298,11 @@ impl CapturedOverlay {
     }
 
     #[cfg(any(target_os = "linux", feature = "macos-closed-v8-worker"))]
+    #[cfg(not(all(
+        feature = "linux-x64-flat-v8-record-preview",
+        target_os = "linux",
+        target_arch = "x86_64"
+    )))]
     pub(crate) fn has_empty_dependency_ledger(&self) -> bool {
         matches!(&self.dependencies, HeldDependencies::Historical(ledger) if ledger.files.is_empty() && ledger.dirs.is_empty())
     }
@@ -282,6 +342,46 @@ impl CapturedOverlay {
         Ok([stdout, stderr])
     }
 
+    #[cfg(all(
+        feature = "linux-x64-flat-v8-record-preview",
+        target_os = "linux",
+        target_arch = "x86_64"
+    ))]
+    pub(crate) fn prove_flat_linux_x64(
+        &self,
+        worker: crate::v8_worker::VerifiedMember<'_>,
+        frozen: &Path,
+    ) -> Result<[Vec<u8>; 2], Failure> {
+        use crate::v8_worker::{ObservationMode, observe_publication};
+        use sha2::Digest;
+        use std::os::unix::process::ExitStatusExt;
+        let flat = match &self.dependencies {
+            HeldDependencies::Flat(flat) => flat,
+            #[cfg(test)]
+            HeldDependencies::Historical(_) => return Err("missing retained flat workspace".into()),
+        };
+        require(
+            worker.length <= 64 * 1024 * 1024,
+            "flat worker exceeds x64 size bound",
+        )?;
+        self.revalidate()?;
+        let output = observe_publication(
+            worker,
+            &self.root,
+            frozen,
+            sha2::Sha256::digest(flat.metadata().as_bytes()).into(),
+            self.request.clone(),
+            ObservationMode::FlatDependencyProof,
+        )?;
+        require(
+            output.status.success(),
+            format!("worker status {}", output.status.into_raw()),
+        )?;
+        flat.validate_trace(&self.request, &output.stdout, &output.stderr)?;
+        self.revalidate()?;
+        Ok([output.stdout, output.stderr])
+    }
+
     pub(crate) fn revalidate(&self) -> Result<(), Failure> {
         if let Some(expected) = &self.coordinates {
             require(
@@ -303,13 +403,21 @@ impl CapturedOverlay {
             require_closed_git_inputs(&directory)?;
         }
         match &self.dependencies {
+            #[cfg(any(test, not(all(target_os = "linux", target_arch = "x86_64"))))]
             HeldDependencies::Historical(ledger) => {
                 self.profile.check_dependencies(ledger, &directory)?
             }
-            #[cfg(all(
-                feature = "macos-closed-v8-worker",
-                target_os = "macos",
-                target_arch = "aarch64"
+            #[cfg(any(
+                all(
+                    feature = "linux-x64-flat-v8-record-preview",
+                    target_os = "linux",
+                    target_arch = "x86_64"
+                ),
+                all(
+                    feature = "macos-closed-v8-worker",
+                    target_os = "macos",
+                    target_arch = "aarch64"
+                )
             ))]
             HeldDependencies::Flat(flat) => flat.revalidate_in(&directory)?,
         }
@@ -328,6 +436,11 @@ impl CapturedOverlay {
 }
 
 #[cfg(target_os = "linux")]
+#[cfg(not(all(
+    feature = "linux-x64-flat-v8-record-preview",
+    target_os = "linux",
+    target_arch = "x86_64"
+)))]
 pub(crate) fn capture(
     root: &Path,
     captured_at: &str,
@@ -343,6 +456,11 @@ pub(crate) fn capture(
     )
 }
 
+#[cfg(not(all(
+    feature = "linux-x64-flat-v8-record-preview",
+    target_os = "linux",
+    target_arch = "x86_64"
+)))]
 pub(crate) fn capture_dependency_free(
     root: &Path,
     captured_at: &str,
@@ -358,13 +476,18 @@ pub(crate) fn capture_dependency_free(
 }
 
 #[cfg(any(
-    target_os = "linux",
+    all(target_os = "linux", target_arch = "aarch64"),
     all(
         target_os = "macos",
         target_arch = "aarch64",
         feature = "macos-closed-v8-worker"
     )
 ))]
+#[cfg(not(all(
+    feature = "linux-x64-flat-v8-record-preview",
+    target_os = "linux",
+    target_arch = "x86_64"
+)))]
 pub(crate) fn capture_installed_zod(
     root: &Path,
     captured_at: &str,
@@ -380,6 +503,11 @@ pub(crate) fn capture_installed_zod(
     )
 }
 
+#[cfg(not(all(
+    feature = "linux-x64-flat-v8-record-preview",
+    target_os = "linux",
+    target_arch = "x86_64"
+)))]
 pub(crate) fn capture_closed_workspace(
     root: &Path,
     at: &str,
@@ -424,6 +552,7 @@ fn current_coordinates(root: &Path) -> Result<(String, String), Failure> {
     Ok((capture("HEAD^{commit}")?, capture("HEAD^{tree}")?))
 }
 
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
 fn capture_profile(
     root: &Path,
     captured_at: &str,
@@ -431,19 +560,46 @@ fn capture_profile(
     canonical_ledger: &str,
     profile: OverlayAdmission,
 ) -> Result<CapturedOverlay, Failure> {
-    capture_profile_with_dependencies(
-        root,
-        captured_at,
-        sdk,
-        profile,
-        DependencyInput::Historical(canonical_ledger),
-    )
+    capture_profile_with_dependencies(root, captured_at, sdk, profile, |_, directory, held| {
+        let ledger = if profile.dependency_free() {
+            Ledger {
+                files: BTreeMap::new(),
+                dirs: BTreeSet::new(),
+            }
+        } else {
+            Ledger::parse(canonical_ledger, profile.ledger_pin())?
+        };
+        profile.check_dependencies(&ledger, directory)?;
+        let mut contents = BTreeMap::new();
+        for (name, (size, digest)) in &ledger.files {
+            let (input, bytes) = HeldFile::open(directory, name)?;
+            require(
+                bytes.len() as u64 == *size && hash(&bytes) == *digest,
+                format!("dependency differs from pinned overlay ledger: {name}"),
+            )?;
+            if readable_dependency(name) {
+                contents.insert(name, String::from_utf8(bytes)?);
+            }
+            held.push(input);
+        }
+        let inventory =
+            json!({"files": ledger.files.keys().collect::<Vec<_>>(), "dirs": ledger.dirs});
+        let overlay = json!({"metadata": canonical_ledger, "contents": contents});
+        Ok((HeldDependencies::Historical(ledger), inventory, overlay))
+    })
 }
 
-#[cfg(all(
-    feature = "macos-closed-v8-worker",
-    target_os = "macos",
-    target_arch = "aarch64"
+#[cfg(any(
+    all(
+        feature = "linux-x64-flat-v8-record-preview",
+        target_os = "linux",
+        target_arch = "x86_64"
+    ),
+    all(
+        feature = "macos-closed-v8-worker",
+        target_os = "macos",
+        target_arch = "aarch64"
+    )
 ))]
 pub(crate) fn capture_flat_workspace(
     root: &Path,
@@ -455,18 +611,14 @@ pub(crate) fn capture_flat_workspace(
         captured_at,
         sdk,
         OverlayAdmission::FlatWorkspace,
-        DependencyInput::Flat,
+        |root, directory, _| {
+            let flat = RetainedFlatDependencies::capture(root)?;
+            flat.revalidate_in(directory)?;
+            let inventory = flat.inventory();
+            let overlay = flat.overlay()?;
+            Ok((HeldDependencies::Flat(flat), inventory, overlay))
+        },
     )
-}
-
-enum DependencyInput<'a> {
-    Historical(&'a str),
-    #[cfg(all(
-        feature = "macos-closed-v8-worker",
-        target_os = "macos",
-        target_arch = "aarch64"
-    ))]
-    Flat,
 }
 
 fn capture_profile_with_dependencies(
@@ -474,7 +626,11 @@ fn capture_profile_with_dependencies(
     captured_at: &str,
     sdk: &[u8],
     profile: OverlayAdmission,
-    input: DependencyInput<'_>,
+    capture_dependencies: impl FnOnce(
+        &Path,
+        &Directory,
+        &mut Vec<HeldFile>,
+    ) -> Result<(HeldDependencies, Value, Value), Failure>,
 ) -> Result<CapturedOverlay, Failure> {
     let (root, directory) = open_root(root)?;
     let root_handle = root_handle(&root)?;
@@ -488,47 +644,8 @@ fn capture_profile_with_dependencies(
     };
     require(hash(sdk) == SDK_SHA256, "unexpected overlay SDK")?;
     let mut held = Vec::new();
-    let (dependencies, dependency_inventory, overlay) = match input {
-        DependencyInput::Historical(canonical_ledger) => {
-            let ledger = if profile.dependency_free() {
-                Ledger {
-                    files: BTreeMap::new(),
-                    dirs: BTreeSet::new(),
-                }
-            } else {
-                Ledger::parse(canonical_ledger, profile.ledger_pin())?
-            };
-            profile.check_dependencies(&ledger, &directory)?;
-            let mut contents = BTreeMap::new();
-            for (name, (size, digest)) in &ledger.files {
-                let (input, bytes) = HeldFile::open(&directory, name)?;
-                require(
-                    bytes.len() as u64 == *size && hash(&bytes) == *digest,
-                    format!("dependency differs from pinned overlay ledger: {name}"),
-                )?;
-                if readable_dependency(name) {
-                    contents.insert(name, String::from_utf8(bytes)?);
-                }
-                held.push(input);
-            }
-            let inventory =
-                json!({"files": ledger.files.keys().collect::<Vec<_>>(), "dirs": ledger.dirs});
-            let overlay = json!({"metadata": canonical_ledger, "contents": contents});
-            (HeldDependencies::Historical(ledger), inventory, overlay)
-        }
-        #[cfg(all(
-            feature = "macos-closed-v8-worker",
-            target_os = "macos",
-            target_arch = "aarch64"
-        ))]
-        DependencyInput::Flat => {
-            let flat = RetainedFlatDependencies::capture(&root)?;
-            flat.revalidate_in(&directory)?;
-            let inventory = flat.inventory();
-            let overlay = flat.overlay()?;
-            (HeldDependencies::Flat(flat), inventory, overlay)
-        }
-    };
+    let (dependencies, dependency_inventory, overlay) =
+        capture_dependencies(&root, &directory, &mut held)?;
     for name in [".git/HEAD", ".git/index", ".semctx/config.json"] {
         held.push(HeldFile::open(&directory, name)?.0);
     }
@@ -675,7 +792,7 @@ mod tests {
         );
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
     #[test]
     #[ignore = "requires disposable, physically installed, pinned Zod checkout and canonical ledger"]
     fn installed_zod_fences_hidden_members_and_materialized_absences() -> Result<(), Failure> {

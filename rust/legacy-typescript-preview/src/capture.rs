@@ -44,13 +44,20 @@ mod flat;
     )
 ))]
 mod retained_overlay;
-#[cfg(all(
-    feature = "v8-overlay-shadow-witness",
-    any(
-        all(target_os = "linux", target_arch = "aarch64"),
-        all(
-            target_os = "macos",
-            any(target_arch = "aarch64", target_arch = "x86_64")
+#[cfg(any(
+    all(
+        feature = "linux-x64-flat-v8-record-preview",
+        target_os = "linux",
+        target_arch = "x86_64"
+    ),
+    all(
+        feature = "v8-overlay-shadow-witness",
+        any(
+            all(target_os = "linux", target_arch = "aarch64"),
+            all(
+                target_os = "macos",
+                any(target_arch = "aarch64", target_arch = "x86_64")
+            )
         )
     )
 ))]
@@ -906,13 +913,20 @@ fn local_source_fence(capture: &Capture<'_>, config: &str) -> LocalSourceFence {
 #[derive(Clone, Copy)]
 pub(crate) enum CaptureVersion {
     Clean,
-    #[cfg(all(
-        feature = "v8-overlay-shadow-witness",
-        any(
-            all(target_os = "linux", target_arch = "aarch64"),
-            all(
-                target_os = "macos",
-                any(target_arch = "aarch64", target_arch = "x86_64")
+    #[cfg(any(
+        all(
+            feature = "linux-x64-flat-v8-record-preview",
+            target_os = "linux",
+            target_arch = "x86_64"
+        ),
+        all(
+            feature = "v8-overlay-shadow-witness",
+            any(
+                all(target_os = "linux", target_arch = "aarch64"),
+                all(
+                    target_os = "macos",
+                    any(target_arch = "aarch64", target_arch = "x86_64")
+                )
             )
         )
     ))]
@@ -935,13 +949,20 @@ pub(crate) enum CaptureVersion {
 
 impl CaptureVersion {
     fn closed_workspace(self) -> bool {
-        #[cfg(all(
-            feature = "v8-overlay-shadow-witness",
-            any(
-                all(target_os = "linux", target_arch = "aarch64"),
-                all(
-                    target_os = "macos",
-                    any(target_arch = "aarch64", target_arch = "x86_64")
+        #[cfg(any(
+            all(
+                feature = "linux-x64-flat-v8-record-preview",
+                target_os = "linux",
+                target_arch = "x86_64"
+            ),
+            all(
+                feature = "v8-overlay-shadow-witness",
+                any(
+                    all(target_os = "linux", target_arch = "aarch64"),
+                    all(
+                        target_os = "macos",
+                        any(target_arch = "aarch64", target_arch = "x86_64")
+                    )
                 )
             )
         ))]
@@ -952,13 +973,20 @@ impl CaptureVersion {
     }
 
     fn uses_dependency_free_source_profile(self) -> bool {
-        #[cfg(all(
-            feature = "v8-overlay-shadow-witness",
-            any(
-                all(target_os = "linux", target_arch = "aarch64"),
-                all(
-                    target_os = "macos",
-                    any(target_arch = "aarch64", target_arch = "x86_64")
+        #[cfg(any(
+            all(
+                feature = "linux-x64-flat-v8-record-preview",
+                target_os = "linux",
+                target_arch = "x86_64"
+            ),
+            all(
+                feature = "v8-overlay-shadow-witness",
+                any(
+                    all(target_os = "linux", target_arch = "aarch64"),
+                    all(
+                        target_os = "macos",
+                        any(target_arch = "aarch64", target_arch = "x86_64")
+                    )
                 )
             )
         ))]
@@ -970,13 +998,20 @@ impl CaptureVersion {
 
     fn exact_overlay(self) -> bool {
         match self {
-            #[cfg(all(
-                feature = "v8-overlay-shadow-witness",
-                any(
-                    all(target_os = "linux", target_arch = "aarch64"),
-                    all(
-                        target_os = "macos",
-                        any(target_arch = "aarch64", target_arch = "x86_64")
+            #[cfg(any(
+                all(
+                    feature = "linux-x64-flat-v8-record-preview",
+                    target_os = "linux",
+                    target_arch = "x86_64"
+                ),
+                all(
+                    feature = "v8-overlay-shadow-witness",
+                    any(
+                        all(target_os = "linux", target_arch = "aarch64"),
+                        all(
+                            target_os = "macos",
+                            any(target_arch = "aarch64", target_arch = "x86_64")
+                        )
                     )
                 )
             ))]
@@ -1366,13 +1401,20 @@ fn observe_inputs_guarded(
     let head = String::from_utf8(git(root, &["rev-parse", "HEAD"])?)?
         .trim_end()
         .to_owned();
-    #[cfg(all(
-        feature = "v8-overlay-shadow-witness",
-        any(
-            all(target_os = "linux", target_arch = "aarch64"),
-            all(
-                target_os = "macos",
-                any(target_arch = "aarch64", target_arch = "x86_64")
+    #[cfg(any(
+        all(
+            feature = "linux-x64-flat-v8-record-preview",
+            target_os = "linux",
+            target_arch = "x86_64"
+        ),
+        all(
+            feature = "v8-overlay-shadow-witness",
+            any(
+                all(target_os = "linux", target_arch = "aarch64"),
+                all(
+                    target_os = "macos",
+                    any(target_arch = "aarch64", target_arch = "x86_64")
+                )
             )
         )
     ))]
@@ -1473,13 +1515,20 @@ fn observe_inputs_guarded(
             CaptureVersion::WindowsPinnedPackage => {
                 return Err(format!("worktree bytes differ from Git blob: {path}").into());
             }
-            #[cfg(all(
-                feature = "v8-overlay-shadow-witness",
-                any(
-                    all(target_os = "linux", target_arch = "aarch64"),
-                    all(
-                        target_os = "macos",
-                        any(target_arch = "aarch64", target_arch = "x86_64")
+            #[cfg(any(
+                all(
+                    feature = "linux-x64-flat-v8-record-preview",
+                    target_os = "linux",
+                    target_arch = "x86_64"
+                ),
+                all(
+                    feature = "v8-overlay-shadow-witness",
+                    any(
+                        all(target_os = "linux", target_arch = "aarch64"),
+                        all(
+                            target_os = "macos",
+                            any(target_arch = "aarch64", target_arch = "x86_64")
+                        )
                     )
                 )
             ))]

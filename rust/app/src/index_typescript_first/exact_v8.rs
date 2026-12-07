@@ -9,16 +9,20 @@ use crate::index_record::{Outcome, index_payload};
 use rustix::fs::{AtFlags, FileType, Mode, OFlags, fstat, openat, statat};
 use semctx_cli_args::{FlagValue, ParsedArgs};
 #[cfg(any(
-    feature = "typescript-v8-dependency-free-record-preview",
+    all(
+        target_arch = "aarch64",
+        feature = "typescript-v8-dependency-free-record-preview"
+    ),
     target_os = "macos"
 ))]
 use semctx_legacy_ts_observe::observation::ClosedProof;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 use semctx_legacy_ts_observe::observation::observe_installed_zod_darwin;
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
 use semctx_legacy_ts_observe::observation::observe_overlay_shadow;
 #[cfg(all(
     target_os = "linux",
+    target_arch = "aarch64",
     feature = "typescript-v8-dependency-free-record-preview"
 ))]
 use semctx_legacy_ts_observe::observation::{
@@ -30,7 +34,7 @@ use semctx_legacy_ts_observe::{
     ClosedDarwinWorker, observation::observe_closed_workspace_darwin_v8_with_proof,
 };
 use std::fs::File;
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
 use std::io::Read;
 use std::os::fd::{AsFd, BorrowedFd};
 
@@ -93,13 +97,16 @@ impl Database {
 }
 
 #[cfg(any(
-    feature = "typescript-v8-dependency-free-record-preview",
+    all(
+        target_arch = "aarch64",
+        feature = "typescript-v8-dependency-free-record-preview"
+    ),
     target_os = "macos"
 ))]
 pub(super) const CLOSED_CLAIMLESS_FLAG: &str =
     "legacy-typescript-v8-closed-claimless-record-preview";
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
 pub(super) fn run(args: &ParsedArgs<'_>) -> i32 {
     run_explicit(args, "legacy-typescript-v8-record-preview", |anchor| {
         first_record(anchor, None)
@@ -107,7 +114,10 @@ pub(super) fn run(args: &ParsedArgs<'_>) -> i32 {
 }
 
 #[cfg(any(
-    feature = "typescript-v8-dependency-free-record-preview",
+    all(
+        target_arch = "aarch64",
+        feature = "typescript-v8-dependency-free-record-preview"
+    ),
     target_os = "macos"
 ))]
 pub(super) fn run_closed_claimless(args: &ParsedArgs<'_>) -> i32 {
@@ -117,14 +127,20 @@ pub(super) fn run_closed_claimless(args: &ParsedArgs<'_>) -> i32 {
 }
 
 #[cfg(any(
-    feature = "typescript-v8-dependency-free-record-preview",
+    all(
+        target_arch = "aarch64",
+        feature = "typescript-v8-dependency-free-record-preview"
+    ),
     target_os = "macos"
 ))]
 pub(super) const CLOSED_DIRECT_TYPES_FLAG: &str =
     "legacy-typescript-v8-closed-direct-types-record-preview";
 
 #[cfg(any(
-    feature = "typescript-v8-dependency-free-record-preview",
+    all(
+        target_arch = "aarch64",
+        feature = "typescript-v8-dependency-free-record-preview"
+    ),
     target_os = "macos"
 ))]
 pub(super) fn run_closed_direct_types(args: &ParsedArgs<'_>) -> i32 {
@@ -206,10 +222,17 @@ pub(super) fn run_closed_ordinary(anchor: &FirstIndexWorkspace) -> Option<i32> {
     })
 }
 
-#[cfg(all(
-    target_os = "macos",
-    target_arch = "aarch64",
-    feature = "typescript-v8-darwin-flat-record-preview"
+#[cfg(any(
+    all(
+        feature = "typescript-v8-linux-x64-flat-record-preview",
+        target_os = "linux",
+        target_arch = "x86_64"
+    ),
+    all(
+        target_os = "macos",
+        target_arch = "aarch64",
+        feature = "typescript-v8-darwin-flat-record-preview"
+    )
 ))]
 pub(super) const FLAT_WORKSPACE_FLAG: &str = "legacy-typescript-v8-flat-record-preview";
 
@@ -444,6 +467,45 @@ fn first_flat_record(
     )
 }
 
+#[cfg(all(
+    feature = "typescript-v8-linux-x64-flat-record-preview",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub(super) fn run_flat_linux_x64(args: &ParsedArgs<'_>) -> i32 {
+    run_explicit(args, FLAT_WORKSPACE_FLAG, |anchor| {
+        let root = anchor.root_path();
+        layout(root, None, false, false)?;
+        let before = capture_clean_git(root)?;
+        let head = observe_clean_status(&before.1).map_err(|error| format!("{error:?}"))?;
+        let at = time::OffsetDateTime::now_utc().format(TIMESTAMP)?;
+        let (worker, frozen) = installed_paths()?;
+        let _package_directories = open_nofollow_directory_chain(&frozen)?;
+        let worker_pin = option_env!("SEMCTX_PRIVATE_V8_WORKER_SHA256")
+            .ok_or("missing package V8 worker pin")?;
+        let length = option_env!("SEMCTX_PRIVATE_V8_WORKER_LENGTH")
+            .ok_or("missing package V8 worker length")?
+            .parse()?;
+        let retained = semctx_legacy_ts_observe::observation::prove_flat_workspace_linux_x64(
+            root, &at, &worker, length, worker_pin, &frozen,
+        )?;
+        if retained.head() != head {
+            return Err("retained flat TypeScript Git HEAD changed during observation".into());
+        }
+        publish_record(
+            anchor,
+            &before,
+            &at,
+            PublicationObservation::from(retained.observation()),
+            retained.request_digest(),
+            OverlayRecordInputs {
+                config: retained.config(),
+                revalidate_local: &|| retained.revalidate_local(),
+            },
+        )
+    })
+}
+
 fn run_explicit(
     args: &ParsedArgs<'_>,
     flag: &str,
@@ -480,6 +542,7 @@ fn run_explicit(
 
 #[cfg(all(
     target_os = "linux",
+    target_arch = "aarch64",
     feature = "typescript-v8-dependency-free-record-preview"
 ))]
 pub(super) fn run_ordinary(args: &ParsedArgs<'_>) -> Option<i32> {
@@ -551,7 +614,7 @@ pub(super) fn run_ordinary(args: &ParsedArgs<'_>) -> Option<i32> {
     })
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
 fn first_record(
     anchor: &FirstIndexWorkspace,
     expected_head: Option<&str>,
@@ -618,7 +681,10 @@ fn first_record(
 }
 
 #[cfg(any(
-    feature = "typescript-v8-dependency-free-record-preview",
+    all(
+        target_arch = "aarch64",
+        feature = "typescript-v8-dependency-free-record-preview"
+    ),
     target_os = "macos"
 ))]
 fn first_closed_record(
@@ -630,7 +696,7 @@ fn first_closed_record(
     let before = capture_clean_git(root)?;
     let head = observe_clean_status(&before.1).map_err(|error| format!("{error:?}"))?;
     let at = time::OffsetDateTime::now_utc().format(TIMESTAMP)?;
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
     let retained = {
         let assets = installed_assets(true)?;
         observe_closed_workspace_v8_with_proof(
@@ -805,7 +871,7 @@ fn publish_record(
     })
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
 struct InstalledAssets {
     worker: PathBuf,
     length: u64,
@@ -814,7 +880,7 @@ struct InstalledAssets {
     ledger: Option<String>,
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
 fn installed_assets(dependency_free: bool) -> Result<InstalledAssets, Box<dyn Error>> {
     let pin =
         option_env!("SEMCTX_PRIVATE_V8_WORKER_SHA256").ok_or("missing package V8 worker pin")?;

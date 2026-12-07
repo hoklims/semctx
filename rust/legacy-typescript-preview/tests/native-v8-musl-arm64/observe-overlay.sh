@@ -32,6 +32,10 @@ installed_zod_archive="${SEMCTX_MUSL_TS_INSTALLED_ZOD_ARCHIVE:-}"
 if [[ -n "$installed_zod_archive" ]]; then
   [[ "${SEMCTX_MUSL_TS_DIRECT_SHADOW:-0}" == 1 && -f "$installed_zod_archive" ]]
 fi
+x64_flat_record="${SEMCTX_MUSL_TS_X64_FLAT_RECORD:-0}"
+if [[ "$x64_flat_record" == 1 ]]; then
+  [[ "$platform" == linux/amd64 && "${SEMCTX_MUSL_TS_X64_MEMFD_WITNESS:-0}" == 1 ]]
+fi
 overlay_evidence="$evidence/overlay"
 mkdir -- "$overlay_evidence"
 
@@ -60,6 +64,12 @@ if [[ -n "$installed_zod_archive" ]]; then
   bun build "$source_dir/driver/installed-zod-claim-entry.ts" \
     --target=node --format=esm --external 'node:*' --external typescript --minify-whitespace --outfile "$installed_zod_proof"
   printf '%s  %s\n' "$(cat "$source_dir/driver/installed-zod-claim-proof.sha256")" "$installed_zod_proof" | sha256sum --check
+fi
+if [[ "$x64_flat_record" == 1 ]]; then
+  flat_proof="$frozen/flat-claims-proof.js"
+  bun build "$source_dir/driver/flat-claims-proof-entry.ts" \
+    --target=node --format=esm --external 'node:*' --external typescript --minify-whitespace --outfile "$flat_proof"
+  printf '%s  %s\n' "$(cat "$source_dir/driver/flat-claims-proof.sha256")" "$flat_proof" | sha256sum --check
 fi
 compiler="$(bun -e 'console.log(Bun.resolveSync("typescript", process.argv.at(-1)))' "$checkout/packages/ts-analyzer/src")"
 cp -- "$producer/producer-inputs" "$work/driver/producer-inputs"
@@ -186,6 +196,23 @@ if [[ "$platform" == linux/amd64 ]]; then
     python3 -B "$source_dir/flat-dependency-witness.py" "$checkout" "$fixture" "$frozen" "$binary" \
       "$observer" "$probe/inventory.json" "$witness_evidence" "$binary_sha"
     sha256sum --check "$witness_evidence/inputs.sha256"
+    if [[ "$x64_flat_record" == 1 ]]; then
+      flat_record_evidence="$evidence/x64-flat-record"
+      mkdir -- "$flat_record_evidence"
+      flat_archive="$work/typescript-3.7.2.tgz"
+      curl --fail --silent --show-error --proto '=https' --max-time 120 --max-filesize 9437184 \
+        --output "$flat_archive" https://registry.npmjs.org/typescript/-/typescript-3.7.2.tgz
+      bash "$source_dir/prepare-dependency-free-overlay.sh" "$checkout" "$work/sort" sort
+      bash "$source_dir/prepare-dependency-free-overlay.sh" "$checkout" "$work/hello" hello
+      cargo +1.95.0 fetch --locked --target "$host_target" --manifest-path "$checkout/rust/app/Cargo.toml"
+      SEMCTX_PRIVATE_V8_WORKER_SHA256="$binary_sha" SEMCTX_PRIVATE_V8_WORKER_LENGTH="$worker_size" \
+        SEMCTX_LEGACY_TS_BUILD_INPUT="$frozen" CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 \
+        cargo +1.95.0 build --offline --locked --target "$host_target" --manifest-path "$checkout/rust/app/Cargo.toml" \
+          --target-dir "$host_target_dir" --features typescript-v8-linux-x64-flat-record-preview --bin semctx -j 2
+      bash "$source_dir/replay-linux-x64-flat-record.sh" "$checkout" "$work" "$flat_record_evidence" \
+        "$frozen" "$binary" "$binary_sha" "$host_target_dir/$host_target/debug/semctx" \
+        "$flat_archive" "$work/sort" "$work/hello"
+    fi
     cargo +1.95.0 clean --manifest-path "$producer/Cargo.toml" --target-dir "$host_target_dir"
   fi
   exit 0

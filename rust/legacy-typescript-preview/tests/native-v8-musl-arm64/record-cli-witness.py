@@ -4,6 +4,7 @@ from datetime import datetime
 import hashlib
 import json
 import os
+import platform
 from pathlib import Path
 import re
 import shutil
@@ -24,6 +25,7 @@ parser.add_argument("--quickjs-precedence", action="store_true")
 profiles.add_argument("--installed-zod", action="store_true")
 profiles.add_argument("--flat-dependency", action="store_true")
 parser.add_argument("--flat-ordinary", action="store_true")
+parser.add_argument("--linux-x64-flat-verdict", choices=("claimless", "direct-types"))
 parser.add_argument("--claimful-refusal", action="store_true")
 parser.add_argument("--darwin-suspended", action="store_true")
 parser.add_argument("--installed-cli-alias", type=Path)
@@ -37,7 +39,10 @@ closed_profile = closed_claimless or closed_direct_types
 installed_zod = args.installed_zod
 flat_dependency = args.flat_dependency
 assert not args.flat_ordinary or flat_dependency
-assert not (installed_zod or closed_auto or flat_dependency) or args.darwin_suspended
+linux_flat = args.linux_x64_flat_verdict is not None
+assert not linux_flat or (flat_dependency and not args.flat_ordinary and not args.darwin_suspended
+                          and sys.platform == 'linux' and platform.machine() == 'x86_64')
+assert not (installed_zod or closed_auto or flat_dependency) or args.darwin_suspended or linux_flat
 assert not args.claimful_refusal or closed_claimless
 assert not args.darwin_suspended or (sys.platform == "darwin" and (closed_profile or installed_zod or flat_dependency))
 assert not closed_profile or closed_auto or args.installed_cli_alias is None
@@ -151,7 +156,15 @@ if args.flat_ordinary:
     assert json.loads(routed.stdout)['verification']['report']['verdict'] == 'PASS'
     assert json.loads((sql / '.semctx/verification-state.json').read_bytes())['version'] == 3
     assert (sql / '.git/index').read_bytes() == sql_index
+if linux_flat:
+    ordinary = invoke('ordinary-outside-flat-preview', 2, ordinary=True)
+    assert not ordinary.stdout
+    assert ordinary.stderr == b'semctx: command or repository outside native preview scope\n'
+    require_pristine()
+
 stock = json.loads((reference / 'stock-index.stdout').read_bytes())
+if linux_flat:
+    assert (stock['claims'] == 0) == (args.linux_x64_flat_verdict == 'claimless')
 assert stock['freshnessSeal']['repositoryRoot'] == str(fixture), 'stock reference used a different checkout path'
 expected_exit = int((reference / 'stock-index.exit').read_text())
 fixture_head = json.loads((reference / 'receipt.json').read_bytes())['fixtureHead']
@@ -385,6 +398,7 @@ if not closed_profile and not installed_zod and not flat_dependency:
            'lateDependencyDriftPreservedSQLiteWithoutV3': True,
        } if flat_dependency else {'ordinaryRecordMatchesBun': True}),
     'featureOffWitnessExercised': bool(feature_off),
+    **({'linuxX64FlatClaimVerdict': args.linux_x64_flat_verdict} if linux_flat else {}),
     **({'darwinSuspendedPackageExercised': True} if args.darwin_suspended and not args.quickjs_precedence else {}),
     **({'installedNpmAliasExercised': True} if args.installed_cli_alias else {}),
     **({'missingClaimProofRefusedBeforeWrite': True, 'alteredClaimProofRefusedBeforeWrite': True} if dependency_free else {}),

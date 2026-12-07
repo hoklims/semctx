@@ -442,6 +442,11 @@ fn observe_input(
 
 #[cfg(any(
     all(
+        feature = "linux-x64-flat-v8-record-preview",
+        target_os = "linux",
+        target_arch = "x86_64"
+    ),
+    all(
         feature = "v8-overlay-shadow-witness",
         target_os = "linux",
         target_arch = "aarch64"
@@ -454,25 +459,25 @@ fn observe_input(
 ))]
 mod v8_shadow {
     use crate::capture::v8_overlay;
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
     use crate::v8_worker::{ObservationMode, VerifiedMember, observe_publication};
     use serde_json::Value;
     use sha2::{Digest, Sha256};
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
     use std::fs;
     use std::{error::Error, path::Path};
 
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
     pub const DEPENDENCY_FREE_V8_HEAD: &str = v8_overlay::DEPENDENCY_FREE_HEAD;
 
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
     pub struct OverlayShadowObservation {
         retained: v8_overlay::CapturedOverlay,
         decoded: Value,
         dependency_free_claims_proved: bool,
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
     impl OverlayShadowObservation {
         pub fn observation(&self) -> &Value {
             &self.decoded
@@ -502,11 +507,21 @@ mod v8_shadow {
         }
     }
 
+    #[cfg(not(all(
+        feature = "linux-x64-flat-v8-record-preview",
+        target_os = "linux",
+        target_arch = "x86_64"
+    )))]
     pub struct ClosedWorkspaceObservation {
         retained: v8_overlay::CapturedOverlay,
         decoded: Value,
     }
 
+    #[cfg(not(all(
+        feature = "linux-x64-flat-v8-record-preview",
+        target_os = "linux",
+        target_arch = "x86_64"
+    )))]
     impl ClosedWorkspaceObservation {
         pub fn observation(&self) -> &Value {
             &self.decoded
@@ -533,12 +548,27 @@ mod v8_shadow {
         }
     }
 
+    #[cfg(not(all(
+        feature = "linux-x64-flat-v8-record-preview",
+        target_os = "linux",
+        target_arch = "x86_64"
+    )))]
     const CLOSED_CLAIMLESS_PROOF_PIN: &str =
         include_str!("../tests/native-v8-musl-arm64/driver/closed-claimless-proof.sha256");
 
+    #[cfg(not(all(
+        feature = "linux-x64-flat-v8-record-preview",
+        target_os = "linux",
+        target_arch = "x86_64"
+    )))]
     const CLOSED_DIRECT_TYPES_PROOF_PIN: &str =
         include_str!("../tests/native-v8-musl-arm64/driver/closed-direct-types-proof.sha256");
 
+    #[cfg(not(all(
+        feature = "linux-x64-flat-v8-record-preview",
+        target_os = "linux",
+        target_arch = "x86_64"
+    )))]
     #[derive(Clone, Copy)]
     pub enum ClosedProof {
         Claimless,
@@ -546,6 +576,11 @@ mod v8_shadow {
     }
 
     #[cfg(test)]
+    #[cfg(not(all(
+        feature = "linux-x64-flat-v8-record-preview",
+        target_os = "linux",
+        target_arch = "x86_64"
+    )))]
     fn decode_claimless(
         stdout: &[u8],
         stderr: &[u8],
@@ -566,6 +601,11 @@ mod v8_shadow {
         )
     }
 
+    #[cfg(not(all(
+        feature = "linux-x64-flat-v8-record-preview",
+        target_os = "linux",
+        target_arch = "x86_64"
+    )))]
     fn decode_closed(
         (stdout, stderr): (&[u8], &[u8]),
         root: &Path,
@@ -818,7 +858,7 @@ mod v8_shadow {
                 .all(|token| !content.contains(token))
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
     pub fn observe_closed_workspace_v8(
         root: &Path,
         at: &str,
@@ -838,7 +878,7 @@ mod v8_shadow {
         )
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
     pub fn observe_closed_workspace_v8_with_proof(
         root: &Path,
         at: &str,
@@ -1004,20 +1044,34 @@ mod v8_shadow {
         })
     }
 
-    #[cfg(all(
-        feature = "macos-closed-v8-worker",
-        target_os = "macos",
-        target_arch = "aarch64"
+    #[cfg(any(
+        all(
+            feature = "linux-x64-flat-v8-record-preview",
+            target_os = "linux",
+            target_arch = "x86_64"
+        ),
+        all(
+            feature = "macos-closed-v8-worker",
+            target_os = "macos",
+            target_arch = "aarch64"
+        )
     ))]
     pub struct ProvedFlatWorkspace {
         retained: v8_overlay::CapturedOverlay,
         observation: Value,
     }
 
-    #[cfg(all(
-        feature = "macos-closed-v8-worker",
-        target_os = "macos",
-        target_arch = "aarch64"
+    #[cfg(any(
+        all(
+            feature = "linux-x64-flat-v8-record-preview",
+            target_os = "linux",
+            target_arch = "x86_64"
+        ),
+        all(
+            feature = "macos-closed-v8-worker",
+            target_os = "macos",
+            target_arch = "aarch64"
+        )
     ))]
     impl ProvedFlatWorkspace {
         pub fn head(&self) -> &str {
@@ -1084,26 +1138,78 @@ mod v8_shadow {
         ) -> Result<ProvedFlatWorkspace, Box<dyn Error>> {
             let retained = self.0;
             let [stdout, stderr] = retained.observe_flat(worker, frozen, true)?;
-            let observation = decode_flat_publication(
-                retained.request(),
-                at,
-                &stdout,
-                &stderr,
-                retained.root(),
-                retained.retained_source_digests(),
-                retained.config(),
-            )?;
-            Ok(ProvedFlatWorkspace {
-                retained,
-                observation,
-            })
+            finish_flat_publication(retained, at, &stdout, &stderr)
         }
     }
 
     #[cfg(all(
-        feature = "macos-closed-v8-worker",
-        target_os = "macos",
-        target_arch = "aarch64"
+        feature = "linux-x64-flat-v8-record-preview",
+        target_os = "linux",
+        target_arch = "x86_64"
+    ))]
+    pub fn prove_flat_workspace_linux_x64(
+        root: &Path,
+        at: &str,
+        worker: &Path,
+        worker_length: u64,
+        worker_pin: &str,
+        frozen: &Path,
+    ) -> Result<ProvedFlatWorkspace, Box<dyn Error>> {
+        let sdk = include_bytes!(concat!(env!("OUT_DIR"), "/sdk.json"));
+        let retained = v8_overlay::capture_flat_workspace(root, at, sdk)?;
+        let member = crate::v8_worker::VerifiedMember {
+            path: worker,
+            length: worker_length,
+            sha256: digest_bytes(worker_pin)?,
+        };
+        let [stdout, stderr] = retained.prove_flat_linux_x64(member, frozen)?;
+        finish_flat_publication(retained, at, &stdout, &stderr)
+    }
+
+    #[cfg(any(
+        all(
+            feature = "linux-x64-flat-v8-record-preview",
+            target_os = "linux",
+            target_arch = "x86_64"
+        ),
+        all(
+            feature = "macos-closed-v8-worker",
+            target_os = "macos",
+            target_arch = "aarch64"
+        )
+    ))]
+    fn finish_flat_publication(
+        retained: v8_overlay::CapturedOverlay,
+        at: &str,
+        stdout: &[u8],
+        stderr: &[u8],
+    ) -> Result<ProvedFlatWorkspace, Box<dyn Error>> {
+        let observation = decode_flat_publication(
+            retained.request(),
+            at,
+            stdout,
+            stderr,
+            retained.root(),
+            retained.retained_source_digests(),
+            retained.config(),
+        )?;
+        Ok(ProvedFlatWorkspace {
+            retained,
+            observation,
+        })
+    }
+
+    #[cfg(any(
+        all(
+            feature = "linux-x64-flat-v8-record-preview",
+            target_os = "linux",
+            target_arch = "x86_64"
+        ),
+        all(
+            feature = "macos-closed-v8-worker",
+            target_os = "macos",
+            target_arch = "aarch64"
+        )
     ))]
     fn decode_flat_publication(
         request: &[u8],
@@ -1169,6 +1275,11 @@ mod v8_shadow {
         Ok(dto)
     }
 
+    #[cfg(not(all(
+        feature = "linux-x64-flat-v8-record-preview",
+        target_os = "linux",
+        target_arch = "x86_64"
+    )))]
     fn capture_closed(
         root: &Path,
         at: &str,
@@ -1181,6 +1292,11 @@ mod v8_shadow {
         Ok(retained)
     }
 
+    #[cfg(not(all(
+        feature = "linux-x64-flat-v8-record-preview",
+        target_os = "linux",
+        target_arch = "x86_64"
+    )))]
     fn finish_closed(
         retained: v8_overlay::CapturedOverlay,
         at: &str,
@@ -1203,6 +1319,11 @@ mod v8_shadow {
 
     #[cfg(test)]
     #[test]
+    #[cfg(not(all(
+        feature = "linux-x64-flat-v8-record-preview",
+        target_os = "linux",
+        target_arch = "x86_64"
+    )))]
     fn closed_workspace_observation_requires_complete_retained_source_and_empty_semantics() {
         let root = Path::new("/fixture");
         let at = "2026-12-06T00:00:00.000Z";
@@ -1420,7 +1541,7 @@ mod v8_shadow {
         Ok(digest)
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
     fn decode(
         stdout: &[u8],
         stderr: &[u8],
@@ -1469,7 +1590,10 @@ mod v8_shadow {
         Ok(dto)
     }
 
-    #[cfg(any(target_os = "linux", all(target_os = "macos", target_arch = "aarch64")))]
+    #[cfg(any(
+        all(target_os = "linux", target_arch = "aarch64"),
+        all(target_os = "macos", target_arch = "aarch64")
+    ))]
     fn decode_publication_dto(
         stdout: &[u8],
         at: &str,
@@ -1492,7 +1616,10 @@ mod v8_shadow {
         Ok(dto)
     }
 
-    #[cfg(any(target_os = "linux", all(target_os = "macos", target_arch = "aarch64")))]
+    #[cfg(any(
+        all(target_os = "linux", target_arch = "aarch64"),
+        all(target_os = "macos", target_arch = "aarch64")
+    ))]
     fn require_zod_claim_partition(dto: &Value) -> Result<(), Box<dyn Error>> {
         let claims = dto["rows"]["claims"]
             .as_array()
@@ -1518,7 +1645,7 @@ mod v8_shadow {
 
     #[cfg(test)]
     #[test]
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
     fn decoder_refuses_a_trace_from_a_different_dependency_observation() {
         let expected_reads: Value = serde_json::from_str(include_str!(
             "../tests/native-v8-windows/expected-read-paths.json"
@@ -1548,7 +1675,7 @@ mod v8_shadow {
 
     #[cfg(test)]
     #[test]
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
     fn dependency_free_decoder_requires_one_exact_bound_claim_receipt() {
         use serde_json::json;
 
@@ -1609,7 +1736,7 @@ mod v8_shadow {
         assert!(validate(&trace, &stdout).is_err());
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
     pub fn observe_overlay_shadow(
         root: &Path,
         at: &str,
@@ -1623,7 +1750,7 @@ mod v8_shadow {
         observe_retained(retained, at, worker, length, worker_pin, frozen, false)
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
     pub fn observe_dependency_free_v8_shadow(
         root: &Path,
         at: &str,
@@ -1637,7 +1764,7 @@ mod v8_shadow {
         observe_retained(retained, at, worker, length, worker_pin, frozen, true)
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
     pub fn observe_installed_zod_v8(
         root: &Path,
         at: &str,
@@ -1758,7 +1885,10 @@ mod v8_shadow {
         ))
     }
 
-    #[cfg(any(target_os = "linux", all(target_os = "macos", target_arch = "aarch64")))]
+    #[cfg(any(
+        all(target_os = "linux", target_arch = "aarch64"),
+        all(target_os = "macos", target_arch = "aarch64")
+    ))]
     fn decode_installed_zod(
         stdout: &[u8],
         stderr: &[u8],
@@ -1814,7 +1944,10 @@ mod v8_shadow {
         Ok(dto)
     }
 
-    #[cfg(any(target_os = "linux", all(target_os = "macos", target_arch = "aarch64")))]
+    #[cfg(any(
+        all(target_os = "linux", target_arch = "aarch64"),
+        all(target_os = "macos", target_arch = "aarch64")
+    ))]
     fn verify_zod_probes(
         probes: &Value,
         trace_reads: &Value,
@@ -1910,7 +2043,7 @@ mod v8_shadow {
         assert!(verify_zod_probes(&probes, &reads, &ledger, &contents).is_err());
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
     fn observe_retained(
         retained: v8_overlay::CapturedOverlay,
         at: &str,
@@ -2050,3 +2183,11 @@ pub use v8_shadow::{
     FlatDarwinCandidate, FlatWorkspaceObservation, ProvedFlatWorkspace,
     observe_flat_workspace_darwin, prove_flat_workspace_darwin,
 };
+
+#[cfg(all(
+    feature = "linux-x64-flat-v8-record-preview",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+#[doc(hidden)]
+pub use v8_shadow::prove_flat_workspace_linux_x64;
