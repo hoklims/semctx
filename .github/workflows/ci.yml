@@ -4080,6 +4080,37 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+      - name: Observe the installed product archive in OMP user scope on Windows x64
+        id: stock-product-user
+        if: success() && needs.native-product-preview-monotar.result == 'success' && contains(github.event.pull_request.labels.*.name, 'native-omp-win-user')
+        timeout-minutes: 5
+        shell: pwsh
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+          PRODUCT_ARCHIVE_SHA256: ${{ needs.native-product-preview-monotar.outputs.sha256 }}
+          PRODUCT_RECEIPT_SHA256: ${{ needs.native-product-preview-monotar.outputs.receipt_sha256 }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $scratch = Join-Path $env:RUNNER_TEMP 'semctx-omp-win32-leaf'
+          $archive = Join-Path $env:RUNNER_TEMP 'semctx-product-monotar'
+          $packages = @(Get-ChildItem -LiteralPath $archive -Filter 'semctx-*.tgz' -File)
+          if ($packages.Count -ne 1) { throw 'Expected one product archive' }
+          $marketplace = Join-Path $scratch 'product-provider/marketplace'
+          $omp = Join-Path $scratch 'omp-windows-x64.exe'
+          $git = (Get-Command 'git.exe' -CommandType Application | Select-Object -First 1).Path
+          $receipt = Join-Path $scratch 'product-provider-user-receipt.json'
+          $product = @('--product-archive', $packages[0].FullName, '--product-receipt', (Join-Path $archive 'product-receipt.json'),
+            '--product-archive-sha256', $env:PRODUCT_ARCHIVE_SHA256, '--product-receipt-sha256', $env:PRODUCT_RECEIPT_SHA256)
+          python -E -s scripts/omp-native-preview/windows-probe/qualify-omp-win32-provider-fixture.py --omp $omp --git $git --marketplace $marketplace --source-head $env:EXPECTED_HEAD @product --out $receipt --compare-root-spellings --user-scope
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: ${{ !cancelled() && (steps.stock-product-user.outcome == 'success' || steps.stock-product-user.outcome == 'failure') }}
+        with:
+          name: native-selector-real-omp-windows-x64-product-user-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/semctx-omp-win32-leaf/product-provider-user-receipt.json
+          if-no-files-found: warn
+          retention-days: 7
+
   semctx-required:
     name: semctx-required
     if: always()

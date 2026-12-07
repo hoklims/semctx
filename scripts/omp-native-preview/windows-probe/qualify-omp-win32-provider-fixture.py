@@ -184,8 +184,7 @@ def await_provider_inventory(child, pipe, deadline, events):
         raise
 
 
-def runtime_linkage(project, cache):
-    runtime = project / ".omp/plugins"
+def runtime_linkage(runtime, cache):
     link = runtime / "node_modules/semctx"
     result = {"runtimeJunction": link.is_junction(), "runtimePackageMatchesCache": False, "runtimeLockEnabled": None}
     try:
@@ -249,7 +248,36 @@ def provider_failure_diagnostic(home, pid, stderr, linkage):
             "installationIdentities": sorted(identities), "physicalCache": sorted(physical), "hostErrors": sorted(errors)}
 
 
-def observe(args, root, server):
+def observe_user_resources(args, project, env, executable):
+    child = subprocess.Popen([args.omp, "--mode", "rpc", "--no-session", "--model", "offline-fixture/disconnected"],
+                             env=env, cwd=project, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    pipe = RpcPipe(child)
+    stderr = ancestry.BoundedStderr(child.stderr)
+    try:
+        deadline = time.monotonic() + 35
+        events = ancestry.BoundedEvents()
+        if executable is not None:
+            uris, listed = await_provider_inventory(child, pipe, deadline, events)
+            assert len(uris) == 39 and len(listed) == 1, (uris, listed)
+            installed_child(child.pid, executable)
+            return
+        while True:
+            update = json.loads(pipe.frame(deadline))
+            if update.get("type") == "available_commands_update":
+                assert not provider_skills(update["commands"])
+                break
+        state = leaf.exchange(child, pipe, "after-uninstall", {"type": "get_state"}, deadline, events)["data"]
+        assert "xd://mcp__semctx_" not in "\n".join(state["systemPrompt"])
+    finally:
+        try: stop_fixture(child, env)
+        finally: pipe.close()
+        diagnostics = stderr.finish()
+        if (failure := sys.exception()) is not None:
+            failure.add_note(f"OMP user-scope stderr: {diagnostics[-4096:]!r}")
+
+
+def observe(args, root, server, registry_observation):
+    scope = "user" if args.user_scope else "project"
     home, agent, project = (root / part for part in ("home", "agent", "project with spaces"))
     for directory in (home, agent, project):
         directory.mkdir()
@@ -280,16 +308,19 @@ def observe(args, root, server):
     run(args.git, "init", "-q")
     assert "Added marketplace:" in run(args.omp, "plugin", "marketplace", "add", str(market))
     assert "Installed semctx from semctx-stable" in run(
-        args.omp, "plugin", "install", PLUGIN, "--scope", "project")
+        args.omp, "plugin", "install", PLUGIN, "--scope", scope)
     subprocess.run([args.git, "init", "-q"], env=env, cwd=outside, check=True, timeout=15)
     listing = json.loads(run(args.omp, "plugin", "list", "--json"))
     scopes = [(plugin["id"], plugin["scope"]) for plugin in listing["marketplace"]]
-    assert listing["npm"] == [] and scopes == [(PLUGIN, "project")], (
+    assert listing["npm"] == [] and scopes == [(PLUGIN, scope)], (
         len(listing["npm"]), repr(scopes)[:1024])
     outside_listing = json.loads(run(args.omp, "plugin", "list", "--json", cwd=outside))
-    assert outside_listing == {"npm": [], "marketplace": []}, (
-        len(outside_listing["npm"]), len(outside_listing["marketplace"]))
-    assert list(project.rglob("omp-plugins.lock.json"))
+    outside_scopes = [(plugin["id"], plugin["scope"]) for plugin in outside_listing["marketplace"]]
+    assert outside_listing["npm"] == [] and outside_scopes == ([(PLUGIN, scope)] if args.user_scope else [])
+    runtime = (home if args.user_scope else project) / ".omp/plugins"
+    assert (runtime / "omp-plugins.lock.json").is_file()
+    if args.user_scope:
+        assert all(not (path / ".omp/plugins/installed_plugins.json").exists() for path in (project, outside))
     cache_candidates = [path for container in (home, agent) for path in container.rglob(source.name) if path.is_file()]
     cached, = cache_candidates
     assert not cached.samefile(source) and cached.read_bytes() == source.read_bytes()
@@ -305,22 +336,34 @@ def observe(args, root, server):
         assert sentinel.read_bytes() == (args.installed_npm / "semctx.exe").read_bytes()
         assert executable.read_bytes() == (args.installed_npm / "semctx-mcp.exe").read_bytes()
     expected_version = run(sentinel, "--version")
-    linkage = runtime_linkage(project, cache_root)
+    linkage = runtime_linkage(runtime, cache_root)
     env["SEMCTX_OMP_WINDOWS_FIXTURE_CACHE"] = str(cache_root)
     env["SEMCTX_OMP_WINDOWS_FIXTURE_PHYSICAL_CACHE"] = str(cache_root.resolve(strict=True))
     env["SEMCTX_OMP_WINDOWS_FIXTURE_PHYSICAL_SCRATCH"] = str(root.resolve(strict=True))
     env["SEMCTX_OMP_WINDOWS_FIXTURE_SOURCE"] = str(source.parent.parent)
     env["SEMCTX_OMP_WINDOWS_FIXTURE_SCRATCH"] = str(root)
-    env["SEMCTX_OMP_WINDOWS_FIXTURE_RUNTIME"] = str(project / ".omp/plugins/node_modules/semctx")
-    registry = json.loads((project / ".omp/plugins/installed_plugins.json").read_text(encoding="utf-8"))
+    env["SEMCTX_OMP_WINDOWS_FIXTURE_RUNTIME"] = str(runtime / "node_modules/semctx")
+    registry = json.loads((runtime / "installed_plugins.json").read_text(encoding="utf-8"))
     registered, = registry["plugins"][PLUGIN]
     registered_path = Path(registered["installPath"])
     try:
         linkage["registryPathMatchesCache"] = registered_path.samefile(cache_root)
     except OSError:
         linkage["registryPathMatchesCache"] = False
+    if args.user_scope:
+        physical = cache_root.resolve(strict=True)
+        registry_observation.update(
+            registryScope=registered["scope"],
+            registryPathMatchesNativeCache=linkage["registryPathMatchesCache"],
+            registryPathExactPhysicalSpelling=str(registered_path) == str(physical),
+            registryPathUsesShortAlias=("~" in str(registered_path) and "~" not in str(physical)),
+        )
+        assert registered["scope"] == scope and linkage["registryPathMatchesCache"], registry_observation
+
     def snapshot():
-        return {path.relative_to(project).as_posix():digest(path) for path in project.rglob("*") if path.is_file()}
+        trees = (project, outside) if args.user_scope else (project,)
+        return {path.relative_to(root if args.user_scope else project).as_posix(): digest(path)
+                for tree in trees for path in tree.rglob("*") if path.is_file()}
 
     before = snapshot()
     recovery = None
@@ -431,32 +474,46 @@ def observe(args, root, server):
         try: stop_fixture(child, env)
         finally: pipe.close()
         diagnostics = stderr.finish()
+        if args.user_scope:
+            registry_observation["providerUsedShortAliasMatch"] = (
+                "Semctx OMP Windows fixture: installation-short-alias-match" in diagnostics)
+            registry_observation["providerMatchedRegistration"] = (
+                "Semctx OMP Windows fixture: installation-match" in diagnostics)
         if failure is not None:
             failure.add_note(repr(provider_failure_diagnostic(home, child.pid, diagnostics, linkage)))
             failure.add_note(f"OMP stderr: {diagnostics[-4096:]!r}")
     assert "Semctx OMP preview:" not in diagnostics, diagnostics
     short_alias_match = "Semctx OMP Windows fixture: installation-short-alias-match" in diagnostics
-    if "~" in str(registered_path) and "~" not in str(cache_root.resolve(strict=True)):
+    if not args.user_scope and "~" in str(registered_path) and "~" not in str(cache_root.resolve(strict=True)):
         assert short_alias_match, "stock registry short alias did not take the verified identity branch"
 
     assert snapshot() == before
     cli_digest = digest(sentinel)
-    assert "Uninstalled" in run(args.omp, "plugin", "uninstall", PLUGIN, "--scope", "project")
+    if args.user_scope:
+        observe_user_resources(args, outside, env, executable)
+    assert "Uninstalled" in run(args.omp, "plugin", "uninstall", PLUGIN, "--scope", scope)
     assert not cache_root.exists()
+    if args.user_scope:
+        for workspace in (project, outside):
+            assert json.loads(run(args.omp, "plugin", "list", "--json", cwd=workspace)) == {
+                "npm": [], "marketplace": []}
+            observe_user_resources(args, workspace, env, None)
+        assert snapshot() == before and server.request_count == 5
     return {"host": "omp/18.1.11", "assetSha256": leaf.OMP_SHA256, "mcp": proc, "toolCount": len(uris),
             "skillVersion": expected_version, "cliSha256": cli_digest, "loopbackRequests": server.request_count,
             "shortRegistryAliasMatch": short_alias_match,
-            "fixtureUnchanged": True, "installScope": "project", "userInstallationAbsent": True, "status": "UNSEALED", "crossedScope": "REPOSITORY_ROOT_MISMATCH",
+            "fixtureUnchanged": True, "installScope": scope, "userInstallationAbsent": not args.user_scope,
+            **({"userScopeAcrossRepositories": 2, "userScopeRemovedAfterRestart": True} if args.user_scope else {}), "status": "UNSEALED", "crossedScope": "REPOSITORY_ROOT_MISMATCH",
             "missingProofGuardBlocked": True, "nativeRecoveryReplay": recovery, "cacheRemovedOnUninstall": True, **({"compiledBinariesMatchProductArchive": True} if args.product_archive else {"compiledBinariesMatchOfflineNpm": True})}
 
 
-def observe_once(args, root):
+def observe_once(args, root, registry_observation):
     with ThreadingHTTPServer(("127.0.0.1", 0), FixtureModel) as server:
         server.request_count = 0
         worker = threading.Thread(target=server.serve_forever)
         worker.start()
         try:
-            return observe(args, root, server)
+            return observe(args, root, server, registry_observation)
         finally:
             server.shutdown()
             worker.join()
@@ -474,12 +531,15 @@ def compare_root_spellings(args, directory):
     for mode, base in attempts:
         root = base / mode
         root.mkdir()
+        registry_observation = {}
         try:
-            reports[mode] = {"outcome": "passed", "receipt": observe_once(args, root)}
+            reports[mode] = {"outcome": "passed", "receipt": observe_once(args, root, registry_observation)}
         except Exception as failure:
             reports[mode] = {"outcome": "failed", "errorType": type(failure).__name__}
             failure.add_note(f"fixture root spelling: {mode}")
             failures.append(failure)
+        if args.user_scope:
+            reports[mode]["registryObservation"] = registry_observation
     if not spelling_changed:
         reports["physical"] = {"outcome": "equivalent-spelling"}
     report = {"sourceHead": args.source_head, **args.input_identity,
@@ -507,7 +567,10 @@ def main():
     parser.add_argument("--installed-npm", type=Path)
     parser.add_argument("--replay-windows-recovery", action="store_true")
     parser.add_argument("--compare-root-spellings", action="store_true")
+    parser.add_argument("--user-scope", action="store_true")
     args = parser.parse_args()
+    if args.user_scope and (args.product_archive is None or args.replay_windows_recovery):
+        parser.error("--user-scope requires the product archive witness without the recovery fixture")
     stock = (args.installed_npm, args.lock_sha256)
     product = (args.product_archive, args.product_receipt, args.product_archive_sha256, args.product_receipt_sha256)
     if not ((all(stock) and not any(product)) or (all(product) and not any(stock))):
@@ -537,7 +600,10 @@ def main():
         if args.compare_root_spellings:
             compare_root_spellings(args, Path(directory))
             return
-        report = observe_once(args, Path(directory))
+        registry_observation = {}
+        report = observe_once(args, Path(directory), registry_observation)
+        if args.user_scope:
+            report["registryObservation"] = registry_observation
     report.update(sourceHead=args.source_head, **args.input_identity)
     args.out.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
 
