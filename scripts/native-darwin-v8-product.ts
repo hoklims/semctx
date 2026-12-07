@@ -7,12 +7,21 @@ export const darwinV8Target = "aarch64-apple-darwin";
 export const darwinV8Feature = "typescript-v8-darwin-closed-ordinary-record-preview";
 const darwinV8Flag = "--private-darwin-v8-input";
 export const workerPath = "libexec/v8-overlay";
-const noticeDirectory = "rust/legacy-typescript-preview/tests/native-v8-windows";
+const noticeDirectory = "rust/legacy-typescript-preview/tests/native-v8-musl-arm64/darwin-arm64-notices";
+const noticeNames = ["wrapper-LICENSE", "v8-LICENSE", "icu-LICENSE"] as const;
 const noticeManifest = "libexec/v8-notice-sources.json";
 const inputs = "libexec/v8-inputs/";
 const notices = "libexec/v8-notices/";
 const sha256 = z.string().regex(/^[0-9a-f]{64}$/u);
 const gitHash = z.string().regex(/^[0-9a-f]{40}$/u);
+const noticeFile = z.enum(noticeNames);
+const noticeAudit = z.object({
+  scope: z.literal("partial-worker-source-notices"),
+  target: z.literal(darwinV8Target),
+  rustyV8Release: z.object({version: z.string(), archive: z.string(), sha256}).strict(),
+  externalIcuData: z.object({source: z.string().url(), sha256}).strict(),
+  files: z.array(z.object({ file: noticeFile, component: z.string(), source: z.string().url(), sha256 }).strict()).length(noticeNames.length),
+}).strict();
 const measured = (max: number) => z.object({size: z.number().int().positive().max(max), sha256}).strict();
 const mib = 1024 * 1024;
 const runtime = z.object({
@@ -114,9 +123,13 @@ export function verifyDarwinV8ProductAssets(directory: string, input: DarwinV8In
       equal(input.runtime[`${inputs}${name}.js`].sha256, current.blob(input.sourceHead,
         "rust/legacy-typescript-preview/tests/native-v8-musl-arm64/driver/" + name + ".sha256").toString().trim());
     }
-    equal(input.noticeAuditSha256, digest(current.blob(input.sourceHead, noticeDirectory + "/notice-sources.json")));
-    for (const name of ["wrapper-LICENSE", "v8-LICENSE", "icu-LICENSE"] as const) {
-      equal(input.runtime[`${notices}${name}`].sha256, digest(current.blob(input.sourceHead, noticeDirectory + "/notices/" + name)));
+    const rawAudit = current.blob(input.sourceHead, noticeDirectory + "/notice-sources.json");
+    equal(input.noticeAuditSha256, digest(rawAudit));
+    const audit = noticeAudit.parse(JSON.parse(rawAudit.toString()));
+    deepEqual(audit.files.map(({ file }) => file).sort(), [...noticeNames].sort());
+    for (const {file, sha256} of audit.files) {
+      equal(sha256, digest(current.blob(input.sourceHead, noticeDirectory + "/notices/" + file)), "Darwin notice source pin differs: " + file);
+      equal(input.runtime[`${notices}${file}`].sha256, sha256, "Darwin packaged notice differs: " + file);
     }
   }
 }

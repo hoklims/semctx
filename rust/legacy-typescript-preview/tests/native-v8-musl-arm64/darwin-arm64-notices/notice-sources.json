@@ -1,0 +1,33 @@
+{
+  "scope": "partial-worker-source-notices",
+  "target": "aarch64-apple-darwin",
+  "rustyV8Release": {
+    "version": "158.0.0",
+    "archive": "librusty_v8_release_aarch64-apple-darwin.a.gz",
+    "sha256": "203e881127da14e928f4fff6de5433bfd6c93519828ee9c822786836f63bc358"
+  },
+  "externalIcuData": {
+    "source": "https://chromium.googlesource.com/chromium/deps/icu/+/2a51536dfb3b448bdf3dae70c782ea2879c90904/common/icudtl.dat",
+    "sha256": "e1ed8f674bb8449731b79cae956042da59f9ecbd37c8d3f86586a22b4836e5b2"
+  },
+  "files": [
+    {
+      "file": "wrapper-LICENSE",
+      "component": "worker-wrapper-source",
+      "source": "https://github.com/denoland/rusty_v8/blob/548adfd54db42c670e0f3fd42211c3af109c0a73/LICENSE",
+      "sha256": "1c6356fb751d45f0c53093ebf8a7f5e580e802f51999178e19d60f3ec39e147d"
+    },
+    {
+      "file": "v8-LICENSE",
+      "component": "worker-v8-source",
+      "source": "https://github.com/denoland/v8/blob/297f7771e10071f09a77a53b3d1955957e4ceca5/LICENSE",
+      "sha256": "6ab33af8774a0f396ee3aeeb761e3229057682d6f9fa7f572e390c2cb3a6e509"
+    },
+    {
+      "file": "icu-LICENSE",
+      "component": "worker-external-icu-data",
+      "source": "https://chromium.googlesource.com/chromium/deps/icu/+/2a51536dfb3b448bdf3dae70c782ea2879c90904/LICENSE",
+      "sha256": "e55522d81edc687a341a4411e0776e54ca654e90147f354a90458aaced4116af"
+    }
+  ]
+}
