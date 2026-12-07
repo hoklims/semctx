@@ -180,7 +180,10 @@ fn clean_report(rows: &Value, config: &Value) -> Result<Value, Failure> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::index_record::{DATABASE_PATH, mixed::record_first};
+    use crate::index_record::{
+        DATABASE_PATH,
+        mixed::{Companion, record_first},
+    };
     use semctx_index_write::{capture_index_generation, replace_index_generation};
     use std::{fs, path::Path, process::Command};
 
@@ -245,7 +248,7 @@ mod tests {
         );
         let anchor = FirstIndexWorkspace::from_root(root).unwrap();
         assert!(matches!(
-            record_first(&anchor, true).unwrap(),
+            record_first(&anchor, true, Companion::SQL).unwrap(),
             Outcome::Recorded { .. }
         ));
         let state = root.join(STATE_PATH);
