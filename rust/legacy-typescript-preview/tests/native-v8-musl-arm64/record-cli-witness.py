@@ -33,6 +33,7 @@ parser.add_argument("--claimful-refusal", action="store_true")
 parser.add_argument("--darwin-suspended", action="store_true")
 parser.add_argument("--installed-cli-alias", type=Path)
 parser.add_argument("--embedded-node", type=Path)
+parser.add_argument("--recorded-reader-phase-test", type=Path)
 args = parser.parse_args()
 dependency_free = args.dependency_free
 closed_auto = args.closed_auto
@@ -45,6 +46,7 @@ flat_dependency = args.flat_dependency
 assert not args.flat_ordinary or flat_dependency
 assert not args.flat_test_inherited or args.flat_test_coverage
 assert not args.flat_test_ts_extras or (args.flat_test_coverage and not args.flat_test_inherited)
+assert not args.recorded_reader_phase_test or (args.flat_test_ts_extras and args.darwin_suspended)
 linux_flat = args.linux_x64_flat_verdict is not None
 assert not linux_flat or (flat_dependency and not args.flat_ordinary and not args.darwin_suspended
                           and sys.platform == 'linux' and platform.machine() == 'x86_64')
@@ -354,6 +356,22 @@ if recorded_read:
             repository_unchanged()
             results.append(observed.stdout)
         assert results[0] == results[1], f'recorded {command} differs from Bun'
+if args.recorded_reader_phase_test:
+    test_binary = args.recorded_reader_phase_test.resolve(strict=True)
+    assert test_binary.parent == bundle
+    test_result = subprocess.run(
+        [test_binary, '--ignored', '--exact',
+         'index_typescript_status::flat_test::actual_flat_read_refuses_semantic_input_created_after_db_readback'],
+        cwd=fixture, env={**reader_env, 'SEMCTX_READ_PROOF_ROOT': str(fixture)},
+        capture_output=True, timeout=90,
+    )
+    (evidence / 'recorded-readback-late-semantic.stdout').write_bytes(test_result.stdout)
+    (evidence / 'recorded-readback-late-semantic.stderr').write_bytes(test_result.stderr)
+    assert test_result.returncode == 0 and b'1 passed; 0 failed' in test_result.stdout, test_result
+    assert database.read_bytes() == database_bytes and v3.read_bytes() == actual_v3
+    assert all(path.stat().st_ino == inode for path, inode in retained.items())
+    assert sorted(path.name for path in workspace.iterdir()) == ['config.json', 'semctx.db', 'verification-state.json']
+    repository_unchanged()
 database.unlink()
 v3.unlink()
 require_pristine()
@@ -499,6 +517,8 @@ if not closed_profile and not installed_zod and not flat_dependency:
        } if flat_dependency else {'ordinaryRecordMatchesBun': True}),
     'featureOffWitnessExercised': bool(feature_off),
     **({'fullRecordedStatusMatchesBun': True, 'fullRecordedIndexHealthMatchesBun': True} if recorded_read else {}),
+    **({'lateSemanticInputRefusedAfterIndexReadback': True}
+       if args.recorded_reader_phase_test else {}),
     **({'inheritedTypeScriptPackageConfigurationRecordMatchesBun': True} if args.flat_test_inherited else {}),
     **({'fullTsExtrasRecordMatchesBun': True, 'ordinaryTsExtrasScopeRefusalPreserved': True,
         'presentDistributionNamespaceRefusedBeforeWrite': True} if args.flat_test_ts_extras else {}),

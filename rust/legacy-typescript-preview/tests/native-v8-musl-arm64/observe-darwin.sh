@@ -358,6 +358,27 @@ if [[ "$machine" == arm64 && "${SEMCTX_DARWIN_TS_FLAT_DEPENDENCY_WITNESS:-0}" ==
           "${test_flags[@]}"
         shasum -a 256 -c "$test_evidence/package.sha256"
       done
+      phase_test_log="$evidence/flat-test-reader-build.jsonl"
+      SEMCTX_LEGACY_TS_BUILD_INPUT="$frozen" \
+        SEMCTX_PRIVATE_V8_WORKER_SHA256="$binary_sha" \
+        SEMCTX_PRIVATE_V8_WORKER_LENGTH="$worker_size" \
+        SEMCTX_PRIVATE_V8_WORKER_CDHASH="$signed_cdhash" \
+        cargo test --offline --locked --target "$target" --manifest-path "$checkout/rust/app/Cargo.toml" \
+          --target-dir "$target_dir" --features "$cli_feature" --bin semctx --no-run --message-format json > "$phase_test_log"
+      phase_test_executable=$(python3 -B - "$phase_test_log" <<'PYTHON'
+import json
+import sys
+
+with open(sys.argv[1]) as log:
+    artifacts = [message["executable"] for message in map(json.loads, log)
+                 if message["reason"] == "compiler-artifact" and message["target"]["name"] == "semctx"
+                 and message["profile"]["test"] and message["executable"]]
+assert len(artifacts) == 1
+print(artifacts[0])
+PYTHON
+      )
+      phase_test="$bundle/semctx-reader-phase-test"
+      cp -- "$phase_test_executable" "$phase_test"
       full_reference="$evidence/flat-ts-extras-stock"
       full_evidence="$evidence/flat-ts-extras-record-cli"
       mkdir -- "$full_reference" "$full_evidence"
@@ -374,7 +395,7 @@ if [[ "$machine" == arm64 && "${SEMCTX_DARWIN_TS_FLAT_DEPENDENCY_WITNESS:-0}" ==
       mv -- "$flat_fixture/.semctx/verification-state.json" "$full_reference/stock-v3.json"
       shasum -a 256 "$bundle/semctx" "$staged_worker" "$bundle/libexec/v8-inputs/"* > "$full_evidence/package.sha256"
       python3 -B "$source_dir/record-cli-witness.py" "$bundle" "$flat_fixture" "$full_reference" "$full_evidence" \
-        --flat-dependency --flat-test-coverage --flat-test-ts-extras --darwin-suspended
+        --flat-dependency --flat-test-coverage --flat-test-ts-extras --darwin-suspended --recorded-reader-phase-test "$phase_test"
       shasum -a 256 -c "$full_evidence/package.sha256"
     )
   fi

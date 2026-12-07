@@ -108,3 +108,53 @@ fn assess_with_readback_hook(
         },
     ))
 }
+
+#[test]
+#[ignore = "requires a signed Darwin flat TypeScript package and recorded fixture"]
+fn actual_flat_read_refuses_semantic_input_created_after_db_readback() {
+    struct CreatedWorking(std::path::PathBuf);
+    impl Drop for CreatedWorking {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(self.0.join("active-change.sem"));
+            let _ = std::fs::remove_dir(&self.0);
+        }
+    }
+
+    let root = std::path::PathBuf::from(std::env::var_os("SEMCTX_READ_PROOF_ROOT").unwrap());
+    let workspace = root.join(".semctx");
+    let working = workspace.join("working");
+    assert!(!working.exists());
+    let before = ["config.json", "semctx.db", "verification-state.json"]
+        .map(|name| std::fs::read(workspace.join(name)).unwrap());
+    let mut created = None;
+    let result = assess_with_readback_hook(&root, || {
+        std::fs::create_dir(&working)?;
+        created = Some(CreatedWorking(working.clone()));
+        std::fs::write(
+            working.join("active-change.sem"),
+            "change change.fixture\n  statement: Local observation\n",
+        )
+    });
+    let Err(error) = result else {
+        panic!("late semantic change produced a report")
+    };
+    assert!(
+        created.is_some(),
+        "did not reach the late readback hook: {error}"
+    );
+    assert_eq!(
+        error.to_string(),
+        "TypeScript semantic inputs changed after index readback"
+    );
+    assert_eq!(
+        before,
+        ["config.json", "semctx.db", "verification-state.json"]
+            .map(|name| std::fs::read(workspace.join(name)).unwrap())
+    );
+    assert_eq!(
+        std::fs::read(working.join("active-change.sem")).unwrap(),
+        b"change change.fixture\n  statement: Local observation\n"
+    );
+    drop(created);
+    assert!(!working.exists());
+}
