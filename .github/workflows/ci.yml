@@ -2744,6 +2744,7 @@ jobs:
     env:
       PRODUCT_V8_X64: ${{ contains(github.event.pull_request.labels.*.name, 'native-product-v8-gnu-x64') && '1' || '0' }}
       PRODUCT_V8_X64_TEST: ${{ contains(github.event.pull_request.labels.*.name, 'native-product-v8-gnu-x64') && contains(github.event.pull_request.labels.*.name, 'native-product-v8-gnu-x64-test-workspace') && '1' || '0' }}
+      PRODUCT_V8_X64_ORDINARY: ${{ contains(github.event.pull_request.labels.*.name, 'native-product-v8-gnu-x64') && contains(github.event.pull_request.labels.*.name, 'native-product-v8-gnu-x64-test-workspace') && contains(github.event.pull_request.labels.*.name, 'native-v8-gnu-x64-flat-test-ordinary') && '1' || '0' }}
       PRODUCT_OMP_X64_V8: ${{ contains(github.event.pull_request.labels.*.name, 'native-product-v8-gnu-x64') && contains(github.event.pull_request.labels.*.name, 'native-product-v8-gnu-x64-test-workspace') && contains(github.event.pull_request.labels.*.name, 'native-product-omp-gnu-x64-v8-witness') && '1' || '0' }}
       EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
       GNU217_PLATFORM: linux/amd64
@@ -2790,6 +2791,7 @@ jobs:
             export SEMCTX_MUSL_TS_X64_DIAGNOSTIC=1 SEMCTX_MUSL_TS_OVERLAY=1
             export SEMCTX_MUSL_TS_X64_MEMFD_WITNESS=1 SEMCTX_MUSL_TS_X64_FLAT_RECORD=1
             SEMCTX_GNU217_X64_V8_PREBUILD="$proof/x64-v8" SEMCTX_GNU217_X64_V8_TEST_WORKSPACE="$PRODUCT_V8_X64_TEST" \
+              SEMCTX_GNU217_X64_V8_TEST_ORDINARY="$PRODUCT_V8_X64_ORDINARY" \
               SEMCTX_MUSL_TS_X64_TEST_COVERAGE="$PRODUCT_V8_X64_TEST" \
               bash rust/legacy-typescript-preview/tests/native-v8-musl-arm64/observe.sh "$proof/x64-observation"
             v8_mount=(-v "$proof/x64-observation:$proof/x64-observation" -e "V8_FIXTURE_PARENT=$proof/x64-observation/work")
@@ -2848,7 +2850,7 @@ jobs:
           fi
           sha256sum ./*.tgz package-lock.json > /proof/summary/npm.sha256
           PRODUCT_PACK
-          docker run "${common[@]}" "$GNU217_IMAGE" bash -se <<'PRODUCT_REPLAY'
+          docker run "${common[@]}" -e PRODUCT_V8_X64_ORDINARY "$GNU217_IMAGE" bash -se <<'PRODUCT_REPLAY'
           set -euo pipefail
           test "$(ls /sys/class/net)" = lo
           test "$(uname -m):$(getconf GNU_LIBC_VERSION)" = 'x86_64:glibc 2.17'
@@ -2888,10 +2890,25 @@ jobs:
             if [[ "$PRODUCT_V8_X64_TEST" = 1 ]]; then
               mkdir "$scratch/reference-bin" /proof/ts-extras-replay
               ln -s /run/bun "$scratch/reference-bin/bun"
+              record_mode=$(/run/bun -e '
+                import assert from "node:assert/strict";
+                import { gnu217X64V8ProductReceiptSchema as schema } from "./scripts/native-product-preview.ts";
+                const manifest = await Bun.file(process.argv[1]).json();
+                const producer = await Bun.file("/proof/handoff/producer.json").json();
+                const product = schema.parse(manifest.semctxGnu217X64V8ProductPreview);
+                assert.deepEqual(product, producer.product);
+                console.log(product.v8.tsExtrasRecordMode ?? "explicit");
+              ' "$bundle/package.json")
+              record_args=()
+              case "$PRODUCT_V8_X64_ORDINARY:$record_mode" in
+                0:explicit) ;;
+                1:ordinary) record_args+=(--flat-test-ordinary) ;;
+                *) exit 1 ;;
+              esac
               PATH="$scratch/reference-bin:$PATH" "$python" -B "$witness" "$bundle" "$V8_FIXTURE_PARENT/ts-extras" \
                 /proof/x64-v8/reference/ts-extras /proof/ts-extras-replay --flat-dependency --flat-test-coverage \
                 --flat-test-ts-extras --linux-x64-flat-verdict direct-types --recorded-linux-flat-reader --installed-cli-alias "$installed/semctx" \
-                --installed-mcp-alias "$installed/semctx-mcp"
+                --installed-mcp-alias "$installed/semctx-mcp" "${record_args[@]}"
               cp /proof/ts-extras-replay/receipt.json /proof/summary/v8-ts-extras.json
               cp /proof/ts-extras-replay/recorded-mcp-{status,cleanup}.jsonl /proof/summary/
             fi

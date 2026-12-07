@@ -165,11 +165,13 @@ export const gnuX64V8Readme = [
 
 const gnuX64FlatRecordFeature = "typescript-v8-linux-x64-flat-record-preview";
 const gnuX64FlatTestReadFeature = "typescript-v8-linux-x64-flat-test-read-preview";
+const gnuX64FlatTestOrdinaryFeature = "typescript-v8-linux-x64-flat-test-ordinary-record-preview";
 export const gnuX64V8InputSchema = z.object({
   schemaVersion: z.literal(1),
   profile: z.literal("gnu-x64-flat-v8-prebuild"),
   ...gnuV8Source,
   workerTarget: z.literal("x86_64-unknown-linux-musl"),
+  tsExtrasRecordMode: z.literal("ordinary").optional(),
   fixtures: z.object({
     hello: z.object(gnuV8Fixture).strict(),
     sort: z.object(gnuV8Fixture).strict(),
@@ -182,9 +184,12 @@ export const gnuX64V8InputSchema = z.object({
   }).strict(),
 }).strict().refine(value =>
   Boolean(value.fixtures["ts-extras"]) === Boolean(value.runtime["libexec/v8-inputs/flat-test-coverage.js"]),
-  "GNU x64 V8 test fixture and proof member must be provided together");
+  "GNU x64 V8 test fixture and proof member must be provided together").refine(value =>
+  value.tsExtrasRecordMode === undefined || value.fixtures["ts-extras"] !== undefined,
+  "GNU x64 ordinary V8 record requires the measured ts-extras fixture and proof");
 
 export function gnuX64V8Feature(input: z.infer<typeof gnuX64V8InputSchema>) {
+  if (input.tsExtrasRecordMode === "ordinary") return gnuX64FlatTestReadFeature + "," + gnuX64FlatTestOrdinaryFeature;
   return input.fixtures["ts-extras"] ? gnuX64FlatTestReadFeature : gnuX64FlatRecordFeature;
 }
 

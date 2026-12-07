@@ -34,6 +34,8 @@ if [[ -n "$installed_zod_archive" ]]; then
 fi
 product_prebuild="${SEMCTX_GNU217_X64_V8_PREBUILD:-}"
 product_test="${SEMCTX_GNU217_X64_V8_TEST_WORKSPACE:-0}"
+product_ordinary="${SEMCTX_GNU217_X64_V8_TEST_ORDINARY:-0}"
+[[ "$product_ordinary" == 0 || ( "$product_ordinary" == 1 && "$product_test" == 1 ) ]]
 x64_flat_record="${SEMCTX_MUSL_TS_X64_FLAT_RECORD:-0}"
 if [[ "$x64_flat_record" == 1 ]]; then
   [[ "$platform" == linux/amd64 && "${SEMCTX_MUSL_TS_X64_MEMFD_WITNESS:-0}" == 1 ]]
@@ -347,6 +349,9 @@ if [[ "$platform" == linux/amd64 ]]; then
           python3 -B "$source_dir/dependency-free-overlay.py" "$checkout" "$frozen" "$binary" "$host_target_dir" \
             "$fixture" "$flat_record_evidence/ts-extras-stock" unused "$binary_sha" ts-extras-installed-stock
           product_coordinates+=("$fixture")
+          if [[ "$product_ordinary" == 1 ]]; then
+            product_coordinates+=(--ordinary-ts-extras)
+          fi
         fi
         python3 -I "$checkout/scripts/prepare-gnu217-x64-v8-input.py" "${product_coordinates[@]}" \
           > "$flat_record_evidence/product-input.sha256"

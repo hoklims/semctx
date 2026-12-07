@@ -1321,10 +1321,7 @@ mod v8_shadow {
         }
 
         pub fn has_paired_test_project(&self) -> bool {
-            let paths = self.0.retained_source_digests();
-            paths.contains_key("tsconfig.json")
-                && paths.contains_key("test/tsconfig.json")
-                && paths.keys().any(|path| flat_test_source(path))
+            has_paired_test_project(&self.0)
         }
 
         pub fn require_source(&self, path: &str, hash: [u8; 32]) -> Result<(), Box<dyn Error>> {
@@ -1387,6 +1384,69 @@ mod v8_shadow {
         )
     }
 
+    #[cfg(any(
+        all(
+            feature = "linux-x64-flat-v8-test-record-preview",
+            target_os = "linux",
+            target_arch = "x86_64"
+        ),
+        all(
+            feature = "macos-closed-v8-worker",
+            target_os = "macos",
+            target_arch = "aarch64"
+        )
+    ))]
+    fn has_paired_test_project(retained: &v8_overlay::CapturedOverlay) -> bool {
+        let paths = retained.retained_source_digests();
+        paths.contains_key("tsconfig.json")
+            && paths.contains_key("test/tsconfig.json")
+            && paths.keys().any(|path| flat_test_source(path))
+    }
+
+    #[cfg(all(
+        feature = "linux-x64-flat-v8-test-record-preview",
+        target_os = "linux",
+        target_arch = "x86_64"
+    ))]
+    pub struct FlatLinuxX64TestCandidate(v8_overlay::CapturedOverlay);
+
+    #[cfg(all(
+        feature = "linux-x64-flat-v8-test-record-preview",
+        target_os = "linux",
+        target_arch = "x86_64"
+    ))]
+    impl FlatLinuxX64TestCandidate {
+        pub fn capture(root: &Path, at: &str) -> Result<Self, Box<dyn Error>> {
+            let sdk = include_bytes!(concat!(env!("OUT_DIR"), "/sdk.json"));
+            Ok(Self(v8_overlay::capture_flat_test_workspace(
+                root, at, sdk,
+            )?))
+        }
+
+        pub fn has_paired_test_project(&self) -> bool {
+            has_paired_test_project(&self.0)
+        }
+
+        pub fn prove(
+            self,
+            at: &str,
+            worker: &Path,
+            worker_length: u64,
+            worker_pin: &str,
+            frozen: &Path,
+        ) -> Result<ProvedFlatWorkspace, Box<dyn Error>> {
+            prove_captured_flat_linux_x64(
+                self.0,
+                at,
+                worker,
+                worker_length,
+                worker_pin,
+                frozen,
+                FlatClaimScope::ExportFreeTests,
+            )
+        }
+    }
+
     #[cfg(all(
         feature = "linux-x64-flat-v8-test-record-preview",
         target_os = "linux",
@@ -1400,14 +1460,12 @@ mod v8_shadow {
         worker_pin: &str,
         frozen: &Path,
     ) -> Result<ProvedFlatWorkspace, Box<dyn Error>> {
-        prove_flat_linux_x64_with_scope(
-            root,
+        FlatLinuxX64TestCandidate::capture(root, at)?.prove(
             at,
             worker,
             worker_length,
             worker_pin,
             frozen,
-            FlatClaimScope::ExportFreeTests,
         )
     }
 
@@ -1456,17 +1514,32 @@ mod v8_shadow {
         scope: FlatClaimScope,
     ) -> Result<ProvedFlatWorkspace, Box<dyn Error>> {
         let sdk = include_bytes!(concat!(env!("OUT_DIR"), "/sdk.json"));
-        let retained = match scope {
-            FlatClaimScope::Ordinary => v8_overlay::capture_flat_workspace(root, at, sdk)?,
-            #[cfg(all(
-                feature = "linux-x64-flat-v8-test-record-preview",
-                target_os = "linux",
-                target_arch = "x86_64"
-            ))]
-            FlatClaimScope::ExportFreeTests => {
-                v8_overlay::capture_flat_test_workspace(root, at, sdk)?
-            }
-        };
+        let retained = v8_overlay::capture_flat_workspace(root, at, sdk)?;
+        prove_captured_flat_linux_x64(
+            retained,
+            at,
+            worker,
+            worker_length,
+            worker_pin,
+            frozen,
+            scope,
+        )
+    }
+
+    #[cfg(all(
+        feature = "linux-x64-flat-v8-record-preview",
+        target_os = "linux",
+        target_arch = "x86_64"
+    ))]
+    fn prove_captured_flat_linux_x64(
+        retained: v8_overlay::CapturedOverlay,
+        at: &str,
+        worker: &Path,
+        worker_length: u64,
+        worker_pin: &str,
+        frozen: &Path,
+        scope: FlatClaimScope,
+    ) -> Result<ProvedFlatWorkspace, Box<dyn Error>> {
         let member = crate::v8_worker::VerifiedMember {
             path: worker,
             length: worker_length,
@@ -2575,7 +2648,7 @@ pub use v8_shadow::prove_flat_workspace_linux_x64;
     target_arch = "x86_64"
 ))]
 #[doc(hidden)]
-pub use v8_shadow::prove_flat_test_workspace_linux_x64;
+pub use v8_shadow::{FlatLinuxX64TestCandidate, prove_flat_test_workspace_linux_x64};
 
 #[cfg(all(
     feature = "linux-arm64-flat-v8-test-witness",

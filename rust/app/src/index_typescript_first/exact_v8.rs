@@ -115,14 +115,22 @@ pub(super) fn run_closed_direct_types(args: &ParsedArgs<'_>) -> i32 {
     })
 }
 
-#[cfg(all(
-    target_os = "macos",
-    any(
-        feature = "typescript-v8-darwin-closed-ordinary-record-preview",
-        all(
-            target_arch = "aarch64",
-            feature = "typescript-v8-darwin-flat-record-preview"
+#[cfg(any(
+    all(
+        target_os = "macos",
+        any(
+            feature = "typescript-v8-darwin-closed-ordinary-record-preview",
+            all(
+                target_arch = "aarch64",
+                feature = "typescript-v8-darwin-flat-record-preview"
+            )
         )
+    ),
+    all(
+        feature = "typescript-v8-linux-x64-flat-test-ordinary-record-preview",
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_env = "gnu"
     )
 ))]
 pub(super) fn ordinary_record(args: &ParsedArgs<'_>) -> bool {
@@ -581,6 +589,12 @@ fn first_flat_record(
         target_os = "linux",
         target_arch = "aarch64",
         target_env = "gnu"
+    ),
+    all(
+        feature = "typescript-v8-linux-x64-flat-test-ordinary-record-preview",
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_env = "gnu"
     )
 ))]
 fn finish_flat_record(
@@ -779,6 +793,53 @@ impl RecordedFlatDatabase {
 }
 
 #[cfg(all(
+    feature = "typescript-v8-linux-x64-flat-test-ordinary-record-preview",
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_env = "gnu"
+))]
+pub(super) fn run_flat_test_linux_x64_ordinary(
+    anchor: &FirstIndexWorkspace,
+    json_output: bool,
+) -> Option<i32> {
+    use semctx_legacy_ts_observe::observation::FlatLinuxX64TestCandidate;
+
+    if let Err(error) = anchor.current_workspace() {
+        return Some(refuse(&error.to_string()));
+    }
+    let root = anchor.root_path();
+    layout(root, None, false, false).ok()?;
+    let before = capture_clean_git(root).ok()?;
+    let head = observe_clean_status(&before.1).ok()?;
+    let at = time::OffsetDateTime::now_utc().format(TIMESTAMP).ok()?;
+    let candidate = FlatLinuxX64TestCandidate::capture(root, &at);
+    if let Err(error) = anchor.current_workspace() {
+        return Some(refuse(&error.to_string()));
+    }
+    let candidate = candidate.ok()?;
+    if !candidate.has_paired_test_project() {
+        return None;
+    }
+    let result = (|| {
+        let (worker, frozen) = installed_paths()?;
+        let _package_directories = open_nofollow_directory_chain(&frozen)?;
+        let (length, pin) = installed_worker_pins()?;
+        let retained = candidate.prove(&at, &worker, length, pin, &frozen)?;
+        validate_flat_test_documents(retained.observation(), root)?;
+        finish_flat_record(anchor, &before, head, &at, retained, None, || Ok(()))
+    })();
+    Some(match result {
+        Ok(mut outcome) => {
+            if let Outcome::Recorded { json, .. } = &mut outcome {
+                *json = json_output;
+            }
+            outcome.write()
+        }
+        Err(error) => refuse(&error.to_string()),
+    })
+}
+
+#[cfg(all(
     feature = "typescript-v8-linux-x64-flat-record-preview",
     target_os = "linux",
     target_arch = "x86_64"
@@ -829,11 +890,7 @@ fn prove_flat_linux_x64(
 ) -> Result<semctx_legacy_ts_observe::observation::ProvedFlatWorkspace, Box<dyn Error>> {
     let (worker, frozen) = installed_paths()?;
     let _package_directories = open_nofollow_directory_chain(&frozen)?;
-    let worker_pin =
-        option_env!("SEMCTX_PRIVATE_V8_WORKER_SHA256").ok_or("missing package V8 worker pin")?;
-    let length = option_env!("SEMCTX_PRIVATE_V8_WORKER_LENGTH")
-        .ok_or("missing package V8 worker length")?
-        .parse()?;
+    let (length, worker_pin) = installed_worker_pins()?;
     let prove = match scope {
         FlatRecordClaims::Ordinary => {
             semctx_legacy_ts_observe::observation::prove_flat_workspace_linux_x64
@@ -1259,7 +1316,10 @@ struct InstalledAssets {
     ledger: Option<String>,
 }
 
-#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
 fn installed_worker_pins() -> Result<(u64, &'static str), Box<dyn Error>> {
     let pin =
         option_env!("SEMCTX_PRIVATE_V8_WORKER_SHA256").ok_or("missing package V8 worker pin")?;

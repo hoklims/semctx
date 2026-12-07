@@ -44,8 +44,7 @@ launcher.add_argument("--omp-cache-cli", type=Path)
 parser.add_argument("--recorded-reader-phase-test", type=Path)
 parser.add_argument("--recorded-linux-flat-reader", action="store_true")
 args = parser.parse_args()
-assert not args.flat_test_ordinary or (args.flat_test_ts_extras and args.darwin_suspended)
-assert not args.flat_test_repeat or args.flat_test_ordinary
+assert not args.flat_test_repeat or (args.flat_test_ordinary and args.darwin_suspended)
 dependency_free = args.dependency_free
 closed_auto = args.closed_auto
 assert not args.quickjs_precedence or closed_auto == "direct-types"
@@ -59,6 +58,13 @@ assert not args.flat_test_inherited or args.flat_test_coverage
 assert not args.flat_test_ts_extras or (args.flat_test_coverage and not args.flat_test_inherited)
 assert not args.recorded_reader_phase_test or (args.flat_test_ts_extras and args.darwin_suspended)
 linux_flat = args.linux_x64_flat_verdict is not None
+linux_flat_ordinary = (
+    linux_flat and args.flat_test_ordinary and args.linux_x64_flat_verdict == 'direct-types'
+    and (args.installed_cli_alias or args.omp_cache_cli) and args.recorded_linux_flat_reader
+)
+assert not args.flat_test_ordinary or (
+    args.flat_test_ts_extras and (args.darwin_suspended or linux_flat_ordinary)
+)
 linux_arm_flat_test = args.linux_arm64_flat_test_receipt is not None
 assert not linux_arm_flat_test or (
     not linux_flat and flat_dependency and args.flat_test_coverage and args.flat_test_ts_extras
@@ -484,7 +490,7 @@ if recorded_read:
             repository_unchanged()
             results.append(observed.stdout)
         assert results[0] == results[1], f'recorded {command} differs from Bun'
-    if args.flat_test_ordinary or args.installed_mcp_alias:
+    if (args.darwin_suspended and args.flat_test_ordinary) or args.installed_mcp_alias:
         checkout = stock_entry.parents[3]
         alias = args.installed_mcp_alias
         if alias is None:
@@ -701,7 +707,7 @@ if args.flat_test_repeat:
 database.unlink()
 v3.unlink()
 require_pristine()
-if (linux_flat or linux_arm_flat_test) and (args.installed_cli_alias or args.omp_cache_cli):
+if (linux_flat or linux_arm_flat_test) and (args.installed_cli_alias or args.omp_cache_cli) and not linux_flat_ordinary:
     expected_fixture = {
         "claimless": "e791ea71aa83e92ab77ee8aac03a2bf61adfc69b",
         "direct-types": "03eb2100fc59b8f6e57c7e8f205a19a0634a3708",
@@ -819,6 +825,17 @@ if not closed_profile and not installed_zod and not flat_dependency:
     assert sorted(path.name for path in workspace.iterdir()) == ['config.json', 'semctx.db', 'verification-state.json']
     repository_unchanged()
     assert comparison(json.loads(ordinary.stdout), sqlite_observation(database), v3.read_bytes()) == stock_observation
+linux_flat_explicit_also = linux_flat_ordinary and args.installed_mcp_alias
+if linux_flat_explicit_also:
+    require_pristine()
+    explicit = invoke('explicit-ts-extras-record', expected_exit, force_explicit=True)
+    assert explicit.stderr == native.stderr
+    assert sorted(path.name for path in workspace.iterdir()) == ['config.json', 'semctx.db', 'verification-state.json']
+    repository_unchanged()
+    assert comparison(json.loads(explicit.stdout), sqlite_observation(database), v3.read_bytes()) == stock_observation
+    database.unlink()
+    v3.unlink()
+    require_pristine()
 if args.flat_test_ordinary:
     text_observations = []
     for implementation, executable in [('stock', [bun, '--no-install', stock_entry]), ('native', candidate)]:
@@ -916,7 +933,10 @@ if linux_arm_flat_test:
     **({'fullTsExtrasRecordMatchesBun': True, ('ordinaryTsExtrasRecordMatchesBun' if args.flat_test_ordinary else 'ordinaryTsExtrasScopeRefusalPreserved'): True,
         'presentDistributionNamespaceRefusedBeforeWrite': True} if args.flat_test_ts_extras else {}),
     **({'linuxX64FlatClaimVerdict': args.linux_x64_flat_verdict} if linux_flat else {}),
-    **({'ordinaryScopeRefusalWithAndWithoutV8Worker': True} if (linux_flat or linux_arm_flat_test) and args.installed_cli_alias else {}),
+    **({'ordinaryScopeRefusalWithAndWithoutV8Worker': True}
+       if (linux_flat or linux_arm_flat_test) and args.installed_cli_alias and not linux_flat_ordinary else {}),
+    **({'linuxX64OrdinarySelectedAssetsRequiredBeforeWrite': True} if linux_flat_ordinary else {}),
+    **({'linuxX64ExplicitTsExtrasRecordMatchesBun': True} if linux_flat_explicit_also else {}),
     **({'darwinSuspendedPackageExercised': True} if args.darwin_suspended and not args.quickjs_precedence else {}),
     **({'installedNpmAliasExercised': True} if args.installed_cli_alias else {}),
     **({'embeddedNpmAliasExercised': True} if args.embedded_node else {}),

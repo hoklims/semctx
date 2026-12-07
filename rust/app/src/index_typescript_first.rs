@@ -490,26 +490,43 @@ fn v8_ordinary_candidate(
     args: &semctx_cli_args::ParsedArgs<'_>,
     retained_anchor: Option<&FirstIndexWorkspace>,
 ) -> Option<i32> {
-    #[cfg(all(
-        target_os = "macos",
-        any(
-            all(
-                any(target_arch = "aarch64", target_arch = "x86_64"),
-                feature = "typescript-v8-darwin-closed-ordinary-record-preview"
-            ),
-            all(
-                target_arch = "aarch64",
-                feature = "typescript-v8-darwin-flat-record-preview"
+    #[cfg(any(
+        all(
+            target_os = "macos",
+            any(
+                all(
+                    any(target_arch = "aarch64", target_arch = "x86_64"),
+                    feature = "typescript-v8-darwin-closed-ordinary-record-preview"
+                ),
+                all(
+                    target_arch = "aarch64",
+                    feature = "typescript-v8-darwin-flat-record-preview"
+                )
             )
+        ),
+        all(
+            feature = "typescript-v8-linux-x64-flat-test-ordinary-record-preview",
+            target_os = "linux",
+            target_arch = "x86_64",
+            target_env = "gnu"
         )
     ))]
     {
         let json = args.flag_bool("json");
         if !exact_v8::ordinary_record(args)
             || (!json
-                && !cfg!(all(
-                    target_arch = "aarch64",
-                    feature = "typescript-v8-darwin-flat-test-ordinary-record-preview"
+                && !cfg!(any(
+                    all(
+                        target_os = "macos",
+                        target_arch = "aarch64",
+                        feature = "typescript-v8-darwin-flat-test-ordinary-record-preview"
+                    ),
+                    all(
+                        feature = "typescript-v8-linux-x64-flat-test-ordinary-record-preview",
+                        target_os = "linux",
+                        target_arch = "x86_64",
+                        target_env = "gnu"
+                    )
                 )))
         {
             return None;
@@ -526,11 +543,22 @@ fn v8_ordinary_candidate(
                 .ok()?;
             &owned_anchor
         };
-        #[cfg(feature = "typescript-v8-darwin-closed-ordinary-record-preview")]
+        #[cfg(all(
+            feature = "typescript-v8-linux-x64-flat-test-ordinary-record-preview",
+            target_os = "linux",
+            target_arch = "x86_64",
+            target_env = "gnu"
+        ))]
+        return exact_v8::run_flat_test_linux_x64_ordinary(anchor, json);
+        #[cfg(all(
+            target_os = "macos",
+            feature = "typescript-v8-darwin-closed-ordinary-record-preview"
+        ))]
         if json && let Some(result) = exact_v8::run_closed_ordinary(anchor) {
             return Some(result);
         }
         #[cfg(all(
+            target_os = "macos",
             target_arch = "aarch64",
             feature = "typescript-v8-darwin-flat-test-ordinary-record-preview"
         ))]
@@ -538,27 +566,39 @@ fn v8_ordinary_candidate(
             return Some(result);
         }
         #[cfg(all(
+            target_os = "macos",
             target_arch = "aarch64",
             feature = "typescript-v8-darwin-flat-record-preview"
         ))]
         return json.then(|| exact_v8::run_flat_ordinary(anchor)).flatten();
-        #[cfg(not(all(
-            target_arch = "aarch64",
-            feature = "typescript-v8-darwin-flat-record-preview"
-        )))]
-        return None;
-    }
-    #[cfg(not(all(
-        target_os = "macos",
-        any(
-            all(
-                any(target_arch = "aarch64", target_arch = "x86_64"),
-                feature = "typescript-v8-darwin-closed-ordinary-record-preview"
-            ),
-            all(
+        #[cfg(all(
+            target_os = "macos",
+            not(all(
                 target_arch = "aarch64",
                 feature = "typescript-v8-darwin-flat-record-preview"
+            ))
+        ))]
+        return None;
+    }
+    #[cfg(not(any(
+        all(
+            target_os = "macos",
+            any(
+                all(
+                    any(target_arch = "aarch64", target_arch = "x86_64"),
+                    feature = "typescript-v8-darwin-closed-ordinary-record-preview"
+                ),
+                all(
+                    target_arch = "aarch64",
+                    feature = "typescript-v8-darwin-flat-record-preview"
+                )
             )
+        ),
+        all(
+            feature = "typescript-v8-linux-x64-flat-test-ordinary-record-preview",
+            target_os = "linux",
+            target_arch = "x86_64",
+            target_env = "gnu"
         )
     )))]
     {

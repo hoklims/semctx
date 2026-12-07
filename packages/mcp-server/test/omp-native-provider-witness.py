@@ -384,24 +384,32 @@ def observe(label, host, reference_bin, native, native_hash, cli_hash, archive, 
                 assert recovered.returncode == 0 and not recovered.stderr and touched == [".semctx/verification-state.json"]
                 lifecycle["guard"] = {"refusals":["missing","stale","scope"],"recoveryExit":recovered.returncode,"changed":touched}
                 if selected_relative:
-                    runtime, fixture, reference, witness, inventory, inventory_sha = selected_v8
+                    runtime, fixture, reference, witness, inventory, inventory_sha, ordinary_checkout = selected_v8
                     cli_bundle = (cache / selected_relative).parent
                     verify_selected_runtime(cli_bundle, runtime)
                     record = lane / "selected-v8-record"
                     record.mkdir()
                     gnu = TARGET == "linux-x64"
                     flags = ["--closed-auto", "claimless", "--darwin-suspended"]
+                    command = ["-"]
+                    oracle_env = env
                     if gnu:
                         cli_path = cache / selected_relative
                         assert digest(cli_path) == cli_hash == native_hash
                         flags = ["--flat-dependency", "--flat-test-coverage", "--flat-test-ts-extras",
                                  "--linux-x64-flat-verdict", "direct-types", "--omp-cache-cli", str(cli_path)]
+                        if ordinary_checkout:
+                            flags += ["--flat-test-ordinary", "--recorded-linux-flat-reader"]
+                            path = ordinary_checkout / "rust/legacy-typescript-preview/tests/native-v8-musl-arm64/record-cli-witness.py"
+                            command = ["-c", 'import sys; path = sys.argv.pop(1); globals()["__file__"] = str(path); '
+                                        'exec(compile(sys.stdin.buffer.read(), path, "exec"))', str(path)]
+                            oracle_env = {**env, "PATH": f"{reference_bin}:{env['PATH']}"}
                         fixture_before = fixture_bytes(fixture)
                     verify_stock_reference(inventory, inventory_sha, fixture, reference, include_bun_version=gnu)
                     try:
-                        subprocess.run([*sandbox, sys.executable, "-I", "-B", "-", str(cli_bundle), str(fixture),
+                        subprocess.run([*sandbox, sys.executable, "-I", "-B", *command, str(cli_bundle), str(fixture),
                                         str(reference), str(record), *flags],
-                                       input=witness, env=env, cwd=project, check=True, timeout=180 if gnu else 120)
+                                       input=witness, env=oracle_env, cwd=project, check=True, timeout=300 if ordinary_checkout else 180 if gnu else 120)
                     finally:
                         verify_stock_reference(inventory, inventory_sha, fixture, reference, include_bun_version=gnu)
                         if gnu:
@@ -411,7 +419,13 @@ def observe(label, host, reference_bin, native, native_hash, cli_hash, archive, 
                     if gnu:
                         assert observation["ompCachedCliExercised"] and observation["fullTsExtrasRecordMatchesBun"]
                         assert observation["fixtureRestored"] and observation["linuxX64FlatClaimVerdict"] == "direct-types"
-                        lifecycle["selectedV8CliRecord"] = {**observation, "cachedCliSha256": cli_hash}
+                        if ordinary_checkout:
+                            assert observation["ordinaryTsExtrasRecordMatchesBun"] and observation["ordinaryTsExtrasTextRecordMatchesBun"]
+                            assert observation["linuxX64OrdinarySelectedAssetsRequiredBeforeWrite"]
+                        else:
+                            assert observation["ordinaryTsExtrasScopeRefusalPreserved"]
+                        lifecycle["selectedV8CliRecord"] = {**observation, "cachedCliSha256": cli_hash,
+                                                            "tsExtrasRecordMode": "ordinary" if ordinary_checkout else "explicit"}
                     else:
                         assert observation["ordinaryClosedV8RecordMatchesBun"] and observation["selectedProof"] == "claimless"
                         lifecycle["selectedV8Record"] = observation
@@ -641,6 +655,9 @@ def selected_gnu_payload(args):
         args.source_commit, args.gnu_x64_v8_tree, "x86_64-unknown-linux-gnu",
         args.source_commit, args.gnu_x64_v8_tree, "gnu-x64-flat-v8-prebuild",
     )
+    mode = v8.get("tsExtrasRecordMode")
+    assert "tsExtrasRecordMode" not in v8 or (mode == "ordinary"
+        and "libexec/v8-inputs/flat-test-coverage.js" in v8["runtime"])
     fixture = args.gnu_x64_v8_fixture.resolve(strict=True)
     reference = args.gnu_x64_v8_reference.resolve(strict=True)
     assert fixture == args.gnu_x64_v8_fixture and reference == args.gnu_x64_v8_reference
@@ -665,7 +682,7 @@ def selected_gnu_payload(args):
     runtime = v8["runtime"]
     verify_selected_runtime(executable.parent, runtime)
     version = json.loads((args.native_marketplace / MARKETPLACE).read_bytes())["plugins"][0]["version"]
-    return executable, build["artifactSha256"], build["artifactSha256"], version, runtime
+    return executable, build["artifactSha256"], build["artifactSha256"], version, runtime, mode
 
 
 def main():
@@ -724,19 +741,20 @@ def main():
         reference = args.darwin_v8_reference.resolve(strict=True)
         inventory, inventory_sha = args.darwin_v8_reference_inventory, args.darwin_v8_reference_inventory_sha256
         verify_stock_reference(inventory, inventory_sha, fixture, reference)
-        selected_v8 = (runtime, fixture, reference, witness, inventory, inventory_sha)
+        selected_v8 = (runtime, fixture, reference, witness, inventory, inventory_sha, None)
         native_tool_count = 39
         inputs = {"darwinV8ProductReceiptSha256": args.darwin_v8_receipt_sha256,
                   "darwinV8ReferenceInventorySha256": inventory_sha,
                   "darwinV8CommittedWitnessSha256": hashlib.sha256(witness).hexdigest()}
     elif all(gnu_selected):
-        payload, native_hash, cli_hash, version, runtime = selected_gnu_payload(args)
+        payload, native_hash, cli_hash, version, runtime, mode = selected_gnu_payload(args)
         witness = committed_record_witness(args.gnu_x64_v8_checkout, args.source_commit)
         fixture = args.gnu_x64_v8_fixture.resolve(strict=True)
         reference = args.gnu_x64_v8_reference.resolve(strict=True)
         inventory, inventory_sha = args.gnu_x64_v8_reference_inventory, args.gnu_x64_v8_reference_inventory_sha256
         verify_stock_reference(inventory, inventory_sha, fixture, reference, include_bun_version=True)
-        selected_v8 = (runtime, fixture, reference, witness, inventory, inventory_sha)
+        ordinary_checkout = args.gnu_x64_v8_checkout.resolve(strict=True) if mode == "ordinary" else None
+        selected_v8 = (runtime, fixture, reference, witness, inventory, inventory_sha, ordinary_checkout)
         native_tool_count = 39
         inputs = {"gnuX64V8ProducerSha256": args.gnu_x64_v8_producer_sha256, "sourceTree": args.gnu_x64_v8_tree,
                   "gnuX64V8ReferenceInventorySha256": inventory_sha,

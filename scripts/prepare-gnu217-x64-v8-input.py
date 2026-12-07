@@ -9,6 +9,10 @@ import subprocess
 import sys
 
 source, worker, worker_bytes, worker_sha, frozen, hello, sort, stock, output, head, *test_workspace = sys.argv[1:]
+ordinary_ts_extras = bool(test_workspace and test_workspace[-1] == "--ordinary-ts-extras")
+if ordinary_ts_extras:
+    test_workspace.pop()
+    assert len(test_workspace) == 1, "ordinary GNU x64 record requires the measured ts-extras fixture"
 assert len(test_workspace) <= 1
 source, worker, frozen, stock, output = map(Path, (source, worker, frozen, stock, output))
 assert sys.platform == "linux"
@@ -88,6 +92,7 @@ try:
         "sourceHead": head,
         "sourceTree": tree,
         "workerTarget": "x86_64-unknown-linux-musl",
+        **({"tsExtrasRecordMode": "ordinary"} if ordinary_ts_extras else {}),
         "fixtures": fixtures,
         "runtime": runtime,
     }) + "\n", encoding="utf-8")

@@ -178,13 +178,21 @@ try {
   const response = z.object({id: z.literal(2), result: z.object({tools: z.array(z.object({name:z.string()})).length(39)})})
     .parse(JSON.parse(success(inventory).split("\n")[1] ?? ""));
   assert.equal(new Set(response.result.tools.map(tool => tool.name)).size, 39);
+  const ordinary = build.v8.tsExtrasRecordMode === "ordinary";
   success(run([python, "-B", join(source, "rust/legacy-typescript-preview/tests/native-v8-musl-arm64/record-cli-witness.py"),
     payload, fixture, reference, evidence, "--flat-dependency", "--flat-test-coverage", "--flat-test-ts-extras",
     "--linux-x64-flat-verdict", "direct-types", "--recorded-linux-flat-reader", "--installed-cli-alias", cli, "--selector-node", node,
+    ...(ordinary ? ["--flat-test-ordinary"] : []),
   ], scratch, {...runtimeEnv, PATH: oracleTools}));
   const replay = z.object({selectorNpmAliasExercised: z.literal(true), fixtureRestored: z.literal(true),
     fullTsExtrasRecordMatchesBun: z.literal(true), fullRecordedStatusMatchesBun: z.literal(true),
     fullRecordedIndexHealthMatchesBun: z.literal(true)}).passthrough().parse(JSON.parse(bounded(join(evidence, "receipt.json"), 64 * 1024).toString()));
+  if (ordinary) {
+    z.object({ordinaryTsExtrasRecordMatchesBun: z.literal(true), ordinaryTsExtrasTextRecordMatchesBun: z.literal(true),
+      linuxX64OrdinarySelectedAssetsRequiredBeforeWrite: z.literal(true)}).parse(replay);
+  } else {
+    z.object({ordinaryTsExtrasScopeRefusalPreserved: z.literal(true)}).parse(replay);
+  }
   await verifyPayload();
   success(run([...install, "--omit=optional"], consumer, installEnv));
   verifyAliases();
@@ -201,7 +209,8 @@ try {
   assert.equal(digest(bounded(join(prior, "package-lock.json"), 64 * 1024)), digest(baselineLock));
   assert.deepEqual(gnu217ProductSource(source, head), expectedSource);
   console.log(JSON.stringify({profile:"private-gnu-x64-v8-ts-extras-selector", head, sourceTree: build.tree,
-    leafSha256: digest(leaf), producerSha, projectedSha256, projectedIntegrity, selectorIntegrity, mcpTools: 39, replay}));
+    leafSha256: digest(leaf), producerSha, projectedSha256, projectedIntegrity, selectorIntegrity, mcpTools: 39,
+    tsExtrasRecordMode: ordinary ? "ordinary" : "explicit", replay}));
 } finally {
   rmSync(scratch, {recursive: true, force: true});
 }
