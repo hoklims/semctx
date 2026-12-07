@@ -31,8 +31,26 @@ const stamp = "2024-06-02T10:00:00.000Z";
 const env = { PATH: gitOnly, NO_COLOR: "1", LC_ALL: "C", GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1",
   GIT_OPTIONAL_LOCKS: "0", GIT_AUTHOR_DATE: stamp, GIT_COMMITTER_DATE: stamp, BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0" };
 
-function run(argv: string[], cwd = repository, extra = {}) {
+function run(
+  argv: string[],
+  cwd = repository,
+  extra = {},
+  phase?: "native-first-record" | "bun-first-status" | "native-first-status",
+) {
+  const started = phase && process.platform === "darwin" && process.arch === "x64" ? performance.now() : undefined;
   const result = Bun.spawnSync(argv, { cwd, env: { ...env, ...extra }, stdout: "pipe", stderr: "pipe", timeout: 60_000 });
+  if (started !== undefined) {
+    const wallMs = performance.now() - started;
+    const { user, system } = result.resourceUsage.cpuTime;
+    console.error(JSON.stringify({
+      kind: "mixed-typescript-python-invocation-timing",
+      phase,
+      wallMs,
+      userCpuMicroseconds: String(user),
+      systemCpuMicroseconds: String(system),
+      exitCode: result.exitCode,
+    }));
+  }
   return { code: result.exitCode, out: result.stdout.toString(), err: result.stderr.toString() };
 }
 
@@ -106,7 +124,7 @@ try {
   }));
 
   let before = inventory();
-  const nativeResult = run([native, ...args]);
+  const nativeResult = run([native, ...args], repository, {}, "native-first-record");
   assert.equal(nativeResult.code, 0, nativeResult.err);
   const output = JSON.parse(nativeResult.out);
   assert.equal(output.verification.report.verdict, "PASS");
@@ -122,11 +140,14 @@ try {
 
   const statusArgs = ["status", "--json"];
   const statusBefore = inventory(true);
-  const bunStatus = run([process.execPath, join(base, "apps/cli/src/index.ts"), ...statusArgs]);
+  const bunStatus = run(
+    [process.execPath, join(base, "apps/cli/src/index.ts"), ...statusArgs],
+    repository, {}, "bun-first-status",
+  );
   assert.equal(bunStatus.code, 0, bunStatus.err);
   assert.equal(JSON.parse(bunStatus.out)?.verdict, "FRESH");
   assert.deepEqual(inventory(true), statusBefore);
-  assert.deepEqual(run([native, ...statusArgs]), bunStatus);
+  assert.deepEqual(run([native, ...statusArgs], repository, {}, "native-first-status"), bunStatus);
   assert.deepEqual(inventory(true), statusBefore);
 
   const healthArgs = ["index-health", "--json"];
