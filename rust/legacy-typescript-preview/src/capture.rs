@@ -159,7 +159,8 @@ fn check_closed_workspace_inventory(
                         | "package.json"
                         | "package-lock.json"
                         | "tsconfig.json"
-                ) || (plain_test_config && path == "test/tsconfig.json")
+                ) || (plain_test_config
+                    && (path == "test/tsconfig.json" || flat_test_inventory_only(path)))
                     || path.ends_with(".ts") && !path.ends_with(".d.ts")),
             format!("unobserved closed workspace input: {path}"),
         )?;
@@ -443,6 +444,20 @@ fn unix_inventory_only(path: &str) -> bool {
                 | "pnpm-lock.yaml"
         ))
         || unix_binary_asset(path)
+}
+
+fn flat_test_inventory_only(path: &str) -> bool {
+    matches!(
+        path,
+        ".editorconfig" | ".npmrc" | ".gitattributes" | "license"
+    ) || path
+        .strip_prefix(".github/workflows/")
+        .is_some_and(|filename| {
+            !filename.contains('/')
+                && filename
+                    .rsplit_once('.')
+                    .is_some_and(|(stem, ext)| !stem.is_empty() && matches!(ext, "yml" | "yaml"))
+        })
 }
 
 fn permits_input(path: &str) -> bool {
@@ -1611,6 +1626,7 @@ fn observe_inputs_guarded(
             && (!admit_python || tracked.keys().filter(|path| path.ends_with(".py")).count() == 1)
             && tracked.keys().all(|path| {
                 permits_input(path)
+                    || (version.allows_plain_test_config() && flat_test_inventory_only(path))
                     || (pinned_package
                         && matches!(path.as_str(), ".npmignore" | "LICENSE" | "README.md"))
                     || version.exact_overlay()
@@ -1809,6 +1825,7 @@ fn observe_inputs_guarded(
         let absolute = coordinate(&path);
         inventory.push(absolute.clone());
         let inventory_auxiliary = unix_inventory_only(&path)
+            || (version.allows_plain_test_config() && flat_test_inventory_only(&path))
             || (pinned_package && matches!(path.as_str(), ".npmignore" | "LICENSE"))
             || (version.windows_v8()
                 && matches!(
@@ -1876,6 +1893,53 @@ fn observe_inputs_guarded(
 
 #[cfg(all(test, unix))]
 mod tests {
+    #[test]
+    fn closed_inventory_keeps_only_the_observed_flat_test_auxiliaries() {
+        let file = || Blob {
+            mode: "100644".into(),
+            oid: "unused".into(),
+        };
+        let observed = [
+            ".editorconfig",
+            ".npmrc",
+            ".gitattributes",
+            ".github/workflows/main.yml",
+            ".github/workflows/quality.yaml",
+            "license",
+        ];
+        for path in observed {
+            assert!(flat_test_inventory_only(path));
+            let files = BTreeMap::from([(path.into(), file())]);
+            assert!(check_closed_workspace_inventory(&files, false).is_err());
+            assert!(check_closed_workspace_inventory(&files, true).is_ok());
+        }
+        for path in [
+            ".editorconfig.local",
+            ".github/workflows/quality.json",
+            ".github/workflows/nested/quality.yaml",
+            ".github/actions/quality.yaml",
+            "docs/license",
+            "assets/header.jpg",
+            "AGENTS.md",
+            "readme.md",
+        ] {
+            let files = BTreeMap::from([(path.into(), file())]);
+            assert!(check_closed_workspace_inventory(&files, true).is_err());
+        }
+        let npm_config = BTreeMap::from([(
+            ".npmrc".into(),
+            CapturedFile::Text("ignore-scripts=true\n".into()),
+        )]);
+        assert!(check_repository_inputs_with_test_config(&npm_config, true, true, false).is_err());
+        let attributes = BTreeMap::from([(
+            ".gitattributes".into(),
+            CapturedFile::Text("*.ts filter=custom\n".into()),
+        )]);
+        assert!(check_repository_inputs_with_test_config(&attributes, true, true, false).is_err());
+        let collision = BTreeMap::from([("license".into(), file()), ("LICENSE".into(), file())]);
+        assert!(check_closed_workspace_inventory(&collision, true).is_err());
+    }
+
     #[cfg(all(
         feature = "macos-closed-v8-worker",
         target_os = "macos",
