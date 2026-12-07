@@ -132,6 +132,19 @@ fn support_preview_and_new_output_preserve_the_privacy_projection_and_repository
         assert_eq!(report["workspace"], invalid);
     }
     assert_eq!(snapshot(&root), before);
+    let semantic = r#""semantic":{"enabled":true,"criticalInvariantTags":[],"openUnknownSeverity":"warn","supersededDecisionSeverity":"warn","requireProofForActiveChange":false"#;
+    let semantic_config = format!(
+        r#"{}, {semantic}, "extension":{{"limit":1e400}}}}}}"#,
+        raw.strip_suffix('}').unwrap()
+    );
+    fs::write(&config_file, &semantic_config).unwrap();
+    observe(&["support"], healthy.clone(), absent.clone());
+    fs::write(
+        &config_file,
+        semantic_config.replace(r#""enabled":true"#, r#""enabled":1e400"#),
+    )
+    .unwrap();
+    observe(&["support"], invalid, absent.clone());
     fs::write(&config_file, config).unwrap();
     fs::write(root.join(".gitignore"), ".semctx/\n").unwrap();
     fs::write(

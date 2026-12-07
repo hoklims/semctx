@@ -96,10 +96,12 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
                     (section("healthy", &[]), false)
                 }
                 Err(_) if serde_json::from_str::<&RawValue>(&source).is_ok() => {
-                    if !projects_without_overflowing_extensions(&source) {
-                        return None;
-                    }
-                    (section("healthy", &[]), true)
+                    let workspace = if overflow_config_validity(&source)? {
+                        section("healthy", &[])
+                    } else {
+                        section("blocked", &["CONFIG_INVALID"])
+                    };
+                    (workspace, true)
                 }
                 _ => (section("blocked", &["CONFIG_INVALID"]), false),
             }
@@ -200,31 +202,61 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     Some(0)
 }
 
-fn projects_without_overflowing_extensions(source: &str) -> bool {
-    let Ok(mut fields) = serde_json::from_str::<BTreeMap<String, &RawValue>>(source) else {
-        return false;
-    };
+fn overflow_config_validity(source: &str) -> Option<bool> {
+    let mut fields = serde_json::from_str::<BTreeMap<String, &RawValue>>(source).ok()?;
     let null = serde_json::from_str::<&RawValue>("null").expect("valid JSON literal");
+    let mut semantic = fields
+        .get("semantic")
+        .copied()
+        .and_then(|value| serde_json::from_str::<BTreeMap<String, &RawValue>>(value.get()).ok());
+    let masked_semantic = semantic
+        .as_mut()
+        .map_or_else(Vec::new, |fields| mask_overflow(fields, null));
+    if masked_semantic.iter().any(|name| name == "enabled") {
+        return Some(false);
+    }
+    let cleaned_semantic = if masked_semantic.is_empty() {
+        None
+    } else {
+        Some(
+            semantic
+                .and_then(|fields| serde_json::to_string(&fields).ok())
+                .and_then(|source| RawValue::from_string(source).ok())?,
+        )
+    };
+    if let Some(cleaned) = cleaned_semantic.as_deref() {
+        fields.insert("semantic".to_owned(), cleaned);
+    }
+    let masked = mask_overflow(&mut fields, null);
+    if masked.is_empty() && masked_semantic.is_empty() {
+        return None;
+    }
+    let projectable = serde_json::to_string(&fields).ok()?;
+    let ConfigProjection::Parsed(parsed) = project_config(&projectable) else {
+        return None;
+    };
+    let projected = parsed.into_json();
+    let projections_discard_masked_fields = masked
+        .into_iter()
+        .all(|name| projected.get(&name).is_none())
+        && masked_semantic
+            .into_iter()
+            .all(|name| projected["semantic"].get(&name).is_none());
+    projections_discard_masked_fields.then_some(true)
+}
+
+fn mask_overflow<'a>(
+    fields: &mut BTreeMap<String, &'a RawValue>,
+    null: &'a RawValue,
+) -> Vec<String> {
     let mut masked = Vec::new();
-    for (name, value) in &mut fields {
+    for (name, value) in fields {
         if parses_after_masking_overflow(value) {
             masked.push(name.clone());
             *value = null;
         }
     }
-    if masked.is_empty() {
-        return false;
-    }
-    let Ok(projectable) = serde_json::to_string(&fields) else {
-        return false;
-    };
-    let ConfigProjection::Parsed(parsed) = project_config(&projectable) else {
-        return false;
-    };
-    let projected = parsed.into_json();
     masked
-        .into_iter()
-        .all(|name| projected.get(&name).is_none())
 }
 
 fn parses_after_masking_overflow(raw: &RawValue) -> bool {
