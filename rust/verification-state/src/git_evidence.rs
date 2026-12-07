@@ -8,6 +8,9 @@ use std::path::Path;
 const MAX_CAPTURE_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_SINGLE_PREIMAGE_BYTES: usize = 1024 * 1024;
 
+mod general;
+pub use general::capture_verification_git_state;
+
 #[derive(PartialEq, Eq)]
 struct GitEntry<'a> {
     path: &'a str,
@@ -494,7 +497,6 @@ fn capture_tracked_state_with_links(
                 return Err(io::Error::other(PartialIndex));
             }
             (false, false, false) if !staged && expectation != ExpectedWorktree::RestoredToHead => {
-                ()
             }
             (true, true, false) if expectation == ExpectedWorktree::RestoredToHead => (),
             (false, false, true) if staged => (),
