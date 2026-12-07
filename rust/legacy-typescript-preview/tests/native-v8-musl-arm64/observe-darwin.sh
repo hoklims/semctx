@@ -305,6 +305,9 @@ if [[ "$machine" == arm64 || "$closed_auto" == 1 ]]; then
           proof=claimless
           [[ "$profile" != sort ]] || proof=direct-types
           auto_args=(--closed-auto "$proof" --darwin-suspended)
+          if [[ "$profile" == sort && ",$cli_feature," == *,legacy-typescript-ordinary-record-preview,* ]]; then
+            auto_args+=(--quickjs-precedence)
+          fi
           if [[ "$closed_auto_npm" == 1 ]]; then
             auto_args+=(--installed-cli-alias "$consumer/node_modules/.bin/semctx")
           fi
