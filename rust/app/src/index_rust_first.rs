@@ -220,18 +220,8 @@ fn ordinary_recorded_read(parsed: &semctx_cli_args::ParsedArgs<'_>) -> Option<i3
         return None;
     }
     let root = Path::new(parsed.flag_string("root").unwrap_or("."));
-    let version = index_read::tool_version()?;
     let as_json = parsed.flag_bool("json");
-    let anchor = semctx_index_write::FirstIndexWorkspace::from_root(root).ok()?;
-    let retained = open_rust_config(&anchor).ok()?;
-    let observed = semctx_rust_markdown_observe::observe_recorded_first_reads(
-        &anchor,
-        &retained.bytes,
-        || verify_rust_config(&anchor, &retained),
-        &version,
-        index_read::canonical_recorded_time,
-    )
-    .ok()?;
+    let observed = observe_ordinary_recorded_reads(root)?;
     match command {
         "status" => print_status(observed.seal, as_json),
         "index-health" => {
@@ -252,6 +242,33 @@ fn ordinary_recorded_read(parsed: &semctx_cli_args::ParsedArgs<'_>) -> Option<i3
         }
         _ => print_verification(&observed.verification, as_json),
     }
+}
+
+#[cfg(all(unix, feature = "rust-ordinary-record-preview"))]
+pub(crate) struct OrdinaryRecordedReads {
+    pub(crate) seal: serde_json::Value,
+    pub(crate) plane: serde_json::Value,
+    verification: serde_json::Value,
+}
+
+#[cfg(all(unix, feature = "rust-ordinary-record-preview"))]
+pub(crate) fn observe_ordinary_recorded_reads(root: &Path) -> Option<OrdinaryRecordedReads> {
+    let version = index_read::tool_version()?;
+    let anchor = semctx_index_write::FirstIndexWorkspace::from_root(root).ok()?;
+    let retained = open_rust_config(&anchor).ok()?;
+    let observed = semctx_rust_markdown_observe::observe_recorded_first_reads(
+        &anchor,
+        &retained.bytes,
+        || verify_rust_config(&anchor, &retained),
+        &version,
+        index_read::canonical_recorded_time,
+    )
+    .ok()?;
+    Some(OrdinaryRecordedReads {
+        seal: observed.seal,
+        plane: observed.plane,
+        verification: observed.verification,
+    })
 }
 
 fn status(root: &Path, version: &str, as_json: bool) -> i32 {

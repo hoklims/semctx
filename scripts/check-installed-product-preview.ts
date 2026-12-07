@@ -276,6 +276,7 @@ function verifyUnixProduct(): void {
     for (const variant of ["rust-only", "direct"]) {
       witness("rust/rust-extract/sealed-reader/tests/record-composition.ts", [variant, semctx, "--ordinary"], {
         ...process.env, SEMCTX_ORIGINAL_CHECKOUT: root, SEMCTX_WITNESS_FIXTURE_ROOT: scratch,
+        SEMCTX_WITNESS_MCP_ALIAS: mcp,
       });
     }
     witness("scripts/smoke-native-preview.ts", [pkg, "--npm-installed"]);

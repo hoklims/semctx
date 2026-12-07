@@ -7,9 +7,11 @@ import { z } from "../../../../packages/core/node_modules/zod";
 
 const project = process.env.SEMCTX_ORIGINAL_CHECKOUT;
 const fixtureRoot = process.env.SEMCTX_WITNESS_FIXTURE_ROOT;
+const mcpAlias = process.env.SEMCTX_WITNESS_MCP_ALIAS;
 const [variant, candidate, mode, ...extra] = process.argv.slice(2);
 assert.ok(project && fixtureRoot && (variant === "direct" || variant === "rust-only"));
 assert.ok((mode === undefined || mode === "--ordinary") && extra.length === 0);
+assert.ok(!mcpAlias || mode === "--ordinary");
 const ordinary = mode === "--ordinary";
 const rustOnly = variant === "rust-only";
 const sandbox = join(fixtureRoot, variant);
@@ -348,6 +350,50 @@ if (ordinary) {
    assert.equal(nativeRead.stdout.toString(),bunRead.stdout.toString(),command.join(" "));
    assert.deepEqual(inventory(root),beforeOrdinaryReads);
   }
+ }
+ if (mcpAlias) {
+  const pkg = join(project, "packages/mcp-server");
+  const { Client } = await import(Bun.resolveSync("@modelcontextprotocol/client", pkg)) as
+   typeof import("../../../../packages/mcp-server/node_modules/@modelcontextprotocol/client/dist/index.mjs");
+  const { StdioClientTransport } = await import(Bun.resolveSync("@modelcontextprotocol/client/stdio", pkg)) as
+   typeof import("../../../../packages/mcp-server/node_modules/@modelcontextprotocol/client/dist/stdio.mjs");
+  const env = Object.fromEntries(Object.entries(process.env)
+   .filter((entry): entry is [string, string] => entry[1] !== undefined
+    && !/^(?:GIT$|GIT_|GCM_|PATH$|SEMCTX_|FORCE_COLOR$)/iu.test(entry[0])));
+  const childEnv = {...env, PATH:gitOnly, NO_COLOR:"1", SEMCTX_ROOT:root,
+   GIT_CONFIG_GLOBAL:"/dev/null", GIT_CONFIG_NOSYSTEM:"1", GIT_OPTIONAL_LOCKS:"0"};
+  assert.equal(Bun.which("bun", {PATH:gitOnly}), null);
+  const connect = (command:string, args:string[]) =>
+   new StdioClientTransport({command,args,cwd:sandbox,env:childEnv,stderr:"pipe"});
+  for (const protocol of ["legacy", {pin:"2026-07-28"}] as const) {
+   const client = () => new Client({name:"semctx-rust-mcp-read-witness",version:"0.1.0"},
+    {versionNegotiation:{mode:protocol,probe:{timeoutMs:10_000}}});
+   const [stock, installed] = [client(), client()];
+   try {
+    await stock.connect(connect(process.execPath,[join(pkg,"src/index.ts")]));
+    await installed.connect(connect(mcpAlias,[]));
+    const same = async (name:string, args:Record<string,unknown> = {}) => {
+     const request = {name,arguments:{repositoryRoot:root,...args}};
+     const expected = await stock.callTool(request);
+     assert.deepEqual(await installed.callTool(request),expected,name);
+     assert.deepEqual(inventory(root),beforeOrdinaryReads);
+     return expected;
+    };
+    const status = await same("semctx_control_status");
+    assert.equal(status.structuredContent?.["verdict"],"FRESH");
+    const health = await same("semctx_index_health");
+    assert.ok(health.structuredContent?.["binding"]);
+    const first = await same("semctx_index_health",{section:"candidates",limit:1});
+    const {nextCursor} = z.object({nextCursor:z.string()}).parse(first.structuredContent?.["page"]);
+    await same("semctx_index_health",{section:"candidates",limit:1,cursor:nextCursor});
+    const refused = await same("semctx_index_health",{section:"capabilities",cursor:nextCursor});
+    assert.equal(refused.isError,true);
+    assert.ok(refused.content.some(item => item.type === "text" && item.text.includes("INDEX_HEALTH_CURSOR_INVALID")));
+   } finally {
+    await Promise.all([stock.close(),installed.close()]);
+   }
+  }
+  console.log(`Matched ordinary ${variant} MCP status, health and cursor refusals against Bun in both protocol eras`);
  }
  const goodState = readFileSync(state);
  const goodDb = readFileSync(db);

@@ -125,7 +125,14 @@ pub(crate) fn preview_worker(operation: &OsStr, root: &Path, request: &OsStr) ->
                 crate::mcp_dispatch::control_explain::report(root, &request)
             }
             "preview_control_status" => {
-                unavailable_control_status(root).or_else(|| crate::index_read::mcp_status(root))
+                let status = unavailable_control_status(root)
+                    .or_else(|| crate::index_read::mcp_status(root));
+                #[cfg(all(unix, feature = "rust-ordinary-record-preview"))]
+                let status = status.or_else(|| {
+                    let observed = crate::index_rust_first::observe_ordinary_recorded_reads(root)?;
+                    crate::index_read::status_report(observed.seal).ok()
+                });
+                status
             }
             "preview_semantic_inspect" => {
                 crate::semantic_inspect::mcp_report(root, request["id"].as_str()?)
@@ -146,8 +153,14 @@ pub(crate) fn preview_worker(operation: &OsStr, root: &Path, request: &OsStr) ->
             "preview_cli_compatibility" => crate::mcp_dispatch::cli_compatibility::report(),
             "preview_index_health" => {
                 let health = unavailable_report("index-health", root)
-                    .or_else(|| crate::index_read::mcp_index_health(root))?;
-                semctx_index_health_projection::project_index_health_data(health, request).ok()
+                    .or_else(|| crate::index_read::mcp_index_health(root));
+                #[cfg(all(unix, feature = "rust-ordinary-record-preview"))]
+                let health = health.or_else(|| {
+                    let observed = crate::index_rust_first::observe_ordinary_recorded_reads(root)?;
+                    let status = crate::index_read::status_report(observed.seal).ok()?;
+                    crate::index_read::ordinary_rust_index_health(&status, &observed.plane).ok()
+                });
+                semctx_index_health_projection::project_index_health_data(health?, request).ok()
             }
             _ => None,
         }
