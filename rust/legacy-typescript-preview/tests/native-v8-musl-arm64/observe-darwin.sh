@@ -204,6 +204,12 @@ if [[ -n "$product_prebuild" ]]; then
 fi
 if [[ "$machine" == arm64 || "$closed_auto" == 1 ]]; then
   worker_size="$(stat -f %z "$binary")"
+  cli_profile=debug
+  cli_profile_args=()
+  if [[ "$flat_test_ordinary" == 1 ]]; then
+    cli_profile=release
+    cli_profile_args=(--release)
+  fi
   cli_feature=typescript-v8-darwin-closed-claimless-record-preview
   if [[ "$closed_auto" == 1 ]]; then
     cli_feature=typescript-v8-darwin-closed-ordinary-record-preview
@@ -223,7 +229,7 @@ if [[ "$machine" == arm64 || "$closed_auto" == 1 ]]; then
     SEMCTX_PRIVATE_V8_WORKER_LENGTH="$worker_size" \
     SEMCTX_PRIVATE_V8_WORKER_CDHASH="$signed_cdhash" \
     cargo build --offline --locked --target "$target" --manifest-path "$checkout/rust/app/Cargo.toml" \
-      --target-dir "$target_dir" --features "$cli_feature" --bin semctx
+      --target-dir "$target_dir" --features "$cli_feature" --bin semctx "${cli_profile_args[@]}"
 fi
 if [[ "${SEMCTX_DARWIN_TS_INSTALLED_ZOD_RECORD:-0}" == 1 ]]; then
   test "$machine" = arm64
@@ -240,7 +246,7 @@ dependency_archive="$work/zod-4.6.7.tgz"
     export SEMCTX_ZOD_DARWIN_WITNESS="$target_dir/debug/examples/darwin-installed-zod-witness"
     export SEMCTX_ZOD_DARWIN_CDHASH="$signed_cdhash"
     if [[ "${SEMCTX_DARWIN_TS_INSTALLED_ZOD_RECORD:-0}" == 1 ]]; then
-      export SEMCTX_ZOD_DARWIN_RECORD_CLI="$target_dir/$target/debug/semctx"
+      export SEMCTX_ZOD_DARWIN_RECORD_CLI="$target_dir/$target/$cli_profile/semctx"
     fi
   fi
   python3 -B "$source_dir/zod-dependency-diagnostic.py" "$checkout" "$work/zod-validation-error" "$frozen" \
@@ -252,7 +258,7 @@ if [[ "$machine" == arm64 || "$closed_auto" == 1 ]]; then
   bundle="$work/private-closed-claimless-package"
   cli_evidence="$evidence/hello-record-cli"
   mkdir -p "$bundle/libexec/v8-inputs" "$cli_evidence"
-  cp -p "$target_dir/$target/debug/semctx" "$bundle/semctx"
+  cp -p "$target_dir/$target/$cli_profile/semctx" "$bundle/semctx"
   cp -p "$binary" "$bundle/libexec/v8-overlay"
   for member in analyzer.js sdk.json typescript.js closed-claimless-proof.js; do
     cp -p "$frozen/$member" "$bundle/libexec/v8-inputs/$member"

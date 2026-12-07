@@ -1166,6 +1166,14 @@ fn call(
         ("preview_verify_change", request)
     } else if tool == Tool::CliCompatibility {
         ("preview_cli_compatibility", json!({}))
+    } else if tool == Tool::ControlStatus
+        && cfg!(all(
+            target_os = "macos",
+            target_arch = "aarch64",
+            feature = "typescript-v8-darwin-flat-test-record-preview"
+        ))
+    {
+        ("preview_control_status_typescript", json!({}))
     } else {
         ("preview_control_status", json!({}))
     };
@@ -1253,6 +1261,18 @@ fn bounded_report(
     command
         .args(["--semctx-mcp-native-worker", operation])
         .arg(root);
+    #[cfg(all(
+        target_os = "macos",
+        target_arch = "aarch64",
+        feature = "typescript-v8-darwin-flat-test-record-preview"
+    ))]
+    let worker_temp = if operation == "preview_control_status_typescript" {
+        let temp = tempfile::tempdir()?;
+        command.env("TMPDIR", temp.path().canonicalize()?);
+        Some(temp)
+    } else {
+        None
+    };
     let payload = request.to_string();
     let timeout = Duration::from_millis(budget);
     let stream_request = reconcile
@@ -1278,6 +1298,15 @@ fn bounded_report(
             cap,
             || cancellation.is_cancelled(),
         )
+    };
+    #[cfg(all(
+        target_os = "macos",
+        target_arch = "aarch64",
+        feature = "typescript-v8-darwin-flat-test-record-preview"
+    ))]
+    let output = {
+        let cleanup = worker_temp.map_or(Ok(()), tempfile::TempDir::close);
+        output.and_then(|output| cleanup.map(|()| output))
     };
     if let (Some(started), Err(error)) = (diagnostic, &output) {
         eprintln!(

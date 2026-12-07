@@ -49,6 +49,12 @@ pub(super) fn assess(
     assess_read_with_hook(root, || Ok(()))
 }
 
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub(crate) fn mcp_status(root: &Path) -> Option<Value> {
+    let (status, _, _) = assess(root).ok()?;
+    Some(status)
+}
+
 fn assess_read_with_hook(
     root: &Path,
     after_readback: impl FnOnce() -> std::io::Result<()>,

@@ -411,6 +411,30 @@ if recorded_read:
             repository_unchanged()
             results.append(observed.stdout)
         assert results[0] == results[1], f'recorded {command} differs from Bun'
+    if args.flat_test_ordinary:
+        checkout = stock_entry.parents[3]
+        alias = evidence / 'semctx-mcp'
+        alias.symlink_to(bundle / 'semctx')
+        mcp = subprocess.run(
+            [bun, '--no-install', checkout / 'packages/mcp-server/test/typescript-status-witness.ts',
+             fixture, alias, checkout / 'packages/mcp-server/src/index.ts', tools, evidence],
+            cwd=fixture, env=reader_env, capture_output=True, timeout=90,
+        )
+        (evidence / 'recorded-mcp-status.jsonl').write_bytes(mcp.stdout)
+        (evidence / 'recorded-mcp-status.stderr').write_bytes(mcp.stderr)
+        assert mcp.returncode == 0 and not mcp.stderr, mcp
+        cleanup = subprocess.run(
+            [sys.executable, '-B', Path(__file__).with_name('mcp-status-cleanup-witness.py'),
+             fixture, alias, tools, evidence],
+            cwd=fixture, env=reader_env, capture_output=True, timeout=60,
+        )
+        (evidence / 'recorded-mcp-cleanup.jsonl').write_bytes(cleanup.stdout)
+        (evidence / 'recorded-mcp-cleanup.stderr').write_bytes(cleanup.stderr)
+        assert cleanup.returncode == 0 and not cleanup.stderr, cleanup
+        assert database.read_bytes() == database_bytes and v3.read_bytes() == actual_v3
+        assert all(path.stat().st_ino == inode for path, inode in retained.items())
+        assert sorted(path.name for path in workspace.iterdir()) == ['config.json', 'semctx.db', 'verification-state.json']
+        repository_unchanged()
 if args.recorded_linux_flat_reader:
     def refuse_read(label, expected_state):
         for command in ('status', 'index-health'):

@@ -124,7 +124,7 @@ pub(crate) fn preview_worker(operation: &OsStr, root: &Path, request: &OsStr) ->
             "preview_control_explain" => {
                 crate::mcp_dispatch::control_explain::report(root, &request)
             }
-            "preview_control_status" => {
+            "preview_control_status" | "preview_control_status_typescript" => {
                 let status = unavailable_control_status(root)
                     .or_else(|| crate::index_read::mcp_status(root));
                 #[cfg(all(unix, feature = "python-workspace-unflagged-preview"))]
@@ -135,6 +135,17 @@ pub(crate) fn preview_worker(operation: &OsStr, root: &Path, request: &OsStr) ->
                 let status = status.or_else(|| {
                     let observed = crate::index_rust_first::observe_ordinary_recorded_reads(root)?;
                     crate::index_read::status_report(observed.seal).ok()
+                });
+                #[cfg(all(
+                    target_os = "macos",
+                    target_arch = "aarch64",
+                    feature = "typescript-v8-darwin-flat-test-record-preview"
+                ))]
+                let status = status.or_else(|| {
+                    if operation != "preview_control_status_typescript" {
+                        return None;
+                    }
+                    crate::index_typescript_status::flat_test::mcp_status(root)
                 });
                 status
             }
