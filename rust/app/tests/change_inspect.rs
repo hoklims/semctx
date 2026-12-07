@@ -115,15 +115,22 @@ fn change_inspect_normalizes_ids_and_prefers_the_working_contract_without_writes
     for (args, path) in [
         (
             vec!["account", "--json"],
-            current_root.join(".semctx/working/active-change.sem"),
+            current_root
+                .join(".semctx")
+                .join("working")
+                .join("active-change.sem"),
         ),
         (
             vec!["account", "--root", "."],
-            ".semctx/working/active-change.sem".into(),
+            std::path::PathBuf::from(".semctx")
+                .join("working")
+                .join("active-change.sem"),
         ),
         (
             vec!["account", "--root", root.to_str().unwrap()],
-            root.join(".semctx/working/active-change.sem"),
+            root.join(".semctx")
+                .join("working")
+                .join("active-change.sem"),
         ),
     ] {
         let invalid: serde_json::Value = serde_json::from_str(&run(
