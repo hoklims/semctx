@@ -281,6 +281,7 @@ function verifyUnixProduct(): void {
     witness("scripts/smoke-native-preview.ts", [pkg, "--npm-installed"]);
     const mcpWitness = "packages/mcp-server/test/";
     witness(mcpWitness + "continuation-catalogue-witness.ts", [mcp, "--product"]);
+    witness(mcpWitness + "mcp-indexed-witness.ts", [mcp]);
     compareInstalledSemanticPublications();
     compareProductMcp([
       { witness: "control-resume-v2-witness.ts", prefix: "SEMCTX_CONTROL_RESUME_V2",

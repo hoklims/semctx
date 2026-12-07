@@ -1138,7 +1138,7 @@ pub(crate) fn stale_baseline_status() -> Value {
 }
 
 fn assess_index(root: &Path, version: &str) -> Result<(Value, Value), Failure> {
-    let assessment = assess_sql(root, version);
+    let assessment = assess_sql(root, version).map(|sql| (sql.status, sql.plane));
     #[cfg(feature = "native-only")]
     let assessment = assessment.or_else(|_| assess_setup_sql(root, version));
     #[cfg(all(any(unix, windows), feature = "python-index-preview"))]
@@ -1250,7 +1250,36 @@ fn prepare_observed_sql(
     }
 }
 
-fn assess_sql(root: &Path, tool_version: &str) -> Result<(Value, Value), Failure> {
+struct SqlAssessment {
+    status: Value,
+    plane: Value,
+    #[cfg(unix)]
+    prepared: semctx_sql_index::PreparedIndex,
+}
+
+#[cfg(unix)]
+pub(crate) fn sealed_dirty_sql_graph_inputs(root: &Path, status: &Value) -> Option<(Value, Value)> {
+    let observed = assess_sql(root, &tool_version()?).ok()?;
+    if &observed.status != status
+        || observed.status["verdict"] != "DIRTY_KNOWN"
+        || observe_empty_model(root).ok()? != status["freshnessSeal"]["semanticModelHash"]
+        || semctx_index_publication::repository_facts_hash(&observed.prepared.rows).ok()?
+            != status["freshnessSeal"]["repositoryGraphHash"]
+    {
+        return None;
+    }
+    let hunk_index = parse_meta(
+        observed
+            .prepared
+            .metadata
+            .get("control_observed_hunks_v1")
+            .map(String::as_str),
+    )
+    .ok()?;
+    Some((observed.prepared.rows, hunk_index))
+}
+
+fn assess_sql(root: &Path, tool_version: &str) -> Result<SqlAssessment, Failure> {
     let verified = semctx_verification_state_native::capture_recordable_git_observation(root)?;
     let observed = semctx_sql_index::capture(root)?;
     let baseline = optional_baseline(root)?;
@@ -1286,7 +1315,12 @@ fn assess_sql(root: &Path, tool_version: &str) -> Result<(Value, Value), Failure
     if !model_matches {
         return Err("semantic inputs changed during freshness capture".into());
     }
-    Ok((status_report(seal)?, plane))
+    Ok(SqlAssessment {
+        status: status_report(seal)?,
+        plane,
+        #[cfg(unix)]
+        prepared: expected,
+    })
 }
 
 #[cfg(any(

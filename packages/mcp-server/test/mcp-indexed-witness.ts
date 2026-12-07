@@ -1,7 +1,7 @@
 import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, realpathSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
@@ -105,6 +105,12 @@ try {
         "commit", "--allow-empty", "-qm", "advance HEAD");
       const staleStatus = await same("semctx_control_status");
       assert.equal(fields(staleStatus.structuredContent)["verdict"], "STALE");
+      if (process.platform !== "win32") {
+        const staleGraph = fields((await same("semctx_control_graph")).structuredContent);
+        assert.equal(staleGraph["terminalStatus"], "refused");
+        assert.deepEqual(staleGraph["reasonCodes"], ["INDEX_STALE"]);
+        assert.equal(staleGraph["payload"], null);
+      }
       const stale = await same("semctx_index_health", { section: "candidates", cursor: page["nextCursor"] });
       assert.equal(stale.isError, true);
       assert.match(stale.content[0]?.type === "text" ? stale.content[0].text : "", /INDEX_HEALTH_CURSOR_STALE/);
@@ -134,6 +140,22 @@ try {
       run(process.execPath, originalCli, "index", "--record", "--json");
       const dirtyStatus = await same("semctx_control_status");
       assert.equal(fields(dirtyStatus.structuredContent)["verdict"], "DIRTY_KNOWN");
+      if (process.platform !== "win32") {
+        const graphInputs = [...persisted, migration, join(root, ".git/index")];
+        const sidecars = ["semctx.db-wal", "semctx.db-shm"].map((file) => join(root, ".semctx", file));
+        const snapshotGraphInputs = () => ({
+          bytes: graphInputs.map((file) => readFileSync(file)),
+          sidecarPresence: sidecars.map((file) => existsSync(file)),
+        });
+        const beforeDirtyGraph = snapshotGraphInputs();
+        const dirtyGraph = await same("semctx_control_graph");
+        const graph = fields(dirtyGraph.structuredContent);
+        assert.equal(graph["terminalStatus"], "success");
+        assert.equal(fields(graph["freshness"])["verdict"], "DIRTY_KNOWN");
+        const nodes = fields(graph["payload"])["nodes"];
+        assert.ok(Array.isArray(nodes) && nodes.length > 0);
+        assert.deepEqual(snapshotGraphInputs(), beforeDirtyGraph);
+      }
       const beforeDirtyVerify = persisted.map((file) => readFileSync(file));
       const dirtyVerification = await same("semctx_verify_change");
       assert.deepEqual(fields(dirtyVerification.structuredContent)["changedFiles"], ["migrations/a.sql"]);

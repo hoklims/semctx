@@ -18,10 +18,13 @@ pub(crate) fn report(root: &Path) -> Option<Value> {
             if status["canRunHighRiskControl"] != true {
                 (freshness, Value::Null)
             } else {
-                if status["verdict"] != "FRESH" {
-                    return None;
-                }
-                (freshness, project(&stable_sql_facts(root, &status)?, None)?)
+                let graph = match status["verdict"].as_str()? {
+                    "FRESH" => project(&stable_sql_facts(root, &status)?, None)?,
+                    #[cfg(unix)]
+                    "DIRTY_KNOWN" => dirty_sql_graph(root, &status)?,
+                    _ => return None,
+                };
+                (freshness, graph)
             }
         }
         None => authored(root)?,
@@ -33,6 +36,30 @@ pub(crate) fn report(root: &Path) -> Option<Value> {
         "reasonCodes":if refused { vec!["INDEX_STALE"] } else { vec![] },
         "payload":payload,
     }))
+}
+
+#[cfg(unix)]
+fn dirty_sql_graph(root: &Path, status: &Value) -> Option<Value> {
+    let (rows, hunk_index) = crate::index_read::sealed_dirty_sql_graph_inputs(root, status)?;
+    let [hunk] = hunk_index["hunks"].as_array()?.as_slice() else {
+        return None;
+    };
+    let path = hunk["normalizedPath"].as_str()?;
+    if !path.ends_with(".sql") {
+        return None;
+    }
+    let identity = hunk["identity"].as_str()?;
+    let line = hunk["newRange"]["start"].as_u64()?;
+    let mut graph = project(&rows, None)?;
+    graph["nodes"].as_array_mut()?.push(json!({
+        "id":identity,"plane":"observed","sourceId":identity,"sourceKind":"observed_diff_hunk",
+        "appliesAtLevel":0,"category":"syntax","label":format!("{path}:{line}"),
+        "epistemicStatus":"statically_observed","references":[identity],
+        "metadata":{"normalizedPath":path,"repositoryIdentity":hunk["repositoryIdentity"]},
+    }));
+    graph["coverage"][0]["categories"] = json!(["syntax"]);
+    graph["coverage"][0]["coordinateIds"] = json!([identity]);
+    Some(graph)
 }
 
 pub(super) fn authored(root: &Path) -> Option<(Value, Value)> {
