@@ -567,6 +567,24 @@ try {
   git("--no-optional-locks", "diff", "--binary", "--no-ext-diff", "HEAD", "--", "001.sql");
   assert.equal(existsSync(filterMarker), true);
   compareMarkdownVerification();
+
+  git("config", "--unset", "filter.semctx-observation-test.clean");
+  git("rm", ".gitattributes");
+  writeFileSync(impactMigration, "CREATE TABLE account (id integer);\n");
+  git("add", "001.sql");
+  git("commit", "-qm", "plain SQL range base");
+  writeFileSync(impactMigration, "CREATE TABLE account (id integer);\nCREATE TABLE audit (id integer);\n");
+  git("commit", "-qam", "committed SQL addition");
+  git("tag", "impact-tip");
+  const rangeIndex = reference("index", "--record");
+  assert.equal(rangeIndex.code, 0, rangeIndex.stderr);
+  const rangeBase = ["--base", "HEAD~1"];
+  const gitIndex = join(root, ".git", "index");
+  const gitIndexBeforeRange = readFileSync(gitIndex);
+  compareNativeRead("impact", 0, ...rangeBase);
+  compareNativeRead("impact", 0, ...rangeBase, "--head", "impact-tip");
+  compareNativeText("impact", 0, ...rangeBase);
+  assert.deepEqual(readFileSync(gitIndex), gitIndexBeforeRange);
 } finally {
   rmSync(temp, { recursive: true, force: true });
 }

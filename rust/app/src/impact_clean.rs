@@ -143,7 +143,10 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
             {
                 return Some(report);
             }
-            if source.base.is_some() || source.staged {
+            if source.base.is_some() {
+                return observe_committed_sql_addition(root, &source);
+            }
+            if source.staged {
                 return None;
             }
             observe_dirty_sql_impact(root, &source)
@@ -368,6 +371,16 @@ fn observe_empty_impact(
     decode: impl Fn(IndexHealthSnapshot) -> Result<Value, Box<dyn std::error::Error>>,
     read_status: impl FnOnce(&Path) -> Option<Value>,
 ) -> Option<Value> {
+    observe_clean_impact(root, source, |_| true, decode, read_status)
+}
+
+fn observe_clean_impact(
+    root: &Path,
+    source: &Source<'_>,
+    accepts_capture: impl FnOnce(&Value) -> bool,
+    decode: impl Fn(IndexHealthSnapshot) -> Result<Value, Box<dyn std::error::Error>>,
+    read_status: impl FnOnce(&Path) -> Option<Value>,
+) -> Option<Value> {
     let index = index_inputs(root, &decode)?;
     let before = capture_clean_git_state(root).ok()?;
     let head = before["headCommit"].as_str()?;
@@ -377,7 +390,7 @@ fn observe_empty_impact(
     let capture_before = semctx_sql_index::capture(root).ok()?;
     let tree_patch: Vec<u8> =
         serde_json::from_value(capture_before["trackedPatch"].clone()).ok()?;
-    if !tree_patch.is_empty() {
+    if !tree_patch.is_empty() || !accepts_capture(&capture_before) {
         return None;
     }
     let recorded_baseline = baseline(root)?;
@@ -422,6 +435,82 @@ fn observe_empty_impact(
         &config_hash,
         &semantic_input,
     ))
+}
+
+fn observe_committed_sql_addition(root: &Path, source: &Source<'_>) -> Option<Value> {
+    use crate::verify_clean::range::{observe, require_local_history};
+
+    let base = source.base?;
+    require_local_history(root)?;
+    let range = observe(root, base, source.head)?.ok()?;
+    let diff = legacy_modified_hunks(&range.diff).ok()?;
+    let (&path, hunks) = diff.first_key_value()?;
+    if diff.len() != 1 {
+        return None;
+    }
+    let [hunk] = hunks.as_slice() else {
+        return None;
+    };
+    if !path.ends_with(".sql") || hunk.old.lines != 0 || hunk.new.lines != 1 {
+        return None;
+    }
+
+    let id = format!("mig:{path}");
+    let pinned = Source {
+        base: None,
+        head: &range.head,
+        staged: false,
+    };
+    let mut report = observe_clean_impact(
+        root,
+        &pinned,
+        |capture| capture["config"]["version"] == 1,
+        |snapshot| {
+            let facts = decode_sql_facts(snapshot)?;
+            let nodes = facts["graph"]["nodes"].as_array();
+            let ordinary = nodes.is_some_and(|nodes| {
+                nodes
+                    .iter()
+                    .all(|node| matches!(node["kind"].as_str(), Some("repository" | "migration")))
+                    && nodes
+                        .iter()
+                        .any(|node| node["id"] == id && node["filePath"] == path)
+            });
+            let edges = facts["graph"]["edges"].as_array();
+            if !ordinary
+                || facts["claims"] != json!([])
+                || !edges.is_some_and(|edges| edges.iter().all(|edge| edge["kind"] == "belongs_to"))
+            {
+                return Err(
+                    std::io::Error::other("range graph is outside the SQL impact profile").into(),
+                );
+            }
+            Ok(facts)
+        },
+        index_read::mcp_status,
+    )?;
+    if observe(root, base, source.head)?.ok()? != range || require_local_history(root).is_none() {
+        return None;
+    }
+    let subject = &mut report["subject"];
+    subject["source"] = json!(source.kind());
+    subject["base"] = json!(base);
+    subject["head"] = json!(source.head);
+    subject["mergeBaseOid"] = json!(range.merge_base);
+    subject["diffDigest"] = json!(format!("sha256:{:x}", Sha256::digest(&range.diff)));
+    report["analysis"]["binding"]["rangeSide"] = json!("new");
+    report["analysis"]["fileCoverage"]["files"] = json!(1);
+    report["analysis"]["fileCoverage"]["analyzed"] = json!(1);
+    report["changes"] = json!({
+        "files": [{"path": path, "status": "modified", "hunks": 1,
+            "coverage": {"status": "analyzed", "language": "sql"}}],
+        "units": [{"id": id, "kind": "file", "file": path, "side": "new",
+            "lines": [{"start": hunk.new.start, "end": hunk.new.start}],
+            "names": [], "declarationKind": "migration", "behavioral": true}],
+    });
+    report["blastRadius"]["known"]["files"] = json!([path]);
+    report["blastRadius"]["rationale"] = json!(["WITHIN_CHANGED_FILES"]);
+    Some(report)
 }
 
 fn matches_index(index: &IndexInputs, seal: &Value) -> bool {
