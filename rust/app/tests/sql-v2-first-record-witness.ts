@@ -95,6 +95,14 @@ try {
     resolve(binary), "index", "--record", ...(asJson ? ["--json"] : []), "--root", root,
     ...(ordinary || windowsOrdinary ? [] : ["--sql-v2-first-record-preview"]),
   ], options);
+  const plainArgs = ["index", "--json", "--root", root];
+  const plain = () => Bun.spawnSync([resolve(binary), ...plainArgs], options);
+  const refusePlain = () => {
+    const refused = plain();
+    assert.equal(refused.exitCode, 2, refused.stderr.toString());
+    assert.equal(refused.stdout.toString(), "");
+    assert.match(refused.stderr.toString(), /outside native preview scope/);
+  };
   if (ordinary || windows) {
     const mixed = JSON.stringify({
       ...policy, include: [migration, "docs/guide.md"], docsDirs: ["docs"], languages: { ...policy.languages, markdown: "on" },
@@ -104,6 +112,7 @@ try {
     assert.equal(refused.exitCode, 2, refused.stderr.toString());
     assert.equal(refused.stdout.toString(), "");
     assert.match(refused.stderr.toString(), /outside native preview scope/);
+    if (windowsOrdinary) refusePlain();
     assert.deepEqual(readdirSync(workspace), ["config.json"]);
     assert.equal(readFileSync(configuration, "utf8"), mixed);
   }
@@ -117,6 +126,7 @@ try {
       const refused = record();
       assert.equal(refused.exitCode, 2, refused.stderr.toString());
       assert.equal(refused.stdout.toString(), "");
+      if (windowsOrdinary) refusePlain();
       assert(!existsSync(database) && !existsSync(state));
       assert.equal(readFileSync(journal, "utf8"), "incumbent journal");
       rmSync(journal);
@@ -133,10 +143,44 @@ try {
     assert.equal(refused.exitCode, 2, refused.stderr.toString());
     assert.equal(refused.stdout.toString(), "");
     assert.match(refused.stderr.toString(), /outside native preview scope/);
+    refusePlain();
     assert.deepEqual(readdirSync(workspace), ["config.json"]);
     assert.deepEqual(readFileSync(source), edited);
     assert.deepEqual(readFileSync(join(root, ".git", "index")), gitIndex);
     writeFileSync(source, original);
+
+    const inputs = [configuration, source, join(root, "docs", "guide.md"), join(root, ".git", "index")];
+    const inputBytes = inputs.map(path => readFileSync(path));
+    const nativePlain = plain();
+    assert.equal(nativePlain.exitCode, 0, nativePlain.stderr.toString());
+    assert.equal(nativePlain.stderr.toString(), "");
+    const plainPayload = JSON.parse(nativePlain.stdout.toString());
+    assert.equal(plainPayload.indexed, true);
+    assert(!Object.hasOwn(plainPayload, "verification"));
+    const plainTime = plainPayload.freshnessSeal.indexedAt;
+    assert.deepEqual(readdirSync(workspace).sort(), ["config.json", "semctx.db"]);
+    assert.deepEqual(inputs.map(path => readFileSync(path)), inputBytes);
+    const plainIndex = readIndex(database);
+    assert.equal(plainIndex.metadata.length, 10);
+    const plainDatabase = readFileSync(database);
+    refusePlain();
+    assert.deepEqual(readFileSync(database), plainDatabase);
+    assert.deepEqual(readdirSync(workspace).sort(), ["config.json", "semctx.db"]);
+    assert.deepEqual(inputs.map(path => readFileSync(path)), inputBytes);
+    rmSync(database);
+
+    const clock = fileURLToPath(new URL("../../rust-extract/sealed-reader/tests/clock.mjs", import.meta.url));
+    const cli = fileURLToPath(new URL("../../../apps/cli/src/index.ts", import.meta.url));
+    const expectedPlain = Bun.spawnSync([process.execPath, "--preload", clock, cli, ...plainArgs], {
+      ...options, env: { ...options.env, SEMCTX_FIXTURE_CAPTURED_AT: plainTime },
+    });
+    assert.equal(expectedPlain.exitCode, 0, expectedPlain.stderr.toString());
+    assert.deepEqual(expectedPlain.stderr, nativePlain.stderr);
+    assert.deepEqual(JSON.parse(expectedPlain.stdout.toString()), plainPayload);
+    assert.deepEqual(readIndex(database), plainIndex);
+    assert.deepEqual(readdirSync(workspace).sort(), ["config.json", "semctx.db"]);
+    assert.deepEqual(inputs.map(path => readFileSync(path)), inputBytes);
+    rmSync(database);
   }
 
   const start = Date.now();

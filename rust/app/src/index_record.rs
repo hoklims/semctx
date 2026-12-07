@@ -242,8 +242,21 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
     {
         return None;
     }
+    let record = parsed.flag_bool("record");
+    let json = parsed.flag_bool("json");
+    let windows_plain_sql_v2 = cfg!(all(
+        windows,
+        target_arch = "x86_64",
+        feature = "sql-v2-windows-ordinary-first-record-preview"
+    )) && !record
+        && json
+        && parsed.flags().iter().all(|(name, value)| match *name {
+            "json" => *value == semctx_cli_args::FlagValue::Present,
+            "root" => matches!(value, semctx_cli_args::FlagValue::Text(_)),
+            _ => false,
+        });
     #[cfg(all(feature = "native-only", any(unix, windows)))]
-    let candidate_anchor = if parsed.flag_bool("record") {
+    let candidate_anchor = if record || windows_plain_sql_v2 {
         let caller_root = parsed
             .flag_string("root")
             .map(Path::new)
@@ -270,8 +283,6 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
         None => json!(1),
     };
     let destination = root.join(Path::new(STATE_PATH).components().collect::<PathBuf>());
-    let record = parsed.flag_bool("record");
-    let json = parsed.flag_bool("json");
     let baseline = Baseline::capture(root)?;
     let first_generation = matches!(baseline, Baseline::Absent)
         && missing(&root.join(DATABASE_PATH))
@@ -316,15 +327,16 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
         Ok(observed) => observed,
         Err(_)
             if !sql_v2
-                && record
                 && before.1.is_empty()
-                && ((cfg!(all(unix, feature = "sql-v2-ordinary-record-preview"))
+                && ((record
+                    && cfg!(all(unix, feature = "sql-v2-ordinary-record-preview"))
                     && (first_generation || !matches!(baseline, Baseline::Absent)))
                     || (cfg!(all(
                         windows,
                         target_arch = "x86_64",
                         feature = "sql-v2-windows-ordinary-first-record-preview"
-                    )) && first_generation)) =>
+                    )) && first_generation
+                        && (record || windows_plain_sql_v2))) =>
         {
             capture = semctx_sql_index::capture_sql_v2_first;
             let observed = capture(root).ok()?;
@@ -524,6 +536,12 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
                         return Err("decision index inputs changed before first publication".into());
                     }
                     if anchored_sql {
+                        if windows_plain_sql_v2 {
+                            semctx_sql_index::revalidate_sql_v2_local_inventory(
+                                bound,
+                                &capture_before,
+                            )?;
+                        }
                         return require_sql_journals_absent(bound).map_err(Into::into);
                     }
                     semctx_sql_index::revalidate_markdown_relation_inputs(
