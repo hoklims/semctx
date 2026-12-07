@@ -37,7 +37,9 @@ import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { createRequire } from "node:module";
+import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
+import { inspectWindowsNpmArchive } from "./windows-global-npm-archive";
 import { hybridFiles, monoLimit } from "./hybrid-product-archive";
 import { HOST_CLI_SPECIFICATION } from "./compatibility";
 import {
@@ -2620,16 +2622,20 @@ export async function main(
 }
 
 async function nativeGlobalShadow(args: string[]): Promise<number> {
-  const [directory, head, version, archiveSha, producerSha, platform, ...extra] = args;
+  const [directory, head, version, archiveSha, producerSha, platform, npmCli, ...extra] = args;
   assert(directory && head && version && archiveSha && producerSha && platform && extra.length === 0,
-    "expected --native-global-shadow <archive-directory> <head> <version> <archive-sha> <producer-receipt-sha> <platform>");
-  assert(process.platform === "darwin" || process.platform === "linux", "native global shadow requires POSIX npm aliases");
+    "expected --native-global-shadow <archive-directory> <head> <version> <archive-sha> <producer-receipt-sha> <platform> [absolute npm-cli.js]");
+  const windows = process.platform === "win32";
+  assert(windows ? process.arch === "x64" && npmCli && isAbsolute(npmCli) : npmCli === undefined);
+  const cmd = windows && process.env["SystemRoot"] ? join(process.env["SystemRoot"], "System32", "cmd.exe") : undefined;
+  if (windows) assert(cmd && lstatSync(cmd).isFile());
   assert(/^[a-f0-9]{40}$/u.test(head) && /^[a-f0-9]{64}$/u.test(archiveSha) && /^[a-f0-9]{64}$/u.test(producerSha));
   assert(/^[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.+-]+)?$/u.test(version));
-  const npm = Bun.which("npm");
+  const npm = windows ? npmCli : Bun.which("npm");
   const node = Bun.which("node");
   const git = Bun.which("git");
   assert(npm && node && git);
+  const npmCommand = windows ? [node, npm] : [npm];
   const input = resolve(directory);
   const archive = join(input, "semctx-" + version + ".tgz");
   const digest = (data: Uint8Array) => createHash("sha256").update(data).digest("hex");
@@ -2651,13 +2657,13 @@ async function nativeGlobalShadow(args: string[]): Promise<number> {
     }
   };
   const local = Bun.spawnSync([process.execPath, join(import.meta.dir, "check-installed-embedded-native-cli-preview.ts"),
-    "--release-shadow", input, head, version, archiveSha, producerSha, platform],
+    "--release-shadow", input, head, version, archiveSha, producerSha, platform, ...(npmCli ? [npmCli] : [])],
   {stdout: "pipe", stderr: "pipe", timeout: 180_000});
   assert.equal(local.exitCode, 0, local.stderr.toString());
   const localReceipt: unknown = JSON.parse(local.stdout.toString());
   assert(isRecord(localReceipt) && localReceipt["profile"] === "private-stable-npm-shadow" && localReceipt["mcpTools"] === 39);
-  const inspected = inspectArchive();
-  const members = await hybridFiles(inspected.bytes);
+  const inspected = windows ? undefined : inspectArchive();
+  const members = await hybridFiles(inspected?.bytes ?? await inspectWindowsNpmArchive(archive, archiveSha, monoLimit));
   const root = mkdtempSync(join(tmpdir(), "semctx-native-global-shadow-"));
   try {
     const prefix = join(root, "prefix");
@@ -2665,15 +2671,19 @@ async function nativeGlobalShadow(args: string[]): Promise<number> {
     const tools = join(root, "tools");
     const workspace = join(root, "repository");
     for (const directory of [prefix, home, tools, workspace]) mkdirSync(directory);
-    for (const [command, executable] of [["git", git], ["node", node]] as const) {
-      symlinkSync(executable, join(tools, command));
+    if (!windows) {
+      for (const [command, executable] of [["git", git], ["node", node]] as const) {
+        symlinkSync(executable, join(tools, command));
+      }
     }
     const empty = join(root, "empty.conf");
     writeFileSync(empty, "");
     const globalConfig = join(root, "empty-global.npmrc");
     writeFileSync(globalConfig, "");
     const env = {
-      PATH: tools, HOME: home, NO_COLOR: "1", GIT_CONFIG_GLOBAL: empty, GIT_CONFIG_NOSYSTEM: "1", GIT_OPTIONAL_LOCKS: "0",
+      PATH: windows ? [dirname(node), dirname(git)].join(delimiter) : tools, HOME: home, NO_COLOR: "1",
+      ...(windows ? { SystemRoot: process.env["SystemRoot"], USERPROFILE: home, TEMP: root, TMP: root,
+        NoDefaultCurrentDirectoryInExePath: "1", PATHEXT: ".COM;.EXE;.BAT;.CMD" } : {}), GIT_CONFIG_GLOBAL: empty, GIT_CONFIG_NOSYSTEM: "1", GIT_OPTIONAL_LOCKS: "0",
       npm_config_userconfig: empty, npm_config_globalconfig: globalConfig, npm_config_cache: join(root, "npm-cache"),
       npm_config_update_notifier: "false",
     };
@@ -2682,12 +2692,18 @@ async function nativeGlobalShadow(args: string[]): Promise<number> {
       const result = Bun.spawnSync(command, {cwd, env, stdout: "pipe", stderr: "pipe", stdin: "ignore", timeout: 60_000});
       return {code: result.exitCode, out: result.stdout.toString(), err: result.stderr.toString()};
     };
-    const installed = run([npm, "install", "--global", "--prefix", prefix,
-      "--offline", "--ignore-scripts", "--no-audit", "--no-fund", archive]);
-    assert.equal(installed.code, 0, installed.err);
-    assert.deepEqual(inspectArchive().identity, inspected.identity, "native global shadow archive changed during npm install");
-    const packageRoot = join(prefix, "lib", "node_modules", "semctx");
-    assert.equal(realpathSync(packageRoot), join(realpathSync(prefix), "lib", "node_modules", "semctx"));
+    const install = () => {
+      const installed = run([...npmCommand, "install", "--global", "--prefix", prefix,
+        "--offline", "--ignore-scripts", "--no-audit", "--no-fund", archive]);
+      assert.equal(installed.code, 0, installed.err);
+    };
+    if (inspected) {
+      install();
+      assert.deepEqual(inspectArchive().identity, inspected.identity, "native global shadow archive changed during npm install");
+    } else await inspectWindowsNpmArchive(archive, archiveSha, monoLimit, install);
+    const moduleParts = windows ? ["node_modules", "semctx"] : ["lib", "node_modules", "semctx"];
+    const packageRoot = join(prefix, ...moduleParts);
+    assert.equal(realpathSync(packageRoot), join(realpathSync(prefix), ...moduleParts));
     const verifyInstalled = () => {
       const observed: string[] = [];
       const visit = (relative: string): void => {
@@ -2712,13 +2728,42 @@ async function nativeGlobalShadow(args: string[]): Promise<number> {
       }
     };
     await verifyBytes();
-    const cli = join(prefix, "bin", "semctx");
-    const mcp = join(prefix, "bin", "semctx-mcp");
-    for (const [alias, filename] of [[cli, "index.js"], [mcp, "mcp.js"]] as const) {
-      assert(lstatSync(alias).isSymbolicLink() && realpathSync(alias) === join(realpathSync(packageRoot), "dist", filename),
-        "global npm alias differs: " + alias);
+    const bin = (name: string) => windows ? join(prefix, name + ".cmd") : join(prefix, "bin", name);
+    const cli = bin("semctx");
+    const mcp = bin("semctx-mcp");
+    async function verifyAliases(): Promise<void> {
+      for (const [alias, filename] of [[cli, "index.js"], [mcp, "mcp.js"]] as const) {
+        const target = join(packageRoot, "dist", filename);
+        if (!windows) {
+          assert(lstatSync(alias).isSymbolicLink() && realpathSync(alias) === join(realpathSync(packageRoot), "dist", filename),
+            "global npm alias differs: " + alias);
+          continue;
+        }
+        assert(lstatSync(alias).isFile(), "expected an ordinary global npm .cmd");
+        assert.deepEqual(readFileSync(alias), expectedAliases.get(alias), "global npm alias differs: " + alias);
+        assert.equal(lstatSync(target).isFile(), true);
+      }
     }
-    assert.deepEqual(run([cli, "--version"]), {code: 0, out: version + "\n", err: ""});
+    const expectedAliases = new Map<string, Buffer>();
+    if (windows) {
+      assert(!lstatSync(join(prefix, "node.exe"), {throwIfNoEntry: false}));
+      const require = createRequire(npm);
+      const cmdShim = require("cmd-shim") as (from: string, to: string) => Promise<void>;
+      const expected = join(root, "expected-shims");
+      const targets = join(expected, ...moduleParts, "dist");
+      mkdirSync(targets, {recursive: true});
+      for (const [name, entry] of [["semctx", "index.js"], ["semctx-mcp", "mcp.js"]] as const) {
+        const target = join(targets, entry);
+        writeFileSync(target, readFileSync(join(packageRoot, "dist", entry)));
+        await cmdShim(target, join(expected, name));
+        expectedAliases.set(bin(name), readFileSync(join(expected, name + ".cmd")));
+      }
+    }
+    await verifyAliases();
+    const throughAlias = (alias: string, option?: "--version" | "--doctor-json") => windows
+      ? [node, join(import.meta.dir, "check-native-selector-windows-alias.mjs"), cmd!, alias, ...(option ? [option] : [])]
+      : [alias, ...(option ? [option] : [])];
+    assert.deepEqual(run(throughAlias(cli, "--version")), {code: 0, out: version + "\n", err: ""});
     const initialized = run([git, "init", "-q", "--template="], workspace);
     assert.equal(initialized.code, 0, initialized.err);
     const semctx = join(workspace, ".semctx");
@@ -2726,15 +2771,16 @@ async function nativeGlobalShadow(args: string[]): Promise<number> {
     const config = join(semctx, "config.json");
     writeFileSync(config, readFileSync(join(import.meta.dir, "../packages/core/src/config-defaults-v1.json")));
     const before = readFileSync(config);
-    const doctor = run([cli, "doctor", "--root", workspace, "--json"]);
+    const doctor = windows ? run(throughAlias(cli, "--doctor-json"), workspace) : run([cli, "doctor", "--root", workspace, "--json"]);
     assert((doctor.code === 0 || doctor.code === 1) && doctor.err === "", doctor.err);
     const smoke = evaluateCliSmokeReport(doctor.out, version, "global semctx doctor");
     assert(smoke.ok, smoke.detail);
-    const handshake = await installedMcpHandshake([mcp], workspace, workspace, env);
+    const handshake = await installedMcpHandshake(throughAlias(mcp), workspace, workspace, env);
     assert(handshake.ok && handshake.toolCount === 39 && handshake.verdict === "UNSEALED", handshake.detail);
     assert.deepEqual(readdirSync(semctx), ["config.json"]);
     assert.deepEqual(readFileSync(config), before);
     await verifyBytes();
+    await verifyAliases();
     console.log(JSON.stringify({profile: "private-stable-global-npm-shadow", head, version, platform, archiveSha256: archiveSha,
       producerReceiptSha256: producerSha, nativeSha256: localReceipt["nativeSha256"], doctor: true,
       mcpTools: handshake.toolCount, controlStatusVerdict: handshake.verdict, projectConfigUnchanged: true}));

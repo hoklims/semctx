@@ -8,6 +8,7 @@ import { hybridFiles, monoLimit } from "./hybrid-product-archive";
 import { nativePreviewPlatforms } from "./native-preview-selector.mjs";
 import { darwinV8ProductReceiptSchema, gnu217ProductReceiptSchema, productReceiptSchema, windowsV8ProductReceiptSchema } from "./native-product-preview";
 import { evaluateCliSmokeReport, installedMcpHandshake } from "./prove-stable-delivery";
+import { inspectWindowsNpmArchive } from "./windows-global-npm-archive";
 import { nativePreviewTarget } from "./semctx-mcp-config.mjs";
 
 const args = process.argv.slice(2);
@@ -142,8 +143,9 @@ function observeShadowArchive() {
     closeSync(descriptor);
   }
 }
-const shadowArchive = shadow ? observeShadowArchive() : undefined;
-const bytes = shadowArchive?.bytes ?? readFileSync(archive);
+const shadowArchive = shadow && !windows ? observeShadowArchive() : undefined;
+const bytes = shadow && windows ? await inspectWindowsNpmArchive(archive, archiveSha256, monoLimit)
+  : shadowArchive?.bytes ?? readFileSync(archive);
 const sha256 = (value: Buffer) => createHash("sha256").update(value).digest("hex");
 assert.equal(sha256(bytes), archiveSha256, "embedded package archive SHA-256");
 assert.equal("sha512-" + createHash("sha512").update(bytes).digest("base64"), receipt.integrity);
@@ -246,12 +248,18 @@ try {
   writeFileSync(join(consumer, "package.json"), '{"private":true}\n');
   if (hybrid) writeFileSync(join(consumer, filename), bytes, {flag: "wx"});
   else if (!shadow) copyFileSync(archive, join(consumer, filename));
-  pass([...npmCommand, "install", "--offline", "--ignore-scripts", "--no-audit", "--no-fund", shadow ? archive : "./" + filename], consumer,
-    { ...process.env, npm_config_cache: join(root, "npm cache") });
+  const install = () => {
+    pass([...npmCommand, "install", "--offline", "--ignore-scripts", "--no-audit", "--no-fund", shadow ? archive : "./" + filename], consumer,
+      { ...process.env, npm_config_cache: join(root, "npm cache") });
+  };
+  if (shadow && windows) await inspectWindowsNpmArchive(archive, archiveSha256, monoLimit, install);
+  else install();
   if (shadowArchive) {
     const observed = observeShadowArchive();
     assert.deepEqual(observed.identity, shadowArchive.identity, "shadow archive identity changed during npm install");
     assert.equal(sha256(observed.bytes), archiveSha256, "shadow archive digest changed during npm install");
+  }
+  if (shadow) {
     const installedLock = z.object({lockfileVersion: z.literal(3), packages: z.record(z.unknown())}).parse(
       JSON.parse(readFileSync(join(consumer, "package-lock.json"), "utf8")));
     assert.deepEqual(Object.keys(installedLock.packages).sort(), ["", "node_modules/semctx"]);
