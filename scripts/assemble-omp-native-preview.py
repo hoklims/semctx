@@ -56,7 +56,7 @@ def assemble(source, lock_dir, lock_sha, head, output, *, include_windows_payloa
     with ExitStack() as stack:
         readers = run_path(str(Path(__file__).with_name("native-product-preview-archive.py"))) if product or darwin_v8 or gnu_v8 else {}
         product_input = readers["read_product"](*product, head, stack) if product else None
-        darwin_input = readers["read_darwin_v8_consumer"](*darwin_v8, head) if darwin_v8 else None
+        darwin_target, darwin_input = readers["read_darwin_v8_consumer"](*darwin_v8, head) if darwin_v8 else (None, None)
         gnu_input = readers["read_gnu_v8_consumer"](*gnu_v8, head) if gnu_v8 else None
         selected = darwin_input or gnu_input
         temporary = stack.enter_context(tempfile.TemporaryDirectory(prefix=".omp-native-preview-", dir=output.parent))
@@ -93,7 +93,7 @@ def assemble(source, lock_dir, lock_sha, head, output, *, include_windows_payloa
         payloads = {}
         targets = [("linux", "arm64"), ("linux", "x64"), ("darwin", "arm64"), ("darwin", "x64")]
         if darwin_input:
-            targets = [("darwin", "arm64")]
+            targets = [tuple(darwin_target.split("-"))]
         if gnu_input:
             targets = [tuple(gnu_v8[0].split("-"))]
         if include_windows_payload:

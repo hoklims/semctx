@@ -648,10 +648,10 @@ def selected_darwin_payload(args):
     assert digest(receipt) == args.darwin_v8_receipt_sha256
     build = json.loads(receipt.read_bytes())
     assert build["head"] == build["v8"]["sourceHead"] == args.source_commit
-    assert build["v8"]["profile"] == "darwin-arm64-v8-prebuild"
-    package = args.darwin_v8_consumer / "node_modules/semctx-native-preview-darwin-arm64"
+    assert build["v8"]["profile"] == f"{TARGET}-v8-prebuild"
+    package = args.darwin_v8_consumer / "node_modules" / f"semctx-native-preview-{TARGET}"
     manifest = json.loads((package / "package.json").read_bytes())
-    root = args.native_marketplace / PLUGIN_ROOT / "native/darwin-arm64"
+    root = args.native_marketplace / PLUGIN_ROOT / "native" / TARGET
     assert not (root / "semctx-mcp").exists()
     executable = root / "skills/semctx-control/scripts/semctx"
     assert digest(executable) == build["artifactSha256"]
@@ -751,8 +751,8 @@ def main():
     profiles = (lock, product, selected, gnu_x64, gnu_arm64)
     if sum(map(all, profiles)) != 1 or sum(map(any, profiles)) != 1:
         parser.error("provide one complete source profile: selector lock, product archive, or Darwin V8 selected leaf")
-    if all(selected) and (TARGET != "darwin-arm64" or args.mode != "rpc"):
-        parser.error("Darwin V8 selected leaf requires a native Darwin ARM64 RPC witness")
+    if all(selected) and (TARGET not in {"darwin-arm64", "darwin-x64"} or args.mode != "rpc"):
+        parser.error("Darwin V8 selected leaf requires a native Darwin RPC witness")
     for arch, inputs in (("x64", gnu_x64), ("arm64", gnu_arm64)):
         if all(inputs) and (TARGET != "linux-" + arch or args.mode != "rpc"):
             parser.error(f"GNU {arch} V8 selected leaf requires a native Linux {arch} RPC witness")

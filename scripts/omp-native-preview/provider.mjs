@@ -25,7 +25,7 @@ export default function semctxNativeProviders() {
   const skill = resolve(payload, "skills/semctx-control/SKILL.md");
   const cli = resolve(payload, `skills/semctx-control/scripts/semctx${suffix}`);
   const expected = payloads[target];
-  const selectedDarwin = expected?.profile === "darwin-arm64-v8-selected-leaf" && target === "darwin-arm64";
+  const selectedDarwin = target.startsWith("darwin-") && expected?.profile === `${target}-v8-selected-leaf`;
   const selectedGnu = ["linux-x64", "linux-arm64"].includes(target) && expected?.profile === `${target}-v8-selected-leaf`;
   const selected = selectedDarwin || selectedGnu;
   const selectedOS = selectedDarwin ? "Darwin" : "GNU";

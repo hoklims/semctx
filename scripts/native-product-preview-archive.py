@@ -85,7 +85,12 @@ def read_product(archive_path, receipt_path, archive_sha, receipt_sha, head, sta
 
 
 def read_darwin_v8_consumer(consumer, receipt_sha, checkout, head):
-    name = "semctx-native-preview-darwin-arm64"
+    target = {("Darwin", "arm64"): "darwin-arm64", ("Darwin", "x86_64"): "darwin-x64"}.get(
+        (platform.system(), platform.machine())
+    )
+    if target is None:
+        raise ValueError("Darwin V8 product requires a supported native host")
+    name = f"semctx-native-preview-{target}"
     receipt = ordinary(consumer / "product.json")
     with receipt.open("rb") as source:
         raw = source.read(64 * 1024 + 1)
@@ -103,15 +108,16 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { hybridFiles } from "./scripts/hybrid-product-archive";
 import { verifyDarwinV8ProductAssets } from "./scripts/native-darwin-v8-product";
-import { darwinV8ProductReceiptSchema, productSource } from "./scripts/native-product-preview";
+import { darwinIntelV8ProductReceiptSchema, darwinV8ProductReceiptSchema, productSource } from "./scripts/native-product-preview";
 assert.equal(Bun.version, "1.4.3");
-assert.equal(process.platform + "-" + process.arch, "darwin-arm64");
-const [receipt, receiptSha, installed, archive, archiveSha, head] = process.argv.slice(1);
+const [receipt, receiptSha, installed, archive, archiveSha, head, target] = process.argv.slice(1);
 const sha = value => new Bun.CryptoHasher("sha256").update(value).digest("hex");
 const receiptBytes = readFileSync(receipt);
 assert.equal(sha(receiptBytes), receiptSha);
 const { npmLockSha256, npmIntegrity, ...fields } = JSON.parse(receiptBytes.toString());
-const build = darwinV8ProductReceiptSchema.parse(fields);
+assert.equal(process.platform + "-" + process.arch, target);
+const schema = target === "darwin-x64" ? darwinIntelV8ProductReceiptSchema : darwinV8ProductReceiptSchema;
+const build = schema.parse(fields);
 assert.equal(build.head, head);
 assert.deepEqual(productSource(process.cwd()), {head, cargoLockSha256:build.cargoLockSha256});
 verifyDarwinV8ProductAssets(installed, build.v8, process.cwd());
@@ -122,12 +128,12 @@ const binary = await files.get("package/semctx").bytes();
 assert.equal(sha(binary), build.artifactSha256);
 console.log(JSON.stringify({artifact:build.artifactSha256, runtime:build.v8.runtime}));
 """, str(receipt), receipt_sha, str(consumer / "node_modules" / name),
-         str(archive_path), sha256(archive_bytes), head],
+         str(archive_path), sha256(archive_bytes), head, target],
         cwd=checkout, timeout=60, check=True, stdout=subprocess.PIPE,
     )
     facts = json.loads(validation.stdout)
     build = {key: value for key, value in json.loads(raw).items() if key not in {"npmLockSha256", "npmIntegrity"}}
-    return read_selected_v8_archive(archive_bytes, "darwin-arm64", version, build, facts)
+    return target, read_selected_v8_archive(archive_bytes, target, version, build, facts)
 
 
 def read_gnu_v8_consumer(target, consumer, producer, producer_sha, lock_sha, prebuild, prebuild_sha, checkout, head):
@@ -230,6 +236,7 @@ console.log(JSON.stringify({artifact:build.artifactSha256, runtime:build.v8.runt
 def read_selected_v8_archive(archive_bytes, target, version, build, facts):
     os_name, arch = target.split("-")
     receipt_field = {"darwin-arm64": "semctxDarwinV8ProductPreview",
+                     "darwin-x64": "semctxDarwinIntelV8ProductPreview",
                      "linux-x64": "semctxGnu217X64V8ProductPreview", "linux-arm64": "semctxGnu217ProductPreview"}[target]
     extras = ["README.md"] if target == "linux-x64" else []
     with tarfile.open(fileobj=io.BytesIO(archive_bytes), mode="r:gz") as archive:

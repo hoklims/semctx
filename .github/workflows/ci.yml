@@ -892,7 +892,7 @@ jobs:
       PRODUCT_DARWIN_V8: ${{ ((matrix.arch == 'arm64' && contains(github.event.pull_request.labels.*.name, 'native-product-v8-darwin-arm64')) || (matrix.arch == 'x64' && contains(github.event.pull_request.labels.*.name, 'native-product-v8-darwin-x64'))) && '1' || '0' }}
       DARWIN_HYBRID_WITNESS: ${{ contains(github.event.pull_request.labels.*.name, 'native-product-darwin-hybrid-witness') && '1' || '0' }}
       DARWIN_SELECTOR_WITNESS: ${{ ((matrix.arch == 'arm64' && contains(github.event.pull_request.labels.*.name, 'native-product-darwin-selector-witness')) || (matrix.arch == 'x64' && contains(github.event.pull_request.labels.*.name, 'native-product-darwin-intel-selector-witness'))) && '1' || '0' }}
-      DARWIN_OMP_V8_WITNESS: ${{ contains(github.event.pull_request.labels.*.name, 'native-product-darwin-omp-v8-witness') && '1' || '0' }}
+      DARWIN_OMP_V8_WITNESS: ${{ ((matrix.arch == 'arm64' && contains(github.event.pull_request.labels.*.name, 'native-product-darwin-omp-v8-witness')) || (matrix.arch == 'x64' && contains(github.event.pull_request.labels.*.name, 'native-product-darwin-intel-omp-v8-witness'))) && '1' || '0' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1009,7 +1009,7 @@ jobs:
                   "$reference/stock-index.stdout" "$reference/stock-index.stderr" "$reference/stock-index.exit"
               done > "$receipts/intel-ts-input.sha256"
             fi
-            if [[ "$DARWIN_SELECTOR_WITNESS" = 1 ]]; then
+            if [[ "$DARWIN_SELECTOR_WITNESS" = 1 || "$DARWIN_OMP_V8_WITNESS" = 1 ]]; then
               hello_fixture="$observation/work/hello"
               hello_reference="$observation/evidence/hello"
               product_sha=$(shasum -a 256 "$consumer/product.json" | cut -d ' ' -f1)
@@ -1074,9 +1074,15 @@ jobs:
               ' "${archive[0]}" "${packages[0]}" "$hybrid/record/receipt.json" > "$receipts/darwin-hybrid-model.json"
             fi
             printf 'prior_receipts_ready=1\n' >> "$GITHUB_OUTPUT"
-            if [[ "$EXPECTED_ARCH" = arm64 && "$DARWIN_OMP_V8_WITNESS" = 1 ]]; then
-              test "$DARWIN_SELECTOR_WITNESS" = 1
-              test -s "$receipts/selector.json"
+            if [[ "$DARWIN_OMP_V8_WITNESS" = 1 ]]; then
+              if [[ "$EXPECTED_ARCH" = arm64 ]]; then
+                test "$DARWIN_SELECTOR_WITNESS" = 1
+              fi
+              case "$EXPECTED_ARCH" in
+                arm64) omp_sha=a81b2a98d99d5b34491d25232020d53cb0e5526095ef21c4cb9d4283e6511807 ;;
+                x64) omp_sha=a807645d114470a1e2ad72b3646f118532141a36b0de062478fef999a8c3fac3 ;;
+                *) exit 2 ;;
+              esac
               test "$(git rev-parse --verify HEAD)" = "$EXPECTED_HEAD"
               shasum -a 256 -c "$receipts/selector-hello-input.sha256"
               omp_input=$(cd "$signed_state" && pwd -P)/omp-v8
@@ -1084,8 +1090,8 @@ jobs:
               omp_host="$omp_input/omp"
               curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
                 --connect-timeout 15 --max-time 300 --max-filesize 167772160 --output "$omp_host" \
-                'https://github.com/can1357/oh-my-pi/releases/download/v18.1.11/omp-darwin-arm64'
-              printf '%s  %s\n' a81b2a98d99d5b34491d25232020d53cb0e5526095ef21c4cb9d4283e6511807 "$omp_host" | shasum -a 256 --check
+                "https://github.com/can1357/oh-my-pi/releases/download/v18.1.11/omp-darwin-$EXPECTED_ARCH"
+              printf '%s  %s\n' "$omp_sha" "$omp_host" | shasum -a 256 --check
               chmod 755 "$omp_host"
               source_archive="$omp_input/marketplace.tar"
               git archive --format=tar --output="$source_archive" "$EXPECTED_HEAD" -- \
@@ -1094,8 +1100,12 @@ jobs:
               hello_inventory="$receipts/selector-hello-input.sha256"
               inventory_sha=$(shasum -a 256 "$hello_inventory" | cut -d ' ' -f1)
               [[ "$inventory_sha" =~ ^[a-f0-9]{64}$ ]]
-              shasum -a 256 "$omp_host" "$source_archive" "$consumer/product.json" "$hello_inventory" \
-                "$receipts/selector.json" > "$receipts/omp-v8-input.sha256"
+              omp_inputs=("$omp_host" "$source_archive" "$consumer/product.json" "$hello_inventory")
+              if [[ "$DARWIN_SELECTOR_WITNESS" = 1 ]]; then
+                test -s "$receipts/selector.json"
+                omp_inputs+=("$receipts/selector.json")
+              fi
+              shasum -a 256 "${omp_inputs[@]}" > "$receipts/omp-v8-input.sha256"
               run_offline python3 -I scripts/assemble-omp-native-preview.py --source "$source_archive" \
                 --source-head "$EXPECTED_HEAD" --darwin-v8-consumer "$consumer" \
                 --darwin-v8-receipt-sha256 "$product_sha" --darwin-v8-checkout "$GITHUB_WORKSPACE" \
