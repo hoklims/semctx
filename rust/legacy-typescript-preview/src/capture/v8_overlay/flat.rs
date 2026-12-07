@@ -212,6 +212,50 @@ impl RetainedFlatDependencies {
                 && calls.len() <= 4096,
             "unbound flat dependency probe receipt",
         )?;
+        self.validate_probe_set(calls, &trace["reads"])?;
+        let _: Value = serde_json::from_slice(stdout)?;
+        Ok(())
+    }
+
+    #[cfg(all(
+        feature = "macos-closed-v8-worker",
+        target_os = "macos",
+        target_arch = "aarch64"
+    ))]
+    pub(super) fn validate_test_coverage_trace(
+        &self,
+        request: &[u8],
+        stdout: &[u8],
+        stderr: &[u8],
+    ) -> Result<(), Failure> {
+        let trace: Value = serde_json::from_slice(stderr)?;
+        let proof = &trace["flatTestCoverageProof"];
+        let calls = proof["calls"]
+            .as_array()
+            .ok_or("missing flat test coverage probes")?;
+        let pin =
+            include_str!("../../../tests/native-v8-musl-arm64/driver/flat-test-coverage.sha256")
+                .trim();
+        let expected = json!({
+            "requestSha256": hash(request), "stdoutSha256": hash(stdout),
+            "ledgerSha256": self.ledger_digest(), "proofModuleSha256": pin,
+            "verdict": "direct-types-with-zero-test-coverage",
+            "calls": calls, "reads": proof["reads"],
+        });
+        require(
+            !calls.is_empty()
+                && proof["reads"]
+                    .as_array()
+                    .is_some_and(|reads| !reads.is_empty())
+                && proof == &expected
+                && trace.get("flatDependencyClaimsProof").is_none(),
+            "unbound flat test coverage proof",
+        )?;
+        self.validate_probe_set(calls, &proof["reads"])
+    }
+
+    fn validate_probe_set(&self, calls: &[Value], reported_reads: &Value) -> Result<(), Failure> {
+        require(calls.len() <= 4096, "too many flat dependency probes")?;
         let mut seen = BTreeSet::new();
         let mut reads = BTreeSet::new();
         for row in calls {
@@ -251,10 +295,9 @@ impl RetainedFlatDependencies {
             )?;
         }
         require(
-            trace["reads"] == json!(reads),
+            reported_reads == &json!(reads),
             "flat dependency read trace differs from resolver probes",
         )?;
-        let _: Value = serde_json::from_slice(stdout)?;
         Ok(())
     }
 
@@ -392,6 +435,54 @@ fn contained(path: &str, parent: &str) -> bool {
 mod tests {
     use super::*;
     use std::{fs, os::unix::fs::symlink};
+
+    #[cfg(all(
+        feature = "macos-closed-v8-worker",
+        target_os = "macos",
+        target_arch = "aarch64"
+    ))]
+    #[test]
+    fn refuses_dropped_test_coverage_phase_with_all_pins_intact() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let package = root.join("node_modules/tiny");
+        fs::create_dir_all(&package).unwrap();
+        fs::write(
+            package.join("package.json"),
+            br#"{"name":"tiny","version":"1.0.0"}"#,
+        )
+        .unwrap();
+        let held = RetainedFlatDependencies::capture(&root).unwrap();
+        let request = b"retained request";
+        let stdout = b"publication output";
+        let path = "node_modules/tiny/package.json";
+        let pin =
+            include_str!("../../../tests/native-v8-musl-arm64/driver/flat-test-coverage.sha256")
+                .trim();
+        let trace = json!({"flatTestCoverageProof": {
+            "requestSha256": hash(request), "stdoutSha256": hash(stdout),
+            "ledgerSha256": held.ledger_digest(), "proofModuleSha256": pin,
+            "verdict": "direct-types-with-zero-test-coverage",
+            "calls": [["readFile", path, true]],
+            "reads": [path],
+        }});
+        let validate = |trace: &Value| {
+            held.validate_test_coverage_trace(request, stdout, &serde_json::to_vec(trace).unwrap())
+        };
+        validate(&trace).unwrap();
+        let mut dropped = trace.clone();
+        dropped["flatTestCoverageProof"]["calls"] = json!([]);
+        dropped["flatTestCoverageProof"]["reads"] = json!([]);
+        assert_eq!(
+            validate(&dropped).unwrap_err().to_string(),
+            "unbound flat test coverage proof"
+        );
+        dropped["flatTestCoverageProof"]["calls"] = json!([["fileExists", path, true]]);
+        assert_eq!(
+            validate(&dropped).unwrap_err().to_string(),
+            "unbound flat test coverage proof"
+        );
+    }
 
     #[test]
     fn captures_retained_package_bytes_and_refuses_same_byte_directory_replacement() {

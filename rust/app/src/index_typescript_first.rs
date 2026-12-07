@@ -241,6 +241,14 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     #[cfg(all(
         target_os = "macos",
         target_arch = "aarch64",
+        feature = "typescript-v8-darwin-flat-test-record-preview"
+    ))]
+    if parsed.flag_bool(exact_v8::FLAT_TEST_COVERAGE_FLAG) {
+        return Some(exact_v8::run_flat_test_coverage(&parsed));
+    }
+    #[cfg(all(
+        target_os = "macos",
+        target_arch = "aarch64",
         feature = "typescript-v8-darwin-flat-record-preview"
     ))]
     if parsed.flag_bool(exact_v8::FLAT_WORKSPACE_FLAG) {

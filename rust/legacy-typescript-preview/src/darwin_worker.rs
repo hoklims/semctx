@@ -130,6 +130,23 @@ impl<'a> ClosedDarwinWorker<'a> {
         self.observe_pinned(root, frozen, request, "--flat-dependency-proof", digest)
     }
 
+    #[cfg(target_arch = "aarch64")]
+    pub(crate) fn prove_flat_test_coverage(
+        &self,
+        root: &Path,
+        frozen: &Path,
+        request: &[u8],
+        digest: String,
+    ) -> io::Result<(Vec<u8>, Vec<u8>)> {
+        self.observe_pinned(
+            root,
+            frozen,
+            request,
+            "--flat-test-coverage-diagnostic",
+            digest,
+        )
+    }
+
     fn observe_pinned(
         &self,
         root: &Path,

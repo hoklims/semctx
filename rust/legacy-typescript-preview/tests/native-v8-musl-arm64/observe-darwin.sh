@@ -20,6 +20,10 @@ flat_record="${SEMCTX_DARWIN_TS_FLAT_RECORD:-0}"
 if [[ "$flat_record" == 1 ]]; then
   test "$machine" = arm64
 fi
+flat_test_record="${SEMCTX_DARWIN_TS_FLAT_TEST_RECORD:-0}"
+if [[ "$flat_test_record" == 1 ]]; then
+  [[ "$machine" == arm64 && "${SEMCTX_DARWIN_TS_FLAT_DEPENDENCY_WITNESS:-0}" == 1 ]]
+fi
 closed_auto_npm="${SEMCTX_DARWIN_TS_CLOSED_AUTO_NPM:-0}"
 product_prebuild="${SEMCTX_DARWIN_V8_PRODUCT_PREBUILD:-}"
 if [[ -n "$product_prebuild" ]]; then
@@ -73,6 +77,12 @@ if [[ "$machine" == arm64 || "$closed_auto" == 1 ]]; then
   fi
 fi
 
+if [[ "$flat_test_record" == 1 ]]; then
+  flat_test_proof="$frozen/flat-test-coverage.js"
+  bun build "$source_dir/driver/flat-test-coverage-entry.ts" \
+    --target=node --format=esm --external 'node:*' --external 'bun:*' --external typescript --minify-whitespace --outfile "$flat_test_proof"
+  printf '%s  %s\n' "$(cat "$driver/flat-test-coverage.sha256")" "$flat_test_proof" | shasum -a 256 -c
+fi
 if [[ "$flat_record" == 1 ]]; then
   flat_proof="$frozen/flat-claims-proof.js"
   bun build "$source_dir/driver/flat-claims-proof-entry.ts" --target=node --format=esm \
@@ -167,6 +177,9 @@ if [[ "$machine" == arm64 || "$closed_auto" == 1 ]]; then
   fi
   if [[ "$flat_record" == 1 ]]; then
     cli_feature="$cli_feature,typescript-v8-darwin-flat-record-preview"
+  fi
+  if [[ "$flat_test_record" == 1 ]]; then
+    cli_feature="$cli_feature,typescript-v8-darwin-flat-test-record-preview"
   fi
   cargo fetch --locked --target "$target" --manifest-path "$checkout/rust/app/Cargo.toml"
   SEMCTX_LEGACY_TS_BUILD_INPUT="$frozen" \
@@ -322,4 +335,21 @@ if [[ "$machine" == arm64 && "${SEMCTX_DARWIN_TS_FLAT_DEPENDENCY_WITNESS:-0}" ==
       --features macos-closed-v8-worker --example retained-flat-dependencies
   python3 -B "$source_dir/flat-dependency-witness.py" "$checkout" "$flat_fixture" "$frozen" "$binary" \
     "$target_dir/debug/examples/retained-flat-dependencies" "$flat_vendor/inventory.json" "$evidence"
+  if [[ "$flat_test_record" == 1 ]]; then
+    (
+      test_root="$work/flat-tests"
+      test_reference="$evidence/flat-tests-stock"
+      test_evidence="$evidence/flat-tests-record-cli"
+      proof_member="$bundle/libexec/v8-inputs/flat-test-coverage.js"
+      mkdir -- "$test_reference" "$test_evidence"
+      bash "$source_dir/prepare-flat-test-coverage-record.sh" \
+        "$checkout" "$flat_fixture" "$test_root" "$test_reference"
+      ln -- "$flat_test_proof" "$proof_member"
+      trap 'rm -- "$proof_member"' EXIT
+      shasum -a 256 "$bundle/semctx" "$staged_worker" "$bundle/libexec/v8-inputs/"* > "$test_evidence/package.sha256"
+      python3 -B "$source_dir/record-cli-witness.py" "$bundle" "$test_root" "$test_reference" "$test_evidence" \
+        --flat-dependency --flat-test-coverage --darwin-suspended
+      shasum -a 256 -c "$test_evidence/package.sha256"
+    )
+  fi
 fi

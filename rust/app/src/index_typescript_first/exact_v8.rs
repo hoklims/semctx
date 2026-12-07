@@ -239,11 +239,29 @@ pub(super) const FLAT_WORKSPACE_FLAG: &str = "legacy-typescript-v8-flat-record-p
 #[cfg(all(
     target_os = "macos",
     target_arch = "aarch64",
+    feature = "typescript-v8-darwin-flat-test-record-preview"
+))]
+pub(super) const FLAT_TEST_COVERAGE_FLAG: &str = "legacy-typescript-v8-flat-test-record-preview";
+
+#[cfg(all(
+    target_os = "macos",
+    target_arch = "aarch64",
+    feature = "typescript-v8-darwin-flat-test-record-preview"
+))]
+pub(super) fn run_flat_test_coverage(args: &ParsedArgs<'_>) -> i32 {
+    run_explicit(args, FLAT_TEST_COVERAGE_FLAG, |anchor| {
+        first_flat_record(anchor, None, FlatRecordClaims::ExportFreeTests, || Ok(()))
+    })
+}
+
+#[cfg(all(
+    target_os = "macos",
+    target_arch = "aarch64",
     feature = "typescript-v8-darwin-flat-record-preview"
 ))]
 pub(super) fn run_flat_workspace(args: &ParsedArgs<'_>) -> i32 {
     run_explicit(args, FLAT_WORKSPACE_FLAG, |anchor| {
-        first_flat_record(anchor, None, || Ok(()))
+        first_flat_record(anchor, None, FlatRecordClaims::Ordinary, || Ok(()))
     })
 }
 
@@ -306,6 +324,7 @@ pub(super) fn run_flat_ordinary(anchor: &FirstIndexWorkspace) -> Option<i32> {
         first_flat_record(
             anchor,
             Some((&selected_path, Sha256::digest(&source.bytes).into())),
+            FlatRecordClaims::Ordinary,
             revalidate,
         )
     };
@@ -418,9 +437,21 @@ fn open_flat_source(
     target_arch = "aarch64",
     feature = "typescript-v8-darwin-flat-record-preview"
 ))]
+enum FlatRecordClaims {
+    Ordinary,
+    #[cfg(feature = "typescript-v8-darwin-flat-test-record-preview")]
+    ExportFreeTests,
+}
+
+#[cfg(all(
+    target_os = "macos",
+    target_arch = "aarch64",
+    feature = "typescript-v8-darwin-flat-record-preview"
+))]
 fn first_flat_record(
     anchor: &FirstIndexWorkspace,
     selected_source: Option<(&str, [u8; 32])>,
+    claim_scope: FlatRecordClaims,
     revalidate_candidate: impl Fn() -> Result<(), Box<dyn Error>>,
 ) -> Result<Outcome, Box<dyn Error>> {
     revalidate_candidate()?;
@@ -435,7 +466,13 @@ fn first_flat_record(
     if let Some((path, hash)) = selected_source {
         candidate.require_source(path, hash)?;
     }
-    let retained = candidate.prove(&at, &member, &frozen)?;
+    let retained = match claim_scope {
+        FlatRecordClaims::Ordinary => candidate.prove(&at, &member, &frozen)?,
+        #[cfg(feature = "typescript-v8-darwin-flat-test-record-preview")]
+        FlatRecordClaims::ExportFreeTests => {
+            candidate.prove_zero_test_coverage(&at, &member, &frozen)?
+        }
+    };
     if let Some((path, _)) = selected_source
         && !retained.observation()["discovery"]["files"]
             .as_array()

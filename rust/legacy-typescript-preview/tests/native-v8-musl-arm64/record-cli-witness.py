@@ -25,6 +25,7 @@ parser.add_argument("--quickjs-precedence", action="store_true")
 profiles.add_argument("--installed-zod", action="store_true")
 profiles.add_argument("--flat-dependency", action="store_true")
 parser.add_argument("--flat-ordinary", action="store_true")
+parser.add_argument("--flat-test-coverage", action="store_true")
 parser.add_argument("--linux-x64-flat-verdict", choices=("claimless", "direct-types"))
 parser.add_argument("--claimful-refusal", action="store_true")
 parser.add_argument("--darwin-suspended", action="store_true")
@@ -39,6 +40,7 @@ closed_profile = closed_claimless or closed_direct_types
 installed_zod = args.installed_zod
 flat_dependency = args.flat_dependency
 assert not args.flat_ordinary or flat_dependency
+assert not args.flat_test_coverage or (flat_dependency and args.darwin_suspended and not args.flat_ordinary)
 linux_flat = args.linux_x64_flat_verdict is not None
 assert not linux_flat or (flat_dependency and not args.flat_ordinary and not args.darwin_suspended
                           and sys.platform == 'linux' and platform.machine() == 'x86_64')
@@ -47,7 +49,8 @@ assert not args.claimful_refusal or closed_claimless
 assert not args.darwin_suspended or (sys.platform == "darwin" and (closed_profile or installed_zod or flat_dependency))
 assert not closed_profile or closed_auto or args.installed_cli_alias is None
 closed_proof = 'closed-direct-types' if closed_direct_types else 'closed-claimless'
-explicit_mode = ('--legacy-typescript-v8-flat-record-preview' if flat_dependency else '--legacy-typescript-v8-installed-zod-record-preview' if installed_zod else f'--legacy-typescript-v8-{closed_proof}-record-preview' if closed_profile
+explicit_mode = ('--legacy-typescript-v8-flat-test-record-preview' if args.flat_test_coverage
+                 else '--legacy-typescript-v8-flat-record-preview' if flat_dependency else '--legacy-typescript-v8-installed-zod-record-preview' if installed_zod else f'--legacy-typescript-v8-{closed_proof}-record-preview' if closed_profile
                  else '--legacy-typescript-v8-record-preview')
 bundle, fixture, reference, evidence = [path.resolve(strict=True) for path in (args.bundle, args.fixture, args.reference, args.evidence)]
 cli = args.installed_cli_alias or bundle / "semctx"
@@ -163,6 +166,9 @@ if linux_flat:
     require_pristine()
 
 stock = json.loads((reference / 'stock-index.stdout').read_bytes())
+if args.flat_test_coverage:
+    assert stock["nodeKinds"].get("test") == 1 and stock["claimKinds"] == {"contract": 1}
+    assert stock["verification"]["report"]["verdict"] == "PASS"
 if linux_flat:
     assert (stock['claims'] == 0) == (args.linux_x64_flat_verdict == 'claimless')
 assert stock['freshnessSeal']['repositoryRoot'] == str(fixture), 'stock reference used a different checkout path'
@@ -294,15 +300,16 @@ if feature_off:
     assert disabled.returncode != 0
     require_pristine()
 if flat_dependency:
-    refuse_unavailable_member(bundle / 'libexec/v8-inputs/flat-claims-proof.js',
-                              'flat-claims-proof', b'worker status 256')
+    proof = 'flat-test-coverage' if args.flat_test_coverage else 'flat-claims-proof'
+    refuse_unavailable_member(bundle / f'libexec/v8-inputs/{proof}.js', proof, b'worker status 256')
 if installed_zod:
     refuse_unavailable_member(bundle / 'libexec/v8-inputs/installed-zod-inventory.json',
                               'ledger', b'pinned producer digest mismatch')
     refuse_unavailable_member(bundle / 'libexec/v8-inputs/installed-zod-claim-proof.js',
                               'installed-zod-claim-proof', b'worker status 256')
 if installed_zod or flat_dependency:
-    relative_dependency = 'node_modules/zod/LICENSE' if installed_zod else 'node_modules/typescript/LICENSE.txt'
+    relative_dependency = ('node_modules/expect-type/LICENSE' if args.flat_test_coverage else
+                           'node_modules/zod/LICENSE' if installed_zod else 'node_modules/typescript/LICENSE.txt')
     dependency = fixture / relative_dependency
     backup = evidence / 'held-license'
     marker = evidence / 'dependency-drift-triggered'
@@ -387,13 +394,16 @@ if not closed_profile and not installed_zod and not flat_dependency:
            'lateDependencyDriftRefusedBeforeSQLitePublication': True,
            'lateDependencyDriftPreservedSQLiteWithoutV3': True,
        } if installed_zod else {
-           'flatDependencyRecordMatchesBun': True, 'fixtureRestored': True,
+           ('flatTestCoverageRecordMatchesBun' if args.flat_test_coverage else 'flatDependencyRecordMatchesBun'): True,
+           'fixtureRestored': True,
            **({'ordinaryFlatDependencyRecordMatchesBun': True,
                'ordinaryFlatSelectionRefusedUnavailableWorker': True,
                'rawRootAliasRefusedBeforeWrite': True,
                'sqlWithIgnoredDependenciesReachedSqlProducer': True} if args.flat_ordinary else {}),
-           'missingFlatDependencyProofRefusedBeforeWrite': True,
-           'alteredFlatDependencyProofRefusedBeforeWrite': True,
+           ('missingFlatTestCoverageProofRefusedBeforeWrite' if args.flat_test_coverage else
+            'missingFlatDependencyProofRefusedBeforeWrite'): True,
+           ('alteredFlatTestCoverageProofRefusedBeforeWrite' if args.flat_test_coverage else
+            'alteredFlatDependencyProofRefusedBeforeWrite'): True,
            'lateDependencyDriftRefusedBeforeSQLitePublication': True,
            'lateDependencyDriftPreservedSQLiteWithoutV3': True,
        } if flat_dependency else {'ordinaryRecordMatchesBun': True}),

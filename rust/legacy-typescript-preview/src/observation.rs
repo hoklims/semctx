@@ -458,6 +458,39 @@ fn observe_input(
     )
 ))]
 mod v8_shadow {
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum FlatClaimScope {
+        Ordinary,
+        #[cfg(all(
+            feature = "macos-closed-v8-worker",
+            target_os = "macos",
+            target_arch = "aarch64"
+        ))]
+        ExportFreeTests,
+    }
+
+    impl FlatClaimScope {
+        fn export_free_tests(self) -> bool {
+            #[cfg(all(
+                feature = "macos-closed-v8-worker",
+                target_os = "macos",
+                target_arch = "aarch64"
+            ))]
+            {
+                return self == Self::ExportFreeTests;
+            }
+            #[cfg(not(all(
+                feature = "macos-closed-v8-worker",
+                target_os = "macos",
+                target_arch = "aarch64"
+            )))]
+            {
+                false
+            }
+        }
+    }
+
     use crate::capture::v8_overlay;
     #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
     use crate::v8_worker::{ObservationMode, VerifiedMember, observe_publication};
@@ -682,7 +715,7 @@ mod v8_shadow {
         {
             return Err("invalid closed workspace V8 observation".into());
         }
-        validate_closed_discovery(&dto, root, retained, config)?;
+        validate_closed_discovery(&dto, root, retained, config, FlatClaimScope::Ordinary)?;
         Ok(dto)
     }
 
@@ -691,6 +724,7 @@ mod v8_shadow {
         root: &Path,
         retained: &std::collections::BTreeMap<String, [u8; 32]>,
         config: &Value,
+        scope: FlatClaimScope,
     ) -> Result<(), Box<dyn Error>> {
         let snapshot = &dto["snapshot"];
         let exclude = config["exclude"]
@@ -716,7 +750,21 @@ mod v8_shadow {
                 )
             }) || exclude.iter().any(|pattern| path.contains(*pattern));
             let (language, role) = if path.ends_with(".ts") {
-                ("typescript", "source")
+                let role = if scope.export_free_tests()
+                    && path
+                        .strip_prefix("test/")
+                        .and_then(|path| path.strip_suffix(".ts"))
+                        .is_some_and(|stem| {
+                            !stem.is_empty()
+                                && stem
+                                    .bytes()
+                                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+                        }) {
+                    "test"
+                } else {
+                    "source"
+                };
+                ("typescript", role)
             } else if path == "README.md" {
                 ("markdown", "document")
             } else {
@@ -735,6 +783,9 @@ mod v8_shadow {
             .any(|(language, _, _)| *language == "typescript")
         {
             return Err("closed workspace requires retained TypeScript sources".into());
+        }
+        if scope.export_free_tests() && !expected.values().any(|(_, role, _)| *role == "test") {
+            return Err("flat test coverage requires retained tests".into());
         }
         let discovered = dto["discovery"]["files"]
             .as_array()
@@ -1140,6 +1191,30 @@ mod v8_shadow {
             let [stdout, stderr] = retained.observe_flat(worker, frozen, true)?;
             finish_flat_publication(retained, at, &stdout, &stderr)
         }
+
+        pub fn prove_zero_test_coverage(
+            self,
+            at: &str,
+            worker: &crate::ClosedDarwinWorker<'_>,
+            frozen: &Path,
+        ) -> Result<ProvedFlatWorkspace, Box<dyn Error>> {
+            let retained = self.0;
+            let [stdout, stderr] = retained.prove_flat_test_coverage(worker, frozen)?;
+            let observation = decode_flat_publication_in_scope(
+                retained.request(),
+                at,
+                &stdout,
+                &stderr,
+                retained.root(),
+                retained.retained_source_digests(),
+                retained.config(),
+                FlatClaimScope::ExportFreeTests,
+            )?;
+            Ok(ProvedFlatWorkspace {
+                retained,
+                observation,
+            })
+        }
     }
 
     #[cfg(all(
@@ -1220,6 +1295,40 @@ mod v8_shadow {
         retained: &std::collections::BTreeMap<String, [u8; 32]>,
         config: &Value,
     ) -> Result<Value, Box<dyn Error>> {
+        decode_flat_publication_in_scope(
+            request,
+            at,
+            stdout,
+            stderr,
+            root,
+            retained,
+            config,
+            FlatClaimScope::Ordinary,
+        )
+    }
+
+    #[cfg(any(
+        all(
+            feature = "linux-x64-flat-v8-record-preview",
+            target_os = "linux",
+            target_arch = "x86_64"
+        ),
+        all(
+            feature = "macos-closed-v8-worker",
+            target_os = "macos",
+            target_arch = "aarch64"
+        )
+    ))]
+    fn decode_flat_publication_in_scope(
+        request: &[u8],
+        at: &str,
+        stdout: &[u8],
+        stderr: &[u8],
+        root: &Path,
+        retained: &std::collections::BTreeMap<String, [u8; 32]>,
+        config: &Value,
+        scope: FlatClaimScope,
+    ) -> Result<Value, Box<dyn Error>> {
         let trace: Value = serde_json::from_slice(stderr)?;
         let dto: Value = serde_json::from_slice(stdout)?;
         let probes = &trace["flatFilesystemProbeObservation"];
@@ -1251,7 +1360,22 @@ mod v8_shadow {
         };
         let snapshot = &dto["snapshot"];
         let references = &dto["references"];
-        if trace["flatDependencyClaimsProof"] != expected
+        let bound_claims = if scope.export_free_tests() {
+            verdict == "direct-types"
+                && trace["flatTestCoverageProof"]["verdict"]
+                    == "direct-types-with-zero-test-coverage"
+                && dto["rows"]["graph"]["edges"]
+                    .as_array()
+                    .is_some_and(|edges| {
+                        edges.iter().all(|edge| {
+                            !matches!(edge["kind"].as_str(), Some("covers" | "tested_by"))
+                        })
+                    })
+        } else {
+            trace.get("flatTestCoverageProof").is_none()
+                && trace["flatDependencyClaimsProof"] == expected
+        };
+        if !bound_claims
             || !claims_valid
             || snapshot["schemaVersion"] != 1
             || snapshot["capturedAt"] != at
@@ -1271,7 +1395,7 @@ mod v8_shadow {
         {
             return Err("unbound flat dependency publication proof".into());
         }
-        validate_closed_discovery(&dto, root, retained, config)?;
+        validate_closed_discovery(&dto, root, retained, config, scope)?;
         Ok(dto)
     }
 

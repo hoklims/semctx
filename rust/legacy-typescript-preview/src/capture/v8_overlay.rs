@@ -343,6 +343,32 @@ impl CapturedOverlay {
     }
 
     #[cfg(all(
+        feature = "macos-closed-v8-worker",
+        target_os = "macos",
+        target_arch = "aarch64"
+    ))]
+    pub(crate) fn prove_flat_test_coverage(
+        &self,
+        worker: &crate::ClosedDarwinWorker<'_>,
+        frozen: &Path,
+    ) -> Result<[Vec<u8>; 2], Failure> {
+        let HeldDependencies::Flat(flat) = &self.dependencies else {
+            return Err("missing retained flat workspace".into());
+        };
+        self.revalidate()?;
+        let (stdout, stderr) = worker.prove_flat_test_coverage(
+            &self.root,
+            frozen,
+            &self.request,
+            flat.ledger_digest(),
+        )?;
+        flat.validate_trace(&self.request, &stdout, &stderr)?;
+        flat.validate_test_coverage_trace(&self.request, &stdout, &stderr)?;
+        self.revalidate()?;
+        Ok([stdout, stderr])
+    }
+
+    #[cfg(all(
         feature = "linux-x64-flat-v8-record-preview",
         target_os = "linux",
         target_arch = "x86_64"
