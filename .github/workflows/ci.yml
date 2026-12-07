@@ -1690,6 +1690,11 @@ jobs:
           test "$(git -C "$fixture" rev-parse 'HEAD^{tree}')" = "$tree"
           test ! -e "$fixture/.git/objects/info/alternates"
           test -z "$(git -C "$fixture" status --porcelain)"
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
+        if: env.PRODUCT_V8_WINDOWS == 'true' && (contains(github.event.pull_request.labels.*.name, 'native-product-omp-windows-x64-v8-witness') || contains(github.event.pull_request.labels.*.name, 'native-product-windows-v8-selector-witness'))
+        with:
+          python-version: "3.13.5"
+          architecture: x64
       - name: Measure and prepare retained Windows V8 product inputs
         if: env.PRODUCT_V8_WINDOWS == 'true'
         id: product_v8_windows
