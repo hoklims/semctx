@@ -1115,7 +1115,7 @@ impl LocalSourceFence {
         let workspace = directory.child(".semctx")?;
         require(
             workspace.case_insensitive_file("config.json", "CONFIG.JSON")?
-                == cfg!(target_os = "macos")
+                == cfg!(any(target_os = "macos", windows))
                 && read(&workspace, "config.json")? == self.config.as_bytes()
                 && current.files.len() == self.digests.len()
                 && current.files.iter().all(|(path, file)| {
