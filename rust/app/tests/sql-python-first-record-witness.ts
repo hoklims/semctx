@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { Database } from "bun:sqlite";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import defaults from "../../../packages/core/src/config-defaults-v1.json";
@@ -36,15 +36,23 @@ const config = {
   languages: { typescript: "off", python: "on", markdown: "off", sql: "on" },
 };
 
-function fixture() {
+type Companion = "sql" | "md" | "mdx";
+
+function fixture(companion: Companion = "sql") {
   rmSync(root, { force: true, recursive: true });
   rmSync(gitOnly, { force: true, recursive: true });
   mkdirSync(workspace, { recursive: true });
   mkdirSync(gitOnly);
-  mkdirSync(join(root, "migrations"));
-  writeFileSync(configuration, JSON.stringify(config));
+  const companionPath = companion === "sql" ? "migrations/schema.sql" : `README.${companion}`;
+  if (companion === "sql") mkdirSync(join(root, "migrations"));
+  const projected = companion === "sql" ? config : {
+    ...config,
+    include: [`**/*.${companion}`, "**/*.py"],
+    languages: { ...config.languages, markdown: "on", sql: "off" },
+  };
+  writeFileSync(configuration, JSON.stringify(projected));
   writeFileSync(join(root, "main.py"), python);
-  writeFileSync(join(root, "migrations/schema.sql"), sql);
+  writeFileSync(join(root, companionPath), companion === "sql" ? sql : "# Example\n\nProject notes.\n");
   symlinkSync(gitBinary, join(gitOnly, "git"));
   function runGit(...gitArgs: string[]) {
     const result = Bun.spawnSync([gitBinary, "-c", "maintenance.auto=false", ...gitArgs], { cwd: root, env });
@@ -55,8 +63,9 @@ function fixture() {
   mkdirSync(join(root, ".git", "info"), { recursive: true });
   writeFileSync(join(root, ".git", "info", "exclude"), "/.semctx/\n");
   runGit("config", "core.autocrlf", "false");
-  runGit("add", "main.py", "migrations/schema.sql");
+  runGit("add", "-f", "--", "main.py", companionPath);
   runGit("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-qm", "mixed");
+  return companionPath;
 }
 
 function record(reference = false, ordinary = false) {
@@ -75,8 +84,20 @@ function read(reference: boolean, command: readonly string[], json: boolean) {
   });
 }
 
-function observed(reference: boolean, repeat = false) {
-  fixture();
+function retainedInputs(companionPath: string) {
+  return [".git/index", ".git/config", ".git/HEAD", ".git/refs/heads/main", ".git/info/exclude",
+    ".semctx/config.json", "main.py", companionPath].map(name => {
+    const path = join(root, name);
+    const stat = lstatSync(path, { bigint: true });
+    assert(stat.isFile(), name);
+    return [stat.ino, stat.mode, stat.mtimeNs, readFileSync(path)];
+  });
+}
+
+function observed(reference: boolean, repeat = false, companion: Companion = "sql") {
+  const companionPath = fixture(companion);
+  const markdown = companion !== "sql";
+  const inputs = markdown ? retainedInputs(companionPath) : undefined;
   let seededAt: string | undefined;
   if (repeat) {
     const first = record(reference, true);
@@ -95,7 +116,8 @@ function observed(reference: boolean, repeat = false) {
     assert.match(refused.stderr.toString(), /requires an absent generation and verification state/u);
     assert.deepEqual([configuration, database, state].map(path => readFileSync(path)), before);
   }
-  const result = record(reference, repeat);
+  const result = record(reference, repeat || markdown);
+  if (inputs) assert.deepEqual(retainedInputs(companionPath), inputs);
   assert.equal(result.exitCode, 0, result.stderr.toString());
   assert.equal(result.stderr.toString(), "");
   assert.deepEqual(readdirSync(workspace).sort(), ["config.json", "semctx.db", "verification-state.json"]);
@@ -113,7 +135,7 @@ function observed(reference: boolean, repeat = false) {
     const planeJson = meta.plane_a_index_snapshot_v1;
     assert.ok(planeJson);
     const plane = JSON.parse(planeJson);
-    assert.deepEqual(plane.sidecar.scope.selectedPaths, ["main.py", "migrations/schema.sql"]);
+    assert.deepEqual(plane.sidecar.scope.selectedPaths, ["main.py", companionPath].sort());
     assert.equal(plane.capturedAt, seal.indexedAt);
     const planeHash = digestCanonical(plane);
     assert.equal(planeHash, seal.planeAIndexSnapshotHash);
@@ -138,7 +160,7 @@ function observed(reference: boolean, repeat = false) {
       ]);
     }
     const originals = [configuration, database, state].map(path => readFileSync(path));
-    const observations = reads.flatMap(command => [true, false].map(json => {
+    const observations = (markdown ? [] : reads).flatMap(command => [true, false].map(json => {
       const result = read(reference, command, json);
       assert.equal(result.exitCode, command[0] === "index-health" ? 2 : 0, result.stderr.toString());
       assert.equal(result.stderr.toString(), "");
@@ -186,7 +208,12 @@ exec "${gitBinary}" "$@"
 const marker = join(gitOnly, "mutated");
 try {
   assert.equal(observed(true), observed(false));
-  if (mode === "--ordinary-preview") assert.equal(observed(true, true), observed(false, true));
+  if (mode === "--ordinary-preview") {
+    assert.equal(observed(true, true), observed(false, true));
+    for (const companion of ["md", "mdx"] as const) {
+      assert.equal(observed(true, false, companion), observed(false, false, companion));
+    }
+  }
   if (mode === "--ordinary-disabled") {
     fixture();
     const refused = record(false, true);

@@ -282,14 +282,10 @@ pub(crate) fn build(capture: Capture) -> Result<Value, Failure> {
     };
     let mut sources = BTreeMap::new();
     for file in capture.files {
-        if selected_language(&file.rel_path)
-            .is_none_or(|language| file.role != language.file_role())
-            || (if v2 {
-                file.language.as_deref() != Some("sql")
-            } else {
-                file.language.is_some()
-            })
-        {
+        if selected_language(&file.rel_path).is_none_or(|language| {
+            file.role != language.file_role()
+                || file.language.as_deref() != v2.then_some(language.name())
+        }) {
             return Err("unsupported source input".into());
         }
         let source = json!({

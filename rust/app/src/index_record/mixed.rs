@@ -30,14 +30,62 @@ fn disjoint(left: &Value, right: &Value, field: &str) -> Result<Value, Failure> 
     Ok(json!(by_id.into_values().collect::<Vec<_>>()))
 }
 
-fn compose(config: &Value, sql: &str, python: &str) -> Result<Value, Failure> {
-    let sql_file = json!({"relPath":"migrations/schema.sql","role":"migration","language":"sql","content":sql});
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Companion {
+    path: &'static str,
+    include: &'static str,
+    language: &'static str,
+    role: &'static str,
+}
+
+impl Companion {
+    const SQL: Self = Self {
+        path: "migrations/schema.sql",
+        include: "**/*.sql",
+        language: "sql",
+        role: "migration",
+    };
+    const MARKDOWN: Self = Self {
+        path: "README.md",
+        include: "**/*.md",
+        language: "markdown",
+        role: "document",
+    };
+    const MDX: Self = Self {
+        path: "README.mdx",
+        include: "**/*.mdx",
+        ..Self::MARKDOWN
+    };
+
+    fn from_config(bytes: &[u8]) -> Result<Self, Failure> {
+        let config: Value = serde_json::from_slice(bytes)?;
+        Ok(if config["languages"]["markdown"] != "on" {
+            Self::SQL
+        } else if config["include"] == json!([Self::MARKDOWN.include, "**/*.py"]) {
+            Self::MARKDOWN
+        } else if config["include"] == json!([Self::MDX.include, "**/*.py"]) {
+            Self::MDX
+        } else {
+            return Err("unsupported mixed Markdown include patterns".into());
+        })
+    }
+}
+
+fn compose(
+    config: &Value,
+    companion: Companion,
+    contents: &str,
+    python: &str,
+) -> Result<Value, Failure> {
+    let path = companion.path;
+    let language = companion.language;
+    let file = json!({"relPath":path,"role":companion.role,"language":language,"content":contents});
     let py_file = json!({"relPath":"main.py","role":"source","language":"python","content":python});
     let tool: Value = serde_json::from_str(include_str!(
         "../../../../packages/ts-analyzer/package.json"
     ))?;
     let sql_fragment = semctx_sql_index::sql_composition_fragment(&json!({
-        "config":config, "files":[sql_file], "candidates":[{"relPath":"migrations/schema.sql","language":"sql","selectionDecision":"selected","reason":"SELECTED"}],
+        "config":config, "files":[file], "candidates":[{"relPath":path,"language":language,"selectionDecision":"selected","reason":"SELECTED"}],
         "producer":{"identity":tool["name"],"version":tool["version"]},"dialectVersion":tool["dependencies"]["typescript"],
     }))?;
     let py_fragment =
@@ -59,7 +107,7 @@ fn compose(config: &Value, sql: &str, python: &str) -> Result<Value, Failure> {
     ] {
         sidecar[collection] = disjoint(&left[collection], &right[collection], field)?;
     }
-    let normalized_files = [py_file, sql_file].map(|mut file| {
+    let mut normalized_files = [py_file, file].map(|mut file| {
         file["content"] = json!(
             file["content"]
                 .as_str()
@@ -68,7 +116,14 @@ fn compose(config: &Value, sql: &str, python: &str) -> Result<Value, Failure> {
         );
         file
     });
-    let paths = json!(["main.py", "migrations/schema.sql"]);
+    normalized_files
+        .sort_by(|left, right| left["relPath"].as_str().cmp(&right["relPath"].as_str()));
+    let paths = json!(
+        normalized_files
+            .iter()
+            .map(|file| &file["relPath"])
+            .collect::<Vec<_>>()
+    );
     let digest = digest_canonical(&json!(normalized_files))?;
     sidecar["scope"]["sourceStateDigest"] = json!(digest);
     sidecar["sourceDigest"] = json!(digest);
@@ -139,7 +194,13 @@ pub(super) fn run(args: &[OsString]) -> Option<Outcome> {
             let root = anchor.root_path();
             let as_json = parsed.flag_bool("json");
             if missing(&root.join(STATE_PATH)) && missing(&root.join(DATABASE_PATH)) {
-                return record_first(&anchor, as_json).ok();
+                let config = RetainedInput::open(
+                    anchor.current_workspace().ok()?,
+                    OsStr::new("config.json"),
+                )
+                .ok()?;
+                let companion = Companion::from_config(&config.bytes).ok()?;
+                return record_first(&anchor, as_json, companion).ok();
             }
             return repeat::record(&anchor, as_json).ok();
         }
@@ -156,46 +217,63 @@ pub(super) fn run(args: &[OsString]) -> Option<Outcome> {
             return Err("unsupported mixed SQL and Python preview arguments".into());
         }
         let anchor = FirstIndexWorkspace::from_current_dir()?;
-        record_first(&anchor, true)
+        record_first(&anchor, true, Companion::SQL)
     };
     Some(record().unwrap_or_else(|error| Outcome::MixedRefused(error.to_string())))
 }
 
 struct Captured {
     config: RetainedInput,
-    sql: RetainedInput,
+    companion: Companion,
+    other: RetainedInput,
     python: RetainedInput,
     semantic: EmptySemanticRead,
 }
 
 impl Captured {
     fn open(anchor: &FirstIndexWorkspace) -> Result<Self, Failure> {
+        Self::open_profile(anchor, Companion::SQL)
+    }
+
+    fn open_profile(anchor: &FirstIndexWorkspace, companion: Companion) -> Result<Self, Failure> {
         let workspace = anchor.current_workspace()?;
         let chain = open_nofollow_directory_chain(anchor.root_path())?;
         let root = chain.last().ok_or("missing anchored repository")?;
-        exact_names(root.as_fd(), &[".git", ".semctx", "main.py", "migrations"])?;
-        let migrations = openat(
-            root,
-            "migrations",
-            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
-            Mode::empty(),
-        )?;
-        exact_names(migrations.as_fd(), &["schema.sql"])?;
+        let other = if companion == Companion::SQL {
+            exact_names(root.as_fd(), &[".git", ".semctx", "main.py", "migrations"])?;
+            let migrations = openat(
+                root,
+                "migrations",
+                OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+                Mode::empty(),
+            )?;
+            exact_names(migrations.as_fd(), &["schema.sql"])?;
+            RetainedInput::open(migrations.as_fd(), OsStr::new("schema.sql"))?
+        } else {
+            exact_names(
+                root.as_fd(),
+                &[".git", ".semctx", companion.path, "main.py"],
+            )?;
+            RetainedInput::open(root.as_fd(), OsStr::new(companion.path))?
+        };
         let config = RetainedInput::open(workspace, OsStr::new("config.json"))?;
-        let sql = RetainedInput::open(migrations.as_fd(), OsStr::new("schema.sql"))?;
         let python = RetainedInput::open(root.as_fd(), OsStr::new("main.py"))?;
         let semantic =
             EmptySemanticRead::observe_at(workspace).map_err(|_| "unsupported semantic inputs")?;
         anchor.current_workspace()?;
         Ok(Self {
             config,
-            sql,
+            companion,
+            other,
             python,
             semantic,
         })
     }
 
     fn project_config(&self, root: &std::path::Path) -> Result<Value, Failure> {
+        if Companion::from_config(&self.config.bytes)? != self.companion {
+            return Err("unsupported mixed configuration".into());
+        }
         let raw = std::str::from_utf8(&self.config.bytes)?;
         let ConfigProjection::Parsed(projected) = project_config(raw) else {
             return Err("unsupported mixed configuration".into());
@@ -206,10 +284,12 @@ impl Captured {
         ))?;
         expected["version"] = json!(2);
         expected["selectionMode"] = json!("globs-v1");
-        expected["include"] = json!(["**/*.sql", "**/*.py"]);
+        expected["include"] = json!([self.companion.include, "**/*.py"]);
         expected["docsDirs"] = json!([]);
-        expected["languages"] =
-            json!({"typescript":"off","python":"on","markdown":"off","sql":"on"});
+        expected["languages"] = json!({"typescript":"off","python":"on",
+            "markdown":if self.companion == Companion::SQL { "off" } else { "on" },
+            "sql":if self.companion == Companion::SQL { "on" } else { "off" },
+        });
         if config != expected || serde_json::from_str::<Value>(raw)? != config {
             return Err("unsupported mixed configuration".into());
         }
@@ -219,9 +299,9 @@ impl Captured {
     }
 
     fn require_current(&self, anchor: &FirstIndexWorkspace) -> Result<(), Failure> {
-        let current = Self::open(anchor)?;
+        let current = Self::open_profile(anchor, self.companion)?;
         if !self.config.matches(current.config)?
-            || !self.sql.matches(current.sql)?
+            || !self.other.matches(current.other)?
             || !self.python.matches(current.python)?
             || !self.semantic.still_matches_at(anchor.current_workspace()?)
         {
@@ -245,10 +325,12 @@ impl Captured {
             .strip_suffix(&[0])
             .ok_or("invalid mixed tree termination")?
             .split(|byte| *byte == 0);
-        for (path, retained) in [
+        let mut sources = [
             ("main.py", &self.python),
-            ("migrations/schema.sql", &self.sql),
-        ] {
+            (self.companion.path, &self.other),
+        ];
+        sources.sort_by_key(|(path, _)| *path);
+        for (path, retained) in sources {
             let item = std::str::from_utf8(files.next().ok_or("missing mixed Git tree entry")?)?;
             let (fields, name) = item
                 .split_once('\t')
@@ -404,7 +486,8 @@ fn prepare_bound(
 ) -> Result<PreparedIndex, Failure> {
     let combined = compose(
         config,
-        std::str::from_utf8(&captured.sql.bytes)?,
+        captured.companion,
+        std::str::from_utf8(&captured.other.bytes)?,
         std::str::from_utf8(&captured.python.bytes)?,
     )?;
     let repository = text(&combined["sidecar"]["scope"], "repositoryIdentity")?;
@@ -464,14 +547,18 @@ fn prepare_bound(
     })
 }
 
-fn record_first(anchor: &FirstIndexWorkspace, as_json: bool) -> Result<Outcome, Failure> {
+fn record_first(
+    anchor: &FirstIndexWorkspace,
+    as_json: bool,
+    companion: Companion,
+) -> Result<Outcome, Failure> {
     let root = anchor.root_path();
     let destination = root.join(STATE_PATH);
     if !missing(&destination) || !missing(&root.join(DATABASE_PATH)) {
         return Err("mixed record requires an absent generation and verification state".into());
     }
     require_sql_journals_absent(root)?;
-    let captured = Captured::open(anchor)?;
+    let captured = Captured::open_profile(anchor, companion)?;
     let git = capture_clean_git_state(root)?;
     captured.bind_sources(anchor, &git)?;
     let config = captured.project_config(root)?;
