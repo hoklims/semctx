@@ -358,6 +358,24 @@ if [[ "$machine" == arm64 && "${SEMCTX_DARWIN_TS_FLAT_DEPENDENCY_WITNESS:-0}" ==
           --flat-dependency --flat-test-coverage --darwin-suspended "${test_flags[@]}"
         shasum -a 256 -c "$test_evidence/package.sha256"
       done
+      full_reference="$evidence/flat-ts-extras-stock"
+      full_evidence="$evidence/flat-ts-extras-record-cli"
+      mkdir -- "$full_reference" "$full_evidence"
+      test -z "$(git -C "$flat_fixture" status --porcelain --untracked-files=all)"
+      (
+        cd -- "$flat_fixture"
+        test "$(bun --version)" = 1.4.3
+        BUN_RUNTIME_TRANSPILER_CACHE_PATH=0 bun --no-install "$checkout/apps/cli/src/index.ts" \
+          index --record --json --workers 1 > "$full_reference/stock-index.stdout" 2> "$full_reference/stock-index.stderr"
+      )
+      printf '0\n' > "$full_reference/stock-index.exit"
+      printf '{"fixtureHead":"%s"}\n' "$flat_head" > "$full_reference/receipt.json"
+      mv -- "$flat_fixture/.semctx/semctx.db" "$full_reference/stock.db"
+      mv -- "$flat_fixture/.semctx/verification-state.json" "$full_reference/stock-v3.json"
+      shasum -a 256 "$bundle/semctx" "$staged_worker" "$bundle/libexec/v8-inputs/"* > "$full_evidence/package.sha256"
+      python3 -B "$source_dir/record-cli-witness.py" "$bundle" "$flat_fixture" "$full_reference" "$full_evidence" \
+        --flat-dependency --flat-test-coverage --flat-test-ts-extras --darwin-suspended
+      shasum -a 256 -c "$full_evidence/package.sha256"
     )
   fi
 fi

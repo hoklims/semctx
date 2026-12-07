@@ -27,6 +27,7 @@ profiles.add_argument("--flat-dependency", action="store_true")
 parser.add_argument("--flat-ordinary", action="store_true")
 parser.add_argument("--flat-test-coverage", action="store_true")
 parser.add_argument("--flat-test-inherited", action="store_true")
+parser.add_argument("--flat-test-ts-extras", action="store_true")
 parser.add_argument("--linux-x64-flat-verdict", choices=("claimless", "direct-types"))
 parser.add_argument("--claimful-refusal", action="store_true")
 parser.add_argument("--darwin-suspended", action="store_true")
@@ -44,6 +45,7 @@ flat_dependency = args.flat_dependency
 assert not args.flat_ordinary or flat_dependency
 assert not args.flat_test_coverage or (flat_dependency and args.darwin_suspended and not args.flat_ordinary)
 assert not args.flat_test_inherited or args.flat_test_coverage
+assert not args.flat_test_ts_extras or (args.flat_test_coverage and not args.flat_test_inherited)
 linux_flat = args.linux_x64_flat_verdict is not None
 assert not linux_flat or (flat_dependency and not args.flat_ordinary and not args.darwin_suspended
                           and sys.platform == 'linux' and platform.machine() == 'x86_64')
@@ -177,13 +179,33 @@ if linux_flat and not args.installed_cli_alias:
 
 stock = json.loads((reference / 'stock-index.stdout').read_bytes())
 if args.flat_test_coverage:
-    assert stock["nodeKinds"].get("test") == 1 and stock["claimKinds"] == {"contract": 1}
+    expected_tests, expected_contracts = (48, 24) if args.flat_test_ts_extras else (1, 1)
+    assert stock["nodeKinds"].get("test") == expected_tests and stock["claimKinds"] == {"contract": expected_contracts}
     assert stock["verification"]["report"]["verdict"] == "PASS"
 if linux_flat:
     assert (stock['claims'] == 0) == (args.linux_x64_flat_verdict == 'claimless')
 assert stock['freshnessSeal']['repositoryRoot'] == str(fixture), 'stock reference used a different checkout path'
 expected_exit = int((reference / 'stock-index.exit').read_text())
 fixture_head = json.loads((reference / 'receipt.json').read_bytes())['fixtureHead']
+if args.flat_test_ts_extras:
+    assert fixture_head == '3ad702542b620506aef816470dda55973d222e3d'
+    assert subprocess.check_output([git, 'rev-parse', '--verify', 'HEAD'], cwd=fixture, env=env).decode().strip() == fixture_head
+    ordinary = invoke('ordinary-outside-flat-test-preview', 2, ordinary=True)
+    assert not ordinary.stdout
+    assert ordinary.stderr == b'semctx: command or repository outside native preview scope\n'
+    require_pristine()
+
+    distribution = fixture / 'distribution'
+    distribution.mkdir()
+    try:
+        (distribution / 'index.js').write_text('export {};\n')
+        (distribution / 'index.d.ts').write_text('export {};\n')
+        refused = invoke('present-distribution-namespace', 1)
+        assert not refused.stdout
+        assert b'nontracked directory material refused: distribution' in refused.stderr
+        require_pristine()
+    finally:
+        shutil.rmtree(distribution)
 if args.claimful_refusal:
     assert expected_exit == 0 and stock['claims'] > 0
     refused = invoke('claimful-record', 1)
@@ -442,6 +464,8 @@ if not closed_profile and not installed_zod and not flat_dependency:
        } if flat_dependency else {'ordinaryRecordMatchesBun': True}),
     'featureOffWitnessExercised': bool(feature_off),
     **({'inheritedTypeScriptPackageConfigurationRecordMatchesBun': True} if args.flat_test_inherited else {}),
+    **({'fullTsExtrasRecordMatchesBun': True, 'ordinaryTsExtrasScopeRefusalPreserved': True,
+        'presentDistributionNamespaceRefusedBeforeWrite': True} if args.flat_test_ts_extras else {}),
     **({'linuxX64FlatClaimVerdict': args.linux_x64_flat_verdict} if linux_flat else {}),
     **({'ordinaryScopeRefusalWithAndWithoutV8Worker': True} if linux_flat and args.installed_cli_alias else {}),
     **({'darwinSuspendedPackageExercised': True} if args.darwin_suspended and not args.quickjs_precedence else {}),
