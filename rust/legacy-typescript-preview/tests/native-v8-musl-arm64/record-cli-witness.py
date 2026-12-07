@@ -29,6 +29,7 @@ parser.add_argument("--flat-test-coverage", action="store_true")
 parser.add_argument("--flat-test-inherited", action="store_true")
 parser.add_argument("--flat-test-ts-extras", action="store_true")
 parser.add_argument("--flat-test-ordinary", action="store_true")
+parser.add_argument("--flat-test-repeat", action="store_true")
 parser.add_argument("--linux-x64-flat-verdict", choices=("claimless", "direct-types"))
 parser.add_argument("--claimful-refusal", action="store_true")
 parser.add_argument("--darwin-suspended", action="store_true")
@@ -37,6 +38,7 @@ parser.add_argument("--embedded-node", type=Path)
 parser.add_argument("--recorded-reader-phase-test", type=Path)
 args = parser.parse_args()
 assert not args.flat_test_ordinary or (args.flat_test_ts_extras and args.darwin_suspended)
+assert not args.flat_test_repeat or args.flat_test_ordinary
 dependency_free = args.dependency_free
 closed_auto = args.closed_auto
 assert not args.quickjs_precedence or closed_auto == "direct-types"
@@ -483,6 +485,59 @@ exec {shlex.quote(str(git))} "$@"
             backup.replace(v3)
         git_entry.unlink()
         git_entry.symlink_to(git)
+if args.flat_test_repeat:
+    repeat = [*candidate, 'index', '--record', '--json', '--legacy-typescript-v8-flat-test-repeat-preview']
+    prior_database, prior_state = database.read_bytes(), v3.read_bytes()
+    database_inode, state_inode = database.stat().st_ino, v3.stat().st_ino
+
+    def observe_repeat(name, command, runtime_env):
+        result = subprocess.run(command, cwd=fixture, env=runtime_env, capture_output=True, timeout=90)
+        for extension, content in [('stdout', result.stdout), ('stderr', result.stderr),
+                                   ('exit', f'{result.returncode}\n'.encode())]:
+            (evidence / f'repeat-{name}.{extension}').write_bytes(content)
+        repository_unchanged()
+        assert sorted(path.name for path in workspace.iterdir()) == [
+            'config.json', 'semctx.db', 'verification-state.json',
+        ]
+        assert database.stat().st_ino == database_inode
+        return result
+
+    with closing(sqlite3.connect(database)) as writer:
+        writer.execute('BEGIN IMMEDIATE')
+        busy = observe_repeat('busy', repeat, reader_env)
+        writer.rollback()
+    assert busy.returncode == 1 and not busy.stdout and b'database is locked' in busy.stderr
+    assert (database.read_bytes(), v3.read_bytes(), v3.stat().st_ino) == (
+        prior_database, prior_state, state_inode,
+    )
+
+    repeated = observe_repeat('native', repeat, reader_env)
+    assert repeated.returncode == 0 and not repeated.stderr, repeated
+    assert v3.stat().st_ino != state_inode
+    output = json.loads(repeated.stdout)
+    assert output['verification']['recorded'] and output['verification']['report']['verdict'] == 'PASS'
+    clock = output['freshnessSeal']['indexedAt']
+    previous_meta = {row['key']: row['value'] for row in seeded['meta']}
+    assert clock > previous_meta['indexed_at'] and clock > json.loads(prior_state)['recordedAt']
+    repeated_db = sqlite_observation(database)
+    repeated_state = v3.read_bytes()
+    assert json.loads(repeated_state) == {**json.loads(prior_state), 'recordedAt': clock}
+    for table in set(seeded) - {'meta'}:
+        assert repeated_db['tables'][table] == seeded[table], table
+
+    database.write_bytes(prior_database)
+    v3.write_bytes(prior_state)
+    restored_inode = v3.stat().st_ino
+    clock_source = stock_entry.parents[3] / 'rust/rust-extract/sealed-reader/tests/clock.mjs'
+    reference_repeat = observe_repeat(
+        'stock', [bun, '--no-install', '--preload', clock_source, stock_entry,
+                  'index', '--record', '--json', '--workers', '1'],
+        {**reader_env, 'SEMCTX_FIXTURE_CAPTURED_AT': clock},
+    )
+    assert reference_repeat.returncode == 0 and not reference_repeat.stderr, reference_repeat
+    assert v3.stat().st_ino != restored_inode
+    assert reference_repeat.stdout == repeated.stdout
+    assert sqlite_observation(database) == repeated_db and v3.read_bytes() == repeated_state
 database.unlink()
 v3.unlink()
 require_pristine()
@@ -622,6 +677,8 @@ if args.flat_test_ordinary:
     assert text_observations[0] == text_observations[1]
 (evidence / 'receipt.json').write_text(json.dumps({
     **({'ordinaryTsExtrasTextRecordMatchesBun': True} if args.flat_test_ordinary else {}),
+    **({'seededTsExtrasRepeatMatchesBun': True, 'repeatSqliteBusyPreservedCheckpoint': True}
+       if args.flat_test_repeat else {}),
     'fixtureHead': fixture_head,
     'verdict': stock['verification']['report']['verdict'],
     'stockV3Sha256': hashlib.sha256((reference / 'stock-v3.json').read_bytes()).hexdigest(),

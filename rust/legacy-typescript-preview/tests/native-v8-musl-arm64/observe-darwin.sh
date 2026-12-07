@@ -186,7 +186,7 @@ if [[ "$machine" == arm64 || "$closed_auto" == 1 ]]; then
     cli_feature="$cli_feature,typescript-v8-darwin-flat-test-record-preview,legacy-typescript-ordinary-record-preview"
   fi
   if [[ "$flat_test_ordinary" == 1 ]]; then
-    cli_feature="$cli_feature,typescript-v8-darwin-flat-test-ordinary-record-preview"
+    cli_feature="$cli_feature,typescript-v8-darwin-flat-test-ordinary-record-preview,typescript-v8-darwin-flat-test-repeat-preview"
   fi
   cargo fetch --locked --target "$target" --manifest-path "$checkout/rust/app/Cargo.toml"
   SEMCTX_LEGACY_TS_BUILD_INPUT="$frozen" \
@@ -403,7 +403,7 @@ PYTHON
       shasum -a 256 "$bundle/semctx" "$staged_worker" "$bundle/libexec/v8-inputs/"* > "$full_evidence/package.sha256"
       full_flags=(--flat-dependency --flat-test-coverage --flat-test-ts-extras --darwin-suspended --recorded-reader-phase-test "$phase_test")
       if [[ "$flat_test_ordinary" == 1 ]]; then
-        full_flags+=(--flat-test-ordinary)
+        full_flags+=(--flat-test-ordinary --flat-test-repeat)
       fi
       python3 -B "$source_dir/record-cli-witness.py" "$bundle" "$flat_fixture" "$full_reference" "$full_evidence" \
         "${full_flags[@]}"
