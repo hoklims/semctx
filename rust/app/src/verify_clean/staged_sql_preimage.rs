@@ -79,6 +79,7 @@ pub(super) fn run(args: &semctx_cli_args::ParsedArgs<'_>) -> Option<super::Outco
 enum StagedSource {
     Ordinary,
     Changed,
+    MixedWorkingTree,
 }
 
 #[derive(Debug)]
@@ -117,6 +118,11 @@ fn observe(
     let config = projected_config(root, &config_file.bytes)?;
     let prior = capture_baseline(root)?;
     let git = capture_staged_sql_diff(root)?;
+    if source == StagedSource::MixedWorkingTree
+        && (git.unstaged_path.is_none() || git.staged_patch == git.working_patch)
+    {
+        return Err("expected differing staged and working SQL content".into());
+    }
     let clean = git.state["headTreeHash"] == git.state["indexStateHash"]
         && git.staged_patch.is_empty()
         && git.working_patch.is_empty()
@@ -157,6 +163,9 @@ fn observe(
     if historical["headCommit"] != git.state["headCommit"]
         || historical["headTreeHash"] != git.state["headTreeHash"]
         || clean && historical != git.state
+        || source == StagedSource::MixedWorkingTree
+            && historical["contentStateHash"] == git.state["contentStateHash"]
+            && historical["repositoryStateHash"] == git.state["repositoryStateHash"]
     {
         return Err("historical SQL HEAD differs from staged observation".into());
     }
@@ -190,12 +199,12 @@ fn observe(
             None
         } else {
             let co_changes = crate::index_record::worktree_co_changes(root, &changed, &head)?;
-            let mut verification = semctx_verify_diff::compute_legacy_diff(
-                &git.staged_patch,
-                &rows,
-                &config,
-                &co_changes,
-            )?;
+            let patch = match source {
+                StagedSource::MixedWorkingTree => &git.working_patch,
+                StagedSource::Ordinary | StagedSource::Changed => &git.staged_patch,
+            };
+            let mut verification =
+                semctx_verify_diff::compute_legacy_diff(patch, &rows, &config, &co_changes)?;
             let unknowns = verification.report["unknowns"]
                 .as_array_mut()
                 .ok_or("missing staged SQL verification unknowns")?;
@@ -334,7 +343,10 @@ pub(super) fn verify_indexed_worktree(
     root: &Path,
 ) -> Option<semctx_verify_diff::LegacyVerification> {
     let anchor = FirstIndexWorkspace::from_root(root).ok()?;
-    verify_indexed_staged_sql(&anchor).ok()
+    verify_indexed_staged_sql(&anchor).ok().or_else(|| {
+        let version = crate::index_read::tool_version()?;
+        observe(&anchor, &version, StagedSource::MixedWorkingTree, || Ok(())).ok()
+    })
 }
 
 fn verify_indexed_staged_sql(
@@ -676,7 +688,24 @@ fn authenticates_staged_sql_head_and_refuses_late_input_drift() -> Result<(), Bo
     });
     assert!(late_worktree.is_err());
     assert!(mixed_index.matches(read_git_index(&root)?)?);
+    fs::write(&source, format!("{HEAD_SQL}\n-- staged comment only\n"))?;
+    command(&["add", "--", "schema.sql"])?;
+    fs::write(&source, LATE_SQL)?;
+    let mixed_index = read_git_index(&root)?;
+    let mixed_worktree = observe(&anchor, &version, StagedSource::MixedWorkingTree, || Ok(()))?;
+    let mixed_staged = observe(&anchor, &version, StagedSource::Changed, || Ok(()))?;
+    assert_eq!(mixed_worktree.report["changedFiles"], json!(["schema.sql"]));
+    assert_eq!(mixed_worktree.impacted_nodes, 1);
+    assert_eq!(mixed_staged.impacted_nodes, 0);
+    assert!(mixed_index.matches(read_git_index(&root)?)?);
+    let late_worktree = observe(&anchor, &version, StagedSource::MixedWorkingTree, || {
+        fs::write(&source, HEAD_SQL)
+    });
+    assert!(late_worktree.is_err());
+    assert!(mixed_index.matches(read_git_index(&root)?)?);
+    assert!(observe(&anchor, &version, StagedSource::MixedWorkingTree, || Ok(())).is_err());
     fs::write(&source, STAGED_SQL)?;
+    command(&["add", "--", "schema.sql"])?;
 
     let forged = v3
         .windows(4)
