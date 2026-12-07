@@ -681,7 +681,8 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
         };
         #[cfg(feature = "sql-python-first-record-preview")]
         let mixed = || {
-            index_record::mixed::assess(root, &version).map(|observation| (observation.report, 0))
+            index_record::mixed::assess_index_read(root, &version)
+                .map(|observation| (observation.report, 0))
         };
         #[cfg(feature = "sql-python-first-record-preview")]
         let assessed = if matches!(format, Format::Text) {

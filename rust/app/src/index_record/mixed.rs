@@ -303,6 +303,7 @@ struct Captured {
 
 #[cfg(unix)]
 impl Captured {
+    #[cfg(not(feature = "sql-python-ordinary-record-preview"))]
     fn open(anchor: &FirstIndexWorkspace) -> Result<Self, Failure> {
         Self::open_profile(anchor, Companion::SQL)
     }
@@ -526,13 +527,6 @@ pub(crate) struct ReadAssessment {
     pub(crate) status: Value,
     pub(crate) plane: Value,
     pub(crate) report: Value,
-}
-
-#[cfg(unix)]
-pub(crate) fn assess(root: &std::path::Path, version: &str) -> Result<ReadAssessment, Failure> {
-    let anchor = FirstIndexWorkspace::from_root(root)?;
-    let captured = Captured::open(&anchor)?;
-    assess_captured(&anchor, captured, version)
 }
 
 #[cfg(unix)]

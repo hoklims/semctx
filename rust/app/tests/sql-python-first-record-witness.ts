@@ -170,7 +170,7 @@ function observed(reference: boolean, repeat = false, companion: Companion = "sq
       ]);
     }
     const originals = [configuration, database, state].map(path => readFileSync(path));
-    const observations = reads.filter(command => !markdown || command[0] !== "verify").flatMap(command => [true, false].map(json => {
+    const observations = reads.flatMap(command => [true, false].map(json => {
       const result = read(reference, command, json);
       assert.equal(result.exitCode, command[0] === "index-health" ? 2 : 0, result.stderr.toString());
       assert.equal(result.stderr.toString(), "");
@@ -294,30 +294,36 @@ try {
     assert.deepEqual(readdirSync(workspace).sort(), names);
     assert.deepEqual(names.map(name => readFileSync(join(workspace, name))), before);
   }
-  for (const file of ["semctx.db", "verification-state.json"]) {
-    fixture();
-    assert.equal(record().exitCode, 0);
+  const verifyDriftCases: [Companion, string][] = [["sql", "semctx.db"], ["sql", "verification-state.json"]];
+  if (mode === "--ordinary-preview") {
+    verifyDriftCases.push(["md", "semctx.db"], ["mdx", "verification-state.json"]);
+  }
+  for (const [companion, file] of verifyDriftCases) {
+    fixture(companion, companion === "sql" ? undefined : projectManifest);
+    assert.equal(record(false, companion !== "sql").exitCode, 0);
     const gitShim = join(gitOnly, "git");
     rmSync(gitShim);
     writeFileSync(gitShim, `#!/bin/sh
 case " $* " in
-*" ls-tree -r -z --full-tree "*) ;;
-*" ls-tree -r -z "*)
-if [ ! -e "${marker}" ]; then
+*" ls-tree -r -z --full-tree "*)
+if [ -e "${marker}.bound" ] && [ ! -e "${marker}" ]; then
   ( /bin/cp .semctx/${file} .semctx/copy && /usr/bin/cmp .semctx/${file} .semctx/copy && /bin/mv .semctx/copy .semctx/${file} ) || exit 1
   : > "${marker}"
 fi
 ;;
+*" ls-tree -r -z "*) : > "${marker}.bound" ;;
 esac
 exec "${gitBinary}" "$@"
 `);
     chmodSync(gitShim, 0o755);
-    const before = readFileSync(join(workspace, file));
+    const inputs = [database, state, join(root, ".git/index"), configuration];
+    const before = inputs.map(path => readFileSync(path));
     const result = read(false, ["verify", "diff"], true);
     assert(existsSync(marker), result.stderr.toString());
     assert.equal(result.exitCode, 2, result.stderr.toString());
     assert.equal(result.stdout.toString(), "");
-    assert.deepEqual(readFileSync(join(workspace, file)), before);
+    assert.equal(result.stderr.toString(), "semctx: command or repository outside native preview scope\n");
+    assert.deepEqual(inputs.map(path => readFileSync(path)), before);
   }
   for (const [path, content] of [["extra.py", "pass\n"], ["main.py", "pass\n"], [".semctx/semctx.db", "incumbent"], [".semctx/verification-state.json", "incumbent"], [".semctx/semctx.db-wal", "incumbent"]] as const) {
     fixture();
