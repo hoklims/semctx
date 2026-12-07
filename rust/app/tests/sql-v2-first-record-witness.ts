@@ -147,7 +147,10 @@ try {
     assert.deepEqual(readdirSync(workspace), ["config.json"]);
     assert.deepEqual(readFileSync(source), edited);
     assert.deepEqual(readFileSync(join(root, ".git", "index")), gitIndex);
+    const indexedEntries = runGit("ls-files", "--stage", "-z");
     writeFileSync(source, original);
+    runGit("update-index", "--refresh");
+    assert.equal(runGit("ls-files", "--stage", "-z"), indexedEntries);
 
     const inputs = [configuration, source, join(root, "docs", "guide.md"), join(root, ".git", "index")];
     const inputBytes = inputs.map(path => readFileSync(path));
