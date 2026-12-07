@@ -1,14 +1,19 @@
-use semctx_cli_args::parse_args;
+use crate::verify_clean::range;
+use semctx_cli_args::{FlagValue, parse_args};
 use std::ffi::OsString;
 use std::io::{self, IsTerminal};
+use std::path::Path;
 
 pub enum Preflight {
     Plan {
-        head: &'static str,
-        source: &'static str,
+        base: String,
+        head: String,
+        merge_base: String,
+        source: String,
         format: String,
         fail_on: String,
     },
+    GitRefusal(range::Refusal),
     Refusal {
         code: &'static str,
         message: String,
@@ -20,16 +25,19 @@ impl Preflight {
     pub fn write(self) -> i32 {
         match self {
             Self::Plan {
+                base,
                 head,
+                merge_base,
                 source,
                 format,
                 fail_on,
             } => {
                 print!(
-                    "\nDry run — no analysis, no artifact, no state change\n  base      : (none)\n  head      : {head}\n  mergeBase : (n/a)\n  range     : {source}\n  format    : {format}\n  fail-on   : {fail_on}\n"
+                    "\nDry run — no analysis, no artifact, no state change\n  base      : {base}\n  head      : {head}\n  mergeBase : {merge_base}\n  range     : {source}\n  format    : {format}\n  fail-on   : {fail_on}\n"
                 );
                 0
             }
+            Self::GitRefusal(refusal) => refusal.outcome().write(),
             Self::Refusal {
                 code,
                 message,
@@ -135,14 +143,72 @@ pub fn evaluate(args: &[OsString]) -> Option<Preflight> {
             });
         }
     }
-    if base.is_some() || head.is_some() || output.is_some() {
+    if output.is_some() {
         return None;
     }
+    let (base, head, merge_base, source) = if base.is_some() || head.is_some() {
+        if !matches!(args.positionals(), ["verify", "diff"])
+            || !args.duplicate_flags().is_empty()
+            || args.flags().iter().any(|(name, value)| match *name {
+                "dry-run" | "staged" | "json" | "strict" | "record" => *value != FlagValue::Present,
+                "base" | "head" | "format" | "fail-on" | "root" => args.flag_string(name).is_none(),
+                _ => true,
+            })
+            || crate::index_read::color_enabled()
+        {
+            return None;
+        }
+        let root = Path::new(args.flag_string("root").unwrap_or("."));
+        if !root.is_dir() || !crate::readiness::ordinary_path(root) {
+            return None;
+        }
+        let head = head.unwrap_or("HEAD");
+        if !ordinary_ref(head) || base.is_some_and(|base| !ordinary_ref(base)) {
+            return None;
+        }
+        range::require_local_history(root)?;
+        if let Some(base) = base {
+            match range::resolve_anchors(root, base, head)? {
+                Ok(anchors) => {
+                    let source = format!("{}..{}", &anchors.merge_base[..12], &anchors.head[..12]);
+                    (base.to_owned(), head.to_owned(), anchors.merge_base, source)
+                }
+                Err(refusal) => return Some(Preflight::GitRefusal(refusal)),
+            }
+        } else {
+            if let Err(refusal) = range::resolve(root, head, "head")? {
+                return Some(Preflight::GitRefusal(refusal));
+            }
+            (
+                "(none)".to_owned(),
+                head.to_owned(),
+                "(n/a)".to_owned(),
+                source_label.to_owned(),
+            )
+        }
+    } else {
+        (
+            "(none)".to_owned(),
+            default_head.to_owned(),
+            "(n/a)".to_owned(),
+            source_label.to_owned(),
+        )
+    };
 
     Some(Preflight::Plan {
-        head: default_head,
-        source: source_label,
+        base,
+        head,
+        merge_base,
+        source,
         format: format.to_owned(),
         fail_on: fail_on.to_owned(),
     })
+}
+
+fn ordinary_ref(reference: &str) -> bool {
+    !reference.is_empty()
+        && reference.len() <= 1024
+        && reference
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'_' | b'-' | b'.'))
 }

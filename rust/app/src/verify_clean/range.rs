@@ -18,6 +18,12 @@ pub(crate) struct RangeInputs {
     pub(crate) diff: Vec<u8>,
 }
 
+pub(crate) struct RangeAnchors {
+    base: String,
+    pub(crate) head: String,
+    pub(crate) merge_base: String,
+}
+
 pub(crate) struct Refusal {
     code: &'static str,
     message: String,
@@ -256,6 +262,45 @@ fn git(root: &Path, args: &[&str]) -> io::Result<Output> {
 }
 
 pub(crate) fn observe(root: &Path, base: &str, head: &str) -> Option<Result<RangeInputs, Refusal>> {
+    let RangeAnchors {
+        base: base_oid,
+        head: head_oid,
+        merge_base,
+    } = match resolve_anchors(root, base, head)? {
+        Ok(anchors) => anchors,
+        Err(refusal) => return Some(Err(refusal)),
+    };
+    let patch = git(
+        root,
+        &[
+            "diff",
+            "--relative",
+            "--unified=0",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            &merge_base,
+            &head_oid,
+            "--",
+        ],
+    )
+    .ok()?;
+    if !patch.status.success() || !patch.stderr.is_empty() {
+        return None;
+    }
+    Some(Ok(RangeInputs {
+        base: base_oid,
+        head: head_oid,
+        merge_base,
+        diff: patch.stdout,
+    }))
+}
+
+pub(crate) fn resolve_anchors(
+    root: &Path,
+    base: &str,
+    head: &str,
+) -> Option<Result<RangeAnchors, Refusal>> {
     for (role, reference) in [("head", head), ("base", base)] {
         if reference.starts_with('-') {
             return Some(Err(Refusal {
@@ -285,33 +330,14 @@ pub(crate) fn observe(root: &Path, base: &str, head: &str) -> Option<Result<Rang
         }));
     }
     let merge_base = read_oid(merged)?;
-    let patch = git(
-        root,
-        &[
-            "diff",
-            "--relative",
-            "--unified=0",
-            "--no-color",
-            "--no-ext-diff",
-            "--no-textconv",
-            &merge_base,
-            &head_oid,
-            "--",
-        ],
-    )
-    .ok()?;
-    if !patch.status.success() || !patch.stderr.is_empty() {
-        return None;
-    }
-    Some(Ok(RangeInputs {
+    Some(Ok(RangeAnchors {
         base: base_oid,
         head: head_oid,
         merge_base,
-        diff: patch.stdout,
     }))
 }
 
-fn resolve(root: &Path, reference: &str, role: &str) -> Option<Result<String, Refusal>> {
+pub(crate) fn resolve(root: &Path, reference: &str, role: &str) -> Option<Result<String, Refusal>> {
     let resolved = git(
         root,
         &[
