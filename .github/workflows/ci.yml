@@ -890,6 +890,7 @@ jobs:
       EXPECTED_ARCH: ${{ matrix.arch }}
       EXPECTED_RUST_TARGET: ${{ matrix.target }}
       PRODUCT_DARWIN_V8: ${{ matrix.arch == 'arm64' && contains(github.event.pull_request.labels.*.name, 'native-product-v8-darwin-arm64') && '1' || '0' }}
+      DARWIN_HYBRID_WITNESS: ${{ contains(github.event.pull_request.labels.*.name, 'native-product-darwin-hybrid-witness') && '1' || '0' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1003,6 +1004,34 @@ jobs:
             cp "$consumer/product.json" "$receipts/product.json"
             cp "$signed_state/hello/receipt.json" "$receipts/hello-v8.json"
             cp "$signed_state/sort/receipt.json" "$receipts/sort-quickjs.json"
+            if [[ "$DARWIN_HYBRID_WITNESS" = 1 ]]; then
+              hybrid="$signed_state/hybrid"
+              mkdir "$hybrid" "$hybrid/consumer" "$hybrid/record"
+              run_offline bun scripts/prepare-darwin-hybrid-witness.ts "$consumer" "$hybrid/leaves" "$EXPECTED_HEAD"
+              run_offline bun scripts/build-embedded-native-cli-preview.ts --product-hybrid-rehearsal \
+                "$hybrid/leaves" "$GITHUB_WORKSPACE" "$EXPECTED_HEAD" "$hybrid/archive"
+              archive=("$hybrid"/archive/semctx-*.tgz)
+              [[ ${#archive[@]} == 1 && -f "${archive[0]}" && ! -L "${archive[0]}" ]]
+              filename=$(basename "${archive[0]}")
+              cp "${archive[0]}" "$hybrid/consumer/$filename"
+              printf '{"private":true}\n' > "$hybrid/consumer/package.json"
+              (cd "$hybrid/consumer" && run_offline npm install --offline --ignore-scripts --no-audit --no-fund "./$filename")
+              embedded="$hybrid/consumer/node_modules/semctx/dist/native/darwin-arm64"
+              cmp "$installed/semctx" "$embedded/semctx"
+              diff -rq "$installed/libexec" "$embedded/libexec"
+              run_offline python3 -B "$witness" "$embedded" "$observation/work/hello" "$observation/evidence/hello" "$hybrid/record" \
+                --closed-auto claimless --darwin-suspended --installed-cli-alias "$hybrid/consumer/node_modules/.bin/semctx" --embedded-node "$(command -v node)"
+              cmp "$installed/semctx" "$embedded/semctx"
+              diff -rq "$installed/libexec" "$embedded/libexec"
+              shasum -a 256 -c "$receipts/input.sha256"
+              run_offline bun -e '
+                const [archive, leaf, proof] = process.argv.slice(1);
+                const sha = async (path) => new Bun.CryptoHasher("sha256").update(await Bun.file(path).bytes()).digest("hex");
+                console.log(JSON.stringify({profile:"darwin-arm64-real-four-synthetic-hybrid-witness",
+                  realTarget:"darwin-arm64", syntheticTargets:["darwin-x64","linux-arm64","linux-x64","win32-x64"],
+                  archiveSha256:await sha(archive), realLeafSha256:await sha(leaf), replay:await Bun.file(proof).json()}));
+              ' "${archive[0]}" "${packages[0]}" "$hybrid/record/receipt.json" > "$receipts/darwin-hybrid-model.json"
+            fi
           fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: env.PRODUCT_DARWIN_V8 != '1'

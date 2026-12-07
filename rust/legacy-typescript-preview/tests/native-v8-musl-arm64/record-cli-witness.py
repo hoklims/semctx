@@ -30,6 +30,7 @@ parser.add_argument("--linux-x64-flat-verdict", choices=("claimless", "direct-ty
 parser.add_argument("--claimful-refusal", action="store_true")
 parser.add_argument("--darwin-suspended", action="store_true")
 parser.add_argument("--installed-cli-alias", type=Path)
+parser.add_argument("--embedded-node", type=Path)
 args = parser.parse_args()
 dependency_free = args.dependency_free
 closed_auto = args.closed_auto
@@ -54,8 +55,15 @@ explicit_mode = ('--legacy-typescript-v8-flat-test-record-preview' if args.flat_
                  else '--legacy-typescript-v8-record-preview')
 bundle, fixture, reference, evidence = [path.resolve(strict=True) for path in (args.bundle, args.fixture, args.reference, args.evidence)]
 cli = args.installed_cli_alias or bundle / "semctx"
-if args.installed_cli_alias:
-    assert cli.is_absolute() and cli.is_symlink() and cli.resolve(strict=True) == bundle / "semctx"
+if args.embedded_node:
+    assert args.embedded_node.is_absolute() and args.embedded_node.is_file() and args.installed_cli_alias
+    outer = bundle.parents[2]
+    assert bundle == outer / "dist/native/darwin-arm64"
+    assert cli.is_absolute() and cli.is_symlink() and cli.resolve(strict=True) == outer / "dist/index.js"
+else:
+    if args.installed_cli_alias:
+        assert cli.is_absolute() and cli.is_symlink() and cli.resolve(strict=True) == bundle / "semctx"
+candidate = [args.embedded_node, cli] if args.embedded_node else [cli]
 workspace = fixture / '.semctx'
 database = workspace / 'semctx.db'
 v3 = workspace / 'verification-state.json'
@@ -72,7 +80,7 @@ def invoke(name, expected, *, ordinary=False, explicit_root=False, proof=None):
             [] if ordinary or closed_auto or args.flat_ordinary else [explicit_mode])
     root = ['--root', str(fixture)] if explicit_root else []
     result = subprocess.run(
-        [cli, 'index', '--record', '--json', *mode, *root],
+        [*candidate, 'index', '--record', '--json', *mode, *root],
         cwd=fixture, env=env, capture_output=True, timeout=90,
     )
     for extension, content in [('stdout', result.stdout), ('stderr', result.stderr),
@@ -126,7 +134,7 @@ if args.flat_ordinary:
     alias.symlink_to(fixture, target_is_directory=True)
     try:
         aliased = subprocess.run(
-            [cli, 'index', '--record', '--json', '--root', alias],
+            [*candidate, 'index', '--record', '--json', '--root', alias],
             cwd=evidence, env=env, capture_output=True, timeout=90,
         )
         assert aliased.returncode == 2 and not aliased.stdout
@@ -153,7 +161,7 @@ if args.flat_ordinary:
         subprocess.run([git, *command], cwd=sql, env=env, check=True, timeout=20)
     sql_index = (sql / '.git/index').read_bytes()
     routed = subprocess.run(
-        [cli, 'index', '--record', '--json'], cwd=sql, env=env, capture_output=True, timeout=90,
+        [*candidate, 'index', '--record', '--json'], cwd=sql, env=env, capture_output=True, timeout=90,
     )
     assert routed.returncode == 0 and not routed.stderr, routed.stderr
     assert json.loads(routed.stdout)['verification']['report']['verdict'] == 'PASS'
@@ -411,5 +419,6 @@ if not closed_profile and not installed_zod and not flat_dependency:
     **({'linuxX64FlatClaimVerdict': args.linux_x64_flat_verdict} if linux_flat else {}),
     **({'darwinSuspendedPackageExercised': True} if args.darwin_suspended and not args.quickjs_precedence else {}),
     **({'installedNpmAliasExercised': True} if args.installed_cli_alias else {}),
+    **({'embeddedNpmAliasExercised': True} if args.embedded_node else {}),
     **({'missingClaimProofRefusedBeforeWrite': True, 'alteredClaimProofRefusedBeforeWrite': True} if dependency_free else {}),
 }) + '\n')
