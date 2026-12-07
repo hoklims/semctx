@@ -342,10 +342,10 @@ if [[ "$machine" == arm64 && "${SEMCTX_DARWIN_TS_FLAT_DEPENDENCY_WITNESS:-0}" ==
       trap 'rm -- "$proof_member"' EXIT
       for test_profile in plain inherited; do
         test_stem=flat-tests
-        test_flags=()
+        test_flags=(--flat-dependency --flat-test-coverage --darwin-suspended)
         if [[ "$test_profile" == inherited ]]; then
           test_stem=flat-tests-inherited
-          test_flags=(--flat-test-inherited)
+          test_flags+=(--flat-test-inherited)
         fi
         test_root="$work/$test_stem"
         test_reference="$evidence/$test_stem-stock"
@@ -355,7 +355,7 @@ if [[ "$machine" == arm64 && "${SEMCTX_DARWIN_TS_FLAT_DEPENDENCY_WITNESS:-0}" ==
           "$checkout" "$flat_fixture" "$test_root" "$test_reference" "$test_profile"
         shasum -a 256 "$bundle/semctx" "$staged_worker" "$bundle/libexec/v8-inputs/"* > "$test_evidence/package.sha256"
         python3 -B "$source_dir/record-cli-witness.py" "$bundle" "$test_root" "$test_reference" "$test_evidence" \
-          --flat-dependency --flat-test-coverage --darwin-suspended "${test_flags[@]}"
+          "${test_flags[@]}"
         shasum -a 256 -c "$test_evidence/package.sha256"
       done
       full_reference="$evidence/flat-ts-extras-stock"
