@@ -621,11 +621,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let terminator = isolate.thread_safe_handle();
     let (finish, wait) = std::sync::mpsc::channel::<()>();
     let watchdog = std::thread::spawn(move || {
-        if wait.recv_timeout(Duration::from_secs(8))
-            == Err(std::sync::mpsc::RecvTimeoutError::Timeout)
-        {
-            terminator.terminate_execution();
-        }
+        wait.recv_timeout(Duration::from_secs(8)) == Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+            && terminator.terminate_execution()
     });
     let started = Instant::now();
     isolate.set_slot(retained);
@@ -698,7 +695,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .unwrap_or_else(|| "cannot link retained analyzer".into())
             .into());
     }
-    let result = entry.evaluate(tc).ok_or("analyzer evaluation terminated")?;
+    let Some(result) = entry.evaluate(tc) else {
+        if mode == ObservationMode::FlatDependencyDiagnostic {
+            let elapsed = started.elapsed();
+            let terminated = tc.has_terminated();
+            let caught = tc.has_caught();
+            let _ = finish.send(());
+            let cause = match (watchdog.join().ok(), terminated, caught) {
+                (Some(true), true, _) => Some("watchdog"),
+                (Some(false), false, true) => Some("synchronous-exception"),
+                _ => None,
+            };
+            if let Some(cause) = cause {
+                return Err(format!(
+                    "analyzer evaluation terminated: cause={cause} compilerLoadMs={} elapsedMs={}",
+                    compiler_elapsed.as_millis(),
+                    elapsed.as_millis()
+                )
+                .into());
+            }
+        }
+        return Err("analyzer evaluation terminated".into());
+    };
     tc.perform_microtask_checkpoint();
     let promise = Local::<v8::Promise>::try_from(result)?;
     if promise.state() != v8::PromiseState::Fulfilled {
