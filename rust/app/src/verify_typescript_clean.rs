@@ -21,16 +21,17 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
         return None;
     }
     let legacy_profile = ReadProfile::from_args(&parsed);
-    let signed_flat_read = cfg!(all(
+    let signed_flat = cfg!(all(
         feature = "typescript-v8-darwin-flat-test-record-preview",
         target_os = "macos",
         target_arch = "aarch64"
-    )) && parsed
-        .flags()
-        .iter()
-        .all(|(name, _)| matches!(*name, "root" | "json" | "format" | "strict" | "fail-on"));
-    let profile = legacy_profile.or(signed_flat_read.then_some(ReadProfile::Ordinary))?;
-    let record = legacy_profile == Some(ReadProfile::Ordinary) && parsed.flag_bool("record");
+    )) && parsed.flags().iter().all(|(name, value)| match *name {
+        "record" => *value == semctx_cli_args::FlagValue::Present,
+        "root" | "json" | "format" | "strict" | "fail-on" => true,
+        _ => false,
+    });
+    let profile = legacy_profile.or(signed_flat.then_some(ReadProfile::Ordinary))?;
+    let record = profile == ReadProfile::Ordinary && parsed.flag_bool("record");
     let early_refusal = |message| (profile == ReadProfile::Explicit).then(|| refuse(message));
     let has_range_options = parsed
         .flags()
@@ -117,8 +118,14 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
         target_os = "macos",
         target_arch = "aarch64"
     ))]
+    let output_root = parsed.flag_string("root").map_or(root.as_path(), Path::new);
+    #[cfg(all(
+        feature = "typescript-v8-darwin-flat-test-record-preview",
+        target_os = "macos",
+        target_arch = "aarch64"
+    ))]
     if legacy_profile.is_none() {
-        return verify_signed_flat(&root, format, fail_on);
+        return verify_signed_flat(&root, output_root, format, fail_on, record);
     }
     let assess_recorded = || {
         assess_prior(&root, profile).map(|(status, verified)| {
@@ -138,10 +145,10 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
         target_os = "macos",
         target_arch = "aarch64"
     ))]
-    if signed_flat_read
+    if signed_flat
         && profile == ReadProfile::Ordinary
         && !matches!(&assessment, Ok((_, Some(_))))
-        && let Some(exit) = verify_signed_flat(&root, format, fail_on)
+        && let Some(exit) = verify_signed_flat(&root, output_root, format, fail_on, record)
     {
         return Some(exit);
     }
@@ -228,14 +235,60 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     target_os = "macos",
     target_arch = "aarch64"
 ))]
-fn verify_signed_flat(root: &Path, format: &str, fail_on: &str) -> Option<i32> {
-    let verification = super::index_typescript_status::verify_flat_test(root).ok()?;
-    let (stdout, stderr) = render_verification(&verification, format)?;
+fn verify_signed_flat(
+    root: &Path,
+    output_root: &Path,
+    format: &str,
+    fail_on: &str,
+    record: bool,
+) -> Option<i32> {
+    use super::index_typescript_status::{
+        FlatBaselineReplacement, FlatVerification, verify_flat_test,
+    };
+    let operation = if record {
+        FlatVerification::Renew
+    } else {
+        FlatVerification::Read
+    };
+    let recorded_path = if record && format == "text" {
+        Some(super::verify_clean::recorded_state_output_path(
+            output_root,
+        )?)
+    } else {
+        None
+    };
+    let (stdout, stderr, exit) = match verify_flat_test(root, operation, |verification| {
+        let (stdout, stderr) = render_verification(verification, format)
+            .ok_or("could not render the verification report")?;
+        Ok((
+            stdout,
+            stderr,
+            verification_exit(&verification.report, fail_on),
+        ))
+    }) {
+        Ok(rendered) => rendered,
+        Err(error) if error.is::<FlatBaselineReplacement>() => {
+            return Some(refuse(&format!(
+                "could not renew verification evidence: {error}"
+            )));
+        }
+        Err(_) => return None,
+    };
     println!("{stdout}");
     if let Some(stderr) = stderr {
         eprintln!("{stderr}");
     }
-    Some(verification_exit(&verification.report, fail_on))
+    if let Some(path) = recorded_path {
+        println!(
+            "{}",
+            super::index_read::paint(
+                &format!("recorded verification state -> {}", path.display()),
+                2,
+                super::index_read::color_enabled()
+            )
+        );
+    }
+    Some(exit)
 }
 
 fn render_verification(

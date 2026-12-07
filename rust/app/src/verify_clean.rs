@@ -990,7 +990,7 @@ enum Format {
     Json,
 }
 
-fn recorded_state_output_path(root: &Path) -> Option<PathBuf> {
+pub(crate) fn recorded_state_output_path(root: &Path) -> Option<PathBuf> {
     let mut normalized = PathBuf::new();
     for component in root.components() {
         match component {

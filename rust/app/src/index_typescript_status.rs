@@ -50,11 +50,7 @@ mod flat_test;
     target_os = "macos",
     target_arch = "aarch64"
 ))]
-pub(crate) fn verify_flat_test(
-    root: &Path,
-) -> Result<semctx_verify_diff::LegacyVerification, Failure> {
-    flat_test::assess(root).map(|(_, _, verification)| verification)
-}
+pub(crate) use flat_test::{FlatBaselineReplacement, FlatVerification, verify as verify_flat_test};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ReadProfile {

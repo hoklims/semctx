@@ -2,7 +2,9 @@ use std::path::Path;
 
 use semctx_index_publication::EmptySemanticRead;
 use semctx_index_write::FirstIndexWorkspace;
-use semctx_verification_state_native::{capture_baseline, verification_state_bytes};
+use semctx_verification_state_native::{
+    capture_baseline, replace_baseline_if, verification_state_bytes,
+};
 use serde_json::{Value, json};
 
 use super::{
@@ -11,16 +13,57 @@ use super::{
 };
 use crate::index_typescript_first::exact_v8::{RecordedFlatDatabase, prove_flat_test_observation};
 
+#[derive(Clone, Copy)]
+pub(crate) enum FlatVerification {
+    Read,
+    Renew,
+}
+
+#[derive(Debug)]
+pub(crate) struct FlatBaselineReplacement(std::io::Error);
+
+impl std::fmt::Display for FlatBaselineReplacement {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(formatter)
+    }
+}
+
+impl std::error::Error for FlatBaselineReplacement {}
+
 pub(super) fn assess(
     root: &Path,
 ) -> Result<(Value, DiskCapture, semctx_verify_diff::LegacyVerification), Failure> {
-    assess_with_readback_hook(root, || Ok(()))
+    assess_with_readback_hook(
+        root,
+        FlatVerification::Read,
+        |status, disk, verification| Ok((status, disk, verification)),
+        || Ok(()),
+    )
 }
 
-fn assess_with_readback_hook(
+pub(crate) fn verify<T>(
     root: &Path,
+    operation: FlatVerification,
+    prepare_output: impl FnOnce(&semctx_verify_diff::LegacyVerification) -> Result<T, Failure>,
+) -> Result<T, Failure> {
+    assess_with_readback_hook(
+        root,
+        operation,
+        |_, _, verification| prepare_output(&verification),
+        || Ok(()),
+    )
+}
+
+fn assess_with_readback_hook<T>(
+    root: &Path,
+    operation: FlatVerification,
+    prepare_output: impl FnOnce(
+        Value,
+        DiskCapture,
+        semctx_verify_diff::LegacyVerification,
+    ) -> Result<T, Failure>,
     after_readback: impl FnOnce() -> std::io::Result<()>,
-) -> Result<(Value, DiskCapture, semctx_verify_diff::LegacyVerification), Failure> {
+) -> Result<T, Failure> {
     let anchor = FirstIndexWorkspace::from_root(root)?;
     let semantic = EmptySemanticRead::observe_at(anchor.current_workspace()?)
         .map_err(|error| format!("{error:?}"))?;
@@ -28,9 +71,15 @@ fn assess_with_readback_hook(
     let baseline = capture_baseline(root)?;
     let database = RecordedFlatDatabase::open(&anchor)?;
     let at = database.indexed_at(&anchor)?;
+    let prior: Value = serde_json::from_slice(baseline.bytes())?;
+    let prior_time = prior["recordedAt"]
+        .as_str()
+        .ok_or("missing TypeScript verification timestamp")?;
     expect(
-        canonical_recorded_time(&at) && at <= verification_time()?,
-        "invalid TypeScript checkpoint timestamp",
+        canonical_recorded_time(&at)
+            && canonical_recorded_time(prior_time)
+            && at <= verification_time()?,
+        "invalid TypeScript checkpoint or verification timestamp",
     )?;
     let before = clean_git(root)?;
     let head = before.0["headCommit"]
@@ -52,9 +101,9 @@ fn assess_with_readback_hook(
     )?;
     let rows = database.require_generation(&anchor, &prepared)?;
     let verification = semctx_verify_diff::compute_legacy_diff(&[], &rows, retained.config(), &[])?;
-    let input = json!({
+    let mut input = json!({
         "before":before.0,"after":before.0,"analyzedSourceHash":before.0["analyzedSourceHash"],
-        "verdict":verification.report["verdict"],"recordedAt":at,
+        "verdict":verification.report["verdict"],"recordedAt":prior_time,
     });
     expect(
         verification.report["verdict"] == "PASS"
@@ -66,21 +115,6 @@ fn assess_with_readback_hook(
         status["verdict"] == "FRESH",
         "expected a fresh recorded TypeScript generation",
     )?;
-    expect(
-        clean_git(root)? == before,
-        "TypeScript Git coordinates changed before report",
-    )?;
-    retained.revalidate_local()?;
-    database.require_generation(&anchor, &prepared)?;
-    after_readback()?;
-    retained.revalidate_local()?;
-    baseline.revalidate(root)?;
-    expect(
-        semantic.still_matches_at(anchor.current_workspace()?),
-        "TypeScript semantic inputs changed after index readback",
-    )?;
-    database.require_current(&anchor)?;
-    baseline.revalidate(root)?;
     let field = |key| -> Result<Value, Failure> {
         Ok(serde_json::from_str(
             prepared
@@ -89,26 +123,53 @@ fn assess_with_readback_hook(
                 .ok_or("missing prepared TypeScript metadata")?,
         )?)
     };
-    Ok((
-        status,
-        DiskCapture {
-            rows,
-            plane: field("plane_a_index_snapshot_v1")?,
-            control: field("control_index_snapshot_v1")?,
-            references: field("plane_a_unresolved_reference_index_v1")?,
-            hunks: field("control_observed_hunks_v1")?,
-            schema: prepared.seal["storeSchemaVersion"]
-                .as_u64()
-                .ok_or("missing store schema")?,
-            graph_hash: prepared.seal["repositoryGraphHash"]
-                .as_str()
-                .ok_or("missing graph hash")?
-                .to_owned(),
-            root_adr: false,
-            migration_path: None,
-        },
-        verification,
-    ))
+    let disk = DiskCapture {
+        rows,
+        plane: field("plane_a_index_snapshot_v1")?,
+        control: field("control_index_snapshot_v1")?,
+        references: field("plane_a_unresolved_reference_index_v1")?,
+        hunks: field("control_observed_hunks_v1")?,
+        schema: prepared.seal["storeSchemaVersion"]
+            .as_u64()
+            .ok_or("missing store schema")?,
+        graph_hash: prepared.seal["repositoryGraphHash"]
+            .as_str()
+            .ok_or("missing graph hash")?
+            .to_owned(),
+        root_adr: false,
+        migration_path: None,
+    };
+    let output = prepare_output(status, disk, verification)?;
+    let require_current = || -> Result<(), Failure> {
+        expect(
+            clean_git(root)? == before,
+            "TypeScript Git coordinates changed before report",
+        )?;
+        retained.revalidate_local()?;
+        database.require_generation(&anchor, &prepared)?;
+        after_readback()?;
+        retained.revalidate_local()?;
+        baseline.revalidate(root)?;
+        expect(
+            semantic.still_matches_at(anchor.current_workspace()?),
+            "TypeScript semantic inputs changed after index readback",
+        )?;
+        database.require_current(&anchor)?;
+        baseline.revalidate(root)?;
+        Ok(())
+    };
+    match operation {
+        FlatVerification::Read => require_current()?,
+        FlatVerification::Renew => {
+            let recorded_at = verification_time()?;
+            input["recordedAt"] = json!(recorded_at);
+            replace_baseline_if(root, &baseline, &input.to_string(), || {
+                require_current().map_err(|error| std::io::Error::other(error.to_string()))
+            })
+            .map_err(FlatBaselineReplacement)?;
+        }
+    }
+    Ok(output)
 }
 
 #[test]
@@ -129,14 +190,19 @@ fn actual_flat_read_refuses_semantic_input_created_after_db_readback() {
     let before = ["config.json", "semctx.db", "verification-state.json"]
         .map(|name| std::fs::read(workspace.join(name)).unwrap());
     let mut created = None;
-    let result = assess_with_readback_hook(&root, || {
-        std::fs::create_dir(&working)?;
-        created = Some(CreatedWorking(working.clone()));
-        std::fs::write(
-            working.join("active-change.sem"),
-            "change change.fixture\n  statement: Local observation\n",
-        )
-    });
+    let result = assess_with_readback_hook(
+        &root,
+        FlatVerification::Read,
+        |_, _, _| Ok(()),
+        || {
+            std::fs::create_dir(&working)?;
+            created = Some(CreatedWorking(working.clone()));
+            std::fs::write(
+                working.join("active-change.sem"),
+                "change change.fixture\n  statement: Local observation\n",
+            )
+        },
+    );
     let Err(error) = result else {
         panic!("late semantic change produced a report")
     };

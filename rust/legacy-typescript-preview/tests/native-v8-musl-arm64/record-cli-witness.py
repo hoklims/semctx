@@ -408,6 +408,81 @@ if args.recorded_reader_phase_test:
     assert all(path.stat().st_ino == inode for path, inode in retained.items())
     assert sorted(path.name for path in workspace.iterdir()) == ['config.json', 'semctx.db', 'verification-state.json']
     repository_unchanged()
+    original_baseline = json.loads(actual_v3)
+    immutable_baseline = {key: value for key, value in original_baseline.items() if key != 'recordedAt'}
+    clock_preload = evidence / 'backdated-verification-clock.js'
+    clock_preload.write_text("""const Clock = Date;
+const fixed = Clock.parse("2000-01-01T00:00:00.000Z");
+globalThis.Date = class extends Clock {
+  constructor(...args) { super(...(args.length === 0 ? [fixed] : args)); }
+  static now() { return fixed; }
+};
+""")
+    records = []
+    stock_renew = [bun, '--no-install', '--preload', clock_preload, stock_entry]
+    for implementation, executable in [('stock', stock_renew), ('native', candidate)]:
+        observed = subprocess.run(
+            [*executable, 'verify', 'diff', '--record', '--json'],
+            cwd=fixture, env=reader_env, capture_output=True, timeout=90,
+        )
+        assert observed.returncode == 0 and not observed.stderr, observed
+        assert json.loads(observed.stdout)['verdict'] == 'PASS'
+        recorded = json.loads(v3.read_bytes())
+        clock = recorded.pop('recordedAt')
+        assert re.fullmatch(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z', clock)
+        if implementation == 'stock':
+            assert clock == '2000-01-01T00:00:00.000Z'
+        assert recorded == immutable_baseline
+        assert database.read_bytes() == database_bytes and database.stat().st_ino == retained[database]
+        assert sorted(path.name for path in workspace.iterdir()) == ['config.json', 'semctx.db', 'verification-state.json']
+        repository_unchanged()
+        (evidence / f'renewed-verify-{implementation}.stdout').write_bytes(observed.stdout)
+        (evidence / f'renewed-verification-state-{implementation}.json').write_bytes(v3.read_bytes())
+        records.append(observed.stdout)
+    assert records[0] == records[1]
+    renewed = v3.read_bytes()
+    followup = subprocess.run(
+        [*candidate, 'verify', 'diff', '--json'],
+        cwd=fixture, env=reader_env, capture_output=True, timeout=90,
+    )
+    assert followup.returncode == 0 and not followup.stderr and followup.stdout == records[0]
+    assert v3.read_bytes() == renewed and database.read_bytes() == database_bytes
+    repository_unchanged()
+    backup = evidence / 'incumbent-before-actor'
+    actor_copy = evidence / 'incumbent-actor-inode'
+    original_inode = v3.stat().st_ino
+    git_entry = tools / 'git'
+    git_entry.unlink()
+    git_entry.write_text(f"""#!/bin/sh
+for path in .semctx/.verification-state-*; do
+  if [ -f "$path" ] && [ ! -f "$SEMCTX_FIXTURE_PRIOR" ]; then
+    /bin/mv .semctx/verification-state.json "$SEMCTX_FIXTURE_PRIOR" &&
+    /bin/cp "$SEMCTX_FIXTURE_PRIOR" .semctx/verification-state.json &&
+    /bin/ln .semctx/verification-state.json "$SEMCTX_FIXTURE_ACTOR" || exit 91
+  fi
+done
+exec {shlex.quote(str(git))} "$@"
+""")
+    git_entry.chmod(0o755)
+    try:
+        late_env = {**reader_env, 'SEMCTX_FIXTURE_PRIOR': str(backup),
+                    'SEMCTX_FIXTURE_ACTOR': str(actor_copy)}
+        refused = subprocess.run(
+            [*candidate, 'verify', 'diff', '--record', '--json'],
+            cwd=fixture, env=late_env, capture_output=True, timeout=90,
+        )
+        assert refused.returncode == 1 and not refused.stdout, refused
+        assert b'could not renew verification evidence: prior verification baseline changed' in refused.stderr
+        assert backup.read_bytes() == v3.read_bytes() == renewed
+        assert backup.stat().st_ino == original_inode != v3.stat().st_ino == actor_copy.stat().st_ino
+        assert sorted(path.name for path in workspace.iterdir()) == ['config.json', 'semctx.db', 'verification-state.json']
+        assert database.read_bytes() == database_bytes and database.stat().st_ino == retained[database]
+        repository_unchanged()
+    finally:
+        if backup.exists():
+            backup.replace(v3)
+        git_entry.unlink()
+        git_entry.symlink_to(git)
 database.unlink()
 v3.unlink()
 require_pristine()
