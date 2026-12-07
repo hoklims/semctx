@@ -16,5 +16,8 @@ dependency read paths, and no fixture changes. It also checks refusal of
 modified dependency contents and the ICU-off locale failure.
 
 The job retains the measured PE headers and DLL imports, official V8
-and ICU notices with source digests, exit codes, stdout, stderr, and a
+and ICU notices plus pinned Abseil, FP16, and inspector protocol source notices with digests, exit codes, stdout, stderr, and a
 receipt. The receipt records the Windows loader and observation results.
+
+The notice inventory is partial. It records source notices and does not identify
+the linked MSVC runtime members.

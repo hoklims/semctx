@@ -23,8 +23,13 @@ $DriverWork = Join-Path $Attempt 'native-build'
 $Expected = '3ad702542b620506aef816470dda55973d222e3d'
 $Producer = Join-Path $Checkout 'rust/legacy-typescript-preview'
 $NoticePin = Get-Content -Raw (Join-Path $Probe 'notice-sources.json') | ConvertFrom-Json
-foreach ($Notice in $NoticePin) {
-    $Path = Join-Path (Join-Path $Probe 'notices') $Notice.file
+if ($NoticePin.scope -cne 'partial-worker-source-notices') { throw 'Unexpected notice scope' }
+$NoticeDirectory = Join-Path $Probe 'notices'
+$Names = @($NoticePin.files | ForEach-Object { $_.file } | Sort-Object)
+$Files = @(Get-ChildItem -LiteralPath $NoticeDirectory -Force | ForEach-Object { $_.Name } | Sort-Object)
+if (($Names -join ',') -cne ($Files -join ',')) { throw 'Unexpected notice inventory' }
+foreach ($Notice in $NoticePin.files) {
+    $Path = Join-Path $NoticeDirectory $Notice.file
     if ((Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant() -ne $Notice.sha256) { throw 'Pinned notice mismatch' }
 }
 Copy-Item -Recurse -LiteralPath (Join-Path $Probe 'notices') -Destination (Join-Path $Evidence 'notices')

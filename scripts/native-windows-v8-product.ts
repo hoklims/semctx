@@ -13,7 +13,15 @@ const inputs = "libexec/v8-inputs/";
 const host = "libexec/v8-host-assets/";
 const hostNames = ["builtin-modules.json", "compiler.js", "crypto.js", "fs.js", "globals.js", "posix.js", "runtime-setup.js", "win32.js"] as const;
 const notices = "libexec/v8-notices/";
+const noticeNames = ["wrapper-LICENSE", "v8-LICENSE", "icu-LICENSE", "abseil-LICENSE", "fp16-LICENSE", "v8-inspector-LICENSE"] as const;
 const sha256 = z.string().regex(/^[0-9a-f]{64}$/u);
+const noticeAudit = z.object({
+  scope: z.literal("partial-worker-source-notices"),
+  files: z.array(z.object({
+    file: z.enum(noticeNames), source: z.string().url(), sha256,
+    transferEncoding: z.enum(["raw", "base64 decoded"]).optional(),
+  }).strict()).length(noticeNames.length),
+}).strict();
 const gitHash = z.string().regex(/^[0-9a-f]{40}$/u);
 const measured = (max: number) => z.object({size: z.number().int().positive().max(max), sha256}).strict();
 const mib = 1024 * 1024;
@@ -24,9 +32,7 @@ const runtime = z.object({
   "libexec/v8-inputs/typescript.js": measured(32 * mib),
   ...Object.fromEntries(hostNames.map(name => [host + name, measured(32 * mib)])) as Record<`${typeof host}${typeof hostNames[number]}`, ReturnType<typeof measured>>,
   [noticeManifest]: measured(64 * 1024),
-  "libexec/v8-notices/wrapper-LICENSE": measured(mib),
-  "libexec/v8-notices/v8-LICENSE": measured(mib),
-  "libexec/v8-notices/icu-LICENSE": measured(mib),
+  ...Object.fromEntries(noticeNames.map(name => [notices + name, measured(mib)])) as Record<`${typeof notices}${typeof noticeNames[number]}`, ReturnType<typeof measured>>,
 }).strict();
 const references = ["bun.stdout", "bun.stderr", "bun.exit", "verification-state.json", "sqlite-rows.json"] as const;
 const referenceSchema = z.object({
@@ -127,6 +133,11 @@ export function verifyWindowsV8ProductAssets(directory: string, input: WindowsV8
     const path = join(directory, name);
     deepEqual(measuredFile(path, value.size), value, "Windows V8 member differs: " + name);
   }
+  const audit = noticeAudit.parse(JSON.parse(readFileSync(join(directory, noticeManifest), "utf8")));
+  deepEqual(audit.files.map(({ file }) => file).sort(), [...noticeNames].sort(), "Windows V8 notice inventory differs");
+  for (const { file, sha256 } of audit.files) {
+    equal(input.runtime[`${notices}${file}`].sha256, sha256, "Windows V8 notice source pin differs: " + file);
+  }
   requireWindowsPe(join(directory, workerPath));
   const manifest = hostNames.map(name => input.runtime[`${host}${name}`].sha256 + " " + name + "\n").join("");
   equal(digest(Buffer.from(manifest)), input.hostAssetManifestSha256, "Windows V8 host asset inventory differs");
@@ -143,7 +154,7 @@ export function verifyWindowsV8ProductAssets(directory: string, input: WindowsV8
       equal(input.runtime[`${inputs}${name}`].sha256, portablePins.get(name), "Windows V8 frozen producer pin differs: " + name);
     }
     equal(input.noticeAuditSha256, digest(current.blob(input.sourceHead, noticeDirectory + "/notice-sources.json")));
-    for (const name of ["wrapper-LICENSE", "v8-LICENSE", "icu-LICENSE"] as const) {
+    for (const name of noticeNames) {
       equal(input.runtime[`${notices}${name}`].sha256, digest(current.blob(input.sourceHead, noticeDirectory + "/notices/" + name)));
     }
   }

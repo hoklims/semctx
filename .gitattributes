@@ -4,3 +4,4 @@
 *.gif binary
 bun.lock text eol=lf
 rust/legacy-typescript-preview/tests/native-v8-musl-arm64/darwin-arm64-notices/notices/abseil-LICENSE whitespace=-blank-at-eof
+rust/legacy-typescript-preview/tests/native-v8-windows/notices/abseil-LICENSE whitespace=-blank-at-eof
