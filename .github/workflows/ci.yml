@@ -2595,13 +2595,13 @@ jobs:
           cmake --version
           cc --version
           cd /checkout
-          v8=()
+          set -- build "$EXPECTED_HEAD" /proof/handoff
           if [[ "$PRODUCT_V8_X64" = 1 ]]; then
             digest="$(cat /proof/x64-observation/evidence/x64-flat-record/product-input.sha256)"
             [[ "$digest" =~ ^[a-f0-9]{64}$ ]]
-            v8=(--private-gnu217-x64-flat-v8-input /proof/x64-v8/assets /proof/x64-v8/receipt.json "$digest")
+            set -- --private-gnu217-x64-flat-v8-input /proof/x64-v8/assets /proof/x64-v8/receipt.json "$digest" "$@"
           fi
-          bun scripts/native-preview-gnu217-product-handoff.ts "${v8[@]}" build "$EXPECTED_HEAD" /proof/handoff
+          bun scripts/native-preview-gnu217-product-handoff.ts "$@"
           PRODUCT_BUILD
           docker run "${common[@]}" -v "$node_root:/opt/node:ro" "$debian" bash -se <<'PRODUCT_PACK'
           set -euo pipefail
