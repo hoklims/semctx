@@ -163,6 +163,31 @@ if [[ "$platform" == linux/amd64 ]]; then
   SEMCTX_MUSL_TS_PUBLICATION_DTO=1 SEMCTX_MUSL_TS_HELD_CAPTURE=0 SEMCTX_MUSL_TS_PHYSICAL_CAPTURE=0 \
     python3 -B "$source_dir/run-overlay.py" \
     "$checkout" "$frozen" "$fixture" "$compiler" "$probe" "$binary" "$overlay_evidence" "$old_userspace" "$binary_sha"
+  if [[ "${SEMCTX_MUSL_TS_X64_MEMFD_WITNESS:-0}" == 1 ]]; then
+    [[ "$(uname -m)" == x86_64 ]]
+    host_target=x86_64-unknown-linux-gnu
+    host_target_dir="$work/x64-memfd-target"
+    witness_evidence="$evidence/x64-memfd"
+    mkdir -- "$witness_evidence"
+    {
+      uname -smr
+      getconf GNU_LIBC_VERSION
+      rustc +1.95.0 -vV
+    } > "$witness_evidence/host.txt"
+    grep -Fx "host: $host_target" "$witness_evidence/host.txt"
+    python3 -B "$probe/overlay.py" --materialize "$fixture"
+    cargo +1.95.0 fetch --locked --target "$host_target" --manifest-path "$producer/Cargo.toml"
+    SEMCTX_LEGACY_TS_BUILD_INPUT="$frozen" CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 \
+      cargo +1.95.0 build --offline --locked --target "$host_target" --manifest-path "$producer/Cargo.toml" \
+        --target-dir "$host_target_dir" --features linux-x64-flat-v8-witness \
+        --example linux-x64-retained-flat-dependencies -j 2
+    observer="$host_target_dir/$host_target/debug/examples/linux-x64-retained-flat-dependencies"
+    sha256sum "$observer" "$binary" "$probe/inventory.json" > "$witness_evidence/inputs.sha256"
+    python3 -B "$source_dir/flat-dependency-witness.py" "$checkout" "$fixture" "$frozen" "$binary" \
+      "$observer" "$probe/inventory.json" "$witness_evidence" "$binary_sha"
+    sha256sum --check "$witness_evidence/inputs.sha256"
+    cargo +1.95.0 clean --manifest-path "$producer/Cargo.toml" --target-dir "$host_target_dir"
+  fi
   exit 0
 fi
 SEMCTX_MUSL_TS_PUBLICATION_DTO=0 python3 "$source_dir/run-overlay.py" \

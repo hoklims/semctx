@@ -58,11 +58,22 @@ fn retained_executable(member: VerifiedMember<'_>) -> io::Result<File> {
 }
 
 pub(super) enum ObservationMode {
+    #[cfg(target_arch = "aarch64")]
     Overlay,
+    #[cfg(target_arch = "aarch64")]
     DependencyFreeClaimShadow,
+    #[cfg(target_arch = "aarch64")]
     ClosedClaimless,
+    #[cfg(target_arch = "aarch64")]
     ClosedDirectTypes,
+    #[cfg(target_arch = "aarch64")]
     InstalledZod,
+    #[cfg(all(
+        feature = "linux-x64-flat-v8-witness",
+        target_os = "linux",
+        target_arch = "x86_64"
+    ))]
+    FlatDependencyDiagnostic,
 }
 
 pub(super) fn observe_publication(
@@ -87,11 +98,22 @@ pub(super) fn observe_publication(
         .arg(root)
         .arg(frozen_inputs)
         .arg(match mode {
+            #[cfg(target_arch = "aarch64")]
             ObservationMode::Overlay => "--publication-dto",
+            #[cfg(target_arch = "aarch64")]
             ObservationMode::DependencyFreeClaimShadow => "--dependency-free-claim-shadow",
+            #[cfg(target_arch = "aarch64")]
             ObservationMode::ClosedClaimless => "--closed-claimless-proof",
+            #[cfg(target_arch = "aarch64")]
             ObservationMode::ClosedDirectTypes => "--closed-direct-types-proof",
+            #[cfg(target_arch = "aarch64")]
             ObservationMode::InstalledZod => "--installed-zod-claim-proof",
+            #[cfg(all(
+                feature = "linux-x64-flat-v8-witness",
+                target_os = "linux",
+                target_arch = "x86_64"
+            ))]
+            ObservationMode::FlatDependencyDiagnostic => "--flat-dependency-diagnostic",
         })
         .current_dir("/")
         .env_clear()

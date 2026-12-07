@@ -34,6 +34,11 @@ impl Directory {
     #[cfg(any(
         feature = "typescript-python-observation-witness",
         all(
+            feature = "linux-x64-flat-v8-witness",
+            target_os = "linux",
+            target_arch = "x86_64"
+        ),
+        all(
             feature = "macos-closed-v8-worker",
             target_os = "macos",
             target_arch = "aarch64"

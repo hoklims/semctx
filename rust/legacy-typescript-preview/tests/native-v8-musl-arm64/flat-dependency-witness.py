@@ -2,14 +2,17 @@ import copy
 import hashlib
 import json
 import os
+import platform
 from pathlib import Path
 import subprocess
 import sys
 
 checkout, fixture, frozen, worker, observer, archive_ledger, evidence = [
-    Path(value).resolve(strict=True) for value in sys.argv[1:]
+    Path(value).resolve(strict=True) for value in sys.argv[1:8]
 ]
-assert sys.platform == 'darwin'
+linux_x64 = sys.platform == 'linux' and platform.machine() == 'x86_64'
+assert linux_x64 or (sys.platform == 'darwin' and platform.machine() == 'arm64')
+assert len(sys.argv) == (9 if linux_x64 else 8)
 evidence = evidence / 'flat-dependency'
 evidence.mkdir()
 source_dir = Path(__file__).resolve().parent
@@ -71,11 +74,29 @@ stock = run('bun', ['bun', '--no-install', source_dir / 'flat-dependency-referen
             environment=dict(env, SEMCTX_TRACE_FILE=str(stock_trace), BUN_RUNTIME_TRANSPILER_CACHE_PATH='0'))
 assert not stock.stderr
 actual = evidence / 'native'
-details = subprocess.run(['codesign', '-d', '--verbose=4', worker], capture_output=True, check=True)
-cdhash = next(line.split('=', 1)[1] for line in details.stderr.decode().splitlines() if line.startswith('CDHash='))
 sha = digest(worker.read_bytes())
-run('native', [observer, '--observe', fixture, worker, str(worker.stat().st_size), sha,
-               cdhash, frozen, source, actual])
+observer_args = [observer]
+platform_proof = {}
+if linux_x64:
+    assert sha == sys.argv[8] and worker.stat().st_size <= 64 * 1024 * 1024
+    elf = run('worker-elf', ['readelf', '-h', '-l', '-d', '-V', worker])
+    assert b'Advanced Micro Devices X86-64' in elf.stdout
+    assert not any(token in elf.stdout for token in (b'INTERP', b'(NEEDED)', b'GLIBC_'))
+    identity = [str(worker.stat().st_size), sha]
+    foreign = evidence / 'wrong-worker'
+    wrong_sha = ('1' if sha.startswith('0') else '0') + sha[1:]
+    rejected = run('memfd-wrong-worker', [
+        observer, fixture, worker, identity[0], wrong_sha, frozen, source, foreign,
+    ], expected=1)
+    assert not rejected.stdout and not foreign.exists() and b'V8 package member digest mismatch' in rejected.stderr
+    platform_proof = {'sealedMemfdLauncher': True}
+else:
+    details = subprocess.run(['codesign', '-d', '--verbose=4', worker], capture_output=True, check=True)
+    cdhash = next(line.split('=', 1)[1] for line in details.stderr.decode().splitlines() if line.startswith('CDHash='))
+    observer_args.append('--observe')
+    identity = [str(worker.stat().st_size), sha, cdhash]
+    platform_proof = {'workerCDHash': cdhash}
+run('native', [*observer_args, fixture, worker, *identity, frozen, source, actual])
 request = (actual / 'request.json').read_bytes()
 stdout = (actual / 'worker.stdout').read_bytes()
 stderr = (actual / 'worker.stderr').read_bytes()
@@ -111,7 +132,7 @@ assert sorted(path.name for path in config.parent.iterdir()) == ['config.json']
 assert (fixture / '.git/index').read_bytes() == git_index and config.read_bytes() == config_bytes
 assert not git('status', '--porcelain', '--untracked-files=all')
 (evidence / 'receipt.json').write_text(json.dumps({
-    'workerSha256': sha, 'workerCDHash': cdhash, 'requestSha256': digest(request),
+    'workerSha256': sha, **platform_proof, 'requestSha256': digest(request),
     'stdoutSha256': digest(stdout), 'rawTraceSha256': digest(stderr),
     'ledgerSha256': pin, 'externalProbesMatched': 2135, 'externalReadsMatched': 463,
     'completePlaneAAndRowsMatched': True, 'workspaceUnchanged': True,

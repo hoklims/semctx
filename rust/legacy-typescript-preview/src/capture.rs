@@ -12,6 +12,38 @@ use unix::{Directory, open_root};
 mod mixed_v2;
 #[cfg(all(unix, feature = "typescript-python-observation-witness"))]
 pub use mixed_v2::RetainedTypeScriptPythonV2;
+#[cfg(any(
+    all(
+        feature = "linux-x64-flat-v8-witness",
+        target_os = "linux",
+        target_arch = "x86_64"
+    ),
+    all(
+        feature = "macos-closed-v8-worker",
+        target_os = "macos",
+        target_arch = "aarch64"
+    )
+))]
+#[path = "capture/v8_overlay/flat.rs"]
+mod flat;
+#[cfg(any(
+    all(
+        feature = "linux-x64-flat-v8-witness",
+        target_os = "linux",
+        target_arch = "x86_64"
+    ),
+    all(
+        feature = "v8-overlay-shadow-witness",
+        any(
+            all(target_os = "linux", target_arch = "aarch64"),
+            all(
+                target_os = "macos",
+                any(target_arch = "aarch64", target_arch = "x86_64")
+            )
+        )
+    )
+))]
+mod retained_overlay;
 #[cfg(all(
     feature = "v8-overlay-shadow-witness",
     any(
@@ -23,12 +55,19 @@ pub use mixed_v2::RetainedTypeScriptPythonV2;
     )
 ))]
 pub(crate) mod v8_overlay;
-#[cfg(all(
-    feature = "macos-closed-v8-worker",
-    target_os = "macos",
-    target_arch = "aarch64"
+#[cfg(any(
+    all(
+        feature = "linux-x64-flat-v8-witness",
+        target_os = "linux",
+        target_arch = "x86_64"
+    ),
+    all(
+        feature = "macos-closed-v8-worker",
+        target_os = "macos",
+        target_arch = "aarch64"
+    )
 ))]
-pub use v8_overlay::RetainedFlatDependencies;
+pub use flat::RetainedFlatDependencies;
 #[cfg(windows)]
 mod windows;
 #[cfg(all(windows, feature = "windows-observation-witness"))]

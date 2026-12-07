@@ -25,10 +25,17 @@ pub use capture::observe as capture_windows_witness;
 ))]
 pub mod observation;
 
-#[cfg(all(
-    feature = "v8-overlay-shadow-witness",
-    target_os = "linux",
-    target_arch = "aarch64"
+#[cfg(any(
+    all(
+        feature = "linux-x64-flat-v8-witness",
+        target_os = "linux",
+        target_arch = "x86_64"
+    ),
+    all(
+        feature = "v8-overlay-shadow-witness",
+        target_os = "linux",
+        target_arch = "aarch64"
+    )
 ))]
 mod v8_worker;
 
@@ -80,10 +87,17 @@ mod darwin_worker;
 #[doc(hidden)]
 pub use darwin_worker::ClosedDarwinWorker;
 
-#[cfg(all(
-    feature = "macos-closed-v8-worker",
-    target_os = "macos",
-    target_arch = "aarch64"
+#[cfg(any(
+    all(
+        feature = "linux-x64-flat-v8-witness",
+        target_os = "linux",
+        target_arch = "x86_64"
+    ),
+    all(
+        feature = "macos-closed-v8-worker",
+        target_os = "macos",
+        target_arch = "aarch64"
+    )
 ))]
 #[doc(hidden)]
 pub use capture::RetainedFlatDependencies;

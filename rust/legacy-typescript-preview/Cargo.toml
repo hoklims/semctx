@@ -12,6 +12,7 @@ windows-observation-witness = ["windows-capture-witness", "dep:rquickjs"]
 windows-pinned-package-observation-witness = ["windows-observation-witness"]
 embedded-legacy-typescript = ["dep:serde_json", "dep:rustix", "dep:semctx-git-observation", "dep:rquickjs"]
 v8-overlay-shadow-witness = ["embedded-legacy-typescript"]
+linux-x64-flat-v8-witness = ["embedded-legacy-typescript"]
 macos-closed-v8-worker = ["v8-overlay-shadow-witness", "dep:libc", "dep:rustix", "rustix/process", "dep:tempfile"]
 macos-retained-launch-witness = ["dep:libc", "dep:rustix", "rustix/process", "dep:semctx-git-observation"]
 dirty-worktree-witness = ["embedded-legacy-typescript", "dep:sha1"]
@@ -79,3 +80,7 @@ required-features = ["macos-closed-v8-worker"]
 [[example]]
 name = "retained-flat-workspace"
 required-features = ["macos-closed-v8-worker"]
+
+[[example]]
+name = "linux-x64-retained-flat-dependencies"
+required-features = ["linux-x64-flat-v8-witness"]

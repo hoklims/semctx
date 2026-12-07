@@ -1,12 +1,19 @@
-use super::{
-    Directory, Entry, Failure, HeldFile, Ledger, REQUEST_LIMIT, hash, open_root,
-    readable_dependency, require,
-};
+use super::retained_overlay::{HeldFile, Ledger, hash, readable_dependency};
+use super::{Directory, Entry, open_root, require};
 use serde_json::{Value, json};
+#[cfg(all(
+    feature = "linux-x64-flat-v8-witness",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+use sha2::Digest;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Path, PathBuf};
 
+type Failure = Box<dyn std::error::Error>;
+
+const REQUEST_LIMIT: usize = 17 * 1024 * 1024;
 const MAX_MEMBERS: usize = 1024;
 const MAX_TREE_BYTES: usize = 64 * 1024 * 1024;
 const MAX_PATH: usize = 1024;
@@ -71,6 +78,11 @@ impl RetainedFlatDependencies {
         self.revalidate_in(&current)
     }
 
+    #[cfg(all(
+        feature = "macos-closed-v8-worker",
+        target_os = "macos",
+        target_arch = "aarch64"
+    ))]
     pub(super) fn inventory(&self) -> Value {
         json!({"files": self.ledger.files.keys().collect::<Vec<_>>(), "dirs": self.ledger.dirs})
     }
@@ -103,8 +115,57 @@ impl RetainedFlatDependencies {
         &self,
         worker: &crate::ClosedDarwinWorker<'_>,
         frozen: &Path,
-        mut source: Value,
+        source: Value,
     ) -> Result<[Vec<u8>; 3], Failure> {
+        let request = self.request(source)?;
+        let (stdout, stderr) =
+            worker.observe_flat_dependencies(&self.root, frozen, &request, self.ledger_digest())?;
+        self.validate_trace(&request, &stdout, &stderr)?;
+        self.revalidate()?;
+        Ok([request, stdout, stderr])
+    }
+
+    #[cfg(all(
+        feature = "linux-x64-flat-v8-witness",
+        target_os = "linux",
+        target_arch = "x86_64"
+    ))]
+    pub fn observe_linux_x64(
+        &self,
+        worker: &Path,
+        worker_size: u64,
+        worker_sha256: [u8; 32],
+        frozen: &Path,
+        source: Value,
+    ) -> Result<[Vec<u8>; 3], Failure> {
+        use crate::v8_worker::{ObservationMode, VerifiedMember, observe_publication};
+        require(
+            worker_size <= 64 * 1024 * 1024,
+            "flat diagnostic worker exceeds x64 size bound",
+        )?;
+        let request = self.request(source)?;
+        let output = observe_publication(
+            VerifiedMember {
+                path: worker,
+                length: worker_size,
+                sha256: worker_sha256,
+            },
+            &self.root,
+            frozen,
+            sha2::Sha256::digest(self.metadata.as_bytes()).into(),
+            request.clone(),
+            ObservationMode::FlatDependencyDiagnostic,
+        )?;
+        require(
+            output.status.success(),
+            String::from_utf8_lossy(&output.stderr),
+        )?;
+        self.validate_trace(&request, &output.stdout, &output.stderr)?;
+        self.revalidate()?;
+        Ok([request, output.stdout, output.stderr])
+    }
+
+    fn request(&self, mut source: Value) -> Result<Vec<u8>, Failure> {
         require(
             source["root"].as_str() == self.root.to_str(),
             "unbound flat dependency source root",
@@ -115,18 +176,9 @@ impl RetainedFlatDependencies {
             "dirs": self.ledger.dirs,
         });
         let request = serde_json::to_vec(&json!({"capture": source, "overlay": self.overlay()?}))?;
-        let (stdout, stderr) =
-            worker.observe_flat_dependencies(&self.root, frozen, &request, self.ledger_digest())?;
-        self.validate_trace(&request, &stdout, &stderr)?;
-        self.revalidate()?;
-        Ok([request, stdout, stderr])
+        Ok(request)
     }
 
-    #[cfg(all(
-        target_os = "macos",
-        target_arch = "aarch64",
-        feature = "macos-closed-v8-worker"
-    ))]
     pub(super) fn validate_trace(
         &self,
         request: &[u8],
