@@ -1964,9 +1964,15 @@ jobs:
         env:
           RUN_ITSDANGEROUS: ${{ steps.itsdangerous.outputs.ready }}
           RUN_MARKUPSAFE: ${{ steps.markupsafe.outputs.ready }}
+          SEMCTX_WINDOWS_PYTHON_MARKDOWN_READ_PROOF: ${{ contains(github.event.pull_request.labels.*.name, 'native-windows-python-markdown-read') && '1' || '0' }}
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
           test "$RUNNER_OS/$RUNNER_ARCH" = Windows/X64
+          if [ "$SEMCTX_WINDOWS_PYTHON_MARKDOWN_READ_PROOF" = 1 ]; then
+            test "$(git rev-parse --verify HEAD)" = "$EXPECTED_HEAD"
+            test "$(bun --version)" = 1.4.3
+          fi
           npm_probe="$RUNNER_TEMP/semctx-python-workspace-npm"
           mkdir "$npm_probe"
           printf '%s\n' '{"private":true,"scripts":{"npm-cli-path":"node -p process.env.npm_execpath"}}' > "$npm_probe/package.json"

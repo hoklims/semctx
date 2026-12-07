@@ -36,9 +36,12 @@ const workspace = join(root, ".semctx");
 const database = join(workspace, "semctx.db");
 const statePath = join(workspace, "verification-state.json");
 const manifest = "rust/app/Cargo.toml";
-const features = workspaceUnflagged ? "windows-python-workspace-unflagged-preview" : workspaceMode
+const mixedReadProof = process.env.SEMCTX_WINDOWS_PYTHON_MARKDOWN_READ_PROOF === "1";
+assert(!mixedReadProof || workspaceUnflagged && npmCli !== undefined);
+const pythonFeatures = workspaceUnflagged ? "windows-python-workspace-unflagged-preview" : workspaceMode
   ? "native-only,python-index-windows-first-record-proof,python-index-workspace-first-probe"
   : "native-only,python-index-windows-first-record-proof";
+const features = mixedReadProof ? pythonFeatures + ",windows-python-markdown-read-proof" : pythonFeatures;
 const expectedFiles = ["config.json", "semctx.db", "verification-state.json"];
 
 function installProofBinary(binary: string, notice: string, npm: string) {
@@ -161,6 +164,11 @@ function prove() {
 
   if (workspaceMode) {
     runWorkspaceWitness();
+    if (mixedReadProof) {
+      assert(installation);
+      const witness = join(source, "rust/app/tests/windows-python-markdown-index-read-witness.ts");
+      console.log(runPinnedPythonBuild([process.execPath, witness, installation.installed], source).trimEnd());
+    }
     runLateRefusals("workspace_first_revalidates_after_staging");
     verifyInstallation();
     for (const [option, bundle] of fixtureBundles) {

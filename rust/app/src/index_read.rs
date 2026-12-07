@@ -319,7 +319,14 @@ pub(crate) fn run(args: &[OsString]) -> Option<(String, Option<String>, i32)> {
         excluded_python::assess(root, &version)
             .map(|observation| (observation.status, observation.plane))
     };
-    #[cfg(all(unix, feature = "sql-python-first-record-preview"))]
+    #[cfg(any(
+        all(unix, feature = "sql-python-first-record-preview"),
+        all(
+            windows,
+            target_arch = "x86_64",
+            feature = "windows-python-markdown-read-proof"
+        )
+    ))]
     let mixed = || {
         if flags
             .iter()
@@ -377,9 +384,23 @@ pub(crate) fn run(args: &[OsString]) -> Option<(String, Option<String>, i32)> {
             )
         )))]
         let producer = HealthProducer::Standard;
-        #[cfg(not(all(unix, feature = "sql-python-first-record-preview")))]
+        #[cfg(not(any(
+            all(unix, feature = "sql-python-first-record-preview"),
+            all(
+                windows,
+                target_arch = "x86_64",
+                feature = "windows-python-markdown-read-proof"
+            )
+        )))]
         let (status, plane) = assessment?;
-        #[cfg(all(unix, feature = "sql-python-first-record-preview"))]
+        #[cfg(any(
+            all(unix, feature = "sql-python-first-record-preview"),
+            all(
+                windows,
+                target_arch = "x86_64",
+                feature = "windows-python-markdown-read-proof"
+            )
+        ))]
         let (status, plane, producer) = match assessment {
             Some((status, plane)) => (status, plane, producer),
             None => {
@@ -408,7 +429,14 @@ pub(crate) fn run(args: &[OsString]) -> Option<(String, Option<String>, i32)> {
             .or_else(|_| assess_markdown_relations(root, &version).map(|(status, _)| status));
         #[cfg(all(unix, feature = "native-only"))]
         let observed = observed.or_else(|_| excluded_python().map(|(status, _)| status));
-        #[cfg(all(unix, feature = "sql-python-first-record-preview"))]
+        #[cfg(any(
+            all(unix, feature = "sql-python-first-record-preview"),
+            all(
+                windows,
+                target_arch = "x86_64",
+                feature = "windows-python-markdown-read-proof"
+            )
+        ))]
         let observed = observed.or_else(|_| mixed().map(|(status, _)| status));
         observed.ok()
     })?;
@@ -2659,7 +2687,14 @@ pub(crate) fn ordinary_rust_index_health(status: &Value, plane: &Value) -> Resul
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum HealthProducer {
     Standard,
-    #[cfg(all(unix, feature = "sql-python-first-record-preview"))]
+    #[cfg(any(
+        all(unix, feature = "sql-python-first-record-preview"),
+        all(
+            windows,
+            target_arch = "x86_64",
+            feature = "windows-python-markdown-read-proof"
+        )
+    ))]
     MixedPython,
     #[cfg(all(
         feature = "python-index-workspace-first-probe",
@@ -2705,7 +2740,14 @@ fn index_health_projection(
 ) -> Result<Value, Failure> {
     let (legacy_typescript, rust, workspace_python) = match producer {
         HealthProducer::Standard => (false, false, false),
-        #[cfg(all(unix, feature = "sql-python-first-record-preview"))]
+        #[cfg(any(
+            all(unix, feature = "sql-python-first-record-preview"),
+            all(
+                windows,
+                target_arch = "x86_64",
+                feature = "windows-python-markdown-read-proof"
+            )
+        ))]
         HealthProducer::MixedPython => (false, false, false),
         #[cfg(all(unix, feature = "rust-index-preview"))]
         HealthProducer::Rust => (false, true, false),
@@ -2803,7 +2845,14 @@ fn index_health_projection(
                     if producer == HealthProducer::RecordedTypeScriptPython {
                         return entry["analysisOutcome"] != "analyzed";
                     }
-                    #[cfg(all(unix, feature = "sql-python-first-record-preview"))]
+                    #[cfg(any(
+                        all(unix, feature = "sql-python-first-record-preview"),
+                        all(
+                            windows,
+                            target_arch = "x86_64",
+                            feature = "windows-python-markdown-read-proof"
+                        )
+                    ))]
                     if producer == HealthProducer::MixedPython {
                         return entry["analysisOutcome"] != "analyzed";
                     }
@@ -2854,9 +2903,23 @@ fn index_health_projection(
         return Err("unsupported recorded Rust index-health scope".into());
     }
     let ordered = legacy_typescript || rust || recorded_rust;
-    #[cfg(all(unix, feature = "sql-python-first-record-preview"))]
+    #[cfg(any(
+        all(unix, feature = "sql-python-first-record-preview"),
+        all(
+            windows,
+            target_arch = "x86_64",
+            feature = "windows-python-markdown-read-proof"
+        )
+    ))]
     let mixed_python = producer == HealthProducer::MixedPython;
-    #[cfg(not(all(unix, feature = "sql-python-first-record-preview")))]
+    #[cfg(not(any(
+        all(unix, feature = "sql-python-first-record-preview"),
+        all(
+            windows,
+            target_arch = "x86_64",
+            feature = "windows-python-markdown-read-proof"
+        )
+    )))]
     let mixed_python = false;
     let report_workspace = ordered || workspace_python || mixed_python;
     let mut candidates = Vec::with_capacity(ledger.len());

@@ -199,7 +199,14 @@ impl Outcome {
     }
 }
 
-#[cfg(all(unix, feature = "sql-python-first-record-preview"))]
+#[cfg(any(
+    all(unix, feature = "sql-python-first-record-preview"),
+    all(
+        windows,
+        target_arch = "x86_64",
+        feature = "windows-python-markdown-read-proof"
+    )
+))]
 pub(crate) mod mixed;
 
 pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {

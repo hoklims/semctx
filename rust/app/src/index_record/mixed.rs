@@ -2,6 +2,7 @@ use semctx_canonical::digest_canonical;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::error::Error;
+#[cfg(unix)]
 use std::io;
 
 type Failure = Box<dyn Error>;
@@ -57,7 +58,7 @@ impl Companion {
         ..Self::MARKDOWN
     };
 
-    #[cfg(feature = "sql-python-ordinary-record-preview")]
+    #[cfg(all(unix, feature = "sql-python-ordinary-record-preview"))]
     fn read_config(anchor: &FirstIndexWorkspace) -> Result<Self, Failure> {
         let config = RetainedInput::open(anchor.current_workspace()?, OsStr::new("config.json"))?;
         Self::from_config(&config.bytes)
@@ -205,29 +206,44 @@ fn compose(
         "analysisInputHash":semctx_sql_index::analysis_input_hash(&combined_capture)?}))
 }
 
+#[cfg(unix)]
 use super::{
     APP_SERVICES, DATABASE_PATH, ISO_MILLISECONDS, Outcome, STATE_PATH, index_payload,
-    index_snapshot, missing, projected_generation_metadata, recorded_outcome, recording_input,
-    require_sql_journals_absent,
+    index_snapshot, missing, recorded_outcome, require_sql_journals_absent,
 };
+use super::{projected_generation_metadata, recording_input};
+#[cfg(unix)]
 use crate::anchored_local_read::{RetainedInput, open_nofollow_directory_chain};
+#[cfg(unix)]
 use rustix::fs::{Dir, Mode, OFlags, openat};
 use semctx_config_projection::{ConfigProjection, project_config};
 use semctx_git_observation::{git_object_output, read_local_git_blob};
-use semctx_index_publication::{
-    EmptySemanticRead, PublicationInput, prepare_plane_a, prepare_publication,
-};
+#[cfg(unix)]
+use semctx_index_publication::EmptySemanticRead;
+use semctx_index_publication::{PublicationInput, prepare_plane_a, prepare_publication};
+#[cfg(unix)]
 use semctx_index_snapshot::read_immutable_checkpointed_index;
+#[cfg(unix)]
 use semctx_index_write::{FirstIndexWorkspace, read_checkpointed_generation};
 use semctx_sql_index::PreparedIndex;
+#[cfg(unix)]
 use semctx_verification_state_native::{capture_clean_git_state, publish_first_in_workspace_if};
+#[cfg(unix)]
 use std::ffi::{OsStr, OsString};
+#[cfg(unix)]
 use std::os::fd::{AsFd, BorrowedFd};
 
-#[cfg(feature = "sql-python-ordinary-record-preview")]
+#[cfg(windows)]
+#[path = "mixed_windows_read.rs"]
+mod windows_read;
+#[cfg(windows)]
+pub(crate) use windows_read::assess_index_read;
+
+#[cfg(all(unix, feature = "sql-python-ordinary-record-preview"))]
 #[path = "mixed_repeat.rs"]
 mod repeat;
 
+#[cfg(unix)]
 pub(super) fn run(args: &[OsString]) -> Option<Outcome> {
     let utf8 = args
         .iter()
@@ -275,6 +291,7 @@ pub(super) fn run(args: &[OsString]) -> Option<Outcome> {
     Some(record().unwrap_or_else(|error| Outcome::MixedRefused(error.to_string())))
 }
 
+#[cfg(unix)]
 struct Captured {
     config: RetainedInput,
     companion: Companion,
@@ -284,6 +301,7 @@ struct Captured {
     semantic: EmptySemanticRead,
 }
 
+#[cfg(unix)]
 impl Captured {
     fn open(anchor: &FirstIndexWorkspace) -> Result<Self, Failure> {
         Self::open_profile(anchor, Companion::SQL)
@@ -336,31 +354,7 @@ impl Captured {
     }
 
     fn project_config(&self, root: &std::path::Path) -> Result<Value, Failure> {
-        if Companion::from_config(&self.config.bytes)? != self.companion {
-            return Err("unsupported mixed configuration".into());
-        }
-        let raw = std::str::from_utf8(&self.config.bytes)?;
-        let ConfigProjection::Parsed(projected) = project_config(raw) else {
-            return Err("unsupported mixed configuration".into());
-        };
-        let mut config = projected.into_json();
-        let mut expected: Value = serde_json::from_str(include_str!(
-            "../../../../packages/core/src/config-defaults-v1.json"
-        ))?;
-        expected["version"] = json!(2);
-        expected["selectionMode"] = json!("globs-v1");
-        expected["include"] = json!([self.companion.include, "**/*.py"]);
-        expected["docsDirs"] = json!([]);
-        expected["languages"] = json!({"typescript":"off","python":"on",
-            "markdown":if self.companion == Companion::SQL { "off" } else { "on" },
-            "sql":if self.companion == Companion::SQL { "on" } else { "off" },
-        });
-        if config != expected || serde_json::from_str::<Value>(raw)? != config {
-            return Err("unsupported mixed configuration".into());
-        }
-        config["repositoryRoot"] =
-            json!(root.to_str().ok_or("mixed repository path is not UTF-8")?);
-        Ok(config)
+        project_companion_config(root, self.companion, &self.config.bytes)
     }
 
     fn require_current(&self, anchor: &FirstIndexWorkspace) -> Result<(), Failure> {
@@ -382,53 +376,92 @@ impl Captured {
     }
 
     fn bind_sources(&self, anchor: &FirstIndexWorkspace, git: &Value) -> Result<(), Failure> {
-        let root = anchor.root_path();
-        let tree = git_object_output(
-            root,
-            &["ls-tree", "-r", "-z", text(git, "headCommit")?],
-            1024,
-        )?;
-        if !tree.status.success() || !tree.stderr.is_empty() {
-            return Err("could not enumerate the mixed Git tree".into());
-        }
-        let mut files = tree
-            .stdout
-            .strip_suffix(&[0])
-            .ok_or("invalid mixed tree termination")?
-            .split(|byte| *byte == 0);
         let mut sources = vec![
-            ("main.py", &self.python),
-            (self.companion.path, &self.other),
+            ("main.py", self.python.bytes.as_slice()),
+            (self.companion.path, self.other.bytes.as_slice()),
         ];
         if let Some(manifest) = &self.manifest {
-            sources.push(("pyproject.toml", manifest));
+            sources.push(("pyproject.toml", manifest.bytes.as_slice()));
         }
-        sources.sort_by_key(|(path, _)| *path);
-        for (path, retained) in sources {
-            let item = std::str::from_utf8(files.next().ok_or("missing mixed Git tree entry")?)?;
-            let (fields, name) = item
-                .split_once('\t')
-                .ok_or("invalid mixed Git tree entry")?;
-            let oid = fields
-                .strip_prefix("100644 blob ")
-                .ok_or("expected an ordinary committed source")?;
-            if path != name
-                || oid.len() != 40
-                || !oid
-                    .bytes()
-                    .all(|c| c.is_ascii_digit() || matches!(c, b'a'..=b'f'))
-                || read_local_git_blob(root, oid, 1024 * 1024 + 1)? != retained.bytes
-            {
-                return Err("mixed checkout disagrees with the committed sources".into());
-            }
-        }
-        if files.next().is_some() {
-            return Err("unsupported mixed Git tree paths".into());
-        }
-        Ok(())
+        bind_head_sources(anchor.root_path(), git, sources)
     }
 }
 
+fn bind_head_sources(
+    root: &std::path::Path,
+    git: &Value,
+    mut sources: Vec<(&str, &[u8])>,
+) -> Result<(), Failure> {
+    let tree = git_object_output(
+        root,
+        &["ls-tree", "-r", "-z", text(git, "headCommit")?],
+        1024,
+    )?;
+    if !tree.status.success() || !tree.stderr.is_empty() {
+        return Err("could not enumerate the mixed Git tree".into());
+    }
+    let mut files = tree
+        .stdout
+        .strip_suffix(&[0])
+        .ok_or("invalid mixed tree termination")?
+        .split(|byte| *byte == 0);
+    sources.sort_by_key(|(path, _)| *path);
+    for (path, retained) in sources {
+        let item = std::str::from_utf8(files.next().ok_or("missing mixed Git tree entry")?)?;
+        let (fields, name) = item
+            .split_once('\t')
+            .ok_or("invalid mixed Git tree entry")?;
+        let oid = fields
+            .strip_prefix("100644 blob ")
+            .ok_or("expected an ordinary committed source")?;
+        if path != name
+            || oid.len() != 40
+            || !oid
+                .bytes()
+                .all(|c| c.is_ascii_digit() || matches!(c, b'a'..=b'f'))
+            || read_local_git_blob(root, oid, 1024 * 1024 + 1)?.as_slice() != retained
+        {
+            return Err("mixed checkout disagrees with the committed sources".into());
+        }
+    }
+    if files.next().is_some() {
+        return Err("unsupported mixed Git tree paths".into());
+    }
+    Ok(())
+}
+
+fn project_companion_config(
+    root: &std::path::Path,
+    companion: Companion,
+    bytes: &[u8],
+) -> Result<Value, Failure> {
+    if Companion::from_config(bytes)? != companion {
+        return Err("unsupported mixed configuration".into());
+    }
+    let raw = std::str::from_utf8(bytes)?;
+    let ConfigProjection::Parsed(projected) = project_config(raw) else {
+        return Err("unsupported mixed configuration".into());
+    };
+    let mut config = projected.into_json();
+    let mut expected: Value = serde_json::from_str(include_str!(
+        "../../../../packages/core/src/config-defaults-v1.json"
+    ))?;
+    expected["version"] = json!(2);
+    expected["selectionMode"] = json!("globs-v1");
+    expected["include"] = json!([companion.include, "**/*.py"]);
+    expected["docsDirs"] = json!([]);
+    expected["languages"] = json!({"typescript":"off","python":"on",
+        "markdown":if companion == Companion::SQL { "off" } else { "on" },
+        "sql":if companion == Companion::SQL { "on" } else { "off" },
+    });
+    if config != expected || serde_json::from_str::<Value>(raw)? != config {
+        return Err("unsupported mixed configuration".into());
+    }
+    config["repositoryRoot"] = json!(root.to_str().ok_or("mixed repository path is not UTF-8")?);
+    Ok(config)
+}
+
+#[cfg(unix)]
 fn exact_names(parent: BorrowedFd<'_>, expected: &[&str]) -> Result<(), Failure> {
     let mut names = Vec::new();
     for entry in Dir::read_from(parent)? {
@@ -449,6 +482,7 @@ fn exact_names(parent: BorrowedFd<'_>, expected: &[&str]) -> Result<(), Failure>
     Ok(())
 }
 
+#[cfg(unix)]
 fn read_generation(
     anchor: &FirstIndexWorkspace,
     database: &RetainedInput,
@@ -487,18 +521,21 @@ fn verify_generation(
     Ok(rows)
 }
 
+#[cfg(unix)]
 pub(crate) struct ReadAssessment {
     pub(crate) status: Value,
     pub(crate) plane: Value,
     pub(crate) report: Value,
 }
 
+#[cfg(unix)]
 pub(crate) fn assess(root: &std::path::Path, version: &str) -> Result<ReadAssessment, Failure> {
     let anchor = FirstIndexWorkspace::from_root(root)?;
     let captured = Captured::open(&anchor)?;
     assess_captured(&anchor, captured, version)
 }
 
+#[cfg(unix)]
 pub(crate) fn assess_index_read(
     root: &std::path::Path,
     version: &str,
@@ -511,6 +548,7 @@ pub(crate) fn assess_index_read(
     assess_captured(&anchor, captured, version)
 }
 
+#[cfg(unix)]
 fn assess_captured(
     anchor: &FirstIndexWorkspace,
     captured: Captured,
@@ -570,6 +608,7 @@ fn assess_captured(
     })
 }
 
+#[cfg(unix)]
 fn prepare_bound(
     root: &std::path::Path,
     captured: &Captured,
@@ -589,6 +628,16 @@ fn prepare_bound(
             .map(|manifest| std::str::from_utf8(&manifest.bytes))
             .transpose()?,
     )?;
+    prepare_composed(root, &combined, git, at, version)
+}
+
+fn prepare_composed(
+    root: &std::path::Path,
+    combined: &Value,
+    git: &Value,
+    at: &str,
+    version: &str,
+) -> Result<PreparedIndex, Failure> {
     let repository = text(&combined["sidecar"]["scope"], "repositoryIdentity")?;
     let head = text(git, "headCommit")?;
     let plane = prepare_plane_a(
@@ -624,7 +673,7 @@ fn prepare_bound(
             repository_identity: repository.to_owned(),
             git_status: status.stdout,
             repository_graph_hash: plane.graph_hash,
-            analysis_input_hash: text(&combined, "analysisInputHash")?.to_owned(),
+            analysis_input_hash: text(combined, "analysisInputHash")?.to_owned(),
             tracked_patch: Vec::new(),
             plane_a_index_snapshot_hash: plane.snapshot_hash,
             store_schema_version: semctx_index_write::SCHEMA_VERSION.parse()?,
@@ -645,6 +694,7 @@ fn prepare_bound(
     })
 }
 
+#[cfg(unix)]
 fn record_first(
     anchor: &FirstIndexWorkspace,
     as_json: bool,

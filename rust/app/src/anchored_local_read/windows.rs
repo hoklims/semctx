@@ -561,6 +561,7 @@ fn read_bounded_with_drive_query(
 
 #[cfg(any(
     feature = "sql-v2-windows-first-record-proof",
+    all(target_arch = "x86_64", feature = "windows-python-markdown-read-proof"),
     feature = "windows-resume-v2-read-proof",
     feature = "windows-mcp-transition-authorization-proof",
     feature = "windows-mcp-deletion-authorization-proof",
@@ -582,6 +583,7 @@ pub(crate) struct HeldRegular {
 
 #[cfg(any(
     feature = "sql-v2-windows-first-record-proof",
+    all(target_arch = "x86_64", feature = "windows-python-markdown-read-proof"),
     feature = "windows-resume-v2-read-proof",
     feature = "windows-mcp-transition-authorization-proof",
     feature = "windows-mcp-deletion-authorization-proof",
@@ -620,7 +622,14 @@ impl HeldRegular {
         self.capture.bytes(limit)?.ok_or(Refusal::NotOrdinary)
     }
 
-    #[cfg(feature = "sql-v2-windows-first-record-proof")]
+    #[cfg(any(
+        feature = "sql-v2-windows-first-record-proof",
+        all(
+            windows,
+            target_arch = "x86_64",
+            feature = "windows-python-markdown-read-proof"
+        )
+    ))]
     pub(crate) fn read_prefix(&self, len: usize) -> Result<Vec<u8>, Refusal> {
         let mut bytes = vec![0; len];
         self.capture
