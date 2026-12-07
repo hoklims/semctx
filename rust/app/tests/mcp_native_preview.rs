@@ -66,11 +66,22 @@ impl Preview {
 fn launch_preview(directory: &Path) -> Command {
     let executable = env!("CARGO_BIN_EXE_semctx");
     if cfg!(feature = "native-only") {
-        let package = directory.join("relocated package");
-        std::fs::create_dir(&package).unwrap();
-        let alias = package.join(format!("semctx-mcp{}", std::env::consts::EXE_SUFFIX));
-        std::fs::copy(executable, &alias).unwrap();
-        Command::new(alias)
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            let _ = directory;
+            let mut command = Command::new(executable);
+            command.arg0("semctx-mcp");
+            command
+        }
+        #[cfg(not(unix))]
+        {
+            let package = directory.join("relocated package");
+            std::fs::create_dir(&package).unwrap();
+            let alias = package.join(format!("semctx-mcp{}", std::env::consts::EXE_SUFFIX));
+            std::fs::copy(executable, &alias).unwrap();
+            Command::new(alias)
+        }
     } else {
         let mut command = Command::new(executable);
         command.arg("--semctx-mcp-native-preview");
