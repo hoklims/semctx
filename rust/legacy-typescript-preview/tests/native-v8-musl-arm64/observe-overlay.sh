@@ -48,6 +48,11 @@ x64_flat_test_read="${SEMCTX_MUSL_TS_X64_FLAT_TEST_READ:-0}"
 if [[ "$x64_flat_test_read" == 1 ]]; then
   [[ "$x64_flat_test_record" == 1 ]]
 fi
+arm64_test_protocol="${SEMCTX_MUSL_TS_ARM64_FLAT_TEST_PROTOCOL:-0}"
+if [[ "$arm64_test_protocol" == 1 ]]; then
+  test "$platform" = linux/arm64
+  test "${SEMCTX_MUSL_TS_PREBUILD_ONLY:-0}" = 0
+fi
 overlay_evidence="$evidence/overlay"
 mkdir -- "$overlay_evidence"
 
@@ -77,7 +82,7 @@ if [[ -n "$installed_zod_archive" ]]; then
     --target=node --format=esm --external 'node:*' --external typescript --minify-whitespace --outfile "$installed_zod_proof"
   printf '%s  %s\n' "$(cat "$source_dir/driver/installed-zod-claim-proof.sha256")" "$installed_zod_proof" | sha256sum --check
 fi
-if [[ "$x64_test_coverage" == 1 ]]; then
+if [[ "$x64_test_coverage" == 1 || "$arm64_test_protocol" == 1 ]]; then
   coverage_proof="$frozen/flat-test-coverage.js"
   bun build "$source_dir/driver/flat-test-coverage-entry.ts" \
     --target=node --format=esm --external 'node:*' --external 'bun:*' --external typescript --minify-whitespace --outfile "$coverage_proof"
@@ -357,7 +362,7 @@ if [[ "$platform" == linux/amd64 ]]; then
   fi
   exit 0
 fi
-SEMCTX_MUSL_TS_PUBLICATION_DTO=0 python3 "$source_dir/run-overlay.py" \
+SEMCTX_MUSL_TS_ARM64_FLAT_TEST_PROTOCOL=0 SEMCTX_MUSL_TS_PUBLICATION_DTO=0 python3 "$source_dir/run-overlay.py" \
   "$checkout" "$frozen" "$fixture" "$compiler" "$probe" "$binary" "$overlay_evidence" "$old_userspace" "$binary_sha"
 publication_evidence="$evidence/publication-dto"
 mkdir -- "$publication_evidence"
@@ -369,6 +374,7 @@ SEMCTX_LEGACY_TS_BUILD_INPUT="$frozen" \
   cargo build --locked --manifest-path "$checkout/rust/app/Cargo.toml" --target-dir "$work/shadow-target" \
   --features "$shadow_features" --example typescript_overlay_shadow
 SEMCTX_MUSL_TS_PUBLICATION_DTO=1 SEMCTX_MUSL_TS_HELD_CAPTURE=1 SEMCTX_MUSL_TS_PHYSICAL_CAPTURE=1 \
+  SEMCTX_MUSL_TS_ARM64_FLAT_TEST_PROTOCOL="$arm64_test_protocol" \
   SEMCTX_MUSL_TS_SQLITE_SHADOW="$work/shadow-target/debug/examples/typescript_overlay_shadow" \
   python3 -B "$source_dir/run-overlay.py" \
   "$checkout" "$frozen" "$fixture" "$compiler" "$probe" "$binary" "$publication_evidence" "$old_userspace" "$binary_sha"

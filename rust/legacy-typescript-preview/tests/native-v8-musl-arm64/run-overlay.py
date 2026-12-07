@@ -85,6 +85,31 @@ def require_publication_claims(candidate):
     stage('publication-claims', [bun, '--no-install', Path(__file__).with_name('check-publication-claim-admission.ts')],
           cwd=checkout, stdin=claim_input)
 
+def require_protocol_probes(calls, reported_reads, metadata, contents):
+    assert isinstance(calls, list) and 0 < len(calls) <= 4096
+    directories = set(metadata['directories'])
+    seen = set()
+    reads = set()
+    for operation, name, outcome in calls:
+        parts = name.split('/')
+        assert len(name) <= 1024 and '\\' not in name and parts[0] == 'node_modules'
+        assert not any(part in ('', '.', '..') for part in parts)
+        assert (operation, name) not in seen
+        seen.add((operation, name))
+        if operation == 'fileExists':
+            assert outcome is (name in metadata['files'])
+        elif operation == 'directoryExists':
+            assert outcome is (name in directories)
+        elif operation == 'realpath':
+            assert outcome == name and (name in metadata['files'] or name in directories)
+        else:
+            assert operation == 'readFile' and outcome is (name in contents)
+            assert name not in metadata['files'] or outcome
+            if outcome:
+                reads.add(name)
+    assert reported_reads == sorted(reads)
+
+
 def publication_observation(native, reference):
     candidate = json.loads(native.stdout)
     verdict = candidate.pop('claimVerdict')
@@ -211,6 +236,11 @@ publication = os.environ.get('SEMCTX_MUSL_TS_PUBLICATION_DTO') == '1'
 held_proof = os.environ.get('SEMCTX_MUSL_TS_HELD_CAPTURE') == '1'
 physical_proof = held_proof and os.environ.get('SEMCTX_MUSL_TS_PHYSICAL_CAPTURE') == '1'
 record_proof = physical_proof and os.environ.get('SEMCTX_MUSL_TS_RECORD_SHADOW') == '1'
+arm64_test_protocol = os.environ.get('SEMCTX_MUSL_TS_ARM64_FLAT_TEST_PROTOCOL') == '1'
+if arm64_test_protocol:
+    assert platform == 'linux/arm64' and publication and physical_proof
+    proof_pin = (Path(__file__).parent / 'driver/flat-test-coverage.sha256').read_text().strip()
+    assert digest((frozen / 'flat-test-coverage.js').read_bytes()) == proof_pin
 stock_record = None
 root = str(fixture)
 timestamp = '2026-12-03T14:51:28.238Z'
@@ -262,8 +292,13 @@ capture = {
     'repositoryInventory': inventory, 'inventoryOnly': inventory_only, 'bareObservationWitness': True,
     'retainedDependencyInventory': {'files': sorted(metadata['files']), 'dirs': metadata['directories']},
 }
-def observe(name, overlay_input, expected, retain=True, probe_wasm=False, member=binary, capture_input=capture):
-    request = b'' if probe_wasm else json.dumps({'capture': capture_input, 'overlay': overlay_input}, ensure_ascii=False, separators=(',', ':')).encode()
+def observation_request(capture_input, overlay_input):
+    return json.dumps({'capture': capture_input, 'overlay': overlay_input}, ensure_ascii=False, separators=(',', ':')).encode()
+
+
+def observe(name, overlay_input, expected, retain=True, probe_wasm=False, member=binary, capture_input=capture,
+            mode=None, ledger_pin=overlay_pin):
+    request = b'' if probe_wasm else observation_request(capture_input, overlay_input)
     assert len(request) <= 17 * 1024 * 1024
     assert stat.S_ISREG(member.lstat().st_mode)
     container = 'semctx-v158-replay-' + uuid.uuid4().hex
@@ -276,8 +311,8 @@ def observe(name, overlay_input, expected, retain=True, probe_wasm=False, member
             '{ echo "worker package member digest mismatch" >&2; exit 65; }; '
             'if test "$3" = wasm; then exec env -i PATH= LC_ALL=C TZ=UTC /v8-overlay --probe-wasm; fi; '
             'root=$1; pin=$2; shift 4; exec env -i PATH= LC_ALL=C TZ=UTC /v8-overlay "$pin" "$root" /frozen "$@"',
-            'sh', root, overlay_pin, 'wasm' if probe_wasm else 'overlay', binary_sha,
-            *(['--publication-dto'] if publication else [])]
+            'sh', root, ledger_pin, 'wasm' if probe_wasm else 'overlay', binary_sha,
+            *([mode or '--publication-dto'] if publication else [])]
     result = stage(name, argv, stdin=request, expected=expected, retain=retain, container=container)
     if held_proof and name == 'native':
         (evidence / 'held-request.sha256').write_text(digest(request) + '\n')
@@ -370,6 +405,57 @@ if held_proof:
                 len(rows['graph']['nodes']), len(rows['graph']['edges']), len(rows['evidence']), len(rows['claims'])
             ] == [len(result['tables'][table]) for table in ('nodes', 'edges', 'evidence', 'claims')]
             require_publication_claims(candidate)
+            if arm64_test_protocol:
+                revalidate()
+                mode = '--flat-test-coverage-diagnostic'
+                flat_metadata = {key: metadata[key] for key in ('directories', 'files')}
+                flat_ledger = json.dumps(flat_metadata, sort_keys=True, separators=(',', ':'))
+                flat_overlay = {**overlay, 'metadata': flat_ledger}
+                flat_ledger_pin = digest(flat_ledger.encode())
+                proved, proof_seconds = observe('arm64-flat-test-protocol', flat_overlay, 0, mode=mode,
+                                               ledger_pin=flat_ledger_pin)
+                revalidate()
+                assert proved.stdout == native.stdout
+                trace = json.loads(proved.stderr)
+                assert trace['engine'] == json.loads(native.stderr)['engine'] and trace['wasmGlobalAbsent'] is True
+                primary = trace['flatFilesystemProbeObservation']
+                proof = trace['flatTestCoverageProof']
+                binding = {
+                    'requestSha256': digest(observation_request(capture, flat_overlay)),
+                    'stdoutSha256': digest(proved.stdout),
+                    'ledgerSha256': flat_ledger_pin,
+                }
+                for key, value in binding.items():
+                    assert primary[key] == proof[key] == value
+                assert trace['reads'] == expected_reads
+                require_protocol_probes(primary['calls'], trace['reads'], flat_metadata, overlay['contents'])
+                require_protocol_probes(proof['calls'], proof['reads'], flat_metadata, overlay['contents'])
+                assert proof['proofModuleSha256'] == proof_pin
+                assert proof['verdict'] == 'direct-types-with-zero-test-coverage'
+                assert proof['configurations'] == {
+                    name: digest(capture['fixtureReads'][f'{root}/{name}'].encode())
+                    for name in ('tsconfig.json', 'test/tsconfig.json')
+                }
+                assert {
+                    'node_modules/@sindresorhus/tsconfig/package.json',
+                    'node_modules/@sindresorhus/tsconfig/tsconfig.json',
+                } <= set(proof['reads'])
+                original, = [file for file in capture['files'] if file['relPath'] == 'test/array-at.ts']
+                assert original['content'].count('../source/index.js') == 1
+                altered = {**original, 'content': original['content'].replace('../source/index.js', '../source/array-at.js')}
+                altered_capture = {**capture, 'files': [altered if file is original else file for file in capture['files']]}
+                negative, _ = observe('arm64-flat-test-protocol-direct-import', flat_overlay, 1, mode=mode,
+                                      capture_input=altered_capture, ledger_pin=flat_ledger_pin)
+                assert not negative.stdout and b'retained TypeScript test coverage proof refused' in negative.stderr
+                revalidate()
+                assert repository_snapshot(physical=True) == before
+                protocol_receipt = {
+                    **binding, 'proofModuleSha256': proof_pin, 'workerSha256': binary_sha,
+                    'physicallyRetainedArchiveLedgerSha256': overlay_pin,
+                    'primaryCalls': len(primary['calls']), 'primaryReads': len(trace['reads']),
+                    'proofCalls': len(proof['calls']), 'proofReads': len(proof['reads']),
+                    'directImportRefused': True, 'sameRootPhysicallyRetained': True, 'wallSeconds': proof_seconds,
+                }
             stable_stage = shadow_sqlite(native.stdout, result, stock_seal, revalidate, dependency,
                                          replace_dependency=False)
             rejected_stage = shadow_sqlite(native.stdout, result, stock_seal, revalidate, dependency,
@@ -428,5 +514,7 @@ if physical_proof:
     receipt['physicalCapture'] = {'stockSqliteSha256': digest((evidence / 'stock-sqlite.json').read_bytes()),
                                   'dependencyFiles': len(metadata['files']), 'fixture': root,
                                   'privateSqliteSha256': stable_stage, 'latePublicationRefused': True}
+if arm64_test_protocol:
+    receipt['arm64FlatTestWorkerProtocol'] = protocol_receipt
 (evidence / 'receipt.json').write_text(json.dumps(receipt, indent=2) + '\n')
 print(json.dumps(receipt))
