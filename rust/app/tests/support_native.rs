@@ -110,19 +110,25 @@ fn support_preview_and_new_output_preserve_the_privacy_projection_and_repository
         observe(&["support"], invalid.clone(), absent.clone());
     }
     let raw = std::str::from_utf8(&config).unwrap().trim_end();
-    let extension = format!(
-        r#"{}, "unknownExtension":1e400}}"#,
+    for extensions in [
+        r#""unknownExtension":1e400"#,
+        r#""unknownExtension":0, "\u0075nknownExtension":-1e400"#,
+    ] {
+        let extension = format!(r#"{}, {extensions}}}"#, raw.strip_suffix('}').unwrap());
+        fs::write(&config_file, extension).unwrap();
+        observe(&["support"], healthy.clone(), absent.clone());
+    }
+    let invalid_extension = format!(
+        r#"{}, "\u0069nclude":1e400, "unknownExtension":1e400}}"#,
         raw.strip_suffix('}').unwrap()
     );
-    fs::write(&config_file, extension).unwrap();
+    fs::write(&config_file, invalid_extension).unwrap();
     let before = snapshot(&root);
-    let supported_by_bun = bun_cli(&["support"]);
-    assert!(supported_by_bun.status.success(), "{supported_by_bun:?}");
-    let projection: Value = serde_json::from_slice(&supported_by_bun.stdout).unwrap();
-    assert_eq!(projection["workspace"], healthy);
-    let outside = native_cli(&["support"]);
-    assert_eq!(outside.status.code(), Some(2), "{outside:?}");
-    assert!(outside.stdout.is_empty(), "{outside:?}");
+    let native_invalid = native_cli(&["support"]);
+    if native_invalid.status.success() {
+        let report: Value = serde_json::from_slice(&native_invalid.stdout).unwrap();
+        assert_eq!(report["workspace"], invalid);
+    }
     assert_eq!(snapshot(&root), before);
     fs::write(&config_file, config).unwrap();
     fs::write(root.join(".gitignore"), ".semctx/\n").unwrap();

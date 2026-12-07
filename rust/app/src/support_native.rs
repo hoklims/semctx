@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 #[cfg(unix)]
 use std::fs::File;
@@ -15,7 +16,7 @@ use rustix::io::Errno;
 use semctx_cli_args::parse_args;
 use semctx_config_projection::{ConfigProjection, project_config};
 use semctx_index_snapshot::{ReadinessError, check_checkpointed_index_ready};
-use serde_json::{Value, json};
+use serde_json::{Value, json, value::RawValue};
 
 use crate::{
     control_explain_cli::{control_error, refuse},
@@ -78,8 +79,8 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     let root = observation.root();
     #[cfg(windows)]
     let config_bytes = observation.config().map(<[u8]>::to_vec);
-    let workspace = match config_bytes.as_deref() {
-        None => section("unknown", &["WORKSPACE_NOT_INITIALIZED"]),
+    let (workspace, recovered_config) = match config_bytes.as_deref() {
+        None => (section("unknown", &["WORKSPACE_NOT_INITIALIZED"]), false),
         Some(bytes) => {
             let source = String::from_utf8_lossy(bytes);
             match serde_json::from_str::<Value>(&source) {
@@ -92,12 +93,15 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
                     let ConfigProjection::Parsed(_) = project_config(&source) else {
                         return None;
                     };
-                    section("healthy", &[])
+                    (section("healthy", &[]), false)
                 }
-                Err(_) if serde_json::from_str::<&serde_json::value::RawValue>(&source).is_ok() => {
-                    return None;
+                Err(_) if serde_json::from_str::<&RawValue>(&source).is_ok() => {
+                    if !projects_without_overflowing_extensions(&source) {
+                        return None;
+                    }
+                    (section("healthy", &[]), true)
                 }
-                _ => section("blocked", &["CONFIG_INVALID"]),
+                _ => (section("blocked", &["CONFIG_INVALID"]), false),
             }
         }
     };
@@ -109,6 +113,9 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     } else {
         section("unknown", &["INDEX_ABSENT"])
     };
+    if recovered_config && index != section("unknown", &["INDEX_ABSENT"]) {
+        return None;
+    }
     #[cfg(unix)]
     {
         let current_anchors = open_nofollow_directory_chain(&root).ok()?;
@@ -191,6 +198,33 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     }
     print!("{serialized}");
     Some(0)
+}
+
+fn projects_without_overflowing_extensions(source: &str) -> bool {
+    let Ok(mut fields) = serde_json::from_str::<BTreeMap<String, &RawValue>>(source) else {
+        return false;
+    };
+    let null = serde_json::from_str::<&RawValue>("null").expect("valid JSON literal");
+    let mut masked = Vec::new();
+    for (name, value) in &mut fields {
+        if value.get().parse::<f64>().is_ok_and(f64::is_infinite) {
+            masked.push(name.clone());
+            *value = null;
+        }
+    }
+    if masked.is_empty() {
+        return false;
+    }
+    let Ok(projectable) = serde_json::to_string(&fields) else {
+        return false;
+    };
+    let ConfigProjection::Parsed(parsed) = project_config(&projectable) else {
+        return false;
+    };
+    let projected = parsed.into_json();
+    masked
+        .into_iter()
+        .all(|name| projected.get(&name).is_none())
 }
 
 fn observe_index(root: &Path, can_assess: bool) -> Option<Value> {
