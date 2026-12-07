@@ -517,27 +517,7 @@ transcript or tool payload. It does not start the Semctx runtime, so it never as
 <!-- END shared-lifecycle-contract -->`;
 }
 
-type SkillDelivery = "bun" | "private-native";
-
-function nativeControlLadder(host: SkillHost, ladder: string): string {
-  const native = ladder.replace(" (`bun install -g semctx@latest` / `bunx semctx@latest`)", "");
-  if (host === "semctx-control") {
-    return native.replace(
-      /^This host does \*\*not\*\* substitute[\s\S]*?(?=^If `semctx` is not available)/m,
-      "Use the CLI from the matching private npm archive. Keep commands relative to the repository.\n\n",
-    );
-  }
-  return native.replaceAll('bun "${CLAUDE_PLUGIN_ROOT}/dist/semctx.js"',
-    'node "${CLAUDE_PLUGIN_ROOT}/dist/semctx-native-cli.mjs"')
-    .replace('bun "…/dist/semctx.js"', 'node "…/dist/semctx-native-cli.mjs"')
-    .replace(/^3\. \*\*Oh My Pi only\*\*:[\s\S]*?(?=^4\. If none)/m, "")
-    .replace("4. If none", "3. If none")
-    .replace(/^# Oh My Pi only[\s\S]*?(?=^```$)/m, "");
-}
-
-export function renderControlSkill(
-  host: SkillHost, template: string = readSkillTemplate(), delivery: SkillDelivery = "bun",
-): string {
+export function renderControlSkill(host: SkillHost, template: string = readSkillTemplate()): string {
   if (!template.includes(HOST_CLI_MARKER)) {
     throw new Error(
       `skill template missing ${HOST_CLI_MARKER}: ${skillTemplatePath}`,
@@ -558,8 +538,7 @@ export function renderControlSkill(
       `skill template must not embed CLAUDE_PLUGIN_ROOT (host-specific; lives in hostCliLadder only): ${skillTemplatePath}`,
     );
   }
-  const ladder = hostCliLadder(host);
-  const body = (delivery === "private-native" ? nativeControlLadder(host, ladder) : ladder).replace(/\n$/, "");
+  const body = hostCliLadder(host).replace(/\n$/, "");
   const workflow = renderSharedWorkflowContract();
   const lifecycle = renderSharedLifecycleContract();
   const filled = template.replace(
@@ -573,14 +552,7 @@ export function renderControlSkill(
     `${HOST_CLI_BEGIN(host)}\n${body}\n${HOST_CLI_END}`,
   );
   // Normalize to LF for deterministic committed artifacts across platforms.
-  const normalized = filled.replaceAll("\r\n", "\n");
-  if (delivery === "bun") return normalized;
-  const setup = host === "claude-code"
-    ? 'node "<plugin-root>/dist/semctx-native-cli.mjs" setup'
-    : "semctx setup";
-  return normalized.replace("<!-- GENERATED leaves: edit this template only, then run `bun run plugin:build`. -->\n", "")
-    .replace('`bun "<plugin-root>/dist/semctx.js" setup` or global `semctx setup`',
-      host === "claude-code" ? `\`${setup}\` or global \`semctx setup\`` : `global \`${setup}\``);
+  return filled.replaceAll("\r\n", "\n");
 }
 
 function readSkillTemplate(): string {
@@ -1015,35 +987,6 @@ async function main(): Promise<void> {
   );
 }
 
-function privateNativeConsumerSkills(host: SkillHost): Record<string, string> {
-  const control = renderControlSkill(host, readSkillTemplate(), "private-native");
-  if (host === "semctx-control") return { "semctx-control": control };
-  const additional = Object.fromEntries(["semctx-semantic", "semctx-verify"].map((name) => {
-    const source = readFileSync(resolve(root, "plugins/claude-code/skills", name, "SKILL.md"), "utf8");
-    const rendered = source.replaceAll('bun "${CLAUDE_PLUGIN_ROOT}/dist/semctx.js"',
-      'node "${CLAUDE_PLUGIN_ROOT}/dist/semctx-native-cli.mjs"')
-      .replace("(`dist/semctx.js`, same release as MCP)", "(`dist/semctx-native-cli.mjs`, same release as MCP)");
-    if (rendered === source) throw new Error(`unrecognized private native skill source ${name}`);
-    return [name, rendered];
-  }));
-  return { "semctx-control": control, ...additional };
-}
-
 if (import.meta.main) {
-  if (process.argv[2] === "--private-native-skills") {
-    const host = process.argv[3];
-    if (process.argv.length !== 4 || (host !== "claude-code" && host !== "semctx-control")
-      || Bun.version !== PLUGIN_BUILD_BUN_VERSION) {
-      throw new Error("private native skill rendering requires the pinned Bun and a plugin host");
-    }
-    const skills = privateNativeConsumerSkills(host);
-    for (const [name, source] of Object.entries(skills)) {
-      if (/\bbun(?:x)?\b|omp-cli\.mjs|dist\/semctx\.js/i.test(source)) {
-        throw new Error(`unexpected Bun launcher in private native skill ${name}`);
-      }
-    }
-    process.stdout.write(JSON.stringify(skills) + "\n");
-  } else {
-    await main();
-  }
+  await main();
 }

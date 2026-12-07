@@ -217,12 +217,15 @@ def store_payload(dist, runtime, target, path, data, digest_value):
 def add_native_consumer(args, plugin, version):
     host = "claude-code" if args.host == "claude" else "semctx-control"
     expected = {"semctx-control", "semctx-semantic", "semctx-verify"} if args.host == "claude" else {"semctx-control"}
+    projection = "scripts/build-private-native-plugin-skills.ts"
+    run_git(args.checkout, "cat-file", "-e", f"{args.head}:{projection}")
     run_git(args.checkout, "diff", "--quiet", args.head, "--",
-            "scripts/build-plugin-runtime.ts", "plugins/shared/skills/semctx-control/SKILL.md",
+            "scripts/build-plugin-runtime.ts", projection,
+            "plugins/shared/skills/semctx-control/SKILL.md",
             "plugins/claude-code/skills/semctx-semantic/SKILL.md", "plugins/claude-code/skills/semctx-verify/SKILL.md",
             "packages/control-model", "bun.lock")
     rendered = subprocess.run(
-        ["bun", "scripts/build-plugin-runtime.ts", "--private-native-skills", host],
+        ["bun", projection, host],
         cwd=args.checkout, timeout=30, check=True, stdout=subprocess.PIPE,
     )
     skills = json.loads(rendered.stdout)
