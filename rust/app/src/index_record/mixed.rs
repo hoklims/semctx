@@ -21,10 +21,10 @@ fn disjoint(left: &Value, right: &Value, field: &str) -> Result<Value, Failure> 
         .chain(right.as_array().ok_or("missing second sequence")?)
     {
         let id = text(row, field)?;
-        if let Some(previous) = by_id.insert(id, row) {
-            if previous != row || row["scope"]["language"] != "repository" {
-                return Err(format!("conflicting composition identity {id}").into());
-            }
+        if let Some(previous) = by_id.insert(id, row)
+            && (previous != row || row["scope"]["language"] != "repository")
+        {
+            return Err(format!("conflicting composition identity {id}").into());
         }
     }
     Ok(json!(by_id.into_values().collect::<Vec<_>>()))

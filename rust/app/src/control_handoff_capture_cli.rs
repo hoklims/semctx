@@ -54,7 +54,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     let bytes = match std::fs::read(&input) {
         Ok(bytes) => bytes,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            return Some(missing_input(&input)?);
+            return missing_input(&input);
         }
         Err(_) => return None,
     };
