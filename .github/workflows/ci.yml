@@ -892,6 +892,7 @@ jobs:
       PRODUCT_DARWIN_V8: ${{ matrix.arch == 'arm64' && contains(github.event.pull_request.labels.*.name, 'native-product-v8-darwin-arm64') && '1' || '0' }}
       DARWIN_HYBRID_WITNESS: ${{ contains(github.event.pull_request.labels.*.name, 'native-product-darwin-hybrid-witness') && '1' || '0' }}
       DARWIN_SELECTOR_WITNESS: ${{ contains(github.event.pull_request.labels.*.name, 'native-product-darwin-selector-witness') && '1' || '0' }}
+      DARWIN_OMP_V8_WITNESS: ${{ contains(github.event.pull_request.labels.*.name, 'native-product-darwin-omp-v8-witness') && '1' || '0' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -935,6 +936,7 @@ jobs:
           python-version: "3.13.5"
           architecture: arm64
       - name: Build once and compare the installed native product preview
+        id: installed_darwin_product
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
@@ -1051,6 +1053,46 @@ jobs:
                   archiveSha256:await sha(archive), realLeafSha256:await sha(leaf), replay:await Bun.file(proof).json()}));
               ' "${archive[0]}" "${packages[0]}" "$hybrid/record/receipt.json" > "$receipts/darwin-hybrid-model.json"
             fi
+            printf 'prior_receipts_ready=1\n' >> "$GITHUB_OUTPUT"
+            if [[ "$DARWIN_OMP_V8_WITNESS" = 1 ]]; then
+              test "$DARWIN_SELECTOR_WITNESS" = 1
+              test -s "$receipts/selector.json"
+              test "$(git rev-parse --verify HEAD)" = "$EXPECTED_HEAD"
+              shasum -a 256 -c "$receipts/selector-hello-input.sha256"
+              omp_input=$(cd "$signed_state" && pwd -P)/omp-v8
+              mkdir "$omp_input" "$omp_input/home"
+              omp_host="$omp_input/omp"
+              curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+                --connect-timeout 15 --max-time 300 --max-filesize 167772160 --output "$omp_host" \
+                'https://github.com/can1357/oh-my-pi/releases/download/v18.1.11/omp-darwin-arm64'
+              printf '%s  %s\n' a81b2a98d99d5b34491d25232020d53cb0e5526095ef21c4cb9d4283e6511807 "$omp_host" | shasum -a 256 --check
+              chmod 755 "$omp_host"
+              source_archive="$omp_input/marketplace.tar"
+              git archive --format=tar --output="$source_archive" "$EXPECTED_HEAD" -- \
+                .omp-plugin/marketplace.json plugins/claude-code packages/core/src/config-defaults-v1.json
+              test "$(stat -f %z "$source_archive")" -le 67108864
+              hello_inventory="$receipts/selector-hello-input.sha256"
+              inventory_sha=$(shasum -a 256 "$hello_inventory" | cut -d ' ' -f1)
+              [[ "$inventory_sha" =~ ^[a-f0-9]{64}$ ]]
+              shasum -a 256 "$omp_host" "$source_archive" "$consumer/product.json" "$hello_inventory" \
+                "$receipts/selector.json" > "$receipts/omp-v8-input.sha256"
+              run_offline python3 -I scripts/assemble-omp-native-preview.py --source "$source_archive" \
+                --source-head "$EXPECTED_HEAD" --darwin-v8-consumer "$consumer" \
+                --darwin-v8-receipt-sha256 "$product_sha" --darwin-v8-checkout "$GITHUB_WORKSPACE" \
+                --output "$omp_input/catalogue"
+              env -i HOME="$omp_input/home" PATH=/usr/bin:/bin "$(command -v python3)" -E -s -B \
+                packages/mcp-server/test/omp-native-provider-witness.py --omp "$omp_host" \
+                --reference-bun "$(command -v bun)" --marketplace-archive "$source_archive" \
+                --native-marketplace "$omp_input/catalogue/marketplace" --source-commit "$EXPECTED_HEAD" \
+                --darwin-v8-consumer "$consumer" --darwin-v8-receipt-sha256 "$product_sha" \
+                --darwin-v8-checkout "$GITHUB_WORKSPACE" --darwin-v8-fixture "$hello_fixture" \
+                --darwin-v8-reference "$hello_reference" --darwin-v8-reference-inventory "$hello_inventory" \
+                --darwin-v8-reference-inventory-sha256 "$inventory_sha" --out "$omp_input/witness"
+              shasum -a 256 -c "$receipts/omp-v8-input.sha256"
+              shasum -a 256 -c "$receipts/selector-hello-input.sha256"
+              shasum -a 256 -c "$receipts/input.sha256"
+              cp "$omp_input/witness/receipt.json" "$receipts/omp-v8.json"
+            fi
           fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: env.PRODUCT_DARWIN_V8 != '1'
@@ -1065,7 +1107,7 @@ jobs:
           compression-level: 0
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: env.PRODUCT_DARWIN_V8 == '1'
+        if: ${{ !cancelled() && env.PRODUCT_DARWIN_V8 == '1' && steps.installed_darwin_product.outputs.prior_receipts_ready == '1' }}
         with:
           name: native-product-darwin-arm64-signed-worker-${{ github.run_attempt }}
           path: ${{ runner.temp }}/semctx-darwin-v8-product-receipts/
