@@ -80,7 +80,7 @@ try {
     const bytes = readFileSync(input);
     const front = binary === undefined
       ? [process.execPath, join(import.meta.dir, "../../../apps/cli/src/index.ts")] : [binary];
-    const env = { ...process.env, NO_COLOR: "1" };
+    const env: Record<string, string | undefined> = { ...process.env, NO_COLOR: "1" };
     if (binary !== undefined) {
       const git = Bun.which("git");
       assert.ok(git);
