@@ -24,14 +24,15 @@ pub(super) fn run(args: &semctx_cli_args::ParsedArgs<'_>) -> Option<super::Outco
     if args.positionals() != ["verify", "diff"]
         || !args.duplicate_flags().is_empty()
         || !args.flag_bool("staged")
-        || args.flags().iter().any(|(name, value)| {
-            *name != "root"
-                && (!matches!(*name, "json" | "staged" | "staged-sql-v1-preview")
-                    || *value != FlagValue::Present)
+        || args.flags().iter().any(|(name, value)| match *name {
+            "root" | "format" | "fail-on" => args.flag_string(name).is_none(),
+            "json" | "strict" | "staged" | "staged-sql-v1-preview" => *value != FlagValue::Present,
+            _ => true,
         })
     {
         return None;
     }
+    let (format, fail_on) = super::format_and_failure_threshold(args)?;
     let root = match args.flag_string("root") {
         Some(root) if !root.is_empty() && !root.starts_with('-') => Path::new(root),
         None if args.flags().iter().all(|(name, _)| *name != "root") => Path::new("."),
@@ -49,29 +50,28 @@ pub(super) fn run(args: &semctx_cli_args::ParsedArgs<'_>) -> Option<super::Outco
         Err(error) if error.is::<ModeOnly>() => return Some(super::Outcome::StagedSqlModeOnly),
         Err(_) => return None,
     };
-    let exit = if verification.report["verdict"] == "BLOCK" {
-        3
-    } else {
-        0
-    };
-    let (stdout, stderr) = if args.flag_bool("json") {
-        (
+    let verdict = verification.report["verdict"].as_str()?;
+    let (stdout, stderr) = match format {
+        super::Format::Json => (
             serde_json::to_string_pretty(&verification.report).ok()?,
             None,
-        )
-    } else {
-        super::render_text_source(
+        ),
+        super::Format::Github => (
+            super::render_github_source(&verification.report, "staged changes")?,
+            None,
+        ),
+        super::Format::Text => super::render_text_source(
             &verification.report,
             verification.impacted_nodes,
             crate::index_read::color_enabled(),
             "staged changes",
-        )?
+        )?,
     };
     Some(super::Outcome::Report {
         stdout,
         stderr,
         recorded_line: None,
-        exit,
+        exit: super::verification_exit(verdict, fail_on),
     })
 }
 

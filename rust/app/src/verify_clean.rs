@@ -204,6 +204,36 @@ impl Outcome {
     }
 }
 
+fn format_and_failure_threshold<'a>(
+    args: &semctx_cli_args::ParsedArgs<'a>,
+) -> Option<(Format, &'a str)> {
+    let format = match args.flag_string("format") {
+        Some("text") => Format::Text,
+        Some("github") => Format::Github,
+        Some("json") => Format::Json,
+        None if args.flag_bool("json") => Format::Json,
+        None => Format::Text,
+        _ => return None,
+    };
+    let fail_on = if args.flag_bool("strict") {
+        "warn"
+    } else {
+        args.flag_string("fail-on").unwrap_or("block")
+    };
+    if !matches!(fail_on, "block" | "warn" | "none") {
+        return None;
+    }
+    Some((format, fail_on))
+}
+
+fn verification_exit(verdict: &str, fail_on: &str) -> i32 {
+    if (verdict == "BLOCK" && fail_on != "none") || (verdict == "WARN" && fail_on == "warn") {
+        3
+    } else {
+        0
+    }
+}
+
 pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
     let utf8 = args
         .iter()
@@ -365,22 +395,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
     {
         return None;
     }
-    let format = match args.flag_string("format") {
-        Some("text") => Format::Text,
-        Some("github") => Format::Github,
-        Some("json") => Format::Json,
-        None if args.flag_bool("json") => Format::Json,
-        None => Format::Text,
-        _ => return None,
-    };
-    let fail_on = if args.flag_bool("strict") {
-        "warn"
-    } else {
-        args.flag_string("fail-on").unwrap_or("block")
-    };
-    if !matches!(fail_on, "block" | "warn" | "none") {
-        return None;
-    }
+    let (format, fail_on) = format_and_failure_threshold(&args)?;
     #[cfg(all(unix, feature = "python-index-first-record-preview"))]
     if args.flag_bool("record") {
         let anchor = match args.flag_string("root") {
@@ -664,13 +679,11 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
             return Some(Outcome::WriteFailed(error));
         }
     }
-    let failed =
-        (verdict == "BLOCK" && fail_on != "none") || (verdict == "WARN" && fail_on == "warn");
     Some(Outcome::Report {
         stdout,
         stderr,
         recorded_line,
-        exit: if failed { 3 } else { 0 },
+        exit: verification_exit(verdict, fail_on),
     })
 }
 
@@ -1068,6 +1081,23 @@ fn heading(lines: &mut Vec<String>, title: &str, color: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failure_threshold_controls_exit_without_changing_the_verdict() {
+        for (verdict, expected) in [
+            ("PASS", [0, 0, 0]),
+            ("WARN", [0, 3, 0]),
+            ("BLOCK", [3, 3, 0]),
+        ] {
+            for (threshold, exit) in ["block", "warn", "none"].into_iter().zip(expected) {
+                assert_eq!(
+                    verification_exit(verdict, threshold),
+                    exit,
+                    "{verdict}/{threshold}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn github_annotations_escape_workflow_properties_and_message_data() {

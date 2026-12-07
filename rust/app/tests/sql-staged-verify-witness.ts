@@ -46,9 +46,9 @@ function snapshot() {
   });
 }
 
-function compare(staged: string[], expectedExit: number, preview = false) {
+function compare(staged: string[], expectedExit: number, preview = false, formats = [[], ["--json"]]) {
   const flags = ["verify", "diff", "--staged", ...staged];
-  for (const format of [[], ["--json"]]) {
+  for (const format of formats) {
     const before = snapshot();
     const expected = run([...original, ...flags, ...format]);
     assert.equal(expected.exit, expectedExit, expected.stderr);
@@ -89,7 +89,10 @@ exec ${gitExecutable} "$@"
   const changed = baseline.replaceAll("primary key", "primary key, label text").replace("-- second hunk", "-- staged comment");
   writeFileSync(source, changed);
   invokeGit("add", "--", "schema.sql");
-  compare(["--root", root], 0);
+  compare(["--root", root], 0, false, [
+    [], ["--json"], ["--format", "json"], ["--format", "text", "--json"],
+    ["--format", "github", "--strict"], ["--format", "github", "--fail-on", "none"],
+  ]);
   compare(["--root", root], 0, true);
   writeFileSync(source, changed.replace("label text", "worktree_only bigint"));
   compare(["--root", root], 0);
