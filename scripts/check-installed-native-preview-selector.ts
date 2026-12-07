@@ -45,7 +45,11 @@ if (mode === "--verify-receipt") {
   verifyReceipt(directory, head, platform);
   process.exit(0);
 }
-const replay = mode === "--replay-matrix";
+const shadow = mode === "--replay-stable-shadow";
+const shadowHead = shadow ? args.shift() : undefined;
+if (shadow) assert(shadowHead && /^[a-f0-9]{40}$/u.test(shadowHead), "expected shadow source commit");
+const replay = mode === "--replay-matrix" || shadow;
+const installedSelector = shadow ? "semctx" : selectorName;
 const prebuilt = mode === "--retain-prebuilt-plain";
 const retained = mode === "--retain-plain" || prebuilt;
 const handoff = prebuilt ? args[0] : undefined;
@@ -58,7 +62,7 @@ const darwinIntel = process.platform === "darwin" && process.arch === "x64";
 const expectedOption = windows ? option && isAbsolute(option)
   : darwinIntel ? option === "--darwin-x64-preview" : option === undefined;
 assert(input && extra.length === 0 && expectedOption,
-  "usage: bun scripts/check-installed-native-preview-selector.ts <native-preview | --retain-plain <new-receipt-directory> | --replay-matrix <lock-directory>> [absolute-npm-cli.js on Windows | --darwin-x64-preview]");
+  "usage: bun scripts/check-installed-native-preview-selector.ts <native-preview | --retain-plain <new-receipt-directory> | --replay-matrix <lock-directory> | --replay-stable-shadow <lock-directory> <head>> [absolute-npm-cli.js on Windows | --darwin-x64-preview]");
 const npmCli = windows ? option : undefined;
 const nodeLocation = Bun.which("node");
 const git = Bun.which("git");
@@ -120,7 +124,8 @@ async function prepareMatrix(directory: string) {
   }
   copy("package.json");
   copy("package-lock.json");
-  const bin = { semctx: "cli.mjs", "semctx-mcp": "mcp.mjs" } as const;
+  const bin = shadow ? { semctx: "dist/index.js", "semctx-mcp": "dist/mcp.js" } as const
+    : { semctx: "cli.mjs", "semctx-mcp": "mcp.mjs" } as const;
   const entry = z.object({
     version: installedReceipt.shape.version,
     resolved: z.string(),
@@ -133,26 +138,49 @@ async function prepareMatrix(directory: string) {
   const selector = entry.extend({
     bin: z.object({ semctx: z.literal(bin.semctx), "semctx-mcp": z.literal(bin["semctx-mcp"]) }).strict(),
     optionalDependencies: z.record(z.string()),
-  }).strict().parse(lock.packages[`node_modules/${selectorName}`]);
+  }).strict().parse(lock.packages[`node_modules/${installedSelector}`]);
   const rootManifest = z.object({
     name: z.literal("private-selector-matrix"), version: z.literal("0.0.0"),
     private: z.literal(true), dependencies: z.record(z.string()),
   }).strict()
     .parse(JSON.parse(readFileSync(join(seed, "package.json"), "utf8")));
-  assert.deepEqual(rootManifest.dependencies, { [selectorName]: selector.resolved });
+  assert.deepEqual(rootManifest.dependencies, { [installedSelector]: selector.resolved });
   assert.deepEqual(lock.packages[""], rootManifest);
-  assert.deepEqual(Object.keys(lock.packages).sort(), ["", ...[selectorName, ...names].map((name) => `node_modules/${name}`)].sort());
+  assert.deepEqual(Object.keys(lock.packages).sort(), ["", ...[installedSelector, ...names].map((name) => `node_modules/${name}`)].sort());
   assert.deepEqual(selector.optionalDependencies, Object.fromEntries(names.map((name) => [name, selector.version])));
   function lockedArchive(name: string, locked: z.infer<typeof entry>) {
     const filename = `${name}-${selector.version}.tgz`;
     assert.equal(locked.version, selector.version);
     assert.equal(locked.resolved, "file:" + filename);
+    if (shadow) assert(lstatSync(join(directory, filename)).size <= (name === installedSelector ? 1 : 64) * 1024 * 1024, "shadow archive exceeds its size limit");
     copy(filename);
     const archive = join(seed, filename);
     assert.equal(integrity(archive), locked.integrity, "matrix archive integrity: " + name);
     return archive;
   }
-  lockedArchive(selectorName, selector);
+  const rootArchive = lockedArchive(installedSelector, selector);
+  const rootMembers: ReadonlyMap<string, Blob> | undefined = shadow ? await new Bun.Archive(readFileSync(rootArchive)).files() : undefined;
+  let shadowPlatformIntegrity: Record<string, string> | undefined;
+  if (rootMembers) {
+    const files = ["package.json", "launch.mjs", "LICENSE", "NOTICE", ...Object.values(bin)];
+    assert.deepEqual([...rootMembers.keys()].sort(), files.map((name) => "package/" + name).sort());
+    const manifest = rootMembers.get("package/package.json")!;
+    const metadata = z.object({
+      name: z.literal(installedSelector), version: z.literal(selector.version), private: z.literal(true),
+      gitHead: z.literal(shadowHead!), bin: z.object({semctx: z.literal("./dist/index.js"), "semctx-mcp": z.literal("./dist/mcp.js")}).strict(),
+      optionalDependencies: z.record(z.string()), scripts: z.never().optional(),
+      semctxShadowInputs: z.record(installedReceipt.shape.integrity),
+    }).parse(JSON.parse(await manifest.text()));
+    shadowPlatformIntegrity = metadata.semctxShadowInputs;
+    assert.deepEqual(Object.keys(shadowPlatformIntegrity).sort(), names.map((name) => "node_modules/" + name).sort());
+    assert.deepEqual(metadata.optionalDependencies, selector.optionalDependencies);
+    const launcher = rootMembers.get("package/launch.mjs")!;
+    assert.deepEqual(new Uint8Array(await launcher.arrayBuffer()), new Uint8Array(readFileSync(join(import.meta.dir, "native-preview-selector.mjs"))));
+    for (const [tool, path] of Object.entries(bin)) {
+      const expected = `#!/usr/bin/env node\nimport { launch } from "../launch.mjs";\nlaunch(${JSON.stringify(tool)});\n`;
+      assert.equal(await rootMembers.get("package/" + path)!.text(), expected);
+    }
+  }
   let reference: string | undefined;
   for (const [index, target] of targets.entries()) {
     const name = names[index]!;
@@ -162,6 +190,7 @@ async function prepareMatrix(directory: string) {
       libc: os === "linux" ? z.literal("glibc") : z.undefined(),
       optional: z.literal(true),
     }).strict().parse(lock.packages[`node_modules/${name}`]);
+    if (shadowPlatformIntegrity) assert.equal(platform.integrity, shadowPlatformIntegrity[`node_modules/${name}`], "shadow platform lock differs from same-head package");
     const archive = lockedArchive(name, platform);
     if (target === nativePreviewHost) reference = archive;
   }
@@ -175,7 +204,7 @@ async function prepareMatrix(directory: string) {
     assert(member);
     writeFileSync(join(packageInput, file), new Uint8Array(await member.arrayBuffer()));
   }
-  return { bin, files, platformName: nativePreviewPackageName, version: selector.version, expectedIntegrity: undefined };
+  return { bin, files, platformName: nativePreviewPackageName, version: selector.version, expectedIntegrity: undefined, rootMembers };
 }
 
 function prepareSingle() {
@@ -212,10 +241,10 @@ function prepareSingle() {
     return [manifest.name, { version: manifest.version, resolved: "file:" + receipt.filename, integrity: receipt.integrity }];
   }));
   for (const { filename } of packed) copyFileSync(join(packs, filename), join(seed, filename));
-  const lockedSelector = packageEntries[selectorName];
+  const lockedSelector = packageEntries[installedSelector];
   const native = packageEntries[platformManifest.name];
   assert(lockedSelector && native);
-  const root = { name: "private-selector-witness", version: "0.0.0", private: true, dependencies: { [selectorName]: lockedSelector.resolved } };
+  const root = { name: "private-selector-witness", version: "0.0.0", private: true, dependencies: { [installedSelector]: lockedSelector.resolved } };
   const lock = {
     name: root.name, version: root.version, lockfileVersion: 3, requires: true,
     packages: {
@@ -264,14 +293,29 @@ try {
   const omitted = install(join(scratch, "omitted"), true);
   const payload = join(installed, preview.platformName);
   if (replay) {
-    for (const [modules, packages] of [[installed, [selectorName, preview.platformName]], [omitted, [selectorName]]] as const) {
+    for (const [modules, packages] of [[installed, [installedSelector, preview.platformName]], [omitted, [installedSelector]]] as const) {
       assert.deepEqual(readdirSync(modules).filter((entry) => !entry.startsWith(".")).sort(), [...packages].sort());
-      assert(!existsSync(join(modules, selectorName, "node_modules")), "unexpected nested selector dependency");
+      assert(!existsSync(join(modules, installedSelector, "node_modules")), "unexpected nested selector dependency");
     }
   }
   for (const file of preview.files) {
     assert(lstatSync(join(payload, file)).isFile());
     assert.deepEqual(readFileSync(join(payload, file)), readFileSync(join(packageInput, file)));
+  }
+  const shadowRootMembers: ReadonlyMap<string, Blob> | undefined = "rootMembers" in preview ? preview.rootMembers : undefined;
+  if (shadowRootMembers) {
+    for (const modules of [installed, omitted]) {
+      const directory = join(modules, installedSelector);
+      assert(lstatSync(directory).isDirectory());
+      assert.deepEqual(readdirSync(directory).sort(), ["LICENSE", "NOTICE", "dist", "launch.mjs", "package.json"]);
+      assert(lstatSync(join(directory, "dist")).isDirectory());
+      assert.deepEqual(readdirSync(join(directory, "dist")).sort(), ["index.js", "mcp.js"]);
+      for (const [name, member] of shadowRootMembers) {
+        const path = join(directory, name.slice("package/".length));
+        assert(lstatSync(path).isFile());
+        assert.deepEqual(new Uint8Array(readFileSync(path)), new Uint8Array(await member.arrayBuffer()));
+      }
+    }
   }
   const path = windows ? dirname(git) : join(scratch, "bin");
   if (!windows) {
@@ -299,13 +343,13 @@ try {
   const bytes = () => [".semctx/semctx.db", ".semctx/verification-state.json", ".git/index"].map((file) => readFileSync(join(root, file)));
   const before = bytes();
   const launcher = (modules: string, tool: keyof typeof preview.bin) =>
-    windows ? [node, join(modules, selectorName, preview.bin[tool])] : [join(modules, ".bin", tool)];
+    windows ? [node, join(modules, installedSelector, preview.bin[tool])] : [join(modules, ".bin", tool)];
   for (const [tool, entry] of Object.entries(preview.bin)) {
     if (windows) {
       assert(lstatSync(join(installed, ".bin", tool + ".cmd")).isFile());
       assert(lstatSync(join(omitted, ".bin", tool + ".cmd")).isFile());
     } else {
-      assert.equal(realpathSync(join(installed, ".bin", tool)), join(installed, selectorName, entry));
+      assert.equal(realpathSync(join(installed, ".bin", tool)), join(installed, installedSelector, entry));
     }
     const absent = observe([...launcher(omitted, tool as keyof typeof preview.bin), "--version"], root, {
       ...env, PATH: [path, payload].join(delimiter), NODE_PATH: installed,
@@ -326,6 +370,16 @@ try {
   const mcp = observe(launcher(installed, "semctx-mcp"), root, env, inputLine);
   assert.deepEqual(mcp, observe([join(payload, executableName("semctx-mcp"))], root, env, inputLine));
   z.object({ result: z.object({ protocolVersion: z.literal("2025-11-25") }) }).parse(JSON.parse(mcp.stdout));
+  if (shadow) {
+    const inventoryInput = inputLine + JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\n"
+      + JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} }) + "\n";
+    const inventory = observe(launcher(installed, "semctx-mcp"), root, env, inventoryInput);
+    assert.deepEqual(inventory, observe([join(payload, executableName("semctx-mcp"))], root, env, inventoryInput));
+    assert.equal(inventory.code, 0, inventory.stderr);
+    const tools = z.object({ id: z.literal(2), result: z.object({tools: z.array(z.object({name: z.string()})).length(26)}) })
+      .parse(JSON.parse(inventory.stdout.trimEnd().split("\n")[1] ?? ""));
+    assert.equal(new Set(tools.result.tools.map(({name}) => name)).size, 26);
+  }
   if (windows) {
     const aliasPath = [dirname(node), path].join(delimiter);
     assert.equal(Bun.which("bun", { PATH: aliasPath }), null);
@@ -341,14 +395,14 @@ try {
     assert.equal(refusal.code, 1);
     assert.equal(refusal.stdout, "");
     assert.match(refusal.stderr, /required platform package .* is absent/u);
-  } else {
+  } else if (!shadow) {
     pass([
       node, join(import.meta.dir, "check-native-selector-cancellation.mjs"),
       process.execPath, join(import.meta.dir, "../packages/mcp-server/src/index.ts"),
       join(payload, "semctx-mcp"), join(installed, ".bin", "semctx-mcp"), root, ps!, mkfifo!,
     ], root, env);
   }
-  if (replay && !process.env.SEMCTX_CHINOOK_FIXTURE && !process.env.SEMCTX_STYLEGUIDE_FIXTURE) {
+  if (replay && !shadow && !process.env.SEMCTX_CHINOOK_FIXTURE && !process.env.SEMCTX_STYLEGUIDE_FIXTURE) {
     const compareInstalledControl = (witness: string, binaryVariable: string, surface: "cli" | "coverage-cli" | "trace-cli", scenarios: string[]) => {
       const fixture = join(source, "packages/mcp-server/test", `control-${witness}-witness.ts`);
       const controlEnvironment = { ...environment, [binaryVariable]: join(payload, executableName("semctx")) };
@@ -395,6 +449,10 @@ try {
     }
   }
   assert.deepEqual(bytes(), before);
+  if (shadow) console.log(JSON.stringify({
+    profile: "private-stable-plain-selector-shadow", head: shadowHead, version: preview.version, platform: nativePreviewHost,
+    selectorIntegrity: integrity(join(seed, `${installedSelector}-${preview.version}.tgz`)), mcpTools: 26, unchanged: true,
+  }));
   if (output && head) {
     assert.equal(cleanHead(), head);
     const consumed = join(dirname(installed), packageFilename(nativePreviewHost, preview.version));

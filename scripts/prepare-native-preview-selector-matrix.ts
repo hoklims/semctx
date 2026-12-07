@@ -9,16 +9,22 @@ import { selectorName } from "./build-native-preview-selector";
 import { MCP_CONFIG_NAME } from "./semctx-mcp-config.mjs";
 
 const targets = ["darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64", "win32-x64"] as const;
-const launchers = { semctx: "cli.mjs", "semctx-mcp": "mcp.mjs" } as const;
-const [head, input, output, ...extra] = process.argv.slice(2);
-assert(head && /^[a-f0-9]{40}$/u.test(head) && input && output && extra.length === 0,
-  "usage: bun scripts/prepare-native-preview-selector-matrix.ts <head> <receipt-parent> <new-consumer>");
+const args = process.argv.slice(2);
+const shadow = args[0] === "--stable-shadow";
+if (shadow) args.shift();
+const [head, input, third, fourth, ...extra] = args;
+const output = shadow ? fourth : third;
+assert(head && /^[a-f0-9]{40}$/u.test(head) && input && third && output && extra.length === 0 && (shadow === Boolean(fourth)),
+  "usage: bun scripts/prepare-native-preview-selector-matrix.ts <head> <receipt-parent> <new-consumer> | --stable-shadow <head> <receipt-parent> <source-checkout> <new-consumer>");
+const launchers = shadow ? { semctx: "./dist/index.js", "semctx-mcp": "./dist/mcp.js" }
+  : { semctx: "cli.mjs", "semctx-mcp": "mcp.mjs" };
+const packageName = shadow ? "semctx" : selectorName;
 assert(process.platform !== "win32", "assemble the private lock on POSIX");
 const npm = Bun.which("npm");
 const tar = Bun.which("tar");
 const git = Bun.which("git");
 assert(npm && tar && git, "selector matrix assembler needs npm, tar and Git");
-const source = resolve(import.meta.dir, "..");
+const source = shadow ? resolve(third) : resolve(import.meta.dir, "..");
 const parent = resolve(input);
 const destination = resolve(output);
 assert(!existsSync(destination), "consumer directory already exists");
@@ -35,6 +41,14 @@ function checkSource() {
     "matrix selector requires a clean source checkout");
 }
 checkSource();
+
+const shadowMetadata = shadow ? z.object({
+  name: z.literal(packageName), version: z.literal(cli.version), license: z.literal(cli.license),
+  bin: z.object({ semctx: z.literal("./dist/index.js") }).strict(),
+  description: z.string(), author: z.string(), homepage: z.string(),
+  repository: z.object({ type: z.string(), url: z.string(), directory: z.string() }).strict(),
+  bugs: z.object({ url: z.string() }).strict(), keywords: z.array(z.string()),
+}).parse(JSON.parse(run([git, "show", `${head}:apps/cli/package.json`], source))) : undefined;
 
 const receiptDigest = z.object({ version: z.literal(cli.version), integrity: z.string() });
 const packReceipt = z.tuple([z.object({
@@ -57,7 +71,9 @@ try {
     const archive = join(directory, filename);
     const receipt = join(directory, "receipt.json");
     assert(lstatSync(directory).isDirectory(), "expected an ordinary receipt directory");
-    assert(lstatSync(archive).isFile(), "expected an ordinary platform archive");
+    const archiveStat = lstatSync(archive);
+    assert(archiveStat.isFile(), "expected an ordinary platform archive");
+    if (shadow) assert(archiveStat.size <= 64 * 1024 * 1024, "shadow platform archive exceeds its size limit");
     assert(lstatSync(receipt).isFile(), "expected an ordinary receipt file");
     const staged = join(scratch, target);
     mkdirSync(staged);
@@ -89,28 +105,38 @@ try {
   });
 
   const manifest = {
-    name: selectorName, version: cli.version, private: true, license: cli.license,
-    files: ["launch.mjs", ...Object.values(launchers)], bin: launchers, optionalDependencies,
+    name: packageName, version: cli.version, private: true, license: cli.license,
+    ...(shadowMetadata ? {
+      ...shadowMetadata, gitHead: head, type: "module", engines: { node: ">=22.12.0" },
+      semctxShadowInputs: Object.fromEntries(platformEntries.map(([coordinate, entry]) => [coordinate, entry.integrity])),
+    } : {}),
+    files: ["launch.mjs", ...Object.values(launchers).map((path) => path.replace(/^\.\//u, "")), ...(shadow ? ["LICENSE", "NOTICE"] : [])],
+    bin: launchers, optionalDependencies,
   };
   copyFileSync(join(import.meta.dir, "native-preview-selector.mjs"), join(scratch, "launch.mjs"));
+  if (shadow) {
+    mkdirSync(join(scratch, "dist"));
+    for (const file of ["LICENSE", "NOTICE"]) writeFileSync(join(scratch, file), run([git, "show", `${head}:${file}`], source));
+  }
   for (const [tool, launcher] of Object.entries(launchers)) {
-    writeFileSync(join(scratch, launcher), `#!/usr/bin/env node\nimport { launch } from "./launch.mjs";\nlaunch(${JSON.stringify(tool)});\n`, { mode: 0o755 });
+    writeFileSync(join(scratch, launcher), `#!/usr/bin/env node\nimport { launch } from "${shadow ? "../" : "./"}launch.mjs";\nlaunch(${JSON.stringify(tool)});\n`, { mode: 0o755 });
   }
   writeFileSync(join(scratch, "package.json"), JSON.stringify(manifest) + "\n");
   const [packed] = packReceipt.parse(JSON.parse(run([npm, "pack", "--offline", "--ignore-scripts", "--json", "--pack-destination", consumer, scratch], source)));
-  assert.equal(packed.name, selectorName);
+  assert.equal(packed.name, packageName);
   assert.equal(packed.version, manifest.version);
-  assert.equal(packed.filename, `${selectorName}-${manifest.version}.tgz`);
+  assert.equal(packed.filename, `${packageName}-${manifest.version}.tgz`);
   assert.equal(integrity(join(consumer, packed.filename)), packed.integrity);
   assert.deepEqual(packed.files.map(({ path }) => path).sort(), ["package.json", ...manifest.files].sort());
 
-  const root = { name: "private-selector-matrix", version: "0.0.0", private: true, dependencies: { [selectorName]: "file:" + packed.filename } };
+  const root = { name: "private-selector-matrix", version: "0.0.0", private: true, dependencies: { [packageName]: "file:" + packed.filename } };
   const lock = {
     name: root.name, version: root.version, lockfileVersion: 3, requires: true,
     packages: {
       "": root,
-      [`node_modules/${selectorName}`]: {
-        version: manifest.version, resolved: root.dependencies[selectorName], integrity: packed.integrity, bin: launchers, optionalDependencies,
+      [`node_modules/${packageName}`]: {
+        version: manifest.version, resolved: root.dependencies[packageName], integrity: packed.integrity,
+        bin: Object.fromEntries(Object.entries(launchers).map(([name, path]) => [name, path.replace(/^\.\//u, "")])), optionalDependencies,
       },
       ...Object.fromEntries(platformEntries),
     },
