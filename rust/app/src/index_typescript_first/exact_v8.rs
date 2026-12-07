@@ -761,11 +761,16 @@ impl RecordedFlatDatabase {
         let mut rows = prepared.rows.clone();
         rows["metadata"] = serde_json::to_value(&prepared.metadata)?;
         let snapshot: IndexSnapshot = serde_json::from_value(rows)?;
-        let raw = read_guarded_stage(
+        let (metadata, raw) = semctx_index_snapshot::read_immutable_staged_index(
             &anchor.root_path().join(".semctx"),
             &self.0.file,
-            &record_metadata(&snapshot),
+            semctx_index_write::read_checkpointed_generation,
         )?;
+        if metadata != record_metadata(&snapshot) {
+            return Err(
+                "retained TypeScript SQLite metadata differs from the analyzed generation".into(),
+            );
+        }
         let rows = decode_record_rows(
             raw,
             prepared.seal["repositoryGraphHash"]

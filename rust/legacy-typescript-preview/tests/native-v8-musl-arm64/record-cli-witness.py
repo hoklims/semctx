@@ -337,6 +337,27 @@ if recorded_read:
     stock_entry = Path(__file__).resolve().parents[4] / 'apps/cli/src/index.ts'
     reader_env = {**env, 'BUN_RUNTIME_TRANSPILER_CACHE_PATH': '0', 'GIT_OPTIONAL_LOCKS': '0', 'NO_COLOR': '1'}
     retained = {path: path.stat().st_ino for path in (database, v3)}
+    stock_tools = stock_entry.parents[3] / 'packages/mcp-server/src/tools.ts'
+    unseeded = sqlite_observation(database)['tables']
+    task = subprocess.run(
+        [bun, '--no-install', '-e',
+         'const {prepareTaskTool} = await import(process.argv[1]); '
+         'const result = await prepareTaskTool(process.argv[2], {task: "Review safe exported helper behavior", mode: "review"}); '
+         'console.log(JSON.stringify({taskFrame: result.taskFrame.id, contextPack: result.contextPack.id}));',
+         stock_tools, fixture],
+        cwd=fixture, env=reader_env, capture_output=True, timeout=90,
+    )
+    assert task.returncode == 0 and not task.stderr, task
+    (evidence / 'recorded-reader-context.json').write_bytes(task.stdout)
+    identifiers = json.loads(task.stdout)
+    seeded = sqlite_observation(database)['tables']
+    assert [row['id'] for row in seeded['task_frames']] == [identifiers['taskFrame']]
+    assert [row['id'] for row in seeded['context_packs']] == [identifiers['contextPack']]
+    assert all(seeded[table] == unseeded[table] for table in ('nodes', 'edges', 'evidence', 'claims', 'meta'))
+    assert v3.read_bytes() == actual_v3
+    assert all(path.stat().st_ino == inode for path, inode in retained.items())
+    repository_unchanged()
+    database_bytes = database.read_bytes()
     read_cases = [
         ('status', ['status', '--json'], 0),
         ('index-health', ['index-health', '--json'], 2),
@@ -568,7 +589,8 @@ if args.flat_test_ordinary:
            'lateDependencyDriftPreservedSQLiteWithoutV3': True,
        } if flat_dependency else {'ordinaryRecordMatchesBun': True}),
     'featureOffWitnessExercised': bool(feature_off),
-    **({'fullRecordedStatusMatchesBun': True, 'fullRecordedIndexHealthMatchesBun': True} if recorded_read else {}),
+    **({'fullRecordedStatusMatchesBun': True, 'fullRecordedIndexHealthMatchesBun': True,
+        'userTaskAndContextRowsPreservedDuringReads': True} if recorded_read else {}),
     **({'lateSemanticInputRefusedAfterIndexReadback': True}
        if args.recorded_reader_phase_test else {}),
     **({'inheritedTypeScriptPackageConfigurationRecordMatchesBun': True} if args.flat_test_inherited else {}),
