@@ -1815,6 +1815,7 @@ jobs:
         if: matrix.preview == 'legacy-typescript'
         shell: pwsh
         env:
+          SEMCTX_WINDOWS_V8_LINK_RECEIPT: ${{ github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'native-windows-v8-link-receipt') && '1' || '0' }}
           SEMCTX_WINDOWS_PHYSICAL_FLAT_WITNESS: ${{ contains(github.event.pull_request.labels.*.name, 'native-windows-v8-physical-flat') && '1' || '0' }}
           SEMCTX_WINDOWS_PHYSICAL_FLAT_TEST_COVERAGE_WITNESS: ${{ contains(github.event.pull_request.labels.*.name, 'native-windows-v8-physical-flat') && contains(github.event.pull_request.labels.*.name, 'native-windows-v8-physical-test-coverage') && '1' || '0' }}
           SEMCTX_WINDOWS_PHYSICAL_FLAT_TEST_RECORD_WITNESS: ${{ contains(github.event.pull_request.labels.*.name, 'native-windows-v8-physical-flat') && contains(github.event.pull_request.labels.*.name, 'native-windows-v8-physical-test-coverage') && contains(github.event.pull_request.labels.*.name, 'native-windows-v8-physical-test-record') && '1' || '0' }}
@@ -1822,7 +1823,9 @@ jobs:
           $probe = Join-Path $env:GITHUB_WORKSPACE 'rust/legacy-typescript-preview/tests/native-v8-windows/run-hosted.ps1'
           $frozen = Join-Path $env:RUNNER_TEMP 'semctx-windows-typescript-observation-input'
           $attempt = Join-Path $env:RUNNER_TEMP 'semctx-native-v8-windows'
-          & $probe -Checkout $env:GITHUB_WORKSPACE -FrozenInputs $frozen -Attempt $attempt
+          $linkReceipt = @{}
+          if ($env:SEMCTX_WINDOWS_V8_LINK_RECEIPT -eq '1') { $linkReceipt.CaptureLinkReceipt = $true }
+          & $probe -Checkout $env:GITHUB_WORKSPACE -FrozenInputs $frozen -Attempt $attempt @linkReceipt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: ${{ !cancelled() && steps.v8_windows_observer.outcome != '' && steps.v8_windows_observer.outcome != 'skipped' }}
         with:

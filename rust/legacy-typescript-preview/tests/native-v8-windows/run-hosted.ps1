@@ -2,9 +2,11 @@ param(
     [Parameter(Mandatory=$true)][string]$Checkout,
     [Parameter(Mandatory=$true)][string]$FrozenInputs,
     [Parameter(Mandatory=$true)][string]$Attempt,
-    [string]$ProductSourceHead
+    [string]$ProductSourceHead,
+    [switch]$CaptureLinkReceipt
 )
 $ErrorActionPreference = 'Stop'
+if ($CaptureLinkReceipt -and $ProductSourceHead) { throw 'Windows V8 linker receipt requires the diagnostic lane' }
 if ($env:SEMCTX_WINDOWS_PHYSICAL_FLAT_TEST_RECORD_WITNESS -eq '1') {
     if ($ProductSourceHead) { throw 'Physical TypeScript first record requires the diagnostic package lane' }
     if ($env:SEMCTX_WINDOWS_PHYSICAL_FLAT_WITNESS -ne '1' -or
@@ -76,7 +78,11 @@ foreach ($Name in $CargoVariables) {
     $AppCargoEnvironment[$Name] = [Environment]::GetEnvironmentVariable($Name, 'Process')
 }
 try {
-    & (Join-Path $Probe 'prepare-windows.ps1') -Work $DriverWork -ProducerPins (Join-Path $Producer 'producer-inputs')
+    if ($CaptureLinkReceipt) {
+        & (Join-Path $PSScriptRoot 'prepare-windows.ps1') -Work $DriverWork -ProducerPins (Join-Path $Producer 'producer-inputs') -CaptureLinkReceipt
+    } else {
+        & (Join-Path $Probe 'prepare-windows.ps1') -Work $DriverWork -ProducerPins (Join-Path $Producer 'producer-inputs')
+    }
 } finally {
     foreach ($Name in $CargoVariables) {
         if ($null -eq $AppCargoEnvironment[$Name]) {
@@ -100,6 +106,16 @@ if ($LASTEXITCODE -ne 0) { throw 'PE inspection failed' }
 $Imports = Get-Content -Raw -LiteralPath (Join-Path $Evidence 'pe-imports.txt')
 if ($Imports -notmatch '(?im)^\s+advapi32\.dll\s*$' -or
     $Imports -match '(?im)^\s+(?:msvcrt|msvcp[0-9]+|vcruntime[0-9_]+|ucrtbase)\.dll\s*$') { throw 'Unexpected PE imports' }
+if ($CaptureLinkReceipt) {
+    $LinkReceipt = Join-Path $DriverWork 'link-receipt.json'
+    $LinkProof = Get-Content -Raw -LiteralPath $LinkReceipt -Encoding UTF8 | ConvertFrom-Json
+    $WorkerSize = (Get-Item -LiteralPath $Candidate).Length
+    $WorkerHash = (Get-FileHash -LiteralPath $Candidate -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($LinkProof.schemaVersion -ne 1 -or $LinkProof.scope -cne 'msvc-runtime-public-symbol-members' -or
+        $LinkProof.target -cne 'x86_64-pc-windows-msvc' -or $LinkProof.worker.size -ne $WorkerSize -or
+        $LinkProof.worker.sha256 -cne $WorkerHash) { throw 'Windows V8 linker receipt differs from observed PE' }
+    [System.IO.File]::Copy($LinkReceipt, (Join-Path $Evidence 'link-receipt.json'), $false)
+}
 $CoverageArgs = @()
 if ($env:SEMCTX_WINDOWS_PHYSICAL_FLAT_TEST_COVERAGE_WITNESS -eq '1') {
     if ($env:SEMCTX_WINDOWS_PHYSICAL_FLAT_WITNESS -ne '1') { throw 'Test coverage requires the retained physical witness' }
