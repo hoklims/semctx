@@ -50,7 +50,8 @@ for mode in ('timeout', 'cancel'):
                 receive(proc, 1)
                 send({'method': 'notifications/initialized'})
                 send({'id': 2, 'method': 'tools/call', 'params': {
-                    'name': 'semctx_control_status', 'arguments': {'repositoryRoot': str(root)},
+                    'name': 'semctx_index_health' if mode == 'timeout' else 'semctx_control_status',
+                    'arguments': {'repositoryRoot': str(root)},
                 }})
                 deadline = time.monotonic() + 14
                 while (observed := worker_in(temporary)) is None and time.monotonic() < deadline:
@@ -61,7 +62,7 @@ for mode in ('timeout', 'cancel'):
                 if mode == 'timeout':
                     os.kill(pid, signal.SIGSTOP)
                     report = receive(proc, 2)['structuredContent']
-                    assert report['verdict'] == 'TIMEOUT' and report['budget']['budgetMs'] == 15000
+                    assert report['status'] == 'timeout' and report['budget']['budgetMs'] == 15000
                 else:
                     send({'method': 'notifications/cancelled', 'params': {'requestId': 2}})
                 send({'id': 3, 'method': 'tools/call', 'params': {

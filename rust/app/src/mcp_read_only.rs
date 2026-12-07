@@ -166,7 +166,7 @@ pub(crate) fn preview_worker(operation: &OsStr, root: &Path, request: &OsStr) ->
             "preview_semantic_slice" => crate::semantic_slice::mcp_slice(root, &request),
             "preview_verify_change" => verify_change_report(root, &request),
             "preview_cli_compatibility" => crate::mcp_dispatch::cli_compatibility::report(),
-            "preview_index_health" => {
+            "preview_index_health" | "preview_index_health_typescript" => {
                 let health = unavailable_report("index-health", root)
                     .or_else(|| crate::index_read::mcp_index_health(root));
                 #[cfg(all(unix, feature = "python-workspace-unflagged-preview"))]
@@ -177,6 +177,17 @@ pub(crate) fn preview_worker(operation: &OsStr, root: &Path, request: &OsStr) ->
                     let observed = crate::index_rust_first::observe_ordinary_recorded_reads(root)?;
                     let status = crate::index_read::status_report(observed.seal).ok()?;
                     crate::index_read::ordinary_rust_index_health(&status, &observed.plane).ok()
+                });
+                #[cfg(all(
+                    target_os = "macos",
+                    target_arch = "aarch64",
+                    feature = "typescript-v8-darwin-flat-test-record-preview"
+                ))]
+                let health = health.or_else(|| {
+                    if operation != "preview_index_health_typescript" {
+                        return None;
+                    }
+                    crate::index_typescript_status::flat_test::mcp_index_health(root)
                 });
                 semctx_index_health_projection::project_index_health_data(health?, request).ok()
             }

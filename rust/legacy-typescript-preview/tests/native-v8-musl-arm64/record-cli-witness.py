@@ -418,7 +418,7 @@ if recorded_read:
         mcp = subprocess.run(
             [bun, '--no-install', checkout / 'packages/mcp-server/test/typescript-status-witness.ts',
              fixture, alias, checkout / 'packages/mcp-server/src/index.ts', tools, evidence],
-            cwd=fixture, env=reader_env, capture_output=True, timeout=90,
+            cwd=fixture, env=reader_env, capture_output=True, timeout=8 * 15 + 35,
         )
         (evidence / 'recorded-mcp-status.jsonl').write_bytes(mcp.stdout)
         (evidence / 'recorded-mcp-status.stderr').write_bytes(mcp.stderr)

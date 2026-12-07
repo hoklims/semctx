@@ -55,6 +55,12 @@ pub(crate) fn mcp_status(root: &Path) -> Option<Value> {
     Some(status)
 }
 
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub(crate) fn mcp_index_health(root: &Path) -> Option<Value> {
+    let (status, disk, _) = assess(root).ok()?;
+    crate::index_read::legacy_typescript_index_health(&status, &disk.plane).ok()
+}
+
 fn assess_read_with_hook(
     root: &Path,
     after_readback: impl FnOnce() -> std::io::Result<()>,

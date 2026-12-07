@@ -1151,6 +1151,11 @@ fn call(
     if provided_diff.is_some() && cfg!(not(unix)) {
         return error_result("UNSUPPORTED", "Operation is unsupported");
     }
+    let typescript_flat_preflight = cfg!(all(
+        target_os = "macos",
+        target_arch = "aarch64",
+        feature = "typescript-v8-darwin-flat-test-record-preview"
+    ));
     let (operation, request) = if tool == Tool::IndexHealth {
         let request: serde_json::Map<String, Value> = ["section", "cursor", "limit"]
             .into_iter()
@@ -1160,19 +1165,18 @@ fn call(
                     .map(|value| (key.to_owned(), value.clone()))
             })
             .collect();
-        ("preview_index_health", Value::Object(request))
+        let operation = if typescript_flat_preflight {
+            "preview_index_health_typescript"
+        } else {
+            "preview_index_health"
+        };
+        (operation, Value::Object(request))
     } else if tool == Tool::VerifyChange {
         let request = provided_diff.map_or_else(|| json!({}), |diff| json!({"gitDiff":diff}));
         ("preview_verify_change", request)
     } else if tool == Tool::CliCompatibility {
         ("preview_cli_compatibility", json!({}))
-    } else if tool == Tool::ControlStatus
-        && cfg!(all(
-            target_os = "macos",
-            target_arch = "aarch64",
-            feature = "typescript-v8-darwin-flat-test-record-preview"
-        ))
-    {
+    } else if tool == Tool::ControlStatus && typescript_flat_preflight {
         ("preview_control_status_typescript", json!({}))
     } else {
         ("preview_control_status", json!({}))
@@ -1266,7 +1270,10 @@ fn bounded_report(
         target_arch = "aarch64",
         feature = "typescript-v8-darwin-flat-test-record-preview"
     ))]
-    let worker_temp = if operation == "preview_control_status_typescript" {
+    let worker_temp = if matches!(
+        operation,
+        "preview_control_status_typescript" | "preview_index_health_typescript"
+    ) {
         let temp = tempfile::tempdir()?;
         command.env("TMPDIR", temp.path().canonicalize()?);
         Some(temp)
