@@ -763,24 +763,13 @@ impl RecordedFlatDatabase {
         if !self.0.matches_named(anchor.current_workspace()?)? {
             return Err("retained TypeScript SQLite generation changed".into());
         }
-        let mut rows = prepared.rows.clone();
-        rows["metadata"] = serde_json::to_value(&prepared.metadata)?;
-        let snapshot: IndexSnapshot = serde_json::from_value(rows)?;
         let (metadata, raw) = semctx_index_snapshot::read_immutable_staged_index(
             &anchor.root_path().join(".semctx"),
             &self.0.file,
             semctx_index_write::read_checkpointed_generation,
         )?;
-        if metadata != record_metadata(&snapshot) {
-            return Err(
-                "retained TypeScript SQLite metadata differs from the analyzed generation".into(),
-            );
-        }
-        let rows = decode_record_rows(
-            raw,
-            prepared.seal["repositoryGraphHash"]
-                .as_str()
-                .ok_or("missing TypeScript graph hash")?,
+        let rows = crate::index_typescript_status::flat_checkpoint::require_generation(
+            prepared, metadata, raw,
         )?;
         if !self.0.matches_named(anchor.current_workspace()?)? {
             return Err("retained TypeScript SQLite generation changed after readback".into());

@@ -1414,7 +1414,7 @@ fn persisted_record_rows(
     unix,
     all(windows, feature = "legacy-typescript-windows-verify-preview")
 ))]
-fn decode_record_rows(
+pub(super) fn decode_record_rows(
     raw: semctx_index_write::IndexRows,
     expected_graph_hash: &str,
 ) -> Result<Value, Box<dyn Error>> {

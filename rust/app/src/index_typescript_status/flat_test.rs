@@ -6,12 +6,19 @@ use semctx_legacy_ts_observe::observation::ProvedFlatWorkspace;
 use semctx_sql_index::PreparedIndex;
 #[cfg(target_os = "macos")]
 use semctx_verification_state_native::replace_baseline_if;
-use semctx_verification_state_native::{PriorBaseline, capture_baseline, verification_state_bytes};
-use serde_json::{Value, json};
+#[cfg(all(
+    target_os = "macos",
+    feature = "typescript-v8-darwin-flat-test-repeat-preview"
+))]
+use semctx_verification_state_native::verification_state_bytes;
+use semctx_verification_state_native::{PriorBaseline, capture_baseline};
+use serde_json::Value;
+#[cfg(target_os = "macos")]
+use serde_json::json;
 
 use super::{
-    DiskCapture, Failure, canonical_recorded_time, clean_git, expect, status_report, tool_version,
-    verification_time,
+    DiskCapture, Failure, canonical_recorded_time, clean_git, expect, flat_checkpoint,
+    tool_version, verification_time,
 };
 use crate::index_typescript_first::exact_v8::{RecordedFlatDatabase, prove_flat_test_observation};
 
@@ -200,45 +207,14 @@ fn with_authenticated<T>(
         &before.2,
     )?;
     let rows = database.require_generation(anchor, &prepared)?;
-    let verification = semctx_verify_diff::compute_legacy_diff(&[], &rows, retained.config(), &[])?;
-    let recording = json!({
-        "before":before.0,"after":before.0,"analyzedSourceHash":before.0["analyzedSourceHash"],
-        "verdict":verification.report["verdict"],"recordedAt":prior_time,
-    });
-    expect(
-        verification.report["verdict"] == "PASS"
-            && verification_state_bytes(&recording.to_string())? == baseline.bytes(),
-        "the independently reconstructed TypeScript evidence differs",
-    )?;
-    let status = status_report(prepared.seal.clone())?;
-    expect(
-        status["verdict"] == "FRESH",
-        "expected a fresh recorded TypeScript generation",
-    )?;
-    let field = |key| -> Result<Value, Failure> {
-        Ok(serde_json::from_str(
-            prepared
-                .metadata
-                .get(key)
-                .ok_or("missing prepared TypeScript metadata")?,
-        )?)
-    };
-    let disk = DiskCapture {
+    let report = flat_checkpoint::authenticate(
+        &prepared,
         rows,
-        plane: field("plane_a_index_snapshot_v1")?,
-        control: field("control_index_snapshot_v1")?,
-        references: field("plane_a_unresolved_reference_index_v1")?,
-        hunks: field("control_observed_hunks_v1")?,
-        schema: prepared.seal["storeSchemaVersion"]
-            .as_u64()
-            .ok_or("missing store schema")?,
-        graph_hash: prepared.seal["repositoryGraphHash"]
-            .as_str()
-            .ok_or("missing graph hash")?
-            .to_owned(),
-        root_adr: false,
-        migration_path: None,
-    };
+        retained.config(),
+        &before.0,
+        prior_time,
+        baseline.bytes(),
+    )?;
     operation(
         AuthenticatedCheckpoint {
             anchor,
@@ -249,11 +225,11 @@ fn with_authenticated<T>(
             retained,
             prepared,
             #[cfg(target_os = "macos")]
-            recording,
+            recording: report.recording,
         },
-        status,
-        disk,
-        verification,
+        report.status,
+        report.disk,
+        report.verification,
     )
 }
 

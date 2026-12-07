@@ -50,6 +50,20 @@ mod mixed_python;
         target_arch = "x86_64"
     )
 ))]
+pub(crate) mod flat_checkpoint;
+
+#[cfg(any(
+    all(
+        feature = "typescript-v8-darwin-flat-test-record-preview",
+        target_os = "macos",
+        target_arch = "aarch64"
+    ),
+    all(
+        feature = "typescript-v8-linux-x64-flat-test-read-preview",
+        target_os = "linux",
+        target_arch = "x86_64"
+    )
+))]
 pub(crate) mod flat_test;
 
 #[cfg(all(
