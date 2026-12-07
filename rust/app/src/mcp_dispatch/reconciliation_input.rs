@@ -7,13 +7,13 @@ use serde_json::{Value, json};
 
 use super::binding_input::{canonical_path, coordinate, nonempty};
 
-pub(super) enum Admission {
+pub(crate) enum Admission {
     Invalid,
     Unsupported,
     CleanSql,
 }
 
-pub(super) fn admit(input: &Value) -> Admission {
+pub(crate) fn admit(input: &Value) -> Admission {
     use std::sync::OnceLock;
     static SHAPE: OnceLock<Option<SchemaShape>> = OnceLock::new();
     let schema = SHAPE.get_or_init(|| {

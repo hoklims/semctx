@@ -11,6 +11,7 @@ import { newChangeContract, writeChangeFile, writeKindFile } from "@semantic-con
 import { basename, dirname, join } from "node:path";
 
 const [era, scenario] = process.argv.slice(2);
+const cli = era === "cli";
 const binary = process.env.SEMCTX_CONTROL_RECONCILE_DIFF_NATIVE;
 const fixed = process.env.SEMCTX_CONTROL_RECONCILE_DIFF_FIXTURE;
 if (fixed !== undefined) mkdirSync(fixed);
@@ -80,7 +81,7 @@ try {
     files: paths.map((path) => readFileSync(join(root, path)).toString("base64")),
     sidecarPresence: compareObservationEffects ? sidecars.map((path) => existsSync(join(root, path))) : [],
   });
-  const before = snapshot();
+  let before = snapshot();
   const environment = Object.fromEntries(Object.entries(process.env).filter(
     (entry): entry is [string, string] => entry[1] !== undefined,
   ));
@@ -102,7 +103,7 @@ try {
     diagnostics = (diagnostics + chunk.toString()).slice(-4096);
   });
   try {
-    await client.connect(transport);
+    if (!cli) await client.connect(transport);
     if (scenario === "reconcile-catalogue") {
       console.log(JSON.stringify((await client.listTools()).tools.filter((tool: { name: string }) => tool.name === "semctx_control_reconcile_diff")));
     } else {
@@ -158,48 +159,70 @@ try {
       if (aliasRequested) symlinkSync(root, requested, windows ? "junction" : "dir");
       if (scenario === "large-valid") assert.ok(JSON.stringify(bundle).length > 32_767);
       const input = { schemaVersion: 1, planningBundle: bundle };
-      if (scenario === "process-bound") {
-        const gitLink = join(gitOnly, "git");
-        if (!windows) rmSync(gitLink);
-        try {
-          const mismatch = await client.callTool({ name: reconcileTool, arguments: { repositoryRoot: first, input } });
-          assert.match(JSON.stringify(mismatch), /REPOSITORY_ROOT_MISMATCH/);
-          console.log(JSON.stringify(mismatch));
-        } finally {
-          if (!windows) symlinkSync(realpathSync.native(git), gitLink);
+      if (cli) {
+        const relative = ".semctx/reconcile.json";
+        const inputFile = scenario === "relative-input" ? join(root, relative) : join(scratch, "reconcile.json");
+        const supplied = scenario === "relative-input" ? relative : inputFile;
+        writeFileSync(inputFile, JSON.stringify(scenario === "non-object" ? [] : input));
+        const retained = readFileSync(inputFile);
+        if (scenario === "dirty") {
+          writeFileSync(join(root, "src/value.sql"), "CREATE TABLE account (id integer, serial integer);\n");
+          before = snapshot();
+        }
+        const front = binary === undefined
+          ? [process.execPath, join(import.meta.dir, "../../../apps/cli/src/index.ts")] : [binary];
+        const argv = [...front, "control", "reconcile-diff"];
+        if (scenario !== "missing-input") argv.push(supplied);
+        if (scenario === "git-refs") argv.push("--head", "HEAD", "--base", "main");
+        const result = Bun.spawnSync(argv, { cwd: root, env: { ...environment, NO_COLOR: "1" },
+          stdout: "pipe", stderr: "pipe", timeout: 15_000 });
+        assert.equal(result.signalCode, undefined);
+        assert.deepEqual(readFileSync(inputFile), retained);
+        console.log(JSON.stringify({ exit: result.exitCode, stdout: result.stdout.toString(), stderr: result.stderr.toString() }));
+      } else {
+        if (scenario === "process-bound") {
+          const gitLink = join(gitOnly, "git");
+          if (!windows) rmSync(gitLink);
+          try {
+            const mismatch = await client.callTool({ name: reconcileTool, arguments: { repositoryRoot: first, input } });
+            assert.match(JSON.stringify(mismatch), /REPOSITORY_ROOT_MISMATCH/);
+            console.log(JSON.stringify(mismatch));
+          } finally {
+            if (!windows) symlinkSync(realpathSync.native(git), gitLink);
+          }
+          assert.equal(readdirSync(first).length, 0);
+        }
+        const started = performance.now();
+        const result = await client.callTool({ name: reconcileTool, arguments: { repositoryRoot: requested, input } });
+        if (binary !== undefined && result.isError && JSON.stringify(result).includes("INTERNAL_ERROR")) {
+          const worker = diagnostics.split("\n").filter(line =>
+            /^semctx MCP reconcile (?:capture failed: kind=\w+ elapsed_ms=\d+ budget_ms=\d+|worker failed: exit=(?:Some\(-?\d+\)|None) stderr_bytes=\d+ elapsed_ms=\d+|worker reply: json=(?:true|false) stdout_bytes=\d+ elapsed_ms=\d+)$/u.test(line));
+          console.error(JSON.stringify({ reconcileReplyMs: Math.round(performance.now() - started), worker }));
+        }
+        if (scenario?.startsWith("valid-")) {
+          assert.match(JSON.stringify(result), binary === undefined ? /MISSING_PLANNED_EDIT/ : /UNSUPPORTED/);
+          console.log(JSON.stringify({ validOutOfPreview: true }));
+        } else {
+          const expected = scenario === "missing-workspace" ? /CONFIG_NOT_FOUND/ : /MISSING_PLANNED_EDIT/;
+          assert.match(JSON.stringify(result), expected);
+          console.log(JSON.stringify(result));
+        }
+        if (scenario?.startsWith("valid-")) {
+          const afterFirst = await client.callTool({ name: "semctx_control_status", arguments: { repositoryRoot: first } });
+          assert.match(JSON.stringify(afterFirst), /REPOSITORY_ROOT_MISMATCH/);
+          console.log(JSON.stringify(afterFirst));
+        }
+        if (scenario === "mismatch-after-pin") {
+          const mismatched = await client.callTool({ name: reconcileTool, arguments: { repositoryRoot: first, input } });
+          assert.match(JSON.stringify(mismatched), /REPOSITORY_ROOT_MISMATCH/);
+          console.log(JSON.stringify(mismatched));
         }
         assert.equal(readdirSync(first).length, 0);
       }
-      const started = performance.now();
-      const result = await client.callTool({ name: reconcileTool, arguments: { repositoryRoot: requested, input } });
-      if (binary !== undefined && result.isError && JSON.stringify(result).includes("INTERNAL_ERROR")) {
-        const worker = diagnostics.split("\n").filter(line =>
-          /^semctx MCP reconcile (?:capture failed: kind=\w+ elapsed_ms=\d+ budget_ms=\d+|worker failed: exit=(?:Some\(-?\d+\)|None) stderr_bytes=\d+ elapsed_ms=\d+|worker reply: json=(?:true|false) stdout_bytes=\d+ elapsed_ms=\d+)$/u.test(line));
-        console.error(JSON.stringify({ reconcileReplyMs: Math.round(performance.now() - started), worker }));
-      }
-      if (scenario?.startsWith("valid-")) {
-        assert.match(JSON.stringify(result), binary === undefined ? /MISSING_PLANNED_EDIT/ : /UNSUPPORTED/);
-        console.log(JSON.stringify({ validOutOfPreview: true }));
-      } else {
-        const expected = scenario === "missing-workspace" ? /CONFIG_NOT_FOUND/ : /MISSING_PLANNED_EDIT/;
-        assert.match(JSON.stringify(result), expected);
-        console.log(JSON.stringify(result));
-      }
-      if (scenario?.startsWith("valid-")) {
-        const afterFirst = await client.callTool({ name: "semctx_control_status", arguments: { repositoryRoot: first } });
-        assert.match(JSON.stringify(afterFirst), /REPOSITORY_ROOT_MISMATCH/);
-        console.log(JSON.stringify(afterFirst));
-      }
-      if (scenario === "mismatch-after-pin") {
-        const mismatched = await client.callTool({ name: reconcileTool, arguments: { repositoryRoot: first, input } });
-        assert.match(JSON.stringify(mismatched), /REPOSITORY_ROOT_MISMATCH/);
-        console.log(JSON.stringify(mismatched));
-      }
-      assert.equal(readdirSync(first).length, 0);
 
     }
   } finally {
-    await client.close();
+    if (!cli) await client.close();
     assert.deepEqual(snapshot(), before);
   }
 } finally { rmSync(scratch, { recursive: true, force: true }); }

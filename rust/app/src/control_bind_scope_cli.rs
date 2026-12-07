@@ -15,12 +15,14 @@ use crate::{
     mcp_dispatch::{
         control_frame_task::{FrameCommand, project_command},
         planning_input,
+        reconciliation_input::{self, Admission},
     },
     plugin_status::metadata::unique_json_object_keys,
     readiness,
     semantic_slice::verify::reconciliation::{
         bind_scope::{self, BindingOutcome},
         plan_change::{self, PlanningOutcome},
+        reconcile_clean,
     },
 };
 
@@ -32,7 +34,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     let args = parse_args(&utf8);
     let [
         "control",
-        verb @ ("bind-scope" | "frame-task" | "plan-change"),
+        verb @ ("bind-scope" | "frame-task" | "plan-change" | "reconcile-diff"),
         rest @ ..,
     ] = args.positionals()
     else {
@@ -41,6 +43,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     if std::env::var_os("SEMCTX_DEBUG").is_some_and(|value| value == "1") {
         return None;
     }
+    let reconcile = *verb == "reconcile-diff";
     let has = |flag: &str| args.flags().iter().any(|(name, _)| *name == flag);
     let forbidden = ["base", "head", "base-ref", "head-ref", "baseRef", "headRef"]
         .into_iter()
@@ -53,7 +56,8 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
             forbidden.join(", ")
         )));
     }
-    if !args.duplicate_flags().is_empty()
+    if (reconcile && (has("task-id") || has("input")))
+        || !args.duplicate_flags().is_empty()
         || args
             .flags()
             .iter()
@@ -61,23 +65,38 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     {
         return None;
     }
-    let (label, input_help) = match *verb {
-        "frame-task" => ("framing input", "[--input <framing.json>]"),
-        "plan-change" => ("planner input", "--input <planner.json>"),
-        _ => ("scope binding input", "[--input <bindings.json>]"),
+    let (label, usage) = match *verb {
+        "frame-task" => (
+            "framing input",
+            "<change-id> --task-id <task-id> [--input <framing.json>]",
+        ),
+        "plan-change" => (
+            "planner input",
+            "<change-id> --task-id <task-id> --input <planner.json>",
+        ),
+        "reconcile-diff" => ("reconciliation input", "<input.json>"),
+        _ => (
+            "scope binding input",
+            "<change-id> --task-id <task-id> [--input <bindings.json>]",
+        ),
     };
-    let id = match rest {
-        [id] if !id.is_empty() => id,
+    let positional = match rest {
+        [value] if !value.is_empty() => *value,
         _ => {
             return Some(error(&format!(
-                "Error: usage: semctx control {verb} <change-id> --task-id <task-id> {input_help}"
+                "Error: usage: semctx control {verb} {usage}"
             )));
         }
     };
-    let Some(task) = args.flag_string("task-id").filter(|task| !task.is_empty()) else {
+    let task = args.flag_string("task-id").filter(|task| !task.is_empty());
+    if !reconcile && task.is_none() {
         return Some(error("Error: --task-id is required"));
+    }
+    let raw = if reconcile {
+        Some(positional)
+    } else {
+        args.flag_string("input")
     };
-    let raw = args.flag_string("input");
     if *verb == "plan-change" && raw.is_none_or(str::is_empty) {
         return Some(error("Error: --input is required"));
     }
@@ -113,6 +132,20 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
         revalidate()?;
         return Some(error(&format!("Error: {label} must be a JSON object")));
     };
+    if reconcile {
+        if !matches!(reconciliation_input::admit(&value), Admission::CleanSql) {
+            return None;
+        }
+        revalidate()?;
+        let report = reconcile_clean::clean_report(&root, &value["planningBundle"])?;
+        revalidate()?;
+        println!("{}", canonical_json(&report).ok()?);
+        return Some(if report["terminalStatus"] == "REALIZED" {
+            0
+        } else {
+            3
+        });
+    }
     let reserved = ["schemaVersion", "taskFrameId", "changeId"]
         .into_iter()
         .filter(|key| fields.contains_key(*key))
@@ -130,8 +163,8 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     let mut fields = fields.clone();
     fields.extend([
         ("schemaVersion".to_owned(), json!(1)),
-        ("changeId".to_owned(), json!(id)),
-        ("taskFrameId".to_owned(), json!(task)),
+        ("changeId".to_owned(), json!(positional)),
+        ("taskFrameId".to_owned(), json!(task?)),
     ]);
     let command = Value::Object(fields);
     let command = if *verb == "frame-task" {

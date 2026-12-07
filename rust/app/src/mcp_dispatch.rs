@@ -1,7 +1,7 @@
 use sha2::{Digest, Sha256};
 use std::ffi::OsStr;
 pub(crate) mod planning_input;
-mod reconciliation_input;
+pub(crate) mod reconciliation_input;
 pub(crate) mod schema_shape;
 use std::io::{self, Write};
 use std::path::Path;
