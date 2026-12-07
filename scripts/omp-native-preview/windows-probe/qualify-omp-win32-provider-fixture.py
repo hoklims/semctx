@@ -60,11 +60,29 @@ def digest(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def installed_child(parent, expected):
+def windows_command_line(raw):
+    shell = ctypes.WinDLL("shell32", use_last_error=True)
+    split = shell.CommandLineToArgvW
+    split.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(ctypes.c_int)]
+    split.restype = ctypes.POINTER(wintypes.LPWSTR)
+    free = ctypes.WinDLL("kernel32", use_last_error=True).LocalFree
+    free.argtypes = [wintypes.HLOCAL]
+    free.restype = wintypes.HLOCAL
+    count = ctypes.c_int()
+    arguments = split(raw, ctypes.byref(count))
+    if not arguments:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        return [arguments[index] for index in range(count.value)]
+    finally:
+        assert not free(ctypes.cast(arguments, wintypes.HLOCAL))
+
+
+def installed_child(parent, expected, *, selected_windows=False):
     systemroot = Path(os.environ["SystemRoot"])
     pwsh = systemroot / "System32/WindowsPowerShell/v1.0/powershell.exe"
     expression = (f"@(Get-CimInstance Win32_Process -Filter 'ParentProcessId={parent}' | "
-                  "Select-Object ProcessId,ExecutablePath) | ConvertTo-Json -Compress")
+                  "Select-Object ProcessId,ExecutablePath,CommandLine) | ConvertTo-Json -Compress")
     raw = subprocess.check_output([pwsh, "-NoProfile", "-NonInteractive", "-Command", expression],
                                   text=True, timeout=8)
     children = json.loads(raw) if raw.strip() else []
@@ -72,10 +90,15 @@ def installed_child(parent, expected):
         children = [children]
     images = [item for item in children if item["ExecutablePath"]]
     assert all(Path(item["ExecutablePath"]).name.lower() not in ("bun.exe", "node.exe") for item in images), images
-    item, = [item for item in images if Path(item["ExecutablePath"]).name.lower() == "semctx-mcp.exe"]
+    item, = [item for item in images if Path(item["ExecutablePath"]).name.lower() == expected.name.lower()]
     observed = Path(item["ExecutablePath"])
     assert observed.samefile(expected) and digest(observed) == digest(expected)
-    return {"pid": item["ProcessId"], "image": str(observed), "sha256": digest(observed)}
+    receipt = {"pid": item["ProcessId"], "image": str(observed), "sha256": digest(observed)}
+    if selected_windows:
+        binary, *arguments = windows_command_line(item["CommandLine"])
+        assert Path(binary).samefile(expected) and arguments == ["--semctx-mcp-native-preview"]
+        receipt["arguments"] = arguments
+    return receipt
 
 
 def provider_skills(commands):
@@ -92,7 +115,7 @@ class DiagnosticProcessEntry(ctypes.Structure):
     ]
 
 
-def sample_mcp_children(parent, stop, observation):
+def sample_mcp_children(parent, image_name, stop, observation):
     try:
         kernel = ctypes.WinDLL("kernel32", use_last_error=True)
 
@@ -120,7 +143,7 @@ def sample_mcp_children(parent, stop, observation):
                     raise ctypes.WinError(ctypes.get_last_error())
                 current = set()
                 while True:
-                    if row.parent == parent and row.name.lower() == "semctx-mcp.exe":
+                    if row.parent == parent and row.name.lower() == image_name:
                         current.add(row.pid)
                     if not next_entry(view, ctypes.byref(row)):
                         error = ctypes.get_last_error()
@@ -327,11 +350,19 @@ def observe(args, root, server, registry_observation):
     cache_root = cached.parent.parent
     payload = cache_root / "native/win32-x64"
     sentinel = payload / "skills/semctx-control/scripts/semctx.exe"
-    executable = payload / "semctx-mcp.exe"
+    if args.windows_v8_consumer:
+        executable = sentinel
+        assert not (payload / "semctx-mcp.exe").exists()
+    else:
+        executable = payload / "semctx-mcp.exe"
     assert (payload / "skills/semctx-control/SKILL.md").read_bytes() == (
         source.parent.parent / "native/win32-x64/skills/semctx-control/SKILL.md").read_bytes()
-    if args.product_archive:
+    if args.product_archive or args.windows_v8_consumer:
         assert digest(sentinel) == digest(executable) == args.product_payload_sha256
+        if args.windows_v8_consumer:
+            for relative, (expected, data) in args.windows_v8_runtime.items():
+                member = sentinel.parent / relative
+                assert member.stat().st_size == len(data) and digest(member) == expected
     else:
         assert sentinel.read_bytes() == (args.installed_npm / "semctx.exe").read_bytes()
         assert executable.read_bytes() == (args.installed_npm / "semctx-mcp.exe").read_bytes()
@@ -373,7 +404,7 @@ def observe(args, root, server, registry_observation):
     stderr = ancestry.BoundedStderr(child.stderr)
     stop_sampling = threading.Event()
     processes = {"samples": 0, "childrenSeen": 0, "childrenAbsentAfterSeen": 0, "childrenLive": 0}
-    process_sampler = threading.Thread(target=sample_mcp_children, args=(child.pid, stop_sampling, processes), daemon=True)
+    process_sampler = threading.Thread(target=sample_mcp_children, args=(child.pid, executable.name.lower(), stop_sampling, processes), daemon=True)
     process_sampler.start()
     try:
         deadline = time.monotonic() + 35
@@ -391,10 +422,10 @@ def observe(args, root, server, registry_observation):
         registered = listed["name"].removeprefix("skill:")
         assert re.fullmatch(r"[a-z0-9:-]+", registered) and registered.split(":")[-1] == "semctx-control"
         locator = f"skill://{quote(registered, safe='')}/scripts"
-        assert len(uris) == (39 if args.product_archive else 26) and any(uri.endswith("_control_status") for uri in uris), uris
-        if args.product_archive:
+        assert len(uris) == (39 if args.product_archive or args.windows_v8_consumer else 26) and any(uri.endswith("_control_status") for uri in uris), uris
+        if args.product_archive or args.windows_v8_consumer:
             assert len(set(uris)) == 39 and any(uri.endswith("_target_propose") for uri in uris), uris
-        proc = installed_child(child.pid, executable)
+        proc = installed_child(child.pid, executable, selected_windows=bool(args.windows_v8_consumer))
         status_uri, = [uri.removeprefix("- ") for uri in uris if uri.endswith("_control_status")]
         def status(scope):
             return "write", {"i": "Read fixture status only", "path": status_uri,
@@ -504,7 +535,12 @@ def observe(args, root, server, registry_observation):
             "shortRegistryAliasMatch": short_alias_match,
             "fixtureUnchanged": True, "installScope": scope, "userInstallationAbsent": not args.user_scope,
             **({"userScopeAcrossRepositories": 2, "userScopeRemovedAfterRestart": True} if args.user_scope else {}), "status": "UNSEALED", "crossedScope": "REPOSITORY_ROOT_MISMATCH",
-            "missingProofGuardBlocked": True, "nativeRecoveryReplay": recovery, "cacheRemovedOnUninstall": True, **({"compiledBinariesMatchProductArchive": True} if args.product_archive else {"compiledBinariesMatchOfflineNpm": True})}
+            "missingProofGuardBlocked": True, "nativeRecoveryReplay": recovery, "cacheRemovedOnUninstall": True,
+            **({"compiledBinariesMatchProductArchive": True} if args.product_archive else
+               {"compiledBinariesMatchInstalledWindowsV8Npm": True,
+                "windowsV8RuntimeMembers": {name: {"sha256": sha, "size": len(data)}
+                                            for name, (sha, data) in args.windows_v8_runtime.items()}}
+               if args.windows_v8_consumer else {"compiledBinariesMatchOfflineNpm": True})}
 
 
 def observe_once(args, root, registry_observation):
@@ -565,6 +601,9 @@ def main():
     parser.add_argument("--product-receipt-sha256")
     parser.add_argument("--marketplace", type=Path, required=True)
     parser.add_argument("--installed-npm", type=Path)
+    parser.add_argument("--windows-v8-consumer", type=Path)
+    parser.add_argument("--windows-v8-receipt-sha256")
+    parser.add_argument("--windows-v8-checkout", type=Path)
     parser.add_argument("--replay-windows-recovery", action="store_true")
     parser.add_argument("--compare-root-spellings", action="store_true")
     parser.add_argument("--user-scope", action="store_true")
@@ -573,8 +612,12 @@ def main():
         parser.error("--user-scope requires the product archive witness without the recovery fixture")
     stock = (args.installed_npm, args.lock_sha256)
     product = (args.product_archive, args.product_receipt, args.product_archive_sha256, args.product_receipt_sha256)
-    if not ((all(stock) and not any(product)) or (all(product) and not any(stock))):
-        parser.error("provide either complete selector-lock inputs or complete product archive inputs")
+    windows_v8 = (args.windows_v8_consumer, args.windows_v8_receipt_sha256, args.windows_v8_checkout)
+    profiles = (stock, product, windows_v8)
+    if sum(map(all, profiles)) != 1 or sum(map(any, profiles)) != 1:
+        parser.error("provide one complete selector-lock, product archive, or Windows V8 consumer input")
+    if all(windows_v8) and args.replay_windows_recovery:
+        parser.error("Windows V8 consumer proof does not exercise recovery replay")
     assert platform.system() == "Windows" and platform.machine().lower() in {"amd64", "x86_64"}
     args.omp = args.omp.resolve(strict=True)
     args.git = args.git.resolve(strict=True)
@@ -586,12 +629,24 @@ def main():
             args.product_payload_sha256 = hashlib.sha256(read_target("win32-x64")[0]).hexdigest()
         args.input_identity = {"productArchiveSha256": args.product_archive_sha256,
                                "productReceiptSha256": args.product_receipt_sha256}
+    elif args.windows_v8_consumer:
+        reader = run_path(str(Path(__file__).parents[2] / "native-product-preview-archive.py"))
+        _, cli, _, args.windows_v8_runtime = reader["read_windows_v8_consumer"](*windows_v8, args.source_head)
+        args.product_payload_sha256 = hashlib.sha256(cli).hexdigest()
+        args.input_identity = {"windowsV8ConsumerReceiptSha256": args.windows_v8_receipt_sha256}
     else:
         assert re.fullmatch(r"[a-f0-9]{64}", args.lock_sha256)
         args.input_identity = {"lockSha256": args.lock_sha256}
     coordinates = (args.marketplace / "plugins/claude-code/omp/native-payloads.mjs").read_text(encoding="utf-8")
     assert f'export const head = "{args.source_head}";' in coordinates.splitlines()
     assert "export const windowsProviderFixture = true;" in coordinates.splitlines()
+    if args.windows_v8_consumer:
+        _, encoded = coordinates.split("export const payloads = ", 1)
+        payload, = json.loads(encoded.strip().removesuffix(";")).values()
+        assert payload["profile"] == "win32-x64-v8-selected-leaf"
+        assert payload["cli"] == payload["mcp"] == args.product_payload_sha256
+        assert payload["runtime"] == {name: {"sha256": sha, "size": len(data)}
+                                      for name, (sha, data) in args.windows_v8_runtime.items()}
     assert f"export const windowsRecoveryFixture = {json.dumps(args.replay_windows_recovery)};" in coordinates.splitlines()
     assert args.omp.name == "omp-windows-x64.exe" and not args.out.exists()
     with args.omp.open("rb") as source:

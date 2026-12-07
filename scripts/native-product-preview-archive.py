@@ -136,6 +136,91 @@ console.log(JSON.stringify({artifact:build.artifactSha256, runtime:build.v8.runt
     return target, read_selected_v8_archive(archive_bytes, target, version, build, facts)
 
 
+def read_windows_v8_consumer(consumer, receipt_sha, checkout, head):
+    if platform.system() != "Windows" or platform.machine().lower() not in {"amd64", "x86_64"}:
+        raise ValueError("Windows V8 product requires a native Windows x64 host")
+    target = "win32-x64"
+    name = f"semctx-native-preview-{target}"
+    if not consumer.is_absolute() or not re.fullmatch(r"[a-zA-Z]:", consumer.drive) or ".." in consumer.parts:
+        raise ValueError("expected an ordinary absolute Windows V8 consumer")
+
+    def measure(path, limit, directory=False):
+        for parent in reversed(path.parents):
+            info = parent.lstat()
+            if not stat.S_ISDIR(info.st_mode) or info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                raise ValueError(f"unexpected Windows V8 parent: {parent}")
+        info = path.lstat()
+        if info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            raise ValueError(f"unexpected Windows V8 reparse point: {path}")
+        if directory and stat.S_ISDIR(info.st_mode):
+            return None
+        if directory or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > limit:
+            raise ValueError(f"unexpected Windows V8 file: {path}")
+        with path.open("rb") as stream:
+            data = stream.read(limit + 1)
+        after = path.lstat()
+        if len(data) != info.st_size or any(getattr(after, field) != getattr(info, field) for field in (
+            "st_dev", "st_ino", "st_mode", "st_nlink", "st_size", "st_mtime_ns", "st_file_attributes"
+        )):
+            raise ValueError(f"Windows V8 member changed: {path}")
+        return data
+
+    measure(consumer, 0, directory=True)
+    receipt = consumer / "product.json"
+    raw = measure(receipt, 64 * 1024)
+    if sha256(raw) != receipt_sha:
+        raise ValueError("Windows V8 product receipt differs")
+    measure(consumer / "package-lock.json", 64 * 1024)
+    archive_path, version, expected_sri = darwin_archive_coordinate(consumer, raw, name)
+    archive_bytes = measure(archive_path, 64 * 1024 * 1024)
+    if "sha512-" + base64.b64encode(hashlib.sha512(archive_bytes).digest()).decode() != expected_sri:
+        raise ValueError("Windows V8 leaf archive SRI differs")
+    installed = consumer / "node_modules" / name
+    measure(installed, 0, directory=True)
+    validation = subprocess.run(
+        ["bun", "-e", """
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { openWindowsMeasurement } from "./scripts/omp-native-preview/measure-win32.mjs";
+import { productSource, windowsV8ProductReceiptSchema } from "./scripts/native-product-preview";
+import { verifyWindowsV8ProductAssets } from "./scripts/native-windows-v8-product";
+assert.equal(Bun.version, "1.4.3");
+assert.equal(process.platform + "-" + process.arch, "win32-x64");
+const [receipt, receiptSha, installed, head] = process.argv.slice(1);
+const bytes = readFileSync(receipt);
+assert.equal(new Bun.CryptoHasher("sha256").update(bytes).digest("hex"), receiptSha);
+const { npmLockSha256, npmIntegrity, ...fields } = JSON.parse(bytes.toString());
+const build = windowsV8ProductReceiptSchema.parse(fields);
+assert.equal(build.head, head);
+assert.deepEqual(productSource(process.cwd()), {head, cargoLockSha256:build.cargoLockSha256});
+const physical = await openWindowsMeasurement();
+try {
+  for (const [member, entry] of Object.entries(build.v8.runtime)) {
+    assert.equal(physical.measure(join(installed, member), entry.sha256, entry.size).bytes.length, entry.size);
+  }
+  for (const member of ["semctx.exe", "semctx-mcp.exe"]) {
+    physical.measure(join(installed, member), build.artifactSha256, 64 * 1024 * 1024);
+  }
+} finally {
+  physical.close();
+}
+verifyWindowsV8ProductAssets(installed, build.v8, process.cwd());
+console.log(JSON.stringify({artifact:build.artifactSha256, runtime:build.v8.runtime}));
+""", str(receipt), receipt_sha, str(installed), head],
+        cwd=checkout, timeout=60, check=True, stdout=subprocess.PIPE,
+    )
+    facts = json.loads(validation.stdout)
+    build = {key: value for key, value in json.loads(raw).items() if key not in {"npmLockSha256", "npmIntegrity"}}
+    _, executable, notices, runtime = read_selected_v8_archive(archive_bytes, target, version, build, facts)
+    expected = {"semctx.exe": executable, "semctx-mcp.exe": executable, **notices,
+                **{path: data for path, (_, data) in runtime.items()}}
+    for path, data in expected.items():
+        if measure(installed / path, len(data)) != data:
+            raise ValueError(f"installed Windows V8 member differs: {path}")
+    return version, executable, notices, runtime
+
+
 def read_gnu_v8_consumer(target, consumer, producer, producer_sha, lock_sha, prebuild, prebuild_sha, checkout, head):
     machine = {"linux-x64": "x86_64", "linux-arm64": "aarch64"}[target]
     if (platform.system(), platform.machine()) != ("Linux", machine):
@@ -237,11 +322,13 @@ def read_selected_v8_archive(archive_bytes, target, version, build, facts):
     os_name, arch = target.split("-")
     receipt_field = {"darwin-arm64": "semctxDarwinV8ProductPreview",
                      "darwin-x64": "semctxDarwinIntelV8ProductPreview",
+                     "win32-x64": "semctxWindowsV8ProductPreview",
                      "linux-x64": "semctxGnu217X64V8ProductPreview", "linux-arm64": "semctxGnu217ProductPreview"}[target]
     extras = ["README.md"] if target == "linux-x64" else []
+    suffix = ".exe" if os_name == "win32" else ""
     with tarfile.open(fileobj=io.BytesIO(archive_bytes), mode="r:gz") as archive:
         manifest = json.loads(read_archive_member(archive, "package/package.json", 128 * 1024))
-        expected = ["semctx", "semctx-mcp", "semctx-mcp-config.mjs", "LICENSE", "NOTICE", *extras, *facts["runtime"]]
+        expected = [f"semctx{suffix}", f"semctx-mcp{suffix}", "semctx-mcp-config.mjs", "LICENSE", "NOTICE", *extras, *facts["runtime"]]
         if (manifest["name"], manifest["version"], manifest["private"], manifest["os"], manifest["cpu"]) != (
                 "semctx-native-preview-" + target, version, True, [os_name], [arch]):
             raise ValueError(f"unexpected selected V8 leaf manifest: {target}")
@@ -253,8 +340,10 @@ def read_selected_v8_archive(archive_bytes, target, version, build, facts):
             raise ValueError("unexpected selected V8 leaf members")
         if manifest[receipt_field] != build:
             raise ValueError("selected V8 leaf product receipt differs")
-        executable = read_archive_member(archive, "package/semctx")
-        if sha256(executable) != facts["artifact"] or sha256(read_archive_member(archive, "package/semctx-mcp")) != facts["artifact"]:
+        if os_name == "win32" and manifest["bin"] != {"semctx": "semctx.exe", "semctx-mcp": "semctx-mcp.exe"}:
+            raise ValueError("unexpected Windows V8 alias metadata")
+        executable = read_archive_member(archive, f"package/semctx{suffix}")
+        if sha256(executable) != facts["artifact"] or sha256(read_archive_member(archive, f"package/semctx-mcp{suffix}")) != facts["artifact"]:
             raise ValueError("selected V8 leaf executable differs")
         notices = {key: read_archive_member(archive, "package/" + key, 1024 * 1024) for key in ("LICENSE", "NOTICE")}
         runtime = {}

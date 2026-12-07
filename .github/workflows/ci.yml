@@ -1695,6 +1695,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Windows product frozen TypeScript inputs failed' }
           & (Join-Path $env:GITHUB_WORKSPACE 'rust/legacy-typescript-preview/tests/native-v8-windows/run-hosted.ps1') -Checkout $env:GITHUB_WORKSPACE -FrozenInputs $frozen -Attempt $attempt -ProductSourceHead $env:EXPECTED_HEAD
       - name: Build once and compare the installed native product preview
+        id: windows_product_compare
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
@@ -1781,6 +1782,33 @@ jobs:
           )
           & $python -I (Join-Path $attempt 'probe/hosted-record-witness.py') @inputs
           if ($LASTEXITCODE -ne 0) { throw 'Installed Windows V8 npm alias parity failed' }
+      - name: Replay OMP with the same installed private Windows V8 leaf
+        if: ${{ !cancelled() && steps.windows_product_compare.outcome == 'success' && env.PRODUCT_V8_WINDOWS == 'true' && contains(github.event.pull_request.labels.*.name, 'native-product-omp-windows-x64-v8-witness') }}
+        timeout-minutes: 10
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $checkout = $env:GITHUB_WORKSPACE
+          $consumer = Join-Path $env:RUNNER_TEMP 'semctx-product-consumer'
+          $attempt = Join-Path $env:RUNNER_TEMP 'semctx-native-product-v8-windows'
+          $work = (New-Item -ItemType Directory -Path (Join-Path $attempt 'omp-v8')).FullName
+          $git = (Get-Command git.exe -CommandType Application | Select-Object -First 1).Path
+          $python = (Get-Command python.exe -CommandType Application | Select-Object -First 1).Path
+          if ((& $git rev-parse --verify HEAD).Trim() -cne $env:EXPECTED_HEAD -or $LASTEXITCODE -ne 0) { throw 'Unexpected checkout head' }
+          $omp = Join-Path $work 'omp-windows-x64.exe'
+          curl.exe --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 300 --max-filesize 167772160 --output $omp 'https://github.com/can1357/oh-my-pi/releases/download/v18.1.11/omp-windows-x64.exe'
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned OMP asset download failed' }
+          if ((Get-FileHash -LiteralPath $omp -Algorithm SHA256).Hash.ToLowerInvariant() -cne '1d79871ab1aa0dea517ef8ecb7b4d9170c6ce24e0c54ef8319b58de824f6a66f') { throw 'Pinned OMP asset hash mismatch' }
+          $source = Join-Path $work 'marketplace.tar'
+          & $git archive --format=tar --output $source $env:EXPECTED_HEAD -- .omp-plugin/marketplace.json plugins/claude-code packages/core/src/config-defaults-v1.json
+          if ($LASTEXITCODE -ne 0) { throw 'OMP source archive failed' }
+          $digest = (Get-FileHash -LiteralPath (Join-Path $consumer 'product.json') -Algorithm SHA256).Hash.ToLowerInvariant()
+          $product = @('--windows-v8-consumer', $consumer, '--windows-v8-receipt-sha256', $digest, '--windows-v8-checkout', $checkout)
+          $output = Join-Path $work 'provider'
+          & $python -I scripts/assemble-omp-native-preview.py --source $source --source-head $env:EXPECTED_HEAD @product --output $output --include-windows-payload --windows-provider-fixture
+          if ($LASTEXITCODE -ne 0) { throw 'OMP Windows V8 assembly failed' }
+          & $python -E -s scripts/omp-native-preview/windows-probe/qualify-omp-win32-provider-fixture.py --omp $omp --git $git --marketplace (Join-Path $output 'marketplace') --source-head $env:EXPECTED_HEAD @product --out (Join-Path $work 'receipt.json') --compare-root-spellings
+          if ($LASTEXITCODE -ne 0) { throw 'OMP Windows V8 replay failed' }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: env.PRODUCT_V8_WINDOWS != 'true'
         with:
@@ -1803,6 +1831,7 @@ jobs:
             ${{ runner.temp }}/semctx-native-product-v8-windows/evidence/pe-imports.txt
             ${{ runner.temp }}/semctx-native-product-v8-windows/product-input/receipt.json
             ${{ runner.temp }}/semctx-native-product-v8-windows/product-replay/evidence/receipt.json
+            ${{ runner.temp }}/semctx-native-product-v8-windows/omp-v8/receipt.json
           if-no-files-found: warn
           retention-days: 1
 

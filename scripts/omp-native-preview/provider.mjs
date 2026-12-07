@@ -27,13 +27,14 @@ export default function semctxNativeProviders() {
   const expected = payloads[target];
   const selectedDarwin = target.startsWith("darwin-") && expected?.profile === `${target}-v8-selected-leaf`;
   const selectedGnu = ["linux-x64", "linux-arm64"].includes(target) && expected?.profile === `${target}-v8-selected-leaf`;
+  const selectedWindows = windows && expected?.profile === "win32-x64-v8-selected-leaf";
   const selected = selectedDarwin || selectedGnu;
   const selectedOS = selectedDarwin ? "Darwin" : "GNU";
-  if (!expected || (expected.profile !== undefined && !selected)) {
+  if (!expected || (expected.profile !== undefined && !selected && !selectedWindows)) {
     console.error(`Semctx OMP preview: unavailable payload profile for ${target}`);
     return;
   }
-  const executable = selected ? cli : resolve(payload, `semctx-mcp${suffix}`);
+  const executable = selected || selectedWindows ? cli : resolve(payload, `semctx-mcp${suffix}`);
   const providerId = `semctx-native-preview-${createHash("sha256").update(root).digest("hex")}`;
   const provider = {
     id: providerId,
@@ -145,7 +146,7 @@ export default function semctxNativeProviders() {
         if (!installation) return { items: [] };
         await readPayload();
         return { items: [{
-          name: "semctx:semctx", command: executable, ...(selected ? {args: ["--semctx-mcp-native-preview"]} : {}),
+          name: "semctx:semctx", command: executable, ...(selected || selectedWindows ? {args: ["--semctx-mcp-native-preview"]} : {}),
           transport: "stdio", _source: source(executable, installation.scope),
         }] };
       },
@@ -169,8 +170,42 @@ export default function semctxNativeProviders() {
       const readWindowsPayload = async () => {
         const measurement = await openWindowsMeasurement();
         try {
-          measurement.measurePayload(payload, "mcp", expected.mcp);
+          if (!selectedWindows) measurement.measurePayload(payload, "mcp", expected.mcp);
           measurement.measurePayload(payload, "cli", expected.cli);
+          if (selectedWindows) {
+            if (expected.cli !== expected.mcp || !Object.hasOwn(expected.runtime, "libexec/semctx-v8-diagnostic.exe")) {
+              throw new Error("invalid selected Windows V8 cache profile");
+            }
+            const runtimeRoot = dirname(cli);
+            const directories = new Map([
+              ["libexec", new Set(["v8-inputs", "v8-host-assets", "v8-notices"])],
+              ["libexec/v8-inputs", new Set()],
+              ["libexec/v8-host-assets", new Set()],
+              ["libexec/v8-notices", new Set()],
+            ]);
+            for (const [member, entry] of Object.entries(expected.runtime)) {
+              const separator = member.lastIndexOf("/");
+              const name = member.slice(separator + 1);
+              const directory = directories.get(member.slice(0, separator));
+              if (!directory || !/^[A-Za-z0-9._-]+$/u.test(name) || name === "." || name === ".." ||
+                  !/^[a-f0-9]{64}$/u.test(entry.sha256) || !Number.isSafeInteger(entry.size) ||
+                  entry.size <= 0 || entry.size > 64 * 1024 * 1024) {
+                throw new Error("invalid selected Windows V8 cache member");
+              }
+              const observed = measurement.measure(resolve(runtimeRoot, member), entry.sha256, entry.size);
+              if (observed.bytes.length !== entry.size) {
+                throw new Error("selected Windows V8 cache member length differs");
+              }
+              directory.add(name);
+            }
+            for (const [relative, entries] of directories) {
+              const path = resolve(runtimeRoot, relative);
+              if (!lstatSync(path).isDirectory() ||
+                  JSON.stringify(readdirSync(path).sort()) !== JSON.stringify([...entries].sort())) {
+                throw new Error("selected Windows V8 cache inventory differs");
+              }
+            }
+          }
           return measurement.measurePayload(payload, "skill", expected.skill).bytes.toString("utf8");
         } finally {
           measurement.close();
