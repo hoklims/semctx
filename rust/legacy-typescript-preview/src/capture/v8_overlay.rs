@@ -868,7 +868,7 @@ fn capture_profile_with_dependencies(
             }
             Ok(())
         },
-        |sources, config| fence = Some(local_source_fence(sources, config)),
+        |sources, config, _| fence = Some(local_source_fence(sources, config)),
     )?;
     projection["bareObservationWitness"] = json!(true);
     projection["retainedDependencyInventory"] = dependency_inventory;

@@ -1512,7 +1512,7 @@ pub(crate) fn observe_typescript_python_v2(
             )?);
             Ok(())
         },
-        |_, _| (),
+        |_, _, _| (),
     )?;
     let retained = retained.ok_or("missing retained mixed inputs")?;
     let config_path = root.join(".semctx/config.json");
@@ -1642,6 +1642,8 @@ pub(crate) struct RetainedWindowsV8 {
     workspace_contents: WindowsV8Workspace,
     _index: std::fs::File,
     _head: std::fs::File,
+    #[cfg(feature = "windows-v8-publication-preview")]
+    source_head: String,
     _source_directories: BTreeMap<String, Directory>,
     source_files: Vec<std::fs::File>,
     #[cfg(feature = "windows-v8-publication-preview")]
@@ -1790,6 +1792,8 @@ impl RetainedWindowsV8 {
         let mut files = Vec::new();
         #[cfg(feature = "windows-v8-publication-preview")]
         let mut local_fence = None;
+        #[cfg(feature = "windows-v8-publication-preview")]
+        let mut source_head = None;
         let capture = observe_inputs_guarded(
             &root,
             at,
@@ -1818,13 +1822,16 @@ impl RetainedWindowsV8 {
                 }
                 Ok(())
             },
-            |retained, config| {
+            |retained, config, head| {
                 #[cfg(feature = "windows-v8-publication-preview")]
-                if metadata.is_some() {
-                    local_fence = Some(local_source_fence(retained, config));
+                {
+                    source_head = Some(head.to_owned());
+                    if metadata.is_some() {
+                        local_fence = Some(local_source_fence(retained, config));
+                    }
                 }
                 #[cfg(not(feature = "windows-v8-publication-preview"))]
-                let _ = (retained, config);
+                let _ = (retained, config, head);
             },
         )?;
         windows::require_single_link(&config)?;
@@ -1861,6 +1868,8 @@ impl RetainedWindowsV8 {
                 workspace_contents,
                 _index: index,
                 _head: head,
+                #[cfg(feature = "windows-v8-publication-preview")]
+                source_head: source_head.ok_or("missing retained Windows source HEAD")?,
                 _source_directories: retained,
                 source_files: files,
                 #[cfg(feature = "windows-v8-publication-preview")]
@@ -1878,6 +1887,11 @@ impl RetainedWindowsV8 {
     #[cfg(feature = "windows-v8-publication-preview")]
     pub(crate) fn root(&self) -> &Path {
         &self.root
+    }
+
+    #[cfg(feature = "windows-v8-publication-preview")]
+    pub(crate) fn source_head(&self) -> &str {
+        &self.source_head
     }
 
     #[cfg(feature = "windows-v8-publication-preview")]
@@ -1962,7 +1976,7 @@ fn observe_inputs(
         sdk_json,
         version,
         |_, _, _| Ok(()),
-        retain,
+        |capture, config, _| retain(capture, config),
     )
 }
 
@@ -1972,7 +1986,7 @@ fn observe_inputs_guarded(
     sdk_json: &[u8],
     version: CaptureVersion,
     before_git: impl FnOnce(&Path, &Directory, &Capture<'_>) -> Result<(), Box<dyn std::error::Error>>,
-    retain: impl FnOnce(&Capture<'_>, &str),
+    retain: impl FnOnce(&Capture<'_>, &str, &str),
 ) -> Result<Value, Box<dyn std::error::Error>> {
     let (root_path, root_guard) = open_root(root)?;
     let root = root_path.as_path();
@@ -2222,7 +2236,7 @@ fn observe_inputs_guarded(
     } else {
         check_inputs(&capture.files, &config)?
     };
-    retain(&capture, &config);
+    retain(&capture, &config, &head);
     let mut files = Vec::new();
     let mut other = BTreeMap::new();
     let mut inventory = Vec::new();

@@ -4,8 +4,7 @@ mod worker;
 #[doc(hidden)]
 pub use crate::capture::matches_physical_flat_test_profile;
 use crate::capture::{
-    RetainedWindowsV8, WINDOWS_V8_FIXTURE_HEAD, WindowsV8WorkspaceMode,
-    retain_windows_v8_physical_flat_capture,
+    RetainedWindowsV8, WindowsV8WorkspaceMode, retain_windows_v8_physical_flat_capture,
 };
 use crate::with_windows_v8_capture;
 use serde_json::{Value, json};
@@ -152,7 +151,7 @@ pub struct ProvedWindowsFlat {
 
 impl ProvedWindowsFlat {
     pub fn head(&self) -> &str {
-        WINDOWS_V8_FIXTURE_HEAD
+        self.retained.source_head()
     }
 
     pub fn root(&self) -> &Path {
@@ -426,15 +425,31 @@ fn validate_physical_discovery(
     let root = capture["root"]
         .as_str()
         .ok_or("missing retained Windows root")?;
-    for path in ["AGENTS.md", "readme.md"] {
-        expected.insert(
-            path,
-            (
-                format!("{root}\\{path}"),
-                fixture_read(capture, path)?,
-                "document",
-            ),
-        );
+    let prefix = format!("{root}\\");
+    for (absolute, content) in capture["fixtureReads"]
+        .as_object()
+        .ok_or("missing retained Windows fixture reads")?
+    {
+        let path = absolute
+            .strip_prefix(&prefix)
+            .ok_or("retained Windows fixture read is outside the root")?;
+        if path.contains('\\')
+            || !(path.ends_with(".md") || path.ends_with(".mdx"))
+            || ["node_modules", "dist", ".semctx", ".git", "coverage"]
+                .iter()
+                .any(|&excluded| path.contains(excluded))
+        {
+            continue;
+        }
+        let content = content
+            .as_str()
+            .ok_or("missing retained Windows document contents")?;
+        if expected
+            .insert(path, (absolute.to_owned(), content, "document"))
+            .is_some()
+        {
+            return Err("duplicate retained Windows document coordinate".into());
+        }
     }
     for file in discovery["files"]
         .as_array()
@@ -466,7 +481,7 @@ mod tests {
 
     #[test]
     fn windows_physical_discovery_requires_all_held_documents_sources_and_roles() {
-        let docs = [("AGENTS.md", "# Notes"), ("readme.md", "# Fixture")];
+        let docs = [("notes.md", "# Notes"), ("guide.mdx", "# Fixture")];
         let files = [
             (
                 r"source\index.ts",
@@ -487,7 +502,7 @@ mod tests {
             "files": files.map(|(absolute, relative, content, _)| json!({
                 "absPath": format!("{root}\\{absolute}"), "relPath": relative, "content": content,
             })),
-            "fixtureReads": docs.into_iter().map(|(name, body)|
+            "fixtureReads": docs.into_iter().chain([("tsconfig.json", "{}"), ("dist-notes.md", "excluded")]).map(|(name, body)|
                 (format!("{root}\\{name}"), body)
             ).collect::<BTreeMap<_, _>>(),
         });
@@ -514,6 +529,7 @@ mod tests {
             ),
             ("/files/1/role", json!("source")),
             ("/files/2/content", json!("# Changed notes")),
+            ("/files/3/role", json!("source")),
         ] {
             let mut changed = discovery.clone();
             *changed.pointer_mut(coordinate).unwrap() = invalid;
