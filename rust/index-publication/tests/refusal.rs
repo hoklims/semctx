@@ -28,6 +28,6 @@ fn rejects_malformed_digest_or_unsupported_head() {
     assert_eq!(assemble_seal(&unbound), Err(SealError::UnsupportedEvidence));
 
     let mut invalid: SealInput = serde_json::from_value(recorded_sql_input()).unwrap();
-    invalid.current.head_commit = "not-a-commit".into();
+    invalid.current.head_commit = Some("not-a-commit".into());
     assert_eq!(assemble_seal(&invalid), Err(SealError::UnsupportedEvidence));
 }

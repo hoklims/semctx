@@ -253,7 +253,7 @@ fn walk(
     document: &mut impl FnMut(&str, &str) -> Option<()>,
 ) -> Option<()> {
     let mut names = directory.names(entries_remaining).ok()?;
-    names.sort();
+    names.sort_by(|left, right| left.encode_utf16().cmp(right.encode_utf16()));
     for name in names {
         if !valid_entry_name(&name) {
             return None;
@@ -293,10 +293,34 @@ fn read_source(directory: &Directory, name: &str, bytes_remaining: &mut u64) -> 
 }
 
 fn valid_entry_name(name: &str) -> bool {
-    !matches!(name, "" | "." | "..")
-        && name
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+    !matches!(name, "" | "." | "..") && !name.contains(['/', '\\', '\0'])
+}
+
+pub(super) fn workspace_artifact(root: &Path, name: &str) -> io::Result<Option<Vec<u8>>> {
+    if !valid_entry_name(name) {
+        return Err(io::Error::other("invalid workspace artifact name"));
+    }
+    let root = Directory::root(root)?;
+    let Some(workspace) = optional_directory(&root, ".semctx")? else {
+        return Ok(None);
+    };
+    let Some(kind) = entry(&workspace, name)? else {
+        return Ok(None);
+    };
+    if kind != Entry::File {
+        return Err(io::Error::other(
+            "workspace artifact must be a regular file",
+        ));
+    }
+    let mut bytes = Vec::new();
+    workspace
+        .file(name)?
+        .take(MAX_SOURCE_BYTES + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_SOURCE_BYTES {
+        return Err(io::Error::other("workspace artifact exceeds capture limit"));
+    }
+    Ok(Some(bytes))
 }
 
 pub(super) fn read_root_artifact(root: &Path, name: &str) -> Option<String> {

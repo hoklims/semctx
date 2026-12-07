@@ -244,10 +244,39 @@ fn prepare(
         .to_str()
         .ok_or(SealError::UnsupportedEvidence)?
         .replace('\\', "/");
-    let observed_index = observed_index_from_patch(
+    prepare_control_publication(
         &repository_identity,
-        Some(&working_diff_hash),
+        captured_at,
+        ObservedInputs {
+            repository_root,
+            head_commit: Some(head_commit),
+            repository_graph_hash,
+            semantic_model_hash,
+            analysis_input_hash,
+            working_diff_hash: Some(working_diff_hash),
+            plane_a_index_snapshot_hash,
+            store_schema_version,
+            tool_version,
+        },
+        None,
         &tracked_patch,
+    )
+}
+
+pub fn prepare_control_publication(
+    repository_identity: &str,
+    captured_at: String,
+    inputs: ObservedInputs,
+    attestation_set_hash: Option<String>,
+    tracked_patch: &[u8],
+) -> Result<Publication, SealError> {
+    if repository_identity.is_empty() {
+        return Err(SealError::UnsupportedEvidence);
+    }
+    let observed_index = observed_index_from_patch(
+        repository_identity,
+        inputs.working_diff_hash.as_deref(),
+        tracked_patch,
     )
     .map_err(|_| SealError::UnsupportedEvidence)?;
     let observed_hunk_index_hash = observed_index["indexHash"]
@@ -257,37 +286,26 @@ fn prepare(
     let control = json!({
         "schemaVersion": 2,
         "capturedAt": captured_at,
-        "repositoryRoot": repository_root,
-        "headCommit": head_commit,
-        "repositoryGraphHash": repository_graph_hash,
-        "semanticModelHash": semantic_model_hash,
-        "analysisInputHash": analysis_input_hash,
-        "workingDiffHash": working_diff_hash,
-        "storeSchemaVersion": store_schema_version,
-        "toolVersion": tool_version,
+        "repositoryRoot": inputs.repository_root,
+        "headCommit": inputs.head_commit,
+        "repositoryGraphHash": inputs.repository_graph_hash,
+        "semanticModelHash": inputs.semantic_model_hash,
+        "analysisInputHash": inputs.analysis_input_hash,
+        "workingDiffHash": inputs.working_diff_hash,
+        "storeSchemaVersion": inputs.store_schema_version,
+        "toolVersion": inputs.tool_version,
         "observedHunkIndexHash": observed_hunk_index_hash,
-        "attestationSetHash": null,
-        "planeAIndexSnapshotHash": plane_a_index_snapshot_hash,
+        "attestationSetHash": attestation_set_hash,
+        "planeAIndexSnapshotHash": inputs.plane_a_index_snapshot_hash,
     });
-    let observed = || ObservedInputs {
-        repository_root: repository_root.clone(),
-        head_commit: head_commit.clone(),
-        repository_graph_hash: repository_graph_hash.clone(),
-        semantic_model_hash: semantic_model_hash.clone(),
-        analysis_input_hash: analysis_input_hash.clone(),
-        working_diff_hash: Some(working_diff_hash.clone()),
-        plane_a_index_snapshot_hash: plane_a_index_snapshot_hash.clone(),
-        store_schema_version,
-        tool_version: tool_version.clone(),
-    };
     let seal = assemble_seal(&SealInput {
-        current: observed(),
+        current: inputs.clone(),
         indexed: IndexedInputs {
             schema_version: 2,
             captured_at,
             observed_hunk_index_hash,
-            attestation_set_hash: None,
-            inputs: observed(),
+            attestation_set_hash,
+            inputs,
         },
     })?;
     let metadata = BTreeMap::from([

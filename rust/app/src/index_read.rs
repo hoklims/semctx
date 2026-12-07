@@ -739,7 +739,7 @@ fn assess_checkpointed_index(
     let seal = assemble_seal(&SealInput {
         current: ObservedInputs {
             repository_root: current("repositoryRoot")?,
-            head_commit: head_commit.to_owned(),
+            head_commit: Some(head_commit.to_owned()),
             repository_graph_hash,
             semantic_model_hash: current("semanticModelHash")?,
             analysis_input_hash: current("analysisInputHash")?,
@@ -1018,7 +1018,7 @@ pub(crate) fn read_stale_sql_index(
     let sidecar = &plane["sidecar"];
     if snapshot.schema_version.as_deref() != Some(semctx_index_write::SCHEMA_VERSION)
         || indexed.inputs.store_schema_version.to_string() != semctx_index_write::SCHEMA_VERSION
-        || indexed.inputs.head_commit != git["headCommit"]
+        || indexed.inputs.head_commit.as_deref() != git["headCommit"].as_str()
         || indexed.inputs.repository_root != expected.seal["repositoryRoot"]
         || indexed.inputs.tool_version != version
         || indexed.inputs.semantic_model_hash != expected.seal["semanticModelHash"]
@@ -1115,7 +1115,7 @@ pub(crate) fn doctor_staged_sql_health(root: &Path, mut config: Value) -> Option
     let plane = read_plane_binding(&snapshot, &indexed).ok()?;
     let ledger = plane["sidecar"]["discoveryLedger"].as_array()?;
     if config["version"] != 1
-        || indexed.inputs.head_commit != git["headCommit"].as_str()?
+        || indexed.inputs.head_commit.as_deref() != Some(git["headCommit"].as_str()?)
         || indexed.inputs.repository_root != root.to_str()?.replace('\\', "/")
         || indexed.inputs.tool_version != version
         || indexed.inputs.semantic_model_hash != observe_empty_model(&root).ok()?

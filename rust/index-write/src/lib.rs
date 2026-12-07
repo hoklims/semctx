@@ -306,6 +306,20 @@ pub fn capture_index_generation(destination: &Path) -> Result<IndexGeneration, B
         .ok_or_else(|| io::Error::other("index generation was unavailable").into())
 }
 
+pub fn capture_store_generation(destination: &Path) -> Result<IndexGeneration, Box<dyn Error>> {
+    let path = existing_index_path(destination)?;
+    let mut db = Connection::open_with_flags(
+        &path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )?;
+    let tx = db.transaction()?;
+    require_checkpointed_schema(&tx)?;
+    Ok(IndexGeneration {
+        path,
+        contents: generation_contents_including_empty(&tx)?,
+    })
+}
+
 pub fn capture_nonempty_index_generation(
     destination: &Path,
 ) -> Result<Option<IndexGeneration>, Box<dyn Error>> {
@@ -338,24 +352,25 @@ pub fn replace_index_generation(
     expected: &IndexGeneration,
     replacement: &IndexSnapshot,
 ) -> Result<(), Box<dyn Error>> {
-    replace_index_generation_if(destination, expected, replacement, || Ok(()))
+    change_index_generation_if(destination, expected, Some(replacement), || Ok(()))
 }
 
-fn replace_index_generation_if(
+fn change_index_generation_if(
     destination: &Path,
     expected: &IndexGeneration,
-    replacement: &IndexSnapshot,
+    replacement: Option<&IndexSnapshot>,
     before_commit: impl FnOnce() -> Result<(), Box<dyn Error>>,
 ) -> Result<(), Box<dyn Error>> {
     let path = existing_index_path(destination)?;
     if path != expected.path {
         return Err(io::Error::other("expected generation belongs to another index").into());
     }
-    if replacement
-        .metadata
-        .contains_key("control_attestation_index_v1")
-        || replacement.metadata.contains_key("schema_version")
-    {
+    if replacement.is_some_and(|replacement| {
+        replacement
+            .metadata
+            .contains_key("control_attestation_index_v1")
+            || replacement.metadata.contains_key("schema_version")
+    }) {
         return Err(io::Error::other(
             "index replacement cannot overwrite attestations or schema metadata",
         )
@@ -364,10 +379,18 @@ fn replace_index_generation_if(
     let mut db = open_index_writer(&path)?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     require_checkpointed_schema(&tx)?;
-    if generation_contents(&tx)? != expected.contents {
+    if generation_contents_including_empty(&tx)? != expected.contents {
         return Err(io::Error::other("index generation changed before replacement").into());
     }
-    write_rows(&tx, replacement)?;
+    match replacement {
+        Some(replacement) => write_rows(&tx, replacement)?,
+        None => {
+            tx.execute(
+                "INSERT OR REPLACE INTO meta VALUES ('qualified_analysis_build_v1', 'incomplete')",
+                [],
+            )?;
+        }
+    }
     before_commit()?;
     tx.commit()?;
     Ok(())
@@ -418,6 +441,16 @@ fn existing_index_path(destination: &Path) -> io::Result<PathBuf> {
 }
 
 fn generation_contents(db: &Connection) -> Result<GenerationContents, Box<dyn Error>> {
+    let contents = generation_contents_including_empty(db)?;
+    if contents.nodes.rows.is_empty() {
+        return Err(io::Error::other("index has no published generation").into());
+    }
+    Ok(contents)
+}
+
+fn generation_contents_including_empty(
+    db: &Connection,
+) -> Result<GenerationContents, Box<dyn Error>> {
     let mut statement = db.prepare("SELECT key, value FROM meta ORDER BY key")?;
     let metadata: BTreeMap<String, String> = statement
         .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
@@ -428,9 +461,6 @@ fn generation_contents(db: &Connection) -> Result<GenerationContents, Box<dyn Er
         );
     }
     let nodes = generation_rows(db, "SELECT * FROM nodes ORDER BY id")?;
-    if nodes.rows.is_empty() {
-        return Err(io::Error::other("index has no published generation").into());
-    }
     Ok(GenerationContents {
         metadata,
         nodes,
@@ -687,6 +717,45 @@ mod tests {
         Ok(serde_json::from_str(include_str!(
             "../tests/fixtures/replacement.stdin"
         ))?)
+    }
+
+    #[cfg(all(unix, feature = "anchored-first"))]
+    #[test]
+    fn qualified_build_marker_preserves_facts_and_rolls_back_a_refused_update()
+    -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let root = directory.path();
+        fs::create_dir(root.join(".semctx"))?;
+        let database = root.join(".semctx/semctx.db");
+        let snapshots = replacement_fixture()?;
+        let anchor = FirstIndexWorkspace::from_root(root)?;
+        anchor.publish_first_if(&snapshots[0], |_| Ok(()))?;
+        let generation = capture_store_generation(&database)?;
+        let rows = generation.raw_repository_rows()?;
+        let before = fs::read(&database)?;
+        assert!(
+            anchor
+                .mark_qualified_build_incomplete_if(&generation, || Err("changed inputs".into()))
+                .is_err()
+        );
+        assert_eq!(fs::read(&database)?, before);
+        anchor.mark_qualified_build_incomplete_if(&generation, || Ok(()))?;
+        let marked = capture_store_generation(&database)?;
+        assert_eq!(
+            marked.metadata()["qualified_analysis_build_v1"],
+            "incomplete"
+        );
+        let after = marked.raw_repository_rows()?;
+        assert_eq!(after.nodes, rows.nodes);
+        assert_eq!(after.edges, rows.edges);
+        assert_eq!(after.claims, rows.claims);
+        assert_eq!(after.evidence, rows.evidence);
+        assert!(
+            anchor
+                .mark_qualified_build_incomplete_if(&generation, || Ok(()))
+                .is_err()
+        );
+        Ok(())
     }
 
     #[test]

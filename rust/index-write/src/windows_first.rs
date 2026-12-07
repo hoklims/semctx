@@ -14,9 +14,7 @@ use windows_sys::Win32::Storage::FileSystem::{
     FileIdInfo, FileRenameInfoEx, GetFileInformationByHandleEx, SetFileInformationByHandle,
 };
 
-use super::{
-    IndexGeneration, IndexSnapshot, checkpointed_first_index, replace_index_generation_if,
-};
+use super::{IndexGeneration, IndexSnapshot, change_index_generation_if, checkpointed_first_index};
 
 pub struct FirstIndexWorkspace {
     root: PathBuf,
@@ -72,6 +70,23 @@ impl FirstIndexWorkspace {
         snapshot: &IndexSnapshot,
         validate: impl FnOnce() -> Result<(), Box<dyn Error>>,
     ) -> Result<(), Box<dyn Error>> {
+        self.change_existing_if(expected, Some(snapshot), validate)
+    }
+
+    pub fn mark_qualified_build_incomplete_if(
+        &self,
+        expected: &IndexGeneration,
+        validate: impl FnOnce() -> Result<(), Box<dyn Error>>,
+    ) -> Result<(), Box<dyn Error>> {
+        self.change_existing_if(expected, None, validate)
+    }
+
+    fn change_existing_if(
+        &self,
+        expected: &IndexGeneration,
+        snapshot: Option<&IndexSnapshot>,
+        validate: impl FnOnce() -> Result<(), Box<dyn Error>>,
+    ) -> Result<(), Box<dyn Error>> {
         let destination = self.workspace.join("semctx.db");
         let anchor = OpenOptions::new()
             .read(true)
@@ -82,7 +97,7 @@ impl FirstIndexWorkspace {
         if !metadata.is_file() || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
             return Err(ordinary_path_error().into());
         }
-        replace_index_generation_if(&destination, expected, snapshot, validate)
+        change_index_generation_if(&destination, expected, snapshot, validate)
     }
 
     pub fn publish_first_if(

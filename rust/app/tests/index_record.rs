@@ -230,25 +230,20 @@ exec "$SEMCTX_FIXTURE_GIT" "$@"
         fs::write(&config_file, &original_config).unwrap();
         fs::write(root.join("README.md"), readme).unwrap();
     }
-    let assert_refused = || {
-        for args in [
-            &["index", "--json"][..],
-            &["index", "--record", "--json"][..],
-        ] {
-            let refused = cli(&root, args);
-            assert!(!refused.status.success(), "{refused:?}");
-            if cfg!(feature = "native-only") {
-                assert_eq!(refused.status.code(), Some(2));
-            }
-            assert!(refused.stdout.is_empty());
-            assert_eq!(fs::read(&database).unwrap(), before);
-            assert_eq!(fs::read(&state).unwrap(), before_state);
+    let assert_record_refused = || {
+        let refused = cli(&root, &["index", "--record", "--json"]);
+        assert!(!refused.status.success(), "{refused:?}");
+        if cfg!(feature = "native-only") {
+            assert_eq!(refused.status.code(), Some(2), "{refused:?}");
         }
+        assert!(refused.stdout.is_empty());
+        assert_eq!(fs::read(&database).unwrap(), before);
+        assert_eq!(fs::read(&state).unwrap(), before_state);
     };
     for (path, original) in [("README.md", readme), ("docs/guide.mdx", guide)] {
         fs::write(root.join(path), "# Edited without commit\n").unwrap();
         git(&root, &["add", "--", path]);
-        assert_refused();
+        assert_record_refused();
         git(&root, &["restore", "--staged", "--", path]);
         let plain = cli(&root, &["index", "--json"]);
         assert!(plain.status.success(), "{plain:?}");
@@ -271,12 +266,12 @@ exec "$SEMCTX_FIXTURE_GIT" "$@"
         "---\ncontradicts: [docs/guide.mdx#proof]\n---\n# Anchor intent\n",
     )
     .unwrap();
-    assert_refused();
+    assert_record_refused();
     git(&root, &["add", "-f", "README.md"]);
     commit("authored anchor");
-    assert_refused();
+    assert_record_refused();
     fs::write(root.join("README.md"), readme).unwrap();
-    assert_refused();
+    assert_record_refused();
 
     let authored_head = git_text(&root, &["rev-parse", "HEAD"]);
     let replacement = git_text(
@@ -307,7 +302,7 @@ exec "$SEMCTX_FIXTURE_GIT" "$@"
         "# Edited ordinary-looking document\n",
     )
     .unwrap();
-    assert_refused();
+    assert_record_refused();
 }
 
 #[cfg(feature = "native-only")]
@@ -443,19 +438,6 @@ fn indexes_authored_document_relations_without_recording_or_overwriting_conflict
         String::from_utf8_lossy(&conflict.stderr),
         "ERROR PlaneAAssemblyError: FACT_ID_CONFLICT: {\"id\":\"cap:payment-flow\",\"existingKind\":\"capability\",\"incomingKind\":\"capability\"}\n"
     );
-    assert_eq!(fs::read(&database).unwrap(), prior);
-    assert!(!verification.exists());
-
-    fs::remove_file(root.join("docs/duplicate.md")).unwrap();
-    fs::write(
-        root.join("docs/source.mdx"),
-        "---\ninvariants: [stored-amount]\n---\n# Source\n",
-    )
-    .unwrap();
-    commit("SQL and Markdown share an invariant identity");
-    let overlap = cli(&root, &["index", "--json"]);
-    assert_eq!(overlap.status.code(), Some(2), "{overlap:?}");
-    assert!(overlap.stdout.is_empty());
     assert_eq!(fs::read(&database).unwrap(), prior);
     assert!(!verification.exists());
 }

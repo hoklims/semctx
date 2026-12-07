@@ -9,9 +9,7 @@ use rustix::fs::{
 };
 use rustix::io::Errno;
 
-use super::{
-    IndexGeneration, IndexSnapshot, checkpointed_first_index, replace_index_generation_if,
-};
+use super::{IndexGeneration, IndexSnapshot, change_index_generation_if, checkpointed_first_index};
 
 const DIRECTORY: OFlags = OFlags::RDONLY
     .union(OFlags::DIRECTORY)
@@ -87,6 +85,23 @@ impl FirstIndexWorkspace {
         snapshot: &IndexSnapshot,
         validate: impl FnOnce() -> Result<(), Box<dyn Error>>,
     ) -> Result<(), Box<dyn Error>> {
+        self.change_existing_if(expected, Some(snapshot), validate)
+    }
+
+    pub fn mark_qualified_build_incomplete_if(
+        &self,
+        expected: &IndexGeneration,
+        validate: impl FnOnce() -> Result<(), Box<dyn Error>>,
+    ) -> Result<(), Box<dyn Error>> {
+        self.change_existing_if(expected, None, validate)
+    }
+
+    fn change_existing_if(
+        &self,
+        expected: &IndexGeneration,
+        snapshot: Option<&IndexSnapshot>,
+        validate: impl FnOnce() -> Result<(), Box<dyn Error>>,
+    ) -> Result<(), Box<dyn Error>> {
         self.require_current()?;
         let name = "semctx.db";
         let initial = statat(&self.workspace, name, NOFOLLOW)?;
@@ -94,7 +109,7 @@ impl FirstIndexWorkspace {
             return Err("index must be an ordinary file".into());
         }
         let destination = self.root_path.join(".semctx").join(name);
-        replace_index_generation_if(&destination, expected, snapshot, || {
+        change_index_generation_if(&destination, expected, snapshot, || {
             validate()?;
             self.require_current()?;
             if !same_entry(&initial, &statat(&self.workspace, name, NOFOLLOW)?) {

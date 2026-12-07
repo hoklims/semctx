@@ -33,6 +33,8 @@ pub(crate) mod format_cli;
     )
 ))]
 pub(crate) mod handoff_explain;
+#[cfg(all(feature = "native-only", any(unix, windows)))]
+pub(crate) mod indexing;
 #[cfg(all(any(unix, windows), feature = "native-only"))]
 pub(crate) mod init_cli;
 pub(crate) mod refinement;

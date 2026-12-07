@@ -5,11 +5,12 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ObservedInputs {
     pub repository_root: String,
-    pub head_commit: String,
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub head_commit: Option<String>,
     pub repository_graph_hash: String,
     pub semantic_model_hash: String,
     pub analysis_input_hash: String,
@@ -90,8 +91,10 @@ pub fn assemble_seal(input: &SealInput) -> Result<Value, SealError> {
 fn supported_inputs(inputs: &ObservedInputs) -> bool {
     !inputs.repository_root.is_empty()
         && !inputs.tool_version.is_empty()
-        && matches!(inputs.head_commit.len(), 40 | 64)
-        && hexadecimal(&inputs.head_commit)
+        && inputs
+            .head_commit
+            .as_deref()
+            .is_none_or(|head| matches!(head.len(), 40 | 64) && hexadecimal(head))
         && inputs.store_schema_version < (1 << 53)
         && [
             &inputs.repository_graph_hash,
@@ -122,18 +125,22 @@ fn hexadecimal(bytes: &str) -> bool {
 
 mod git_capture;
 mod plane_a;
-pub use git_capture::{IndexGitState, capture_index_git_state};
+pub use git_capture::{
+    IndexGitState, capture_index_git_state, capture_index_git_state_during_publication,
+};
 mod publication;
-pub use plane_a::{PlaneAMetadata, prepare_plane_a, repository_facts_hash};
+pub use plane_a::{
+    PlaneAMetadata, prepare_plane_a, prepare_plane_a_with_head, repository_facts_hash,
+};
 mod semantic_inputs;
 #[cfg(unix)]
 pub use semantic_inputs::{EmptySemanticRead, TargetSemanticRead};
 mod working_diff;
 pub use publication::{
     Publication, PublicationGit, PublicationInput, canonical_repository_path, observe_clean_status,
-    observe_empty_model, prepare_legacy_excluded_python_publication, prepare_markdown_publication,
-    prepare_publication, prepare_setup_publication, reconstruct_authored_clean_binding,
-    reconstruct_python_replacement_binding,
+    observe_empty_model, prepare_control_publication, prepare_legacy_excluded_python_publication,
+    prepare_markdown_publication, prepare_publication, prepare_setup_publication,
+    reconstruct_authored_clean_binding, reconstruct_python_replacement_binding,
 };
 pub use working_diff::{
     observe_legacy_excluded_python_edit, observe_markdown_publication_git, observe_publication_git,

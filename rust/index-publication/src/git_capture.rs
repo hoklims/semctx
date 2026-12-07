@@ -16,6 +16,38 @@ pub struct IndexGitState {
 }
 
 pub fn capture_index_git_state(root: &Path) -> io::Result<IndexGitState> {
+    capture(root, None)
+}
+
+pub fn capture_index_git_state_during_publication(
+    root: &Path,
+    stage: &Path,
+) -> io::Result<IndexGitState> {
+    let root = canonical_repository_path(root)?;
+    let stage = canonical_repository_path(stage)?;
+    let relative = stage.strip_prefix(&root).map_err(invalid)?;
+    if relative.parent() != Some(Path::new(".semctx"))
+        || !relative
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| {
+                name.starts_with(".python-index-") && name.len() > ".python-index-".len()
+            })
+    {
+        return Err(refuse("invalid index publication staging path"));
+    }
+    capture(
+        &root,
+        Some(
+            relative
+                .to_str()
+                .ok_or_else(|| refuse("invalid staging path encoding"))?
+                .replace('\\', "/"),
+        ),
+    )
+}
+
+fn capture(root: &Path, stage: Option<String>) -> io::Result<IndexGitState> {
     let root = canonical_repository_path(root)?;
     let git_root = worktree_root(&root)?;
     let status = git(
@@ -57,7 +89,7 @@ pub fn capture_index_git_state(root: &Path) -> io::Result<IndexGitState> {
         }
     }
     let raw = std::str::from_utf8(&status.stdout).map_err(invalid)?;
-    let (head_commit, entries) = status_entries(&root, &git_root, raw)?;
+    let (head_commit, entries) = status_entries(&root, &git_root, raw, stage.as_deref())?;
     let working_diff_hash = Some(
         domain_hash("working-diff", &json!({"entries": entries}))
             .map_err(|error| invalid(format!("{error:?}")))?,
@@ -138,6 +170,7 @@ fn status_entries(
     root: &Path,
     git_root: &Path,
     raw: &str,
+    stage: Option<&str>,
 ) -> io::Result<(Option<String>, Vec<Value>)> {
     let raw = raw
         .strip_suffix('\0')
@@ -161,6 +194,17 @@ fn status_entries(
         }
         let (path, changed, untracked, original) = parse_entry(record, &mut records)?;
         let (relative, absolute) = status_path(root, git_root, path)?;
+        if stage.is_some_and(|stage| {
+            relative == stage
+                || relative
+                    .strip_prefix(stage)
+                    .is_some_and(|suffix| suffix.starts_with('/'))
+        }) {
+            if !untracked || original.is_some() {
+                return Err(refuse("index publication staging path must be untracked"));
+            }
+            continue;
+        }
         let original = original
             .map(|path| status_path(root, git_root, path).map(|(relative, _)| relative))
             .transpose()?;
@@ -387,6 +431,7 @@ mod tests {
                 root.path(),
                 root.path(),
                 case["input"]["status"].as_str().unwrap(),
+                None,
             )
             .unwrap();
             assert_eq!(
@@ -427,7 +472,7 @@ mod tests {
             format!("{head}{record}.git/HEAD\0"),
         ] {
             assert!(
-                status_entries(root.path(), root.path(), &input).is_err(),
+                status_entries(root.path(), root.path(), &input, None).is_err(),
                 "{input:?}"
             );
         }

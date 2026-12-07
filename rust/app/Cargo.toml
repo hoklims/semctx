@@ -25,6 +25,7 @@ semctx-index-publication = { path = "../index-publication" }
 semctx-index-snapshot = { path = "../index-snapshot" }
 semctx-index-write = { path = "../index-write" }
 semctx-sql-index = { path = "../sql-index" }
+semctx-typescript-index = { path = "../typescript-index" }
 semctx-markdown-index = { path = "../markdown-index", optional = true }
 semctx-setup-selection = { path = "../setup-selection" }
 semctx-mcp-root = { path = "../mcp-root" }

@@ -1047,6 +1047,7 @@ dependencies = [
  "semctx-rust-markdown-observe",
  "semctx-setup-selection",
  "semctx-sql-index",
+ "semctx-typescript-index",
  "semctx-verification-state-native",
  "semctx-verify-diff",
  "serde",
@@ -1271,6 +1272,20 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "unicode-normalization",
+]
+
+[[package]]
+name = "semctx-typescript-index"
+version = "0.1.0"
+dependencies = [
+ "context-scoring",
+ "semctx-canonical",
+ "semctx-config-projection",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
  "unicode-normalization",
 ]
 

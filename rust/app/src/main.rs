@@ -56,6 +56,8 @@ mod impact_clean;
 mod index_python;
 mod index_read;
 mod index_record;
+#[cfg(all(feature = "native-only", any(unix, windows)))]
+mod index_repository;
 #[cfg(all(
     any(unix, windows),
     feature = "native-only",
@@ -479,6 +481,11 @@ fn main() {
     }
     if let Some(outcome) = index_record::run(&args) {
         process::exit(outcome.write());
+    }
+
+    #[cfg(all(feature = "native-only", any(unix, windows)))]
+    if let Some(code) = index_repository::run(&args) {
+        process::exit(code);
     }
 
     #[cfg(any(unix, windows))]

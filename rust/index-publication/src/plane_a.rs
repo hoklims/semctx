@@ -122,13 +122,30 @@ pub fn prepare_plane_a(
     captured_at: &str,
     head_commit: &str,
 ) -> Result<PlaneAMetadata, Failure> {
+    prepare_plane_a_with_head(
+        rows,
+        sidecar,
+        workspace,
+        references,
+        captured_at,
+        Some(head_commit),
+    )
+}
+
+pub fn prepare_plane_a_with_head(
+    rows: &Value,
+    sidecar: &Value,
+    workspace: &Value,
+    references: &Value,
+    captured_at: &str,
+    head_commit: Option<&str>,
+) -> Result<PlaneAMetadata, Failure> {
     let repository_id = workspace["repositoryId"]
         .as_str()
         .filter(|id| !id.is_empty())
         .ok_or("missing workspace repository identity")?;
     if !captured_at.ends_with('Z')
-        || !matches!(head_commit.len(), 40 | 64)
-        || !hexadecimal(head_commit)
+        || head_commit.is_some_and(|head| !matches!(head.len(), 40 | 64) || !hexadecimal(head))
         || !references.is_array()
         || sidecar["schemaVersion"] != 1
         || workspace["schemaVersion"] != 1
@@ -150,7 +167,10 @@ pub fn prepare_plane_a(
     let snapshot_hash = digest_canonical(&snapshot)?;
     let metadata = BTreeMap::from([
         ("indexed_at".to_owned(), captured_at.to_owned()),
-        ("indexed_commit".to_owned(), head_commit.to_owned()),
+        (
+            "indexed_commit".to_owned(),
+            head_commit.unwrap_or_default().to_owned(),
+        ),
         (
             "indexed_repository_graph_hash".to_owned(),
             graph_hash.clone(),

@@ -694,7 +694,14 @@ impl OrdinaryGeneration {
     fn validate_meta(&self, disk: &DiskCapture, indexed: &IndexedInputs) -> Result<(), Failure> {
         let values = [
             ("indexed_at", indexed.captured_at.clone()),
-            ("indexed_commit", indexed.inputs.head_commit.clone()),
+            (
+                "indexed_commit",
+                indexed
+                    .inputs
+                    .head_commit
+                    .clone()
+                    .ok_or("missing indexed HEAD")?,
+            ),
             ("indexed_repository_graph_hash", disk.graph_hash.clone()),
             (
                 "schema_version",

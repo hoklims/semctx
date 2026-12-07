@@ -58,7 +58,7 @@ pub(super) fn observe(
     let indexed: semctx_index_publication::IndexedInputs =
         serde_json::from_str(snapshot.control_index_snapshot.as_deref()?).ok()?;
     let version = index_read::tool_version()?;
-    if indexed.inputs.head_commit != old
+    if indexed.inputs.head_commit.as_deref() != Some(old)
         || !index_read::canonical_recorded_time(&indexed.captured_at)
         || indexed.inputs.tool_version != version
     {

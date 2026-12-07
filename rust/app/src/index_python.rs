@@ -854,7 +854,7 @@ fn require_previous_clean_index(
         || plane["sidecar"]["factSchemaDigest"] != sidecar["factSchemaDigest"]
         || control.schema_version != 2
         || control.attestation_set_hash.is_some()
-        || control.inputs.head_commit != old
+        || control.inputs.head_commit.as_deref() != Some(old)
         || control.inputs.repository_root != fresh["repositoryRoot"]
         || control.inputs.working_diff_hash.as_deref() != fresh["workingDiffHash"].as_str()
         || control.inputs.tool_version != fresh["toolVersion"]
