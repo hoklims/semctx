@@ -2,15 +2,18 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { Readable } from "node:stream";
+import { createGunzip } from "node:zlib";
 import { z } from "../packages/core/node_modules/zod";
 import { selectorName } from "./build-native-preview-selector";
 import { nativePreviewPlatforms } from "./native-preview-selector.mjs";
-import { gnu217ProductReceiptSchema, productReceiptSchema } from "./native-product-preview";
+import { darwinV8ProductReceiptSchema, gnu217ProductReceiptSchema, productReceiptSchema, windowsV8ProductReceiptSchema } from "./native-product-preview";
 import { MCP_CONFIG_NAME } from "./semctx-mcp-config.mjs";
 
 const args = process.argv.slice(2);
 const productSidecarRehearsal = args[0] === "--product-sidecar-rehearsal";
-const productRehearsal = productSidecarRehearsal || args[0] === "--product-rehearsal";
+const productHybridRehearsal = args[0] === "--product-hybrid-rehearsal";
+const productRehearsal = productHybridRehearsal || productSidecarRehearsal || args[0] === "--product-rehearsal";
 const sidecarHost = "linux-arm64";
 const rehearsal = args[0] === "--public-rehearsal";
 const receiptRoot = rehearsal || productRehearsal ? args[1] : undefined;
@@ -20,7 +23,7 @@ const [lockArg, expectedLockSha, outputArg, ...extra] = productRehearsal
 assert(checkoutArg && head && /^[a-f0-9]{40}$/u.test(head) && outputArg
   && (productRehearsal ? receiptRoot : lockArg && expectedLockSha && /^[a-f0-9]{64}$/u.test(expectedLockSha))
   && (!rehearsal || receiptRoot) && extra.length === 0,
-"usage: bun scripts/build-embedded-native-cli-preview.ts [--public-rehearsal <producer-receipt-parent>] <source-checkout> <payload-head> <selector-lock-dir> <expected-lock-sha256> <new-output-dir> | --product-rehearsal|--product-sidecar-rehearsal <product-receipt-parent> <source-checkout> <payload-head> <new-output-dir>");
+"usage: bun scripts/build-embedded-native-cli-preview.ts [--public-rehearsal <producer-receipt-parent>] <source-checkout> <payload-head> <selector-lock-dir> <expected-lock-sha256> <new-output-dir> | --product-rehearsal|--product-sidecar-rehearsal|--product-hybrid-rehearsal <product-receipt-parent> <source-checkout> <payload-head> <new-output-dir>");
 assert(process.platform !== "win32", "assemble the tarball on POSIX");
 assert.equal(Bun.version, "1.4.3");
 const npm = Bun.which("npm");
@@ -66,6 +69,7 @@ const readme = rehearsal || productRehearsal ? Buffer.from([
   "The binaries retain the bounded native preview command, repository and tool coverage.",
   "The archive is private and intended for offline installation tests.",
   ...(productSidecarRehearsal ? ["The Linux ARM64 leaf includes its measured private V8 worker and input files."] : []),
+  ...(productHybridRehearsal ? ["The Darwin ARM64 and Windows x64 leaves include their measured private V8 workers and input files."] : []),
   "",
 ].join("\n")) : undefined;
 if (rehearsal || productRehearsal) {
@@ -87,18 +91,84 @@ const entry = z.object({
   version: z.literal(version), resolved: z.string(), integrity: z.string().regex(/^sha512-[A-Za-z0-9+/]{86}==$/u),
 });
 
+const memberLimit = 64 * 1024 * 1024;
+const monoLimit = 320 * 1024 * 1024;
+
+async function hybridFiles(bytes: Buffer) {
+  const block = 512;
+  const header = Buffer.alloc(block);
+  const sizes = new Map<string, number>();
+  let headerBytes = 0;
+  let remaining = 0;
+  let decoded = 0;
+  let trailer = 0;
+  const decodedLimit = monoLimit + 128 * 1024;
+  const gunzip = Readable.from([bytes]).pipe(createGunzip());
+  try {
+    for await (const chunk of gunzip as AsyncIterable<Buffer>) {
+      decoded += chunk.length;
+      assert(decoded <= decodedLimit, "hybrid tar exceeds its decoded size limit");
+      let offset = 0;
+      while (offset < chunk.length) {
+        if (remaining > 0) {
+          const skip = Math.min(remaining, chunk.length - offset);
+          remaining -= skip;
+          offset += skip;
+          continue;
+        }
+        const take = Math.min(block - headerBytes, chunk.length - offset);
+        chunk.copy(header, headerBytes, offset, offset + take);
+        offset += take;
+        headerBytes += take;
+        if (headerBytes !== block) continue;
+        headerBytes = 0;
+        if (header.every(byte => byte === 0)) {
+          trailer++;
+          continue;
+        }
+        assert.equal(trailer, 0, "data after hybrid tar trailer");
+        assert.equal(header.subarray(257, 262).toString("ascii"), "ustar", "expected hybrid ustar header");
+        assert(header[156] === 0 || header[156] === 48, "hybrid tar member must be a regular file");
+        const field = (start: number, length: number) => header.subarray(start, start + length).toString("utf8").split("\0")[0];
+        const prefix = field(345, 155);
+        const name = (prefix ? prefix + "/" : "") + field(0, 100);
+        assert(/^package\/(?:[A-Za-z0-9._-]+\/)*[A-Za-z0-9._-]+$/u.test(name)
+          && !name.split("/").some(part => part === "." || part === ".."), "invalid hybrid tar member path");
+        assert(!sizes.has(name), "duplicate hybrid tar member: " + name);
+        const octal = field(124, 12)?.trim();
+        assert(octal && /^[0-7]{1,11}$/u.test(octal), "invalid hybrid tar member size");
+        const size = Number.parseInt(octal, 8);
+        assert(size <= memberLimit, "hybrid tar member exceeds the size limit: " + name);
+        assert(sizes.size < 128, "hybrid tar exceeds the member count limit");
+        sizes.set(name, size);
+        remaining = Math.ceil(size / block) * block;
+      }
+    }
+  } finally {
+    gunzip.destroy();
+  }
+  assert(headerBytes === 0 && remaining === 0 && trailer >= 2, "truncated hybrid tar");
+  assert([...sizes.values()].reduce((sum, size) => sum + size, 0) <= monoLimit,
+    "hybrid member bytes exceed the decoded limit");
+  const files = await new Bun.Archive(bytes).files();
+  assert.deepEqual([...files.keys()].sort(), [...sizes.keys()].sort(), "hybrid tar inventory differs");
+  for (const [name, size] of sizes) assert.equal(files.get(name)?.size, size, "hybrid tar decoded length differs: " + name);
+  return files;
+}
+
 async function archiveMembers(directory: string, name: string, locked: z.infer<typeof entry>) {
   const filename = `${name}-${version}.tgz`;
   assert.equal(locked.resolved, "file:" + filename);
   const archive = join(directory, filename);
-  if (productSidecarRehearsal) assert(lstatSync(archive).size <= 64 * 1024 * 1024, "platform tarball exceeds the existing rehearsal limit");
+  if (productSidecarRehearsal || productHybridRehearsal) assert(lstatSync(archive).size <= 64 * 1024 * 1024, "platform tarball exceeds the existing rehearsal limit");
   const bytes = ordinaryFile(archive);
   assert.equal(integrity(bytes), locked.integrity, name + " archive integrity");
-  return new Bun.Archive(bytes).files();
+  return productHybridRehearsal ? hybridFiles(bytes) : new Bun.Archive(bytes).files();
 }
-async function member(files: Awaited<ReturnType<typeof archiveMembers>>, name: string) {
+async function member(files: Awaited<ReturnType<typeof archiveMembers>>, name: string, expectedSize?: number) {
   const found = files.get("package/" + name);
   assert(found, "missing package member " + name);
+  if (expectedSize !== undefined) assert.equal(found.size, expectedSize, "worker sidecar size mismatch: " + name);
   return Buffer.from(await found.arrayBuffer());
 }
 
@@ -121,15 +191,27 @@ function productArchive(directory: string, name: string, os: string, cpu: string
   assert(lstatSync(directory).isDirectory(), "expected an ordinary product input directory");
   const raw: unknown = JSON.parse(ordinaryFile(join(directory, "product.json")).toString());
   const { npmLockSha256, npmIntegrity, ...buildReceipt } = installedFields.passthrough().parse(raw);
-  const gnu217 = "producerLibc" in buildReceipt;
-  const receipt = gnu217 ? gnu217ProductReceiptSchema.parse(buildReceipt) : productReceiptSchema.parse(buildReceipt);
+  const host = `${os}-${cpu}`;
+  const schema = productHybridRehearsal && host === "darwin-arm64" ? darwinV8ProductReceiptSchema
+    : productHybridRehearsal && host === "win32-x64" ? windowsV8ProductReceiptSchema
+      : "producerLibc" in buildReceipt ? gnu217ProductReceiptSchema : productReceiptSchema;
+  const receipt = schema.parse(buildReceipt);
+  const receiptField = schema === darwinV8ProductReceiptSchema ? "semctxDarwinV8ProductPreview"
+    : schema === windowsV8ProductReceiptSchema ? "semctxWindowsV8ProductPreview"
+      : schema === gnu217ProductReceiptSchema ? "semctxGnu217ProductPreview" : "semctxProductPreview";
   if ("producerLibc" in receipt && receipt.producerLibc !== undefined) {
     assert.equal(`${os}-${cpu}`, "linux-arm64");
     assert.equal(receipt.tree, run([git!, "rev-parse", `${head}^{tree}`], checkout).toString().trim());
     assert.equal(receipt.bunLockSha256, sha256(run([git!, "show", `${head}:bun.lock`], checkout)));
   }
-  assert.equal(receipt.v8 !== undefined, productSidecarRehearsal && `${os}-${cpu}` === sidecarHost,
-    "unexpected worker sidecar profile for " + os + "-" + cpu);
+  if (receipt.v8 && "sourceHead" in receipt.v8) {
+    assert.equal(receipt.v8.sourceTree, run([git!, "rev-parse", `${head}^{tree}`], checkout).toString().trim());
+  }
+  if (!(productHybridRehearsal && host === sidecarHost)) {
+    assert.equal(receipt.v8 !== undefined,
+      productSidecarRehearsal && host === sidecarHost || productHybridRehearsal && (host === "darwin-arm64" || host === "win32-x64"),
+      "unexpected worker sidecar profile for " + host);
+  }
   const arch = cpu === "arm64" ? "aarch64" : "x86_64";
   const family = os === "darwin" ? "apple-darwin" : os === "win32" ? "pc-windows-msvc" : "unknown-linux-gnu";
   assert.equal(receipt.target, arch + "-" + family);
@@ -140,7 +222,7 @@ function productArchive(directory: string, name: string, os: string, cpu: string
   assert.deepEqual(Object.keys(packages).sort(), ["", coordinate]);
   const locked = entry.parse(packages[coordinate]);
   assert.equal(locked.integrity, npmIntegrity);
-  return { locked, receipt, npmReceipt: { npmLockSha256, npmIntegrity }, gnu217 };
+  return { locked, receipt, npmReceipt: { npmLockSha256, npmIntegrity }, receiptField, schema };
 }
 
 const expectedIndex = '#!/usr/bin/env node\nimport { launchEmbeddedCli } from "./launch.mjs";\nlaunchEmbeddedCli();\n';
@@ -157,13 +239,21 @@ try {
     ...(rehearsal || productRehearsal ? { ...publicMetadata.parse(productSource), gitHead: head } : {}),
     engines: { node: nodeEngine }, bin: { ...product.bin, "semctx-mcp": "./" + mcpBin }, files: ["dist", "LICENSE", "NOTICE", ...(readme ? ["README.md"] : [])],
   };
-  writeFileSync(join(staged, "package.json"), JSON.stringify(manifest) + "\n");
-  writeFileSync(join(staged, "LICENSE"), license);
-  writeFileSync(join(staged, "NOTICE"), notice);
-  if (readme) writeFileSync(join(staged, "README.md"), readme);
-  writeFileSync(join(staged, bin), expectedIndex, { mode: 0o755 });
-  writeFileSync(join(staged, mcpBin), mcpEntry, { mode: 0o755 });
-  writeFileSync(join(staged, "dist", "launch.mjs"), launcher);
+  let payloadBytes = 0;
+  function writePayload(path: string, data: string | Buffer, options?: { mode: number }): void {
+    if (productHybridRehearsal) {
+      payloadBytes += typeof data === "string" ? Buffer.byteLength(data) : data.length;
+      assert(payloadBytes <= monoLimit, "staged hybrid payload exceeds the aggregate size limit");
+    }
+    writeFileSync(path, data, options);
+  }
+  writePayload(join(staged, "package.json"), JSON.stringify(manifest) + "\n");
+  writePayload(join(staged, "LICENSE"), license);
+  writePayload(join(staged, "NOTICE"), notice);
+  if (readme) writePayload(join(staged, "README.md"), readme);
+  writePayload(join(staged, bin), expectedIndex, { mode: 0o755 });
+  writePayload(join(staged, mcpBin), mcpEntry, { mode: 0o755 });
+  writePayload(join(staged, "dist", "launch.mjs"), launcher);
   const payloads = [];
   const productInputs = [];
   const sidecarMembers = new Map<string, { size: number; sha256: string }>();
@@ -198,19 +288,17 @@ try {
       ...(productInput ? {
         description: z.literal("Local Semctx native preview"),
         bin: z.object({ semctx: z.literal(executable), "semctx-mcp": z.literal(alias) }).strict(),
-        semctxProductPreview: productInput.gnu217 ? z.undefined() : productReceiptSchema,
-        semctxGnu217ProductPreview: productInput.gnu217 ? gnu217ProductReceiptSchema : z.undefined(),
+        [productInput.receiptField]: productInput.schema,
       } : {}),
     }).strict().parse(JSON.parse((await member(files, "package.json")).toString()));
     assert.deepEqual([...platform.files].sort(), [...manifestFiles].sort());
     assert.deepEqual(await member(files, "LICENSE"), license);
     const suppliedNotice = await member(files, "NOTICE");
     if (productInput) {
-      const receiptField = productInput.gnu217 ? "semctxGnu217ProductPreview" : "semctxProductPreview";
-      assert.deepEqual(Reflect.get(platform, receiptField), productInput.receipt);
+      assert.deepEqual(Reflect.get(platform, productInput.receiptField), productInput.receipt);
       const noticePath = "dist/native/" + host + "/NOTICE";
       mkdirSync(dirname(join(staged, noticePath)), { recursive: true });
-      writeFileSync(join(staged, noticePath), suppliedNotice);
+      writePayload(join(staged, noticePath), suppliedNotice);
       productInputs.push({ host, ...productInput.receipt, ...productInput.npmReceipt, noticePath, noticeSha256: sha256(suppliedNotice) });
     } else {
       assert.deepEqual(suppliedNotice, notice);
@@ -221,14 +309,13 @@ try {
     assert.deepEqual(await member(files, alias), bytes);
     const pathname = `dist/native/${host}/${executable}`;
     mkdirSync(dirname(join(staged, pathname)), { recursive: true });
-    writeFileSync(join(staged, pathname), bytes, { mode: 0o755 });
+    writePayload(join(staged, pathname), bytes, { mode: 0o755 });
     for (const [name, measured] of runtime) {
-      const data = await member(files, name);
-      assert.equal(data.length, measured.size, "worker sidecar size mismatch: " + name);
+      const data = await member(files, name, measured.size);
       assert.equal(sha256(data), measured.sha256, "worker sidecar digest mismatch: " + name);
       const path = `dist/native/${host}/${name}`;
       mkdirSync(dirname(join(staged, path)), { recursive: true });
-      writeFileSync(join(staged, path), data, { mode: name === "libexec/v8-overlay" ? 0o755 : 0o644 });
+      writePayload(join(staged, path), data, { mode: name === "libexec/v8-overlay" || name === "libexec/semctx-v8-diagnostic.exe" ? 0o755 : 0o644 });
       sidecarMembers.set(path, measured);
     }
     payloads.push({ host, path: pathname, sha256: sha256(bytes), platformArchiveIntegrity: locked.integrity });
@@ -239,10 +326,10 @@ try {
     npm, "pack", "--offline", "--ignore-scripts", "--json", "--pack-destination", archives, staged,
   ], scratch).toString()));
   const packedPath = join(archives, filename);
-  if (productSidecarRehearsal) assert(lstatSync(packedPath).size <= 320 * 1024 * 1024, "mono-tar exceeds the existing rehearsal limit");
+  if (productSidecarRehearsal || productHybridRehearsal) assert(lstatSync(packedPath).size <= 320 * 1024 * 1024, "mono-tar exceeds the existing rehearsal limit");
   const tarball = ordinaryFile(packedPath);
   assert.equal(integrity(tarball), packed.integrity);
-  const contents = await new Bun.Archive(tarball).files();
+  const contents = await (productHybridRehearsal ? hybridFiles(tarball) : new Bun.Archive(tarball).files());
   assert.deepEqual([...contents.keys()].sort(), [
     "package.json", "LICENSE", "NOTICE", ...(readme ? ["README.md"] : []), bin, mcpBin, "dist/launch.mjs", ...payloads.map(payload => payload.path),
     ...productInputs.map(input => input.noticePath), ...sidecarMembers.keys(),
@@ -261,8 +348,9 @@ try {
   assert.deepEqual(await member(contents, "dist/launch.mjs"), launcher);
   assert.equal((await member(contents, bin)).toString(), expectedIndex);
   assert.equal((await member(contents, mcpBin)).toString(), mcpEntry);
-  const receiptFilename = productSidecarRehearsal ? "sidecar-receipt.json" : productRehearsal ? "product-receipt.json" : "receipt.json";
-  const inputs = productSidecarRehearsal ? { sidecarProductInputs: productInputs }
+  const receiptFilename = productHybridRehearsal ? "hybrid-product-receipt.json" : productSidecarRehearsal ? "sidecar-receipt.json" : productRehearsal ? "product-receipt.json" : "receipt.json";
+  const inputs = productHybridRehearsal ? { hybridProductInputs: productInputs }
+    : productSidecarRehearsal ? { sidecarProductInputs: productInputs }
     : productRehearsal ? { productInputs } : { selectorLockSha256: expectedLockSha };
   writeFileSync(join(archives, receiptFilename), JSON.stringify({
     payloadHead: head, ...inputs,
