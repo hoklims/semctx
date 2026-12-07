@@ -13,14 +13,42 @@ use crate::anchored_local_read::windows::HeldRegular;
 use crate::index_record::Outcome;
 use serde_json::Value;
 
+#[cfg(feature = "typescript-v8-windows-flat-test-record-preview")]
+use super::flat_windows;
+
+#[derive(Clone, Copy)]
+enum Scope {
+    Ordinary,
+    #[cfg(feature = "typescript-v8-windows-flat-test-record-preview")]
+    FlatTest,
+}
+
 pub(super) fn run(args: &ParsedArgs<'_>) -> Option<i32> {
+    run_scope(args, Scope::Ordinary)
+}
+
+#[cfg(feature = "typescript-v8-windows-flat-test-record-preview")]
+pub(super) fn run_flat(args: &ParsedArgs<'_>) -> i32 {
+    run_scope(args, Scope::FlatTest)
+        .unwrap_or_else(|| refuse("requires an ordinary Windows TypeScript flat first record"))
+}
+
+fn run_scope(args: &ParsedArgs<'_>, scope: Scope) -> Option<i32> {
     let v8 = cfg!(feature = "typescript-v8-windows-direct-record-preview")
         && args.flag_bool("legacy-typescript-v8-record-preview");
+    #[cfg(feature = "typescript-v8-windows-flat-test-record-preview")]
+    if matches!(scope, Scope::FlatTest) && !args.flag_bool("json") {
+        return None;
+    }
     if !args.flag_bool("record")
         || !args.duplicate_flags().is_empty()
         || !args.flags().iter().all(|(name, value)| match *name {
             "record" | "json" => *value == FlagValue::Present,
-            "legacy-typescript-v8-record-preview" => v8 && *value == FlagValue::Present,
+            "legacy-typescript-v8-record-preview" => {
+                matches!(scope, Scope::Ordinary) && v8 && *value == FlagValue::Present
+            }
+            #[cfg(feature = "typescript-v8-windows-flat-test-record-preview")]
+            flat_windows::FLAG => matches!(scope, Scope::FlatTest) && *value == FlagValue::Present,
             "root" => value
                 .as_str()
                 .is_some_and(|root| !root.is_empty() && !root.starts_with('-')),
@@ -34,7 +62,11 @@ pub(super) fn run(args: &ParsedArgs<'_>) -> Option<i32> {
     let configuration = WindowsStatusRoot::open(raw).ok()?;
     let anchor = FirstIndexWorkspace::from_root(raw).ok()?;
     let root = configuration.path();
-    let inputs = Inputs::open(root, v8).ok()?;
+    let inputs = match scope {
+        Scope::Ordinary => Inputs::Ordinary(OrdinaryInputs::open(root, v8).ok()?),
+        #[cfg(feature = "typescript-v8-windows-flat-test-record-preview")]
+        Scope::FlatTest => Inputs::Flat(Box::default()),
+    };
 
     Some(match publish(&anchor, root, true, Some(&inputs)) {
         Ok(PublicationOutcome::Recorded(payload)) => Outcome::Recorded {
@@ -58,14 +90,85 @@ fn verification_destination(requested: Option<&Path>, root: &Path) -> PathBuf {
     path.join(".semctx").join("verification-state.json")
 }
 
-pub(super) struct Inputs {
+pub(super) enum Inputs {
+    Ordinary(OrdinaryInputs),
+    #[cfg(feature = "typescript-v8-windows-flat-test-record-preview")]
+    Flat(Box<flat_windows::Inputs>),
+}
+
+impl Inputs {
+    pub(super) fn observe(
+        &self,
+        root: &Path,
+        at: &str,
+    ) -> Result<(Value, [u8; 32]), Box<dyn std::error::Error>> {
+        match self {
+            Self::Ordinary(inputs) => inputs.observe(root, at),
+            #[cfg(feature = "typescript-v8-windows-flat-test-record-preview")]
+            Self::Flat(inputs) => inputs.observe(root, at),
+        }
+    }
+
+    pub(super) fn matches_observation(
+        &self,
+        root: &Path,
+        at: &str,
+        observed: &(Value, [u8; 32]),
+    ) -> Result<bool, Box<dyn std::error::Error>> {
+        match self {
+            Self::Ordinary(inputs) => inputs.matches_observation(root, at, observed),
+            #[cfg(feature = "typescript-v8-windows-flat-test-record-preview")]
+            Self::Flat(inputs) => inputs.matches(observed.1),
+        }
+    }
+
+    pub(super) fn revalidate(&self, root: &Path) -> Result<(), Box<dyn std::error::Error>> {
+        match self {
+            Self::Ordinary(inputs) => Ok(inputs.revalidate(root)?),
+            #[cfg(feature = "typescript-v8-windows-flat-test-record-preview")]
+            Self::Flat(inputs) => inputs.revalidate(),
+        }
+    }
+
+    #[cfg(feature = "typescript-v8-windows-flat-test-record-preview")]
+    pub(super) fn require_flat_head(
+        &self,
+        expected: &str,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        match self {
+            Self::Ordinary(_) => Ok(()),
+            Self::Flat(inputs) => inputs.require_head(expected),
+        }
+    }
+
+    #[cfg(feature = "typescript-v8-windows-flat-test-record-preview")]
+    pub(super) fn flat_configuration(&self) -> Result<Option<&Value>, Box<dyn std::error::Error>> {
+        match self {
+            Self::Ordinary(_) => Ok(None),
+            Self::Flat(inputs) => inputs.configuration().map(Some),
+        }
+    }
+
+    #[cfg(feature = "typescript-v8-windows-flat-test-record-preview")]
+    pub(super) fn matches_flat_digest(
+        &self,
+        expected: [u8; 32],
+    ) -> Result<Option<bool>, Box<dyn std::error::Error>> {
+        match self {
+            Self::Ordinary(_) => Ok(None),
+            Self::Flat(inputs) => inputs.matches(expected).map(Some),
+        }
+    }
+}
+
+pub(super) struct OrdinaryInputs {
     config: HeldRegular,
     source: HeldRegular,
     name: String,
     v8: bool,
 }
 
-impl Inputs {
+impl OrdinaryInputs {
     fn open(root: &Path, v8: bool) -> io::Result<Self> {
         let config = HeldRegular::open(root, &[".semctx"], "config.json").map_err(refusal)?;
         verified_config(root).map_err(|error| io::Error::other(error.to_string()))?;
@@ -169,7 +272,7 @@ fn refusal(error: crate::anchored_local_read::windows::Refusal) -> io::Error {
 }
 
 #[cfg(feature = "typescript-v8-windows-direct-record-preview")]
-fn package_digest(source: Option<&str>) -> Result<[u8; 32], Box<dyn std::error::Error>> {
+pub(super) fn package_digest(source: Option<&str>) -> Result<[u8; 32], Box<dyn std::error::Error>> {
     let source = source
         .filter(|value| value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit()))
         .ok_or("invalid Windows V8 package digest")?;

@@ -5,6 +5,13 @@ param(
     [string]$ProductSourceHead
 )
 $ErrorActionPreference = 'Stop'
+if ($env:SEMCTX_WINDOWS_PHYSICAL_FLAT_TEST_RECORD_WITNESS -eq '1') {
+    if ($ProductSourceHead) { throw 'Physical TypeScript first record requires the diagnostic package lane' }
+    if ($env:SEMCTX_WINDOWS_PHYSICAL_FLAT_WITNESS -ne '1' -or
+        $env:SEMCTX_WINDOWS_PHYSICAL_FLAT_TEST_COVERAGE_WITNESS -ne '1') {
+        throw 'Physical TypeScript first record requires the same-attempt test-coverage proof'
+    }
+}
 if ($env:RUNNER_OS -ne 'Windows' -or $env:RUNNER_ARCH -ne 'X64') { throw 'Expected native Windows x64 hosted runner' }
 if (Test-Path -LiteralPath $Attempt) { throw 'Expected a new diagnostic attempt directory' }
 $null = New-Item -ItemType Directory -Path $Attempt
@@ -127,3 +134,9 @@ if ($ProductSourceHead) {
 $RecordWork = Join-Path $Attempt 'first-record'
 & $Python (Join-Path $Probe 'hosted-record-witness.py') $Checkout $FrozenInputs $Assets $Candidate $Evidence $Git $Bun $RecordWork $LauncherTarget
 if ($LASTEXITCODE -ne 0) { throw 'Windows retained V8 first record parity failed' }
+if ($env:SEMCTX_WINDOWS_PHYSICAL_FLAT_TEST_RECORD_WITNESS -eq '1') {
+    $Inventory = Join-Path $Probe 'inventory.json'
+    $PhysicalRecordWork = Join-Path $Attempt 'physical-flat-first-record'
+    & $Python (Join-Path $Probe 'hosted-record-witness.py') $Checkout $CoverageFrozen $Assets $Candidate $Evidence $Git $Bun $PhysicalRecordWork $LauncherTarget --physical-flat-test-record $Fixture $Inventory
+    if ($LASTEXITCODE -ne 0) { throw 'Windows retained V8 physical flat first record parity failed' }
+}

@@ -36,6 +36,13 @@ mod dirty;
 ))]
 mod ordinary_windows;
 
+#[cfg(all(
+    windows,
+    target_arch = "x86_64",
+    feature = "typescript-v8-windows-flat-test-record-preview"
+))]
+mod flat_windows;
+
 #[cfg(all(unix, feature = "typescript-python-ordinary-first-record-preview"))]
 mod mixed_python;
 
@@ -70,6 +77,11 @@ pub(crate) mod exact_v8;
         feature = "typescript-v8-darwin-flat-test-record-preview",
         target_os = "macos",
         target_arch = "aarch64"
+    ),
+    all(
+        windows,
+        target_arch = "x86_64",
+        feature = "typescript-v8-windows-flat-test-record-preview"
     )
 ))]
 mod flat_test_documents;
@@ -307,6 +319,18 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
 
     if parsed.positionals() != ["index"] {
         return None;
+    }
+    #[cfg(all(
+        windows,
+        target_arch = "x86_64",
+        feature = "typescript-v8-windows-flat-test-record-preview"
+    ))]
+    if parsed
+        .flags()
+        .iter()
+        .any(|(name, _)| *name == flat_windows::FLAG)
+    {
+        return Some(ordinary_windows::run_flat(&parsed));
     }
     let explicit = parsed.flag_bool("legacy-typescript-index-preview");
     #[cfg(all(
@@ -817,6 +841,14 @@ fn publish(
             );
         }
     }
+    #[cfg(all(
+        windows,
+        target_arch = "x86_64",
+        feature = "typescript-v8-windows-flat-test-record-preview"
+    ))]
+    if let Some(inputs) = retained {
+        inputs.require_flat_head(head)?;
+    }
     let publication = PublicationObservation::from(&observed.0);
     #[cfg(all(
         windows,
@@ -1114,7 +1146,20 @@ fn record(
     #[cfg(unix)]
     checked_sources()?;
     #[cfg(windows)]
-    if source_digest(root, at)? != source {
+    let windows_sources_match = || -> Result<bool, Box<dyn Error>> {
+        #[cfg(all(
+            target_arch = "x86_64",
+            feature = "typescript-v8-windows-flat-test-record-preview"
+        ))]
+        if let Some(inputs) = retained
+            && let Some(matches) = inputs.matches_flat_digest(source)?
+        {
+            return Ok(matches);
+        }
+        Ok(source_digest(root, at)? == source)
+    };
+    #[cfg(windows)]
+    if !windows_sources_match()? {
         return Err("the rebuilt index inputs changed during recovery verification".into());
     }
     let metadata = record_metadata(snapshot);
@@ -1175,6 +1220,16 @@ fn record(
         if let Some(overlay) = overlay_inputs {
             return Ok(overlay.config.clone());
         }
+        #[cfg(all(
+            windows,
+            target_arch = "x86_64",
+            feature = "typescript-v8-windows-flat-test-record-preview"
+        ))]
+        if let Some(inputs) = retained
+            && let Some(config) = inputs.flat_configuration()?
+        {
+            return Ok(config.clone());
+        }
         verified_config(root)
     };
     let config = config()?;
@@ -1215,7 +1270,7 @@ fn record(
                     .transpose()?,
             };
             #[cfg(windows)]
-            if source_digest(root, at)? != source {
+            if !windows_sources_match()? {
                 return Err("the rebuilt index inputs changed during recovery verification".into());
             }
             if let Some(staging) = staging {
