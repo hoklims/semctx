@@ -46,7 +46,7 @@ impl<'a> Repeat<'a> {
     fn capture(anchor: &'a FirstIndexWorkspace) -> Result<Self, Failure> {
         let root = anchor.root_path();
         require_sql_journals_absent(root)?;
-        let captured = Captured::open(anchor)?;
+        let captured = Captured::open_profile(anchor, super::Companion::read_config(anchor)?)?;
         let config = captured.project_config(root)?;
         let git = capture_clean_git_state(root)?;
         captured.bind_sources(anchor, &git)?;

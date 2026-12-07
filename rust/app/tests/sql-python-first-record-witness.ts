@@ -224,6 +224,8 @@ try {
     for (const companion of ["md", "mdx"] as const) {
       assert.equal(observed(true, false, companion), observed(false, false, companion));
       assert.equal(observed(true, false, companion, projectManifest), observed(false, false, companion, projectManifest));
+      assert.equal(observed(true, true, companion), observed(false, true, companion));
+      assert.equal(observed(true, true, companion, projectManifest), observed(false, true, companion, projectManifest));
     }
   }
   if (mode === "--ordinary-disabled") {
