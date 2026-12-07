@@ -19,6 +19,7 @@ const installedWitnesses = [
     ["lower", "lift", "bounded", "stale", "same-level-lower", "wrong-direction"], ["trace"]],
   ...["graph", "resume"].map(surface =>
     ["control-traversal", "TRAVERSAL", "TRAVERSAL", process.platform === "win32" ? [] : ["fresh", "stale", "catalogue"], [surface]] as const),
+  ["control-traversal", "TRAVERSAL", "TRAVERSAL", process.platform === "win32" ? [] : ["fresh", "unknown", "stale"], ["explain"]],
   ["control-architecture", "ARCHITECTURE", "ARCHITECTURE", ["authored-change"], []],
   ["control-impact", "IMPACT", "IMPACT", ["mixed"], []],
   ["control-explorer-native", "EXPLORER", "EXPLORER", ["edge-limit"], []],

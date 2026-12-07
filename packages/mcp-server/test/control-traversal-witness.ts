@@ -12,6 +12,7 @@ const [era, scenario, surface] = process.argv.slice(2);
 const traceCli = surface === "trace-cli";
 const trace = surface === "trace";
 const graph = surface === "graph";
+const explain = surface === "explain";
 const resume = surface === "resume";
 const coverage = surface === "coverage" || surface === "coverage-cli";
 const cliMode = traceCli || surface === "cli" || surface === "coverage-cli";
@@ -26,6 +27,7 @@ const cli = join(import.meta.dir, "../../../apps/cli/src/index.ts");
 const database = join(directory, ".semctx/semctx.db");
 const tool = trace ? "semctx_control_trace"
   : resume ? "semctx_resume"
+  : explain ? "semctx_control_explain_why"
   : graph ? "semctx_control_graph"
   : coverage ? "semctx_control_refinement_coverage"
   : "semctx_control_traversal";
@@ -258,7 +260,8 @@ try {
       if (scenario === "catalogue") {
         console.log(JSON.stringify((await client.listTools()).tools.filter(({ name }) => name === tool)));
       } else {
-        const coordinates = graph || resume ? { repositoryRoot: directory }
+        const coordinates = explain ? { repositoryRoot: directory, sourceId: scenario === "unknown" ? "semantic:goal.missing" : sourceId, maxDepth: 0, maxResults: 1 }
+          : graph || resume ? { repositoryRoot: directory }
           : { repositoryRoot: directory, sourceId, direction, targetLevel, maxDepth, maxResults: 1 };
         let sealArguments = {};
         if (coverage && scenario === "seal-match") {
@@ -273,6 +276,24 @@ try {
           ...(coverage && scenario?.includes("seal-mismatch") ? { sourceSeal: `sha256:${"0".repeat(64)}` } : {}),
           ...(coverage && scenario === "invalid-seal" ? { indexSeal: "invalid" } : {}),
         } });
+        if (explain) {
+          assert.equal(response.isError, undefined);
+          const report = response.structuredContent as {
+            terminalStatus: string; reasonCodes: string[]; payload: { paths?: unknown[] } | null;
+          };
+          if (scenario === "stale") {
+            assert.equal(report.terminalStatus, "refused");
+            assert.deepEqual(report.reasonCodes, ["INDEX_STALE"]);
+            assert.equal(report.payload, null);
+          } else if (scenario === "unknown") {
+            assert.equal(report.terminalStatus, "empty");
+            assert.deepEqual(report.reasonCodes, ["COORDINATE_UNKNOWN"]);
+          } else {
+            assert.equal(report.terminalStatus, "success");
+            assert.deepEqual(report.reasonCodes, []);
+            assert.deepEqual(report.payload?.paths, [{ nodes: [sourceId], edges: [] }]);
+          }
+        }
         if (binary !== undefined && ["proof-drift", "untracked-proof"].includes(scenario ?? "")) {
           assert.equal(response.isError, true);
           assert.equal(response.structuredContent, undefined);

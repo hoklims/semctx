@@ -35,7 +35,7 @@ pub(crate) fn report(root: &Path) -> Option<Value> {
     }))
 }
 
-fn authored(root: &Path) -> Option<(Value, Value)> {
+pub(super) fn authored(root: &Path) -> Option<(Value, Value)> {
     if let Some(observed) = crate::semantic_slice::trace::sealed_goal(root, |_| true) {
         return Some((
             json!({"verdict":"FRESH","reasons":[],"seal":query_seal(&observed.seal)?}),

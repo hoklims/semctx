@@ -36,8 +36,12 @@ pub(crate) fn report(root: &Path, arguments: &Value) -> Option<Value> {
     if !valid_arguments(arguments) {
         return None;
     }
-    let status = crate::mcp_read_only::unavailable_control_status(root)
-        .or_else(|| crate::index_read::mcp_status(root))?;
+    let Some(status) = crate::mcp_read_only::unavailable_control_status(root)
+        .or_else(|| crate::index_read::mcp_status(root))
+    else {
+        let (freshness, graph) = super::control_graph::authored(root)?;
+        return authored_report(freshness, &graph, arguments);
+    };
     let seal = query_seal(&status["freshnessSeal"])?;
     let freshness = json!({
         "verdict":status["verdict"],
@@ -82,6 +86,51 @@ pub(crate) fn report(root: &Path, arguments: &Value) -> Option<Value> {
     Some(json!({
         "schemaVersion":1, "kind":"explanation", "freshness":freshness,
         "terminalStatus":terminal, "reasonCodes":[reason], "payload":payload,
+    }))
+}
+
+fn authored_report(freshness: Value, graph: &Value, arguments: &Value) -> Option<Value> {
+    if graph.is_null() && freshness["verdict"] == "STALE" {
+        return Some(json!({
+            "schemaVersion":1, "kind":"explanation", "freshness":freshness,
+            "terminalStatus":"refused", "reasonCodes":["INDEX_STALE"], "payload":null
+        }));
+    }
+    if freshness["verdict"] != "FRESH" {
+        return None;
+    }
+    let source = arguments["sourceId"].as_str()?;
+    let node = graph["nodes"]
+        .as_array()?
+        .iter()
+        .find(|node| node["id"] == source);
+    let known = match node {
+        Some(node)
+            if node["plane"] == "semantic"
+                && matches!(node["category"].as_str(), Some("goal" | "strategy")) =>
+        {
+            true
+        }
+        Some(_) => return None,
+        None => false,
+    };
+    let mut payload = json!({
+        "schemaVersion":1, "sourceId":source,
+        "maxDepth":integer(&arguments["maxDepth"]).unwrap_or(8),
+        "maxResults":integer(&arguments["maxResults"]).unwrap_or(100),
+        "maxExpansions":10_000, "maxQueue":1_000,
+        "known":known, "rationaleIds":[], "paths":[],
+    });
+    if known {
+        payload["rationaleIds"] = json!([source]);
+        payload["paths"] = json!([{"nodes":[source], "edges":[]}]);
+    } else {
+        payload["unknownReason"] = json!("coordinate_missing");
+    }
+    Some(json!({
+        "schemaVersion":1, "kind":"explanation", "freshness":freshness,
+        "terminalStatus":if known { "success" } else { "empty" },
+        "reasonCodes":if known { vec![] } else { vec!["COORDINATE_UNKNOWN"] }, "payload":payload
     }))
 }
 
