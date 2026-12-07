@@ -34,6 +34,44 @@ pub(crate) fn report(root: &Path, raw_id: &str) -> Option<Value> {
     report_in_scope(root, raw_id, BaselineScope::Missing)
 }
 
+pub(crate) fn report_with_provided_blank(root: &Path, raw_id: &str) -> Option<Value> {
+    let report = report(root, raw_id)?;
+    if report["readinessError"].is_string() {
+        return Some(report);
+    }
+    block_provided_blank(report)
+}
+
+fn block_provided_blank(mut report: Value) -> Option<Value> {
+    let underlying = &mut report["underlying"];
+    if underlying["verdict"] != "PASS"
+        || !underlying["changedFiles"].as_array()?.is_empty()
+        || !underlying["findings"].as_array()?.is_empty()
+    {
+        return None;
+    }
+    underlying["head"] = json!("(provided)");
+    underlying["verdict"] = json!("BLOCK");
+    underlying["unknowns"].as_array_mut()?.push(json!(
+        "No impact conclusion holds while the index binding is broken (SOURCE_IDENTITY_ABSENT). Re-run `semctx index`, then verify again."
+    ));
+    underlying["findings"] = json!([{
+        "rule":"index_binding_stale", "tier":"strict", "severity":"block",
+        "message":"impact was computed against an index bound to a different source state: SOURCE_IDENTITY_ABSENT",
+        "nodeIds":[], "locations":[]
+    }]);
+    underlying["summary"]["blockCount"] = json!(1);
+    report["verdict"] = json!("BLOCKED");
+    report["findings"].as_array_mut()?.insert(
+        0,
+        json!({
+            "kind":"underlying_block", "severity":"block",
+            "message":"verify diff returned BLOCK (1 blocking finding(s))", "refs":[]
+        }),
+    );
+    Some(report)
+}
+
 #[cfg(any(
     all(unix, feature = "native-only"),
     all(

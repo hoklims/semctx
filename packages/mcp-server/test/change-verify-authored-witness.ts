@@ -7,8 +7,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const [era, scenario] = process.argv.slice(2);
-const binary = process.env.SEMCTX_AUTHORED_VERIFY_NATIVE;
-const directory = realpathSync.native(mkdtempSync(join(tmpdir(), "semctx-change-verify-")));
+const binary = process.env.SEMCTX_CONTROL_AUTHORED_VERIFY_NATIVE ?? process.env.SEMCTX_AUTHORED_VERIFY_NATIVE;
+const fixture = process.env.SEMCTX_CONTROL_AUTHORED_VERIFY_FIXTURE;
+if (fixture !== undefined) mkdirSync(fixture);
+const directory = realpathSync.native(fixture ?? mkdtempSync(join(tmpdir(), "semctx-change-verify-")));
 const repositoryRoot = join(directory, "repository");
 const tool = "semctx_change_verify";
 const cli = join(import.meta.dir, "../../../apps/cli/src/index.ts");
@@ -48,7 +50,7 @@ try {
     run(process.execPath, cli, "setup", "--json");
     writeFileSync(join(repositoryRoot, ".semctx/semantic/evidence.sem"), [
       "evidence evidence.fixture.account", "  statement: Fixture verifies account integrity",
-      `  status: ${scenario === "partial" ? "proposed" : "tested"}`, "",
+      `  status: ${scenario === "partial" || scenario === "provided-blank-partial" ? "proposed" : "tested"}`, "",
     ].join("\n"));
     run(process.execPath, cli, "change", "open", "fixture", "--statement", "Account schema", "--json",
       "--requires", "evidence.fixture.account",
@@ -57,7 +59,10 @@ try {
     if (scenario === "untracked-authorship") {
       writeFileSync(join(repositoryRoot, ".git/info/exclude"), authoredPaths.join("\n") + "\n");
     }
-    run(git, "add", "-f", ".gitignore", ".semctx/config.json",
+    const scaffold = readdirSync(join(repositoryRoot, ".semctx/semantic"))
+      .filter((name) => name.endsWith(".sem") && name !== "evidence.sem")
+      .map((name) => ".semctx/semantic/" + name);
+    run(git, "add", "-f", ".gitignore", ".semctx/config.json", ...scaffold,
       ...(scenario === "untracked-authorship" ? [] : authoredPaths));
 
     commit("repository semantic inputs");
@@ -98,6 +103,7 @@ try {
     }
   }
   const before = snapshot(repositoryRoot);
+  const index = readFileSync(join(repositoryRoot, ".git/index"));
   const mode = era === "modern" ? { pin: "2026-07-28" as const } : "legacy" as const;
   const client = new Client({ name: "semctx-change-verify-authority-witness", version: "0.1.0" },
     { versionNegotiation: { mode, probe: { timeoutMs: 10_000 } } });
@@ -109,10 +115,27 @@ try {
     if (scenario === "catalogue") {
       console.log(JSON.stringify((await client.listTools()).tools.filter(({ name }) => name === tool)));
     } else {
+      const blank = scenario === "provided-blank" || scenario === "provided-whitespace"
+        || scenario === "provided-blank-partial";
       const provided = scenario === "provided" ? {
         gitDiff: "diff --git a/migrations/fixture.sql b/migrations/fixture.sql\n--- a/migrations/fixture.sql\n+++ b/migrations/fixture.sql\n@@ -1 +1 @@\n-CREATE TABLE account (id integer);\n+CREATE TABLE account (id integer, label text);\n",
-      } : {};
+      } : blank ? { gitDiff: scenario === "provided-whitespace" ? "\u00a0\n\ufeff\u2002" : "" } : {};
       const response = await client.callTool({ name: tool, arguments: { repositoryRoot, changeId: "fixture", ...provided } });
+      if (blank) {
+        assert.equal(response.isError, undefined);
+        const report = response.structuredContent as {
+          verdict: string; findings: { kind: string }[];
+          underlying: { verdict: string; head: string; changedFiles: string[]; unknowns: string[] };
+        };
+        assert.equal(report.verdict, "BLOCKED");
+        assert.equal(report.underlying.verdict, "BLOCK");
+        assert.equal(report.underlying.head, "(provided)");
+        assert.deepEqual(report.underlying.changedFiles, []);
+        assert.equal(report.underlying.unknowns[0], "No changes detected in the diff.");
+        assert.match(report.underlying.unknowns[1] ?? "", /SOURCE_IDENTITY_ABSENT/u);
+        assert.deepEqual(report.findings.map(({ kind }) => kind), scenario === "provided-blank-partial"
+          ? ["underlying_block", "required_evidence_pending"] : ["underlying_block"]);
+      }
       if (binary !== undefined && ["dangling", "evidence-drift", "overlay-drift", "provided", "stale", "tampered-index", "untracked-authorship"].includes(scenario ?? "")) {
         assert.equal(response.isError, true);
         assert.equal(response.structuredContent, undefined);
@@ -122,4 +145,5 @@ try {
     }
   } finally { await client.close(); }
   assert.deepEqual(snapshot(repositoryRoot), before);
+  assert.deepEqual(readFileSync(join(repositoryRoot, ".git/index")), index);
 } finally { rmSync(directory, { recursive: true, force: true }); }

@@ -124,7 +124,12 @@ pub(crate) fn preview_worker(operation: &OsStr, root: &Path, request: &OsStr) ->
                 crate::semantic_inspect::mcp_report(root, request["id"].as_str()?)
             }
             "preview_change_verify" => {
-                crate::semantic_slice::verify::report(root, request["changeId"].as_str()?)
+                let id = request["changeId"].as_str()?;
+                if request["providedBlank"] == true {
+                    crate::semantic_slice::verify::report_with_provided_blank(root, id)
+                } else {
+                    crate::semantic_slice::verify::report(root, id)
+                }
             }
             "preview_semantic_resume" => crate::semantic_resume::mcp_report(root),
             "preview_semantic_slice" => crate::semantic_slice::mcp_slice(root, &request),

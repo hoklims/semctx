@@ -853,10 +853,16 @@ fn call(
         };
     }
     if tool == Tool::ChangeVerify {
-        if arguments.get("gitDiff").is_some() {
+        let provided = arguments["gitDiff"].as_str();
+        if provided.is_some_and(|diff| {
+            !diff
+                .trim_matches(crate::mcp_read_only::ecmascript_trim_character)
+                .is_empty()
+        }) {
             return error_result("UNSUPPORTED", "Operation is unsupported");
         }
-        let request = json!({"changeId": arguments["changeId"]});
+        let request =
+            json!({"changeId": arguments["changeId"], "providedBlank": provided.is_some()});
         return match bounded_report(
             "preview_change_verify",
             root,
