@@ -28,6 +28,7 @@ parser.add_argument("--flat-ordinary", action="store_true")
 parser.add_argument("--flat-test-coverage", action="store_true")
 parser.add_argument("--flat-test-inherited", action="store_true")
 parser.add_argument("--flat-test-ts-extras", action="store_true")
+parser.add_argument("--flat-test-ordinary", action="store_true")
 parser.add_argument("--linux-x64-flat-verdict", choices=("claimless", "direct-types"))
 parser.add_argument("--claimful-refusal", action="store_true")
 parser.add_argument("--darwin-suspended", action="store_true")
@@ -35,6 +36,7 @@ parser.add_argument("--installed-cli-alias", type=Path)
 parser.add_argument("--embedded-node", type=Path)
 parser.add_argument("--recorded-reader-phase-test", type=Path)
 args = parser.parse_args()
+assert not args.flat_test_ordinary or (args.flat_test_ts_extras and args.darwin_suspended)
 dependency_free = args.dependency_free
 closed_auto = args.closed_auto
 assert not args.quickjs_precedence or closed_auto == "direct-types"
@@ -84,9 +86,10 @@ tools.mkdir()
 env = {'PATH': str(tools), 'LC_ALL': 'C', 'TZ': 'UTC', 'HOME': str(evidence)}
 assert all(shutil.which(command, path=env['PATH']) is None for command in ('bun', 'node', 'semctx'))
 
-def invoke(name, expected, *, ordinary=False, explicit_root=False, proof=None):
+def invoke(name, expected, *, ordinary=False, explicit_root=False, proof=None, force_explicit=False):
     mode = ([f'--legacy-typescript-v8-closed-{proof}-record-preview'] if proof else
-            [] if ordinary or closed_auto or args.flat_ordinary else [explicit_mode])
+            [] if not force_explicit and (ordinary or closed_auto or args.flat_ordinary or args.flat_test_ordinary)
+            else [explicit_mode])
     root = ['--root', str(fixture)] if explicit_root else []
     result = subprocess.run(
         [*candidate, 'index', '--record', '--json', *mode, *root],
@@ -195,17 +198,18 @@ fixture_head = json.loads((reference / 'receipt.json').read_bytes())['fixtureHea
 if args.flat_test_ts_extras:
     assert fixture_head == '3ad702542b620506aef816470dda55973d222e3d'
     assert subprocess.check_output([git, 'rev-parse', '--verify', 'HEAD'], cwd=fixture, env=env).decode().strip() == fixture_head
-    ordinary = invoke('ordinary-outside-flat-test-preview', 2, ordinary=True)
-    assert not ordinary.stdout
-    assert ordinary.stderr == b'semctx: command or repository outside native preview scope\n'
-    require_pristine()
+    if not args.flat_test_ordinary:
+        ordinary = invoke('ordinary-outside-flat-test-preview', 2, ordinary=True)
+        assert not ordinary.stdout
+        assert ordinary.stderr == b'semctx: command or repository outside native preview scope\n'
+        require_pristine()
 
     distribution = fixture / 'distribution'
     distribution.mkdir()
     try:
         (distribution / 'index.js').write_text('export {};\n')
         (distribution / 'index.d.ts').write_text('export {};\n')
-        refused = invoke('present-distribution-namespace', 1)
+        refused = invoke('present-distribution-namespace', 1, force_explicit=True)
         assert not refused.stdout
         assert b'nontracked directory material refused: distribution' in refused.stderr
         require_pristine()
@@ -530,7 +534,7 @@ if not closed_profile and not installed_zod and not flat_dependency:
     **({'lateSemanticInputRefusedAfterIndexReadback': True}
        if args.recorded_reader_phase_test else {}),
     **({'inheritedTypeScriptPackageConfigurationRecordMatchesBun': True} if args.flat_test_inherited else {}),
-    **({'fullTsExtrasRecordMatchesBun': True, 'ordinaryTsExtrasScopeRefusalPreserved': True,
+    **({'fullTsExtrasRecordMatchesBun': True, ('ordinaryTsExtrasRecordMatchesBun' if args.flat_test_ordinary else 'ordinaryTsExtrasScopeRefusalPreserved'): True,
         'presentDistributionNamespaceRefusedBeforeWrite': True} if args.flat_test_ts_extras else {}),
     **({'linuxX64FlatClaimVerdict': args.linux_x64_flat_verdict} if linux_flat else {}),
     **({'ordinaryScopeRefusalWithAndWithoutV8Worker': True} if linux_flat and args.installed_cli_alias else {}),

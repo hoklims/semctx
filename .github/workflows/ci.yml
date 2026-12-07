@@ -2315,6 +2315,7 @@ jobs:
           SEMCTX_DARWIN_TS_CLOSED_AUTO_RECORD: ${{ (matrix.arch == 'arm64' || contains(github.event.pull_request.labels.*.name, 'native-v8-darwin-intel-record')) && '1' || '0' }}
           SEMCTX_DARWIN_TS_FLAT_DEPENDENCY_WITNESS: ${{ matrix.arch == 'arm64' && contains(github.event.pull_request.labels.*.name, 'native-v8-darwin-flat-dependency') && '1' || '0' }}
           SEMCTX_DARWIN_TS_FLAT_TEST_RECORD: ${{ matrix.arch == 'arm64' && contains(github.event.pull_request.labels.*.name, 'native-v8-darwin-flat-dependency') && contains(github.event.pull_request.labels.*.name, 'native-v8-darwin-flat-test-record') && '1' || '0' }}
+          SEMCTX_DARWIN_TS_FLAT_TEST_ORDINARY_RECORD: ${{ matrix.arch == 'arm64' && contains(github.event.pull_request.labels.*.name, 'native-v8-darwin-flat-dependency') && contains(github.event.pull_request.labels.*.name, 'native-v8-darwin-flat-test-record') && contains(github.event.pull_request.labels.*.name, 'native-v8-darwin-flat-test-ordinary') && '1' || '0' }}
           SEMCTX_DARWIN_TS_FLAT_RECORD: ${{ matrix.arch == 'arm64' && contains(github.event.pull_request.labels.*.name, 'native-v8-darwin-flat-dependency') && '1' || '0' }}
           SEMCTX_DARWIN_TS_INSTALLED_ZOD_WITNESS: ${{ matrix.arch == 'arm64' && '1' || '0' }}
           SEMCTX_DARWIN_TS_INSTALLED_ZOD_RECORD: ${{ matrix.arch == 'arm64' && '1' || '0' }}
