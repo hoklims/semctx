@@ -301,6 +301,42 @@ pub(crate) fn observe(root: &Path, base: &str, head: &str) -> Option<Result<Rang
     }))
 }
 
+pub(crate) fn observe_impact(
+    root: &Path,
+    base: &str,
+    head: &str,
+) -> Option<Result<RangeInputs, Refusal>> {
+    observe(root, base, head).or_else(|| {
+        for (role, reference) in [("base", base), ("head", head)] {
+            match resolve(root, reference, role) {
+                Some(Ok(_)) => continue,
+                Some(Err(_)) => return None,
+                None => {
+                    let oid = read_oid(
+                        git(
+                            root,
+                            &[
+                                "rev-parse",
+                                "--verify",
+                                "--quiet",
+                                "--end-of-options",
+                                reference,
+                            ],
+                        )
+                        .ok()?,
+                    )?;
+                    let kind = git(root, &["cat-file", "-t", &oid]).ok()?;
+                    if kind.status.success() && kind.stderr.is_empty() && kind.stdout == b"tree\n" {
+                        return Some(Err(missing_reference(reference, role)));
+                    }
+                    return None;
+                }
+            }
+        }
+        None
+    })
+}
+
 pub(super) fn diff_between(root: &Path, older: &str, current: &str) -> Option<Vec<u8>> {
     let patch = git(
         root,
@@ -382,6 +418,10 @@ pub(crate) fn resolve(root: &Path, reference: &str, role: &str) -> Option<Result
     if !resolved.stderr.is_empty() {
         return None;
     }
+    Some(Err(missing_reference(reference, role)))
+}
+
+fn missing_reference(reference: &str, role: &str) -> Refusal {
     let (code, message) = if role == "base" {
         (
             "GIT_BASE_UNAVAILABLE",
@@ -395,11 +435,11 @@ pub(crate) fn resolve(root: &Path, reference: &str, role: &str) -> Option<Result
             format!("head ref \"{reference}\" does not exist locally."),
         )
     };
-    Some(Err(Refusal {
+    Refusal {
         code,
         message,
         details: json!({role: reference}),
-    }))
+    }
 }
 
 fn read_oid(output: Output) -> Option<String> {

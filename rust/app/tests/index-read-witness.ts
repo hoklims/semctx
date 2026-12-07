@@ -585,6 +585,8 @@ try {
   compareNativeRead("impact", 0, ...rangeBase, "--head", "impact-tip");
   compareNativeText("impact", 0, ...rangeBase);
   compareNativeRead("impact", 1, "--base", "HEAD~999");
+  compareNativeRead("impact", 1, "--base", "HEAD^{tree}", "--head", "missing");
+  compareNativeText("impact", 1, ...rangeBase, "--head", "HEAD^{tree}");
   compareNativeText("impact", 1, ...rangeBase, "--head=-invalid-ref");
   assert.deepEqual(readFileSync(gitIndex), gitIndexBeforeRange);
 } finally {

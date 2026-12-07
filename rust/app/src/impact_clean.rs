@@ -447,7 +447,7 @@ fn observe_committed_sql_addition(
     root: &Path,
     source: &Source<'_>,
 ) -> Option<Result<Value, crate::verify_clean::range::Refusal>> {
-    use crate::verify_clean::range::{observe, require_local_history};
+    use crate::verify_clean::range::{observe_impact as observe, require_local_history};
 
     let base = source.base?;
     require_local_history(root)?;
