@@ -2,11 +2,11 @@ import { copyWindowsV8ProductAssets, requireWindowsV8PrivateOutput, splitWindows
 import { constants, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import cli from "../apps/cli/package.json";
-import { copyGnuV8Assets, darwinV8ProductReceiptSchema, gnu217ProductPreviewFlag, gnu217ProductReceiptSchema, gnuX64V8Readme, gnu217X64V8ProductReceiptSchema, productReceiptName, productReceiptSchema, requireProductPreviewHost, splitGnuV8Args, windowsV8ProductReceiptSchema } from "./native-product-preview";
+import { copyGnuV8Assets, darwinIntelV8ProductReceiptSchema, darwinV8ProductReceiptSchema, gnu217ProductPreviewFlag, gnu217ProductReceiptSchema, gnuX64V8Readme, gnu217X64V8ProductReceiptSchema, productReceiptName, productReceiptSchema, requireProductPreviewHost, splitGnuV8Args, windowsV8ProductReceiptSchema } from "./native-product-preview";
 import { prepareNativeTypeScriptAssets, TYPESCRIPT_PREVIEW_BIN } from "./native-typescript-assets";
 import { installedMcpConfig, MCP_CONFIG_NAME, nativeMcpName, nativePreviewHost, nativePreviewPackageName, nativePreviewTarget } from "./semctx-mcp-config.mjs";
 
-import { copyDarwinV8ProductAssets, splitDarwinV8Args } from "./native-darwin-v8-product";
+import { copyDarwinV8ProductAssets, darwinIntelV8Target, splitDarwinV8Args } from "./native-darwin-v8-product";
 
 const source = resolve(import.meta.dir, "..");
 if (nativePreviewTarget === undefined) throw new Error(`native preview has no package target for ${nativePreviewHost}`);
@@ -80,8 +80,9 @@ async function packagePreview(output: string, rustTarget: string, options: { typ
     const gnuProduct = oldProduct
       ? (options.gnuX64V8 ? gnu217X64V8ProductReceiptSchema : gnu217ProductReceiptSchema).parse(JSON.parse(readFileSync(join(packageDirectory, productReceiptName), "utf8")))
       : undefined;
+    const intelDarwin = rustTarget === darwinIntelV8Target;
     const darwinProduct = options.darwinV8
-      ? darwinV8ProductReceiptSchema.parse(JSON.parse(readFileSync(join(packageDirectory, productReceiptName), "utf8")))
+      ? (intelDarwin ? darwinIntelV8ProductReceiptSchema : darwinV8ProductReceiptSchema).parse(JSON.parse(readFileSync(join(packageDirectory, productReceiptName), "utf8")))
       : undefined;
     const windowsProduct = options.windowsV8
       ? windowsV8ProductReceiptSchema.parse(JSON.parse(readFileSync(join(packageDirectory, productReceiptName), "utf8")))
@@ -93,7 +94,7 @@ async function packagePreview(output: string, rustTarget: string, options: { typ
       ...(gnuProduct.v8 ? { files: [...manifest.files, ...Object.keys(gnuProduct.v8.runtime), ...(options.gnuX64V8 ? ["README.md"] : [])] } : {}),
     } : darwinProduct ? {
       ...manifest,
-      semctxDarwinV8ProductPreview: darwinProduct,
+      [intelDarwin ? "semctxDarwinIntelV8ProductPreview" : "semctxDarwinV8ProductPreview"]: darwinProduct,
       files: [...manifest.files, ...Object.keys(darwinProduct.v8.runtime)],
     } : windowsProduct ? {
       ...manifest,

@@ -6,7 +6,7 @@ import { delimiter, dirname, join, resolve } from "node:path";
 import claudeMcp from "../plugins/claude-code/.mcp.json";
 import codexMcp from "../plugins/semctx-control/.mcp.json";
 import { verifyDarwinV8ProductAssets } from "./native-darwin-v8-product";
-import { darwinV8ProductReceiptSchema, gnu217ProductReceiptSchema, gnu217ProductSource, verifyGnuV8Assets } from "./native-product-preview";
+import { darwinIntelV8ProductReceiptSchema, darwinV8ProductReceiptSchema, gnu217ProductReceiptSchema, gnu217ProductSource, verifyGnuV8Assets } from "./native-product-preview";
 
 const source = resolve(import.meta.dir, "..");
 const [previewPath, ...options] = process.argv.slice(2);
@@ -451,12 +451,18 @@ try {
   const packageMembers = ["LICENSE", "NOTICE", cliName, mcpName];
   if (npmInstalled || typescript || existsSync(join(installed, "package.json"))) packageMembers.push("package.json", "semctx-mcp-config.mjs");
   if (typescript) packageMembers.push(typescriptName, `semctx-r0-probe${suffix}`, "typescript-sdk", "ts-rust-notices");
-  if (npmInstalled && !typescript && process.arch === "arm64") {
+  if (npmInstalled && !typescript && (process.platform === "darwin" || process.arch === "arm64")) {
     const manifest: unknown = JSON.parse(readFileSync(join(installed, "package.json"), "utf8"));
-    const darwinReceipt = process.platform === "darwin" ? field(manifest, "semctxDarwinV8ProductPreview") : undefined;
-    const gnuReceipt = process.platform === "linux" ? field(manifest, "semctxGnu217ProductPreview") : undefined;
+    const arm = process.arch === "arm64";
+    const darwinReceipt = process.platform === "darwin" && arm ? field(manifest, "semctxDarwinV8ProductPreview") : undefined;
+    const intelReceipt = process.platform === "darwin" && process.arch === "x64" ? field(manifest, "semctxDarwinIntelV8ProductPreview") : undefined;
+    const gnuReceipt = process.platform === "linux" && arm ? field(manifest, "semctxGnu217ProductPreview") : undefined;
     if (darwinReceipt !== undefined) {
       verifyDarwinV8ProductAssets(installed, darwinV8ProductReceiptSchema.parse(darwinReceipt).v8, source);
+      packageMembers.push("libexec");
+    }
+    if (intelReceipt !== undefined) {
+      verifyDarwinV8ProductAssets(installed, darwinIntelV8ProductReceiptSchema.parse(intelReceipt).v8, source);
       packageMembers.push("libexec");
     }
     if (gnuReceipt !== undefined) {

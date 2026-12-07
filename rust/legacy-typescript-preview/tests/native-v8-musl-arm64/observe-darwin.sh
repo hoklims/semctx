@@ -41,7 +41,9 @@ fi
 closed_auto_npm="${SEMCTX_DARWIN_TS_CLOSED_AUTO_NPM:-0}"
 product_prebuild="${SEMCTX_DARWIN_V8_PRODUCT_PREBUILD:-}"
 if [[ -n "$product_prebuild" ]]; then
-  test "$machine" = arm64
+  if [[ "$machine" != arm64 ]]; then
+    test "$intel_stripped" = 1
+  fi
   test "$closed_auto" = 1
   test "$closed_auto_npm" = 0
 fi

@@ -889,7 +889,7 @@ jobs:
       EXPECTED_MACHINE: ${{ matrix.machine }}
       EXPECTED_ARCH: ${{ matrix.arch }}
       EXPECTED_RUST_TARGET: ${{ matrix.target }}
-      PRODUCT_DARWIN_V8: ${{ matrix.arch == 'arm64' && contains(github.event.pull_request.labels.*.name, 'native-product-v8-darwin-arm64') && '1' || '0' }}
+      PRODUCT_DARWIN_V8: ${{ ((matrix.arch == 'arm64' && contains(github.event.pull_request.labels.*.name, 'native-product-v8-darwin-arm64')) || (matrix.arch == 'x64' && contains(github.event.pull_request.labels.*.name, 'native-product-v8-darwin-x64'))) && '1' || '0' }}
       DARWIN_HYBRID_WITNESS: ${{ contains(github.event.pull_request.labels.*.name, 'native-product-darwin-hybrid-witness') && '1' || '0' }}
       DARWIN_SELECTOR_WITNESS: ${{ contains(github.event.pull_request.labels.*.name, 'native-product-darwin-selector-witness') && '1' || '0' }}
       DARWIN_OMP_V8_WITNESS: ${{ contains(github.event.pull_request.labels.*.name, 'native-product-darwin-omp-v8-witness') && '1' || '0' }}
@@ -944,7 +944,13 @@ jobs:
           preview="$RUNNER_TEMP/semctx-product-package"
           consumer="$RUNNER_TEMP/semctx-product-consumer"
           if [[ "$PRODUCT_DARWIN_V8" = 1 ]]; then
-            test "$EXPECTED_RUST_TARGET" = aarch64-apple-darwin
+            intel_stripped=0
+            if [[ "$EXPECTED_ARCH" = x64 ]]; then
+              test "$EXPECTED_RUST_TARGET" = x86_64-apple-darwin
+              intel_stripped=1
+            else
+              test "$EXPECTED_RUST_TARGET" = aarch64-apple-darwin
+            fi
             signed_state=$(mktemp -d "$RUNNER_TEMP/semctx-darwin-v8-product.XXXXXX")
             trap 'rm -r -- "$signed_state"' EXIT
             observation="$signed_state/observation"
@@ -953,7 +959,7 @@ jobs:
             consumer="$signed_state/consumer"
             export npm_config_cache="$signed_state/npm-cache" npm_config_update_notifier=false
             RUSTUP_TOOLCHAIN=1.95.0 SEMCTX_DARWIN_TS_CLOSED_AUTO_RECORD=1 SEMCTX_DARWIN_TS_CLOSED_AUTO_NPM=0 \
-              SEMCTX_DARWIN_V8_PRODUCT_PREBUILD="$prebuild" \
+              SEMCTX_DARWIN_TS_INTEL_STRIPPED_WORKER="$intel_stripped" SEMCTX_DARWIN_V8_PRODUCT_PREBUILD="$prebuild" \
               bash rust/legacy-typescript-preview/tests/native-v8-musl-arm64/observe-darwin.sh "$observation"
             prebuild_sha=$(cat "$observation/evidence/product-v8-prebuild.sha256")
             [[ "$prebuild_sha" =~ ^[a-f0-9]{64}$ ]]
@@ -985,7 +991,7 @@ jobs:
             test "$(wc -c < "$consumer/$member")" -le 65536
           done
           if [[ "$PRODUCT_DARWIN_V8" = 1 ]]; then
-            installed="$consumer/node_modules/semctx-native-preview-darwin-arm64"
+            installed="$consumer/node_modules/semctx-native-preview-darwin-$EXPECTED_ARCH"
             alias="$consumer/node_modules/.bin/semctx"
             witness=rust/legacy-typescript-preview/tests/native-v8-musl-arm64/record-cli-witness.py
             receipts="$RUNNER_TEMP/semctx-darwin-v8-product-receipts"
@@ -993,7 +999,17 @@ jobs:
             shasum -a 256 "${packages[0]}" "$consumer/package-lock.json" "$prebuild/receipt.json" \
               "$installed/semctx" "$installed/semctx-mcp" "$installed/package.json" > "$receipts/input.sha256"
             mkdir "$signed_state/hello" "$signed_state/sort"
-            if [[ "$DARWIN_SELECTOR_WITNESS" = 1 ]]; then
+            if [[ "$EXPECTED_ARCH" = x64 ]]; then
+              cp "$observation/evidence/intel-stripped-worker.txt" "$receipts/intel-stripped-worker.txt"
+              for profile in hello sort; do
+                fixture="$observation/work/$profile"
+                reference="$observation/evidence/$profile"
+                shasum -a 256 "$fixture/.git/index" "$fixture/.semctx/config.json" \
+                  "$reference/receipt.json" "$reference/stock.db" "$reference/stock-v3.json" \
+                  "$reference/stock-index.stdout" "$reference/stock-index.stderr" "$reference/stock-index.exit"
+              done > "$receipts/intel-ts-input.sha256"
+            fi
+            if [[ "$EXPECTED_ARCH" = arm64 && "$DARWIN_SELECTOR_WITNESS" = 1 ]]; then
               hello_fixture="$observation/work/hello"
               hello_reference="$observation/evidence/hello"
               product_sha=$(shasum -a 256 "$consumer/product.json" | cut -d ' ' -f1)
@@ -1008,8 +1024,9 @@ jobs:
             run_offline python3 -B "$witness" "$installed" "$observation/work/sort" "$observation/evidence/sort" "$signed_state/sort" \
               --closed-auto direct-types --quickjs-precedence --darwin-suspended --installed-cli-alias "$alias"
             run_offline bun -e '
-              import { darwinV8InputSchema, verifyDarwinV8ProductAssets } from "./scripts/native-darwin-v8-product.ts";
-              const input = darwinV8InputSchema.parse(await Bun.file(process.argv[2]).json());
+              import { darwinIntelV8InputSchema, darwinV8InputSchema, verifyDarwinV8ProductAssets } from "./scripts/native-darwin-v8-product.ts";
+              const schema = process.arch === "x64" ? darwinIntelV8InputSchema : darwinV8InputSchema;
+              const input = schema.parse(await Bun.file(process.argv[2]).json());
               verifyDarwinV8ProductAssets(process.argv[1], input, process.argv[3]);
             ' "$installed" "$prebuild/receipt.json" "$GITHUB_WORKSPACE"
             shasum -a 256 -c "$receipts/input.sha256"
@@ -1017,7 +1034,10 @@ jobs:
             cp "$consumer/product.json" "$receipts/product.json"
             cp "$signed_state/hello/receipt.json" "$receipts/hello-v8.json"
             cp "$signed_state/sort/receipt.json" "$receipts/sort-quickjs.json"
-            if [[ "$DARWIN_SELECTOR_WITNESS" = 1 ]]; then
+            if [[ "$EXPECTED_ARCH" = x64 ]]; then
+              shasum -a 256 -c "$receipts/intel-ts-input.sha256"
+            fi
+            if [[ "$EXPECTED_ARCH" = arm64 && "$DARWIN_SELECTOR_WITNESS" = 1 ]]; then
               shasum -a 256 -c "$receipts/selector-hello-input.sha256"
               run_offline bun scripts/check-installed-darwin-v8-product-selector.ts "$consumer" \
                 "$GITHUB_WORKSPACE" "$EXPECTED_HEAD" "$product_sha" "$hello_fixture" "$hello_reference" \
@@ -1025,7 +1045,7 @@ jobs:
               shasum -a 256 -c "$receipts/selector-hello-input.sha256"
               shasum -a 256 -c "$receipts/input.sha256"
             fi
-            if [[ "$DARWIN_HYBRID_WITNESS" = 1 ]]; then
+            if [[ "$EXPECTED_ARCH" = arm64 && "$DARWIN_HYBRID_WITNESS" = 1 ]]; then
               hybrid="$signed_state/hybrid"
               mkdir "$hybrid" "$hybrid/consumer" "$hybrid/record"
               run_offline bun scripts/prepare-darwin-hybrid-witness.ts "$consumer" "$hybrid/leaves" "$EXPECTED_HEAD"
@@ -1054,7 +1074,7 @@ jobs:
               ' "${archive[0]}" "${packages[0]}" "$hybrid/record/receipt.json" > "$receipts/darwin-hybrid-model.json"
             fi
             printf 'prior_receipts_ready=1\n' >> "$GITHUB_OUTPUT"
-            if [[ "$DARWIN_OMP_V8_WITNESS" = 1 ]]; then
+            if [[ "$EXPECTED_ARCH" = arm64 && "$DARWIN_OMP_V8_WITNESS" = 1 ]]; then
               test "$DARWIN_SELECTOR_WITNESS" = 1
               test -s "$receipts/selector.json"
               test "$(git rev-parse --verify HEAD)" = "$EXPECTED_HEAD"
@@ -1109,7 +1129,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: ${{ !cancelled() && env.PRODUCT_DARWIN_V8 == '1' && steps.installed_darwin_product.outputs.prior_receipts_ready == '1' }}
         with:
-          name: native-product-darwin-arm64-signed-worker-${{ github.run_attempt }}
+          name: native-product-darwin-${{ matrix.arch }}-signed-worker-${{ github.run_attempt }}
           path: ${{ runner.temp }}/semctx-darwin-v8-product-receipts/
           if-no-files-found: error
           retention-days: 7
@@ -1649,7 +1669,13 @@ jobs:
 
   native-product-preview-monotar:
     name: Optional private product package from five installed archives
-    if: github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'native-product-preview-smoke') && !contains(github.event.pull_request.labels.*.name, 'native-product-v8-gnu-arm64') && !contains(github.event.pull_request.labels.*.name, 'native-product-v8-darwin-arm64') && !contains(github.event.pull_request.labels.*.name, 'native-product-v8-windows-x64')
+    if: >-
+      github.event_name == 'pull_request' &&
+      contains(github.event.pull_request.labels.*.name, 'native-product-preview-smoke') &&
+      !contains(github.event.pull_request.labels.*.name, 'native-product-v8-gnu-arm64') &&
+      !contains(github.event.pull_request.labels.*.name, 'native-product-v8-darwin-arm64') &&
+      !contains(github.event.pull_request.labels.*.name, 'native-product-v8-darwin-x64') &&
+      !contains(github.event.pull_request.labels.*.name, 'native-product-v8-windows-x64')
     needs: [native-product-preview, native-product-preview-linux, native-product-preview-windows-x64]
     runs-on: ubuntu-24.04
     timeout-minutes: 12

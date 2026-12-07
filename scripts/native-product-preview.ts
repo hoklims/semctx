@@ -4,7 +4,7 @@ import { deepEqual } from "node:assert/strict";
 import { dirname, join, resolve } from "node:path";
 import { preparePinnedPythonAssets } from "./native-python-assets";
 import { legacyTypeScriptNotices, rustObserverNotices, stagePinnedRustGrammar } from "./native-producer-notices";
-import { darwinV8Feature, darwinV8InputSchema, darwinV8Target, workerPath, type readDarwinV8Input } from "./native-darwin-v8-product";
+import { darwinIntelV8InputSchema, darwinIntelV8Target, darwinV8Feature, darwinV8InputSchema, darwinV8Target, workerPath, type readDarwinV8Input } from "./native-darwin-v8-product";
 import { z } from "../packages/core/node_modules/zod";
 
 export const productReceiptName = "semctx-product-preview.json";
@@ -276,13 +276,18 @@ function matchingProduct({target, rustVersion, features}: z.infer<typeof product
 
 export const productReceiptSchema = productReceiptFields.extend({ producerLibc: z.undefined(), v8: z.undefined() })
   .refine(matchingProduct, "product preview Rust host and features must match the receipt target");
+function matchingDarwinV8Product({target, head, v8, rustVersion, features}: z.infer<typeof productReceiptFields> & {v8: {sourceHead: string}}) {
+  return head === v8.sourceHead
+    && rustVersion.split(/\r?\n/u).includes("host: " + target)
+    && features === "native-only," + productPreviewFeatures(target) + "," + darwinV8Feature;
+}
+
 export const darwinV8ProductReceiptSchema = productReceiptFields.extend({
   target: z.literal(darwinV8Target), v8: darwinV8InputSchema,
-}).strict().refine(value =>
-  value.head === value.v8.sourceHead
-    && value.rustVersion.split(/\r?\n/u).includes("host: " + value.target)
-    && value.features === "native-only," + productPreviewFeatures(value.target) + "," + darwinV8Feature,
-  "Darwin V8 product receipt must match the pinned target and features");
+}).strict().refine(matchingDarwinV8Product, "Darwin V8 product receipt must match the pinned target and features");
+export const darwinIntelV8ProductReceiptSchema = productReceiptFields.extend({
+  target: z.literal(darwinIntelV8Target), v8: darwinIntelV8InputSchema,
+}).strict().refine(matchingDarwinV8Product, "Darwin Intel V8 product receipt must match the pinned target and features");
 export const windowsV8ProductReceiptSchema = productReceiptFields.extend({
   target: z.literal(windowsV8Target), v8: windowsV8InputSchema,
 }).strict().refine(value =>
