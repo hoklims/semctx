@@ -7,21 +7,23 @@ import { z } from "../packages/core/node_modules/zod";
 import { hybridFiles } from "./hybrid-product-archive";
 import { projectV8SelectorLeaf } from "./project-v8-selector-leaf";
 import { verifyDarwinV8ProductAssets } from "./native-darwin-v8-product";
-import { darwinV8ProductReceiptSchema, productSource } from "./native-product-preview";
+import { darwinIntelV8ProductReceiptSchema, darwinV8ProductReceiptSchema, productSource } from "./native-product-preview";
 
 const [input, checkout, head, receiptSha, fixture, reference, python, ...extra] = process.argv.slice(2);
 const sha256 = z.string().regex(/^[0-9a-f]{64}$/u);
 assert(input && checkout && head && /^[0-9a-f]{40}$/u.test(head) && sha256.safeParse(receiptSha).success
   && fixture && reference && python && isAbsolute(python) && !extra.length,
 "usage: bun scripts/check-installed-darwin-v8-product-selector.ts <prior-consumer> <source-checkout> <head> <product-receipt-sha256> <fixture> <reference> <absolute-python>");
-assert(process.platform === "darwin" && process.arch === "arm64" && Bun.version === "1.4.3");
+const arch = process.arch;
+assert(process.platform === "darwin" && (arch === "arm64" || arch === "x64") && Bun.version === "1.4.3");
+const receiptSchema = arch === "arm64" ? darwinV8ProductReceiptSchema : darwinIntelV8ProductReceiptSchema;
 const npm = Bun.which("npm");
 const node = Bun.which("node");
 const git = Bun.which("git");
 assert(npm && node && git);
 const source = realpathSync(checkout);
 const prior = realpathSync(input);
-const name = "semctx-native-preview-darwin-arm64";
+const name = "semctx-native-preview-darwin-" + arch;
 const coordinate = "node_modules/" + name;
 const digest = (data: Uint8Array, algorithm = "sha256", format: "hex" | "base64" = "hex") =>
   createHash(algorithm).update(data).digest(format);
@@ -38,7 +40,7 @@ const sri = z.string().regex(/^sha512-[A-Za-z0-9+/]{86}==$/u);
 const { npmLockSha256, npmIntegrity, ...buildFields } = z.object({
   npmLockSha256: sha256, npmIntegrity: sri,
 }).passthrough().parse(JSON.parse(productReceipt.toString()));
-const build = darwinV8ProductReceiptSchema.parse(buildFields);
+const build = receiptSchema.parse(buildFields);
 const actualSource = productSource(source);
 assert.equal(build.head, head);
 assert.deepEqual(actualSource, { head, cargoLockSha256: build.cargoLockSha256 });
@@ -59,14 +61,19 @@ const runtime = Object.keys(build.v8.runtime);
 const members = ["semctx", "semctx-mcp", "semctx-mcp-config.mjs", "LICENSE", "NOTICE", ...runtime];
 assert.deepEqual([...files.keys()].sort(), [...members, "package.json"].map(file => "package/" + file).sort());
 const license = "Apache-2.0";
-const leafManifest = z.object({
+const leafManifestFields = z.object({
   name: z.literal(name), version: z.literal(version), private: z.literal(true), license: z.literal(license),
-  os: z.tuple([z.literal("darwin")]), cpu: z.tuple([z.literal("arm64")]),
+  os: z.tuple([z.literal("darwin")]), cpu: z.tuple([z.literal(arch)]),
   description: z.literal("Local Semctx native preview"), files: z.array(z.string()),
   bin: z.object({semctx: z.literal("semctx"), "semctx-mcp": z.literal("semctx-mcp")}).strict(),
-  semctxDarwinV8ProductPreview: darwinV8ProductReceiptSchema,
-}).strict().parse(JSON.parse(await files.get("package/package.json")!.text()));
-assert.deepEqual(leafManifest.semctxDarwinV8ProductPreview, build);
+});
+const leafManifestSchema = arch === "arm64"
+  ? leafManifestFields.extend({semctxDarwinV8ProductPreview: darwinV8ProductReceiptSchema})
+  : leafManifestFields.extend({semctxDarwinIntelV8ProductPreview: darwinIntelV8ProductReceiptSchema});
+const leafManifest = leafManifestSchema.strict().parse(JSON.parse(await files.get("package/package.json")!.text()));
+const leafBuild = "semctxDarwinV8ProductPreview" in leafManifest
+  ? leafManifest.semctxDarwinV8ProductPreview : leafManifest.semctxDarwinIntelV8ProductPreview;
+assert.deepEqual(leafBuild, build);
 assert.deepEqual([...leafManifest.files].sort(), [...members].sort());
 
 
@@ -209,7 +216,7 @@ try {
   assert.equal(digest(bounded(join(prior, "product.json"), 64 * 1024)), receiptSha);
   assert.equal(digest(bounded(join(prior, "package-lock.json"), 64 * 1024)), npmLockSha256);
   assert.deepEqual(productSource(source), actualSource);
-  console.log(JSON.stringify({profile: "private-darwin-arm64-v8-selector-witness", head, sourceTree: build.v8.sourceTree,
+  console.log(JSON.stringify({profile: `private-darwin-${arch}-v8-selector-witness`, head, sourceTree: build.v8.sourceTree,
     leafSha256, projectedSha256, projectedIntegrity, receiptSha, selectorIntegrity, lockSha256: digest(Buffer.from(consumerLock)), replay, mcpTools: 39}));
 } finally {
   rmSync(scratch, {recursive: true, force: true});

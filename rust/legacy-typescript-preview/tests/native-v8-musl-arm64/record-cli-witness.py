@@ -87,7 +87,10 @@ elif args.selector_node:
     assert args.selector_node.is_absolute() and args.selector_node.is_file() and args.installed_cli_alias
     modules = bundle.parent
     if darwin_selector:
-        platform_package, selector_entry = "semctx-native-preview-darwin-arm64", "semctx/dist/index.js"
+        machine = platform.machine()
+        assert machine in ("arm64", "x86_64")
+        platform_package = "semctx-native-preview-darwin-" + ("arm64" if machine == "arm64" else "x64")
+        selector_entry = "semctx/dist/index.js"
     else:
         platform_package = "semctx-native-preview-linux-x64"
         selector_entry = "semctx-native-selector-preview/cli.mjs"
