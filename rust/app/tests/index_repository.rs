@@ -3,8 +3,12 @@
 use semctx_index_snapshot::{decode_index_facts, read_checkpointed_index_health_snapshot};
 use serde_json::{Value, json};
 use std::fs;
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
+use std::sync::mpsc;
+use std::thread;
+use std::time::Duration;
 
 fn executable(directory: &Path, name: &str) -> PathBuf {
     directory.join(format!("{name}{}", std::env::consts::EXE_SUFFIX))
@@ -167,6 +171,78 @@ fn status(binary: &Path, root: &Path, budgeted: bool, exit: i32) -> Value {
     serde_json::from_slice(&output.stdout).unwrap()
 }
 
+fn mcp_call(binary: &Path, root: &Path, name: &str, mut arguments: Value) -> Value {
+    arguments["repositoryRoot"] = json!(root);
+    let mut child = Command::new(binary)
+        .arg("--semctx-mcp-native-preview")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let stdout = child.stdout.take().unwrap();
+    let (sender, receiver) = mpsc::channel();
+    let reader = thread::spawn(move || {
+        for line in BufReader::new(stdout).lines() {
+            sender
+                .send(serde_json::from_str::<Value>(&line.unwrap()).unwrap())
+                .unwrap();
+        }
+    });
+    let mut stdin = child.stdin.take().unwrap();
+    writeln!(
+        stdin,
+        "{}",
+        json!({"jsonrpc":"2.0", "id":0, "method":"initialize", "params":{
+            "protocolVersion":"2025-11-25", "capabilities":{},
+            "clientInfo":{"name":"repository-index-test", "version":"1"}
+        }})
+    )
+    .unwrap();
+    assert_eq!(
+        receiver.recv_timeout(Duration::from_secs(30)).unwrap()["id"],
+        0
+    );
+    writeln!(
+        stdin,
+        "{}",
+        json!({"jsonrpc":"2.0", "method":"notifications/initialized"})
+    )
+    .unwrap();
+    writeln!(
+        stdin,
+        "{}",
+        json!({"jsonrpc":"2.0", "id":1, "method":"tools/call", "params":{
+            "name": name, "arguments":arguments
+        }})
+    )
+    .unwrap();
+    let reply = receiver.recv_timeout(Duration::from_secs(90));
+    drop(stdin);
+    if reply.is_err() {
+        child.kill().unwrap();
+    }
+    let output = child.wait_with_output().unwrap();
+    reader.join().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        "semctx MCP server ready (root: pin-on-first-request)\n"
+    );
+    let reply = reply.unwrap();
+    assert_eq!(reply["id"], 1);
+    reply["result"].clone()
+}
+
+fn mcp_status(binary: &Path, root: &Path) -> Value {
+    mcp_call(
+        binary,
+        root,
+        "semctx_control_status",
+        json!({"budgetMs":60000}),
+    )
+}
+
 #[test]
 fn general_status_observes_the_current_repository_without_writing() {
     let (_temp, root, binary) = repository();
@@ -178,6 +254,13 @@ fn general_status_observes_the_current_repository_without_writing() {
     assert_eq!(unavailable["reasons"], json!(["GIT_STATE_UNAVAILABLE"]));
     assert_eq!(unavailable["canRunHighRiskControl"], false);
     assert!(unavailable["freshnessSeal"]["headAtCapture"].is_null());
+    let mcp = mcp_status(&binary, &root);
+    assert_ne!(mcp["isError"], true, "{mcp}");
+    assert_eq!(mcp["structuredContent"], unavailable);
+    assert_eq!(
+        serde_json::from_str::<Value>(mcp["content"][0]["text"].as_str().unwrap()).unwrap(),
+        unavailable
+    );
     assert_eq!(fs::read(&database).unwrap(), installed);
 
     initialize_git(&root);
@@ -210,6 +293,23 @@ fn general_status_observes_the_current_repository_without_writing() {
     assert_eq!(fresh["reasons"], json!([]));
     assert_eq!(fresh["freshnessSeal"], indexed["freshnessSeal"]);
     assert_eq!(status(&binary, &root, true, 0), fresh);
+    assert_eq!(mcp_status(&binary, &root)["structuredContent"], fresh);
+    let authority = mcp_call(
+        &binary,
+        &root,
+        "semctx_control_authority",
+        json!({"requiredAltitude":1}),
+    );
+    assert_ne!(authority["isError"], true, "{authority}");
+    assert_eq!(authority["structuredContent"]["kind"], "altitude_authority");
+    assert_eq!(
+        authority["structuredContent"]["freshness"]["verdict"],
+        "FRESH"
+    );
+    assert_eq!(
+        authority["structuredContent"]["allowsAutonomousWrite"],
+        true
+    );
     assert_eq!(fs::read(&database).unwrap(), installed);
 
     fs::write(
@@ -224,6 +324,21 @@ fn general_status_observes_the_current_repository_without_writing() {
         json!(["ANALYSIS_INPUT_MISMATCH", "WORKING_DIFF_MISMATCH"])
     );
     assert_eq!(stale["canRunHighRiskControl"], false);
+    assert_eq!(mcp_status(&binary, &root)["structuredContent"], stale);
+    let authority = mcp_call(
+        &binary,
+        &root,
+        "semctx_control_authority",
+        json!({"requiredAltitude":1}),
+    );
+    assert_eq!(
+        authority["structuredContent"]["freshness"]["verdict"],
+        "STALE"
+    );
+    assert_eq!(
+        authority["structuredContent"]["allowsAutonomousWrite"],
+        false
+    );
     assert_eq!(fs::read(&database).unwrap(), installed);
     success(index(&binary, &root));
     let dirty = status(&binary, &root, false, 0);
@@ -290,6 +405,7 @@ fn status_never_authorizes_malformed_persisted_records() {
         );
         assert_eq!(report["canRunHighRiskControl"], false);
         assert!(report["freshnessSeal"].is_null());
+        assert_eq!(mcp_status(&binary, &root)["structuredContent"], report);
         assert_eq!(fs::read(&database).unwrap(), prior);
         fs::remove_file(database).unwrap();
     }
@@ -354,6 +470,7 @@ fn status_preserves_invalid_authored_model_and_lifecycle_inputs() {
             );
         }
         assert_eq!(fs::read_to_string(root.join(path)).unwrap(), contents);
+        assert_eq!(mcp_status(&binary, &root)["structuredContent"], report);
         assert_eq!(fs::read(root.join(".semctx/semctx.db")).unwrap(), installed);
         fs::remove_file(root.join(path)).unwrap();
     }
@@ -376,6 +493,22 @@ fn status_reports_an_unavailable_indexer_without_modifying_the_index() {
         .output()
         .unwrap();
     refuses(output, "INVALID_TASK_INPUT");
+    let mcp = mcp_status(&binary, &root);
+    assert_eq!(mcp["isError"], true);
+    assert!(mcp.get("structuredContent").is_none());
+    assert_eq!(
+        serde_json::from_str::<Value>(mcp["content"][0]["text"].as_str().unwrap()).unwrap(),
+        json!({"code":"INVALID_TASK_INPUT", "error":"Tool input is invalid"})
+    );
+    assert_eq!(
+        mcp_call(
+            &binary,
+            &root,
+            "semctx_control_authority",
+            json!({"requiredAltitude":1})
+        ),
+        mcp
+    );
     assert_eq!(fs::read(database).unwrap(), installed);
 }
 
@@ -398,6 +531,19 @@ fn status_refuses_source_drift_between_captures() {
         .output()
         .unwrap();
     refuses(output, "GIT_ERROR");
+    fs::write(
+        root.join("src/payment.ts"),
+        "export interface Payment { amount: number }\n",
+    )
+    .unwrap();
+    fs::remove_file(binary.parent().unwrap().join("extraction-count")).unwrap();
+    let mcp = mcp_status(&binary, &root);
+    assert_eq!(mcp["isError"], true);
+    assert!(mcp.get("structuredContent").is_none());
+    assert_eq!(
+        serde_json::from_str::<Value>(mcp["content"][0]["text"].as_str().unwrap()).unwrap(),
+        json!({"code":"GIT_ERROR", "error":"Repository Git state is unavailable"})
+    );
     assert_eq!(fs::read(database).unwrap(), installed);
 }
 
@@ -412,6 +558,59 @@ fn status_reports_an_unavailable_store_schema_as_unsealed() {
     assert_eq!(report["reasons"], json!(["STORE_SCHEMA_UNAVAILABLE"]));
     assert_eq!(report["canRunHighRiskControl"], false);
     assert!(report["freshnessSeal"].is_null());
+    assert_eq!(mcp_status(&binary, &root)["structuredContent"], report);
+}
+
+#[test]
+fn mcp_status_exposes_only_catalogued_configuration_and_store_errors() {
+    let (_temp, root, binary) = repository();
+    success(index(&binary, &root));
+    let database = root.join(".semctx/semctx.db");
+    let installed = fs::read(&database).unwrap();
+    let config = root.join(".semctx/config.json");
+    let configured = fs::read(&config).unwrap();
+    for (path, contents, code, message) in [
+        (
+            &config,
+            "{private-config",
+            "CONFIG_INVALID",
+            "Semctx configuration is invalid",
+        ),
+        (
+            &database,
+            "private-database",
+            "STORE_ERROR",
+            "Repository state is unavailable",
+        ),
+    ] {
+        fs::write(path, contents).unwrap();
+        let mcp = mcp_status(&binary, &root);
+        assert_eq!(mcp["isError"], true);
+        assert!(mcp.get("structuredContent").is_none());
+        assert_eq!(
+            serde_json::from_str::<Value>(mcp["content"][0]["text"].as_str().unwrap()).unwrap(),
+            json!({"code":code, "error":message})
+        );
+        assert_eq!(fs::read_to_string(path).unwrap(), contents);
+        fs::write(&config, &configured).unwrap();
+        fs::write(&database, &installed).unwrap();
+    }
+    fs::remove_file(&config).unwrap();
+    let mcp = mcp_status(&binary, &root);
+    assert_ne!(mcp["isError"], true, "{mcp}");
+    assert_eq!(mcp["structuredContent"]["verdict"], "UNSEALED");
+    assert_eq!(
+        mcp["structuredContent"]["reasons"],
+        json!(["REPOSITORY_NOT_INITIALIZED"])
+    );
+    assert_eq!(mcp["structuredContent"]["canRunHighRiskControl"], false);
+    assert_eq!(
+        mcp["structuredContent"]["explanation"][0]["remedy"],
+        "semctx setup"
+    );
+    assert_eq!(mcp["structuredContent"], status(&binary, &root, false, 3));
+    assert!(!config.exists());
+    assert_eq!(fs::read(&database).unwrap(), installed);
 }
 
 fn refuses(output: Output, reason: &str) {

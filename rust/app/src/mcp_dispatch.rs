@@ -1205,6 +1205,26 @@ fn call(
     };
     let started = Instant::now();
     match bounded_report(operation, root, &request, budget, cap, cancellation) {
+        Ok(report)
+            if matches!(tool, Tool::ControlStatus | Tool::AltitudeAuthority)
+                && report.get("readinessError").is_some() =>
+        {
+            match report["readinessError"].as_str() {
+                Some("CONFIG_INVALID") => {
+                    error_result("CONFIG_INVALID", "Semctx configuration is invalid")
+                }
+                Some("INVALID_TASK_INPUT") => {
+                    error_result("INVALID_TASK_INPUT", "Tool input is invalid")
+                }
+                Some("GIT_ERROR") => {
+                    error_result("GIT_ERROR", "Repository Git state is unavailable")
+                }
+                Some("STORE_ERROR") => {
+                    error_result("STORE_ERROR", "Repository state is unavailable")
+                }
+                _ => internal_error(),
+            }
+        }
         Ok(report) if tool == Tool::AltitudeAuthority => altitude
             .and_then(|altitude| altitude.report(&report))
             .map(ordinary_result)

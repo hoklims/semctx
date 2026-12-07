@@ -54,14 +54,38 @@ fn unsealed(reason: &str, detail: &str, seal: Value) -> Value {
         "verdict": "UNSEALED", "canRunHighRiskControl": false, "reasons": [reason], "freshnessSeal": seal,
         "explanation": [{"reason": reason, "code": reason, "detail": detail, "remedy":
             if reason == "GIT_STATE_UNAVAILABLE" { Value::Null }
+            else if reason == "REPOSITORY_NOT_INITIALIZED" { json!("semctx setup") }
             else if matches!(reason, "SEMANTIC_MODEL_INVALID" | "SEMANTIC_LIFECYCLE_INVALID") { json!("semctx semantic check") }
             else { json!("semctx index --record") }}],
     })
 }
 
+pub(crate) fn mcp_report(root: &Path) -> Value {
+    match observe(root) {
+        Ok(report) => report,
+        Err(error) => json!({"readinessError": error
+            .downcast_ref::<super::CodedFailure>()
+            .map_or("STORE_ERROR", |error| error.code)}),
+    }
+}
+
 pub(super) fn observe(root: &Path) -> Result<Value, Failure> {
     let root = semctx_index_publication::canonical_repository_path(root)?;
-    let config = load_config(&root)?;
+    let config = match load_config(&root) {
+        Ok(config) => config,
+        Err(error)
+            if error
+                .downcast_ref::<super::CodedFailure>()
+                .is_some_and(|error| error.code == "CONFIG_NOT_FOUND") =>
+        {
+            return Ok(unsealed(
+                "REPOSITORY_NOT_INITIALIZED",
+                "no .semctx/config.json: the repository was never set up",
+                Value::Null,
+            ));
+        }
+        Err(error) => return Err(error),
+    };
     let git = semctx_index_publication::capture_index_git_state(&root)
         .map_err(|error| super::coded("GIT_ERROR", error))?;
     let semantics = match IndexingSemantics::read(&root) {

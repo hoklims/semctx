@@ -170,7 +170,7 @@ pub(crate) fn preview_worker(operation: &OsStr, root: &Path, request: &OsStr) ->
                     }
                     crate::index_typescript_status::windows_flat::mcp_status(root)
                 });
-                status
+                status.or_else(|| Some(crate::index_repository::mcp_status(root)))
             }
             "preview_semantic_inspect" => {
                 crate::semantic_inspect::mcp_report(root, request["id"].as_str()?)
