@@ -55,8 +55,7 @@ if [[ "$x64_flat_test_read" == 1 ]]; then
 fi
 arm64_test_protocol="${SEMCTX_MUSL_TS_ARM64_FLAT_TEST_PROTOCOL:-0}"
 if [[ "$arm64_test_protocol" == 1 ]]; then
-  test "$platform" = linux/arm64
-  test "${SEMCTX_MUSL_TS_PREBUILD_ONLY:-0}" = 0
+  [[ "$platform" == linux/arm64 && "${SEMCTX_MUSL_TS_RECORD_SHADOW:-0}" == 1 ]]
 fi
 overlay_evidence="$evidence/overlay"
 mkdir -- "$overlay_evidence"

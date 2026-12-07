@@ -1213,6 +1213,7 @@ jobs:
     env:
       EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
       PRODUCT_V8: ${{ matrix.node-arch == 'arm64' && contains(github.event.pull_request.labels.*.name, 'native-product-v8-gnu-arm64') && '1' || '0' }}
+      PRODUCT_ARM64_TEST_PROTOCOL: ${{ matrix.node-arch == 'arm64' && contains(github.event.pull_request.labels.*.name, 'native-product-v8-gnu-arm64') && contains(github.event.pull_request.labels.*.name, 'native-v8-linux-arm64-flat-test-protocol') && '1' || '0' }}
       PRODUCT_PRODUCER: ${{ matrix.producer-libc }}
       PRODUCT_RUNNER_ARCH: ${{ matrix.runner-arch }}
       PRODUCT_MACHINE: ${{ matrix.machine }}
@@ -1331,7 +1332,7 @@ jobs:
               test "$(git rev-parse --verify HEAD)" = "$EXPECTED_HEAD"
               SEMCTX_MUSL_TS_OVERLAY=1 SEMCTX_MUSL_TS_DIRECT_SHADOW=1 SEMCTX_MUSL_TS_RECORD_SHADOW=1 \
                 SEMCTX_MUSL_TS_PREBUILD_ONLY=1 SEMCTX_MUSL_TS_RECORD_CLI=0 SEMCTX_MUSL_TS_RECORD_NPM=0 \
-                SEMCTX_MUSL_TS_CLOSED_CLAIMLESS_RECORD=0 \
+                SEMCTX_MUSL_TS_CLOSED_CLAIMLESS_RECORD=0 SEMCTX_MUSL_TS_ARM64_FLAT_TEST_PROTOCOL="$PRODUCT_ARM64_TEST_PROTOCOL" \
                 bash rust/legacy-typescript-preview/tests/native-v8-musl-arm64/observe.sh "$v8_attempt"
             )
             git worktree remove --force "$v8_source"
@@ -1343,6 +1344,28 @@ jobs:
             cp -- "$v8_fixture/.semctx/config.json" "$state/v8-zod-workspace/config.json"
             mkdir "$state/receipts/v8-worker"
             cp "$v8_attempt/evidence/overlay/"{elf.txt,worker-bytes.txt,link-*} "$state/receipts/v8-worker/"
+            if [[ "$PRODUCT_ARM64_TEST_PROTOCOL" = 1 ]]; then
+              python3 -I - "$v8_attempt/evidence/publication-dto/receipt.json" "$v8_attempt/evidence/prebuild.json" \
+                > "$state/receipts/v8-worker/arm64-flat-test-protocol.json" <<'PROTOCOL'
+          import json
+          import sys
+          from pathlib import Path
+
+          def receipt(path):
+              with Path(path).open('rb') as stream:
+                  raw = stream.read(64 * 1024 + 1)
+              assert len(raw) <= 64 * 1024
+              return json.loads(raw)
+
+          observed, prebuild = map(receipt, sys.argv[1:])
+          worker = prebuild['runtime']['libexec/v8-overlay']['sha256']
+          assert observed['heldCapture']['workerMemberSha256'] == worker
+          print(json.dumps({
+              'sourceHead': prebuild['sourceHead'], 'sourceTree': prebuild['sourceTree'],
+              'workerSha256': worker, 'protocol': observed['arm64FlatTestWorkerProtocol'],
+          }))
+          PROTOCOL
+            fi
             v8_build_mounts=(
               --mount "type=bind,source=$v8_attempt/work/private-worker-package,target=/v8-assets,readonly"
               --mount "type=bind,source=$v8_attempt/evidence/prebuild.json,target=/v8-prebuild.json,readonly"
