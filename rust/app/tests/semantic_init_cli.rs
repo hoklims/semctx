@@ -1,5 +1,6 @@
 #![cfg(all(any(unix, windows), feature = "native-only"))]
 
+use serde_json::json;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -40,90 +41,159 @@ fn link_workspace(link: &Path, target: &Path) {
 }
 
 #[test]
-fn semantic_init_matches_bun_scaffold_preview_writes_and_link_refusal() {
+fn semantic_init_previews_and_creates_the_scaffold_and_refuses_linked_workspaces() {
     let temporary = tempfile::tempdir().unwrap();
-    let bun_root = temporary.path().join("bun");
-    let rust_root = temporary.path().join("rust");
-    for root in [&bun_root, &rust_root] {
-        fs::create_dir(root).unwrap();
-        fs::write(root.join(".gitignore"), ".semctx/\n").unwrap();
-    }
-    let reference = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../apps/cli/src/index.ts")
-        .canonicalize()
-        .unwrap();
-    let compare = |args: &[&str], code| {
-        let run = |command: &mut Command, root: &Path| {
-            command
-                .current_dir(root)
-                .env("NO_COLOR", "1")
-                .args(["semantic", "init"])
-                .args(args)
-                .output()
-                .unwrap()
-        };
-        let expected = run(Command::new("bun").arg(&reference), &bun_root);
-        let actual = run(
-            Command::new(env!("CARGO_BIN_EXE_semctx")).env("PATH", ""),
-            &rust_root,
-        );
-        assert_eq!(expected.status.code(), Some(code), "{args:?} {expected:?}");
+    let root = temporary.path().join("repository");
+    fs::create_dir(&root).unwrap();
+    fs::write(root.join(".gitignore"), ".semctx/\n").unwrap();
+    let run = |args: &[&str], code, stderr: &str| {
+        let actual = Command::new(env!("CARGO_BIN_EXE_semctx"))
+            .current_dir(&root)
+            .env("NO_COLOR", "1")
+            .env("PATH", "")
+            .args(["semantic", "init"])
+            .args(args)
+            .output()
+            .unwrap();
         assert_eq!(actual.status.code(), Some(code), "{args:?} {actual:?}");
-        assert_eq!(actual.stdout, expected.stdout, "{args:?}");
-        assert_eq!(actual.stderr, expected.stderr, "{args:?}");
+        assert_eq!(actual.stderr, stderr.as_bytes(), "{args:?}");
+        String::from_utf8(actual.stdout).unwrap()
     };
-    let initial = tree(&rust_root);
-    compare(&["--dry-run", "--json"], 0);
-    compare(&["--dry-run"], 0);
-    assert_eq!(tree(&bun_root), initial);
-    assert_eq!(tree(&rust_root), initial);
-    let incompatible = Command::new(env!("CARGO_BIN_EXE_semctx"))
-        .current_dir(&rust_root)
-        .env("NO_COLOR", "1")
-        .env("PATH", "")
-        .args(["semantic", "init", "--json"])
+    let plan = json!([
+        {"file":".semctx/semantic/goals.sem","action":"create"},
+        {"file":".semctx/semantic/invariants.sem","action":"create"},
+        {"file":".semctx/semantic/decisions.sem","action":"create"},
+        {"file":".semctx/semantic/assumptions.sem","action":"create"},
+        {"file":".semctx/semantic/unknowns.sem","action":"create"},
+        {"file":".semctx/semantic/evidence.sem","action":"create"}
+    ]);
+    let initial = tree(&root);
+    let preview: serde_json::Value =
+        serde_json::from_str(&run(&["--dry-run", "--json"], 0, "")).unwrap();
+    assert_eq!(
+        preview,
+        json!({"dryRun":true,"plan":plan,"gitignore":{"path":".gitignore","action":"update"}})
+    );
+    assert_eq!(tree(&root), initial);
+    assert_eq!(
+        run(&["--dry-run"], 0, ""),
+        "\nsemantic init — preview (dry run)\n  create  .semctx/semantic/goals.sem\n  create  .semctx/semantic/invariants.sem\n  create  .semctx/semantic/decisions.sem\n  create  .semctx/semantic/assumptions.sem\n  create  .semctx/semantic/unknowns.sem\n  create  .semctx/semantic/evidence.sem\n  update   .gitignore  (tracks .semctx/semantic/)\n\nDry run — nothing written.\n"
+    );
+    assert_eq!(tree(&root), initial);
+    assert!(
+        run(
+            &["--json"],
+            2,
+            "semctx: command or repository outside native preview scope\n"
+        )
+        .is_empty()
+    );
+    assert_eq!(tree(&root), initial);
+    fs::remove_file(root.join(".gitignore")).unwrap();
+    let published: serde_json::Value = serde_json::from_str(&run(&["--json"], 0, "")).unwrap();
+    assert_eq!(
+        published,
+        json!({"dryRun":false,"plan":plan,"gitignore":{"path":".gitignore","action":"create"}})
+    );
+    assert_scaffold(&root);
+    let created = tree(&root);
+    assert_ne!(created, initial);
+    fs::remove_dir_all(root.join(".semctx")).unwrap();
+    assert_eq!(
+        run(&[], 0, ""),
+        "\nsemantic init\n  create  .semctx/semantic/goals.sem\n  create  .semctx/semantic/invariants.sem\n  create  .semctx/semantic/decisions.sem\n  create  .semctx/semantic/assumptions.sem\n  create  .semctx/semantic/unknowns.sem\n  create  .semctx/semantic/evidence.sem\n  present  .gitignore  (tracks .semctx/semantic/)\n\nOK semantic layer initialised\nNext: edit .semctx/semantic/*.sem, then run 'semctx semantic check'\n"
+    );
+    assert_eq!(tree(&root), created);
+
+    let initialized = Command::new("git")
+        .args(["init", "--template=", "-q"])
+        .current_dir(&root)
         .output()
         .unwrap();
-    assert_eq!(incompatible.status.code(), Some(2));
-    assert!(incompatible.stdout.is_empty());
-    assert_eq!(
-        incompatible.stderr,
-        b"semctx: command or repository outside native preview scope\n"
-    );
-    assert_eq!(tree(&rust_root), initial);
-    for root in [&bun_root, &rust_root] {
-        fs::remove_file(root.join(".gitignore")).unwrap();
+    assert!(initialized.status.success(), "{initialized:?}");
+    for (path, ignored) in [
+        (".semctx/semantic/goals.sem", false),
+        (".semctx/config.json", false),
+        (".semctx/semctx.db", true),
+        (".semctx/working/active-change.sem", true),
+    ] {
+        let output = Command::new("git")
+            .args([
+                "-c",
+                "core.excludesFile=",
+                "check-ignore",
+                "--no-index",
+                "--quiet",
+                "--",
+                path,
+            ])
+            .current_dir(&root)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "")
+            .output()
+            .unwrap();
+        assert_eq!(
+            output.status.code(),
+            Some(i32::from(!ignored)),
+            "{path}: {output:?}"
+        );
+        assert!(output.stdout.is_empty(), "{path}: {output:?}");
+        assert!(output.stderr.is_empty(), "{path}: {output:?}");
     }
-    compare(&["--json"], 0);
-    assert_eq!(tree(&rust_root), tree(&bun_root));
-    assert_ne!(tree(&rust_root), initial);
-    assert!(rust_root.join(".semctx/semantic/goals.sem").is_file());
-    assert!(!rust_root.join(".semctx/config.json").exists());
-    let expected_ignore = fs::read(rust_root.join(".gitignore")).unwrap();
-    for root in [&bun_root, &rust_root] {
-        fs::remove_dir_all(root.join(".semctx")).unwrap();
-    }
-    compare(&[], 0);
-    assert_eq!(tree(&rust_root), tree(&bun_root));
-    assert_eq!(
-        fs::read(rust_root.join(".gitignore")).unwrap(),
-        expected_ignore
-    );
 
     let outside = temporary.path().join("outside");
     fs::create_dir(&outside).unwrap();
     fs::write(outside.join("sentinel"), "unaffected\n").unwrap();
     let before = tree(&outside);
-    for root in [&bun_root, &rust_root] {
-        fs::remove_dir_all(root.join(".semctx")).unwrap();
-        link_workspace(&root.join(".semctx"), &outside);
-    }
-    compare(&["--json", "--root", "."], 1);
-    for root in [&bun_root, &rust_root] {
-        assert_eq!(
-            fs::canonicalize(root.join(".semctx")).unwrap(),
-            fs::canonicalize(&outside).unwrap()
-        );
-    }
+    fs::remove_dir_all(root.join(".semctx")).unwrap();
+    link_workspace(&root.join(".semctx"), &outside);
+    let refusal: serde_json::Value = serde_json::from_str(&run(
+        &["--json", "--root", "."],
+        1,
+        "ERROR [CONFIG_INVALID] semantic model symlinks are unsupported\n",
+    ))
+    .unwrap();
+    assert_eq!(refusal, json!({"path":".semctx"}));
+    assert_eq!(
+        fs::canonicalize(root.join(".semctx")).unwrap(),
+        fs::canonicalize(&outside).unwrap()
+    );
     assert_eq!(tree(&outside), before);
+}
+
+fn assert_scaffold(root: &Path) {
+    let files = tree(root);
+    assert_eq!(
+        files
+            .iter()
+            .map(|(path, _)| path.clone())
+            .collect::<Vec<_>>(),
+        [
+            ".gitignore",
+            ".semctx",
+            ".semctx/semantic",
+            ".semctx/semantic/assumptions.sem",
+            ".semctx/semantic/changes",
+            ".semctx/semantic/decisions.sem",
+            ".semctx/semantic/evidence.sem",
+            ".semctx/semantic/goals.sem",
+            ".semctx/semantic/invariants.sem",
+            ".semctx/semantic/unknowns.sem",
+            ".semctx/working"
+        ]
+        .map(PathBuf::from)
+    );
+    for (path, contents) in files {
+        if path.extension().is_some_and(|extension| extension == "sem") {
+            let contents = String::from_utf8(contents.unwrap()).unwrap();
+            assert!(!contents.trim().is_empty(), "{path:?}");
+            let scanned = semantic_dsl_native::scan_semantic_blocks(
+                &contents.lines().map(str::to_owned).collect::<Vec<_>>(),
+                path.to_str().unwrap(),
+                &[],
+            );
+            assert_eq!(scanned["blocks"], json!([]), "{path:?}");
+            assert_eq!(scanned["diagnostics"], json!([]), "{path:?}");
+        }
+    }
 }

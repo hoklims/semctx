@@ -133,19 +133,48 @@ fn fresh_sql_setup_publishes_index_and_keeps_verification_unrecorded() -> io::Re
         (&["index-health"][..], 2),
         (&["index-health", "--summary", "--json"][..], 2),
     ] {
-        let expected = Command::new("bun")
-            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/cli/src/index.ts"))
-            .args(flags)
-            .current_dir(root)
-            .output()?;
         let actual = Command::new(env!("CARGO_BIN_EXE_semctx"))
             .args(flags)
             .current_dir(root)
             .output()?;
-        assert_eq!(expected.status.code(), Some(code), "{expected:?}");
         assert_eq!(actual.status.code(), Some(code), "{actual:?}");
-        assert_eq!(actual.stdout, expected.stdout);
-        assert_eq!(actual.stderr, expected.stderr);
+        assert!(actual.stderr.is_empty(), "{actual:?}");
+        match flags {
+            ["status", "--json"] => {
+                let status: Value = serde_json::from_slice(&actual.stdout)?;
+                assert_eq!(status["schemaVersion"], 1);
+                assert_eq!(status["kind"], "control_freshness_status");
+                assert_eq!(status["verdict"], "DIRTY_KNOWN");
+                assert_eq!(status["reasons"], json!(["WORKING_TREE_DIRTY"]));
+                assert_eq!(status["canRunHighRiskControl"], true);
+                assert_eq!(status["freshnessSeal"], report["freshnessSeal"]);
+            }
+            ["status"] => assert_eq!(
+                actual.stdout,
+                b"DIRTY_KNOWN: WORKING_TREE_DIRTY\n  WORKING_TREE_DIRTY: the seal covers uncommitted changes; it is valid for this exact working tree only (remedy: commit or stash, then semctx index --record)\n"
+            ),
+            ["index-health"] => assert_eq!(
+                actual.stdout,
+                b"\nIndex health\n  binding              valid\n  freshness            DIRTY_KNOWN (high-risk capable: yes)\n  coverage             partial (1/1 selected, 0 excluded)\n  outcomes             analyzed 1, disabled 0, unsupported 0, failed 0\n  workspace diagnostics 0\n  top coverage reasons NEGATIVE_COMPLETENESS_MISSING\n  top freshness reasons WORKING_TREE_DIRTY\n"
+            ),
+            ["index-health", "--summary", "--json"] => {
+                let health: Value = serde_json::from_slice(&actual.stdout)?;
+                assert_eq!(health["schemaVersion"], 2);
+                assert_eq!(health["kind"], "index_health");
+                assert_eq!(health["status"], "degraded");
+                for field in ["binding", "freshness", "coverage", "reasonSummary"] {
+                    assert_eq!(health[field], report["indexHealth"][field]);
+                }
+                assert_eq!(health["coverage"], json!({
+                    "status":"partial", "candidates":1, "selected":1, "excluded":0,
+                    "analyzed":1, "disabled":0, "unsupported":0, "failed":0
+                }));
+                assert_eq!(health["reasonSummary"], json!(["NEGATIVE_COMPLETENESS_MISSING"]));
+            }
+            _ => unreachable!(),
+        }
+        assert_eq!(fs::read(&database)?, before);
+        assert!(!root.join(".semctx/verification-state.json").exists());
     }
     let refused = Command::new(env!("CARGO_BIN_EXE_semctx"))
         .args(["verify", "diff", "--record", "--json"])
