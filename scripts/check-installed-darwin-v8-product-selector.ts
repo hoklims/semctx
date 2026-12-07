@@ -81,8 +81,11 @@ try {
   const runtimeEnv = { HOME: home, PATH: tools, NO_COLOR: "1", GIT_CONFIG_NOSYSTEM: "1",
     GIT_CONFIG_GLOBAL: "/dev/null", GIT_OPTIONAL_LOCKS: "0" };
   assert.equal(Bun.which("bun", {PATH: runtimeEnv.PATH}), null);
+  const userConfig = join(home, ".npmrc");
+  const globalConfig = join(scratch, "global.npmrc");
+  for (const config of [userConfig, globalConfig]) writeFileSync(config, "", {flag: "wx"});
   const installEnv = { ...runtimeEnv, PATH: [tools, "/usr/bin", "/bin"].join(":"),
-    npm_config_userconfig: "/dev/null", npm_config_globalconfig: "/dev/null",
+    npm_config_userconfig: userConfig, npm_config_globalconfig: globalConfig,
     npm_config_cache: join(scratch, "npm-cache"), npm_config_update_notifier: "false" };
   function run(argv: string[], cwd: string, env: Record<string, string> = installEnv, input?: string) {
     return Bun.spawnSync(argv, {cwd, env, stdin: input ? Buffer.from(input) : "ignore", stdout: "pipe", stderr: "pipe", timeout: 120_000});
