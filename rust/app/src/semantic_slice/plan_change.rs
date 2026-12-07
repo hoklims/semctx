@@ -7,7 +7,7 @@ pub(crate) enum PlanningOutcome {
     Bundle(Value),
     UnknownCoordinate,
     MissingRequiredEdit,
-    SealedCoordinateMismatch(String),
+    SealedCoordinateMismatch(#[cfg(all(unix, feature = "native-only"))] String),
 }
 
 pub(crate) fn report(root: &Path, command: &Value) -> Option<Value> {
@@ -80,6 +80,7 @@ pub(super) fn outcome_with_binding(
         || edit["coordinateIds"] != json!([binding["coordinateId"]])
     {
         return Some(PlanningOutcome::SealedCoordinateMismatch(
+            #[cfg(all(unix, feature = "native-only"))]
             edit_id.to_owned(),
         ));
     }
