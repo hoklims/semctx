@@ -29,6 +29,12 @@ CASES = {
 
 
 WORKSPACE_PLANS = ("plan-workspace", "plan-workspace-explicit")
+MISSING_CLAUDE = {
+    "missing-claude-apply": ["--json"],
+    "missing-claude-apply-skip": ["--json", "--skip-setup"],
+    "missing-claude-apply-text": [],
+    "missing-claude-plan": ["--json", "--dry-run"],
+}
 
 def invoke(command, cwd, env):
     return subprocess.run(command, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
@@ -154,12 +160,15 @@ def inventory(root):
 
 def plan_workspace(options, work, root, env, engine, case):
     env["BUN_RUNTIME_TRANSPILER_CACHE_PATH"] = "0"
-    args = ["install", "--dry-run", "--json"]
+    missing_claude = case in MISSING_CLAUDE
+    args = (["install", "--host", "all", *MISSING_CLAUDE[case]] if missing_claude
+            else ["install", "--dry-run", "--json"])
     host = work / "bin/codex"
     if case == "plan-workspace":
         del env["CODEX_HOME"]
     else:
-        args += ["--host", "codex"]
+        if not missing_claude:
+            args += ["--host", "codex"]
         host.unlink()
         env["SEMCTX_FIXTURE_CODEX"] = str(options.codex)
         host.write_text(
@@ -174,16 +183,27 @@ def plan_workspace(options, work, root, env, engine, case):
     command = probe + [options.bun, options.source / "apps/cli/src/index.ts"] if engine == "reference" else scratch_probe + [options.candidate]
     before = inventory(work), inventory(root)
     result = invoke(command + args, root, env)
-    assert result.returncode == 0 and not result.stderr, (engine, case, result)
+    assert result.returncode == int(missing_claude), (engine, case, result)
     assert not (Path(env["HOME"]) / "codex-invoked").exists()
     assert before == (inventory(work), inventory(root))
-    report = json.loads(result.stdout)
-    assert report["selection"] == ("auto" if case == "plan-workspace" else "codex")
-    assert report["workspace"]["root"] == str(root)
-    assert report["workspace"]["status"] == "planned"
-    assert report["workspace"]["report"]["selection"]["selectedByLanguage"]["sql"] == 1
-    assert report["hosts"]["codex"]["status"] == "planned"
-    assert report["hosts"]["codex"]["version"] is None
+    if "--json" in args:
+        assert not result.stderr, (engine, case, result)
+        report = json.loads(result.stdout)
+        selection = "all" if missing_claude else ("auto" if case == "plan-workspace" else "codex")
+        assert report["selection"] == selection
+        assert report["workspace"]["root"] == str(root)
+        if "--skip-setup" in args:
+            assert report["workspace"]["status"] == "skipped"
+        else:
+            assert report["workspace"]["status"] == "planned"
+            assert report["workspace"]["report"]["selection"]["selectedByLanguage"]["sql"] == 1
+        assert report["hosts"]["codex"]["status"] == "planned"
+        assert report["hosts"]["codex"]["version"] is None
+        if missing_claude:
+            assert not report["ok"] and report["hosts"]["claude"]["status"] == "missing"
+    else:
+        assert b"Claude   missing" in result.stdout
+        assert result.stderr == b"ERROR installation is incomplete (see the recovery step below)\n"
     return {"exit": result.returncode, "stdout": result.stdout.decode().replace(str(root), "<fixture-root>"),
             "stderr": result.stderr.decode(), "effects": [], "tools": []}
 
@@ -217,7 +237,7 @@ def install(options, work, git, engine, case, *, drift=False):
         host.chmod(0o755)
     else:
         host.symlink_to(options.codex)
-    if case in WORKSPACE_PLANS:
+    if case in (*WORKSPACE_PLANS, *MISSING_CLAUDE):
         if options.checkout is None:
             (root / "schema.sql").write_text("create table t (id integer primary key);\n")
         return plan_workspace(options, work, root, env, engine, case)
@@ -284,7 +304,7 @@ def install(options, work, git, engine, case, *, drift=False):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("engine", choices=("reference", "candidate", "compare"))
-    parser.add_argument("case", choices=(*CASES, *WORKSPACE_PLANS, "all"))
+    parser.add_argument("case", choices=(*CASES, *WORKSPACE_PLANS, *MISSING_CLAUDE, "all"))
     for name in ("bun", "codex", "candidate", "stable", "native-payload", "checkout", "source"):
         parser.add_argument("--" + name, required=name in ("codex", "stable", "native-payload"),
                             type=lambda path: Path(path).resolve(strict=True))
@@ -310,7 +330,7 @@ def main():
             assert path.is_file() and digest(path) == sha
     scratch_root = "/private/tmp" if system == "Darwin" else "/tmp"
     results = {}
-    for case in (*CASES, *WORKSPACE_PLANS) if options.case == "all" else (options.case,):
+    for case in (*CASES, *WORKSPACE_PLANS, *MISSING_CLAUDE) if options.case == "all" else (options.case,):
         engines = ("reference", "candidate") if options.engine == "compare" else (options.engine,)
         outcomes = []
         for engine in engines:
