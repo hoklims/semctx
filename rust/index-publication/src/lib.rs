@@ -135,5 +135,5 @@ pub use publication::{
 };
 pub use working_diff::{
     observe_legacy_excluded_python_edit, observe_markdown_publication_git, observe_publication_git,
-    observe_setup_publication_git,
+    observe_setup_publication_git, observe_staged_sql_reconciliation_git,
 };

@@ -706,14 +706,14 @@ jobs:
           bun scripts/check-installed-mcp-parity.ts "$GITHUB_WORKSPACE/rust/app/target/debug/semctx" --handoff-explain
           bun scripts/check-installed-mcp-parity.ts "$GITHUB_WORKSPACE/rust/app/target/debug/semctx" --reconcile-diff
           reconcile_fixture=$(mktemp -d)
-          for scenario in success relative-input non-object missing-input git-refs dirty dirty-relative; do
+          for scenario in success relative-input non-object missing-input git-refs dirty dirty-relative dirty-staged; do
             expected=$(SEMCTX_CONTROL_RECONCILE_DIFF_FIXTURE="$reconcile_fixture/repository" bun packages/mcp-server/test/control-reconcile-diff-witness.ts cli "$scenario")
             actual=$(SEMCTX_CONTROL_RECONCILE_DIFF_FIXTURE="$reconcile_fixture/repository" \
               SEMCTX_CONTROL_RECONCILE_DIFF_NATIVE="$GITHUB_WORKSPACE/rust/app/target/debug/semctx" \
               bun packages/mcp-server/test/control-reconcile-diff-witness.ts cli "$scenario")
             test "$expected" = "$actual"
           done
-          for scenario in dirty-staged dirty-late-wal; do
+          for scenario in dirty-mixed dirty-late-wal dirty-late-unstage; do
             SEMCTX_CONTROL_RECONCILE_DIFF_FIXTURE="$reconcile_fixture/repository" \
               SEMCTX_CONTROL_RECONCILE_DIFF_NATIVE="$GITHUB_WORKSPACE/rust/app/target/debug/semctx" \
               bun packages/mcp-server/test/control-reconcile-diff-witness.ts cli "$scenario"

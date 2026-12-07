@@ -12,10 +12,11 @@ use crate::{PublicationGit, SealError, hexadecimal};
 
 const MAX_FILE_BYTES: u64 = 1024 * 1024;
 #[derive(Clone, Copy)]
-enum PythonEvidence<'a> {
+enum TrackedEvidence<'a> {
     None,
-    Replacement(&'a BTreeMap<&'a str, &'a str>),
-    LegacyExcludedEdit,
+    PythonReplacement(&'a BTreeMap<&'a str, &'a str>),
+    LegacyExcludedPythonEdit,
+    StagedSql(&'a str),
 }
 
 const GITIGNORE_BEFORE_SETUP: &[u8] = b".semctx/\n";
@@ -32,7 +33,23 @@ pub fn observe_publication_git(
         git_status,
         tracked_patch,
         None,
-        PythonEvidence::None,
+        TrackedEvidence::None,
+        |_, _| None,
+    )
+}
+
+pub fn observe_staged_sql_reconciliation_git(
+    root: &Path,
+    status: &[u8],
+    patch: &[u8],
+    path: &str,
+) -> Result<PublicationGit, SealError> {
+    observe_worktree(
+        root,
+        status,
+        patch,
+        None,
+        TrackedEvidence::StagedSql(path),
         |_, _| None,
     )
 }
@@ -48,7 +65,7 @@ pub fn observe_markdown_publication_git(
         git_status,
         tracked_patch,
         None,
-        PythonEvidence::None,
+        TrackedEvidence::None,
         read_ordinary_markdown_base,
     )
 }
@@ -63,7 +80,7 @@ pub fn observe_legacy_excluded_python_edit(
         status,
         patch,
         None,
-        PythonEvidence::LegacyExcludedEdit,
+        TrackedEvidence::LegacyExcludedPythonEdit,
         |_, _| None,
     )
 }
@@ -79,7 +96,7 @@ pub fn observe_setup_publication_git(
         git_status,
         tracked_patch,
         Some(setup),
-        PythonEvidence::None,
+        TrackedEvidence::None,
         |_, _| None,
     )
 }
@@ -100,7 +117,7 @@ pub(crate) fn observe_python_replacement_git(
         status,
         patch,
         None,
-        PythonEvidence::Replacement(source_digests),
+        TrackedEvidence::PythonReplacement(source_digests),
         |_, _| None,
     )
 }
@@ -110,7 +127,7 @@ fn observe_worktree(
     git_status: &[u8],
     tracked_patch: &[u8],
     mut setup_files: Option<BTreeMap<String, Vec<u8>>>,
-    python: PythonEvidence<'_>,
+    evidence: TrackedEvidence<'_>,
     mut read_ordinary_markdown_base: impl FnMut(&str, &str) -> Option<Vec<u8>>,
 ) -> Result<PublicationGit, SealError> {
     let (head_commit, records) = status_entries(git_status)?;
@@ -131,7 +148,10 @@ fn observe_worktree(
         let (path, head_blob, staged_blob) = modified_source(
             record,
             head_commit.len(),
-            matches!(python, PythonEvidence::Replacement(_)),
+            matches!(
+                evidence,
+                TrackedEvidence::PythonReplacement(_) | TrackedEvidence::StagedSql(_)
+            ),
         )?;
         let (old_blob, new_blob) = patches.remove(path).ok_or(SealError::UnsupportedEvidence)?;
         if old_blob != head_blob
@@ -140,16 +160,21 @@ fn observe_worktree(
         {
             return Err(SealError::UnsupportedEvidence);
         }
-        let python_digest = match python {
-            PythonEvidence::Replacement(digests) => {
+        let python_digest = match evidence {
+            TrackedEvidence::StagedSql(expected)
+                if path != expected || !path.ends_with(".sql") || staged_blob.is_none() =>
+            {
+                return Err(SealError::UnsupportedEvidence);
+            }
+            TrackedEvidence::PythonReplacement(digests) => {
                 Some(digests.get(path).ok_or(SealError::UnsupportedEvidence)?)
             }
-            PythonEvidence::LegacyExcludedEdit if !path.ends_with(".py") => {
+            TrackedEvidence::LegacyExcludedPythonEdit if !path.ends_with(".py") => {
                 return Err(SealError::UnsupportedEvidence);
             }
             _ => None,
         };
-        if matches!(python, PythonEvidence::None)
+        if matches!(evidence, TrackedEvidence::None)
             && !allowed_tracked_path(path, setup_files.is_some())
         {
             if setup_files.is_some() || !path.ends_with(".md") && !path.ends_with(".mdx") {
@@ -181,12 +206,14 @@ fn observe_worktree(
         };
         entries.push((record, entry));
     }
-    let wrong_python_scope = match python {
-        PythonEvidence::None => false,
-        PythonEvidence::Replacement(digests) => entries.len() != digests.len(),
-        PythonEvidence::LegacyExcludedEdit => entries.len() != 1,
+    let wrong_scope = match evidence {
+        TrackedEvidence::None => false,
+        TrackedEvidence::PythonReplacement(digests) => entries.len() != digests.len(),
+        TrackedEvidence::LegacyExcludedPythonEdit | TrackedEvidence::StagedSql(_) => {
+            entries.len() != 1
+        }
     };
-    if !patches.is_empty() || wrong_python_scope {
+    if !patches.is_empty() || wrong_scope {
         return Err(SealError::UnsupportedEvidence);
     }
     entries.sort_unstable_by_key(|(record, _)| *record);

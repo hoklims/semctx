@@ -166,11 +166,15 @@ try {
         const supplied = relativeInput ? relative : inputFile;
         writeFileSync(inputFile, JSON.stringify(scenario === "non-object" ? [] : input));
         const retained = readFileSync(inputFile);
-        if (["dirty", "dirty-relative", "dirty-staged", "dirty-late-wal"].includes(scenario ?? "")) {
+        const lateUnstage = scenario === "dirty-late-unstage";
+        if (lateUnstage || ["dirty", "dirty-relative", "dirty-staged", "dirty-mixed", "dirty-late-wal"].includes(scenario ?? "")) {
           writeFileSync(join(root, "src/value.sql"), "CREATE TABLE account (id integer, serial integer);\n");
-          if (scenario === "dirty-staged") {
+          if (lateUnstage || scenario === "dirty-staged" || scenario === "dirty-mixed") {
             const stage = Bun.spawnSync([git, "add", "--", path], { cwd: root, env: process.env });
             assert.equal(stage.exitCode, 0, stage.stderr.toString());
+            if (scenario === "dirty-mixed") {
+              writeFileSync(join(root, path), "CREATE TABLE account (id integer, serial bigint);\n");
+            }
           }
           before = snapshot();
         }
@@ -204,14 +208,68 @@ exec "$SEMCTX_FIXTURE_GIT" "$@"
         const argv = [...front, "control", "reconcile-diff"];
         if (scenario !== "missing-input") argv.push(supplied);
         if (scenario === "git-refs") argv.push("--head", "HEAD", "--base", "main");
-        const result = Bun.spawnSync(argv, { cwd: root, env: { ...environment, NO_COLOR: "1" },
+        const run = () => Bun.spawnSync(argv, { cwd: root, env: { ...environment, NO_COLOR: "1" },
           stdout: "pipe", stderr: "pipe", timeout: 15_000 });
+        const stagedIndex = lateUnstage ? readFileSync(join(root, ".git/index")) : undefined;
+        if (stagedIndex !== undefined) {
+          assert.ok(!windows && binary !== undefined);
+          const gitLink = join(gitOnly, "git");
+          environment.SEMCTX_FIXTURE_GIT = realpathSync.native(gitLink);
+          const count = join(scratch, "successful-full-index-diffs");
+          environment.SEMCTX_FIXTURE_COUNT = count;
+          environment.SEMCTX_FIXTURE_ACTOR_INDEX = join(scratch, "actor-index");
+          rmSync(gitLink);
+          writeFileSync(gitLink, `#!/bin/sh
+for arg in "$@"; do
+  if [ "$arg" = --full-index ]; then
+    "$SEMCTX_FIXTURE_GIT" "$@" || exit $?
+    read -r count < "$SEMCTX_FIXTURE_COUNT"
+    count=$((count + 1))
+    printf '%s\\n' "$count" > "$SEMCTX_FIXTURE_COUNT"
+    if [ "$count" = "$SEMCTX_FIXTURE_UNSTAGE" ]; then
+      "$SEMCTX_FIXTURE_GIT" reset --quiet HEAD -- src/value.sql || exit $?
+      /bin/cp .git/index "$SEMCTX_FIXTURE_ACTOR_INDEX" || exit $?
+    fi
+    exit 0
+  fi
+done
+exec "$SEMCTX_FIXTURE_GIT" "$@"
+`, { mode: 0o755 });
+          writeFileSync(count, "0\n");
+          const observed = run();
+          assert.equal(observed.exitCode, 0, observed.stderr.toString());
+          assert.equal(JSON.parse(observed.stdout.toString()).terminalStatus, "REALIZED");
+          assert.deepEqual(snapshot(), before);
+          environment.SEMCTX_FIXTURE_UNSTAGE = readFileSync(count, "utf8").trim();
+          assert.ok(Number(environment.SEMCTX_FIXTURE_UNSTAGE) > 1);
+          writeFileSync(count, "0\n");
+        }
+        const result = run();
+        if (stagedIndex !== undefined) {
+          const status = Bun.spawnSync([git, "status", "--porcelain", "--", path], { cwd: root,
+            env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" } });
+          assert.equal(status.stdout.toString(), ` M ${path}\n`);
+          const actorIndex = readFileSync(environment.SEMCTX_FIXTURE_ACTOR_INDEX!);
+          assert.notDeepEqual(actorIndex, stagedIndex);
+          assert.deepEqual(readFileSync(join(root, ".git/index")), actorIndex);
+          assert.deepEqual(snapshot(), {
+            files: before.files.map((bytes, index) => paths[index] === ".git/index" ? actorIndex.toString("base64") : bytes),
+            sidecarPresence: before.sidecarPresence,
+          });
+          writeFileSync(join(root, ".git/index"), stagedIndex);
+          const gitLink = join(gitOnly, "git");
+          rmSync(gitLink);
+          symlinkSync(realpathSync.native(git), gitLink);
+          const restored = run();
+          assert.equal(restored.exitCode, 0, restored.stderr.toString());
+          assert.equal(JSON.parse(restored.stdout.toString()).terminalStatus, "REALIZED");
+        }
         assert.equal(result.signalCode, undefined);
-        if (scenario === "dirty" || scenario === "dirty-relative") {
+        if (scenario === "dirty" || scenario === "dirty-relative" || scenario === "dirty-staged") {
           assert.equal(result.exitCode, 0, result.stderr.toString());
           assert.equal(JSON.parse(result.stdout.toString()).terminalStatus, "REALIZED");
         }
-        if ((scenario === "dirty-staged" || lateWal) && binary !== undefined) {
+        if ((scenario === "dirty-mixed" || lateWal || lateUnstage) && binary !== undefined) {
           assert.equal(result.exitCode, 2);
           assert.equal(result.stdout.toString(), "");
         }

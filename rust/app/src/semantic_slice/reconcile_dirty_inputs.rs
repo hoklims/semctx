@@ -8,7 +8,53 @@ use sha2::{Digest, Sha256};
 
 const LIMIT: usize = 1024 * 1024;
 
-fn dirty_current_diff(root: &Path) -> Option<Value> {
+#[derive(Clone, Copy)]
+enum ReconciliationSource {
+    Unstaged,
+    #[cfg(unix)]
+    Staged,
+}
+
+impl ReconciliationSource {
+    fn git(self, root: &Path) -> Option<(Value, Vec<u8>)> {
+        match self {
+            Self::Unstaged => capture_dirty_git_observation(root).ok(),
+            #[cfg(unix)]
+            Self::Staged => {
+                semctx_verification_state_native::capture_staged_git_observation(root).ok()
+            }
+        }
+    }
+
+    fn sql(self, root: &Path, _path: &str) -> Option<Value> {
+        match self {
+            Self::Unstaged => semctx_sql_index::capture(root).ok(),
+            #[cfg(unix)]
+            Self::Staged => semctx_sql_index::capture_staged_sql_reconciliation(root, _path).ok(),
+        }
+    }
+
+    fn working(
+        self,
+        root: &Path,
+        status: &[u8],
+        patch: &[u8],
+        _path: &str,
+    ) -> Option<semctx_index_publication::PublicationGit> {
+        match self {
+            Self::Unstaged => {
+                semctx_index_publication::observe_publication_git(root, status, patch).ok()
+            }
+            #[cfg(unix)]
+            Self::Staged => semctx_index_publication::observe_staged_sql_reconciliation_git(
+                root, status, patch, _path,
+            )
+            .ok(),
+        }
+    }
+}
+
+fn dirty_current_diff(root: &Path, source: ReconciliationSource) -> Option<Value> {
     let git = root.join(".git");
     let metadata = git.symlink_metadata().ok()?;
     if !metadata.is_dir()
@@ -18,7 +64,7 @@ fn dirty_current_diff(root: &Path) -> Option<Value> {
         return None;
     }
     let identity = format!("repo:{}", root.file_name()?.to_str()?);
-    let initial = capture_dirty_git_observation(root).ok()?;
+    let initial = source.git(root)?;
     let head = initial.0["headCommit"].as_str()?;
     let names = git_bytes(
         root,
@@ -103,7 +149,7 @@ fn dirty_current_diff(root: &Path) -> Option<Value> {
         return None;
     }
     let old = read_local_git_blob(root, old_blob, LIMIT).ok()?;
-    let captured = semctx_sql_index::capture(root).ok()?;
+    let captured = source.sql(root, path)?;
     let current = captured["files"]
         .as_array()?
         .iter()
@@ -127,10 +173,8 @@ fn dirty_current_diff(root: &Path) -> Option<Value> {
         "observedHunkIds":identities,
     });
     let working_diff = digest_canonical(&payload).ok()?;
-    let final_observation = capture_dirty_git_observation(root).ok()?;
-    if initial != final_observation
-        || semctx_sql_index::capture(root).ok().as_ref() != Some(&captured)
-    {
+    let final_observation = source.git(root)?;
+    if initial != final_observation || source.sql(root, path).as_ref() != Some(&captured) {
         return None;
     }
     let mut observation = json!({"repositoryIdentity":identity,"headCommit":head,"workingDiffHash":working_diff,
@@ -233,7 +277,12 @@ impl GenerationCheck {
 
 #[cfg(feature = "handoff-explain-preview")]
 pub(in crate::semantic_slice) fn reconstruct_resume_facts(root: &Path) -> Option<Value> {
-    reconstruct_facts(root, GenerationCheck::Read, None)
+    reconstruct_facts(
+        root,
+        GenerationCheck::Read,
+        None,
+        ReconciliationSource::Unstaged,
+    )
 }
 
 #[cfg(all(
@@ -242,24 +291,64 @@ pub(in crate::semantic_slice) fn reconstruct_resume_facts(root: &Path) -> Option
     feature = "control-handoff-capture-cli-preview"
 ))]
 pub(in crate::semantic_slice) fn reconstruct_capture_facts(root: &Path) -> Option<Value> {
-    reconstruct_facts(root, GenerationCheck::Capture, None)
+    reconstruct_facts(
+        root,
+        GenerationCheck::Capture,
+        None,
+        ReconciliationSource::Unstaged,
+    )
 }
 
 #[cfg(unix)]
 pub(super) fn reconstruct_cli_facts(root: &Path, task_id: &str) -> Option<Value> {
-    reconstruct_facts(root, GenerationCheck::Capture, Some(task_id))
+    reconstruct_facts(
+        root,
+        GenerationCheck::Capture,
+        Some(task_id),
+        ReconciliationSource::Unstaged,
+    )
+    .or_else(|| {
+        if std::env::vars_os().any(|(name, _)| {
+            matches!(
+                name.to_string_lossy().to_ascii_uppercase().as_str(),
+                "GIT_INDEX_FILE"
+                    | "GIT_DIR"
+                    | "GIT_WORK_TREE"
+                    | "GIT_COMMON_DIR"
+                    | "GIT_OBJECT_DIRECTORY"
+                    | "GIT_ALTERNATE_OBJECT_DIRECTORIES"
+            )
+        }) {
+            return None;
+        }
+        reconstruct_facts(
+            root,
+            GenerationCheck::Capture,
+            Some(task_id),
+            ReconciliationSource::Staged,
+        )
+    })
 }
 
 fn reconstruct_facts(
     root: &Path,
     generation: GenerationCheck,
     task_id: Option<&str>,
+    source: ReconciliationSource,
 ) -> Option<Value> {
     if !no_verification_state(root) {
         return None;
     }
-    let patch = dirty_current_diff(root)?;
-    let git = capture_dirty_git_observation(root).ok()?;
+    #[cfg(unix)]
+    let staged_index = match source {
+        ReconciliationSource::Unstaged => None,
+        ReconciliationSource::Staged => {
+            Some(crate::anchored_local_read::read_git_index(root).ok()?)
+        }
+    };
+    let patch = dirty_current_diff(root, source)?;
+    let changed_path = patch["changedPath"].as_str()?;
+    let git = source.git(root)?;
     let head = git.0["headCommit"].as_str()?;
     if patch["headCommit"] != head {
         return None;
@@ -313,7 +402,7 @@ fn reconstruct_facts(
         require_committed_source(root, head, path, source)?;
     }
 
-    let current = semctx_sql_index::capture(root).ok()?;
+    let current = source.sql(root, changed_path)?;
     let mut config = current["config"].clone();
     config.as_object_mut()?.shift_remove("repositoryRoot");
     let semctx_config_projection::ConfigProjection::Parsed(default) =
@@ -383,8 +472,7 @@ fn reconstruct_facts(
     if patch["trackedPatch"] != current["trackedPatch"] {
         return None;
     }
-    let working =
-        semctx_index_publication::observe_publication_git(root, &status, &tracked).ok()?;
+    let working = source.working(root, &status, &tracked, changed_path)?;
     if working.head_commit != head {
         return None;
     }
@@ -398,16 +486,29 @@ fn reconstruct_facts(
     let status = crate::index_read::status_report(seal).ok()?;
     if status["verdict"] != "STALE"
         || status["reasons"] != json!(["ANALYSIS_INPUT_MISMATCH", "WORKING_DIFF_MISMATCH"])
-        || capture_dirty_git_observation(root).ok().as_ref() != Some(&git)
-        || semctx_sql_index::capture(root).ok().as_ref() != Some(&current)
-        || dirty_current_diff(root).as_ref() != Some(&patch)
+        || source.git(root).as_ref() != Some(&git)
+        || source.sql(root, changed_path).as_ref() != Some(&current)
+        || dirty_current_diff(root, source).as_ref() != Some(&patch)
     {
         return None;
     }
     let local_inputs_match = || {
-        semctx_sql_index::revalidate_ordinary_local(root, &current).is_ok()
-            && source_tree::capture(root).ok().as_ref() == Some(&inputs)
-            && no_verification_state(root)
+        if semctx_sql_index::revalidate_ordinary_local(root, &current).is_err()
+            || source_tree::capture(root).ok().as_ref() != Some(&inputs)
+            || !no_verification_state(root)
+        {
+            return false;
+        }
+        #[cfg(unix)]
+        if staged_index.as_ref().is_some_and(|index| {
+            crate::anchored_local_read::read_git_index(root)
+                .and_then(|current| index.matches(current))
+                .ok()
+                != Some(true)
+        }) {
+            return false;
+        }
+        true
     };
     let (current_rows, current_frame) =
         generation.read(root, &stored, task_id, local_inputs_match)?;

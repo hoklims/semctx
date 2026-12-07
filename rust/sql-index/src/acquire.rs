@@ -105,12 +105,20 @@ enum CaptureMode<'a> {
     SqlV2First,
     SqlV2TrackedEdit(&'a str),
     MarkdownRelationsRead,
+    StagedSqlReconciliation(&'a str),
     SetupBefore(&'a str),
     SetupAfter,
 }
 
 pub fn capture(root: &Path) -> Result<Value, Box<dyn std::error::Error>> {
     capture_with(root, CaptureMode::Ordinary)
+}
+
+pub fn capture_staged_sql_reconciliation(
+    root: &Path,
+    path: &str,
+) -> Result<Value, Box<dyn std::error::Error>> {
+    capture_with(root, CaptureMode::StagedSqlReconciliation(path))
 }
 
 pub fn capture_legacy_excluded_python_edit(
@@ -229,6 +237,15 @@ fn capture_with(root: &Path, mode: CaptureMode<'_>) -> Result<Value, Box<dyn std
             sql_v2_preimage_status(&git_status, path)?;
             semctx_index_publication::observe_publication_git(root, &git_status, &tracked_patch)
                 .map_err(|_| "unsupported SQL v2 Git patch")?;
+        }
+        CaptureMode::StagedSqlReconciliation(path) => {
+            semctx_index_publication::observe_staged_sql_reconciliation_git(
+                root,
+                &git_status,
+                &tracked_patch,
+                path,
+            )
+            .map_err(|_| "unsupported staged SQL reconciliation observation")?;
         }
         CaptureMode::Ordinary | CaptureMode::MarkdownRelationsRead => {
             semctx_index_publication::observe_markdown_publication_git(

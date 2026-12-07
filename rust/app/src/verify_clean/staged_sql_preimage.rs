@@ -1,5 +1,5 @@
 use crate::{
-    anchored_local_read::{RetainedInput, open_nofollow_directory_chain},
+    anchored_local_read::{RetainedInput, read_git_index},
     index_read::canonical_recorded_time,
     index_record::validate_sql_v2_generation,
 };
@@ -12,7 +12,7 @@ use semctx_verification_state_native::{
     reconstruct_checked_out_clean_git_state, verification_state_bytes,
 };
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, error::Error, ffi::OsStr, os::fd::AsFd, path::Path};
+use std::{collections::BTreeMap, error::Error, ffi::OsStr, path::Path};
 
 const DEFAULT_CONFIG: &str = include_str!("../../../../packages/core/src/config-defaults-v1.json");
 const ANALYZER: &str = include_str!("../../../../packages/ts-analyzer/package.json");
@@ -226,13 +226,6 @@ fn observe(
         Ok(verification)
     })?
     .ok_or_else(|| ModeOnly.into())
-}
-
-fn read_git_index(root: &Path) -> Result<RetainedInput, Box<dyn Error>> {
-    let git = open_nofollow_directory_chain(&root.join(".git"))?
-        .pop()
-        .ok_or("missing staged SQL Git directory")?;
-    Ok(RetainedInput::open(git.as_fd(), OsStr::new("index"))?)
 }
 
 fn projected_config(root: &Path, bytes: &[u8]) -> Result<Value, Box<dyn Error>> {

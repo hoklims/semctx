@@ -117,5 +117,14 @@ impl RetainedInput {
     }
 }
 
+#[cfg(all(unix, feature = "native-only"))]
+pub(crate) fn read_git_index(root: &Path) -> io::Result<RetainedInput> {
+    let git = open_nofollow_directory_chain(&root.join(".git"))?
+        .pop()
+        .ok_or_else(|| io::Error::other("missing staged SQL Git directory"))?;
+    use std::{ffi::OsStr, os::fd::AsFd};
+    RetainedInput::open(git.as_fd(), OsStr::new("index"))
+}
+
 #[cfg(windows)]
 pub(crate) mod windows;
