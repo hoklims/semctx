@@ -765,7 +765,9 @@ mod v8_shadow {
                     "source"
                 };
                 ("typescript", role)
-            } else if path == "README.md" {
+            } else if path == "README.md"
+                || (scope.export_free_tests() && crate::capture::unix_root_document(path))
+            {
                 ("markdown", "document")
             } else {
                 if !ignored {

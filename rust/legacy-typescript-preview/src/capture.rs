@@ -160,7 +160,9 @@ fn check_closed_workspace_inventory(
                         | "package-lock.json"
                         | "tsconfig.json"
                 ) || (plain_test_config
-                    && (path == "test/tsconfig.json" || flat_test_inventory_only(path)))
+                    && (path == "test/tsconfig.json"
+                        || flat_test_inventory_only(path)
+                        || unix_root_document(path)))
                     || path.ends_with(".ts") && !path.ends_with(".d.ts")),
             format!("unobserved closed workspace input: {path}"),
         )?;
@@ -422,7 +424,7 @@ fn root_match(expected: &Path, observed: &str) -> io::Result<bool> {
 #[cfg(windows)]
 const CONFIG_SHA256: &str = "c55a8f1e38eaa8cc9f34f1c042749ca2c2991a51afc983f28b2ad0b93b6927f5";
 
-fn unix_root_document(path: &str) -> bool {
+pub(crate) fn unix_root_document(path: &str) -> bool {
     cfg!(unix) && matches!(path, "AGENTS.md" | "readme.md" | "README.md")
 }
 
@@ -1920,8 +1922,6 @@ mod tests {
             ".github/actions/quality.yaml",
             "docs/license",
             "assets/header.jpg",
-            "AGENTS.md",
-            "readme.md",
         ] {
             let files = BTreeMap::from([(path.into(), file())]);
             assert!(check_closed_workspace_inventory(&files, true).is_err());

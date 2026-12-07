@@ -1039,6 +1039,7 @@ dependencies = [
  "semctx-index-snapshot",
  "semctx-index-write",
  "semctx-legacy-ts-observe",
+ "semctx-markdown-index",
  "semctx-mcp-root",
  "semctx-mcp-stdio",
  "semctx-observed-diff",
