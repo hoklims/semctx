@@ -55,7 +55,44 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
     };
     #[cfg(feature = "windows-v8-capture-witness")]
-    let output = if ledger == direct_types_pin.as_str() {
+    let output = if std::env::var_os("SEMCTX_WINDOWS_PHYSICAL_FLAT").as_deref()
+        == Some(std::ffi::OsStr::new("1"))
+    {
+        use sha2::{Digest, Sha256};
+        if input.len() > REQUEST_LIMIT {
+            return Err("fixture input too large".into());
+        }
+        let metadata = std::str::from_utf8(&input)?;
+        if ledger != format!("{:x}", Sha256::digest(&input)).as_str() {
+            return Err("wrong physical dependency metadata pin".into());
+        }
+        let sdk = semctx_legacy_ts_observe::read_frozen_input(
+            &Path::new(&frozen).join("sdk.json"),
+            "93ed51ef63177ec3469656890b6d8788280dd5022473db4a86c53d95e3d21fdc",
+        )?;
+        semctx_legacy_ts_observe::with_windows_v8_physical_flat_capture(
+            Path::new(&root),
+            &sdk,
+            metadata,
+            |request| {
+                let request = serde_json::to_vec(&request)?;
+                let request_digest = format!("{:x}", Sha256::digest(&request));
+                let output = run(request)?;
+                if output.status.success() {
+                    let trace: serde_json::Value = serde_json::from_slice(&output.stderr)?;
+                    let receipt = &trace["windowsPhysicalFlatReadObservation"];
+                    let stdout_digest = format!("{:x}", Sha256::digest(&output.stdout));
+                    if receipt["requestSha256"].as_str() != Some(request_digest.as_str())
+                        || receipt["stdoutSha256"].as_str() != Some(stdout_digest.as_str())
+                        || !receipt["probes"].is_array()
+                    {
+                        return Err("unbound Windows physical dependency trace".into());
+                    }
+                }
+                Ok(output)
+            },
+        )?
+    } else if ledger == direct_types_pin.as_str() {
         if !input.is_empty() {
             return Err("direct-type diagnostic requires Rust-owned capture".into());
         }

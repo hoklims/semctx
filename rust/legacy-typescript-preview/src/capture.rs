@@ -920,7 +920,9 @@ pub(crate) enum CaptureVersion {
     #[cfg(all(windows, feature = "windows-pinned-package-observation-witness"))]
     WindowsPinnedPackage,
     #[cfg(all(windows, feature = "windows-v8-capture-witness"))]
-    WindowsV8,
+    WindowsV8 {
+        physical_flat: bool,
+    },
     #[cfg(unix)]
     CleanOneMigration,
     #[cfg(all(unix, feature = "typescript-python-observation-witness"))]
@@ -985,10 +987,23 @@ impl CaptureVersion {
 
     fn windows_v8(self) -> bool {
         #[cfg(all(windows, feature = "windows-v8-capture-witness"))]
-        if matches!(self, Self::WindowsV8) {
+        if matches!(self, Self::WindowsV8 { .. }) {
             return true;
         }
         false
+    }
+
+    fn skips_dependency_tree(self) -> bool {
+        #[cfg(all(windows, feature = "windows-v8-capture-witness"))]
+        if matches!(
+            self,
+            Self::WindowsV8 {
+                physical_flat: true
+            }
+        ) {
+            return true;
+        }
+        self.exact_overlay()
     }
 
     fn pinned_windows_package(self) -> bool {
@@ -1164,14 +1179,50 @@ pub fn with_windows_v8_capture<T>(
     direct_types_at: Option<&str>,
     run: impl FnOnce(Value) -> Result<T, Box<dyn std::error::Error>>,
 ) -> Result<T, Box<dyn std::error::Error>> {
+    with_windows_v8_capture_mode(root, sdk, direct_types_at, None, run)
+}
+
+#[cfg(all(windows, feature = "windows-v8-capture-witness"))]
+pub fn with_windows_v8_physical_flat_capture<T>(
+    root: &Path,
+    sdk: &[u8],
+    metadata: &str,
+    run: impl FnOnce(Value) -> Result<T, Box<dyn std::error::Error>>,
+) -> Result<T, Box<dyn std::error::Error>> {
+    with_windows_v8_capture_mode(root, sdk, None, Some(metadata), run)
+}
+
+#[cfg(all(windows, feature = "windows-v8-capture-witness"))]
+fn with_windows_v8_capture_mode<T>(
+    root: &Path,
+    sdk: &[u8],
+    direct_types_at: Option<&str>,
+    metadata: Option<&str>,
+    run: impl FnOnce(Value) -> Result<T, Box<dyn std::error::Error>>,
+) -> Result<T, Box<dyn std::error::Error>> {
     require(
         format!("{:x}", Sha256::digest(sdk))
             == "93ed51ef63177ec3469656890b6d8788280dd5022473db4a86c53d95e3d21fdc",
         "unexpected Windows V8 SDK",
     )?;
+    if let Some(metadata) = metadata {
+        let mut digest = Sha256::new();
+        digest.update(metadata.as_bytes());
+        digest.update(b"\n");
+        require(
+            format!("{:x}", digest.finalize())
+                == "a2d475bcbd42fb2aadd831ebdaffccc4c565eac5c75a4cea19a3b78b3e33d4ff",
+            "unexpected Windows physical dependency inventory",
+        )?;
+    }
     let (version, at) = match direct_types_at {
         Some(at) => (CaptureVersion::Clean, at),
-        None => (CaptureVersion::WindowsV8, "2026-12-03T14:51:28.238Z"),
+        None => (
+            CaptureVersion::WindowsV8 {
+                physical_flat: metadata.is_some(),
+            },
+            "2026-12-03T14:51:28.238Z",
+        ),
     };
     let (_, directory) = open_root(root)?;
     let workspace = directory.child(".semctx")?;
@@ -1223,7 +1274,29 @@ pub fn with_windows_v8_capture<T>(
         |_, _| (),
     )?;
     windows::require_single_link(&config)?;
-    let result = run(capture.clone())?;
+    let (dependency_hold, request) = if let Some(metadata) = metadata {
+        let inventory: Value = serde_json::from_str(metadata)?;
+        let (held, contents) =
+            windows::flat_dependencies::Dependencies::capture(&directory, &inventory)?;
+        let mut physical = capture.clone();
+        let files = inventory["files"]
+            .as_object()
+            .ok_or("missing dependency files")?;
+        physical["retainedDependencyInventory"] = json!({
+            "files": files.keys().collect::<Vec<_>>(), "dirs": inventory["directories"]
+        });
+        (
+            Some(held),
+            json!({
+                "capture": physical,
+                "overlay": {"metadata": metadata, "contents": contents},
+                "physicalFlat": true
+            }),
+        )
+    } else {
+        (None, capture.clone())
+    };
+    let result = run(request)?;
     require_config_only()?;
     require(
         open_root(root)?.1.identity()? == directory.identity()?,
@@ -1233,6 +1306,9 @@ pub fn with_windows_v8_capture<T>(
         observe_inputs(root, at, sdk, version, |_, _| ())? == capture,
         "Windows V8 fixture changed during observation",
     )?;
+    if let Some(held) = dependency_hold {
+        held.revalidate(&directory)?;
+    }
     drop((
         directory,
         workspace,
@@ -1365,7 +1441,7 @@ fn observe_inputs_guarded(
         files: BTreeMap::new(),
         expected_dirs,
         budget: REPOSITORY_LIMIT,
-        exact_overlay: version.exact_overlay(),
+        exact_overlay: version.skips_dependency_tree(),
         windows_v8: version.windows_v8(),
     };
     capture.walk(&root_guard, "")?;
@@ -1387,7 +1463,7 @@ fn observe_inputs_guarded(
         }
         match version {
             #[cfg(all(windows, feature = "windows-v8-capture-witness"))]
-            CaptureVersion::WindowsV8 => {
+            CaptureVersion::WindowsV8 { .. } => {
                 return Err(format!("worktree bytes differ from Git blob: {path}").into());
             }
             CaptureVersion::Clean => {
@@ -1450,7 +1526,7 @@ fn observe_inputs_guarded(
         files: BTreeMap::new(),
         expected_dirs: capture.expected_dirs.clone(),
         budget: REPOSITORY_LIMIT,
-        exact_overlay: version.exact_overlay(),
+        exact_overlay: version.skips_dependency_tree(),
         windows_v8: version.windows_v8(),
     };
     after.walk(&root_guard, "")?;
@@ -1873,8 +1949,26 @@ fn admits_the_retained_v8_root_document_without_case_aliases() {
         let index = coordinates.ends_with(" 0");
         let document = format!("{coordinates}\tAGENTS.md\0");
         assert!(inventory(document.as_bytes(), index, CaptureVersion::Clean).is_err());
-        assert!(inventory(document.as_bytes(), index, CaptureVersion::WindowsV8).is_ok());
+        assert!(
+            inventory(
+                document.as_bytes(),
+                index,
+                CaptureVersion::WindowsV8 {
+                    physical_flat: false
+                }
+            )
+            .is_ok()
+        );
         let ambiguous = format!("{document}{coordinates}\tagents.md\0");
-        assert!(inventory(ambiguous.as_bytes(), index, CaptureVersion::WindowsV8).is_err());
+        assert!(
+            inventory(
+                ambiguous.as_bytes(),
+                index,
+                CaptureVersion::WindowsV8 {
+                    physical_flat: false
+                }
+            )
+            .is_err()
+        );
     }
 }

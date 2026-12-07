@@ -1,3 +1,6 @@
+#[cfg(feature = "windows-v8-capture-witness")]
+pub(super) mod flat_dependencies;
+
 #[cfg(feature = "windows-pinned-package-observation-witness")]
 pub(super) mod pinned_package;
 

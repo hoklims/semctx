@@ -1,5 +1,5 @@
 from pathlib import Path
-import hashlib, json, os, shutil, stat, struct, subprocess, sys, tempfile, time
+import hashlib, json, os, re, shutil, stat, struct, subprocess, sys, tempfile, time
 
 assert os.name == 'nt'
 scratch = Path(__file__).resolve().parent
@@ -22,7 +22,7 @@ def stage(name, argv, *, cwd, stdin=None, env=None, timeout=60, expected=0, keep
     assert proc.returncode==expected,(name,proc.returncode,proc.stderr[:500])
     return proc,wall
 
-def snapshot(root):
+def snapshot(root, byte_limit=16*1024*1024):
     entries={}
     total=0
     pending=[root]
@@ -34,7 +34,7 @@ def snapshot(root):
         value=metadata.st_mode
         if stat.S_ISREG(metadata.st_mode):
             total+=metadata.st_size
-            assert total<16*1024*1024, path
+            assert total<byte_limit, path
             value=(metadata.st_mode,digest(path.read_bytes()))
         else:
             assert stat.S_ISDIR(metadata.st_mode), path
@@ -211,6 +211,89 @@ with tempfile.TemporaryDirectory(dir=evidence) as directory:
     assert snapshot(direct) == direct_before
     assert snapshot(fixture) == before
     assert not list(empty.iterdir()) and not list(temp.iterdir())
+
+if os.environ.get('SEMCTX_WINDOWS_PHYSICAL_FLAT_WITNESS') == '1':
+    physical_metadata = (scratch/'inventory.json').read_bytes().rstrip(b'\n')
+    physical_env = {**capture_env, 'SEMCTX_WINDOWS_PHYSICAL_FLAT': '1'}
+    with tempfile.TemporaryDirectory(dir=evidence) as physical_directory:
+        physical_work = Path(physical_directory)
+        physical_tmp = physical_work/'temp'
+        physical_tmp.mkdir()
+        physical_env.update(TEMP=str(physical_tmp), TMP=str(physical_tmp))
+        physical_package = physical_work/'package/libexec/v8-overlay.exe'
+        physical_package.parent.mkdir(parents=True)
+        shutil.copyfile(exe, physical_package)
+        physical_argv = [launcher, physical_package, exe.stat().st_size, binary_digest,
+                         assets, fixture, frozen, overlay_pin]
+        tree = fixture/'node_modules'
+        def refuse_physical(name, reason, byte_limit=64*1024*1024):
+            observed = snapshot(fixture, byte_limit)
+            rejected,_ = stage(name, physical_argv, cwd=physical_work, expected=1,
+                               stdin=physical_metadata, env=physical_env)
+            assert not rejected.stdout and reason in rejected.stderr
+            assert snapshot(fixture, byte_limit) == observed
+
+        refuse_physical('physical-absent', b'dependency directory refused: node_modules')
+        tree.write_bytes(b'ordinary leaf')
+        try:
+            refuse_physical('physical-wrong-root-type', b'nonordinary boundary directory: node_modules')
+        finally:
+            tree.unlink()
+        stage('physical-materialize', [sys.executable,scratch/'overlay.py','--materialize',fixture],
+              cwd=scratch, env=env)
+        seeded = snapshot(fixture, 64*1024*1024)
+        physical_reference,_ = stage('physical-bun', [bun,'--no-install',
+              scratch/'reference.windows.ts',fixture,timestamp], cwd=fixture, env=env)
+        assert snapshot(fixture, 64*1024*1024) == seeded
+        observed_reference,_ = stage('physical-bun-probes', [bun,'--no-install','--preload',
+              scratch/'physical-system.windows.ts',scratch/'reference.windows.ts',fixture,timestamp],
+              cwd=fixture, env=env)
+        assert observed_reference.stdout == physical_reference.stdout
+        assert snapshot(fixture, 64*1024*1024) == seeded
+        reference_trace = json.loads(observed_reference.stderr)
+        assert reference_trace['version'] == '5.9.3'
+        physical_native,_ = stage('physical-native', physical_argv, cwd=physical_work,
+                                  stdin=physical_metadata, env=physical_env)
+        physical_trace = json.loads(physical_native.stderr)
+        observation = physical_trace['windowsPhysicalFlatReadObservation']
+        assert physical_native.stdout == physical_reference.stdout
+        assert observation['stdoutSha256'] == digest(physical_native.stdout)
+        assert re.fullmatch('[a-f0-9]{64}', observation['requestSha256'])
+        assert physical_trace['reads'] == expected_reads
+        reference_probes = reference_trace['probes']
+        native_probes = observation['probes']
+        expected_operations = {'readFile', 'fileExists', 'directoryExists', 'realpath'}
+        assert {item[0] for item in reference_probes} == expected_operations
+        assert {item[0] for item in native_probes} == expected_operations
+        def encoded_probes(items):
+            result = {json.dumps(item,separators=(',',':'),ensure_ascii=False) for item in items}
+            assert len(result) == len(items) and len(result) <= 16384
+            return result
+        bun_probes = encoded_probes(reference_probes)
+        rust_probes = encoded_probes(native_probes)
+        assert bun_probes == rust_probes, (
+            'physical compiler probe mismatch',
+            len(bun_probes-rust_probes), sorted(bun_probes-rust_probes)[:8],
+            len(rust_probes-bun_probes), sorted(rust_probes-bun_probes)[:8],
+        )
+        assert snapshot(fixture, 64*1024*1024) == seeded
+        material = fixture/key
+        original_material = material.read_bytes()
+        assert original_material and original_material[:1] != b'X'
+        material.write_bytes(b'X' + original_material[1:])
+        try:
+            refuse_physical('physical-altered-member', b'dependency bytes differ:')
+        finally:
+            material.write_bytes(original_material)
+        assert snapshot(fixture, 64*1024*1024) == seeded
+        assert not list(physical_tmp.iterdir())
+        (evidence/'physical-flat-receipt.json').write_text(json.dumps({
+            'platform': 'Windows x64', 'nativeStdoutSha256': digest(physical_native.stdout),
+            'stockBunStdoutSha256': digest(physical_reference.stdout), 'inventorySha256': overlay_pin,
+            'readPaths': len(physical_trace['reads']), 'probeEntries': len(rust_probes),
+            'probeTriplesSha256': digest(('\n'.join(sorted(rust_probes))+'\n').encode('utf-8')),
+            'fixtureMutations': False,
+        }, indent=2)+'\n')
 
 receipt={
  'platform':'Windows x64','engine':native_trace['engine'],'compiler':'5.9.3','readPaths':len(native_trace['reads']),

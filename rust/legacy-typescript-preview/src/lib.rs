@@ -41,7 +41,7 @@ mod v8_worker;
 
 #[cfg(all(windows, feature = "windows-v8-capture-witness"))]
 #[doc(hidden)]
-pub use capture::with_windows_v8_capture;
+pub use capture::{with_windows_v8_capture, with_windows_v8_physical_flat_capture};
 
 #[cfg(all(
     windows,

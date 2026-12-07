@@ -17,6 +17,7 @@ struct Retained {
     root: PathBuf,
     contents: BTreeMap<String, String>,
     reads: BTreeSet<String>,
+    physical_request: Option<String>,
 }
 
 fn read_fixture(direct_types: bool) -> Result<(String, Retained), Box<dyn std::error::Error>> {
@@ -28,7 +29,17 @@ fn read_fixture(direct_types: bool) -> Result<(String, Retained), Box<dyn std::e
     if input.len() > 17 * 1024 * 1024 {
         return Err("fixture input too large".into());
     }
+    let request_digest = digest(&input);
     let mut input: Value = serde_json::from_slice(&input)?;
+    let physical_request = match input.get("physicalFlat") {
+        None => None,
+        Some(Value::Bool(true))
+            if !direct_types && input.as_object().is_some_and(|fields| fields.len() == 3) =>
+        {
+            Some(request_digest)
+        }
+        _ => return Err("invalid Windows physical dependency request".into()),
+    };
     let capture = input.get_mut("capture").ok_or("missing capture")?.take();
     let root = PathBuf::from(
         capture["root"]
@@ -55,6 +66,7 @@ fn read_fixture(direct_types: bool) -> Result<(String, Retained), Box<dyn std::e
                 root,
                 contents: BTreeMap::new(),
                 reads: BTreeSet::new(),
+                physical_request: None,
             },
         ));
     }
@@ -102,8 +114,62 @@ fn read_fixture(direct_types: bool) -> Result<(String, Retained), Box<dyn std::e
             root,
             contents,
             reads: BTreeSet::new(),
+            physical_request,
         },
     ))
+}
+
+const PHYSICAL_PROBE_SETUP: &str = r#"
+(() => {
+  const calls = new Set();
+  const normalized = value => value.replaceAll(String.fromCharCode(92), "/");
+  const prefix = normalized(globalThis.fixtureInput.root) + "/";
+  const relative = input => {
+    const path = normalized(input);
+    return path.slice(0, prefix.length).toLowerCase() === prefix.toLowerCase()
+      ? path.slice(prefix.length) : undefined;
+  };
+  globalThis.physicalDependencyProbe = (operation, input, result) => {
+    if (typeof input !== "string") return;
+    const path = relative(input);
+    const scope = path?.toLowerCase();
+    if (scope !== "node_modules" && !scope?.startsWith("node_modules/")) return;
+    if (operation === "realpath" && typeof result === "string") {
+      const target = relative(result);
+      if (target === undefined) globalThis.refuseHost("physical dependency realpath escaped the repository");
+      result = target;
+    }
+    calls.add(JSON.stringify([operation, path, result]));
+    if (calls.size > 16384) globalThis.refuseHost("Windows physical dependency probe limit");
+  };
+  globalThis.physicalDependencyTrace = () => JSON.stringify([...calls].sort().map(call => JSON.parse(call)));
+})();
+"#;
+
+fn observed_compiler(mut source: String) -> Result<String, String> {
+    for (operation, function, outcome) in [
+        (
+            "readFile",
+            "readCompiler",
+            "typeof result === \"string\" ? globalThis.hostSha(result) : null",
+        ),
+        ("fileExists", "compilerFileExists", "result"),
+        ("directoryExists", "compilerDirectoryExists", "result"),
+        ("realpath", "systemRealpath", "result"),
+    ] {
+        let field = format!("{operation}: {function},");
+        if source.matches(&field).count() != 1 {
+            return Err(format!(
+                "Windows physical compiler host seam changed: {field}"
+            ));
+        }
+        let wrapper = format!(
+            "{operation}: (...args) => {{ const result = {function}(...args); \
+                globalThis.physicalDependencyProbe(\"{operation}\", args[0], {outcome}); return result; }},"
+        );
+        source = source.replacen(&field, &wrapper, 1);
+    }
+    Ok(source)
 }
 
 fn read_dependency(scope: &mut HandleScope, args: FunctionCallbackArguments, mut out: ReturnValue) {
@@ -278,19 +344,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .find_map(|line| line.strip_suffix(" analyzer.js"))
         .ok_or("missing analyzer producer pin")?;
     let analyzer = pinned("analyzer.js", analyzer_pin)?;
+    let direct_types_pin = digest(include_bytes!("../direct-types-profile.json"));
+    let direct_types = std::env::args_os()
+        .nth(2)
+        .is_some_and(|profile| profile == direct_types_pin.as_str());
+    let (capture, retained) = read_fixture(direct_types)?;
+    let physical = retained.physical_request.is_some();
+    let compiler_host = asset("compiler.js")?;
+    let compiler_host = if physical {
+        observed_compiler(compiler_host)?
+    } else {
+        compiler_host
+    };
     let modules=[
-        ("node:path",asset("win32.js")?),("./posix.js",asset("posix.js")?),("node:fs",asset("fs.js")?),("node:crypto",asset("crypto.js")?),("typescript",asset("compiler.js")?),
+        ("node:path",asset("win32.js")?),("./posix.js",asset("posix.js")?),("node:fs",asset("fs.js")?),("node:crypto",asset("crypto.js")?),("typescript",compiler_host),
         ("node:fs/promises","const deny=()=>refuseHost('node:fs/promises'); export {deny as lstat,deny as readFile,deny as readdir};".into()),
         ("node:os","export function tmpdir(){return refuseHost('node:os.tmpdir');}".into()),
         ("node:child_process","const deny=()=>refuseHost('node:child_process'); export {deny as execFileSync,deny as spawnSync,deny as spawn};".into()),
         ("bun:sqlite","export class Database{constructor(){refuseHost('bun:sqlite');}}".into()),
         ("node:module","export const builtinModules=Object.freeze(JSON.parse(hostBuiltinModules)); export const isBuiltin=()=>refuseHost('node:module.isBuiltin');".into()),
     ];
-    let direct_types_pin = digest(include_bytes!("../direct-types-profile.json"));
-    let direct_types = std::env::args_os()
-        .nth(2)
-        .is_some_and(|profile| profile == direct_types_pin.as_str());
-    let (capture, retained) = read_fixture(direct_types)?;
     init_v8()?;
     let mut isolate = v8::Isolate::new(Default::default());
     let terminator = isolate.thread_safe_handle();
@@ -345,6 +418,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     )?;
     evaluate(scope, &asset("runtime-setup.js")?)?;
     evaluate(scope, &asset("globals.js")?)?;
+    if physical {
+        evaluate(scope, PHYSICAL_PROBE_SETUP)?;
+    }
     evaluate(scope, &compiler)?;
     let compiler_elapsed = started.elapsed();
     let imports = modules
@@ -379,11 +455,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err(reason.into());
     }
     let output = global_text(tc, global, "analysis").ok_or("no analyzer output")?;
+    let probes: Option<Value> = if physical {
+        evaluate(
+            tc,
+            "globalThis.physicalDependencyResult = globalThis.physicalDependencyTrace();",
+        )?;
+        let probes = global_text(tc, global, "physicalDependencyResult")
+            .ok_or("missing physical dependency trace")?;
+        Some(serde_json::from_str(&probes)?)
+    } else {
+        None
+    };
     let retained = tc.get_slot::<Retained>().ok_or("lost retained contents")?;
-    eprintln!(
-        "{}",
-        serde_json::json!({"engine":v8::V8::get_version(),"compilerLoadMs":compiler_elapsed.as_millis(),"elapsedMs":started.elapsed().as_millis(),"reads":retained.reads})
-    );
+    let mut trace = serde_json::json!({"engine":v8::V8::get_version(),"compilerLoadMs":compiler_elapsed.as_millis(),"elapsedMs":started.elapsed().as_millis(),"reads":retained.reads});
+    if let Some(request) = &retained.physical_request {
+        trace["windowsPhysicalFlatReadObservation"] = serde_json::json!({
+            "requestSha256": request,
+            "stdoutSha256": digest(format!("{output}\n").as_bytes()),
+            "probes": probes.ok_or("missing physical dependency probes")?,
+        });
+    }
+    eprintln!("{trace}");
     println!("{output}");
     Ok(())
 }

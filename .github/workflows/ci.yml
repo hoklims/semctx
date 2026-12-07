@@ -1638,6 +1638,8 @@ jobs:
         id: v8_windows_observer
         if: matrix.preview == 'legacy-typescript'
         shell: pwsh
+        env:
+          SEMCTX_WINDOWS_PHYSICAL_FLAT_WITNESS: '1'
         run: |
           $probe = Join-Path $env:GITHUB_WORKSPACE 'rust/legacy-typescript-preview/tests/native-v8-windows/run-hosted.ps1'
           $frozen = Join-Path $env:RUNNER_TEMP 'semctx-windows-typescript-observation-input'
