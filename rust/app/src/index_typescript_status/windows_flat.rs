@@ -11,7 +11,7 @@ use super::{
     Failure, canonical_recorded_time, clean_git, expect, flat_checkpoint, verification_time,
 };
 use crate::anchored_local_read::windows::HeldRegular;
-use crate::index_read::legacy_typescript_index_health;
+use crate::index_read::{health_exit_code, legacy_typescript_index_health};
 use crate::index_record::recording_input;
 use crate::index_typescript_first::{
     PublicationObservation, flat_windows::prove_recorded, prepare,
@@ -42,7 +42,7 @@ pub(super) fn run(args: &ParsedArgs<'_>, health: bool) -> Option<(String, Option
         return None;
     }
     Some(match read(&root, health) {
-        Ok(output) => (output, None, 0),
+        Ok((output, exit)) => (output, None, exit),
         Err(_) => (
             String::new(),
             Some(crate::NATIVE_PREVIEW_SCOPE_REFUSAL.to_owned()),
@@ -98,7 +98,7 @@ fn refused_input(error: crate::anchored_local_read::windows::Refusal) -> std::io
     ))
 }
 
-fn read(root: &Path, health: bool) -> Result<String, Failure> {
+fn read(root: &Path, health: bool) -> Result<(String, i32), Failure> {
     let workspace = RecordedWorkspace::open(root)?;
     let baseline = capture_baseline(root)?;
     let (metadata, raw) = read_held_immutable_index(root, read_checkpointed_generation)?;
@@ -159,9 +159,12 @@ fn read(root: &Path, health: bool) -> Result<String, Failure> {
             projected["freshness"]["canRunHighRiskControl"] == true,
             "expected authenticated TypeScript checkpoint health",
         )?;
-        serde_json::to_string_pretty(&projected)?
+        (
+            serde_json::to_string_pretty(&projected)?,
+            health_exit_code(&projected).ok_or("missing TypeScript checkpoint coverage status")?,
+        )
     } else {
-        semctx_canonical::canonical_json(&report.status)?
+        (semctx_canonical::canonical_json(&report.status)?, 0)
     };
     expect(
         clean_git(root)? == git,

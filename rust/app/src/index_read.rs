@@ -171,11 +171,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<(String, Option<String>, i32)> {
                         return render_status(&status, as_json);
                     }
                     let health = index_health(&status, &plane).ok()?;
-                    let exit = match health["coverage"]["status"].as_str()? {
-                        "complete" => 0,
-                        "partial" => 2,
-                        _ => 3,
-                    };
+                    let exit = health_exit_code(&health)?;
                     let output = if as_json {
                         serde_json::to_string_pretty(&health).ok()?
                     } else {
@@ -409,11 +405,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<(String, Option<String>, i32)> {
             }
         };
         let health = index_health_projection(&status, &plane, producer).ok()?;
-        let exit = match health["coverage"]["status"].as_str()? {
-            "complete" => 0,
-            "partial" => 2,
-            _ => 3,
-        };
+        let exit = health_exit_code(&health)?;
         let rendered = if project {
             let projected = project_index_health_data(health, request).ok()?;
             canonical_json(projected.get("report")?).ok()?
@@ -441,6 +433,14 @@ pub(crate) fn run(args: &[OsString]) -> Option<(String, Option<String>, i32)> {
         observed.ok()
     })?;
     render_status(&status, as_json)
+}
+
+pub(crate) fn health_exit_code(health: &Value) -> Option<i32> {
+    Some(match health["coverage"]["status"].as_str()? {
+        "complete" => 0,
+        "partial" => 2,
+        _ => 3,
+    })
 }
 
 pub(crate) fn render_status(

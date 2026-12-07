@@ -270,7 +270,7 @@ def recorded_read_result(name, invocation, root, read_env, expected_exit):
     result = run(invocation, root, read_env)
     save(name, result)
     assert physical_snapshot(root) == before, f"{name} changed the recorded workspace"
-    assert result.returncode == expected_exit, (name, result.returncode, result.stdout, result.stderr)
+    assert result.returncode == expected_exit, (name, result.returncode, digest(result.stdout), result.stderr[:1024])
     return result
 
 
@@ -564,12 +564,14 @@ assert not installed_record.stderr and not list(npm_temp.iterdir())
 assert npm_before == {path: facts for path, facts in tree(record_root).items()
                       if path not in (".semctx/semctx.db", ".semctx/verification-state.json")}
 if recorded_read:
+    read_exits = {"status": 0, "index-health": 2}
     native_reads = {
         command: recorded_read_result(f"recorded-read-native-{command}",
                                       alias_command(alias, [command, "--json"]),
-                                      record_root, npm_run_env, 0)
-        for command in ("status", "index-health")
+                                      record_root, npm_run_env, expected_exit)
+        for command, expected_exit in read_exits.items()
     }
+    assert json.loads(native_reads["index-health"].stdout)["coverage"]["status"] == "partial"
     assert not list(npm_temp.iterdir())
     refuse_recorded_reads(alias, record_root, npm_run_env, state, database, installed_state)
 database.rename(out / "installed.db")
@@ -595,7 +597,7 @@ assert rows(database) == installed_rows and state.read_bytes() == installed_stat
 if recorded_read:
     for command, native_result in native_reads.items():
         bun_result = recorded_read_result(f"recorded-read-bun-{command}", [*bun_base, command, "--json"],
-                                          record_root, dict(env, SEMCTX_FIXTURE_CAPTURED_AT=installed_at), 0)
+                                          record_root, dict(env, SEMCTX_FIXTURE_CAPTURED_AT=installed_at), read_exits[command])
         assert (native_result.stdout, native_result.stderr) == (bun_result.stdout, bun_result.stderr)
     (evidence / "recorded-read-receipt.json").write_text(json.dumps({
         "platform": "Windows x64",
@@ -606,6 +608,7 @@ if recorded_read:
         "verificationStateSha256": digest(installed_state),
         "statusStdoutSha256": digest(native_reads["status"].stdout),
         "indexHealthStdoutSha256": digest(native_reads["index-health"].stdout),
+        "exitCodes": read_exits,
         "bunStreamParity": True,
         "readWorkspaceUnchanged": True,
         "nativeRefusals": ["missing-state", "malformed-state", "wal"],
