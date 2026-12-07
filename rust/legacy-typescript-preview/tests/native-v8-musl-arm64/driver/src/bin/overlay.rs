@@ -790,7 +790,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "proofModuleSha256": CLOSED_DIRECT_TYPES_PROOF_PIN.trim(), "verdict": "direct-types",
             });
         } else if mode == ObservationMode::FlatTestCoverageDiagnostic {
-            if claims != serde_json::json!({"verdict":"direct-types-with-zero-test-coverage"}) {
+            if claims
+                != serde_json::json!({"verdict":"direct-types-with-zero-test-coverage", "configurations":claims["configurations"]})
+                || !claims["configurations"].is_object()
+            {
                 return Err("retained TypeScript test coverage proof refused".into());
             }
             let (probes, reads) = proof_phase.ok_or("missing test coverage proof observations")?;
@@ -800,6 +803,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "ledgerSha256": retained.ledger_sha256,
                 "proofModuleSha256": FLAT_TEST_COVERAGE_PIN.trim(),
                 "verdict": claims["verdict"],
+                "configurations": claims["configurations"],
                 "calls": probes,
                 "reads": reads,
             });

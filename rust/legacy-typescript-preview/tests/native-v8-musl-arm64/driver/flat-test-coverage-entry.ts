@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { verifyRetainedDirectTypeClaims } from "../../../../../scripts/legacy-typescript-direct-claims";
 import ts from "typescript";
 import type { DiscoveredFile } from "../../../../../packages/ts-analyzer/src/discovery";
@@ -8,6 +9,7 @@ export function proveZeroCoverage(
   root: string, retained: ReadonlyMap<string, string>, discovered: readonly DiscoveredFile[],
   graph: {nodes: {kind: string; id: string}[]; edges: {kind: string}[]},
   claims: readonly {kind: string}[], repositoryInventory: readonly string[],
+  configurations = new Map<string, string>(),
 ): string {
   const system = ts.sys;
   const inventory = new Set(repositoryInventory);
@@ -43,21 +45,28 @@ export function proveZeroCoverage(
     tests.set(path, parsed);
   }
 
-  const configPaths = new Set<string>();
-  const dirs = new Map<string, string | undefined>();
+  const dirs = new Set<string>();
+  for (const [path] of sources) {
+    const absolute = root + "/" + path;
+    const directory = absolute.slice(0, absolute.lastIndexOf("/"));
+    if (dirs.has(directory)) continue;
+    dirs.add(directory);
+    const configPath = ts.findConfigFile(directory, p => system.fileExists(p));
+    if (configPath === undefined) continue;
+    if (!configPath.startsWith(root + "/")) return "configuration";
+    if (configurations.has(configPath.slice(root.length + 1))) continue;
+    const content = system.readFile(configPath);
+    if (content === undefined) return "configuration";
+    const raw = ts.parseConfigFileTextToJson(configPath, content);
+    if (raw.error) return "configuration";
+    const config = ts.parseJsonConfigFileContent(raw.config, {...system, readDirectory: () => []},
+      configPath.slice(0, configPath.lastIndexOf("/")), {}, configPath);
+    if (config.errors.some(error => error.code !== 18003) ||
+        config.options.paths !== undefined || config.options.baseUrl !== undefined) return "configuration";
+    configurations.set(configPath.slice(root.length + 1), createHash("sha256").update(content).digest("hex"));
+  }
   for (const [path, parsed] of tests) {
     const absolute = root + "/" + path;
-    const directory = absolute.slice(0,absolute.lastIndexOf("/"));
-    if (!dirs.has(directory)) dirs.set(directory,ts.findConfigFile(directory,p=>system.fileExists(p)));
-    const configPath = dirs.get(directory);
-    if (configPath && !configPaths.has(configPath)) {
-      if (!configPath.startsWith(root+"/")) return "configuration";
-      const raw = ts.readConfigFile(configPath,p=>system.readFile(p));
-      if (raw.error) return "configuration";
-      const config = ts.parseJsonConfigFileContent(raw.config,{...system,readDirectory:()=>[]},configPath.slice(0,configPath.lastIndexOf("/")),{},configPath);
-      if (config.errors.some(error=>error.code!==18003) || config.options.paths !== undefined || config.options.baseUrl !== undefined) return "configuration";
-      configPaths.add(configPath);
-    }
     for (const statement of parsed.statements) {
       if (!ts.isImportDeclaration(statement)) continue;
       if (!ts.isStringLiteral(statement.moduleSpecifier) || statement.attributes) return "unsupported-import";
@@ -99,20 +108,21 @@ type Capture = {
   repositoryInventory: string[];
   files: Source[];
 };
-export function proveFlatTests(capture: Capture, analysis: Analysis): boolean {
+export function proveFlatTests(capture: Capture, analysis: Analysis, configurations = new Map<string, string>()): boolean {
   const sources = new Map(capture.files.map(({relPath, content}) => [relPath, content]));
   const { graph, evidence, claims } = analysis.rows;
   return capture.bareObservationWitness === true && sources.size === capture.files.length &&
-    proveZeroCoverage(capture.root, sources, analysis.discovery.files, graph, claims, capture.repositoryInventory) === "zero-coverage" &&
+    proveZeroCoverage(capture.root, sources, analysis.discovery.files, graph, claims, capture.repositoryInventory, configurations) === "zero-coverage" &&
     verifyRetainedDirectTypeClaims(capture.files, analysis.discovery.files, graph, evidence, claims, {includeRetainedTests:true}) === "direct-types";
 }
 const host = globalThis as unknown as {fixtureInput?: Capture; analysis?: string; flatTestCoverageProof: string};
 if (host.fixtureInput && typeof host.analysis === "string") {
+  const configurations = new Map<string, string>();
   let verdict: "direct-types-with-zero-test-coverage" | "refused";
   try {
-    verdict = proveFlatTests(host.fixtureInput, JSON.parse(host.analysis)) ? "direct-types-with-zero-test-coverage" : "refused";
+    verdict = proveFlatTests(host.fixtureInput, JSON.parse(host.analysis), configurations) ? "direct-types-with-zero-test-coverage" : "refused";
   } catch {
     verdict = "refused";
   }
-  host.flatTestCoverageProof = JSON.stringify({verdict});
+  host.flatTestCoverageProof = JSON.stringify({verdict, configurations: Object.fromEntries(configurations)});
 }

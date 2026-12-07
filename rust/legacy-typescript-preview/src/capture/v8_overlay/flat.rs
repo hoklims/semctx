@@ -236,10 +236,33 @@ impl RetainedFlatDependencies {
         let pin =
             include_str!("../../../tests/native-v8-musl-arm64/driver/flat-test-coverage.sha256")
                 .trim();
+        let source: Value = serde_json::from_slice(request)?;
+        let fixture_reads = source["capture"]["fixtureReads"]
+            .as_object()
+            .ok_or("missing retained TypeScript configuration inputs")?;
+        let root = self
+            .root
+            .to_str()
+            .ok_or("invalid flat test workspace root")?;
+        let configurations = ["tsconfig.json", "test/tsconfig.json"]
+            .into_iter()
+            .filter_map(|path| {
+                fixture_reads
+                    .get(&format!("{root}/{path}"))
+                    .map(|content| (path, content))
+            })
+            .map(|(path, content)| {
+                content
+                    .as_str()
+                    .map(|text| (path, hash(text.as_bytes())))
+                    .ok_or("invalid retained TypeScript configuration bytes")
+            })
+            .collect::<Result<BTreeMap<_, _>, _>>()?;
         let expected = json!({
             "requestSha256": hash(request), "stdoutSha256": hash(stdout),
             "ledgerSha256": self.ledger_digest(), "proofModuleSha256": pin,
             "verdict": "direct-types-with-zero-test-coverage",
+            "configurations": configurations,
             "calls": calls, "reads": proof["reads"],
         });
         require(
@@ -453,23 +476,34 @@ mod tests {
         )
         .unwrap();
         let held = RetainedFlatDependencies::capture(&root).unwrap();
-        let request = b"retained request";
+        let source_config = r#"{"include":["."]}"#;
+        let request = serde_json::to_vec(&json!({"capture":{"fixtureReads":{
+            (root.join("test/tsconfig.json").to_str().unwrap()): source_config,
+        }}}))
+        .unwrap();
         let stdout = b"publication output";
         let path = "node_modules/tiny/package.json";
         let pin =
             include_str!("../../../tests/native-v8-musl-arm64/driver/flat-test-coverage.sha256")
                 .trim();
         let trace = json!({"flatTestCoverageProof": {
-            "requestSha256": hash(request), "stdoutSha256": hash(stdout),
+            "requestSha256": hash(&request), "stdoutSha256": hash(stdout),
             "ledgerSha256": held.ledger_digest(), "proofModuleSha256": pin,
             "verdict": "direct-types-with-zero-test-coverage",
+            "configurations": {"test/tsconfig.json": hash(source_config.as_bytes())},
             "calls": [["readFile", path, true]],
             "reads": [path],
         }});
         let validate = |trace: &Value| {
-            held.validate_test_coverage_trace(request, stdout, &serde_json::to_vec(trace).unwrap())
+            held.validate_test_coverage_trace(&request, stdout, &serde_json::to_vec(trace).unwrap())
         };
         validate(&trace).unwrap();
+        let mut missing_config = trace.clone();
+        missing_config["flatTestCoverageProof"]["configurations"] = json!({});
+        assert_eq!(
+            validate(&missing_config).unwrap_err().to_string(),
+            "unbound flat test coverage proof"
+        );
         let mut dropped = trace.clone();
         dropped["flatTestCoverageProof"]["calls"] = json!([]);
         dropped["flatTestCoverageProof"]["reads"] = json!([]);

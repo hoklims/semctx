@@ -33,6 +33,15 @@ assert proof["requestSha256"] == sha(raw) and proof["stdoutSha256"] == sha(posit
 assert proof["ledgerSha256"] == ledger
 assert proof["proofModuleSha256"] == sha((frozen / "flat-test-coverage.js").read_bytes())
 assert proof["verdict"] == "direct-types-with-zero-test-coverage"
+root = request["capture"]["root"]
+assert proof["configurations"] == {
+    name: sha(request["capture"]["fixtureReads"][f"{root}/{name}"].encode())
+    for name in ("tsconfig.json", "test/tsconfig.json")
+}
+assert {
+    "node_modules/@sindresorhus/tsconfig/package.json",
+    "node_modules/@sindresorhus/tsconfig/tsconfig.json",
+} <= set(proof["reads"])
 assert proof["calls"] and "node_modules/@sindresorhus/tsconfig/tsconfig.json" in proof["reads"]
 assert len(proof["calls"]) <= 4096 and len(proof["reads"]) == len(set(proof["reads"]))
 
@@ -40,5 +49,15 @@ test = next(file for file in request["capture"]["files"] if file["relPath"] == "
 assert test["content"].count("../source/index.js") == 1
 test["content"] = test["content"].replace("../source/index.js", "../source/array-at.js")
 negative = run("flat-test-coverage-direct", json.dumps(request, separators=(",", ":")).encode())
+assert negative.returncode == 1 and not negative.stdout
+assert b"retained TypeScript test coverage proof refused" in negative.stderr
+
+
+root_config = f"{root}/tsconfig.json"
+body = json.loads(request["capture"]["fixtureReads"][root_config])
+body["compilerOptions"]["paths"] = {"unmodeled": ["./source/array-at.ts"]}
+request["capture"]["fixtureReads"][root_config] = json.dumps(body)
+test["content"] = test["content"].replace("../source/array-at.js", "../source/index.js")
+negative = run("flat-test-coverage-root-mapping", json.dumps(request, separators=(",", ":")).encode())
 assert negative.returncode == 1 and not negative.stdout
 assert b"retained TypeScript test coverage proof refused" in negative.stderr

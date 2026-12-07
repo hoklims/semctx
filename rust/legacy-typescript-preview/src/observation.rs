@@ -478,7 +478,7 @@ mod v8_shadow {
                 target_arch = "aarch64"
             ))]
             {
-                return self == Self::ExportFreeTests;
+                self == Self::ExportFreeTests
             }
             #[cfg(not(all(
                 feature = "macos-closed-v8-worker",
@@ -1210,8 +1210,7 @@ mod v8_shadow {
             let observation = decode_flat_publication_in_scope(
                 retained.request(),
                 at,
-                &stdout,
-                &stderr,
+                [&stdout, &stderr],
                 retained.root(),
                 retained.retained_source_digests(),
                 retained.config(),
@@ -1305,8 +1304,7 @@ mod v8_shadow {
         decode_flat_publication_in_scope(
             request,
             at,
-            stdout,
-            stderr,
+            [stdout, stderr],
             root,
             retained,
             config,
@@ -1329,8 +1327,7 @@ mod v8_shadow {
     fn decode_flat_publication_in_scope(
         request: &[u8],
         at: &str,
-        stdout: &[u8],
-        stderr: &[u8],
+        [stdout, stderr]: [&[u8]; 2],
         root: &Path,
         retained: &std::collections::BTreeMap<String, [u8; 32]>,
         config: &Value,
