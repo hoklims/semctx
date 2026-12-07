@@ -1,7 +1,9 @@
 #![forbid(unsafe_code)]
 
+mod parse;
 mod target_binding;
 
+pub use parse::parse_semantic_source;
 use serde::Serialize;
 use serde_json::{Value, json};
 use target_binding::js_whitespace;
