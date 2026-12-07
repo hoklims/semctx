@@ -12,6 +12,7 @@ import shlex
 import sqlite3
 import subprocess
 import sys
+import tempfile
 
 parser = argparse.ArgumentParser()
 for name in ("bundle", "fixture", "reference", "evidence"):
@@ -638,11 +639,12 @@ if installed_zod or flat_dependency:
                            'node_modules/expect-type/LICENSE' if args.flat_test_coverage else
                            'node_modules/zod/LICENSE' if installed_zod else 'node_modules/typescript/LICENSE.txt')
     dependency = fixture / relative_dependency
-    backup = evidence / 'held-license'
+    backup_directory = Path(tempfile.mkdtemp(prefix='.semctx-held-dependency-', dir=fixture.parent))
+    backup = backup_directory / 'held-license'
     marker = evidence / 'dependency-drift-triggered'
     git_alias = tools / 'git'
-    git_alias.unlink()
     try:
+        git_alias.unlink()
         for phase in ('database', 'verification'):
             stage = '.python-index-*' if phase == 'database' else '.verification-state-*'
             script = f'''#!/bin/sh
@@ -683,8 +685,9 @@ exec {shlex.quote(str(git))} "$@"
     finally:
         if backup.exists():
             backup.replace(dependency)
-        git_alias.unlink()
+        git_alias.unlink(missing_ok=True)
         git_alias.symlink_to(git)
+        backup_directory.rmdir()
 if not closed_profile and not installed_zod and not flat_dependency:
     refuse_unavailable_member(worker, 'ordinary-worker', b'V8 package member digest mismatch', ordinary=True)
     ordinary = invoke('ordinary-record', expected_exit, ordinary=True, explicit_root=dependency_free)
