@@ -34,7 +34,9 @@ parser.add_argument("--linux-x64-flat-verdict", choices=("claimless", "direct-ty
 parser.add_argument("--claimful-refusal", action="store_true")
 parser.add_argument("--darwin-suspended", action="store_true")
 parser.add_argument("--installed-cli-alias", type=Path)
-parser.add_argument("--embedded-node", type=Path)
+launcher = parser.add_mutually_exclusive_group()
+launcher.add_argument("--embedded-node", type=Path)
+launcher.add_argument("--selector-node", type=Path)
 parser.add_argument("--recorded-reader-phase-test", type=Path)
 parser.add_argument("--recorded-linux-flat-reader", action="store_true")
 args = parser.parse_args()
@@ -75,10 +77,18 @@ if args.embedded_node:
     outer = bundle.parents[2]
     assert bundle == outer / "dist/native/darwin-arm64"
     assert cli.is_absolute() and cli.is_symlink() and cli.resolve(strict=True) == outer / "dist/index.js"
-else:
-    if args.installed_cli_alias:
-        assert cli.is_absolute() and cli.is_symlink() and cli.resolve(strict=True) == bundle / "semctx"
-candidate = [args.embedded_node, cli] if args.embedded_node else [cli]
+elif args.selector_node:
+    assert args.darwin_suspended and closed_auto == "claimless" and not args.quickjs_precedence
+    assert args.selector_node.is_absolute() and args.selector_node.is_file() and args.installed_cli_alias
+    modules = bundle.parent
+    assert modules.name == "node_modules" and bundle.name == "semctx-native-preview-darwin-arm64"
+    launcher = modules / "semctx/dist/index.js"
+    assert launcher.is_file() and launcher.resolve(strict=True) == launcher
+    assert cli == modules / ".bin/semctx" and cli.is_symlink() and cli.resolve(strict=True) == launcher
+elif args.installed_cli_alias:
+    assert cli.is_absolute() and cli.is_symlink() and cli.resolve(strict=True) == bundle / "semctx"
+launcher_node = args.embedded_node or args.selector_node
+candidate = [launcher_node, cli] if launcher_node else [cli]
 workspace = fixture / '.semctx'
 database = workspace / 'semctx.db'
 v3 = workspace / 'verification-state.json'
@@ -778,5 +788,6 @@ if args.flat_test_ordinary:
     **({'darwinSuspendedPackageExercised': True} if args.darwin_suspended and not args.quickjs_precedence else {}),
     **({'installedNpmAliasExercised': True} if args.installed_cli_alias else {}),
     **({'embeddedNpmAliasExercised': True} if args.embedded_node else {}),
+    **({'selectorNpmAliasExercised': True} if args.selector_node else {}),
     **({'missingClaimProofRefusedBeforeWrite': True, 'alteredClaimProofRefusedBeforeWrite': True} if dependency_free else {}),
 }) + '\n')
