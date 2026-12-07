@@ -271,6 +271,98 @@ pub(crate) fn observe_ordinary_recorded_reads(root: &Path) -> Option<OrdinaryRec
     })
 }
 
+#[cfg(all(unix, feature = "rust-ordinary-record-preview"))]
+pub(crate) fn provided_rust_report(root: &Path, patch: &[u8]) -> Option<serde_json::Value> {
+    use semctx_rust_markdown_observe::RecordedProvidedVerification;
+    use serde_json::json;
+
+    let version = index_read::tool_version()?;
+    let anchor = semctx_index_write::FirstIndexWorkspace::from_root(root).ok()?;
+    let retained = open_rust_config(&anchor).ok()?;
+    let observed = semctx_rust_markdown_observe::observe_recorded_provided_diff(
+        &anchor,
+        &retained.bytes,
+        || verify_rust_config(&anchor, &retained),
+        &version,
+        index_read::canonical_recorded_time,
+        patch,
+        |seal, plane| {
+            let status = index_read::status_report(seal.clone()).ok()?;
+            let health = index_read::ordinary_rust_index_health(&status, plane).ok()?;
+            Some(move |path: &str, potentially_selected| {
+                provided_coverage(&health, path, potentially_selected)
+            })
+        },
+    );
+    match observed {
+        Ok(Some(RecordedProvidedVerification::Report(report))) => Some(report),
+        Ok(Some(RecordedProvidedVerification::RepoNotIndexed)) => {
+            Some(json!({"readinessError":"REPO_NOT_INDEXED"}))
+        }
+        Ok(Some(RecordedProvidedVerification::Malformed)) => {
+            Some(json!({"readinessError":"INVALID_TASK_INPUT"}))
+        }
+        Ok(Some(RecordedProvidedVerification::Unsupported) | None) => None,
+        _ => Some(json!({"readinessError":"INTERNAL_ERROR"})),
+    }
+}
+
+#[cfg(all(unix, feature = "rust-ordinary-record-preview"))]
+fn provided_coverage(
+    health: &serde_json::Value,
+    path: &str,
+    potentially_selected: bool,
+) -> Option<semctx_verify_diff::ProvidedPathCoverage> {
+    use semctx_verify_diff::ProvidedPathCoverage;
+
+    if health["binding"]["status"] != "valid"
+        || health["freshness"]["canRunHighRiskControl"] != true
+    {
+        return None;
+    }
+    let mut candidates = health["candidates"]
+        .as_array()?
+        .iter()
+        .filter(|candidate| candidate["path"] == path);
+    let Some(candidate) = candidates.next() else {
+        return (!potentially_selected).then_some(ProvidedPathCoverage::Excluded);
+    };
+    if candidates.next().is_some() {
+        return None;
+    }
+    if candidate["selectionDecision"] == "excluded" {
+        return Some(ProvidedPathCoverage::Excluded);
+    }
+    if candidate["selectionDecision"] != "selected" || candidate["analysisOutcome"] != "analyzed" {
+        return None;
+    }
+    let mut evaluated = false;
+    let mut partial = candidate["negativeEvidenceEligible"] == false
+        || !candidate["analysisReasons"].as_array()?.is_empty();
+    for decision in health["evaluations"]["decisions"]
+        .as_array()?
+        .iter()
+        .filter(|decision| decision["candidateIdentity"] == candidate["candidateIdentity"])
+    {
+        if decision["decisionKind"] != "exact_subject"
+            || [
+                "discoveryAndScope",
+                "bindingAndIntegrity",
+                "currentFreshness",
+                "capabilityMatch",
+                "taskRelativeAuthority",
+            ]
+            .iter()
+            .any(|gate| decision["gates"][*gate] != "passed")
+        {
+            return None;
+        }
+        evaluated = true;
+        partial |= decision["gates"]["negativeCompleteness"] == "failed";
+    }
+    (evaluated && partial).then_some(ProvidedPathCoverage::Partial)
+}
+
 fn status(root: &Path, version: &str, as_json: bool) -> i32 {
     let seal = match semctx_rust_markdown_observe::observe_sealed_status(
         root,

@@ -12,6 +12,7 @@ use std::fmt;
 #[derive(Debug)]
 pub enum VerifyDiffError {
     UnsupportedPatch,
+    MalformedProvidedPatch,
     UnsupportedConfig,
     UnsupportedFacts,
     InvalidFacts(serde_json::Error),
@@ -22,6 +23,9 @@ impl fmt::Display for VerifyDiffError {
         match self {
             Self::UnsupportedPatch => {
                 formatter.write_str("patch outside ordinary legacy text diff scope")
+            }
+            Self::MalformedProvidedPatch => {
+                formatter.write_str("provided diff has no file content")
             }
             Self::UnsupportedConfig => {
                 formatter.write_str("configured rules outside legacy verification scope")
@@ -228,6 +232,7 @@ fn sorted_nodes<'a>(nodes: impl Iterator<Item = &'a Node<'a>>) -> Vec<&'a Node<'
 fn touches(hunk: &DiffHunk, (start, end): (u32, u32), source: Source<'_>) -> bool {
     let coordinate = match source {
         Source::WorkingTree
+        | Source::Provided { .. }
         | Source::PythonReplacement { .. }
         | Source::PythonWorkspaceReplacement => hunk.old,
         Source::AdditiveRange => hunk.new,
@@ -319,6 +324,40 @@ pub fn compute_legacy_diff(
     )
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ProvidedPathCoverage {
+    Excluded,
+    Partial,
+}
+
+pub fn compute_provided_globs_v2_diff(
+    patch: &[u8],
+    rows: &Value,
+    config: &Value,
+    mut coverage: impl FnMut(&str) -> Option<ProvidedPathCoverage>,
+) -> Result<Value, VerifyDiffError> {
+    if config["selectionMode"] != "globs-v1" || config.get("analysisProfile").is_some() {
+        return Err(VerifyDiffError::UnsupportedConfig);
+    }
+    let files = patch::provided_modified_files(patch)?;
+    let mut partial = Vec::new();
+    for path in files.keys().copied() {
+        match coverage(path).ok_or(VerifyDiffError::UnsupportedPatch)? {
+            ProvidedPathCoverage::Excluded => (),
+            ProvidedPathCoverage::Partial => partial.push(path),
+        }
+    }
+    Ok(compute_verification(
+        || Ok(files),
+        rows,
+        config,
+        &[],
+        Source::Provided { partial: &partial },
+        ConfigScope::GlobsV2,
+    )?
+    .report)
+}
+
 pub fn compute_globs_v2_clean_diff(
     patch: &[u8],
     rows: &Value,
@@ -336,7 +375,7 @@ pub fn compute_globs_v2_clean_diff(
         config,
         &[],
         Source::WorkingTree,
-        ConfigScope::CleanGlobsV2,
+        ConfigScope::GlobsV2,
     )?
     .report)
 }
@@ -412,6 +451,9 @@ fn validate_sql_v2_replacement(
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Source<'a> {
     WorkingTree,
+    Provided {
+        partial: &'a [&'a str],
+    },
     PythonReplacement {
         scope: PythonReplacementScope,
         retained_patch: Option<&'a [u8]>,
@@ -438,7 +480,7 @@ pub fn compute_legacy_additive_range(
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ConfigScope<'a> {
-    CleanGlobsV2,
+    GlobsV2,
     Legacy,
     VerifiedPython,
     VerifiedSqlV2,
@@ -844,12 +886,30 @@ fn compute_legacy(
     source: Source<'_>,
     config_scope: ConfigScope<'_>,
 ) -> Result<LegacyVerification, VerifyDiffError> {
+    compute_verification(
+        || patch::modified_files(patch),
+        rows,
+        config,
+        co_changes,
+        source,
+        config_scope,
+    )
+}
+
+fn compute_verification<'a>(
+    modified_files: impl FnOnce() -> Result<patch::ModifiedFiles<'a>, VerifyDiffError>,
+    rows: &Value,
+    config: &Value,
+    co_changes: &[CoChange],
+    source: Source<'_>,
+    config_scope: ConfigScope<'_>,
+) -> Result<LegacyVerification, VerifyDiffError> {
     let config = Config::deserialize(config).map_err(|_| VerifyDiffError::UnsupportedConfig)?;
     let valid_config = match config_scope {
         ConfigScope::Legacy => config.version == 1,
-        ConfigScope::CleanGlobsV2
-        | ConfigScope::VerifiedSqlV2
-        | ConfigScope::StaleVerifiedSqlV2(_) => config.version == 2,
+        ConfigScope::GlobsV2 | ConfigScope::VerifiedSqlV2 | ConfigScope::StaleVerifiedSqlV2(_) => {
+            config.version == 2
+        }
         ConfigScope::VerifiedPython | ConfigScope::StaleVerifiedPython(_) => {
             config.version == 2 && config.blocking_rules.is_empty()
         }
@@ -867,7 +927,7 @@ fn compute_legacy(
     {
         return Err(VerifyDiffError::UnsupportedConfig);
     }
-    let files = patch::modified_files(patch)?;
+    let files = modified_files()?;
     if source == Source::AdditiveRange && files.values().flatten().any(|hunk| hunk.old.lines != 0) {
         return Err(VerifyDiffError::UnsupportedPatch);
     }
@@ -961,15 +1021,34 @@ fn compute_legacy(
         conflicts.len(),
     );
     let mut unknowns = unknowns(files.is_empty(), &invariant_claims, &untested, &index);
-    if matches!(
-        config_scope,
-        ConfigScope::VerifiedPython | ConfigScope::VerifiedSqlV2
-    ) && !files.is_empty()
-    {
-        let paths = files.keys().copied().collect::<Vec<_>>().join(", ");
+    let head = if matches!(source, Source::Provided { .. }) {
+        findings.push(json!({
+            "rule": "index_binding_stale", "tier": "strict", "severity": "block",
+            "message": "impact was computed against an index bound to a different source state: SOURCE_IDENTITY_ABSENT",
+            "nodeIds": [], "locations": [],
+        }));
+        unknowns.push("No impact conclusion holds while the index binding is broken (SOURCE_IDENTITY_ABSENT). Re-run `semctx index`, then verify again.".to_owned());
+        block_count += 1;
+        "(provided)"
+    } else {
+        "HEAD"
+    };
+    let partial = match source {
+        Source::Provided { partial } => partial.to_vec(),
+        _ if matches!(
+            config_scope,
+            ConfigScope::VerifiedPython | ConfigScope::VerifiedSqlV2
+        ) =>
+        {
+            files.keys().copied().collect()
+        }
+        _ => Vec::new(),
+    };
+    if !partial.is_empty() {
+        let paths = partial.join(", ");
         let nodes = impacted_nodes
             .iter()
-            .filter(|node| node.file_path.is_some_and(|path| files.contains_key(path)));
+            .filter(|node| node.file_path.is_some_and(|path| partial.contains(&path)));
         findings.push(json!({
             "rule": "analysis_scope_incomplete", "tier": "advisory", "severity": "warn",
             "message": format!("Plane-A analysis is partial for negative impact/test conclusions: {paths}"),
@@ -1008,7 +1087,7 @@ fn compute_legacy(
         "PASS"
     };
     let mut report = json!({
-        "schemaVersion": 1, "verdict": verdict, "base": null, "head": "HEAD", "mergeBase": null, "range": null,
+         "schemaVersion": 1, "verdict": verdict, "base": null, "head": head, "mergeBase": null, "range": null,
         "changedFiles": files.keys().collect::<Vec<_>>(),
         "changedSymbols": impacted_nodes.iter().filter(|node| SYMBOL_KINDS.contains(&node.kind)).map(|node| node.symbol()).collect::<Vec<_>>(),
         "impactedContracts": impacted_claims.iter().filter(|claim| claim.kind == "contract").map(|claim| claim.report()).collect::<Vec<_>>(),

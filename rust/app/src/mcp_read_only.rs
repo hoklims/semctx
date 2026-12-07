@@ -245,6 +245,10 @@ fn verify_change_report(root: &Path, request: &Value) -> Option<Value> {
         if let Some(report) = crate::verify_clean::provided_sql_report(root, diff) {
             return Some(report);
         }
+        #[cfg(all(unix, feature = "rust-ordinary-record-preview"))]
+        if let Some(report) = crate::index_rust_first::provided_rust_report(root, diff.as_bytes()) {
+            return Some(report);
+        }
         let _ = diff;
         return Some(json!({"readinessError":"UNSUPPORTED"}));
     }

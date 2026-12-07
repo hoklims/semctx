@@ -572,19 +572,145 @@ pub fn observe_recorded_first_reads(
     version: &str,
     validate_capture_time: impl FnOnce(&str) -> bool,
 ) -> Result<RecordedFirstReads, Failure> {
-    use semctx_index_snapshot::{checkpointed_database_path, read_immutable_checkpointed_index};
+    match with_recorded_first_reads(
+        anchor,
+        repository_config,
+        revalidate_config,
+        version,
+        validate_capture_time,
+        RecordedRead::Verification,
+        |generation, plane, verification, _| {
+            Ok(RecordedFirstReads {
+                seal: generation.projected["seal"].clone(),
+                plane,
+                verification: verification.ok_or("expected verified Rust diff report")?,
+            })
+        },
+    )? {
+        RecordedObservation::Read(read) => Ok(read),
+        _ => Err("unsupported ordinary Rust recorded reader profile".into()),
+    }
+}
+
+#[cfg(all(unix, feature = "sealed-first-index"))]
+pub enum RecordedProvidedVerification {
+    Report(Value),
+    RepoNotIndexed,
+    Malformed,
+    Unsupported,
+}
+
+#[cfg(all(unix, feature = "sealed-first-index"))]
+pub fn observe_recorded_provided_diff<C>(
+    anchor: &semctx_index_write::FirstIndexWorkspace,
+    repository_config: &[u8],
+    revalidate_config: impl Fn() -> std::io::Result<()>,
+    version: &str,
+    validate_capture_time: impl FnOnce(&str) -> bool,
+    patch: &[u8],
+    coverage: impl FnOnce(&Value, &Value) -> Option<C>,
+) -> Result<Option<RecordedProvidedVerification>, Failure>
+where
+    C: FnMut(&str, bool) -> Option<semctx_verify_diff::ProvidedPathCoverage>,
+{
+    match with_recorded_first_reads(
+        anchor,
+        repository_config,
+        revalidate_config,
+        version,
+        validate_capture_time,
+        RecordedRead::ProvidedDiff,
+        |generation, plane, _, rows| {
+            let report = coverage(&generation.projected["seal"], &plane)
+                .ok_or(semctx_verify_diff::VerifyDiffError::UnsupportedFacts)
+                .and_then(|mut coverage| {
+                    semctx_verify_diff::compute_provided_globs_v2_diff(
+                        patch,
+                        rows,
+                        &generation.config,
+                        |path| coverage(path, selected(path).is_some()),
+                    )
+                });
+            generation.revalidate_git(anchor.root_path())?;
+            match report {
+                Ok(report) => Ok(RecordedProvidedVerification::Report(report)),
+                Err(semctx_verify_diff::VerifyDiffError::MalformedProvidedPatch) => {
+                    Ok(RecordedProvidedVerification::Malformed)
+                }
+                Err(semctx_verify_diff::VerifyDiffError::UnsupportedPatch) => {
+                    Ok(RecordedProvidedVerification::Unsupported)
+                }
+                Err(error) => Err(error.into()),
+            }
+        },
+    )? {
+        RecordedObservation::Read(report) => Ok(Some(report)),
+        RecordedObservation::RepoNotIndexed => {
+            Ok(Some(RecordedProvidedVerification::RepoNotIndexed))
+        }
+        RecordedObservation::OutsideScope => Ok(None),
+    }
+}
+
+#[cfg(all(unix, feature = "sealed-first-index"))]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RecordedRead {
+    Verification,
+    ProvidedDiff,
+}
+
+#[cfg(all(unix, feature = "sealed-first-index"))]
+enum RecordedObservation<T> {
+    OutsideScope,
+    RepoNotIndexed,
+    Read(T),
+}
+
+#[cfg(all(unix, feature = "sealed-first-index"))]
+fn with_recorded_first_reads<T>(
+    anchor: &semctx_index_write::FirstIndexWorkspace,
+    repository_config: &[u8],
+    revalidate_config: impl Fn() -> std::io::Result<()>,
+    version: &str,
+    validate_capture_time: impl FnOnce(&str) -> bool,
+    mode: RecordedRead,
+    response: impl FnOnce(&PreparedGeneration, Value, Option<Value>, &Value) -> Result<T, Failure>,
+) -> Result<RecordedObservation<T>, Failure> {
+    use semctx_index_snapshot::{
+        ReadinessError, checkpointed_database_path, read_immutable_checkpointed_index,
+    };
     use semctx_index_write::read_checkpointed_generation;
     use std::os::unix::fs::MetadataExt;
 
     let root = anchor.root_path();
+    let Ok((config, layout)) = config_from_bytes(root, repository_config) else {
+        return Ok(RecordedObservation::OutsideScope);
+    };
+    if layout == SourceLayout::RustTests {
+        return Ok(RecordedObservation::OutsideScope);
+    }
+    match checkpointed_database_path(root) {
+        Ok(_) => (),
+        Err(ReadinessError::RepoNotIndexed) => {
+            revalidate_config()?;
+            anchor.require_database_absent()?;
+            return Ok(RecordedObservation::RepoNotIndexed);
+        }
+        Err(error) => return Err(format!("{error:?}").into()),
+    }
     let workspace = anchor.current_workspace()?;
     let semantic = semctx_index_publication::EmptySemanticRead::observe_at(workspace)
         .map_err(|_| "unsupported Rust semantic inputs")?;
-    let (config, layout) = config_from_bytes(root, repository_config)?;
-    if layout == SourceLayout::RustTests {
-        return Err("unsupported ordinary Rust recorded reader profile".into());
+    let baseline = match anchor.require_verification_state_absent() {
+        Ok(()) => Baseline::Absent,
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            Baseline::Recorded(semctx_verification_state_native::capture_baseline(root)?)
+        }
+        Err(error) => return Err(error.into()),
+    };
+    if mode == RecordedRead::Verification && matches!(baseline, Baseline::Absent) {
+        return Err("expected current recorded verification baseline".into());
     }
-    let baseline = Baseline::Recorded(semctx_verification_state_native::capture_baseline(root)?);
     let stamp = || -> Result<_, Failure> {
         let path = checkpointed_database_path(root).map_err(|error| format!("{error:?}"))?;
         let meta = fs::symlink_metadata(path)?;
@@ -624,29 +750,33 @@ pub fn observe_recorded_first_reads(
     let rows = first::compare_checkpointed_generation(metadata, raw, &generation.projected)?;
     let after = generation.revalidate_git(root)?;
     generation.revalidate_local_with_config(root, || Ok(revalidate_config()?))?;
-    let report = generation
-        .verify_baseline(&rows, &after, &at)?
-        .ok_or("expected verified Rust diff report")?;
-    if report["verdict"] != "PASS" || report["changedFiles"] != json!([]) {
+    if matches!(generation.baseline, Baseline::Absent) {
+        anchor.require_verification_state_absent()?;
+    }
+    let verification = generation.verify_baseline(&rows, &after, &at)?;
+    if verification
+        .as_ref()
+        .is_some_and(|report| report["verdict"] != "PASS" || report["changedFiles"] != json!([]))
+    {
         return Err("unsupported Rust recorded verdict".into());
     }
+    let plane = serde_json::from_str(
+        generation.projected["metadata"]["plane_a_index_snapshot_v1"]
+            .as_str()
+            .ok_or("missing verified Rust Plane A snapshot")?,
+    )?;
+    let answer = response(&generation, plane, verification, &rows)?;
     let (current_metadata, current_rows) = read()?;
     first::compare_checkpointed_generation(current_metadata, current_rows, &generation.projected)?;
     generation.revalidate_local_with_config(root, || Ok(revalidate_config()?))?;
     if !semantic.still_matches_at(anchor.current_workspace()?) || stamp()? != original {
         return Err("Rust index or retained local inputs changed during observation".into());
     }
+    if matches!(generation.baseline, Baseline::Absent) {
+        anchor.require_verification_state_absent()?;
+    }
     anchor.current_workspace()?;
-    let plane = serde_json::from_str(
-        generation.projected["metadata"]["plane_a_index_snapshot_v1"]
-            .as_str()
-            .ok_or("missing verified Rust Plane A snapshot")?,
-    )?;
-    Ok(RecordedFirstReads {
-        seal: generation.projected["seal"].clone(),
-        plane,
-        verification: report,
-    })
+    Ok(RecordedObservation::Read(answer))
 }
 
 struct CheckpointObservation {

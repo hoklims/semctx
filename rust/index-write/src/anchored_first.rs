@@ -70,6 +70,17 @@ impl FirstIndexWorkspace {
         Ok(self.workspace.as_fd())
     }
 
+    pub fn require_database_absent(&self) -> io::Result<()> {
+        absent(self.current_workspace()?, "semctx.db".as_ref())
+    }
+
+    pub fn require_verification_state_absent(&self) -> io::Result<()> {
+        absent(
+            self.current_workspace()?,
+            "verification-state.json".as_ref(),
+        )
+    }
+
     pub fn replace_existing_if(
         &self,
         expected: &IndexGeneration,

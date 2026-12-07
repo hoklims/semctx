@@ -1197,6 +1197,10 @@ fn call(
             Some("CONFIG_INVALID") => {
                 error_result("CONFIG_INVALID", "Semctx configuration is invalid")
             }
+            Some("INVALID_TASK_INPUT") => {
+                error_result("INVALID_TASK_INPUT", "Tool input is invalid")
+            }
+            Some("INTERNAL_ERROR") => internal_error(),
             Some("UNSUPPORTED") => error_result("UNSUPPORTED", "Operation is unsupported"),
             _ => ordinary_result(report),
         },

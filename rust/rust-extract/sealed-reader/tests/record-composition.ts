@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { z } from "../../../../packages/core/node_modules/zod";
 
@@ -372,11 +372,11 @@ if (ordinary) {
    try {
     await stock.connect(connect(process.execPath,[join(pkg,"src/index.ts")]));
     await installed.connect(connect(mcpAlias,[]));
-    const same = async (name:string, args:Record<string,unknown> = {}) => {
+    const same = async (name:string, args:Record<string,unknown> = {}, protectedInputs = beforeOrdinaryReads) => {
      const request = {name,arguments:{repositoryRoot:root,...args}};
      const expected = await stock.callTool(request);
      assert.deepEqual(await installed.callTool(request),expected,name);
-     assert.deepEqual(inventory(root),beforeOrdinaryReads);
+     assert.deepEqual(inventory(root),protectedInputs);
      return expected;
     };
     const status = await same("semctx_control_status");
@@ -384,6 +384,55 @@ if (ordinary) {
     const verification = await same("semctx_verify_change");
     z.object({verdict:z.literal("PASS"),changedFiles:z.array(z.string()).length(0)})
      .parse(verification.structuredContent);
+    const providedRust = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -3 +3 @@\n-pub fn amount() -> u64 { 1 }\n+pub fn amount() -> u64 { 2 }\n";
+    for (const [path, priorities] of [
+     ["src/lib.rs",["index_binding_stale","analysis_scope_incomplete"]],
+     ["excluded.rs",["index_binding_stale"]],
+    ] as const) {
+     const supplied = await same("semctx_verify_change",{gitDiff:providedRust.replaceAll("src/lib.rs",path)});
+     const report = z.object({
+      head:z.literal("(provided)"),verdict:z.literal("BLOCK"),changedFiles:z.array(z.string()),
+      findings:z.array(z.object({rule:z.string()})),
+     }).parse(supplied.structuredContent);
+     assert.deepEqual(report.changedFiles,[path]);
+     assert.deepEqual(report.findings.map(({rule}) => rule),priorities);
+    }
+    const header = "diff --git a/src/lib.rs b/src/lib.rs";
+    const diagnostic = (reply: Awaited<ReturnType<typeof same>>) => {
+     assert.equal(reply.isError,true);
+     const [item] = z.array(z.object({type:z.literal("text"),text:z.string()})).length(1).parse(reply.content);
+     return JSON.parse(item?.text ?? "") as unknown;
+    };
+    for (const gitDiff of [
+     header,
+     providedRust.replace("+++ b/src/lib.rs\n",""),
+     `${header}\n${header}\n`,
+     `${header}\n--- a/src/lib.rs`,
+     `${providedRust}diff --git a/excluded.rs b/excluded.rs\n--- a/excluded.rs`,
+    ]) {
+     const malformed = await same("semctx_verify_change",{gitDiff});
+     assert.deepEqual(diagnostic(malformed),{code:"INVALID_TASK_INPUT",error:"Tool input is invalid"});
+    }
+    if (rustOnly) {
+     const heldState = join(sandbox,"held-mcp-v3");
+     const heldDatabase = join(sandbox,"held-mcp-database");
+     renameSync(state,heldState);
+     try {
+      const provided = {gitDiff:providedRust};
+      const missingState = await same("semctx_verify_change",provided,inventory(root));
+      z.object({head:z.literal("(provided)"),verdict:z.literal("BLOCK")}).parse(missingState.structuredContent);
+      renameSync(db,heldDatabase);
+      try {
+       const missingDatabase = await same("semctx_verify_change",provided,inventory(root));
+       assert.deepEqual(diagnostic(missingDatabase),{code:"REPO_NOT_INDEXED",error:"Repository is not indexed"});
+      } finally {
+       renameSync(heldDatabase,db);
+      }
+     } finally {
+      renameSync(heldState,state);
+     }
+     assert.deepEqual(inventory(root),beforeOrdinaryReads);
+    }
     const health = await same("semctx_index_health");
     assert.ok(z.object({binding:z.unknown()}).parse(health.structuredContent).binding);
     const first = await same("semctx_index_health",{section:"candidates",limit:1});
