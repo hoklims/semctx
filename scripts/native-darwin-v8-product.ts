@@ -8,7 +8,27 @@ export const darwinV8Feature = "typescript-v8-darwin-closed-ordinary-record-prev
 const darwinV8Flag = "--private-darwin-v8-input";
 export const workerPath = "libexec/v8-overlay";
 const noticeDirectory = "rust/legacy-typescript-preview/tests/native-v8-musl-arm64/darwin-arm64-notices";
-const noticeNames = ["wrapper-LICENSE", "v8-LICENSE", "icu-LICENSE"] as const;
+const noticeNames = [
+  "wrapper-LICENSE",
+  "v8-LICENSE",
+  "icu-LICENSE",
+  "FP16-LICENSE",
+  "abseil-LICENSE",
+  "diplomat-runtime-LICENSE-APACHE",
+  "diplomat-runtime-LICENSE-MIT",
+  "dragonbox-LICENSE-Apache2-LLVM",
+  "dragonbox-LICENSE-Boost",
+  "fast_float-LICENSE-APACHE",
+  "fast_float-LICENSE-BOOST",
+  "fast_float-LICENSE-MIT",
+  "highway-LICENSE",
+  "inspector-LICENSE",
+  "num-traits-LICENSE-APACHE",
+  "num-traits-LICENSE-MIT",
+  "simdutf-LICENSE",
+  "temporal-capi-LICENSE-APACHE",
+  "temporal-capi-LICENSE-MIT",
+] as const;
 const noticeManifest = "libexec/v8-notice-sources.json";
 const inputs = "libexec/v8-inputs/";
 const notices = "libexec/v8-notices/";
@@ -20,10 +40,14 @@ const noticeAudit = z.object({
   target: z.literal(darwinV8Target),
   rustyV8Release: z.object({version: z.string(), archive: z.string(), sha256}).strict(),
   externalIcuData: z.object({source: z.string().url(), sha256}).strict(),
-  files: z.array(z.object({ file: noticeFile, component: z.string(), source: z.string().url(), sha256 }).strict()).length(noticeNames.length),
+  files: z.array(z.object({ file: noticeFile, component: z.string(), source: z.string().url(), sha256,
+    archiveMember: z.string().optional(), archiveSha256: sha256.optional() }).strict()).length(noticeNames.length),
 }).strict();
 const measured = (max: number) => z.object({size: z.number().int().positive().max(max), sha256}).strict();
 const mib = 1024 * 1024;
+const noticeMeasurements = Object.fromEntries(noticeNames.map(name => [notices + name, measured(mib)])) as Record<
+  `${typeof notices}${typeof noticeNames[number]}`, ReturnType<typeof measured>
+>;
 const runtime = z.object({
   [workerPath]: measured(64 * mib),
   "libexec/v8-inputs/analyzer.js": measured(32 * mib),
@@ -32,9 +56,7 @@ const runtime = z.object({
   "libexec/v8-inputs/closed-claimless-proof.js": measured(32 * mib),
   "libexec/v8-inputs/closed-direct-types-proof.js": measured(32 * mib),
   [noticeManifest]: measured(64 * 1024),
-  "libexec/v8-notices/wrapper-LICENSE": measured(mib),
-  "libexec/v8-notices/v8-LICENSE": measured(mib),
-  "libexec/v8-notices/icu-LICENSE": measured(mib),
+  ...noticeMeasurements,
 }).strict();
 export const darwinV8InputSchema = z.object({
   schemaVersion: z.literal(1), profile: z.literal("darwin-arm64-v8-prebuild"),
