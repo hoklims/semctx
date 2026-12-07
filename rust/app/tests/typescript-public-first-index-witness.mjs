@@ -590,6 +590,76 @@ exec ${shellQuote(git)} "$@"
     gitOutput(fixture,"checkout","-q","--detach",head);
     console.log("Explicit README ADR and TypeScript contract agree with Bun on first ordinary record");
   }
+  if (ordinary) {
+    const gitEntry = join(gitOnly,"git");
+    const configPath = join(workspace,"config.json");
+    const configBytes = readFileSync(configPath);
+    const script = join(root,"mutate-direct-type-stage.mjs");
+    writeFileSync(script,[
+      'import {Database} from "bun:sqlite";',
+      'import {statSync} from "node:fs";',
+      'const stage = process.argv[2];',
+      'const before = statSync(stage,{bigint:true});',
+      'const db = new Database(stage);',
+      `const changes = db.run("UPDATE claims SET statement = 'forged' WHERE kind = 'contract'").changes;`,
+      'db.close();',
+      'const after = statSync(stage,{bigint:true});',
+      'if (changes !== 1 || before.dev !== after.dev || before.ino !== after.ino) process.exit(91);',
+      '',
+    ].join("\n"));
+    for (const [kind, mutation, reason] of [
+      ["rows",`${shellQuote(process.execPath)} ${shellQuote(script)} "$staged"`,/rebuilt index facts differ from the published generation/u],
+      ["config",`printf '\\n' >> ${shellQuote(configPath)}`,/TypeScript analysis inputs changed before first publication/u],
+    ]) {
+      const marker = join(root,"direct-type-" + kind);
+      const before = inventory(fixture);
+      rmSync(gitEntry);
+      writeFileSync(gitEntry,`#!/bin/sh
+for staged in .semctx/.python-index-*/semctx.db; do
+  if test -f "$staged" && ! test -f ${shellQuote(marker)}; then
+    ${mutation} || exit 78
+    printf changed > ${shellQuote(marker)}
+  fi
+done
+exec ${shellQuote(git)} "$@"
+`,{mode:0o755});
+      const result = run([native,"index","--record","--json"]);
+      rmSync(gitEntry);
+      symlinkSync(git,gitEntry);
+      assert.equal(readFileSync(marker,"utf8"),"changed");
+      assert.equal(gitOutput(fixture,"status","--porcelain","--untracked-files=all").toString(),"");
+      assert.equal(result.code,1,result.err);
+      assert.equal(result.out,"");
+      assert.match(result.err,reason);
+      assert(!existsSync(database) && !existsSync(verificationState));
+      assert.deepEqual(readdirSync(workspace).sort(),["config.json"]);
+      if (kind === "config") {
+        assert.deepEqual(readFileSync(configPath),Buffer.concat([configBytes,Buffer.from("\n")]));
+        writeFileSync(configPath,configBytes);
+      }
+      const stable = rows => withoutPublicationEffects(rows).filter(([name])=>name!==".semctx/config.json");
+      assert.deepEqual(stable(inventory(fixture)),stable(before));
+    }
+    const sourcePath = join(fixture,"src/index.ts");
+    const extraSymbols = Array.from({length:800}, (_,i)=>
+      `function extraSymbol${String(i).padStart(4,"0")}(): number { return ${i}; }\n`).join("");
+    writeFileSync(sourcePath,readFileSync(sourcePath,"utf8") + "\n" + extraSymbols);
+    gitOutput(fixture,"add","--","src/index.ts");
+    gitOutput(fixture,"-c","user.name=Fixture","-c","user.email=fixture@example.invalid","-c","commit.gpgsign=false",
+      "commit","-qm","Expand the local symbol graph within the same TypeScript profile");
+    const largeArgs = ["index","--record","--json"];
+    const largeCounts = [806,806,1609,1];
+    const expectedLarge = index([...bun,...largeArgs],true,false,false,largeCounts);
+    assert(lstatSync(database).size > 1024 * 1024);
+    rmSync(database);
+    rmSync(verificationState);
+    const actualLarge = index([native,...largeArgs],true,false,false,largeCounts);
+    assert(lstatSync(database).size > 1024 * 1024);
+    compare(actualLarge,expectedLarge);
+    rmSync(database);
+    rmSync(verificationState);
+    gitOutput(fixture,"checkout","-q","--detach",head);
+  }
   for (const record of [false,true]) {
     const mode = record ? "record" : "plain";
     const recordArgs = record ? ["--record"] : [];

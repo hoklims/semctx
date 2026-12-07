@@ -99,6 +99,7 @@ enum UnixPublication {
 #[cfg(unix)]
 #[derive(Clone, Copy)]
 enum GuardedTypeScriptProfile {
+    DirectTypes,
     RootAdr,
     SingleMigration,
 }
@@ -107,7 +108,7 @@ enum GuardedTypeScriptProfile {
 impl GuardedTypeScriptProfile {
     fn request(self, at: &str) -> Request<'_> {
         match self {
-            Self::RootAdr => Request::OrdinaryFirstRecordAt(at),
+            Self::DirectTypes | Self::RootAdr => Request::OrdinaryFirstRecordAt(at),
             Self::SingleMigration => Request::OrdinaryFirstMigrationAt(at),
         }
     }
@@ -122,7 +123,7 @@ impl GuardedTypeScriptProfile {
             retain_local_sources, retain_migration_sources,
         };
         match self {
-            Self::RootAdr => retain_local_sources(root, at, digest),
+            Self::DirectTypes | Self::RootAdr => retain_local_sources(root, at, digest),
             Self::SingleMigration => retain_migration_sources(root, at, digest),
         }
     }
@@ -134,7 +135,7 @@ impl GuardedTypeScriptProfile {
     ) -> Result<Value, Box<dyn Error>> {
         match self {
             Self::RootAdr => decode_root_adr_rows(rows, graph_hash),
-            Self::SingleMigration => decode_record_rows(rows, graph_hash),
+            Self::DirectTypes | Self::SingleMigration => decode_record_rows(rows, graph_hash),
         }
     }
 }
@@ -146,28 +147,19 @@ struct GuardedTypeScriptDatabase {
 }
 
 #[cfg(unix)]
+mod retained_database;
+
+#[cfg(unix)]
+const DIRECT_TYPES_DATABASE: retained_database::DatabaseDiagnostics =
+    retained_database::DatabaseDiagnostics {
+        not_ordinary: "expected an ordinary TypeScript SQLite database",
+        replaced: "published TypeScript SQLite replaced",
+    };
+
+#[cfg(unix)]
 enum GuardedDatabaseInput {
     Bounded(RetainedInput),
-    #[cfg(any(
-        all(
-            feature = "typescript-v8-linux-x64-flat-record-preview",
-            target_os = "linux",
-            target_arch = "x86_64"
-        ),
-        any(
-            all(
-                target_os = "linux",
-                target_arch = "aarch64",
-                feature = "typescript-v8-overlay-shadow-witness"
-            ),
-            all(
-                target_os = "macos",
-                any(target_arch = "aarch64", target_arch = "x86_64"),
-                feature = "typescript-v8-darwin-closed-claimless-record-preview"
-            )
-        )
-    ))]
-    Overlay(exact_v8::Database),
+    Retained(retained_database::Database),
 }
 
 #[cfg(unix)]
@@ -178,26 +170,14 @@ impl GuardedDatabaseInput {
                 parent,
                 std::ffi::OsStr::new("semctx.db"),
             )?)?),
-            #[cfg(any(
-                all(
-                    feature = "typescript-v8-linux-x64-flat-record-preview",
-                    target_os = "linux",
-                    target_arch = "x86_64"
-                ),
-                any(
-                    all(
-                        target_os = "linux",
-                        target_arch = "aarch64",
-                        feature = "typescript-v8-overlay-shadow-witness"
-                    ),
-                    all(
-                        target_os = "macos",
-                        any(target_arch = "aarch64", target_arch = "x86_64"),
-                        feature = "typescript-v8-darwin-closed-claimless-record-preview"
-                    )
-                )
-            ))]
-            Self::Overlay(input) => Ok(input.matches_named(parent)?),
+            Self::Retained(input) => Ok(input.matches_named(parent)?),
+        }
+    }
+
+    fn opened_file(&self) -> &File {
+        match self {
+            Self::Bounded(input) => input.opened_file(),
+            Self::Retained(input) => &input.file,
         }
     }
 }
@@ -826,6 +806,12 @@ fn publish(
         Some(GuardedTypeScriptProfile::SingleMigration)
     } else if observed.0["claimVerdict"] == ROOT_ADR_CLAIMS {
         Some(GuardedTypeScriptProfile::RootAdr)
+    } else if ordinary
+        && _record
+        && replacement.is_none()
+        && observed.0["claimVerdict"] == "direct-types"
+    {
+        Some(GuardedTypeScriptProfile::DirectTypes)
     } else {
         None
     };
@@ -914,8 +900,16 @@ fn publish(
         all(windows, feature = "legacy-typescript-windows-verify-preview")
     ))]
     if _record {
-        return Ok(
-            match record(
+        let result = (|| {
+            #[cfg(unix)]
+            if let Some(GuardedTypeScriptDatabase {
+                input: GuardedDatabaseInput::Retained(input),
+                ..
+            }) = guarded_database.as_mut()
+            {
+                input.keep_published(anchor.current_workspace()?)?;
+            }
+            record(
                 #[cfg(unix)]
                 anchor,
                 #[cfg(unix)]
@@ -938,11 +932,12 @@ fn publish(
                     feature = "legacy-typescript-windows-ordinary-first-record-preview"
                 ))]
                 retained,
-            ) {
-                Ok(payload) => PublicationOutcome::Recorded(payload),
-                Err(error) => PublicationOutcome::Rebuilt(error.to_string()),
-            },
-        );
+            )
+        })();
+        return Ok(match result {
+            Ok(payload) => PublicationOutcome::Recorded(payload),
+            Err(error) => PublicationOutcome::Rebuilt(error.to_string()),
+        });
     }
     Ok(PublicationOutcome::Indexed(report))
 }
@@ -981,11 +976,19 @@ fn publish_first(
             Some(inputs) => inputs.matches_observation(root, at, observed)?,
             None => observe_rows(root, request)? == *observed,
         };
-        #[cfg(not(all(
+        #[cfg(unix)]
+        let matches = if matches!(fence.profile, Some(GuardedTypeScriptProfile::DirectTypes)) {
+            true
+        } else {
+            observe_rows(root, request)? == *observed
+        };
+        #[cfg(all(
             windows,
-            target_arch = "x86_64",
-            feature = "legacy-typescript-windows-ordinary-first-record-preview"
-        )))]
+            not(all(
+                target_arch = "x86_64",
+                feature = "legacy-typescript-windows-ordinary-first-record-preview"
+            ))
+        ))]
         let matches = observe_rows(root, request)? == *observed;
         if !matches {
             return Err("TypeScript analysis inputs changed before first publication".into());
@@ -1000,13 +1003,30 @@ fn publish_first(
         }
         #[cfg(unix)]
         if let Some(profile) = fence.profile {
-            let sources = profile.retain_sources(root, at, observed.1)?;
+            let sources = profile
+                .retain_sources(root, at, observed.1)
+                .map_err(|error| {
+                    if matches!(profile, GuardedTypeScriptProfile::DirectTypes)
+                        && error.is::<semctx_legacy_ts_observe::observation::SourceDigestMismatch>()
+                    {
+                        "TypeScript analysis inputs changed before first publication".into()
+                    } else {
+                        error
+                    }
+                })?;
             let chain = open_nofollow_directory_chain(staging)?;
             let directory = chain
                 .last()
                 .ok_or("missing anchored TypeScript index stage")?;
             let name = std::ffi::OsStr::new("semctx.db");
-            let database = RetainedInput::open(directory.as_fd(), name)?;
+            let database = if matches!(profile, GuardedTypeScriptProfile::DirectTypes) {
+                GuardedDatabaseInput::Retained(retained_database::Database::open(
+                    directory.as_fd(),
+                    DIRECT_TYPES_DATABASE,
+                )?)
+            } else {
+                GuardedDatabaseInput::Bounded(RetainedInput::open(directory.as_fd(), name)?)
+            };
             let metadata = record_metadata(snapshot);
             let graph_hash = observed.0["repositoryGraphHash"]
                 .as_str()
@@ -1016,12 +1036,16 @@ fn publish_first(
             sources.revalidate(root)?;
             layout(root, Some(staging), false, false)?;
             anchor.current_workspace()?;
-            if !database.matches(RetainedInput::open(directory.as_fd(), name)?)? {
+            let current = match &database {
+                GuardedDatabaseInput::Retained(input) => input.matches_staged(directory.as_fd())?,
+                GuardedDatabaseInput::Bounded(_) => database.matches_named(directory.as_fd())?,
+            };
+            if !current {
                 return Err("staged TypeScript SQLite changed before publication".into());
             }
             *fence.published = Some(GuardedTypeScriptDatabase {
                 profile: Some(profile),
-                input: GuardedDatabaseInput::Bounded(database),
+                input: database,
             });
         }
         layout(root, Some(staging), false, false)
@@ -1172,6 +1196,9 @@ fn record(
                 .matches_named(workspace.current_workspace()?)?
             {
                 return Err(match database.profile {
+                    Some(GuardedTypeScriptProfile::DirectTypes) => {
+                        "TypeScript SQLite changed before direct-type verification publication"
+                    }
                     Some(GuardedTypeScriptProfile::RootAdr) => {
                         "TypeScript SQLite changed before root ADR verification publication"
                     }

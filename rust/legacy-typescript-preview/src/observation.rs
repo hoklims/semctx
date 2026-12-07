@@ -124,6 +124,20 @@ pub fn retain_dirty_sources(
 }
 
 #[cfg(unix)]
+#[derive(Debug)]
+pub struct SourceDigestMismatch;
+
+#[cfg(unix)]
+impl std::fmt::Display for SourceDigestMismatch {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("TypeScript inputs changed before verification recording")
+    }
+}
+
+#[cfg(unix)]
+impl std::error::Error for SourceDigestMismatch {}
+
+#[cfg(unix)]
 fn retain_sources_for_version(
     root: &Path,
     timestamp: &str,
@@ -138,7 +152,7 @@ fn retain_sources_for_version(
     )?;
     let actual: [u8; 32] = Sha256::digest(serde_json::to_string(&input)?.as_bytes()).into();
     if actual != expected {
-        return Err("TypeScript inputs changed before verification recording".into());
+        return Err(SourceDigestMismatch.into());
     }
     Ok(retained)
 }

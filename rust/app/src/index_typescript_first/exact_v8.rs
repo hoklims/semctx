@@ -11,6 +11,7 @@
     )
 ))]
 use super::flat_test_documents::validate_flat_test_documents;
+use super::retained_database::{Database, DatabaseDiagnostics};
 use super::{
     Error, FirstIndexWorkspace, GuardedDatabaseInput, GuardedTypeScriptDatabase, IndexSnapshot,
     OverlayRecordInputs, Path, PathBuf, PublicationObservation, RecordedInputs, TIMESTAMP,
@@ -19,7 +20,7 @@ use super::{
     require_overlay_model, tool_version,
 };
 use crate::index_record::{Outcome, index_payload};
-use rustix::fs::{AtFlags, FileType, Mode, OFlags, fstat, openat, statat};
+use rustix::fs::{AtFlags, statat};
 use semctx_cli_args::{FlagValue, ParsedArgs};
 #[cfg(any(
     all(
@@ -46,68 +47,14 @@ use semctx_legacy_ts_observe::observation::{
 use semctx_legacy_ts_observe::{
     ClosedDarwinWorker, observation::observe_closed_workspace_darwin_v8_with_proof,
 };
-use std::fs::File;
 #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
 use std::io::Read;
-use std::os::fd::{AsFd, BorrowedFd};
+use std::os::fd::AsFd;
 
-pub(super) struct Database {
-    file: File,
-    initial: rustix::fs::Stat,
-    published: bool,
-}
-
-impl Database {
-    fn open(parent: BorrowedFd<'_>) -> std::io::Result<Self> {
-        let file = File::from(openat(
-            parent,
-            "semctx.db",
-            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
-            Mode::empty(),
-        )?);
-        let initial = fstat(&file)?;
-        if FileType::from_raw_mode(initial.st_mode) != FileType::RegularFile
-            || initial.st_nlink != 1
-        {
-            return Err(std::io::Error::other(
-                "expected an ordinary V8 SQLite database",
-            ));
-        }
-        Ok(Self {
-            file,
-            initial,
-            published: false,
-        })
-    }
-
-    pub(super) fn matches_named(&self, parent: BorrowedFd<'_>) -> std::io::Result<bool> {
-        let named = Self::open(parent)?;
-        let held = fstat(&self.file)?;
-        Ok([&named.initial, &held].into_iter().all(|current| {
-            let initial = &self.initial;
-            current.st_dev == initial.st_dev
-                && current.st_ino == initial.st_ino
-                && current.st_nlink == 1
-                && current.st_size == initial.st_size
-                && (current.st_mtime, current.st_mtime_nsec)
-                    == (initial.st_mtime, initial.st_mtime_nsec)
-                && (!self.published
-                    || (current.st_ctime, current.st_ctime_nsec)
-                        == (initial.st_ctime, initial.st_ctime_nsec))
-        }))
-    }
-
-    fn keep_published(&mut self, parent: BorrowedFd<'_>) -> std::io::Result<()> {
-        if !self.matches_named(parent)? {
-            return Err(std::io::Error::other(
-                "published V8 TypeScript SQLite replaced",
-            ));
-        }
-        self.initial = fstat(&self.file)?;
-        self.published = true;
-        Ok(())
-    }
-}
+const V8_DATABASE: DatabaseDiagnostics = DatabaseDiagnostics {
+    not_ordinary: "expected an ordinary V8 SQLite database",
+    replaced: "published V8 TypeScript SQLite replaced",
+};
 
 #[cfg(any(
     all(
@@ -345,6 +292,7 @@ pub(super) fn run_flat_workspace(args: &ParsedArgs<'_>) -> i32 {
 ))]
 pub(super) fn run_flat_ordinary(anchor: &FirstIndexWorkspace) -> Option<i32> {
     use crate::anchored_local_read::RetainedInput;
+    use rustix::fs::{Mode, OFlags, fstat, openat};
     use sha2::{Digest, Sha256};
     use std::ffi::OsStr;
 
@@ -484,9 +432,10 @@ fn flat_ordinary_source(root: &Path, prefix: &str, excludes: &[String]) -> Optio
     feature = "typescript-v8-darwin-flat-record-preview"
 ))]
 fn open_flat_source(
-    root: BorrowedFd<'_>,
+    root: std::os::fd::BorrowedFd<'_>,
     path: &str,
 ) -> std::io::Result<crate::anchored_local_read::RetainedInput> {
+    use rustix::fs::{Mode, OFlags, openat};
     use std::ffi::OsStr;
     let mut components = path.split('/').peekable();
     let mut directories = Vec::new();
@@ -690,7 +639,7 @@ pub(crate) struct RecordedFlatDatabase(Database);
 impl RecordedFlatDatabase {
     pub(crate) fn open(anchor: &FirstIndexWorkspace) -> Result<Self, Box<dyn Error>> {
         let directory = anchor.current_workspace()?;
-        let mut database = Database::open(directory)?;
+        let mut database = Database::open(directory, V8_DATABASE)?;
         database.keep_published(directory)?;
         Ok(Self(database))
     }
@@ -746,7 +695,7 @@ impl RecordedFlatDatabase {
         &self,
         anchor: &FirstIndexWorkspace,
     ) -> Result<(), Box<dyn Error>> {
-        let named = Database::open(anchor.current_workspace()?)?;
+        let named = Database::open(anchor.current_workspace()?, V8_DATABASE)?;
         if (self.0.initial.st_dev, self.0.initial.st_ino)
             != (named.initial.st_dev, named.initial.st_ino)
         {
@@ -923,6 +872,8 @@ fn run_explicit(
     feature = "typescript-v8-dependency-free-record-preview"
 ))]
 pub(super) fn run_ordinary(args: &ParsedArgs<'_>) -> Option<i32> {
+    use rustix::fs::{Mode, OFlags, openat};
+    use std::fs::File;
     if args.positionals() != ["index"]
         || !args.flag_bool("record")
         || !args.flag_bool("json")
@@ -1189,7 +1140,7 @@ fn publish_record(
         }
         let chain = open_nofollow_directory_chain(stage)?;
         let directory = chain.last().ok_or("missing V8 TypeScript index stage")?;
-        let database = Database::open(directory.as_fd())?;
+        let database = Database::open(directory.as_fd(), V8_DATABASE)?;
         decode_record_rows(
             read_guarded_stage(stage, &database.file, &record_metadata(&snapshot))?,
             report["freshnessSeal"]["repositoryGraphHash"]
@@ -1211,7 +1162,7 @@ fn publish_record(
         }
         guarded = Some(GuardedTypeScriptDatabase {
             profile: None,
-            input: GuardedDatabaseInput::Overlay(database),
+            input: GuardedDatabaseInput::Retained(database),
         });
         Ok(())
     })?;
@@ -1220,7 +1171,7 @@ fn publish_record(
         let database = guarded
             .as_mut()
             .ok_or("missing published V8 TypeScript index")?;
-        if let GuardedDatabaseInput::Overlay(input) = &mut database.input {
+        if let GuardedDatabaseInput::Retained(input) = &mut database.input {
             input.keep_published(anchor.current_workspace()?)?;
         }
         record(
@@ -1259,6 +1210,8 @@ struct InstalledAssets {
 
 #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
 fn installed_assets(dependency_free: bool) -> Result<InstalledAssets, Box<dyn Error>> {
+    use rustix::fs::{Mode, OFlags, openat};
+    use std::fs::File;
     let pin =
         option_env!("SEMCTX_PRIVATE_V8_WORKER_SHA256").ok_or("missing package V8 worker pin")?;
     let length = option_env!("SEMCTX_PRIVATE_V8_WORKER_LENGTH")
