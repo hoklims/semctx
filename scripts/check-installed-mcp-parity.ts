@@ -44,7 +44,8 @@ const handoffWitnesses = [
 const reconcileWitnesses = [
   ["control-reconcile-diff", "RECONCILE_DIFF", "RECONCILE_DIFF",
     ["reconcile-clean", "unknown-profile", "missing-scope", "bad-step", "wrong-binding",
-      "valid-add", "valid-delete", "valid-references", "missing-workspace", "reconcile-catalogue"], []],
+      "valid-add", "valid-delete", "valid-references", "missing-workspace", "reconcile-catalogue",
+      ...(process.platform === "win32" ? [] : ["dirty", "dirty-staged"])], []],
 ] as const;
 const resumeWitnesses = [
   ["control-resume-v2", "RESUME_V2", "RESUME_V2",

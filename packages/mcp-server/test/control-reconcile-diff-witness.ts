@@ -159,6 +159,18 @@ try {
       if (aliasRequested) symlinkSync(root, requested, windows ? "junction" : "dir");
       if (scenario === "large-valid") assert.ok(JSON.stringify(bundle).length > 32_767);
       const input = { schemaVersion: 1, planningBundle: bundle };
+      const dirtyEdit = scenario === "dirty" || scenario === "dirty-staged";
+      const applySqlEdit = (staged: boolean) => {
+        writeFileSync(join(root, path), "CREATE TABLE account (id integer, serial integer);\n");
+        if (staged) {
+          const stage = Bun.spawnSync([git, "add", "--", path], { cwd: root, env: process.env });
+          assert.equal(stage.exitCode, 0, stage.stderr.toString());
+        }
+      };
+      if (!cli && dirtyEdit) {
+        applySqlEdit(scenario === "dirty-staged");
+        before = snapshot();
+      }
       if (cli) {
         const relative = ".semctx/reconcile.json";
         const relativeInput = scenario === "relative-input" || scenario === "dirty-relative";
@@ -168,13 +180,9 @@ try {
         const retained = readFileSync(inputFile);
         const lateUnstage = scenario === "dirty-late-unstage";
         if (lateUnstage || ["dirty", "dirty-relative", "dirty-staged", "dirty-mixed", "dirty-late-wal"].includes(scenario ?? "")) {
-          writeFileSync(join(root, "src/value.sql"), "CREATE TABLE account (id integer, serial integer);\n");
-          if (lateUnstage || scenario === "dirty-staged" || scenario === "dirty-mixed") {
-            const stage = Bun.spawnSync([git, "add", "--", path], { cwd: root, env: process.env });
-            assert.equal(stage.exitCode, 0, stage.stderr.toString());
-            if (scenario === "dirty-mixed") {
-              writeFileSync(join(root, path), "CREATE TABLE account (id integer, serial bigint);\n");
-            }
+          applySqlEdit(lateUnstage || scenario === "dirty-staged" || scenario === "dirty-mixed");
+          if (scenario === "dirty-mixed") {
+            writeFileSync(join(root, path), "CREATE TABLE account (id integer, serial bigint);\n");
           }
           before = snapshot();
         }
@@ -310,8 +318,15 @@ exec "$SEMCTX_FIXTURE_GIT" "$@"
           assert.match(JSON.stringify(result), binary === undefined ? /MISSING_PLANNED_EDIT/ : /UNSUPPORTED/);
           console.log(JSON.stringify({ validOutOfPreview: true }));
         } else {
-          const expected = scenario === "missing-workspace" ? /CONFIG_NOT_FOUND/ : /MISSING_PLANNED_EDIT/;
-          assert.match(JSON.stringify(result), expected);
+          if (dirtyEdit) {
+            assert.equal(result.isError, undefined);
+            const report = result.structuredContent as { terminalStatus: string; observedHunkIds: string[] };
+            assert.equal(report.terminalStatus, "REALIZED");
+            assert.equal(report.observedHunkIds.length, 1);
+          } else {
+            const expected = scenario === "missing-workspace" ? /CONFIG_NOT_FOUND/ : /MISSING_PLANNED_EDIT/;
+            assert.match(JSON.stringify(result), expected);
+          }
           console.log(JSON.stringify(result));
         }
         if (scenario?.startsWith("valid-")) {

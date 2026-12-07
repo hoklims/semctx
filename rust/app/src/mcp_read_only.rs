@@ -96,9 +96,13 @@ pub(crate) fn preview_worker(operation: &OsStr, root: &Path, request: &OsStr) ->
                     feature = "windows-reconcile-diff-preview"
                 ))]
                 let _anchor = semctx_index_write::FirstIndexWorkspace::from_root(root).ok()?;
-                crate::semantic_slice::verify::reconciliation::reconcile_clean::clean_report(
-                    root, &request,
-                )
+                use crate::semantic_slice::verify::reconciliation;
+
+                let report = reconciliation::reconcile_clean::clean_report(root, &request);
+                #[cfg(all(unix, feature = "native-only", feature = "reconcile-diff-preview"))]
+                let report =
+                    report.or_else(|| reconciliation::reconcile_dirty::report(root, &request));
+                report
             }
             "preview_control_plan_change" => {
                 crate::semantic_slice::verify::reconciliation::plan_change::report(root, &request)
