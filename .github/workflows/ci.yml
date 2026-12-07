@@ -1375,6 +1375,7 @@ jobs:
           docker run -i --network none "${verify[@]}" "${v8_replay_mounts[@]}" --env PRODUCT_V8 \
             --mount "type=bind,source=$bundle,target=/product-fixture.bundle,readonly" \
             --env PRODUCT_FIXTURE_HEAD="$head" --env PRODUCT_FIXTURE_TREE="$tree" \
+            --env PRODUCT_OWNER="$(id -u):$(id -g)" \
             "$image" bash -se <<'REPLAY'
           set -euo pipefail
           export CARGO_NET_OFFLINE=true TMPDIR=/proof/tmp npm_config_cache=/proof/npm-cache
@@ -1407,24 +1408,11 @@ jobs:
           bun scripts/check-installed-product-preview.ts "$preview" "$consumer" "$fixture" | tee /proof/product-check.log
           tail -n 1 /proof/product-check.log > "$consumer/product.json"
           if [[ "$PRODUCT_V8" = 1 ]]; then
-            test "$(ls /sys/class/net)" = lo
-            zod="$PRODUCT_V8_FIXTURE"
-            test ! -e "$zod/.git/objects/info/alternates"
-            mkdir /proof/v8-installed
-            installed="$consumer/node_modules/semctx-native-preview-linux-arm64"
-            python3 -I scripts/native-v8-prebuild-receipt.py verify \
-              --source /source --source-head "$EXPECTED_HEAD" --fixture "$zod" \
-              --fixture-head bc85638ef017bd7561b2b6332c54492cace2d69e --fixture-tree cc36f7adb538b06b1eea12deccc77ed7eddeace6 \
-              --fixture-config-sha256 735ece47fb45dc0dacebe175dd241afc53dad702c2532feed5adf0cf998a214d \
-              --assets /v8-assets --reference /v8-reference \
-              --worker-sha256 "$(sha256sum /v8-assets/libexec/v8-overlay | cut -d ' ' -f 1)" \
-              --receipt /v8-prebuild.json --receipt-sha256 "$PRODUCT_V8_SHA256"
-            python3 -B rust/legacy-typescript-preview/tests/native-v8-musl-arm64/record-cli-witness.py \
-              "$installed" "$zod" /v8-reference /proof/v8-installed --dependency-free \
-              --installed-cli-alias "$consumer/node_modules/.bin/semctx"
-            diff -r --no-dereference /v8-assets/libexec "$installed/libexec"
-            cp /proof/v8-installed/receipt.json /proof/receipts/v8-installed-record.json
-            cp /v8-prebuild.json /proof/receipts/v8-prebuild.json
+            libexec="$consumer/node_modules/semctx-native-preview-linux-arm64/libexec"
+            for directory in "$libexec" "$libexec/v8-inputs"; do
+              test -d "$directory" && test "$(realpath -- "$directory")" = "$directory"
+              chown -- "$PRODUCT_OWNER" "$directory"
+            done
           fi
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           packages=("$consumer"/semctx-native-preview-*.tgz)
@@ -1435,6 +1423,34 @@ jobs:
             test "$(wc -c < "$consumer/$member")" -le 65536
           done
           REPLAY
+          if [[ "$PRODUCT_V8" = 1 ]]; then
+            mkdir "$state/v8-installed"
+            docker run -i --network none --user "$(id -u):$(id -g)" "${verify[@]}" "${v8_replay_mounts[@]}" \
+              --env HOME=/proof/v8-installed "$image" bash -se <<'V8_REPLAY'
+          set -euo pipefail
+          test "$(ls /sys/class/net)" = lo
+          zod="$PRODUCT_V8_FIXTURE"
+          for directory in /source "$zod" "$zod/.git" "$zod/.semctx"; do
+            test "$(stat -c %u -- "$directory")" = "$(id -u)"
+          done
+          test ! -e "$zod/.git/objects/info/alternates"
+          consumer=/proof/product-consumer
+          installed="$consumer/node_modules/semctx-native-preview-linux-arm64"
+          python3 -I scripts/native-v8-prebuild-receipt.py verify \
+            --source /source --source-head "$EXPECTED_HEAD" --fixture "$zod" \
+            --fixture-head bc85638ef017bd7561b2b6332c54492cace2d69e --fixture-tree cc36f7adb538b06b1eea12deccc77ed7eddeace6 \
+            --fixture-config-sha256 735ece47fb45dc0dacebe175dd241afc53dad702c2532feed5adf0cf998a214d \
+            --assets /v8-assets --reference /v8-reference \
+            --worker-sha256 "$(sha256sum /v8-assets/libexec/v8-overlay | cut -d ' ' -f 1)" \
+            --receipt /v8-prebuild.json --receipt-sha256 "$PRODUCT_V8_SHA256"
+          python3 -B rust/legacy-typescript-preview/tests/native-v8-musl-arm64/record-cli-witness.py \
+            "$installed" "$zod" /v8-reference /proof/v8-installed --dependency-free \
+            --installed-cli-alias "$consumer/node_modules/.bin/semctx"
+          diff -r --no-dereference /v8-assets/libexec "$installed/libexec"
+          cp /proof/v8-installed/receipt.json /proof/receipts/v8-installed-record.json
+          cp /v8-prebuild.json /proof/receipts/v8-prebuild.json
+          V8_REPLAY
+          fi
           if [[ "$PRODUCT_PRODUCER" = gnu217-arm64 ]]; then
             docker run "${gnu217[@]}" "$PRODUCT_CMAKE_IMAGE" bash -se <<'GNU217_REPLAY'
           set -euo pipefail
