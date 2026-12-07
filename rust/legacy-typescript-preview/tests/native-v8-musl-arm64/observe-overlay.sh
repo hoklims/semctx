@@ -36,6 +36,10 @@ x64_flat_record="${SEMCTX_MUSL_TS_X64_FLAT_RECORD:-0}"
 if [[ "$x64_flat_record" == 1 ]]; then
   [[ "$platform" == linux/amd64 && "${SEMCTX_MUSL_TS_X64_MEMFD_WITNESS:-0}" == 1 ]]
 fi
+x64_test_coverage="${SEMCTX_MUSL_TS_X64_TEST_COVERAGE:-0}"
+if [[ "$x64_test_coverage" == 1 ]]; then
+  [[ "$platform" == linux/amd64 && "${SEMCTX_MUSL_TS_X64_MEMFD_WITNESS:-0}" == 1 ]]
+fi
 overlay_evidence="$evidence/overlay"
 mkdir -- "$overlay_evidence"
 
@@ -64,6 +68,12 @@ if [[ -n "$installed_zod_archive" ]]; then
   bun build "$source_dir/driver/installed-zod-claim-entry.ts" \
     --target=node --format=esm --external 'node:*' --external typescript --minify-whitespace --outfile "$installed_zod_proof"
   printf '%s  %s\n' "$(cat "$source_dir/driver/installed-zod-claim-proof.sha256")" "$installed_zod_proof" | sha256sum --check
+fi
+if [[ "$x64_test_coverage" == 1 ]]; then
+  coverage_proof="$frozen/flat-test-coverage.js"
+  bun build "$source_dir/driver/flat-test-coverage-entry.ts" \
+    --target=node --format=esm --external 'node:*' --external 'bun:*' --external typescript --minify-whitespace --outfile "$coverage_proof"
+  printf '%s  %s\n' "$(cat "$source_dir/driver/flat-test-coverage.sha256")" "$coverage_proof" | sha256sum --check
 fi
 if [[ "$x64_flat_record" == 1 ]]; then
   flat_proof="$frozen/flat-claims-proof.js"
@@ -195,6 +205,12 @@ if [[ "$platform" == linux/amd64 ]]; then
     sha256sum "$observer" "$binary" "$probe/inventory.json" > "$witness_evidence/inputs.sha256"
     python3 -B "$source_dir/flat-dependency-witness.py" "$checkout" "$fixture" "$frozen" "$binary" \
       "$observer" "$probe/inventory.json" "$witness_evidence" "$binary_sha"
+    if [[ "$x64_test_coverage" == 1 ]]; then
+      coverage_evidence="$witness_evidence/test-coverage"
+      mkdir -- "$coverage_evidence"
+      python3 -B "$source_dir/flat-test-coverage-witness.py" "$binary" "$frozen" \
+        "$witness_evidence/flat-dependency/native" "$coverage_evidence"
+    fi
     sha256sum --check "$witness_evidence/inputs.sha256"
     if [[ "$x64_flat_record" == 1 ]]; then
       flat_record_evidence="$evidence/x64-flat-record"

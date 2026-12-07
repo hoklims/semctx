@@ -400,7 +400,10 @@ enum ObservationMode {
     InstalledZod,
     FlatDependencyDiagnostic,
     FlatDependencyProof,
+    FlatTestCoverageDiagnostic,
 }
+
+const FLAT_TEST_COVERAGE_PIN: &str = include_str!("../../flat-test-coverage.sha256");
 
 const FLAT_CLAIMS_PROOF_PIN: &str = include_str!("../../flat-claims-proof.sha256");
 
@@ -426,6 +429,7 @@ const ZOD_PROBE_SETUP: &str = r#"
       ? result.slice(root.length + 1) : result;
     calls.add(JSON.stringify([operation, path.slice(root.length + 1), value]));
   };
+  globalThis.resetZodProbe = () => { calls.clear(); overflow = false; };
   globalThis.zodProbeResult = () => JSON.stringify({
     overflow, calls: [...calls].sort().map(call => JSON.parse(call))
   });
@@ -455,6 +459,22 @@ fn trace_zod_compiler_host(source: &str) -> Result<String, String> {
     Ok(source)
 }
 
+fn capture_dependency_probes(
+    scope: &mut PinScope,
+    global: Local<v8::Object>,
+) -> Result<Value, Box<dyn std::error::Error>> {
+    evaluate(
+        scope,
+        "globalThis.zodProbeOutput = globalThis.zodProbeResult()",
+    )?;
+    let probes = global_text(scope, global, "zodProbeOutput").ok_or("missing Zod probe output")?;
+    let probes: Value = serde_json::from_str(&probes)?;
+    if probes["overflow"] != false {
+        return Err("Zod probe observation exceeded limits".into());
+    }
+    Ok(probes["calls"].clone())
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     if std::env::args().nth(1).as_deref() == Some("--probe-wasm") {
         return probe_wasm();
@@ -474,6 +494,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("--zod-dependency-diagnostic") => ObservationMode::ZodDependencyDiagnostic,
         Some("--installed-zod-claim-proof") => ObservationMode::InstalledZod,
         Some("--flat-dependency-diagnostic") => ObservationMode::FlatDependencyDiagnostic,
+        Some("--flat-test-coverage-diagnostic") => ObservationMode::FlatTestCoverageDiagnostic,
         Some("--flat-dependency-proof") => ObservationMode::FlatDependencyProof,
         Some(_) => return Err("unsupported observation mode".into()),
     };
@@ -482,7 +503,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let installed_zod = zod_diagnostic || mode == ObservationMode::InstalledZod;
     let flat_dependencies = matches!(
         mode,
-        ObservationMode::FlatDependencyDiagnostic | ObservationMode::FlatDependencyProof
+        ObservationMode::FlatDependencyDiagnostic
+            | ObservationMode::FlatDependencyProof
+            | ObservationMode::FlatTestCoverageDiagnostic
     );
     let trace_dependencies = installed_zod || flat_dependencies;
     let pinned = |name: &str, want: &str| -> Result<String, Box<dyn std::error::Error>> {
@@ -555,6 +578,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 CLOSED_CLAIMLESS_PROOF_PIN.trim(),
                 "legacyClosedClaimlessProof",
             )),
+            ObservationMode::FlatTestCoverageDiagnostic => Some((
+                "flat-test-coverage.js",
+                FLAT_TEST_COVERAGE_PIN.trim(),
+                "flatTestCoverageProof",
+            )),
             ObservationMode::FlatDependencyProof => Some((
                 "flat-claims-proof.js",
                 FLAT_CLAIMS_PROOF_PIN.trim(),
@@ -570,7 +598,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if let Some((asset, pin, global)) = proof {
             if !matches!(
                 mode,
-                ObservationMode::InstalledZod | ObservationMode::FlatDependencyProof
+                ObservationMode::InstalledZod
+                    | ObservationMode::FlatDependencyProof
+                    | ObservationMode::FlatTestCoverageDiagnostic
             ) && !dependency_free
             {
                 return Err("claim shadow requires the empty dependency ledger".into());
@@ -686,6 +716,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         (mode, claim_proof)
     };
+    let mut observation_phase = None;
+    if mode == ObservationMode::FlatTestCoverageDiagnostic {
+        let probes = capture_dependency_probes(tc, global)?;
+        let retained = tc
+            .get_slot_mut::<Retained>()
+            .ok_or("lost retained contents")?;
+        observation_phase = Some((probes, std::mem::take(&mut retained.reads)));
+        evaluate(tc, "globalThis.resetZodProbe()")?;
+    }
     let claims = if let Some((source, receipt_global)) = claim_proof {
         let proof = compile(tc, &source, "claims-proof").ok_or("cannot compile claim shadow")?;
         if proof.instantiate_module(tc, resolve) != Some(true) {
@@ -713,22 +752,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err(reason.into());
     }
     wasm_global_absent(tc, global)?;
-    let dependency_probes = if trace_dependencies {
-        evaluate(
-            tc,
-            "globalThis.zodProbeOutput = globalThis.zodProbeResult()",
-        )?;
-        let probes = global_text(tc, global, "zodProbeOutput").ok_or("missing Zod probe output")?;
-        let probes: Value = serde_json::from_str(&probes)?;
-        if probes["overflow"] != false {
-            return Err("Zod probe observation exceeded limits".into());
-        }
-        Some(probes["calls"].clone())
+    let mut dependency_probes = if trace_dependencies {
+        Some(capture_dependency_probes(tc, global)?)
     } else {
         None
     };
     let retained = tc.get_slot::<Retained>().ok_or("lost retained contents")?;
-    let mut trace = serde_json::json!({"engine":v8::V8::get_version(),"compilerLoadMs":compiler_elapsed.as_millis(),"elapsedMs":started.elapsed().as_millis(),"reads":retained.reads,"wasmGlobalAbsent":true});
+    let (reads, proof_phase) = if let Some((probes, reads)) = observation_phase {
+        let proof_probes = dependency_probes
+            .replace(probes)
+            .ok_or("missing proof probes")?;
+        (reads, Some((proof_probes, &retained.reads)))
+    } else {
+        (retained.reads.clone(), None)
+    };
+    let mut trace = serde_json::json!({"engine":v8::V8::get_version(),"compilerLoadMs":compiler_elapsed.as_millis(),"elapsedMs":started.elapsed().as_millis(),"reads":reads,"wasmGlobalAbsent":true});
     if let Some(claims) = claims {
         let request_sha256 = &retained.request_sha256;
         let stdout_sha256 = digest(format!("{output}\n").as_bytes());
@@ -750,6 +788,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             trace["closedDirectTypesProof"] = serde_json::json!({
                 "requestSha256": request_sha256, "stdoutSha256": stdout_sha256,
                 "proofModuleSha256": CLOSED_DIRECT_TYPES_PROOF_PIN.trim(), "verdict": "direct-types",
+            });
+        } else if mode == ObservationMode::FlatTestCoverageDiagnostic {
+            if claims != serde_json::json!({"verdict":"direct-types-with-zero-test-coverage"}) {
+                return Err("retained TypeScript test coverage proof refused".into());
+            }
+            let (probes, reads) = proof_phase.ok_or("missing test coverage proof observations")?;
+            trace["flatTestCoverageProof"] = serde_json::json!({
+                "requestSha256": request_sha256,
+                "stdoutSha256": stdout_sha256,
+                "ledgerSha256": retained.ledger_sha256,
+                "proofModuleSha256": FLAT_TEST_COVERAGE_PIN.trim(),
+                "verdict": claims["verdict"],
+                "calls": probes,
+                "reads": reads,
             });
         } else if mode == ObservationMode::FlatDependencyProof {
             let verdict = claims["verdict"]
