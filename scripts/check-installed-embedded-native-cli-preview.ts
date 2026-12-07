@@ -4,13 +4,15 @@ import { copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirS
 import { tmpdir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { z } from "../packages/core/node_modules/zod";
+import { hybridFiles, monoLimit } from "./hybrid-product-archive";
 import { nativePreviewPlatforms } from "./native-preview-selector.mjs";
-import { gnu217ProductReceiptSchema, productReceiptSchema } from "./native-product-preview";
+import { darwinV8ProductReceiptSchema, gnu217ProductReceiptSchema, productReceiptSchema, windowsV8ProductReceiptSchema } from "./native-product-preview";
 import { evaluateCliSmokeReport, installedMcpHandshake } from "./prove-stable-delivery";
 import { nativePreviewTarget } from "./semctx-mcp-config.mjs";
 
 const args = process.argv.slice(2);
-const product = args[0] === "--product-rehearsal";
+const hybrid = args[0] === "--product-hybrid-rehearsal";
+const product = hybrid || args[0] === "--product-rehearsal";
 const rehearsal = args[0] === "--public-rehearsal";
 const positionals = args.slice(rehearsal || product ? 1 : 0);
 const [directory, head, lockSha256, archiveSha256, platform, npmCli, ...extra] = product
@@ -35,17 +37,20 @@ const archiveSchema = z.object({
   integrity: archiveIntegrity,
   payloads: z.array(z.object({ host: z.string(), path: z.string(), sha256: hex, platformArchiveIntegrity: z.string() }).strict()),
 });
-const receiptFilename = product ? "product-receipt.json" : "receipt.json";
+const receiptFilename = hybrid ? "hybrid-product-receipt.json" : product ? "product-receipt.json" : "receipt.json";
 const receiptPath = join(input, receiptFilename);
 assert(lstatSync(receiptPath).isFile());
 const rawReceipt: unknown = JSON.parse(readFileSync(receiptPath, "utf8"));
-const productInputs = product ? z.object({
-  productInputs: z.array(z.object({ host: z.string(), npmLockSha256: hex, npmIntegrity: archiveIntegrity,
-    noticePath: z.string(), noticeSha256: hex }).passthrough()),
-}).parse(rawReceipt).productInputs : undefined;
-const receipt = product
-  ? archiveSchema.extend({ productInputs: z.array(z.unknown()) }).strict().parse(rawReceipt)
-  : archiveSchema.extend({ selectorLockSha256: z.literal(lockSha256) }).strict().parse(rawReceipt);
+const installedInput = z.object({ host: z.enum(["darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64", "win32-x64"]),
+  npmLockSha256: hex, npmIntegrity: archiveIntegrity, noticePath: z.string(), noticeSha256: hex }).passthrough();
+const inputSchema = z.array(installedInput);
+const receipt = hybrid
+  ? archiveSchema.extend({ hybridProductInputs: inputSchema }).strict().parse(rawReceipt)
+  : product
+    ? archiveSchema.extend({ productInputs: inputSchema }).strict().parse(rawReceipt)
+    : archiveSchema.extend({ selectorLockSha256: z.literal(lockSha256) }).strict().parse(rawReceipt);
+const productInputs = "hybridProductInputs" in receipt ? receipt.hybridProductInputs
+  : "productInputs" in receipt ? receipt.productInputs : undefined;
 const source = resolve(import.meta.dir, "..");
 const fromGit = (args: string[]): Buffer => {
   const observation = Bun.spawnSync([git, "--no-replace-objects", ...args], { cwd: source, stdout: "pipe", stderr: "pipe" });
@@ -58,11 +63,28 @@ const expectedProductVersion = product
   ).version
   : undefined;
 const targetToolCount = product ? 39 : 26;
+const measuredRuntime = new Map<string, Readonly<{size: number; sha256: string}>>();
+const targets = { "darwin-arm64": "aarch64-apple-darwin", "darwin-x64": "x86_64-apple-darwin",
+  "linux-arm64": "aarch64-unknown-linux-gnu", "linux-x64": "x86_64-unknown-linux-gnu", "win32-x64": "x86_64-pc-windows-msvc" };
 if (productInputs) {
   assert.deepEqual(productInputs.map(({ host }) => host).sort(), [...nativePreviewPlatforms].sort());
   for (const productInput of productInputs) {
     const { host: inputHost, npmLockSha256: _lock, npmIntegrity: _integrity, noticePath: _notice, noticeSha256: _noticeSha, ...buildReceipt } = productInput;
-    const checked = "producerLibc" in buildReceipt ? gnu217ProductReceiptSchema.parse(buildReceipt) : productReceiptSchema.parse(buildReceipt);
+    const checked = hybrid && inputHost === "darwin-arm64" ? darwinV8ProductReceiptSchema.parse(buildReceipt)
+      : hybrid && inputHost === "win32-x64" ? windowsV8ProductReceiptSchema.parse(buildReceipt)
+        : "producerLibc" in buildReceipt ? gnu217ProductReceiptSchema.parse(buildReceipt) : productReceiptSchema.parse(buildReceipt);
+    if (hybrid) {
+      assert.equal(checked.target, targets[inputHost]);
+      assert.equal(checked.cargoLockSha256,
+        createHash("sha256").update(fromGit(["show", `${head}:rust/app/Cargo.lock`])).digest("hex"));
+      if (checked.v8) {
+        assert(["darwin-arm64", "win32-x64", "linux-arm64"].includes(inputHost));
+        assert.equal(checked.v8.sourceTree, fromGit(["rev-parse", `${head}^{tree}`]).toString().trim());
+        for (const [member, measurement] of Object.entries(checked.v8.runtime)) {
+          measuredRuntime.set(`dist/native/${inputHost}/${member}`, measurement);
+        }
+      }
+    }
     if ("producerLibc" in checked && checked.producerLibc !== undefined) {
       assert.equal(inputHost, "linux-arm64");
       assert.equal(checked.target, "aarch64-unknown-linux-gnu");
@@ -91,10 +113,57 @@ assert(filename);
 assert.deepEqual(readdirSync(input).sort(), [receiptFilename, filename].sort());
 const archive = join(input, filename);
 assert(lstatSync(archive).isFile());
+if (hybrid) assert(lstatSync(archive).size <= monoLimit, "hybrid compressed archive exceeds its size limit");
 const bytes = readFileSync(archive);
 const sha256 = (value: Buffer) => createHash("sha256").update(value).digest("hex");
 assert.equal(sha256(bytes), archiveSha256, "embedded package archive SHA-256");
 assert.equal("sha512-" + createHash("sha512").update(bytes).digest("base64"), receipt.integrity);
+
+const hybridMembers = new Map([
+  ...receipt.payloads.map(entry => [entry.path, {sha256: entry.sha256}] as const),
+  ...(productInputs ?? []).map(entry => [entry.noticePath, {sha256: entry.noticeSha256}] as const),
+  ...measuredRuntime,
+]);
+const archivedMembers = new Map<string, {size: number; sha256: string}>();
+if (hybrid) {
+  const members = await hybridFiles(bytes);
+  const rootFiles = ["package.json", "README.md", "LICENSE", "NOTICE", "dist/index.js", "dist/mcp.js", "dist/launch.mjs"];
+  assert.deepEqual([...members.keys()].sort(), [...rootFiles, ...hybridMembers.keys()]
+    .map(path => "package/" + path).sort(), "hybrid archive inventory differs");
+  for (const [memberPath, member] of members) {
+    const path = memberPath.slice("package/".length);
+    const measurement = hybridMembers.get(path);
+    if (measurement && "size" in measurement) assert.equal(member.size, measurement.size, path);
+    const digest = sha256(Buffer.from(await member.arrayBuffer()));
+    if (measurement) assert.equal(digest, measurement.sha256, path);
+    archivedMembers.set(path, {size: member.size, sha256: digest});
+  }
+}
+
+function verifyHybridRuntime(installed: string): void {
+  if (!hybrid) return;
+  const observed = new Set<string>();
+  function visit(path: string) {
+    const absolute = join(installed, path);
+    const facts = lstatSync(absolute);
+    if (facts.isDirectory()) {
+      if (path) {
+        assert([...archivedMembers.keys()].some(member => member.startsWith(path + "/")),
+          "unexpected installed hybrid directory: " + path);
+      }
+      for (const name of readdirSync(absolute)) visit(path ? path + "/" + name : name);
+      return;
+    }
+    const measurement = archivedMembers.get(path);
+    assert(facts.isFile() && measurement, "unexpected installed hybrid member: " + path);
+    assert.equal(facts.size, measurement.size, path);
+    assert.equal(sha256(readFileSync(absolute)), measurement.sha256, path);
+    observed.add(path);
+  }
+  assert(lstatSync(installed).isDirectory(), "expected an ordinary installed hybrid package root");
+  visit("");
+  assert.deepEqual(observed, new Set(archivedMembers.keys()), "installed hybrid inventory differs");
+}
 
 const root = realpathSync(mkdtempSync(join(tmpdir(), "semctx-private-embedded-")));
 const env = {
@@ -125,12 +194,14 @@ try {
   const consumer = join(root, "npm consumer");
   mkdirSync(consumer);
   writeFileSync(join(consumer, "package.json"), '{"private":true}\n');
-  copyFileSync(archive, join(consumer, filename));
+  if (hybrid) writeFileSync(join(consumer, filename), bytes, {flag: "wx"});
+  else copyFileSync(archive, join(consumer, filename));
   pass([...npmCommand, "install", "--offline", "--ignore-scripts", "--no-audit", "--no-fund", "./" + filename], consumer,
     { ...process.env, npm_config_cache: join(root, "npm cache") });
   const modules = join(consumer, "node_modules");
   assert.deepEqual(readdirSync(modules).filter(name => !name.startsWith(".")), ["semctx"]);
   const installed = join(modules, "semctx");
+  verifyHybridRuntime(installed);
   const bin = (tool: string) => join(modules, ".bin", tool + (windows ? ".cmd" : ""));
   const launcher = [node, join(installed, "dist", "index.js")];
   const manifest = z.object({
@@ -253,8 +324,9 @@ try {
   assert.deepEqual(missing, { code: 1, out: "", err: `semctx: native preview payload for ${platform} is absent or not an ordinary directory\n` });
   assert.deepEqual(missingMcp, missing);
   assert.deepEqual(run([...alias, "--version"], root), version);
+  verifyHybridRuntime(installed);
   console.log(JSON.stringify({ platform, head, lockSha256, archiveSha256, nativeSha256: payload.sha256, alias: windows ? "cmd" : "symlink",
-    ...(product ? { profile: "private-product", npmLockSha256: productInputs?.find(row => row.host === platform)?.npmLockSha256 } : {}),
+    ...(product ? { profile: hybrid ? "private-hybrid-product" : "private-product", npmLockSha256: productInputs?.find(row => row.host === platform)?.npmLockSha256 } : {}),
     ...(releasePreparation ? { releasePreparation } : {}),
     recorded: report.verification.report.verdict, indexHealthExit: 2, mcpTools: targetToolCount, mcpEofExit: eof.code, missingPayloadExit: 1 }));
 } finally {
