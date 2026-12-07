@@ -462,28 +462,49 @@ mod v8_shadow {
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum FlatClaimScope {
         Ordinary,
-        #[cfg(all(
-            feature = "macos-closed-v8-worker",
-            target_os = "macos",
-            target_arch = "aarch64"
+        #[cfg(any(
+            all(
+                feature = "linux-x64-flat-v8-test-record-preview",
+                target_os = "linux",
+                target_arch = "x86_64"
+            ),
+            all(
+                feature = "macos-closed-v8-worker",
+                target_os = "macos",
+                target_arch = "aarch64"
+            )
         ))]
         ExportFreeTests,
     }
 
     impl FlatClaimScope {
         fn export_free_tests(self) -> bool {
-            #[cfg(all(
-                feature = "macos-closed-v8-worker",
-                target_os = "macos",
-                target_arch = "aarch64"
+            #[cfg(any(
+                all(
+                    feature = "linux-x64-flat-v8-test-record-preview",
+                    target_os = "linux",
+                    target_arch = "x86_64"
+                ),
+                all(
+                    feature = "macos-closed-v8-worker",
+                    target_os = "macos",
+                    target_arch = "aarch64"
+                )
             ))]
             {
                 self == Self::ExportFreeTests
             }
-            #[cfg(not(all(
-                feature = "macos-closed-v8-worker",
-                target_os = "macos",
-                target_arch = "aarch64"
+            #[cfg(not(any(
+                all(
+                    feature = "linux-x64-flat-v8-test-record-preview",
+                    target_os = "linux",
+                    target_arch = "x86_64"
+                ),
+                all(
+                    feature = "macos-closed-v8-worker",
+                    target_os = "macos",
+                    target_arch = "aarch64"
+                )
             )))]
             {
                 false
@@ -1273,7 +1294,7 @@ mod v8_shadow {
         ) -> Result<ProvedFlatWorkspace, Box<dyn Error>> {
             let retained = self.0;
             let [stdout, stderr] = retained.observe_flat(worker, frozen, true)?;
-            finish_flat_publication(retained, at, &stdout, &stderr)
+            finish_flat_publication(retained, at, &stdout, &stderr, FlatClaimScope::Ordinary)
         }
 
         pub fn prove_zero_test_coverage(
@@ -1284,19 +1305,13 @@ mod v8_shadow {
         ) -> Result<ProvedFlatWorkspace, Box<dyn Error>> {
             let retained = self.0;
             let [stdout, stderr] = retained.prove_flat_test_coverage(worker, frozen)?;
-            let observation = decode_flat_publication_in_scope(
-                retained.request(),
-                at,
-                [&stdout, &stderr],
-                retained.root(),
-                retained.retained_source_digests(),
-                retained.config(),
-                FlatClaimScope::ExportFreeTests,
-            )?;
-            Ok(ProvedFlatWorkspace {
+            finish_flat_publication(
                 retained,
-                observation,
-            })
+                at,
+                &stdout,
+                &stderr,
+                FlatClaimScope::ExportFreeTests,
+            )
         }
     }
 
@@ -1313,15 +1328,74 @@ mod v8_shadow {
         worker_pin: &str,
         frozen: &Path,
     ) -> Result<ProvedFlatWorkspace, Box<dyn Error>> {
+        prove_flat_linux_x64_with_scope(
+            root,
+            at,
+            worker,
+            worker_length,
+            worker_pin,
+            frozen,
+            FlatClaimScope::Ordinary,
+        )
+    }
+
+    #[cfg(all(
+        feature = "linux-x64-flat-v8-test-record-preview",
+        target_os = "linux",
+        target_arch = "x86_64"
+    ))]
+    pub fn prove_flat_test_workspace_linux_x64(
+        root: &Path,
+        at: &str,
+        worker: &Path,
+        worker_length: u64,
+        worker_pin: &str,
+        frozen: &Path,
+    ) -> Result<ProvedFlatWorkspace, Box<dyn Error>> {
+        prove_flat_linux_x64_with_scope(
+            root,
+            at,
+            worker,
+            worker_length,
+            worker_pin,
+            frozen,
+            FlatClaimScope::ExportFreeTests,
+        )
+    }
+
+    #[cfg(all(
+        feature = "linux-x64-flat-v8-record-preview",
+        target_os = "linux",
+        target_arch = "x86_64"
+    ))]
+    fn prove_flat_linux_x64_with_scope(
+        root: &Path,
+        at: &str,
+        worker: &Path,
+        worker_length: u64,
+        worker_pin: &str,
+        frozen: &Path,
+        scope: FlatClaimScope,
+    ) -> Result<ProvedFlatWorkspace, Box<dyn Error>> {
         let sdk = include_bytes!(concat!(env!("OUT_DIR"), "/sdk.json"));
-        let retained = v8_overlay::capture_flat_workspace(root, at, sdk)?;
+        let retained = match scope {
+            FlatClaimScope::Ordinary => v8_overlay::capture_flat_workspace(root, at, sdk)?,
+            #[cfg(all(
+                feature = "linux-x64-flat-v8-test-record-preview",
+                target_os = "linux",
+                target_arch = "x86_64"
+            ))]
+            FlatClaimScope::ExportFreeTests => {
+                v8_overlay::capture_flat_test_workspace(root, at, sdk)?
+            }
+        };
         let member = crate::v8_worker::VerifiedMember {
             path: worker,
             length: worker_length,
             sha256: digest_bytes(worker_pin)?,
         };
         let [stdout, stderr] = retained.prove_flat_linux_x64(member, frozen)?;
-        finish_flat_publication(retained, at, &stdout, &stderr)
+        finish_flat_publication(retained, at, &stdout, &stderr, scope)
     }
 
     #[cfg(any(
@@ -1341,15 +1415,16 @@ mod v8_shadow {
         at: &str,
         stdout: &[u8],
         stderr: &[u8],
+        scope: FlatClaimScope,
     ) -> Result<ProvedFlatWorkspace, Box<dyn Error>> {
-        let observation = decode_flat_publication(
+        let observation = decode_flat_publication_in_scope(
             retained.request(),
             at,
-            stdout,
-            stderr,
+            [stdout, stderr],
             retained.root(),
             retained.retained_source_digests(),
             retained.config(),
+            scope,
         )?;
         Ok(ProvedFlatWorkspace {
             retained,
@@ -1357,17 +1432,11 @@ mod v8_shadow {
         })
     }
 
-    #[cfg(any(
-        all(
-            feature = "linux-x64-flat-v8-record-preview",
-            target_os = "linux",
-            target_arch = "x86_64"
-        ),
-        all(
-            feature = "macos-closed-v8-worker",
-            target_os = "macos",
-            target_arch = "aarch64"
-        )
+    #[cfg(all(
+        test,
+        feature = "macos-closed-v8-worker",
+        target_os = "macos",
+        target_arch = "aarch64"
     ))]
     fn decode_flat_publication(
         request: &[u8],
@@ -2396,3 +2465,11 @@ pub use v8_shadow::{
 ))]
 #[doc(hidden)]
 pub use v8_shadow::prove_flat_workspace_linux_x64;
+
+#[cfg(all(
+    feature = "linux-x64-flat-v8-test-record-preview",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+#[doc(hidden)]
+pub use v8_shadow::prove_flat_test_workspace_linux_x64;

@@ -217,10 +217,17 @@ impl RetainedFlatDependencies {
         Ok(())
     }
 
-    #[cfg(all(
-        feature = "macos-closed-v8-worker",
-        target_os = "macos",
-        target_arch = "aarch64"
+    #[cfg(any(
+        all(
+            feature = "linux-x64-flat-v8-test-record-preview",
+            target_os = "linux",
+            target_arch = "x86_64"
+        ),
+        all(
+            feature = "macos-closed-v8-worker",
+            target_os = "macos",
+            target_arch = "aarch64"
+        )
     ))]
     pub(super) fn validate_test_coverage_trace(
         &self,
@@ -485,10 +492,17 @@ mod tests {
     use super::*;
     use std::{fs, os::unix::fs::symlink};
 
-    #[cfg(all(
-        feature = "macos-closed-v8-worker",
-        target_os = "macos",
-        target_arch = "aarch64"
+    #[cfg(any(
+        all(
+            feature = "linux-x64-flat-v8-test-record-preview",
+            target_os = "linux",
+            target_arch = "x86_64"
+        ),
+        all(
+            feature = "macos-closed-v8-worker",
+            target_os = "macos",
+            target_arch = "aarch64"
+        )
     ))]
     #[test]
     fn refuses_dropped_test_coverage_phase_with_all_pins_intact() {
@@ -544,10 +558,17 @@ mod tests {
         );
     }
 
-    #[cfg(all(
-        feature = "macos-closed-v8-worker",
-        target_os = "macos",
-        target_arch = "aarch64"
+    #[cfg(any(
+        all(
+            feature = "linux-x64-flat-v8-test-record-preview",
+            target_os = "linux",
+            target_arch = "x86_64"
+        ),
+        all(
+            feature = "macos-closed-v8-worker",
+            target_os = "macos",
+            target_arch = "aarch64"
+        )
     ))]
     #[test]
     fn inherited_test_configuration_requires_both_physical_package_reads() {

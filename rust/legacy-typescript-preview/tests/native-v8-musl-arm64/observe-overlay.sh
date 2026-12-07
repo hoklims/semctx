@@ -40,6 +40,10 @@ x64_test_coverage="${SEMCTX_MUSL_TS_X64_TEST_COVERAGE:-0}"
 if [[ "$x64_test_coverage" == 1 ]]; then
   [[ "$platform" == linux/amd64 && "${SEMCTX_MUSL_TS_X64_MEMFD_WITNESS:-0}" == 1 ]]
 fi
+x64_flat_test_record="${SEMCTX_MUSL_TS_X64_FLAT_TEST_RECORD:-0}"
+if [[ "$x64_flat_test_record" == 1 ]]; then
+  [[ "$x64_test_coverage" == 1 && -z "${SEMCTX_GNU217_X64_V8_PREBUILD:-}" ]]
+fi
 overlay_evidence="$evidence/overlay"
 mkdir -- "$overlay_evidence"
 
@@ -212,6 +216,20 @@ if [[ "$platform" == linux/amd64 ]]; then
         "$witness_evidence/flat-dependency/native" "$coverage_evidence"
     fi
     sha256sum --check "$witness_evidence/inputs.sha256"
+    app_features=
+    product_prebuild="${SEMCTX_GNU217_X64_V8_PREBUILD:-}"
+    if [[ "$x64_flat_test_record" == 1 ]]; then
+      app_features=typescript-v8-linux-x64-flat-test-record-preview
+    elif [[ "$x64_flat_record" == 1 && -z "$product_prebuild" ]]; then
+      app_features=typescript-v8-linux-x64-flat-record-preview
+    fi
+    if [[ -n "$app_features" ]]; then
+      cargo +1.95.0 fetch --locked --target "$host_target" --manifest-path "$checkout/rust/app/Cargo.toml"
+      SEMCTX_PRIVATE_V8_WORKER_SHA256="$binary_sha" SEMCTX_PRIVATE_V8_WORKER_LENGTH="$worker_size" \
+        SEMCTX_LEGACY_TS_BUILD_INPUT="$frozen" CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 \
+        cargo +1.95.0 build --offline --locked --target "$host_target" --manifest-path "$checkout/rust/app/Cargo.toml" \
+          --target-dir "$host_target_dir" --features "$app_features" --bin semctx -j 2
+    fi
     if [[ "$x64_flat_record" == 1 ]]; then
       flat_record_evidence="$evidence/x64-flat-record"
       mkdir -- "$flat_record_evidence"
@@ -220,7 +238,6 @@ if [[ "$platform" == linux/amd64 ]]; then
         --output "$flat_archive" https://registry.npmjs.org/typescript/-/typescript-3.7.2.tgz
       bash "$source_dir/prepare-dependency-free-overlay.sh" "$checkout" "$work/sort" sort
       bash "$source_dir/prepare-dependency-free-overlay.sh" "$checkout" "$work/hello" hello
-      product_prebuild="${SEMCTX_GNU217_X64_V8_PREBUILD:-}"
       if [[ -n "$product_prebuild" ]]; then
         bash "$source_dir/replay-linux-x64-flat-record.sh" "$checkout" "$work" "$flat_record_evidence" \
           "$frozen" "$binary" "$binary_sha" --reference-only "$flat_archive" "$work/sort" "$work/hello"
@@ -228,15 +245,26 @@ if [[ "$platform" == linux/amd64 ]]; then
           "$work/hello" "$work/sort" "$flat_record_evidence" "$product_prebuild" "$(git -C "$checkout" rev-parse --verify HEAD)" \
           > "$flat_record_evidence/product-input.sha256"
       else
-        cargo +1.95.0 fetch --locked --target "$host_target" --manifest-path "$checkout/rust/app/Cargo.toml"
-        SEMCTX_PRIVATE_V8_WORKER_SHA256="$binary_sha" SEMCTX_PRIVATE_V8_WORKER_LENGTH="$worker_size" \
-          SEMCTX_LEGACY_TS_BUILD_INPUT="$frozen" CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 \
-          cargo +1.95.0 build --offline --locked --target "$host_target" --manifest-path "$checkout/rust/app/Cargo.toml" \
-            --target-dir "$host_target_dir" --features typescript-v8-linux-x64-flat-record-preview --bin semctx -j 2
         bash "$source_dir/replay-linux-x64-flat-record.sh" "$checkout" "$work" "$flat_record_evidence" \
           "$frozen" "$binary" "$binary_sha" "$host_target_dir/$host_target/debug/semctx" \
           "$flat_archive" "$work/sort" "$work/hello"
       fi
+    fi
+    if [[ "$x64_flat_test_record" == 1 ]]; then
+      test_bundle="$work/private-test-coverage-package"
+      test_reference="$evidence/x64-flat-test-stock"
+      test_evidence="$evidence/x64-flat-test-record"
+      mkdir -p -- "$test_bundle/libexec/v8-inputs" "$test_reference" "$test_evidence"
+      cp -- "$host_target_dir/$host_target/debug/semctx" "$test_bundle/semctx"
+      cp -- "$binary" "$test_bundle/libexec/v8-overlay"
+      cp -- "$frozen/"{analyzer.js,sdk.json,typescript.js,flat-test-coverage.js} "$test_bundle/libexec/v8-inputs"
+      printf '%s  %s\n' "$binary_sha" "$test_bundle/libexec/v8-overlay" | sha256sum --check
+      sha256sum "$test_bundle/semctx" "$test_bundle/libexec/v8-overlay" "$test_bundle/libexec/v8-inputs/"* > "$test_evidence/members.sha256"
+      python3 -B "$source_dir/dependency-free-overlay.py" "$checkout" "$frozen" "$binary" "$host_target_dir" \
+        "$fixture" "$test_reference" unused "$binary_sha" ts-extras-installed-stock
+      python3 -B "$source_dir/record-cli-witness.py" "$test_bundle" "$fixture" "$test_reference" "$test_evidence" \
+        --flat-dependency --flat-test-coverage --flat-test-ts-extras --linux-x64-flat-verdict direct-types
+      sha256sum --check "$test_evidence/members.sha256"
     fi
     cargo +1.95.0 clean --manifest-path "$producer/Cargo.toml" --target-dir "$host_target_dir"
   fi

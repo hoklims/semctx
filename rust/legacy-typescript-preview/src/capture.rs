@@ -1,7 +1,14 @@
-#[cfg(all(
-    feature = "macos-closed-v8-worker",
-    target_os = "macos",
-    target_arch = "aarch64"
+#[cfg(any(
+    all(
+        feature = "linux-x64-flat-v8-test-record-preview",
+        target_os = "linux",
+        target_arch = "x86_64"
+    ),
+    all(
+        feature = "macos-closed-v8-worker",
+        target_os = "macos",
+        target_arch = "aarch64"
+    )
 ))]
 mod flat_test_package;
 
@@ -213,20 +220,34 @@ fn check_closed_workspace_inputs(
         observed == template,
         "unexpected closed workspace legacy configuration",
     )?;
-    #[cfg(all(
-        feature = "macos-closed-v8-worker",
-        target_os = "macos",
-        target_arch = "aarch64"
+    #[cfg(any(
+        all(
+            feature = "linux-x64-flat-v8-test-record-preview",
+            target_os = "linux",
+            target_arch = "x86_64"
+        ),
+        all(
+            feature = "macos-closed-v8-worker",
+            target_os = "macos",
+            target_arch = "aarch64"
+        )
     ))]
     let inherited_package = plain_test_config
         && flat_test_configuration_inherits_package(
             files.get("tsconfig.json").map(CapturedFile::as_bytes),
             files.get("test/tsconfig.json").map(CapturedFile::as_bytes),
         )?;
-    #[cfg(not(all(
-        feature = "macos-closed-v8-worker",
-        target_os = "macos",
-        target_arch = "aarch64"
+    #[cfg(not(any(
+        all(
+            feature = "linux-x64-flat-v8-test-record-preview",
+            target_os = "linux",
+            target_arch = "x86_64"
+        ),
+        all(
+            feature = "macos-closed-v8-worker",
+            target_os = "macos",
+            target_arch = "aarch64"
+        )
     )))]
     let inherited_package = false;
     if !inherited_package
@@ -704,10 +725,17 @@ fn check_repository_inputs(
     check_repository_inputs_with_test_config(files, allow_closed_npm, false, false)
 }
 
-#[cfg(all(
-    feature = "macos-closed-v8-worker",
-    target_os = "macos",
-    target_arch = "aarch64"
+#[cfg(any(
+    all(
+        feature = "linux-x64-flat-v8-test-record-preview",
+        target_os = "linux",
+        target_arch = "x86_64"
+    ),
+    all(
+        feature = "macos-closed-v8-worker",
+        target_os = "macos",
+        target_arch = "aarch64"
+    )
 ))]
 fn check_plain_test_configuration(bytes: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
     #[derive(serde::Deserialize)]
@@ -741,10 +769,17 @@ fn check_plain_test_configuration(bytes: &[u8]) -> Result<(), Box<dyn std::error
     Ok(())
 }
 
-#[cfg(all(
-    feature = "macos-closed-v8-worker",
-    target_os = "macos",
-    target_arch = "aarch64"
+#[cfg(any(
+    all(
+        feature = "linux-x64-flat-v8-test-record-preview",
+        target_os = "linux",
+        target_arch = "x86_64"
+    ),
+    all(
+        feature = "macos-closed-v8-worker",
+        target_os = "macos",
+        target_arch = "aarch64"
+    )
 ))]
 fn flat_test_configuration_inherits_package(
     root: Option<&[u8]>,
@@ -859,18 +894,32 @@ fn check_repository_inputs_with_test_config(
         build_output = closed_output
             .or(historical_build_manifest.then_some("dist"))
             .map(str::to_owned);
-        #[cfg(all(
-            feature = "macos-closed-v8-worker",
-            target_os = "macos",
-            target_arch = "aarch64"
+        #[cfg(any(
+            all(
+                feature = "linux-x64-flat-v8-test-record-preview",
+                target_os = "linux",
+                target_arch = "x86_64"
+            ),
+            all(
+                feature = "macos-closed-v8-worker",
+                target_os = "macos",
+                target_arch = "aarch64"
+            )
         ))]
         let readable_exports = plain_test_config
             && inherited_package
             && flat_test_package::compiler_readable(object, files.keys());
-        #[cfg(not(all(
-            feature = "macos-closed-v8-worker",
-            target_os = "macos",
-            target_arch = "aarch64"
+        #[cfg(not(any(
+            all(
+                feature = "linux-x64-flat-v8-test-record-preview",
+                target_os = "linux",
+                target_arch = "x86_64"
+            ),
+            all(
+                feature = "macos-closed-v8-worker",
+                target_os = "macos",
+                target_arch = "aarch64"
+            )
         )))]
         let readable_exports = false;
         require(
@@ -1164,10 +1213,17 @@ impl CaptureVersion {
     }
 
     fn allows_plain_test_config(self) -> bool {
-        #[cfg(all(
-            feature = "macos-closed-v8-worker",
-            target_os = "macos",
-            target_arch = "aarch64"
+        #[cfg(any(
+            all(
+                feature = "linux-x64-flat-v8-test-record-preview",
+                target_os = "linux",
+                target_arch = "x86_64"
+            ),
+            all(
+                feature = "macos-closed-v8-worker",
+                target_os = "macos",
+                target_arch = "aarch64"
+            )
         ))]
         if let Self::ExactOverlay(profile) = self {
             return profile.allows_plain_test_config();
@@ -1993,10 +2049,17 @@ mod tests {
         assert!(check_closed_workspace_inputs(&files, config, true).is_err());
     }
 
-    #[cfg(all(
-        feature = "macos-closed-v8-worker",
-        target_os = "macos",
-        target_arch = "aarch64"
+    #[cfg(any(
+        all(
+            feature = "linux-x64-flat-v8-test-record-preview",
+            target_os = "linux",
+            target_arch = "x86_64"
+        ),
+        all(
+            feature = "macos-closed-v8-worker",
+            target_os = "macos",
+            target_arch = "aarch64"
+        )
     ))]
     #[test]
     fn plain_test_configuration_does_not_admit_other_nested_inputs_or_mapping() {

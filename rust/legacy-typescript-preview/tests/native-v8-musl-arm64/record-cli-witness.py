@@ -43,12 +43,15 @@ closed_profile = closed_claimless or closed_direct_types
 installed_zod = args.installed_zod
 flat_dependency = args.flat_dependency
 assert not args.flat_ordinary or flat_dependency
-assert not args.flat_test_coverage or (flat_dependency and args.darwin_suspended and not args.flat_ordinary)
 assert not args.flat_test_inherited or args.flat_test_coverage
 assert not args.flat_test_ts_extras or (args.flat_test_coverage and not args.flat_test_inherited)
 linux_flat = args.linux_x64_flat_verdict is not None
 assert not linux_flat or (flat_dependency and not args.flat_ordinary and not args.darwin_suspended
                           and sys.platform == 'linux' and platform.machine() == 'x86_64')
+assert not args.flat_test_coverage or (
+    flat_dependency and not args.flat_ordinary
+    and (args.darwin_suspended or (args.flat_test_ts_extras and args.linux_x64_flat_verdict == "direct-types"))
+)
 assert not (installed_zod or closed_auto or flat_dependency) or args.darwin_suspended or linux_flat
 assert not args.claimful_refusal or closed_claimless
 assert not args.darwin_suspended or (sys.platform == "darwin" and (closed_profile or installed_zod or flat_dependency))
@@ -171,7 +174,7 @@ if args.flat_ordinary:
     assert json.loads(routed.stdout)['verification']['report']['verdict'] == 'PASS'
     assert json.loads((sql / '.semctx/verification-state.json').read_bytes())['version'] == 3
     assert (sql / '.git/index').read_bytes() == sql_index
-if linux_flat and not args.installed_cli_alias:
+if linux_flat and not args.installed_cli_alias and not args.flat_test_ts_extras:
     ordinary = invoke('ordinary-outside-flat-preview', 2, ordinary=True)
     assert not ordinary.stdout
     assert ordinary.stderr == b'semctx: command or repository outside native preview scope\n'
@@ -362,7 +365,8 @@ if installed_zod:
     refuse_unavailable_member(bundle / 'libexec/v8-inputs/installed-zod-claim-proof.js',
                               'installed-zod-claim-proof', b'worker status 256')
 if installed_zod or flat_dependency:
-    relative_dependency = ('node_modules/@sindresorhus/tsconfig/tsconfig.json' if args.flat_test_inherited else
+    relative_dependency = ('node_modules/@sindresorhus/tsconfig/tsconfig.json'
+                           if args.flat_test_inherited or (linux_flat and args.flat_test_ts_extras) else
                            'node_modules/expect-type/LICENSE' if args.flat_test_coverage else
                            'node_modules/zod/LICENSE' if installed_zod else 'node_modules/typescript/LICENSE.txt')
     dependency = fixture / relative_dependency

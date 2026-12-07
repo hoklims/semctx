@@ -105,10 +105,17 @@ pub(crate) enum OverlayAdmission {
         )
     ))]
     FlatWorkspace,
-    #[cfg(all(
-        feature = "macos-closed-v8-worker",
-        target_os = "macos",
-        target_arch = "aarch64"
+    #[cfg(any(
+        all(
+            feature = "linux-x64-flat-v8-test-record-preview",
+            target_os = "linux",
+            target_arch = "x86_64"
+        ),
+        all(
+            feature = "macos-closed-v8-worker",
+            target_os = "macos",
+            target_arch = "aarch64"
+        )
     ))]
     FlatTestWorkspace,
 }
@@ -139,10 +146,17 @@ impl OverlayAdmission {
                 )
             ))]
             Self::FlatWorkspace => true,
-            #[cfg(all(
-                feature = "macos-closed-v8-worker",
-                target_os = "macos",
-                target_arch = "aarch64"
+            #[cfg(any(
+                all(
+                    feature = "linux-x64-flat-v8-test-record-preview",
+                    target_os = "linux",
+                    target_arch = "x86_64"
+                ),
+                all(
+                    feature = "macos-closed-v8-worker",
+                    target_os = "macos",
+                    target_arch = "aarch64"
+                )
             ))]
             Self::FlatTestWorkspace => true,
             #[cfg(any(test, not(all(target_os = "linux", target_arch = "x86_64"))))]
@@ -150,10 +164,17 @@ impl OverlayAdmission {
         }
     }
 
-    #[cfg(all(
-        feature = "macos-closed-v8-worker",
-        target_os = "macos",
-        target_arch = "aarch64"
+    #[cfg(any(
+        all(
+            feature = "linux-x64-flat-v8-test-record-preview",
+            target_os = "linux",
+            target_arch = "x86_64"
+        ),
+        all(
+            feature = "macos-closed-v8-worker",
+            target_os = "macos",
+            target_arch = "aarch64"
+        )
     ))]
     pub(super) fn allows_plain_test_config(self) -> bool {
         matches!(self, Self::FlatTestWorkspace)
@@ -231,10 +252,17 @@ impl OverlayAdmission {
                 )
             ))]
             Self::FlatWorkspace => None,
-            #[cfg(all(
-                feature = "macos-closed-v8-worker",
-                target_os = "macos",
-                target_arch = "aarch64"
+            #[cfg(any(
+                all(
+                    feature = "linux-x64-flat-v8-test-record-preview",
+                    target_os = "linux",
+                    target_arch = "x86_64"
+                ),
+                all(
+                    feature = "macos-closed-v8-worker",
+                    target_os = "macos",
+                    target_arch = "aarch64"
+                )
             ))]
             Self::FlatTestWorkspace => None,
         }
@@ -418,19 +446,43 @@ impl CapturedOverlay {
             "flat worker exceeds x64 size bound",
         )?;
         self.revalidate()?;
+        #[cfg(all(
+            feature = "linux-x64-flat-v8-test-record-preview",
+            target_os = "linux",
+            target_arch = "x86_64"
+        ))]
+        let mode = if self.profile.allows_plain_test_config() {
+            ObservationMode::FlatTestCoverageProof
+        } else {
+            ObservationMode::FlatDependencyProof
+        };
+        #[cfg(not(all(
+            feature = "linux-x64-flat-v8-test-record-preview",
+            target_os = "linux",
+            target_arch = "x86_64"
+        )))]
+        let mode = ObservationMode::FlatDependencyProof;
         let output = observe_publication(
             worker,
             &self.root,
             frozen,
             sha2::Sha256::digest(flat.metadata().as_bytes()).into(),
             self.request.clone(),
-            ObservationMode::FlatDependencyProof,
+            mode,
         )?;
         require(
             output.status.success(),
             format!("worker status {}", output.status.into_raw()),
         )?;
         flat.validate_trace(&self.request, &output.stdout, &output.stderr)?;
+        #[cfg(all(
+            feature = "linux-x64-flat-v8-test-record-preview",
+            target_os = "linux",
+            target_arch = "x86_64"
+        ))]
+        if self.profile.allows_plain_test_config() {
+            flat.validate_test_coverage_trace(&self.request, &output.stdout, &output.stderr)?;
+        }
         self.revalidate()?;
         Ok([output.stdout, output.stderr])
     }
@@ -662,10 +714,17 @@ pub(crate) fn capture_flat_workspace(
     capture_flat_profile(root, captured_at, sdk, OverlayAdmission::FlatWorkspace)
 }
 
-#[cfg(all(
-    feature = "macos-closed-v8-worker",
-    target_os = "macos",
-    target_arch = "aarch64"
+#[cfg(any(
+    all(
+        feature = "linux-x64-flat-v8-test-record-preview",
+        target_os = "linux",
+        target_arch = "x86_64"
+    ),
+    all(
+        feature = "macos-closed-v8-worker",
+        target_os = "macos",
+        target_arch = "aarch64"
+    )
 ))]
 pub(crate) fn capture_flat_test_workspace(
     root: &Path,

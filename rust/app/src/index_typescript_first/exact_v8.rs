@@ -236,10 +236,17 @@ pub(super) fn run_closed_ordinary(anchor: &FirstIndexWorkspace) -> Option<i32> {
 ))]
 pub(super) const FLAT_WORKSPACE_FLAG: &str = "legacy-typescript-v8-flat-record-preview";
 
-#[cfg(all(
-    target_os = "macos",
-    target_arch = "aarch64",
-    feature = "typescript-v8-darwin-flat-test-record-preview"
+#[cfg(any(
+    all(
+        feature = "typescript-v8-linux-x64-flat-test-record-preview",
+        target_os = "linux",
+        target_arch = "x86_64"
+    ),
+    all(
+        target_os = "macos",
+        target_arch = "aarch64",
+        feature = "typescript-v8-darwin-flat-test-record-preview"
+    )
 ))]
 pub(super) const FLAT_TEST_COVERAGE_FLAG: &str = "legacy-typescript-v8-flat-test-record-preview";
 
@@ -252,6 +259,19 @@ pub(super) fn run_flat_test_coverage(args: &ParsedArgs<'_>) -> i32 {
     run_explicit(args, FLAT_TEST_COVERAGE_FLAG, |anchor| {
         first_flat_record(anchor, None, FlatRecordClaims::ExportFreeTests, || Ok(()))
     })
+}
+
+#[cfg(all(
+    feature = "typescript-v8-linux-x64-flat-test-record-preview",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub(super) fn run_flat_test_coverage(args: &ParsedArgs<'_>) -> i32 {
+    run_flat_linux_x64_in_scope(
+        args,
+        FLAT_TEST_COVERAGE_FLAG,
+        FlatRecordClaims::ExportFreeTests,
+    )
 }
 
 #[cfg(all(
@@ -432,14 +452,32 @@ fn open_flat_source(
     Err(std::io::Error::other("missing flat TypeScript source"))
 }
 
-#[cfg(all(
-    target_os = "macos",
-    target_arch = "aarch64",
-    feature = "typescript-v8-darwin-flat-record-preview"
+#[cfg(any(
+    all(
+        target_os = "macos",
+        target_arch = "aarch64",
+        feature = "typescript-v8-darwin-flat-record-preview"
+    ),
+    all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        feature = "typescript-v8-linux-x64-flat-record-preview"
+    )
 ))]
 enum FlatRecordClaims {
     Ordinary,
-    #[cfg(feature = "typescript-v8-darwin-flat-test-record-preview")]
+    #[cfg(any(
+        all(
+            feature = "typescript-v8-darwin-flat-test-record-preview",
+            target_os = "macos",
+            target_arch = "aarch64"
+        ),
+        all(
+            feature = "typescript-v8-linux-x64-flat-test-record-preview",
+            target_os = "linux",
+            target_arch = "x86_64"
+        )
+    ))]
     ExportFreeTests,
 }
 
@@ -517,9 +555,18 @@ fn first_flat_record(
 
 #[cfg(all(
     test,
-    feature = "typescript-v8-darwin-flat-test-record-preview",
-    target_os = "macos",
-    target_arch = "aarch64"
+    any(
+        all(
+            feature = "typescript-v8-linux-x64-flat-test-record-preview",
+            target_os = "linux",
+            target_arch = "x86_64"
+        ),
+        all(
+            feature = "typescript-v8-darwin-flat-test-record-preview",
+            target_os = "macos",
+            target_arch = "aarch64"
+        )
+    )
 ))]
 #[test]
 fn retained_markdown_facts_refuse_stale_headings_and_authored_claims() {
@@ -563,10 +610,17 @@ fn retained_markdown_facts_refuse_stale_headings_and_authored_claims() {
     }
 }
 
-#[cfg(all(
-    feature = "typescript-v8-darwin-flat-test-record-preview",
-    target_os = "macos",
-    target_arch = "aarch64"
+#[cfg(any(
+    all(
+        feature = "typescript-v8-linux-x64-flat-test-record-preview",
+        target_os = "linux",
+        target_arch = "x86_64"
+    ),
+    all(
+        feature = "typescript-v8-darwin-flat-test-record-preview",
+        target_os = "macos",
+        target_arch = "aarch64"
+    )
 ))]
 fn validate_flat_test_documents(
     dto: &serde_json::Value,
@@ -660,7 +714,16 @@ fn validate_flat_test_documents(
     target_arch = "x86_64"
 ))]
 pub(super) fn run_flat_linux_x64(args: &ParsedArgs<'_>) -> i32 {
-    run_explicit(args, FLAT_WORKSPACE_FLAG, |anchor| {
+    run_flat_linux_x64_in_scope(args, FLAT_WORKSPACE_FLAG, FlatRecordClaims::Ordinary)
+}
+
+#[cfg(all(
+    feature = "typescript-v8-linux-x64-flat-record-preview",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+fn run_flat_linux_x64_in_scope(args: &ParsedArgs<'_>, flag: &str, scope: FlatRecordClaims) -> i32 {
+    run_explicit(args, flag, |anchor| {
         let root = anchor.root_path();
         layout(root, None, false, false)?;
         let before = capture_clean_git(root)?;
@@ -673,9 +736,20 @@ pub(super) fn run_flat_linux_x64(args: &ParsedArgs<'_>) -> i32 {
         let length = option_env!("SEMCTX_PRIVATE_V8_WORKER_LENGTH")
             .ok_or("missing package V8 worker length")?
             .parse()?;
-        let retained = semctx_legacy_ts_observe::observation::prove_flat_workspace_linux_x64(
-            root, &at, &worker, length, worker_pin, &frozen,
-        )?;
+        let prove = match scope {
+            FlatRecordClaims::Ordinary => {
+                semctx_legacy_ts_observe::observation::prove_flat_workspace_linux_x64
+            }
+            #[cfg(feature = "typescript-v8-linux-x64-flat-test-record-preview")]
+            FlatRecordClaims::ExportFreeTests => {
+                semctx_legacy_ts_observe::observation::prove_flat_test_workspace_linux_x64
+            }
+        };
+        let retained = prove(root, &at, &worker, length, worker_pin, &frozen)?;
+        #[cfg(feature = "typescript-v8-linux-x64-flat-test-record-preview")]
+        if matches!(scope, FlatRecordClaims::ExportFreeTests) {
+            validate_flat_test_documents(retained.observation(), root)?;
+        }
         if retained.head() != head {
             return Err("retained flat TypeScript Git HEAD changed during observation".into());
         }

@@ -11,7 +11,7 @@ import sys
 
 assert len(sys.argv) in (9, 10)
 fixture_profile = sys.argv.pop() if len(sys.argv) == 10 else 'zod'
-installed_stock_only = fixture_profile in ('sort-installed-stock', 'hello-installed-stock')
+installed_stock_only = fixture_profile in ('sort-installed-stock', 'hello-installed-stock', 'ts-extras-installed-stock')
 if installed_stock_only:
     fixture_profile = fixture_profile.removesuffix('-installed-stock')
 checkout, frozen, binary, target, fixture, evidence = [Path(arg).resolve(strict=True) for arg in sys.argv[1:-2]]
@@ -21,6 +21,8 @@ fixture_head, fixture_tree, expected_counts, expected_claim_verdict = {
             {'nodes': 151, 'edges': 425, 'claims': 42, 'evidence': 681}, 'refused'),
     'sort': ('03eb2100fc59b8f6e57c7e8f205a19a0634a3708', '0d6294653ea793f5d1e047f56ed0e62ded0e80a5',
              {'nodes': 6, 'edges': 6, 'claims': 1, 'evidence': 9}, 'direct-types'),
+    'ts-extras': ('3ad702542b620506aef816470dda55973d222e3d', '1d429160f9c58b1244eb61dad794358ce83c7c51',
+                  {'nodes': 578, 'edges': 853, 'claims': 24, 'evidence': 2656}, 'direct-types'),
     'hello': ('e791ea71aa83e92ab77ee8aac03a2bf61adfc69b', '02c1746dd11e541e5de8089654cd2f00a0cd08e3',
               {'nodes': 3, 'edges': 2, 'claims': 0, 'evidence': 2}, 'claimless'),
 }[fixture_profile]
@@ -113,6 +115,8 @@ at = seal['indexedAt']
 assert report['verification']['report']['verdict'] == baseline['verdict'] == 'PASS'
 if installed_stock_only:
     assert (report['claims'] == 0) == (expected_claim_verdict == 'claimless')
+    if fixture_profile == 'ts-extras':
+        assert all(report[field] == count for field, count in expected_counts.items())
 assert baseline['headCommit'] == fixture_head and baseline['recordedAt'] == at
 assert {file.name for file in workspace.iterdir()} == {'config.json', 'semctx.db', 'verification-state.json'}
 (evidence / 'stock-v3.json').write_bytes(state.read_bytes())

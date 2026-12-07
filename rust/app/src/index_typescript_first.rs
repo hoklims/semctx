@@ -238,10 +238,17 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     if parsed.flag_bool(exact_v8::INSTALLED_ZOD_FLAG) {
         return Some(exact_v8::run_installed_zod(&parsed));
     }
-    #[cfg(all(
-        target_os = "macos",
-        target_arch = "aarch64",
-        feature = "typescript-v8-darwin-flat-test-record-preview"
+    #[cfg(any(
+        all(
+            feature = "typescript-v8-linux-x64-flat-test-record-preview",
+            target_os = "linux",
+            target_arch = "x86_64"
+        ),
+        all(
+            target_os = "macos",
+            target_arch = "aarch64",
+            feature = "typescript-v8-darwin-flat-test-record-preview"
+        )
     ))]
     if parsed.flag_bool(exact_v8::FLAT_TEST_COVERAGE_FLAG) {
         return Some(exact_v8::run_flat_test_coverage(&parsed));

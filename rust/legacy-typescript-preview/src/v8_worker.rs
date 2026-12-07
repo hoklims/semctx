@@ -80,6 +80,12 @@ pub(super) enum ObservationMode {
         target_arch = "x86_64"
     ))]
     FlatDependencyProof,
+    #[cfg(all(
+        feature = "linux-x64-flat-v8-test-record-preview",
+        target_os = "linux",
+        target_arch = "x86_64"
+    ))]
+    FlatTestCoverageProof,
 }
 
 pub(super) fn observe_publication(
@@ -126,6 +132,12 @@ pub(super) fn observe_publication(
                 target_arch = "x86_64"
             ))]
             ObservationMode::FlatDependencyProof => "--flat-dependency-proof",
+            #[cfg(all(
+                feature = "linux-x64-flat-v8-test-record-preview",
+                target_os = "linux",
+                target_arch = "x86_64"
+            ))]
+            ObservationMode::FlatTestCoverageProof => "--flat-test-coverage-diagnostic",
         })
         .current_dir("/")
         .env_clear()
