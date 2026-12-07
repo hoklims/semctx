@@ -2095,12 +2095,24 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
           bun-version: 1.4.3
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        if: matrix.arch == 'arm64'
+        with:
+          node-version: "22.12.0"
+          architecture: arm64
+          package-manager-cache: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
+        if: matrix.arch == 'arm64'
+        with:
+          python-version: "3.13.5"
+          architecture: arm64
       - run: rustup toolchain install 1.95.0 --profile minimal
       - run: bun install --frozen-lockfile --ignore-scripts
       - name: Observe the retained TypeScript worker on macOS ${{ matrix.arch }}
         env:
           RUSTUP_TOOLCHAIN: "1.95.0"
           SEMCTX_DARWIN_TS_CLOSED_DIRECT_TYPES_RECORD: ${{ matrix.arch == 'arm64' && '1' || '0' }}
+          SEMCTX_DARWIN_TS_CLOSED_AUTO_NPM: ${{ matrix.arch == 'arm64' && '1' || '0' }}
           SEMCTX_DARWIN_TS_CLOSED_AUTO_RECORD: ${{ matrix.arch == 'arm64' && '1' || '0' }}
           SEMCTX_DARWIN_TS_INSTALLED_ZOD_WITNESS: ${{ matrix.arch == 'arm64' && '1' || '0' }}
           SEMCTX_DARWIN_TS_INSTALLED_ZOD_RECORD: ${{ matrix.arch == 'arm64' && '1' || '0' }}

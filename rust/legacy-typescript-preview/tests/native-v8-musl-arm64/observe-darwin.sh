@@ -16,6 +16,12 @@ case "${RUNNER_OS:-}/${RUNNER_ARCH:-}/$(uname -m)" in
   *) exit 1 ;;
 esac
 closed_auto="${SEMCTX_DARWIN_TS_CLOSED_AUTO_RECORD:-0}"
+closed_auto_npm="${SEMCTX_DARWIN_TS_CLOSED_AUTO_NPM:-0}"
+if [[ "$closed_auto_npm" == 1 ]]; then
+  test "$closed_auto" = 1
+  test "$(node --version)" = v22.12.0
+  test "$(npm --version)" = 10.9.0
+fi
 if [[ "$closed_auto" == 1 ]]; then
   test "$machine" = arm64
 fi
@@ -202,16 +208,47 @@ if [[ "$machine" == arm64 ]]; then
         shasum -a 256 -c "$direct_evidence/package.sha256"
       fi
       if [[ "$closed_auto" == 1 ]]; then
+        auto_bundle="$bundle"
+        auto_isolation=(/usr/bin/env)
+        if [[ "$closed_auto_npm" == 1 ]]; then
+          auto_isolation=(/usr/bin/sandbox-exec -p '(version 1) (allow default) (deny network*)')
+          npm_work=$(mktemp -d "$work/npm-v8-darwin.XXXXXX")
+          stage="$npm_work/package"
+          consumer="$npm_work/consumer"
+          mkdir "$consumer"
+          export npm_config_cache="$npm_work/cache" npm_config_update_notifier=false
+          version=$(node -p 'require(process.argv[1]).version' "$checkout/apps/cli/package.json")
+          source_head=$(git -C "$checkout" rev-parse --verify HEAD)
+          npm_input="$evidence/darwin-npm-input.json"
+          replay=("${auto_isolation[@]}" python3 -I "$checkout/scripts/stage-native-v8-npm-replay.py")
+          "${replay[@]}" measure-darwin-closed "$bundle" "$npm_input" "$source_head" "$worker_size" "$binary_sha" "$signed_cdhash"
+          "${replay[@]}" stage-darwin-closed "$bundle" "$npm_input" "$source_head" "$checkout/LICENSE" "$version" "$stage"
+          "${auto_isolation[@]}" npm pack --offline --ignore-scripts --json --pack-destination "$consumer" "$stage" > "$consumer/npm-pack.json"
+          "${auto_isolation[@]}" bun "$checkout/scripts/prepare-preview-consumer.ts" legacy-typescript-v8-record "$stage" "$consumer"
+          (cd "$consumer" && "${auto_isolation[@]}" npm ci --offline --ignore-scripts --no-audit --no-fund)
+          auto_bundle="$consumer/node_modules/semctx-private-legacy-typescript-v8-record"
+          verify_installed=("${replay[@]}" verify-installed-darwin-closed "$stage" "$npm_input" "$source_head" "$checkout/LICENSE" "$version" "$auto_bundle")
+          "${verify_installed[@]}"
+          shasum -a 256 "$consumer/"*.tgz "$consumer/package-lock.json" "$npm_input" > "$evidence/darwin-npm.sha256"
+        fi
         for profile in hello sort; do
           proof=claimless
           [[ "$profile" != sort ]] || proof=direct-types
+          auto_args=(--closed-auto "$proof" --darwin-suspended)
+          if [[ "$closed_auto_npm" == 1 ]]; then
+            auto_args+=(--installed-cli-alias "$consumer/node_modules/.bin/semctx")
+          fi
           auto_evidence="$evidence/$profile-auto-record-cli"
           mkdir -- "$auto_evidence"
-          shasum -a 256 "$bundle/semctx" "$staged_worker" "$bundle/libexec/v8-inputs/"* > "$auto_evidence/package.sha256"
-          python3 -B "$source_dir/record-cli-witness.py" "$bundle" "$work/$profile" "$evidence/$profile" "$auto_evidence" \
-            --closed-auto "$proof" --darwin-suspended
+          shasum -a 256 "$auto_bundle/semctx" "$auto_bundle/libexec/v8-overlay" "$auto_bundle/libexec/v8-inputs/"* > "$auto_evidence/package.sha256"
+          "${auto_isolation[@]}" python3 -B "$source_dir/record-cli-witness.py" "$auto_bundle" "$work/$profile" "$evidence/$profile" "$auto_evidence" \
+            "${auto_args[@]}"
           shasum -a 256 -c "$auto_evidence/package.sha256"
         done
+        if [[ "$closed_auto_npm" == 1 ]]; then
+          "${verify_installed[@]}"
+          shasum -a 256 -c "$evidence/darwin-npm.sha256"
+        fi
       fi
     )
     shasum -a 256 -c "$cli_evidence/package.sha256"
