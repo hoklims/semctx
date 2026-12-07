@@ -27,7 +27,7 @@ pub fn python_composition_fragment(
     path: &str,
     contents: &str,
 ) -> Result<Value, Failure> {
-    single_python_source_fragment(config, path, contents, None)
+    single_python_source_fragment(config, path, contents, SingleSourceWorkspace::Standalone)
 }
 
 #[cfg(feature = "pinned-lezer")]
@@ -38,7 +38,26 @@ pub fn python_workspace_document_fragment(
     package: &str,
     document_id: &str,
 ) -> Result<Value, Failure> {
-    single_python_source_fragment(config, path, contents, Some((package, document_id)))
+    single_python_source_fragment(
+        config,
+        path,
+        contents,
+        SingleSourceWorkspace::Document {
+            package,
+            document_id,
+        },
+    )
+}
+
+#[cfg(feature = "pinned-lezer")]
+enum SingleSourceWorkspace<'a> {
+    Standalone,
+    #[cfg(feature = "mixed-source-proof-witness")]
+    RootScope,
+    Document {
+        package: &'a str,
+        document_id: &'a str,
+    },
 }
 
 #[cfg(feature = "pinned-lezer")]
@@ -46,7 +65,7 @@ fn single_python_source_fragment(
     config: &Value,
     path: &str,
     contents: &str,
-    workspace_member: Option<(&str, &str)>,
+    workspace: SingleSourceWorkspace<'_>,
 ) -> Result<Value, Failure> {
     let root = Path::new(text(config, "repositoryRoot")?);
     let name = root
@@ -55,7 +74,14 @@ fn single_python_source_fragment(
         .ok_or("missing repository name")?;
     let repository = format!("repo:{name}");
     let mut sources = Sources::default();
-    sources.root_workspace = workspace_member.is_some();
+    sources.root_workspace = !matches!(workspace, SingleSourceWorkspace::Standalone);
+    let workspace_member = match workspace {
+        SingleSourceWorkspace::Document {
+            package,
+            document_id,
+        } => Some((package, document_id)),
+        _ => None,
+    };
     if workspace_member.is_some() {
         sources
             .excluded_paths

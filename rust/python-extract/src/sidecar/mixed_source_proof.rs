@@ -1,4 +1,4 @@
-use super::{Failure, ordered_ids, single_python_source_fragment, text};
+use super::{Failure, SingleSourceWorkspace, ordered_ids, single_python_source_fragment, text};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
@@ -27,7 +27,8 @@ pub fn verify_single_mixed_python_source(
     {
         return Err("observed Python selection differs from the retained source".into());
     }
-    let expected = single_python_source_fragment(config, path, contents, true)?;
+    let expected =
+        single_python_source_fragment(config, path, contents, SingleSourceWorkspace::RootScope)?;
     let derived = &expected["sidecar"];
     let sidecar = &observation["snapshot"]["sidecar"];
     if sidecar["producerConfigurationDigest"] != derived["producerConfigurationDigest"] {
