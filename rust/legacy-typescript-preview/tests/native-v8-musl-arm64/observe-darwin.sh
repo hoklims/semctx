@@ -16,6 +16,16 @@ case "${RUNNER_OS:-}/${RUNNER_ARCH:-}/$(uname -m)" in
   *) exit 1 ;;
 esac
 closed_auto="${SEMCTX_DARWIN_TS_CLOSED_AUTO_RECORD:-0}"
+intel_stripped="${SEMCTX_DARWIN_TS_INTEL_STRIPPED_WORKER:-0}"
+if [[ "$intel_stripped" == 1 ]]; then
+  test "$machine" = x86_64
+  test "$closed_auto" = 1
+  translated="$(/usr/bin/arch -x86_64 /usr/sbin/sysctl -in sysctl.proc_translated)"
+  case "$translated" in
+    ""|0) ;;
+    *) printf '%s\n' 'Intel V8 worker requires native execution' >&2; exit 1 ;;
+  esac
+fi
 flat_record="${SEMCTX_DARWIN_TS_FLAT_RECORD:-0}"
 if [[ "$flat_record" == 1 ]]; then
   test "$machine" = arm64
@@ -44,6 +54,10 @@ fi
 test "$(rustc -vV | sed -n 's/^host: //p')" = "$target"
 test "$(bun -p 'process.platform + "/" + process.arch')" = "darwin/$(if [[ "$machine" == arm64 ]]; then printf arm64; else printf x64; fi)"
 checkout="$(git rev-parse --show-toplevel)"
+if [[ "$intel_stripped" == 1 ]]; then
+  intel_source_head="$(git -C "$checkout" --no-replace-objects rev-parse --verify HEAD)"
+  intel_source_tree="$(git -C "$checkout" --no-replace-objects rev-parse --verify "$intel_source_head^{tree}")"
+fi
 source_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 producer="$checkout/rust/legacy-typescript-preview"
 attempt="$1"
@@ -122,7 +136,7 @@ mv "$driver/target/$target/debug/overlay" "$binary"
 cargo clean --manifest-path "$driver/Cargo.toml" --target-dir "$driver/target"
 test "$(lipo "$binary" -archs)" = "$machine"
 unstripped_bytes="$(stat -f %z "$binary")"
-if [[ "$machine" == arm64 ]]; then
+if [[ "$machine" == arm64 || "$intel_stripped" == 1 ]]; then
   strip -S -x "$binary"
 fi
 codesign --force --sign - "$binary"
@@ -130,7 +144,10 @@ printf '%s\n' "$target" > "$evidence/target.txt"
 codesign --verify --strict "$binary"
 worker_bytes="$(stat -f %z "$binary")"
 printf 'beforeStripBytes=%s\nworkerBytes=%s\n' "$unstripped_bytes" "$worker_bytes" > "$evidence/worker-bytes.txt"
-if [[ "$machine" == arm64 ]]; then
+if [[ "$intel_stripped" == 1 ]]; then
+  cat "$evidence/worker-bytes.txt"
+fi
+if [[ "$machine" == arm64 || "$intel_stripped" == 1 ]]; then
   test "$worker_bytes" -le 67108864
 fi
 otool -L "$binary" > "$evidence/loader.txt"
@@ -167,6 +184,15 @@ fi
 test ! -s "$hello/wrong-cdhash.stdout"
 grep -Fq 'loaded CDHash refused' "$hello/wrong-cdhash.stderr"
 printf '%s\n' "$signed_cdhash" > "$hello/suspended-worker.cdhash"
+if [[ "$intel_stripped" == 1 ]]; then
+  [[ "$(git -C "$checkout" --no-replace-objects rev-parse --verify HEAD)" == "$intel_source_head" ]]
+  {
+    printf 'sourceHead=%s\nsourceTree=%s\n' "$intel_source_head" "$intel_source_tree"
+    printf 'nativeTarget=%s\nrunnerArch=%s\ntranslation=%s\n' "$target" "$RUNNER_ARCH" "${translated:-unavailable}"
+    printf 'beforeStripBytes=%s\nworkerBytes=%s\n' "$unstripped_bytes" "$worker_bytes"
+    printf 'workerSha256=%s\nworkerCdHash=%s\n' "$binary_sha" "$signed_cdhash"
+  } | tee "$evidence/intel-stripped-worker.txt"
+fi
 if [[ -n "$product_prebuild" ]]; then
   bun "$checkout/scripts/native-darwin-v8-product.ts" --prepare \
     "$checkout" "$binary" "$frozen" "$product_prebuild" "$(git -C "$checkout" rev-parse --verify HEAD)" \
