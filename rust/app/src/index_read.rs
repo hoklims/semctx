@@ -327,7 +327,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<(String, Option<String>, i32)> {
         {
             return Err("unsupported mixed index read arguments".into());
         }
-        crate::index_record::mixed::assess(root, &version)
+        crate::index_record::mixed::assess_index_read(root, &version)
             .map(|observation| (observation.status, observation.plane))
     };
     if *command == "index-health" {
@@ -384,7 +384,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<(String, Option<String>, i32)> {
             Some((status, plane)) => (status, plane, producer),
             None => {
                 let (status, plane) = mixed().ok()?;
-                (status, plane, HealthProducer::MixedSqlPython)
+                (status, plane, HealthProducer::MixedPython)
             }
         };
         let health = index_health_projection(&status, &plane, producer).ok()?;
@@ -2626,7 +2626,7 @@ pub(crate) fn ordinary_rust_index_health(status: &Value, plane: &Value) -> Resul
 enum HealthProducer {
     Standard,
     #[cfg(all(unix, feature = "sql-python-first-record-preview"))]
-    MixedSqlPython,
+    MixedPython,
     #[cfg(all(
         feature = "python-index-workspace-first-probe",
         any(
@@ -2672,7 +2672,7 @@ fn index_health_projection(
     let (legacy_typescript, rust, workspace_python) = match producer {
         HealthProducer::Standard => (false, false, false),
         #[cfg(all(unix, feature = "sql-python-first-record-preview"))]
-        HealthProducer::MixedSqlPython => (false, false, false),
+        HealthProducer::MixedPython => (false, false, false),
         #[cfg(all(unix, feature = "rust-index-preview"))]
         HealthProducer::Rust => (false, true, false),
         #[cfg(all(unix, feature = "rust-ordinary-record-preview"))]
@@ -2770,7 +2770,7 @@ fn index_health_projection(
                         return entry["analysisOutcome"] != "analyzed";
                     }
                     #[cfg(all(unix, feature = "sql-python-first-record-preview"))]
-                    if producer == HealthProducer::MixedSqlPython {
+                    if producer == HealthProducer::MixedPython {
                         return entry["analysisOutcome"] != "analyzed";
                     }
                     cfg!(all(any(unix, windows), feature = "python-index-preview"))

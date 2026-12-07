@@ -160,7 +160,7 @@ function observed(reference: boolean, repeat = false, companion: Companion = "sq
       ]);
     }
     const originals = [configuration, database, state].map(path => readFileSync(path));
-    const observations = (markdown ? [] : reads).flatMap(command => [true, false].map(json => {
+    const observations = reads.filter(command => !markdown || command[0] !== "verify").flatMap(command => [true, false].map(json => {
       const result = read(reference, command, json);
       assert.equal(result.exitCode, command[0] === "index-health" ? 2 : 0, result.stderr.toString());
       assert.equal(result.stderr.toString(), "");
@@ -183,6 +183,7 @@ function observed(reference: boolean, repeat = false, companion: Companion = "sq
     }));
     assert.deepEqual(readdirSync(workspace).sort(), ["config.json", "semctx.db", "verification-state.json"]);
     assert.deepEqual([configuration, database, state].map(path => readFileSync(path)), originals);
+    if (inputs) assert.deepEqual(retainedInputs(companionPath), inputs);
     return canonicalJson({ stdout: result.stdout.toString(), state: readFileSync(state, "utf8"), rows, observations })
       .replaceAll(seal.indexedAt, "<time>").replaceAll(sealHash, "<seal>").replaceAll(planeHash, "<plane>");
   } finally {

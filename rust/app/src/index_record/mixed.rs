@@ -57,6 +57,12 @@ impl Companion {
         ..Self::MARKDOWN
     };
 
+    #[cfg(feature = "sql-python-ordinary-record-preview")]
+    fn read_config(anchor: &FirstIndexWorkspace) -> Result<Self, Failure> {
+        let config = RetainedInput::open(anchor.current_workspace()?, OsStr::new("config.json"))?;
+        Self::from_config(&config.bytes)
+    }
+
     fn from_config(bytes: &[u8]) -> Result<Self, Failure> {
         let config: Value = serde_json::from_slice(bytes)?;
         Ok(if config["languages"]["markdown"] != "on" {
@@ -194,12 +200,7 @@ pub(super) fn run(args: &[OsString]) -> Option<Outcome> {
             let root = anchor.root_path();
             let as_json = parsed.flag_bool("json");
             if missing(&root.join(STATE_PATH)) && missing(&root.join(DATABASE_PATH)) {
-                let config = RetainedInput::open(
-                    anchor.current_workspace().ok()?,
-                    OsStr::new("config.json"),
-                )
-                .ok()?;
-                let companion = Companion::from_config(&config.bytes).ok()?;
+                let companion = Companion::read_config(&anchor).ok()?;
                 return record_first(&anchor, as_json, companion).ok();
             }
             return repeat::record(&anchor, as_json).ok();
@@ -421,16 +422,36 @@ pub(crate) struct ReadAssessment {
 
 pub(crate) fn assess(root: &std::path::Path, version: &str) -> Result<ReadAssessment, Failure> {
     let anchor = FirstIndexWorkspace::from_root(root)?;
-    let root = anchor.root_path();
     let captured = Captured::open(&anchor)?;
+    assess_captured(&anchor, captured, version)
+}
+
+pub(crate) fn assess_index_read(
+    root: &std::path::Path,
+    version: &str,
+) -> Result<ReadAssessment, Failure> {
+    let anchor = FirstIndexWorkspace::from_root(root)?;
+    #[cfg(feature = "sql-python-ordinary-record-preview")]
+    let captured = Captured::open_profile(&anchor, Companion::read_config(&anchor)?)?;
+    #[cfg(not(feature = "sql-python-ordinary-record-preview"))]
+    let captured = Captured::open(&anchor)?;
+    assess_captured(&anchor, captured, version)
+}
+
+fn assess_captured(
+    anchor: &FirstIndexWorkspace,
+    captured: Captured,
+    version: &str,
+) -> Result<ReadAssessment, Failure> {
+    let root = anchor.root_path();
     let config = captured.project_config(root)?;
     let workspace = anchor.current_workspace()?;
     let database = RetainedInput::open(workspace, OsStr::new("semctx.db"))?;
     let state_name = OsStr::new("verification-state.json");
     let baseline = RetainedInput::open(workspace, state_name)?;
     let git = capture_clean_git_state(root)?;
-    captured.bind_sources(&anchor, &git)?;
-    let generation = read_generation(&anchor, &database)?;
+    captured.bind_sources(anchor, &git)?;
+    let generation = read_generation(anchor, &database)?;
     let at = generation
         .0
         .get("indexed_at")
@@ -449,9 +470,9 @@ pub(crate) fn assess(root: &std::path::Path, version: &str) -> Result<ReadAssess
     if capture_clean_git_state(root)? != git {
         return Err("mixed Git inputs changed during reading".into());
     }
-    captured.require_current(&anchor)?;
-    verify_generation(read_generation(&anchor, &database)?, &expected)?;
-    captured.require_current(&anchor)?;
+    captured.require_current(anchor)?;
+    verify_generation(read_generation(anchor, &database)?, &expected)?;
+    captured.require_current(anchor)?;
     let workspace = anchor.current_workspace()?;
     if !baseline.matches(RetainedInput::open(workspace, state_name)?)?
         || !database.matches(RetainedInput::open(workspace, OsStr::new("semctx.db"))?)?
