@@ -211,11 +211,11 @@ fn explicit_sql_range_observes_commit_history_without_writing() {
         let directory = destination.path().canonicalize().unwrap();
         let path = directory.join("report.json");
         let index = fs::read(root.join(".git/index")).unwrap();
-        let command = |head_arg: Option<&str>| {
+        let command = |base_arg: &str, head_arg: Option<&str>| {
             let mut command = Command::new(env!("CARGO_BIN_EXE_semctx"));
             command
                 .current_dir(&root)
-                .args(["verify", "diff", "--base", &base, "--format", "json"])
+                .args(["verify", "diff", "--base", base_arg, "--format", "json"])
                 .env("PATH", "/usr/bin:/bin")
                 .env("NO_COLOR", "1");
             if let Some(head_arg) = head_arg {
@@ -223,12 +223,21 @@ fn explicit_sql_range_observes_commit_history_without_writing() {
             }
             command
         };
-        for head_arg in [Some(head.as_str()), None, Some("HEAD")] {
-            let expected = command(head_arg).output().unwrap();
+        git(&root, &["update-ref", "--no-deref", "HEAD", &head]);
+        git(&root, &["branch", "-f", "main", &base]);
+        for (base_arg, head_arg) in [
+            (base.as_str(), Some(head.as_str())),
+            (base.as_str(), None),
+            (base.as_str(), Some("HEAD")),
+            ("main", None),
+            ("main", Some("HEAD")),
+        ] {
+            let expected = command(base_arg, head_arg).output().unwrap();
             assert!(expected.status.success(), "{expected:?}");
             let json: Value = serde_json::from_slice(&expected.stdout).unwrap();
+            assert_eq!(json["base"], base_arg);
             assert_eq!(json["head"], head_arg.unwrap_or("HEAD"));
-            let written = command(head_arg)
+            let written = command(base_arg, head_arg)
                 .arg("--output")
                 .arg(&path)
                 .output()
@@ -253,6 +262,11 @@ for arg do
             if [ -f "$stage" ]; then
                 if [ -n "$SEMCTX_TEST_NEW_HEAD" ]; then
                     /usr/bin/git update-ref HEAD "$SEMCTX_TEST_NEW_HEAD" "$SEMCTX_TEST_OLD_HEAD" || exit 91
+                elif [ -n "$SEMCTX_TEST_NEW_MAIN" ]; then
+                    current=$(/usr/bin/git rev-parse --verify refs/heads/main) || exit 91
+                    if [ "$current" != "$SEMCTX_TEST_NEW_MAIN" ]; then
+                        /usr/bin/git update-ref refs/heads/main "$SEMCTX_TEST_NEW_MAIN" "$SEMCTX_TEST_OLD_MAIN" || exit 91
+                    fi
                 else
                     printf '%s\n' "$SEMCTX_TEST_GRAFT" > .git/info/grafts
                 fi
@@ -267,8 +281,8 @@ exec /usr/bin/git "$@"
         )
         .unwrap();
         fs::set_permissions(&shim, fs::Permissions::from_mode(0o755)).unwrap();
-        let staged = |head_arg| {
-            let mut command = command(head_arg);
+        let staged = |base_arg, head_arg| {
+            let mut command = command(base_arg, head_arg);
             command
                 .arg("--output")
                 .arg(&path)
@@ -288,7 +302,7 @@ exec /usr/bin/git "$@"
             assert_eq!(fs::read(root.join(".git/index")).unwrap(), index);
         };
 
-        let refused = staged(Some(head.as_str()))
+        let refused = staged(&base, Some(head.as_str()))
             .env("SEMCTX_TEST_GRAFT", format!("{head} {original}"))
             .env_remove("SEMCTX_TEST_NEW_HEAD")
             .output()
@@ -318,7 +332,7 @@ exec /usr/bin/git "$@"
             ],
         );
         for head_arg in [Some(head.as_str()), None, Some("HEAD")] {
-            let refused = staged(head_arg)
+            let refused = staged(&base, head_arg)
                 .env("SEMCTX_TEST_OLD_HEAD", &head)
                 .env("SEMCTX_TEST_NEW_HEAD", &next_head)
                 .output()
@@ -329,6 +343,26 @@ exec /usr/bin/git "$@"
             assert_refused(refused);
             git(&root, &["update-ref", "HEAD", &head, &next_head]);
         }
+        let moved_branch = staged("main", Some("HEAD"))
+            .env("SEMCTX_TEST_OLD_MAIN", &base)
+            .env("SEMCTX_TEST_NEW_MAIN", &original)
+            .output()
+            .unwrap();
+        assert_eq!(git_text(&root, &["rev-parse", "HEAD"]), head);
+        assert_eq!(git_text(&root, &["rev-parse", "main"]), original);
+        assert_refused(moved_branch);
+
+        git(&root, &["branch", "-D", "main"]);
+        git(&root, &["tag", "main", &base]);
+        let tag_only = command("main", None)
+            .arg("--output")
+            .arg(&path)
+            .output()
+            .unwrap();
+        assert_eq!(tag_only.status.code(), Some(2), "{tag_only:?}");
+        assert!(!path.exists());
+        assert_eq!(workspace_bytes(), before);
+        assert_eq!(fs::read(root.join(".git/index")).unwrap(), index);
     }
 
     let graft = root.join(".git/info/grafts");
