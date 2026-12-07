@@ -182,6 +182,82 @@ if grep -Eq '(^[[:space:]]+INTERP|\(NEEDED\)|GLIBC_)' "$overlay_evidence/elf.txt
   exit 1
 fi
 sha256sum "$binary" "$frozen/"* "$assets/"* "$probe/inventory.json" > "$overlay_evidence/inputs.sha256"
+python3 -I - "$overlay_evidence" "$binary" "$worker_size" "$binary_sha" "$target" "$builder" \
+  "$(git -C "$checkout" rev-parse --verify HEAD)" "$(git -C "$checkout" rev-parse --verify 'HEAD^{tree}')" \
+  "$work/driver/Cargo.lock" "$work/$archive_name" "$work/$bindings_name" "$work/driver/icu78.dat" <<'PY_LINK_RECEIPT'
+import hashlib
+import json
+from pathlib import Path
+import sys
+
+(evidence, worker, worker_size, worker_sha, target, builder, source_head, source_tree,
+ driver_lock, v8_archive, v8_binding, icu_data) = sys.argv[1:]
+evidence = Path(evidence)
+
+
+def measure(path):
+    digest = hashlib.sha256()
+    size = 0
+    with Path(path).open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+            size += len(chunk)
+    return {"sha256": digest.hexdigest(), "size": size}
+
+
+def lines(path):
+    return Path(path).read_text(encoding="utf-8").splitlines()
+
+
+def observe_paths(digests, unretained):
+    return {
+        "retained": measure(evidence / digests),
+        "unretained": measure(evidence / unretained),
+        "unretainedCount": len(lines(evidence / unretained)),
+    }
+
+
+worker_measurement = measure(worker)
+if worker_measurement != {"sha256": worker_sha, "size": int(worker_size)}:
+    raise ValueError("Linux V8 worker changed before link receipt")
+toolchain = evidence / "link-toolchain.txt"
+modes = [line.partition("=")[2] for line in lines(toolchain) if line.startswith("selectedArchives=")]
+selected_members = evidence / "link-selected-members.txt"
+if modes not in (["gnu-map"], ["unrecognized-map"]):
+    raise ValueError("Unexpected Linux V8 selected archive evidence mode")
+selected_count = len(lines(selected_members))
+if (selected_count > 0) != (modes == ["gnu-map"]):
+    raise ValueError("Linux V8 selected archive evidence disagrees with map mode")
+receipt = {
+    "schemaVersion": 1,
+    "scope": "worker-link-input-observation",
+    "source": {"head": source_head, "tree": source_tree},
+    "target": target,
+    "builderImage": builder,
+    "worker": worker_measurement,
+    "inputs": {
+        "driverCargoLock": measure(driver_lock),
+        "rustyV8Archive": measure(v8_archive),
+        "rustyV8Binding": measure(v8_binding),
+        "icuData": measure(icu_data),
+        "overlayInputs": measure(evidence / "inputs.sha256"),
+    },
+    "link": {
+        "toolchain": measure(toolchain),
+        "cargoRuntime": measure(evidence / "link-cargo-runtime.txt"),
+        "compilerRuntime": measure(evidence / "link-compiler-runtime.sha256"),
+        "selected": {
+            "mode": modes[0],
+            "members": measure(selected_members),
+            "memberCount": selected_count if modes == ["gnu-map"] else None,
+            **observe_paths("link-selected-archives.sha256", "link-selected-archives-unretained.txt"),
+        },
+        "loaded": observe_paths("link-load-paths.sha256", "link-load-paths-unretained.txt"),
+    },
+}
+with (evidence / "link-receipt.json").open("x", encoding="utf-8", newline="\n") as output:
+    output.write(json.dumps(receipt, sort_keys=True, separators=(",", ":")) + "\n")
+PY_LINK_RECEIPT
 if [[ "$platform" == linux/amd64 ]]; then
   test "$worker_size" -le 67108864
   SEMCTX_MUSL_TS_PUBLICATION_DTO=1 SEMCTX_MUSL_TS_HELD_CAPTURE=0 SEMCTX_MUSL_TS_PHYSICAL_CAPTURE=0 \
