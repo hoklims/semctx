@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
-import { isAbsolute, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { lstatSync, readdirSync, realpathSync } from "node:fs";
 import { getCapability, registerProvider } from "@oh-my-pi/pi-coding-agent/capability";
 import { listClaudePluginRoots } from "@oh-my-pi/pi-coding-agent/discovery/helpers";
 import { head, payloads, windowsProviderFixture } from "./native-payloads.mjs";
@@ -21,10 +22,15 @@ export default function semctxNativeProviders() {
   const root = resolve(fileURLToPath(new URL("../", import.meta.url)));
   const payload = resolve(root, "native", target);
   const suffix = windows ? ".exe" : "";
-  const executable = resolve(payload, `semctx-mcp${suffix}`);
   const skill = resolve(payload, "skills/semctx-control/SKILL.md");
   const cli = resolve(payload, `skills/semctx-control/scripts/semctx${suffix}`);
   const expected = payloads[target];
+  const selected = expected?.profile === "darwin-arm64-v8-selected-leaf" && target === "darwin-arm64";
+  if (!expected || (expected.profile !== undefined && !selected)) {
+    console.error(`Semctx OMP preview: unavailable payload profile for ${target}`);
+    return;
+  }
+  const executable = selected ? cli : resolve(payload, `semctx-mcp${suffix}`);
   const providerId = `semctx-native-preview-${createHash("sha256").update(root).digest("hex")}`;
   const provider = {
     id: providerId,
@@ -37,7 +43,44 @@ export default function semctxNativeProviders() {
   });
   const readUnixPayload = () => {
     measuredFile(executable, expected.mcp, 64 * 1024 * 1024);
-    measuredFile(cli, expected.cli, 64 * 1024 * 1024);
+    if (!selected) {
+      measuredFile(cli, expected.cli, 64 * 1024 * 1024);
+    } else {
+      if (expected.cli !== expected.mcp || !Object.hasOwn(expected.runtime, "libexec/v8-overlay")) {
+        throw new Error("invalid selected Darwin V8 cache profile");
+      }
+      const root = dirname(cli);
+      const directories = new Map([
+        ["libexec", new Set()],
+        ["libexec/v8-inputs", new Set()],
+        ["libexec/v8-notices", new Set()],
+      ]);
+      for (const [member, entry] of Object.entries(expected.runtime)) {
+        const separator = member.lastIndexOf("/");
+        const file = member.slice(separator + 1);
+        const directory = directories.get(member.slice(0, separator));
+        if (!directory || !/^[A-Za-z0-9._-]+$/u.test(file) || file === "." || file === ".."
+          || !Number.isSafeInteger(entry.size) || entry.size <= 0 || entry.size > 64 * 1024 * 1024) {
+          throw new Error("invalid selected Darwin V8 cache inventory");
+        }
+        directory.add(file);
+        const path = resolve(root, member);
+        if (measuredFile(path, entry.sha256, entry.size).length !== entry.size) {
+          throw new Error(`selected Darwin V8 member length differs: ${member}`);
+        }
+        if (member === "libexec/v8-overlay" && (lstatSync(path).mode & 0o100) === 0) {
+          throw new Error("expected executable Darwin worker");
+        }
+      }
+      directories.get("libexec").add("v8-inputs").add("v8-notices");
+      for (const [relative, entries] of directories) {
+        const path = resolve(root, relative);
+        if (!lstatSync(path).isDirectory() || realpathSync(path) !== path
+          || readdirSync(path).sort().join("\0") !== [...entries].sort().join("\0")) {
+          throw new Error(`selected Darwin V8 cache inventory differs: ${relative}`);
+        }
+      }
+    }
     return measuredFile(skill, expected.skill, 256 * 1024).toString("utf8");
   };
   const reportFailure = error => {
@@ -92,7 +135,8 @@ export default function semctxNativeProviders() {
         if (!installation) return { items: [] };
         await readPayload();
         return { items: [{
-          name: "semctx:semctx", command: executable, transport: "stdio", _source: source(executable, installation.scope),
+          name: "semctx:semctx", command: executable, ...(selected ? {args: ["--semctx-mcp-native-preview"]} : {}),
+          transport: "stdio", _source: source(executable, installation.scope),
         }] };
       },
     });

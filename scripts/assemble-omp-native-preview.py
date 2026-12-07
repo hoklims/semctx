@@ -35,7 +35,7 @@ def read_archive_member(archive, name, limit=64 * 1024 * 1024):
         return source.read()
 
 
-def assemble(source, lock_dir, lock_sha, head, output, *, include_windows_payload=False, windows_provider_fixture=False, windows_recovery_fixture=False, product=None):
+def assemble(source, lock_dir, lock_sha, head, output, *, include_windows_payload=False, windows_provider_fixture=False, windows_recovery_fixture=False, product=None, darwin_v8=None):
     if windows_recovery_fixture and not windows_provider_fixture:
         raise ValueError("Windows recovery fixture requires Windows provider fixture")
     if windows_provider_fixture and not include_windows_payload:
@@ -46,13 +46,15 @@ def assemble(source, lock_dir, lock_sha, head, output, *, include_windows_payloa
         actual = subprocess.check_output(["git", "get-tar-commit-id"], stdin=stream, text=True, timeout=10).strip()
     if actual != head:
         raise ValueError("source archive head mismatch")
-    if product is None:
+    if product is None and darwin_v8 is None:
         lock_path = ordinary(lock_dir / "package-lock.json")
         if sha256(lock_path.read_bytes()) != lock_sha:
             raise ValueError("lock digest mismatch")
         lock = json_file(lock_path)["packages"]
     with ExitStack() as stack:
-        product_input = run_path(str(Path(__file__).with_name("native-product-preview-archive.py")))["read_product"](*product, head, stack) if product is not None else None
+        readers = run_path(str(Path(__file__).with_name("native-product-preview-archive.py"))) if product or darwin_v8 else {}
+        product_input = readers["read_product"](*product, head, stack) if product else None
+        darwin_input = readers["read_darwin_v8_consumer"](*darwin_v8, head) if darwin_v8 else None
         temporary = stack.enter_context(tempfile.TemporaryDirectory(prefix=".omp-native-preview-", dir=output.parent))
         root = Path(temporary) / "marketplace"
         root.mkdir()
@@ -67,7 +69,7 @@ def assemble(source, lock_dir, lock_sha, head, output, *, include_windows_payloa
         registry = json_file(catalogue)
         entry, = registry["plugins"]
         version = entry["version"]
-        if product_input is not None and product_input[0] != version:
+        if any(data and data[0] != version for data in (product_input, darwin_input)):
             raise ValueError("product and OMP catalogue versions differ")
         if entry["name"] != "semctx" or entry["source"]["path"] != "plugins/claude-code":
             raise ValueError("unexpected source catalogue")
@@ -86,13 +88,18 @@ def assemble(source, lock_dir, lock_sha, head, output, *, include_windows_payloa
         original_skill = plugin / "skills/semctx-control"
         payloads = {}
         targets = [("linux", "arm64"), ("linux", "x64"), ("darwin", "arm64"), ("darwin", "x64")]
+        if darwin_input:
+            targets = [("darwin", "arm64")]
         if include_windows_payload:
             targets.append(("win32", "x64"))
         for os_name, arch in targets:
             target = f"{os_name}-{arch}"
             suffix = ".exe" if os_name == "win32" else ""
             cli_name, server_name = f"semctx{suffix}", f"semctx-mcp{suffix}"
-            if product_input is not None:
+            if darwin_input:
+                _, cli, notices, runtime = darwin_input
+                server = cli
+            elif product_input is not None:
                 cli, notices = product_input[1](target)
                 server = cli
             else:
@@ -126,11 +133,29 @@ def assemble(source, lock_dir, lock_sha, head, output, *, include_windows_payloa
             native = f"scripts/{cli_name}"
             instruction = instruction.replace(previous_invocation, f"skill://semctx-control/{native}")
             skill_file.write_text(instruction.replace(f"`{previous}`", f"`{native}`"))
-            for path, data in ((destination / server_name, server), (skill_root / native, cli)):
+            entries = [(skill_root / native, cli)]
+            if not darwin_input:
+                entries.append((destination / server_name, server))
+            for path, data in entries:
                 with path.open("xb") as stream:
                     stream.write(data)
                 path.chmod(0o755)
             payloads[target] = {"mcp": sha256(server), "cli": sha256(cli), "skill": sha256(skill_file.read_bytes())}
+            if darwin_input:
+                payloads[target]["profile"] = "darwin-arm64-v8-selected-leaf"
+                payloads[target]["runtime"] = {}
+                for relative, (expected, data) in runtime.items():
+                    path = skill_root / "scripts" / relative
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    with path.open("xb") as f:
+                        f.write(data)
+                    if relative == "libexec/v8-overlay":
+                        path.chmod(0o755)
+                    if sha256(path.read_bytes()) != expected:
+                        raise ValueError(f"copied Darwin V8 leaf member differs: {relative}")
+                    payloads[target]["runtime"][relative] = {"sha256": expected, "size": len(data)}
+                if sha256((skill_root / native).read_bytes()) != payloads[target]["cli"]:
+                    raise ValueError("copied Darwin V8 CLI differs")
         shutil.rmtree(original_skill)
         templates = Path(__file__).with_name("omp-native-preview")
         shutil.copyfile(templates / "provider.mjs", plugin / "omp/native-provider.ts")
@@ -178,15 +203,24 @@ if __name__ == "__main__":
     parser.add_argument("--include-windows-payload", action="store_true")
     parser.add_argument("--windows-provider-fixture", action="store_true")
     parser.add_argument("--windows-recovery-fixture", action="store_true")
+    parser.add_argument("--darwin-v8-consumer", type=Path)
+    parser.add_argument("--darwin-v8-receipt-sha256")
+    parser.add_argument("--darwin-v8-checkout", type=Path)
     args = parser.parse_args()
     lock = (args.lock_directory, args.lock_sha256)
     product = (args.product_archive, args.product_receipt, args.product_archive_sha256, args.product_receipt_sha256)
-    if not ((all(lock) and not any(product)) or (all(product) and not any(lock))):
-        parser.error("provide the lock coordinates or all four private product archive coordinates")
+    darwin_v8 = (args.darwin_v8_consumer, args.darwin_v8_receipt_sha256, args.darwin_v8_checkout)
+    profiles = (lock, product, darwin_v8)
+    if sum(map(all, profiles)) != 1 or sum(map(any, profiles)) != 1:
+        parser.error("provide one complete private input profile: selector lock, product archive, or Darwin V8 selected leaf")
+    if all(darwin_v8) and (args.include_windows_payload or args.windows_provider_fixture or args.windows_recovery_fixture):
+        parser.error("the Darwin V8 selected leaf is a single Darwin ARM64 fixture")
     if all(product) and not args.include_windows_payload:
         parser.error("private product input requires the five-target --include-windows-payload layout")
     assemble(args.source, args.lock_directory, args.lock_sha256, args.source_head, args.output,
              include_windows_payload=args.include_windows_payload,
              windows_provider_fixture=args.windows_provider_fixture,
              windows_recovery_fixture=args.windows_recovery_fixture,
-             product=product if all(product) else None)
+             product=product if all(product) else None,
+             darwin_v8=(args.darwin_v8_consumer.resolve(strict=True), args.darwin_v8_receipt_sha256,
+                        args.darwin_v8_checkout.resolve(strict=True)) if all(darwin_v8) else None)

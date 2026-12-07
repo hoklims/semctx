@@ -7,6 +7,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 import platform
+import re
 import selectors
 import shlex
 import shutil
@@ -157,7 +158,7 @@ def require_child_exit(pids, handles):
                 selector.unregister(key.fileobj)
 
 
-def observe(label, host, reference_bin, native, native_hash, cli_hash, archive, out, commit, version, native_marketplace, sandbox, mode, native_tool_count):
+def observe(label, host, reference_bin, native, native_hash, cli_hash, archive, out, commit, version, native_marketplace, sandbox, mode, native_tool_count, darwin_v8=None):
     lane = out / label
     home, agent, project, market = (lane / name for name in ("home", "agent", "project", "market"))
     for directory in (home, agent, project, market):
@@ -232,6 +233,8 @@ def observe(label, host, reference_bin, native, native_hash, cli_hash, archive, 
     assert f"Installed semctx from semctx-stable ({version})" in run(host, "plugin", "install", PLUGIN, "--scope", "project")
     assert run(host, "plugin", "list", "--scope", "project").endswith(f"{PLUGIN} ({version}) (project)")
     assert list(project.rglob("omp-plugins.lock.json"))
+    native_cache = home / ".omp/plugins/cache/plugins" / f"semctx-stable___semctx___{version}"
+    selected_relative = Path(f"native/{TARGET}/skills/semctx-control/scripts/semctx") if darwin_v8 else None
     env["SEMCTX_GUARD"] = "on"
     env["GIT_OPTIONAL_LOCKS"] = "0"
     with (lane / "rpc.stderr").open("wb") as error_log, ExitStack() as observations:
@@ -259,7 +262,12 @@ def observe(label, host, reference_bin, native, native_hash, cli_hash, archive, 
                     executables.append(executable)
                 except FileNotFoundError:
                     pass
-            mcp_processes = [executable for executable in executables if executable.name == "semctx-mcp"]
+            if selected_relative and label == "native":
+                mcp_processes = [executable for executable in executables if executable == native_cache / selected_relative]
+                assert len(mcp_processes) == 1
+                assert commands[executables.index(mcp_processes[0])][1:] == ["--semctx-mcp-native-preview"], commands
+            else:
+                mcp_processes = [executable for executable in executables if executable.name == "semctx-mcp"]
             if label != "legacy":
                 assert len(mcp_processes) == 1, (label, commands)
                 assert mcp_processes[0].is_relative_to(home)
@@ -279,12 +287,16 @@ def observe(label, host, reference_bin, native, native_hash, cli_hash, archive, 
             else:
                 assert not legacy_processes and all(executable.name != "node" for executable in executables), commands
                 if label == "native":
-                    executable = mcp_processes[0].parent / "skills/semctx-control/scripts/semctx"
+                    executable = native_cache / selected_relative if selected_relative else (
+                        mcp_processes[0].parent / "skills/semctx-control/scripts/semctx")
                     assert digest(executable) == cli_hash
                     cli = observe_filesystem_cli(child, pending, project, market, env, executable)
             agent_receipt = {}
             if label in ("legacy", "native"):
-                skill_root = (Path(argv[2]) if label=="legacy" else mcp_processes[0].parent) / "skills/semctx-control"
+                if label == "native" and selected_relative:
+                    skill_root = (native_cache / selected_relative).parent.parent
+                else:
+                    skill_root = (Path(argv[2]) if label == "legacy" else mcp_processes[0].parent) / "skills/semctx-control"
                 skill_command = ("bun skill://semctx-control/scripts/omp-cli.mjs" if label=="legacy"
                                   else "skill://semctx-control/scripts/semctx")
                 model.commands = [skill_command + " --version",
@@ -302,7 +314,7 @@ def observe(label, host, reference_bin, native, native_hash, cli_hash, archive, 
             lifecycle = {}
             if label == "native":
                 assert len(set(tools)) == native_tool_count and len(mcp_processes) == 1
-                cache = mcp_processes[0].parents[2]
+                cache = native_cache if selected_relative else mcp_processes[0].parents[2]
                 assert digest(cache/"omp/semctx-guard.ts") == original_guard
                 installed_policy = (cache/"hooks/semctx-guard.mjs").read_text()
                 restored_policy = installed_policy.replace('import { packagedRecovery } from "../omp/native-recovery.mjs";\n',"").replace(
@@ -368,6 +380,23 @@ def observe(label, host, reference_bin, native, native_hash, cli_hash, archive, 
                     "stdout":recovered.stdout, "stderr":recovered.stderr, "changed":touched}, indent=2))
                 assert recovered.returncode == 0 and not recovered.stderr and touched == [".semctx/verification-state.json"]
                 lifecycle["guard"] = {"refusals":["missing","stale","scope"],"recoveryExit":recovered.returncode,"changed":touched}
+                if selected_relative:
+                    runtime, fixture, reference, witness, inventory, inventory_sha = darwin_v8
+                    cli_bundle = (cache / selected_relative).parent
+                    verify_selected_runtime(cli_bundle, runtime)
+                    record = lane / "selected-v8-record"
+                    record.mkdir()
+                    verify_stock_reference(inventory, inventory_sha, fixture, reference)
+                    try:
+                        subprocess.run([*sandbox, sys.executable, "-I", "-B", "-", str(cli_bundle), str(fixture),
+                                        str(reference), str(record), "--closed-auto", "claimless", "--darwin-suspended"],
+                                       input=witness, env=env, cwd=project, check=True, timeout=120)
+                    finally:
+                        verify_stock_reference(inventory, inventory_sha, fixture, reference)
+                    verify_selected_runtime(cli_bundle, runtime)
+                    observation = json.loads((record / "receipt.json").read_bytes())
+                    assert observation["ordinaryClosedV8RecordMatchesBun"] and observation["selectedProof"] == "claimless"
+                    lifecycle["selectedV8Record"] = observation
             return {"marketplaceSourceCommit": commit, "lifecycle":lifecycle, "messageCount": 0, "tools": tools,
                     "mcpSha256": native_hash if label == "native" else None,
                     "readiness": readiness, **({"cliFilesystem": cli, "agentTools": agent_receipt["toolResults"]} if cli else {})}
@@ -404,7 +433,7 @@ def observe(label, host, reference_bin, native, native_hash, cli_hash, archive, 
                 assert "0.4.5 -> 0.4.6" in run(host, "update", "-l")
                 cache_next = cache.with_name(cache.name.rsplit("___",1)[0]+"___0.4.6")
                 assert not cache.exists() and (cache_next/"fixture-upgrade").read_text() == "revision 2"
-                executable = cache_next/f"native/{TARGET}/semctx-mcp"
+                executable = cache_next / (selected_relative or f"native/{TARGET}/semctx-mcp")
                 assert digest(executable) == native_hash
                 def fresh_inventory(case, expected, message=None):
                     with (lane/(case+".stderr")).open("wb") as error_log:
@@ -432,6 +461,19 @@ def observe(label, host, reference_bin, native, native_hash, cli_hash, archive, 
                         assert message in (lane/(case+".stderr")).read_text()
                     return {"tools":len(tools) if expected else 0, "diagnostic":message}
                 lifecycle["updated"] = fresh_inventory("updated",True)
+                if selected_relative:
+                    worker = executable.parent / "libexec/v8-overlay"
+                    retained = worker.read_bytes()
+                    worker_mode = worker.stat().st_mode & 0o777
+                    worker.unlink()
+                    lifecycle["missingWorker"] = fresh_inventory("missingWorker", False, "ENOENT")
+                    worker.write_bytes(retained + b"fixture")
+                    worker.chmod(worker_mode)
+                    lifecycle["alteredWorker"] = fresh_inventory("alteredWorker", False, "invalid native payload")
+                    worker.write_bytes(retained)
+                    worker.chmod(worker_mode & ~0o111)
+                    lifecycle["workerModeRefused"] = fresh_inventory("workerModeRefused", False, "expected executable Darwin worker")
+                    worker.chmod(worker_mode)
                 original = executable.read_bytes()
                 executable.unlink()
                 lifecycle["missing"] = fresh_inventory("missing",False,"ENOENT")
@@ -494,6 +536,68 @@ def lock_payload(args):
     return payload, native_hash, cli_hash, version
 
 
+def verify_selected_runtime(bundle, runtime):
+    root = bundle / "libexec"
+    assert root.is_dir() and not root.is_symlink()
+    assert {path.relative_to(bundle).as_posix() for path in root.rglob("*") if not path.is_dir()} == set(runtime)
+    for name, measurement in runtime.items():
+        path = bundle / name
+        assert path.is_file() and not path.is_symlink()
+        assert path.stat().st_size == measurement["size"] and digest(path) == measurement["sha256"], name
+
+
+def verify_stock_reference(inventory, expected_sha, fixture, reference):
+    assert inventory.is_file() and not inventory.is_symlink() and inventory.stat().st_size <= 16 * 1024
+    raw = inventory.read_bytes()
+    assert hashlib.sha256(raw).hexdigest() == expected_sha, "Darwin V8 stock reference inventory digest differs"
+    expected = {fixture / ".git/index", fixture / ".semctx/config.json"}
+    expected.update(reference / name for name in (
+        "receipt.json", "stock.db", "stock-v3.json", "stock-index.stdout", "stock-index.stderr", "stock-index.exit",
+    ))
+    measured = set()
+    for line in raw.decode("utf-8").splitlines():
+        match = re.fullmatch(r"([0-9a-f]{64})  (/[^\r\n]+)", line)
+        assert match, "invalid Darwin V8 stock reference inventory row"
+        checksum, name = match.groups()
+        path = Path(name)
+        assert path.is_file() and not path.is_symlink()
+        path = path.resolve(strict=True)
+        assert path in expected and path not in measured, "unexpected Darwin V8 stock reference inventory path"
+        assert digest(path) == checksum, "Darwin V8 stock reference member digest differs"
+        measured.add(path)
+    assert measured == expected, "incomplete Darwin V8 stock reference inventory"
+
+
+def committed_record_witness(checkout, head):
+    env = {key: value for key, value in os.environ.items() if not key.upper().startswith("GIT_")}
+    env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null")
+    command = ["/usr/bin/git", "--no-replace-objects", "-C", str(checkout)]
+    assert subprocess.check_output(
+        [*command, "rev-parse", "--verify", "HEAD"], env=env, text=True, timeout=10,
+    ).strip() == head
+    path = "rust/legacy-typescript-preview/tests/native-v8-musl-arm64/record-cli-witness.py"
+    witness = subprocess.check_output([*command, "cat-file", "blob", f"{head}:{path}"], env=env, timeout=10)
+    assert 0 < len(witness) <= 1024 * 1024
+    return witness
+
+
+def selected_darwin_payload(args):
+    receipt = args.darwin_v8_consumer / "product.json"
+    assert digest(receipt) == args.darwin_v8_receipt_sha256
+    build = json.loads(receipt.read_bytes())
+    assert build["head"] == build["v8"]["sourceHead"] == args.source_commit
+    assert build["v8"]["profile"] == "darwin-arm64-v8-prebuild"
+    package = args.darwin_v8_consumer / "node_modules/semctx-native-preview-darwin-arm64"
+    manifest = json.loads((package / "package.json").read_bytes())
+    root = args.native_marketplace / PLUGIN_ROOT / "native/darwin-arm64"
+    assert not (root / "semctx-mcp").exists()
+    executable = root / "skills/semctx-control/scripts/semctx"
+    assert digest(executable) == build["artifactSha256"]
+    runtime = build["v8"]["runtime"]
+    verify_selected_runtime(executable.parent, runtime)
+    return executable, build["artifactSha256"], build["artifactSha256"], manifest["version"], runtime
+
+
 def main():
     if not __debug__:
         raise RuntimeError("run the installed OMP witness with Python assertions enabled")
@@ -506,11 +610,23 @@ def main():
         parser.add_argument(f"--{name}", type=Path)
     for name in ("lock-sha256", "product-archive-sha256", "product-receipt-sha256"):
         parser.add_argument(f"--{name}")
+    for name in ("darwin-v8-consumer", "darwin-v8-fixture", "darwin-v8-reference", "darwin-v8-checkout",
+                 "darwin-v8-reference-inventory"):
+        parser.add_argument(f"--{name}", type=Path)
+    parser.add_argument("--darwin-v8-receipt-sha256")
+    parser.add_argument("--darwin-v8-reference-inventory-sha256")
     args = parser.parse_args()
     lock = (args.installed_native_package, args.lock_directory, args.lock_sha256)
     product = (args.product_archive, args.product_receipt, args.product_archive_sha256, args.product_receipt_sha256)
-    if not ((all(lock) and not any(product)) or (all(product) and not any(lock))):
-        parser.error("provide either complete selector-lock inputs or complete product archive inputs")
+    selected = (args.darwin_v8_consumer, args.darwin_v8_fixture, args.darwin_v8_reference,
+                args.darwin_v8_checkout, args.darwin_v8_receipt_sha256,
+                args.darwin_v8_reference_inventory, args.darwin_v8_reference_inventory_sha256)
+    profiles = (lock, product, selected)
+    if sum(map(all, profiles)) != 1 or sum(map(any, profiles)) != 1:
+        parser.error("provide one complete source profile: selector lock, product archive, or Darwin V8 selected leaf")
+    if all(selected) and (TARGET != "darwin-arm64" or args.mode != "rpc"):
+        parser.error("Darwin V8 selected leaf requires a native Darwin ARM64 RPC witness")
+    darwin_v8 = None
     assert TARGET, (platform.system(), platform.machine())
     if TARGET.startswith("linux-"):
         assert {entry.name for entry in Path("/sys/class/net").iterdir()} == {"lo"}
@@ -522,7 +638,19 @@ def main():
             ["/usr/bin/git", "get-tar-commit-id"], stdin=archive, text=True, timeout=30,
         ).strip()
     assert provenance == args.source_commit
-    if args.product_archive:
+    if all(selected):
+        payload, native_hash, cli_hash, version, runtime = selected_darwin_payload(args)
+        witness = committed_record_witness(args.darwin_v8_checkout, args.source_commit)
+        fixture = args.darwin_v8_fixture.resolve(strict=True)
+        reference = args.darwin_v8_reference.resolve(strict=True)
+        inventory, inventory_sha = args.darwin_v8_reference_inventory, args.darwin_v8_reference_inventory_sha256
+        verify_stock_reference(inventory, inventory_sha, fixture, reference)
+        darwin_v8 = (runtime, fixture, reference, witness, inventory, inventory_sha)
+        native_tool_count = 39
+        inputs = {"darwinV8ProductReceiptSha256": args.darwin_v8_receipt_sha256,
+                  "darwinV8ReferenceInventorySha256": inventory_sha,
+                  "darwinV8CommittedWitnessSha256": hashlib.sha256(witness).hexdigest()}
+    elif args.product_archive:
         payload, native_hash, cli_hash, version = product_payload(args)
         native_tool_count = 39
         inputs = {"productArchiveSha256": args.product_archive_sha256,
@@ -540,11 +668,11 @@ def main():
         shutil.copy2(args.reference_bun, reference_bin / "bun")
         reports = {
             label: observe(label, args.omp, reference_bin, payload, native_hash, cli_hash, args.marketplace_archive,
-                           root, args.source_commit, version, args.native_marketplace, sandbox, args.mode, native_tool_count)
+                           root, args.source_commit, version, args.native_marketplace, sandbox, args.mode, native_tool_count, darwin_v8)
             for label in ("legacy", "native", "absolute-refusal")
         }
         assert set(reports["native"]["tools"]) <= set(reports["legacy"]["tools"])
-        if args.product_archive:
+        if args.product_archive or all(selected):
             assert set(reports["native"]["tools"]) == set(reports["legacy"]["tools"])
         assert reports["native"]["cliFilesystem"] == reports["legacy"]["cliFilesystem"]
         for label in ("legacy", "native"):
