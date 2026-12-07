@@ -4,6 +4,7 @@ import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSy
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import defaults from "../../../packages/core/src/config-defaults-v1.json";
+import { observeCpuTime } from "../../../scripts/benchmark-multicore-index/resource-usage.ts";
 
 const [nativePath, upstreamPath, ...extra] = process.argv.slice(2);
 assert(nativePath && upstreamPath && extra.length === 0);
@@ -41,13 +42,11 @@ function run(
   const result = Bun.spawnSync(argv, { cwd, env: { ...env, ...extra }, stdout: "pipe", stderr: "pipe", timeout: 60_000 });
   if (started !== undefined) {
     const wallMs = performance.now() - started;
-    const { user, system } = result.resourceUsage.cpuTime;
     console.error(JSON.stringify({
       kind: "mixed-typescript-python-invocation-timing",
       phase,
       wallMs,
-      userCpuMicroseconds: String(user),
-      systemCpuMicroseconds: String(system),
+      cpuTime: observeCpuTime(result.resourceUsage),
       exitCode: result.exitCode,
     }));
   }
