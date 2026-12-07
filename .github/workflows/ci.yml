@@ -1896,6 +1896,7 @@ jobs:
           SEMCTX_WINDOWS_PHYSICAL_FLAT_WITNESS: ${{ contains(github.event.pull_request.labels.*.name, 'native-windows-v8-physical-flat') && '1' || '0' }}
           SEMCTX_WINDOWS_PHYSICAL_FLAT_TEST_COVERAGE_WITNESS: ${{ contains(github.event.pull_request.labels.*.name, 'native-windows-v8-physical-flat') && contains(github.event.pull_request.labels.*.name, 'native-windows-v8-physical-test-coverage') && '1' || '0' }}
           SEMCTX_WINDOWS_PHYSICAL_FLAT_TEST_RECORD_WITNESS: ${{ contains(github.event.pull_request.labels.*.name, 'native-windows-v8-physical-flat') && contains(github.event.pull_request.labels.*.name, 'native-windows-v8-physical-test-coverage') && contains(github.event.pull_request.labels.*.name, 'native-windows-v8-physical-test-record') && '1' || '0' }}
+          SEMCTX_WINDOWS_PHYSICAL_FLAT_TEST_READ_WITNESS: ${{ contains(github.event.pull_request.labels.*.name, 'native-windows-v8-physical-flat') && contains(github.event.pull_request.labels.*.name, 'native-windows-v8-physical-test-coverage') && contains(github.event.pull_request.labels.*.name, 'native-windows-v8-physical-test-record') && contains(github.event.pull_request.labels.*.name, 'native-windows-v8-physical-test-read') && '1' || '0' }}
         run: |
           $probe = Join-Path $env:GITHUB_WORKSPACE 'rust/legacy-typescript-preview/tests/native-v8-windows/run-hosted.ps1'
           $frozen = Join-Path $env:RUNNER_TEMP 'semctx-windows-typescript-observation-input'
@@ -1903,6 +1904,22 @@ jobs:
           $linkReceipt = @{}
           if ($env:SEMCTX_WINDOWS_V8_LINK_RECEIPT -eq '1') { $linkReceipt.CaptureLinkReceipt = $true }
           & $probe -Checkout $env:GITHUB_WORKSPACE -FrozenInputs $frozen -Attempt $attempt @linkReceipt
+          if ($env:SEMCTX_WINDOWS_PHYSICAL_FLAT_TEST_READ_WITNESS -eq '1') {
+            $observer = Join-Path $env:GITHUB_WORKSPACE 'rust/legacy-typescript-preview/Cargo.toml'
+            $target = Join-Path $env:RUNNER_TEMP 'semctx-windows-typescript-observation-target'
+            foreach ($test in @(
+              'capture::recorded_windows_v8_workspace_retains_only_the_exact_read_generation',
+              'capture::windows_v8_profile_refuses_distinct_commits_with_the_same_tree'
+            )) {
+              $result = & cargo test --locked --offline --release -j 2 --manifest-path $observer --target x86_64-pc-windows-msvc --target-dir $target --features windows-v8-publication-preview --lib $test -- --exact --color never
+              $exitCode = $LASTEXITCODE
+              $result | Write-Output
+              if ($exitCode -ne 0 -or $result -cnotcontains 'running 1 test' -or
+                  $result -cnotcontains "test $test ... ok") {
+                throw "Windows recorded TypeScript test did not pass exactly once: $test"
+              }
+            }
+          }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: ${{ !cancelled() && steps.v8_windows_observer.outcome != '' && steps.v8_windows_observer.outcome != 'skipped' }}
         with:

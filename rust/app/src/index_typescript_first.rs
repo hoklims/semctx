@@ -41,7 +41,7 @@ mod ordinary_windows;
     target_arch = "x86_64",
     feature = "typescript-v8-windows-flat-test-record-preview"
 ))]
-mod flat_windows;
+pub(crate) mod flat_windows;
 
 #[cfg(all(unix, feature = "typescript-python-ordinary-first-record-preview"))]
 mod mixed_python;
@@ -856,10 +856,7 @@ fn publish(
         feature = "legacy-typescript-windows-ordinary-first-record-preview"
     ))]
     let publication = if retained.is_some() {
-        PublicationObservation {
-            claims: ClaimsAdmission::WindowsOrdinaryFirstRecord,
-            ..publication
-        }
+        PublicationObservation::windows_first_record(&observed.0)
     } else {
         publication
     };
@@ -1519,6 +1516,20 @@ enum ClaimsAdmission {
 pub(super) struct PublicationObservation<'a> {
     facts: &'a Value,
     claims: ClaimsAdmission,
+}
+
+#[cfg(all(
+    windows,
+    target_arch = "x86_64",
+    feature = "legacy-typescript-windows-ordinary-first-record-preview"
+))]
+impl<'a> PublicationObservation<'a> {
+    pub(crate) fn windows_first_record(facts: &'a Value) -> Self {
+        Self {
+            facts,
+            claims: ClaimsAdmission::WindowsOrdinaryFirstRecord,
+        }
+    }
 }
 
 impl<'a> From<&'a Value> for PublicationObservation<'a> {

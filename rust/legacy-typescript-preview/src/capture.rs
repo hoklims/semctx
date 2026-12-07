@@ -1487,6 +1487,38 @@ pub(crate) const WINDOWS_V8_FIXTURE_HEAD: &str = "3ad702542b620506aef816470dda55
 const WINDOWS_V8_FIXTURE_TREE: &str = "1d429160f9c58b1244eb61dad794358ce83c7c51";
 
 #[cfg(all(windows, feature = "windows-v8-capture-witness"))]
+fn windows_v8_git_coordinate(
+    root: &Path,
+    revision: &str,
+) -> Result<String, Box<dyn std::error::Error>> {
+    let output = String::from_utf8(git(root, &["rev-parse", "--verify", revision])?)?;
+    Ok(output
+        .strip_suffix("\r\n")
+        .or_else(|| output.strip_suffix('\n'))
+        .ok_or("missing Windows V8 Git coordinate terminator")?
+        .to_owned())
+}
+
+#[cfg(all(windows, feature = "windows-v8-publication-preview"))]
+fn matches_windows_v8_profile(
+    root: &Path,
+    expected_head: &str,
+    expected_tree: &str,
+) -> Result<bool, Box<dyn std::error::Error>> {
+    let head = windows_v8_git_coordinate(root, "HEAD")?;
+    Ok(head == expected_head
+        && windows_v8_git_coordinate(root, &format!("{head}^{{tree}}"))? == expected_tree)
+}
+
+#[cfg(all(windows, feature = "windows-v8-publication-preview"))]
+pub fn matches_physical_flat_test_profile(root: &Path) -> Result<bool, Box<dyn std::error::Error>> {
+    let (root, directory) = open_root(root)?;
+    let _git_directory = directory.child(".git")?;
+    require_local_git_objects(&directory)?;
+    matches_windows_v8_profile(&root, WINDOWS_V8_FIXTURE_HEAD, WINDOWS_V8_FIXTURE_TREE)
+}
+
+#[cfg(all(windows, feature = "windows-v8-capture-witness"))]
 pub fn with_windows_v8_capture<T>(
     root: &Path,
     sdk: &[u8],
@@ -1692,11 +1724,8 @@ impl RetainedWindowsV8 {
             WindowsV8WorkspaceMode::Recorded => Some(retain_workspace()?),
         };
         if metadata.is_some() {
-            let tree = String::from_utf8(git(&root, &["rev-parse", "--verify", "HEAD^{tree}"])?)?;
             require(
-                tree.strip_suffix("\r\n")
-                    .or_else(|| tree.strip_suffix('\n'))
-                    == Some(WINDOWS_V8_FIXTURE_TREE),
+                windows_v8_git_coordinate(&root, "HEAD^{tree}")? == WINDOWS_V8_FIXTURE_TREE,
                 "unexpected Windows physical TypeScript Git tree",
             )?;
         }
@@ -2698,5 +2727,51 @@ fn recorded_windows_v8_workspace_retains_only_the_exact_read_generation()
         state.with_file_name("VERIFICATION-STATE.JSON"),
     )?;
     assert!(WindowsV8Workspace::retain(&workspace, WindowsV8WorkspaceMode::Recorded).is_err());
+    Ok(())
+}
+
+#[cfg(all(test, windows, feature = "windows-v8-publication-preview"))]
+#[test]
+fn windows_v8_profile_refuses_distinct_commits_with_the_same_tree()
+-> Result<(), Box<dyn std::error::Error>> {
+    let fixture = tempfile::tempdir()?;
+    let root = fixture.path();
+    git(root, &["init", "--quiet"])?;
+    git(
+        root,
+        &[
+            "-c",
+            "user.name=Semctx",
+            "-c",
+            "user.email=semctx@example.invalid",
+            "commit",
+            "--quiet",
+            "--allow-empty",
+            "--no-gpg-sign",
+            "-m",
+            "original",
+        ],
+    )?;
+    let head = windows_v8_git_coordinate(root, "HEAD")?;
+    let tree = windows_v8_git_coordinate(root, "HEAD^{tree}")?;
+    assert!(matches_windows_v8_profile(root, &head, &tree)?);
+
+    git(
+        root,
+        &[
+            "-c",
+            "user.name=Semctx",
+            "-c",
+            "user.email=semctx@example.invalid",
+            "commit",
+            "--quiet",
+            "--allow-empty",
+            "--no-gpg-sign",
+            "-m",
+            "same tree",
+        ],
+    )?;
+    assert_eq!(windows_v8_git_coordinate(root, "HEAD^{tree}")?, tree);
+    assert!(!matches_windows_v8_profile(root, &head, &tree)?);
     Ok(())
 }

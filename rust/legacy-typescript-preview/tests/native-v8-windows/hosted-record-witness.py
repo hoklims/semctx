@@ -18,6 +18,7 @@ checkout, frozen, host_assets, worker, observe_evidence, git, bun = [
 ]
 replay_mode = sys.argv[10] if len(sys.argv) > 10 else None
 full_record = replay_mode == "--physical-flat-test-record"
+recorded_read = full_record and os.environ.get("SEMCTX_WINDOWS_PHYSICAL_FLAT_TEST_READ_WITNESS") == "1"
 private_build = replay_mode is None or full_record
 assert len(sys.argv) == {
     None: 10, "--capture-product-reference": 11, "--installed-product-alias": 15,
@@ -155,11 +156,13 @@ if private_build:
     triple = "x86_64-pc-windows-msvc"
     success([cargo, "fetch", "--locked", "--manifest-path", app, "--target", triple],
             checkout, build_env, timeout=120, name="cargo-fetch")
+    app_features = ["typescript-v8-windows-flat-test-record-preview" if full_record else
+                    "typescript-v8-windows-direct-record-preview"]
+    if recorded_read:
+        app_features.append("typescript-v8-windows-flat-test-read-preview")
     success([cargo, "build", "--release", "--offline", "--locked", "-j", "2",
              "--manifest-path", app, "--target", triple, "--target-dir", target,
-             "--no-default-features", "--features",
-             "typescript-v8-windows-flat-test-record-preview" if full_record else
-             "typescript-v8-windows-direct-record-preview", "--bin", "semctx"],
+             "--no-default-features", "--features", ",".join(app_features), "--bin", "semctx"],
             checkout, build_env, timeout=360, name="cargo-build")
     native = package / "semctx.exe"
     shutil.copyfile(target / "x86_64-pc-windows-msvc/release/semctx.exe", native)
@@ -260,6 +263,40 @@ def alias_command(alias, args):
     assert not re.search(r'["%!?&|<>^\r\n]', str(alias))
     cmd = Path(os.environ["SystemRoot"]) / "System32/cmd.exe"
     return subprocess.list2cmdline([str(cmd)]) + f' /d /s /c ""{alias}" {" ".join(args)}"'
+
+
+def recorded_read_result(name, invocation, root, read_env, expected_exit):
+    before = physical_snapshot(root)
+    result = run(invocation, root, read_env)
+    save(name, result)
+    assert physical_snapshot(root) == before, f"{name} changed the recorded workspace"
+    assert result.returncode == expected_exit, (name, result.returncode, result.stdout, result.stderr)
+    return result
+
+
+def refuse_recorded_reads(alias, root, read_env, state, database, state_bytes):
+    anchored = physical_snapshot(root)
+    state.unlink()
+    try:
+        cases = ["missing-state", "malformed-state", "wal"]
+        for case in cases:
+            if case == "malformed-state":
+                state.write_bytes(b"{")
+            if case == "wal":
+                state.write_bytes(state_bytes)
+                wal = database.with_name(f"{database.name}-wal")
+                with wal.open("xb") as stream:
+                    stream.write(b"unexpected WAL")
+            for command in ("status", "index-health"):
+                result = recorded_read_result(f"recorded-read-{case}-{command}",
+                                              alias_command(alias, [command, "--json"]),
+                                              root, read_env, 2)
+                assert not result.stdout and result.stderr, (case, command, result.stdout, result.stderr)
+    finally:
+        database.with_name(f"{database.name}-wal").unlink(missing_ok=True)
+        state.write_bytes(state_bytes)
+    assert physical_snapshot(root) == anchored
+    assert not list(Path(read_env["TEMP"]).iterdir())
 
 
 def candidate():
@@ -526,6 +563,15 @@ assert json.loads(installed_state)["recordedAt"] == installed_at
 assert not installed_record.stderr and not list(npm_temp.iterdir())
 assert npm_before == {path: facts for path, facts in tree(record_root).items()
                       if path not in (".semctx/semctx.db", ".semctx/verification-state.json")}
+if recorded_read:
+    native_reads = {
+        command: recorded_read_result(f"recorded-read-native-{command}",
+                                      alias_command(alias, [command, "--json"]),
+                                      record_root, npm_run_env, 0)
+        for command in ("status", "index-health")
+    }
+    assert not list(npm_temp.iterdir())
+    refuse_recorded_reads(alias, record_root, npm_run_env, state, database, installed_state)
 database.rename(out / "installed.db")
 state.rename(out / "installed-state.json")
 npm_reference = success([*bun_base, *bun_flags], record_root,
@@ -546,6 +592,24 @@ assert rows(database) == installed_rows and state.read_bytes() == installed_stat
     "sqliteRowsSha256": digest(json.dumps(installed_rows, sort_keys=True).encode("utf-8")),
     "aliasVersionSha256": digest(alias_version.stdout),
 }, indent=2) + "\n", encoding="utf-8")
+if recorded_read:
+    for command, native_result in native_reads.items():
+        bun_result = recorded_read_result(f"recorded-read-bun-{command}", [*bun_base, command, "--json"],
+                                          record_root, dict(env, SEMCTX_FIXTURE_CAPTURED_AT=installed_at), 0)
+        assert (native_result.stdout, native_result.stderr) == (bun_result.stdout, bun_result.stderr)
+    (evidence / "recorded-read-receipt.json").write_text(json.dumps({
+        "platform": "Windows x64",
+        "profile": "physical-flat-tests",
+        "fixtureHead": physical_head,
+        "fixtureTree": physical_tree,
+        "packageIntegrity": integrity,
+        "verificationStateSha256": digest(installed_state),
+        "statusStdoutSha256": digest(native_reads["status"].stdout),
+        "indexHealthStdoutSha256": digest(native_reads["index-health"].stdout),
+        "bunStreamParity": True,
+        "readWorkspaceUnchanged": True,
+        "nativeRefusals": ["missing-state", "malformed-state", "wal"],
+    }, indent=2) + "\n", encoding="utf-8")
 if full_record:
     assert len(installed_rows["meta"]) == 10 and len(installed_rows["claims"]) == expected_claims
     database.unlink()

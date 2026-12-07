@@ -1,6 +1,8 @@
 #[path = "v8_worker/windows.rs"]
 mod worker;
 
+#[doc(hidden)]
+pub use crate::capture::matches_physical_flat_test_profile;
 use crate::capture::{
     RetainedWindowsV8, WINDOWS_V8_FIXTURE_HEAD, WindowsV8WorkspaceMode,
     retain_windows_v8_physical_flat_capture,

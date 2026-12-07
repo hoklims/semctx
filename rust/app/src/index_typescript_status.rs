@@ -48,9 +48,21 @@ mod mixed_python;
         feature = "typescript-v8-linux-x64-flat-test-read-preview",
         target_os = "linux",
         target_arch = "x86_64"
+    ),
+    all(
+        windows,
+        target_arch = "x86_64",
+        feature = "typescript-v8-windows-flat-test-read-preview"
     )
 ))]
 pub(crate) mod flat_checkpoint;
+
+#[cfg(all(
+    windows,
+    target_arch = "x86_64",
+    feature = "typescript-v8-windows-flat-test-read-preview"
+))]
+mod windows_flat;
 
 #[cfg(any(
     all(
@@ -118,6 +130,14 @@ pub(crate) fn run(args: &[OsString]) -> Option<(String, Option<String>, i32)> {
     ))]
     if parsed.flag_bool("legacy-typescript-prior-preview") {
         return windows_prior_status(&parsed);
+    }
+    #[cfg(all(
+        windows,
+        target_arch = "x86_64",
+        feature = "typescript-v8-windows-flat-test-read-preview"
+    ))]
+    if let Some(result) = windows_flat::run(&parsed, *command == "index-health") {
+        return Some(result);
     }
     let linux_flat_json_read = cfg!(all(
         feature = "typescript-v8-linux-x64-flat-test-read-preview",

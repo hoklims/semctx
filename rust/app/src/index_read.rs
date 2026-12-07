@@ -2623,9 +2623,16 @@ pub(crate) fn index_health(status: &Value, plane: &Value) -> Result<Value, Failu
     index_health_projection(status, plane, HealthProducer::Standard)
 }
 
-#[cfg(all(
-    feature = "legacy-typescript-index-preview",
-    any(target_os = "macos", target_os = "linux")
+#[cfg(any(
+    all(
+        feature = "legacy-typescript-index-preview",
+        any(target_os = "macos", target_os = "linux")
+    ),
+    all(
+        windows,
+        target_arch = "x86_64",
+        feature = "typescript-v8-windows-flat-test-read-preview"
+    )
 ))]
 pub(crate) fn legacy_typescript_index_health(
     status: &Value,
@@ -2731,9 +2738,16 @@ enum HealthProducer {
     Rust,
     #[cfg(all(unix, feature = "rust-ordinary-record-preview"))]
     RecordedRust,
-    #[cfg(all(
-        feature = "legacy-typescript-index-preview",
-        any(target_os = "macos", target_os = "linux")
+    #[cfg(any(
+        all(
+            feature = "legacy-typescript-index-preview",
+            any(target_os = "macos", target_os = "linux")
+        ),
+        all(
+            windows,
+            target_arch = "x86_64",
+            feature = "typescript-v8-windows-flat-test-read-preview"
+        )
     ))]
     LegacyTypescript,
     #[cfg(all(
@@ -2788,9 +2802,20 @@ fn index_health_projection(
             feature = "legacy-typescript-index-preview",
             any(target_os = "macos", target_os = "linux")
         ))]
-        HealthProducer::LegacyTypescript
-        | HealthProducer::LegacyTypescriptRootAdr
+        HealthProducer::LegacyTypescriptRootAdr
         | HealthProducer::LegacyTypescriptSingleMigration => (true, false, false),
+        #[cfg(any(
+            all(
+                feature = "legacy-typescript-index-preview",
+                any(target_os = "macos", target_os = "linux")
+            ),
+            all(
+                windows,
+                target_arch = "x86_64",
+                feature = "typescript-v8-windows-flat-test-read-preview"
+            )
+        ))]
+        HealthProducer::LegacyTypescript => (true, false, false),
         #[cfg(all(unix, feature = "typescript-python-ordinary-first-record-preview"))]
         HealthProducer::RecordedTypeScriptPython => (true, false, false),
         #[cfg(all(unix, feature = "legacy-typescript-dirty-worktree-preview"))]
