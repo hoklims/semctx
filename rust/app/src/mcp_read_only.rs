@@ -12,18 +12,20 @@ pub(crate) fn dispatch(operation: &OsStr, root: &Path, request: &OsStr) -> Value
 }
 
 pub(crate) fn preview_worker(operation: &OsStr, root: &Path, request: &OsStr) -> i32 {
-    let stdin_request =
-        if operation == "preview_control_reconcile_diff" && request == "--request-stdin" {
-            match semctx_git_observation::await_start_request(semctx_mcp_stdio::MAX_MESSAGE_BYTES) {
-                Ok(bytes) => Some(bytes),
-                Err(_) => return 1,
-            }
-        } else {
-            if semctx_git_observation::await_start_ack().is_err() {
-                return 1;
-            }
-            None
-        };
+    let stdin_request = if (operation == "preview_control_reconcile_diff"
+        || operation == "preview_change_verify")
+        && request == "--request-stdin"
+    {
+        match semctx_git_observation::await_start_request(semctx_mcp_stdio::MAX_MESSAGE_BYTES) {
+            Ok(bytes) => Some(bytes),
+            Err(_) => return 1,
+        }
+    } else {
+        if semctx_git_observation::await_start_ack().is_err() {
+            return 1;
+        }
+        None
+    };
     let report = semctx_git_observation::within_isolated_process_group(|| {
         if !root.is_absolute() {
             return None;
@@ -125,8 +127,10 @@ pub(crate) fn preview_worker(operation: &OsStr, root: &Path, request: &OsStr) ->
             }
             "preview_change_verify" => {
                 let id = request["changeId"].as_str()?;
-                if request["providedBlank"] == true {
-                    crate::semantic_slice::verify::report_with_provided_blank(root, id)
+                if let Some(diff) = request["gitDiff"].as_str() {
+                    crate::semantic_slice::verify::report_with_provided_diff(root, id, diff)
+                } else if request["providedBlank"] == true {
+                    crate::semantic_slice::verify::report_with_provided_diff(root, id, "")
                 } else {
                     crate::semantic_slice::verify::report(root, id)
                 }

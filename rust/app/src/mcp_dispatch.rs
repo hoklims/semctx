@@ -854,15 +854,18 @@ fn call(
     }
     if tool == Tool::ChangeVerify {
         let provided = arguments["gitDiff"].as_str();
-        if provided.is_some_and(|diff| {
+        let nonblank = provided.filter(|diff| {
             !diff
                 .trim_matches(crate::mcp_read_only::ecmascript_trim_character)
                 .is_empty()
-        }) {
+        });
+        if cfg!(not(unix)) && nonblank.is_some() {
             return error_result("UNSUPPORTED", "Operation is unsupported");
         }
-        let request =
-            json!({"changeId": arguments["changeId"], "providedBlank": provided.is_some()});
+        let request = json!({
+            "changeId": arguments["changeId"], "gitDiff": nonblank,
+            "providedBlank": provided.is_some() && nonblank.is_none(),
+        });
         return match bounded_report(
             "preview_change_verify",
             root,
@@ -1252,7 +1255,9 @@ fn bounded_report(
         .arg(root);
     let payload = request.to_string();
     let timeout = Duration::from_millis(budget);
-    let output = if reconcile {
+    let stream_request =
+        reconcile || (operation == "preview_change_verify" && request["gitDiff"].is_string());
+    let output = if stream_request {
         if payload.len() > semctx_mcp_stdio::MAX_MESSAGE_BYTES {
             return Err(io::Error::from(io::ErrorKind::FileTooLarge));
         }

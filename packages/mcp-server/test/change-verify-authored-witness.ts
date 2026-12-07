@@ -102,6 +102,17 @@ try {
       }
     }
   }
+  let hypothetical: string | undefined;
+  if (scenario === "provided-clean" || scenario === "provided-clean-preimage-mismatch") {
+    const original = readFileSync(sql);
+    writeFileSync(sql, "CREATE TABLE account (id integer, label text);\n");
+    hypothetical = run(git, "diff", "--no-ext-diff", "--no-color", "HEAD", "--").toString();
+    writeFileSync(sql, original);
+    assert.equal(run(git, "status", "--porcelain", "--untracked-files=all").length, 0);
+    if (scenario === "provided-clean-preimage-mismatch") {
+      hypothetical = hypothetical.replace("-CREATE TABLE account", "-CREATE TABLE another_account");
+    }
+  }
   const before = snapshot(repositoryRoot);
   const index = readFileSync(join(repositoryRoot, ".git/index"));
   const mode = era === "modern" ? { pin: "2026-07-28" as const } : "legacy" as const;
@@ -117,11 +128,12 @@ try {
     } else {
       const blank = scenario === "provided-blank" || scenario === "provided-whitespace"
         || scenario === "provided-blank-partial";
-      const provided = scenario === "provided" ? {
-        gitDiff: "diff --git a/migrations/fixture.sql b/migrations/fixture.sql\n--- a/migrations/fixture.sql\n+++ b/migrations/fixture.sql\n@@ -1 +1 @@\n-CREATE TABLE account (id integer);\n+CREATE TABLE account (id integer, label text);\n",
-      } : blank ? { gitDiff: scenario === "provided-whitespace" ? "\u00a0\n\ufeff\u2002" : "" } : {};
+      const provided = hypothetical ? { gitDiff: hypothetical }
+        : scenario === "provided" ? {
+          gitDiff: "diff --git a/migrations/fixture.sql b/migrations/fixture.sql\n--- a/migrations/fixture.sql\n+++ b/migrations/fixture.sql\n@@ -1 +1 @@\n-CREATE TABLE account (id integer);\n+CREATE TABLE account (id integer, label text);\n",
+        } : blank ? { gitDiff: scenario === "provided-whitespace" ? "\u00a0\n\ufeff\u2002" : "" } : {};
       const response = await client.callTool({ name: tool, arguments: { repositoryRoot, changeId: "fixture", ...provided } });
-      if (blank) {
+      if (blank || hypothetical) {
         assert.equal(response.isError, undefined);
         const report = response.structuredContent as {
           verdict: string; findings: { kind: string }[];
@@ -130,9 +142,9 @@ try {
         assert.equal(report.verdict, "BLOCKED");
         assert.equal(report.underlying.verdict, "BLOCK");
         assert.equal(report.underlying.head, "(provided)");
-        assert.deepEqual(report.underlying.changedFiles, []);
-        assert.equal(report.underlying.unknowns[0], "No changes detected in the diff.");
-        assert.match(report.underlying.unknowns[1] ?? "", /SOURCE_IDENTITY_ABSENT/u);
+        assert.deepEqual(report.underlying.changedFiles, hypothetical ? ["migrations/fixture.sql"] : []);
+        if (blank) assert.equal(report.underlying.unknowns[0], "No changes detected in the diff.");
+        assert.match(report.underlying.unknowns[blank ? 1 : 0] ?? "", /SOURCE_IDENTITY_ABSENT/u);
         assert.deepEqual(report.findings.map(({ kind }) => kind), scenario === "provided-blank-partial"
           ? ["underlying_block", "required_evidence_pending"] : ["underlying_block"]);
       }

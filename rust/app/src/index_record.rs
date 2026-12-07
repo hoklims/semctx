@@ -1005,6 +1005,24 @@ pub(crate) fn validate_change_scope(
     Ok(changed)
 }
 
+pub(crate) fn verify_provided_sql(
+    diff: &[u8],
+    capture: &Value,
+    rows: &Value,
+) -> Result<LegacyVerification, Box<dyn Error>> {
+    let changed = legacy_changed_files(diff)?;
+    let [path] = changed.as_slice() else {
+        return Err("expected one supplied SQL path".into());
+    };
+    let files = capture["files"]
+        .as_array()
+        .ok_or("missing selected SQL source files")?;
+    if !path.ends_with(".sql") || !files.iter().any(|file| file["relPath"] == *path) {
+        return Err("supplied path is outside the selected SQL scope".into());
+    }
+    Ok(compute_legacy_diff(diff, rows, &capture["config"], &[])?)
+}
+
 pub(crate) fn verify_worktree(
     root: &Path,
     observation: &(Value, Vec<u8>),

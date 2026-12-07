@@ -31,23 +31,28 @@ enum BaselineScope {
 }
 
 pub(crate) fn report(root: &Path, raw_id: &str) -> Option<Value> {
-    report_in_scope(root, raw_id, BaselineScope::Missing)
+    report_in_scope(root, raw_id, BaselineScope::Missing, None)
 }
 
-pub(crate) fn report_with_provided_blank(root: &Path, raw_id: &str) -> Option<Value> {
-    let report = report(root, raw_id)?;
+pub(crate) fn report_with_provided_diff(root: &Path, raw_id: &str, diff: &str) -> Option<Value> {
+    let patch = if diff
+        .trim_matches(crate::mcp_read_only::ecmascript_trim_character)
+        .is_empty()
+    {
+        b"".as_slice()
+    } else {
+        diff.as_bytes()
+    };
+    let report = report_in_scope(root, raw_id, BaselineScope::Missing, Some(patch))?;
     if report["readinessError"].is_string() {
         return Some(report);
     }
-    block_provided_blank(report)
+    block_provided(report)
 }
 
-fn block_provided_blank(mut report: Value) -> Option<Value> {
+fn block_provided(mut report: Value) -> Option<Value> {
     let underlying = &mut report["underlying"];
-    if underlying["verdict"] != "PASS"
-        || !underlying["changedFiles"].as_array()?.is_empty()
-        || !underlying["findings"].as_array()?.is_empty()
-    {
+    if underlying["verdict"] != "PASS" || !underlying["findings"].as_array()?.is_empty() {
         return None;
     }
     underlying["head"] = json!("(provided)");
@@ -81,15 +86,20 @@ fn block_provided_blank(mut report: Value) -> Option<Value> {
     )
 ))]
 pub(super) fn report_with_clean_recording(root: &Path, raw_id: &str) -> Option<Value> {
-    report_in_scope(root, raw_id, BaselineScope::SameIndexRecording)
+    report_in_scope(root, raw_id, BaselineScope::SameIndexRecording, None)
 }
 
 #[cfg(all(unix, feature = "native-only"))]
 pub(super) fn report_verified_without_pointer(root: &Path, raw_id: &str) -> Option<Value> {
-    report_in_scope(root, raw_id, BaselineScope::VerifiedWithoutPointer)
+    report_in_scope(root, raw_id, BaselineScope::VerifiedWithoutPointer, None)
 }
 
-fn report_in_scope(root: &Path, raw_id: &str, baseline_scope: BaselineScope) -> Option<Value> {
+fn report_in_scope(
+    root: &Path,
+    raw_id: &str,
+    baseline_scope: BaselineScope,
+    provided: Option<&[u8]>,
+) -> Option<Value> {
     let id = bounded_change_id(raw_id)?;
     let observed = match ObservedModel::read(root) {
         Ok(model) => model,
@@ -145,10 +155,14 @@ fn report_in_scope(root: &Path, raw_id: &str, baseline_scope: BaselineScope) -> 
     };
     let binding =
         AuthoredSqlBinding::observe(root, &observed.inputs, &versioned, false, baseline_scope)?;
-    let underlying =
-        index_record::verify_worktree(root, &binding.git, &binding.capture, &binding.rows)
-            .ok()?
-            .report;
+    let underlying = match provided {
+        Some(patch) if !patch.is_empty() => {
+            index_record::verify_provided_sql(patch, &binding.capture, &binding.rows)
+        }
+        _ => index_record::verify_worktree(root, &binding.git, &binding.capture, &binding.rows),
+    }
+    .ok()?
+    .report;
     if underlying["verdict"] != "PASS" {
         return None;
     }
