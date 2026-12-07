@@ -286,6 +286,8 @@ function verifyUnixProduct(): void {
     compareProductMcp([
       { witness: "control-resume-v2-witness.ts", prefix: "SEMCTX_CONTROL_RESUME_V2",
         scenarios: ["capture"], args: [] },
+      { witness: "control-graph-witness.ts", prefix: "SEMCTX_CONTROL_GRAPH",
+        scenarios: ["sql-v2-stale-recorded"], args: [] },
     ]);
     witness("scripts/check-installed-authorization-wire.ts", [mcp]);
     for (const scenario of [[], ["--deletion"], ["--step"]]) {

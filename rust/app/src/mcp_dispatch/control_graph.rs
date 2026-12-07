@@ -9,6 +9,8 @@ use super::control_explain::{query_seal, stable_sql_facts};
 pub(crate) fn report(root: &Path) -> Option<Value> {
     let status = crate::mcp_read_only::unavailable_control_status(root)
         .or_else(|| crate::index_read::mcp_status(root));
+    #[cfg(all(unix, feature = "sql-v2-ordinary-record-preview"))]
+    let status = status.or_else(|| crate::verify_clean::sql_v2::stale_status(root));
     let (freshness, payload) = match status {
         Some(status) => {
             let freshness = json!({

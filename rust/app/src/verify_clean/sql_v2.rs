@@ -47,6 +47,13 @@ pub(super) fn observe_tracked_edit(root: &Path, version: &str) -> Result<Value, 
     observe_tracked_edit_with_readback_hooks(root, version, || Ok(()), || Ok(()))
 }
 
+#[cfg(feature = "sql-v2-ordinary-record-preview")]
+pub(crate) fn stale_status(root: &Path) -> Option<Value> {
+    let version = crate::index_read::tool_version()?;
+    observe_tracked_edit(root, &version).ok()?;
+    Some(crate::index_read::stale_baseline_status())
+}
+
 fn observe_tracked_edit_with_readback_hooks(
     root: &Path,
     version: &str,
