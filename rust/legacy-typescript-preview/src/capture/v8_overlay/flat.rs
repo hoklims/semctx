@@ -244,6 +244,32 @@ impl RetainedFlatDependencies {
             .root
             .to_str()
             .ok_or("invalid flat test workspace root")?;
+        let local = |path| {
+            fixture_reads
+                .get(&format!("{root}/{path}"))
+                .and_then(Value::as_str)
+                .map(str::as_bytes)
+        };
+        let inherited_package = super::flat_test_configuration_inherits_package(
+            local("tsconfig.json"),
+            local("test/tsconfig.json"),
+        )?;
+        if inherited_package {
+            let reads = proof["reads"]
+                .as_array()
+                .ok_or("missing retained package config reads")?;
+            require(
+                [
+                    "node_modules/@sindresorhus/tsconfig/package.json",
+                    "node_modules/@sindresorhus/tsconfig/tsconfig.json",
+                ]
+                .into_iter()
+                .all(|path| {
+                    self.contents.contains_key(path) && reads.iter().any(|read| read == path)
+                }),
+                "inherited TypeScript package config reads not proved",
+            )?;
+        }
         let configurations = ["tsconfig.json", "test/tsconfig.json"]
             .into_iter()
             .filter_map(|path| {
@@ -476,7 +502,7 @@ mod tests {
         )
         .unwrap();
         let held = RetainedFlatDependencies::capture(&root).unwrap();
-        let source_config = r#"{"include":["."]}"#;
+        let source_config = r#"{"include":["."],"compilerOptions":{"noEmit":true}}"#;
         let request = serde_json::to_vec(&json!({"capture":{"fixtureReads":{
             (root.join("test/tsconfig.json").to_str().unwrap()): source_config,
         }}}))
@@ -516,6 +542,67 @@ mod tests {
             validate(&dropped).unwrap_err().to_string(),
             "unbound flat test coverage proof"
         );
+    }
+
+    #[cfg(all(
+        feature = "macos-closed-v8-worker",
+        target_os = "macos",
+        target_arch = "aarch64"
+    ))]
+    #[test]
+    fn inherited_test_configuration_requires_both_physical_package_reads() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let dir = "node_modules/@sindresorhus/tsconfig";
+        fs::create_dir_all(root.join(dir)).unwrap();
+        let manifest = "node_modules/@sindresorhus/tsconfig/package.json";
+        let config = "node_modules/@sindresorhus/tsconfig/tsconfig.json";
+        fs::write(
+            root.join(manifest),
+            br#"{"name":"@sindresorhus/tsconfig","version":"9.0.0","exports":"./tsconfig.json"}"#,
+        )
+        .unwrap();
+        fs::write(root.join(config), br#"{"compilerOptions":{}}"#).unwrap();
+        let held = RetainedFlatDependencies::capture(&root).unwrap();
+        let root_config = r#"{"extends":"@sindresorhus/tsconfig","include":["source"],"compilerOptions":{"rootDir":"source"}}"#;
+        let test_config = r#"{"extends":"@sindresorhus/tsconfig","include":["."],"compilerOptions":{"noEmit":true,"types":["node"],"rootDir":".."}}"#;
+        let request = serde_json::to_vec(&json!({"capture":{"fixtureReads":{
+            (root.join("tsconfig.json").to_str().unwrap()): root_config,
+            (root.join("test/tsconfig.json").to_str().unwrap()): test_config,
+        }}}))
+        .unwrap();
+        let stdout = b"publication output";
+        let pin =
+            include_str!("../../../tests/native-v8-musl-arm64/driver/flat-test-coverage.sha256")
+                .trim();
+        let trace = json!({"flatTestCoverageProof": {
+            "requestSha256": hash(&request), "stdoutSha256": hash(stdout),
+            "ledgerSha256": held.ledger_digest(), "proofModuleSha256": pin,
+            "verdict": "direct-types-with-zero-test-coverage",
+            "configurations": {
+                "tsconfig.json": hash(root_config.as_bytes()),
+                "test/tsconfig.json": hash(test_config.as_bytes()),
+            },
+            "calls": [["readFile", manifest, true], ["readFile", config, true]],
+            "reads": [manifest, config],
+        }});
+        let validate = |trace: &Value| {
+            held.validate_test_coverage_trace(&request, stdout, &serde_json::to_vec(trace).unwrap())
+        };
+        validate(&trace).unwrap();
+        for path in [manifest, config] {
+            let mut dropped = trace.clone();
+            dropped["flatTestCoverageProof"]["calls"] = json!([["readFile", path, true]]);
+            dropped["flatTestCoverageProof"]["reads"] = json!([path]);
+            assert_eq!(
+                validate(&dropped).unwrap_err().to_string(),
+                "inherited TypeScript package config reads not proved"
+            );
+        }
+        let backup = root.join("original-config");
+        fs::rename(root.join(config), &backup).unwrap();
+        fs::copy(backup, root.join(config)).unwrap();
+        assert!(held.revalidate().is_err());
     }
 
     #[test]

@@ -203,7 +203,25 @@ fn check_closed_workspace_inputs(
         observed == template,
         "unexpected closed workspace legacy configuration",
     )?;
-    if let Some(tsconfig) = files.get("tsconfig.json").and_then(CapturedFile::as_text) {
+    #[cfg(all(
+        feature = "macos-closed-v8-worker",
+        target_os = "macos",
+        target_arch = "aarch64"
+    ))]
+    let inherited_package = plain_test_config
+        && flat_test_configuration_inherits_package(
+            files.get("tsconfig.json").map(CapturedFile::as_bytes),
+            files.get("test/tsconfig.json").map(CapturedFile::as_bytes),
+        )?;
+    #[cfg(not(all(
+        feature = "macos-closed-v8-worker",
+        target_os = "macos",
+        target_arch = "aarch64"
+    )))]
+    let inherited_package = false;
+    if !inherited_package
+        && let Some(tsconfig) = files.get("tsconfig.json").and_then(CapturedFile::as_text)
+    {
         let config: Value = serde_json::from_str(tsconfig)?;
         require(
             config.get("extends").is_none()
@@ -214,7 +232,7 @@ fn check_closed_workspace_inputs(
             "closed workspace external resolution configuration refused",
         )?;
     }
-    check_repository_inputs_with_test_config(files, true, plain_test_config)
+    check_repository_inputs_with_test_config(files, true, plain_test_config, inherited_package)
 }
 
 fn inventory(
@@ -659,7 +677,7 @@ fn check_repository_inputs(
     files: &BTreeMap<String, CapturedFile>,
     allow_closed_npm: bool,
 ) -> Result<bool, Box<dyn std::error::Error>> {
-    check_repository_inputs_with_test_config(files, allow_closed_npm, false)
+    check_repository_inputs_with_test_config(files, allow_closed_npm, false, false)
 }
 
 #[cfg(all(
@@ -699,19 +717,92 @@ fn check_plain_test_configuration(bytes: &[u8]) -> Result<(), Box<dyn std::error
     Ok(())
 }
 
+#[cfg(all(
+    feature = "macos-closed-v8-worker",
+    target_os = "macos",
+    target_arch = "aarch64"
+))]
+fn flat_test_configuration_inherits_package(
+    root: Option<&[u8]>,
+    nested: Option<&[u8]>,
+) -> Result<bool, Box<dyn std::error::Error>> {
+    #[derive(serde::Deserialize)]
+    #[serde(untagged, deny_unknown_fields)]
+    enum RootOptions {
+        Source {
+            #[serde(rename = "rootDir")]
+            root_dir: String,
+        },
+    }
+
+    #[derive(serde::Deserialize)]
+    #[serde(untagged, deny_unknown_fields)]
+    enum TestOptions {
+        Tests {
+            #[serde(rename = "rootDir")]
+            root_dir: String,
+            #[serde(rename = "noEmit")]
+            no_emit: bool,
+            types: [String; 1],
+        },
+    }
+
+    #[derive(serde::Deserialize)]
+    #[serde(untagged, deny_unknown_fields)]
+    enum Config<Options> {
+        Inherited {
+            extends: String,
+            include: [String; 1],
+            #[serde(rename = "compilerOptions")]
+            options: Options,
+        },
+    }
+
+    let Some(nested) = nested else {
+        return Ok(false);
+    };
+    if check_plain_test_configuration(nested).is_ok() {
+        return Ok(false);
+    }
+    let unsupported = "unsupported paired TypeScript package configuration";
+    let Config::Inherited {
+        extends,
+        include,
+        options:
+            TestOptions::Tests {
+                root_dir,
+                no_emit,
+                types,
+            },
+    } = serde_json::from_slice(nested).map_err(|_| unsupported)?;
+    require(
+        extends == "@sindresorhus/tsconfig"
+            && include[0] == "."
+            && root_dir == ".."
+            && no_emit
+            && types[0] == "node",
+        unsupported,
+    )?;
+    let Config::Inherited {
+        extends,
+        include,
+        options: RootOptions::Source { root_dir },
+    } = serde_json::from_slice(root.ok_or(unsupported)?).map_err(|_| unsupported)?;
+    require(
+        extends == "@sindresorhus/tsconfig"
+            && matches!(root_dir.as_str(), "src" | "source")
+            && root_dir == include[0],
+        unsupported,
+    )?;
+    Ok(true)
+}
+
 fn check_repository_inputs_with_test_config(
     files: &BTreeMap<String, CapturedFile>,
     allow_closed_npm: bool,
     plain_test_config: bool,
+    inherited_package: bool,
 ) -> Result<bool, Box<dyn std::error::Error>> {
-    #[cfg(all(
-        feature = "macos-closed-v8-worker",
-        target_os = "macos",
-        target_arch = "aarch64"
-    ))]
-    if plain_test_config && let Some(nested) = files.get("test/tsconfig.json") {
-        check_plain_test_configuration(nested.as_bytes())?;
-    }
     if let Some(attributes) = files.get(".gitattributes") {
         require(
             attributes.as_bytes() == b"* text=auto eol=lf\n",
@@ -778,7 +869,9 @@ fn check_repository_inputs_with_test_config(
             "package manifest unsupported by bounded TS resolver",
         )?;
     }
-    if let Some(config) = files.get("tsconfig.json").and_then(CapturedFile::as_text) {
+    if !inherited_package
+        && let Some(config) = files.get("tsconfig.json").and_then(CapturedFile::as_text)
+    {
         let value: Value = serde_json::from_str(config)?;
         let object = value
             .as_object()
@@ -1783,6 +1876,37 @@ fn observe_inputs_guarded(
 
 #[cfg(all(test, unix))]
 mod tests {
+    #[cfg(all(
+        feature = "macos-closed-v8-worker",
+        target_os = "macos",
+        target_arch = "aarch64"
+    ))]
+    #[test]
+    fn inherited_test_configuration_requires_exact_paired_locators() {
+        let config = include_str!("../../../packages/core/src/config-defaults-v1.json");
+        let root = r#"{"extends":"@sindresorhus/tsconfig","include":["source"],"compilerOptions":{"rootDir":"source"}}"#;
+        let test = r#"{"extends":"@sindresorhus/tsconfig","include":["."],"compilerOptions":{"noEmit":true,"types":["node"],"rootDir":".."}}"#;
+        let mut files = BTreeMap::from([
+            ("tsconfig.json".into(), CapturedFile::Text(root.into())),
+            ("test/tsconfig.json".into(), CapturedFile::Text(test.into())),
+        ]);
+        assert!(check_closed_workspace_inputs(&files, config, true).is_ok());
+        assert!(check_closed_workspace_inputs(&files, config, false).is_err());
+        files.remove("tsconfig.json");
+        assert!(check_closed_workspace_inputs(&files, config, true).is_err());
+        files.insert(
+            "tsconfig.json".into(),
+            CapturedFile::Text(root.replace("\"rootDir\":", "\"paths\":{},\"rootDir\":")),
+        );
+        assert!(check_closed_workspace_inputs(&files, config, true).is_err());
+        files.insert("tsconfig.json".into(), CapturedFile::Text(root.into()));
+        files.insert(
+            "test/tsconfig.json".into(),
+            CapturedFile::Text(test.replace("@sindresorhus/tsconfig", "../tsconfig.json")),
+        );
+        assert!(check_closed_workspace_inputs(&files, config, true).is_err());
+    }
+
     #[cfg(all(
         feature = "macos-closed-v8-worker",
         target_os = "macos",
