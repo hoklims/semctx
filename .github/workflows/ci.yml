@@ -1243,10 +1243,17 @@ jobs:
             export PATH="$(dirname "$bun_path"):$PATH"
             v8_parent=$(mktemp -d "$RUNNER_TEMP/semctx-gnu-arm-v8.XXXXXX")
             v8_attempt="$v8_parent/attempt"
-            SEMCTX_MUSL_TS_OVERLAY=1 SEMCTX_MUSL_TS_DIRECT_SHADOW=1 SEMCTX_MUSL_TS_RECORD_SHADOW=1 \
-              SEMCTX_MUSL_TS_PREBUILD_ONLY=1 SEMCTX_MUSL_TS_RECORD_CLI=0 SEMCTX_MUSL_TS_RECORD_NPM=0 \
-              SEMCTX_MUSL_TS_CLOSED_CLAIMLESS_RECORD=0 \
-              bash rust/legacy-typescript-preview/tests/native-v8-musl-arm64/observe.sh "$v8_attempt"
+            v8_source="$v8_parent/source"
+            git -c core.hooksPath=/dev/null worktree add --quiet --detach "$v8_source" "$EXPECTED_HEAD"
+            (
+              cd "$v8_source"
+              test "$(git rev-parse --verify HEAD)" = "$EXPECTED_HEAD"
+              SEMCTX_MUSL_TS_OVERLAY=1 SEMCTX_MUSL_TS_DIRECT_SHADOW=1 SEMCTX_MUSL_TS_RECORD_SHADOW=1 \
+                SEMCTX_MUSL_TS_PREBUILD_ONLY=1 SEMCTX_MUSL_TS_RECORD_CLI=0 SEMCTX_MUSL_TS_RECORD_NPM=0 \
+                SEMCTX_MUSL_TS_CLOSED_CLAIMLESS_RECORD=0 \
+                bash rust/legacy-typescript-preview/tests/native-v8-musl-arm64/observe.sh "$v8_attempt"
+            )
+            git worktree remove --force "$v8_source"
             test "$(cat "$v8_attempt/evidence/source-head.txt")" = "$EXPECTED_HEAD"
             test -s "$v8_attempt/evidence/prebuild.json"
             v8_fixture=$(realpath -- "$v8_attempt/work/zod-validation-error")
