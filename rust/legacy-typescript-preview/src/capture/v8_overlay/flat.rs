@@ -85,6 +85,11 @@ impl RetainedFlatDependencies {
             target_arch = "x86_64"
         ),
         all(
+            feature = "linux-arm64-flat-v8-test-witness",
+            target_os = "linux",
+            target_arch = "aarch64"
+        ),
+        all(
             feature = "macos-closed-v8-worker",
             target_os = "macos",
             target_arch = "aarch64"
@@ -172,6 +177,18 @@ impl RetainedFlatDependencies {
         Ok([request, output.stdout, output.stderr])
     }
 
+    #[cfg(any(
+        all(
+            feature = "linux-x64-flat-v8-witness",
+            target_os = "linux",
+            target_arch = "x86_64"
+        ),
+        all(
+            feature = "macos-closed-v8-worker",
+            target_os = "macos",
+            target_arch = "aarch64"
+        )
+    ))]
     fn request(&self, mut source: Value) -> Result<Vec<u8>, Failure> {
         require(
             source["root"].as_str() == self.root.to_str(),
@@ -222,6 +239,11 @@ impl RetainedFlatDependencies {
             feature = "linux-x64-flat-v8-test-record-preview",
             target_os = "linux",
             target_arch = "x86_64"
+        ),
+        all(
+            feature = "linux-arm64-flat-v8-test-witness",
+            target_os = "linux",
+            target_arch = "aarch64"
         ),
         all(
             feature = "macos-closed-v8-worker",
@@ -499,6 +521,11 @@ mod tests {
             target_arch = "x86_64"
         ),
         all(
+            feature = "linux-arm64-flat-v8-test-witness",
+            target_os = "linux",
+            target_arch = "aarch64"
+        ),
+        all(
             feature = "macos-closed-v8-worker",
             target_os = "macos",
             target_arch = "aarch64"
@@ -563,6 +590,11 @@ mod tests {
             feature = "linux-x64-flat-v8-test-record-preview",
             target_os = "linux",
             target_arch = "x86_64"
+        ),
+        all(
+            feature = "linux-arm64-flat-v8-test-witness",
+            target_os = "linux",
+            target_arch = "aarch64"
         ),
         all(
             feature = "macos-closed-v8-worker",

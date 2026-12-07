@@ -24,6 +24,11 @@ use std::path::{Path, PathBuf};
         target_arch = "x86_64"
     ),
     all(
+        feature = "linux-arm64-flat-v8-test-witness",
+        target_os = "linux",
+        target_arch = "aarch64"
+    ),
+    all(
         feature = "macos-closed-v8-worker",
         target_os = "macos",
         target_arch = "aarch64"
@@ -112,6 +117,11 @@ pub(crate) enum OverlayAdmission {
             target_arch = "x86_64"
         ),
         all(
+            feature = "linux-arm64-flat-v8-test-witness",
+            target_os = "linux",
+            target_arch = "aarch64"
+        ),
+        all(
             feature = "macos-closed-v8-worker",
             target_os = "macos",
             target_arch = "aarch64"
@@ -153,6 +163,11 @@ impl OverlayAdmission {
                     target_arch = "x86_64"
                 ),
                 all(
+                    feature = "linux-arm64-flat-v8-test-witness",
+                    target_os = "linux",
+                    target_arch = "aarch64"
+                ),
+                all(
                     feature = "macos-closed-v8-worker",
                     target_os = "macos",
                     target_arch = "aarch64"
@@ -169,6 +184,11 @@ impl OverlayAdmission {
             feature = "linux-x64-flat-v8-test-record-preview",
             target_os = "linux",
             target_arch = "x86_64"
+        ),
+        all(
+            feature = "linux-arm64-flat-v8-test-witness",
+            target_os = "linux",
+            target_arch = "aarch64"
         ),
         all(
             feature = "macos-closed-v8-worker",
@@ -259,6 +279,11 @@ impl OverlayAdmission {
                     target_arch = "x86_64"
                 ),
                 all(
+                    feature = "linux-arm64-flat-v8-test-witness",
+                    target_os = "linux",
+                    target_arch = "aarch64"
+                ),
+                all(
                     feature = "macos-closed-v8-worker",
                     target_os = "macos",
                     target_arch = "aarch64"
@@ -322,6 +347,11 @@ enum HeldDependencies {
             feature = "linux-x64-flat-v8-record-preview",
             target_os = "linux",
             target_arch = "x86_64"
+        ),
+        all(
+            feature = "linux-arm64-flat-v8-test-witness",
+            target_os = "linux",
+            target_arch = "aarch64"
         ),
         all(
             feature = "macos-closed-v8-worker",
@@ -423,12 +453,19 @@ impl CapturedOverlay {
         Ok([stdout, stderr])
     }
 
-    #[cfg(all(
-        feature = "linux-x64-flat-v8-record-preview",
-        target_os = "linux",
-        target_arch = "x86_64"
+    #[cfg(any(
+        all(
+            feature = "linux-x64-flat-v8-record-preview",
+            target_os = "linux",
+            target_arch = "x86_64"
+        ),
+        all(
+            feature = "linux-arm64-flat-v8-test-witness",
+            target_os = "linux",
+            target_arch = "aarch64"
+        )
     ))]
-    pub(crate) fn prove_flat_linux_x64(
+    pub(crate) fn prove_flat_linux(
         &self,
         worker: crate::v8_worker::VerifiedMember<'_>,
         frozen: &Path,
@@ -438,12 +475,16 @@ impl CapturedOverlay {
         use std::os::unix::process::ExitStatusExt;
         let flat = match &self.dependencies {
             HeldDependencies::Flat(flat) => flat,
-            #[cfg(test)]
+            #[cfg(any(test, target_arch = "aarch64"))]
             HeldDependencies::Historical(_) => return Err("missing retained flat workspace".into()),
         };
         require(
             worker.length <= 64 * 1024 * 1024,
-            "flat worker exceeds x64 size bound",
+            if cfg!(target_arch = "x86_64") {
+                "flat worker exceeds x64 size bound"
+            } else {
+                "flat worker exceeds ARM64 size bound"
+            },
         )?;
         self.revalidate()?;
         #[cfg(all(
@@ -456,12 +497,13 @@ impl CapturedOverlay {
         } else {
             ObservationMode::FlatDependencyProof
         };
-        #[cfg(not(all(
-            feature = "linux-x64-flat-v8-test-record-preview",
-            target_os = "linux",
-            target_arch = "x86_64"
-        )))]
+        #[cfg(all(
+            target_arch = "x86_64",
+            not(feature = "linux-x64-flat-v8-test-record-preview")
+        ))]
         let mode = ObservationMode::FlatDependencyProof;
+        #[cfg(target_arch = "aarch64")]
+        let mode = ObservationMode::FlatTestCoverageProof;
         let output = observe_publication(
             worker,
             &self.root,
@@ -475,10 +517,9 @@ impl CapturedOverlay {
             format!("worker status {}", output.status.into_raw()),
         )?;
         flat.validate_trace(&self.request, &output.stdout, &output.stderr)?;
-        #[cfg(all(
-            feature = "linux-x64-flat-v8-test-record-preview",
-            target_os = "linux",
-            target_arch = "x86_64"
+        #[cfg(any(
+            target_arch = "aarch64",
+            feature = "linux-x64-flat-v8-test-record-preview"
         ))]
         if self.profile.allows_plain_test_config() {
             flat.validate_test_coverage_trace(&self.request, &output.stdout, &output.stderr)?;
@@ -517,6 +558,11 @@ impl CapturedOverlay {
                     feature = "linux-x64-flat-v8-record-preview",
                     target_os = "linux",
                     target_arch = "x86_64"
+                ),
+                all(
+                    feature = "linux-arm64-flat-v8-test-witness",
+                    target_os = "linux",
+                    target_arch = "aarch64"
                 ),
                 all(
                     feature = "macos-closed-v8-worker",
@@ -721,6 +767,11 @@ pub(crate) fn capture_flat_workspace(
         target_arch = "x86_64"
     ),
     all(
+        feature = "linux-arm64-flat-v8-test-witness",
+        target_os = "linux",
+        target_arch = "aarch64"
+    ),
+    all(
         feature = "macos-closed-v8-worker",
         target_os = "macos",
         target_arch = "aarch64"
@@ -739,6 +790,11 @@ pub(crate) fn capture_flat_test_workspace(
         feature = "linux-x64-flat-v8-record-preview",
         target_os = "linux",
         target_arch = "x86_64"
+    ),
+    all(
+        feature = "linux-arm64-flat-v8-test-witness",
+        target_os = "linux",
+        target_arch = "aarch64"
     ),
     all(
         feature = "macos-closed-v8-worker",

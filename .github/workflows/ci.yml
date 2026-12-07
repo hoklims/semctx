@@ -1333,6 +1333,7 @@ jobs:
               SEMCTX_MUSL_TS_OVERLAY=1 SEMCTX_MUSL_TS_DIRECT_SHADOW=1 SEMCTX_MUSL_TS_RECORD_SHADOW=1 \
                 SEMCTX_MUSL_TS_PREBUILD_ONLY=1 SEMCTX_MUSL_TS_RECORD_CLI=0 SEMCTX_MUSL_TS_RECORD_NPM=0 \
                 SEMCTX_MUSL_TS_CLOSED_CLAIMLESS_RECORD=0 SEMCTX_MUSL_TS_ARM64_FLAT_TEST_PROTOCOL="$PRODUCT_ARM64_TEST_PROTOCOL" \
+                SEMCTX_MUSL_TS_ARM64_RUST_FLAT_TEST="$PRODUCT_ARM64_TEST_PROTOCOL" \
                 bash rust/legacy-typescript-preview/tests/native-v8-musl-arm64/observe.sh "$v8_attempt"
             )
             git worktree remove --force "$v8_source"
@@ -1359,10 +1360,12 @@ jobs:
 
           observed, prebuild = map(receipt, sys.argv[1:])
           worker = prebuild['runtime']['libexec/v8-overlay']['sha256']
-          assert observed['heldCapture']['workerMemberSha256'] == worker
+          retained = observed['arm64RetainedFlatTestProof']
+          assert observed['heldCapture']['workerMemberSha256'] == retained['workerSha256'] == worker
+          assert retained['sameRootBunDTO'] is True and retained['sameBytesReplacementRefused'] is True
           print(json.dumps({
               'sourceHead': prebuild['sourceHead'], 'sourceTree': prebuild['sourceTree'],
-              'workerSha256': worker, 'protocol': observed['arm64FlatTestWorkerProtocol'],
+              'workerSha256': worker, 'protocol': observed['arm64FlatTestWorkerProtocol'], 'retainedRustProof': retained,
           }))
           PROTOCOL
             fi

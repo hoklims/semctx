@@ -34,6 +34,11 @@ impl Directory {
     #[cfg(any(
         feature = "typescript-python-observation-witness",
         all(
+            feature = "linux-arm64-flat-v8-test-witness",
+            target_os = "linux",
+            target_arch = "aarch64"
+        ),
+        all(
             feature = "linux-x64-flat-v8-witness",
             target_os = "linux",
             target_arch = "x86_64"

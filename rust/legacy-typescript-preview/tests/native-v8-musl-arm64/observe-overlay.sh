@@ -54,6 +54,10 @@ if [[ "$x64_flat_test_read" == 1 ]]; then
   [[ "$x64_flat_test_record" == 1 ]]
 fi
 arm64_test_protocol="${SEMCTX_MUSL_TS_ARM64_FLAT_TEST_PROTOCOL:-0}"
+arm64_rust_test="${SEMCTX_MUSL_TS_ARM64_RUST_FLAT_TEST:-0}"
+if [[ "$arm64_rust_test" == 1 ]]; then
+  test "$arm64_test_protocol" = 1
+fi
 if [[ "$arm64_test_protocol" == 1 ]]; then
   [[ "$platform" == linux/arm64 && "${SEMCTX_MUSL_TS_RECORD_SHADOW:-0}" == 1 ]]
 fi
@@ -383,8 +387,17 @@ fi
 SEMCTX_LEGACY_TS_BUILD_INPUT="$frozen" \
   cargo build --locked --manifest-path "$checkout/rust/app/Cargo.toml" --target-dir "$work/shadow-target" \
   --features "$shadow_features" --example typescript_overlay_shadow
+arm64_rust_test_binary=
+if [[ "$arm64_rust_test" == 1 ]]; then
+  test "$(uname -m)" = aarch64
+  SEMCTX_LEGACY_TS_BUILD_INPUT="$frozen" \
+    cargo +1.95.0 build --offline --locked --manifest-path "$producer/Cargo.toml" --target-dir "$work/shadow-target" \
+      --features linux-arm64-flat-v8-test-witness --example linux-arm64-retained-flat-test -j 2
+  arm64_rust_test_binary="$work/shadow-target/debug/examples/linux-arm64-retained-flat-test"
+fi
 SEMCTX_MUSL_TS_PUBLICATION_DTO=1 SEMCTX_MUSL_TS_HELD_CAPTURE=1 SEMCTX_MUSL_TS_PHYSICAL_CAPTURE=1 \
   SEMCTX_MUSL_TS_ARM64_FLAT_TEST_PROTOCOL="$arm64_test_protocol" \
+  SEMCTX_MUSL_TS_ARM64_RUST_FLAT_TEST_BINARY="$arm64_rust_test_binary" \
   SEMCTX_MUSL_TS_SQLITE_SHADOW="$work/shadow-target/debug/examples/typescript_overlay_shadow" \
   python3 -B "$source_dir/run-overlay.py" \
   "$checkout" "$frozen" "$fixture" "$compiler" "$probe" "$binary" "$publication_evidence" "$old_userspace" "$binary_sha"

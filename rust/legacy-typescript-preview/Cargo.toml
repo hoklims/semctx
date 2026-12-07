@@ -12,6 +12,7 @@ windows-observation-witness = ["windows-capture-witness", "dep:rquickjs"]
 windows-pinned-package-observation-witness = ["windows-observation-witness"]
 embedded-legacy-typescript = ["dep:serde_json", "dep:rustix", "dep:semctx-git-observation", "dep:rquickjs"]
 v8-overlay-shadow-witness = ["embedded-legacy-typescript"]
+linux-arm64-flat-v8-test-witness = ["v8-overlay-shadow-witness", "dep:serde"]
 linux-x64-flat-v8-test-record-preview = ["linux-x64-flat-v8-record-preview", "dep:serde"]
 linux-x64-flat-v8-record-preview = ["linux-x64-flat-v8-witness"]
 linux-x64-flat-v8-witness = ["embedded-legacy-typescript"]
@@ -87,3 +88,8 @@ required-features = ["macos-closed-v8-worker"]
 [[example]]
 name = "linux-x64-retained-flat-dependencies"
 required-features = ["linux-x64-flat-v8-witness"]
+
+
+[[example]]
+name = "linux-arm64-retained-flat-test"
+required-features = ["linux-arm64-flat-v8-test-witness"]

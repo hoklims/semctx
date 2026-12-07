@@ -1,4 +1,4 @@
-from contextlib import closing
+from contextlib import closing, contextmanager
 from pathlib import Path
 import hashlib
 import json
@@ -119,6 +119,59 @@ def publication_observation(native, reference):
     assert set(rows) == {'graph', 'evidence', 'claims'}
     assert rows['graph']['nodes'] and rows['evidence']
     return candidate, verdict
+
+def read_timed_line(pipe, timeout, limit):
+    deadline = time.monotonic() + timeout
+    descriptor = pipe.fileno()
+    raw = bytearray()
+    while not raw.endswith(b'\n'):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or not select.select([descriptor], [], [], remaining)[0]:
+            raise TimeoutError('Rust held flat proof timed out')
+        chunk = os.read(descriptor, min(64 * 1024, limit + 1 - len(raw)))
+        if not chunk:
+            if raw:
+                raise ValueError('incomplete Rust held flat proof')
+            return b''
+        raw.extend(chunk)
+        if len(raw) > limit or b'\n' in chunk[:-1]:
+            raise ValueError('invalid Rust held flat proof frame')
+    return bytes(raw)
+
+
+@contextmanager
+def retained_arm64_test_proof(reference, dependency):
+    executable = os.environ.get('SEMCTX_MUSL_TS_ARM64_RUST_FLAT_TEST_BINARY')
+    if not executable:
+        yield None
+        return
+    assert arm64_test_protocol and physical_proof
+    worker_bytes = str(binary.stat().st_size)
+    with subprocess.Popen(
+        [executable, fixture, timestamp, binary, worker_bytes, binary_sha, frozen],
+        cwd=fixture, env=git_env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    ) as process:
+        try:
+            raw = read_timed_line(process.stdout, timeout=60, limit=17 * 1024 * 1024)
+            if not raw:
+                _, stderr = process.communicate(timeout=10)
+                raise AssertionError(stderr.decode())
+            observed = json.loads(raw)
+            assert observed.pop('claimVerdict') == 'direct-types'
+            assert json.dumps(observed, sort_keys=True) == json.dumps(json.loads(reference.stdout), sort_keys=True)
+            original = dependency.read_bytes()
+            inode = dependency.stat().st_ino
+            yield {'workerSha256': binary_sha, 'observationSha256': digest(raw),
+                   'sameRootBunDTO': True, 'sameBytesReplacementRefused': True}
+            assert dependency.read_bytes() == original and dependency.stat().st_ino != inode
+            stdout, stderr = process.communicate(b'revalidate\n', timeout=30)
+            assert process.returncode == 1 and not stdout, process.returncode
+            assert b'retained overlay input changed: node_modules/type-fest/package.json' in stderr
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.wait()
+
 
 def shadow_sqlite(worker_response, stock, seal, revalidate, dependency, *, replace_dependency):
     adapter = Path(os.environ['SEMCTX_MUSL_TS_SQLITE_SHADOW'])
@@ -463,8 +516,9 @@ if held_proof:
                 }
             stable_stage = shadow_sqlite(native.stdout, result, stock_seal, revalidate, dependency,
                                          replace_dependency=False)
-            rejected_stage = shadow_sqlite(native.stdout, result, stock_seal, revalidate, dependency,
-                                           replace_dependency=True)
+            with retained_arm64_test_proof(reference, dependency) as rust_proof_receipt:
+                rejected_stage = shadow_sqlite(native.stdout, result, stock_seal, revalidate, dependency,
+                                               replace_dependency=True)
             assert stable_stage == rejected_stage
         else:
             original = dependency.read_bytes()
@@ -521,5 +575,7 @@ if physical_proof:
                                   'privateSqliteSha256': stable_stage, 'latePublicationRefused': True}
 if arm64_test_protocol:
     receipt['arm64FlatTestWorkerProtocol'] = protocol_receipt
+    if rust_proof_receipt:
+        receipt['arm64RetainedFlatTestProof'] = rust_proof_receipt
 (evidence / 'receipt.json').write_text(json.dumps(receipt, indent=2) + '\n')
 print(json.dumps(receipt))

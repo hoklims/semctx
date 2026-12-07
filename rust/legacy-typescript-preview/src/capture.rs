@@ -5,6 +5,11 @@
         target_arch = "x86_64"
     ),
     all(
+        feature = "linux-arm64-flat-v8-test-witness",
+        target_os = "linux",
+        target_arch = "aarch64"
+    ),
+    all(
         feature = "macos-closed-v8-worker",
         target_os = "macos",
         target_arch = "aarch64"
@@ -33,6 +38,11 @@ pub use mixed_v2::RetainedTypeScriptPythonV2;
         feature = "linux-x64-flat-v8-witness",
         target_os = "linux",
         target_arch = "x86_64"
+    ),
+    all(
+        feature = "linux-arm64-flat-v8-test-witness",
+        target_os = "linux",
+        target_arch = "aarch64"
     ),
     all(
         feature = "macos-closed-v8-worker",
@@ -83,6 +93,11 @@ pub(crate) mod v8_overlay;
         feature = "linux-x64-flat-v8-witness",
         target_os = "linux",
         target_arch = "x86_64"
+    ),
+    all(
+        feature = "linux-arm64-flat-v8-test-witness",
+        target_os = "linux",
+        target_arch = "aarch64"
     ),
     all(
         feature = "macos-closed-v8-worker",
@@ -229,6 +244,11 @@ fn check_closed_workspace_inputs(
             target_arch = "x86_64"
         ),
         all(
+            feature = "linux-arm64-flat-v8-test-witness",
+            target_os = "linux",
+            target_arch = "aarch64"
+        ),
+        all(
             feature = "macos-closed-v8-worker",
             target_os = "macos",
             target_arch = "aarch64"
@@ -244,6 +264,11 @@ fn check_closed_workspace_inputs(
             feature = "linux-x64-flat-v8-test-record-preview",
             target_os = "linux",
             target_arch = "x86_64"
+        ),
+        all(
+            feature = "linux-arm64-flat-v8-test-witness",
+            target_os = "linux",
+            target_arch = "aarch64"
         ),
         all(
             feature = "macos-closed-v8-worker",
@@ -734,6 +759,11 @@ fn check_repository_inputs(
         target_arch = "x86_64"
     ),
     all(
+        feature = "linux-arm64-flat-v8-test-witness",
+        target_os = "linux",
+        target_arch = "aarch64"
+    ),
+    all(
         feature = "macos-closed-v8-worker",
         target_os = "macos",
         target_arch = "aarch64"
@@ -776,6 +806,11 @@ fn check_plain_test_configuration(bytes: &[u8]) -> Result<(), Box<dyn std::error
         feature = "linux-x64-flat-v8-test-record-preview",
         target_os = "linux",
         target_arch = "x86_64"
+    ),
+    all(
+        feature = "linux-arm64-flat-v8-test-witness",
+        target_os = "linux",
+        target_arch = "aarch64"
     ),
     all(
         feature = "macos-closed-v8-worker",
@@ -903,6 +938,11 @@ fn check_repository_inputs_with_test_config(
                 target_arch = "x86_64"
             ),
             all(
+                feature = "linux-arm64-flat-v8-test-witness",
+                target_os = "linux",
+                target_arch = "aarch64"
+            ),
+            all(
                 feature = "macos-closed-v8-worker",
                 target_os = "macos",
                 target_arch = "aarch64"
@@ -916,6 +956,11 @@ fn check_repository_inputs_with_test_config(
                 feature = "linux-x64-flat-v8-test-record-preview",
                 target_os = "linux",
                 target_arch = "x86_64"
+            ),
+            all(
+                feature = "linux-arm64-flat-v8-test-witness",
+                target_os = "linux",
+                target_arch = "aarch64"
             ),
             all(
                 feature = "macos-closed-v8-worker",
@@ -1229,6 +1274,11 @@ impl CaptureVersion {
                 feature = "linux-x64-flat-v8-test-record-preview",
                 target_os = "linux",
                 target_arch = "x86_64"
+            ),
+            all(
+                feature = "linux-arm64-flat-v8-test-witness",
+                target_os = "linux",
+                target_arch = "aarch64"
             ),
             all(
                 feature = "macos-closed-v8-worker",
@@ -2338,6 +2388,11 @@ mod tests {
             feature = "linux-x64-flat-v8-test-record-preview",
             target_os = "linux",
             target_arch = "x86_64"
+        ),
+        all(
+            feature = "linux-arm64-flat-v8-test-witness",
+            target_os = "linux",
+            target_arch = "aarch64"
         ),
         all(
             feature = "macos-closed-v8-worker",

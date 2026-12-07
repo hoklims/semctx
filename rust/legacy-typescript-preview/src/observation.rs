@@ -483,6 +483,11 @@ mod v8_shadow {
                 target_arch = "x86_64"
             ),
             all(
+                feature = "linux-arm64-flat-v8-test-witness",
+                target_os = "linux",
+                target_arch = "aarch64"
+            ),
+            all(
                 feature = "macos-closed-v8-worker",
                 target_os = "macos",
                 target_arch = "aarch64"
@@ -500,6 +505,11 @@ mod v8_shadow {
                     target_arch = "x86_64"
                 ),
                 all(
+                    feature = "linux-arm64-flat-v8-test-witness",
+                    target_os = "linux",
+                    target_arch = "aarch64"
+                ),
+                all(
                     feature = "macos-closed-v8-worker",
                     target_os = "macos",
                     target_arch = "aarch64"
@@ -513,6 +523,11 @@ mod v8_shadow {
                     feature = "linux-x64-flat-v8-test-record-preview",
                     target_os = "linux",
                     target_arch = "x86_64"
+                ),
+                all(
+                    feature = "linux-arm64-flat-v8-test-witness",
+                    target_os = "linux",
+                    target_arch = "aarch64"
                 ),
                 all(
                     feature = "macos-closed-v8-worker",
@@ -1216,6 +1231,11 @@ mod v8_shadow {
             target_arch = "x86_64"
         ),
         all(
+            feature = "linux-arm64-flat-v8-test-witness",
+            target_os = "linux",
+            target_arch = "aarch64"
+        ),
+        all(
             feature = "macos-closed-v8-worker",
             target_os = "macos",
             target_arch = "aarch64"
@@ -1231,6 +1251,11 @@ mod v8_shadow {
             feature = "linux-x64-flat-v8-record-preview",
             target_os = "linux",
             target_arch = "x86_64"
+        ),
+        all(
+            feature = "linux-arm64-flat-v8-test-witness",
+            target_os = "linux",
+            target_arch = "aarch64"
         ),
         all(
             feature = "macos-closed-v8-worker",
@@ -1387,6 +1412,36 @@ mod v8_shadow {
     }
 
     #[cfg(all(
+        feature = "linux-arm64-flat-v8-test-witness",
+        target_os = "linux",
+        target_arch = "aarch64"
+    ))]
+    pub fn prove_flat_test_workspace_linux_arm64(
+        root: &Path,
+        at: &str,
+        worker: &Path,
+        worker_length: u64,
+        worker_pin: &str,
+        frozen: &Path,
+    ) -> Result<ProvedFlatWorkspace, Box<dyn Error>> {
+        let sdk = include_bytes!(concat!(env!("OUT_DIR"), "/sdk.json"));
+        let retained = v8_overlay::capture_flat_test_workspace(root, at, sdk)?;
+        let member = VerifiedMember {
+            path: worker,
+            length: worker_length,
+            sha256: digest_bytes(worker_pin)?,
+        };
+        let [stdout, stderr] = retained.prove_flat_linux(member, frozen)?;
+        finish_flat_publication(
+            retained,
+            at,
+            &stdout,
+            &stderr,
+            FlatClaimScope::ExportFreeTests,
+        )
+    }
+
+    #[cfg(all(
         feature = "linux-x64-flat-v8-record-preview",
         target_os = "linux",
         target_arch = "x86_64"
@@ -1417,7 +1472,7 @@ mod v8_shadow {
             length: worker_length,
             sha256: digest_bytes(worker_pin)?,
         };
-        let [stdout, stderr] = retained.prove_flat_linux_x64(member, frozen)?;
+        let [stdout, stderr] = retained.prove_flat_linux(member, frozen)?;
         finish_flat_publication(retained, at, &stdout, &stderr, scope)
     }
 
@@ -1426,6 +1481,11 @@ mod v8_shadow {
             feature = "linux-x64-flat-v8-record-preview",
             target_os = "linux",
             target_arch = "x86_64"
+        ),
+        all(
+            feature = "linux-arm64-flat-v8-test-witness",
+            target_os = "linux",
+            target_arch = "aarch64"
         ),
         all(
             feature = "macos-closed-v8-worker",
@@ -1486,6 +1546,11 @@ mod v8_shadow {
             feature = "linux-x64-flat-v8-record-preview",
             target_os = "linux",
             target_arch = "x86_64"
+        ),
+        all(
+            feature = "linux-arm64-flat-v8-test-witness",
+            target_os = "linux",
+            target_arch = "aarch64"
         ),
         all(
             feature = "macos-closed-v8-worker",
@@ -2511,3 +2576,11 @@ pub use v8_shadow::prove_flat_workspace_linux_x64;
 ))]
 #[doc(hidden)]
 pub use v8_shadow::prove_flat_test_workspace_linux_x64;
+
+#[cfg(all(
+    feature = "linux-arm64-flat-v8-test-witness",
+    target_os = "linux",
+    target_arch = "aarch64"
+))]
+#[doc(hidden)]
+pub use v8_shadow::{ProvedFlatWorkspace, prove_flat_test_workspace_linux_arm64};
