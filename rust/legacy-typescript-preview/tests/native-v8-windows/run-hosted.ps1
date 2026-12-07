@@ -168,7 +168,7 @@ if ($env:SEMCTX_WINDOWS_PHYSICAL_TOPOLOGY_WITNESS -eq '1') {
     $env:SEMCTX_WINDOWS_TOPOLOGY_SDK = Join-Path $FrozenInputs 'sdk.json'
     $env:SEMCTX_WINDOWS_TOPOLOGY_LEDGER = Join-Path $Probe 'inventory.json'
     $Test = 'capture::windows_v8_topology_collects_two_distinct_clean_heads'
-    $Result = & cargo test --locked --offline --release -j 2 --manifest-path (Join-Path $Producer 'Cargo.toml') --target x86_64-pc-windows-msvc --target-dir $LauncherTarget --features windows-v8-publication-preview --lib $Test -- --ignored --exact --color never
+    $Result = & cargo test --locked --offline --release -j 2 --manifest-path (Join-Path $Producer 'Cargo.toml') --target x86_64-pc-windows-msvc --target-dir $LauncherTarget --features windows-v8-publication-preview --lib $Test -- --ignored --exact --show-output --color never
     $ExitCode = $LASTEXITCODE
     $Result | Set-Content -LiteralPath (Join-Path $Evidence 'physical-topology-collection.txt') -Encoding UTF8
     $Result | Write-Output

@@ -100,6 +100,75 @@ fn directory_id(file: &File) -> io::Result<(u64, [u8; 16])> {
     ))
 }
 
+#[cfg(all(test, feature = "windows-v8-publication-preview"))]
+pub(super) fn require_literal_topology_drive(root: &Path) -> io::Result<()> {
+    use windows_sys::Win32::Storage::FileSystem::{GetDriveTypeW, QueryDosDeviceW};
+
+    const DRIVE_FIXED: u32 = 3;
+    let Some(Component::Prefix(prefix)) = root.components().next() else {
+        return Err(invalid_path());
+    };
+    let Prefix::Disk(drive) = prefix.kind() else {
+        return Err(invalid_path());
+    };
+    if !root.is_absolute() || !drive.is_ascii_alphabetic() {
+        return Err(invalid_path());
+    }
+    let letter = u16::from(drive.to_ascii_uppercase());
+    let device = [letter, u16::from(b':'), 0];
+    let mut target = [0; 1024];
+    let length =
+        unsafe { QueryDosDeviceW(device.as_ptr(), target.as_mut_ptr(), target.len() as u32) };
+    if length == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let target = &target[..length as usize];
+    let target = target
+        .split(|&part| part == 0)
+        .next()
+        .ok_or_else(invalid_path)?;
+    let target = String::from_utf16(target).map_err(|_| invalid_path())?;
+    let ordinary_volume = target
+        .strip_prefix(r"\Device\HarddiskVolume")
+        .is_some_and(|number| {
+            !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit())
+        });
+    let drive_root = [letter, u16::from(b':'), u16::from(b'\\'), 0];
+    if !ordinary_volume || unsafe { GetDriveTypeW(drive_root.as_ptr()) } != DRIVE_FIXED {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Windows physical topology requires an ordinary fixed volume",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(all(test, feature = "windows-v8-publication-preview"))]
+pub(super) fn topology_short_alias(root: &Path) -> io::Result<Option<PathBuf>> {
+    use std::{
+        ffi::OsString,
+        os::windows::ffi::{OsStrExt, OsStringExt},
+    };
+    use windows_sys::Win32::Storage::FileSystem::GetShortPathNameW;
+
+    let input: Vec<_> = root.as_os_str().encode_wide().chain([0]).collect();
+    let mut output = vec![0; input.len()];
+    let length =
+        unsafe { GetShortPathNameW(input.as_ptr(), output.as_mut_ptr(), output.len() as u32) };
+    if length == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if length as usize >= output.len() {
+        return Err(io::Error::other(
+            "Windows short path exceeded the input budget",
+        ));
+    }
+    let alias = PathBuf::from(OsString::from_wide(&output[..length as usize]));
+    let root_text = root.to_str().ok_or_else(invalid_path)?;
+    let alias_text = alias.to_str().ok_or_else(invalid_path)?;
+    Ok((!root_text.eq_ignore_ascii_case(alias_text)).then_some(alias))
+}
+
 pub(super) fn open_root(root: &Path) -> io::Result<(PathBuf, Directory)> {
     if !root.is_absolute()
         || !matches!(root.components().next(), Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::Disk(_)))

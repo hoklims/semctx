@@ -3024,6 +3024,7 @@ fn windows_v8_topology_collects_two_distinct_clean_heads() -> Result<(), Box<dyn
         assert!(heads.insert(before.clone()));
         assert!(trees.insert(windows_v8_git_coordinate(&root, "HEAD^{tree}")?));
         let capture = |root: &Path| {
+            windows::require_literal_topology_drive(root)?;
             RetainedWindowsV8::capture(
                 root,
                 sdk.clone(),
@@ -3063,6 +3064,70 @@ fn windows_v8_topology_collects_two_distinct_clean_heads() -> Result<(), Box<dyn
                 .to_string(),
             "Windows physical topology requires exact normalized root spelling",
         );
+        if let Some(short) = windows::topology_short_alias(&root)? {
+            assert_eq!(root.canonicalize()?, short.canonicalize()?);
+            assert_eq!(
+                capture(&short)
+                    .err()
+                    .ok_or("unexpected admission of short root alias")?
+                    .to_string(),
+                "Windows physical topology requires exact normalized root spelling",
+            );
+            println!("{key}: short path alias observed and refused");
+        } else {
+            println!("{key}: short path alias unavailable");
+        }
+        if key == "SEMCTX_WINDOWS_TOPOLOGY_ROOT_A" {
+            use windows_sys::Win32::Storage::FileSystem::GetLogicalDrives;
+
+            let system_root = PathBuf::from(parameter("SystemRoot")?);
+            let subst = system_root.join("System32").join("subst.exe");
+            let drives = unsafe { GetLogicalDrives() };
+            assert_ne!(drives, 0);
+            let letter = (b'R'..=b'Z')
+                .rev()
+                .find(|&letter| drives & (1u32 << (letter - b'A')) == 0)
+                .ok_or("no available drive letter for topology SUBST witness")?;
+            let drive = format!("{}:", char::from(letter));
+            let mapped = std::process::Command::new(&subst)
+                .arg(&drive)
+                .arg(&root)
+                .output()?;
+            if !mapped.status.success() {
+                return Err(
+                    format!("cannot mount topology test drive: {:?}", mapped.status).into(),
+                );
+            }
+            let result = std::panic::catch_unwind(|| -> Result<(), Box<dyn std::error::Error>> {
+                let alias = PathBuf::from(format!("{drive}\\"));
+                if std::fs::read(alias.join(".git").join("index"))? != index_before {
+                    return Err("SUBST fixture is not the expected checkout".into());
+                }
+                let refused = capture(&alias)
+                    .err()
+                    .ok_or("unexpected admission of substituted drive")?;
+                if refused.to_string()
+                    != "Windows physical topology requires an ordinary fixed volume"
+                {
+                    return Err(format!("unexpected topology SUBST refusal: {refused}").into());
+                }
+                Ok(())
+            });
+            let cleanup = std::process::Command::new(&subst)
+                .arg(&drive)
+                .arg("/D")
+                .output()?;
+            if !cleanup.status.success() {
+                return Err(
+                    format!("cannot remove topology test drive: {:?}", cleanup.status).into(),
+                );
+            }
+            match result {
+                Ok(observed) => observed?,
+                Err(panic) => std::panic::resume_unwind(panic),
+            }
+            println!("{key}: substituted drive observed and refused");
+        }
         std::fs::write(&attributes, b"* text=auto eol=lf\n")?;
         let rejected = capture(&root)
             .err()
