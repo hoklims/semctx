@@ -488,7 +488,44 @@ if not closed_profile and not installed_zod and not flat_dependency:
     assert sorted(path.name for path in workspace.iterdir()) == ['config.json', 'semctx.db', 'verification-state.json']
     repository_unchanged()
     assert comparison(json.loads(ordinary.stdout), sqlite_observation(database), v3.read_bytes()) == stock_observation
+if args.flat_test_ordinary:
+    text_observations = []
+    for implementation, executable in [('stock', [bun, '--no-install', stock_entry]), ('native', candidate)]:
+        require_pristine()
+        observed = subprocess.run(
+            [*executable, 'index', '--record'], cwd=fixture, env=reader_env,
+            capture_output=True, timeout=90,
+        )
+        for extension, content in [('stdout', observed.stdout), ('stderr', observed.stderr),
+                                   ('exit', f'{observed.returncode}\n'.encode())]:
+            (evidence / f'ordinary-record-text-{implementation}.{extension}').write_bytes(content)
+        assert observed.returncode == 0 and not observed.stderr, observed
+        stdout, seals = re.subn(rb'(?m)^seal sha256:[a-f0-9]{64}$', b'seal <clock-bound>', observed.stdout)
+        assert seals == 1
+        sql = sqlite_observation(database)
+        metadata = {row['key']: row for row in sql['tables']['meta']}
+        assert len(metadata) == 10
+        indexed_at = metadata['indexed_at']['value']
+        metadata['indexed_at']['value'] = '<clock>'
+        for key in ('control_index_snapshot_v1', 'plane_a_index_snapshot_v1'):
+            snapshot = json.loads(metadata[key]['value'])
+            assert snapshot['capturedAt'] == indexed_at
+            snapshot['capturedAt'] = '<clock>'
+            if key == 'control_index_snapshot_v1':
+                snapshot['planeAIndexSnapshotHash'] = '<clock-bound-plane>'
+            metadata[key]['value'] = snapshot
+        state = v3.read_bytes()
+        checkpoint = json.loads(state)
+        assert checkpoint['recordedAt'] == indexed_at and state.count(indexed_at.encode()) == 1
+        assert checkpoint['version'] == 3 and checkpoint['verdict'] == 'PASS'
+        text_observations.append((stdout, sql, state.replace(indexed_at.encode(), b'<clock>'),
+                                  tuple(path.stat().st_mode & 0o777 for path in (database, v3))))
+        database.unlink()
+        v3.unlink()
+        require_pristine()
+    assert text_observations[0] == text_observations[1]
 (evidence / 'receipt.json').write_text(json.dumps({
+    **({'ordinaryTsExtrasTextRecordMatchesBun': True} if args.flat_test_ordinary else {}),
     'fixtureHead': fixture_head,
     'verdict': stock['verification']['report']['verdict'],
     'stockV3Sha256': hashlib.sha256((reference / 'stock-v3.json').read_bytes()).hexdigest(),
