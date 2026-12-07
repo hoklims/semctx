@@ -60,6 +60,20 @@ mod mixed_python;
 ))]
 pub(crate) mod exact_v8;
 
+#[cfg(any(
+    all(
+        feature = "typescript-v8-linux-x64-flat-test-record-preview",
+        target_os = "linux",
+        target_arch = "x86_64"
+    ),
+    all(
+        feature = "typescript-v8-darwin-flat-test-record-preview",
+        target_os = "macos",
+        target_arch = "aarch64"
+    )
+))]
+mod flat_test_documents;
+
 const ROOT_ADR_CLAIMS: &str = "direct-types-and-root-adr";
 
 #[cfg(unix)]
