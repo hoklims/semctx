@@ -2317,6 +2317,7 @@ jobs:
           SEMCTX_DARWIN_TS_CLOSED_DIRECT_TYPES_RECORD: ${{ matrix.arch == 'arm64' && '1' || '0' }}
           SEMCTX_DARWIN_TS_CLOSED_AUTO_NPM: ${{ matrix.arch == 'arm64' && '1' || '0' }}
           SEMCTX_DARWIN_TS_CLOSED_AUTO_RECORD: ${{ (matrix.arch == 'arm64' || contains(github.event.pull_request.labels.*.name, 'native-v8-darwin-intel-record')) && '1' || '0' }}
+          SEMCTX_DARWIN_TS_INTEL_STRIPPED_WORKER: ${{ matrix.arch == 'x64' && contains(github.event.pull_request.labels.*.name, 'native-v8-darwin-intel-record') && contains(github.event.pull_request.labels.*.name, 'native-v8-darwin-intel-stripped-worker') && '1' || '0' }}
           SEMCTX_DARWIN_TS_FLAT_DEPENDENCY_WITNESS: ${{ matrix.arch == 'arm64' && contains(github.event.pull_request.labels.*.name, 'native-v8-darwin-flat-dependency') && '1' || '0' }}
           SEMCTX_DARWIN_TS_FLAT_TEST_RECORD: ${{ matrix.arch == 'arm64' && contains(github.event.pull_request.labels.*.name, 'native-v8-darwin-flat-dependency') && contains(github.event.pull_request.labels.*.name, 'native-v8-darwin-flat-test-record') && '1' || '0' }}
           SEMCTX_DARWIN_TS_FLAT_TEST_ORDINARY_RECORD: ${{ matrix.arch == 'arm64' && contains(github.event.pull_request.labels.*.name, 'native-v8-darwin-flat-dependency') && contains(github.event.pull_request.labels.*.name, 'native-v8-darwin-flat-test-record') && contains(github.event.pull_request.labels.*.name, 'native-v8-darwin-flat-test-ordinary') && '1' || '0' }}
