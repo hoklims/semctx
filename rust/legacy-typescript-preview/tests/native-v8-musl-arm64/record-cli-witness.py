@@ -323,6 +323,37 @@ if not args.quickjs_precedence:
     repository_unchanged()
     assert sorted(path.name for path in workspace.iterdir()) == ['config.json', 'semctx.db', 'verification-state.json']
     assert database.read_bytes() == database_bytes and v3.read_bytes() == actual_v3
+recorded_read = args.flat_test_ts_extras and args.darwin_suspended
+if recorded_read:
+    bun = Path(shutil.which('bun')).resolve(strict=True)
+    assert subprocess.check_output([bun, '--version'], env=env, timeout=10).strip() == b'1.4.3'
+    stock_entry = Path(__file__).resolve().parents[4] / 'apps/cli/src/index.ts'
+    reader_env = {**env, 'BUN_RUNTIME_TRANSPILER_CACHE_PATH': '0', 'GIT_OPTIONAL_LOCKS': '0'}
+    retained = {path: path.stat().st_ino for path in (database, v3)}
+    for command, expected_exit in [('status', 0), ('index-health', 2)]:
+        results = []
+        for implementation, executable in [('stock', [bun, '--no-install', stock_entry]), ('native', candidate)]:
+            observed = subprocess.run(
+                [*executable, command, '--json'], cwd=fixture, env=reader_env,
+                capture_output=True, timeout=90,
+            )
+            for extension, content in [('stdout', observed.stdout), ('stderr', observed.stderr),
+                                       ('exit', f'{observed.returncode}\n'.encode())]:
+                (evidence / f'recorded-{command}-{implementation}.{extension}').write_bytes(content)
+            assert observed.returncode == expected_exit and not observed.stderr, (command, implementation, observed)
+            report = json.loads(observed.stdout)
+            freshness = report if command == 'status' else report['freshness']
+            assert freshness['verdict'] == 'FRESH' and freshness['canRunHighRiskControl'] is True
+            if command == 'index-health':
+                assert report['coverage']['status'] == 'partial'
+                assert report['coverage']['candidates'] == len(report['candidates']) > 0
+                assert report['evaluations']['decisions']
+            assert database.read_bytes() == database_bytes and v3.read_bytes() == actual_v3
+            assert all(path.stat().st_ino == inode for path, inode in retained.items())
+            assert sorted(path.name for path in workspace.iterdir()) == ['config.json', 'semctx.db', 'verification-state.json']
+            repository_unchanged()
+            results.append(observed.stdout)
+        assert results[0] == results[1], f'recorded {command} differs from Bun'
 database.unlink()
 v3.unlink()
 require_pristine()
@@ -467,6 +498,7 @@ if not closed_profile and not installed_zod and not flat_dependency:
            'lateDependencyDriftPreservedSQLiteWithoutV3': True,
        } if flat_dependency else {'ordinaryRecordMatchesBun': True}),
     'featureOffWitnessExercised': bool(feature_off),
+    **({'fullRecordedStatusMatchesBun': True, 'fullRecordedIndexHealthMatchesBun': True} if recorded_read else {}),
     **({'inheritedTypeScriptPackageConfigurationRecordMatchesBun': True} if args.flat_test_inherited else {}),
     **({'fullTsExtrasRecordMatchesBun': True, 'ordinaryTsExtrasScopeRefusalPreserved': True,
         'presentDistributionNamespaceRefusedBeforeWrite': True} if args.flat_test_ts_extras else {}),

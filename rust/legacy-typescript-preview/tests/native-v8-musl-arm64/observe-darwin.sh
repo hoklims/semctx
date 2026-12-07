@@ -179,7 +179,7 @@ if [[ "$machine" == arm64 || "$closed_auto" == 1 ]]; then
     cli_feature="$cli_feature,typescript-v8-darwin-flat-record-preview"
   fi
   if [[ "$flat_test_record" == 1 ]]; then
-    cli_feature="$cli_feature,typescript-v8-darwin-flat-test-record-preview"
+    cli_feature="$cli_feature,typescript-v8-darwin-flat-test-record-preview,legacy-typescript-ordinary-record-preview"
   fi
   cargo fetch --locked --target "$target" --manifest-path "$checkout/rust/app/Cargo.toml"
   SEMCTX_LEGACY_TS_BUILD_INPUT="$frozen" \
