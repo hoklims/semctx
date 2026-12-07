@@ -9,6 +9,16 @@ pub struct Request<'a> {
 
 struct Entries<'a>(Vec<(String, &'a RawValue)>);
 
+impl<'a> Entries<'a> {
+    fn insert(&mut self, key: String, raw: &'a RawValue) {
+        if let Some((_, existing)) = self.0.iter_mut().find(|(existing, _)| existing == &key) {
+            *existing = raw;
+        } else {
+            self.0.push((key, raw));
+        }
+    }
+}
+
 impl<'de> serde::Deserialize<'de> for Entries<'de> {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         struct ObjectVisitor;
@@ -21,17 +31,11 @@ impl<'de> serde::Deserialize<'de> for Entries<'de> {
             }
 
             fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Self::Value, M::Error> {
-                let mut entries: Vec<(String, &'de RawValue)> = Vec::new();
+                let mut entries = Entries(Vec::new());
                 while let Some((key, raw)) = map.next_entry::<String, &RawValue>()? {
-                    if let Some((_, existing)) =
-                        entries.iter_mut().find(|(existing, _)| existing == &key)
-                    {
-                        *existing = raw;
-                    } else {
-                        entries.push((key, raw));
-                    }
+                    entries.insert(key, raw);
                 }
-                Ok(Entries(entries))
+                Ok(entries)
             }
         }
 

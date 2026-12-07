@@ -36,6 +36,7 @@ const sealed = JSON.stringify(request);
 assert(sealed.includes(frozenKind));
 const cases = [
   { name: "sealed", wire: sealed },
+  { name: "last-duplicate-request-field", wire: '{"verifiedAt":false,' + sealed.slice(1) },
   { name: "unpaired-surrogate", wire: sealed.replace(frozenKind, invalidKind) },
   { name: "last-duplicate-member", wire: sealed.replace(frozenKind, `"kind":"earlier\\ud800",${frozenKind}`) },
   { name: "invalid-timestamp-with-unpaired-surrogate", wire: JSON.stringify({ ...request, verifiedAt: timestamps[0] }).replace(frozenKind, invalidKind) },
