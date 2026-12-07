@@ -443,8 +443,21 @@ mod repeat {
         fs::write(workspace.join(CONFIG), b"{}")?;
         let database = workspace.join(DATABASE);
         let same_bytes = workspace.join("same-bytes.db");
+        let snapshot = |indexed_at: &str| -> Result<IndexSnapshot, serde_json::Error> {
+            serde_json::from_value(serde_json::json!({
+                "graph": {
+                    "nodes": [{
+                        "id": "repository:fixture", "kind": "repository", "name": "fixture",
+                        "tags": [], "evidence": [], "metadata": {}
+                    }],
+                    "edges": []
+                },
+                "evidence": [], "claims": [], "metadata": {"indexed_at": indexed_at}
+            }))
+        };
         let anchor = FirstIndexWorkspace::from_root(&root)?;
-        anchor.publish_pristine_if(|| Ok(()))?;
+        let initial = snapshot("2026-03-04T05:06:06.000Z")?;
+        anchor.publish_first_if(&initial, |_| Ok(()))?;
         let pinned = fs::read(&database)?;
         fs::copy(&database, &same_bytes)?;
         fs::rename(&same_bytes, &database)?;
@@ -459,10 +472,7 @@ mod repeat {
             "Windows SQL v2 SQLite identity changed"
         );
         assert!(fs::rename(&same_bytes, &database).is_err());
-        let next: IndexSnapshot = serde_json::from_value(serde_json::json!({
-            "graph": {"nodes": [], "edges": []},
-            "evidence": [], "claims": [], "metadata": {"indexed_at": "2026-03-04T05:06:07.000Z"}
-        }))?;
+        let next = snapshot("2026-03-04T05:06:07.000Z")?;
         let reached = std::cell::Cell::new(false);
         anchor.replace_existing_if(&prior, &next, || {
             let journal = RollbackJournal::hold(&root)?;
