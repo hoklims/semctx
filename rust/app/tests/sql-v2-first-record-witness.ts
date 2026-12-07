@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { Database } from "bun:sqlite";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -8,9 +8,11 @@ import { recoverIndexEvidenceAsync } from "../../../packages/app-services/src/in
 import defaultConfig from "../../../packages/core/src/config-defaults-v1.json";
 
 const [binary, mode, ...extra] = process.argv.slice(2);
-assert(binary && extra.length === 0 && (mode === undefined || mode === "--read-preview" || mode === "--ordinary-preview" || mode === "--windows-first-proof" || mode === "--windows-ordinary-first-proof"), "expected path to the native-only semctx binary and optional read preview");
 const windows = process.platform === "win32";
-const windowsOrdinary = mode === "--windows-ordinary-first-proof";
+const windowsRepeat = mode === "--windows-ordinary-repeat-proof";
+const windowsOrdinary = mode === "--windows-ordinary-first-proof" || windowsRepeat;
+assert(binary && extra.length === 0 && (mode === undefined || mode === "--read-preview" || mode === "--ordinary-preview" || mode === "--windows-first-proof" || windowsOrdinary),
+  "expected path to the native-only semctx binary and optional SQL v2 preview");
 assert.equal(windows, mode === "--windows-first-proof" || windowsOrdinary);
 if (windows) assert.equal(process.arch, "x64");
 assert.equal(Bun.version, "1.4.3");
@@ -200,7 +202,7 @@ try {
   assert.equal(JSON.parse(nativeState).verdict, "PASS");
   const nativeIndex = readIndex(database);
   assert.equal(nativeIndex.metadata.length, 10);
-  if (windows) {
+  if (windows && !windowsRepeat) {
     const databaseBytes = readFileSync(database);
     const refused = record();
     assert.equal(refused.exitCode, 2, refused.stderr.toString());
@@ -459,7 +461,7 @@ try {
     assert.deepEqual(stableFiles(), first);
     assert.equal(runGit("--no-optional-locks", "status", "--porcelain"), "");
   }
-  if (ordinary) {
+  if (ordinary || windowsRepeat) {
     const seed = new Database(database, { readwrite: true });
     const insert = (table: string, values: readonly string[]) =>
       seed.query(`INSERT INTO ${table} VALUES (?, ?, ?, ?)`).run(...values);
@@ -472,28 +474,34 @@ try {
     const beforeIndex = readIndex(database);
     const beforeDatabase = readFileSync(database);
     const beforeState = readFileSync(state);
-    const refusal = () => {
-      const expectedState = readFileSync(state);
-      const expectedDatabase = readFileSync(database);
-      const refused = record();
-      assert.equal(refused.exitCode, 2, refused.stderr.toString());
-      assert.equal(refused.stdout.toString(), "");
-      assert.match(refused.stderr.toString(), /outside native preview scope/);
-      assert.deepEqual(readFileSync(database), expectedDatabase);
-      assert.deepEqual(readFileSync(state), expectedState);
-      assert.deepEqual(readdirSync(workspace).sort(), ["config.json", "semctx.db", "verification-state.json"]);
-    };
-    writeFileSync(state, JSON.stringify({ ...JSON.parse(beforeState.toString()), headCommit: "0".repeat(40) }));
-    refusal();
-    writeFileSync(state, beforeState);
-    const altered = new Database(database, { readwrite: true });
-    try {
-      altered.run("UPDATE meta SET value = '0' WHERE key = 'node_count'");
-    } finally {
-      altered.close();
+    if (ordinary || windowsRepeat) {
+      const refusal = () => {
+        const expectedState = readFileSync(state);
+        const expectedDatabase = readFileSync(database);
+        const refused = record();
+        assert.equal(refused.exitCode, 2, refused.stderr.toString());
+        assert.equal(refused.stdout.toString(), "");
+        assert.match(refused.stderr.toString(), /outside native preview scope/);
+        assert.deepEqual(readFileSync(database), expectedDatabase);
+        assert.deepEqual(readFileSync(state), expectedState);
+        assert.deepEqual(readdirSync(workspace).sort(), ["config.json", "semctx.db", "verification-state.json"]);
+      };
+      writeFileSync(state, JSON.stringify({ ...JSON.parse(beforeState.toString()), headCommit: "0".repeat(40) }));
+      refusal();
+      writeFileSync(state, beforeState);
+      const altered = new Database(database, { readwrite: true });
+      try {
+        altered.run("UPDATE meta SET value = '0' WHERE key = 'node_count'");
+      } finally {
+        altered.close();
+      }
+      refusal();
+      writeFileSync(database, beforeDatabase);
     }
-    refusal();
-    writeFileSync(database, beforeDatabase);
+    const indexPath = join(root, ".git", "index");
+    const untouched = [indexPath, configuration, join(root, migration), join(root, "docs", "guide.md")];
+    const originalInputs = untouched.map(path => readFileSync(path));
+    const databaseIdentity = statSync(database, { bigint: true }).ino;
 
     const repeated = record();
     assert.equal(repeated.exitCode, 0, repeated.stderr.toString());
@@ -505,10 +513,30 @@ try {
     const repeatedState = readFileSync(state);
     assert.deepEqual(repeatedIndex.taskFrames, beforeIndex.taskFrames);
     assert.deepEqual(repeatedIndex.contextPacks, beforeIndex.contextPacks);
+    if (windowsRepeat) {
+      assert.equal(repeatedPayload.verification.report.verdict, "PASS");
+      assert.deepEqual(readdirSync(workspace).sort(), ["config.json", "semctx.db", "verification-state.json"]);
+      assert.equal(statSync(database, { bigint: true }).ino, databaseIdentity);
+      assert.deepEqual(untouched.map(path => readFileSync(path)), originalInputs);
+    }
     writeFileSync(database, beforeDatabase);
     writeFileSync(state, beforeState);
-    const reference = await recoverIndexEvidenceAsync(root, repeatedAt, 1);
-    assert.deepEqual(repeatedPayload, { ...payload, freshnessSeal: reference.index.freshnessSeal, verification: { recorded: true, report: reference.verification.report } });
+    if (windowsRepeat) {
+      const clock = fileURLToPath(new URL("../../rust-extract/sealed-reader/tests/clock.mjs", import.meta.url));
+      const cli = fileURLToPath(new URL("../../../apps/cli/src/index.ts", import.meta.url));
+      const reference = Bun.spawnSync([process.execPath, "--preload", clock, cli, "index", "--record", "--json", "--root", root], {
+        ...options, env: { ...options.env, SEMCTX_FIXTURE_CAPTURED_AT: repeatedAt },
+      });
+      assert.equal(reference.exitCode, 0, reference.stderr.toString());
+      assert.deepEqual(repeated.stderr, reference.stderr);
+      assert.deepEqual(repeated.stdout, reference.stdout);
+      assert.equal(statSync(database, { bigint: true }).ino, databaseIdentity);
+      assert.deepEqual(readdirSync(workspace).sort(), ["config.json", "semctx.db", "verification-state.json"]);
+      assert.deepEqual(untouched.map(path => readFileSync(path)), originalInputs);
+    } else {
+      const reference = await recoverIndexEvidenceAsync(root, repeatedAt, 1);
+      assert.deepEqual(repeatedPayload, { ...payload, freshnessSeal: reference.index.freshnessSeal, verification: { recorded: true, report: reference.verification.report } });
+    }
     assert.deepEqual(repeatedIndex, readIndex(database));
     assert.deepEqual(repeatedState, readFileSync(state));
     assert.equal(runGit("--no-optional-locks", "status", "--porcelain"), "");

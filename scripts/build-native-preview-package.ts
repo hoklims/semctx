@@ -30,7 +30,7 @@ export { manifest as nativePreviewPackageManifest };
 
 type PreviewOption = "--python-index-preview" | "--python-index-first-record-preview"
   | "--python-index-workspace-first-probe" | "--python-workspace-unflagged-preview" | "--reconcile-diff-preview" | "--continuation-preview" | "--change-open-preview" | "--product-preview"
-  | "--windows-sql-v2-first-record-preview" | "--windows-target-propose-preview" | "--authorization-verifier-preview" | typeof gnu217ProductPreviewFlag;
+  | "--windows-sql-v2-first-record-preview" | "--windows-sql-v2-repeat-record-preview" | "--windows-target-propose-preview" | "--authorization-verifier-preview" | typeof gnu217ProductPreviewFlag;
 
 async function packagePreview(output: string, rustTarget: string, options: { typescriptSdk?: string; preview?: PreviewOption; v8Args?: string[]; darwinV8?: boolean; windowsV8?: boolean; gnuX64V8?: boolean }): Promise<void> {
   if ((options.preview === "--python-index-first-record-preview" || options.preview === "--python-index-workspace-first-probe"
@@ -41,9 +41,11 @@ async function packagePreview(output: string, rustTarget: string, options: { typ
   if (options.preview === "--change-open-preview" && process.platform === "win32") {
     throw new Error("CHANGE_OPEN_PREVIEW_UNSUPPORTED_PLATFORM");
   }
-  if (options.preview === "--windows-sql-v2-first-record-preview"
+  if ((options.preview === "--windows-sql-v2-first-record-preview" || options.preview === "--windows-sql-v2-repeat-record-preview")
     && (process.platform !== "win32" || process.arch !== "x64" || rustTarget !== "x86_64-pc-windows-msvc")) {
-    throw new Error("WINDOWS_SQL_V2_FIRST_RECORD_PREVIEW_UNSUPPORTED_PLATFORM");
+    throw new Error(options.preview === "--windows-sql-v2-repeat-record-preview"
+      ? "WINDOWS_SQL_V2_REPEAT_RECORD_PREVIEW_UNSUPPORTED_PLATFORM"
+      : "WINDOWS_SQL_V2_FIRST_RECORD_PREVIEW_UNSUPPORTED_PLATFORM");
   }
   if (options.preview === "--windows-target-propose-preview"
     && (process.platform !== "win32" || process.arch !== "x64" || rustTarget !== "x86_64-pc-windows-msvc")) {
@@ -138,7 +140,7 @@ if (import.meta.main) {
   const preview = finalOption === "--python-index-preview"
     || finalOption === "--python-index-first-record-preview" || finalOption === "--python-index-workspace-first-probe"
     || finalOption === "--python-workspace-unflagged-preview" || finalOption === "--reconcile-diff-preview" || finalOption === "--continuation-preview" || finalOption === "--change-open-preview" || finalOption === "--product-preview"
-    || finalOption === gnu217ProductPreviewFlag || finalOption === "--windows-sql-v2-first-record-preview" || finalOption === "--windows-target-propose-preview" || finalOption === "--authorization-verifier-preview"
+    || finalOption === gnu217ProductPreviewFlag || finalOption === "--windows-sql-v2-first-record-preview" || finalOption === "--windows-sql-v2-repeat-record-preview" || finalOption === "--windows-target-propose-preview" || finalOption === "--authorization-verifier-preview"
     ? finalOption : undefined;
   if (v8Args.length && preview !== gnu217ProductPreviewFlag) throw new Error("private V8 input requires the GNU 2.17 package");
   if (darwin.coordinates && preview !== "--product-preview") throw new Error("Darwin V8 input requires the ordinary product package");
@@ -148,11 +150,11 @@ if (import.meta.main) {
   if (packageArgs.length === 1 && output && !output.startsWith("-")) {
     await packagePreview(resolve(output), nativePreviewTarget, { ...(preview ? { preview } : {}), v8Args: darwin.coordinates ? darwin.v8Args : windowsV8.coordinates ? windowsV8.v8Args : v8Args, darwinV8: Boolean(darwin.coordinates), windowsV8: Boolean(windowsV8.coordinates), gnuX64V8: v8Coordinates?.x64 });
   } else if (preview !== "--reconcile-diff-preview" && preview !== "--continuation-preview" && preview !== "--change-open-preview" && preview !== "--product-preview"
-    && preview !== gnu217ProductPreviewFlag && preview !== "--windows-sql-v2-first-record-preview" && preview !== "--windows-target-propose-preview" && preview !== "--authorization-verifier-preview" && packageArgs.length === 3 && output && !output.startsWith("-") && sdk === "--typescript-sdk" && descriptor) {
+    && preview !== gnu217ProductPreviewFlag && preview !== "--windows-sql-v2-first-record-preview" && preview !== "--windows-sql-v2-repeat-record-preview" && preview !== "--windows-target-propose-preview" && preview !== "--authorization-verifier-preview" && packageArgs.length === 3 && output && !output.startsWith("-") && sdk === "--typescript-sdk" && descriptor) {
     await packagePreview(resolve(output), nativePreviewTarget, { ...(preview ? { preview } : {}), typescriptSdk: resolve(descriptor) });
   } else if (!preview && args.length === 3 && args[0] === "--mcp-config" && (args[1] === "claude" || args[1] === "codex") && args[2]) {
     console.log(JSON.stringify(installedMcpConfig(args[1], resolve(args[2])), null, 2));
   } else {
-    throw new Error("usage: bun scripts/build-native-preview-package.ts <new-directory> [--typescript-sdk <pinned-descriptor>] [--python-index-preview | --python-index-first-record-preview | --python-index-workspace-first-probe | --python-workspace-unflagged-preview] | <new-directory> [--reconcile-diff-preview | --continuation-preview | --change-open-preview | --authorization-verifier-preview | --product-preview | --gnu217-product-preview | --windows-sql-v2-first-record-preview | --windows-target-propose-preview] | --mcp-config <claude|codex> <installed-package>");
+    throw new Error("usage: bun scripts/build-native-preview-package.ts <new-directory> [--typescript-sdk <pinned-descriptor>] [--python-index-preview | --python-index-first-record-preview | --python-index-workspace-first-probe | --python-workspace-unflagged-preview] | <new-directory> [--reconcile-diff-preview | --continuation-preview | --change-open-preview | --authorization-verifier-preview | --product-preview | --gnu217-product-preview | --windows-sql-v2-first-record-preview | --windows-sql-v2-repeat-record-preview | --windows-target-propose-preview] | --mcp-config <claude|codex> <installed-package>");
   }
 }

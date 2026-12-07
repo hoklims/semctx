@@ -336,7 +336,16 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
                         target_arch = "x86_64",
                         feature = "sql-v2-windows-ordinary-first-record-preview"
                     )) && first_generation
-                        && (record || windows_plain_sql_v2))) =>
+                        && (record || windows_plain_sql_v2))
+                    || (record
+                        && json
+                        && cfg!(all(
+                            windows,
+                            target_arch = "x86_64",
+                            feature = "sql-v2-windows-ordinary-repeat-record-preview"
+                        ))
+                        && matches!(baseline, Baseline::Existing(_))
+                        && require_sql_journals_absent(root).is_ok())) =>
         {
             capture = semctx_sql_index::capture_sql_v2_first;
             let observed = capture(root).ok()?;
@@ -480,6 +489,34 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
             &capture_before,
             &baseline,
             |input| repeat.replace_baseline(input),
+        );
+        return Some(recorded_outcome(verification, payload, destination, json));
+    }
+    #[cfg(all(
+        windows,
+        target_arch = "x86_64",
+        feature = "sql-v2-windows-ordinary-repeat-record-preview"
+    ))]
+    if sql_v2 && let Baseline::Existing(prior) = &baseline {
+        let anchor = candidate_anchor.as_ref()?;
+        let repeat =
+            windows_sql_v2::Repeat::capture(anchor, prior, &before, &capture_before, &prepared)
+                .ok()?;
+        repeat
+            .replace_index(&index_snapshot(&prepared).ok()?)
+            .ok()?;
+        let published = match repeat.hold_published() {
+            Ok(published) => published,
+            Err(error) => return Some(Outcome::Rebuilt(error.to_string())),
+        };
+        let verification = verify_rebuilt_index(
+            anchor.root_path(),
+            capture,
+            &prepared,
+            &before,
+            &capture_before,
+            &baseline,
+            |input| published.replace_baseline(input),
         );
         return Some(recorded_outcome(verification, payload, destination, json));
     }
