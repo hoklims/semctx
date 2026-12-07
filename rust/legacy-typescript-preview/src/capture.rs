@@ -17,6 +17,8 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Read};
 use std::path::Path;
+#[cfg(all(windows, feature = "windows-v8-capture-witness"))]
+use std::path::PathBuf;
 
 #[cfg(unix)]
 mod unix;
@@ -1077,7 +1079,7 @@ fn require_local_git_objects(root_guard: &Directory) -> io::Result<()> {
     Ok(())
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, all(windows, feature = "windows-v8-publication-preview")))]
 pub struct LocalSourceFence {
     tracked: BTreeMap<String, Blob>,
     expected_dirs: BTreeSet<String>,
@@ -1086,21 +1088,30 @@ pub struct LocalSourceFence {
     exact_overlay: bool,
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, all(windows, feature = "windows-v8-publication-preview")))]
 impl LocalSourceFence {
+    #[cfg(unix)]
     pub fn revalidate(&self, root: &Path) -> Result<(), Box<dyn std::error::Error>> {
         let (_, directory) = open_root(root)?;
+        self.revalidate_directory(root, &directory)
+    }
+
+    fn revalidate_directory(
+        &self,
+        root: &Path,
+        directory: &Directory,
+    ) -> Result<(), Box<dyn std::error::Error>> {
         require_absent_ancestor_inputs(root)?;
-        require_local_git_objects(&directory)?;
+        require_local_git_objects(directory)?;
         let mut current = Capture {
             tracked: &self.tracked,
             expected_dirs: self.expected_dirs.clone(),
             files: BTreeMap::new(),
             budget: REPOSITORY_LIMIT,
             exact_overlay: self.exact_overlay,
-            windows_v8: false,
+            windows_v8: cfg!(windows),
         };
-        current.walk(&directory, "")?;
+        current.walk(directory, "")?;
         let workspace = directory.child(".semctx")?;
         require(
             workspace.case_insensitive_file("config.json", "CONFIG.JSON")?
@@ -1135,7 +1146,7 @@ pub(crate) fn observe_with_local_fence(
     ))
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, all(windows, feature = "windows-v8-publication-preview")))]
 fn local_source_fence(capture: &Capture<'_>, config: &str) -> LocalSourceFence {
     LocalSourceFence {
         tracked: capture.tracked.clone(),
@@ -1467,13 +1478,32 @@ pub(crate) fn observe_typescript_python_v2(
 }
 
 #[cfg(all(windows, feature = "windows-v8-capture-witness"))]
+const WINDOWS_V8_DIAGNOSTIC_CLOCK: &str = "2026-12-03T14:51:28.238Z";
+
+#[cfg(all(windows, feature = "windows-v8-capture-witness"))]
+pub(crate) const WINDOWS_V8_FIXTURE_HEAD: &str = "3ad702542b620506aef816470dda55973d222e3d";
+
+#[cfg(all(windows, feature = "windows-v8-capture-witness"))]
+const WINDOWS_V8_FIXTURE_TREE: &str = "1d429160f9c58b1244eb61dad794358ce83c7c51";
+
+#[cfg(all(windows, feature = "windows-v8-capture-witness"))]
 pub fn with_windows_v8_capture<T>(
     root: &Path,
     sdk: &[u8],
     direct_types_at: Option<&str>,
     run: impl FnOnce(Value) -> Result<T, Box<dyn std::error::Error>>,
 ) -> Result<T, Box<dyn std::error::Error>> {
-    with_windows_v8_capture_mode(root, sdk, direct_types_at, None, run)
+    let (version, at) = match direct_types_at {
+        Some(at) => (CaptureVersion::Clean, at),
+        None => (
+            CaptureVersion::WindowsV8 {
+                physical_flat: false,
+            },
+            WINDOWS_V8_DIAGNOSTIC_CLOCK,
+        ),
+    };
+    let (held, request) = RetainedWindowsV8::capture(root, sdk.to_vec(), at, version, None)?;
+    held.complete_diagnostic(run(request)?)
 }
 
 #[cfg(all(windows, feature = "windows-v8-capture-witness"))]
@@ -1483,137 +1513,264 @@ pub fn with_windows_v8_physical_flat_capture<T>(
     metadata: &str,
     run: impl FnOnce(Value) -> Result<T, Box<dyn std::error::Error>>,
 ) -> Result<T, Box<dyn std::error::Error>> {
-    with_windows_v8_capture_mode(root, sdk, None, Some(metadata), run)
+    let (held, request) = retain_windows_v8_physical_flat_capture(
+        root,
+        sdk.to_vec(),
+        WINDOWS_V8_DIAGNOSTIC_CLOCK,
+        metadata,
+    )?;
+    held.complete_diagnostic(run(request)?)
 }
 
 #[cfg(all(windows, feature = "windows-v8-capture-witness"))]
-fn with_windows_v8_capture_mode<T>(
+pub(crate) fn retain_windows_v8_physical_flat_capture(
     root: &Path,
-    sdk: &[u8],
-    direct_types_at: Option<&str>,
-    metadata: Option<&str>,
-    run: impl FnOnce(Value) -> Result<T, Box<dyn std::error::Error>>,
-) -> Result<T, Box<dyn std::error::Error>> {
+    sdk: Vec<u8>,
+    at: &str,
+    metadata: &str,
+) -> Result<(RetainedWindowsV8, Value), Box<dyn std::error::Error>> {
+    RetainedWindowsV8::capture(
+        root,
+        sdk,
+        at,
+        CaptureVersion::WindowsV8 {
+            physical_flat: true,
+        },
+        Some(metadata),
+    )
+}
+
+#[cfg(all(windows, feature = "windows-v8-capture-witness"))]
+pub(crate) struct RetainedWindowsV8 {
+    root: PathBuf,
+    directory: Directory,
+    workspace: Directory,
+    git_directory: Directory,
+    config: std::fs::File,
+    _index: std::fs::File,
+    _head: std::fs::File,
+    _source_directories: BTreeMap<String, Directory>,
+    source_files: Vec<std::fs::File>,
+    #[cfg(feature = "windows-v8-publication-preview")]
+    local_fence: Option<LocalSourceFence>,
+    dependencies: Option<windows::flat_dependencies::Dependencies>,
+    sdk: Vec<u8>,
+    at: String,
+    version: CaptureVersion,
+    capture: Value,
+}
+
+#[cfg(all(windows, feature = "windows-v8-capture-witness"))]
+fn require_windows_v8_config_only(workspace: &Directory) -> io::Result<()> {
     require(
-        format!("{:x}", Sha256::digest(sdk))
-            == "93ed51ef63177ec3469656890b6d8788280dd5022473db4a86c53d95e3d21fdc",
-        "unexpected Windows V8 SDK",
-    )?;
-    if let Some(metadata) = metadata {
-        let mut digest = Sha256::new();
-        digest.update(metadata.as_bytes());
-        digest.update(b"\n");
-        require(
-            format!("{:x}", digest.finalize())
-                == "a2d475bcbd42fb2aadd831ebdaffccc4c565eac5c75a4cea19a3b78b3e33d4ff",
-            "unexpected Windows physical dependency inventory",
-        )?;
-    }
-    let (version, at) = match direct_types_at {
-        Some(at) => (CaptureVersion::Clean, at),
-        None => (
-            CaptureVersion::WindowsV8 {
-                physical_flat: metadata.is_some(),
-            },
-            "2026-12-03T14:51:28.238Z",
-        ),
-    };
-    let (_, directory) = open_root(root)?;
-    let workspace = directory.child(".semctx")?;
-    let git_directory = directory.child(".git")?;
-    let require_config_only = || {
-        let names = workspace
+        workspace
             .entries()?
             .take(2)
-            .collect::<io::Result<Vec<_>>>()?;
+            .collect::<io::Result<Vec<_>>>()?
+            == ["config.json"],
+        "unexpected Windows V8 workspace material",
+    )
+}
+
+#[cfg(all(windows, feature = "windows-v8-capture-witness"))]
+impl RetainedWindowsV8 {
+    fn capture(
+        root: &Path,
+        sdk: Vec<u8>,
+        at: &str,
+        version: CaptureVersion,
+        metadata: Option<&str>,
+    ) -> Result<(Self, Value), Box<dyn std::error::Error>> {
         require(
-            names == ["config.json"],
-            "unexpected Windows V8 workspace material",
-        )
-    };
-    require_config_only()?;
-    let config = workspace.read_file("config.json")?;
-    let index = git_directory.read_file("index")?;
-    let head = git_directory.read_file("HEAD")?;
-    let mut retained = BTreeMap::new();
-    let mut files = Vec::new();
-    let capture = observe_inputs_guarded(
-        root,
-        at,
-        sdk,
-        version,
-        |_, directory, inputs| {
-            if direct_types_at.is_some() {
-                require(
+            format!("{:x}", Sha256::digest(&sdk))
+                == "93ed51ef63177ec3469656890b6d8788280dd5022473db4a86c53d95e3d21fdc",
+            "unexpected Windows V8 SDK",
+        )?;
+        if let Some(metadata) = metadata {
+            let mut digest = Sha256::new();
+            digest.update(metadata.as_bytes());
+            digest.update(b"\n");
+            require(
+                format!("{:x}", digest.finalize())
+                    == "a2d475bcbd42fb2aadd831ebdaffccc4c565eac5c75a4cea19a3b78b3e33d4ff",
+                "unexpected Windows physical dependency inventory",
+            )?;
+        }
+        let (root, directory) = open_root(root)?;
+        let workspace = directory.child(".semctx")?;
+        let git_directory = directory.child(".git")?;
+        if metadata.is_some() {
+            let tree = String::from_utf8(git(&root, &["rev-parse", "--verify", "HEAD^{tree}"])?)?;
+            require(
+                tree.strip_suffix("\r\n")
+                    .or_else(|| tree.strip_suffix('\n'))
+                    == Some(WINDOWS_V8_FIXTURE_TREE),
+                "unexpected Windows physical TypeScript Git tree",
+            )?;
+        }
+
+        require_windows_v8_config_only(&workspace)?;
+        let config = workspace.read_file("config.json")?;
+        let index = git_directory.read_file("index")?;
+        let head = git_directory.read_file("HEAD")?;
+        let mut retained = BTreeMap::new();
+        let mut files = Vec::new();
+        #[cfg(feature = "windows-v8-publication-preview")]
+        let mut local_fence = None;
+        let capture = observe_inputs_guarded(
+            &root,
+            at,
+            &sdk,
+            version,
+            |_, directory, inputs| {
+                if matches!(version, CaptureVersion::Clean) {
+                    require(
                     inputs.files.len() == 1
                         && inputs.files.get("hello-world.ts").is_some_and(|source| {
                             source.as_bytes() == b"export type Scope =\n  | 1\n  | -1;\nexport type Generic<T> = { value: T };\n"
                         }),
                     "expected exact Windows V8 direct-type source",
                 )?;
-            }
-            for path in &inputs.expected_dirs {
-                let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
-                let child = retained.get(parent).unwrap_or(directory).child(name)?;
-                retained.insert(path.to_owned(), child);
-            }
-            for path in inputs.files.keys() {
-                let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
-                let file = retained.get(parent).unwrap_or(directory).read_file(name)?;
-                windows::require_single_link(&file)?;
-                files.push(file);
-            }
-            Ok(())
-        },
-        |_, _| (),
-    )?;
-    windows::require_single_link(&config)?;
-    let (dependency_hold, request) = if let Some(metadata) = metadata {
-        let inventory: Value = serde_json::from_str(metadata)?;
-        let (held, contents) =
-            windows::flat_dependencies::Dependencies::capture(&directory, &inventory)?;
-        let mut physical = capture.clone();
-        let files = inventory["files"]
-            .as_object()
-            .ok_or("missing dependency files")?;
-        physical["retainedDependencyInventory"] = json!({
-            "files": files.keys().collect::<Vec<_>>(), "dirs": inventory["directories"]
-        });
-        (
-            Some(held),
-            json!({
-                "capture": physical,
-                "overlay": {"metadata": metadata, "contents": contents},
-                "physicalFlat": true
-            }),
-        )
-    } else {
-        (None, capture.clone())
-    };
-    let result = run(request)?;
-    require_config_only()?;
-    require(
-        open_root(root)?.1.identity()? == directory.identity()?,
-        "Windows V8 fixture identity changed",
-    )?;
-    require(
-        observe_inputs(root, at, sdk, version, |_, _| ())? == capture,
-        "Windows V8 fixture changed during observation",
-    )?;
-    if let Some(held) = dependency_hold {
-        held.revalidate(&directory)?;
+                }
+                for path in &inputs.expected_dirs {
+                    let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
+                    let child = retained.get(parent).unwrap_or(directory).child(name)?;
+                    retained.insert(path.to_owned(), child);
+                }
+                for path in inputs.files.keys() {
+                    let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
+                    let file = retained.get(parent).unwrap_or(directory).read_file(name)?;
+                    windows::require_single_link(&file)?;
+                    files.push(file);
+                }
+                Ok(())
+            },
+            |retained, config| {
+                #[cfg(feature = "windows-v8-publication-preview")]
+                if metadata.is_some() {
+                    local_fence = Some(local_source_fence(retained, config));
+                }
+                #[cfg(not(feature = "windows-v8-publication-preview"))]
+                let _ = (retained, config);
+            },
+        )?;
+        windows::require_single_link(&config)?;
+        let (dependency_hold, request) = if let Some(metadata) = metadata {
+            let inventory: Value = serde_json::from_str(metadata)?;
+            let (held, contents) =
+                windows::flat_dependencies::Dependencies::capture(&directory, &inventory)?;
+            let mut physical = capture.clone();
+            let files = inventory["files"]
+                .as_object()
+                .ok_or("missing dependency files")?;
+            physical["retainedDependencyInventory"] = json!({
+                "files": files.keys().collect::<Vec<_>>(), "dirs": inventory["directories"]
+            });
+            (
+                Some(held),
+                json!({
+                    "capture": physical,
+                    "overlay": {"metadata": metadata, "contents": contents},
+                    "physicalFlat": true
+                }),
+            )
+        } else {
+            (None, capture.clone())
+        };
+
+        Ok((
+            Self {
+                root,
+                directory,
+                workspace,
+                git_directory,
+                config,
+                _index: index,
+                _head: head,
+                _source_directories: retained,
+                source_files: files,
+                #[cfg(feature = "windows-v8-publication-preview")]
+                local_fence,
+                dependencies: dependency_hold,
+                sdk,
+                at: at.to_owned(),
+                version,
+                capture,
+            },
+            request,
+        ))
     }
-    drop((
-        directory,
-        workspace,
-        git_directory,
-        config,
-        index,
-        head,
-        retained,
-        files,
-    ));
-    Ok(result)
+
+    #[cfg(feature = "windows-v8-publication-preview")]
+    pub(crate) fn root(&self) -> &Path {
+        &self.root
+    }
+
+    #[cfg(feature = "windows-v8-publication-preview")]
+    pub(crate) fn publication_capture(&self) -> &Value {
+        &self.capture
+    }
+
+    #[cfg(feature = "windows-v8-publication-preview")]
+    pub(crate) fn verify_dependency_probes(
+        &self,
+        calls: &Value,
+        reads: &Value,
+        compiler_contents: &Value,
+    ) -> io::Result<()> {
+        self.dependencies
+            .as_ref()
+            .ok_or_else(|| io::Error::other("missing retained physical dependencies"))?
+            .verify_probes(calls, reads, compiler_contents)
+    }
+
+    fn current_directory(&self) -> Result<Directory, Box<dyn std::error::Error>> {
+        let (_, directory) = open_root(&self.root)?;
+        require(
+            directory.identity()? == self.directory.identity()?
+                && directory.child(".semctx")?.identity()? == self.workspace.identity()?
+                && directory.child(".git")?.identity()? == self.git_directory.identity()?,
+            "Windows V8 fixture identity changed",
+        )?;
+        windows::require_single_link(&self.config)?;
+        for source in &self.source_files {
+            windows::require_single_link(source)?;
+        }
+        Ok(directory)
+    }
+
+    #[cfg(feature = "windows-v8-publication-preview")]
+    pub(crate) fn revalidate_local(&self) -> Result<(), Box<dyn std::error::Error>> {
+        let directory = self.current_directory()?;
+        self.local_fence
+            .as_ref()
+            .ok_or("missing retained Windows physical source fence")?
+            .revalidate_directory(&self.root, &directory)?;
+        self.dependencies
+            .as_ref()
+            .ok_or("missing retained Windows physical dependencies")?
+            .revalidate(&directory)?;
+        Ok(())
+    }
+
+    pub(crate) fn revalidate_inputs(&self) -> Result<(), Box<dyn std::error::Error>> {
+        let directory = self.current_directory()?;
+        require(
+            observe_inputs(&self.root, &self.at, &self.sdk, self.version, |_, _| ())?
+                == self.capture,
+            "Windows V8 fixture changed during observation",
+        )?;
+        if let Some(held) = &self.dependencies {
+            held.revalidate(&directory)?;
+        }
+        Ok(())
+    }
+
+    fn complete_diagnostic<T>(&self, result: T) -> Result<T, Box<dyn std::error::Error>> {
+        require_windows_v8_config_only(&self.workspace)?;
+        self.revalidate_inputs()?;
+        Ok(result)
+    }
 }
 
 fn observe_inputs(
@@ -1680,8 +1837,9 @@ fn observe_inputs_guarded(
     if let CaptureVersion::ExactOverlay(profile) = version {
         profile.check_git(root, &head)?;
     }
+    #[cfg(all(windows, feature = "windows-v8-capture-witness"))]
     require(
-        !version.windows_v8() || head == "3ad702542b620506aef816470dda55973d222e3d",
+        !version.windows_v8() || head == WINDOWS_V8_FIXTURE_HEAD,
         "unexpected Windows V8 fixture HEAD",
     )?;
     let tracked = inventory(&git(root, &["ls-tree", "-r", "-z", &head])?, false, version)?;

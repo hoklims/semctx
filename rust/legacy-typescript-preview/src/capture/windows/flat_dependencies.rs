@@ -153,6 +153,78 @@ impl Dependencies {
         ))
     }
 
+    #[cfg(feature = "windows-v8-publication-preview")]
+    pub(in crate::capture) fn verify_probes(
+        &self,
+        calls: &Value,
+        reported_reads: &Value,
+        compiler_contents: &Value,
+    ) -> io::Result<()> {
+        let calls = calls
+            .as_array()
+            .filter(|calls| !calls.is_empty() && calls.len() <= 16_384)
+            .ok_or_else(|| invalid("invalid Windows dependency probe list"))?;
+        let contents = compiler_contents
+            .as_object()
+            .ok_or_else(|| invalid("missing Windows compiler dependency contents"))?;
+        let mut operations = BTreeSet::new();
+        let mut reads = BTreeSet::new();
+        for row in calls {
+            let triple = row
+                .as_array()
+                .ok_or_else(|| invalid("invalid Windows dependency probe"))?;
+            let [op, name, outcome] = triple.as_slice() else {
+                return Err(invalid("invalid Windows dependency probe"));
+            };
+            let op = op
+                .as_str()
+                .ok_or_else(|| invalid("invalid Windows dependency operation"))?;
+            let name = name
+                .as_str()
+                .filter(|path| {
+                    path.len() <= 1024
+                        && path.is_ascii()
+                        && (*path == "node_modules" || path.starts_with("node_modules/"))
+                })
+                .ok_or_else(|| invalid("invalid Windows dependency probe path"))?;
+            for component in name.split('/') {
+                super::checked_component(component)?;
+            }
+            if !operations.insert((op, name)) {
+                return Err(invalid("duplicate Windows dependency probe"));
+            }
+            let file = self.files.contains_key(name);
+            let dir = self.directories.contains_key(name);
+            let valid = match op {
+                "fileExists" => outcome == file,
+                "directoryExists" => outcome == dir,
+                "realpath" => (file || dir) && outcome == name,
+                "readFile" => match contents.get(name).and_then(Value::as_str) {
+                    Some(text) if file => {
+                        reads.insert(name);
+                        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+                        outcome.as_str()
+                            == Some(format!("{:x}", Sha256::digest(text.as_bytes())).as_str())
+                    }
+                    None if !file => outcome.is_null(),
+                    _ => false,
+                },
+                _ => false,
+            };
+            if !valid {
+                return Err(invalid(format!(
+                    "Windows dependency probe differs from retained inputs: {op} {name}"
+                )));
+            }
+        }
+        if reported_reads != &serde_json::json!(reads) {
+            return Err(invalid(
+                "Windows dependency reads differ from the retained probe set",
+            ));
+        }
+        Ok(())
+    }
+
     pub(in crate::capture) fn revalidate(&self, root: &Directory) -> io::Result<()> {
         for (path, directory) in &self.directories {
             let (parent, name) = parent_and_name(path);
