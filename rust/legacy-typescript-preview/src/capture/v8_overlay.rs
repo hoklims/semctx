@@ -105,6 +105,12 @@ pub(crate) enum OverlayAdmission {
         )
     ))]
     FlatWorkspace,
+    #[cfg(all(
+        feature = "macos-closed-v8-worker",
+        target_os = "macos",
+        target_arch = "aarch64"
+    ))]
+    FlatTestWorkspace,
 }
 
 impl OverlayAdmission {
@@ -133,9 +139,24 @@ impl OverlayAdmission {
                 )
             ))]
             Self::FlatWorkspace => true,
+            #[cfg(all(
+                feature = "macos-closed-v8-worker",
+                target_os = "macos",
+                target_arch = "aarch64"
+            ))]
+            Self::FlatTestWorkspace => true,
             #[cfg(any(test, not(all(target_os = "linux", target_arch = "x86_64"))))]
             _ => false,
         }
+    }
+
+    #[cfg(all(
+        feature = "macos-closed-v8-worker",
+        target_os = "macos",
+        target_arch = "aarch64"
+    ))]
+    pub(super) fn allows_plain_test_config(self) -> bool {
+        matches!(self, Self::FlatTestWorkspace)
     }
 
     pub(super) fn uses_dependency_free_source_profile(self) -> bool {
@@ -210,6 +231,12 @@ impl OverlayAdmission {
                 )
             ))]
             Self::FlatWorkspace => None,
+            #[cfg(all(
+                feature = "macos-closed-v8-worker",
+                target_os = "macos",
+                target_arch = "aarch64"
+            ))]
+            Self::FlatTestWorkspace => None,
         }
     }
 
@@ -632,19 +659,47 @@ pub(crate) fn capture_flat_workspace(
     captured_at: &str,
     sdk: &[u8],
 ) -> Result<CapturedOverlay, Failure> {
-    capture_profile_with_dependencies(
-        root,
-        captured_at,
-        sdk,
-        OverlayAdmission::FlatWorkspace,
-        |root, directory, _| {
-            let flat = RetainedFlatDependencies::capture(root)?;
-            flat.revalidate_in(directory)?;
-            let inventory = flat.inventory();
-            let overlay = flat.overlay()?;
-            Ok((HeldDependencies::Flat(flat), inventory, overlay))
-        },
+    capture_flat_profile(root, captured_at, sdk, OverlayAdmission::FlatWorkspace)
+}
+
+#[cfg(all(
+    feature = "macos-closed-v8-worker",
+    target_os = "macos",
+    target_arch = "aarch64"
+))]
+pub(crate) fn capture_flat_test_workspace(
+    root: &Path,
+    captured_at: &str,
+    sdk: &[u8],
+) -> Result<CapturedOverlay, Failure> {
+    capture_flat_profile(root, captured_at, sdk, OverlayAdmission::FlatTestWorkspace)
+}
+
+#[cfg(any(
+    all(
+        feature = "linux-x64-flat-v8-record-preview",
+        target_os = "linux",
+        target_arch = "x86_64"
+    ),
+    all(
+        feature = "macos-closed-v8-worker",
+        target_os = "macos",
+        target_arch = "aarch64"
     )
+))]
+fn capture_flat_profile(
+    root: &Path,
+    captured_at: &str,
+    sdk: &[u8],
+    profile: OverlayAdmission,
+) -> Result<CapturedOverlay, Failure> {
+    capture_profile_with_dependencies(root, captured_at, sdk, profile, |root, directory, _| {
+        let flat = RetainedFlatDependencies::capture(root)?;
+        flat.revalidate_in(directory)?;
+        let inventory = flat.inventory();
+        let overlay = flat.overlay()?;
+        Ok((HeldDependencies::Flat(flat), inventory, overlay))
+    })
 }
 
 fn capture_profile_with_dependencies(

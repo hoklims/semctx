@@ -21,6 +21,7 @@ import {expectTypeOf} from 'expect-type';
 import {rank} from '../src/index.js';
 expectTypeOf(rank()).toBeNumber();
 TS
+printf '{"include":["."],"compilerOptions":{"noEmit":true}}\n' > "$root/test/tsconfig.json"
 test -d "$retained/node_modules/expect-type"
 test ! -L "$retained/node_modules/expect-type"
 cp -R -- "$retained/node_modules/expect-type" "$root/node_modules/"

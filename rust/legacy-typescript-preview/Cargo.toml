@@ -14,7 +14,7 @@ embedded-legacy-typescript = ["dep:serde_json", "dep:rustix", "dep:semctx-git-ob
 v8-overlay-shadow-witness = ["embedded-legacy-typescript"]
 linux-x64-flat-v8-record-preview = ["linux-x64-flat-v8-witness"]
 linux-x64-flat-v8-witness = ["embedded-legacy-typescript"]
-macos-closed-v8-worker = ["v8-overlay-shadow-witness", "dep:libc", "dep:rustix", "rustix/process", "dep:tempfile"]
+macos-closed-v8-worker = ["v8-overlay-shadow-witness", "dep:libc", "dep:rustix", "rustix/process", "dep:tempfile", "dep:serde"]
 macos-retained-launch-witness = ["dep:libc", "dep:rustix", "rustix/process", "dep:semctx-git-observation"]
 dirty-worktree-witness = ["embedded-legacy-typescript", "dep:sha1"]
 typescript-python-observation-witness = ["embedded-legacy-typescript"]
@@ -35,6 +35,7 @@ rustix = { version = "=1.1.6", features = ["fs"], optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = { version = "=0.2.191", optional = true }
+serde = { version = "=1.0.229", features = ["derive"], optional = true }
 
 [target.'cfg(all(target_os = "macos", any(target_arch = "aarch64", target_arch = "x86_64")))'.dependencies]
 tempfile = { version = "=3.27.0", optional = true }

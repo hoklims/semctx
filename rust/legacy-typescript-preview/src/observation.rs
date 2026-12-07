@@ -1174,6 +1174,13 @@ mod v8_shadow {
             Ok(Self(v8_overlay::capture_flat_workspace(root, at, sdk)?))
         }
 
+        pub fn capture_for_test_coverage(root: &Path, at: &str) -> Result<Self, Box<dyn Error>> {
+            let sdk = include_bytes!(concat!(env!("OUT_DIR"), "/sdk.json"));
+            Ok(Self(v8_overlay::capture_flat_test_workspace(
+                root, at, sdk,
+            )?))
+        }
+
         pub fn require_source(&self, path: &str, hash: [u8; 32]) -> Result<(), Box<dyn Error>> {
             if self.0.retained_source_digests().get(path) != Some(&hash) {
                 return Err("retained flat TypeScript source differs from selected input".into());

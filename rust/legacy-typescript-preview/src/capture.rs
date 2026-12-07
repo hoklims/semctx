@@ -142,7 +142,10 @@ struct Blob {
     oid: String,
 }
 
-fn check_closed_workspace_inventory(tracked: &BTreeMap<String, Blob>) -> io::Result<()> {
+fn check_closed_workspace_inventory(
+    tracked: &BTreeMap<String, Blob>,
+    plain_test_config: bool,
+) -> io::Result<()> {
     let mut spellings = BTreeMap::new();
     for (path, blob) in tracked {
         require(
@@ -156,7 +159,8 @@ fn check_closed_workspace_inventory(tracked: &BTreeMap<String, Blob>) -> io::Res
                         | "package.json"
                         | "package-lock.json"
                         | "tsconfig.json"
-                ) || path.ends_with(".ts") && !path.ends_with(".d.ts")),
+                ) || (plain_test_config && path == "test/tsconfig.json")
+                    || path.ends_with(".ts") && !path.ends_with(".d.ts")),
             format!("unobserved closed workspace input: {path}"),
         )?;
         for component in path
@@ -178,6 +182,7 @@ fn check_closed_workspace_inventory(tracked: &BTreeMap<String, Blob>) -> io::Res
 fn check_closed_workspace_inputs(
     files: &BTreeMap<String, CapturedFile>,
     config: &str,
+    plain_test_config: bool,
 ) -> Result<bool, Box<dyn std::error::Error>> {
     let mut observed: Value = serde_json::from_str(config)?;
     let template: Value = serde_json::from_str(include_str!(
@@ -209,7 +214,7 @@ fn check_closed_workspace_inputs(
             "closed workspace external resolution configuration refused",
         )?;
     }
-    check_repository_inputs(files, true)
+    check_repository_inputs_with_test_config(files, true, plain_test_config)
 }
 
 fn inventory(
@@ -654,6 +659,59 @@ fn check_repository_inputs(
     files: &BTreeMap<String, CapturedFile>,
     allow_closed_npm: bool,
 ) -> Result<bool, Box<dyn std::error::Error>> {
+    check_repository_inputs_with_test_config(files, allow_closed_npm, false)
+}
+
+#[cfg(all(
+    feature = "macos-closed-v8-worker",
+    target_os = "macos",
+    target_arch = "aarch64"
+))]
+fn check_plain_test_configuration(bytes: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
+    #[derive(serde::Deserialize)]
+    #[serde(untagged, deny_unknown_fields)]
+    enum CompilerOptions {
+        NoEmit {
+            #[serde(rename = "noEmit")]
+            no_emit: bool,
+        },
+    }
+
+    #[derive(serde::Deserialize)]
+    #[serde(untagged, deny_unknown_fields)]
+    enum TestConfiguration {
+        Plain {
+            include: [String; 1],
+            #[serde(rename = "compilerOptions")]
+            compiler_options: CompilerOptions,
+        },
+    }
+
+    let TestConfiguration::Plain {
+        include,
+        compiler_options: CompilerOptions::NoEmit { no_emit },
+    } = serde_json::from_slice(bytes)
+        .map_err(|_| "unsupported flat test TypeScript configuration")?;
+    require(
+        include[0] == "." && no_emit,
+        "unsupported flat test TypeScript configuration",
+    )?;
+    Ok(())
+}
+
+fn check_repository_inputs_with_test_config(
+    files: &BTreeMap<String, CapturedFile>,
+    allow_closed_npm: bool,
+    plain_test_config: bool,
+) -> Result<bool, Box<dyn std::error::Error>> {
+    #[cfg(all(
+        feature = "macos-closed-v8-worker",
+        target_os = "macos",
+        target_arch = "aarch64"
+    ))]
+    if plain_test_config && let Some(nested) = files.get("test/tsconfig.json") {
+        check_plain_test_configuration(nested.as_bytes())?;
+    }
     if let Some(attributes) = files.get(".gitattributes") {
         require(
             attributes.as_bytes() == b"* text=auto eol=lf\n",
@@ -787,7 +845,8 @@ fn check_repository_inputs(
     }
     require(
         !files.keys().any(|path| {
-            path.ends_with("/tsconfig.json")
+            (path.ends_with("/tsconfig.json")
+                && !(plain_test_config && path == "test/tsconfig.json"))
                 || path.ends_with("/package.json")
                 || path
                     .rsplit('/')
@@ -968,6 +1027,18 @@ impl CaptureVersion {
         ))]
         if let Self::ExactOverlay(profile) = self {
             return profile.closed_workspace();
+        }
+        false
+    }
+
+    fn allows_plain_test_config(self) -> bool {
+        #[cfg(all(
+            feature = "macos-closed-v8-worker",
+            target_os = "macos",
+            target_arch = "aarch64"
+        ))]
+        if let Self::ExactOverlay(profile) = self {
+            return profile.allows_plain_test_config();
         }
         false
     }
@@ -1427,7 +1498,7 @@ fn observe_inputs_guarded(
     )?;
     let tracked = inventory(&git(root, &["ls-tree", "-r", "-z", &head])?, false, version)?;
     if version.closed_workspace() {
-        check_closed_workspace_inventory(&tracked)?;
+        check_closed_workspace_inventory(&tracked, version.allows_plain_test_config())?;
     }
     #[cfg(unix)]
     let admit_migration = matches!(version, CaptureVersion::CleanOneMigration);
@@ -1603,7 +1674,7 @@ fn observe_inputs_guarded(
         }
     }
     let inert_build_manifest = if version.closed_workspace() {
-        check_closed_workspace_inputs(&capture.files, &config)?
+        check_closed_workspace_inputs(&capture.files, &config, version.allows_plain_test_config())?
     } else if version.uses_dependency_free_source_profile() {
         require(
             matches_dependency_free_v8_config(config.as_bytes()),
@@ -1712,6 +1783,50 @@ fn observe_inputs_guarded(
 
 #[cfg(all(test, unix))]
 mod tests {
+    #[cfg(all(
+        feature = "macos-closed-v8-worker",
+        target_os = "macos",
+        target_arch = "aarch64"
+    ))]
+    #[test]
+    fn plain_test_configuration_does_not_admit_other_nested_inputs_or_mapping() {
+        let config = include_str!("../../../packages/core/src/config-defaults-v1.json");
+        let nested = "test/tsconfig.json";
+        let plain =
+            || CapturedFile::Text(r#"{"include":["."],"compilerOptions":{"noEmit":true}}"#.into());
+        let tracked = BTreeMap::from([(
+            nested.into(),
+            Blob {
+                mode: "100644".into(),
+                oid: "unused".into(),
+            },
+        )]);
+        assert!(check_closed_workspace_inventory(&tracked, false).is_err());
+        assert!(check_closed_workspace_inventory(&tracked, true).is_ok());
+        let mut files = BTreeMap::from([(nested.into(), plain())]);
+        assert!(check_closed_workspace_inputs(&files, config, false).is_err());
+        assert!(check_closed_workspace_inputs(&files, config, true).is_ok());
+        for unsupported in [
+            r#"{"extends":"@sindresorhus/tsconfig","include":["."],"compilerOptions":{"noEmit":true}}"#,
+            r#"{"include":["."],"compilerOptions":{"noEmit":true,"paths":{"rank":["../src/direct.ts"]}}}"#,
+            r#"{"include":["."],"compilerOptions":{"noEmit":true,"baseUrl":"."}}"#,
+            r#"{"include":["."],"compilerOptions":{"noEmit":false}}"#,
+            r#"{"include":["."],"compilerOptions":{"noEmit":true},"references":[]}"#,
+            r#"{"include":["."],"compilerOptions":{"paths":{"rank":["../src/direct.ts"]}},"compilerOptions":{"noEmit":true}}"#,
+            r#"{"include":["."],"compilerOptions":{"noEmit":false,"noEmit":true}}"#,
+            r#"{"include":["../src"],"include":["."],"compilerOptions":{"noEmit":true}}"#,
+            r#"{"include":["."],"compilerOptions":[true]}"#,
+            r#"[["."],{"noEmit":true}]"#,
+            r#"malformed"#,
+        ] {
+            files.insert(nested.into(), CapturedFile::Text(unsupported.into()));
+            assert!(check_closed_workspace_inputs(&files, config, true).is_err());
+        }
+        files.insert(nested.into(), plain());
+        files.insert("test/fixtures/tsconfig.json".into(), plain());
+        assert!(check_closed_workspace_inputs(&files, config, true).is_err());
+    }
+
     use super::*;
     use std::{
         io::Write,

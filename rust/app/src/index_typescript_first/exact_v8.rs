@@ -462,7 +462,14 @@ fn first_flat_record(
     let at = time::OffsetDateTime::now_utc().format(TIMESTAMP)?;
     let (worker, frozen) = installed_paths()?;
     let member = darwin_member(&worker)?;
-    let candidate = semctx_legacy_ts_observe::observation::FlatDarwinCandidate::capture(root, &at)?;
+    use semctx_legacy_ts_observe::observation::FlatDarwinCandidate;
+    let candidate = match claim_scope {
+        FlatRecordClaims::Ordinary => FlatDarwinCandidate::capture(root, &at)?,
+        #[cfg(feature = "typescript-v8-darwin-flat-test-record-preview")]
+        FlatRecordClaims::ExportFreeTests => {
+            FlatDarwinCandidate::capture_for_test_coverage(root, &at)?
+        }
+    };
     if let Some((path, hash)) = selected_source {
         candidate.require_source(path, hash)?;
     }
