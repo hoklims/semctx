@@ -86,6 +86,7 @@ impl<'a> ClosedDarwinWorker<'a> {
         )
     }
 
+    #[cfg(target_arch = "aarch64")]
     pub(crate) fn observe_installed_zod(
         &self,
         root: &Path,

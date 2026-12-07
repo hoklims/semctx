@@ -7,8 +7,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let [root, timestamp] = arguments.as_slice() else {
         return Err("expected an ordinary Windows repository root and capture timestamp".into());
     };
-    let timestamp = timestamp.to_str().ok_or("expected a UTF-8 capture timestamp")?;
-    println!("{}", observe(Path::new(root), Request::SnapshotAt(timestamp))?.json);
+    let timestamp = timestamp
+        .to_str()
+        .ok_or("expected a UTF-8 capture timestamp")?;
+    println!(
+        "{}",
+        observe(Path::new(root), Request::SnapshotAt(timestamp))?.json
+    );
     Ok(())
 }
 

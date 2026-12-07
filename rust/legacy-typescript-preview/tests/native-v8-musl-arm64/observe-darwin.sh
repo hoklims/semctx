@@ -18,12 +18,10 @@ esac
 closed_auto="${SEMCTX_DARWIN_TS_CLOSED_AUTO_RECORD:-0}"
 closed_auto_npm="${SEMCTX_DARWIN_TS_CLOSED_AUTO_NPM:-0}"
 if [[ "$closed_auto_npm" == 1 ]]; then
+  test "$machine" = arm64
   test "$closed_auto" = 1
   test "$(node --version)" = v22.12.0
   test "$(npm --version)" = 10.9.0
-fi
-if [[ "$closed_auto" == 1 ]]; then
-  test "$machine" = arm64
 fi
 test "$(rustc -vV | sed -n 's/^host: //p')" = "$target"
 test "$(bun -p 'process.platform + "/" + process.arch')" = "darwin/$(if [[ "$machine" == arm64 ]]; then printf arm64; else printf x64; fi)"
@@ -46,7 +44,7 @@ bun build "$source_dir/driver/dependency-free-claim-entry.ts" --target=node --fo
   --external 'node:*' --external typescript --minify-whitespace --outfile "$frozen/dependency-free-claim-proof.js"
 printf '%s  %s\n' "$(cat "$driver/dependency-free-claim-proof.sha256")" "$frozen/dependency-free-claim-proof.js" | shasum -a 256 -c
 
-if [[ "$machine" == arm64 ]]; then
+if [[ "$machine" == arm64 || "$closed_auto" == 1 ]]; then
   closed_proof="$frozen/closed-claimless-proof.js"
   bun build "$source_dir/driver/closed-claimless-proof-entry.ts" --target=node --format=esm \
     --external 'node:*' --external typescript --minify-whitespace --outfile "$closed_proof"
@@ -138,7 +136,7 @@ fi
 test ! -s "$hello/wrong-cdhash.stdout"
 grep -Fq 'loaded CDHash refused' "$hello/wrong-cdhash.stderr"
 printf '%s\n' "$signed_cdhash" > "$hello/suspended-worker.cdhash"
-if [[ "$machine" == arm64 ]]; then
+if [[ "$machine" == arm64 || "$closed_auto" == 1 ]]; then
   worker_size="$(stat -f %z "$binary")"
   cli_feature=typescript-v8-darwin-closed-claimless-record-preview
   if [[ "$closed_auto" == 1 ]]; then
@@ -175,7 +173,7 @@ dependency_archive="$work/zod-4.6.7.tgz"
 )
 
 
-if [[ "$machine" == arm64 ]]; then
+if [[ "$machine" == arm64 || "$closed_auto" == 1 ]]; then
   bundle="$work/private-closed-claimless-package"
   cli_evidence="$evidence/hello-record-cli"
   mkdir -p "$bundle/libexec/v8-inputs" "$cli_evidence"

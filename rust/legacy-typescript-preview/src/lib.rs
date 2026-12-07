@@ -47,7 +47,10 @@ pub mod windows_v8_publication;
 #[cfg(all(
     target_os = "macos",
     any(
-        all(feature = "macos-closed-v8-worker", target_arch = "aarch64"),
+        all(
+            feature = "macos-closed-v8-worker",
+            any(target_arch = "aarch64", target_arch = "x86_64")
+        ),
         all(
             feature = "macos-retained-launch-witness",
             any(target_arch = "aarch64", target_arch = "x86_64")
@@ -66,13 +69,13 @@ pub use darwin_suspended::observe_suspended_darwin_worker;
 #[cfg(all(
     feature = "macos-closed-v8-worker",
     target_os = "macos",
-    target_arch = "aarch64"
+    any(target_arch = "aarch64", target_arch = "x86_64")
 ))]
 mod darwin_worker;
 #[cfg(all(
     feature = "macos-closed-v8-worker",
     target_os = "macos",
-    target_arch = "aarch64"
+    any(target_arch = "aarch64", target_arch = "x86_64")
 ))]
 #[doc(hidden)]
 pub use darwin_worker::ClosedDarwinWorker;

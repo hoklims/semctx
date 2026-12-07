@@ -39,14 +39,16 @@ mod ordinary_windows;
 #[cfg(all(unix, feature = "typescript-python-ordinary-first-record-preview"))]
 mod mixed_python;
 
-#[cfg(all(
-    target_arch = "aarch64",
-    any(
-        all(target_os = "linux", feature = "typescript-v8-overlay-shadow-witness"),
-        all(
-            target_os = "macos",
-            feature = "typescript-v8-darwin-closed-claimless-record-preview"
-        )
+#[cfg(any(
+    all(
+        target_os = "linux",
+        target_arch = "aarch64",
+        feature = "typescript-v8-overlay-shadow-witness"
+    ),
+    all(
+        target_os = "macos",
+        any(target_arch = "aarch64", target_arch = "x86_64"),
+        feature = "typescript-v8-darwin-closed-claimless-record-preview"
     )
 ))]
 mod exact_v8;
@@ -113,14 +115,16 @@ struct GuardedTypeScriptDatabase {
 #[cfg(unix)]
 enum GuardedDatabaseInput {
     Bounded(RetainedInput),
-    #[cfg(all(
-        target_arch = "aarch64",
-        any(
-            all(target_os = "linux", feature = "typescript-v8-overlay-shadow-witness"),
-            all(
-                target_os = "macos",
-                feature = "typescript-v8-darwin-closed-claimless-record-preview"
-            )
+    #[cfg(any(
+        all(
+            target_os = "linux",
+            target_arch = "aarch64",
+            feature = "typescript-v8-overlay-shadow-witness"
+        ),
+        all(
+            target_os = "macos",
+            any(target_arch = "aarch64", target_arch = "x86_64"),
+            feature = "typescript-v8-darwin-closed-claimless-record-preview"
         )
     ))]
     Overlay(exact_v8::Database),
@@ -134,14 +138,16 @@ impl GuardedDatabaseInput {
                 parent,
                 std::ffi::OsStr::new("semctx.db"),
             )?)?),
-            #[cfg(all(
-                target_arch = "aarch64",
-                any(
-                    all(target_os = "linux", feature = "typescript-v8-overlay-shadow-witness"),
-                    all(
-                        target_os = "macos",
-                        feature = "typescript-v8-darwin-closed-claimless-record-preview"
-                    )
+            #[cfg(any(
+                all(
+                    target_os = "linux",
+                    target_arch = "aarch64",
+                    feature = "typescript-v8-overlay-shadow-witness"
+                ),
+                all(
+                    target_os = "macos",
+                    any(target_arch = "aarch64", target_arch = "x86_64"),
+                    feature = "typescript-v8-darwin-closed-claimless-record-preview"
                 )
             ))]
             Self::Overlay(input) => Ok(input.matches_named(parent)?),
@@ -173,33 +179,31 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     if parsed.flag_bool("legacy-typescript-v8-record-preview") {
         return Some(exact_v8::run(&parsed));
     }
-    #[cfg(all(
-        target_arch = "aarch64",
-        any(
-            all(
-                target_os = "linux",
-                feature = "typescript-v8-dependency-free-record-preview"
-            ),
-            all(
-                target_os = "macos",
-                feature = "typescript-v8-darwin-closed-claimless-record-preview"
-            )
+    #[cfg(any(
+        all(
+            target_os = "linux",
+            target_arch = "aarch64",
+            feature = "typescript-v8-dependency-free-record-preview"
+        ),
+        all(
+            target_os = "macos",
+            any(target_arch = "aarch64", target_arch = "x86_64"),
+            feature = "typescript-v8-darwin-closed-claimless-record-preview"
         )
     ))]
     if parsed.flag_bool(exact_v8::CLOSED_CLAIMLESS_FLAG) {
         return Some(exact_v8::run_closed_claimless(&parsed));
     }
-    #[cfg(all(
-        target_arch = "aarch64",
-        any(
-            all(
-                target_os = "linux",
-                feature = "typescript-v8-dependency-free-record-preview"
-            ),
-            all(
-                target_os = "macos",
-                feature = "typescript-v8-darwin-closed-claimless-record-preview"
-            )
+    #[cfg(any(
+        all(
+            target_os = "linux",
+            target_arch = "aarch64",
+            feature = "typescript-v8-dependency-free-record-preview"
+        ),
+        all(
+            target_os = "macos",
+            any(target_arch = "aarch64", target_arch = "x86_64"),
+            feature = "typescript-v8-darwin-closed-claimless-record-preview"
         )
     ))]
     if parsed.flag_bool(exact_v8::CLOSED_DIRECT_TYPES_FLAG) {
@@ -397,13 +401,13 @@ fn closed_ordinary_candidate(
 ) -> Option<i32> {
     #[cfg(all(
         target_os = "macos",
-        target_arch = "aarch64",
+        any(target_arch = "aarch64", target_arch = "x86_64"),
         feature = "typescript-v8-darwin-closed-ordinary-record-preview"
     ))]
     return exact_v8::run_closed_ordinary(args, anchor);
     #[cfg(not(all(
         target_os = "macos",
-        target_arch = "aarch64",
+        any(target_arch = "aarch64", target_arch = "x86_64"),
         feature = "typescript-v8-darwin-closed-ordinary-record-preview"
     )))]
     {

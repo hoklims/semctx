@@ -19,6 +19,14 @@ const HEAD: &str = "3ad702542b620506aef816470dda55973d222e3d";
 const TREE: &str = "1d429160f9c58b1244eb61dad794358ce83c7c51";
 pub(crate) const LEDGER_SHA256: &str =
     "25c5b5920b5f9075aca0009335f0b11b52fc86fa5624db7cda1e5be548c0ece2";
+#[cfg(any(
+    target_os = "linux",
+    all(
+        target_os = "macos",
+        target_arch = "aarch64",
+        feature = "macos-closed-v8-worker"
+    )
+))]
 pub(crate) const ZOD_INSTALLED_LEDGER_SHA256: &str =
     "2199e32d18905dace65ccf9ce3b951cd3bd708be187592b76f2de1c9e9c4ba91";
 const SDK_SHA256: &str = "93ed51ef63177ec3469656890b6d8788280dd5022473db4a86c53d95e3d21fdc";
@@ -44,6 +52,14 @@ pub(crate) enum OverlayAdmission {
     #[cfg(any(target_os = "linux", test))]
     PinnedDependencies,
     DependencyFree,
+    #[cfg(any(
+        target_os = "linux",
+        all(
+            target_os = "macos",
+            target_arch = "aarch64",
+            feature = "macos-closed-v8-worker"
+        )
+    ))]
     InstalledZod,
     ClosedWorkspace,
 }
@@ -54,21 +70,41 @@ impl OverlayAdmission {
     }
 
     pub(super) fn uses_dependency_free_source_profile(self) -> bool {
+        self.dependency_free() || self.installed_zod()
+    }
+
+    fn installed_zod(self) -> bool {
         match self {
+            #[cfg(any(
+                target_os = "linux",
+                all(
+                    target_os = "macos",
+                    target_arch = "aarch64",
+                    feature = "macos-closed-v8-worker"
+                )
+            ))]
             Self::InstalledZod => true,
-            _ => self.dependency_free(),
+            _ => false,
         }
     }
 
     fn ledger_pin(self) -> &'static str {
         match self {
+            #[cfg(any(
+                target_os = "linux",
+                all(
+                    target_os = "macos",
+                    target_arch = "aarch64",
+                    feature = "macos-closed-v8-worker"
+                )
+            ))]
             Self::InstalledZod => ZOD_INSTALLED_LEDGER_SHA256,
             _ => LEDGER_SHA256,
         }
     }
 
     fn requires_closed_git_inputs(self) -> bool {
-        matches!(self, Self::InstalledZod | Self::ClosedWorkspace)
+        matches!(self, Self::ClosedWorkspace) || self.installed_zod()
     }
 
     fn git_coordinates(self) -> Option<(&'static str, &'static str)> {
@@ -79,6 +115,14 @@ impl OverlayAdmission {
                 DEPENDENCY_FREE_HEAD,
                 "cc36f7adb538b06b1eea12deccc77ed7eddeace6",
             )),
+            #[cfg(any(
+                target_os = "linux",
+                all(
+                    target_os = "macos",
+                    target_arch = "aarch64",
+                    feature = "macos-closed-v8-worker"
+                )
+            ))]
             Self::InstalledZod => Self::DependencyFree.git_coordinates(),
             Self::ClosedWorkspace => None,
         }
@@ -89,7 +133,7 @@ impl OverlayAdmission {
             return Ok(());
         };
         let mut status_args = Vec::new();
-        if matches!(self, Self::InstalledZod) {
+        if self.installed_zod() {
             status_args.extend(["-c", "core.fsmonitor=false"]);
         }
         status_args.extend(["status", "--porcelain=v1", "--untracked-files=all", "-z"]);
@@ -228,6 +272,14 @@ pub(crate) fn capture_dependency_free(
     )
 }
 
+#[cfg(any(
+    target_os = "linux",
+    all(
+        target_os = "macos",
+        target_arch = "aarch64",
+        feature = "macos-closed-v8-worker"
+    )
+))]
 pub(crate) fn capture_installed_zod(
     root: &Path,
     captured_at: &str,

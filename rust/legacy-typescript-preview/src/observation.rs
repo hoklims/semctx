@@ -440,11 +440,16 @@ fn observe_input(
     Ok(observation)
 }
 
-#[cfg(all(
-    target_arch = "aarch64",
-    any(
-        all(feature = "v8-overlay-shadow-witness", target_os = "linux"),
-        all(feature = "macos-closed-v8-worker", target_os = "macos")
+#[cfg(any(
+    all(
+        feature = "v8-overlay-shadow-witness",
+        target_os = "linux",
+        target_arch = "aarch64"
+    ),
+    all(
+        feature = "macos-closed-v8-worker",
+        target_os = "macos",
+        any(target_arch = "aarch64", target_arch = "x86_64")
     )
 ))]
 mod v8_shadow {
@@ -1175,6 +1180,7 @@ mod v8_shadow {
         Ok(dto)
     }
 
+    #[cfg(any(target_os = "linux", all(target_os = "macos", target_arch = "aarch64")))]
     fn decode_publication_dto(
         stdout: &[u8],
         at: &str,
@@ -1197,6 +1203,7 @@ mod v8_shadow {
         Ok(dto)
     }
 
+    #[cfg(any(target_os = "linux", all(target_os = "macos", target_arch = "aarch64")))]
     fn require_zod_claim_partition(dto: &Value) -> Result<(), Box<dyn Error>> {
         let claims = dto["rows"]["claims"]
             .as_array()
@@ -1377,13 +1384,13 @@ mod v8_shadow {
         })
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     pub struct InstalledZodDarwinObservation {
         retained: v8_overlay::CapturedOverlay,
         decoded: Value,
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     impl InstalledZodDarwinObservation {
         pub fn observation(&self) -> &Value {
             &self.decoded
@@ -1406,7 +1413,7 @@ mod v8_shadow {
         }
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     pub fn observe_installed_zod_darwin(
         root: &Path,
         at: &str,
@@ -1422,7 +1429,7 @@ mod v8_shadow {
         Ok(observation)
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     pub fn with_installed_zod_darwin_v8_witness<T>(
         root: &Path,
         at: &str,
@@ -1438,7 +1445,7 @@ mod v8_shadow {
         Ok(result)
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     fn finish_installed_zod_darwin(
         root: &Path,
         at: &str,
@@ -1459,6 +1466,7 @@ mod v8_shadow {
         ))
     }
 
+    #[cfg(any(target_os = "linux", all(target_os = "macos", target_arch = "aarch64")))]
     fn decode_installed_zod(
         stdout: &[u8],
         stderr: &[u8],
@@ -1514,6 +1522,7 @@ mod v8_shadow {
         Ok(dto)
     }
 
+    #[cfg(any(target_os = "linux", all(target_os = "macos", target_arch = "aarch64")))]
     fn verify_zod_probes(
         probes: &Value,
         trace_reads: &Value,
@@ -1682,12 +1691,21 @@ pub use v8_shadow::{
 #[cfg(all(
     feature = "macos-closed-v8-worker",
     target_os = "macos",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+pub use v8_shadow::{
+    ClosedDarwinCandidate, ClosedProof, ClosedWorkspaceObservation,
+    observe_closed_workspace_darwin_v8, observe_closed_workspace_darwin_v8_with_proof,
+};
+
+#[cfg(all(
+    feature = "macos-closed-v8-worker",
+    target_os = "macos",
     target_arch = "aarch64"
 ))]
 pub use v8_shadow::{
-    ClosedDarwinCandidate, ClosedProof, ClosedWorkspaceObservation, InstalledZodDarwinObservation,
-    observe_closed_workspace_darwin_v8, observe_closed_workspace_darwin_v8_with_proof,
-    observe_installed_zod_darwin, with_installed_zod_darwin_v8_witness,
+    InstalledZodDarwinObservation, observe_installed_zod_darwin,
+    with_installed_zod_darwin_v8_witness,
 };
 
 #[cfg(all(

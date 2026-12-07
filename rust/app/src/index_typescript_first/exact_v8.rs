@@ -13,6 +13,8 @@ use semctx_cli_args::{FlagValue, ParsedArgs};
     target_os = "macos"
 ))]
 use semctx_legacy_ts_observe::observation::ClosedProof;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+use semctx_legacy_ts_observe::observation::observe_installed_zod_darwin;
 #[cfg(target_os = "linux")]
 use semctx_legacy_ts_observe::observation::observe_overlay_shadow;
 #[cfg(all(
@@ -25,8 +27,7 @@ use semctx_legacy_ts_observe::observation::{
 };
 #[cfg(target_os = "macos")]
 use semctx_legacy_ts_observe::{
-    ClosedDarwinWorker,
-    observation::{observe_closed_workspace_darwin_v8_with_proof, observe_installed_zod_darwin},
+    ClosedDarwinWorker, observation::observe_closed_workspace_darwin_v8_with_proof,
 };
 use std::fs::File;
 #[cfg(target_os = "linux")]
@@ -132,10 +133,10 @@ pub(super) fn run_closed_direct_types(args: &ParsedArgs<'_>) -> i32 {
     })
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub(super) const INSTALLED_ZOD_FLAG: &str = "legacy-typescript-v8-installed-zod-record-preview";
 
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub(super) fn run_installed_zod(args: &ParsedArgs<'_>) -> i32 {
     run_explicit(args, INSTALLED_ZOD_FLAG, first_installed_zod_record)
 }
@@ -431,7 +432,7 @@ fn first_closed_record(
     )
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 fn first_installed_zod_record(anchor: &FirstIndexWorkspace) -> Result<Outcome, Box<dyn Error>> {
     let root = anchor.root_path();
     layout(root, None, false, false)?;
