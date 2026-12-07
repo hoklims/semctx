@@ -25,7 +25,10 @@ export default function semctxNativeProviders() {
   const skill = resolve(payload, "skills/semctx-control/SKILL.md");
   const cli = resolve(payload, `skills/semctx-control/scripts/semctx${suffix}`);
   const expected = payloads[target];
-  const selected = expected?.profile === "darwin-arm64-v8-selected-leaf" && target === "darwin-arm64";
+  const selectedDarwin = expected?.profile === "darwin-arm64-v8-selected-leaf" && target === "darwin-arm64";
+  const selectedGnu = expected?.profile === "linux-x64-v8-selected-leaf" && target === "linux-x64";
+  const selected = selectedDarwin || selectedGnu;
+  const selectedOS = selectedDarwin ? "Darwin" : "GNU";
   if (!expected || (expected.profile !== undefined && !selected)) {
     console.error(`Semctx OMP preview: unavailable payload profile for ${target}`);
     return;
@@ -47,13 +50,16 @@ export default function semctxNativeProviders() {
       measuredFile(cli, expected.cli, 64 * 1024 * 1024);
     } else {
       if (expected.cli !== expected.mcp || !Object.hasOwn(expected.runtime, "libexec/v8-overlay")) {
-        throw new Error("invalid selected Darwin V8 cache profile");
+        throw new Error(`invalid selected ${selectedOS} V8 cache profile`);
+      }
+      if (selectedGnu && ((lstatSync(cli).mode & 0o777) !== expected.cliMode || (expected.cliMode & 0o100) === 0)) {
+        throw new Error("selected GNU V8 CLI mode differs");
       }
       const root = dirname(cli);
       const directories = new Map([
         ["libexec", new Set()],
         ["libexec/v8-inputs", new Set()],
-        ["libexec/v8-notices", new Set()],
+        ...(selectedDarwin ? [["libexec/v8-notices", new Set()]] : []),
       ]);
       for (const [member, entry] of Object.entries(expected.runtime)) {
         const separator = member.lastIndexOf("/");
@@ -61,23 +67,27 @@ export default function semctxNativeProviders() {
         const directory = directories.get(member.slice(0, separator));
         if (!directory || !/^[A-Za-z0-9._-]+$/u.test(file) || file === "." || file === ".."
           || !Number.isSafeInteger(entry.size) || entry.size <= 0 || entry.size > 64 * 1024 * 1024) {
-          throw new Error("invalid selected Darwin V8 cache inventory");
+          throw new Error(`invalid selected ${selectedOS} V8 cache inventory`);
         }
         directory.add(file);
         const path = resolve(root, member);
         if (measuredFile(path, entry.sha256, entry.size).length !== entry.size) {
-          throw new Error(`selected Darwin V8 member length differs: ${member}`);
+          throw new Error(`selected ${selectedOS} V8 member length differs: ${member}`);
+        }
+        if (selectedGnu && (lstatSync(path).mode & 0o777) !== entry.mode) {
+          throw new Error(`selected GNU V8 member mode differs: ${member}`);
         }
         if (member === "libexec/v8-overlay" && (lstatSync(path).mode & 0o100) === 0) {
-          throw new Error("expected executable Darwin worker");
+          throw new Error(`expected executable ${selectedOS} worker`);
         }
       }
-      directories.get("libexec").add("v8-inputs").add("v8-notices");
+      directories.get("libexec").add("v8-inputs");
+      if (selectedDarwin) directories.get("libexec").add("v8-notices");
       for (const [relative, entries] of directories) {
         const path = resolve(root, relative);
         if (!lstatSync(path).isDirectory() || realpathSync(path) !== path
           || readdirSync(path).sort().join("\0") !== [...entries].sort().join("\0")) {
-          throw new Error(`selected Darwin V8 cache inventory differs: ${relative}`);
+          throw new Error(`selected ${selectedOS} V8 cache inventory differs: ${relative}`);
         }
       }
     }

@@ -2,6 +2,7 @@ import base64
 import hashlib
 import io
 import json
+import platform
 import re
 import stat
 import subprocess
@@ -125,27 +126,114 @@ console.log(JSON.stringify({artifact:build.artifactSha256, runtime:build.v8.runt
         cwd=checkout, timeout=60, check=True, stdout=subprocess.PIPE,
     )
     facts = json.loads(validation.stdout)
+    build = {key: value for key, value in json.loads(raw).items() if key not in {"npmLockSha256", "npmIntegrity"}}
+    return read_selected_v8_archive(archive_bytes, "darwin-arm64", version, build, facts)
+
+
+def read_gnu_x64_v8_consumer(consumer, producer, producer_sha, lock_sha, prebuild, prebuild_sha, checkout, head):
+    if (platform.system(), platform.machine()) != ("Linux", "x86_64"):
+        raise ValueError("GNU x64 V8 selected leaf requires a Linux x64 host")
+    name = "semctx-native-preview-linux-x64"
+    with ordinary(producer).open("rb") as source:
+        raw = source.read(64 * 1024 + 1)
+    if len(raw) > 64 * 1024 or sha256(raw) != producer_sha:
+        raise ValueError("GNU x64 V8 producer receipt differs")
+    lock_path = consumer / "package-lock.json"
+    with ordinary(lock_path).open("rb") as source:
+        lock_bytes = source.read(64 * 1024 + 1)
+    if len(lock_bytes) > 64 * 1024 or sha256(lock_bytes) != lock_sha:
+        raise ValueError("GNU x64 baseline npm lock differs")
+    sri = json.loads(lock_bytes)["packages"]["node_modules/" + name]["integrity"]
+    coordinate = json.dumps({"npmLockSha256": lock_sha, "npmIntegrity": sri}).encode()
+    archive_path, version, expected_sri = darwin_archive_coordinate(consumer, coordinate, name)
+    archive_bytes = bounded_archive_bytes(archive_path)
+    if "sha512-" + base64.b64encode(hashlib.sha512(archive_bytes).digest()).decode() != expected_sri:
+        raise ValueError("GNU x64 V8 leaf archive SRI differs")
+    validation = subprocess.run(
+        ["bun", "-e", """
+import assert from "node:assert/strict";
+import { readFileSync, lstatSync, realpathSync } from "node:fs";
+import { join } from "node:path";
+import { hybridFiles } from "./scripts/hybrid-product-archive";
+import { gnu217X64V8ProductReceiptSchema, gnu217ProductPreviewFlag, gnu217ProductSource, readGnuV8Input, verifyGnuV8Assets } from "./scripts/native-product-preview";
+assert.equal(Bun.version, "1.4.3");
+assert.equal(process.platform + "-" + process.arch, "linux-x64");
+const [receipt, receiptSha, installed, archive, archiveSha, prebuild, prebuildSha, head] = process.argv.slice(1);
+const sha = value => new Bun.CryptoHasher("sha256").update(value).digest("hex");
+const receiptBytes = readFileSync(receipt);
+assert.equal(sha(receiptBytes), receiptSha);
+const handoff = JSON.parse(receiptBytes.toString());
+assert.equal(handoff.profile, "cargo-release-locked-full-product-gnu217");
+const build = gnu217X64V8ProductReceiptSchema.parse(handoff.product);
+assert(build.v8.fixtures["ts-extras"], "expected the GNU x64 V8 ts-extras pilot");
+process.env.SEMCTX_GNU217_PRODUCT_HEAD = head;
+const input = join(prebuild, "receipt.json");
+const checked = await readGnuV8Input({directory:join(prebuild, "assets"), receipt:input, digest:prebuildSha, x64:true},
+  gnu217ProductPreviewFlag, build.target, process.cwd());
+assert.deepEqual(checked.receipt, build.v8);
+const source = gnu217ProductSource(process.cwd(), head);
+for (const name of ["head", "tree", "cargoLockSha256", "bunLockSha256", "producerLibc"]) assert.equal(build[name], source[name]);
+const archiveBytes = readFileSync(archive);
+assert.equal(sha(archiveBytes), archiveSha);
+const files = await hybridFiles(archiveBytes);
+assert.equal(realpathSync(installed), installed);
+await verifyGnuV8Assets(installed, build.v8);
+const required = ["package.json", "semctx", "semctx-mcp", "semctx-mcp-config.mjs", "LICENSE", "NOTICE", "README.md",
+  ...Object.keys(build.v8.runtime)].sort();
+assert.deepEqual(Object.keys(handoff.files).sort(), required);
+const modes = {};
+for (const [member, digest] of Object.entries(handoff.files)) {
+  const blob = files.get("package/" + member);
+  assert(blob);
+  assert.equal(sha(await blob.bytes()), digest);
+  const local = join(installed, member);
+  assert.equal(realpathSync(local), local);
+  const entry = lstatSync(local);
+  assert(entry.isFile() && entry.size === blob.size);
+  assert.equal(sha(readFileSync(local)), digest);
+  modes[member] = entry.mode & 0o777;
+  if (["semctx", "semctx-mcp", "libexec/v8-overlay"].includes(member)) assert(entry.mode & 0o100);
+}
+assert.equal(handoff.files.semctx, build.artifactSha256);
+assert.equal(handoff.files["semctx-mcp"], build.artifactSha256);
+assert.deepEqual([...files.keys()].sort(), [...Object.keys(handoff.files).map(member => "package/" + member)].sort());
+console.log(JSON.stringify({artifact:build.artifactSha256, runtime:build.v8.runtime, build, modes}));
+""", str(producer), producer_sha, str(consumer / "node_modules" / name), str(archive_path),
+         sha256(archive_bytes), str(prebuild), prebuild_sha, head],
+        cwd=checkout, timeout=60, check=True, stdout=subprocess.PIPE,
+    )
+    facts = json.loads(validation.stdout)
+    return (*read_selected_v8_archive(archive_bytes, "linux-x64", version, facts["build"], facts), facts["modes"])
+
+
+def read_selected_v8_archive(archive_bytes, target, version, build, facts):
+    os_name, arch = target.split("-")
+    receipt_field = {"darwin-arm64": "semctxDarwinV8ProductPreview",
+                     "linux-x64": "semctxGnu217X64V8ProductPreview"}[target]
+    extras = ["README.md"] if target == "linux-x64" else []
     with tarfile.open(fileobj=io.BytesIO(archive_bytes), mode="r:gz") as archive:
         manifest = json.loads(read_archive_member(archive, "package/package.json", 128 * 1024))
-        expected = ["semctx", "semctx-mcp", "semctx-mcp-config.mjs", "LICENSE", "NOTICE", *facts["runtime"]]
+        expected = ["semctx", "semctx-mcp", "semctx-mcp-config.mjs", "LICENSE", "NOTICE", *extras, *facts["runtime"]]
         if (manifest["name"], manifest["version"], manifest["private"], manifest["os"], manifest["cpu"]) != (
-                name, version, True, ["darwin"], ["arm64"]):
-            raise ValueError("unexpected Darwin V8 leaf manifest")
+                "semctx-native-preview-" + target, version, True, [os_name], [arch]):
+            raise ValueError(f"unexpected selected V8 leaf manifest: {target}")
+        if target == "linux-x64" and (manifest["libc"], manifest["bin"]) != (
+                "glibc", {"semctx": "semctx", "semctx-mcp": "semctx-mcp"}):
+            raise ValueError("unexpected GNU x64 V8 libc or alias metadata")
         if sorted(manifest["files"]) != sorted(expected) or sorted(entry.name for entry in archive.getmembers()) != sorted(
                 "package/" + member for member in [*expected, "package.json"]):
-            raise ValueError("unexpected Darwin V8 leaf members")
-        build = {key: value for key, value in json.loads(raw).items() if key not in {"npmLockSha256", "npmIntegrity"}}
-        if manifest["semctxDarwinV8ProductPreview"] != build:
-            raise ValueError("Darwin V8 leaf product receipt differs")
+            raise ValueError("unexpected selected V8 leaf members")
+        if manifest[receipt_field] != build:
+            raise ValueError("selected V8 leaf product receipt differs")
         executable = read_archive_member(archive, "package/semctx")
         if sha256(executable) != facts["artifact"] or sha256(read_archive_member(archive, "package/semctx-mcp")) != facts["artifact"]:
-            raise ValueError("Darwin V8 leaf executable differs")
+            raise ValueError("selected V8 leaf executable differs")
         notices = {key: read_archive_member(archive, "package/" + key, 1024 * 1024) for key in ("LICENSE", "NOTICE")}
         runtime = {}
         for path, entry in facts["runtime"].items():
             data = read_archive_member(archive, "package/" + path, entry["size"])
             if len(data) != entry["size"] or sha256(data) != entry["sha256"]:
-                raise ValueError(f"Darwin V8 leaf runtime member differs: {path}")
+                raise ValueError(f"selected V8 leaf runtime member differs: {path}")
             runtime[path] = (entry["sha256"], data)
     return version, executable, notices, runtime
 

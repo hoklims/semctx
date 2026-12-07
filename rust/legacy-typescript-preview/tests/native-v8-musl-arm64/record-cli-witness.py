@@ -40,6 +40,7 @@ parser.add_argument("--installed-mcp-alias", type=Path)
 launcher = parser.add_mutually_exclusive_group()
 launcher.add_argument("--embedded-node", type=Path)
 launcher.add_argument("--selector-node", type=Path)
+launcher.add_argument("--omp-cache-cli", type=Path)
 parser.add_argument("--recorded-reader-phase-test", type=Path)
 parser.add_argument("--recorded-linux-flat-reader", action="store_true")
 args = parser.parse_args()
@@ -82,7 +83,7 @@ explicit_mode = ('--legacy-typescript-v8-flat-test-record-preview' if args.flat_
                  else '--legacy-typescript-v8-flat-record-preview' if flat_dependency else '--legacy-typescript-v8-installed-zod-record-preview' if installed_zod else f'--legacy-typescript-v8-{closed_proof}-record-preview' if closed_profile
                  else '--legacy-typescript-v8-record-preview')
 bundle, fixture, reference, evidence = [path.resolve(strict=True) for path in (args.bundle, args.fixture, args.reference, args.evidence)]
-cli = args.installed_cli_alias or bundle / "semctx"
+cli = args.installed_cli_alias or args.omp_cache_cli or bundle / "semctx"
 if args.embedded_node:
     assert args.embedded_node.is_absolute() and args.embedded_node.is_file() and args.installed_cli_alias
     outer = bundle.parents[2]
@@ -106,6 +107,12 @@ elif args.selector_node:
     launcher = modules / selector_entry
     assert launcher.is_file() and launcher.resolve(strict=True) == launcher
     assert cli == modules / ".bin/semctx" and cli.is_symlink() and cli.resolve(strict=True) == launcher
+elif args.omp_cache_cli:
+    assert linux_flat and args.flat_test_coverage and args.flat_test_ts_extras and not args.installed_cli_alias
+    assert cli.is_absolute() and cli == bundle / "semctx" and cli.is_file() and cli.resolve(strict=True) == cli
+    assert bundle.parts[-5:] == ("native", "linux-x64", "skills", "semctx-control", "scripts")
+    cache = bundle.parents[4]
+    assert cache.name.startswith("semctx-stable___semctx___") and cache.parent.parts[-4:] == (".omp", "plugins", "cache", "plugins")
 elif args.installed_cli_alias:
     assert cli.is_absolute() and cli.is_symlink() and cli.resolve(strict=True) == bundle / "semctx"
 launcher_node = args.embedded_node or args.selector_node
@@ -694,7 +701,7 @@ if args.flat_test_repeat:
 database.unlink()
 v3.unlink()
 require_pristine()
-if (linux_flat or linux_arm_flat_test) and args.installed_cli_alias:
+if (linux_flat or linux_arm_flat_test) and (args.installed_cli_alias or args.omp_cache_cli):
     expected_fixture = {
         "claimless": "e791ea71aa83e92ab77ee8aac03a2bf61adfc69b",
         "direct-types": "03eb2100fc59b8f6e57c7e8f205a19a0634a3708",
@@ -914,5 +921,6 @@ if linux_arm_flat_test:
     **({'installedNpmAliasExercised': True} if args.installed_cli_alias else {}),
     **({'embeddedNpmAliasExercised': True} if args.embedded_node else {}),
     **({'selectorNpmAliasExercised': True} if args.selector_node else {}),
+    **({'ompCachedCliExercised': True} if args.omp_cache_cli else {}),
     **({'missingClaimProofRefusedBeforeWrite': True, 'alteredClaimProofRefusedBeforeWrite': True} if dependency_free else {}),
 }) + '\n')

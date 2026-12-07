@@ -158,7 +158,7 @@ def require_child_exit(pids, handles):
                 selector.unregister(key.fileobj)
 
 
-def observe(label, host, reference_bin, native, native_hash, cli_hash, archive, out, commit, version, native_marketplace, sandbox, mode, native_tool_count, darwin_v8=None):
+def observe(label, host, reference_bin, native, native_hash, cli_hash, archive, out, commit, version, native_marketplace, sandbox, mode, native_tool_count, selected_v8=None):
     lane = out / label
     home, agent, project, market = (lane / name for name in ("home", "agent", "project", "market"))
     for directory in (home, agent, project, market):
@@ -234,7 +234,7 @@ def observe(label, host, reference_bin, native, native_hash, cli_hash, archive, 
     assert run(host, "plugin", "list", "--scope", "project").endswith(f"{PLUGIN} ({version}) (project)")
     assert list(project.rglob("omp-plugins.lock.json"))
     native_cache = home / ".omp/plugins/cache/plugins" / f"semctx-stable___semctx___{version}"
-    selected_relative = Path(f"native/{TARGET}/skills/semctx-control/scripts/semctx") if darwin_v8 else None
+    selected_relative = Path(f"native/{TARGET}/skills/semctx-control/scripts/semctx") if selected_v8 else None
     env["SEMCTX_GUARD"] = "on"
     env["GIT_OPTIONAL_LOCKS"] = "0"
     with (lane / "rpc.stderr").open("wb") as error_log, ExitStack() as observations:
@@ -335,6 +335,9 @@ def observe(label, host, reference_bin, native, native_hash, cli_hash, archive, 
 
 
                 lifecycle = {"sameRpcPid":child.pid,"sameNativeChild":live_children,"toolsAfterNewSession":len(after_session)}
+                if selected_relative and TARGET == "linux-x64":
+                    lifecycle["selectedV8Mcp"] = {"pathFromCache": selected_relative.as_posix(),
+                                                  "args": commands[executables.index(mcp_processes[0])][1:]}
                 model.requests = []
                 stale = project / "repo with spaces"
                 fixture_sql = stale / "migrations/001.sql"
@@ -381,22 +384,38 @@ def observe(label, host, reference_bin, native, native_hash, cli_hash, archive, 
                 assert recovered.returncode == 0 and not recovered.stderr and touched == [".semctx/verification-state.json"]
                 lifecycle["guard"] = {"refusals":["missing","stale","scope"],"recoveryExit":recovered.returncode,"changed":touched}
                 if selected_relative:
-                    runtime, fixture, reference, witness, inventory, inventory_sha = darwin_v8
+                    runtime, fixture, reference, witness, inventory, inventory_sha = selected_v8
                     cli_bundle = (cache / selected_relative).parent
                     verify_selected_runtime(cli_bundle, runtime)
                     record = lane / "selected-v8-record"
                     record.mkdir()
-                    verify_stock_reference(inventory, inventory_sha, fixture, reference)
+                    gnu = TARGET == "linux-x64"
+                    flags = ["--closed-auto", "claimless", "--darwin-suspended"]
+                    if gnu:
+                        cli_path = cache / selected_relative
+                        assert digest(cli_path) == cli_hash == native_hash
+                        flags = ["--flat-dependency", "--flat-test-coverage", "--flat-test-ts-extras",
+                                 "--linux-x64-flat-verdict", "direct-types", "--omp-cache-cli", str(cli_path)]
+                        fixture_before = fixture_bytes(fixture)
+                    verify_stock_reference(inventory, inventory_sha, fixture, reference, include_bun_version=gnu)
                     try:
                         subprocess.run([*sandbox, sys.executable, "-I", "-B", "-", str(cli_bundle), str(fixture),
-                                        str(reference), str(record), "--closed-auto", "claimless", "--darwin-suspended"],
-                                       input=witness, env=env, cwd=project, check=True, timeout=120)
+                                        str(reference), str(record), *flags],
+                                       input=witness, env=env, cwd=project, check=True, timeout=180 if gnu else 120)
                     finally:
-                        verify_stock_reference(inventory, inventory_sha, fixture, reference)
+                        verify_stock_reference(inventory, inventory_sha, fixture, reference, include_bun_version=gnu)
+                        if gnu:
+                            assert fixture_bytes(fixture) == fixture_before
                     verify_selected_runtime(cli_bundle, runtime)
                     observation = json.loads((record / "receipt.json").read_bytes())
-                    assert observation["ordinaryClosedV8RecordMatchesBun"] and observation["selectedProof"] == "claimless"
-                    lifecycle["selectedV8Record"] = observation
+                    if gnu:
+                        assert observation["ompCachedCliExercised"] and observation["fullTsExtrasRecordMatchesBun"]
+                        assert observation["fixtureRestored"] and observation["linuxX64FlatClaimVerdict"] == "direct-types"
+                        lifecycle["selectedV8CliRecord"] = {**observation, "cachedCliSha256": cli_hash}
+                    else:
+                        assert observation["ordinaryClosedV8RecordMatchesBun"] and observation["selectedProof"] == "claimless"
+                        lifecycle["selectedV8Record"] = observation
+
             return {"marketplaceSourceCommit": commit, "lifecycle":lifecycle, "messageCount": 0, "tools": tools,
                     "mcpSha256": native_hash if label == "native" else None,
                     "readiness": readiness, **({"cliFilesystem": cli, "agentTools": agent_receipt["toolResults"]} if cli else {})}
@@ -467,12 +486,19 @@ def observe(label, host, reference_bin, native, native_hash, cli_hash, archive, 
                     worker_mode = worker.stat().st_mode & 0o777
                     worker.unlink()
                     lifecycle["missingWorker"] = fresh_inventory("missingWorker", False, "ENOENT")
-                    worker.write_bytes(retained + b"fixture")
+                    if TARGET == "linux-x64":
+                        worker.write_bytes(bytes([retained[0] ^ 1]) + retained[1:])
+                        altered_diagnostic = "native payload digest or identity mismatch"
+                    else:
+                        worker.write_bytes(retained + b"fixture")
+                        altered_diagnostic = "invalid native payload"
                     worker.chmod(worker_mode)
-                    lifecycle["alteredWorker"] = fresh_inventory("alteredWorker", False, "invalid native payload")
+                    lifecycle["alteredWorker"] = fresh_inventory("alteredWorker", False, altered_diagnostic)
                     worker.write_bytes(retained)
                     worker.chmod(worker_mode & ~0o111)
-                    lifecycle["workerModeRefused"] = fresh_inventory("workerModeRefused", False, "expected executable Darwin worker")
+                    mode_diagnostic = ("selected GNU V8 member mode differs" if TARGET == "linux-x64"
+                                       else "expected executable Darwin worker")
+                    lifecycle["workerModeRefused"] = fresh_inventory("workerModeRefused", False, mode_diagnostic)
                     worker.chmod(worker_mode)
                 original = executable.read_bytes()
                 executable.unlink()
@@ -544,9 +570,11 @@ def verify_selected_runtime(bundle, runtime):
         path = bundle / name
         assert path.is_file() and not path.is_symlink()
         assert path.stat().st_size == measurement["size"] and digest(path) == measurement["sha256"], name
+        if "mode" in measurement:
+            assert path.stat().st_mode & 0o777 == measurement["mode"], name
 
 
-def verify_stock_reference(inventory, expected_sha, fixture, reference):
+def verify_stock_reference(inventory, expected_sha, fixture, reference, *, include_bun_version=False):
     assert inventory.is_file() and not inventory.is_symlink() and inventory.stat().st_size <= 16 * 1024
     raw = inventory.read_bytes()
     assert hashlib.sha256(raw).hexdigest() == expected_sha, "Darwin V8 stock reference inventory digest differs"
@@ -554,6 +582,8 @@ def verify_stock_reference(inventory, expected_sha, fixture, reference):
     expected.update(reference / name for name in (
         "receipt.json", "stock.db", "stock-v3.json", "stock-index.stdout", "stock-index.stderr", "stock-index.exit",
     ))
+    if include_bun_version:
+        expected.add(reference / "bun-version.stdout")
     measured = set()
     for line in raw.decode("utf-8").splitlines():
         match = re.fullmatch(r"([0-9a-f]{64})  (/[^\r\n]+)", line)
@@ -598,6 +628,46 @@ def selected_darwin_payload(args):
     return executable, build["artifactSha256"], build["artifactSha256"], manifest["version"], runtime
 
 
+def selected_gnu_payload(args):
+    producer = args.gnu_x64_v8_producer
+    assert producer.is_file() and not producer.is_symlink() and producer.stat().st_size <= 64 * 1024
+    raw = producer.read_bytes()
+    assert hashlib.sha256(raw).hexdigest() == args.gnu_x64_v8_producer_sha256
+    handoff = json.loads(raw)
+    build = handoff["product"]
+    v8 = build["v8"]
+    assert handoff["profile"] == "cargo-release-locked-full-product-gnu217"
+    assert (build["head"], build["tree"], build["target"], v8["sourceHead"], v8["sourceTree"], v8["profile"]) == (
+        args.source_commit, args.gnu_x64_v8_tree, "x86_64-unknown-linux-gnu",
+        args.source_commit, args.gnu_x64_v8_tree, "gnu-x64-flat-v8-prebuild",
+    )
+    fixture = args.gnu_x64_v8_fixture.resolve(strict=True)
+    reference = args.gnu_x64_v8_reference.resolve(strict=True)
+    assert fixture == args.gnu_x64_v8_fixture and reference == args.gnu_x64_v8_reference
+    stock = v8["fixtures"]["ts-extras"]
+    config = fixture / ".semctx/config.json"
+    assert config.stat().st_size == stock["fixtureConfig"]["size"] and digest(config) == stock["fixtureConfig"]["sha256"]
+    assert set(stock["bunReference"]) == {path.name for path in reference.iterdir()}
+    for member, measurement in stock["bunReference"].items():
+        path = reference / member
+        assert path.is_file() and not path.is_symlink()
+        assert path.stat().st_size == measurement["size"] and digest(path) == measurement["sha256"]
+    git_env = {key: value for key, value in os.environ.items() if not key.upper().startswith("GIT_")}
+    git_env.update(GIT_OPTIONAL_LOCKS="0", GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null")
+    command = ["/usr/bin/git", "--no-replace-objects", "-C", str(fixture), "rev-parse", "HEAD", "HEAD^{tree}"]
+    coordinates = subprocess.check_output(command, env=git_env, text=True, timeout=10).splitlines()
+    assert coordinates == [stock["fixtureHead"], stock["fixtureTree"]]
+    root = args.native_marketplace / PLUGIN_ROOT / "native"
+    assert {path.name for path in root.iterdir()} == {"linux-x64"}
+    assert not (root / "linux-x64/semctx-mcp").exists()
+    executable = root / "linux-x64/skills/semctx-control/scripts/semctx"
+    assert digest(executable) == build["artifactSha256"] == handoff["files"]["semctx"] == handoff["files"]["semctx-mcp"]
+    runtime = v8["runtime"]
+    verify_selected_runtime(executable.parent, runtime)
+    version = json.loads((args.native_marketplace / MARKETPLACE).read_bytes())["plugins"][0]["version"]
+    return executable, build["artifactSha256"], build["artifactSha256"], version, runtime
+
+
 def main():
     if not __debug__:
         raise RuntimeError("run the installed OMP witness with Python assertions enabled")
@@ -615,18 +685,27 @@ def main():
         parser.add_argument(f"--{name}", type=Path)
     parser.add_argument("--darwin-v8-receipt-sha256")
     parser.add_argument("--darwin-v8-reference-inventory-sha256")
+    for name in ("producer", "checkout", "fixture", "reference", "reference-inventory"):
+        parser.add_argument("--gnu-x64-v8-" + name, type=Path)
+    for name in ("producer-sha256", "tree", "reference-inventory-sha256"):
+        parser.add_argument("--gnu-x64-v8-" + name)
     args = parser.parse_args()
     lock = (args.installed_native_package, args.lock_directory, args.lock_sha256)
     product = (args.product_archive, args.product_receipt, args.product_archive_sha256, args.product_receipt_sha256)
     selected = (args.darwin_v8_consumer, args.darwin_v8_fixture, args.darwin_v8_reference,
                 args.darwin_v8_checkout, args.darwin_v8_receipt_sha256,
                 args.darwin_v8_reference_inventory, args.darwin_v8_reference_inventory_sha256)
-    profiles = (lock, product, selected)
+    gnu_selected = (args.gnu_x64_v8_producer, args.gnu_x64_v8_checkout, args.gnu_x64_v8_fixture,
+                    args.gnu_x64_v8_reference, args.gnu_x64_v8_reference_inventory, args.gnu_x64_v8_producer_sha256,
+                    args.gnu_x64_v8_tree, args.gnu_x64_v8_reference_inventory_sha256)
+    profiles = (lock, product, selected, gnu_selected)
     if sum(map(all, profiles)) != 1 or sum(map(any, profiles)) != 1:
         parser.error("provide one complete source profile: selector lock, product archive, or Darwin V8 selected leaf")
     if all(selected) and (TARGET != "darwin-arm64" or args.mode != "rpc"):
         parser.error("Darwin V8 selected leaf requires a native Darwin ARM64 RPC witness")
-    darwin_v8 = None
+    if all(gnu_selected) and (TARGET != "linux-x64" or args.mode != "rpc"):
+        parser.error("GNU x64 V8 selected leaf requires a native Linux x64 RPC witness")
+    selected_v8 = None
     assert TARGET, (platform.system(), platform.machine())
     if TARGET.startswith("linux-"):
         assert {entry.name for entry in Path("/sys/class/net").iterdir()} == {"lo"}
@@ -645,11 +724,23 @@ def main():
         reference = args.darwin_v8_reference.resolve(strict=True)
         inventory, inventory_sha = args.darwin_v8_reference_inventory, args.darwin_v8_reference_inventory_sha256
         verify_stock_reference(inventory, inventory_sha, fixture, reference)
-        darwin_v8 = (runtime, fixture, reference, witness, inventory, inventory_sha)
+        selected_v8 = (runtime, fixture, reference, witness, inventory, inventory_sha)
         native_tool_count = 39
         inputs = {"darwinV8ProductReceiptSha256": args.darwin_v8_receipt_sha256,
                   "darwinV8ReferenceInventorySha256": inventory_sha,
                   "darwinV8CommittedWitnessSha256": hashlib.sha256(witness).hexdigest()}
+    elif all(gnu_selected):
+        payload, native_hash, cli_hash, version, runtime = selected_gnu_payload(args)
+        witness = committed_record_witness(args.gnu_x64_v8_checkout, args.source_commit)
+        fixture = args.gnu_x64_v8_fixture.resolve(strict=True)
+        reference = args.gnu_x64_v8_reference.resolve(strict=True)
+        inventory, inventory_sha = args.gnu_x64_v8_reference_inventory, args.gnu_x64_v8_reference_inventory_sha256
+        verify_stock_reference(inventory, inventory_sha, fixture, reference, include_bun_version=True)
+        selected_v8 = (runtime, fixture, reference, witness, inventory, inventory_sha)
+        native_tool_count = 39
+        inputs = {"gnuX64V8ProducerSha256": args.gnu_x64_v8_producer_sha256, "sourceTree": args.gnu_x64_v8_tree,
+                  "gnuX64V8ReferenceInventorySha256": inventory_sha,
+                  "gnuX64V8CommittedWitnessSha256": hashlib.sha256(witness).hexdigest()}
     elif args.product_archive:
         payload, native_hash, cli_hash, version = product_payload(args)
         native_tool_count = 39
@@ -668,11 +759,11 @@ def main():
         shutil.copy2(args.reference_bun, reference_bin / "bun")
         reports = {
             label: observe(label, args.omp, reference_bin, payload, native_hash, cli_hash, args.marketplace_archive,
-                           root, args.source_commit, version, args.native_marketplace, sandbox, args.mode, native_tool_count, darwin_v8)
+                           root, args.source_commit, version, args.native_marketplace, sandbox, args.mode, native_tool_count, selected_v8)
             for label in ("legacy", "native", "absolute-refusal")
         }
         assert set(reports["native"]["tools"]) <= set(reports["legacy"]["tools"])
-        if args.product_archive or all(selected):
+        if args.product_archive or selected_v8:
             assert set(reports["native"]["tools"]) == set(reports["legacy"]["tools"])
         assert reports["native"]["cliFilesystem"] == reports["legacy"]["cliFilesystem"]
         for label in ("legacy", "native"):
