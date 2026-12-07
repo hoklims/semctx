@@ -1,3 +1,10 @@
+#[cfg(all(
+    feature = "macos-closed-v8-worker",
+    target_os = "macos",
+    target_arch = "aarch64"
+))]
+mod flat_test_package;
+
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -852,37 +859,52 @@ fn check_repository_inputs_with_test_config(
         build_output = closed_output
             .or(historical_build_manifest.then_some("dist"))
             .map(str::to_owned);
+        #[cfg(all(
+            feature = "macos-closed-v8-worker",
+            target_os = "macos",
+            target_arch = "aarch64"
+        ))]
+        let readable_exports = plain_test_config
+            && inherited_package
+            && flat_test_package::compiler_readable(object, files.keys());
+        #[cfg(not(all(
+            feature = "macos-closed-v8-worker",
+            target_os = "macos",
+            target_arch = "aarch64"
+        )))]
+        let readable_exports = false;
         require(
-            object.iter().all(|(key, value)| match key.as_str() {
-                "name" | "version" => value.is_string(),
-                "private" => value.is_boolean(),
-                "type" if !closed_npm_build => {
-                    matches!(value.as_str(), Some("module" | "commonjs"))
-                }
-                "description" | "license" if allow_closed_npm => value.is_string(),
-                "keywords" if allow_closed_npm => value
-                    .as_array()
-                    .is_some_and(|keywords| keywords.iter().all(Value::is_string)),
-                "main" | "scripts" | "devDependencies" => inert_build_manifest,
-                "types" => historical_build_manifest,
-                "module" | "files" if closed_npm_build => true,
-                "dependencies" if closed_npm_build => {
-                    value.as_object().is_some_and(|deps| deps.is_empty())
-                }
-                "homepage" if closed_npm_build => value.is_string(),
-                "bugs" if closed_npm_build => value.as_object().is_some_and(|bugs| {
-                    bugs.len() == 1 && bugs.get("url").is_some_and(Value::is_string)
+            readable_exports
+                || object.iter().all(|(key, value)| match key.as_str() {
+                    "name" | "version" => value.is_string(),
+                    "private" => value.is_boolean(),
+                    "type" if !closed_npm_build => {
+                        matches!(value.as_str(), Some("module" | "commonjs"))
+                    }
+                    "description" | "license" if allow_closed_npm => value.is_string(),
+                    "keywords" if allow_closed_npm => value
+                        .as_array()
+                        .is_some_and(|keywords| keywords.iter().all(Value::is_string)),
+                    "main" | "scripts" | "devDependencies" => inert_build_manifest,
+                    "types" => historical_build_manifest,
+                    "module" | "files" if closed_npm_build => true,
+                    "dependencies" if closed_npm_build => {
+                        value.as_object().is_some_and(|deps| deps.is_empty())
+                    }
+                    "homepage" if closed_npm_build => value.is_string(),
+                    "bugs" if closed_npm_build => value.as_object().is_some_and(|bugs| {
+                        bugs.len() == 1 && bugs.get("url").is_some_and(Value::is_string)
+                    }),
+                    "author" if inert_build_manifest => value.is_string(),
+                    "repository" if inert_build_manifest => {
+                        value.as_object().is_some_and(|repository| {
+                            repository.len() == 2
+                                && repository.get("type") == Some(&json!("git"))
+                                && repository.get("url").is_some_and(Value::is_string)
+                        })
+                    }
+                    _ => false,
                 }),
-                "author" if inert_build_manifest => value.is_string(),
-                "repository" if inert_build_manifest => {
-                    value.as_object().is_some_and(|repository| {
-                        repository.len() == 2
-                            && repository.get("type") == Some(&json!("git"))
-                            && repository.get("url").is_some_and(Value::is_string)
-                    })
-                }
-                _ => false,
-            }),
             "package manifest unsupported by bounded TS resolver",
         )?;
     }
