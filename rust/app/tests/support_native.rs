@@ -120,18 +120,14 @@ fn support_preview_and_new_output_preserve_the_privacy_projection_and_repository
         fs::write(&config_file, extension).unwrap();
         observe(&["support"], healthy.clone(), absent.clone());
     }
-    let invalid_extension = format!(
-        r#"{}, "\u0069nclude":[1e400], "unknownExtension":{{"value":1e400}}}}"#,
-        raw.strip_suffix('}').unwrap()
-    );
-    fs::write(&config_file, invalid_extension).unwrap();
-    let before = snapshot(&root);
-    let native_invalid = native_cli(&["support"]);
-    if native_invalid.status.success() {
-        let report: Value = serde_json::from_slice(&native_invalid.stdout).unwrap();
-        assert_eq!(report["workspace"], invalid);
+    for extensions in [
+        r#""\u0069nclude":[1e400], "unknownExtension":{"value":1e400}"#,
+        r#""version":1e400"#,
+    ] {
+        let extension = format!(r#"{}, {extensions}}}"#, raw.strip_suffix('}').unwrap());
+        fs::write(&config_file, extension).unwrap();
+        observe(&["support"], invalid.clone(), absent.clone());
     }
-    assert_eq!(snapshot(&root), before);
     let semantic = r#""semantic":{"enabled":true,"criticalInvariantTags":[],"openUnknownSeverity":"warn","supersededDecisionSeverity":"warn","requireProofForActiveChange":false"#;
     let semantic_config = format!(
         r#"{}, {semantic}, "extension":{{"limit":1e400}}}}}}"#,

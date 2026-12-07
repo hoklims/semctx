@@ -228,6 +228,12 @@ fn overflow_config_validity(source: &str) -> Option<bool> {
         fields.insert("semantic".to_owned(), cleaned);
     }
     let masked = mask_overflow(&mut fields, null);
+    if masked
+        .iter()
+        .any(|name| matches!(name.as_str(), "version" | "include"))
+    {
+        return Some(false);
+    }
     if masked.is_empty() && masked_semantic.is_empty() {
         return None;
     }
