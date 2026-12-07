@@ -157,7 +157,7 @@ jobs:
                 sudo apt-get install --no-install-recommends -y ripgrep
                 ;;
               macOS) brew install ripgrep ;;
-              Windows) choco install ripgrep -y --no-progress ;;
+              Windows) cargo install ripgrep --version 15.1.0 --locked ;;
               *) exit 1 ;;
             esac
           fi
