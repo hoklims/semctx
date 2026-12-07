@@ -420,6 +420,7 @@ PYTHON
       full_evidence="$evidence/flat-ts-extras-record-cli"
       mkdir -- "$full_reference" "$full_evidence"
       test -z "$(git -C "$flat_fixture" status --porcelain --untracked-files=all)"
+      printf '%s\n' 'Recording the Bun reference for the complete ts-extras workspace'
       (
         cd -- "$flat_fixture"
         test "$(bun --version)" = 1.4.3
@@ -435,6 +436,7 @@ PYTHON
       if [[ "$flat_test_ordinary" == 1 ]]; then
         full_flags+=(--flat-test-ordinary --flat-test-repeat)
       fi
+      printf '%s\n' 'Comparing the complete ts-extras index, recorded reads and refusals'
       python3 -B "$source_dir/record-cli-witness.py" "$bundle" "$flat_fixture" "$full_reference" "$full_evidence" \
         "${full_flags[@]}"
       shasum -a 256 -c "$full_evidence/package.sha256"

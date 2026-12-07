@@ -2353,7 +2353,7 @@ jobs:
   native-v8-darwin-diagnostic:
     if: github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'native-v8-musl-overlay')
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: ${{ matrix.arch == 'arm64' && contains(github.event.pull_request.labels.*.name, 'native-v8-darwin-flat-dependency') && contains(github.event.pull_request.labels.*.name, 'native-v8-darwin-flat-test-record') && 35 || 20 }}
     strategy:
       fail-fast: false
       matrix:
