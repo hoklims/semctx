@@ -535,13 +535,13 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
                     {
                         return Err("decision index inputs changed before first publication".into());
                     }
+                    if anchored_sql && windows_plain_sql_v2 {
+                        semctx_sql_index::revalidate_sql_v2_local_inventory(
+                            bound,
+                            &capture_before,
+                        )?;
+                    }
                     if anchored_sql {
-                        if windows_plain_sql_v2 {
-                            semctx_sql_index::revalidate_sql_v2_local_inventory(
-                                bound,
-                                &capture_before,
-                            )?;
-                        }
                         return require_sql_journals_absent(bound).map_err(Into::into);
                     }
                     semctx_sql_index::revalidate_markdown_relation_inputs(
