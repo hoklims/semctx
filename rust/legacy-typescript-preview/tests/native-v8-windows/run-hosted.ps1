@@ -1,7 +1,8 @@
 param(
     [Parameter(Mandatory=$true)][string]$Checkout,
     [Parameter(Mandatory=$true)][string]$FrozenInputs,
-    [Parameter(Mandatory=$true)][string]$Attempt
+    [Parameter(Mandatory=$true)][string]$Attempt,
+    [string]$ProductSourceHead
 )
 $ErrorActionPreference = 'Stop'
 if ($env:RUNNER_OS -ne 'Windows' -or $env:RUNNER_ARCH -ne 'X64') { throw 'Expected native Windows x64 hosted runner' }
@@ -87,6 +88,20 @@ if ($Imports -notmatch '(?im)^\s+advapi32\.dll\s*$' -or
     $Imports -match '(?im)^\s+(?:msvcrt|msvcp[0-9]+|vcruntime[0-9_]+|ucrtbase)\.dll\s*$') { throw 'Unexpected PE imports' }
 & $Python (Join-Path $Probe 'run.windows.py') $Checkout $FrozenInputs $Fixture $Compiler $Bun $Git $Candidate $Evidence $Assets $Launcher
 if ($LASTEXITCODE -ne 0) { throw 'Resolved Windows diagnostic parity failed' }
+if ($ProductSourceHead) {
+    $Capture = Join-Path $Attempt 'product-reference'
+    $Observation = & $Python (Join-Path $Probe 'hosted-record-witness.py') $Checkout $FrozenInputs $Assets $Candidate $Evidence $Git $Bun $Capture $LauncherTarget --capture-product-reference
+    if ($LASTEXITCODE -ne 0) { throw 'Windows V8 product stock reference capture failed' }
+    $Measured = $Observation | ConvertFrom-Json
+    if ($Measured.sourceHead -cne $ProductSourceHead) { throw 'Windows V8 stock reference came from another source head' }
+    $Prepared = Join-Path $Attempt 'product-input'
+    $Prepare = Join-Path $Checkout 'scripts/native-windows-v8-product.ts'
+    $Reference = Join-Path $Capture 'evidence'
+    $ReceiptDigest = & $Bun $Prepare --prepare $Checkout $Candidate $Assets $FrozenInputs $Reference $Prepared $ProductSourceHead ([string]$Measured.workerBytes) $Measured.workerSha256 $Measured.hostAssetManifestSha256 $Measured.referenceSha256
+    if ($LASTEXITCODE -ne 0 -or $ReceiptDigest -cnotmatch '^[a-f0-9]{64}$') { throw 'Windows V8 product input was not prepared' }
+    Set-Content -LiteralPath (Join-Path $Attempt 'product-input.sha256') -Value $ReceiptDigest -Encoding ascii
+    return
+}
 $RecordWork = Join-Path $Attempt 'first-record'
 & $Python (Join-Path $Probe 'hosted-record-witness.py') $Checkout $FrozenInputs $Assets $Candidate $Evidence $Git $Bun $RecordWork $LauncherTarget
 if ($LASTEXITCODE -ne 0) { throw 'Windows retained V8 first record parity failed' }

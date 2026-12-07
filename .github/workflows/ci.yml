@@ -1384,11 +1384,12 @@ jobs:
     name: Optional installed native product preview (Windows x64)
     if: github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'native-product-preview-smoke')
     runs-on: windows-latest
-    timeout-minutes: 90
+    timeout-minutes: ${{ contains(github.event.pull_request.labels.*.name, 'native-product-v8-windows-x64') && 120 || 90 }}
     defaults:
       run:
         shell: bash
     env:
+      PRODUCT_V8_WINDOWS: ${{ contains(github.event.pull_request.labels.*.name, 'native-product-v8-windows-x64') }}
       EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1428,6 +1429,21 @@ jobs:
           test "$(git -C "$fixture" rev-parse 'HEAD^{tree}')" = "$tree"
           test ! -e "$fixture/.git/objects/info/alternates"
           test -z "$(git -C "$fixture" status --porcelain)"
+      - name: Measure and prepare retained Windows V8 product inputs
+        if: env.PRODUCT_V8_WINDOWS == 'true'
+        id: product_v8_windows
+        shell: pwsh
+        env:
+          RUSTUP_TOOLCHAIN: "1.95.0"
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $attempt = Join-Path $env:RUNNER_TEMP 'semctx-native-product-v8-windows'
+          $frozen = Join-Path $env:RUNNER_TEMP 'semctx-native-product-v8-windows-inputs'
+          & cargo fetch --locked --target x86_64-pc-windows-msvc --manifest-path rust/legacy-typescript-preview/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { throw 'Windows product observer dependencies unavailable' }
+          & bun scripts/build-legacy-typescript-preview.ts $env:GITHUB_WORKSPACE $frozen --prepare-inputs
+          if ($LASTEXITCODE -ne 0) { throw 'Windows product frozen TypeScript inputs failed' }
+          & (Join-Path $env:GITHUB_WORKSPACE 'rust/legacy-typescript-preview/tests/native-v8-windows/run-hosted.ps1') -Checkout $env:GITHUB_WORKSPACE -FrozenInputs $frozen -Attempt $attempt -ProductSourceHead $env:EXPECTED_HEAD
       - name: Build once and compare the installed native product preview
         run: |
           set -euo pipefail
@@ -1436,7 +1452,15 @@ jobs:
           preview="$RUNNER_TEMP/semctx-product-package"
           consumer="$RUNNER_TEMP/semctx-product-consumer"
           target="$RUNNER_TEMP/semctx-product-feature-off"
-          bun scripts/build-native-preview-package.ts "$(cygpath -aw "$preview")" --product-preview
+          v8=()
+          if [[ "$PRODUCT_V8_WINDOWS" == true ]]; then
+            attempt="$RUNNER_TEMP/semctx-native-product-v8-windows"
+            input="$attempt/product-input"
+            receipt_sha="$(tr -d '\r\n' < "$attempt/product-input.sha256")"
+            [[ "$receipt_sha" =~ ^[a-f0-9]{64}$ ]]
+            v8=(--private-windows-v8-input "$(cygpath -aw "$input/assets")" "$(cygpath -aw "$input/receipt.json")" "$receipt_sha")
+          fi
+          bun scripts/build-native-preview-package.ts "${v8[@]}" "$(cygpath -aw "$preview")" --product-preview
           cargo +1.95.0 build --locked --offline --manifest-path rust/app/Cargo.toml --features native-only --target x86_64-pc-windows-msvc --target-dir "$target" --bin semctx
           mkdir "$consumer"
           npm pack --offline --ignore-scripts --json --pack-destination "$consumer" "$preview" > "$consumer/npm-pack.json"
@@ -1453,7 +1477,40 @@ jobs:
             test -f "$consumer/$member" && test ! -L "$consumer/$member"
             test "$(wc -c < "$consumer/$member")" -le 65536
           done
+      - name: Compare the installed Windows V8 npm alias with Bun
+        if: env.PRODUCT_V8_WINDOWS == 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $attempt = Join-Path $env:RUNNER_TEMP 'semctx-native-product-v8-windows'
+          $consumer = Join-Path $env:RUNNER_TEMP 'semctx-product-consumer'
+          $manifest = Get-Content -Raw -LiteralPath (Join-Path $env:RUNNER_TEMP 'semctx-product-package/package.json') | ConvertFrom-Json
+          if ($manifest.name -cne 'semctx-native-preview-win32-x64') { throw 'Unexpected Windows npm package name' }
+          $product = Get-Content -Raw -LiteralPath (Join-Path $consumer 'product.json') | ConvertFrom-Json
+          if ($product.artifactSha256 -cnotmatch '^[a-f0-9]{64}$') { throw 'Windows product CLI receipt missing its digest' }
+          $git = (Get-Command git.exe -CommandType Application | Select-Object -First 1).Path
+          $bun = (Get-Command bun.exe -CommandType Application | Select-Object -First 1).Path
+          $python = (Get-Command python.exe -CommandType Application | Select-Object -First 1).Path
+          $inputs = @(
+            $env:GITHUB_WORKSPACE
+            (Join-Path $env:RUNNER_TEMP 'semctx-native-product-v8-windows-inputs')
+            (Join-Path $attempt 'closed-host-assets')
+            (Join-Path $attempt 'native-build/target/release/semctx-v8-diagnostic.exe')
+            (Join-Path $attempt 'evidence')
+            $git
+            $bun
+            (Join-Path $attempt 'product-replay')
+            (Join-Path $env:RUNNER_TEMP 'semctx-windows-typescript-observation-target')
+            '--installed-product-alias'
+            (Join-Path $consumer "node_modules/$($manifest.name)/semctx.exe")
+            (Join-Path $consumer 'node_modules/.bin/semctx.cmd')
+            $product.artifactSha256
+            (Join-Path $attempt 'product-input/receipt.json')
+          )
+          & $python -I (Join-Path $attempt 'probe/hosted-record-witness.py') @inputs
+          if ($LASTEXITCODE -ne 0) { throw 'Installed Windows V8 npm alias parity failed' }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: env.PRODUCT_V8_WINDOWS != 'true'
         with:
           name: native-product-input-${{ github.run_attempt }}-win32-x64
           path: |
@@ -1464,9 +1521,22 @@ jobs:
           retention-days: 1
           compression-level: 0
 
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: ${{ !cancelled() && steps.product_v8_windows.outcome != '' && steps.product_v8_windows.outcome != 'skipped' }}
+        with:
+          name: native-product-v8-windows-receipts-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/semctx-product-consumer/product.json
+            ${{ runner.temp }}/semctx-native-product-v8-windows/evidence/receipt.json
+            ${{ runner.temp }}/semctx-native-product-v8-windows/evidence/pe-imports.txt
+            ${{ runner.temp }}/semctx-native-product-v8-windows/product-input/receipt.json
+            ${{ runner.temp }}/semctx-native-product-v8-windows/product-replay/evidence/receipt.json
+          if-no-files-found: warn
+          retention-days: 1
+
   native-product-preview-monotar:
     name: Optional private product package from five installed archives
-    if: github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'native-product-preview-smoke') && !contains(github.event.pull_request.labels.*.name, 'native-product-v8-gnu-arm64') && !contains(github.event.pull_request.labels.*.name, 'native-product-v8-darwin-arm64')
+    if: github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'native-product-preview-smoke') && !contains(github.event.pull_request.labels.*.name, 'native-product-v8-gnu-arm64') && !contains(github.event.pull_request.labels.*.name, 'native-product-v8-darwin-arm64') && !contains(github.event.pull_request.labels.*.name, 'native-product-v8-windows-x64')
     needs: [native-product-preview, native-product-preview-linux, native-product-preview-windows-x64]
     runs-on: ubuntu-24.04
     timeout-minutes: 12
