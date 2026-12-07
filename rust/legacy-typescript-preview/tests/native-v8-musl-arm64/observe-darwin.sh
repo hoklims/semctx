@@ -136,6 +136,28 @@ fi
 test ! -s "$hello/wrong-cdhash.stdout"
 grep -Fq 'loaded CDHash refused' "$hello/wrong-cdhash.stderr"
 printf '%s\n' "$signed_cdhash" > "$hello/suspended-worker.cdhash"
+if [[ "$machine" == arm64 && "${SEMCTX_DARWIN_TS_FLAT_DEPENDENCY_WITNESS:-0}" == 1 ]]; then
+  flat_fixture="$work/flat-ts-extras"
+  flat_vendor="$work/flat-vendor"
+  flat_head=3ad702542b620506aef816470dda55973d222e3d
+  mkdir "$flat_vendor"
+  cp "$producer/tests/native-v8-windows/"{overlay.py,vendor-archives.json} "$flat_vendor/"
+  python3 -B "$flat_vendor/overlay.py" --acquire
+  git -c maintenance.auto=false init -q --template= "$flat_fixture"
+  git -C "$flat_fixture" -c maintenance.auto=false -c transfer.fsckObjects=true fetch --depth=1 --no-tags \
+    https://github.com/sindresorhus/ts-extras.git "$flat_head"
+  git -C "$flat_fixture" -c maintenance.auto=false -c core.autocrlf=false checkout --detach --quiet FETCH_HEAD
+  test "$(git -C "$flat_fixture" rev-parse --verify HEAD)" = "$flat_head"
+  mkdir -p -- "$flat_fixture/.git/info" "$flat_fixture/.semctx"
+  cp -- "$checkout/packages/core/src/config-defaults-v1.json" "$flat_fixture/.semctx/config.json"
+  printf '\n.semctx/\n' >> "$flat_fixture/.git/info/exclude"
+  python3 -B "$flat_vendor/overlay.py" --materialize "$flat_fixture"
+  SEMCTX_LEGACY_TS_BUILD_INPUT="$frozen" \
+    cargo build --offline --locked --manifest-path "$producer/Cargo.toml" --target-dir "$target_dir" \
+      --features macos-closed-v8-worker --example retained-flat-dependencies
+  python3 -B "$source_dir/flat-dependency-witness.py" "$checkout" "$flat_fixture" "$frozen" "$binary" \
+    "$target_dir/debug/examples/retained-flat-dependencies" "$flat_vendor/inventory.json" "$evidence"
+fi
 if [[ "$machine" == arm64 || "$closed_auto" == 1 ]]; then
   worker_size="$(stat -f %z "$binary")"
   cli_feature=typescript-v8-darwin-closed-claimless-record-preview

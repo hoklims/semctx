@@ -1,3 +1,16 @@
+#[cfg(all(
+    feature = "macos-closed-v8-worker",
+    target_os = "macos",
+    target_arch = "aarch64"
+))]
+mod flat;
+#[cfg(all(
+    feature = "macos-closed-v8-worker",
+    target_os = "macos",
+    target_arch = "aarch64"
+))]
+pub use flat::RetainedFlatDependencies;
+
 use super::{
     CaptureVersion, Directory, Entry, LocalSourceFence, git, local_source_fence,
     observe_inputs_guarded, open_root, require,

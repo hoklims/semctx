@@ -31,7 +31,14 @@ pub(super) fn open_root(root: &Path) -> io::Result<(PathBuf, Directory)> {
 }
 
 impl Directory {
-    #[cfg(feature = "typescript-python-observation-witness")]
+    #[cfg(any(
+        feature = "typescript-python-observation-witness",
+        all(
+            feature = "macos-closed-v8-worker",
+            target_os = "macos",
+            target_arch = "aarch64"
+        )
+    ))]
     pub(super) fn same_identity(&self, other: &Self) -> io::Result<bool> {
         let first = fstat(&self.0)?;
         let second = fstat(&other.0)?;

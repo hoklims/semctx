@@ -79,3 +79,11 @@ mod darwin_worker;
 ))]
 #[doc(hidden)]
 pub use darwin_worker::ClosedDarwinWorker;
+
+#[cfg(all(
+    feature = "macos-closed-v8-worker",
+    target_os = "macos",
+    target_arch = "aarch64"
+))]
+#[doc(hidden)]
+pub use capture::RetainedFlatDependencies;

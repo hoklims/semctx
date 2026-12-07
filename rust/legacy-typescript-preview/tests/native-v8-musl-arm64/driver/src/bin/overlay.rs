@@ -21,6 +21,7 @@ struct Retained {
     reads: BTreeSet<String>,
     dependency_free: bool,
     request_sha256: String,
+    ledger_sha256: String,
 }
 
 const ZOD_DIAGNOSTIC_LEDGER: &str =
@@ -29,6 +30,7 @@ const ZOD_DIAGNOSTIC_LEDGER: &str =
 fn read_fixture(
     sdk: &Value,
     installed_zod: bool,
+    flat_dependencies: bool,
 ) -> Result<(String, Retained), Box<dyn std::error::Error>> {
     let mut input = Vec::new();
     io::stdin()
@@ -53,9 +55,8 @@ fn read_fixture(
         return Err("wrong SDK in capture".into());
     }
     let overlay = &mut input["overlay"];
-    let meta = overlay["metadata"]
-        .as_str()
-        .ok_or("missing archive metadata")?;
+    let metadata_value = overlay["metadata"].take();
+    let meta = metadata_value.as_str().ok_or("missing archive metadata")?;
     let ledger_digest = digest(meta.as_bytes());
     if ledger_digest
         != std::env::args()
@@ -71,7 +72,9 @@ fn read_fixture(
     let contents: BTreeMap<String, String> = serde_json::from_value(overlay["contents"].take())?;
     let dependency_free =
         ledger_digest == "08f63901379a060ac37780e468dedcedeafef491f59d18f713fab40dc950ca82";
-    if installed_zod {
+    if flat_dependencies {
+        validate_flat_ledger(meta, &metadata, &capture, &contents)?;
+    } else if installed_zod {
         let directories = metadata["directories"]
             .as_array()
             .ok_or("missing Zod diagnostic directories")?;
@@ -120,8 +123,75 @@ fn read_fixture(
             reads: BTreeSet::new(),
             dependency_free,
             request_sha256,
+            ledger_sha256: ledger_digest,
         },
     ))
+}
+
+fn validate_flat_ledger(
+    raw: &str,
+    metadata: &Value,
+    capture: &Value,
+    contents: &BTreeMap<String, String>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let files = metadata["files"].as_object().ok_or("missing flat files")?;
+    let directories: BTreeSet<String> = serde_json::from_value(metadata["directories"].clone())?;
+    if raw
+        != serde_json::to_string(&serde_json::json!({"directories": directories, "files": files}))?
+        || files.is_empty()
+        || files.len() + directories.len() > 1024
+        || !directories.contains("node_modules")
+        || capture["retainedDependencyInventory"]
+            != serde_json::json!({"files": files.keys().collect::<Vec<_>>(), "dirs": directories})
+        || !files
+            .keys()
+            .filter(|path| readable_dependency(path))
+            .eq(contents.keys())
+    {
+        return Err("unbound flat dependency ledger".into());
+    }
+    let mut names = BTreeSet::new();
+    let mut total = 0;
+    for name in directories.iter().chain(files.keys()) {
+        if name.len() > 1024
+            || !name.is_ascii()
+            || !names.insert(name.to_ascii_lowercase())
+            || name.split('/').count() > 32
+            || name.split('/').skip(1).any(|part| {
+                part.is_empty()
+                    || part.starts_with('.')
+                    || part == "node_modules"
+                    || part
+                        .bytes()
+                        .any(|byte| matches!(byte, b'\\' | b':' | 0..=32 | 127))
+            })
+            || (name != "node_modules"
+                && (!name.starts_with("node_modules/")
+                    || !name
+                        .rsplit_once('/')
+                        .is_some_and(|(parent, _)| directories.contains(parent))))
+        {
+            return Err("invalid flat dependency path".into());
+        }
+        if let Some(item) = files.get(name) {
+            let size = item[0].as_u64().ok_or("invalid flat dependency size")?;
+            let hash = item[1].as_str().ok_or("invalid flat dependency digest")?;
+            if !item.as_array().is_some_and(|array| array.len() == 2)
+                || size > 12 * 1024 * 1024
+                || hash.len() != 64
+                || !hash
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+            {
+                return Err("invalid flat dependency file".into());
+            }
+            total += size;
+        }
+    }
+    if total > 64 * 1024 * 1024 {
+        return Err("flat dependency tree exceeds byte bound".into());
+    }
+    Ok(())
 }
 
 fn readable_dependency(name: &str) -> bool {
@@ -328,6 +398,7 @@ enum ObservationMode {
     ClosedAuto,
     ZodDependencyDiagnostic,
     InstalledZod,
+    FlatDependencyDiagnostic,
 }
 
 const INSTALLED_ZOD_PROOF_PIN: &str = include_str!("../../installed-zod-claim-proof.sha256");
@@ -399,11 +470,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("--closed-auto-proof") => ObservationMode::ClosedAuto,
         Some("--zod-dependency-diagnostic") => ObservationMode::ZodDependencyDiagnostic,
         Some("--installed-zod-claim-proof") => ObservationMode::InstalledZod,
+        Some("--flat-dependency-diagnostic") => ObservationMode::FlatDependencyDiagnostic,
         Some(_) => return Err("unsupported observation mode".into()),
     };
     let publication = mode != ObservationMode::Bare;
     let zod_diagnostic = mode == ObservationMode::ZodDependencyDiagnostic;
     let installed_zod = zod_diagnostic || mode == ObservationMode::InstalledZod;
+    let flat_dependencies = mode == ObservationMode::FlatDependencyDiagnostic;
+    let trace_dependencies = installed_zod || flat_dependencies;
     let pinned = |name: &str, want: &str| -> Result<String, Box<dyn std::error::Error>> {
         let data = std::fs::read(frozen.join(name))?;
         if digest(&data) != want {
@@ -425,7 +499,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let analyzer = pinned("analyzer.js", producer_pin("analyzer.js")?)?;
     let sdk = serde_json::from_str(&pinned("sdk.json", producer_pin("sdk.json")?)?)?;
     let compiler_host = include_str!("../../host-assets/compiler.js");
-    let traced_host = installed_zod
+    let traced_host = trace_dependencies
         .then(|| trace_zod_compiler_host(compiler_host))
         .transpose()?;
     let compiler_host = traced_host.as_deref().unwrap_or(compiler_host);
@@ -455,7 +529,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "export const builtinModules=Object.freeze(JSON.parse(hostBuiltinModules)); export const isBuiltin=()=>refuseHost('node:module.isBuiltin');",
         ),
     ];
-    let (capture, retained) = read_fixture(&sdk, installed_zod)?;
+    let (capture, retained) = read_fixture(&sdk, installed_zod, flat_dependencies)?;
     let dependency_free = retained.dependency_free;
     let load_claim_proof = |mode| {
         let proof = match mode {
@@ -552,7 +626,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     )?;
     evaluate(scope, include_str!("../../host-assets/runtime-setup.js"))?;
     evaluate(scope, include_str!("../../host-assets/globals.js"))?;
-    if installed_zod {
+    if flat_dependencies {
+        let setup = ZOD_PROBE_SETUP.replace("/node_modules/zod\"", "/node_modules\"");
+        evaluate(scope, &setup)?;
+    } else if installed_zod {
         evaluate(scope, ZOD_PROBE_SETUP)?;
     }
     evaluate(scope, &compiler)?;
@@ -620,7 +697,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err(reason.into());
     }
     wasm_global_absent(tc, global)?;
-    let zod_probes = if installed_zod {
+    let dependency_probes = if trace_dependencies {
         evaluate(
             tc,
             "globalThis.zodProbeOutput = globalThis.zodProbeResult()",
@@ -694,11 +771,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         output
     };
-    if let Some(probes) = zod_probes {
-        trace["zodFilesystemProbeObservation"] = serde_json::json!({
+    if let Some(probes) = dependency_probes {
+        let key = if flat_dependencies {
+            "flatFilesystemProbeObservation"
+        } else {
+            "zodFilesystemProbeObservation"
+        };
+        trace[key] = serde_json::json!({
             "requestSha256": retained.request_sha256,
             "stdoutSha256": digest(format!("{output}\n").as_bytes()),
-            "ledgerSha256": ZOD_DIAGNOSTIC_LEDGER,
+            "ledgerSha256": retained.ledger_sha256,
             "calls": probes,
         });
     }

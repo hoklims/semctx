@@ -1446,13 +1446,16 @@ mod v8_shadow {
     }
 
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    type InstalledZodDarwinReplay = (InstalledZodDarwinObservation, Vec<u8>, Vec<u8>);
+
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     fn finish_installed_zod_darwin(
         root: &Path,
         at: &str,
         worker: &crate::ClosedDarwinWorker<'_>,
         frozen: &Path,
         ledger: &str,
-    ) -> Result<(InstalledZodDarwinObservation, Vec<u8>, Vec<u8>), Box<dyn Error>> {
+    ) -> Result<InstalledZodDarwinReplay, Box<dyn Error>> {
         let sdk = include_bytes!(concat!(env!("OUT_DIR"), "/sdk.json"));
         let retained = v8_overlay::capture_installed_zod(root, at, sdk, ledger)?;
         let (stdout, stderr) =

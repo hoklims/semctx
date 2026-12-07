@@ -1,0 +1,380 @@
+use super::{
+    Directory, Entry, Failure, HeldFile, Ledger, REQUEST_LIMIT, hash, open_root,
+    readable_dependency, require,
+};
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
+use std::io;
+use std::path::{Path, PathBuf};
+
+const MAX_MEMBERS: usize = 1024;
+const MAX_TREE_BYTES: usize = 64 * 1024 * 1024;
+const MAX_PATH: usize = 1024;
+const MAX_DEPTH: usize = 32;
+
+pub struct RetainedFlatDependencies {
+    root: PathBuf,
+    root_identity: Directory,
+    directories: BTreeMap<String, Directory>,
+    files: Vec<HeldFile>,
+    ledger: Ledger,
+    metadata: String,
+    contents: BTreeMap<String, String>,
+}
+
+impl RetainedFlatDependencies {
+    pub fn capture(root: &Path) -> Result<Self, Failure> {
+        let (root, root_identity) = open_root(root)?;
+        let mut captured = Self {
+            directories: BTreeMap::new(),
+            files: Vec::new(),
+            ledger: Ledger {
+                files: BTreeMap::new(),
+                dirs: BTreeSet::new(),
+            },
+            metadata: String::new(),
+            contents: BTreeMap::new(),
+            root,
+            root_identity,
+        };
+        let dependencies = captured.root_identity.child("node_modules")?;
+        let mut bytes = 0;
+        captured.visit("node_modules", dependencies, 1, &mut bytes)?;
+        captured.validate_packages()?;
+        captured.metadata = serde_json::to_string(&json!({
+            "directories": captured.ledger.dirs,
+            "files": captured.ledger.files,
+        }))?;
+        captured.revalidate()?;
+        Ok(captured)
+    }
+
+    pub fn metadata(&self) -> &str {
+        &self.metadata
+    }
+
+    pub fn ledger_digest(&self) -> String {
+        hash(self.metadata.as_bytes())
+    }
+
+    pub fn overlay(&self) -> Result<Value, Failure> {
+        let overlay = json!({"metadata": self.metadata, "contents": self.contents});
+        require(
+            serde_json::to_vec(&overlay)?.len() <= REQUEST_LIMIT,
+            "retained dependency overlay exceeds request limit",
+        )?;
+        Ok(overlay)
+    }
+
+    pub fn revalidate(&self) -> Result<(), Failure> {
+        let (_, current) = open_root(&self.root)?;
+        require(
+            current.same_identity(&self.root_identity)?,
+            "retained dependency root replaced",
+        )?;
+        self.ledger.check_tree(&current)?;
+        for (path, directory) in &self.directories {
+            let named = open_directory(&current, path)?;
+            require(
+                named.same_identity(directory)?,
+                "retained dependency directory replaced",
+            )?;
+        }
+        for file in &self.files {
+            file.check(&current)?;
+        }
+        Ok(())
+    }
+
+    #[cfg(all(
+        target_os = "macos",
+        target_arch = "aarch64",
+        feature = "macos-closed-v8-worker"
+    ))]
+    pub fn observe_darwin(
+        &self,
+        worker: &crate::ClosedDarwinWorker<'_>,
+        frozen: &Path,
+        mut source: Value,
+    ) -> Result<[Vec<u8>; 3], Failure> {
+        require(
+            source["root"].as_str() == self.root.to_str(),
+            "unbound flat dependency source root",
+        )?;
+        self.revalidate()?;
+        source["retainedDependencyInventory"] = json!({
+            "files": self.ledger.files.keys().collect::<Vec<_>>(),
+            "dirs": self.ledger.dirs,
+        });
+        let request = serde_json::to_vec(&json!({"capture": source, "overlay": self.overlay()?}))?;
+        let (stdout, stderr) =
+            worker.observe_flat_dependencies(&self.root, frozen, &request, self.ledger_digest())?;
+        self.validate_trace(&request, &stdout, &stderr)?;
+        self.revalidate()?;
+        Ok([request, stdout, stderr])
+    }
+
+    #[cfg(all(
+        target_os = "macos",
+        target_arch = "aarch64",
+        feature = "macos-closed-v8-worker"
+    ))]
+    fn validate_trace(&self, request: &[u8], stdout: &[u8], stderr: &[u8]) -> Result<(), Failure> {
+        let trace: Value = serde_json::from_slice(stderr)?;
+        let observation = &trace["flatFilesystemProbeObservation"];
+        let calls = observation["calls"]
+            .as_array()
+            .ok_or("missing flat dependency probes")?;
+        require(
+            trace["engine"] == "15.8.62.23-rusty"
+                && trace["wasmGlobalAbsent"] == true
+                && trace.get("installedZodClaimProof").is_none()
+                && trace.get("closedClaimlessProof").is_none()
+                && trace.get("closedDirectTypesProof").is_none()
+                && trace.get("dependencyFreeClaimShadow").is_none()
+                && trace.get("zodFilesystemProbeObservation").is_none()
+                && observation["requestSha256"] == hash(request)
+                && observation["stdoutSha256"] == hash(stdout)
+                && observation["ledgerSha256"] == self.ledger_digest()
+                && !calls.is_empty()
+                && calls.len() <= 4096,
+            "unbound flat dependency probe receipt",
+        )?;
+        let mut seen = BTreeSet::new();
+        let mut reads = BTreeSet::new();
+        for row in calls {
+            let triple = row.as_array().ok_or("invalid flat dependency probe")?;
+            let [op, name, outcome] = triple.as_slice() else {
+                return Err("invalid flat dependency probe".into());
+            };
+            let op = op.as_str().ok_or("invalid flat dependency probe kind")?;
+            let name = name
+                .as_str()
+                .filter(|name| {
+                    name.len() <= MAX_PATH
+                        && contained(name, "node_modules")
+                        && !name.contains('\\')
+                        && !name.split('/').any(|part| matches!(part, "" | "." | ".."))
+                })
+                .ok_or("invalid flat dependency probe path")?;
+            require(seen.insert((op, name)), "duplicate flat dependency probe")?;
+            let exists = self.ledger.files.contains_key(name);
+            let dir = self.ledger.dirs.contains(name);
+            let unambiguous = match op {
+                "fileExists" => outcome == exists,
+                "directoryExists" => outcome == dir,
+                "realpath" => (exists || dir) && outcome == name,
+                "readFile" => {
+                    let readable = self.contents.contains_key(name);
+                    if readable {
+                        reads.insert(name);
+                    }
+                    outcome == readable && (!exists || readable)
+                }
+                _ => false,
+            };
+            require(
+                unambiguous,
+                format!("flat dependency probe differs from retained inputs: {op} {name}"),
+            )?;
+        }
+        require(
+            trace["reads"] == json!(reads),
+            "flat dependency read trace differs from resolver probes",
+        )?;
+        let _: Value = serde_json::from_slice(stdout)?;
+        Ok(())
+    }
+
+    fn validate_packages(&self) -> Result<(), Failure> {
+        let mut packages = BTreeSet::new();
+        for path in &self.ledger.dirs {
+            let Some(name) = path.strip_prefix("node_modules/") else {
+                continue;
+            };
+            let parts = name.split('/').collect::<Vec<_>>();
+            if (!name.starts_with('@') && parts.len() == 1)
+                || (name.starts_with('@') && parts.len() == 2)
+            {
+                let key = format!("{path}/package.json");
+                let manifest: Value = serde_json::from_str(
+                    self.contents
+                        .get(&key)
+                        .ok_or("missing retained package manifest")?,
+                )?;
+                require(
+                    manifest["name"] == name
+                        && manifest["version"]
+                            .as_str()
+                            .is_some_and(|version| !version.is_empty()),
+                    "retained package identity differs from its locator",
+                )?;
+                packages.insert(path.as_str());
+            }
+        }
+        require(!packages.is_empty(), "expected retained flat packages")?;
+        for path in &self.ledger.dirs {
+            require(
+                packages
+                    .iter()
+                    .any(|name| contained(path, name) || contained(name, path)),
+                "unexpected retained package directory",
+            )?;
+        }
+        for path in self.ledger.files.keys() {
+            require(
+                packages.iter().any(|name| {
+                    path.strip_prefix(name)
+                        .is_some_and(|suffix| suffix.starts_with('/'))
+                }),
+                "dependency file is outside retained package",
+            )?;
+        }
+        Ok(())
+    }
+
+    fn visit(
+        &mut self,
+        prefix: &str,
+        directory: Directory,
+        depth: usize,
+        total: &mut usize,
+    ) -> Result<(), Failure> {
+        require(
+            depth <= MAX_DEPTH && self.ledger.dirs.len() + self.files.len() < MAX_MEMBERS,
+            "retained dependency tree exceeds inventory limits",
+        )?;
+        self.ledger.dirs.insert(prefix.to_owned());
+        let mut names = BTreeSet::new();
+        let mut entries = Vec::new();
+        for name in directory.entries()? {
+            let name = name?;
+            if matches!(name.as_str(), "." | "..") {
+                continue;
+            }
+            require(
+                name.is_ascii()
+                    && !name.starts_with('.')
+                    && name != "node_modules"
+                    && !name
+                        .bytes()
+                        .any(|byte| matches!(byte, b'\\' | b':' | 0..=32 | 127)),
+                "unsupported retained dependency name",
+            )?;
+            require(
+                names.insert(name.to_ascii_lowercase()),
+                "case-colliding retained dependency name",
+            )?;
+            require(
+                entries.len() < MAX_MEMBERS,
+                "retained dependency directory exceeds inventory limits",
+            )?;
+            entries.push(name);
+        }
+        for name in entries {
+            let path = format!("{prefix}/{name}");
+            require(
+                path.len() <= MAX_PATH && self.ledger.dirs.len() + self.files.len() < MAX_MEMBERS,
+                "retained dependency tree exceeds inventory limits",
+            )?;
+            match directory.entry(&name)? {
+                Entry::Directory => self.visit(&path, directory.child(&name)?, depth + 1, total)?,
+                Entry::Regular => {
+                    let (file, bytes) = HeldFile::open(&self.root_identity, &path)?;
+                    *total += bytes.len();
+                    require(
+                        *total <= MAX_TREE_BYTES,
+                        "retained dependency tree exceeds byte limit",
+                    )?;
+                    self.ledger
+                        .files
+                        .insert(path.clone(), (bytes.len() as u64, file.digest.clone()));
+                    if readable_dependency(&path) {
+                        self.contents.insert(path, String::from_utf8(bytes)?);
+                    }
+                    self.files.push(file);
+                }
+                _ => return Err(format!("unsupported retained dependency entry: {path}").into()),
+            }
+        }
+        self.directories.insert(prefix.to_owned(), directory);
+        Ok(())
+    }
+}
+
+fn open_directory(root: &Directory, path: &str) -> io::Result<Directory> {
+    match path.split_once('/') {
+        Some((head, tail)) => open_directory(&root.child(head)?, tail),
+        None => root.child(path),
+    }
+}
+
+fn contained(path: &str, parent: &str) -> bool {
+    path == parent
+        || path
+            .strip_prefix(parent)
+            .is_some_and(|suffix| suffix.starts_with('/'))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{fs, os::unix::fs::symlink};
+
+    #[test]
+    fn captures_retained_package_bytes_and_refuses_same_byte_directory_replacement() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let package = root.join("node_modules/@scope/types");
+        fs::create_dir_all(&package).unwrap();
+        let manifest = br#"{"name":"@scope/types","version":"1.0.0"}"#;
+        fs::write(package.join("package.json"), manifest).unwrap();
+        fs::write(package.join("index.d.ts"), "export type Name = string;").unwrap();
+        fs::write(package.join("index.js"), &[255, 254]).unwrap();
+        let captured = RetainedFlatDependencies::capture(&root).unwrap();
+        let overlay = captured.overlay().unwrap();
+        assert_eq!(overlay["contents"].as_object().unwrap().len(), 2);
+        let ledger: Value = serde_json::from_str(captured.metadata()).unwrap();
+        assert_eq!(
+            ledger["files"]["node_modules/@scope/types/index.js"][1],
+            hash(&[255, 254])
+        );
+        let moved = root.join("old");
+        fs::rename(&package, &moved).unwrap();
+        fs::create_dir(&package).unwrap();
+        for entry in fs::read_dir(moved).unwrap() {
+            let entry = entry.unwrap();
+            fs::copy(entry.path(), package.join(entry.file_name())).unwrap();
+        }
+        assert_eq!(
+            captured.revalidate().unwrap_err().to_string(),
+            "retained dependency directory replaced"
+        );
+    }
+
+    #[test]
+    fn refuses_link_nested_installation_and_manifest_locator_alias() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let package = root.join("node_modules/example");
+        fs::create_dir_all(&package).unwrap();
+        let manifest = package.join("package.json");
+        fs::write(&manifest, br#"{"name":"different","version":"1.0.0"}"#).unwrap();
+        let error = || {
+            RetainedFlatDependencies::capture(&root)
+                .err()
+                .unwrap()
+                .to_string()
+        };
+        assert_eq!(
+            error(),
+            "retained package identity differs from its locator"
+        );
+        fs::write(&manifest, br#"{"name":"example","version":"1.0.0"}"#).unwrap();
+        symlink(&manifest, package.join("link")).unwrap();
+        assert!(error().contains("unsupported retained dependency entry"));
+        fs::remove_file(package.join("link")).unwrap();
+        fs::create_dir(package.join("node_modules")).unwrap();
+        assert_eq!(error(), "unsupported retained dependency name");
+    }
+}

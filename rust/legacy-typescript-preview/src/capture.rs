@@ -23,6 +23,12 @@ pub use mixed_v2::RetainedTypeScriptPythonV2;
     )
 ))]
 pub(crate) mod v8_overlay;
+#[cfg(all(
+    feature = "macos-closed-v8-worker",
+    target_os = "macos",
+    target_arch = "aarch64"
+))]
+pub use v8_overlay::RetainedFlatDependencies;
 #[cfg(windows)]
 mod windows;
 #[cfg(all(windows, feature = "windows-observation-witness"))]

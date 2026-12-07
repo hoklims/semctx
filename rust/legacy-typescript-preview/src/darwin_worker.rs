@@ -102,6 +102,23 @@ impl<'a> ClosedDarwinWorker<'a> {
         )
     }
 
+    #[cfg(target_arch = "aarch64")]
+    pub(crate) fn observe_flat_dependencies(
+        &self,
+        root: &Path,
+        frozen: &Path,
+        request: &[u8],
+        digest: String,
+    ) -> io::Result<(Vec<u8>, Vec<u8>)> {
+        self.observe_pinned(
+            root,
+            frozen,
+            request,
+            "--flat-dependency-diagnostic",
+            digest,
+        )
+    }
+
     fn observe_pinned(
         &self,
         root: &Path,

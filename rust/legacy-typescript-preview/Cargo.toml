@@ -71,3 +71,7 @@ required-features = ["macos-retained-launch-witness"]
 [[example]]
 name = "darwin-installed-zod-witness"
 required-features = ["macos-closed-v8-worker"]
+
+[[example]]
+name = "retained-flat-dependencies"
+required-features = ["macos-closed-v8-worker"]
