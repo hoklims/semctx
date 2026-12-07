@@ -343,7 +343,7 @@ if recorded_read:
         [bun, '--no-install', '-e',
          'const {prepareTaskTool} = await import(process.argv[1]); '
          'const result = await prepareTaskTool(process.argv[2], {task: "Review safe exported helper behavior", mode: "review"}); '
-         'console.log(JSON.stringify({taskFrame: result.taskFrame.id, contextPack: result.contextPack.id}));',
+         'console.log(JSON.stringify({taskFrame: result.taskFrame.id, contextPack: result.contextPack.taskFrame.id}));',
          stock_tools, fixture],
         cwd=fixture, env=reader_env, capture_output=True, timeout=90,
     )
