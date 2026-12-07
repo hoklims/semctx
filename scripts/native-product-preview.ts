@@ -1,3 +1,4 @@
+import { windowsV8Feature, windowsV8InputSchema, windowsV8Target, workerPath as windowsV8Worker, type readWindowsV8Input } from "./native-windows-v8-product";
 import { constants, copyFileSync, lstatSync, mkdirSync, readFileSync, readdirSync } from "node:fs";
 import { deepEqual } from "node:assert/strict";
 import { dirname, join, resolve } from "node:path";
@@ -204,6 +205,13 @@ export const darwinV8ProductReceiptSchema = productReceiptFields.extend({
     && value.rustVersion.split(/\r?\n/u).includes("host: " + value.target)
     && value.features === "native-only," + productPreviewFeatures(value.target) + "," + darwinV8Feature,
   "Darwin V8 product receipt must match the pinned target and features");
+export const windowsV8ProductReceiptSchema = productReceiptFields.extend({
+  target: z.literal(windowsV8Target), v8: windowsV8InputSchema,
+}).strict().refine(value =>
+  value.head === value.v8.sourceHead
+    && value.rustVersion.split(/\r?\n/u).includes("host: " + value.target)
+    && value.features === "native-only," + productPreviewFeatures(value.target) + "," + windowsV8Feature,
+  "Windows V8 product receipt must match the pinned target and features");
 const gnu217Targets = z.enum([productTargets["linux-arm64"], productTargets["linux-x64"]]);
 
 export function gnu217ProductTarget() {
@@ -299,7 +307,7 @@ export function requireGnu217Artifact(binary: string, root: string): void {
   }
 }
 
-export function prepareProductPreview(root: string, staging: string, features: string, target: string | undefined, producer?: typeof gnu217ProductPreviewFlag, v8?: Awaited<ReturnType<typeof readGnuArmV8Input>>, darwin?: ReturnType<typeof readDarwinV8Input>) {
+export function prepareProductPreview(root: string, staging: string, features: string, target: string | undefined, producer?: typeof gnu217ProductPreviewFlag, v8?: Awaited<ReturnType<typeof readGnuArmV8Input>>, darwin?: ReturnType<typeof readDarwinV8Input>, windows?: ReturnType<typeof readWindowsV8Input>) {
   const nativeTarget = requireProductPreviewHost(target, producer);
   const source = producer ? gnu217ProductSource(root) : productSource(root);
   const rustc = producer ? Bun.which("rustc") : output(["rustup", "which", "--toolchain", productRust, "rustc"], root);
@@ -311,17 +319,18 @@ export function prepareProductPreview(root: string, staging: string, features: s
   if (!rustVersion.split(/\r?\n/u).includes("host: " + nativeTarget) || !/^release: 1\.95\.0$/mu.test(rustVersion)) {
     throw new Error("product preview requires Rust 1.95.0 with native host " + nativeTarget);
   }
-  const worker = darwin?.receipt.runtime[workerPath] ?? v8?.receipt.runtime[gnuArmV8Worker];
+  const worker = windows?.receipt.runtime[windowsV8Worker] ?? darwin?.receipt.runtime[workerPath] ?? v8?.receipt.runtime[gnuArmV8Worker];
   const toolchain = { ...process.env, RUSTUP_TOOLCHAIN: productRust, RUSTC: rustc,
     SEMCTX_PRIVATE_V8_WORKER_SHA256: worker?.sha256,
     SEMCTX_PRIVATE_V8_WORKER_LENGTH: worker?.size.toString(),
+    SEMCTX_PRIVATE_WINDOWS_V8_ASSETS_SHA256: windows?.receipt.hostAssetManifestSha256,
     SEMCTX_PRIVATE_V8_WORKER_CDHASH: darwin?.receipt.workerCdHash,
   };
   const vendor = join(root, "packages/rust-analyzer/vendor");
   const rust = join(staging, "rust-inputs");
   mkdirSync(rust);
   stagePinnedRustGrammar(root, vendor, rust);
-  const retained = darwin ?? v8;
+  const retained = windows ?? darwin ?? v8;
   const ts = retained ? join(retained.directory, "libexec/v8-inputs") : join(staging, "typescript-inputs");
   if (!retained) {
     const prepared = Bun.spawnSync([process.execPath, join(root, "scripts/build-legacy-typescript-preview.ts"),

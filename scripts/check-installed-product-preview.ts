@@ -1,9 +1,10 @@
+import { verifyWindowsV8ProductAssets } from "./native-windows-v8-product";
 import assert from "node:assert/strict";
 import { lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
-import { darwinV8ProductReceiptSchema, fileDigest, gnu217ProductReceiptSchema, gnu217ProductSource, productPreviewPlatform, productReceiptSchema, productSource, requireProductPreviewHost, verifyGnuArmV8Assets } from "./native-product-preview";
+import { darwinV8ProductReceiptSchema, fileDigest, gnu217ProductReceiptSchema, gnu217ProductSource, productPreviewPlatform, productReceiptSchema, productSource, requireProductPreviewHost, verifyGnuArmV8Assets, windowsV8ProductReceiptSchema } from "./native-product-preview";
 import { verifyDarwinV8ProductAssets } from "./native-darwin-v8-product";
 import { z } from "../packages/core/node_modules/zod";
 
@@ -30,14 +31,17 @@ const builtManifest = readFileSync(join(built, "package.json"));
 const rawManifest: unknown = JSON.parse(builtManifest.toString());
 const {name, version} = manifestSchema.parse(rawManifest);
 const manifestCoordinate = manifestSchema.extend({
+  semctxWindowsV8ProductPreview: z.unknown(),
   semctxDarwinV8ProductPreview: z.unknown(),
   semctxGnu217ProductPreview: z.unknown(),
   semctxProductPreview: z.unknown(),
 }).parse(rawManifest);
 const hasGnu217 = manifestCoordinate.semctxGnu217ProductPreview !== undefined;
 const hasDarwin = manifestCoordinate.semctxDarwinV8ProductPreview !== undefined;
-assert.equal(Number(hasGnu217) + Number(hasDarwin) + Number(manifestCoordinate.semctxProductPreview !== undefined), 1);
-const receipt = hasDarwin ? darwinV8ProductReceiptSchema.parse(manifestCoordinate.semctxDarwinV8ProductPreview)
+const hasWindowsV8 = manifestCoordinate.semctxWindowsV8ProductPreview !== undefined;
+assert.equal(Number(hasWindowsV8) + Number(hasGnu217) + Number(hasDarwin) + Number(manifestCoordinate.semctxProductPreview !== undefined), 1);
+const receipt = hasWindowsV8 ? windowsV8ProductReceiptSchema.parse(manifestCoordinate.semctxWindowsV8ProductPreview)
+  : hasDarwin ? darwinV8ProductReceiptSchema.parse(manifestCoordinate.semctxDarwinV8ProductPreview)
   : hasGnu217 ? gnu217ProductReceiptSchema.parse(manifestCoordinate.semctxGnu217ProductPreview)
     : productReceiptSchema.parse(manifestCoordinate.semctxProductPreview);
 if (hasGnu217) assert.equal(platform, "linux-arm64");
@@ -86,6 +90,9 @@ if (v8) {
   if (v8.profile === "darwin-arm64-v8-prebuild") {
     verifyDarwinV8ProductAssets(built, v8, root);
     verifyDarwinV8ProductAssets(pkg, v8, root);
+  } else if (v8.profile === "windows-x64-v8-prebuild") {
+    verifyWindowsV8ProductAssets(built, v8, root);
+    verifyWindowsV8ProductAssets(pkg, v8, root);
   } else {
     await verifyGnuArmV8Assets(built, v8);
     await verifyGnuArmV8Assets(pkg, v8);
@@ -302,6 +309,7 @@ assert.deepEqual(readFileSync(join(consumer, "package-lock.json")), lockBytes);
 assert.equal("sha512-" + await fileDigest(archive, "sha512", "base64"), integrity);
 for (const binary of [semctx, mcp]) assert.equal(await fileDigest(binary, "sha256", "hex"), receipt.artifactSha256);
 if (v8?.profile === "darwin-arm64-v8-prebuild") verifyDarwinV8ProductAssets(pkg, v8, root);
+else if (v8?.profile === "windows-x64-v8-prebuild") verifyWindowsV8ProductAssets(pkg, v8, root);
 else if (v8) await verifyGnuArmV8Assets(pkg, v8);
 console.log(JSON.stringify({
   ...receipt, npmIntegrity: integrity, npmLockSha256: new Bun.CryptoHasher("sha256").update(lockBytes).digest("hex"),

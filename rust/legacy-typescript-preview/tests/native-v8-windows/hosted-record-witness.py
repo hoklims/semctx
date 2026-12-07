@@ -16,13 +16,17 @@ assert sys.platform == "win32"
 checkout, frozen, host_assets, worker, observe_evidence, git, bun = [
     Path(value).resolve(strict=True) for value in sys.argv[1:8]
 ]
-assert len(sys.argv) == 10
+replay_mode = sys.argv[10] if len(sys.argv) > 10 else None
+assert replay_mode in (None, "--capture-product-reference", "--installed-product-alias")
+assert len(sys.argv) == (10 if replay_mode is None else 11 if replay_mode == "--capture-product-reference" else 15)
 out = Path(sys.argv[8]).resolve()
+assert replay_mode is None or not out.is_relative_to(checkout)
 out.mkdir()
 target = Path(sys.argv[9]).resolve(strict=True)
-evidence = observe_evidence / "first-record"
+evidence = observe_evidence / "first-record" if replay_mode is None else out / "evidence"
 evidence.mkdir()
 deadline = time.monotonic() + 480
+reference_members = ("bun.stdout", "bun.stderr", "bun.exit", "verification-state.json", "sqlite-rows.json")
 def digest(data):
     return hashlib.sha256(data).hexdigest()
 
@@ -36,7 +40,7 @@ def stream_digest(stream, kind):
 def run(argv, cwd, env, timeout=45):
     remaining = deadline - time.monotonic()
     assert remaining > 0, "Windows retained V8 first-record deadline exceeded"
-    return subprocess.run([str(value) for value in argv], cwd=cwd, env=env,
+    return subprocess.run(argv if isinstance(argv, str) else [str(value) for value in argv], cwd=cwd, env=env,
                           capture_output=True, timeout=min(timeout, remaining))
 
 def save(name, result):
@@ -50,6 +54,15 @@ def success(argv, cwd, env, *, timeout=45, name=None):
         save(name, result)
     assert result.returncode == 0, (argv, result.stdout[-2000:], result.stderr[-4000:])
     return result
+
+if replay_mode is not None:
+    git_env = {key: value for key, value in os.environ.items() if not key.upper().startswith("GIT_")}
+    source_status = success([git, "status", "--porcelain=v1", "--untracked-files=all", "--ignore-submodules=none"],
+                            checkout, git_env)
+    assert not source_status.stdout
+    source_head = success([git, "--no-replace-objects", "rev-parse", "--verify", "HEAD"], checkout, git_env)
+    head = source_head.stdout.decode("ascii").strip()
+    assert re.fullmatch(r"[a-f0-9]{40}", head)
 
 receipt = json.loads((observe_evidence / "receipt.json").read_bytes())
 reference_dto = (observe_evidence / "direct-types-bun.stdout").read_bytes()
@@ -78,19 +91,44 @@ build_env = dict(os.environ, SEMCTX_LEGACY_TS_BUILD_INPUT=str(frozen),
                  SEMCTX_PRIVATE_V8_WORKER_SHA256=receipt["peSha256"],
                  SEMCTX_PRIVATE_V8_WORKER_LENGTH=str(member.stat().st_size),
                  SEMCTX_PRIVATE_WINDOWS_V8_ASSETS_SHA256=digest(manifest.encode("ascii")))
-cargo = shutil.which("cargo")
-assert cargo
-app = checkout / "rust/app/Cargo.toml"
-triple = "x86_64-pc-windows-msvc"
-success([cargo, "fetch", "--locked", "--manifest-path", app, "--target", triple],
-        checkout, build_env, timeout=120, name="cargo-fetch")
-success([cargo, "build", "--release", "--offline", "--locked", "-j", "2",
-         "--manifest-path", app, "--target", triple, "--target-dir", target,
-         "--no-default-features", "--features",
-         "typescript-v8-windows-direct-record-preview", "--bin", "semctx"],
-        checkout, build_env, timeout=360, name="cargo-build")
 native = package / "semctx.exe"
-shutil.copyfile(target / "x86_64-pc-windows-msvc/release/semctx.exe", native)
+if replay_mode is None:
+    cargo = shutil.which("cargo")
+    assert cargo
+    app = checkout / "rust/app/Cargo.toml"
+    triple = "x86_64-pc-windows-msvc"
+    success([cargo, "fetch", "--locked", "--manifest-path", app, "--target", triple],
+            checkout, build_env, timeout=120, name="cargo-fetch")
+    success([cargo, "build", "--release", "--offline", "--locked", "-j", "2",
+             "--manifest-path", app, "--target", triple, "--target-dir", target,
+             "--no-default-features", "--features",
+             "typescript-v8-windows-direct-record-preview", "--bin", "semctx"],
+            checkout, build_env, timeout=360, name="cargo-build")
+    native = package / "semctx.exe"
+    shutil.copyfile(target / "x86_64-pc-windows-msvc/release/semctx.exe", native)
+
+if replay_mode == "--installed-product-alias":
+    installed, alias, expected_cli_sha, input_receipt = sys.argv[11:15]
+    installed = Path(installed).resolve(strict=True)
+    alias = Path(alias).resolve(strict=True)
+    assert alias.name == "semctx.cmd" and alias.parent.name == ".bin"
+    assert installed.name == "semctx.exe" and alias.parent.parent == installed.parent.parent
+    assert not re.search(r'["%!?&|<>^\r\n]', str(alias))
+    assert re.fullmatch(r"[a-f0-9]{64}", expected_cli_sha)
+    assert digest(installed.read_bytes()) == expected_cli_sha
+    product = json.loads((installed.parent / "package.json").read_bytes())["semctxWindowsV8ProductPreview"]
+    input_path = Path(input_receipt).absolute()
+    assert stat.S_ISREG(input_path.lstat().st_mode)
+    prebuild = json.loads(input_path.read_bytes())
+    assert product["head"] == prebuild["sourceHead"] == head
+    assert product["artifactSha256"] == expected_cli_sha and product["v8"] == prebuild
+    assert prebuild["runtime"]["libexec/semctx-v8-diagnostic.exe"]["sha256"] == receipt["peSha256"]
+    assert prebuild["hostAssetManifestSha256"] == digest(manifest.encode("ascii"))
+    installed_libexec = installed.parent / "libexec"
+    for source_member in libexec.rglob("*"):
+        if source_member.is_file():
+            assert digest((installed_libexec / source_member.relative_to(libexec)).read_bytes()) == digest(source_member.read_bytes())
+    native = installed
 
 gitconfig = out / "empty.gitconfig"
 gitconfig.touch()
@@ -131,51 +169,21 @@ def tree(root):
             mode, digest(path.read_bytes()) if stat.S_ISREG(mode) else None)
     return values
 
+def candidate():
+    flags = ["index", "--record", "--json", "--legacy-typescript-v8-record-preview"]
+    if replay_mode != "--installed-product-alias":
+        return [native, *flags]
+    cmd = Path(os.environ["SystemRoot"]) / "System32/cmd.exe"
+    return subprocess.list2cmdline([str(cmd)]) + f' /d /s /c ""{alias}" {" ".join(flags)}"'
+
+
 def refuse(name, root, message):
     before = tree(root)
-    result = run([native, "index", "--record", "--json", "--legacy-typescript-v8-record-preview"], root, env)
+    result = run(candidate(), root, env)
     save(name, result)
     assert result.returncode == 1 and not result.stdout and message in result.stderr, result.stderr
     assert tree(root) == before
     assert not list(temp.iterdir())
-
-wrong = fixture("unsupported-ordinary-source", "export const sentinel = 1;\n")
-refuse("unsupported-source", wrong, b"expected exact Windows V8 direct-type source")
-direct = fixture("direct-types", source["content"])
-worker_backup = libexec / "original-member"
-member.rename(worker_backup)
-try:
-    refuse("missing-worker", direct, b"missing Windows V8 worker member")
-finally:
-    worker_backup.rename(member)
-original = member.read_bytes()
-member.write_bytes(bytes([original[0] ^ 1]) + original[1:])
-try:
-    refuse("modified-worker", direct, b"V8 package member digest mismatch")
-finally:
-    member.write_bytes(original)
-shim = assets / "runtime-setup.js"
-original_shim = shim.read_bytes()
-shim.write_bytes(original_shim + b"\n")
-try:
-    refuse("modified-shim", direct, b"Windows V8 host asset digest mismatch")
-finally:
-    shim.write_bytes(original_shim)
-
-state = direct / ".semctx/verification-state.json"
-database = direct / ".semctx/semctx.db"
-before = tree(direct)
-actual = success([native, "index", "--record", "--json", "--legacy-typescript-v8-record-preview"],
-                 direct, env, name="native")
-assert not actual.stderr and not list(temp.iterdir())
-actual_payload = json.loads(actual.stdout)
-assert actual_payload["claims"] == 2 and actual_payload["verification"]["report"]["verdict"] == "PASS"
-actual_state = state.read_bytes()
-at = actual_payload["freshnessSeal"]["indexedAt"]
-assert json.loads(actual_state)["recordedAt"] == at
-assert before == {name: item for name, item in tree(direct).items()
-                  if name not in (".semctx/semctx.db", ".semctx/verification-state.json")}
-refuse("incumbent", direct, b"first index requires .semctx/config.json alone")
 
 tables = ["claims", "context_packs", "edges", "evidence", "meta", "nodes", "task_frames"]
 def rows(path):
@@ -187,14 +195,87 @@ def rows(path):
     finally:
         db.close()
 
+if replay_mode == "--capture-product-reference":
+    direct = fixture("direct-types", source["content"])
+    cli = checkout / "apps/cli/src/index.ts"
+    clock = checkout / "rust/rust-extract/sealed-reader/tests/clock.mjs"
+    expected = success([bun, "--preload", clock, cli, "index", "--record", "--json"], direct,
+                       dict(env, SEMCTX_FIXTURE_CAPTURED_AT="2026-01-01T00:00:00.000Z"), name="bun")
+    assert not expected.stderr and json.loads(expected.stdout)["claims"] == 2
+    state = direct / ".semctx/verification-state.json"
+    assert json.loads(state.read_bytes())["verdict"] == "PASS"
+    (evidence / "verification-state.json").write_bytes(state.read_bytes())
+    (evidence / "sqlite-rows.json").write_text(json.dumps(rows(direct / ".semctx/semctx.db"),
+                                                           ensure_ascii=False, sort_keys=True) + "\n", encoding="utf-8")
+    print(json.dumps({"sourceHead": head, "workerBytes": worker.stat().st_size, "workerSha256": receipt["peSha256"],
+                      "hostAssetManifestSha256": digest(manifest.encode("ascii")),
+                      "referenceSha256": digest("".join(
+                          f"{digest((evidence / key).read_bytes())} {key}\n" for key in reference_members).encode("ascii"))}))
+    sys.exit(0)
+
+wrong = fixture("unsupported-ordinary-source", "export const sentinel = 1;\n")
+refuse("unsupported-source", wrong, b"expected exact Windows V8 direct-type source")
+direct = fixture("direct-types", source["content"])
+if replay_mode is None:
+    worker_backup = libexec / "original-member"
+    member.rename(worker_backup)
+    try:
+        refuse("missing-worker", direct, b"missing Windows V8 worker member")
+    finally:
+        worker_backup.rename(member)
+    original = member.read_bytes()
+    member.write_bytes(bytes([original[0] ^ 1]) + original[1:])
+    try:
+        refuse("modified-worker", direct, b"V8 package member digest mismatch")
+    finally:
+        member.write_bytes(original)
+    shim = assets / "runtime-setup.js"
+    original_shim = shim.read_bytes()
+    shim.write_bytes(original_shim + b"\n")
+    try:
+        refuse("modified-shim", direct, b"Windows V8 host asset digest mismatch")
+    finally:
+        shim.write_bytes(original_shim)
+
+state = direct / ".semctx/verification-state.json"
+database = direct / ".semctx/semctx.db"
+before = tree(direct)
+actual = success(candidate(),
+                 direct, env, name="native")
+assert not actual.stderr and not list(temp.iterdir())
+actual_payload = json.loads(actual.stdout)
+assert actual_payload["claims"] == 2 and actual_payload["verification"]["report"]["verdict"] == "PASS"
+actual_state = state.read_bytes()
+at = actual_payload["freshnessSeal"]["indexedAt"]
+assert json.loads(actual_state)["recordedAt"] == at
+assert before == {name: item for name, item in tree(direct).items()
+                  if name not in (".semctx/semctx.db", ".semctx/verification-state.json")}
+refuse("incumbent", direct, b"first index requires .semctx/config.json alone")
+
 actual_rows = rows(database)
 assert len(actual_rows["meta"]) == 10 and len(actual_rows["claims"]) == 2
 database.rename(out / "native.db")
 state.rename(out / "native-state.json")
 cli = checkout / "apps/cli/src/index.ts"
 clock = checkout / "rust/rust-extract/sealed-reader/tests/clock.mjs"
+if replay_mode == "--installed-product-alias":
+    retained = input_path.parent / "reference"
+    directory_facts = retained.lstat()
+    assert stat.S_ISDIR(directory_facts.st_mode)
+    assert not directory_facts.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT
+    assert {path.name for path in retained.iterdir()} == set(prebuild["reference"]) == set(reference_members)
+    for name in reference_members:
+        member = retained / name
+        facts = member.lstat()
+        measurement = prebuild["reference"][name]
+        assert stat.S_ISREG(facts.st_mode)
+        assert not facts.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT
+        assert facts.st_size == measurement["size"] <= 32 * 1024 * 1024
+        with member.open("rb") as stream:
+            assert digest(stream.read(measurement["size"] + 1)) == measurement["sha256"], name
+
 expected = success([bun, "--preload", clock, cli, "index", "--record", "--json"], direct,
-                   dict(env, SEMCTX_FIXTURE_CAPTURED_AT=at), name="bun")
+                   dict(env, SEMCTX_FIXTURE_CAPTURED_AT=at), name="installed-clock-bun" if replay_mode else "bun")
 assert actual.stdout == expected.stdout and actual.stderr == expected.stderr
 assert rows(database) == actual_rows
 assert state.read_bytes() == actual_state
@@ -214,6 +295,9 @@ assert state.read_bytes() == actual_state
     "verdict": actual_payload["verification"]["report"]["verdict"],
 }, indent=2) + "\n", encoding="utf-8")
 print("Windows x64 retained V8 first record agrees with Bun on stdout, seven SQLite tables and v3")
+if replay_mode == "--installed-product-alias":
+    assert digest(native.read_bytes()) == expected_cli_sha
+    sys.exit(0)
 
 
 name = "semctx-private-windows-v8-direct-record"

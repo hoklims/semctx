@@ -1,3 +1,4 @@
+import { copyWindowsV8ProductAssets, readWindowsV8Input, requireWindowsV8PrivateOutput, splitWindowsV8Args, windowsV8Feature } from "./native-windows-v8-product";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import {
@@ -14,9 +15,10 @@ import { copyDarwinV8ProductAssets, darwinV8Feature, readDarwinV8Input, splitDar
 const root = resolve(import.meta.dir, "..");
 
 
-const darwinArgs = splitDarwinV8Args(process.argv.slice(2));
+const windowsArgs = splitWindowsV8Args(process.argv.slice(2));
+const darwinArgs = splitDarwinV8Args(windowsArgs.args);
 const { args, v8Coordinates } = splitGnuArmV8Args(darwinArgs.args);
-if (darwinArgs.coordinates && v8Coordinates) throw new Error("expected one private V8 input");
+if ([darwinArgs.coordinates, windowsArgs.coordinates, v8Coordinates].filter(Boolean).length > 1) throw new Error("expected one private V8 input");
 const mode = args[0];
 const hybridCli = mode === "--hybrid-cli";
 const nativeMcp = mode === "--native";
@@ -67,7 +69,10 @@ const productTarget = productPreview ? requireProductPreviewHost(target, product
 const v8 = v8Coordinates ? await readGnuArmV8Input(v8Coordinates, productProducer, productTarget, root) : undefined;
 if (darwinArgs.coordinates && productProducer) throw new Error("Darwin V8 requires the ordinary product builder");
 const darwin = darwinArgs.coordinates ? readDarwinV8Input(darwinArgs.coordinates, productTarget, root) : undefined;
+if (windowsArgs.coordinates && productProducer) throw new Error("Windows V8 requires the ordinary product builder");
+const windowsV8 = windowsArgs.coordinates ? readWindowsV8Input(windowsArgs.coordinates, productTarget, root) : undefined;
 const output = resolve(requestedOutput);
+if (windowsV8) requireWindowsV8PrivateOutput(root, output);
 if (existsSync(output)) throw new Error("output already exists");
 
 const staging = mkdtempSync(join(dirname(output), ".semctx-native-mcp-"));
@@ -81,7 +86,7 @@ const continuationFeatures = continuationPreview
     : "handoff-explain-preview,reconcile-diff-preview,resume-v2-preview,unix-mcp-change-open-proof"
   : undefined;
 const changeOpenFeature = changeOpenPreview ? "unix-mcp-change-open-proof" : undefined;
-const feature = productTarget ? productPreviewFeatures(productTarget, v8 !== undefined) + (darwin ? "," + darwinV8Feature : "") : pythonFeature === "python-workspace-unflagged-preview"
+const feature = productTarget ? productPreviewFeatures(productTarget, v8 !== undefined) + (darwin ? "," + darwinV8Feature : windowsV8 ? "," + windowsV8Feature : "") : pythonFeature === "python-workspace-unflagged-preview"
   ? `${pythonFeature},sql-python-ordinary-record-preview`
   : pythonFeature ?? reconcileFeature ?? continuationFeatures ?? changeOpenFeature;
 const nativeFeatures = [
@@ -96,8 +101,9 @@ try {
   const python = pinnedPython
     ? preparePinnedPythonAssets(root, staging, "rust/app/Cargo.toml", nativeFeatures, target)
     : undefined;
-  const product = productPreview ? prepareProductPreview(root, staging, nativeFeatures, target, productProducer, v8, darwin) : undefined;
+  const product = productPreview ? prepareProductPreview(root, staging, nativeFeatures, target, productProducer, v8, darwin, windowsV8) : undefined;
   const expectedPackage = product ?? python;
+  if (windowsArgs.coordinates) readWindowsV8Input(windowsArgs.coordinates, productTarget, root);
   const built = Bun.spawnSync(
     ["cargo", "build", "--release", "--locked", "--manifest-path", "rust/app/Cargo.toml",
       "--bin", "semctx", "--target-dir", cargoTarget, ...cargoFeatures, ...(target ? ["--target", target] : []),
@@ -136,6 +142,10 @@ try {
   if (darwin) {
     verifyDarwinV8ProductAssets(darwin.directory, darwin.receipt, root);
     copyDarwinV8ProductAssets(darwin.directory, dist, darwin.receipt);
+  }
+  if (windowsArgs.coordinates) {
+    const retained = readWindowsV8Input(windowsArgs.coordinates, productTarget, root);
+    copyWindowsV8ProductAssets(retained.directory, dist, retained.receipt);
   }
   if (native || hybridCli) copyFileSync(executable, join(dist, compiled));
   if (native) {
