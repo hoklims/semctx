@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { closeSync, constants, copyFileSync, fstatSync, lstatSync, openSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { z } from "../packages/core/node_modules/zod";
@@ -12,13 +12,18 @@ import { nativePreviewTarget } from "./semctx-mcp-config.mjs";
 
 const args = process.argv.slice(2);
 const hybrid = args[0] === "--product-hybrid-rehearsal";
-const product = hybrid || args[0] === "--product-rehearsal";
+const shadow = args[0] === "--release-shadow";
+const product = hybrid || shadow || args[0] === "--product-rehearsal";
 const rehearsal = args[0] === "--public-rehearsal";
 const positionals = args.slice(rehearsal || product ? 1 : 0);
-const [directory, head, lockSha256, archiveSha256, platform, npmCli, ...extra] = product
-  ? [...positionals.slice(0, 2), undefined, ...positionals.slice(2)] : positionals;
+const [directory, head, lockSha256, archiveSha256, platform, npmCli, ...extra] = shadow
+  ? [...positionals.slice(0, 2), undefined, positionals[3], ...positionals.slice(5)]
+  : product ? [...positionals.slice(0, 2), undefined, ...positionals.slice(2)] : positionals;
+const shadowVersion = shadow ? z.string().regex(/^[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.+-]+)?$/u).parse(positionals[2]) : undefined;
+const shadowReceiptSha256 = shadow ? z.string().regex(/^[a-f0-9]{64}$/u).parse(positionals[4]) : undefined;
 const windows = process.platform === "win32";
-assert(directory && head && /^[0-9a-f]{40}$/u.test(head) && (product || lockSha256) && archiveSha256 && extra.length === 0);
+assert(directory && head && /^[a-f0-9]{40}$/u.test(head) && (product || lockSha256)
+  && archiveSha256 && /^[a-f0-9]{64}$/u.test(archiveSha256) && extra.length === 0);
 assert(windows ? npmCli && isAbsolute(npmCli) : npmCli === undefined, "expected the pinned npm JavaScript entry on Windows");
 assert(platform && nativePreviewPlatforms.includes(platform) && platform === process.platform + "-" + process.arch);
 assert.equal(Bun.version, "1.4.3");
@@ -40,7 +45,10 @@ const archiveSchema = z.object({
 const receiptFilename = hybrid ? "hybrid-product-receipt.json" : product ? "product-receipt.json" : "receipt.json";
 const receiptPath = join(input, receiptFilename);
 assert(lstatSync(receiptPath).isFile());
-const rawReceipt: unknown = JSON.parse(readFileSync(receiptPath, "utf8"));
+if (shadow) assert(lstatSync(receiptPath).size <= 64 * 1024, "producer receipt exceeds the shadow size limit");
+const rawReceiptBytes = readFileSync(receiptPath);
+if (shadow) assert.equal(createHash("sha256").update(rawReceiptBytes).digest("hex"), shadowReceiptSha256, "shadow producer receipt digest differs");
+const rawReceipt: unknown = JSON.parse(rawReceiptBytes.toString("utf8"));
 const installedInput = z.object({ host: z.enum(["darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64", "win32-x64"]),
   npmLockSha256: hex, npmIntegrity: archiveIntegrity, noticePath: z.string(), noticeSha256: hex }).passthrough();
 const inputSchema = z.array(installedInput);
@@ -52,16 +60,19 @@ const receipt = hybrid
 const productInputs = "hybridProductInputs" in receipt ? receipt.hybridProductInputs
   : "productInputs" in receipt ? receipt.productInputs : undefined;
 const source = resolve(import.meta.dir, "..");
+const gitEnvironment = shadow ? Object.fromEntries(Object.entries(process.env)
+  .filter(([name]) => !name.toUpperCase().startsWith("GIT_"))) : process.env;
 const fromGit = (args: string[]): Buffer => {
-  const observation = Bun.spawnSync([git, "--no-replace-objects", ...args], { cwd: source, stdout: "pipe", stderr: "pipe" });
+  const observation = Bun.spawnSync([git, "--no-replace-objects", ...args], { cwd: source, env: gitEnvironment, stdout: "pipe", stderr: "pipe" });
   assert.equal(observation.exitCode, 0, observation.stderr.toString());
   return observation.stdout;
 };
-const expectedProductVersion = product
-  ? z.object({name: z.literal("semctx"), version: z.string()}).parse(
-    JSON.parse(fromGit(["show", `${head}:apps/cli/package.json`]).toString()),
-  ).version
-  : undefined;
+const productSource: unknown = product ? JSON.parse(fromGit(["show", `${head}:apps/cli/package.json`]).toString()) : undefined;
+const expectedProductVersion = product ? z.object({name: z.literal("semctx"), version: z.string()}).parse(productSource).version : undefined;
+if (shadow) {
+  assert.equal(fromGit(["rev-parse", "--verify", "HEAD"]).toString().trim(), head, "shadow checkout HEAD differs");
+  assert.equal(expectedProductVersion, shadowVersion, "shadow release version differs from the checkout");
+}
 const targetToolCount = product ? 39 : 26;
 const measuredRuntime = new Map<string, Readonly<{size: number; sha256: string}>>();
 const targets = { "darwin-arm64": "aarch64-apple-darwin", "darwin-x64": "x86_64-apple-darwin",
@@ -73,7 +84,8 @@ if (productInputs) {
     const checked = hybrid && inputHost === "darwin-arm64" ? darwinV8ProductReceiptSchema.parse(buildReceipt)
       : hybrid && inputHost === "win32-x64" ? windowsV8ProductReceiptSchema.parse(buildReceipt)
         : "producerLibc" in buildReceipt ? gnu217ProductReceiptSchema.parse(buildReceipt) : productReceiptSchema.parse(buildReceipt);
-    if (hybrid) {
+    if (shadow) assert.equal(checked.v8, undefined, "shadow npm release rehearsal expects a flat product");
+    if (hybrid || shadow) {
       assert.equal(checked.target, targets[inputHost]);
       assert.equal(checked.cargoLockSha256,
         createHash("sha256").update(fromGit(["show", `${head}:rust/app/Cargo.lock`])).digest("hex"));
@@ -110,11 +122,28 @@ const packages = readdirSync(input).filter(name => /^semctx-[0-9][A-Za-z0-9.+-]*
 assert.equal(packages.length, 1);
 const [filename] = packages;
 assert(filename);
+if (shadow) assert.equal(filename, `semctx-${shadowVersion}.tgz`, "shadow npm archive filename differs");
 assert.deepEqual(readdirSync(input).sort(), [receiptFilename, filename].sort());
 const archive = join(input, filename);
 assert(lstatSync(archive).isFile());
-if (hybrid) assert(lstatSync(archive).size <= monoLimit, "hybrid compressed archive exceeds its size limit");
-const bytes = readFileSync(archive);
+if (hybrid || shadow) assert(lstatSync(archive).size <= monoLimit, "private product compressed archive exceeds its size limit");
+function observeShadowArchive() {
+  assert(constants.O_NOFOLLOW, "shadow archive requires no-follow file opens");
+  const descriptor = openSync(archive, constants.O_RDONLY | constants.O_NOFOLLOW);
+  try {
+    const stat = fstatSync(descriptor, {bigint: true});
+    assert(stat.isFile() && stat.size <= BigInt(monoLimit), "invalid ordinary shadow archive");
+    const bytes = readFileSync(descriptor);
+    const identity = ({dev, ino, size, mtimeNs, ctimeNs}: typeof stat) => ({dev, ino, size, mtimeNs, ctimeNs});
+    assert.equal(BigInt(bytes.length), stat.size, "shadow archive length changed during read");
+    assert.deepEqual(identity(fstatSync(descriptor, {bigint: true})), identity(stat), "shadow archive changed during read");
+    return {bytes, identity: identity(stat)};
+  } finally {
+    closeSync(descriptor);
+  }
+}
+const shadowArchive = shadow ? observeShadowArchive() : undefined;
+const bytes = shadowArchive?.bytes ?? readFileSync(archive);
 const sha256 = (value: Buffer) => createHash("sha256").update(value).digest("hex");
 assert.equal(sha256(bytes), archiveSha256, "embedded package archive SHA-256");
 assert.equal("sha512-" + createHash("sha512").update(bytes).digest("base64"), receipt.integrity);
@@ -125,11 +154,32 @@ const hybridMembers = new Map([
   ...measuredRuntime,
 ]);
 const archivedMembers = new Map<string, {size: number; sha256: string}>();
-if (hybrid) {
+if (hybrid || shadow) {
   const members = await hybridFiles(bytes);
   const rootFiles = ["package.json", "README.md", "LICENSE", "NOTICE", "dist/index.js", "dist/mcp.js", "dist/launch.mjs"];
   assert.deepEqual([...members.keys()].sort(), [...rootFiles, ...hybridMembers.keys()]
     .map(path => "package/" + path).sort(), "hybrid archive inventory differs");
+  if (shadow) {
+    const packageJson = members.get("package/package.json");
+    assert(packageJson && productSource && typeof productSource === "object");
+    const manifest = z.object({name: z.literal("semctx"), private: z.literal(true), version: z.literal(shadowVersion),
+      gitHead: z.literal(head), type: z.literal("module"),
+      bin: z.object({semctx: z.literal("./dist/index.js"), "semctx-mcp": z.literal("./dist/mcp.js")}).strict(),
+      engines: z.object({node: z.literal(">=22.12.0")}).strict(),
+      files: z.tuple([z.literal("dist"), z.literal("LICENSE"), z.literal("NOTICE"), z.literal("README.md")]),
+      exports: z.undefined(), dependencies: z.undefined(), optionalDependencies: z.undefined(),
+      scripts: z.undefined()}).passthrough().parse(await packageJson.json());
+    for (const name of ["license", "description", "author", "repository", "bugs", "homepage", "keywords"] as const) {
+      assert.deepEqual(manifest[name], Reflect.get(productSource, name), "shadow manifest differs: " + name);
+    }
+    for (const [path, expected] of [["LICENSE", receipt.licenseSha256], ["NOTICE", receipt.noticeSha256]] as const) {
+      const file = members.get("package/" + path);
+      assert(file);
+      const content = Buffer.from(await file.arrayBuffer());
+      assert.equal(sha256(content), expected);
+      assert.deepEqual(content, fromGit(["show", `${head}:${path}`]));
+    }
+  }
   for (const [memberPath, member] of members) {
     const path = memberPath.slice("package/".length);
     const measurement = hybridMembers.get(path);
@@ -141,7 +191,7 @@ if (hybrid) {
 }
 
 function verifyHybridRuntime(installed: string): void {
-  if (!hybrid) return;
+  if (!hybrid && !shadow) return;
   const observed = new Set<string>();
   function visit(path: string) {
     const absolute = join(installed, path);
@@ -195,9 +245,18 @@ try {
   mkdirSync(consumer);
   writeFileSync(join(consumer, "package.json"), '{"private":true}\n');
   if (hybrid) writeFileSync(join(consumer, filename), bytes, {flag: "wx"});
-  else copyFileSync(archive, join(consumer, filename));
-  pass([...npmCommand, "install", "--offline", "--ignore-scripts", "--no-audit", "--no-fund", "./" + filename], consumer,
+  else if (!shadow) copyFileSync(archive, join(consumer, filename));
+  pass([...npmCommand, "install", "--offline", "--ignore-scripts", "--no-audit", "--no-fund", shadow ? archive : "./" + filename], consumer,
     { ...process.env, npm_config_cache: join(root, "npm cache") });
+  if (shadowArchive) {
+    const observed = observeShadowArchive();
+    assert.deepEqual(observed.identity, shadowArchive.identity, "shadow archive identity changed during npm install");
+    assert.equal(sha256(observed.bytes), archiveSha256, "shadow archive digest changed during npm install");
+    const installedLock = z.object({lockfileVersion: z.literal(3), packages: z.record(z.unknown())}).parse(
+      JSON.parse(readFileSync(join(consumer, "package-lock.json"), "utf8")));
+    assert.deepEqual(Object.keys(installedLock.packages).sort(), ["", "node_modules/semctx"]);
+    z.object({version: z.literal(shadowVersion), integrity: z.literal(receipt.integrity)}).parse(installedLock.packages["node_modules/semctx"]);
+  }
   const modules = join(consumer, "node_modules");
   assert.deepEqual(readdirSync(modules).filter(name => !name.startsWith(".")), ["semctx"]);
   const installed = join(modules, "semctx");
@@ -326,7 +385,8 @@ try {
   assert.deepEqual(run([...alias, "--version"], root), version);
   verifyHybridRuntime(installed);
   console.log(JSON.stringify({ platform, head, lockSha256, archiveSha256, nativeSha256: payload.sha256, alias: windows ? "cmd" : "symlink",
-    ...(product ? { profile: hybrid ? "private-hybrid-product" : "private-product", npmLockSha256: productInputs?.find(row => row.host === platform)?.npmLockSha256 } : {}),
+    ...(product ? { profile: shadow ? "private-stable-npm-shadow" : hybrid ? "private-hybrid-product" : "private-product", npmLockSha256: productInputs?.find(row => row.host === platform)?.npmLockSha256 } : {}),
+    ...(shadow ? { version: shadowVersion, producerReceiptSha256: shadowReceiptSha256, integrity: receipt.integrity } : {}),
     ...(releasePreparation ? { releasePreparation } : {}),
     recorded: report.verification.report.verdict, indexHealthExit: 2, mcpTools: targetToolCount, mcpEofExit: eof.code, missingPayloadExit: 1 }));
 } finally {
