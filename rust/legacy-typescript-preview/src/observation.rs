@@ -719,6 +719,81 @@ mod v8_shadow {
         Ok(dto)
     }
 
+    #[cfg(all(
+        test,
+        feature = "macos-closed-v8-worker",
+        target_os = "macos",
+        target_arch = "aarch64"
+    ))]
+    #[test]
+    fn retained_markdown_discovery_rejects_complete_omission_and_consistent_stale_rows() {
+        let root = Path::new("/fixture");
+        let documents = [
+            (
+                "src/direct.ts",
+                "source",
+                "typescript",
+                "export type Name = string;",
+            ),
+            (
+                "test/example.ts",
+                "test",
+                "typescript",
+                "const value = 'fixture';",
+            ),
+            ("AGENTS.md", "document", "markdown", "# Ordinary heading\n"),
+        ];
+        let held = documents
+            .iter()
+            .map(|(path, _, _, bytes)| ((*path).into(), Sha256::digest(bytes.as_bytes()).into()))
+            .collect();
+        let mut files = Vec::new();
+        let mut candidates = Vec::new();
+        let mut ledger = Vec::new();
+        for (path, role, language, content) in documents {
+            files.push(serde_json::json!({"relPath":path,"absPath":format!("/fixture/{path}"),"role":role,"content":content}));
+            candidates.push(serde_json::json!({"relPath":path,"language":language,"selectionDecision":"selected","reason":"SELECTED"}));
+            ledger.push(serde_json::json!({
+                "scope":{"selectedPaths":[path],"language":language},
+                "selectionDecision":"selected","analysisOutcome":"analyzed","analysisReasons":[],"selectionReasons":[],
+            }));
+        }
+        let dto = |files: &[Value], candidates: &[Value], ledger: &[Value], title: Option<&str>| {
+            let evidence =
+                serde_json::json!({"filePath":"AGENTS.md","startLine":1,"sourceKind":"document"});
+            let graph = title.map_or_else(|| serde_json::json!({"nodes":[],"edges":[]}), |title| serde_json::json!({
+                "nodes":[{"id":"doc:AGENTS.md","kind":"document","name":title,"filePath":"AGENTS.md","evidence":[evidence],"tags":[],"metadata":{"type":"doc","deprecated":false}}],
+                "edges":[{"id":"edge:belongs_to:test","kind":"belongs_to","from":"doc:AGENTS.md","to":"repo:fixture","evidence":[evidence],"metadata":{}}],
+            }));
+            let evidence = title.map_or_else(Vec::new, |_| {
+                let mut row = evidence;
+                row["id"] = serde_json::json!("ev:document:AGENTS.md:1:0");
+                vec![row]
+            });
+            serde_json::json!({
+                "discovery":{"files":files,"candidates":candidates},
+                "snapshot":{"sidecar":{"discoveryLedger":ledger}},
+                "rows":{"graph":graph,"evidence":evidence,"claims":[]},
+            })
+        };
+        let config = serde_json::json!({"exclude":[]});
+        let validate = |dto: &Value| {
+            validate_closed_discovery(dto, root, &held, &config, FlatClaimScope::ExportFreeTests)
+        };
+        validate(&dto(&files, &candidates, &ledger, Some("Ordinary heading"))).unwrap();
+        let omitted = dto(&files[..2], &candidates[..2], &ledger[..2], None);
+        assert_eq!(
+            validate(&omitted).unwrap_err().to_string(),
+            "incomplete V8 discovery"
+        );
+        files[2]["content"] = serde_json::json!("# Stale heading\n");
+        let stale = dto(&files, &candidates, &ledger, Some("Stale heading"));
+        assert_eq!(
+            validate(&stale).unwrap_err().to_string(),
+            "V8 discovery differs from independently retained input"
+        );
+    }
+
     fn validate_closed_discovery(
         dto: &Value,
         root: &Path,
