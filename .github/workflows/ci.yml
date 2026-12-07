@@ -2515,8 +2515,9 @@ jobs:
     name: Optional installed native product preview (glibc 2.17 X64)
     if: github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'native-product-preview-smoke')
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: ${{ contains(github.event.pull_request.labels.*.name, 'native-product-v8-gnu-x64') && 120 || 90 }}
     env:
+      PRODUCT_V8_X64: ${{ contains(github.event.pull_request.labels.*.name, 'native-product-v8-gnu-x64') && '1' || '0' }}
       EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
       GNU217_PLATFORM: linux/amd64
       GNU217_IMAGE: quay.io/pypa/manylinux2014_x86_64@sha256:e41a4e96b1e908740d0664bcaba34455a81c7219f0c0b3e093abdc058a52f551
@@ -2556,8 +2557,16 @@ jobs:
           printf '%s  %s\n' 1fc2edac843102909e3a1be1d8d9802cc6071cf074e67e88231f4ffe0f8b397b "$proof/bun.zip" | sha256sum --check
           unzip -p "$proof/bun.zip" bun-linux-x64-baseline/bun > "$proof/bun"
           chmod 0755 "$proof/bun"
+          v8_mount=()
+          if [[ "$PRODUCT_V8_X64" = 1 ]]; then
+            export SEMCTX_MUSL_TS_X64_DIAGNOSTIC=1 SEMCTX_MUSL_TS_OVERLAY=1
+            export SEMCTX_MUSL_TS_X64_MEMFD_WITNESS=1 SEMCTX_MUSL_TS_X64_FLAT_RECORD=1
+            SEMCTX_GNU217_X64_V8_PREBUILD="$proof/x64-v8" \
+              bash rust/legacy-typescript-preview/tests/native-v8-musl-arm64/observe.sh "$proof/x64-observation"
+            v8_mount=(-v "$proof/x64-observation:$proof/x64-observation" -e "V8_FIXTURE_PARENT=$proof/x64-observation/work")
+          fi
           common=(--rm -i --pull=never --platform "$GNU217_PLATFORM" --network none
-            --user "$(id -u):$(id -g)" -e EXPECTED_HEAD -v "$GITHUB_WORKSPACE:/checkout:ro"
+            --user "$(id -u):$(id -g)" -e EXPECTED_HEAD -e PRODUCT_V8_X64 "${v8_mount[@]}" -v "$GITHUB_WORKSPACE:/checkout:ro"
             -v "$proof:/proof" -v "$proof/bun:/run/bun:ro")
           docker run "${common[@]}" -v "$toolchain:/toolchain:ro" \
             -v "$RUNNER_TEMP/semctx-gnu217-cargo:/cargo-fetch:ro" "$GNU217_IMAGE" bash -se <<'PRODUCT_BUILD'
@@ -2578,7 +2587,13 @@ jobs:
           cmake --version
           cc --version
           cd /checkout
-          bun scripts/native-preview-gnu217-product-handoff.ts build "$EXPECTED_HEAD" /proof/handoff
+          v8=()
+          if [[ "$PRODUCT_V8_X64" = 1 ]]; then
+            digest="$(cat /proof/x64-observation/evidence/x64-flat-record/product-input.sha256)"
+            [[ "$digest" =~ ^[a-f0-9]{64}$ ]]
+            v8=(--private-gnu217-x64-flat-v8-input /proof/x64-v8/assets /proof/x64-v8/receipt.json "$digest")
+          fi
+          bun scripts/native-preview-gnu217-product-handoff.ts "${v8[@]}" build "$EXPECTED_HEAD" /proof/handoff
           PRODUCT_BUILD
           docker run "${common[@]}" -v "$node_root:/opt/node:ro" "$debian" bash -se <<'PRODUCT_PACK'
           set -euo pipefail
@@ -2596,6 +2611,12 @@ jobs:
           npm pack ./copied --offline --ignore-scripts --json > /proof/summary/npm-pack.json
           npm install ./*.tgz --offline --ignore-scripts --no-audit --no-fund
           node -e 'const fs=require("node:fs"), c=require("node:crypto"); const lock=require("./package-lock.json"), tar=process.argv[1]; const actual="sha512-"+c.createHash("sha512").update(fs.readFileSync(tar)).digest("base64"); if(lock.packages["node_modules/semctx-native-preview-linux-x64"]?.integrity!==actual) process.exit(1);' ./*.tgz
+          if [[ "$PRODUCT_V8_X64" = 1 ]]; then
+            test "$(wc -c < ./*.tgz)" -le 67108864
+            tar -xOf ./*.tgz package/README.md | cmp - copied/README.md
+            cmp copied/README.md node_modules/semctx-native-preview-linux-x64/README.md
+            diff -r --no-dereference copied/libexec node_modules/semctx-native-preview-linux-x64/libexec
+          fi
           sha256sum ./*.tgz package-lock.json > /proof/summary/npm.sha256
           PRODUCT_PACK
           docker run "${common[@]}" "$GNU217_IMAGE" bash -se <<'PRODUCT_REPLAY'
@@ -2622,6 +2643,22 @@ jobs:
           SEMCTX_ORIGINAL_CHECKOUT=/checkout SEMCTX_WITNESS_FIXTURE_ROOT="$scratch/fixtures" \
             /run/bun rust/rust-extract/sealed-reader/tests/record-composition.ts direct "$installed/semctx" --ordinary > /proof/summary/rust-mdx.json
           /run/bun packages/mcp-server/test/continuation-catalogue-witness.ts "$installed/semctx-mcp" --product > /proof/summary/mcp.log
+          if [[ "$PRODUCT_V8_X64" = 1 ]]; then
+            bundle=/proof/consumer/node_modules/semctx-native-preview-linux-x64
+            witness=/checkout/rust/legacy-typescript-preview/tests/native-v8-musl-arm64/record-cli-witness.py
+            python=/opt/python/cp311-cp311/bin/python
+            "$python" -I -c 'import sqlite3; assert sqlite3.connect(":memory:").execute("select 1").fetchone() == (1,)'
+            mkdir /proof/hello-replay /proof/sort-replay
+            for profile in hello sort; do
+              verdict=claimless
+              [[ "$profile" != sort ]] || verdict=direct-types
+              "$python" -B "$witness" "$bundle" "$V8_FIXTURE_PARENT/$profile" "/proof/x64-v8/reference/$profile" "/proof/$profile-replay" \
+                --flat-dependency --linux-x64-flat-verdict "$verdict" --installed-cli-alias "$installed/semctx"
+              cp "/proof/$profile-replay/receipt.json" "/proof/summary/v8-$profile.json"
+            done
+            diff -r --no-dereference /proof/handoff/package/libexec "$bundle/libexec"
+            cp /proof/x64-v8/receipt.json /proof/summary/v8-prebuild.json
+          fi
           PRODUCT_REPLAY
           cp "$proof/handoff/producer.json" "$proof/summary/"
           mv "$proof/summary" "$RUNNER_TEMP/semctx-gnu217-product-summary"

@@ -169,7 +169,7 @@ if args.flat_ordinary:
     assert json.loads(routed.stdout)['verification']['report']['verdict'] == 'PASS'
     assert json.loads((sql / '.semctx/verification-state.json').read_bytes())['version'] == 3
     assert (sql / '.git/index').read_bytes() == sql_index
-if linux_flat:
+if linux_flat and not args.installed_cli_alias:
     ordinary = invoke('ordinary-outside-flat-preview', 2, ordinary=True)
     assert not ordinary.stdout
     assert ordinary.stderr == b'semctx: command or repository outside native preview scope\n'
@@ -301,6 +301,28 @@ if not args.quickjs_precedence:
 database.unlink()
 v3.unlink()
 require_pristine()
+if linux_flat and args.installed_cli_alias:
+    expected_fixture = {
+        "claimless": "e791ea71aa83e92ab77ee8aac03a2bf61adfc69b",
+        "direct-types": "03eb2100fc59b8f6e57c7e8f205a19a0634a3708",
+    }[args.linux_x64_flat_verdict]
+    assert fixture_head == expected_fixture
+    assert subprocess.check_output([git, "rev-parse", "--verify", "HEAD"], cwd=fixture, env=env).decode().strip() == expected_fixture
+
+    def refuse_ordinary(name):
+        result = invoke(name, 2, ordinary=True)
+        assert not result.stdout
+        assert result.stderr == b"semctx: command or repository outside native preview scope\n"
+        require_pristine()
+
+    refuse_ordinary("ordinary-with-worker")
+    held = worker.with_name(worker.name + "-ordinary-held")
+    worker.rename(held)
+    try:
+        refuse_ordinary("ordinary-without-worker")
+    finally:
+        held.rename(worker)
+
 feature_off = os.environ.get('SEMCTX_V8_FEATURE_OFF_CLI')
 if feature_off:
     disabled = subprocess.run(
@@ -421,6 +443,7 @@ if not closed_profile and not installed_zod and not flat_dependency:
     'featureOffWitnessExercised': bool(feature_off),
     **({'inheritedTypeScriptPackageConfigurationRecordMatchesBun': True} if args.flat_test_inherited else {}),
     **({'linuxX64FlatClaimVerdict': args.linux_x64_flat_verdict} if linux_flat else {}),
+    **({'ordinaryScopeRefusalWithAndWithoutV8Worker': True} if linux_flat and args.installed_cli_alias else {}),
     **({'darwinSuspendedPackageExercised': True} if args.darwin_suspended and not args.quickjs_precedence else {}),
     **({'installedNpmAliasExercised': True} if args.installed_cli_alias else {}),
     **({'embeddedNpmAliasExercised': True} if args.embedded_node else {}),

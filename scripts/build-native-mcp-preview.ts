@@ -7,7 +7,7 @@ import {
   nativeMcpBundleManifest,
 } from "../packages/mcp-server/src/native-mcp-bundle";
 import { cargoExecutable, preparePinnedPythonAssets } from "./native-python-assets";
-import { authorizationPreviewFeatures, copyGnuArmV8Assets, fileDigest, gnu217ProductPreviewFlag, gnu217ProductSource, prepareProductPreview, productPreviewFeatures, productReceiptName, productSource, readGnuArmV8Input, requireGnu217Artifact, requireProductPreviewHost, splitGnuArmV8Args } from "./native-product-preview";
+import { authorizationPreviewFeatures, copyGnuV8Assets, fileDigest, gnuX64V8Feature, gnu217ProductPreviewFlag, gnu217ProductSource, prepareProductPreview, productPreviewFeatures, productReceiptName, productSource, readGnuV8Input, requireGnu217Artifact, requireProductPreviewHost, splitGnuV8Args } from "./native-product-preview";
 import { buildPortablePluginArtifacts, writePortableTypeScriptLibs } from "./build-plugin-runtime";
 
 import { copyDarwinV8ProductAssets, darwinV8Feature, readDarwinV8Input, splitDarwinV8Args, verifyDarwinV8ProductAssets } from "./native-darwin-v8-product";
@@ -17,7 +17,7 @@ const root = resolve(import.meta.dir, "..");
 
 const windowsArgs = splitWindowsV8Args(process.argv.slice(2));
 const darwinArgs = splitDarwinV8Args(windowsArgs.args);
-const { args, v8Coordinates } = splitGnuArmV8Args(darwinArgs.args);
+const { args, v8Coordinates } = splitGnuV8Args(darwinArgs.args);
 if ([darwinArgs.coordinates, windowsArgs.coordinates, v8Coordinates].filter(Boolean).length > 1) throw new Error("expected one private V8 input");
 const mode = args[0];
 const hybridCli = mode === "--hybrid-cli";
@@ -66,7 +66,7 @@ if (pinnedPython && windowsBuild && !windowsPlainPython) {
   throw new Error("PYTHON_INDEX_PREVIEW_UNSUPPORTED_PLATFORM");
 }
 const productTarget = productPreview ? requireProductPreviewHost(target, productProducer) : undefined;
-const v8 = v8Coordinates ? await readGnuArmV8Input(v8Coordinates, productProducer, productTarget, root) : undefined;
+const v8 = v8Coordinates ? await readGnuV8Input(v8Coordinates, productProducer, productTarget, root) : undefined;
 if (darwinArgs.coordinates && productProducer) throw new Error("Darwin V8 requires the ordinary product builder");
 const darwin = darwinArgs.coordinates ? readDarwinV8Input(darwinArgs.coordinates, productTarget, root) : undefined;
 if (windowsArgs.coordinates && productProducer) throw new Error("Windows V8 requires the ordinary product builder");
@@ -86,7 +86,7 @@ const continuationFeatures = continuationPreview
     : "handoff-explain-preview,reconcile-diff-preview,resume-v2-preview,unix-mcp-change-open-proof"
   : undefined;
 const changeOpenFeature = changeOpenPreview ? "unix-mcp-change-open-proof" : undefined;
-const feature = productTarget ? productPreviewFeatures(productTarget, v8 !== undefined) + (darwin ? "," + darwinV8Feature : windowsV8 ? "," + windowsV8Feature : "") : pythonFeature === "python-workspace-unflagged-preview"
+const feature = productTarget ? productPreviewFeatures(productTarget, v8?.receipt.profile === "gnu-arm64-v8-prebuild") + (v8?.receipt.profile === "gnu-x64-flat-v8-prebuild" ? "," + gnuX64V8Feature : "") + (darwin ? "," + darwinV8Feature : windowsV8 ? "," + windowsV8Feature : "") : pythonFeature === "python-workspace-unflagged-preview"
   ? `${pythonFeature},sql-python-ordinary-record-preview`
   : pythonFeature ?? reconcileFeature ?? continuationFeatures ?? changeOpenFeature;
 const nativeFeatures = [
@@ -138,7 +138,10 @@ try {
     const artifactSha256 = await fileDigest(executable, "sha256", "hex");
     writeFileSync(join(dist, productReceiptName), JSON.stringify({ ...product.receipt, artifactSha256 }) + "\n", { flag: "wx" });
   }
-  if (v8) await copyGnuArmV8Assets(v8.directory, dist, v8.receipt);
+  if (v8Coordinates) {
+    const retained = await readGnuV8Input(v8Coordinates, productProducer, productTarget, root);
+    await copyGnuV8Assets(retained.directory, dist, retained.receipt);
+  }
   if (darwin) {
     verifyDarwinV8ProductAssets(darwin.directory, darwin.receipt, root);
     copyDarwinV8ProductAssets(darwin.directory, dist, darwin.receipt);

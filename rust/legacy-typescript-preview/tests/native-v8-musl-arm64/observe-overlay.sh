@@ -220,14 +220,23 @@ if [[ "$platform" == linux/amd64 ]]; then
         --output "$flat_archive" https://registry.npmjs.org/typescript/-/typescript-3.7.2.tgz
       bash "$source_dir/prepare-dependency-free-overlay.sh" "$checkout" "$work/sort" sort
       bash "$source_dir/prepare-dependency-free-overlay.sh" "$checkout" "$work/hello" hello
-      cargo +1.95.0 fetch --locked --target "$host_target" --manifest-path "$checkout/rust/app/Cargo.toml"
-      SEMCTX_PRIVATE_V8_WORKER_SHA256="$binary_sha" SEMCTX_PRIVATE_V8_WORKER_LENGTH="$worker_size" \
-        SEMCTX_LEGACY_TS_BUILD_INPUT="$frozen" CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 \
-        cargo +1.95.0 build --offline --locked --target "$host_target" --manifest-path "$checkout/rust/app/Cargo.toml" \
-          --target-dir "$host_target_dir" --features typescript-v8-linux-x64-flat-record-preview --bin semctx -j 2
-      bash "$source_dir/replay-linux-x64-flat-record.sh" "$checkout" "$work" "$flat_record_evidence" \
-        "$frozen" "$binary" "$binary_sha" "$host_target_dir/$host_target/debug/semctx" \
-        "$flat_archive" "$work/sort" "$work/hello"
+      product_prebuild="${SEMCTX_GNU217_X64_V8_PREBUILD:-}"
+      if [[ -n "$product_prebuild" ]]; then
+        bash "$source_dir/replay-linux-x64-flat-record.sh" "$checkout" "$work" "$flat_record_evidence" \
+          "$frozen" "$binary" "$binary_sha" --reference-only "$flat_archive" "$work/sort" "$work/hello"
+        python3 -I "$checkout/scripts/prepare-gnu217-x64-v8-input.py" "$checkout" "$binary" "$worker_size" "$binary_sha" "$frozen" \
+          "$work/hello" "$work/sort" "$flat_record_evidence" "$product_prebuild" "$(git -C "$checkout" rev-parse --verify HEAD)" \
+          > "$flat_record_evidence/product-input.sha256"
+      else
+        cargo +1.95.0 fetch --locked --target "$host_target" --manifest-path "$checkout/rust/app/Cargo.toml"
+        SEMCTX_PRIVATE_V8_WORKER_SHA256="$binary_sha" SEMCTX_PRIVATE_V8_WORKER_LENGTH="$worker_size" \
+          SEMCTX_LEGACY_TS_BUILD_INPUT="$frozen" CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 \
+          cargo +1.95.0 build --offline --locked --target "$host_target" --manifest-path "$checkout/rust/app/Cargo.toml" \
+            --target-dir "$host_target_dir" --features typescript-v8-linux-x64-flat-record-preview --bin semctx -j 2
+        bash "$source_dir/replay-linux-x64-flat-record.sh" "$checkout" "$work" "$flat_record_evidence" \
+          "$frozen" "$binary" "$binary_sha" "$host_target_dir/$host_target/debug/semctx" \
+          "$flat_archive" "$work/sort" "$work/hello"
+      fi
     fi
     cargo +1.95.0 clean --manifest-path "$producer/Cargo.toml" --target-dir "$host_target_dir"
   fi

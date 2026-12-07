@@ -3,7 +3,7 @@ import { constants, copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSyn
 import { dirname, join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { nativePreviewPackageManifest } from "./build-native-preview-package";
-import { copyGnuArmV8Assets, fileDigest, gnu217ProductPreviewFlag, gnu217ProductReceiptSchema, gnu217ProductSource, gnu217ProductTarget, requireProductPreviewHost, splitGnuArmV8Args, verifyGnuArmV8Assets } from "./native-product-preview";
+import { copyGnuV8Assets, fileDigest, gnu217ProductPreviewFlag, gnu217ProductReceiptSchema, gnuX64V8Readme, gnu217X64V8ProductReceiptSchema, gnu217ProductSource, gnu217ProductTarget, requireProductPreviewHost, splitGnuV8Args, verifyGnuV8Assets } from "./native-product-preview";
 
 const source = resolve(import.meta.dir, "..");
 const members = [...nativePreviewPackageManifest.files, "package.json"];
@@ -24,31 +24,40 @@ function readMetadata(path: string): string {
   return readFileSync(path, "utf8");
 }
 
+function productManifestReceipt(manifest: unknown) {
+  assert(manifest && typeof manifest === "object", "GNU 2.17 handoff manifest has no product receipt");
+  if ("semctxGnu217X64V8ProductPreview" in manifest) {
+    return {field: "semctxGnu217X64V8ProductPreview", product: gnu217X64V8ProductReceiptSchema.parse(manifest.semctxGnu217X64V8ProductPreview)};
+  }
+  assert("semctxGnu217ProductPreview" in manifest, "GNU 2.17 handoff manifest has no product receipt");
+  return {field: "semctxGnu217ProductPreview", product: gnu217ProductReceiptSchema.parse(manifest.semctxGnu217ProductPreview)};
+}
+
 async function measure(pkg: string, expected: Source): Promise<string> {
   owned(pkg, true);
   for (const name of members) owned(join(pkg, name), false);
   const manifest: unknown = JSON.parse(readMetadata(join(pkg, "package.json")));
-  assert(manifest && typeof manifest === "object" && "semctxGnu217ProductPreview" in manifest,
-    "GNU 2.17 handoff manifest has no product receipt");
-  const product = gnu217ProductReceiptSchema.parse(manifest.semctxGnu217ProductPreview);
+  const {field, product} = productManifestReceipt(manifest);
   assert.equal(product.target, gnu217ProductTarget(), "GNU 2.17 handoff target differs");
   const runtime = product.v8 ? Object.keys(product.v8.runtime) : [];
-  assert.deepEqual(readdirSync(pkg).sort(), [...sortedMembers, ...(product.v8 ? ["libexec"] : [])].sort());
+  const additional = field === "semctxGnu217X64V8ProductPreview" ? ["README.md"] : [];
+  if (additional.length) assert.equal(readMetadata(join(pkg, "README.md")), gnuX64V8Readme);
+  assert.deepEqual(readdirSync(pkg).sort(), [...sortedMembers, ...additional, ...(product.v8 ? ["libexec"] : [])].sort());
   if (product.v8) {
     owned(join(pkg, "libexec"), true);
     owned(join(pkg, "libexec", "v8-inputs"), true);
     for (const name of runtime) owned(join(pkg, name), false);
-    await verifyGnuArmV8Assets(pkg, product.v8);
+    await verifyGnuV8Assets(pkg, product.v8);
   }
   for (const field of ["head", "tree", "cargoLockSha256", "bunLockSha256", "producerLibc"] as const) {
     assert.equal(product[field], expected[field], "GNU 2.17 handoff source coordinate differs: " + field);
   }
   assert(isDeepStrictEqual(manifest, {
-    ...nativePreviewPackageManifest, semctxGnu217ProductPreview: product,
-    ...(product.v8 ? { files: [...nativePreviewPackageManifest.files, ...runtime] } : {}),
+    ...nativePreviewPackageManifest, [field]: product,
+    ...(product.v8 ? { files: [...nativePreviewPackageManifest.files, ...runtime, ...additional] } : {}),
   }),
     "GNU 2.17 handoff manifest differs from the canonical private package");
-  const files = Object.fromEntries(await Promise.all([...sortedMembers, ...runtime].sort().map(async (name) =>
+  const files = Object.fromEntries(await Promise.all([...sortedMembers, ...additional, ...runtime].sort().map(async (name) =>
     [name, await fileDigest(join(pkg, name), "sha256", "hex")] as const)));
   assert.equal(files.semctx, product.artifactSha256);
   assert.equal(files["semctx-mcp"], product.artifactSha256);
@@ -61,9 +70,11 @@ async function publishPackage(pkg: string, destination: string, expected: Source
   try {
     for (const name of members) copyFileSync(join(pkg, name), join(destination, name), constants.COPYFILE_EXCL);
     const manifest: unknown = JSON.parse(readMetadata(join(pkg, "package.json")));
-    assert(manifest && typeof manifest === "object" && "semctxGnu217ProductPreview" in manifest);
-    const product = gnu217ProductReceiptSchema.parse(manifest.semctxGnu217ProductPreview);
-    if (product.v8) await copyGnuArmV8Assets(pkg, destination, product.v8);
+    const {field, product} = productManifestReceipt(manifest);
+    if (field === "semctxGnu217X64V8ProductPreview") {
+      copyFileSync(join(pkg, "README.md"), join(destination, "README.md"), constants.COPYFILE_EXCL);
+    }
+    if (product.v8) await copyGnuV8Assets(pkg, destination, product.v8);
     assert.equal(await measure(destination, expected), receipt, "published GNU 2.17 full product differs from its receipt");
   } catch (error) {
     rmSync(destination, { recursive: true, force: true });
@@ -102,7 +113,7 @@ async function buildProduct(destination: string, expected: Source, v8Args: strin
 }
 
 if (import.meta.main) {
-  const { args, v8Args } = splitGnuArmV8Args(process.argv.slice(2));
+  const { args, v8Args } = splitGnuV8Args(process.argv.slice(2));
   const [mode, head, output, input, ...extra] = args;
   assert(mode === "build" || !v8Args.length, "private V8 inputs are admitted only when building");
   assert(head && /^[a-f0-9]{40}$/u.test(head) && output && extra.length === 0 &&

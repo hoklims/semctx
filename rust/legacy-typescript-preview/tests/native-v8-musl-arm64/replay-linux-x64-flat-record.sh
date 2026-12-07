@@ -7,7 +7,10 @@ evidence="$(realpath -e "$3")"
 frozen="$(realpath -e "$4")"
 worker="$(realpath -e "$5")"
 worker_sha="$6"
-app="$(realpath -e "$7")"
+app=
+if [[ "$7" != --reference-only ]]; then
+  app="$(realpath -e "$7")"
+fi
 archive="$(realpath -e "$8")"
 sort="$(realpath -e "$9")"
 hello="$(realpath -e "${10}")"
@@ -23,19 +26,21 @@ if grep -Eq '(^[[:space:]]+INTERP|\(NEEDED\)|GLIBC_)' "$evidence/worker-elf.txt"
   echo 'Unexpected dynamic loader dependency' >&2
   exit 1
 fi
-bundle="$work/linux-x64-flat-bundle"
-mkdir "$bundle"
-mkdir -p "$bundle/libexec/v8-inputs"
-cp -- "$app" "$bundle/semctx"
-cp -- "$worker" "$bundle/libexec/v8-overlay"
-for member in analyzer.js sdk.json typescript.js flat-claims-proof.js; do
-  cp -- "$frozen/$member" "$bundle/libexec/v8-inputs/$member"
-done
-printf '%s  %s\n' "$(cat "$source_dir/driver/flat-claims-proof.sha256")" \
-    "$bundle/libexec/v8-inputs/flat-claims-proof.js" | sha256sum --check
-{
-  sha256sum "$bundle/semctx" "$bundle/libexec/v8-overlay" "$bundle/libexec/v8-inputs/"*
-} > "$evidence/members.sha256"
+if [[ -n "$app" ]]; then
+  bundle="$work/linux-x64-flat-bundle"
+  mkdir "$bundle"
+  mkdir -p "$bundle/libexec/v8-inputs"
+  cp -- "$app" "$bundle/semctx"
+  cp -- "$worker" "$bundle/libexec/v8-overlay"
+  for member in analyzer.js sdk.json typescript.js flat-claims-proof.js; do
+    cp -- "$frozen/$member" "$bundle/libexec/v8-inputs/$member"
+  done
+  printf '%s  %s\n' "$(cat "$source_dir/driver/flat-claims-proof.sha256")" \
+      "$bundle/libexec/v8-inputs/flat-claims-proof.js" | sha256sum --check
+  {
+    sha256sum "$bundle/semctx" "$bundle/libexec/v8-overlay" "$bundle/libexec/v8-inputs/"*
+  } > "$evidence/members.sha256"
+fi
 
 test ! -e "$sort/node_modules"
 test ! -e "$hello/node_modules"
@@ -53,6 +58,7 @@ for profile in sort hello; do
   fi
   python3 -B "$source_dir/dependency-free-overlay.py" "$checkout" "$frozen" "$worker" "$work" \
     "$fixture" "$evidence/$profile-stock" unused "$worker_sha" "$profile-installed-stock"
+  [[ -n "$app" ]] || continue
   python3 -B "$source_dir/record-cli-witness.py" "$bundle" "$fixture" "$evidence/$profile-stock" \
     "$evidence/$profile-record" --flat-dependency --linux-x64-flat-verdict "$verdict"
   sha256sum --check "$evidence/members.sha256"
