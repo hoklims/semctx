@@ -879,7 +879,7 @@ jobs:
             machine: x86_64
             arch: x64
             target: x86_64-apple-darwin
-    timeout-minutes: 90
+    timeout-minutes: ${{ matrix.arch == 'x64' && contains(github.event.pull_request.labels.*.name, 'native-product-v8-darwin-x64') && 120 || 90 }}
     defaults:
       run:
         shell: bash
