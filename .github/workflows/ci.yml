@@ -1782,6 +1782,21 @@ jobs:
           )
           & $python -I (Join-Path $attempt 'probe/hosted-record-witness.py') @inputs
           if ($LASTEXITCODE -ne 0) { throw 'Installed Windows V8 npm alias parity failed' }
+      - name: Replay the npm selector with the same installed private Windows V8 leaf
+        if: ${{ !cancelled() && steps.windows_product_compare.outcome == 'success' && env.PRODUCT_V8_WINDOWS == 'true' && contains(github.event.pull_request.labels.*.name, 'native-product-windows-v8-selector-witness') }}
+        timeout-minutes: 10
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $consumer = Join-Path $env:RUNNER_TEMP 'semctx-product-consumer'
+          $attempt = Join-Path $env:RUNNER_TEMP 'semctx-native-product-v8-windows'
+          $node = (Get-Command node.exe -CommandType Application | Select-Object -First 1).Path
+          $npm = Join-Path (Split-Path -Parent $node) 'node_modules/npm/bin/npm-cli.js'
+          $python = (Get-Command python.exe -CommandType Application | Select-Object -First 1).Path
+          $digest = (Get-FileHash -LiteralPath (Join-Path $consumer 'product.json') -Algorithm SHA256).Hash.ToLowerInvariant()
+          $result = & bun scripts/check-installed-windows-v8-product-selector.ts $consumer $env:GITHUB_WORKSPACE $env:EXPECTED_HEAD $digest $npm $python
+          if ($LASTEXITCODE -ne 0 -or @($result).Count -ne 1) { throw 'Windows V8 selector replay failed' }
+          $result | Set-Content -LiteralPath (Join-Path $attempt 'selector.json') -Encoding utf8
       - name: Replay OMP with the same installed private Windows V8 leaf
         if: ${{ !cancelled() && steps.windows_product_compare.outcome == 'success' && env.PRODUCT_V8_WINDOWS == 'true' && contains(github.event.pull_request.labels.*.name, 'native-product-omp-windows-x64-v8-witness') }}
         timeout-minutes: 10
@@ -1831,6 +1846,7 @@ jobs:
             ${{ runner.temp }}/semctx-native-product-v8-windows/evidence/pe-imports.txt
             ${{ runner.temp }}/semctx-native-product-v8-windows/product-input/receipt.json
             ${{ runner.temp }}/semctx-native-product-v8-windows/product-replay/evidence/receipt.json
+            ${{ runner.temp }}/semctx-native-product-v8-windows/selector.json
             ${{ runner.temp }}/semctx-native-product-v8-windows/omp-v8/receipt.json
           if-no-files-found: warn
           retention-days: 1
