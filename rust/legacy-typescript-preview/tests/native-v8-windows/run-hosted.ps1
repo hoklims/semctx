@@ -35,13 +35,15 @@ $NoticePin = Get-Content -Raw (Join-Path $Probe 'notice-sources.json') | Convert
 if ($NoticePin.scope -cne 'partial-worker-source-notices') { throw 'Unexpected notice scope' }
 $NoticeDirectory = Join-Path $Probe 'notices'
 $Names = @($NoticePin.files | ForEach-Object { $_.file } | Sort-Object)
-$Files = @(Get-ChildItem -LiteralPath $NoticeDirectory -Force | ForEach-Object { $_.Name } | Sort-Object)
+$Files = @(Get-ChildItem -LiteralPath $NoticeDirectory -Force | Where-Object { $_.Name -cne '.gitattributes' } | ForEach-Object { $_.Name } | Sort-Object)
 if (($Names -join ',') -cne ($Files -join ',')) { throw 'Unexpected notice inventory' }
+$NoticeEvidence = Join-Path $Evidence 'notices'
+$null = New-Item -ItemType Directory -Path $NoticeEvidence
 foreach ($Notice in $NoticePin.files) {
     $Path = Join-Path $NoticeDirectory $Notice.file
     if ((Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant() -ne $Notice.sha256) { throw 'Pinned notice mismatch' }
+    Copy-Item -LiteralPath $Path -Destination $NoticeEvidence
 }
-Copy-Item -Recurse -LiteralPath (Join-Path $Probe 'notices') -Destination (Join-Path $Evidence 'notices')
 Copy-Item -LiteralPath (Join-Path $Probe 'notice-sources.json') -Destination $Evidence
 Copy-Item -LiteralPath (Join-Path $Probe 'release-pin.json') -Destination $Evidence
 & $Git -c maintenance.auto=false init -q --template= $Fixture
