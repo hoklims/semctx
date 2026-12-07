@@ -1546,6 +1546,7 @@ jobs:
         shell: bash
     env:
       PRODUCT_V8_WINDOWS: ${{ contains(github.event.pull_request.labels.*.name, 'native-product-v8-windows-x64') }}
+      SEMCTX_WINDOWS_PRODUCT_PYTHON_MARKDOWN_FIRST_RECORD: ${{ contains(github.event.pull_request.labels.*.name, 'native-product-windows-python-markdown-first-record') }}
       EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1633,6 +1634,28 @@ jobs:
             test -f "$consumer/$member" && test ! -L "$consumer/$member"
             test "$(wc -c < "$consumer/$member")" -le 65536
           done
+      - name: Exercise Windows Python and Markdown first-record FileId custody
+        if: env.SEMCTX_WINDOWS_PRODUCT_PYTHON_MARKDOWN_FIRST_RECORD == 'true'
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          target="$RUNNER_TEMP/semctx-product-feature-off"
+          proof="$RUNNER_TEMP/semctx-product-python-markdown-file-id"
+          features=windows-python-markdown-first-record-proof
+          mkdir "$proof"
+          : > "$proof/gitconfig"
+          inputs=$(RUSTUP_TOOLCHAIN=1.95.0 bun -e '
+            import { preparePinnedPythonAssets } from "./scripts/native-python-assets.ts";
+            console.log(preparePinnedPythonAssets(process.cwd(), process.argv[1],
+              "rust/app/Cargo.toml", process.argv[2], "x86_64-pc-windows-msvc", {offline: true}).input);
+          ' -- "$(cygpath -aw "$proof")" "$features")
+          export SEMCTX_PINNED_LEZER_BUILD_INPUT="$inputs"
+          export GIT_CONFIG_GLOBAL="$(cygpath -aw "$proof/gitconfig")" GIT_CONFIG_NOSYSTEM=1 GIT_OPTIONAL_LOCKS=0
+          cargo +1.95.0 test --locked --offline --jobs 2 --manifest-path rust/app/Cargo.toml \
+            --features "$features" --target x86_64-pc-windows-msvc --target-dir "$target" --bin semctx \
+            index_record::mixed::windows_first::tests::first_record_refuses_same_bytes_at_a_different_published_file_id \
+            -- --exact | tee "$proof/result.log"
+          tr -d '\r' < "$proof/result.log" | grep -Fx 'running 1 test'
       - name: Compare the installed Windows V8 npm alias with Bun
         if: env.PRODUCT_V8_WINDOWS == 'true'
         shell: pwsh

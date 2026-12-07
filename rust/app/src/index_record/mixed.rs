@@ -238,6 +238,9 @@ use std::os::fd::{AsFd, BorrowedFd};
 mod windows_read;
 #[cfg(windows)]
 pub(crate) use windows_read::assess_index_read;
+#[cfg(all(windows, feature = "windows-python-markdown-first-record-proof"))]
+#[path = "mixed_windows_first.rs"]
+pub(super) mod windows_first;
 
 #[cfg(all(unix, feature = "sql-python-ordinary-record-preview"))]
 #[path = "mixed_repeat.rs"]

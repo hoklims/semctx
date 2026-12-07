@@ -641,6 +641,18 @@ impl HeldRegular {
         Ok(bytes)
     }
 
+    #[cfg(all(
+        target_arch = "x86_64",
+        feature = "windows-python-markdown-first-record-proof"
+    ))]
+    pub(crate) fn require_file_id(&self, expected: (u64, [u8; 16])) -> Result<(), Refusal> {
+        let file = self.capture.file.as_ref().ok_or(Refusal::NotOrdinary)?;
+        if identity(file, true)? != expected {
+            return Err(Refusal::Changed);
+        }
+        Ok(())
+    }
+
     pub(crate) fn revalidate(
         &self,
         root: &Path,

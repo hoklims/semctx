@@ -10,8 +10,8 @@ use std::path::{Component, Path, PathBuf, Prefix};
 use windows_sys::Win32::Foundation::GENERIC_WRITE;
 use windows_sys::Win32::Storage::FileSystem::{
     DELETE, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-    FILE_ID_INFO, FILE_RENAME_INFO, FILE_SHARE_READ, FILE_SHARE_WRITE, FileIdInfo,
-    FileRenameInfoEx, GetFileInformationByHandleEx, SetFileInformationByHandle,
+    FILE_ID_INFO, FILE_READ_ATTRIBUTES, FILE_RENAME_INFO, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    FileIdInfo, FileRenameInfoEx, GetFileInformationByHandleEx, SetFileInformationByHandle,
 };
 
 use super::{
@@ -51,7 +51,7 @@ impl FirstIndexWorkspace {
             .rev()
             .nth(1)
             .ok_or_else(ordinary_path_error)?;
-        if directory_id(&initial_root)? != directory_id(named_root)? {
+        if file_id(&initial_root)? != file_id(named_root)? {
             return Err(ordinary_path_error());
         }
         Ok(Self {
@@ -90,20 +90,31 @@ impl FirstIndexWorkspace {
         snapshot: &IndexSnapshot,
         validate: impl FnOnce(&Path) -> Result<(), Box<dyn Error>>,
     ) -> Result<(), Box<dyn Error>> {
-        self.publish_if(Some(snapshot), validate)
+        self.publish_if(Some(snapshot), 0, |stage, _| validate(stage))
+    }
+
+    pub fn publish_first_with_identity_if(
+        &self,
+        snapshot: &IndexSnapshot,
+        validate: impl FnOnce(&Path, (u64, [u8; 16])) -> Result<(), Box<dyn Error>>,
+    ) -> Result<(), Box<dyn Error>> {
+        self.publish_if(Some(snapshot), FILE_READ_ATTRIBUTES, |stage, file| {
+            validate(stage, file_id(file)?)
+        })
     }
 
     pub fn publish_pristine_if(
         &self,
         validate: impl FnOnce() -> Result<(), Box<dyn Error>>,
     ) -> Result<(), Box<dyn Error>> {
-        self.publish_if(None, |_| validate())
+        self.publish_if(None, 0, |_, _| validate())
     }
 
     fn publish_if(
         &self,
         snapshot: Option<&IndexSnapshot>,
-        validate: impl FnOnce(&Path) -> Result<(), Box<dyn Error>>,
+        additional_access: u32,
+        validate: impl FnOnce(&Path, &File) -> Result<(), Box<dyn Error>>,
     ) -> Result<(), Box<dyn Error>> {
         require_absent(&self.workspace)?;
         checkpointed_first_index(snapshot, |bytes| {
@@ -112,7 +123,7 @@ impl FirstIndexWorkspace {
                 |path| {
                     OpenOptions::new()
                         .write(true)
-                        .access_mode(GENERIC_WRITE | DELETE)
+                        .access_mode(GENERIC_WRITE | DELETE | additional_access)
                         .share_mode(FILE_SHARE_READ)
                         .create_new(true)
                         .open(path)
@@ -122,7 +133,7 @@ impl FirstIndexWorkspace {
             let result = (|| {
                 file.write_all(bytes)?;
                 file.sync_all()?;
-                validate(stage.as_ref())?;
+                validate(stage.as_ref(), &file)?;
                 require_absent(&self.workspace)?;
                 rename_first(&file, &self.workspace.join("semctx.db"))?;
                 Ok(())
@@ -145,7 +156,7 @@ fn ordinary_path_error() -> io::Error {
     )
 }
 
-fn directory_id(file: &File) -> io::Result<(u64, [u8; 16])> {
+fn file_id(file: &File) -> io::Result<(u64, [u8; 16])> {
     let mut information = FILE_ID_INFO::default();
     let result = unsafe {
         GetFileInformationByHandleEx(

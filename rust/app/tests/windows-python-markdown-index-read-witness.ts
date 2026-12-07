@@ -4,8 +4,12 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSyn
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import defaults from "../../../packages/core/src/config-defaults-v1.json";
+import { canonicalJson, digestCanonical } from "../../../packages/plane-a-internal/src/index";
 
-const [candidate, featureOff, ...extra] = process.argv.slice(2);
+const [candidate, ...options] = process.argv.slice(2);
+const firstRecord = options.at(-1) === "--first-record";
+if (firstRecord) options.pop();
+const [featureOff, ...extra] = options;
 assert(candidate && extra.length === 0);
 assert.equal(process.platform, "win32");
 assert.equal(process.arch, "x64");
@@ -77,7 +81,6 @@ try {
     const pinned = pinnedFixtures[extension];
     assert.equal(gitCommand("rev-parse", "--verify", "HEAD"), pinned.head);
     assert.equal(gitCommand("rev-parse", "--verify", "HEAD^{tree}"), pinned.tree);
-    requireExit(0, run(root, [process.execPath, cli, "index", "--record", "--json"]));
 
     function snapshot() {
       const names = [".git/index", ".git/config", ".git/HEAD", ".git/refs/heads/main", ".git/info/exclude",
@@ -88,6 +91,66 @@ try {
         assert(info.isFile(), path);
         return [name, info.ino, info.mode, info.mtimeNs, readFileSync(path)];
       });
+    }
+    const record = ["index", "--record", "--json"];
+    const initial = snapshot();
+    const refusal = {
+      exit: 2, stdout: "", stderr: "semctx: command or repository outside native preview scope\n",
+    };
+    if (!firstRecord) {
+      assert.deepEqual(run(root, [native, ...record]), refusal);
+      assert.deepEqual(snapshot(), initial);
+    }
+    if (control !== undefined) {
+      assert.deepEqual(run(root, [control, ...record]), refusal);
+      assert.deepEqual(snapshot(), initial);
+    }
+
+    function firstPublication(reply: ReturnType<typeof run>) {
+      requireExit(0, reply);
+      assert.equal(reply.stderr, "");
+      const payload = JSON.parse(reply.stdout);
+      assert.equal(payload.verification.recorded, true);
+      assert.equal(payload.verification.report.verdict, "PASS");
+      const seal = payload.freshnessSeal;
+      const v3 = readFileSync(state, "utf8");
+      const stateBody = JSON.parse(v3);
+      assert.equal(stateBody.version, 3);
+      assert.equal(stateBody.verdict, "PASS");
+      assert.equal(stateBody.recordedAt, seal.indexedAt);
+      assert.deepEqual(readdirSync(workspace).sort(), ["config.json", "semctx.db", "verification-state.json"]);
+      using db = new Database(database, { readonly: true });
+      const metadata = db.query<{ key: string; value: string }, []>("SELECT key, value FROM meta").all();
+      assert.equal(metadata.length, 10);
+      const plane = JSON.parse(metadata.find(row => row.key === "plane_a_index_snapshot_v1")!.value);
+      const planeHash = digestCanonical(plane);
+      assert.equal(planeHash, seal.planeAIndexSnapshotHash);
+      assert.equal(planeHash, seal.indexedPlaneAIndexSnapshotHash);
+      const { sealHash, ...sealInput } = seal;
+      const sealDigest = new Bun.CryptoHasher("sha256").update("semctx:control-freshness-seal:v1\0")
+        .update(canonicalJson(sealInput)).digest("hex");
+      assert.equal(sealHash, `sha256:${sealDigest}`);
+      const tables = db.query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name").all();
+      const rows = Object.fromEntries(tables.map(({ name }) => [name, db.query(`SELECT * FROM "${name}"`).all()
+        .map(row => canonicalJson(row)).sort()]));
+      return canonicalJson({stdout: reply.stdout, v3, rows}).replaceAll(seal.indexedAt, "<time>")
+        .replaceAll(sealHash, "<seal>").replaceAll(planeHash, "<plane>");
+    }
+
+    const reference = run(root, [process.execPath, cli, ...record]);
+    requireExit(0, reference);
+    if (firstRecord) {
+      const expected = firstPublication(reference);
+      rmSync(database);
+      rmSync(state);
+      assert.deepEqual(snapshot(), initial);
+      writeFileSync(state, "incumbent");
+      const ownedElsewhere = snapshot();
+      assert.deepEqual(run(root, [native, ...record]), refusal);
+      assert.deepEqual(snapshot(), ownedElsewhere);
+      rmSync(state);
+      assert.deepEqual(firstPublication(run(root, [native, ...record])), expected);
+      assert.deepEqual(snapshot().filter(([name]) => name !== ".semctx/semctx.db" && name !== ".semctx/verification-state.json"), initial);
     }
     const before = snapshot();
     for (const [command, code] of [["status", 0], ["index-health", 2]] as const) {
@@ -105,9 +168,7 @@ try {
         assert.deepEqual(snapshot(), before);
       }
     }
-    const writer = run(root, [native, "index", "--record", "--json"]);
-    requireExit(2, writer);
-    assert.equal(writer.stdout, "");
+    assert.deepEqual(run(root, [native, ...record]), refusal);
     assert.deepEqual(snapshot(), before);
     function refusesInputs() {
       const current = snapshot();

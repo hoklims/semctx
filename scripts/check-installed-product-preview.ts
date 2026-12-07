@@ -4,7 +4,7 @@ import { lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
-import { darwinIntelV8ProductReceiptSchema, darwinV8ProductReceiptSchema, fileDigest, gnu217ProductReceiptSchema, gnu217ProductSource, productPreviewPlatform, productReceiptSchema, productSource, requireProductPreviewHost, verifyGnuArmV8Assets, windowsV8ProductReceiptSchema } from "./native-product-preview";
+import { darwinIntelV8ProductReceiptSchema, darwinV8ProductReceiptSchema, fileDigest, gnu217ProductReceiptSchema, gnu217ProductSource, productPreviewPlatform, productReceiptSchema, productSource, requireProductPreviewHost, verifyGnuArmV8Assets, windowsPythonMarkdownFirstRecordEnabled, windowsPythonMarkdownFirstRecordFeature, windowsV8ProductReceiptSchema } from "./native-product-preview";
 import { verifyDarwinV8ProductAssets } from "./native-darwin-v8-product";
 import { z } from "../packages/core/node_modules/zod";
 
@@ -200,7 +200,11 @@ if (windows) {
     SEMCTX_WITNESS_PYTHON_UNFLAGGED_READERS: "0",
     SEMCTX_WITNESS_PYTHON_UNFLAGGED_VERIFY_RECORD: "0",
   });
-  witness(app + "windows-python-markdown-index-read-witness.ts", [semctx, featureOff]);
+  const mixedPythonMarkdownFirst = receipt.features.split(",").includes(windowsPythonMarkdownFirstRecordFeature);
+  assert.equal(mixedPythonMarkdownFirst, windowsPythonMarkdownFirstRecordEnabled,
+    "installed Windows Python and Markdown first-record feature must match the selected proof");
+  witness(app + "windows-python-markdown-index-read-witness.ts",
+    mixedPythonMarkdownFirst ? [semctx, featureOff, "--first-record"] : [semctx, featureOff]);
   witness("rust/legacy-typescript-preview/tests/windows-pinned-first-record-witness.mjs",
     [semctx, checkout, "--ordinary-product", featureOff,
       new Bun.CryptoHasher("sha256").update(builtManifest).digest("hex")]);

@@ -80,12 +80,19 @@ const windowsProductFeatures = [
   "mcp-verify-authorization-proof",
 ].join(",");
 
+export const windowsPythonMarkdownFirstRecordFeature = "windows-python-markdown-first-record-proof";
+export const windowsPythonMarkdownFirstRecordEnabled =
+  process.env.SEMCTX_WINDOWS_PRODUCT_PYTHON_MARKDOWN_FIRST_RECORD === "true";
+
 export function productPreviewFeatures(target: string, v8 = false) {
   if (v8) {
     if (target !== productTargets["linux-arm64"]) throw new Error("private V8 features require Linux ARM64");
     return unixProductFeatures + "," + gnuArmV8Feature;
   }
-  return target === productTargets["win32-x64"] ? windowsProductFeatures : unixProductFeatures;
+  if (target !== productTargets["win32-x64"]) return unixProductFeatures;
+  return windowsPythonMarkdownFirstRecordEnabled
+    ? windowsProductFeatures + "," + windowsPythonMarkdownFirstRecordFeature
+    : windowsProductFeatures;
 }
 
 const sha256 = z.string().regex(/^[a-f0-9]{64}$/u);
@@ -270,8 +277,17 @@ const productReceiptFields = z.object({
   features: z.string(),
 });
 
+function matchingWindowsProductFeatures(features: string, suffix = ""): boolean {
+  const ordinary = "native-only," + windowsProductFeatures;
+  return features === ordinary + suffix
+    || features === ordinary + "," + windowsPythonMarkdownFirstRecordFeature + suffix;
+}
+
 function matchingProduct({target, rustVersion, features}: z.infer<typeof productReceiptFields>): boolean {
-  return rustVersion.split(/\r?\n/u).includes("host: " + target) && features === "native-only," + productPreviewFeatures(target);
+  return rustVersion.split(/\r?\n/u).includes("host: " + target)
+    && (target === productTargets["win32-x64"]
+      ? matchingWindowsProductFeatures(features)
+      : features === "native-only," + productPreviewFeatures(target));
 }
 
 export const productReceiptSchema = productReceiptFields.extend({ producerLibc: z.undefined(), v8: z.undefined() })
@@ -293,7 +309,7 @@ export const windowsV8ProductReceiptSchema = productReceiptFields.extend({
 }).strict().refine(value =>
   value.head === value.v8.sourceHead
     && value.rustVersion.split(/\r?\n/u).includes("host: " + value.target)
-    && value.features === "native-only," + productPreviewFeatures(value.target) + "," + windowsV8Feature,
+    && matchingWindowsProductFeatures(value.features, "," + windowsV8Feature),
   "Windows V8 product receipt must match the pinned target and features");
 const gnu217Targets = z.enum([productTargets["linux-arm64"], productTargets["linux-x64"]]);
 

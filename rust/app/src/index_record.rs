@@ -215,6 +215,15 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
         return Some(result);
     }
 
+    #[cfg(all(
+        windows,
+        target_arch = "x86_64",
+        feature = "windows-python-markdown-first-record-proof"
+    ))]
+    if let Some(result) = mixed::windows_first::run(args) {
+        return Some(result);
+    }
+
     let args: Vec<_> = args.iter().map(|arg| arg.to_str()).collect::<Option<_>>()?;
     let parsed = semctx_cli_args::parse_args(&args);
     if parsed.positionals() != ["index"]
