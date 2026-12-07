@@ -396,7 +396,7 @@ def observe(label, host, reference_bin, native, native_hash, cli_hash, archive, 
                     if gnu:
                         cli_path = cache / selected_relative
                         assert digest(cli_path) == cli_hash == native_hash
-                        flags = ["--dependency-free"] if TARGET == "linux-arm64" else [
+                        flags = ["--dependency-free", "--omp-cache-cli", str(cli_path)] if TARGET == "linux-arm64" else [
                             "--flat-dependency", "--flat-test-coverage", "--flat-test-ts-extras",
                             "--linux-x64-flat-verdict", "direct-types", "--omp-cache-cli", str(cli_path),
                         ]
@@ -419,8 +419,8 @@ def observe(label, host, reference_bin, native, native_hash, cli_hash, archive, 
                     verify_selected_runtime(cli_bundle, runtime)
                     observation = json.loads((record / "receipt.json").read_bytes())
                     if TARGET == "linux-arm64":
-                        for key in ("ordinaryRecordMatchesBun", "existingIndexPreserved", "missingClaimProofRefusedBeforeWrite",
-                                    "alteredClaimProofRefusedBeforeWrite"):
+                        for key in ("ompCachedCliExercised", "ordinaryRecordMatchesBun", "existingIndexPreserved",
+                                    "fixtureRestored", "missingClaimProofRefusedBeforeWrite", "alteredClaimProofRefusedBeforeWrite"):
                             assert observation[key] is True, key
                         lifecycle["selectedV8CliRecord"] = {**observation, "cachedCliSha256": cli_hash,
                                                             "fixture": "zod-validation-error"}

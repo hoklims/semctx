@@ -114,9 +114,15 @@ elif args.selector_node:
     assert launcher.is_file() and launcher.resolve(strict=True) == launcher
     assert cli == modules / ".bin/semctx" and cli.is_symlink() and cli.resolve(strict=True) == launcher
 elif args.omp_cache_cli:
-    assert linux_flat and args.flat_test_coverage and args.flat_test_ts_extras and not args.installed_cli_alias
+    assert not args.installed_cli_alias
+    if linux_flat:
+        assert args.flat_test_coverage and args.flat_test_ts_extras
+        target = "linux-x64"
+    else:
+        assert dependency_free and sys.platform == "linux" and platform.machine() == "aarch64"
+        target = "linux-arm64"
     assert cli.is_absolute() and cli == bundle / "semctx" and cli.is_file() and cli.resolve(strict=True) == cli
-    assert bundle.parts[-5:] == ("native", "linux-x64", "skills", "semctx-control", "scripts")
+    assert bundle.parts[-5:] == ("native", target, "skills", "semctx-control", "scripts")
     cache = bundle.parents[4]
     assert cache.name.startswith("semctx-stable___semctx___") and cache.parent.parts[-4:] == (".omp", "plugins", "cache", "plugins")
 elif args.installed_cli_alias:
@@ -825,6 +831,10 @@ if not closed_profile and not installed_zod and not flat_dependency:
     assert sorted(path.name for path in workspace.iterdir()) == ['config.json', 'semctx.db', 'verification-state.json']
     repository_unchanged()
     assert comparison(json.loads(ordinary.stdout), sqlite_observation(database), v3.read_bytes()) == stock_observation
+    if dependency_free and args.omp_cache_cli:
+        database.unlink()
+        v3.unlink()
+        require_pristine()
 linux_flat_explicit_also = linux_flat_ordinary and args.installed_mcp_alias
 if linux_flat_explicit_also:
     require_pristine()
@@ -942,5 +952,6 @@ if linux_arm_flat_test:
     **({'embeddedNpmAliasExercised': True} if args.embedded_node else {}),
     **({'selectorNpmAliasExercised': True} if args.selector_node else {}),
     **({'ompCachedCliExercised': True} if args.omp_cache_cli else {}),
+    **({'fixtureRestored': True} if dependency_free and args.omp_cache_cli else {}),
     **({'missingClaimProofRefusedBeforeWrite': True, 'alteredClaimProofRefusedBeforeWrite': True} if dependency_free else {}),
 }) + '\n')

@@ -1565,6 +1565,7 @@ jobs:
           fixture="$PRODUCT_V8_FIXTURE"
           reference=/v8-reference
           inventory="$work/reference.sha256"
+          rm -- "$fixture/.semctx/semctx.db" "$fixture/.semctx/verification-state.json"
           sha256sum "$fixture/.git/index" "$fixture/.semctx/config.json" \
             "$reference/receipt.json" "$reference/stock.db" "$reference/stock-v3.json" \
             "$reference/stock-index.stdout" "$reference/stock-index.stderr" "$reference/stock-index.exit" \
