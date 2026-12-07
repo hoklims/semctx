@@ -381,6 +381,9 @@ if (ordinary) {
     };
     const status = await same("semctx_control_status");
     z.object({verdict:z.literal("FRESH")}).parse(status.structuredContent);
+    const verification = await same("semctx_verify_change");
+    z.object({verdict:z.literal("PASS"),changedFiles:z.array(z.string()).length(0)})
+     .parse(verification.structuredContent);
     const health = await same("semctx_index_health");
     assert.ok(z.object({binding:z.unknown()}).parse(health.structuredContent).binding);
     const first = await same("semctx_index_health",{section:"candidates",limit:1});
@@ -403,7 +406,7 @@ if (ordinary) {
     await Promise.all([stock.close(),installed.close()]);
    }
   }
-  console.log(`Matched ordinary ${variant} MCP status, health, cursor refusals and inspection against Bun in both protocol eras`);
+  console.log(`Matched ordinary ${variant} MCP status, health, cursor refusals, inspection and verification against Bun in both protocol eras`);
  }
  const goodState = readFileSync(state);
  const goodDb = readFileSync(db);

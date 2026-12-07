@@ -248,7 +248,7 @@ fn ordinary_recorded_read(parsed: &semctx_cli_args::ParsedArgs<'_>) -> Option<i3
 pub(crate) struct OrdinaryRecordedReads {
     pub(crate) seal: serde_json::Value,
     pub(crate) plane: serde_json::Value,
-    verification: serde_json::Value,
+    pub(crate) verification: serde_json::Value,
 }
 
 #[cfg(all(unix, feature = "rust-ordinary-record-preview"))]

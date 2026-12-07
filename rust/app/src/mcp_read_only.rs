@@ -265,6 +265,10 @@ fn verify_change_report(root: &Path, request: &Value) -> Option<Value> {
     ]) {
         return serde_json::from_str(&stdout).ok();
     }
+    #[cfg(all(unix, feature = "rust-ordinary-record-preview"))]
+    if let Some(observed) = crate::index_rust_first::observe_ordinary_recorded_reads(root) {
+        return Some(observed.verification);
+    }
     use semctx_index_snapshot::ReadinessError;
     let code = match semctx_index_snapshot::read_checkpointed_index_health_snapshot(root) {
         Err(ReadinessError::ConfigNotFound) => "CONFIG_NOT_FOUND",
