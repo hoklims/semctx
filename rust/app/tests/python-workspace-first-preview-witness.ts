@@ -141,11 +141,11 @@ async function compareRecordedMcp(alias: string, tracked: () => Buffer[]) {
         return expected;
       };
       const status = await same("semctx_control_status");
-      assert.equal(status.structuredContent?.["verdict"], "FRESH");
+      z.object({ verdict: z.literal("FRESH") }).parse(status.structuredContent);
       const health = await same("semctx_index_health");
-      assert.equal(health.structuredContent?.["status"], "degraded");
+      z.object({ status: z.literal("degraded") }).parse(health.structuredContent);
       const page = await same("semctx_index_health", { section: "candidates", limit: 1 });
-      const { nextCursor } = z.object({ nextCursor: z.string() }).parse(page.structuredContent?.["page"]);
+      const { page: { nextCursor } } = z.object({ page: z.object({ nextCursor: z.string() }) }).parse(page.structuredContent);
       await same("semctx_index_health", { section: "candidates", limit: 1, cursor: nextCursor });
       const refused = await same("semctx_index_health", { section: "capabilities", cursor: nextCursor });
       assert.equal(refused.isError, true);

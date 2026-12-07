@@ -380,11 +380,11 @@ if (ordinary) {
      return expected;
     };
     const status = await same("semctx_control_status");
-    assert.equal(status.structuredContent?.["verdict"],"FRESH");
+    z.object({verdict:z.literal("FRESH")}).parse(status.structuredContent);
     const health = await same("semctx_index_health");
-    assert.ok(health.structuredContent?.["binding"]);
+    assert.ok(z.object({binding:z.unknown()}).parse(health.structuredContent).binding);
     const first = await same("semctx_index_health",{section:"candidates",limit:1});
-    const {nextCursor} = z.object({nextCursor:z.string()}).parse(first.structuredContent?.["page"]);
+    const {page:{nextCursor}} = z.object({page:z.object({nextCursor:z.string()})}).parse(first.structuredContent);
     await same("semctx_index_health",{section:"candidates",limit:1,cursor:nextCursor});
     const refused = await same("semctx_index_health",{section:"capabilities",cursor:nextCursor});
     assert.equal(refused.isError,true);
