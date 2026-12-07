@@ -11,6 +11,9 @@ import sys
 
 assert len(sys.argv) in (9, 10)
 fixture_profile = sys.argv.pop() if len(sys.argv) == 10 else 'zod'
+installed_stock_only = fixture_profile == 'sort-installed-stock'
+if installed_stock_only:
+    fixture_profile = 'sort'
 checkout, frozen, binary, target, fixture, evidence = [Path(arg).resolve(strict=True) for arg in sys.argv[1:-2]]
 image, binary_sha = sys.argv[-2:]
 fixture_head, fixture_tree, expected_counts, expected_claim_verdict = {
@@ -48,7 +51,11 @@ def git(*args):
     return subprocess.check_output(['git', *args], cwd=fixture, env=git_env, timeout=30)
 
 def pristine():
-    assert not (fixture / 'node_modules').exists()
+    dependencies = fixture / 'node_modules'
+    if installed_stock_only:
+        assert dependencies.is_dir() and not dependencies.is_symlink()
+    else:
+        assert not dependencies.exists()
     assert {file.name for file in workspace.iterdir()} == {'config.json'}
     assert digest((workspace / 'config.json').read_bytes()) == config_pin
     assert git('rev-parse', 'HEAD').decode().strip() == fixture_head
@@ -110,6 +117,12 @@ assert {file.name for file in workspace.iterdir()} == {'config.json', 'semctx.db
 state.unlink()
 shutil.move(database, evidence / 'stock.db')
 pristine()
+if installed_stock_only:
+    (evidence / 'receipt.json').write_text(json.dumps({
+        'fixtureHead': fixture_head, 'fixtureTree': fixture_tree, 'stockVerdict': baseline['verdict'],
+        'capturedAt': at, 'stockInstalledDependencies': True,
+    }) + '\n')
+    sys.exit(0)
 stage('retained-capture', [
     'cargo', 'test', '--offline', '--locked', '--manifest-path', checkout / 'rust/legacy-typescript-preview/Cargo.toml',
     '--target-dir', target, '--features', 'v8-overlay-shadow-witness', '--test',

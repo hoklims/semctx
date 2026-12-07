@@ -16,6 +16,10 @@ case "${RUNNER_OS:-}/${RUNNER_ARCH:-}/$(uname -m)" in
   *) exit 1 ;;
 esac
 closed_auto="${SEMCTX_DARWIN_TS_CLOSED_AUTO_RECORD:-0}"
+flat_record="${SEMCTX_DARWIN_TS_FLAT_RECORD:-0}"
+if [[ "$flat_record" == 1 ]]; then
+  test "$machine" = arm64
+fi
 closed_auto_npm="${SEMCTX_DARWIN_TS_CLOSED_AUTO_NPM:-0}"
 if [[ "$closed_auto_npm" == 1 ]]; then
   test "$machine" = arm64
@@ -61,6 +65,13 @@ if [[ "$machine" == arm64 || "$closed_auto" == 1 ]]; then
       --external 'node:*' --external typescript --minify-whitespace --outfile "$direct_proof"
     printf '%s  %s\n' "$(cat "$driver/closed-direct-types-proof.sha256")" "$direct_proof" | shasum -a 256 -c
   fi
+fi
+
+if [[ "$flat_record" == 1 ]]; then
+  flat_proof="$frozen/flat-claims-proof.js"
+  bun build "$source_dir/driver/flat-claims-proof-entry.ts" --target=node --format=esm \
+    --external 'node:*' --external typescript --minify-whitespace --outfile "$flat_proof"
+  printf '%s  %s\n' "$(cat "$driver/flat-claims-proof.sha256")" "$flat_proof" | shasum -a 256 -c
 fi
 
 archive="librusty_v8_release_$target.a.gz"
@@ -163,6 +174,9 @@ if [[ "$machine" == arm64 || "$closed_auto" == 1 ]]; then
   cli_feature=typescript-v8-darwin-closed-claimless-record-preview
   if [[ "$closed_auto" == 1 ]]; then
     cli_feature=typescript-v8-darwin-closed-ordinary-record-preview
+  fi
+  if [[ "$flat_record" == 1 ]]; then
+    cli_feature="$cli_feature,typescript-v8-darwin-flat-record-preview"
   fi
   cargo fetch --locked --target "$target" --manifest-path "$checkout/rust/app/Cargo.toml"
   SEMCTX_LEGACY_TS_BUILD_INPUT="$frozen" \
@@ -270,6 +284,29 @@ if [[ "$machine" == arm64 || "$closed_auto" == 1 ]]; then
           shasum -a 256 -c "$evidence/darwin-npm.sha256"
         fi
       fi
+    )
+    shasum -a 256 -c "$cli_evidence/package.sha256"
+  fi
+  if [[ "$flat_record" == 1 ]]; then
+    (
+      flat_fixture="$work/sort"
+      flat_archive="$work/typescript-3.7.2.tgz"
+      flat_reference="$evidence/sort-flat-stock"
+      flat_evidence="$evidence/sort-flat-record-cli"
+      mkdir -- "$flat_reference" "$flat_evidence"
+      curl --fail --silent --show-error --proto '=https' --max-time 120 --max-filesize 9437184 \
+        --output "$flat_archive" https://registry.npmjs.org/typescript/-/typescript-3.7.2.tgz
+      python3 -B "$source_dir/materialize-sort-dependency.py" "$flat_fixture" "$flat_archive" \
+        > "$flat_evidence/archive.json"
+      python3 -B "$source_dir/dependency-free-overlay.py" "$checkout" "$frozen" "$binary" "$target_dir" \
+        "$flat_fixture" "$flat_reference" "$target_dir/debug/examples/macos-retained-v8-launcher" "$binary_sha" sort-installed-stock
+      flat_member="$bundle/libexec/v8-inputs/flat-claims-proof.js"
+      ln -- "$flat_proof" "$flat_member"
+      trap 'rm -- "$flat_member"' EXIT
+      shasum -a 256 "$bundle/semctx" "$staged_worker" "$bundle/libexec/v8-inputs/"* > "$flat_evidence/package.sha256"
+      python3 -B "$source_dir/record-cli-witness.py" "$bundle" "$flat_fixture" "$flat_reference" "$flat_evidence" \
+        --flat-dependency --darwin-suspended
+      shasum -a 256 -c "$flat_evidence/package.sha256"
     )
     shasum -a 256 -c "$cli_evidence/package.sha256"
   fi
