@@ -32,7 +32,6 @@ pub(crate) fn require_generation(
 pub(super) struct Report {
     pub(super) status: Value,
     pub(super) disk: DiskCapture,
-    #[cfg(unix)]
     pub(super) verification: semctx_verify_diff::LegacyVerification,
     #[cfg(target_os = "macos")]
     pub(super) recording: Value,
@@ -88,7 +87,6 @@ pub(super) fn authenticate(
     Ok(Report {
         status,
         disk,
-        #[cfg(unix)]
         verification,
         #[cfg(target_os = "macos")]
         recording,

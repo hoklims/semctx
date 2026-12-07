@@ -23,6 +23,27 @@ const DATABASE: &str = "semctx.db";
 const STATE: &str = "verification-state.json";
 
 pub(super) fn run(args: &ParsedArgs<'_>, health: bool) -> Option<(String, Option<String>, i32)> {
+    run_report(
+        args,
+        if health {
+            Report::Health
+        } else {
+            Report::Status
+        },
+    )
+}
+
+pub(crate) fn verify(args: &ParsedArgs<'_>) -> Option<(String, Option<String>, i32)> {
+    run_report(args, Report::Verification)
+}
+
+enum Report {
+    Status,
+    Health,
+    Verification,
+}
+
+fn run_report(args: &ParsedArgs<'_>, report: Report) -> Option<(String, Option<String>, i32)> {
     if !args.flag_bool("json")
         || !args.duplicate_flags().is_empty()
         || !args.flags().iter().all(|(name, value)| match *name {
@@ -41,7 +62,7 @@ pub(super) fn run(args: &ParsedArgs<'_>, health: bool) -> Option<(String, Option
     if !matches_physical_flat_test_profile(&root).ok()? {
         return None;
     }
-    Some(match read(&root, health) {
+    Some(match read(&root, report) {
         Ok((output, exit)) => (output, None, exit),
         Err(_) => (
             String::new(),
@@ -98,7 +119,7 @@ fn refused_input(error: crate::anchored_local_read::windows::Refusal) -> std::io
     ))
 }
 
-fn read(root: &Path, health: bool) -> Result<(String, i32), Failure> {
+fn read(root: &Path, projection: Report) -> Result<(String, i32), Failure> {
     let workspace = RecordedWorkspace::open(root)?;
     let baseline = capture_baseline(root)?;
     let (metadata, raw) = read_held_immutable_index(root, read_checkpointed_generation)?;
@@ -153,18 +174,24 @@ fn read(root: &Path, health: bool) -> Result<(String, i32), Failure> {
         &at,
         baseline.bytes(),
     )?;
-    let output = if health {
-        let projected = legacy_typescript_index_health(&report.status, &report.disk.plane)?;
-        expect(
-            projected["freshness"]["canRunHighRiskControl"] == true,
-            "expected authenticated TypeScript checkpoint health",
-        )?;
-        (
-            serde_json::to_string_pretty(&projected)?,
-            health_exit_code(&projected).ok_or("missing TypeScript checkpoint coverage status")?,
-        )
-    } else {
-        (semctx_canonical::canonical_json(&report.status)?, 0)
+    let output = match projection {
+        Report::Health => {
+            let projected = legacy_typescript_index_health(&report.status, &report.disk.plane)?;
+            expect(
+                projected["freshness"]["canRunHighRiskControl"] == true,
+                "expected authenticated TypeScript checkpoint health",
+            )?;
+            (
+                serde_json::to_string_pretty(&projected)?,
+                health_exit_code(&projected)
+                    .ok_or("missing TypeScript checkpoint coverage status")?,
+            )
+        }
+        Report::Status => (semctx_canonical::canonical_json(&report.status)?, 0),
+        Report::Verification => (
+            serde_json::to_string_pretty(&report.verification.report)?,
+            0,
+        ),
     };
     expect(
         clean_git(root)? == git,

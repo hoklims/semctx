@@ -274,22 +274,30 @@ def recorded_read_result(name, invocation, root, read_env, expected_exit):
     return result
 
 
+def recorded_read_flags(command):
+    return ["verify", "diff", "--json"] if command == "verify-diff" else [command, "--json"]
+
+
 def refuse_recorded_reads(alias, root, read_env, state, database, state_bytes):
     anchored = physical_snapshot(root)
     state.unlink()
     try:
-        cases = ["missing-state", "malformed-state", "wal"]
+        cases = ["missing-state", "malformed-state", "forged-state", "wal"]
         for case in cases:
             if case == "malformed-state":
                 state.write_bytes(b"{")
+            if case == "forged-state":
+                head = json.loads(state_bytes)["headCommit"].encode("ascii")
+                assert state_bytes.count(head) == 1
+                state.write_bytes(state_bytes.replace(head, b"0" * len(head)))
             if case == "wal":
                 state.write_bytes(state_bytes)
                 wal = database.with_name(f"{database.name}-wal")
                 with wal.open("xb") as stream:
                     stream.write(b"unexpected WAL")
-            for command in ("status", "index-health"):
+            for command in ("status", "index-health", "verify-diff"):
                 result = recorded_read_result(f"recorded-read-{case}-{command}",
-                                              alias_command(alias, [command, "--json"]),
+                                              alias_command(alias, recorded_read_flags(command)),
                                               root, read_env, 2)
                 assert not result.stdout and result.stderr, (case, command, result.stdout, result.stderr)
     finally:
@@ -564,14 +572,15 @@ assert not installed_record.stderr and not list(npm_temp.iterdir())
 assert npm_before == {path: facts for path, facts in tree(record_root).items()
                       if path not in (".semctx/semctx.db", ".semctx/verification-state.json")}
 if recorded_read:
-    read_exits = {"status": 0, "index-health": 2}
+    read_exits = {"status": 0, "index-health": 2, "verify-diff": 0}
     native_reads = {
         command: recorded_read_result(f"recorded-read-native-{command}",
-                                      alias_command(alias, [command, "--json"]),
+                                      alias_command(alias, recorded_read_flags(command)),
                                       record_root, npm_run_env, expected_exit)
         for command, expected_exit in read_exits.items()
     }
     assert json.loads(native_reads["index-health"].stdout)["coverage"]["status"] == "partial"
+    assert json.loads(native_reads["verify-diff"].stdout)["verdict"] == "PASS"
     assert not list(npm_temp.iterdir())
     refuse_recorded_reads(alias, record_root, npm_run_env, state, database, installed_state)
 database.rename(out / "installed.db")
@@ -596,7 +605,7 @@ assert rows(database) == installed_rows and state.read_bytes() == installed_stat
 }, indent=2) + "\n", encoding="utf-8")
 if recorded_read:
     for command, native_result in native_reads.items():
-        bun_result = recorded_read_result(f"recorded-read-bun-{command}", [*bun_base, command, "--json"],
+        bun_result = recorded_read_result(f"recorded-read-bun-{command}", [*bun_base, *recorded_read_flags(command)],
                                           record_root, dict(env, SEMCTX_FIXTURE_CAPTURED_AT=installed_at), read_exits[command])
         assert (native_result.stdout, native_result.stderr) == (bun_result.stdout, bun_result.stderr)
     (evidence / "recorded-read-receipt.json").write_text(json.dumps({
@@ -608,10 +617,11 @@ if recorded_read:
         "verificationStateSha256": digest(installed_state),
         "statusStdoutSha256": digest(native_reads["status"].stdout),
         "indexHealthStdoutSha256": digest(native_reads["index-health"].stdout),
+        "verifyDiffStdoutSha256": digest(native_reads["verify-diff"].stdout),
         "exitCodes": read_exits,
         "bunStreamParity": True,
         "readWorkspaceUnchanged": True,
-        "nativeRefusals": ["missing-state", "malformed-state", "wal"],
+        "nativeRefusals": ["missing-state", "malformed-state", "forged-state", "wal"],
     }, indent=2) + "\n", encoding="utf-8")
 if full_record:
     assert len(installed_rows["meta"]) == 10 and len(installed_rows["claims"]) == expected_claims

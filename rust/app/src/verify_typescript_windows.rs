@@ -13,9 +13,25 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
         .map(|arg| arg.to_str())
         .collect::<Option<Vec<_>>>()?;
     let parsed = parse_args(&utf8);
-    if parsed.positionals() != ["verify", "diff"]
-        || !parsed.flag_bool("legacy-typescript-index-preview")
-    {
+    if parsed.positionals() != ["verify", "diff"] {
+        return None;
+    }
+    if !parsed.flag_bool("legacy-typescript-index-preview") {
+        #[cfg(all(
+            target_arch = "x86_64",
+            feature = "typescript-v8-windows-flat-test-read-preview"
+        ))]
+        if let Some((output, warning, code)) =
+            super::index_typescript_status::windows_flat::verify(&parsed)
+        {
+            if !output.is_empty() {
+                println!("{output}");
+            }
+            if let Some(warning) = warning {
+                eprintln!("{warning}");
+            }
+            return Some(code);
+        }
         return None;
     }
     if !parsed.duplicate_flags().is_empty()

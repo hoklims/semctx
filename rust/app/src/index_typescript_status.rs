@@ -62,7 +62,7 @@ pub(crate) mod flat_checkpoint;
     target_arch = "x86_64",
     feature = "typescript-v8-windows-flat-test-read-preview"
 ))]
-mod windows_flat;
+pub(crate) mod windows_flat;
 
 #[cfg(any(
     all(
