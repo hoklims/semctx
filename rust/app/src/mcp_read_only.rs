@@ -154,6 +154,17 @@ pub(crate) fn preview_worker(operation: &OsStr, root: &Path, request: &OsStr) ->
                     }
                     crate::index_typescript_status::flat_test::mcp_status(root)
                 });
+                #[cfg(all(
+                    windows,
+                    target_arch = "x86_64",
+                    feature = "typescript-v8-windows-flat-test-read-preview"
+                ))]
+                let status = status.or_else(|| {
+                    if operation != "preview_control_status_typescript" {
+                        return None;
+                    }
+                    crate::index_typescript_status::windows_flat::mcp_status(root)
+                });
                 status
             }
             "preview_semantic_inspect" => {
@@ -202,6 +213,17 @@ pub(crate) fn preview_worker(operation: &OsStr, root: &Path, request: &OsStr) ->
                         return None;
                     }
                     crate::index_typescript_status::flat_test::mcp_index_health(root)
+                });
+                #[cfg(all(
+                    windows,
+                    target_arch = "x86_64",
+                    feature = "typescript-v8-windows-flat-test-read-preview"
+                ))]
+                let health = health.or_else(|| {
+                    if operation != "preview_index_health_typescript" {
+                        return None;
+                    }
+                    crate::index_typescript_status::windows_flat::mcp_index_health(root)
                 });
                 semctx_index_health_projection::project_index_health_data(health?, request).ok()
             }

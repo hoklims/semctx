@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use semctx_cli_args::{FlagValue, ParsedArgs};
 use semctx_index_snapshot::read_held_immutable_index;
@@ -58,11 +58,8 @@ fn run_report(args: &ParsedArgs<'_>, report: Report) -> Option<(String, Option<S
     }
     let raw = Path::new(args.flag_string("root").unwrap_or("."));
     let anchor = FirstIndexWorkspace::from_root(raw).ok()?;
-    let root = semctx_index_publication::canonical_repository_path(anchor.root_path()).ok()?;
-    if !matches_physical_flat_test_profile(&root).ok()? {
-        return None;
-    }
-    Some(match read(&root, report) {
+    let root = admitted_root(&anchor)?;
+    Some(match read(&root, |retained| render(retained, report)) {
         Ok((output, exit)) => (output, None, exit),
         Err(_) => (
             String::new(),
@@ -70,6 +67,30 @@ fn run_report(args: &ParsedArgs<'_>, report: Report) -> Option<(String, Option<S
             2,
         ),
     })
+}
+
+fn admitted_root(anchor: &FirstIndexWorkspace) -> Option<PathBuf> {
+    let root = semctx_index_publication::canonical_repository_path(anchor.root_path()).ok()?;
+    matches_physical_flat_test_profile(&root)
+        .ok()?
+        .then_some(root)
+}
+
+pub(crate) fn mcp_status(root: &Path) -> Option<Value> {
+    mcp_read(root, |report| Ok(report.status))
+}
+
+pub(crate) fn mcp_index_health(root: &Path) -> Option<Value> {
+    mcp_read(root, |report| health(&report))
+}
+
+fn mcp_read(
+    root: &Path,
+    project: impl FnOnce(flat_checkpoint::Report) -> Result<Value, Failure>,
+) -> Option<Value> {
+    let anchor = FirstIndexWorkspace::from_root(root).ok()?;
+    let root = admitted_root(&anchor)?;
+    read(&root, project).ok()
 }
 
 struct RecordedWorkspace {
@@ -119,7 +140,10 @@ fn refused_input(error: crate::anchored_local_read::windows::Refusal) -> std::io
     ))
 }
 
-fn read(root: &Path, projection: Report) -> Result<(String, i32), Failure> {
+fn read<T>(
+    root: &Path,
+    project: impl FnOnce(flat_checkpoint::Report) -> Result<T, Failure>,
+) -> Result<T, Failure> {
     let workspace = RecordedWorkspace::open(root)?;
     let baseline = capture_baseline(root)?;
     let (metadata, raw) = read_held_immutable_index(root, read_checkpointed_generation)?;
@@ -174,25 +198,7 @@ fn read(root: &Path, projection: Report) -> Result<(String, i32), Failure> {
         &at,
         baseline.bytes(),
     )?;
-    let output = match projection {
-        Report::Health => {
-            let projected = legacy_typescript_index_health(&report.status, &report.disk.plane)?;
-            expect(
-                projected["freshness"]["canRunHighRiskControl"] == true,
-                "expected authenticated TypeScript checkpoint health",
-            )?;
-            (
-                serde_json::to_string_pretty(&projected)?,
-                health_exit_code(&projected)
-                    .ok_or("missing TypeScript checkpoint coverage status")?,
-            )
-        }
-        Report::Status => (semctx_canonical::canonical_json(&report.status)?, 0),
-        Report::Verification => (
-            serde_json::to_string_pretty(&report.verification.report)?,
-            0,
-        ),
-    };
+    let output = project(report)?;
     expect(
         clean_git(root)? == git,
         "TypeScript Git coordinates changed before report",
@@ -208,4 +214,31 @@ fn read(root: &Path, projection: Report) -> Result<(String, i32), Failure> {
     baseline.revalidate(root)?;
     workspace.revalidate(root)?;
     Ok(output)
+}
+
+fn health(report: &flat_checkpoint::Report) -> Result<Value, Failure> {
+    let projected = legacy_typescript_index_health(&report.status, &report.disk.plane)?;
+    expect(
+        projected["freshness"]["canRunHighRiskControl"] == true,
+        "expected authenticated TypeScript checkpoint health",
+    )?;
+    Ok(projected)
+}
+
+fn render(report: flat_checkpoint::Report, projection: Report) -> Result<(String, i32), Failure> {
+    Ok(match projection {
+        Report::Health => {
+            let projected = health(&report)?;
+            (
+                serde_json::to_string_pretty(&projected)?,
+                health_exit_code(&projected)
+                    .ok_or("missing TypeScript checkpoint coverage status")?,
+            )
+        }
+        Report::Status => (semctx_canonical::canonical_json(&report.status)?, 0),
+        Report::Verification => (
+            serde_json::to_string_pretty(&report.verification.report)?,
+            0,
+        ),
+    })
 }

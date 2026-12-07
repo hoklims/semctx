@@ -1161,6 +1161,11 @@ fn call(
             target_os = "linux",
             target_arch = "x86_64",
             feature = "typescript-v8-linux-x64-flat-test-read-preview"
+        ),
+        all(
+            windows,
+            target_arch = "x86_64",
+            feature = "typescript-v8-windows-flat-test-read-preview"
         )
     ));
     let (operation, request) = if tool == Tool::IndexHealth {

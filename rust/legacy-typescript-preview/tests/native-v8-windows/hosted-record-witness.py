@@ -3,6 +3,7 @@ import base64
 import hashlib
 import json
 import os
+from queue import Queue
 import re
 import shutil
 import sqlite3
@@ -10,6 +11,7 @@ import stat
 import subprocess
 import sys
 import tarfile
+from threading import Thread
 import time
 
 assert sys.platform == "win32"
@@ -263,6 +265,84 @@ def alias_command(alias, args):
     assert not re.search(r'["%!?&|<>^\r\n]', str(alias))
     cmd = Path(os.environ["SystemRoot"]) / "System32/cmd.exe"
     return subprocess.list2cmdline([str(cmd)]) + f' /d /s /c ""{alias}" {" ".join(args)}"'
+
+
+def receive_mcp(pending, request_id):
+    response = pending.get(timeout=min(20, max(1, deadline - time.monotonic())))
+    assert response is not None and response.get("id") == request_id, request_id
+    return response["result"]
+
+
+def recorded_mcp_reports(invocation, root, read_env, modern, cancelled_worker=None):
+    pending = Queue()
+
+    def read_frames(stream):
+        for line in stream:
+            pending.put(json.loads(line))
+        pending.put(None)
+
+    with subprocess.Popen(
+        invocation, cwd=root, env={**read_env, "SEMCTX_ROOT": str(root)},
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+    ) as process:
+        reader = Thread(target=read_frames, args=(process.stdout,), daemon=True)
+        reader.start()
+
+        def send(message):
+            process.stdin.write(json.dumps({"jsonrpc": "2.0", **message}).encode() + b"\n")
+            process.stdin.flush()
+
+        def request(message):
+            send(message)
+            return receive_mcp(pending, message["id"]) if "id" in message else None
+
+        metadata = {}
+        if modern:
+            metadata = {"_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                                  "io.modelcontextprotocol/clientCapabilities": {}}}
+        try:
+            if modern:
+                request({"id": 1, "method": "server/discover", "params": metadata})
+            else:
+                request({"id": 1, "method": "initialize", "params": {
+                    "protocolVersion": "2025-03-26", "capabilities": {},
+                    "clientInfo": {"name": "typescript-windows-mcp-witness", "version": "1"},
+                }})
+                request({"method": "notifications/initialized"})
+            results = {}
+            elapsed = {}
+            if cancelled_worker is None:
+                for identifier, name in enumerate(("semctx_control_status", "semctx_index_health"), 2):
+                    start = time.monotonic()
+                    results[name] = request({"id": identifier, "method": "tools/call", "params": {
+                        **metadata, "name": name, "arguments": {"repositoryRoot": str(root)},
+                    }})
+                    elapsed[name] = round((time.monotonic() - start) * 1000)
+            else:
+                send({"id": 2, "method": "tools/call", "params": {
+                    **metadata, "name": "semctx_control_status", "arguments": {"repositoryRoot": str(root)},
+                }})
+                with cancelled_worker(process.pid) as worker_processes:
+                    send({"method": "notifications/cancelled", "params": {"requestId": 2}})
+                    request({"id": 3, "method": "tools/call", "params": {
+                        **metadata, "name": "semctx_control_authority",
+                        "arguments": {"repositoryRoot": str(root), "requiredAltitude": 1},
+                    }})
+                    assert process.poll() is None
+                    for worker_process in worker_processes:
+                        worker_process.require_exited()
+                assert not list(Path(read_env["TEMP"]).iterdir())
+                assert not list(Path(read_env["TMP"]).iterdir())
+        finally:
+            process.stdin.close()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=5)
+            reader.join(timeout=2)
+        assert process.returncode == 0 and pending.get(timeout=2) is None
+        return results, elapsed
 
 
 def recorded_read_result(name, invocation, root, read_env, expected_exit):
@@ -582,6 +662,37 @@ if recorded_read:
     assert json.loads(native_reads["index-health"].stdout)["coverage"]["status"] == "partial"
     assert json.loads(native_reads["verify-diff"].stdout)["verdict"] == "PASS"
     assert not list(npm_temp.iterdir())
+    before_mcp = physical_snapshot(record_root)
+    mcp_times = {}
+    for modern in (False, True):
+        stock, stock_times = recorded_mcp_reports(
+            [str(bun), "--no-install", str(checkout / "packages/mcp-server/src/index.ts")],
+            record_root, npm_run_env, modern,
+        )
+        actual_mcp, native_times = recorded_mcp_reports(
+            alias_command(alias, ["--semctx-mcp-native-preview"]), record_root, npm_run_env, modern,
+        )
+        assert actual_mcp == stock
+        assert stock["semctx_control_status"]["structuredContent"]["verdict"] == "FRESH"
+        health_report = stock["semctx_index_health"]["structuredContent"]
+        assert health_report["status"] == "degraded" and health_report["coverage"]["status"] == "partial"
+        assert physical_snapshot(record_root) == before_mcp and not list(npm_temp.iterdir())
+        mcp_times["modern" if modern else "legacy"] = {"bunMs": stock_times, "nativeMs": native_times}
+    from mcp_worker_custody import observe_worker
+
+    installed_worker = installed / "libexec/semctx-v8-diagnostic.exe"
+    assert installed_worker.is_file() and digest(installed_worker.read_bytes()) == receipt["peSha256"]
+    recorded_mcp_reports(
+        alias_command(alias, ["--semctx-mcp-native-preview"]), record_root, npm_run_env, True,
+        lambda shell: observe_worker(shell, installed_cli, installed_worker),
+    )
+    assert physical_snapshot(record_root) == before_mcp
+    mcp_times["cancelAfterObservingWorker"] = {
+        "cancelledResponseSuppressed": True,
+        "observedProcessesExited": True,
+        "tempEmpty": True,
+    }
+    (evidence / "recorded-mcp-read-receipt.json").write_text(json.dumps(mcp_times) + "\n", encoding="utf-8")
     refuse_recorded_reads(alias, record_root, npm_run_env, state, database, installed_state)
 database.rename(out / "installed.db")
 state.rename(out / "installed-state.json")
