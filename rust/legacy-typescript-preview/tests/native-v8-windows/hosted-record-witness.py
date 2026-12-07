@@ -1,12 +1,15 @@
 from pathlib import Path
+import base64
 import hashlib
 import json
 import os
+import re
 import shutil
 import sqlite3
 import stat
 import subprocess
 import sys
+import tarfile
 import time
 
 assert sys.platform == "win32"
@@ -22,6 +25,13 @@ evidence.mkdir()
 deadline = time.monotonic() + 480
 def digest(data):
     return hashlib.sha256(data).hexdigest()
+
+def stream_digest(stream, kind):
+    result = hashlib.new(kind)
+    for block in iter(lambda: stream.read(1024 * 1024), b""):
+        result.update(block)
+    return result
+
 
 def run(argv, cwd, env, timeout=45):
     remaining = deadline - time.monotonic()
@@ -204,3 +214,116 @@ assert state.read_bytes() == actual_state
     "verdict": actual_payload["verification"]["report"]["verdict"],
 }, indent=2) + "\n", encoding="utf-8")
 print("Windows x64 retained V8 first record agrees with Bun on stdout, seven SQLite tables and v3")
+
+
+name = "semctx-private-windows-v8-direct-record"
+version = json.loads((checkout / "apps/cli/package.json").read_bytes())["version"]
+assert re.fullmatch(r"[0-9A-Za-z.+-]+", version)
+for filename in ("LICENSE", "NOTICE"):
+    shutil.copyfile(checkout / filename, package / filename)
+shutil.copytree(observe_evidence / "notices", package / "v8-notices")
+shutil.copyfile(observe_evidence / "notice-sources.json", package / "v8-notice-sources.json")
+package_manifest = {
+    "name": name,
+    "version": version,
+    "private": True,
+    "os": ["win32"],
+    "cpu": ["x64"],
+    "bin": {"semctx": "semctx.exe"},
+    "files": ["semctx.exe", "libexec", "LICENSE", "NOTICE", "v8-notices", "v8-notice-sources.json"],
+}
+(package / "package.json").write_text(json.dumps(package_manifest) + "\n", encoding="utf-8")
+members = {path.relative_to(package).as_posix(): digest(path.read_bytes())
+           for path in package.rglob("*") if path.is_file()}
+
+node = shutil.which("node.exe")
+assert node
+npm = Path(node).parent / "node_modules/npm/bin/npm-cli.js"
+assert npm.is_file()
+consumer = out / "npm-consumer"
+consumer.mkdir()
+(consumer / "package.json").write_text('{"name":"semctx-windows-v8-proof","version":"0.0.0","private":true}\n',
+                                         encoding="utf-8")
+npm_env = {key: value for key, value in os.environ.items() if not key.lower().startswith("npm_config_")}
+for scope in ("user", "global"):
+    config_path = out / f"empty-{scope}.npmrc"
+    config_path.touch()
+    npm_env[f"npm_config_{scope}config"] = str(config_path)
+npm_env["npm_config_cache"] = str(out / "npm-cache")
+archive_name = f"{name}-{version}.tgz"
+(packed,) = json.loads(success([node, npm, "pack", "--offline", "--ignore-scripts", "--json",
+                               "--pack-destination", consumer, package], consumer, npm_env,
+                              name="npm-pack").stdout)
+assert (packed["name"], packed["version"], packed["filename"]) == (name, version, archive_name)
+archive = consumer / archive_name
+with archive.open("rb") as stream:
+    integrity = "sha512-" + base64.b64encode(stream_digest(stream, "sha512").digest()).decode("ascii")
+assert packed["integrity"] == integrity
+with tarfile.open(archive, "r:gz") as bundle:
+    entries = bundle.getmembers()
+    assert len(entries) == len(members)
+    assert {entry.name for entry in entries} == {f"package/{path}" for path in members}
+    for entry in entries:
+        assert entry.isfile()
+        stream = bundle.extractfile(entry)
+        assert stream is not None
+        with stream:
+            assert stream_digest(stream, "sha256").hexdigest() == members[entry.name[8:]]
+
+success([node, npm, "install", "--offline", "--ignore-scripts", "--no-audit", "--no-fund",
+         "--save-exact", "./" + archive_name], consumer, npm_env, name="npm-install")
+coordinate = f"node_modules/{name}"
+lock = json.loads((consumer / "package-lock.json").read_bytes())
+assert lock["lockfileVersion"] == 3 and set(lock["packages"]) == {"", coordinate}
+locked = lock["packages"][coordinate]
+assert (locked["version"], locked["resolved"], locked["integrity"]) == (version, f"file:{archive_name}", integrity)
+installed = consumer / coordinate
+assert {path.relative_to(installed).as_posix(): digest(path.read_bytes())
+        for path in installed.rglob("*") if path.is_file()} == members
+assert members["semctx.exe"] == digest(native.read_bytes())
+assert members["libexec/semctx-v8-diagnostic.exe"] == receipt["peSha256"]
+
+installed_cli = installed / "semctx.exe"
+alias = consumer / "node_modules/.bin/semctx.cmd"
+cmd = Path(os.environ["SystemRoot"]) / "System32/cmd.exe"
+npm_temp = out / "npm-native-temp"
+npm_temp.mkdir()
+npm_run_env = dict(env, TEMP=str(npm_temp), TMP=str(npm_temp))
+direct_version = success([installed_cli, "--version"], direct, npm_run_env, name="npm-executable-version")
+alias_version = success([node, checkout / "scripts/check-native-selector-windows-alias.mjs",
+                         cmd, alias, "--version"], direct, npm_run_env, name="npm-alias-version")
+assert (direct_version.stdout, direct_version.stderr) == (alias_version.stdout, alias_version.stderr)
+assert direct_version.stdout.strip().decode("utf-8") == version and not direct_version.stderr
+
+database.rename(out / "bun.db")
+state.rename(out / "bun-state.json")
+npm_before = tree(direct)
+installed_record = success([installed_cli, "index", "--record", "--json", "--legacy-typescript-v8-record-preview"],
+                           direct, npm_run_env, name="npm-record")
+installed_payload = json.loads(installed_record.stdout)
+installed_rows = rows(database)
+installed_state = state.read_bytes()
+installed_at = installed_payload["freshnessSeal"]["indexedAt"]
+assert installed_payload["claims"] == 2 and installed_payload["verification"]["report"]["verdict"] == "PASS"
+assert json.loads(installed_state)["recordedAt"] == installed_at
+assert not installed_record.stderr and not list(npm_temp.iterdir())
+assert npm_before == {path: facts for path, facts in tree(direct).items()
+                      if path not in (".semctx/semctx.db", ".semctx/verification-state.json")}
+database.rename(out / "installed.db")
+state.rename(out / "installed-state.json")
+npm_reference = success([bun, "--preload", clock, cli, "index", "--record", "--json"], direct,
+                        dict(env, SEMCTX_FIXTURE_CAPTURED_AT=installed_at), name="npm-bun-reference")
+assert (installed_record.stdout, installed_record.stderr) == (npm_reference.stdout, npm_reference.stderr)
+assert rows(database) == installed_rows and state.read_bytes() == installed_state
+(evidence / "npm-receipt.json").write_text(json.dumps({
+    "platform": "Windows x64",
+    "package": name,
+    "version": version,
+    "integrity": integrity,
+    "memberSha256": members,
+    "recordStdoutSha256": digest(installed_record.stdout),
+    "verificationStateSha256": digest(installed_state),
+    "sqliteRowsSha256": digest(json.dumps(installed_rows, sort_keys=True).encode("utf-8")),
+    "aliasVersionSha256": digest(alias_version.stdout),
+}, indent=2) + "\n", encoding="utf-8")
+print("Installed private Windows V8 first record agrees with Bun on stdout, SQLite and v3")
