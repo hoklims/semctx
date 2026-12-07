@@ -960,6 +960,7 @@ jobs:
             export npm_config_cache="$signed_state/npm-cache" npm_config_update_notifier=false
             RUSTUP_TOOLCHAIN=1.95.0 SEMCTX_DARWIN_TS_CLOSED_AUTO_RECORD=1 SEMCTX_DARWIN_TS_CLOSED_AUTO_NPM=0 \
               SEMCTX_DARWIN_TS_INTEL_STRIPPED_WORKER="$intel_stripped" SEMCTX_DARWIN_V8_PRODUCT_PREBUILD="$prebuild" \
+              SEMCTX_DARWIN_V8_SORT_CHECKOUT="$RUNNER_TEMP/semctx-product-public-ts" \
               bash rust/legacy-typescript-preview/tests/native-v8-musl-arm64/observe-darwin.sh "$observation"
             prebuild_sha=$(cat "$observation/evidence/product-v8-prebuild.sha256")
             [[ "$prebuild_sha" =~ ^[a-f0-9]{64}$ ]]

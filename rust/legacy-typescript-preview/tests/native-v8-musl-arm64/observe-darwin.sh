@@ -167,7 +167,11 @@ for profile in zod sort hello; do
     case_evidence="$evidence/$profile"
     mkdir "$case_evidence"
   fi
-  bash "$source_dir/prepare-dependency-free-overlay.sh" "$checkout" "$fixture" "$profile"
+  sort_source=""
+  if [[ "$profile" == sort ]]; then
+    sort_source="${SEMCTX_DARWIN_V8_SORT_CHECKOUT:-}"
+  fi
+  bash "$source_dir/prepare-dependency-free-overlay.sh" "$checkout" "$fixture" "$profile" "$sort_source"
   python3 -B "$source_dir/dependency-free-overlay.py" "$checkout" "$frozen" "$binary" "$target_dir" "$fixture" "$case_evidence" \
     "$target_dir/debug/examples/macos-retained-v8-launcher" "$binary_sha" "$profile"
 done
