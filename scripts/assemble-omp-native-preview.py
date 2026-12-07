@@ -35,7 +35,7 @@ def read_archive_member(archive, name, limit=64 * 1024 * 1024):
         return source.read()
 
 
-def assemble(source, lock_dir, lock_sha, head, output, *, include_windows_payload=False, windows_provider_fixture=False, windows_recovery_fixture=False, product=None, darwin_v8=None, gnu_x64_v8=None):
+def assemble(source, lock_dir, lock_sha, head, output, *, include_windows_payload=False, windows_provider_fixture=False, windows_recovery_fixture=False, product=None, darwin_v8=None, gnu_v8=None):
     if windows_recovery_fixture and not windows_provider_fixture:
         raise ValueError("Windows recovery fixture requires Windows provider fixture")
     if windows_provider_fixture and not include_windows_payload:
@@ -46,18 +46,18 @@ def assemble(source, lock_dir, lock_sha, head, output, *, include_windows_payloa
         actual = subprocess.check_output(["git", "get-tar-commit-id"], stdin=stream, text=True, timeout=10).strip()
     if actual != head:
         raise ValueError("source archive head mismatch")
-    if gnu_x64_v8 and any((product, darwin_v8, include_windows_payload, windows_provider_fixture, windows_recovery_fixture)):
-        raise ValueError("GNU x64 V8 selected leaf must be a single Linux x64 profile")
-    if product is None and darwin_v8 is None and gnu_x64_v8 is None:
+    if gnu_v8 and any((product, darwin_v8, include_windows_payload, windows_provider_fixture, windows_recovery_fixture)):
+        raise ValueError("GNU V8 selected leaf must be a single Linux profile")
+    if product is None and darwin_v8 is None and gnu_v8 is None:
         lock_path = ordinary(lock_dir / "package-lock.json")
         if sha256(lock_path.read_bytes()) != lock_sha:
             raise ValueError("lock digest mismatch")
         lock = json_file(lock_path)["packages"]
     with ExitStack() as stack:
-        readers = run_path(str(Path(__file__).with_name("native-product-preview-archive.py"))) if product or darwin_v8 or gnu_x64_v8 else {}
+        readers = run_path(str(Path(__file__).with_name("native-product-preview-archive.py"))) if product or darwin_v8 or gnu_v8 else {}
         product_input = readers["read_product"](*product, head, stack) if product else None
         darwin_input = readers["read_darwin_v8_consumer"](*darwin_v8, head) if darwin_v8 else None
-        gnu_input = readers["read_gnu_x64_v8_consumer"](*gnu_x64_v8, head) if gnu_x64_v8 else None
+        gnu_input = readers["read_gnu_v8_consumer"](*gnu_v8, head) if gnu_v8 else None
         selected = darwin_input or gnu_input
         temporary = stack.enter_context(tempfile.TemporaryDirectory(prefix=".omp-native-preview-", dir=output.parent))
         root = Path(temporary) / "marketplace"
@@ -95,7 +95,7 @@ def assemble(source, lock_dir, lock_sha, head, output, *, include_windows_payloa
         if darwin_input:
             targets = [("darwin", "arm64")]
         if gnu_input:
-            targets = [("linux", "x64")]
+            targets = [tuple(gnu_v8[0].split("-"))]
         if include_windows_payload:
             targets.append(("win32", "x64"))
         for os_name, arch in targets:
@@ -162,14 +162,14 @@ def assemble(source, lock_dir, lock_sha, head, output, *, include_windows_payloa
                     elif relative == "libexec/v8-overlay":
                         path.chmod(0o755)
                     if sha256(path.read_bytes()) != expected:
-                        label = "GNU x64" if gnu_input else "Darwin"
+                        label = f"GNU {arch}" if gnu_input else "Darwin"
                         raise ValueError(f"copied {label} V8 leaf member differs: {relative}")
                     entry = {"sha256": expected, "size": len(data)}
                     if gnu_input:
                         entry["mode"] = gnu_input[4][relative]
                     payloads[target]["runtime"][relative] = entry
                 if sha256((skill_root / native).read_bytes()) != payloads[target]["cli"]:
-                    raise ValueError("copied GNU x64 V8 CLI differs" if gnu_input else "copied Darwin V8 CLI differs")
+                    raise ValueError(f"copied GNU {arch} V8 CLI differs" if gnu_input else "copied Darwin V8 CLI differs")
         shutil.rmtree(original_skill)
         templates = Path(__file__).with_name("omp-native-preview")
         shutil.copyfile(templates / "provider.mjs", plugin / "omp/native-provider.ts")
@@ -220,24 +220,26 @@ if __name__ == "__main__":
     parser.add_argument("--darwin-v8-consumer", type=Path)
     parser.add_argument("--darwin-v8-receipt-sha256")
     parser.add_argument("--darwin-v8-checkout", type=Path)
-    for name in ("consumer", "producer", "prebuild", "checkout"):
-        parser.add_argument("--gnu-x64-v8-" + name, type=Path)
-    parser.add_argument("--gnu-x64-v8-producer-sha256")
-    parser.add_argument("--gnu-x64-v8-lock-sha256")
-    parser.add_argument("--gnu-x64-v8-prebuild-sha256")
+    for arch in ("x64", "arm64"):
+        for name in ("consumer", "producer", "prebuild", "checkout"):
+            parser.add_argument(f"--gnu-{arch}-v8-{name}", type=Path)
+        for name in ("producer-sha256", "lock-sha256", "prebuild-sha256"):
+            parser.add_argument(f"--gnu-{arch}-v8-{name}")
     args = parser.parse_args()
     lock = (args.lock_directory, args.lock_sha256)
     product = (args.product_archive, args.product_receipt, args.product_archive_sha256, args.product_receipt_sha256)
     darwin_v8 = (args.darwin_v8_consumer, args.darwin_v8_receipt_sha256, args.darwin_v8_checkout)
-    gnu_v8 = (args.gnu_x64_v8_consumer, args.gnu_x64_v8_producer, args.gnu_x64_v8_producer_sha256,
-              args.gnu_x64_v8_lock_sha256, args.gnu_x64_v8_prebuild, args.gnu_x64_v8_prebuild_sha256, args.gnu_x64_v8_checkout)
-    profiles = (lock, product, darwin_v8, gnu_v8)
+    gnu_arguments = ("consumer", "producer", "producer_sha256", "lock_sha256", "prebuild", "prebuild_sha256", "checkout")
+    gnu_x64 = tuple(getattr(args, "gnu_x64_v8_" + name) for name in gnu_arguments)
+    gnu_arm64 = tuple(getattr(args, "gnu_arm64_v8_" + name) for name in gnu_arguments)
+    profiles = (lock, product, darwin_v8, gnu_x64, gnu_arm64)
     if sum(map(all, profiles)) != 1 or sum(map(any, profiles)) != 1:
         parser.error("provide one complete private input profile: selector lock, product archive, or one V8 selected leaf")
-    if (all(darwin_v8) or all(gnu_v8)) and (args.include_windows_payload or args.windows_provider_fixture or args.windows_recovery_fixture):
+    if (all(darwin_v8) or all(gnu_x64) or all(gnu_arm64)) and (args.include_windows_payload or args.windows_provider_fixture or args.windows_recovery_fixture):
         parser.error("the selected V8 leaf requires a single Unix target")
     if all(product) and not args.include_windows_payload:
         parser.error("private product input requires the five-target --include-windows-payload layout")
+    target, selected_gnu = ("linux-arm64", gnu_arm64) if all(gnu_arm64) else ("linux-x64", gnu_x64)
     assemble(args.source, args.lock_directory, args.lock_sha256, args.source_head, args.output,
              include_windows_payload=args.include_windows_payload,
              windows_provider_fixture=args.windows_provider_fixture,
@@ -245,5 +247,5 @@ if __name__ == "__main__":
              product=product if all(product) else None,
              darwin_v8=(args.darwin_v8_consumer.resolve(strict=True), args.darwin_v8_receipt_sha256,
                         args.darwin_v8_checkout.resolve(strict=True)) if all(darwin_v8) else None,
-             gnu_x64_v8=tuple(part.resolve(strict=True) if isinstance(part, Path) else part
-                              for part in gnu_v8) if all(gnu_v8) else None)
+             gnu_v8=(target, *(part.resolve(strict=True) if isinstance(part, Path) else part
+                               for part in selected_gnu)) if all(selected_gnu) else None)

@@ -130,10 +130,11 @@ console.log(JSON.stringify({artifact:build.artifactSha256, runtime:build.v8.runt
     return read_selected_v8_archive(archive_bytes, "darwin-arm64", version, build, facts)
 
 
-def read_gnu_x64_v8_consumer(consumer, producer, producer_sha, lock_sha, prebuild, prebuild_sha, checkout, head):
-    if (platform.system(), platform.machine()) != ("Linux", "x86_64"):
-        raise ValueError("GNU x64 V8 selected leaf requires a Linux x64 host")
-    name = "semctx-native-preview-linux-x64"
+def read_gnu_v8_consumer(target, consumer, producer, producer_sha, lock_sha, prebuild, prebuild_sha, checkout, head):
+    machine = {"linux-x64": "x86_64", "linux-arm64": "aarch64"}[target]
+    if (platform.system(), platform.machine()) != ("Linux", machine):
+        raise ValueError(f"GNU V8 selected leaf requires a {target} host")
+    name = "semctx-native-preview-" + target
     with ordinary(producer).open("rb") as source:
         raw = source.read(64 * 1024 + 1)
     if len(raw) > 64 * 1024 or sha256(raw) != producer_sha:
@@ -155,30 +156,50 @@ import assert from "node:assert/strict";
 import { readFileSync, lstatSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { hybridFiles } from "./scripts/hybrid-product-archive";
-import { gnu217X64V8ProductReceiptSchema, gnu217ProductPreviewFlag, gnu217ProductSource, readGnuV8Input, verifyGnuV8Assets } from "./scripts/native-product-preview";
+import { gnu217ProductReceiptSchema, gnu217X64V8ProductReceiptSchema, gnu217ProductPreviewFlag, gnu217ProductSource, readGnuV8Input, verifyGnuV8Assets } from "./scripts/native-product-preview";
 assert.equal(Bun.version, "1.4.3");
-assert.equal(process.platform + "-" + process.arch, "linux-x64");
-const [receipt, receiptSha, installed, archive, archiveSha, prebuild, prebuildSha, head] = process.argv.slice(1);
+const [receipt, receiptSha, installed, archive, archiveSha, prebuild, prebuildSha, head, target] = process.argv.slice(1);
+assert.equal(process.platform + "-" + process.arch, target);
+const x64 = target === "linux-x64";
 const sha = value => new Bun.CryptoHasher("sha256").update(value).digest("hex");
 const receiptBytes = readFileSync(receipt);
 assert.equal(sha(receiptBytes), receiptSha);
 const handoff = JSON.parse(receiptBytes.toString());
 assert.equal(handoff.profile, "cargo-release-locked-full-product-gnu217");
-const build = gnu217X64V8ProductReceiptSchema.parse(handoff.product);
-assert(build.v8.fixtures["ts-extras"], "expected the GNU x64 V8 ts-extras pilot");
+const build = (x64 ? gnu217X64V8ProductReceiptSchema : gnu217ProductReceiptSchema).parse(handoff.product);
+assert(build.v8);
+if (x64) {
+  assert(build.v8.fixtures["ts-extras"], "expected the GNU x64 V8 ts-extras pilot");
+} else {
+  assert(["gnu-arm64-v8-prebuild", "gnu-arm64-v8-flat-test-prebuild"].includes(build.v8.profile));
+}
 process.env.SEMCTX_GNU217_PRODUCT_HEAD = head;
 const input = join(prebuild, "receipt.json");
-const checked = await readGnuV8Input({directory:join(prebuild, "assets"), receipt:input, digest:prebuildSha, x64:true},
+const checked = await readGnuV8Input({directory:join(prebuild, "assets"), receipt:input, digest:prebuildSha, x64},
   gnu217ProductPreviewFlag, build.target, process.cwd());
 assert.deepEqual(checked.receipt, build.v8);
 const source = gnu217ProductSource(process.cwd(), head);
 for (const name of ["head", "tree", "cargoLockSha256", "bunLockSha256", "producerLibc"]) assert.equal(build[name], source[name]);
+if (!x64) {
+  const producer = "rust/legacy-typescript-preview";
+  const blob = path => {
+    const result = Bun.spawnSync(["git", "show", head + ":" + path]);
+    assert.equal(result.exitCode, 0);
+    return result.stdout.toString().trim();
+  };
+  const pins = blob(producer + "/producer-inputs").split(/\r?\n/u);
+  for (const name of ["analyzer.js", "sdk.json", "typescript.js"]) {
+    assert(pins.includes(build.v8.runtime["libexec/v8-inputs/" + name].sha256 + " " + name));
+  }
+  assert.equal(build.v8.runtime["libexec/v8-inputs/dependency-free-claim-proof.js"].sha256,
+    blob(producer + "/tests/native-v8-musl-arm64/driver/dependency-free-claim-proof.sha256"));
+}
 const archiveBytes = readFileSync(archive);
 assert.equal(sha(archiveBytes), archiveSha);
 const files = await hybridFiles(archiveBytes);
 assert.equal(realpathSync(installed), installed);
 await verifyGnuV8Assets(installed, build.v8);
-const required = ["package.json", "semctx", "semctx-mcp", "semctx-mcp-config.mjs", "LICENSE", "NOTICE", "README.md",
+const required = ["package.json", "semctx", "semctx-mcp", "semctx-mcp-config.mjs", "LICENSE", "NOTICE", ...(x64 ? ["README.md"] : []),
   ...Object.keys(build.v8.runtime)].sort();
 assert.deepEqual(Object.keys(handoff.files).sort(), required);
 const modes = {};
@@ -199,17 +220,17 @@ assert.equal(handoff.files["semctx-mcp"], build.artifactSha256);
 assert.deepEqual([...files.keys()].sort(), [...Object.keys(handoff.files).map(member => "package/" + member)].sort());
 console.log(JSON.stringify({artifact:build.artifactSha256, runtime:build.v8.runtime, build, modes}));
 """, str(producer), producer_sha, str(consumer / "node_modules" / name), str(archive_path),
-         sha256(archive_bytes), str(prebuild), prebuild_sha, head],
+         sha256(archive_bytes), str(prebuild), prebuild_sha, head, target],
         cwd=checkout, timeout=60, check=True, stdout=subprocess.PIPE,
     )
     facts = json.loads(validation.stdout)
-    return (*read_selected_v8_archive(archive_bytes, "linux-x64", version, facts["build"], facts), facts["modes"])
+    return (*read_selected_v8_archive(archive_bytes, target, version, facts["build"], facts), facts["modes"])
 
 
 def read_selected_v8_archive(archive_bytes, target, version, build, facts):
     os_name, arch = target.split("-")
     receipt_field = {"darwin-arm64": "semctxDarwinV8ProductPreview",
-                     "linux-x64": "semctxGnu217X64V8ProductPreview"}[target]
+                     "linux-x64": "semctxGnu217X64V8ProductPreview", "linux-arm64": "semctxGnu217ProductPreview"}[target]
     extras = ["README.md"] if target == "linux-x64" else []
     with tarfile.open(fileobj=io.BytesIO(archive_bytes), mode="r:gz") as archive:
         manifest = json.loads(read_archive_member(archive, "package/package.json", 128 * 1024))
@@ -217,7 +238,7 @@ def read_selected_v8_archive(archive_bytes, target, version, build, facts):
         if (manifest["name"], manifest["version"], manifest["private"], manifest["os"], manifest["cpu"]) != (
                 "semctx-native-preview-" + target, version, True, [os_name], [arch]):
             raise ValueError(f"unexpected selected V8 leaf manifest: {target}")
-        if target == "linux-x64" and (manifest["libc"], manifest["bin"]) != (
+        if os_name == "linux" and (manifest["libc"], manifest["bin"]) != (
                 "glibc", {"semctx": "semctx", "semctx-mcp": "semctx-mcp"}):
             raise ValueError("unexpected GNU x64 V8 libc or alias metadata")
         if sorted(manifest["files"]) != sorted(expected) or sorted(entry.name for entry in archive.getmembers()) != sorted(

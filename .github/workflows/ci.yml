@@ -1213,6 +1213,7 @@ jobs:
     env:
       EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
       PRODUCT_V8: ${{ matrix.node-arch == 'arm64' && contains(github.event.pull_request.labels.*.name, 'native-product-v8-gnu-arm64') && '1' || '0' }}
+      PRODUCT_OMP_ARM64_V8: ${{ matrix.node-arch == 'arm64' && contains(github.event.pull_request.labels.*.name, 'native-product-v8-gnu-arm64') && contains(github.event.pull_request.labels.*.name, 'native-product-omp-gnu-arm64-v8-witness') && '1' || '0' }}
       PRODUCT_ARM64_TEST_PROTOCOL: ${{ matrix.node-arch == 'arm64' && contains(github.event.pull_request.labels.*.name, 'native-product-v8-gnu-arm64') && contains(github.event.pull_request.labels.*.name, 'native-v8-linux-arm64-flat-test-protocol') && '1' || '0' }}
       PRODUCT_ARM64_TEST_PUBLICATION: ${{ matrix.node-arch == 'arm64' && contains(github.event.pull_request.labels.*.name, 'native-product-v8-gnu-arm64') && contains(github.event.pull_request.labels.*.name, 'native-v8-linux-arm64-flat-test-protocol') && contains(github.event.pull_request.labels.*.name, 'native-product-v8-gnu-arm64-test-workspace') && '1' || '0' }}
       PRODUCT_PRODUCER: ${{ matrix.producer-libc }}
@@ -1527,6 +1528,53 @@ jobs:
           cp /proof/v8-installed/receipt.json /proof/receipts/v8-installed-record.json
           cp /v8-prebuild/receipt.json /proof/receipts/v8-prebuild.json
           V8_REPLAY
+          fi
+          if [[ "$PRODUCT_OMP_ARM64_V8" = 1 ]]; then
+            omp_work="$state/omp-v8"
+            mkdir "$omp_work"
+            omp="$omp_work/omp"
+            curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+              --connect-timeout 15 --max-time 300 --max-filesize 167772160 --output "$omp" \
+              https://github.com/can1357/oh-my-pi/releases/download/v18.1.11/omp-linux-arm64
+            printf '%s  %s\n' 20dd6c946dcb61e2f79df83feeea513ae7ee93c71190d1cb8e7f81a82d5e5e13 "$omp" | sha256sum --check
+            chmod 0755 "$omp"
+            git archive --format=tar --output="$omp_work/marketplace.tar" "$EXPECTED_HEAD" -- \
+              .omp-plugin/marketplace.json plugins/claude-code packages/core/src/config-defaults-v1.json
+            docker run -i --pull never --network none --user "$(id -u):$(id -g)" "${verify[@]}" "${v8_replay_mounts[@]}" \
+              --mount "type=bind,source=$v8_attempt/work/private-worker-package,target=/v8-prebuild/assets,readonly" \
+              "$image" bash -se <<'OMP_ARM64_REPLAY'
+          set -euo pipefail
+          test "$(uname -m):$(getconf GNU_LIBC_VERSION)" = 'aarch64:glibc 2.36'
+          test "$(ls /sys/class/net)" = lo
+          work=/proof/omp-v8
+          consumer=/proof/product-consumer
+          producer=/proof/gnu217-arm64/handoff/producer.json
+          producer_sha=$(sha256sum "$producer" | cut -d ' ' -f1)
+          lock_sha=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["npmLockSha256"])' "$consumer/product.json")
+          tree=$(git rev-parse --verify "$EXPECTED_HEAD^{tree}")
+          fixture="$PRODUCT_V8_FIXTURE"
+          reference=/v8-reference
+          inventory="$work/reference.sha256"
+          sha256sum "$fixture/.git/index" "$fixture/.semctx/config.json" \
+            "$reference/receipt.json" "$reference/stock.db" "$reference/stock-v3.json" \
+            "$reference/stock-index.stdout" "$reference/stock-index.stderr" "$reference/stock-index.exit" \
+            "$reference/bun-version.stdout" > "$inventory"
+          inventory_sha=$(sha256sum "$inventory" | cut -d ' ' -f1)
+          mkdir "$work/home"
+          PATH=/usr/local/bin:/usr/bin:/bin HOME="$work/home" BUN_RUNTIME_TRANSPILER_CACHE_PATH=0 \
+            python3 -I scripts/assemble-omp-native-preview.py --source "$work/marketplace.tar" \
+              --source-head "$EXPECTED_HEAD" --output "$work/native-provider" \
+              --gnu-arm64-v8-consumer "$consumer" --gnu-arm64-v8-producer "$producer" \
+              --gnu-arm64-v8-producer-sha256 "$producer_sha" --gnu-arm64-v8-lock-sha256 "$lock_sha" \
+              --gnu-arm64-v8-prebuild /v8-prebuild --gnu-arm64-v8-prebuild-sha256 "$PRODUCT_V8_SHA256" --gnu-arm64-v8-checkout /source
+          env -i PATH=/usr/bin:/bin HOME="$work/home" python3 -E -s packages/mcp-server/test/omp-native-provider-witness.py \
+            --mode rpc --native-marketplace "$work/native-provider/marketplace" --omp "$work/omp" --reference-bun /usr/local/bin/bun \
+            --marketplace-archive "$work/marketplace.tar" --source-commit "$EXPECTED_HEAD" --out "$work/witness" \
+            --gnu-arm64-v8-producer "$producer" --gnu-arm64-v8-producer-sha256 "$producer_sha" --gnu-arm64-v8-tree "$tree" \
+            --gnu-arm64-v8-checkout /source --gnu-arm64-v8-fixture "$fixture" --gnu-arm64-v8-reference "$reference" \
+            --gnu-arm64-v8-reference-inventory "$inventory" --gnu-arm64-v8-reference-inventory-sha256 "$inventory_sha"
+          cp "$work/witness/receipt.json" /proof/receipts/omp-v8.json
+          OMP_ARM64_REPLAY
           fi
           if [[ "$PRODUCT_PRODUCER" = gnu217-arm64 ]]; then
             docker run "${gnu217[@]}" "$PRODUCT_CMAKE_IMAGE" bash -se <<'GNU217_REPLAY'
