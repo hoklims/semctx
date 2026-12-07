@@ -389,11 +389,21 @@ if (ordinary) {
     const refused = await same("semctx_index_health",{section:"capabilities",cursor:nextCursor});
     assert.equal(refused.isError,true);
     assert.ok(refused.content.some(item => item.type === "text" && item.text.includes("INDEX_HEALTH_CURSOR_INVALID")));
+    for (const [kind, query, expectedIds] of [
+     ["symbol", "amount", ["sym:function:src/lib.rs:amount"]],
+     ["symbol", "Ledger", ["sym:type:src/lib.rs:Ledger"]],
+     ["any", "definitely-absent", []],
+    ] as const) {
+     const inspected = await same("semctx_inspect", {kind,query});
+     const {matchedNodes} = z.object({matchedNodes:z.array(z.object({id:z.string()}))})
+      .parse(inspected.structuredContent);
+     assert.deepEqual(matchedNodes.map(({id}) => id), expectedIds);
+    }
    } finally {
     await Promise.all([stock.close(),installed.close()]);
    }
   }
-  console.log(`Matched ordinary ${variant} MCP status, health and cursor refusals against Bun in both protocol eras`);
+  console.log(`Matched ordinary ${variant} MCP status, health, cursor refusals and inspection against Bun in both protocol eras`);
  }
  const goodState = readFileSync(state);
  const goodDb = readFileSync(db);
