@@ -2942,6 +2942,24 @@ jobs:
           bun scripts/check-installed-embedded-native-cli-preview.ts --product-rehearsal \
             "$archive" "$(git rev-parse --verify HEAD)" "$PRODUCT_SHA256" "$SELECTOR_PLATFORM" "$@" | tee "$evidence/installed.json"
           cp "$archive/product-receipt.json" "$evidence/product-receipt.json"
+      - name: Replay the exact product tarball through global npm on Windows
+        if: steps.installed_product.outcome == 'success' && matrix.platform == 'win32-x64' && contains(github.event.pull_request.labels.*.name, 'native-global-npm-shadow-windows-x64')
+        timeout-minutes: 5
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+          PRODUCT_ARCHIVE_SHA256: ${{ needs.native-product-preview-monotar.outputs.sha256 }}
+          PRODUCT_RECEIPT_SHA256: ${{ needs.native-product-preview-monotar.outputs.receipt_sha256 }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse --verify HEAD)" = "$EXPECTED_HEAD"
+          test "$(bun --version)" = 1.4.3
+          test "$(node --version)" = v22.12.0
+          test "$(npm --version)" = 10.9.0
+          npm_cli=$(npm --prefix "$RUNNER_TEMP/semctx-embedded-npm" run --silent npm-cli-path)
+          version=$(node -p 'require("./apps/cli/package.json").version')
+          bun scripts/prove-stable-delivery.ts --native-global-shadow "$RUNNER_TEMP/semctx-product-monotar" \
+            "$EXPECTED_HEAD" "$version" "$PRODUCT_ARCHIVE_SHA256" "$PRODUCT_RECEIPT_SHA256" win32-x64 "$npm_cli" \
+            | tee "$RUNNER_TEMP/semctx-native-product-replay/global-npm-shadow.json"
       - name: Replay Claude guard recovery using the installed product archive
         if: steps.installed_product.outcome == 'success' && matrix.platform == 'darwin-arm64'
         timeout-minutes: 5
