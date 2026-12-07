@@ -330,26 +330,36 @@ if recorded_read:
     bun = Path(shutil.which('bun')).resolve(strict=True)
     assert subprocess.check_output([bun, '--version'], env=env, timeout=10).strip() == b'1.4.3'
     stock_entry = Path(__file__).resolve().parents[4] / 'apps/cli/src/index.ts'
-    reader_env = {**env, 'BUN_RUNTIME_TRANSPILER_CACHE_PATH': '0', 'GIT_OPTIONAL_LOCKS': '0'}
+    reader_env = {**env, 'BUN_RUNTIME_TRANSPILER_CACHE_PATH': '0', 'GIT_OPTIONAL_LOCKS': '0', 'NO_COLOR': '1'}
     retained = {path: path.stat().st_ino for path in (database, v3)}
-    for command, expected_exit in [('status', 0), ('index-health', 2)]:
+    read_cases = [
+        ('status', ['status', '--json'], 0),
+        ('index-health', ['index-health', '--json'], 2),
+        *[(f'verify-{name}', ['verify', 'diff', '--format', name], 0)
+          for name in ('json', 'text', 'github')],
+    ]
+    for command, read_args, expected_exit in read_cases:
         results = []
         for implementation, executable in [('stock', [bun, '--no-install', stock_entry]), ('native', candidate)]:
             observed = subprocess.run(
-                [*executable, command, '--json'], cwd=fixture, env=reader_env,
+                [*executable, *read_args], cwd=fixture, env=reader_env,
                 capture_output=True, timeout=90,
             )
             for extension, content in [('stdout', observed.stdout), ('stderr', observed.stderr),
                                        ('exit', f'{observed.returncode}\n'.encode())]:
                 (evidence / f'recorded-{command}-{implementation}.{extension}').write_bytes(content)
             assert observed.returncode == expected_exit and not observed.stderr, (command, implementation, observed)
-            report = json.loads(observed.stdout)
-            freshness = report if command == 'status' else report['freshness']
-            assert freshness['verdict'] == 'FRESH' and freshness['canRunHighRiskControl'] is True
-            if command == 'index-health':
-                assert report['coverage']['status'] == 'partial'
-                assert report['coverage']['candidates'] == len(report['candidates']) > 0
-                assert report['evaluations']['decisions']
+            if command in ('status', 'index-health'):
+                report = json.loads(observed.stdout)
+                freshness = report if command == 'status' else report['freshness']
+                assert freshness['verdict'] == 'FRESH' and freshness['canRunHighRiskControl'] is True
+                if command == 'index-health':
+                    assert report['coverage']['status'] == 'partial'
+                    assert report['coverage']['candidates'] == len(report['candidates']) > 0
+                    assert report['evaluations']['decisions']
+            if command == 'verify-json':
+                report = json.loads(observed.stdout)
+                assert report['verdict'] == 'PASS' and report['changedFiles'] == [] and report['findings'] == []
             assert database.read_bytes() == database_bytes and v3.read_bytes() == actual_v3
             assert all(path.stat().st_ino == inode for path, inode in retained.items())
             assert sorted(path.name for path in workspace.iterdir()) == ['config.json', 'semctx.db', 'verification-state.json']

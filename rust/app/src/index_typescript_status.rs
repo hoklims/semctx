@@ -45,6 +45,17 @@ mod mixed_python;
 ))]
 mod flat_test;
 
+#[cfg(all(
+    feature = "typescript-v8-darwin-flat-test-record-preview",
+    target_os = "macos",
+    target_arch = "aarch64"
+))]
+pub(crate) fn verify_flat_test(
+    root: &Path,
+) -> Result<semctx_verify_diff::LegacyVerification, Failure> {
+    flat_test::assess(root).map(|(_, _, verification)| verification)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ReadProfile {
     Explicit,
@@ -198,7 +209,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<(String, Option<String>, i32)> {
         }
         flat_test::assess(&root)
             .ok()
-            .map(|(status, disk)| (status, Some(disk)))
+            .map(|(status, disk, _)| (status, Some(disk)))
     });
     #[cfg(not(windows))]
     let assessed = assessed?;

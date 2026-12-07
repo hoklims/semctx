@@ -11,14 +11,16 @@ use super::{
 };
 use crate::index_typescript_first::exact_v8::{RecordedFlatDatabase, prove_flat_test_observation};
 
-pub(super) fn assess(root: &Path) -> Result<(Value, DiskCapture), Failure> {
+pub(super) fn assess(
+    root: &Path,
+) -> Result<(Value, DiskCapture, semctx_verify_diff::LegacyVerification), Failure> {
     assess_with_readback_hook(root, || Ok(()))
 }
 
 fn assess_with_readback_hook(
     root: &Path,
     after_readback: impl FnOnce() -> std::io::Result<()>,
-) -> Result<(Value, DiskCapture), Failure> {
+) -> Result<(Value, DiskCapture, semctx_verify_diff::LegacyVerification), Failure> {
     let anchor = FirstIndexWorkspace::from_root(root)?;
     let semantic = EmptySemanticRead::observe_at(anchor.current_workspace()?)
         .map_err(|error| format!("{error:?}"))?;
@@ -49,14 +51,13 @@ fn assess_with_readback_hook(
         &before.2,
     )?;
     let rows = database.require_generation(&anchor, &prepared)?;
-    let report =
-        semctx_verify_diff::compute_legacy_diff(&[], &rows, retained.config(), &[])?.report;
+    let verification = semctx_verify_diff::compute_legacy_diff(&[], &rows, retained.config(), &[])?;
     let input = json!({
         "before":before.0,"after":before.0,"analyzedSourceHash":before.0["analyzedSourceHash"],
-        "verdict":report["verdict"],"recordedAt":at,
+        "verdict":verification.report["verdict"],"recordedAt":at,
     });
     expect(
-        report["verdict"] == "PASS"
+        verification.report["verdict"] == "PASS"
             && verification_state_bytes(&input.to_string())? == baseline.bytes(),
         "the independently reconstructed TypeScript evidence differs",
     )?;
@@ -106,6 +107,7 @@ fn assess_with_readback_hook(
             root_adr: false,
             migration_path: None,
         },
+        verification,
     ))
 }
 

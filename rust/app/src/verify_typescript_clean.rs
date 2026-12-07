@@ -20,8 +20,17 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     if parsed.positionals() != ["verify", "diff"] {
         return None;
     }
-    let profile = ReadProfile::from_args(&parsed)?;
-    let record = profile == ReadProfile::Ordinary && parsed.flag_bool("record");
+    let legacy_profile = ReadProfile::from_args(&parsed);
+    let signed_flat_read = cfg!(all(
+        feature = "typescript-v8-darwin-flat-test-record-preview",
+        target_os = "macos",
+        target_arch = "aarch64"
+    )) && parsed
+        .flags()
+        .iter()
+        .all(|(name, _)| matches!(*name, "root" | "json" | "format" | "strict" | "fail-on"));
+    let profile = legacy_profile.or(signed_flat_read.then_some(ReadProfile::Ordinary))?;
+    let record = legacy_profile == Some(ReadProfile::Ordinary) && parsed.flag_bool("record");
     let early_refusal = |message| (profile == ReadProfile::Explicit).then(|| refuse(message));
     let has_range_options = parsed
         .flags()
@@ -103,6 +112,14 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
             return Some(refuse("recording with an explicit head requires HEAD"));
         }
     }
+    #[cfg(all(
+        feature = "typescript-v8-darwin-flat-test-record-preview",
+        target_os = "macos",
+        target_arch = "aarch64"
+    ))]
+    if legacy_profile.is_none() {
+        return verify_signed_flat(&root, format, fail_on);
+    }
     let assess_recorded = || {
         assess_prior(&root, profile).map(|(status, verified)| {
             let verified = (status["verdict"] == "FRESH"
@@ -116,6 +133,18 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     } else {
         assess_read(&root, profile).or_else(|_| assess_recorded())
     };
+    #[cfg(all(
+        feature = "typescript-v8-darwin-flat-test-record-preview",
+        target_os = "macos",
+        target_arch = "aarch64"
+    ))]
+    if signed_flat_read
+        && profile == ReadProfile::Ordinary
+        && !matches!(&assessment, Ok((_, Some(_))))
+        && let Some(exit) = verify_signed_flat(&root, format, fail_on)
+    {
+        return Some(exit);
+    }
     let (status, verified) = match assessment {
         Ok(outcome) => outcome,
         Err(error) if record => {
@@ -161,18 +190,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
         return Some(refuse("could not evaluate the verified index"));
     };
     let report = &verification.report;
-    let rendered = match format {
-        "github" => render_github(report).map(|stdout| (stdout, None)),
-        "text" => render_text(
-            report,
-            verification.impacted_nodes,
-            super::index_read::color_enabled(),
-        ),
-        _ => serde_json::to_string_pretty(report)
-            .ok()
-            .map(|stdout| (stdout, None)),
-    };
-    let Some((stdout, stderr)) = rendered else {
+    let Some((stdout, stderr)) = render_verification(&verification, format) else {
         return Some(refuse("could not render the verification report"));
     };
     let exit = verification_exit(report, fail_on);
@@ -203,6 +221,39 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
         );
     }
     Some(exit)
+}
+
+#[cfg(all(
+    feature = "typescript-v8-darwin-flat-test-record-preview",
+    target_os = "macos",
+    target_arch = "aarch64"
+))]
+fn verify_signed_flat(root: &Path, format: &str, fail_on: &str) -> Option<i32> {
+    let verification = super::index_typescript_status::verify_flat_test(root).ok()?;
+    let (stdout, stderr) = render_verification(&verification, format)?;
+    println!("{stdout}");
+    if let Some(stderr) = stderr {
+        eprintln!("{stderr}");
+    }
+    Some(verification_exit(&verification.report, fail_on))
+}
+
+fn render_verification(
+    verification: &semctx_verify_diff::LegacyVerification,
+    format: &str,
+) -> Option<(String, Option<String>)> {
+    let report = &verification.report;
+    match format {
+        "github" => render_github(report).map(|stdout| (stdout, None)),
+        "text" => render_text(
+            report,
+            verification.impacted_nodes,
+            super::index_read::color_enabled(),
+        ),
+        _ => serde_json::to_string_pretty(report)
+            .ok()
+            .map(|stdout| (stdout, None)),
+    }
 }
 
 fn verify_range(
