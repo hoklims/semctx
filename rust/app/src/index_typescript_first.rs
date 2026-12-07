@@ -58,7 +58,7 @@ mod mixed_python;
         )
     )
 ))]
-mod exact_v8;
+pub(crate) mod exact_v8;
 
 const ROOT_ADR_CLAIMS: &str = "direct-types-and-root-adr";
 

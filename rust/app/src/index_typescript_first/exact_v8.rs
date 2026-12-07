@@ -498,30 +498,22 @@ fn first_flat_record(
     let before = capture_clean_git(root)?;
     let head = observe_clean_status(&before.1).map_err(|error| format!("{error:?}"))?;
     let at = time::OffsetDateTime::now_utc().format(TIMESTAMP)?;
-    let (worker, frozen) = installed_paths()?;
-    let member = darwin_member(&worker)?;
-    use semctx_legacy_ts_observe::observation::FlatDarwinCandidate;
-    let candidate = match claim_scope {
-        FlatRecordClaims::Ordinary => FlatDarwinCandidate::capture(root, &at)?,
-        #[cfg(feature = "typescript-v8-darwin-flat-test-record-preview")]
-        FlatRecordClaims::ExportFreeTests => {
-            FlatDarwinCandidate::capture_for_test_coverage(root, &at)?
-        }
-    };
-    if let Some((path, hash)) = selected_source {
-        candidate.require_source(path, hash)?;
-    }
     let retained = match claim_scope {
-        FlatRecordClaims::Ordinary => candidate.prove(&at, &member, &frozen)?,
+        FlatRecordClaims::Ordinary => {
+            let (worker, frozen) = installed_paths()?;
+            let member = darwin_member(&worker)?;
+            let candidate =
+                semctx_legacy_ts_observe::observation::FlatDarwinCandidate::capture(root, &at)?;
+            if let Some((path, hash)) = selected_source {
+                candidate.require_source(path, hash)?;
+            }
+            candidate.prove(&at, &member, &frozen)?
+        }
         #[cfg(feature = "typescript-v8-darwin-flat-test-record-preview")]
         FlatRecordClaims::ExportFreeTests => {
-            candidate.prove_zero_test_coverage(&at, &member, &frozen)?
+            prove_flat_test_observation(root, &at, selected_source)?
         }
     };
-    #[cfg(feature = "typescript-v8-darwin-flat-test-record-preview")]
-    if matches!(claim_scope, FlatRecordClaims::ExportFreeTests) {
-        validate_flat_test_documents(retained.observation(), root)?;
-    }
     if let Some((path, _)) = selected_source
         && !retained.observation()["discovery"]["files"]
             .as_array()
@@ -607,6 +599,104 @@ fn retained_markdown_facts_refuse_stale_headings_and_authored_claims() {
                 .to_string(),
             "unsupported TypeScript document semantics"
         );
+    }
+}
+
+#[cfg(all(
+    feature = "typescript-v8-darwin-flat-test-record-preview",
+    target_os = "macos",
+    target_arch = "aarch64"
+))]
+pub(crate) fn prove_flat_test_observation(
+    root: &Path,
+    at: &str,
+    selected_source: Option<(&str, [u8; 32])>,
+) -> Result<semctx_legacy_ts_observe::observation::ProvedFlatWorkspace, Box<dyn Error>> {
+    let candidate =
+        semctx_legacy_ts_observe::observation::FlatDarwinCandidate::capture_for_test_coverage(
+            root, at,
+        )?;
+    if let Some((path, hash)) = selected_source {
+        candidate.require_source(path, hash)?;
+    }
+    let (worker, frozen) = installed_paths()?;
+    let member = darwin_member(&worker)?;
+    let retained = candidate.prove_zero_test_coverage(at, &member, &frozen)?;
+    validate_flat_test_documents(retained.observation(), root)?;
+    Ok(retained)
+}
+
+#[cfg(all(
+    feature = "typescript-v8-darwin-flat-test-record-preview",
+    target_os = "macos",
+    target_arch = "aarch64"
+))]
+pub(crate) struct RecordedFlatDatabase(Database);
+
+#[cfg(all(
+    feature = "typescript-v8-darwin-flat-test-record-preview",
+    target_os = "macos",
+    target_arch = "aarch64"
+))]
+impl RecordedFlatDatabase {
+    pub(crate) fn open(anchor: &FirstIndexWorkspace) -> Result<Self, Box<dyn Error>> {
+        let directory = anchor.current_workspace()?;
+        let mut database = Database::open(directory)?;
+        database.keep_published(directory)?;
+        Ok(Self(database))
+    }
+
+    pub(crate) fn indexed_at(
+        &self,
+        anchor: &FirstIndexWorkspace,
+    ) -> Result<String, Box<dyn Error>> {
+        let path = anchor.root_path().join(".semctx");
+        semctx_index_snapshot::read_immutable_staged_index(&path, &self.0.file, |connection| {
+            Ok(connection.query_row(
+                "SELECT value FROM meta WHERE key = 'indexed_at'",
+                [],
+                |row| row.get(0),
+            )?)
+        })
+    }
+
+    pub(crate) fn require_current(
+        &self,
+        anchor: &FirstIndexWorkspace,
+    ) -> Result<(), Box<dyn Error>> {
+        crate::index_record::require_sql_journals_absent(anchor.root_path())?;
+        if !self.0.matches_named(anchor.current_workspace()?)? {
+            return Err("retained TypeScript SQLite generation changed".into());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn require_generation(
+        &self,
+        anchor: &FirstIndexWorkspace,
+        prepared: &semctx_sql_index::PreparedIndex,
+    ) -> Result<serde_json::Value, Box<dyn Error>> {
+        if !self.0.matches_named(anchor.current_workspace()?)? {
+            return Err("retained TypeScript SQLite generation changed".into());
+        }
+        let mut rows = prepared.rows.clone();
+        rows["metadata"] = serde_json::to_value(&prepared.metadata)?;
+        let snapshot: IndexSnapshot = serde_json::from_value(rows)?;
+        let raw = read_guarded_stage(
+            &anchor.root_path().join(".semctx"),
+            &self.0.file,
+            &record_metadata(&snapshot),
+        )?;
+        let rows = decode_record_rows(
+            raw,
+            prepared.seal["repositoryGraphHash"]
+                .as_str()
+                .ok_or("missing TypeScript graph hash")?,
+        )?;
+        if !self.0.matches_named(anchor.current_workspace()?)? {
+            return Err("retained TypeScript SQLite generation changed after readback".into());
+        }
+        Ok(rows)
     }
 }
 

@@ -38,6 +38,13 @@ type Failure = Box<dyn std::error::Error>;
 #[cfg(all(unix, feature = "typescript-python-ordinary-first-record-preview"))]
 mod mixed_python;
 
+#[cfg(all(
+    feature = "typescript-v8-darwin-flat-test-record-preview",
+    target_os = "macos",
+    target_arch = "aarch64"
+))]
+mod flat_test;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ReadProfile {
     Explicit,
@@ -151,29 +158,51 @@ pub(crate) fn run(args: &[OsString]) -> Option<(String, Option<String>, i32)> {
     let anchor = semctx_legacy_ts_observe::WindowsStatusRoot::open(Path::new(root)).ok()?;
     #[cfg(windows)]
     let root = anchor.path().to_path_buf();
-    #[cfg(unix)]
-    if profile == ReadProfile::Ordinary && !ordinary_index_candidate(&root) {
-        return None;
-    }
+    #[cfg(not(windows))]
+    let legacy_candidate =
+        profile == ReadProfile::Explicit || ordinary_index_candidate_for_host(&root);
     #[cfg(all(not(windows), feature = "native-only"))]
-    let assessment = if missing_baseline(&root) {
-        assess_read(&root, profile)
-    } else {
-        #[cfg(unix)]
-        let purpose = if profile == ReadProfile::Ordinary && json && !parsed.flag_bool("summary") {
-            ReadPurpose::FirstRecordedStatusHealth
+    let assessment = legacy_candidate.then(|| {
+        if missing_baseline(&root) {
+            assess_read(&root, profile)
         } else {
-            ReadPurpose::Existing
-        };
-        #[cfg(not(unix))]
-        let purpose = ReadPurpose::Existing;
-        assess_prior_with_purpose(&root, profile, purpose)
-            .map(|(report, verified)| (report, Some(verified)))
-    };
+            #[cfg(unix)]
+            let purpose =
+                if profile == ReadProfile::Ordinary && json && !parsed.flag_bool("summary") {
+                    ReadPurpose::FirstRecordedStatusHealth
+                } else {
+                    ReadPurpose::Existing
+                };
+            #[cfg(not(unix))]
+            let purpose = ReadPurpose::Existing;
+            assess_prior_with_purpose(&root, profile, purpose)
+                .map(|(report, verified)| (report, Some(verified)))
+        }
+    });
     #[cfg(windows)]
     let assessment = assess(&root);
     #[cfg(all(not(windows), not(feature = "native-only")))]
-    let assessment = assess_read(&root, profile);
+    let assessment = legacy_candidate.then(|| assess_read(&root, profile));
+    #[cfg(not(windows))]
+    let assessed = assessment
+        .and_then(Result::ok)
+        .map(|(report, verified)| (report, verified.map(|verified| verified.disk)));
+    #[cfg(all(
+        feature = "typescript-v8-darwin-flat-test-record-preview",
+        target_os = "macos",
+        target_arch = "aarch64"
+    ))]
+    let assessed = assessed.or_else(|| {
+        if profile != ReadProfile::Ordinary {
+            return None;
+        }
+        flat_test::assess(&root)
+            .ok()
+            .map(|(status, disk)| (status, Some(disk)))
+    });
+    #[cfg(not(windows))]
+    let assessed = assessed?;
+    #[cfg(windows)]
     let assessed = assessment.ok()?;
     #[cfg(windows)]
     let (report, _) = assessed;
@@ -182,10 +211,10 @@ pub(crate) fn run(args: &[OsString]) -> Option<(String, Option<String>, i32)> {
         return None;
     }
     #[cfg(not(windows))]
-    let (report, verified) = assessed;
+    let (report, disk) = assessed;
     #[cfg(not(windows))]
     if health_requested {
-        let disk = verified?.disk;
+        let disk = disk?;
         let health = if let Some(path) = &disk.migration_path {
             legacy_typescript_single_migration_index_health(&report, &disk.plane, path)
         } else if disk.root_adr {
@@ -396,6 +425,19 @@ fn disk_capture_with_scope(
         root_adr,
         migration_path,
     })
+}
+
+#[cfg(not(windows))]
+fn ordinary_index_candidate_for_host(root: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        ordinary_index_candidate(root)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = root;
+        false
+    }
 }
 
 #[cfg(unix)]
