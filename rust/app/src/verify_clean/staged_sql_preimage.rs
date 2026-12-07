@@ -8,8 +8,9 @@ use semctx_git_observation::{git_object_output, read_local_git_blob};
 use semctx_index_snapshot::read_immutable_checkpointed_index;
 use semctx_index_write::{FirstIndexWorkspace, read_checkpointed_generation};
 use semctx_verification_state_native::{
-    capture_baseline, capture_mixed_git_observation, capture_staged_git_observation,
-    reconstruct_checked_out_clean_git_state, verification_state_bytes,
+    capture_baseline, capture_mixed_git_observation, capture_restored_worktree_git_observation,
+    capture_staged_git_observation, reconstruct_checked_out_clean_git_state,
+    verification_state_bytes,
 };
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, error::Error, ffi::OsStr, path::Path};
@@ -17,6 +18,7 @@ use std::{collections::BTreeMap, error::Error, ffi::OsStr, path::Path};
 const DEFAULT_CONFIG: &str = include_str!("../../../../packages/core/src/config-defaults-v1.json");
 const ANALYZER: &str = include_str!("../../../../packages/ts-analyzer/package.json");
 const CONFIG: &str = "config.json";
+const WORKING_DIFF_UNKNOWN: &str = "Could not confirm index binding (STALE: WORKING_DIFF_MISMATCH); impact is reported without a freshness proof.";
 
 pub(super) fn run(args: &semctx_cli_args::ParsedArgs<'_>) -> Option<super::Outcome> {
     use semctx_cli_args::FlagValue;
@@ -123,6 +125,10 @@ fn observe(
     {
         return Err("expected differing staged and working SQL content".into());
     }
+    let restored = git.unstaged_path.is_some() && git.working_patch.is_empty();
+    if restored && source != StagedSource::MixedWorkingTree {
+        return Err("restored SQL worktree is outside staged verification scope".into());
+    }
     let clean = git.state["headTreeHash"] == git.state["indexStateHash"]
         && git.staged_patch.is_empty()
         && git.working_patch.is_empty()
@@ -152,7 +158,7 @@ fn observe(
             || changed.iter().any(|path| !paths.contains(path))
             || git.unstaged_path.as_ref().is_some_and(|unstaged| {
                 changed.as_slice() != [unstaged.as_str()]
-                    || !matches!(semctx_verify_diff::legacy_changed_files(&git.working_patch), Ok(files) if files == changed)
+                    || !restored && !matches!(semctx_verify_diff::legacy_changed_files(&git.working_patch), Ok(files) if files == changed)
             })
         {
             return Err("expected staged changes in authenticated SQL files".into());
@@ -160,12 +166,16 @@ fn observe(
         changed
     };
     let historical = reconstruct_checked_out_clean_git_state(root)?;
+    let matching_content = historical["contentStateHash"] == git.state["contentStateHash"]
+        && historical["repositoryStateHash"] == git.state["repositoryStateHash"];
     if historical["headCommit"] != git.state["headCommit"]
         || historical["headTreeHash"] != git.state["headTreeHash"]
         || clean && historical != git.state
-        || source == StagedSource::MixedWorkingTree
-            && historical["contentStateHash"] == git.state["contentStateHash"]
-            && historical["repositoryStateHash"] == git.state["repositoryStateHash"]
+        || source == StagedSource::MixedWorkingTree && matching_content != restored
+        || restored
+            && (historical["workingStateHash"] != git.state["workingStateHash"]
+                || historical["analyzedSourceHash"] != git.state["analyzedSourceHash"]
+                || historical["indexStateHash"] == git.state["indexStateHash"])
     {
         return Err("historical SQL HEAD differs from staged observation".into());
     }
@@ -193,7 +203,14 @@ fn observe(
             return Err("historical SQL baseline differs from verified HEAD".into());
         }
 
-        let verification = if clean {
+        let verification = if restored {
+            let mut verification = empty;
+            let unknowns = verification.report["unknowns"]
+                .as_array_mut()
+                .ok_or("missing restored SQL verification unknowns")?;
+            unknowns.push(json!(WORKING_DIFF_UNKNOWN));
+            Some(verification)
+        } else if clean {
             Some(empty)
         } else if mode_only {
             None
@@ -396,7 +413,7 @@ fn verify_indexed_staged_sql(
         let unknowns = verification.report["unknowns"]
             .as_array_mut()
             .ok_or("missing verification unknowns")?;
-        unknowns.push(json!("Could not confirm index binding (STALE: WORKING_DIFF_MISMATCH); impact is reported without a freshness proof."));
+        unknowns.push(json!(WORKING_DIFF_UNKNOWN));
         if capture_staged_sql_diff(root)? != git
             || semctx_sql_index::capture_staged_sql_reconciliation(root, path)? != raw
             || !config_file.matches(RetainedInput::open(
@@ -461,7 +478,8 @@ fn capture_staged_sql_diff(root: &Path) -> Result<StagedSqlDiff, Box<dyn Error>>
     let (state, working_patch) = if unstaged.is_empty() {
         capture_staged_git_observation(root)?
     } else {
-        capture_mixed_git_observation(root)?
+        capture_mixed_git_observation(root)
+            .or_else(|_| capture_restored_worktree_git_observation(root))?
     };
     let unstaged_path = if unstaged.is_empty() {
         None
@@ -703,7 +721,24 @@ fn authenticates_staged_sql_head_and_refuses_late_input_drift() -> Result<(), Bo
     });
     assert!(late_worktree.is_err());
     assert!(mixed_index.matches(read_git_index(&root)?)?);
-    assert!(observe(&anchor, &version, StagedSource::MixedWorkingTree, || Ok(())).is_err());
+    let restored = observe(&anchor, &version, StagedSource::MixedWorkingTree, || Ok(()))?;
+    assert_eq!(restored.report["changedFiles"], json!([]));
+    assert_eq!(restored.report["verdict"], "PASS");
+    assert_eq!(
+        restored.report["unknowns"],
+        json!([
+            "No changes detected in the diff.",
+            "Could not confirm index binding (STALE: WORKING_DIFF_MISMATCH); impact is reported without a freshness proof.",
+        ])
+    );
+    assert!(mixed_index.matches(read_git_index(&root)?)?);
+    assert!(capture_mixed_git_observation(&root).is_err());
+    assert!(observe(&anchor, &version, StagedSource::Changed, || Ok(())).is_err());
+    let late_restored = observe(&anchor, &version, StagedSource::MixedWorkingTree, || {
+        fs::write(&source, LATE_SQL)
+    });
+    assert!(late_restored.is_err());
+    assert_eq!(fs::read_to_string(&source)?, LATE_SQL);
     fs::write(&source, STAGED_SQL)?;
     command(&["add", "--", "schema.sql"])?;
 

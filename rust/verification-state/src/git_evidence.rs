@@ -232,6 +232,7 @@ enum ExpectedWorktree {
     Staged,
     PreCommit,
     Mixed,
+    RestoredToHead,
 }
 
 #[derive(Debug)]
@@ -261,6 +262,7 @@ fn capture_diffs(root: &Path, head: &str, expectation: ExpectedWorktree) -> io::
                 | ExpectedWorktree::Either
                 | ExpectedWorktree::Staged
                 | ExpectedWorktree::Mixed
+                | ExpectedWorktree::RestoredToHead
         ) {
             return git(root, args);
         }
@@ -297,6 +299,7 @@ fn capture_diffs(root: &Path, head: &str, expectation: ExpectedWorktree) -> io::
             | ExpectedWorktree::Staged
             | ExpectedWorktree::Either
             | ExpectedWorktree::Mixed
+            | ExpectedWorktree::RestoredToHead
     ) {
         let stats = git(
             root,
@@ -462,13 +465,17 @@ fn capture_tracked_state_with_links(
         expectation,
         ExpectedWorktree::Staged | ExpectedWorktree::PreCommit
     );
-    if !staged && expectation != ExpectedWorktree::Mixed && index != head_tree {
+    let index_differs = matches!(
+        expectation,
+        ExpectedWorktree::Mixed | ExpectedWorktree::RestoredToHead
+    );
+    if !staged && !index_differs && index != head_tree {
         return Err(refuse(
             "staged changes are outside native verification scope",
         ));
     }
 
-    if expectation == ExpectedWorktree::Mixed && index == head_tree {
+    if index_differs && index == head_tree {
         return Err(refuse("mixed Git observation requires staged changes"));
     }
     let config_args = ["config", "--null", "--name-only", "--list"];
@@ -486,7 +493,10 @@ fn capture_tracked_state_with_links(
             (false, false, false) if expectation == ExpectedWorktree::PreCommit => {
                 return Err(io::Error::other(PartialIndex));
             }
-            (false, false, false) if !staged => (),
+            (false, false, false) if !staged && expectation != ExpectedWorktree::RestoredToHead => {
+                ()
+            }
+            (true, true, false) if expectation == ExpectedWorktree::RestoredToHead => (),
             (false, false, true) if staged => (),
             (true, true, true) if staged || expectation == ExpectedWorktree::Either => (),
             _ => {
@@ -688,6 +698,10 @@ pub fn capture_staged_git_observation(root: &Path) -> io::Result<(Value, Vec<u8>
 
 pub fn capture_mixed_git_observation(root: &Path) -> io::Result<(Value, Vec<u8>)> {
     capture_git_state(root, ExpectedWorktree::Mixed)
+}
+
+pub fn capture_restored_worktree_git_observation(root: &Path) -> io::Result<(Value, Vec<u8>)> {
+    capture_git_state(root, ExpectedWorktree::RestoredToHead)
 }
 
 fn local_commit_tree(root: &Path, object: &str) -> io::Result<(std::path::PathBuf, String)> {
