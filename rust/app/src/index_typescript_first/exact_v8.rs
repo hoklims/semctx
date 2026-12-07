@@ -750,6 +750,35 @@ impl RecordedFlatDatabase {
         Ok(())
     }
 
+    #[cfg(feature = "typescript-v8-darwin-flat-test-repeat-preview")]
+    pub(crate) fn capture_for_replace(
+        &self,
+        anchor: &FirstIndexWorkspace,
+    ) -> Result<semctx_index_write::IndexGeneration, Box<dyn Error>> {
+        self.require_current(anchor)?;
+        let generation = semctx_index_snapshot::read_immutable_staged_index(
+            &anchor.root_path().join(".semctx"),
+            &self.0.file,
+            semctx_index_write::read_checkpointed_generation_for_replace,
+        )?;
+        self.require_current(anchor)?;
+        Ok(generation)
+    }
+
+    #[cfg(feature = "typescript-v8-darwin-flat-test-repeat-preview")]
+    pub(crate) fn require_same_named_inode(
+        &self,
+        anchor: &FirstIndexWorkspace,
+    ) -> Result<(), Box<dyn Error>> {
+        let named = Database::open(anchor.current_workspace()?)?;
+        if (self.0.initial.st_dev, self.0.initial.st_ino)
+            != (named.initial.st_dev, named.initial.st_ino)
+        {
+            return Err("retained TypeScript SQLite inode was replaced".into());
+        }
+        Ok(())
+    }
+
     pub(crate) fn require_generation(
         &self,
         anchor: &FirstIndexWorkspace,
@@ -939,6 +968,26 @@ fn run_flat_linux_x64_in_scope(args: &ParsedArgs<'_>, flag: &str, scope: FlatRec
             },
         )
     })
+}
+
+#[cfg(all(
+    feature = "typescript-v8-darwin-flat-test-repeat-preview",
+    target_os = "macos",
+    target_arch = "aarch64"
+))]
+pub(super) const FLAT_TEST_REPEAT_FLAG: &str = "legacy-typescript-v8-flat-test-repeat-preview";
+
+#[cfg(all(
+    feature = "typescript-v8-darwin-flat-test-repeat-preview",
+    target_os = "macos",
+    target_arch = "aarch64"
+))]
+pub(super) fn run_flat_test_repeat(args: &ParsedArgs<'_>) -> i32 {
+    run_explicit(
+        args,
+        FLAT_TEST_REPEAT_FLAG,
+        crate::index_typescript_status::flat_test::record,
+    )
 }
 
 fn run_explicit(

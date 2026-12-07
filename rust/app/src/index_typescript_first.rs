@@ -193,6 +193,15 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
         .collect::<Option<Vec<_>>>()?;
     let parsed = parse_args(&utf8);
     #[cfg(all(
+        feature = "typescript-v8-darwin-flat-test-repeat-preview",
+        target_os = "macos",
+        target_arch = "aarch64"
+    ))]
+    if parsed.flag_bool(exact_v8::FLAT_TEST_REPEAT_FLAG) {
+        return Some(exact_v8::run_flat_test_repeat(&parsed));
+    }
+
+    #[cfg(all(
         feature = "typescript-v8-overlay-shadow-witness",
         target_os = "linux",
         target_arch = "aarch64"

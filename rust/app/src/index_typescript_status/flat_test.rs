@@ -2,8 +2,10 @@ use std::path::Path;
 
 use semctx_index_publication::EmptySemanticRead;
 use semctx_index_write::FirstIndexWorkspace;
+use semctx_legacy_ts_observe::observation::ProvedFlatWorkspace;
+use semctx_sql_index::PreparedIndex;
 use semctx_verification_state_native::{
-    capture_baseline, replace_baseline_if, verification_state_bytes,
+    PriorBaseline, capture_baseline, replace_baseline_if, verification_state_bytes,
 };
 use serde_json::{Value, json};
 
@@ -65,12 +67,88 @@ fn assess_with_readback_hook<T>(
     after_readback: impl FnOnce() -> std::io::Result<()>,
 ) -> Result<T, Failure> {
     let anchor = FirstIndexWorkspace::from_root(root)?;
+    with_authenticated(&anchor, |checkpoint, status, disk, verification| {
+        let output = prepare_output(status, disk, verification)?;
+        match operation {
+            FlatVerification::Read => checkpoint.require_current(after_readback)?,
+            FlatVerification::Renew => {
+                let mut input = checkpoint.recording.clone();
+                input["recordedAt"] = json!(verification_time()?);
+                replace_baseline_if(
+                    checkpoint.anchor.root_path(),
+                    &checkpoint.baseline,
+                    &input.to_string(),
+                    || {
+                        checkpoint
+                            .require_current(after_readback)
+                            .map_err(|error| std::io::Error::other(error.to_string()))
+                    },
+                )
+                .map_err(FlatBaselineReplacement)?;
+            }
+        }
+        Ok(output)
+    })
+}
+
+#[cfg(feature = "typescript-v8-darwin-flat-test-repeat-preview")]
+mod repeat;
+#[cfg(feature = "typescript-v8-darwin-flat-test-repeat-preview")]
+pub(crate) use repeat::record;
+
+struct AuthenticatedCheckpoint<'a> {
+    anchor: &'a FirstIndexWorkspace,
+    semantic: EmptySemanticRead,
+    baseline: PriorBaseline,
+    database: RecordedFlatDatabase,
+    git: (Value, Vec<u8>, Vec<u8>),
+    retained: ProvedFlatWorkspace,
+    prepared: PreparedIndex,
+    recording: Value,
+}
+
+impl AuthenticatedCheckpoint<'_> {
+    fn require_current(
+        &self,
+        after_readback: impl FnOnce() -> std::io::Result<()>,
+    ) -> Result<(), Failure> {
+        let root = self.anchor.root_path();
+        expect(
+            clean_git(root)? == self.git,
+            "TypeScript Git coordinates changed before report",
+        )?;
+        self.retained.revalidate_local()?;
+        self.database
+            .require_generation(self.anchor, &self.prepared)?;
+        after_readback()?;
+        self.retained.revalidate_local()?;
+        self.baseline.revalidate(root)?;
+        expect(
+            self.semantic
+                .still_matches_at(self.anchor.current_workspace()?),
+            "TypeScript semantic inputs changed after index readback",
+        )?;
+        self.database.require_current(self.anchor)?;
+        self.baseline.revalidate(root)?;
+        Ok(())
+    }
+}
+
+fn with_authenticated<T>(
+    anchor: &FirstIndexWorkspace,
+    operation: impl FnOnce(
+        AuthenticatedCheckpoint<'_>,
+        Value,
+        DiskCapture,
+        semctx_verify_diff::LegacyVerification,
+    ) -> Result<T, Failure>,
+) -> Result<T, Failure> {
     let semantic = EmptySemanticRead::observe_at(anchor.current_workspace()?)
         .map_err(|error| format!("{error:?}"))?;
     let root = anchor.root_path();
     let baseline = capture_baseline(root)?;
-    let database = RecordedFlatDatabase::open(&anchor)?;
-    let at = database.indexed_at(&anchor)?;
+    let database = RecordedFlatDatabase::open(anchor)?;
+    let at = database.indexed_at(anchor)?;
     let prior: Value = serde_json::from_slice(baseline.bytes())?;
     let prior_time = prior["recordedAt"]
         .as_str()
@@ -99,15 +177,15 @@ fn assess_with_readback_hook<T>(
         &before.1,
         &before.2,
     )?;
-    let rows = database.require_generation(&anchor, &prepared)?;
+    let rows = database.require_generation(anchor, &prepared)?;
     let verification = semctx_verify_diff::compute_legacy_diff(&[], &rows, retained.config(), &[])?;
-    let mut input = json!({
+    let recording = json!({
         "before":before.0,"after":before.0,"analyzedSourceHash":before.0["analyzedSourceHash"],
         "verdict":verification.report["verdict"],"recordedAt":prior_time,
     });
     expect(
         verification.report["verdict"] == "PASS"
-            && verification_state_bytes(&input.to_string())? == baseline.bytes(),
+            && verification_state_bytes(&recording.to_string())? == baseline.bytes(),
         "the independently reconstructed TypeScript evidence differs",
     )?;
     let status = status_report(prepared.seal.clone())?;
@@ -139,37 +217,21 @@ fn assess_with_readback_hook<T>(
         root_adr: false,
         migration_path: None,
     };
-    let output = prepare_output(status, disk, verification)?;
-    let require_current = || -> Result<(), Failure> {
-        expect(
-            clean_git(root)? == before,
-            "TypeScript Git coordinates changed before report",
-        )?;
-        retained.revalidate_local()?;
-        database.require_generation(&anchor, &prepared)?;
-        after_readback()?;
-        retained.revalidate_local()?;
-        baseline.revalidate(root)?;
-        expect(
-            semantic.still_matches_at(anchor.current_workspace()?),
-            "TypeScript semantic inputs changed after index readback",
-        )?;
-        database.require_current(&anchor)?;
-        baseline.revalidate(root)?;
-        Ok(())
-    };
-    match operation {
-        FlatVerification::Read => require_current()?,
-        FlatVerification::Renew => {
-            let recorded_at = verification_time()?;
-            input["recordedAt"] = json!(recorded_at);
-            replace_baseline_if(root, &baseline, &input.to_string(), || {
-                require_current().map_err(|error| std::io::Error::other(error.to_string()))
-            })
-            .map_err(FlatBaselineReplacement)?;
-        }
-    }
-    Ok(output)
+    operation(
+        AuthenticatedCheckpoint {
+            anchor,
+            semantic,
+            baseline,
+            database,
+            git: before,
+            retained,
+            prepared,
+            recording,
+        },
+        status,
+        disk,
+        verification,
+    )
 }
 
 #[test]

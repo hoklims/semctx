@@ -43,7 +43,7 @@ mod mixed_python;
     target_os = "macos",
     target_arch = "aarch64"
 ))]
-mod flat_test;
+pub(crate) mod flat_test;
 
 #[cfg(all(
     feature = "typescript-v8-darwin-flat-test-record-preview",
