@@ -345,6 +345,100 @@ def recorded_mcp_reports(invocation, root, read_env, modern, cancelled_worker=No
         return results, elapsed
 
 
+def compare_recorded_mcp(stock, native, stock_times, native_times, modern):
+    safe_keys = {
+        "_meta", "analyzed", "binding", "budget", "budgetMs", "candidates", "code", "content",
+        "coverage", "details", "digest", "elapsedMs", "error", "fingerprint", "freshness",
+        "graph", "headCommit", "isError", "nextCursor", "page", "reason", "reasons", "remedy",
+        "repositoryRoot", "schemaVersion", "seal", "status", "structuredContent", "summary",
+        "text", "toolVersion", "type", "verdict",
+    }
+    missing = object()
+
+    def value_class(value):
+        if value is missing:
+            return "missing"
+        if isinstance(value, str):
+            if not value:
+                return "empty-string"
+            if "\\" in value:
+                return "string-with-backslash"
+            return "string"
+        return type(value).__name__
+
+    def first_difference(stock_value, native_value, path=(), depth=0):
+        if stock_value == native_value:
+            return None
+        if depth < 8 and isinstance(stock_value, dict) and isinstance(native_value, dict):
+            keys = sorted(stock_value.keys() | native_value.keys(), key=lambda key: (key not in safe_keys, key))
+            for key in keys:
+                if stock_value.get(key, missing) != native_value.get(key, missing):
+                    return first_difference(
+                        stock_value.get(key, missing), native_value.get(key, missing),
+                        (*path, key if key in safe_keys else "<key>"), depth + 1,
+                    )
+        if depth < 8 and isinstance(stock_value, list) and isinstance(native_value, list):
+            for expected, actual in zip(stock_value, native_value, strict=False):
+                if expected != actual:
+                    return first_difference(expected, actual, (*path, "[]"), depth + 1)
+            return {"path": path, "stock": "list", "native": "list", "class": "length"}
+        return {"path": path, "stock": value_class(stock_value), "native": value_class(native_value)}
+
+    def describe(result):
+        data = result.get("structuredContent")
+        observed = {"isError": result.get("isError") is True, "structured": isinstance(data, dict)}
+        if isinstance(data, dict):
+            for field, allowed in (
+                ("verdict", ("FRESH", "STALE", "DIRTY_KNOWN", "UNKNOWN", "NOT_INDEXED")),
+                ("status", ("healthy", "degraded", "unavailable", "timeout")),
+            ):
+                if field in data:
+                    observed[field] = data[field] if data[field] in allowed else "other"
+        if observed["isError"]:
+            content = result.get("content")
+            first = content[0] if isinstance(content, list) and content else None
+            message = first.get("text") if isinstance(first, dict) else None
+            code = None
+            if isinstance(message, str) and len(message) <= 1024:
+                try:
+                    error = json.loads(message)
+                    if isinstance(error, dict):
+                        code = error.get("code")
+                except ValueError:
+                    pass
+            observed["toolCode"] = code if code in (
+                "INTERNAL_ERROR", "INVALID_OUTPUT", "CONFIG_NOT_FOUND", "REPO_NOT_INDEXED",
+                "UNSUPPORTED", "INDEX_HEALTH_RESPONSE_TOO_LARGE", "INVALID_TASK_INPUT",
+            ) else "other"
+        return observed
+
+    return {
+        "protocol": "modern" if modern else "legacy",
+        "tools": {
+            name: {
+                "firstDifference": next(
+                    (diff for field in ("structuredContent", "content", "_meta")
+                     if (diff := first_difference(stock[name].get(field, missing),
+                                                  native[name].get(field, missing), (field,))) is not None),
+                    {"path": ("<envelope>",)},
+                ),
+                "stock": describe(stock[name]),
+                "native": describe(native[name]),
+                "stockMs": stock_times[name],
+                "nativeMs": native_times[name],
+                "sameStructured": stock[name].get("structuredContent")
+                == native[name].get("structuredContent"),
+                "sameContent": stock[name].get("content")
+                == native[name].get("content"),
+                "sameMetadata": stock[name].get("_meta")
+                == native[name].get("_meta"),
+            }
+            for name in stock
+            if stock[name] != native[name]
+        },
+    }
+
+
 def recorded_read_result(name, invocation, root, read_env, expected_exit):
     before = physical_snapshot(root)
     result = run(invocation, root, read_env)
@@ -672,7 +766,7 @@ if recorded_read:
         actual_mcp, native_times = recorded_mcp_reports(
             alias_command(alias, ["--semctx-mcp-native-preview"]), record_root, npm_run_env, modern,
         )
-        assert actual_mcp == stock
+        assert actual_mcp == stock, compare_recorded_mcp(stock, actual_mcp, stock_times, native_times, modern)
         assert stock["semctx_control_status"]["structuredContent"]["verdict"] == "FRESH"
         health_report = stock["semctx_index_health"]["structuredContent"]
         assert health_report["status"] == "degraded" and health_report["coverage"]["status"] == "partial"
