@@ -2867,6 +2867,23 @@ jobs:
             cp /proof/x64-v8/receipt.json /proof/summary/v8-prebuild.json
           fi
           PRODUCT_REPLAY
+          if [[ "$PRODUCT_V8_X64_TEST" = 1 ]]; then
+            docker run "${common[@]}" -v "$node_root:/opt/node:ro" "$debian" bash -se <<'PRODUCT_SELECTOR'
+          set -euo pipefail
+          test "$(ls /sys/class/net)" = lo
+          test "$(uname -m):$(getconf GNU_LIBC_VERSION)" = 'x86_64:glibc 2.36'
+          export PATH="/opt/node/bin:$PATH" BUN_RUNTIME_TRANSPILER_CACHE_PATH=0
+          python=$(command -v python3)
+          "$python" -I -c 'import sqlite3; assert sqlite3.connect(":memory:").execute("select 1").fetchone() == (1,)'
+          (cd /proof/consumer && sha256sum --check /proof/summary/npm.sha256)
+          producer=/proof/handoff/producer.json
+          producer_sha=$(sha256sum "$producer" | cut -d ' ' -f1)
+          cd /checkout
+          /run/bun scripts/check-installed-gnu-x64-v8-product-selector.ts /proof/consumer /checkout \
+            "$EXPECTED_HEAD" "$producer" "$producer_sha" "$V8_FIXTURE_PARENT/ts-extras" \
+            /proof/x64-v8/reference/ts-extras "$python" > /proof/summary/v8-selector.json
+          PRODUCT_SELECTOR
+          fi
           cp "$proof/handoff/producer.json" "$proof/summary/"
           mv "$proof/summary" "$RUNNER_TEMP/semctx-gnu217-product-summary"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

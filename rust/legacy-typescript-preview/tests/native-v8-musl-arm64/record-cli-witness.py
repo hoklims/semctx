@@ -81,11 +81,18 @@ if args.embedded_node:
     assert bundle == outer / "dist/native/darwin-arm64"
     assert cli.is_absolute() and cli.is_symlink() and cli.resolve(strict=True) == outer / "dist/index.js"
 elif args.selector_node:
-    assert args.darwin_suspended and closed_auto == "claimless" and not args.quickjs_precedence
+    darwin_selector = args.darwin_suspended and closed_auto == "claimless" and not args.quickjs_precedence
+    linux_selector = linux_flat and args.flat_test_coverage and args.flat_test_ts_extras
+    assert darwin_selector or linux_selector
     assert args.selector_node.is_absolute() and args.selector_node.is_file() and args.installed_cli_alias
     modules = bundle.parent
-    assert modules.name == "node_modules" and bundle.name == "semctx-native-preview-darwin-arm64"
-    launcher = modules / "semctx/dist/index.js"
+    if darwin_selector:
+        platform_package, selector_entry = "semctx-native-preview-darwin-arm64", "semctx/dist/index.js"
+    else:
+        platform_package = "semctx-native-preview-linux-x64"
+        selector_entry = "semctx-native-selector-preview/cli.mjs"
+    assert modules.name == "node_modules" and bundle.name == platform_package
+    launcher = modules / selector_entry
     assert launcher.is_file() and launcher.resolve(strict=True) == launcher
     assert cli == modules / ".bin/semctx" and cli.is_symlink() and cli.resolve(strict=True) == launcher
 elif args.installed_cli_alias:

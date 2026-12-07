@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { z } from "../packages/core/node_modules/zod";
 import { hybridFiles } from "./hybrid-product-archive";
+import { projectV8SelectorLeaf } from "./project-v8-selector-leaf";
 import { verifyDarwinV8ProductAssets } from "./native-darwin-v8-product";
 import { darwinV8ProductReceiptSchema, productSource } from "./native-product-preview";
 
@@ -68,36 +69,6 @@ const leafManifest = z.object({
 assert.deepEqual(leafManifest.semctxDarwinV8ProductPreview, build);
 assert.deepEqual([...leafManifest.files].sort(), [...members].sort());
 
-const projectLeafWithoutAliases = String.raw`
-import gzip
-import io
-import json
-import sys
-import tarfile
-
-output = sys.argv[1]
-executable_modes = json.loads(sys.argv[2])
-modes = {}
-with tarfile.open(fileobj=sys.stdin.buffer, mode="r|gz") as source, open(output, "xb") as packed:
-    with gzip.GzipFile(fileobj=packed, filename="", mode="wb", mtime=0) as compressed:
-        with tarfile.open(fileobj=compressed, mode="w|", format=tarfile.USTAR_FORMAT) as destination:
-            for member in source:
-                assert member.isfile() and member.name not in modes
-                if member.name in executable_modes:
-                    member.mode = executable_modes[member.name]
-                modes[member.name] = member.mode
-                with source.extractfile(member) as content:
-                    if member.name == "package/package.json":
-                        manifest = json.load(content)
-                        del manifest["bin"]
-                        data = (json.dumps(manifest, separators=(",", ":"), ensure_ascii=False) + "\n").encode()
-                        member.size = len(data)
-                        destination.addfile(member, io.BytesIO(data))
-                    else:
-                        destination.addfile(member, content)
-with tarfile.open(output, mode="r:gz") as projected:
-    assert {member.name: member.mode for member in projected} == modes
-`;
 
 const scratch = mkdtempSync(join(realpathSync(tmpdir()), "semctx-darwin-v8-selector-"));
 try {
@@ -146,21 +117,9 @@ try {
     return ["package/" + file, mode];
   }));
   const projectedPath = join(consumer, leafName);
-  const projection = Bun.spawnSync([python, "-I", "-B", "-c", projectLeafWithoutAliases, projectedPath, JSON.stringify(executableModes)],
-    {cwd: scratch, env: runtimeEnv, stdin: leaf, stdout: "pipe", stderr: "pipe", timeout: 120_000});
-  assert.equal(projection.exitCode, 0, projection.stderr.toString());
-  const projected = bounded(projectedPath, 64 * 1024 * 1024);
-  const projectedSha256 = digest(projected);
-  const projectedIntegrity = "sha512-" + digest(projected, "sha512", "base64");
-  const projectedFiles = await hybridFiles(projected);
-  assert.deepEqual([...projectedFiles.keys()].sort(), [...files.keys()].sort());
-  const projectedManifest: unknown = JSON.parse(await projectedFiles.get("package/package.json")!.text());
-  const expectedManifest = Object.fromEntries(Object.entries(leafManifest).filter(([key]) => key !== "bin"));
-  assert.deepEqual(projectedManifest, expectedManifest, "Darwin selector leaf must differ only in alias ownership");
-  for (const [member, sourceFile] of files) {
-    if (member === "package/package.json") continue;
-    assert.deepEqual(new Uint8Array(await projectedFiles.get(member)!.arrayBuffer()), new Uint8Array(await sourceFile.arrayBuffer()), member);
-  }
+  const { projected, projectedFiles, projectedSha256, projectedIntegrity } = await projectV8SelectorLeaf({
+    leaf, files, leafManifest, executableModes, projectedPath, python, scratch, runtimeEnv,
+  });
   const selectorManifest = Buffer.from(JSON.stringify({...stable, gitHead: head, private: true, type: "module",
     bin: {semctx: stable.bin.semctx, "semctx-mcp": "./dist/mcp.js"}, files: ["dist", "launch.mjs"], optionalDependencies,
     semctxShadowLeaf: {name, leafSha256, projectedSha256, projectedIntegrity, receiptSha, sourceTree: build.v8.sourceTree},
