@@ -12,7 +12,7 @@ const [builtPath, consumerPath, checkoutPath, featureOffPath, ...extra] = proces
 const platform = productPreviewPlatform();
 const windows = platform === "win32-x64";
 assert(builtPath && consumerPath && checkoutPath && extra.length === 0 && (windows ? featureOffPath : !featureOffPath),
-  "expected <built native product preview directory> <offline npm consumer> <pinned TypeScript checkout> [Windows TypeScript feature-off binary]");
+  "expected <built native product preview directory> <offline npm consumer> <pinned TypeScript checkout> [Windows feature-off binary]");
 const root = resolve(import.meta.dir, "..");
 const built = realpathSync(builtPath);
 const consumer = realpathSync(consumerPath);
@@ -187,6 +187,7 @@ function compareWindowsAliases(): void {
 const app = "rust/app/tests/";
 if (windows) {
   assert(featureOffPath);
+  const featureOff = realpathSync.native(featureOffPath);
   compareWindowsAliases();
   witness(app + "sql-v2-first-record-witness.ts", [semctx, "--windows-ordinary-first-proof"]);
   witness(app + "index-record-witness.ts", [semctx, "--windows-verify-output"]);
@@ -196,8 +197,9 @@ if (windows) {
     SEMCTX_WITNESS_PYTHON_UNFLAGGED_READERS: "0",
     SEMCTX_WITNESS_PYTHON_UNFLAGGED_VERIFY_RECORD: "0",
   });
+  witness(app + "windows-python-markdown-index-read-witness.ts", [semctx, featureOff]);
   witness("rust/legacy-typescript-preview/tests/windows-pinned-first-record-witness.mjs",
-    [semctx, checkout, "--ordinary-product", realpathSync.native(featureOffPath),
+    [semctx, checkout, "--ordinary-product", featureOff,
       new Bun.CryptoHasher("sha256").update(builtManifest).digest("hex")]);
   const rust = "rust/rust-extract/sealed-reader/tests/windows-private-reader-witness.ts";
   witness(rust, [semctx, "--ordinary-record-app", "--rust-only"]);

@@ -59,6 +59,7 @@ const windowsProductFeatures = [
   "sql-v2-windows-ordinary-first-record-preview",
   "windows-sql-verify-output-preview",
   "windows-python-workspace-unflagged-preview",
+  "windows-python-markdown-read-proof",
   "legacy-typescript-windows-ordinary-first-record-preview",
   "windows-rust-ordinary-status-preview",
   "windows-handoff-explain-preview",
