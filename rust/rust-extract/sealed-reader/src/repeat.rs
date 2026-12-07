@@ -13,7 +13,9 @@ use semctx_index_write::capture_index_generation;
 #[cfg(unix)]
 use semctx_index_write::read_checkpointed_generation_for_replace;
 use semctx_index_write::{FirstIndexWorkspace, IndexGeneration, IndexSnapshot};
-use semctx_verification_state_native::{capture_baseline, replace_baseline_if};
+#[cfg(unix)]
+use semctx_verification_state_native::capture_baseline;
+use semctx_verification_state_native::replace_baseline_if;
 use serde_json::{Value, json};
 use std::fs::symlink_metadata;
 #[cfg(unix)]
@@ -133,7 +135,10 @@ fn repeat<S: Eq>(
             prepare_configured_generation(root, time, version, baseline, config.clone(), layout)
         }
     };
-    let baseline = capture_baseline(root)?;
+    #[cfg(unix)]
+    let baseline = Baseline::Recorded(capture_baseline(root)?);
+    #[cfg(windows)]
+    let baseline = Baseline::capture(root)?;
     let previous = read_checkpoint(root, &index_path, &stamp)?;
     let indexed_at = previous
         .metadata()
@@ -142,7 +147,7 @@ fn repeat<S: Eq>(
     if !validate_time(indexed_at) {
         return Err("unsupported prior Rust index timestamp".into());
     }
-    let prior = prepare(indexed_at, Baseline::Recorded(baseline))?;
+    let prior = prepare(indexed_at, baseline)?;
     let require_current = |generation: &PreparedGeneration| -> Result<_, Failure> {
         let git = generation.revalidate_git(root)?;
         check_local(generation)?;
@@ -156,11 +161,13 @@ fn repeat<S: Eq>(
     };
     let rows = check_generation(&previous, &prior)?;
     let git = require_current(&prior)?;
-    let report = prior
-        .verify_baseline(&rows, &git, indexed_at)?
-        .ok_or("missing verified prior Rust report")?;
-    if report["verdict"] != "PASS" || report["changedFiles"] != json!([]) {
-        return Err("unsupported prior Rust verification verdict".into());
+    match prior.verify_baseline(&rows, &git, indexed_at)? {
+        Some(report) if report["verdict"] == "PASS" && report["changedFiles"] == json!([]) => {}
+        Some(_) => return Err("unsupported prior Rust verification verdict".into()),
+        #[cfg(unix)]
+        None => return Err("missing verified prior Rust report".into()),
+        #[cfg(windows)]
+        None => {}
     }
     let captured_at = OffsetDateTime::now_utc().format(time::macros::format_description!(
         "[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond digits:3]Z"
@@ -177,6 +184,7 @@ fn repeat<S: Eq>(
         .ok_or("missing Rust replacement metadata")?
         .remove("schema_version");
     let replacement: IndexSnapshot = serde_json::from_value(data)?;
+    #[cfg(unix)]
     let Baseline::Recorded(baseline) = &next.baseline else {
         return Err("missing Rust replacement baseline".into());
     };
@@ -189,6 +197,10 @@ fn repeat<S: Eq>(
         require_no_wal(root)?;
         if stamp(&journal)? != journal_before {
             return Err("Rust replacement rollback journal changed".into());
+        }
+        #[cfg(windows)]
+        if matches!(&next.baseline, Baseline::Absent) {
+            next.baseline.revalidate(root)?;
         }
         Ok(())
     })?;
@@ -210,32 +222,52 @@ fn repeat<S: Eq>(
             "analyzedSourceHash": git.state()["analyzedSourceHash"],
             "recordedAt": captured_at, "verdict": report["verdict"],
         });
-        replace_baseline_if(root, baseline, &state.to_string(), || {
-            let fence = || -> Result<(), Failure> {
-                require_current(&next)?;
-                if stamp(&index_path)? != published_stamp {
-                    return Err("published Rust index changed before evidence replacement".into());
-                }
-                check_generation(&read_checkpoint(root, &index_path, &stamp)?, &next)?;
-                check_local(&next)?;
-                #[cfg(unix)]
-                if !semantic.still_matches_at(anchor.current_workspace()?)
-                    || stamp(&index_path)? != published_stamp
-                {
-                    return Err("Rust inputs or index changed before evidence replacement".into());
-                }
-                check_config()?;
-                #[cfg(unix)]
-                {
-                    require_no_wal(root)?;
-                    require_absent(&journal)?;
-                }
-                #[cfg(windows)]
-                require_windows_postimage(root, &index_path, &journal, &published_stamp, &stamp)?;
-                Ok(())
-            };
-            fence().map_err(|error| io::Error::other(error.to_string()))
-        })?;
+        let fence = || -> Result<(), Failure> {
+            require_current(&next)?;
+            if stamp(&index_path)? != published_stamp {
+                return Err("published Rust index changed before evidence replacement".into());
+            }
+            check_generation(&read_checkpoint(root, &index_path, &stamp)?, &next)?;
+            check_local(&next)?;
+            #[cfg(unix)]
+            if !semantic.still_matches_at(anchor.current_workspace()?)
+                || stamp(&index_path)? != published_stamp
+            {
+                return Err("Rust inputs or index changed before evidence replacement".into());
+            }
+            check_config()?;
+            #[cfg(unix)]
+            {
+                require_no_wal(root)?;
+                require_absent(&journal)?;
+            }
+            #[cfg(windows)]
+            require_windows_postimage(root, &index_path, &journal, &published_stamp, &stamp)?;
+            Ok(())
+        };
+        let validate = || fence().map_err(|error| io::Error::other(error.to_string()));
+        let serialized = state.to_string();
+        #[cfg(unix)]
+        replace_baseline_if(root, baseline, &serialized, validate)?;
+        #[cfg(windows)]
+        match &next.baseline {
+            Baseline::Recorded(baseline) => {
+                replace_baseline_if(root, baseline, &serialized, validate)?
+            }
+            Baseline::Absent => {
+                let anchor_root = anchor.root_path();
+                let anchor_db = anchor_root.join(".semctx").join("semctx.db");
+                semctx_verification_state_native::publish_first_if(
+                    anchor_root,
+                    &serialized,
+                    |stage| {
+                        first::layout(anchor_root, &[&anchor_db, stage])
+                            .map_err(|error| io::Error::other(error.to_string()))?;
+                        validate()
+                    },
+                )?;
+            }
+        }
         Ok(report)
     };
     Ok(match verification() {

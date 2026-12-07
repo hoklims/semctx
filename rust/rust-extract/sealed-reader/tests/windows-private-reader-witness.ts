@@ -165,13 +165,14 @@ try {
     assert.deepEqual(readFileSync(state), nativeState);
     assert.deepEqual(run(process.execPath, [cli, "status", "--json"], 0), nativeStatus);
     if (repeatRecord) {
-      {
+      const seedUserRows = () => {
         using database = new Database(db);
         database.run("INSERT INTO task_frames VALUES (?1, ?2, ?3, ?4)",
           ["frame", "prior task", "{}", "2026-01-01T00:00:00.000Z"]);
         database.run("INSERT INTO context_packs VALUES (?1, ?2, ?3, ?4)",
           ["pack", "frame", "{}", "2026-01-01T00:00:00.000Z"]);
-      }
+      };
+      seedUserRows();
       const userRows = () => {
         using database = new Database(db, { readonly: true });
         return [database.query("SELECT * FROM task_frames ORDER BY id").all(),
@@ -212,6 +213,50 @@ try {
       assert.deepEqual(rows(), repeatedRows);
       assert.deepEqual(userRows(), priorUserRows);
       assert.deepEqual(readFileSync(join(root, ".git", "index")), originalIndex);
+      const plainCheckpoint = () => {
+        rmSync(db);
+        rmSync(state, { force: true });
+        run(process.execPath, ["--preload", clock, cli, "index", "--json"], 0,
+          { ...env, SEMCTX_FIXTURE_CAPTURED_AT: at });
+        assert(!existsSync(state));
+        assert.deepEqual(rows(), nativeRows);
+        seedUserRows();
+      };
+      plainCheckpoint();
+      {
+        using database = new Database(db);
+        database.run("UPDATE meta SET value = 'altered' WHERE key = 'indexed_repository_graph_hash'");
+        assert.deepEqual(database.query("SELECT changes() AS count").get(), { count: 1 });
+      }
+      const alteredBytes = readFileSync(db);
+      const alteredRows = rows();
+      const alteredUserRows = userRows();
+      const alteredIdentity = lstatSync(db, { bigint: true }).ino;
+      refuse(index, 1, /Rust index preview/u);
+      assert(!existsSync(state));
+      assert.deepEqual(readFileSync(db), alteredBytes);
+      assert.deepEqual(rows(), alteredRows);
+      assert.deepEqual(userRows(), alteredUserRows);
+      assert.equal(lstatSync(db, { bigint: true }).ino, alteredIdentity);
+      plainCheckpoint();
+      const plainIdentity = lstatSync(db, { bigint: true }).ino;
+      const plainIndex = readFileSync(join(root, ".git", "index"));
+      const recovered = run(binary, index, 0);
+      assert.equal(lstatSync(db, { bigint: true }).ino, plainIdentity);
+      assert.deepEqual(readFileSync(join(root, ".git", "index")), plainIndex);
+      assert.deepEqual(userRows(), priorUserRows);
+      const recoveredState = readFileSync(state);
+      const recoveredRows = rows();
+      const recoveryTime = z.object({ recordedAt: z.string() }).parse(JSON.parse(recoveredState.toString())).recordedAt;
+      plainCheckpoint();
+      const referenceRecovery = run(process.execPath, ["--preload", clock, cli, "index", "--record", "--json"], 0,
+        { ...env, SEMCTX_FIXTURE_CAPTURED_AT: recoveryTime });
+      assert.deepEqual(JSON.parse(referenceRecovery.stdout), JSON.parse(recovered.stdout));
+      assert.equal(recovered.stderr, referenceRecovery.stderr);
+      assert.deepEqual(readFileSync(state), recoveredState);
+      assert.deepEqual(rows(), recoveredRows);
+      assert.deepEqual(userRows(), priorUserRows);
+      assert.deepEqual(readFileSync(join(root, ".git", "index")), plainIndex);
       rmSync(db);
       rmSync(state);
       run(process.execPath, ["--preload", clock, cli, "index", "--record", "--json"], 0,

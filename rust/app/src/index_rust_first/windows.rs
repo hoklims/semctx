@@ -596,6 +596,64 @@ mod tests {
         }
         assert!(sqlite_stage.get() && state_stage.get());
         assert_eq!(fs::read(config_path)?, inputs.config_bytes);
+
+        #[cfg(feature = "windows-rust-ordinary-repeat-record-preview")]
+        {
+            let database = workspace.join("semctx.db");
+            let state = workspace.join("verification-state.json");
+            let incumbent = fs::read(&state)?;
+            fs::remove_file(&state)?;
+            let previous_database = fs::read(&database)?;
+            let previous_identity = repeat_file_stamp(&File::open(&database)?)?.identity;
+            let journal_observations = Cell::new(0);
+            let anchor = FirstIndexWorkspace::from_root(&root)?;
+            let result = semctx_rust_markdown_observe::try_windows_repeat_same_head(
+                &anchor,
+                &inputs.config_bytes,
+                || inputs.check_config(&anchor),
+                |path| inputs.read_source(path),
+                |path| {
+                    let file = OpenOptions::new()
+                        .read(true)
+                        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+                        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+                        .open(path)?;
+                    let stamp = repeat_file_stamp(&file)?;
+                    if path.file_name().and_then(|name| name.to_str()) == Some("semctx.db-journal")
+                    {
+                        journal_observations.set(journal_observations.get() + 1);
+                        if journal_observations.get() == 2 {
+                            let mut baseline = OpenOptions::new()
+                                .write(true)
+                                .create_new(true)
+                                .open(&state)?;
+                            std::io::Write::write_all(&mut baseline, &incumbent)?;
+                        }
+                    }
+                    Ok(stamp)
+                },
+                "semctx-test",
+                crate::index_read::canonical_recorded_time,
+            )
+            .ok_or("did not select Windows missing-v3 repeat fixture")?;
+            let Err(error) = result else {
+                panic!("late verification state did not abort SQLite replacement");
+            };
+            assert_eq!(journal_observations.get(), 2);
+            assert!(
+                error
+                    .to_string()
+                    .contains("unsupported verification baseline scope"),
+                "{error}"
+            );
+            assert_eq!(fs::read(&state)?, incumbent);
+            assert_eq!(fs::read(&database)?, previous_database);
+            assert_eq!(
+                repeat_file_stamp(&File::open(&database)?)?.identity,
+                previous_identity
+            );
+            assert!(!workspace.join("semctx.db-journal").exists());
+        }
         Ok(())
     }
 }
