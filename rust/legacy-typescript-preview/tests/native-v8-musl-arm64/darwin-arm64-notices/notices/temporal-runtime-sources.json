@@ -1,0 +1,633 @@
+{
+  "buildOnlyDirectBoundaries": [
+    "//third_party/rust/autocfg/v1:buildrs_support",
+    "//third_party/rust/diplomat/v0_16:lib",
+    "//third_party/rust/displaydoc/v0_2:lib",
+    "//third_party/rust/serde_derive/v1:lib",
+    "//third_party/rust/yoke_derive/v0_8:lib",
+    "//third_party/rust/zerofrom_derive/v0_1:lib",
+    "//third_party/rust/zerovec_derive/v0_11:lib"
+  ],
+  "entryGnTarget": "//third_party/rust/temporal_capi/v0_2:lib",
+  "entryPredicate": "v8_enable_temporal_support",
+  "packages": [
+    {
+      "declaredLicense": "Apache-2.0",
+      "gnSha256": "e25ea2bcbcb0068f48bc3e7f98b140c7e970e9319703cf2ccea80c73b3d7f326",
+      "gnTarget": "//third_party/rust/calendrical_calculations/v0_2:lib",
+      "notices": [
+        {
+          "archiveMember": "calendrical_calculations-0.2.4/LICENSE",
+          "bytes": 11351,
+          "origin": "cached-registry-source",
+          "sha256": "192ea857d1bff2b87c174de36cbae5c173234726c6b8eceab9790a535d7dbc95",
+          "text": "temporal-192ea857d1bff2b87c174de36cbae5c173234726c6b8eceab9790a535d7dbc95.txt"
+        }
+      ],
+      "package": "calendrical_calculations",
+      "registryArchiveSha256": "5abbd6eeda6885048d357edc66748eea6e0268e3dd11f326fff5bd248d779c26",
+      "registryArchiveUrl": "https://static.crates.io/crates/calendrical_calculations/calendrical_calculations-0.2.4.crate",
+      "sourceRepository": "https://github.com/unicode-org/icu4x",
+      "version": "0.2.4"
+    },
+    {
+      "declaredLicense": "MIT",
+      "gnSha256": "feb5fe2b69414aa6d3d8a903c64a9a131019bd36570d565046f9915e4c73221f",
+      "gnTarget": "//third_party/rust/core_maths/v0_1:lib",
+      "notices": [
+        {
+          "archiveMember": "core_maths-0.1.1/LICENSE",
+          "bytes": 1070,
+          "origin": "cached-registry-source",
+          "sha256": "9ebf8c4cc0b735ca13a766451f7b8097db3185975ceb2ba94b5abf439156a91f",
+          "text": "temporal-9ebf8c4cc0b735ca13a766451f7b8097db3185975ceb2ba94b5abf439156a91f.txt"
+        }
+      ],
+      "package": "core_maths",
+      "registryArchiveSha256": "77745e017f5edba1a9c1d854f6f3a52dac8a12dd5af5d2f54aecf61e43d80d30",
+      "registryArchiveUrl": "https://static.crates.io/crates/core_maths/core_maths-0.1.1.crate",
+      "sourceRepository": "https://github.com/robertbastian/core_maths",
+      "version": "0.1.1"
+    },
+    {
+      "declaredLicense": "MIT OR Apache-2.0",
+      "gnSha256": "6ca775af255a36bc125299c3648d7ce39e0956c8121b9fc44fef9f730a729b05",
+      "gnTarget": "//third_party/rust/diplomat_runtime/v0_16:lib",
+      "notices": [
+        {
+          "archiveMember": "diplomat-runtime-0.16.1/LICENSE-APACHE",
+          "bytes": 10843,
+          "origin": "registry-archive-member",
+          "sha256": "639c20c7f14fb122750d5ad1a6cfb116d9bf8d103e709ee40949e5a12a731666",
+          "text": "diplomat-runtime-LICENSE-APACHE"
+        },
+        {
+          "archiveMember": "diplomat-runtime-0.16.1/LICENSE-MIT",
+          "bytes": 1080,
+          "origin": "registry-archive-member",
+          "sha256": "3337fe6e4a3830ad87c23cb9d6d750f9a1e5c45efc08de9c76c1a207fc6966c4",
+          "text": "diplomat-runtime-LICENSE-MIT"
+        }
+      ],
+      "package": "diplomat-runtime",
+      "registryArchiveSha256": "d9d981121ba76150987fda68185b37853c0b928a55dfdc28897348cd068440be",
+      "registryArchiveUrl": "https://static.crates.io/crates/diplomat-runtime/diplomat-runtime-0.16.1.crate",
+      "sourceRepository": "https://github.com/rust-diplomat/diplomat",
+      "version": "0.16.1"
+    },
+    {
+      "declaredLicense": "MIT OR Apache-2.0",
+      "gnSha256": "9bb5d32f618d5c3f32911f541acba53473cb82fda728339718456fbd08fad2cc",
+      "gnTarget": "//third_party/rust/either/v1:lib",
+      "notices": [
+        {
+          "archiveMember": "either-1.18.0/LICENSE-APACHE",
+          "bytes": 10847,
+          "origin": "registry-archive-member",
+          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+          "text": "num-traits-LICENSE-APACHE"
+        },
+        {
+          "archiveMember": "either-1.18.0/LICENSE-MIT",
+          "bytes": 1043,
+          "origin": "registry-archive-member",
+          "sha256": "7576269ea71f767b99297934c0b2367532690f8c4badc695edf8e04ab6a1e545",
+          "text": "temporal-7576269ea71f767b99297934c0b2367532690f8c4badc695edf8e04ab6a1e545.txt"
+        }
+      ],
+      "package": "either",
+      "registryArchiveSha256": "252afb9ae5eaa683babdc6a068b3f5726eb19e05070c731f9b2a23a7c3e8ed34",
+      "registryArchiveUrl": "https://static.crates.io/crates/either/either-1.18.0.crate",
+      "sourceRepository": "https://github.com/rayon-rs/either",
+      "version": "1.18.0"
+    },
+    {
+      "declaredLicense": "Unicode-3.0",
+      "gnSha256": "f9fb39116b1573b161fe6193af1321d5a59937955fa3f8ec21715f5227bb4c54",
+      "gnTarget": "//third_party/rust/icu_calendar/v2:lib",
+      "notices": [
+        {
+          "archiveMember": "icu_calendar-2.4.0/LICENSE",
+          "bytes": 2195,
+          "origin": "cached-registry-source",
+          "sha256": "f367c1b8e1aa262435251e442901da4607b4650e0e63a026f5044473ecfb90f2",
+          "text": "temporal-f367c1b8e1aa262435251e442901da4607b4650e0e63a026f5044473ecfb90f2.txt"
+        }
+      ],
+      "package": "icu_calendar",
+      "registryArchiveSha256": "a68ffb801cc7acb8dcae62da7c692c47934698d2dd4f479ddee1eb442763dea1",
+      "registryArchiveUrl": "https://static.crates.io/crates/icu_calendar/icu_calendar-2.4.0.crate",
+      "sourceRepository": "https://github.com/unicode-org/icu4x",
+      "version": "2.4.0"
+    },
+    {
+      "declaredLicense": "Unicode-3.0",
+      "gnSha256": "18d885746efe5aaa4797cb11e814b787c475be4484e33459ace7311b3d00708b",
+      "gnTarget": "//third_party/rust/icu_calendar_data/v2:lib",
+      "notices": [
+        {
+          "archiveMember": "icu_calendar_data-2.4.0/LICENSE",
+          "bytes": 2195,
+          "origin": "cached-registry-source",
+          "sha256": "f367c1b8e1aa262435251e442901da4607b4650e0e63a026f5044473ecfb90f2",
+          "text": "temporal-f367c1b8e1aa262435251e442901da4607b4650e0e63a026f5044473ecfb90f2.txt"
+        }
+      ],
+      "package": "icu_calendar_data",
+      "registryArchiveSha256": "514da54e79efa36b5976232d5b3d1d8ee1b47b19ab658f1b1ebe39221696c2d8",
+      "registryArchiveUrl": "https://static.crates.io/crates/icu_calendar_data/icu_calendar_data-2.4.0.crate",
+      "sourceRepository": "https://github.com/unicode-org/icu4x",
+      "version": "2.4.0"
+    },
+    {
+      "declaredLicense": "Unicode-3.0",
+      "gnSha256": "2b978d8e5e7031dac2d6b6fa17e704615dcfdf5ce20c935855dd26bfcdde8adc",
+      "gnTarget": "//third_party/rust/icu_locale_core/v2:lib",
+      "notices": [
+        {
+          "archiveMember": "icu_locale_core-2.4.0/LICENSE",
+          "bytes": 2195,
+          "origin": "cached-registry-source",
+          "sha256": "f367c1b8e1aa262435251e442901da4607b4650e0e63a026f5044473ecfb90f2",
+          "text": "temporal-f367c1b8e1aa262435251e442901da4607b4650e0e63a026f5044473ecfb90f2.txt"
+        }
+      ],
+      "package": "icu_locale_core",
+      "registryArchiveSha256": "25d29b57c17c6528d0dc4c2141cfa2d08200465acb537a3909c8b9b8a4a984c0",
+      "registryArchiveUrl": "https://static.crates.io/crates/icu_locale_core/icu_locale_core-2.4.0.crate",
+      "sourceRepository": "https://github.com/unicode-org/icu4x",
+      "version": "2.4.0"
+    },
+    {
+      "declaredLicense": "Unicode-3.0",
+      "gnSha256": "cd7547009bfe424d279931d3fea7d270a469e2ee224cc67d56c7a459c3d1cd7c",
+      "gnTarget": "//third_party/rust/icu_locale_fallback/v2:lib",
+      "notices": [
+        {
+          "archiveMember": "icu_locale_fallback-2.4.0/LICENSE",
+          "bytes": 2195,
+          "origin": "cached-registry-source",
+          "sha256": "f367c1b8e1aa262435251e442901da4607b4650e0e63a026f5044473ecfb90f2",
+          "text": "temporal-f367c1b8e1aa262435251e442901da4607b4650e0e63a026f5044473ecfb90f2.txt"
+        }
+      ],
+      "package": "icu_locale_fallback",
+      "registryArchiveSha256": "406e9ae5b95d8aa37db6293405931b766a6172d1848daee22d70eb44aa78a43c",
+      "registryArchiveUrl": "https://static.crates.io/crates/icu_locale_fallback/icu_locale_fallback-2.4.0.crate",
+      "sourceRepository": "https://github.com/unicode-org/icu4x",
+      "version": "2.4.0"
+    },
+    {
+      "declaredLicense": "Unicode-3.0",
+      "gnSha256": "689f23e7b9b15ad9d284b6667e95c3ed15e31f766cbb4055d3ab64dfc407e157",
+      "gnTarget": "//third_party/rust/icu_locale_fallback_data/v2:lib",
+      "notices": [
+        {
+          "archiveMember": "icu_locale_fallback_data-2.4.0/LICENSE",
+          "bytes": 2195,
+          "origin": "cached-registry-source",
+          "sha256": "f367c1b8e1aa262435251e442901da4607b4650e0e63a026f5044473ecfb90f2",
+          "text": "temporal-f367c1b8e1aa262435251e442901da4607b4650e0e63a026f5044473ecfb90f2.txt"
+        }
+      ],
+      "package": "icu_locale_fallback_data",
+      "registryArchiveSha256": "3632ebbd0c5c3637ba1a40bdf8288f2cb9d2268e73441a69d5fc73d7cfbaa87c",
+      "registryArchiveUrl": "https://static.crates.io/crates/icu_locale_fallback_data/icu_locale_fallback_data-2.4.0.crate",
+      "sourceRepository": "https://github.com/unicode-org/icu4x",
+      "version": "2.4.0"
+    },
+    {
+      "declaredLicense": "Unicode-3.0",
+      "gnSha256": "c7589aa2efd10169b972b73adb2d42cab2a570e0fce4ead4e06b612638e35173",
+      "gnTarget": "//third_party/rust/icu_provider/v2:lib",
+      "notices": [
+        {
+          "archiveMember": "icu_provider-2.4.0/LICENSE",
+          "bytes": 2195,
+          "origin": "cached-registry-source",
+          "sha256": "f367c1b8e1aa262435251e442901da4607b4650e0e63a026f5044473ecfb90f2",
+          "text": "temporal-f367c1b8e1aa262435251e442901da4607b4650e0e63a026f5044473ecfb90f2.txt"
+        }
+      ],
+      "package": "icu_provider",
+      "registryArchiveSha256": "413099315636c588ee8f011190b329b971a09a8fae9d157e01dcae8379468514",
+      "registryArchiveUrl": "https://static.crates.io/crates/icu_provider/icu_provider-2.4.0.crate",
+      "sourceRepository": "https://github.com/unicode-org/icu4x",
+      "version": "2.4.0"
+    },
+    {
+      "declaredLicense": "Unicode-3.0",
+      "gnSha256": "dddc541d028eef5f9bab7ace56f684da2e4779021ddca516312aaf4aa5abc0ca",
+      "gnTarget": "//third_party/rust/ixdtf/v0_6:lib",
+      "notices": [
+        {
+          "archiveMember": "ixdtf-0.6.7/LICENSE",
+          "bytes": 2195,
+          "origin": "cached-registry-source",
+          "sha256": "f367c1b8e1aa262435251e442901da4607b4650e0e63a026f5044473ecfb90f2",
+          "text": "temporal-f367c1b8e1aa262435251e442901da4607b4650e0e63a026f5044473ecfb90f2.txt"
+        }
+      ],
+      "package": "ixdtf",
+      "registryArchiveSha256": "4754a1731458af0443709c9667302793d3f63cc90ec4ba4c8259f2b9515478e5",
+      "registryArchiveUrl": "https://static.crates.io/crates/ixdtf/ixdtf-0.6.7.crate",
+      "sourceRepository": "https://github.com/unicode-org/icu4x",
+      "version": "0.6.7"
+    },
+    {
+      "declaredLicense": "MIT",
+      "gnSha256": "aeea782fa2334bac2200c5423029e58f9ae68f1643a6082f74da60f572f3f8dc",
+      "gnTarget": "//third_party/rust/libm/v0_2:lib",
+      "notices": [
+        {
+          "archiveMember": "libm-0.2.16/LICENSE.txt",
+          "bytes": 14088,
+          "origin": "cached-registry-source",
+          "sha256": "3823dda7cf046602f4b4e77ec8e227863dc4736037cc85bb33d9f19febe16bb7",
+          "text": "temporal-3823dda7cf046602f4b4e77ec8e227863dc4736037cc85bb33d9f19febe16bb7.txt"
+        }
+      ],
+      "package": "libm",
+      "registryArchiveSha256": "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981",
+      "registryArchiveUrl": "https://static.crates.io/crates/libm/libm-0.2.16.crate",
+      "sourceRepository": "https://github.com/rust-lang/compiler-builtins",
+      "version": "0.2.16"
+    },
+    {
+      "declaredLicense": "Unicode-3.0",
+      "gnSha256": "567f1f039dd16459b6cd222fa5e332a09507ecccd4e9484056f893abcee08b68",
+      "gnTarget": "//third_party/rust/litemap/v0_8:lib",
+      "notices": [
+        {
+          "archiveMember": "litemap-0.8.3/LICENSE",
+          "bytes": 2195,
+          "origin": "cached-registry-source",
+          "sha256": "f367c1b8e1aa262435251e442901da4607b4650e0e63a026f5044473ecfb90f2",
+          "text": "temporal-f367c1b8e1aa262435251e442901da4607b4650e0e63a026f5044473ecfb90f2.txt"
+        }
+      ],
+      "package": "litemap",
+      "registryArchiveSha256": "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae",
+      "registryArchiveUrl": "https://static.crates.io/crates/litemap/litemap-0.8.3.crate",
+      "sourceRepository": "https://github.com/unicode-org/icu4x",
+      "version": "0.8.3"
+    },
+    {
+      "declaredLicense": "MIT OR Apache-2.0",
+      "gnSha256": "0dab8a34680767f13dd54cf855f18f61f366d852576bd7aeb7fd62358dd90bf3",
+      "gnTarget": "//third_party/rust/num_traits/v0_2:lib",
+      "notices": [
+        {
+          "archiveMember": "num-traits-0.2.19/LICENSE-APACHE",
+          "bytes": 10847,
+          "origin": "registry-archive-member",
+          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+          "text": "num-traits-LICENSE-APACHE"
+        },
+        {
+          "archiveMember": "num-traits-0.2.19/LICENSE-MIT",
+          "bytes": 1071,
+          "origin": "registry-archive-member",
+          "sha256": "6485b8ed310d3f0340bf1ad1f47645069ce4069dcc6bb46c7d5c6faf41de1fdb",
+          "text": "num-traits-LICENSE-MIT"
+        }
+      ],
+      "package": "num-traits",
+      "registryArchiveSha256": "071dfc062690e90b734c0b2273ce72ad0ffa95f0c74596bc250dcfd960262841",
+      "registryArchiveUrl": "https://static.crates.io/crates/num-traits/num-traits-0.2.19.crate",
+      "sourceRepository": "https://github.com/rust-num/num-traits",
+      "version": "0.2.19"
+    },
+    {
+      "declaredLicense": "Unicode-3.0",
+      "gnSha256": "096d2bb8228fe170fde958ef59ee0db3e2e7faa1aaa4b9bf64131116c4c49eec",
+      "gnTarget": "//third_party/rust/potential_utf/v0_1:lib",
+      "notices": [
+        {
+          "archiveMember": "potential_utf-0.1.6/LICENSE",
+          "bytes": 2195,
+          "origin": "cached-registry-source",
+          "sha256": "f367c1b8e1aa262435251e442901da4607b4650e0e63a026f5044473ecfb90f2",
+          "text": "temporal-f367c1b8e1aa262435251e442901da4607b4650e0e63a026f5044473ecfb90f2.txt"
+        }
+      ],
+      "package": "potential_utf",
+      "registryArchiveSha256": "d83eb9bc6d8e5cf568e7a1101d60ee05e81ed50ea106026f3d18deeb046d7661",
+      "registryArchiveUrl": "https://static.crates.io/crates/potential_utf/potential_utf-0.1.6.crate",
+      "sourceRepository": "https://github.com/unicode-org/icu4x",
+      "version": "0.1.6"
+    },
+    {
+      "declaredLicense": "Unicode-3.0",
+      "gnSha256": "041786806511302b3e619b64c6a3612442157557a222d4cadc38e1858ceabdd4",
+      "gnTarget": "//third_party/rust/resb/v0_1:lib",
+      "notices": [
+        {
+          "archiveMember": "resb-0.1.2/LICENSE",
+          "bytes": 2195,
+          "origin": "cached-registry-source",
+          "sha256": "f367c1b8e1aa262435251e442901da4607b4650e0e63a026f5044473ecfb90f2",
+          "text": "temporal-f367c1b8e1aa262435251e442901da4607b4650e0e63a026f5044473ecfb90f2.txt"
+        }
+      ],
+      "package": "resb",
+      "registryArchiveSha256": "22d392791f3c6802a1905a509e9d1a6039cbbcb5e9e00e5a6d3661f7c874f390",
+      "registryArchiveUrl": "https://static.crates.io/crates/resb/resb-0.1.2.crate",
+      "sourceRepository": "https://github.com/unicode-org/icu4x",
+      "version": "0.1.2"
+    },
+    {
+      "declaredLicense": "MIT OR Apache-2.0",
+      "gnSha256": "2ab9bdc976b4b26a285462846bfd047037fe89ef4be519ce343dfe57186eb0b8",
+      "gnTarget": "//third_party/rust/serde/v1:lib",
+      "notices": [
+        {
+          "archiveMember": "serde-1.0.229/LICENSE-APACHE",
+          "bytes": 9723,
+          "origin": "cached-registry-source",
+          "sha256": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a",
+          "text": "temporal-62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a.txt"
+        },
+        {
+          "archiveMember": "serde-1.0.229/LICENSE-MIT",
+          "bytes": 1023,
+          "origin": "cached-registry-source",
+          "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3",
+          "text": "temporal-23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3.txt"
+        }
+      ],
+      "package": "serde",
+      "registryArchiveSha256": "4148590afebada386688f18773da617792bf2ef03ffc1e4cbd2b1d45b023e0ba",
+      "registryArchiveUrl": "https://static.crates.io/crates/serde/serde-1.0.229.crate",
+      "sourceRepository": "https://github.com/serde-rs/serde",
+      "version": "1.0.229"
+    },
+    {
+      "declaredLicense": "MIT OR Apache-2.0",
+      "gnSha256": "132bdf871494a41231173f20e582b35e5533e2a0f70c7e06c1c0e18bda2cd5b3",
+      "gnTarget": "//third_party/rust/serde_core/v1:lib",
+      "notices": [
+        {
+          "archiveMember": "serde_core-1.0.229/LICENSE-APACHE",
+          "bytes": 9723,
+          "origin": "cached-registry-source",
+          "sha256": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a",
+          "text": "temporal-62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a.txt"
+        },
+        {
+          "archiveMember": "serde_core-1.0.229/LICENSE-MIT",
+          "bytes": 1023,
+          "origin": "cached-registry-source",
+          "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3",
+          "text": "temporal-23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3.txt"
+        }
+      ],
+      "package": "serde_core",
+      "registryArchiveSha256": "67dca2c9c51e58a4791a4b1ed58308b39c64224d349a935ab5039aa360942a48",
+      "registryArchiveUrl": "https://static.crates.io/crates/serde_core/serde_core-1.0.229.crate",
+      "sourceRepository": "https://github.com/serde-rs/serde",
+      "version": "1.0.229"
+    },
+    {
+      "declaredLicense": "MIT OR Apache-2.0",
+      "gnSha256": "f2737c6d5860e0f3eee51304ec965547e87ff1e953cd3201c3be76abd8ab8c43",
+      "gnTarget": "//third_party/rust/stable_deref_trait/v1:lib",
+      "notices": [
+        {
+          "archiveMember": "stable_deref_trait-1.2.1/LICENSE-APACHE",
+          "bytes": 10847,
+          "origin": "cached-registry-source",
+          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+          "text": "num-traits-LICENSE-APACHE"
+        },
+        {
+          "archiveMember": "stable_deref_trait-1.2.1/LICENSE-MIT",
+          "bytes": 1056,
+          "origin": "cached-registry-source",
+          "sha256": "5e05b024f653a5ce199e77cbbbd42fb5553562ec714b819421ed0c3e552a75d7",
+          "text": "temporal-5e05b024f653a5ce199e77cbbbd42fb5553562ec714b819421ed0c3e552a75d7.txt"
+        }
+      ],
+      "package": "stable_deref_trait",
+      "registryArchiveSha256": "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596",
+      "registryArchiveUrl": "https://static.crates.io/crates/stable_deref_trait/stable_deref_trait-1.2.1.crate",
+      "sourceRepository": "https://github.com/storyyeller/stable_deref_trait",
+      "version": "1.2.1"
+    },
+    {
+      "declaredLicense": "MIT OR Apache-2.0",
+      "gnSha256": "a04466cc45f39ac28b2e70019d432d551ff37594037aa14942c516a37c97cb84",
+      "gnTarget": "//third_party/rust/temporal_capi/v0_2:lib",
+      "notices": [
+        {
+          "archiveMember": "temporal_capi-0.2.6/LICENSE-Apache",
+          "bytes": 11333,
+          "origin": "registry-archive-member",
+          "sha256": "4e6bdc19db64d455dbddc0ee2f53ecba556f0226d4558954b5f02673c7358e59",
+          "text": "temporal-capi-LICENSE-APACHE"
+        },
+        {
+          "archiveMember": "temporal_capi-0.2.6/LICENSE-MIT",
+          "bytes": 1060,
+          "origin": "registry-archive-member",
+          "sha256": "073d3574ac6389e263360572b331e045dda7ac5cdba239ce5bdb02f299ef47bb",
+          "text": "temporal-capi-LICENSE-MIT"
+        }
+      ],
+      "package": "temporal_capi",
+      "registryArchiveSha256": "f48eb9ca4ca22caaa48d1e7a534ad3fd598a23d1a71945e8ad5ac0be501fa5f2",
+      "registryArchiveUrl": "https://static.crates.io/crates/temporal_capi/temporal_capi-0.2.6.crate",
+      "sourceRepository": "https://github.com/boa-dev/temporal",
+      "version": "0.2.6"
+    },
+    {
+      "declaredLicense": "MIT OR Apache-2.0",
+      "gnSha256": "947a60b721d5f8c9b7c9bbd6a9bdf208c46427c2c75e1831961f49ff18b89037",
+      "gnTarget": "//third_party/rust/temporal_rs/v0_2:lib",
+      "notices": [
+        {
+          "archiveMember": "temporal_rs-0.2.6/LICENSE-Apache",
+          "bytes": 11333,
+          "origin": "registry-archive-member",
+          "sha256": "4e6bdc19db64d455dbddc0ee2f53ecba556f0226d4558954b5f02673c7358e59",
+          "text": "temporal-capi-LICENSE-APACHE"
+        },
+        {
+          "archiveMember": "temporal_rs-0.2.6/LICENSE-MIT",
+          "bytes": 1060,
+          "origin": "registry-archive-member",
+          "sha256": "073d3574ac6389e263360572b331e045dda7ac5cdba239ce5bdb02f299ef47bb",
+          "text": "temporal-capi-LICENSE-MIT"
+        }
+      ],
+      "package": "temporal_rs",
+      "registryArchiveSha256": "1a978fef907a27736827d336c0bfaab14fb8a7509dd6dc2b43c44e51d59aca5b",
+      "registryArchiveUrl": "https://static.crates.io/crates/temporal_rs/temporal_rs-0.2.6.crate",
+      "sourceRepository": "https://github.com/boa-dev/temporal",
+      "version": "0.2.6"
+    },
+    {
+      "declaredLicense": "MIT OR Apache-2.0",
+      "gnSha256": "b5f084e18cfe451b716f710e165d39a97e898d7b15e061a7128c99400133049e",
+      "gnTarget": "//third_party/rust/timezone_provider/v0_2:lib",
+      "notices": [
+        {
+          "archiveMember": "timezone_provider-0.2.6/LICENSE-Apache",
+          "bytes": 11333,
+          "origin": "cached-registry-source",
+          "sha256": "4e6bdc19db64d455dbddc0ee2f53ecba556f0226d4558954b5f02673c7358e59",
+          "text": "temporal-capi-LICENSE-APACHE"
+        },
+        {
+          "archiveMember": "timezone_provider-0.2.6/LICENSE-MIT",
+          "bytes": 1060,
+          "origin": "cached-registry-source",
+          "sha256": "073d3574ac6389e263360572b331e045dda7ac5cdba239ce5bdb02f299ef47bb",
+          "text": "temporal-capi-LICENSE-MIT"
+        }
+      ],
+      "package": "timezone_provider",
+      "registryArchiveSha256": "89ec4f4eebb4817fde02a411aedc7ac5f66c89c68c49e5d4b17a8139f077af52",
+      "registryArchiveUrl": "https://static.crates.io/crates/timezone_provider/timezone_provider-0.2.6.crate",
+      "sourceRepository": "https://github.com/boa-dev/temporal",
+      "version": "0.2.6"
+    },
+    {
+      "declaredLicense": "Unicode-3.0",
+      "gnSha256": "aff1812839924ccc0a90191a24118c9a9912589a4321d2f1bcfca6d187dc5fd9",
+      "gnTarget": "//third_party/rust/tinystr/v0_8:lib",
+      "notices": [
+        {
+          "archiveMember": "tinystr-0.8.5/LICENSE",
+          "bytes": 2195,
+          "origin": "cached-registry-source",
+          "sha256": "f367c1b8e1aa262435251e442901da4607b4650e0e63a026f5044473ecfb90f2",
+          "text": "temporal-f367c1b8e1aa262435251e442901da4607b4650e0e63a026f5044473ecfb90f2.txt"
+        }
+      ],
+      "package": "tinystr",
+      "registryArchiveSha256": "abc840c238154d58f9e86b2792261edfde565a17696e1cda1a449de27979801a",
+      "registryArchiveUrl": "https://static.crates.io/crates/tinystr/tinystr-0.8.5.crate",
+      "sourceRepository": "https://github.com/unicode-org/icu4x",
+      "version": "0.8.5"
+    },
+    {
+      "declaredLicense": "Unicode-3.0",
+      "gnSha256": "e14dc25399c61e5e4385160b07ef3928b397507386f941bdd1b44a2ada18b01e",
+      "gnTarget": "//third_party/rust/writeable/v0_6:lib",
+      "notices": [
+        {
+          "archiveMember": "writeable-0.6.4/LICENSE",
+          "bytes": 2195,
+          "origin": "cached-registry-source",
+          "sha256": "f367c1b8e1aa262435251e442901da4607b4650e0e63a026f5044473ecfb90f2",
+          "text": "temporal-f367c1b8e1aa262435251e442901da4607b4650e0e63a026f5044473ecfb90f2.txt"
+        }
+      ],
+      "package": "writeable",
+      "registryArchiveSha256": "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc",
+      "registryArchiveUrl": "https://static.crates.io/crates/writeable/writeable-0.6.4.crate",
+      "sourceRepository": "https://github.com/unicode-org/icu4x",
+      "version": "0.6.4"
+    },
+    {
+      "declaredLicense": "Unicode-3.0",
+      "gnSha256": "69c702d3be56568c6fb64b498314d20a5353025192ef3728564ccdfdd9e98c8e",
+      "gnTarget": "//third_party/rust/yoke/v0_8:lib",
+      "notices": [
+        {
+          "archiveMember": "yoke-0.8.4/LICENSE",
+          "bytes": 2195,
+          "origin": "cached-registry-source",
+          "sha256": "f367c1b8e1aa262435251e442901da4607b4650e0e63a026f5044473ecfb90f2",
+          "text": "temporal-f367c1b8e1aa262435251e442901da4607b4650e0e63a026f5044473ecfb90f2.txt"
+        }
+      ],
+      "package": "yoke",
+      "registryArchiveSha256": "417ef3fcf6c300b7dbd25c85531a746931c02ad536f3cf4786ed1e88223340b3",
+      "registryArchiveUrl": "https://static.crates.io/crates/yoke/yoke-0.8.4.crate",
+      "sourceRepository": "https://github.com/unicode-org/icu4x",
+      "version": "0.8.4"
+    },
+    {
+      "declaredLicense": "Unicode-3.0",
+      "gnSha256": "38e6e4536c9f4af3851bd15995ed1169450c028d515f2e318bf8eecfaf9c083d",
+      "gnTarget": "//third_party/rust/zerofrom/v0_1:lib",
+      "notices": [
+        {
+          "archiveMember": "zerofrom-0.1.8/LICENSE",
+          "bytes": 2195,
+          "origin": "cached-registry-source",
+          "sha256": "f367c1b8e1aa262435251e442901da4607b4650e0e63a026f5044473ecfb90f2",
+          "text": "temporal-f367c1b8e1aa262435251e442901da4607b4650e0e63a026f5044473ecfb90f2.txt"
+        }
+      ],
+      "package": "zerofrom",
+      "registryArchiveSha256": "0ec05a11813ea801ff6d75110ad09cd0824ddba17dfe17128ea0d5f68e6c5272",
+      "registryArchiveUrl": "https://static.crates.io/crates/zerofrom/zerofrom-0.1.8.crate",
+      "sourceRepository": "https://github.com/unicode-org/icu4x",
+      "version": "0.1.8"
+    },
+    {
+      "declaredLicense": "Unicode-3.0",
+      "gnSha256": "80da4e412fa8cbbf57affcd613fabb5326dedb040a4e13a4def23550a2f20576",
+      "gnTarget": "//third_party/rust/zerotrie/v0_2:lib",
+      "notices": [
+        {
+          "archiveMember": "zerotrie-0.2.5/LICENSE",
+          "bytes": 2195,
+          "origin": "cached-registry-source",
+          "sha256": "f367c1b8e1aa262435251e442901da4607b4650e0e63a026f5044473ecfb90f2",
+          "text": "temporal-f367c1b8e1aa262435251e442901da4607b4650e0e63a026f5044473ecfb90f2.txt"
+        }
+      ],
+      "package": "zerotrie",
+      "registryArchiveSha256": "4ea269c3bd32f0a32c321907a2ae912ba6f4649bb0fc764a15627e99a7095a3f",
+      "registryArchiveUrl": "https://static.crates.io/crates/zerotrie/zerotrie-0.2.5.crate",
+      "sourceRepository": "https://github.com/unicode-org/icu4x",
+      "version": "0.2.5"
+    },
+    {
+      "declaredLicense": "Unicode-3.0",
+      "gnSha256": "a26e3c985ad973b691e2820f0717a8f11e3cbd2312b299620f1ab32c7e1f305a",
+      "gnTarget": "//third_party/rust/zerovec/v0_11:lib",
+      "notices": [
+        {
+          "archiveMember": "zerovec-0.11.9/LICENSE",
+          "bytes": 2195,
+          "origin": "cached-registry-source",
+          "sha256": "f367c1b8e1aa262435251e442901da4607b4650e0e63a026f5044473ecfb90f2",
+          "text": "temporal-f367c1b8e1aa262435251e442901da4607b4650e0e63a026f5044473ecfb90f2.txt"
+        }
+      ],
+      "package": "zerovec",
+      "registryArchiveSha256": "f58a2799cfe9a1670c7ea8edbd52ef8edb93cb37a7f83bf31ba9e35d9dae6a40",
+      "registryArchiveUrl": "https://static.crates.io/crates/zerovec/zerovec-0.11.9.crate",
+      "sourceRepository": "https://github.com/unicode-org/icu4x",
+      "version": "0.11.9"
+    },
+    {
+      "declaredLicense": "Unicode-3.0",
+      "gnSha256": "aac88bbfafbef00fbcced94da369507c1846116c3dae45b19f19f8491fe679f5",
+      "gnTarget": "//third_party/rust/zoneinfo64/v0_3:lib",
+      "notices": [
+        {
+          "archiveMember": "zoneinfo64-0.3.0/LICENSE",
+          "bytes": 2195,
+          "origin": "cached-registry-source",
+          "sha256": "f367c1b8e1aa262435251e442901da4607b4650e0e63a026f5044473ecfb90f2",
+          "text": "temporal-f367c1b8e1aa262435251e442901da4607b4650e0e63a026f5044473ecfb90f2.txt"
+        }
+      ],
+      "package": "zoneinfo64",
+      "registryArchiveSha256": "ed6eb2607e906160c457fd573e9297e65029669906b9ac8fb1b5cd5e055f0705",
+      "registryArchiveUrl": "https://static.crates.io/crates/zoneinfo64/zoneinfo64-0.3.0.crate",
+      "sourceRepository": "https://github.com/unicode-org/icu4x",
+      "version": "0.3.0"
+    }
+  ],
+  "registryCrateBytesAreNotChromiumVendorAttestation": true,
+  "scope": "partial-v158-temporal-runtime-source-attribution-candidates",
+  "v8Revision": "297f7771e10071f09a77a53b3d1955957e4ceca5",
+  "wrapperRevision": "548adfd54db42c670e0f3fd42211c3af109c0a73"
+}

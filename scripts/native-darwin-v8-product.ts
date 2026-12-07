@@ -28,7 +28,16 @@ const noticeNames = [
   "simdutf-LICENSE",
   "temporal-capi-LICENSE-APACHE",
   "temporal-capi-LICENSE-MIT",
+  "temporal-192ea857d1bff2b87c174de36cbae5c173234726c6b8eceab9790a535d7dbc95.txt",
+  "temporal-23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3.txt",
+  "temporal-3823dda7cf046602f4b4e77ec8e227863dc4736037cc85bb33d9f19febe16bb7.txt",
+  "temporal-5e05b024f653a5ce199e77cbbbd42fb5553562ec714b819421ed0c3e552a75d7.txt",
+  "temporal-62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a.txt",
+  "temporal-7576269ea71f767b99297934c0b2367532690f8c4badc695edf8e04ab6a1e545.txt",
+  "temporal-9ebf8c4cc0b735ca13a766451f7b8097db3185975ceb2ba94b5abf439156a91f.txt",
+  "temporal-f367c1b8e1aa262435251e442901da4607b4650e0e63a026f5044473ecfb90f2.txt",
 ] as const;
+const temporalSupplement = "temporal-runtime-sources.json";
 const noticeManifest = "libexec/v8-notice-sources.json";
 const inputs = "libexec/v8-inputs/";
 const notices = "libexec/v8-notices/";
@@ -40,6 +49,7 @@ const noticeAudit = z.object({
   target: z.literal(darwinV8Target),
   rustyV8Release: z.object({version: z.string(), archive: z.string(), sha256}).strict(),
   externalIcuData: z.object({source: z.string().url(), sha256}).strict(),
+  temporalSupplementSha256: sha256,
   files: z.array(z.object({ file: noticeFile, component: z.string(), source: z.string().url(), sha256,
     archiveMember: z.string().optional(), archiveSha256: sha256.optional() }).strict()).length(noticeNames.length),
 }).strict();
@@ -56,6 +66,7 @@ const runtime = z.object({
   "libexec/v8-inputs/closed-claimless-proof.js": measured(32 * mib),
   "libexec/v8-inputs/closed-direct-types-proof.js": measured(32 * mib),
   [noticeManifest]: measured(64 * 1024),
+  [`${notices}${temporalSupplement}`]: measured(64 * 1024),
   ...noticeMeasurements,
 }).strict();
 export const darwinV8InputSchema = z.object({
@@ -148,6 +159,11 @@ export function verifyDarwinV8ProductAssets(directory: string, input: DarwinV8In
     const rawAudit = current.blob(input.sourceHead, noticeDirectory + "/notice-sources.json");
     equal(input.noticeAuditSha256, digest(rawAudit));
     const audit = noticeAudit.parse(JSON.parse(rawAudit.toString()));
+    equal(audit.temporalSupplementSha256,
+      digest(current.blob(input.sourceHead, noticeDirectory + "/notices/" + temporalSupplement)),
+      "Darwin Temporal supplement source pin differs");
+    equal(input.runtime[`${notices}${temporalSupplement}`].sha256, audit.temporalSupplementSha256,
+      "Darwin packaged Temporal supplement differs");
     deepEqual(audit.files.map(({ file }) => file).sort(), [...noticeNames].sort());
     for (const {file, sha256} of audit.files) {
       equal(sha256, digest(current.blob(input.sourceHead, noticeDirectory + "/notices/" + file)), "Darwin notice source pin differs: " + file);
