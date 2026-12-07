@@ -2,7 +2,8 @@
 mod worker;
 
 use crate::capture::{
-    RetainedWindowsV8, WINDOWS_V8_FIXTURE_HEAD, retain_windows_v8_physical_flat_capture,
+    RetainedWindowsV8, WINDOWS_V8_FIXTURE_HEAD, WindowsV8WorkspaceMode,
+    retain_windows_v8_physical_flat_capture,
 };
 use crate::with_windows_v8_capture;
 use serde_json::{Value, json};
@@ -183,20 +184,67 @@ pub fn prove_physical_flat_test_coverage(
     assets_sha256: [u8; 32],
     metadata: &str,
 ) -> Result<ProvedWindowsFlat, Box<dyn std::error::Error>> {
-    let package = package_inputs(member, assets_sha256, PackageProof::PhysicalTestCoverage)?;
+    prove_physical_flat(
+        root,
+        at,
+        worker::VerifiedMember {
+            path: member,
+            length,
+            sha256: member_sha256,
+        },
+        assets_sha256,
+        metadata,
+        WindowsV8WorkspaceMode::ConfigOnly,
+    )
+}
+
+#[doc(hidden)]
+pub fn prove_recorded_physical_flat_test_coverage(
+    root: &Path,
+    at: &str,
+    member: &Path,
+    length: u64,
+    member_sha256: [u8; 32],
+    assets_sha256: [u8; 32],
+    metadata: &str,
+) -> Result<ProvedWindowsFlat, Box<dyn std::error::Error>> {
+    prove_physical_flat(
+        root,
+        at,
+        worker::VerifiedMember {
+            path: member,
+            length,
+            sha256: member_sha256,
+        },
+        assets_sha256,
+        metadata,
+        WindowsV8WorkspaceMode::Recorded,
+    )
+}
+
+fn prove_physical_flat(
+    root: &Path,
+    at: &str,
+    member: worker::VerifiedMember<'_>,
+    assets_sha256: [u8; 32],
+    metadata: &str,
+    workspace_mode: WindowsV8WorkspaceMode,
+) -> Result<ProvedWindowsFlat, Box<dyn std::error::Error>> {
+    let package = package_inputs(
+        member.path,
+        assets_sha256,
+        PackageProof::PhysicalTestCoverage,
+    )?;
     let sdk = crate::read_frozen_input(&package.frozen.join("sdk.json"), SDK_PIN)?;
-    let (retained, mut request) = retain_windows_v8_physical_flat_capture(root, sdk, at, metadata)?;
+    let (retained, mut request) =
+        retain_windows_v8_physical_flat_capture(root, sdk, at, metadata, workspace_mode)?;
     request["physicalFlatTestCoverage"] = Value::Bool(true);
     let bytes = serde_json::to_vec(&request)?;
     let request_hash = Sha256::digest(&bytes);
     let request_pin = format!("{request_hash:x}");
     let ledger_pin = format!("{:x}", Sha256::digest(metadata.as_bytes()));
     let wire = worker::observe(
-        worker::VerifiedMember {
-            path: member,
-            length,
-            sha256: member_sha256,
-        },
+        member,
         &package.assets,
         retained.root(),
         &package.frozen,

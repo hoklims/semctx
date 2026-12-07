@@ -1502,7 +1502,14 @@ pub fn with_windows_v8_capture<T>(
             WINDOWS_V8_DIAGNOSTIC_CLOCK,
         ),
     };
-    let (held, request) = RetainedWindowsV8::capture(root, sdk.to_vec(), at, version, None)?;
+    let (held, request) = RetainedWindowsV8::capture(
+        root,
+        sdk.to_vec(),
+        at,
+        version,
+        None,
+        WindowsV8WorkspaceMode::ConfigOnly,
+    )?;
     held.complete_diagnostic(run(request)?)
 }
 
@@ -1518,6 +1525,7 @@ pub fn with_windows_v8_physical_flat_capture<T>(
         sdk.to_vec(),
         WINDOWS_V8_DIAGNOSTIC_CLOCK,
         metadata,
+        WindowsV8WorkspaceMode::ConfigOnly,
     )?;
     held.complete_diagnostic(run(request)?)
 }
@@ -1528,6 +1536,7 @@ pub(crate) fn retain_windows_v8_physical_flat_capture(
     sdk: Vec<u8>,
     at: &str,
     metadata: &str,
+    workspace_mode: WindowsV8WorkspaceMode,
 ) -> Result<(RetainedWindowsV8, Value), Box<dyn std::error::Error>> {
     RetainedWindowsV8::capture(
         root,
@@ -1537,6 +1546,7 @@ pub(crate) fn retain_windows_v8_physical_flat_capture(
             physical_flat: true,
         },
         Some(metadata),
+        workspace_mode,
     )
 }
 
@@ -1547,6 +1557,7 @@ pub(crate) struct RetainedWindowsV8 {
     workspace: Directory,
     git_directory: Directory,
     config: std::fs::File,
+    workspace_contents: WindowsV8Workspace,
     _index: std::fs::File,
     _head: std::fs::File,
     _source_directories: BTreeMap<String, Directory>,
@@ -1573,6 +1584,76 @@ fn require_windows_v8_config_only(workspace: &Directory) -> io::Result<()> {
 }
 
 #[cfg(all(windows, feature = "windows-v8-capture-witness"))]
+#[derive(Clone, Copy)]
+pub(crate) enum WindowsV8WorkspaceMode {
+    ConfigOnly,
+    #[cfg(feature = "windows-v8-publication-preview")]
+    Recorded,
+}
+
+#[cfg(all(windows, feature = "windows-v8-capture-witness"))]
+enum WindowsV8Workspace {
+    ConfigOnly,
+    #[cfg(feature = "windows-v8-publication-preview")]
+    Recorded {
+        database: std::fs::File,
+        state: std::fs::File,
+    },
+}
+
+#[cfg(all(windows, feature = "windows-v8-publication-preview"))]
+fn require_windows_v8_recorded_workspace(workspace: &Directory) -> io::Result<()> {
+    let names = workspace
+        .entries()?
+        .take(4)
+        .collect::<io::Result<BTreeSet<_>>>()?;
+    require(
+        names.iter().map(String::as_str).eq([
+            "config.json",
+            "semctx.db",
+            "verification-state.json",
+        ]),
+        "unexpected recorded Windows V8 workspace material",
+    )
+}
+
+#[cfg(all(windows, feature = "windows-v8-capture-witness"))]
+impl WindowsV8Workspace {
+    fn retain(workspace: &Directory, mode: WindowsV8WorkspaceMode) -> io::Result<Self> {
+        match mode {
+            WindowsV8WorkspaceMode::ConfigOnly => {
+                require_windows_v8_config_only(workspace)?;
+                Ok(Self::ConfigOnly)
+            }
+            #[cfg(feature = "windows-v8-publication-preview")]
+            WindowsV8WorkspaceMode::Recorded => {
+                require_windows_v8_recorded_workspace(workspace)?;
+                let held = Self::Recorded {
+                    database: workspace.read_file("semctx.db")?,
+                    state: workspace.read_file("verification-state.json")?,
+                };
+                held.revalidate_recorded(workspace)?;
+                Ok(held)
+            }
+        }
+    }
+
+    fn revalidate_recorded(&self, workspace: &Directory) -> io::Result<()> {
+        #[cfg(not(feature = "windows-v8-publication-preview"))]
+        let _ = workspace;
+        match self {
+            Self::ConfigOnly => Ok(()),
+            #[cfg(feature = "windows-v8-publication-preview")]
+            Self::Recorded { database, state } => {
+                windows::require_single_link(database)?;
+                windows::require_single_link(state)?;
+                require_windows_v8_recorded_workspace(workspace)
+            }
+        }
+    }
+}
+
+#[cfg(all(windows, feature = "windows-v8-capture-witness"))]
 impl RetainedWindowsV8 {
     fn capture(
         root: &Path,
@@ -1580,6 +1661,7 @@ impl RetainedWindowsV8 {
         at: &str,
         version: CaptureVersion,
         metadata: Option<&str>,
+        workspace_mode: WindowsV8WorkspaceMode,
     ) -> Result<(Self, Value), Box<dyn std::error::Error>> {
         require(
             format!("{:x}", Sha256::digest(&sdk))
@@ -1599,6 +1681,16 @@ impl RetainedWindowsV8 {
         let (root, directory) = open_root(root)?;
         let workspace = directory.child(".semctx")?;
         let git_directory = directory.child(".git")?;
+        let retain_workspace = || -> io::Result<_> {
+            let contents = WindowsV8Workspace::retain(&workspace, workspace_mode)?;
+            let config = workspace.read_file("config.json")?;
+            Ok((contents, config))
+        };
+        let recorded_workspace = match workspace_mode {
+            WindowsV8WorkspaceMode::ConfigOnly => None,
+            #[cfg(feature = "windows-v8-publication-preview")]
+            WindowsV8WorkspaceMode::Recorded => Some(retain_workspace()?),
+        };
         if metadata.is_some() {
             let tree = String::from_utf8(git(&root, &["rev-parse", "--verify", "HEAD^{tree}"])?)?;
             require(
@@ -1609,8 +1701,10 @@ impl RetainedWindowsV8 {
             )?;
         }
 
-        require_windows_v8_config_only(&workspace)?;
-        let config = workspace.read_file("config.json")?;
+        let (workspace_contents, config) = match recorded_workspace {
+            Some(held) => held,
+            None => retain_workspace()?,
+        };
         let index = git_directory.read_file("index")?;
         let head = git_directory.read_file("HEAD")?;
         let mut retained = BTreeMap::new();
@@ -1685,6 +1779,7 @@ impl RetainedWindowsV8 {
                 workspace,
                 git_directory,
                 config,
+                workspace_contents,
                 _index: index,
                 _head: head,
                 _source_directories: retained,
@@ -1732,6 +1827,8 @@ impl RetainedWindowsV8 {
                 && directory.child(".git")?.identity()? == self.git_directory.identity()?,
             "Windows V8 fixture identity changed",
         )?;
+        self.workspace_contents
+            .revalidate_recorded(&self.workspace)?;
         windows::require_single_link(&self.config)?;
         for source in &self.source_files {
             windows::require_single_link(source)?;
@@ -2566,4 +2663,40 @@ fn admits_the_retained_v8_root_document_without_case_aliases() {
             .is_err()
         );
     }
+}
+
+#[cfg(all(test, windows, feature = "windows-v8-publication-preview"))]
+#[test]
+fn recorded_windows_v8_workspace_retains_only_the_exact_read_generation()
+-> Result<(), Box<dyn std::error::Error>> {
+    let root = tempfile::tempdir()?;
+    let (_, directory) = open_root(root.path())?;
+    std::fs::create_dir(root.path().join(".semctx"))?;
+    let workspace = directory.child(".semctx")?;
+    let config = root.path().join(".semctx/config.json");
+    let db = root.path().join(".semctx/semctx.db");
+    let state = root.path().join(".semctx/verification-state.json");
+    let sidecar = root.path().join(".semctx/semctx.db-wal");
+    std::fs::write(&config, b"{}")?;
+    assert!(WindowsV8Workspace::retain(&workspace, WindowsV8WorkspaceMode::Recorded).is_err());
+    std::fs::write(&db, b"generation")?;
+    std::fs::write(&state, b"recorded")?;
+    assert!(WindowsV8Workspace::retain(&workspace, WindowsV8WorkspaceMode::ConfigOnly).is_err());
+
+    let recorded = WindowsV8Workspace::retain(&workspace, WindowsV8WorkspaceMode::Recorded)?;
+    assert!(std::fs::write(&state, b"changed").is_err());
+    assert!(std::fs::rename(&db, db.with_extension("other")).is_err());
+    std::fs::write(&sidecar, b"uncommitted")?;
+    assert!(recorded.revalidate_recorded(&workspace).is_err());
+    std::fs::remove_file(sidecar)?;
+    recorded.revalidate_recorded(&workspace)?;
+    drop(recorded);
+    let intermediate = state.with_file_name("intermediate.json");
+    std::fs::rename(&state, &intermediate)?;
+    std::fs::rename(
+        &intermediate,
+        state.with_file_name("VERIFICATION-STATE.JSON"),
+    )?;
+    assert!(WindowsV8Workspace::retain(&workspace, WindowsV8WorkspaceMode::Recorded).is_err());
+    Ok(())
 }
