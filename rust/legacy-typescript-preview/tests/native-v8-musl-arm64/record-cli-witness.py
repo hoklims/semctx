@@ -298,7 +298,7 @@ fixture_head = json.loads((reference / 'receipt.json').read_bytes())['fixtureHea
 if args.flat_test_ts_extras:
     assert fixture_head == '3ad702542b620506aef816470dda55973d222e3d'
     assert subprocess.check_output([git, 'rev-parse', '--verify', 'HEAD'], cwd=fixture, env=env).decode().strip() == fixture_head
-    if not args.flat_test_ordinary:
+    if not args.flat_test_ordinary and not linux_arm_flat_test:
         ordinary = invoke('ordinary-outside-flat-test-preview', 2, ordinary=True)
         assert not ordinary.stdout
         assert ordinary.stderr == b'semctx: command or repository outside native preview scope\n'
@@ -359,19 +359,6 @@ elif args.quickjs_precedence:
 else:
     hidden_member = None
 
-if hidden_member is None:
-    native = invoke('record', expected_exit)
-else:
-    hidden = hidden_member.with_name(hidden_member.name + '-retained')
-    hidden_member.rename(hidden)
-    try:
-        native = invoke('record', expected_exit)
-    finally:
-        hidden.rename(hidden_member)
-assert native.stderr == (reference / 'stock-index.stderr').read_bytes()
-assert sorted(path.name for path in workspace.iterdir()) == ['config.json', 'semctx.db', 'verification-state.json']
-repository_unchanged()
-
 def sqlite_observation(path):
     with closing(sqlite3.connect(path.as_uri() + '?mode=ro&immutable=1', uri=True)) as db:
         db.row_factory = sqlite3.Row
@@ -411,15 +398,40 @@ def comparison(report, observation, state_raw):
     assert state_raw.count(clock.encode()) == 1
     return report, observation, state_raw.replace(clock.encode(), b'<clock>')
 
+stock_db = sqlite_observation(reference / 'stock.db') if dependency_free or closed_profile or installed_zod or flat_dependency else json.loads((reference / 'stock-sqlite.json').read_bytes())
+stock_observation = comparison(
+    stock, stock_db, (reference / 'stock-v3.json').read_bytes()
+)
+
+if linux_arm_flat_test:
+    refuse_unavailable_member(worker, 'pinned-ordinary-worker', b'V8 package member digest mismatch', ordinary=True)
+    historical = invoke('pinned-ordinary-record', expected_exit, ordinary=True)
+    assert historical.stderr == (reference / 'stock-index.stderr').read_bytes()
+    assert sorted(path.name for path in workspace.iterdir()) == ['config.json', 'semctx.db', 'verification-state.json']
+    repository_unchanged()
+    assert comparison(json.loads(historical.stdout), sqlite_observation(database), v3.read_bytes()) == stock_observation
+    database.unlink()
+    v3.unlink()
+    require_pristine()
+
+if hidden_member is None:
+    native = invoke('record', expected_exit)
+else:
+    hidden = hidden_member.with_name(hidden_member.name + '-retained')
+    hidden_member.rename(hidden)
+    try:
+        native = invoke('record', expected_exit)
+    finally:
+        hidden.rename(hidden_member)
+assert native.stderr == (reference / 'stock-index.stderr').read_bytes()
+assert sorted(path.name for path in workspace.iterdir()) == ['config.json', 'semctx.db', 'verification-state.json']
+repository_unchanged()
+
 actual_db = sqlite_observation(database)
 database_bytes = database.read_bytes()
 actual_v3 = v3.read_bytes()
 (evidence / 'record-sqlite.json').write_text(json.dumps(actual_db) + '\n')
 (evidence / 'record-v3.json').write_bytes(actual_v3)
-stock_db = sqlite_observation(reference / 'stock.db') if dependency_free or closed_profile or installed_zod or flat_dependency else json.loads((reference / 'stock-sqlite.json').read_bytes())
-stock_observation = comparison(
-    stock, stock_db, (reference / 'stock-v3.json').read_bytes()
-)
 assert comparison(json.loads(native.stdout), actual_db, actual_v3) == stock_observation
 if not args.quickjs_precedence:
     unsupported_incumbent = closed_auto or args.flat_test_ordinary
@@ -713,7 +725,7 @@ if args.flat_test_repeat:
 database.unlink()
 v3.unlink()
 require_pristine()
-if (linux_flat or linux_arm_flat_test) and (args.installed_cli_alias or args.omp_cache_cli) and not linux_flat_ordinary:
+if linux_flat and (args.installed_cli_alias or args.omp_cache_cli) and not linux_flat_ordinary:
     expected_fixture = {
         "claimless": "e791ea71aa83e92ab77ee8aac03a2bf61adfc69b",
         "direct-types": "03eb2100fc59b8f6e57c7e8f205a19a0634a3708",
@@ -940,11 +952,15 @@ if linux_arm_flat_test:
     **({'lateSemanticInputRefusedAfterIndexReadback': True}
        if args.recorded_reader_phase_test else {}),
     **({'inheritedTypeScriptPackageConfigurationRecordMatchesBun': True} if args.flat_test_inherited else {}),
-    **({'fullTsExtrasRecordMatchesBun': True, ('ordinaryTsExtrasRecordMatchesBun' if args.flat_test_ordinary else 'ordinaryTsExtrasScopeRefusalPreserved'): True,
+    **({'fullTsExtrasRecordMatchesBun': True,
+        ('ordinaryTsExtrasRecordMatchesBun' if args.flat_test_ordinary else
+         'pinnedOrdinaryTsExtrasRecordMatchesBun' if linux_arm_flat_test else
+         'ordinaryTsExtrasScopeRefusalPreserved'): True,
+        **({'pinnedOrdinaryTsExtrasWorkerRequiredBeforeWrite': True} if linux_arm_flat_test else {}),
         'presentDistributionNamespaceRefusedBeforeWrite': True} if args.flat_test_ts_extras else {}),
     **({'linuxX64FlatClaimVerdict': args.linux_x64_flat_verdict} if linux_flat else {}),
     **({'ordinaryScopeRefusalWithAndWithoutV8Worker': True}
-       if (linux_flat or linux_arm_flat_test) and args.installed_cli_alias and not linux_flat_ordinary else {}),
+       if linux_flat and args.installed_cli_alias and not linux_flat_ordinary else {}),
     **({'linuxX64OrdinarySelectedAssetsRequiredBeforeWrite': True} if linux_flat_ordinary else {}),
     **({'linuxX64ExplicitTsExtrasRecordMatchesBun': True} if linux_flat_explicit_also else {}),
     **({'darwinSuspendedPackageExercised': True} if args.darwin_suspended and not args.quickjs_precedence else {}),
