@@ -211,6 +211,47 @@ pub(super) fn run_closed_ordinary(
     })
 }
 
+#[cfg(all(
+    target_os = "macos",
+    target_arch = "aarch64",
+    feature = "typescript-v8-darwin-flat-record-preview"
+))]
+pub(super) const FLAT_WORKSPACE_FLAG: &str = "legacy-typescript-v8-flat-record-preview";
+
+#[cfg(all(
+    target_os = "macos",
+    target_arch = "aarch64",
+    feature = "typescript-v8-darwin-flat-record-preview"
+))]
+pub(super) fn run_flat_workspace(args: &ParsedArgs<'_>) -> i32 {
+    run_explicit(args, FLAT_WORKSPACE_FLAG, |anchor| {
+        let root = anchor.root_path();
+        layout(root, None, false, false)?;
+        let before = capture_clean_git(root)?;
+        let head = observe_clean_status(&before.1).map_err(|error| format!("{error:?}"))?;
+        let at = time::OffsetDateTime::now_utc().format(TIMESTAMP)?;
+        let (worker, frozen) = installed_paths()?;
+        let member = darwin_member(&worker)?;
+        let retained = semctx_legacy_ts_observe::observation::prove_flat_workspace_darwin(
+            root, &at, &member, &frozen,
+        )?;
+        if retained.head() != head {
+            return Err("retained flat TypeScript Git HEAD changed during observation".into());
+        }
+        publish_record(
+            anchor,
+            &before,
+            &at,
+            PublicationObservation::from(retained.observation()),
+            retained.request_digest(),
+            OverlayRecordInputs {
+                config: retained.config(),
+                revalidate_local: &|| retained.revalidate_local(),
+            },
+        )
+    })
+}
+
 fn run_explicit(
     args: &ParsedArgs<'_>,
     flag: &str,

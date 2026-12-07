@@ -399,7 +399,10 @@ enum ObservationMode {
     ZodDependencyDiagnostic,
     InstalledZod,
     FlatDependencyDiagnostic,
+    FlatDependencyProof,
 }
+
+const FLAT_CLAIMS_PROOF_PIN: &str = include_str!("../../flat-claims-proof.sha256");
 
 const INSTALLED_ZOD_PROOF_PIN: &str = include_str!("../../installed-zod-claim-proof.sha256");
 
@@ -471,12 +474,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("--zod-dependency-diagnostic") => ObservationMode::ZodDependencyDiagnostic,
         Some("--installed-zod-claim-proof") => ObservationMode::InstalledZod,
         Some("--flat-dependency-diagnostic") => ObservationMode::FlatDependencyDiagnostic,
+        Some("--flat-dependency-proof") => ObservationMode::FlatDependencyProof,
         Some(_) => return Err("unsupported observation mode".into()),
     };
     let publication = mode != ObservationMode::Bare;
     let zod_diagnostic = mode == ObservationMode::ZodDependencyDiagnostic;
     let installed_zod = zod_diagnostic || mode == ObservationMode::InstalledZod;
-    let flat_dependencies = mode == ObservationMode::FlatDependencyDiagnostic;
+    let flat_dependencies = matches!(
+        mode,
+        ObservationMode::FlatDependencyDiagnostic | ObservationMode::FlatDependencyProof
+    );
     let trace_dependencies = installed_zod || flat_dependencies;
     let pinned = |name: &str, want: &str| -> Result<String, Box<dyn std::error::Error>> {
         let data = std::fs::read(frozen.join(name))?;
@@ -548,6 +555,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 CLOSED_CLAIMLESS_PROOF_PIN.trim(),
                 "legacyClosedClaimlessProof",
             )),
+            ObservationMode::FlatDependencyProof => Some((
+                "flat-claims-proof.js",
+                FLAT_CLAIMS_PROOF_PIN.trim(),
+                "flatDependencyClaimsProof",
+            )),
             ObservationMode::InstalledZod => Some((
                 "installed-zod-claim-proof.js",
                 INSTALLED_ZOD_PROOF_PIN.trim(),
@@ -556,7 +568,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             _ => None,
         };
         if let Some((asset, pin, global)) = proof {
-            if mode != ObservationMode::InstalledZod && !dependency_free {
+            if !matches!(
+                mode,
+                ObservationMode::InstalledZod | ObservationMode::FlatDependencyProof
+            ) && !dependency_free
+            {
                 return Err("claim shadow requires the empty dependency ledger".into());
             }
             Ok::<_, Box<dyn std::error::Error>>(Some((pinned(asset, pin)?, global)))
@@ -734,6 +750,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             trace["closedDirectTypesProof"] = serde_json::json!({
                 "requestSha256": request_sha256, "stdoutSha256": stdout_sha256,
                 "proofModuleSha256": CLOSED_DIRECT_TYPES_PROOF_PIN.trim(), "verdict": "direct-types",
+            });
+        } else if mode == ObservationMode::FlatDependencyProof {
+            let verdict = claims["verdict"]
+                .as_str()
+                .ok_or("missing flat dependency verdict")?;
+            if !matches!(verdict, "claimless" | "direct-types")
+                || claims != serde_json::json!({"verdict": verdict})
+                || serde_json::from_str::<Value>(&output)?["claimVerdict"] != verdict
+            {
+                return Err("flat dependency claims refused".into());
+            }
+            let probes = dependency_probes
+                .as_ref()
+                .ok_or("missing flat dependency proof probes")?;
+            trace["flatDependencyClaimsProof"] = serde_json::json!({
+                "requestSha256": request_sha256, "stdoutSha256": stdout_sha256,
+                "ledgerSha256": retained.ledger_sha256,
+                "probesSha256": digest(&serde_json::to_vec(probes)?),
+                "proofModuleSha256": FLAT_CLAIMS_PROOF_PIN.trim(), "verdict": verdict,
             });
         } else if mode == ObservationMode::InstalledZod {
             if claims

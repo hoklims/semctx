@@ -642,6 +642,17 @@ mod v8_shadow {
         {
             return Err("invalid closed workspace V8 observation".into());
         }
+        validate_closed_discovery(&dto, root, retained, config)?;
+        Ok(dto)
+    }
+
+    fn validate_closed_discovery(
+        dto: &Value,
+        root: &Path,
+        retained: &std::collections::BTreeMap<String, [u8; 32]>,
+        config: &Value,
+    ) -> Result<(), Box<dyn Error>> {
+        let snapshot = &dto["snapshot"];
         let exclude = config["exclude"]
             .as_array()
             .ok_or("missing legacy exclusions")?
@@ -777,7 +788,7 @@ mod v8_shadow {
         if !analyzed.is_empty() || !excluded.is_empty() {
             return Err("incomplete V8 analysis ledger".into());
         }
-        Ok(dto)
+        Ok(())
     }
 
     fn is_sha256(value: &Value) -> bool {
@@ -932,6 +943,198 @@ mod v8_shadow {
         }
     }
 
+    #[cfg(all(
+        feature = "macos-closed-v8-worker",
+        target_os = "macos",
+        target_arch = "aarch64"
+    ))]
+    #[doc(hidden)]
+    pub struct FlatWorkspaceObservation {
+        retained: v8_overlay::CapturedOverlay,
+        stdout: Vec<u8>,
+        stderr: Vec<u8>,
+    }
+
+    #[cfg(all(
+        feature = "macos-closed-v8-worker",
+        target_os = "macos",
+        target_arch = "aarch64"
+    ))]
+    impl FlatWorkspaceObservation {
+        pub fn head(&self) -> &str {
+            self.retained.git_coordinates().0
+        }
+
+        pub fn config(&self) -> &Value {
+            self.retained.config()
+        }
+
+        pub fn request_digest(&self) -> [u8; 32] {
+            Sha256::digest(self.retained.request()).into()
+        }
+
+        pub fn output(&self) -> (&[u8], &[u8]) {
+            (&self.stdout, &self.stderr)
+        }
+
+        pub fn revalidate_local(&self) -> Result<(), Box<dyn Error>> {
+            self.retained.revalidate_local()
+        }
+    }
+
+    #[cfg(all(
+        feature = "macos-closed-v8-worker",
+        target_os = "macos",
+        target_arch = "aarch64"
+    ))]
+    #[doc(hidden)]
+    pub fn observe_flat_workspace_darwin(
+        root: &Path,
+        at: &str,
+        worker: &crate::ClosedDarwinWorker<'_>,
+        frozen: &Path,
+    ) -> Result<FlatWorkspaceObservation, Box<dyn Error>> {
+        let sdk = include_bytes!(concat!(env!("OUT_DIR"), "/sdk.json"));
+        let retained = v8_overlay::capture_flat_workspace(root, at, sdk)?;
+        let [stdout, stderr] = retained.observe_flat(worker, frozen, false)?;
+        Ok(FlatWorkspaceObservation {
+            retained,
+            stdout,
+            stderr,
+        })
+    }
+
+    #[cfg(all(
+        feature = "macos-closed-v8-worker",
+        target_os = "macos",
+        target_arch = "aarch64"
+    ))]
+    pub struct ProvedFlatWorkspace {
+        retained: v8_overlay::CapturedOverlay,
+        observation: Value,
+    }
+
+    #[cfg(all(
+        feature = "macos-closed-v8-worker",
+        target_os = "macos",
+        target_arch = "aarch64"
+    ))]
+    impl ProvedFlatWorkspace {
+        pub fn head(&self) -> &str {
+            self.retained.git_coordinates().0
+        }
+        pub fn config(&self) -> &Value {
+            self.retained.config()
+        }
+        pub fn request_digest(&self) -> [u8; 32] {
+            Sha256::digest(self.retained.request()).into()
+        }
+        pub fn observation(&self) -> &Value {
+            &self.observation
+        }
+        pub fn revalidate_local(&self) -> Result<(), Box<dyn Error>> {
+            self.retained.revalidate_local()
+        }
+    }
+
+    #[cfg(all(
+        feature = "macos-closed-v8-worker",
+        target_os = "macos",
+        target_arch = "aarch64"
+    ))]
+    pub fn prove_flat_workspace_darwin(
+        root: &Path,
+        at: &str,
+        worker: &crate::ClosedDarwinWorker<'_>,
+        frozen: &Path,
+    ) -> Result<ProvedFlatWorkspace, Box<dyn Error>> {
+        let sdk = include_bytes!(concat!(env!("OUT_DIR"), "/sdk.json"));
+        let retained = v8_overlay::capture_flat_workspace(root, at, sdk)?;
+        let [stdout, stderr] = retained.observe_flat(worker, frozen, true)?;
+        let observation = decode_flat_publication(
+            retained.request(),
+            at,
+            &stdout,
+            &stderr,
+            retained.root(),
+            retained.retained_source_digests(),
+            retained.config(),
+        )?;
+        Ok(ProvedFlatWorkspace {
+            retained,
+            observation,
+        })
+    }
+
+    #[cfg(all(
+        feature = "macos-closed-v8-worker",
+        target_os = "macos",
+        target_arch = "aarch64"
+    ))]
+    fn decode_flat_publication(
+        request: &[u8],
+        at: &str,
+        stdout: &[u8],
+        stderr: &[u8],
+        root: &Path,
+        retained: &std::collections::BTreeMap<String, [u8; 32]>,
+        config: &Value,
+    ) -> Result<Value, Box<dyn Error>> {
+        let trace: Value = serde_json::from_slice(stderr)?;
+        let dto: Value = serde_json::from_slice(stdout)?;
+        let probes = &trace["flatFilesystemProbeObservation"];
+        let verdict = dto["claimVerdict"]
+            .as_str()
+            .ok_or("missing flat claim verdict")?;
+        let pin =
+            include_str!("../tests/native-v8-musl-arm64/driver/flat-claims-proof.sha256").trim();
+        let expected = serde_json::json!({
+            "requestSha256": format!("{:x}", Sha256::digest(request)),
+            "stdoutSha256": format!("{:x}", Sha256::digest(stdout)),
+            "ledgerSha256": probes["ledgerSha256"],
+            "probesSha256": format!("{:x}", Sha256::digest(serde_json::to_vec(&probes["calls"])?)),
+            "proofModuleSha256": pin, "verdict": verdict,
+        });
+        let Some(claims) = dto["rows"]["claims"].as_array() else {
+            return Err("missing flat claims".into());
+        };
+        let claims_valid = match verdict {
+            "claimless" => claims.is_empty(),
+            "direct-types" => {
+                !claims.is_empty()
+                    && claims.iter().all(|claim| {
+                        claim["kind"] == "contract"
+                            && claim["verificationStatus"] == "statically_verified"
+                    })
+            }
+            _ => false,
+        };
+        let snapshot = &dto["snapshot"];
+        let references = &dto["references"];
+        if trace["flatDependencyClaimsProof"] != expected
+            || !claims_valid
+            || snapshot["schemaVersion"] != 1
+            || snapshot["capturedAt"] != at
+            || !is_sha256(&dto["repositoryGraphHash"])
+            || !is_sha256(&dto["analysisInputHash"])
+            || snapshot["repositoryGraphHash"] != dto["repositoryGraphHash"]
+            || references["schemaVersion"] != 1
+            || references["kind"] != "plane_a_unresolved_reference_index"
+            || references["indexHash"]
+                != "sha256:4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+            || references["indexHash"] != snapshot["unresolvedReferenceIndexHash"]
+            || references["references"] != serde_json::json!([])
+            || snapshot["workspace"]["diagnostics"] != serde_json::json!([])
+            || !dto["rows"]["graph"]["nodes"].is_array()
+            || !dto["rows"]["graph"]["edges"].is_array()
+            || !dto["rows"]["evidence"].is_array()
+        {
+            return Err("unbound flat dependency publication proof".into());
+        }
+        validate_closed_discovery(&dto, root, retained, config)?;
+        Ok(dto)
+    }
+
     fn capture_closed(
         root: &Path,
         at: &str,
@@ -1031,6 +1234,58 @@ mod v8_shadow {
             .unwrap()
             .pop();
         assert!(decode(&omitted, &trace).is_err());
+
+        #[cfg(all(
+            feature = "macos-closed-v8-worker",
+            target_os = "macos",
+            target_arch = "aarch64"
+        ))]
+        {
+            let decode_flat = |mut payload: Value| {
+                payload["snapshot"]["sidecarDigest"] = serde_json::json!(format!(
+                    "sha256:{:x}",
+                    Sha256::digest(serde_json::to_vec(&payload["snapshot"]["sidecar"]).unwrap()),
+                ));
+                let stdout = serde_json::to_vec(&payload).unwrap();
+                let mut trace = trace.clone();
+                let calls =
+                    serde_json::json!([["fileExists", "node_modules/example/package.json", true]]);
+                let ledger = format!("{:x}", Sha256::digest(b"retained package ledger"));
+                trace["flatFilesystemProbeObservation"] =
+                    serde_json::json!({"ledgerSha256": ledger, "calls": calls});
+                trace["flatDependencyClaimsProof"] = serde_json::json!({
+                    "requestSha256": format!("{:x}", Sha256::digest(request)),
+                    "stdoutSha256": format!("{:x}", Sha256::digest(&stdout)),
+                    "ledgerSha256": ledger,
+                    "probesSha256": format!("{:x}", Sha256::digest(serde_json::to_vec(&calls).unwrap())),
+                    "proofModuleSha256": include_str!("../tests/native-v8-musl-arm64/driver/flat-claims-proof.sha256").trim(),
+                    "verdict": "claimless",
+                });
+                decode_flat_publication(
+                    request,
+                    at,
+                    &stdout,
+                    &serde_json::to_vec(&trace).unwrap(),
+                    root,
+                    &retained,
+                    &config,
+                )
+            };
+            assert!(decode_flat(dto.clone()).is_ok());
+            assert_eq!(
+                decode_flat(omitted.clone()).unwrap_err().to_string(),
+                "incomplete V8 candidate evidence"
+            );
+            let mut omitted_analysis = dto.clone();
+            omitted_analysis["snapshot"]["sidecar"]["discoveryLedger"]
+                .as_array_mut()
+                .unwrap()
+                .pop();
+            assert_eq!(
+                decode_flat(omitted_analysis).unwrap_err().to_string(),
+                "incomplete V8 analysis ledger"
+            );
+        }
 
         let raw = serde_json::to_vec(&dto).unwrap();
         let reply = |trace: &Value, request: &[u8], stdout: &[u8]| {
@@ -1750,3 +2005,14 @@ pub fn capture_closed_workspace_v8_request(
     let capture = capture::v8_overlay::capture_closed_workspace(root, at, sdk)?;
     Ok(capture.request().to_vec())
 }
+
+#[cfg(all(
+    feature = "macos-closed-v8-worker",
+    target_os = "macos",
+    target_arch = "aarch64"
+))]
+#[doc(hidden)]
+pub use v8_shadow::{
+    FlatWorkspaceObservation, ProvedFlatWorkspace, observe_flat_workspace_darwin,
+    prove_flat_workspace_darwin,
+};

@@ -218,6 +218,14 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
         return Some(exact_v8::run_installed_zod(&parsed));
     }
     #[cfg(all(
+        target_os = "macos",
+        target_arch = "aarch64",
+        feature = "typescript-v8-darwin-flat-record-preview"
+    ))]
+    if parsed.flag_bool(exact_v8::FLAT_WORKSPACE_FLAG) {
+        return Some(exact_v8::run_flat_workspace(&parsed));
+    }
+    #[cfg(all(
         feature = "typescript-v8-dependency-free-record-preview",
         target_os = "linux",
         target_arch = "aarch64"

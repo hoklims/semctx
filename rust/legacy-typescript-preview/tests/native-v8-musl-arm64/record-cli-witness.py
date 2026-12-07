@@ -22,6 +22,7 @@ profiles.add_argument("--closed-direct-types", action="store_true")
 profiles.add_argument("--closed-auto", choices=("claimless", "direct-types"))
 parser.add_argument("--quickjs-precedence", action="store_true")
 profiles.add_argument("--installed-zod", action="store_true")
+profiles.add_argument("--flat-dependency", action="store_true")
 parser.add_argument("--claimful-refusal", action="store_true")
 parser.add_argument("--darwin-suspended", action="store_true")
 parser.add_argument("--installed-cli-alias", type=Path)
@@ -33,12 +34,13 @@ closed_claimless = args.closed_claimless or closed_auto == "claimless"
 closed_direct_types = args.closed_direct_types or closed_auto == "direct-types"
 closed_profile = closed_claimless or closed_direct_types
 installed_zod = args.installed_zod
-assert not (installed_zod or closed_auto) or args.darwin_suspended
+flat_dependency = args.flat_dependency
+assert not (installed_zod or closed_auto or flat_dependency) or args.darwin_suspended
 assert not args.claimful_refusal or closed_claimless
-assert not args.darwin_suspended or (sys.platform == "darwin" and (closed_profile or installed_zod))
+assert not args.darwin_suspended or (sys.platform == "darwin" and (closed_profile or installed_zod or flat_dependency))
 assert not closed_profile or closed_auto or args.installed_cli_alias is None
 closed_proof = 'closed-direct-types' if closed_direct_types else 'closed-claimless'
-explicit_mode = ('--legacy-typescript-v8-installed-zod-record-preview' if installed_zod else f'--legacy-typescript-v8-{closed_proof}-record-preview' if closed_profile
+explicit_mode = ('--legacy-typescript-v8-flat-record-preview' if flat_dependency else '--legacy-typescript-v8-installed-zod-record-preview' if installed_zod else f'--legacy-typescript-v8-{closed_proof}-record-preview' if closed_profile
                  else '--legacy-typescript-v8-record-preview')
 bundle, fixture, reference, evidence = [path.resolve(strict=True) for path in (args.bundle, args.fixture, args.reference, args.evidence)]
 cli = args.installed_cli_alias or bundle / "semctx"
@@ -214,7 +216,7 @@ database_bytes = database.read_bytes()
 actual_v3 = v3.read_bytes()
 (evidence / 'record-sqlite.json').write_text(json.dumps(actual_db) + '\n')
 (evidence / 'record-v3.json').write_bytes(actual_v3)
-stock_db = sqlite_observation(reference / 'stock.db') if dependency_free or closed_profile or installed_zod else json.loads((reference / 'stock-sqlite.json').read_bytes())
+stock_db = sqlite_observation(reference / 'stock.db') if dependency_free or closed_profile or installed_zod or flat_dependency else json.loads((reference / 'stock-sqlite.json').read_bytes())
 stock_observation = comparison(
     stock, stock_db, (reference / 'stock-v3.json').read_bytes()
 )
@@ -238,12 +240,17 @@ if feature_off:
     )
     assert disabled.returncode != 0
     require_pristine()
+if flat_dependency:
+    refuse_unavailable_member(bundle / 'libexec/v8-inputs/flat-claims-proof.js',
+                              'flat-claims-proof', b'worker status 256')
 if installed_zod:
     refuse_unavailable_member(bundle / 'libexec/v8-inputs/installed-zod-inventory.json',
                               'ledger', b'pinned producer digest mismatch')
     refuse_unavailable_member(bundle / 'libexec/v8-inputs/installed-zod-claim-proof.js',
                               'installed-zod-claim-proof', b'worker status 256')
-    dependency = fixture / 'node_modules/zod/LICENSE'
+if installed_zod or flat_dependency:
+    relative_dependency = 'node_modules/zod/LICENSE' if installed_zod else 'node_modules/typescript/LICENSE.txt'
+    dependency = fixture / relative_dependency
     backup = evidence / 'held-license'
     marker = evidence / 'dependency-drift-triggered'
     git_alias = tools / 'git'
@@ -271,7 +278,7 @@ exec {shlex.quote(str(git))} "$@"
             else:
                 assert json.loads(failed.stdout) == {
                     'indexRebuilt': True, 'evidenceRecorded': False,
-                    'cause': 'retained overlay input changed: node_modules/zod/LICENSE',
+                    'cause': f'retained overlay input changed: {relative_dependency}',
                 }
             assert b'retained overlay input changed' in failed.stderr, failed.stderr
             assert not v3.exists() and database.is_file() == (phase == 'verification')
@@ -291,7 +298,7 @@ exec {shlex.quote(str(git))} "$@"
             backup.replace(dependency)
         git_alias.unlink()
         git_alias.symlink_to(git)
-if not closed_profile and not installed_zod:
+if not closed_profile and not installed_zod and not flat_dependency:
     refuse_unavailable_member(worker, 'ordinary-worker', b'V8 package member digest mismatch', ordinary=True)
     ordinary = invoke('ordinary-record', expected_exit, ordinary=True, explicit_root=dependency_free)
     assert ordinary.stderr == native.stderr
@@ -326,7 +333,13 @@ if not closed_profile and not installed_zod:
            'alteredInstalledZodProofRefusedBeforeWrite': True,
            'lateDependencyDriftRefusedBeforeSQLitePublication': True,
            'lateDependencyDriftPreservedSQLiteWithoutV3': True,
-       } if installed_zod else {'ordinaryRecordMatchesBun': True}),
+       } if installed_zod else {
+           'flatDependencyRecordMatchesBun': True, 'fixtureRestored': True,
+           'missingFlatDependencyProofRefusedBeforeWrite': True,
+           'alteredFlatDependencyProofRefusedBeforeWrite': True,
+           'lateDependencyDriftRefusedBeforeSQLitePublication': True,
+           'lateDependencyDriftPreservedSQLiteWithoutV3': True,
+       } if flat_dependency else {'ordinaryRecordMatchesBun': True}),
     'featureOffWitnessExercised': bool(feature_off),
     **({'darwinSuspendedPackageExercised': True} if args.darwin_suspended and not args.quickjs_precedence else {}),
     **({'installedNpmAliasExercised': True} if args.installed_cli_alias else {}),

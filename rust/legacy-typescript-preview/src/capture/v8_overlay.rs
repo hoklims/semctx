@@ -75,11 +75,30 @@ pub(crate) enum OverlayAdmission {
     ))]
     InstalledZod,
     ClosedWorkspace,
+    #[cfg(all(
+        feature = "macos-closed-v8-worker",
+        target_os = "macos",
+        target_arch = "aarch64"
+    ))]
+    FlatWorkspace,
 }
 
 impl OverlayAdmission {
     pub(super) fn dependency_free(self) -> bool {
         matches!(self, Self::DependencyFree | Self::ClosedWorkspace)
+    }
+
+    pub(super) fn closed_workspace(self) -> bool {
+        match self {
+            Self::ClosedWorkspace => true,
+            #[cfg(all(
+                feature = "macos-closed-v8-worker",
+                target_os = "macos",
+                target_arch = "aarch64"
+            ))]
+            Self::FlatWorkspace => true,
+            _ => false,
+        }
     }
 
     pub(super) fn uses_dependency_free_source_profile(self) -> bool {
@@ -117,7 +136,7 @@ impl OverlayAdmission {
     }
 
     fn requires_closed_git_inputs(self) -> bool {
-        matches!(self, Self::ClosedWorkspace) || self.installed_zod()
+        self.closed_workspace() || self.installed_zod()
     }
 
     fn git_coordinates(self) -> Option<(&'static str, &'static str)> {
@@ -138,6 +157,12 @@ impl OverlayAdmission {
             ))]
             Self::InstalledZod => Self::DependencyFree.git_coordinates(),
             Self::ClosedWorkspace => None,
+            #[cfg(all(
+                feature = "macos-closed-v8-worker",
+                target_os = "macos",
+                target_arch = "aarch64"
+            ))]
+            Self::FlatWorkspace => None,
         }
     }
 
@@ -182,8 +207,18 @@ pub(crate) struct CapturedOverlay {
     source_fence: LocalSourceFence,
     #[cfg(any(target_os = "linux", feature = "macos-closed-v8-worker", test))]
     config: Value,
-    ledger: Ledger,
+    dependencies: HeldDependencies,
     request: Vec<u8>,
+}
+
+enum HeldDependencies {
+    Historical(Ledger),
+    #[cfg(all(
+        feature = "macos-closed-v8-worker",
+        target_os = "macos",
+        target_arch = "aarch64"
+    ))]
+    Flat(RetainedFlatDependencies),
 }
 
 impl CapturedOverlay {
@@ -208,7 +243,7 @@ impl CapturedOverlay {
 
     #[cfg(any(target_os = "linux", feature = "macos-closed-v8-worker"))]
     pub(crate) fn has_empty_dependency_ledger(&self) -> bool {
-        self.ledger.files.is_empty() && self.ledger.dirs.is_empty()
+        matches!(&self.dependencies, HeldDependencies::Historical(ledger) if ledger.files.is_empty() && ledger.dirs.is_empty())
     }
 
     #[cfg(any(target_os = "linux", feature = "macos-closed-v8-worker"))]
@@ -218,6 +253,32 @@ impl CapturedOverlay {
             .map(|(head, tree)| (head.as_str(), tree.as_str()))
             .or_else(|| self.profile.git_coordinates())
             .expect("captured Git coordinates")
+    }
+
+    #[cfg(all(
+        feature = "macos-closed-v8-worker",
+        target_os = "macos",
+        target_arch = "aarch64"
+    ))]
+    pub(crate) fn observe_flat(
+        &self,
+        worker: &crate::ClosedDarwinWorker<'_>,
+        frozen: &Path,
+        prove_claims: bool,
+    ) -> Result<[Vec<u8>; 2], Failure> {
+        let HeldDependencies::Flat(flat) = &self.dependencies else {
+            return Err("missing retained flat workspace".into());
+        };
+        self.revalidate()?;
+        let digest = flat.ledger_digest();
+        let (stdout, stderr) = if prove_claims {
+            worker.prove_flat_dependency_claims(&self.root, frozen, &self.request, digest)?
+        } else {
+            worker.observe_flat_dependencies(&self.root, frozen, &self.request, digest)?
+        };
+        flat.validate_trace(&self.request, &stdout, &stderr)?;
+        self.revalidate()?;
+        Ok([stdout, stderr])
     }
 
     pub(crate) fn revalidate(&self) -> Result<(), Failure> {
@@ -240,7 +301,17 @@ impl CapturedOverlay {
         if self.profile.requires_closed_git_inputs() {
             require_closed_git_inputs(&directory)?;
         }
-        self.profile.check_dependencies(&self.ledger, &directory)?;
+        match &self.dependencies {
+            HeldDependencies::Historical(ledger) => {
+                self.profile.check_dependencies(ledger, &directory)?
+            }
+            #[cfg(all(
+                feature = "macos-closed-v8-worker",
+                target_os = "macos",
+                target_arch = "aarch64"
+            ))]
+            HeldDependencies::Flat(flat) => flat.revalidate_in(&directory)?,
+        }
         self.source_fence.revalidate(&self.root)?;
         for input in &self.held {
             input.check(&directory)?;
@@ -359,39 +430,104 @@ fn capture_profile(
     canonical_ledger: &str,
     profile: OverlayAdmission,
 ) -> Result<CapturedOverlay, Failure> {
+    capture_profile_with_dependencies(
+        root,
+        captured_at,
+        sdk,
+        profile,
+        DependencyInput::Historical(canonical_ledger),
+    )
+}
+
+#[cfg(all(
+    feature = "macos-closed-v8-worker",
+    target_os = "macos",
+    target_arch = "aarch64"
+))]
+pub(crate) fn capture_flat_workspace(
+    root: &Path,
+    captured_at: &str,
+    sdk: &[u8],
+) -> Result<CapturedOverlay, Failure> {
+    capture_profile_with_dependencies(
+        root,
+        captured_at,
+        sdk,
+        OverlayAdmission::FlatWorkspace,
+        DependencyInput::Flat,
+    )
+}
+
+enum DependencyInput<'a> {
+    Historical(&'a str),
+    #[cfg(all(
+        feature = "macos-closed-v8-worker",
+        target_os = "macos",
+        target_arch = "aarch64"
+    ))]
+    Flat,
+}
+
+fn capture_profile_with_dependencies(
+    root: &Path,
+    captured_at: &str,
+    sdk: &[u8],
+    profile: OverlayAdmission,
+    input: DependencyInput<'_>,
+) -> Result<CapturedOverlay, Failure> {
     let (root, directory) = open_root(root)?;
     let root_handle = root_handle(&root)?;
     if profile.requires_closed_git_inputs() {
         require_closed_git_inputs(&directory)?;
     }
-    let coordinates = if matches!(profile, OverlayAdmission::ClosedWorkspace) {
+    let coordinates = if profile.closed_workspace() {
         Some(current_coordinates(&root)?)
     } else {
         None
     };
-    let ledger = if profile.dependency_free() {
-        Ledger {
-            files: BTreeMap::new(),
-            dirs: BTreeSet::new(),
-        }
-    } else {
-        Ledger::parse(canonical_ledger, profile.ledger_pin())?
-    };
     require(hash(sdk) == SDK_SHA256, "unexpected overlay SDK")?;
-    profile.check_dependencies(&ledger, &directory)?;
     let mut held = Vec::new();
-    let mut contents = BTreeMap::new();
-    for (name, (size, digest)) in &ledger.files {
-        let (input, bytes) = HeldFile::open(&directory, name)?;
-        require(
-            bytes.len() as u64 == *size && hash(&bytes) == *digest,
-            format!("dependency differs from pinned overlay ledger: {name}"),
-        )?;
-        if readable_dependency(name) {
-            contents.insert(name, String::from_utf8(bytes)?);
+    let (dependencies, dependency_inventory, overlay) = match input {
+        DependencyInput::Historical(canonical_ledger) => {
+            let ledger = if profile.dependency_free() {
+                Ledger {
+                    files: BTreeMap::new(),
+                    dirs: BTreeSet::new(),
+                }
+            } else {
+                Ledger::parse(canonical_ledger, profile.ledger_pin())?
+            };
+            profile.check_dependencies(&ledger, &directory)?;
+            let mut contents = BTreeMap::new();
+            for (name, (size, digest)) in &ledger.files {
+                let (input, bytes) = HeldFile::open(&directory, name)?;
+                require(
+                    bytes.len() as u64 == *size && hash(&bytes) == *digest,
+                    format!("dependency differs from pinned overlay ledger: {name}"),
+                )?;
+                if readable_dependency(name) {
+                    contents.insert(name, String::from_utf8(bytes)?);
+                }
+                held.push(input);
+            }
+            let inventory =
+                json!({"files": ledger.files.keys().collect::<Vec<_>>(), "dirs": ledger.dirs});
+            let overlay = json!({"metadata": canonical_ledger, "contents": contents});
+            (HeldDependencies::Historical(ledger), inventory, overlay)
         }
-        held.push(input);
-    }
+        #[cfg(all(
+            feature = "macos-closed-v8-worker",
+            target_os = "macos",
+            target_arch = "aarch64"
+        ))]
+        DependencyInput::Flat => {
+            let flat = RetainedFlatDependencies::capture(&root)?;
+            flat.revalidate_in(&directory)?;
+            let inventory = flat.inventory();
+            let overlay = flat.overlay()?;
+            (HeldDependencies::Flat(flat), inventory, overlay)
+        }
+    };
     for name in [".git/HEAD", ".git/index", ".semctx/config.json"] {
         held.push(HeldFile::open(&directory, name)?.0);
     }
@@ -421,14 +557,8 @@ fn capture_profile(
         |sources, config| fence = Some(local_source_fence(sources, config)),
     )?;
     projection["bareObservationWitness"] = json!(true);
-    projection["retainedDependencyInventory"] = json!({
-        "files": ledger.files.keys().collect::<Vec<_>>(),
-        "dirs": ledger.dirs,
-    });
-    let request = serde_json::to_vec(&json!({
-        "capture": projection,
-        "overlay": { "metadata": canonical_ledger, "contents": contents },
-    }))?;
+    projection["retainedDependencyInventory"] = dependency_inventory;
+    let request = serde_json::to_vec(&json!({"capture": projection, "overlay": overlay}))?;
     require(
         request.len() <= REQUEST_LIMIT,
         "overlay request exceeds byte limit",
@@ -445,7 +575,7 @@ fn capture_profile(
         source_fence,
         #[cfg(any(target_os = "linux", feature = "macos-closed-v8-worker", test))]
         config,
-        ledger,
+        dependencies,
         request,
     };
     capture.revalidate()?;
@@ -654,7 +784,7 @@ mod tests {
     #[test]
     fn retained_configuration_rejects_late_replacement() {
         let temp = tempfile::tempdir().unwrap();
-        let root = temp.path();
+        let root = &temp.path().canonicalize().unwrap();
         fs::create_dir(root.join(".semctx")).unwrap();
         fs::create_dir_all(root.join(".git/objects/info")).unwrap();
         fs::create_dir(root.join("node_modules")).unwrap();
@@ -676,10 +806,10 @@ mod tests {
                 exact_overlay: true,
             },
             config: serde_json::from_str(initial).unwrap(),
-            ledger: Ledger {
+            dependencies: HeldDependencies::Historical(Ledger {
                 files: BTreeMap::new(),
                 dirs: BTreeSet::from(["node_modules".into()]),
-            },
+            }),
             request: Vec::new(),
         };
         assert_eq!(overlay.config(), &json!({"version":1}));
@@ -746,7 +876,7 @@ mod tests {
     #[test]
     fn pinned_inventory_and_held_file_reject_distinct_late_changes() {
         let temp = tempfile::tempdir().unwrap();
-        let root = temp.path();
+        let root = &temp.path().canonicalize().unwrap();
         fs::create_dir(root.join("node_modules")).unwrap();
         let name = "node_modules/opaque";
         fs::write(root.join(name), b"opaque").unwrap();

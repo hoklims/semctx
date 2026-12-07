@@ -75,3 +75,7 @@ required-features = ["macos-closed-v8-worker"]
 [[example]]
 name = "retained-flat-dependencies"
 required-features = ["macos-closed-v8-worker"]
+
+[[example]]
+name = "retained-flat-workspace"
+required-features = ["macos-closed-v8-worker"]

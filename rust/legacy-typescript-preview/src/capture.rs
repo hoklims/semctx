@@ -905,7 +905,7 @@ impl CaptureVersion {
             )
         ))]
         if let Self::ExactOverlay(profile) = self {
-            return matches!(profile, v8_overlay::OverlayAdmission::ClosedWorkspace);
+            return profile.closed_workspace();
         }
         false
     }

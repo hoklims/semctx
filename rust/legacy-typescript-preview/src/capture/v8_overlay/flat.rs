@@ -68,20 +68,28 @@ impl RetainedFlatDependencies {
 
     pub fn revalidate(&self) -> Result<(), Failure> {
         let (_, current) = open_root(&self.root)?;
+        self.revalidate_in(&current)
+    }
+
+    pub(super) fn inventory(&self) -> Value {
+        json!({"files": self.ledger.files.keys().collect::<Vec<_>>(), "dirs": self.ledger.dirs})
+    }
+
+    pub(super) fn revalidate_in(&self, current: &Directory) -> Result<(), Failure> {
         require(
             current.same_identity(&self.root_identity)?,
             "retained dependency root replaced",
         )?;
-        self.ledger.check_tree(&current)?;
+        self.ledger.check_tree(current)?;
         for (path, directory) in &self.directories {
-            let named = open_directory(&current, path)?;
+            let named = open_directory(current, path)?;
             require(
                 named.same_identity(directory)?,
                 "retained dependency directory replaced",
             )?;
         }
         for file in &self.files {
-            file.check(&current)?;
+            file.check(current)?;
         }
         Ok(())
     }
@@ -119,7 +127,12 @@ impl RetainedFlatDependencies {
         target_arch = "aarch64",
         feature = "macos-closed-v8-worker"
     ))]
-    fn validate_trace(&self, request: &[u8], stdout: &[u8], stderr: &[u8]) -> Result<(), Failure> {
+    pub(super) fn validate_trace(
+        &self,
+        request: &[u8],
+        stdout: &[u8],
+        stderr: &[u8],
+    ) -> Result<(), Failure> {
         let trace: Value = serde_json::from_slice(stderr)?;
         let observation = &trace["flatFilesystemProbeObservation"];
         let calls = observation["calls"]
