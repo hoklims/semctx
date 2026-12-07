@@ -465,7 +465,14 @@ fn v8_ordinary_candidate(
         )
     ))]
     {
-        if !exact_v8::ordinary_json_record(args) {
+        let json = args.flag_bool("json");
+        if !exact_v8::ordinary_record(args)
+            || (!json
+                && !cfg!(all(
+                    target_arch = "aarch64",
+                    feature = "typescript-v8-darwin-flat-test-ordinary-record-preview"
+                )))
+        {
             return None;
         }
         let owned_anchor;
@@ -481,21 +488,21 @@ fn v8_ordinary_candidate(
             &owned_anchor
         };
         #[cfg(feature = "typescript-v8-darwin-closed-ordinary-record-preview")]
-        if let Some(result) = exact_v8::run_closed_ordinary(anchor) {
+        if json && let Some(result) = exact_v8::run_closed_ordinary(anchor) {
             return Some(result);
         }
         #[cfg(all(
             target_arch = "aarch64",
             feature = "typescript-v8-darwin-flat-test-ordinary-record-preview"
         ))]
-        if let Some(result) = exact_v8::run_flat_test_ordinary(anchor) {
+        if let Some(result) = exact_v8::run_flat_test_ordinary(anchor, json) {
             return Some(result);
         }
         #[cfg(all(
             target_arch = "aarch64",
             feature = "typescript-v8-darwin-flat-record-preview"
         ))]
-        return exact_v8::run_flat_ordinary(anchor);
+        return json.then(|| exact_v8::run_flat_ordinary(anchor)).flatten();
         #[cfg(not(all(
             target_arch = "aarch64",
             feature = "typescript-v8-darwin-flat-record-preview"

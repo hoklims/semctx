@@ -159,10 +159,9 @@ pub(super) fn run_closed_direct_types(args: &ParsedArgs<'_>) -> i32 {
         )
     )
 ))]
-pub(super) fn ordinary_json_record(args: &ParsedArgs<'_>) -> bool {
+pub(super) fn ordinary_record(args: &ParsedArgs<'_>) -> bool {
     args.positionals() == ["index"]
         && args.flag_bool("record")
-        && args.flag_bool("json")
         && args.duplicate_flags().is_empty()
         && args.flags().iter().all(|(name, value)| match *name {
             "record" | "json" => *value == FlagValue::Present,
@@ -279,7 +278,10 @@ pub(super) fn run_flat_test_coverage(args: &ParsedArgs<'_>) -> i32 {
     target_arch = "aarch64",
     feature = "typescript-v8-darwin-flat-test-ordinary-record-preview"
 ))]
-pub(super) fn run_flat_test_ordinary(anchor: &FirstIndexWorkspace) -> Option<i32> {
+pub(super) fn run_flat_test_ordinary(
+    anchor: &FirstIndexWorkspace,
+    json_output: bool,
+) -> Option<i32> {
     use semctx_legacy_ts_observe::observation::FlatDarwinCandidate;
 
     if let Err(error) = anchor.current_workspace() {
@@ -302,7 +304,12 @@ pub(super) fn run_flat_test_ordinary(anchor: &FirstIndexWorkspace) -> Option<i32
         finish_flat_record(anchor, &before, head, &at, retained, None, || Ok(()))
     });
     Some(match result {
-        Ok(outcome) => outcome.write(),
+        Ok(mut outcome) => {
+            if let Outcome::Recorded { json, .. } = &mut outcome {
+                *json = json_output;
+            }
+            outcome.write()
+        }
         Err(error) => refuse(&error.to_string()),
     })
 }
