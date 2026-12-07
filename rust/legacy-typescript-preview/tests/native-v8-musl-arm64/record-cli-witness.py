@@ -32,6 +32,7 @@ parser.add_argument("--flat-test-ts-extras", action="store_true")
 parser.add_argument("--flat-test-ordinary", action="store_true")
 parser.add_argument("--flat-test-repeat", action="store_true")
 parser.add_argument("--linux-x64-flat-verdict", choices=("claimless", "direct-types"))
+parser.add_argument("--linux-arm64-flat-test-receipt", nargs=2, metavar=("RECEIPT", "SHA256"))
 parser.add_argument("--claimful-refusal", action="store_true")
 parser.add_argument("--darwin-suspended", action="store_true")
 parser.add_argument("--installed-cli-alias", type=Path)
@@ -57,15 +58,22 @@ assert not args.flat_test_inherited or args.flat_test_coverage
 assert not args.flat_test_ts_extras or (args.flat_test_coverage and not args.flat_test_inherited)
 assert not args.recorded_reader_phase_test or (args.flat_test_ts_extras and args.darwin_suspended)
 linux_flat = args.linux_x64_flat_verdict is not None
+linux_arm_flat_test = args.linux_arm64_flat_test_receipt is not None
+assert not linux_arm_flat_test or (
+    not linux_flat and flat_dependency and args.flat_test_coverage and args.flat_test_ts_extras
+    and args.installed_cli_alias and not args.darwin_suspended and not args.selector_node
+    and not args.embedded_node and sys.platform == 'linux' and platform.machine() == 'aarch64'
+)
 assert not args.recorded_linux_flat_reader or (linux_flat and args.flat_test_ts_extras)
 assert not args.installed_mcp_alias or (args.recorded_linux_flat_reader and args.installed_cli_alias)
 assert not linux_flat or (flat_dependency and not args.flat_ordinary and not args.darwin_suspended
                           and sys.platform == 'linux' and platform.machine() == 'x86_64')
 assert not args.flat_test_coverage or (
     flat_dependency and not args.flat_ordinary
-    and (args.darwin_suspended or (args.flat_test_ts_extras and args.linux_x64_flat_verdict == "direct-types"))
+    and (args.darwin_suspended or linux_arm_flat_test
+         or (args.flat_test_ts_extras and args.linux_x64_flat_verdict == "direct-types"))
 )
-assert not (installed_zod or closed_auto or flat_dependency) or args.darwin_suspended or linux_flat
+assert not (installed_zod or closed_auto or flat_dependency) or args.darwin_suspended or linux_flat or linux_arm_flat_test
 assert not args.claimful_refusal or closed_claimless
 assert not args.darwin_suspended or (sys.platform == "darwin" and (closed_profile or installed_zod or flat_dependency))
 assert not closed_profile or closed_auto or args.installed_cli_alias is None
@@ -211,6 +219,52 @@ if linux_flat and not args.installed_cli_alias and not args.flat_test_ts_extras:
     assert not ordinary.stdout
     assert ordinary.stderr == b'semctx: command or repository outside native preview scope\n'
     require_pristine()
+
+def verify_arm64_reference():
+    receipt_argument, expected_digest = args.linux_arm64_flat_test_receipt
+    receipt = Path(receipt_argument)
+    assert receipt.is_file() and not receipt.is_symlink() and receipt.stat().st_size <= 64 * 1024
+    raw = receipt.read_bytes()
+    assert hashlib.sha256(raw).hexdigest() == expected_digest
+    coordinate = json.loads(raw)
+    assert coordinate['schemaVersion'] == 3 and coordinate['profile'] == 'gnu-arm64-v8-flat-test-prebuild'
+    assert coordinate['workerTarget'] == 'aarch64-unknown-linux-musl'
+    package = json.loads((bundle / 'package.json').read_bytes())
+    assert package['name'] == bundle.name == 'semctx-native-preview-linux-arm64'
+    assert cli == bundle.parent / '.bin/semctx'
+    assert package['semctxGnu217ProductPreview']['v8'] == coordinate
+    fixture_coordinate = coordinate['tsExtras']
+    assert fixture_coordinate['fixtureHead'] == '3ad702542b620506aef816470dda55973d222e3d'
+    assert fixture_coordinate['fixtureTree'] == '1d429160f9c58b1244eb61dad794358ce83c7c51'
+    for ref, key in [('HEAD', 'fixtureHead'), ('HEAD^{tree}', 'fixtureTree')]:
+        actual = subprocess.check_output([git, '--no-replace-objects', 'rev-parse', '--verify', ref], cwd=fixture, env=env)
+        assert actual == fixture_coordinate[key].encode() + b'\n'
+    limits = {
+        'stock.db': 64 * 1024 * 1024, 'stock-index.stdout': 4 * 1024 * 1024,
+        'stock-v3.json': 1024 * 1024, 'receipt.json': 64 * 1024,
+        'stock-index.stderr': 0, 'stock-index.exit': 64, 'bun-version.stdout': 64,
+    }
+
+    def check_member(path, measured, limit):
+        assert path.is_file() and not path.is_symlink()
+        assert path.stat().st_size == measured['size'] <= limit
+        assert hashlib.sha256(path.read_bytes()).hexdigest() == measured['sha256']
+
+    measurements = fixture_coordinate['bunReference']
+    assert set(measurements) == set(limits) == {path.name for path in reference.iterdir()}
+    for name, limit in limits.items():
+        check_member(reference / name, measurements[name], limit)
+    assert (reference / 'bun-version.stdout').read_bytes() == b'1.4.3\n'
+    assert (reference / 'stock-index.exit').read_bytes() == b'0\n'
+    check_member(workspace / 'config.json', fixture_coordinate['fixtureConfig'], 1024 * 1024)
+    for name, limit in [('libexec/v8-overlay', 64 * 1024 * 1024),
+                        ('libexec/v8-inputs/flat-test-coverage.js', 32 * 1024 * 1024)]:
+        check_member(bundle / name, coordinate['runtime'][name], limit)
+    return expected_digest
+
+
+if linux_arm_flat_test:
+    arm64_receipt_digest = verify_arm64_reference()
 
 stock = json.loads((reference / 'stock-index.stdout').read_bytes())
 if args.flat_test_coverage:
@@ -640,7 +694,7 @@ if args.flat_test_repeat:
 database.unlink()
 v3.unlink()
 require_pristine()
-if linux_flat and args.installed_cli_alias:
+if (linux_flat or linux_arm_flat_test) and args.installed_cli_alias:
     expected_fixture = {
         "claimless": "e791ea71aa83e92ab77ee8aac03a2bf61adfc69b",
         "direct-types": "03eb2100fc59b8f6e57c7e8f205a19a0634a3708",
@@ -680,7 +734,7 @@ if installed_zod:
                               'installed-zod-claim-proof', b'worker status 256')
 if installed_zod or flat_dependency:
     relative_dependency = ('node_modules/@sindresorhus/tsconfig/tsconfig.json'
-                           if args.flat_test_inherited or (linux_flat and args.flat_test_ts_extras) else
+                           if args.flat_test_inherited or ((linux_flat or linux_arm_flat_test) and args.flat_test_ts_extras) else
                            'node_modules/expect-type/LICENSE' if args.flat_test_coverage else
                            'node_modules/zod/LICENSE' if installed_zod else 'node_modules/typescript/LICENSE.txt')
     dependency = fixture / relative_dependency
@@ -722,8 +776,26 @@ exec {shlex.quote(str(git))} "$@"
                 assert {row['key'] for row in recovered['tables']['meta']} == {
                     row['key'] for row in published['tables']['meta']}
                 assert recovered['tables']['claims'] == published['tables']['claims']
+                if linux_arm_flat_test:
+                    for observed in (recovered, published):
+                        meta = {row['key']: row for row in observed['tables']['meta']}
+                        assert len(meta) == 10
+                        clock = meta['indexed_at']['value']
+                        datetime.fromisoformat(clock.replace('Z', '+00:00'))
+                        meta['indexed_at']['value'] = '<clock>'
+                        for key in ('control_index_snapshot_v1', 'plane_a_index_snapshot_v1'):
+                            snapshot = json.loads(meta[key]['value'])
+                            assert snapshot['capturedAt'] == clock
+                            snapshot['capturedAt'] = '<clock>'
+                            if key == 'control_index_snapshot_v1':
+                                assert re.fullmatch(r'sha256:[a-f0-9]{64}', snapshot['planeAIndexSnapshotHash'])
+                                snapshot['planeAIndexSnapshotHash'] = '<clock-bound-plane>'
+                            meta[key]['value'] = snapshot
+                    assert recovered == published
                 database.unlink()
             assert dependency.read_bytes() == backup.read_bytes()
+            if linux_arm_flat_test:
+                assert dependency.stat().st_ino != backup.stat().st_ino
             backup.replace(dependency)
             marker.unlink()
             require_pristine()
@@ -776,7 +848,12 @@ if args.flat_test_ordinary:
         v3.unlink()
         require_pristine()
     assert text_observations[0] == text_observations[1]
+if linux_arm_flat_test:
+    assert verify_arm64_reference() == arm64_receipt_digest
 (evidence / 'receipt.json').write_text(json.dumps({
+    **({'linuxArm64InstalledFlatTestRecordMatchesBun': True,
+        'linuxArm64PrebuildReceiptSha256': arm64_receipt_digest,
+        'linuxArm64LatePartialSQLiteMatchesIndexedGeneration': True} if linux_arm_flat_test else {}),
     **({'ordinaryTsExtrasTextRecordMatchesBun': True} if args.flat_test_ordinary else {}),
     **({'seededTsExtrasRepeatMatchesBun': True, 'repeatSqliteBusyPreservedCheckpoint': True}
        if args.flat_test_repeat else {}),
@@ -832,7 +909,7 @@ if args.flat_test_ordinary:
     **({'fullTsExtrasRecordMatchesBun': True, ('ordinaryTsExtrasRecordMatchesBun' if args.flat_test_ordinary else 'ordinaryTsExtrasScopeRefusalPreserved'): True,
         'presentDistributionNamespaceRefusedBeforeWrite': True} if args.flat_test_ts_extras else {}),
     **({'linuxX64FlatClaimVerdict': args.linux_x64_flat_verdict} if linux_flat else {}),
-    **({'ordinaryScopeRefusalWithAndWithoutV8Worker': True} if linux_flat and args.installed_cli_alias else {}),
+    **({'ordinaryScopeRefusalWithAndWithoutV8Worker': True} if (linux_flat or linux_arm_flat_test) and args.installed_cli_alias else {}),
     **({'darwinSuspendedPackageExercised': True} if args.darwin_suspended and not args.quickjs_precedence else {}),
     **({'installedNpmAliasExercised': True} if args.installed_cli_alias else {}),
     **({'embeddedNpmAliasExercised': True} if args.embedded_node else {}),

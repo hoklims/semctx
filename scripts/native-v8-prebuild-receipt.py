@@ -16,6 +16,9 @@ RUNTIME = {
     )},
     "libexec/v8-inputs/inventory.json": MIB,
 }
+ARM64_TEST_PROOF = "libexec/v8-inputs/flat-test-coverage.js"
+ARM64_TEST_HEAD = "3ad702542b620506aef816470dda55973d222e3d"
+ARM64_TEST_TREE = "1d429160f9c58b1244eb61dad794358ce83c7c51"
 BUN_PROTOCOL = {"bun-version.stdout": b"1.4.3\n", "stock-index.exit": b"0\n", "stock-index.stderr": b""}
 REFERENCE = {
     "stock-index.stdout": 4 * MIB,
@@ -92,15 +95,17 @@ def observe(args):
     config, _ = inspect_file(workspace / "config.json", MIB)
     if config["sha256"] != args.fixture_config_sha256:
         raise ValueError("fixture configuration digest mismatch")
+    selected = args.ts_extras_fixture is not None
+    limits = {**RUNTIME, ARM64_TEST_PROOF: 32 * MIB} if selected else RUNTIME
     ordinary_directory(args.assets, {"libexec"})
     ordinary_directory(args.assets / "libexec", {"v8-overlay", "v8-inputs"})
     ordinary_directory(args.assets / "libexec/v8-inputs", {
-        Path(name).name for name in RUNTIME if name != WORKER
+        Path(name).name for name in limits if name != WORKER
     })
     ordinary_directory(args.reference)
     runtime = {
         name: inspect_file(args.assets / name, limit, executable=name == WORKER)[0]
-        for name, limit in RUNTIME.items()
+        for name, limit in limits.items()
     }
     if runtime[WORKER]["sha256"] != args.worker_sha256:
         raise ValueError("worker digest mismatch")
@@ -118,12 +123,50 @@ def observe(args):
         args.fixture_head, args.fixture_tree, args.worker_sha256,
     ):
         raise ValueError("Bun reference identity mismatch")
-    return {
+    receipt = {
         "schemaVersion": 2, "profile": "gnu-arm64-v8-prebuild", "workerTarget": "aarch64-unknown-linux-musl",
         "sourceHead": args.source_head, "sourceTree": source_tree,
         "fixtureHead": args.fixture_head, "fixtureTree": args.fixture_tree, "fixtureConfig": config,
         "runtime": runtime, "bunReference": reference,
     }
+
+    if selected:
+        receipt.update(schemaVersion=3, profile="gnu-arm64-v8-flat-test-prebuild",
+                       tsExtras=observe_ts_extras(args, runtime))
+    return receipt
+
+
+def observe_ts_extras(args, runtime):
+    fixture, reference = args.ts_extras_fixture, args.ts_extras_reference
+    checkout = args.source
+    repository(fixture, "fixture", ARM64_TEST_HEAD, ARM64_TEST_TREE)
+    ordinary_directory(fixture / "node_modules")
+    ordinary_directory(fixture / ".semctx", {"config.json"})
+    config = fixture / ".semctx/config.json"
+    measured_config, _ = inspect_file(config, MIB)
+    expected_config = git(checkout, "rev-parse", args.source_head + ":packages/core/src/config-defaults-v1.json")
+    if git(checkout, "hash-object", "--no-filters", "--", config) != expected_config:
+        raise ValueError("ts-extras config differs from the committed source")
+    proof_pin = git(checkout, "show", args.source_head
+                    + ":rust/legacy-typescript-preview/tests/native-v8-musl-arm64/driver/flat-test-coverage.sha256")
+    if runtime[ARM64_TEST_PROOF]["sha256"] != proof_pin:
+        raise ValueError("ARM64 flat test proof differs from committed pin")
+    ordinary_directory(reference, set(REFERENCE))
+    measurements = {}
+    for name, limit in REFERENCE.items():
+        measurements[name], raw = inspect_file(
+            reference / name, limit, retain=name in BUN_PROTOCOL or name == "receipt.json",
+            empty=name == "stock-index.stderr",
+        )
+        if name in BUN_PROTOCOL and raw != BUN_PROTOCOL[name]:
+            raise ValueError(f"unexpected ts-extras stock output: {name}")
+        if name == "receipt.json":
+            observed = json.loads(raw)
+    if (observed["fixtureHead"], observed["fixtureTree"], observed["stockVerdict"],
+            observed["stockInstalledDependencies"]) != (ARM64_TEST_HEAD, ARM64_TEST_TREE, "PASS", True):
+        raise ValueError("ts-extras stock reference identity differs")
+    return {"fixtureHead": ARM64_TEST_HEAD, "fixtureTree": ARM64_TEST_TREE,
+            "fixtureConfig": measured_config, "bunReference": measurements}
 
 
 def hexadecimal(length):
@@ -145,7 +188,11 @@ def main():
     parser.add_argument("--fixture-config-sha256", type=hexadecimal(64), required=True)
     parser.add_argument("--worker-sha256", type=hexadecimal(64), required=True)
     parser.add_argument("--receipt-sha256", type=hexadecimal(64))
+    parser.add_argument("--ts-extras-fixture", type=Path)
+    parser.add_argument("--ts-extras-reference", type=Path)
     args = parser.parse_args()
+    if (args.ts_extras_fixture is None) != (args.ts_extras_reference is None):
+        parser.error("ts-extras fixture and raw reference are required together")
     if (args.operation == "verify") != (args.receipt_sha256 is not None):
         parser.error("--receipt-sha256 is required for verify only")
     if args.operation == "observe":

@@ -135,6 +135,22 @@ export const gnuArmV8InputSchema = z.object({
   }).strict(),
 }).strict();
 
+const gnuArmFlatTestProof = "libexec/v8-inputs/flat-test-coverage.js";
+const gnuArmFlatTestFeature = "typescript-v8-linux-arm64-flat-test-record-preview";
+const gnuArmFlatTestProfile = "gnu-arm64-v8-flat-test-prebuild";
+const gnuArmV8FlatTestInputSchema = gnuArmV8InputSchema.extend({
+  schemaVersion: z.literal(3),
+  profile: z.literal(gnuArmFlatTestProfile),
+  tsExtras: z.object(gnuV8Fixture).extend({
+    fixtureHead: z.literal("3ad702542b620506aef816470dda55973d222e3d"),
+    fixtureTree: z.literal("1d429160f9c58b1244eb61dad794358ce83c7c51"),
+  }).strict(),
+  runtime: gnuArmV8InputSchema.shape.runtime.extend({
+    [gnuArmFlatTestProof]: v8Member(32 * 1024 * 1024),
+  }).strict(),
+}).strict();
+const gnuArmV8ProductInputSchema = z.discriminatedUnion("profile", [gnuArmV8InputSchema, gnuArmV8FlatTestInputSchema]);
+
 export const gnuX64V8Readme = [
   "# Semctx private Linux x64 V8 pilot",
   "",
@@ -172,7 +188,15 @@ export function gnuX64V8Feature(input: z.infer<typeof gnuX64V8InputSchema>) {
   return input.fixtures["ts-extras"] ? gnuX64FlatTestReadFeature : gnuX64FlatRecordFeature;
 }
 
-type V8Input = z.infer<typeof gnuArmV8InputSchema> | z.infer<typeof gnuX64V8InputSchema>;
+type V8Input = z.infer<typeof gnuArmV8ProductInputSchema> | z.infer<typeof gnuX64V8InputSchema>;
+
+export function gnuV8ProductFeatures(target: string, input?: V8Input) {
+  if (input?.profile === "gnu-x64-flat-v8-prebuild") {
+    return productPreviewFeatures(target) + "," + gnuX64V8Feature(input);
+  }
+  const base = productPreviewFeatures(target, input !== undefined);
+  return input?.profile === gnuArmFlatTestProfile ? base + "," + gnuArmFlatTestFeature : base;
+}
 
 export function splitGnuV8Args(args: string[]) {
   const flag = args[0];
@@ -202,6 +226,23 @@ export async function verifyGnuV8Assets(directory: string, input: V8Input): Prom
   }
 }
 
+async function verifyGnuV8References(reference: string, fixtures: Record<string, {bunReference: z.infer<typeof gnuV8BunReference>}>, label: string) {
+  if (!lstatSync(reference).isDirectory()) throw new Error(`expected ordinary ${label} reference directory`);
+  deepEqual(readdirSync(reference).sort(), Object.keys(fixtures).sort());
+  for (const [fixture, {bunReference}] of Object.entries(fixtures)) {
+    const fixtureDirectory = join(reference, fixture);
+    if (!lstatSync(fixtureDirectory).isDirectory()) throw new Error(`expected ordinary ${label} fixture reference`);
+    deepEqual(readdirSync(fixtureDirectory).sort(), Object.keys(bunReference).sort());
+    for (const [name, measured] of Object.entries(bunReference)) {
+      const path = join(fixtureDirectory, name);
+      const facts = lstatSync(path);
+      if (!facts.isFile() || facts.size !== measured.size || await fileDigest(path, "sha256", "hex") !== measured.sha256) {
+        throw new Error(`${label} reference differs: ` + fixture + "/" + name);
+      }
+    }
+  }
+}
+
 export async function readGnuV8Input(coordinates: { directory: string; receipt: string; digest: string; x64: boolean },
   producer: typeof gnu217ProductPreviewFlag | undefined, target: string | undefined, root: string) {
   if (producer !== gnu217ProductPreviewFlag || target !== productTargets[coordinates.x64 ? "linux-x64" : "linux-arm64"]) {
@@ -213,7 +254,7 @@ export async function readGnuV8Input(coordinates: { directory: string; receipt: 
   if (!sha256.safeParse(coordinates.digest).success || new Bun.CryptoHasher("sha256").update(raw).digest("hex") !== coordinates.digest) {
     throw new Error("V8 handoff evidence digest differs");
   }
-  const receipt = (coordinates.x64 ? gnuX64V8InputSchema : gnuArmV8InputSchema).parse(JSON.parse(raw.toString()));
+  const receipt = (coordinates.x64 ? gnuX64V8InputSchema : gnuArmV8ProductInputSchema).parse(JSON.parse(raw.toString()));
   const source = gnu217ProductSource(root);
   if (receipt.sourceHead !== source.head || receipt.sourceTree !== source.tree) throw new Error("V8 handoff source differs");
   const directory = resolve(coordinates.directory);
@@ -221,22 +262,14 @@ export async function readGnuV8Input(coordinates: { directory: string; receipt: 
     throw new Error("unexpected V8 handoff directory");
   }
   await verifyGnuV8Assets(directory, receipt);
+  const reference = join(dirname(resolve(coordinates.receipt)), "reference");
+  if (receipt.profile === gnuArmFlatTestProfile) {
+    await verifyGnuV8References(reference, {"ts-extras": receipt.tsExtras}, "GNU ARM64 V8");
+    const pin = output(["git", "show", `${source.head}:rust/legacy-typescript-preview/tests/native-v8-musl-arm64/driver/flat-test-coverage.sha256`], root);
+    if (pin !== receipt.runtime[gnuArmFlatTestProof].sha256) throw new Error("GNU ARM64 V8 test coverage proof pin differs");
+  }
   if (receipt.profile === "gnu-x64-flat-v8-prebuild") {
-    const reference = join(dirname(resolve(coordinates.receipt)), "reference");
-    if (!lstatSync(reference).isDirectory()) throw new Error("expected ordinary GNU x64 V8 reference directory");
-    deepEqual(readdirSync(reference).sort(), Object.keys(receipt.fixtures).sort());
-    for (const [fixture, {bunReference}] of Object.entries(receipt.fixtures)) {
-      const fixtureDirectory = join(reference, fixture);
-      if (!lstatSync(fixtureDirectory).isDirectory()) throw new Error("expected ordinary GNU x64 V8 fixture reference");
-      deepEqual(readdirSync(fixtureDirectory).sort(), Object.keys(bunReference).sort());
-      for (const [name, measured] of Object.entries(bunReference)) {
-        const path = join(fixtureDirectory, name);
-        const facts = lstatSync(path);
-        if (!facts.isFile() || facts.size !== measured.size || await fileDigest(path, "sha256", "hex") !== measured.sha256) {
-          throw new Error("GNU x64 V8 reference differs: " + fixture + "/" + name);
-        }
-      }
-    }
+    await verifyGnuV8References(reference, receipt.fixtures, "GNU x64 V8");
     const producer = "rust/legacy-typescript-preview";
     const pins = output(["git", "show", `${source.head}:${producer}/producer-inputs`], root);
     for (const name of ["analyzer.js", "sdk.json", "typescript.js"] as const) {
@@ -324,11 +357,11 @@ const gnu217ProductReceiptFields = productReceiptFields.extend({
   tree: gitHead,
 });
 export const gnu217ProductReceiptSchema = gnu217ProductReceiptFields.extend({
-  v8: gnuArmV8InputSchema.optional(),
+  v8: gnuArmV8ProductInputSchema.optional(),
 }).strict().refine(value => value.v8
   ? value.target === productTargets["linux-arm64"] && value.head === value.v8.sourceHead && value.tree === value.v8.sourceTree
     && value.rustVersion.split(/\r?\n/u).includes("host: " + value.target)
-    && value.features === "native-only," + productPreviewFeatures(value.target, true)
+    && value.features === "native-only," + gnuV8ProductFeatures(value.target, value.v8)
   : matchingProduct(value), "GNU 2.17 product receipt must match the pinned Linux target and features");
 
 export const gnu217X64V8ProductReceiptSchema = gnu217ProductReceiptFields.extend({
@@ -433,6 +466,8 @@ export function prepareProductPreview(root: string, staging: string, features: s
   const toolchain = { ...process.env, RUSTUP_TOOLCHAIN: productRust, RUSTC: rustc,
     SEMCTX_PRIVATE_V8_WORKER_SHA256: worker?.sha256,
     SEMCTX_PRIVATE_V8_WORKER_LENGTH: worker?.size.toString(),
+    SEMCTX_PRIVATE_V8_FLAT_TEST_PROOF_SHA256: v8?.receipt.profile === gnuArmFlatTestProfile
+      ? v8.receipt.runtime[gnuArmFlatTestProof].sha256 : undefined,
     SEMCTX_PRIVATE_WINDOWS_V8_ASSETS_SHA256: windows?.receipt.hostAssetManifestSha256,
     SEMCTX_PRIVATE_V8_WORKER_CDHASH: darwin?.receipt.workerCdHash,
   };

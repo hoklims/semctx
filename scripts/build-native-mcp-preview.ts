@@ -7,7 +7,7 @@ import {
   nativeMcpBundleManifest,
 } from "../packages/mcp-server/src/native-mcp-bundle";
 import { cargoExecutable, preparePinnedPythonAssets } from "./native-python-assets";
-import { authorizationPreviewFeatures, copyGnuV8Assets, fileDigest, gnuX64V8Feature, gnu217ProductPreviewFlag, gnu217ProductSource, prepareProductPreview, productPreviewFeatures, productReceiptName, productSource, readGnuV8Input, requireGnu217Artifact, requireProductPreviewHost, splitGnuV8Args } from "./native-product-preview";
+import { authorizationPreviewFeatures, copyGnuV8Assets, fileDigest, gnuV8ProductFeatures, gnu217ProductPreviewFlag, gnu217ProductSource, prepareProductPreview, productReceiptName, productSource, readGnuV8Input, requireGnu217Artifact, requireProductPreviewHost, splitGnuV8Args } from "./native-product-preview";
 import { buildPortablePluginArtifacts, writePortableTypeScriptLibs } from "./build-plugin-runtime";
 
 import { copyDarwinV8ProductAssets, darwinV8Feature, readDarwinV8Input, splitDarwinV8Args, verifyDarwinV8ProductAssets } from "./native-darwin-v8-product";
@@ -89,7 +89,8 @@ const continuationFeatures = continuationPreview
     : "handoff-explain-preview,reconcile-diff-preview,resume-v2-preview,unix-mcp-change-open-proof"
   : undefined;
 const changeOpenFeature = changeOpenPreview ? "unix-mcp-change-open-proof" : undefined;
-const feature = productTarget ? productPreviewFeatures(productTarget, v8?.receipt.profile === "gnu-arm64-v8-prebuild") + (v8?.receipt.profile === "gnu-x64-flat-v8-prebuild" ? "," + gnuX64V8Feature(v8.receipt) : "") + (darwin ? "," + darwinV8Feature : windowsV8 ? "," + windowsV8Feature : "") : pythonFeature === "python-workspace-unflagged-preview"
+const feature = productTarget ? gnuV8ProductFeatures(productTarget, v8?.receipt)
+  + (darwin ? "," + darwinV8Feature : windowsV8 ? "," + windowsV8Feature : "") : pythonFeature === "python-workspace-unflagged-preview"
   ? `${pythonFeature},sql-python-ordinary-record-preview`
   : pythonFeature ?? reconcileFeature ?? continuationFeatures ?? changeOpenFeature;
 const nativeFeatures = [

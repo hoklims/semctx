@@ -54,6 +54,10 @@ if [[ "$x64_flat_test_read" == 1 ]]; then
   [[ "$x64_flat_test_record" == 1 ]]
 fi
 arm64_test_protocol="${SEMCTX_MUSL_TS_ARM64_FLAT_TEST_PROTOCOL:-0}"
+arm64_test_prebuild="${SEMCTX_MUSL_TS_ARM64_FLAT_TEST_PREBUILD:-0}"
+if [[ "$arm64_test_prebuild" == 1 ]]; then
+  [[ "$arm64_test_protocol" == 1 && "${SEMCTX_MUSL_TS_PREBUILD_ONLY:-0}" == 1 ]]
+fi
 arm64_rust_test="${SEMCTX_MUSL_TS_ARM64_RUST_FLAT_TEST:-0}"
 if [[ "$arm64_rust_test" == 1 ]]; then
   test "$arm64_test_protocol" = 1
@@ -437,6 +441,17 @@ if [[ "${SEMCTX_MUSL_TS_PREBUILD_ONLY:-0}" == 1 ]]; then
     --fixture-config-sha256 735ece47fb45dc0dacebe175dd241afc53dad702c2532feed5adf0cf998a214d
     --assets "$bundle" --reference "$zod_evidence" --worker-sha256 "$binary_sha"
     --receipt "$evidence/prebuild.json")
+  if [[ "$arm64_test_prebuild" == 1 ]]; then
+    ts_extras_reference="$evidence/reference/ts-extras"
+    mkdir -p -- "$ts_extras_reference"
+    python3 -B "$source_dir/dependency-free-overlay.py" "$checkout" "$frozen" "$binary" "$work/shadow-target" \
+      "$fixture" "$ts_extras_reference" unused "$binary_sha" ts-extras-installed-stock
+    test ! -s "$ts_extras_reference/bun-version.stderr"
+    test "$(cat "$ts_extras_reference/bun-version.exit")" = 0
+    rm -- "$ts_extras_reference"/bun-version.{stderr,exit}
+    ln -- "$frozen/flat-test-coverage.js" "$bundle/libexec/v8-inputs"
+    coordinates+=(--ts-extras-fixture "$fixture" --ts-extras-reference "$ts_extras_reference")
+  fi
   helper="$checkout/scripts/native-v8-prebuild-receipt.py"
   python3 -I "$helper" observe "${coordinates[@]}" > "$evidence/prebuild.sha256"
   python3 -I "$helper" verify "${coordinates[@]}" --receipt-sha256 "$(cat "$evidence/prebuild.sha256")"

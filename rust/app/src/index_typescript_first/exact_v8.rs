@@ -5,6 +5,12 @@
         target_arch = "x86_64"
     ),
     all(
+        feature = "typescript-v8-linux-arm64-flat-test-record-preview",
+        target_os = "linux",
+        target_arch = "aarch64",
+        target_env = "gnu"
+    ),
+    all(
         feature = "typescript-v8-darwin-flat-test-record-preview",
         target_os = "macos",
         target_arch = "aarch64"
@@ -202,6 +208,12 @@ pub(super) const FLAT_WORKSPACE_FLAG: &str = "legacy-typescript-v8-flat-record-p
         target_arch = "x86_64"
     ),
     all(
+        feature = "typescript-v8-linux-arm64-flat-test-record-preview",
+        target_os = "linux",
+        target_arch = "aarch64",
+        target_env = "gnu"
+    ),
+    all(
         target_os = "macos",
         target_arch = "aarch64",
         feature = "typescript-v8-darwin-flat-test-record-preview"
@@ -231,6 +243,37 @@ pub(super) fn run_flat_test_coverage(args: &ParsedArgs<'_>) -> i32 {
         FLAT_TEST_COVERAGE_FLAG,
         FlatRecordClaims::ExportFreeTests,
     )
+}
+
+#[cfg(all(
+    feature = "typescript-v8-linux-arm64-flat-test-record-preview",
+    target_os = "linux",
+    target_arch = "aarch64",
+    target_env = "gnu"
+))]
+pub(super) fn run_flat_test_coverage(args: &ParsedArgs<'_>) -> i32 {
+    run_explicit(args, FLAT_TEST_COVERAGE_FLAG, |anchor| {
+        let root = anchor.root_path();
+        layout(root, None, false, false)?;
+        let before = capture_clean_git(root)?;
+        let head = observe_clean_status(&before.1).map_err(|error| format!("{error:?}"))?;
+        let at = time::OffsetDateTime::now_utc().format(TIMESTAMP)?;
+        let proof_pin = include_str!(
+            "../../../legacy-typescript-preview/tests/native-v8-musl-arm64/driver/flat-test-coverage.sha256"
+        ).trim();
+        if option_env!("SEMCTX_PRIVATE_V8_FLAT_TEST_PROOF_SHA256") != Some(proof_pin) {
+            return Err("missing or mismatched package V8 flat test proof pin".into());
+        }
+        let (worker, frozen) = installed_paths()?;
+        let _package_directories = open_nofollow_directory_chain(&frozen)?;
+        let (length, pin) = installed_worker_pins()?;
+        let retained =
+            semctx_legacy_ts_observe::observation::prove_flat_test_workspace_linux_arm64(
+                root, &at, &worker, length, pin, &frozen,
+            )?;
+        validate_flat_test_documents(retained.observation(), root)?;
+        finish_flat_record(anchor, &before, head, &at, retained, None, || Ok(()))
+    })
 }
 
 #[cfg(all(
@@ -527,10 +570,18 @@ fn first_flat_record(
     )
 }
 
-#[cfg(all(
-    target_os = "macos",
-    target_arch = "aarch64",
-    feature = "typescript-v8-darwin-flat-record-preview"
+#[cfg(any(
+    all(
+        target_os = "macos",
+        target_arch = "aarch64",
+        feature = "typescript-v8-darwin-flat-record-preview"
+    ),
+    all(
+        feature = "typescript-v8-linux-arm64-flat-test-record-preview",
+        target_os = "linux",
+        target_arch = "aarch64",
+        target_env = "gnu"
+    )
 ))]
 fn finish_flat_record(
     anchor: &FirstIndexWorkspace,
@@ -1209,14 +1260,20 @@ struct InstalledAssets {
 }
 
 #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
-fn installed_assets(dependency_free: bool) -> Result<InstalledAssets, Box<dyn Error>> {
-    use rustix::fs::{Mode, OFlags, openat};
-    use std::fs::File;
+fn installed_worker_pins() -> Result<(u64, &'static str), Box<dyn Error>> {
     let pin =
         option_env!("SEMCTX_PRIVATE_V8_WORKER_SHA256").ok_or("missing package V8 worker pin")?;
     let length = option_env!("SEMCTX_PRIVATE_V8_WORKER_LENGTH")
         .ok_or("missing package V8 worker length")?
         .parse()?;
+    Ok((length, pin))
+}
+
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+fn installed_assets(dependency_free: bool) -> Result<InstalledAssets, Box<dyn Error>> {
+    use rustix::fs::{Mode, OFlags, openat};
+    use std::fs::File;
+    let (length, pin) = installed_worker_pins()?;
     let (worker, frozen) = installed_paths()?;
     let parents = open_nofollow_directory_chain(&frozen)?;
     let directory = parents.last().ok_or("missing V8 package inputs")?;

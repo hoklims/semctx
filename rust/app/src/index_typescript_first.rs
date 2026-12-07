@@ -74,6 +74,12 @@ pub(crate) mod exact_v8;
         target_arch = "x86_64"
     ),
     all(
+        feature = "typescript-v8-linux-arm64-flat-test-record-preview",
+        target_os = "linux",
+        target_arch = "aarch64",
+        target_env = "gnu"
+    ),
+    all(
         feature = "typescript-v8-darwin-flat-test-record-preview",
         target_os = "macos",
         target_arch = "aarch64"
@@ -258,6 +264,12 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
             feature = "typescript-v8-linux-x64-flat-test-record-preview",
             target_os = "linux",
             target_arch = "x86_64"
+        ),
+        all(
+            feature = "typescript-v8-linux-arm64-flat-test-record-preview",
+            target_os = "linux",
+            target_arch = "aarch64",
+            target_env = "gnu"
         ),
         all(
             target_os = "macos",
