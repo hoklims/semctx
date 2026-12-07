@@ -71,6 +71,30 @@ fn captures_a_clean_repository_and_detects_untracked_content_changes() {
 }
 
 #[test]
+fn refuses_git_conversion_attributes_before_executing_a_clean_filter() {
+    let root = repository();
+    fs::write(
+        root.path().join(".gitattributes"),
+        "source.ts filter=semctx-test\n",
+    )
+    .unwrap();
+    git(
+        root.path(),
+        &[
+            "config",
+            "filter.semctx-test.clean",
+            "echo executed > filter-invoked; cat",
+        ],
+    );
+    fs::write(root.path().join("source.ts"), "export const value = 2;\n").unwrap();
+    let observed = capture_index_git_state(root.path());
+    assert!(!root.path().join("filter-invoked").exists(), "{observed:?}");
+    let error = observed.unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+    assert_eq!(error.to_string(), "unsupported Git conversion attributes");
+}
+
+#[test]
 fn captures_staged_unstaged_renamed_deleted_and_binary_deltas() {
     let root = repository();
     let clean = capture_index_git_state(root.path()).unwrap();

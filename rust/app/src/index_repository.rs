@@ -20,6 +20,9 @@ use serde_json::{Value, json};
 use crate::semantic_slice::indexing::IndexingSemantics;
 
 mod attestations;
+mod status;
+
+pub(crate) use status::run as run_status;
 
 type Failure = Box<dyn std::error::Error>;
 

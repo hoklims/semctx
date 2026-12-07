@@ -107,6 +107,10 @@ pub(crate) fn worker(args: &[OsString]) -> Option<i32> {
                 println!("{report}");
                 return exit;
             }
+            #[cfg(all(feature = "native-only", any(unix, windows)))]
+            if let Some(code) = crate::index_repository::run_status(&args) {
+                return code;
+            }
             OUTSIDE_NATIVE_SCOPE
         })
         .unwrap_or(1),

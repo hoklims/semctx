@@ -281,6 +281,11 @@ fn main() {
         process::exit(exit_code);
     }
 
+    #[cfg(all(feature = "native-only", any(unix, windows)))]
+    if let Some(code) = index_repository::run_status(&args) {
+        process::exit(code);
+    }
+
     if let Some(code) = control_explain_cli::run(&args) {
         process::exit(code);
     }

@@ -2,8 +2,9 @@ mod sql_facts;
 
 pub use sql_facts::{
     decode_index_fact_rows, decode_index_facts, decode_index_inspection_facts,
-    decode_markdown_relation_facts, decode_markdown_relation_rows, decode_sql_fact_rows,
-    decode_sql_facts, decode_sql_inspection_facts, decode_typescript_root_adr_rows, read_sql_facts,
+    decode_markdown_relation_facts, decode_markdown_relation_rows, decode_repository_facts,
+    decode_sql_fact_rows, decode_sql_facts, decode_sql_inspection_facts,
+    decode_typescript_root_adr_rows, read_sql_facts,
 };
 
 use std::fs;
@@ -48,6 +49,7 @@ impl ReadinessError {
     }
 }
 
+#[derive(Clone, PartialEq)]
 pub struct IndexHealthSnapshot {
     pub plane_a_index_snapshot: Option<String>,
     pub control_index_snapshot: Option<String>,
@@ -64,7 +66,8 @@ pub struct IndexHealthSnapshot {
 pub fn read_checkpointed_index_health_snapshot(
     root: &Path,
 ) -> Result<IndexHealthSnapshot, ReadinessError> {
-    let connection = open_checkpointed_index(root)?;
+    let mut connection = open_checkpointed_index(root)?;
+    let connection = connection.transaction().map_err(ReadinessError::Sqlite)?;
     Ok(IndexHealthSnapshot {
         plane_a_index_snapshot: read_meta(&connection, "plane_a_index_snapshot_v1")?,
         control_index_snapshot: read_meta(&connection, "control_index_snapshot_v1")?,

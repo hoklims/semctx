@@ -198,7 +198,13 @@ fn fresh_sql_setup_publishes_index_and_keeps_verification_unrecorded() -> io::Re
         .args(["status", "--json"])
         .current_dir(root)
         .output()?;
-    assert_eq!(guarded.status.code(), Some(2), "{guarded:?}");
+    assert_eq!(guarded.status.code(), Some(1), "{guarded:?}");
+    assert!(guarded.stdout.is_empty());
+    assert!(
+        String::from_utf8_lossy(&guarded.stderr)
+            .contains("[GIT_ERROR] unsupported Git conversion attributes"),
+        "{guarded:?}"
+    );
     assert!(!root.join(".semctx/setup-filter-invoked").exists());
     assert_eq!(fs::read(&database)?, before);
     assert!(!root.join(".semctx/verification-state.json").exists());

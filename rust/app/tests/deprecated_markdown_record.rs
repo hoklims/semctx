@@ -84,7 +84,15 @@ fn deprecated_mdx_first_record_binds_the_readable_index_and_refuses_a_changed_ba
         &["index", "--record", "--json"],
     ] {
         let output = run(args);
-        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        if args[0] == "status" {
+            assert_eq!(output.status.code(), Some(1), "{output:?}");
+            assert!(
+                String::from_utf8_lossy(&output.stderr).contains("INVALID_TASK_INPUT"),
+                "{output:?}"
+            );
+        } else {
+            assert_eq!(output.status.code(), Some(2), "{output:?}");
+        }
         assert!(output.stdout.is_empty(), "{output:?}");
         assert_eq!(fs::read_to_string(&state_path).unwrap(), tampered);
         assert_eq!(fs::read(&db_path).unwrap(), database);

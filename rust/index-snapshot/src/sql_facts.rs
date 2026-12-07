@@ -39,6 +39,16 @@ pub fn decode_index_facts(snapshot: IndexHealthSnapshot) -> Result<Value, Invali
     )
 }
 
+pub fn decode_repository_facts(snapshot: IndexHealthSnapshot) -> Result<Value, InvalidRow> {
+    decode_facts(
+        &snapshot.nodes,
+        &snapshot.edges,
+        &snapshot.evidence,
+        &snapshot.claims,
+        FactScope::Repository,
+    )
+}
+
 pub fn decode_index_fact_rows(
     nodes: Vec<Row>,
     edges: Vec<Row>,
@@ -115,6 +125,7 @@ fn decode_snapshot(snapshot: &IndexHealthSnapshot, scope: FactScope) -> Result<V
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum FactScope {
+    Repository,
     Sql,
     Index,
     TypeScriptRootAdr,
@@ -124,6 +135,7 @@ enum FactScope {
 impl FactScope {
     fn unsupported(self, field: &str) -> InvalidRow {
         let scope = match self {
+            Self::Repository => "repository",
             Self::Sql => "SQL",
             Self::Index => "indexed",
             Self::TypeScriptRootAdr => "TypeScript root ADR",
@@ -134,6 +146,10 @@ impl FactScope {
 
     fn supports_source(self, kind: &str) -> bool {
         match self {
+            Self::Repository => matches!(
+                kind,
+                "code" | "test" | "document" | "git" | "runtime" | "manual"
+            ),
             Self::Sql => kind == "code",
             Self::Index | Self::TypeScriptRootAdr => matches!(kind, "code" | "test" | "document"),
             Self::MarkdownRelations => matches!(kind, "code" | "document"),
@@ -145,6 +161,30 @@ impl FactScope {
     }
 
     fn supports_node(self, kind: &str) -> bool {
+        if self == Self::Repository {
+            return matches!(
+                kind,
+                "repository"
+                    | "package"
+                    | "module"
+                    | "symbol"
+                    | "type"
+                    | "function"
+                    | "class"
+                    | "interface"
+                    | "enum"
+                    | "test"
+                    | "migration"
+                    | "document"
+                    | "contract"
+                    | "invariant"
+                    | "capability"
+                    | "bounded_context"
+                    | "decision"
+                    | "risk"
+                    | "external_integration"
+            );
+        }
         if self == Self::MarkdownRelations {
             return matches!(
                 kind,
@@ -174,6 +214,30 @@ impl FactScope {
     }
 
     fn supports_edge(self, kind: &str) -> bool {
+        if self == Self::Repository {
+            return matches!(
+                kind,
+                "imports"
+                    | "exports"
+                    | "calls"
+                    | "references"
+                    | "extends"
+                    | "implements"
+                    | "declares"
+                    | "tested_by"
+                    | "covers"
+                    | "depends_on"
+                    | "belongs_to"
+                    | "implements_capability"
+                    | "constrained_by"
+                    | "verifies"
+                    | "documents"
+                    | "decides"
+                    | "changes"
+                    | "contradicts"
+                    | "related_to"
+            );
+        }
         if self == Self::MarkdownRelations {
             return matches!(
                 kind,
@@ -200,6 +264,30 @@ impl FactScope {
     }
 
     fn supports_claim(self, kind: &str, status: &str) -> bool {
+        if self == Self::Repository {
+            return matches!(
+                kind,
+                "contract"
+                    | "invariant"
+                    | "decision"
+                    | "capability"
+                    | "behavior"
+                    | "risk"
+                    | "ownership"
+                    | "deprecation"
+                    | "assumption"
+            ) && matches!(
+                status,
+                "unverified"
+                    | "inferred"
+                    | "documented"
+                    | "tested"
+                    | "statically_verified"
+                    | "runtime_verified"
+                    | "contradicted"
+                    | "deprecated"
+            );
+        }
         if self == Self::MarkdownRelations {
             return matches!(
                 (kind, status),

@@ -10,6 +10,40 @@ use super::source_tree;
 
 type Failure = Box<dyn std::error::Error>;
 
+#[derive(Debug)]
+pub(crate) struct SemanticReadError {
+    pub(crate) reason: &'static str,
+    pub(crate) code: Option<&'static str>,
+    cause: Failure,
+}
+
+impl std::fmt::Display for SemanticReadError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.cause.fmt(formatter)
+    }
+}
+
+impl std::error::Error for SemanticReadError {}
+
+fn classified(reason: &'static str, cause: Failure) -> Failure {
+    if cause.is::<SemanticReadError>() {
+        return cause;
+    }
+    Box::new(SemanticReadError {
+        reason,
+        code: None,
+        cause,
+    })
+}
+
+fn lifecycle_error(code: &'static str) -> Failure {
+    Box::new(SemanticReadError {
+        reason: "SEMANTIC_LIFECYCLE_INVALID",
+        code: Some(code),
+        cause: code.into(),
+    })
+}
+
 pub(crate) struct IndexingSemantics {
     pub(crate) model_hash: String,
     pub(crate) stale_baseline: bool,
@@ -20,14 +54,22 @@ pub(crate) struct IndexingSemantics {
 
 impl IndexingSemantics {
     pub(crate) fn read(root: &Path) -> Result<Self, Failure> {
-        let inputs = source_tree::capture(root)
-            .map_err(|error| format!("invalid semantic tree: {error:?}"))?;
+        let inputs = source_tree::capture(root).map_err(|error| {
+            if error == source_tree::CaptureError::InvalidActiveEntry {
+                return lifecycle_error("ACTIVE_CHANGE_POINTER_INVALID");
+            }
+            classified(
+                "SEMANTIC_MODEL_INVALID",
+                format!("invalid semantic tree: {error:?}").into(),
+            )
+        })?;
         let mut collections: [BTreeMap<String, Value>; 3] = Default::default();
         let mut seen = BTreeSet::new();
         for (file, source) in &inputs.versioned {
             let parsed = parse_semantic_source(source, file);
-            valid_document(&parsed)?;
-            merge_document(&parsed, &mut collections, &mut seen)?;
+            valid_document(&parsed)
+                .and_then(|()| merge_document(&parsed, &mut collections, &mut seen))
+                .map_err(|error| classified("SEMANTIC_MODEL_INVALID", error))?;
         }
         let [nodes, changes, relations] = collections;
         let model = json!({
@@ -35,9 +77,11 @@ impl IndexingSemantics {
             "changes": changes.into_values().collect::<Vec<_>>(),
             "refinementRelations": relations.into_values().collect::<Vec<_>>(),
         });
-        let baseline = source_tree::workspace_artifact(root, "verification-state.json")?;
+        let baseline = source_tree::workspace_artifact(root, "verification-state.json")
+            .map_err(|_| lifecycle_error("EVIDENCE_BASELINE_INVALID"))?;
         let lifecycle =
-            inspect_lifecycle(root, &model, inputs.active.as_deref(), baseline.as_deref())?;
+            inspect_lifecycle(root, &model, inputs.active.as_deref(), baseline.as_deref())
+                .map_err(|error| classified("SEMANTIC_LIFECYCLE_INVALID", error))?;
         Ok(Self {
             model_hash: model_hash(model)?,
             stale_baseline: lifecycle["staleBaseline"] == true,
@@ -213,30 +257,31 @@ fn inspect_lifecycle(
         None => None,
         Some(source) => {
             let parsed = parse_semantic_source(source, "working/active-change.sem");
-            valid_document(&parsed)?;
+            valid_document(&parsed)
+                .map_err(|_| lifecycle_error("ACTIVE_CHANGE_POINTER_INVALID"))?;
             let pointer = &parsed["model"];
             let [change] = pointer["changes"]
                 .as_array()
                 .ok_or("invalid active change pointer")?
                 .as_slice()
             else {
-                return Err("ACTIVE_CHANGE_POINTER_INVALID".into());
+                return Err(lifecycle_error("ACTIVE_CHANGE_POINTER_INVALID"));
             };
             if pointer["nodes"]
                 .as_array()
                 .is_none_or(|nodes| !nodes.is_empty())
             {
-                return Err("ACTIVE_CHANGE_POINTER_INVALID".into());
+                return Err(lifecycle_error("ACTIVE_CHANGE_POINTER_INVALID"));
             }
             let versioned = changes
                 .iter()
                 .find(|candidate| candidate["id"] == change["id"])
-                .ok_or("ACTIVE_CHANGE_POINTER_INVALID")?;
+                .ok_or_else(|| lifecycle_error("ACTIVE_CHANGE_POINTER_INVALID"))?;
             if matches!(
                 versioned["lifecycle"].as_str(),
                 Some("verified" | "superseded")
             ) {
-                return Err("ACTIVE_CHANGE_OBSOLETE".into());
+                return Err(lifecycle_error("ACTIVE_CHANGE_OBSOLETE"));
             }
             let content = |item: &Value| -> Result<Value, Failure> {
                 let mut item = item.clone();
@@ -247,7 +292,7 @@ fn inspect_lifecycle(
                 Ok(item)
             };
             if content(change)? != content(versioned)? {
-                return Err("ACTIVE_CHANGE_POINTER_MISMATCH".into());
+                return Err(lifecycle_error("ACTIVE_CHANGE_POINTER_MISMATCH"));
             }
             Some(change["id"].clone())
         }
@@ -260,22 +305,22 @@ fn inspect_lifecycle(
             ) && Some(&change["id"]) != selected.as_ref()
         })
     {
-        return Err("ACTIVE_CHANGE_OBSOLETE".into());
+        return Err(lifecycle_error("ACTIVE_CHANGE_OBSOLETE"));
     }
     let status = match baseline {
         None => "missing",
         Some(bytes) => {
-            let baseline: Value =
-                serde_json::from_slice(bytes).map_err(|_| "EVIDENCE_BASELINE_INVALID")?;
+            let baseline: Value = serde_json::from_slice(bytes)
+                .map_err(|_| lifecycle_error("EVIDENCE_BASELINE_INVALID"))?;
             if !valid_baseline(&baseline) {
-                return Err("EVIDENCE_BASELINE_INVALID".into());
+                return Err(lifecycle_error("EVIDENCE_BASELINE_INVALID"));
             }
             if baseline["version"] != 3 {
                 "superseded"
             } else {
                 let observed =
                     semctx_verification_state_native::capture_verification_git_state(root)
-                        .map_err(|_| "EVIDENCE_BASELINE_INVALID")?;
+                        .map_err(|_| lifecycle_error("EVIDENCE_BASELINE_INVALID"))?;
                 if observed["contentStateHash"] == baseline["contentStateHash"]
                     && observed["repositoryStateHash"] == baseline["repositoryStateHash"]
                 {

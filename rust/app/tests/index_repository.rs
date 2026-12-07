@@ -155,6 +155,265 @@ fn success(output: Output) -> Value {
     serde_json::from_slice(&output.stdout).unwrap()
 }
 
+fn status(binary: &Path, root: &Path, budgeted: bool, exit: i32) -> Value {
+    let mut command = Command::new(binary);
+    command.args(["status", "--json", "--root"]).arg(root);
+    if budgeted {
+        command.arg("--budget-ms=600000");
+    }
+    let output = command.output().unwrap();
+    assert_eq!(output.status.code(), Some(exit), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+#[test]
+fn general_status_observes_the_current_repository_without_writing() {
+    let (_temp, root, binary) = repository();
+    success(index(&binary, &root));
+    let database = root.join(".semctx/semctx.db");
+    let installed = fs::read(&database).unwrap();
+    let unavailable = status(&binary, &root, false, 3);
+    assert_eq!(unavailable["verdict"], "UNSEALED");
+    assert_eq!(unavailable["reasons"], json!(["GIT_STATE_UNAVAILABLE"]));
+    assert_eq!(unavailable["canRunHighRiskControl"], false);
+    assert!(unavailable["freshnessSeal"]["headAtCapture"].is_null());
+    assert_eq!(fs::read(&database).unwrap(), installed);
+
+    initialize_git(&root);
+    git(
+        &root,
+        &[
+            "add",
+            "-f",
+            "src",
+            ".semctx/config.json",
+            ".semctx/semantic",
+        ],
+    );
+    git(
+        &root,
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.test",
+            "commit",
+            "-qm",
+            "Initial",
+        ],
+    );
+    let indexed = success(index(&binary, &root));
+    let installed = fs::read(&database).unwrap();
+    let fresh = status(&binary, &root, false, 0);
+    assert_eq!(fresh["verdict"], "FRESH");
+    assert_eq!(fresh["reasons"], json!([]));
+    assert_eq!(fresh["freshnessSeal"], indexed["freshnessSeal"]);
+    assert_eq!(status(&binary, &root, true, 0), fresh);
+    assert_eq!(fs::read(&database).unwrap(), installed);
+
+    fs::write(
+        root.join("src/payment.ts"),
+        "export interface Refund { quantity: number }\n",
+    )
+    .unwrap();
+    let stale = status(&binary, &root, false, 3);
+    assert_eq!(stale["verdict"], "STALE");
+    assert_eq!(
+        stale["reasons"],
+        json!(["ANALYSIS_INPUT_MISMATCH", "WORKING_DIFF_MISMATCH"])
+    );
+    assert_eq!(stale["canRunHighRiskControl"], false);
+    assert_eq!(fs::read(&database).unwrap(), installed);
+    success(index(&binary, &root));
+    let dirty = status(&binary, &root, false, 0);
+    assert_eq!(dirty["verdict"], "DIRTY_KNOWN");
+    assert_eq!(dirty["reasons"], json!(["WORKING_TREE_DIRTY"]));
+    assert_eq!(dirty["canRunHighRiskControl"], true);
+    assert!(!root.join(".semctx/verification-state.json").exists());
+    for sidecar in ["semctx.db-wal", "semctx.db-shm", "semctx.db-journal"] {
+        assert!(!root.join(".semctx").join(sidecar).exists());
+    }
+}
+
+#[test]
+fn status_refuses_an_index_replaced_during_capture() {
+    let (_temp, root, binary) = repository();
+    success(index(&binary, &root));
+    let database = root.join(".semctx/semctx.db");
+    mutate_after_response(&binary, &database, "concurrently replaced index", 1, true);
+    let output = Command::new(&binary)
+        .args(["status", "--json", "--root"])
+        .arg(&root)
+        .output()
+        .unwrap();
+    refuses(output, "GIT_ERROR");
+    assert_eq!(
+        fs::read_to_string(database).unwrap(),
+        "concurrently replaced index"
+    );
+}
+
+fn replace_index_with_edit(root: &Path, edit: impl FnOnce(&mut Value)) {
+    let database = root.join(".semctx/semctx.db");
+    let generation = semctx_index_write::capture_store_generation(&database).unwrap();
+    let mut snapshot = semctx_index_snapshot::decode_repository_facts(
+        read_checkpointed_index_health_snapshot(root).unwrap(),
+    )
+    .unwrap();
+    snapshot["metadata"] = json!(generation.metadata());
+    edit(&mut snapshot);
+    fs::remove_file(&database).unwrap();
+    semctx_index_write::write_initial_index(&database, &serde_json::from_value(snapshot).unwrap())
+        .unwrap();
+}
+
+#[test]
+fn status_never_authorizes_malformed_persisted_records() {
+    let (_temp, root, binary) = repository();
+    for key in [
+        "control_index_snapshot_v1",
+        "plane_a_index_snapshot_v1",
+        "plane_a_unresolved_reference_index_v1",
+        "control_observed_hunks_v1",
+        "control_attestation_index_v1",
+    ] {
+        success(index(&binary, &root));
+        replace_index_with_edit(&root, |snapshot| snapshot["metadata"][key] = json!("{}"));
+        let database = root.join(".semctx/semctx.db");
+        let prior = fs::read(&database).unwrap();
+        let report = status(&binary, &root, false, 3);
+        assert_eq!(
+            report["reasons"],
+            json!(["INDEX_SNAPSHOT_INVALID"]),
+            "{key}: {report}"
+        );
+        assert_eq!(report["canRunHighRiskControl"], false);
+        assert!(report["freshnessSeal"].is_null());
+        assert_eq!(fs::read(&database).unwrap(), prior);
+        fs::remove_file(database).unwrap();
+    }
+    success(index(&binary, &root));
+    replace_index_with_edit(&root, |snapshot| {
+        snapshot["graph"]["nodes"][0]["kind"] = json!("unknown_kind")
+    });
+    let report = status(&binary, &root, false, 3);
+    assert_eq!(report["reasons"], json!(["INDEX_SNAPSHOT_INVALID"]));
+}
+
+#[test]
+fn status_preserves_invalid_authored_model_and_lifecycle_inputs() {
+    let (_temp, root, binary) = repository();
+    success(index(&binary, &root));
+    let installed = fs::read(root.join(".semctx/semctx.db")).unwrap();
+    fs::create_dir(root.join(".semctx/working")).unwrap();
+    for (path, contents, reason) in [
+        (
+            ".semctx/semantic/duplicate.sem",
+            "goal goal.fixture.payments\n  statement: Duplicate\n",
+            "SEMANTIC_MODEL_INVALID",
+        ),
+        (
+            ".semctx/working/active-change.sem",
+            "change change.unknown\n  statement: Unknown pointer\n",
+            "SEMANTIC_LIFECYCLE_INVALID",
+        ),
+        (
+            ".semctx/working/active-change.sem",
+            "change\n  statement: Missing identifier\n",
+            "SEMANTIC_LIFECYCLE_INVALID",
+        ),
+        (
+            ".semctx/verification-state.json",
+            "{}",
+            "SEMANTIC_LIFECYCLE_INVALID",
+        ),
+    ] {
+        fs::write(root.join(path), contents).unwrap();
+        let output = Command::new(&binary)
+            .args(["status", "--json", "--root"])
+            .arg(&root)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(3), "{output:?}");
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["reasons"], json!([reason]));
+        assert_eq!(report["canRunHighRiskControl"], false);
+        assert!(report["freshnessSeal"].is_null());
+        if path.ends_with("verification-state.json") {
+            assert_eq!(
+                report["explanation"][0]["code"],
+                "EVIDENCE_BASELINE_INVALID"
+            );
+            assert!(report["explanation"][0]["remedy"].is_null());
+        }
+        if path.ends_with("active-change.sem") {
+            assert_eq!(
+                report["explanation"][0]["code"],
+                "ACTIVE_CHANGE_POINTER_INVALID"
+            );
+        }
+        assert_eq!(fs::read_to_string(root.join(path)).unwrap(), contents);
+        assert_eq!(fs::read(root.join(".semctx/semctx.db")).unwrap(), installed);
+        fs::remove_file(root.join(path)).unwrap();
+    }
+}
+
+#[test]
+fn status_reports_an_unavailable_indexer_without_modifying_the_index() {
+    let (_temp, root, binary) = repository();
+    success(index(&binary, &root));
+    let database = root.join(".semctx/semctx.db");
+    let installed = fs::read(&database).unwrap();
+    fs::remove_file(executable(
+        binary.parent().unwrap(),
+        "semctx-typescript-indexer",
+    ))
+    .unwrap();
+    let output = Command::new(&binary)
+        .args(["status", "--json", "--root"])
+        .arg(&root)
+        .output()
+        .unwrap();
+    refuses(output, "INVALID_TASK_INPUT");
+    assert_eq!(fs::read(database).unwrap(), installed);
+}
+
+#[test]
+fn status_refuses_source_drift_between_captures() {
+    let (_temp, root, binary) = repository();
+    success(index(&binary, &root));
+    let database = root.join(".semctx/semctx.db");
+    let installed = fs::read(&database).unwrap();
+    mutate_after_response(
+        &binary,
+        &root.join("src/payment.ts"),
+        "export interface Refund { quantity: number }\n",
+        1,
+        true,
+    );
+    let output = Command::new(&binary)
+        .args(["status", "--json", "--root"])
+        .arg(&root)
+        .output()
+        .unwrap();
+    refuses(output, "GIT_ERROR");
+    assert_eq!(fs::read(database).unwrap(), installed);
+}
+
+#[test]
+fn status_reports_an_unavailable_store_schema_as_unsealed() {
+    let (_temp, root, binary) = repository();
+    success(index(&binary, &root));
+    replace_index_with_edit(&root, |snapshot| {
+        snapshot["metadata"]["schema_version"] = json!("not-a-number")
+    });
+    let report = status(&binary, &root, false, 3);
+    assert_eq!(report["reasons"], json!(["STORE_SCHEMA_UNAVAILABLE"]));
+    assert_eq!(report["canRunHighRiskControl"], false);
+    assert!(report["freshnessSeal"].is_null());
+}
+
 fn refuses(output: Output, reason: &str) {
     assert!(!output.status.success());
     assert!(output.stdout.is_empty());
@@ -222,10 +481,15 @@ fn git(root: &Path, args: &[&str]) {
     );
 }
 
+fn initialize_git(root: &Path) {
+    git(root, &["init", "-q", "-b", "main"]);
+    git(root, &["config", "core.autocrlf", "false"]);
+}
+
 #[test]
 fn git_indexing_preserves_current_and_stale_verification_bytes() {
     let (_temp, root, binary) = repository();
-    git(&root, &["init", "-q", "-b", "main"]);
+    initialize_git(&root);
     git(&root, &["add", "src"]);
     git(
         &root,
@@ -287,7 +551,8 @@ fn git_indexing_preserves_current_and_stale_verification_bytes() {
     let stale = index(&binary, &root);
     assert!(
         String::from_utf8_lossy(&stale.stderr)
-            .contains("stale verification baseline was preserved")
+            .contains("stale verification baseline was preserved"),
+        "{stale:?}"
     );
     success(stale);
     assert_eq!(fs::read_to_string(&path).unwrap(), prior);
@@ -296,7 +561,7 @@ fn git_indexing_preserves_current_and_stale_verification_bytes() {
 #[test]
 fn qualified_rebuild_failure_keeps_the_build_incomplete_until_recovery() {
     let (_temp, root, binary) = repository();
-    git(&root, &["init", "-q", "-b", "main"]);
+    initialize_git(&root);
     let config_file = root.join(".semctx/config.json");
     let mut config: Value = serde_json::from_slice(&fs::read(&config_file).unwrap()).unwrap();
     config["version"] = json!(2);
@@ -366,6 +631,10 @@ fn qualified_rebuild_failure_keeps_the_build_incomplete_until_recovery() {
 }
 
 fn mutate_after_extraction(binary: &Path, path: &Path, contents: &str, after: usize) {
+    mutate_after_response(binary, path, contents, after, false);
+}
+
+fn mutate_after_response(binary: &Path, path: &Path, contents: &str, after: usize, capture: bool) {
     let payload = binary.parent().unwrap();
     let indexer = executable(payload, "semctx-typescript-indexer");
     let real = executable(payload, "semctx-real-indexer");
@@ -375,7 +644,7 @@ fn mutate_after_extraction(binary: &Path, path: &Path, contents: &str, after: us
 const request = await Bun.stdin.json();
 const child = Bun.spawn([{}], {{stdin:new Blob([JSON.stringify(request)]),stdout:"pipe",stderr:"pipe"}});
 const [stdout, stderr, status] = await Promise.all([new Response(child.stdout).text(),new Response(child.stderr).text(),child.exited]);
-if (status === 0 && request.operation !== "capture") {{
+if (status === 0 && (request.operation === "capture") === {}) {{
     const counter = Bun.file({});
     const count = (await counter.exists() ? Number(await counter.text()) : 0) + 1;
     await Bun.write(counter, String(count));
@@ -384,7 +653,7 @@ if (status === 0 && request.operation !== "capture") {{
 process.stdout.write(stdout);
 process.stderr.write(stderr);
 process.exitCode = status;
-"#, json!(real), json!(payload.join("extraction-count")), after, json!(path), json!(contents))).unwrap();
+"#, json!(real), capture, json!(payload.join("extraction-count")), after, json!(path), json!(contents))).unwrap();
     let built = Command::new("bun")
         .current_dir(payload)
         .args(["build", "--compile"])
@@ -466,7 +735,7 @@ fn the_retained_executable_can_extract_independent_typescript_roots_in_parallel(
 #[test]
 fn failure_of_the_final_git_capture_is_reported_as_git_error_without_writing() {
     let (_temp, root, binary) = repository();
-    git(&root, &["init", "-q", "-b", "main"]);
+    initialize_git(&root);
     success(index(&binary, &root));
     let database = root.join(".semctx/semctx.db");
     let installed = fs::read(&database).unwrap();
@@ -542,7 +811,7 @@ fn staged_authored_markdown_is_indexed_without_rewriting_the_verification_baseli
     let (_temp, root, binary) = repository();
     fs::write(root.join(".gitignore"), ".semctx/\n").unwrap();
     fs::write(root.join("README.md"), "# Before\n").unwrap();
-    git(&root, &["init", "-q", "-b", "main"]);
+    initialize_git(&root);
     git(&root, &["add", ".gitignore", "src", "README.md"]);
     git(
         &root,

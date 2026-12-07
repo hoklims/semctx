@@ -137,8 +137,21 @@ fn assert_native_refusal(root: &std::path::Path, args: &[&str]) -> io::Result<()
         .current_dir(root)
         .env("PATH", root)
         .output()?;
-    assert_eq!(output.status.code(), Some(2), "{output:?}");
     assert!(output.stdout.is_empty());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("outside native preview scope"));
+    if args[0] == "status" && !args.contains(&"--future-option") {
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let error = if args.contains(&"--root") {
+            "[STORE_ERROR]"
+        } else {
+            "[CONFIG_INVALID]"
+        };
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains(error),
+            "{output:?}"
+        );
+    } else {
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("outside native preview scope"));
+    }
     Ok(())
 }

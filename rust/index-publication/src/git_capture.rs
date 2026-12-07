@@ -50,6 +50,9 @@ pub fn capture_index_git_state_during_publication(
 fn capture(root: &Path, stage: Option<String>) -> io::Result<IndexGitState> {
     let root = canonical_repository_path(root)?;
     let git_root = worktree_root(&root)?;
+    if git_root.is_some() {
+        require_ordinary_attributes(&root)?;
+    }
     let status = git(
         &root,
         &[
@@ -153,6 +156,52 @@ fn git(root: &Path, args: &[&str]) -> io::Result<std::process::Output> {
         .chain(args.iter().copied())
         .collect();
     semctx_git_observation::git_output(root, &args, MAX_CAPTURE_BYTES)
+}
+
+fn require_ordinary_attributes(root: &Path) -> io::Result<()> {
+    let tracked = git(root, &["ls-files", "--cached", "-z", "--", "."])?;
+    if !tracked.status.success() || !tracked.stderr.is_empty() {
+        return Err(refuse("cannot inspect tracked Git attributes"));
+    }
+    let names = std::str::from_utf8(&tracked.stdout).map_err(invalid)?;
+    let paths = if names.is_empty() {
+        Vec::new()
+    } else {
+        names
+            .strip_suffix('\0')
+            .ok_or_else(|| refuse("incomplete tracked Git inventory"))?
+            .split('\0')
+            .collect::<Vec<_>>()
+    };
+    for paths in paths.chunks(32) {
+        let mut args = vec!["check-attr", "--all", "-z", "--"];
+        args.extend_from_slice(paths);
+        let observed = git(root, &args)?;
+        if !observed.status.success() || !observed.stderr.is_empty() {
+            return Err(refuse("cannot inspect tracked Git attributes"));
+        }
+        let output = std::str::from_utf8(&observed.stdout).map_err(invalid)?;
+        if output.is_empty() {
+            continue;
+        }
+        let fields = output
+            .strip_suffix('\0')
+            .ok_or_else(|| refuse("incomplete Git attributes"))?
+            .split('\0')
+            .collect::<Vec<_>>();
+        let mut attributes = fields.chunks_exact(3);
+        if !attributes.remainder().is_empty()
+            || attributes.any(|entry| {
+                !paths.contains(&entry[0])
+                    || entry[1].is_empty()
+                    || entry[2].is_empty()
+                    || matches!(entry[1], "filter" | "ident" | "working-tree-encoding")
+            })
+        {
+            return Err(refuse("unsupported Git conversion attributes"));
+        }
+    }
+    Ok(())
 }
 
 fn worktree_root(root: &Path) -> io::Result<Option<PathBuf>> {

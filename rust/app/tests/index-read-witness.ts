@@ -489,7 +489,14 @@ try {
     const before = activeState();
     assert.ok(before.transactionOpen);
     for (const command of ["status", "index-health", "verify", "impact"]) {
-      assertNativeRefusal(command);
+      if (flavor === "native-only" && command === "status") {
+        const output = nativeOnly(command);
+        assert.equal(output.code, 1, output.stderr);
+        assert.equal(output.stdout, "");
+        assert.match(output.stderr, /\[STORE_ERROR\] ActiveSidecars/);
+      } else {
+        assertNativeRefusal(command);
+      }
     }
     assert.deepEqual(activeState(), before);
     writable.exec("ROLLBACK");
@@ -518,7 +525,18 @@ try {
   const changedHunks = { ...JSON.parse(hunks.value), hunks: [] };
   dirtyDatabase.run("UPDATE meta SET value = ? WHERE key = ?", [JSON.stringify(changedHunks), hunkKey]);
   dirtyDatabase.close();
-  assertNativeRefusal("status");
+  if (flavor === "native-only") {
+    const output = nativeOnly("status");
+    assert.equal(output.code, 3, output.stderr);
+    assert.equal(output.stderr, "");
+    const report = JSON.parse(output.stdout);
+    assert.equal(report.verdict, "UNSEALED");
+    assert.equal(report.canRunHighRiskControl, false);
+    assert.deepEqual(report.reasons, ["INDEX_SNAPSHOT_INVALID"]);
+    assert.equal(report.freshnessSeal, null);
+  } else {
+    assertNativeRefusal("status");
+  }
   assertNativeRefusal("index-health");
   const restoreDatabase = new Database(editedDatabase);
   restoreDatabase.run("UPDATE meta SET value = ? WHERE key = ?", [hunks.value, hunkKey]);
@@ -561,7 +579,14 @@ try {
   writeFileSync(join(root, "001.sql"), "CREATE TABLE changed (id integer);\n");
   const filterMarker = join(workspace, "filter-invoked");
   assert.equal(existsSync(filterMarker), false);
-  assertNativeRefusal("status");
+  if (flavor === "native-only") {
+    const output = nativeOnly("status");
+    assert.equal(output.code, 1, output.stderr);
+    assert.equal(output.stdout, "");
+    assert.match(output.stderr, /\[GIT_ERROR\] unsupported Git conversion attributes/);
+  } else {
+    assertNativeRefusal("status");
+  }
   assertNativeRefusal("index-health");
   assert.equal(existsSync(filterMarker), false);
   git("--no-optional-locks", "diff", "--binary", "--no-ext-diff", "HEAD", "--", "001.sql");

@@ -51,4 +51,36 @@ fn decodes_typescript_and_document_rows_without_widening_sql_readback() {
         .execute_batch("UPDATE claims SET verification_status='runtime_verified';")
         .unwrap();
     assert!(decode_index_facts(snapshot()).is_err());
+    connection.execute_batch("UPDATE nodes SET kind='external_integration'; UPDATE edges SET kind='verifies'; UPDATE evidence SET source_kind='manual'; UPDATE claims SET kind='ownership';").unwrap();
+    let general = semctx_index_snapshot::decode_repository_facts(snapshot()).unwrap();
+    assert_eq!(general["graph"]["nodes"][0]["kind"], "external_integration");
+    assert_eq!(general["graph"]["edges"][0]["kind"], "verifies");
+    assert_eq!(general["evidence"][0]["sourceKind"], "manual");
+    assert_eq!(general["claims"][0]["kind"], "ownership");
+    assert_eq!(
+        general["claims"][0]["verificationStatus"],
+        "runtime_verified"
+    );
+    for (column, bad, good) in [
+        ("nodes SET kind", "unknown_node", "external_integration"),
+        ("edges SET kind", "unknown_edge", "verifies"),
+        ("evidence SET source_kind", "unknown_source", "manual"),
+        ("claims SET kind", "unknown_claim", "ownership"),
+        (
+            "claims SET verification_status",
+            "unknown_status",
+            "runtime_verified",
+        ),
+    ] {
+        connection
+            .execute_batch(&format!("UPDATE {column}='{bad}';"))
+            .unwrap();
+        assert!(
+            semctx_index_snapshot::decode_repository_facts(snapshot()).is_err(),
+            "{column}"
+        );
+        connection
+            .execute_batch(&format!("UPDATE {column}='{good}';"))
+            .unwrap();
+    }
 }
