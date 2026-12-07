@@ -1,4 +1,4 @@
-use semctx_typescript_index::extract_native_analysis;
+use semctx_typescript_index::{capture_native_analysis_inputs, extract_native_analysis};
 use serde_json::{Value, json};
 use std::path::Path;
 use std::process::Command;
@@ -24,17 +24,17 @@ fn retained_extractor_data_becomes_native_claims_without_a_database() -> Result<
     .map_err(|error| error.to_string())?;
     let mut config = defaults;
     config["repositoryRoot"] = json!(root);
-    let request = json!({
-        "schemaVersion": 1, "config": config, "workers": 1,
-        "discovery": {
-            "files": [{"absPath": source, "relPath": "entry.ts", "role": "source", "content": content}],
-            "candidates": [{"relPath": "entry.ts", "language": "typescript", "selectionDecision": "selected", "reason": "SELECTED"}],
-        },
-        "compilerInputs": [[source, content]],
-    });
+    let request =
+        json!({ "schemaVersion": 1, "operation": "capture", "config": config, "workers": 1 });
     let script = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../packages/app-services/src/native-analysis.ts");
-    let result = extract_native_analysis(Command::new("bun").arg(script), &request, limits())?;
+    let captured =
+        capture_native_analysis_inputs(Command::new("bun").arg(&script), &request, limits())?;
+    let result = extract_native_analysis(
+        Command::new("bun").arg(&script),
+        &captured.request,
+        limits(),
+    )?;
     assert!(
         result.rows["graph"]["nodes"]
             .as_array()
@@ -54,6 +54,22 @@ fn retained_extractor_data_becomes_native_claims_without_a_database() -> Result<
     assert_eq!(result.workspace["schemaVersion"], 1);
     assert!(result.references.is_empty());
     assert!(!root.join(".semctx").exists());
+    std::fs::write(&source, "export interface Changed { quantity: number }\n")
+        .map_err(|error| error.to_string())?;
+    let changed =
+        capture_native_analysis_inputs(Command::new("bun").arg(&script), &request, limits())?;
+    assert_ne!(changed.input_hash, captured.input_hash);
+    let refusal = extract_native_analysis(
+        Command::new("bun").arg(&script),
+        &captured.request,
+        limits(),
+    )
+    .err()
+    .ok_or("changed source must refuse")?;
+    assert!(
+        refusal.contains("CAPTURE_CHANGED_DURING_ANALYSIS"),
+        "{refusal}"
+    );
     Ok(())
 }
 
@@ -98,4 +114,45 @@ fn extractor_failures_and_incomplete_output_never_become_empty_analysis() {
     .err()
     .expect("unavailable extractor must refuse");
     assert!(error.contains("unable to start TypeScript extractor"));
+}
+
+#[test]
+fn input_capture_refuses_malformed_or_misbound_manifests() {
+    let response = json!({
+        "schemaVersion": 1,
+        "analysisInputs": {"domain": "analysis-input-manifest", "manifest": {"config": {}, "files": []}},
+        "request": {"schemaVersion": 1, "config": {}, "workers": 1, "discovery": {"files": [], "candidates": []}},
+    });
+    let mut cases = vec![json!({})];
+    for (field, value) in [
+        ("schemaVersion", json!(2)),
+        (
+            "analysisInputs",
+            json!({"domain": "unknown", "manifest": {}}),
+        ),
+        ("request", json!({"schemaVersion": 1})),
+    ] {
+        let mut invalid = response.clone();
+        invalid[field] = value;
+        cases.push(invalid);
+    }
+    let mut wrong_config = response.clone();
+    wrong_config["analysisInputs"]["manifest"]["config"] = json!({"repositoryRoot": "another"});
+    cases.push(wrong_config);
+    for reply in cases {
+        let request = json!({"config": {}, "workers": 1, "reply": reply});
+        let result = capture_native_analysis_inputs(
+            Command::new("bun").args([
+                "-e",
+                "process.stdout.write(JSON.stringify((await Bun.stdin.json()).reply))",
+            ]),
+            &request,
+            limits(),
+        );
+        assert!(
+            result
+                .err()
+                .is_some_and(|error| error.contains("invalid input capture response"))
+        );
+    }
 }

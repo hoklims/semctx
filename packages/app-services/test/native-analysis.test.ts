@@ -44,6 +44,42 @@ it("extracts graph data and explicit sidecar for Rust without publishing an inde
   expect(existsSync(join(input.config.repositoryRoot, ".semctx"))).toBe(false);
 });
 
+it("captures source inputs and their manifest without analyzing or publishing", async () => {
+  const input = request();
+  const result = await extract({ schemaVersion: 1, operation: "capture", config: input.config, workers: 1 });
+  expect(result).toMatchObject({ code: 0 });
+  const data = JSON.parse(result.stdout);
+  expect(data.analysisInputs.domain).toBe("analysis-input-manifest");
+  expect(data.request.discovery).toEqual(input.discovery);
+  expect(data.analysisInputs.manifest.files).toContainEqual(expect.objectContaining({ path: "entry.ts", role: "source" }));
+  expect(data).not.toHaveProperty("analysis");
+  expect(data).not.toHaveProperty("claims");
+  expect(data).not.toHaveProperty("freshnessSeal");
+  expect(existsSync(join(input.config.repositoryRoot, ".semctx"))).toBe(false);
+});
+
+it("captures qualified compiler inputs beyond selected sources and retains raw configuration identity", async () => {
+  const input = request();
+  const root = input.config.repositoryRoot;
+  const config = {
+    ...createGlobSelectionConfig(root), include: ["**/*.ts"], exclude: [],
+    selectionMode: "qualified-static-v1", analysisProfile: "public-monorepo-static-v1",
+  };
+  writeFileSync(join(root, "package.json"), '{"name":"fixture","type":"module"}\n');
+  writeFileSync(join(root, "tsconfig.json"), '{"compilerOptions":{"strict":true}}\n');
+  expect(Bun.spawnSync(["git", "init", "-q", root]).exitCode).toBe(0);
+  const result = await extract({ schemaVersion: 1, operation: "capture", config, workers: 1 });
+  expect(result).toMatchObject({ code: 0 });
+  const data = JSON.parse(result.stdout);
+  expect(data.analysisInputs.domain).toBe("qualified-analysis-input-v1");
+  expect(data.analysisInputs.manifest.rawConfiguration).toEqual({ state: "absent" });
+  expect(data.request.compilerInputs).toContainEqual([join(root, "package.json"), '{"name":"fixture","type":"module"}\n']);
+  expect(data.request.compilerInputs).toContainEqual([join(root, "tsconfig.json"), '{"compilerOptions":{"strict":true}}\n']);
+  const analyzed = await extract(data.request);
+  expect(analyzed).toMatchObject({ code: 0 });
+  expect(JSON.parse(analyzed.stdout).analysis.graph.nodes).toContainEqual(expect.objectContaining({ name: "Payment" }));
+});
+
 it("preserves the capture refusal when the live source changes", async () => {
   const input = request();
   const file = input.discovery.files[0]!;

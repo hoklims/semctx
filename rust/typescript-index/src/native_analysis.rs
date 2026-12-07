@@ -1,6 +1,7 @@
 use crate::build_claims;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::fs::File;
 use std::io::{Read, Seek};
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -27,6 +28,26 @@ struct Analysis {
     unresolved_references: Vec<Value>,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CaptureResponse {
+    schema_version: u32,
+    analysis_inputs: AnalysisInputs,
+    request: Value,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AnalysisInputs {
+    domain: String,
+    manifest: Value,
+}
+
+pub struct CapturedAnalysisInputs {
+    pub request: Value,
+    pub input_hash: String,
+}
+
 pub struct ExtractedAnalysis {
     pub rows: Value,
     pub sidecar: Value,
@@ -41,6 +62,69 @@ pub fn extract_native_analysis(
     request: &Value,
     timeout: Duration,
 ) -> Result<ExtractedAnalysis, String> {
+    let output = invoke(command, request, timeout)?;
+    let response: Response = serde_json::from_slice(&output)
+        .map_err(|error| format!("invalid extractor response: {error}"))?;
+    if response.schema_version != 1 {
+        return Err("invalid extractor response: schema version".into());
+    }
+    let claims = build_claims(&response.analysis.graph)?;
+    Ok(ExtractedAnalysis {
+        rows: json!({
+            "graph": response.analysis.graph,
+            "evidence": response.analysis.evidence,
+            "claims": claims,
+        }),
+        sidecar: response.sidecar,
+        workspace: response.workspace_projection,
+        references: response.analysis.unresolved_references,
+        discovery_ledger: response.discovery_ledger,
+        parallelism: response.parallelism,
+    })
+}
+
+pub fn capture_native_analysis_inputs(
+    command: &mut Command,
+    request: &Value,
+    timeout: Duration,
+) -> Result<CapturedAnalysisInputs, String> {
+    let output = invoke(command, request, timeout)?;
+    let response: CaptureResponse = serde_json::from_slice(&output)
+        .map_err(|error| format!("invalid input capture response: {error}"))?;
+    let inputs = response.analysis_inputs;
+    let expected_domain = if request["config"]["version"] == 2
+        && request["config"]["analysisProfile"] == "public-monorepo-static-v1"
+    {
+        "qualified-analysis-input-v1"
+    } else {
+        "analysis-input-manifest"
+    };
+    if response.schema_version != 1
+        || inputs.domain != expected_domain
+        || !inputs.manifest.is_object()
+        || inputs.manifest["config"] != request["config"]
+        || !inputs.manifest["files"].is_array()
+        || response.request["schemaVersion"] != 1
+        || response.request["config"] != request["config"]
+        || response.request["workers"] != request["workers"]
+        || !response.request["discovery"]["files"].is_array()
+        || !response.request["discovery"]["candidates"].is_array()
+        || expected_domain == "qualified-analysis-input-v1"
+            && !response.request["compilerInputs"].is_array()
+    {
+        return Err("invalid input capture response: unsupported manifest".into());
+    }
+    let manifest = semctx_canonical::canonical_json(&inputs.manifest)?;
+    let mut hash = Sha256::new();
+    hash.update(format!("semctx:{}:v1\0", inputs.domain));
+    hash.update(manifest.as_bytes());
+    Ok(CapturedAnalysisInputs {
+        request: response.request,
+        input_hash: format!("sha256:{:x}", hash.finalize()),
+    })
+}
+
+fn invoke(command: &mut Command, request: &Value, timeout: Duration) -> Result<Vec<u8>, String> {
     let mut input = tempfile::tempfile().map_err(|error| error.to_string())?;
     serde_json::to_writer(&input, request).map_err(|error| error.to_string())?;
     input.rewind().map_err(|error| error.to_string())?;
@@ -65,24 +149,7 @@ pub fn extract_native_analysis(
             String::from_utf8_lossy(&diagnostic)
         ));
     }
-    let response: Response = serde_json::from_slice(&output)
-        .map_err(|error| format!("invalid extractor response: {error}"))?;
-    if response.schema_version != 1 {
-        return Err("invalid extractor response: schema version".into());
-    }
-    let claims = build_claims(&response.analysis.graph)?;
-    Ok(ExtractedAnalysis {
-        rows: json!({
-            "graph": response.analysis.graph,
-            "evidence": response.analysis.evidence,
-            "claims": claims,
-        }),
-        sidecar: response.sidecar,
-        workspace: response.workspace_projection,
-        references: response.analysis.unresolved_references,
-        discovery_ledger: response.discovery_ledger,
-        parallelism: response.parallelism,
-    })
+    Ok(output)
 }
 
 fn read(file: &mut File) -> Result<Vec<u8>, String> {

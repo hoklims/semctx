@@ -209,6 +209,11 @@ export function captureQualifiedAnalysisInputs(config: SemctxConfig): {
   digest: Sha256Hash; files: { path: string; bytes: Uint8Array }[]; workspaceRoots: readonly string[];
   configurationInput: { state: "present"; bytes: Uint8Array } | { state: "absent" };
 } {
+    const { manifest, ...capture } = captureQualifiedCompilerInputs(config);
+    return { digest: hash("qualified-analysis-input-v1", serializeControlReport(manifest)), ...capture };
+}
+
+export function captureQualifiedCompilerInputs(config: SemctxConfig) {
     let configurationInput: { state: "present"; bytes: Uint8Array } | { state: "absent" };
     try { configurationInput = { state: "present", bytes: readCurrentConfigBytes(config.repositoryRoot) }; }
     catch (error) {
@@ -251,8 +256,9 @@ export function captureQualifiedAnalysisInputs(config: SemctxConfig): {
     const workspaceRoots = [...new Set([...workspaceLayout.nodes, ...workspaceLayout.candidates].map(entry => entry.root))].sort(compareIds);
     const rawConfiguration = configurationInput.state === "present" ? { state: "present", contentHash: hash("qualified-input-bytes", configurationInput.bytes) } : configurationInput;
     const rustToolchain = rustToolchainBinding(config);
-    return { digest: hash("qualified-analysis-input-v1", serializeControlReport({ config, rawConfiguration, analyzer: QUALIFIED_ANALYZER_IDENTITY,
-      ...(rustToolchain === undefined ? {} : { rustToolchain }), files: entries.sort((a, b) => compareIds(a.path, b.path)), workspaceLayout })), files, workspaceRoots, configurationInput };
+    const manifest = { config, rawConfiguration, analyzer: QUALIFIED_ANALYZER_IDENTITY,
+      ...(rustToolchain === undefined ? {} : { rustToolchain }), files: entries.sort((a, b) => compareIds(a.path, b.path)), workspaceLayout };
+    return { manifest, files, workspaceRoots, configurationInput };
 }
 
 function rustToolchainBinding(config: SemctxConfig): string | undefined {
@@ -273,7 +279,14 @@ export function isQualifiedRepositoryInputPath(path: string): boolean {
 
 /** Fingerprint the exact discovered Plane A contents plus the parsed analyzer configuration. */
 export function fingerprintAnalysisInputs(config: SemctxConfig, files: readonly DiscoveredFile[]): Sha256Hash {
-  if (config.version === 2 && config.analysisProfile === "public-monorepo-static-v1") return captureQualifiedAnalysisInputs(config).digest;
+  const { domain, manifest } = captureAnalysisInputManifest(config, files);
+  return hash(domain, serializeControlReport(manifest));
+}
+
+export function captureAnalysisInputManifest(config: SemctxConfig, files: readonly DiscoveredFile[]) {
+  if (config.version === 2 && config.analysisProfile === "public-monorepo-static-v1") {
+    return { domain: "qualified-analysis-input-v1", manifest: captureQualifiedCompilerInputs(config).manifest };
+  }
   const workspaceLinks = createWorkspaceLinkResolver();
   const configurationDiagnostics: { path: string; reasons: string[] }[] = [];
   // Ordinary v2 TS and JS use live inherited configuration. Reuse the same confined
@@ -316,7 +329,7 @@ export function fingerprintAnalysisInputs(config: SemctxConfig, files: readonly 
       }))
       .sort((a, b) => compareIds(a.path, b.path)),
   };
-  return hash("analysis-input-manifest", serializeControlReport(manifest));
+  return { domain: "analysis-input-manifest", manifest };
 }
 
 export function canonicalRepositoryRoot(root: string): string {

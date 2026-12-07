@@ -8,7 +8,10 @@ mod sidecar;
 pub use acquire::{CapturedSources, capture_typescript_sources};
 pub use analyze::analyze_typescript_root;
 pub use claims::build_claims;
-pub use native_analysis::{ExtractedAnalysis, extract_native_analysis};
+pub use native_analysis::{
+    CapturedAnalysisInputs, ExtractedAnalysis, capture_native_analysis_inputs,
+    extract_native_analysis,
+};
 pub use preview::{
     analyze_typescript_preview, analyze_typescript_preview_snapshot,
     observe_typescript_preview_snapshot,
