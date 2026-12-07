@@ -4,7 +4,7 @@ import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSy
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import defaults from "../../../packages/core/src/config-defaults-v1.json";
-import { observeCpuTime } from "../../../scripts/benchmark-multicore-index/resource-usage.ts";
+import { observeCpuTime } from "../../../scripts/benchmark-multicore-index/resource-usage";
 
 const [nativePath, upstreamPath, ...extra] = process.argv.slice(2);
 assert(nativePath && upstreamPath && extra.length === 0);
