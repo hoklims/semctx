@@ -438,7 +438,8 @@ if args.recorded_linux_flat_reader:
         assert v3.stat().st_ino == retained[v3]
     finally:
         saved_proof.rename(proof)
-    saved_v3 = evidence / 'held-authentic-v3.json'
+    state_backup = Path(tempfile.mkdtemp(prefix='.semctx-held-state-', dir=fixture.parent))
+    saved_v3 = state_backup / v3.name
     v3.rename(saved_v3)
     try:
         assert actual_v3.count(b'"verdict": "PASS"') == 1
@@ -447,6 +448,7 @@ if args.recorded_linux_flat_reader:
         refuse_read('altered-verdict', altered)
     finally:
         saved_v3.replace(v3)
+        state_backup.rmdir()
     assert v3.read_bytes() == actual_v3 and v3.stat().st_ino == retained[v3]
 if args.recorded_reader_phase_test:
     test_binary = args.recorded_reader_phase_test.resolve(strict=True)
