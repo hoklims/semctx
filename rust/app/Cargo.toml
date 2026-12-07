@@ -138,7 +138,7 @@ windows-control-handoff-capture-proof = ["windows-resume-v2-read-proof", "window
 windows-control-handoff-capture-cli-preview = ["windows-control-handoff-capture-proof"]
 init-preset-dry-run-preview = ["native-only"]
 
-sql-python-first-record-preview = ["native-only", "dep:semctx-python-extract"]
+sql-python-first-record-preview = ["native-only", "dep:semctx-python-extract", "dep:toml"]
 sql-python-ordinary-record-preview = ["sql-python-first-record-preview"]
 
 python-index-preview = ["dep:semctx-python-extract", "semctx-index-write/anchored-first"]

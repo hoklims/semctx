@@ -35,19 +35,9 @@ pub fn python_workspace_document_fragment(
     config: &Value,
     path: &str,
     contents: &str,
-    manifest: &str,
+    package: &str,
     document_id: &str,
 ) -> Result<Value, Failure> {
-    let package = root_pyproject_name(manifest)?;
-    let plain_manifest = regex::Regex::new(
-        r#"\A\[project\]
-name = "[a-zA-Z0-9][a-zA-Z0-9_.-]*"
-version = "[a-zA-Z0-9][a-zA-Z0-9_.+-]*"
-\z"#,
-    )?;
-    if !plain_manifest.is_match(manifest) {
-        return Err("unsupported mixed root pyproject declaration".into());
-    }
     single_python_source_fragment(config, path, contents, Some((package, document_id)))
 }
 
@@ -752,7 +742,7 @@ fn python_graph_rows(sidecar: &Value, full: bool) -> Result<Value, Failure> {
 }
 
 #[cfg(feature = "pinned-lezer")]
-fn root_pyproject_name(manifest: &str) -> Result<&str, Failure> {
+pub fn root_pyproject_name(manifest: &str) -> Result<&str, Failure> {
     if manifest.contains(['\0', '\r']) || manifest.contains("\"\"\"") || manifest.contains("'''") {
         return Err("unsupported pyproject text shape".into());
     }

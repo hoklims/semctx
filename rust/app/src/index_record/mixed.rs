@@ -77,6 +77,37 @@ impl Companion {
     }
 }
 
+fn bounded_project_name(manifest: &str) -> Result<&str, Failure> {
+    let package = semctx_python_extract::root_pyproject_name(manifest)?;
+    let table: toml::Table = manifest
+        .parse()
+        .map_err(|_| "unsupported mixed root pyproject declaration")?;
+    let project = table
+        .get("project")
+        .and_then(toml::Value::as_table)
+        .filter(|_| table.len() == 1)
+        .ok_or("unsupported mixed root pyproject declaration")?;
+    let version = project
+        .get("version")
+        .and_then(toml::Value::as_str)
+        .ok_or("missing mixed project.version")?;
+    if project.get("name").and_then(toml::Value::as_str) != Some(package)
+        || !version
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_alphanumeric)
+        || !version
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.' | b'+' | b'-'))
+        || project.iter().any(|(key, value)| {
+            !matches!(key.as_str(), "name" | "version" | "description") || !value.is_str()
+        })
+    {
+        return Err("unsupported mixed root pyproject declaration".into());
+    }
+    Ok(package)
+}
+
 fn compose(
     config: &Value,
     companion: Companion,
@@ -108,7 +139,7 @@ fn compose(
             config,
             "main.py",
             python,
-            manifest,
+            bounded_project_name(manifest)?,
             text(document, "id")?,
         )?
     } else {

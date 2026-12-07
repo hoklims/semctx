@@ -632,7 +632,7 @@ fn extract_pinned(sources: &[PythonSource<'_>]) -> Result<ExtractedPython, Refer
 #[cfg(all(feature = "pinned-lezer", any(unix, windows)))]
 pub use sidecar::{
     python_composition_fragment, python_index_config, python_index_inputs,
-    python_workspace_document_fragment, reconstruct_python_index_inputs,
+    python_workspace_document_fragment, reconstruct_python_index_inputs, root_pyproject_name,
 };
 
 #[cfg(all(any(unix, windows), feature = "mixed-source-proof-witness"))]

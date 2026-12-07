@@ -223,9 +223,26 @@ try {
     assert.equal(observed(true, true), observed(false, true));
     for (const companion of ["md", "mdx"] as const) {
       assert.equal(observed(true, false, companion), observed(false, false, companion));
-      assert.equal(observed(true, false, companion, projectManifest), observed(false, false, companion, projectManifest));
+      const manifest = companion === "mdx" ? projectManifest + 'description = "Example Python package"\n' : projectManifest;
+      assert.equal(observed(true, false, companion, manifest), observed(false, false, companion, manifest));
       assert.equal(observed(true, true, companion), observed(false, true, companion));
-      assert.equal(observed(true, true, companion, projectManifest), observed(false, true, companion, projectManifest));
+      assert.equal(observed(true, true, companion, manifest), observed(false, true, companion, manifest));
+    }
+  }
+  if (mode === "--ordinary-preview") {
+    for (const manifest of [
+      projectManifest + "description =\n",
+      projectManifest.replace('"fixture"', '"fi\\u0078ture"'),
+      projectManifest + 'description = "first"\ndescription = "second"\n',
+    ]) {
+      const companionPath = fixture("md", manifest);
+      const before = retainedInputs(companionPath, manifest);
+      const refusal = record(false, true);
+      assert.equal(refusal.exitCode, 2);
+      assert.equal(refusal.stdout.toString(), "");
+      assert.equal(refusal.stderr.toString(), "semctx: command or repository outside native preview scope\n");
+      assert.deepEqual(readdirSync(workspace).sort(), ["config.json"]);
+      assert.deepEqual(retainedInputs(companionPath, manifest), before);
     }
   }
   if (mode === "--ordinary-disabled") {
